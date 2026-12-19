@@ -130,7 +130,10 @@ const kubeAPIServerPort = "6443"
 // egressFencePolicy is the CiliumNetworkPolicy that lets the pods of a project's database namespace reach only that
 // namespace (replication, poolers), kube-dns, and the API server, which the CloudNativePG instance manager needs, plus
 // with platformBackup the platform's internal object store (the installation's internal store namespace, port 9000)
-// where WAL and base backups land and the CNPG barman-cloud plugin server (cnpg-system, port 9090) that uploads them.
+// where the barman-cloud instance sidecar in the database pod runs WAL archiving, base backups and restores, and the
+// CNPG barman-cloud plugin server (cnpg-system, port 9090). The server is the CNPG-I lifecycle endpoint the CNPG
+// operator calls; the instance-side sidecar talks to the API server and the store directly, so the database pods are
+// not known to call it. The rule is kept until the lab drill traces the path end to end (see the changelog fragment).
 // All else is dropped: kamaji-etcd, every kubelet, the PVE API, ArgoCD, the tenant store and the internet. A Cilium
 // policy, because a NetworkPolicy ipBlock cannot name the API server's node addresses on Cilium. Nothing else widens:
 // another engine, or backups to any other object store, needs its own rule first.
@@ -159,8 +162,9 @@ func egressFencePolicy(projectID, serviceID string, cfg Config) map[string]any {
 				}}},
 				"toPorts": []any{map[string]any{"ports": []any{map[string]any{"port": InternalStorePort, "protocol": "TCP"}}}},
 			},
-			// The CloudNativePG barman-cloud plugin server: the plugin's gRPC endpoint the instance manager and
-			// operator call to run backups and restores.
+			// The CloudNativePG barman-cloud plugin server (CNPG-I lifecycle endpoint, port 9090): the CNPG operator
+			// calls it; the instance sidecar in the database pod runs backups and restores locally. Kept until the
+			// lab drill traces the path end to end.
 			map[string]any{
 				"toEndpoints": []any{map[string]any{"matchLabels": map[string]any{
 					"k8s:io.kubernetes.pod.namespace": BarmanNamespace,

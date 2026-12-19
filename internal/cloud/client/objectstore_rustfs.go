@@ -138,9 +138,9 @@ func ProjectBackupPolicy(bucket, projectID string) map[string]any {
 	}
 }
 
-// EnsureProjectBackupUser creates or rotates one project's limited backup user on the internal store: the bucket is
-// created when missing (versioning on), the user exists with this secret (a new secret replaces the old one under
-// the same access key), and its canned policy allows only the project's prefix.
+// EnsureProjectBackupUser creates or re-asserts one project's limited backup user on the internal store: the bucket
+// is created when missing (versioning on), the user exists with this secret (add-user sets or replaces the secret
+// under the same access key), and its canned policy allows only the project's prefix.
 func EnsureProjectBackupUser(ctx context.Context, cfg ObjectStoreConfig, bucket, projectID, secret string) error {
 	user := BackupProjectUser(projectID)
 	if !adminValueRe.MatchString(bucket) || !adminValueRe.MatchString(projectID) || projectID == "" || !adminValueRe.MatchString(user) || secret == "" {
@@ -157,6 +157,26 @@ func EnsureProjectBackupUser(ctx context.Context, cfg ObjectStoreConfig, bucket,
 		return fmt.Errorf("rustfs: set user %s: %w", user, err)
 	}
 	return r.putUserPolicy(ctx, user, ProjectBackupPolicy(bucket, projectID))
+}
+
+// RemoveProjectBackupUser removes one project's limited backup user and its canned policy from the internal store
+// (project teardown, after every database of the project is gone). Already-absent user or policy is not an error.
+func RemoveProjectBackupUser(ctx context.Context, cfg ObjectStoreConfig, projectID string) error {
+	user := BackupProjectUser(projectID)
+	if !adminValueRe.MatchString(projectID) || projectID == "" {
+		return errors.New("rustfs: invalid project backup user request")
+	}
+	r, err := internalAdmin(ctx, &cfg)
+	if err != nil {
+		return err
+	}
+	if err := r.adminDo(ctx, "DELETE", "/remove-user", urlValues("accessKey", user), nil, nil); err != nil && !isAdminNotFound(err) {
+		return fmt.Errorf("rustfs: remove user %s: %w", user, err)
+	}
+	if err := r.adminDo(ctx, "DELETE", "/remove-canned-policy", urlValues("name", user), nil, nil); err != nil && !isAdminNotFound(err) {
+		return fmt.Errorf("rustfs: remove policy %s: %w", user, err)
+	}
+	return nil
 }
 
 func internalAdmin(ctx context.Context, cfg *ObjectStoreConfig) (*rustfsBackend, error) {

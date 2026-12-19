@@ -730,3 +730,50 @@ func TestPlanListsTheAPIRuleARunWrites(t *testing.T) {
 		t.Errorf("the plan wrote: %v", f.writes)
 	}
 }
+
+// The barman-cloud plugin is added as class added only when it lands in the cnpg component's own namespace from the
+// BOM; another namespace (or a BOM without cnpg) refuses it, and the impact names the component's namespace.
+func TestBarmanCloudAdditionRequiresCnpgNamespace(t *testing.T) {
+	cur, err := Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A target BOM without the plugin is the "before": an upgrade that adds it.
+	base := copyBOM(cur.BOM)
+	base.Components = slices.DeleteFunc(base.Components, func(c Component) bool { return c.Name == barmanCloud && c.Cluster == ClusterWorkload })
+	added := func(t *testing.T, mutate func(*Component)) PlanChange {
+		t.Helper()
+		to := copyBOM(cur.BOM)
+		mutate(comp(t, to, ClusterWorkload, barmanCloud))
+		for _, c := range Classify(base, to) {
+			if c.Name == barmanCloud && c.Cluster == ClusterWorkload {
+				return c
+			}
+		}
+		t.Fatalf("no plan row for %s", barmanCloud)
+		return PlanChange{}
+	}
+	// The BOM's own component: added, and the impact names cnpg's namespace from the component.
+	cnpgNS := comp(t, cur.BOM, ClusterWorkload, "cnpg").Namespace
+	good := added(t, func(*Component) {})
+	if good.Class != ClassAdded || !strings.Contains(good.Impact, cnpgNS) {
+		t.Fatalf("barman-cloud added: %+v", good)
+	}
+	// Another namespace is not an addition this release knows: it refuses it.
+	bad := added(t, func(c *Component) { c.Namespace = "other-ns" })
+	if bad.Class != ClassRefused || bad.Blocking == "" {
+		t.Fatalf("barman-cloud in another namespace: %+v", bad)
+	}
+	// A BOM whose cnpg lives elsewhere makes the plugin's namespace mismatch too.
+	to := copyBOM(cur.BOM)
+	comp(t, to, ClusterWorkload, "cnpg").Namespace = "elsewhere"
+	refused := false
+	for _, c := range Classify(base, to) {
+		if c.Name == barmanCloud && c.Cluster == ClusterWorkload {
+			refused = c.Class == ClassRefused
+		}
+	}
+	if !refused {
+		t.Fatal("barman-cloud outside cnpg's namespace was not refused")
+	}
+}

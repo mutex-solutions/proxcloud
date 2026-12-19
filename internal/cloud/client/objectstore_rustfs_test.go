@@ -271,3 +271,32 @@ func TestEnsureProjectBackupUser(t *testing.T) {
 		t.Fatal("unsafe project id accepted")
 	}
 }
+
+// Removing a project's backup user deletes its user and its canned policy; a missing one is not an error.
+func TestRemoveProjectBackupUser(t *testing.T) {
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method+" "+r.URL.Path+"?"+r.URL.RawQuery)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	cfg := ObjectStoreConfig{AdminURL: srv.URL, Region: "us-east-1", AdminAccessKey: "AK", AdminSecretKey: "SK"}
+	if err := RemoveProjectBackupUser(context.Background(), cfg, "p1"); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(calls, "\n")
+	for _, want := range []string{
+		"DELETE /rustfs/admin/v3/remove-user?accessKey=cnpg-backup-p1",
+		"DELETE /rustfs/admin/v3/remove-canned-policy?",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in %s", want, joined)
+		}
+	}
+	if !strings.Contains(joined, "name=cnpg-backup-p1") {
+		t.Errorf("policy name missing: %s", joined)
+	}
+	if err := RemoveProjectBackupUser(context.Background(), cfg, "../p1"); err == nil {
+		t.Fatal("unsafe project id accepted")
+	}
+}

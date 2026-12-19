@@ -329,6 +329,7 @@ func run() error {
 	cephCredRepo := cephcred.New(pg, enc)
 	projectH.SetCephCreds(cephCredRepo, cephcred.NewKeyRepo(pg, enc))
 	dbaasCredRepo := dbaascred.New(pg, enc)
+	projectH.SetDbaasCreds(dbaasCredRepo)
 	// Dbaas Managed Databases — enables dbaas provisioning + the DATABASE_CLUSTER write surface
 	// (Application CRs on the provider's DB cluster).
 	projectH.SetDbaas(func(es *externalservice.ExternalService) (*dbaas.Service, error) {

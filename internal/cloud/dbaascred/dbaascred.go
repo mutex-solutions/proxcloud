@@ -30,13 +30,14 @@ type Credential struct {
 
 // Repo persists the per-project backup credentials (secret key encrypted via the shared textcrypt key).
 type Repo struct {
+	db  *pgdoc.DB
 	col *pgdoc.Store
 	enc *textcrypt.Encryptor
 }
 
 // New returns the repository over db, sealing secret keys with enc.
 func New(db *pgdoc.DB, enc *textcrypt.Encryptor) *Repo {
-	return &Repo{col: db.C("dbaasBackupCredential"), enc: enc}
+	return &Repo{db: db, col: db.C("dbaasBackupCredential"), enc: enc}
 }
 
 func credID(projectID, serviceID string) string { return projectID + "_" + serviceID }
@@ -70,31 +71,41 @@ func (r *Repo) Delete(ctx context.Context, projectID, serviceID string) error {
 	return err
 }
 
-// Ensure returns the project's limited backup-user keys on the internal store, creating (or rotating) the user
-// there when the project has no stored credential yet: a new random secret is set on the user
-// (client.EnsureProjectBackupUser, which also writes the policy scoped to the project's prefix) and stored sealed.
-// A stored credential is returned as it is.
+// Ensure returns the project's limited backup-user keys on the internal store. The credential is created once per
+// (project, provider) and re-asserted on every use: the stored secret is set on the user again (add-user with the
+// stored access key and secret, policy, attach) so a store that lost the user (object storage off then on, or
+// Remove then apply) matches the record and backups keep working. A new secret is minted only when nothing is
+// stored. The read-mint-store sequence is serialised per (project, service) by a database advisory lock, so two
+// concurrent first creates mint one secret and both callers get it.
 func (r *Repo) Ensure(ctx context.Context, admin client.ObjectStoreConfig, bucket, projectID, serviceID string) (accessKey, secretKey string, err error) {
-	if c, gerr := r.Get(ctx, projectID, serviceID); gerr != nil {
-		return "", "", gerr
-	} else if c != nil {
-		return c.AccessKey, c.SecretKey, nil
-	}
 	if bucket == "" || projectID == "" || serviceID == "" {
 		return "", "", errors.New("dbaas backup credential: project, service and bucket are required")
 	}
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
+	_, err = r.db.WithAdvisoryLock(ctx, "dbaas-backup-cred:"+projectID+":"+serviceID, false, func() error {
+		if c, gerr := r.Get(ctx, projectID, serviceID); gerr != nil {
+			return gerr
+		} else if c != nil {
+			accessKey, secretKey = c.AccessKey, c.SecretKey
+			return client.EnsureProjectBackupUser(ctx, admin, bucket, projectID, c.SecretKey)
+		}
+		raw := make([]byte, 32)
+		if _, rerr := rand.Read(raw); rerr != nil {
+			return rerr
+		}
+		secret := hex.EncodeToString(raw)
+		if uerr := client.EnsureProjectBackupUser(ctx, admin, bucket, projectID, secret); uerr != nil {
+			return uerr
+		}
+		access := client.BackupProjectUser(projectID)
+		c := &Credential{ProjectID: projectID, ServiceID: serviceID, AccessKey: access, SecretKey: secret}
+		if serr := r.Save(ctx, c); serr != nil {
+			return serr
+		}
+		accessKey, secretKey = access, secret
+		return nil
+	})
+	if err != nil {
 		return "", "", err
 	}
-	secret := hex.EncodeToString(raw)
-	if err := client.EnsureProjectBackupUser(ctx, admin, bucket, projectID, secret); err != nil {
-		return "", "", err
-	}
-	access := client.BackupProjectUser(projectID)
-	c := &Credential{ProjectID: projectID, ServiceID: serviceID, AccessKey: access, SecretKey: secret}
-	if err := r.Save(ctx, c); err != nil {
-		return "", "", err
-	}
-	return access, secret, nil
+	return accessKey, secretKey, nil
 }

@@ -401,7 +401,8 @@ func (c Config) BackupFenceProblem() string {
 
 // InternalStorePort and BarmanPluginPort are the ports the egress fence admits beside its fixed rules: the internal
 // object store's RustFS Service in the installation's configured namespace, and the CloudNativePG barman-cloud plugin
-// server in cnpg-system.
+// server in cnpg-system (the CNPG-I lifecycle endpoint the operator calls; the database-pod rule is kept until the lab
+// drill traces the path).
 const (
 	InternalStorePort = "9000"
 	BarmanPluginPort  = "9090"

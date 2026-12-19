@@ -2912,14 +2912,18 @@ its documentation as remembered, and was not checked in its code or on a node.
   path-style addressing, `storeNamespace` and `adminApiUrl` (`https://s3.<site>:9444`), with the internal store's
   admin credential sealed in the row secret (`secret.backupAdminAccessKey`/`backupAdminSecretKey`) — never in
   config, never in an API answer, never in a project namespace. There is no shared backup user (`cnpg-backup` is
-  not created and does not reach any project namespace; `StoreRoots.Backup` is gone). When a project's first
-  database needs a backup, the portal creates (or rotates on a provider re-apply) that project's limited user
-  `cnpg-backup-<projectId>` on the internal store with `client.EnsureProjectBackupUser`: the policy allows only
+  not created and does not reach any project namespace; `StoreRoots.Backup` is gone). A project's limited user
+  `cnpg-backup-<projectId>` is created once per (project, provider) and re-asserted on every use: when a database
+  needs a backup the portal calls `client.EnsureProjectBackupUser` with the stored key pair, so a store that lost
+  the user (object storage off then on, or Remove then apply) matches the record, and a new secret is minted only
+  when nothing is stored. Its policy allows only
   `arn:aws:s3:::cnpg-backups/projects/<projectId>/*` plus `s3:ListBucket` with that prefix, and each database's
   backups land under `projects/<projectId>/<databaseId>`. The key pair is stored sealed per project in
   `dbaasBackupCredential` and written only into that project's per-database backup Secret. The egress fence allows
   that one store endpoint (the store namespace on 9000) and the CNPG barman-cloud plugin server (`cnpg-system`,
-  9090/TCP), and the internal store's ingress fence admits the `proxcloud.io/platform-role: dbaas` namespaces;
+  9090/TCP; the CNPG-I lifecycle endpoint the operator calls — the instance-side sidecar uploads from the database
+  pod directly, so this rule is kept until the lab drill traces the path end to end), and the internal store's
+  ingress fence admits the `proxcloud.io/platform-role: dbaas` namespaces;
   nothing else widens. The barman-cloud plugin is a BOM component (`barman-cloud`, plugin-barman-cloud in
   `cnpg-system`) and the BOM pins database chart 0.5.3, whose path-style base restore needs the plugin at v0.15.1
   or later. A provider row's `config.database.backup.platformManaged` is honored only when the row also carries

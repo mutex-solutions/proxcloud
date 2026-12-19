@@ -640,8 +640,9 @@ var updateGolden = flag.Bool("update", false, "rewrite testdata/egress-fence.gol
 // After an intended change: go test ./internal/cloud/dbaas -run TestEgressFenceGolden -update
 //
 // The platform-managed backup store adds TWO egress rules: the internal store's namespace on 9000/TCP (taken from
-// the provider's config, never hard-coded), and the CNPG barman-cloud plugin server (cnpg-system, 9090/TCP), and
-// nothing else. TestEgressFencePlatformBackup holds that shape and that the tenant store and other ports are absent.
+// the provider's config, never hard-coded), and the CNPG barman-cloud plugin server (cnpg-system, 9090/TCP, kept
+// until the lab drill traces whether database pods call it), and nothing else. TestEgressFencePlatformBackup holds
+// that shape and that the tenant store and other ports are absent.
 func TestEgressFencePlatformBackup(t *testing.T) {
 	cfg := platformRetentionFixture()
 	cfg.Backup.InternalStoreNamespace = "platform-store-internal"
@@ -664,7 +665,7 @@ func TestEgressFencePlatformBackup(t *testing.T) {
 		}
 	}
 	// The internal store's namespace comes from config (a non-default namespace routes too); the barman plugin
-	// server is admitted in cnpg-system on 9090.
+	// server is admitted in cnpg-system on 9090 (kept until the lab drill traces whether database pods call it).
 	wantRule(3, "platform-store-internal", "9000")
 	wantRule(4, "cnpg-system", "9090")
 	// Nothing else widens: the default store namespace, the tenant store and every other port stay dropped.

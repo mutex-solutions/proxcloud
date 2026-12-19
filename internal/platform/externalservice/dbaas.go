@@ -254,9 +254,10 @@ func (e *ExternalService) DbaasConfig() dbaas.Config {
 }
 
 // DbaasService builds the Managed-Database service for this provider. With a platform-managed backup store the
-// service creates and rotates each project's limited backup user on the internal store (dbaascred.Ensure, signed
-// with the store's root credential from the provider's sealed secret) and writes that project's keys into the
-// per-database backup Secret; without cred, such a provider cannot create databases with backups.
+// service creates each project's limited backup user once per (project, provider) and re-asserts it on the internal
+// store on every use (dbaascred.Ensure, signed with the store's root credential from the provider's sealed secret),
+// writing that project's keys into the per-database backup Secret; without cred, such a provider cannot create
+// databases with backups.
 func (e *ExternalService) DbaasService(cred *dbaascred.Repo) (*dbaas.Service, error) {
 	cfg := e.DbaasConfig()
 	if cfg.Backup.PlatformManaged && cred != nil {
