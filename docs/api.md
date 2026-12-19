@@ -1818,9 +1818,12 @@ providers, or adopts the rows that carry `config.platformInstallationId`; on
 an adopted row it rewrites `config.argocd`, `config.namespacePlacement`,
 `config.cluster.pveApiUrl`, `config.database.{egressFence,lbAddressPool,storageClasses}`,
 `config.database.engines.postgresql.replicas` (`[1]` when the dbaas group
-spans fewer than three PVE nodes) and the kubeconfig, and leaves the name, the
-status and every other key. A body the provider validation refuses fails
-`provider_conflict`. A
+spans fewer than three PVE nodes), the kubeconfig, and the object store's
+`secret.adminAccessKey` and `secret.adminSecretKey` when the body carries them
+(sealed; a re-apply after a Remove mints new root keys), and leaves the name,
+the status and every other key. A body the provider validation refuses fails
+`provider_conflict`; an object-store row refused by its live connection check
+is `ErrObjectStoreUnavailable`, and stage 10 waits and retries it instead. A
 remove sets both providers `DISABLED` and does not delete them; a later apply
 adopts them and leaves them `DISABLED`. A seed of `mode: existing` is refused when
 the installation is saved and by the `spec` check. A run's job is never replayed through

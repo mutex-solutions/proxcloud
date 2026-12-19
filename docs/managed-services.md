@@ -1809,8 +1809,11 @@ Three pieces are in this build:
 
 The run path for an enabled store block is in `internal/platformlife/objectstore_run.go`: the two RustFS stores and
 the services gateway render as BOM components (`objectstore`, `objectstore-internal`, `services-gateway`) only with
-`spec.objectStore` enabled; the pair's data claims are created through the claim receipts and the journal after the
-`std` StorageClass is checked against the boot storage; generated root credentials (both stores and the limited
+`spec.objectStore` enabled; the ingress fence is applied once Cilium's wave has synced (its CRD exists), and the
+pair's data claims (through the claim receipts and the journal, after the `std` StorageClass is checked against the
+boot storage) and the root-credential Secrets are written once proxmox-csi's wave has synced (its `std` StorageClass
+and the namespaces exist), all before the wave that applies the store Applications; a missing CRD or StorageClass
+waits instead of failing; generated root credentials (both stores and the limited
 `cnpg-backup` user of the internal `cnpg-backups` bucket) are sealed in `platformSecret` and written only as
 Kubernetes Secrets (`<component>-root`, `objectstore-backup`). The gateway chart (0.2.0) serves TLS on the gateway
 address for tenants on 443 and for the portal's admin API on 9443 (tenant store) and 9444 (internal store); its
@@ -1821,7 +1824,11 @@ stores, plus namespaces labelled `proxcloud.io/platform-role: dbaas` on the inte
 user, policy and versioning with the Go SigV4 client over `https://s3.<site>:9444` (`client.EnsureInternalBucket`,
 idempotent; the outcome is `status.storeBootstrapDone`), then creates or adopts a `rustfs` provider whose `s3Endpoint`
 is `https://s3.<site>` and `adminApiUrl` is `https://s3.<site>:9443` (with `config.caCert` from
-`spec.objectStore.caCert` when set) and applies `spec.tenants.attach` to it. The Check rows report both stores
+`spec.objectStore.caCert` when set) and applies `spec.tenants.attach` to it. An adopted row also takes the body's
+`secret.adminAccessKey` and `secret.adminSecretKey` (sealed): after a Remove the store's generated root keys are new,
+and the row would otherwise keep the old ones. A `rustfs` row whose live connection check fails (the gateway, its TLS
+or admin port not answering yet, or the admin key refused) waits for the next look (`ErrObjectStoreUnavailable`); a
+row clash is `provider_conflict`. The Check rows report both stores
 Ready, that the admin sources overlap no tenant, sandbox or public network, the admin API / bootstrap outcome, the
 system nodes' free space (omitted once the run recorded store inventory), and a warning that there is no copy
 outside the host. A BOM that declares no store components (the shipped one) still refuses an enabled block, and the
@@ -2296,7 +2303,7 @@ stage is still trying.
 | `control_plane_timeout` | 7 | Not every machine is Running or the control plane is not initialized in 60 minutes. The items and the message carry the step each machine is at and CAPMOX's last error | **Retry**; the time limit starts again. Look at the machines with the seed kubeconfig |
 | `workload_api_unreachable` | 8 to 10, Remove | The cluster's API does not answer from the API's host, or its kubeconfig or CA on the seed is not usable, or it refused the admin kubeconfig or the request with a `401` or `403` at five looks on end (as for `seed_api_unreachable`) | Add a route from the ProxCloud host to the API address, **Retry**. At Remove: restore the route and **Remove again**, or tick the option for a cluster that does not answer |
 | `nodes_timeout` | 7, 9 | Not every node is Ready with its group label, or the cluster has another number of nodes than machines: after the first wave of stage 9, and in stage 7 between two units of a replacement of the machines ([The platform cluster's machines](#the-platform-clusters-machines)). The message names every node that is not Ready, and all of them when only the count is off | **Retry**. A Node that is not Ready and that no Machine owns (Cluster API removed its machine and gave up deleting the Node object) is deleted by the run at its next look, and the stage's items name it (`node/<name>`, state `deleted`): a run that stood in this wait on 0.10.1-rc.1 gets out with one Retry. A node that a Machine owns is never deleted: look at that machine with the seed kubeconfig |
-| `provider_conflict` | 10 | A provider with the same name exists that is not this installation's, two rows carry its marker, or the provider validation refused the row | Correct or rename that provider under Cloud providers, **Retry** |
+| `provider_conflict` | 10 | A provider with the same name exists that is not this installation's, two rows carry its marker, or the provider validation refused the row (an object-store row's live connection check is not a conflict: the run waits for it, and the stage's time limit ends it as `register_timeout`) | Correct or rename that provider under Cloud providers, **Retry** |
 | `bom_unsupported` | start, plan | The installed BOM is not one this release carries: its own, or that of an earlier release from 0.8.0 on. A platform installed by a build of `main` (`dev-<sha>`) gets this after an upgrade | A platform moves only between BOMs a release carries ([Upgrade between BOMs](#upgrade-between-boms)). Go back to the ProxCloud release that installed the platform. Or, if no tenant cluster or database must be kept: delete them all (Remove refuses with `tenants_exist` otherwise), remove managed services, which deletes the platform cluster, and install again |
 | `upgrade_refused` | start | An apply names this release's BOM as its target (`targetBom`) and the two BOMs differ in something this release does not move, or the target is a `-dev` BOM. `409`, no run is made; `details.reasons` has one line per entry, the same lines as the plan | Nothing is wrong with the platform: it stays on its BOM, and **Apply this release** keeps working. The move needs a later release ([Upgrade between BOMs](#upgrade-between-boms)) |
 | `node_image_missing` | start, plan, 1 | The platform part of an upgrade that replaces machines, before its roll has begun: a node the cluster uses holds no template of the target BOM's node image (no finished import of this provider, node and digest whose template is still in `pc-templates`), or that could not be read. Nothing was changed | Run **Seed and node image** in step 4: it imports the image on every node. Then read the plan again |

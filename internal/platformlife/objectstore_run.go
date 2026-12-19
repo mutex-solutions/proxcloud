@@ -496,9 +496,14 @@ func (x *acq) registerObjectStore(ctx context.Context, wl *kamajik8s.Client, ids
 		ids.ObjectStorage = p.ObjectStorage
 	}
 	id, err := x.r.Register(ctx, body)
-	if errors.Is(err, ErrProviderConflict) {
+	switch {
+	case errors.Is(err, ErrObjectStoreUnavailable):
+		// The portal's connection check of the row failed: the gateway, its TLS or its admin port does not answer
+		// yet, or the admin keys were refused. The next look retries.
+		return "", waiting(CodeComponentUnhealthy, "The object store provider could not be checked yet: %s", clip(err.Error()))
+	case errors.Is(err, ErrProviderConflict):
 		return "", permanent(CodeProviderConflict, "%s", clip(err.Error()))
-	} else if err != nil {
+	case err != nil:
 		return "", err
 	}
 	ids.ObjectStorage = id
@@ -535,6 +540,9 @@ func (x *acq) storeClaimsStep(ctx context.Context, wl *kamajik8s.Client) error {
 	}
 	inv, err := wl.ReadVolumeInventory(ctx, [2]string{route.Tenant, route.Internal})
 	if err != nil {
+		if kamajik8s.NotFound(err) { // proxmox-csi has not created the std StorageClass yet
+			return waiting(CodeComponentUnhealthy, "The workload's std StorageClass does not exist yet: object storage waits for proxmox-csi.")
+		}
 		return classify(CodeWorkloadUnreachable, err)
 	}
 	if !storeClass(inv, x.in.Spec.Storage.Boot) {
@@ -654,11 +662,19 @@ func (x *acq) storeFence(ctx context.Context, wl *kamajik8s.Client) error {
 	if err != nil {
 		return permanent(CodeComponentUnhealthy, "%s", err.Error())
 	}
+	for _, ns := range []string{route.Tenant, route.Internal} {
+		if err := wl.EnsureNamespace(ctx, ns, map[string]string{"app.kubernetes.io/managed-by": ManagedBy}, nil); err != nil {
+			return classify(CodeWorkloadUnreachable, err)
+		}
+	}
 	for _, np := range []map[string]any{
 		StoreFencePolicy(route.Tenant, objectStoreTenant, route.Namespace, sources),
 		StoreFencePolicy(route.Internal, objectStoreInternal, route.Namespace, sources),
 	} {
 		if err := wl.ApplyCR(ctx, "cilium.io", "v2", "ciliumnetworkpolicies", np); err != nil {
+			if kamajik8s.NotFound(err) { // Cilium's CRD has not landed yet
+				return waiting(CodeComponentUnhealthy, "The CiliumNetworkPolicy CRD does not exist yet: the store ingress fence waits for Cilium.")
+			}
 			return classify(CodeWorkloadUnreachable, err)
 		}
 	}

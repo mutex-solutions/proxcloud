@@ -1516,18 +1516,43 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 			return err
 		}
 	}
+	// The stores' prerequisites, each once its provider has synced: the fence needs Cilium's CRD, the claims need
+	// proxmox-csi's std StorageClass, and the root Secrets the charts read must be there before the store wave. The
+	// callback of waves runs after a wave's Applications are Synced and Healthy.
+	csiWave, ciliumWave, storeWave := -1, -1, -1
 	if x.in.Spec.ObjectStore.enabled() {
-		if err := x.storeClaimsStep(ctx, wl); err != nil {
-			return err
+		for _, a := range apps {
+			switch a.c.Name {
+			case "proxmox-csi":
+				csiWave = a.c.Wave
+			case "cilium":
+				ciliumWave = a.c.Wave
+			case objectStoreTenant, objectStoreInternal, servicesGateway:
+				if storeWave < 0 || a.c.Wave < storeWave {
+					storeWave = a.c.Wave
+				}
+			}
 		}
-		if err := x.storeSecrets(ctx, wl); err != nil {
-			return err
-		}
-		if err := x.storeFence(ctx, wl); err != nil {
-			return err
+		if csiWave < 0 || ciliumWave < 0 || csiWave >= storeWave || ciliumWave >= storeWave {
+			return permanent(CodeComponentUnhealthy, "The BOM cannot install object storage: cilium (wave %d) and proxmox-csi (wave %d) must be in waves before the store Applications (wave %d).", ciliumWave, csiWave, storeWave)
 		}
 	}
 	err = x.waves(ctx, seed, wl, apps, waveStall, func(wave int) error {
+		if x.in.Spec.ObjectStore.enabled() {
+			if wave == ciliumWave {
+				if err := x.storeFence(ctx, wl); err != nil {
+					return err
+				}
+			}
+			if wave == csiWave {
+				if err := x.storeClaimsStep(ctx, wl); err != nil {
+					return err
+				}
+				if err := x.storeSecrets(ctx, wl); err != nil {
+					return err
+				}
+			}
+		}
 		if wave == first {
 			if err := x.nodes(ctx, seed, wl); err != nil {
 				return err
@@ -2041,6 +2066,11 @@ func (x *acq) done(ctx context.Context) error {
 
 // ErrProviderConflict is what a registration answers when a provider row that is not this installation's is in the way.
 var ErrProviderConflict = errors.New(CodeProviderConflict)
+
+// ErrObjectStoreUnavailable is what PlatformRegister answers when creating an object-store provider row was refused
+// because the provider's live connection check failed (the gateway, its TLS or admin port not answering yet, or the
+// admin key refused): the next look retries, unlike a row conflict.
+var ErrObjectStoreUnavailable = errors.New("object store connection check failed")
 
 // ProviderMarker is the config key that makes a provider row an installation's.
 const ProviderMarker = "platformInstallationId"

@@ -1204,6 +1204,12 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 		f.writes = append(f.writes, r.Method+" "+path)
 	}
 	switch {
+	case strings.HasPrefix(path, "/apis/cilium.io/") && f.objs["/apis/apiextensions.k8s.io/v1/customresourcedefinitions/ciliumnetworkpolicies.cilium.io"] == nil &&
+		r.Method != http.MethodGet:
+		// As the API server: a write to a CiliumNetworkPolicy whose CRD is not installed (the Cilium chart installs
+		// it) is refused with 404. A DELETE already answers not-found there and stays as it is.
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"the server could not find the requested resource"}`)
 	case r.Method == http.MethodPost && strings.HasSuffix(path, "/persistentvolumeclaims"):
 		// CreateStoreClaim: a strict 201 with the pending claim the request asked for.
 		ns := strings.Split(strings.TrimPrefix(path, "/api/v1/namespaces/"), "/")[0]

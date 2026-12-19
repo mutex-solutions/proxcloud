@@ -3,6 +3,7 @@ package platformlife
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -665,12 +666,23 @@ func TestStoreRunStages(t *testing.T) {
 		r.ID, in.LastRunID = "pr-0123456789abcdef", "pr-0123456789abcdef"
 	})
 	p.upTo(stageWorkloadPlatform)
-	// Namespaces and inventory the run reads: the std StorageClass and the two empty lists.
-	p.wl.put("/apis/storage.k8s.io/v1/storageclasses/std", map[string]any{
-		"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
-		"metadata":    map[string]any{"name": "std", "uid": "33333333-3333-4333-8333-333333333333", "resourceVersion": "rv-1"},
-		"provisioner": csiDriver, "volumeBindingMode": "WaitForFirstConsumer", "reclaimPolicy": "Delete", "allowVolumeExpansion": true,
-		"parameters": map[string]any{"storage": "local-lvm", "csi.storage.k8s.io/fstype": "ext4"}})
+	// A fresh cluster: only the chart Cilium installs provides the CiliumNetworkPolicy CRD, and only proxmox-csi's
+	// the std StorageClass. ArgoCD renders each when its Application is applied, so the fence and the claims can
+	// exist only after the Cilium and proxmox-csi waves: the old ordering (before the waves) fails here.
+	p.seed.argo = func(app map[string]any) map[string]map[string]any {
+		switch str(app, "spec", "source", "chart") {
+		case "cilium":
+			p.wl.put("/apis/apiextensions.k8s.io/v1/customresourcedefinitions/ciliumnetworkpolicies.cilium.io", map[string]any{
+				"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition", "metadata": map[string]any{"name": "ciliumnetworkpolicies.cilium.io"}})
+		case "proxmox-csi-plugin":
+			p.wl.put("/apis/storage.k8s.io/v1/storageclasses/std", map[string]any{
+				"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
+				"metadata":    map[string]any{"name": "std", "uid": "33333333-3333-4333-8333-333333333333", "resourceVersion": "rv-1"},
+				"provisioner": csiDriver, "volumeBindingMode": "WaitForFirstConsumer", "reclaimPolicy": "Delete", "allowVolumeExpansion": true,
+				"parameters": map[string]any{"storage": "local-lvm", "csi.storage.k8s.io/fstype": "ext4"}})
+		}
+		return nil
+	}
 	for _, path := range []string{
 		"/api/v1/namespaces/store-green/persistentvolumeclaims",
 		"/api/v1/namespaces/store-blue/persistentvolumeclaims",
@@ -683,7 +695,7 @@ func TestStoreRunStages(t *testing.T) {
 		p.wl.put(path, map[string]any{"apiVersion": "v1", "kind": kind, "metadata": map[string]any{"resourceVersion": "rv-1"}, "items": []any{}})
 	}
 	end := ""
-	for range 15 {
+	for range 30 {
 		end = p.once()
 		if !strings.HasPrefix(end, "defer:") {
 			break
@@ -799,5 +811,31 @@ func TestStoreGatewayAddressChecks(t *testing.T) {
 	}
 	if err := storeRunInstallation(t).Validate(); err != nil {
 		t.Fatalf("fixture must be valid: %v", err)
+	}
+}
+
+// A missing Cilium CRD or std StorageClass is a wait, not a permanent failure: a fresh cluster answers 404 until the
+// provider's wave has synced.
+func TestStorePrerequisite404Waits(t *testing.T) {
+	overrideCurrent(t, Embedded{SHA256: "store-bom", BOM: storeRunFixture(t)})
+	p := newPlatform(t, RunApply)
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) {
+		in.Spec.ObjectStore = storeRunInstallation(t).Spec.ObjectStore
+	})
+	run, in, sec := p.state.snapshot()
+	x := &acq{r: p.r, run: run, in: in, sec: sec, bom: storeRunFixture(t)}
+	seed, _ := x.seed()
+	wl, err := x.workload(t.Context(), seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var se *stageErr
+	// No std StorageClass on the fake: the claims wait for proxmox-csi.
+	if err := x.storeClaimsStep(t.Context(), wl); !errors.As(err, &se) || se.kind != kindWait {
+		t.Fatalf("claims without a StorageClass: %v", err)
+	}
+	// No Cilium CRD: the fence waits for Cilium.
+	if err := x.storeFence(t.Context(), wl); !errors.As(err, &se) || se.kind != kindWait {
+		t.Fatalf("fence without the CRD: %v", err)
 	}
 }

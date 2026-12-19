@@ -87,8 +87,9 @@ type Runner struct {
 	// Tests replace it to avoid an outbound connection.
 	EnsureBucket func(ctx context.Context, cfg client.ObjectStoreConfig, bucket, user, secret string, policy map[string]any) error
 	// Register creates or adopts one provider row of the installation from a stage 10 body and answers its id
-	// (ErrProviderConflict when a row that is not the installation's is in the way). Disable sets the installation's
-	// provider rows DISABLED (Remove). The admin handler implements both.
+	// (ErrProviderConflict when a row that is not the installation's is in the way; ErrObjectStoreUnavailable when an
+	// object-store row was refused by its live connection check). Disable sets the installation's provider rows
+	// DISABLED (Remove). The admin handler implements both.
 	Register func(ctx context.Context, body map[string]any) (string, error)
 	Disable  func(ctx context.Context, installationID string) error
 	// SandboxSite writes on the installation's Proxmox provider what makes its sync fence the sandbox machines
