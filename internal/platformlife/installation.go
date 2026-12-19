@@ -273,6 +273,8 @@ type ProviderIDs struct {
 	// Sandbox is the sandbox provider a run registered for spec.sandbox. It stays after sandboxes were switched off:
 	// the row is disabled by then and is adopted again when they come back.
 	Sandbox string `json:"sandbox,omitempty"`
+	// ObjectStorage is the rustfs provider a run registered for spec.objectStore (objectstore_run.go).
+	ObjectStorage string `json:"objectStorage,omitempty"`
 }
 
 // Phases, modes and the fixed names of M1.

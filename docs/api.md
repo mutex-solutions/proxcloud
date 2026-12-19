@@ -1430,7 +1430,10 @@ are several, `errors.details.problems`.
   on; `ok` while it runs), `spec`, `network`, `bridge`, `isolation`, `tenant-network`, `tenant-path`, `csi-vmid`, `sandbox` (present while `spec.sandbox` asks for sandboxes: whether the portal token can make pool `proxcloud-sbx` and open it for the sandbox machines, and whether the pool is free; a warning when the ACL row of a built shared group is gone), `functions-portal` (present while `spec.sandbox.functions` is enabled: `fail` while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as sandbox-proxy would verify it, as on a compose portal in TLS mode `internal` that still serves Traefik's default certificate; `warn` when the API got no certificate from there; the route opens that one TLS connection), `credentials`, `machines`, `nodes`, `certificates`, `capacity`,
   `privileges:capi`, `privileges:csi`, `privileges:kubemint`, `mint-scope`, `pool-fence`,
   `token-scope`, `iso-store-visibility`, `boot-iso-grant`, `boot-iso`, `placement`, `boot-store`,
-  `pve-api-rule`, `seed-backup`, `argocd-access` and `images`. `argocd-access` is present while the spec has
+  `pve-api-rule`, `seed-backup`, `argocd-access`, `images`, and while `spec.objectStore` is enabled with the platform
+  cluster readable: `object-store-copy` (always a `warn`: no copy outside the host), `object-store-ready` (both RustFS
+  stores have a Ready pod), `object-store-admin` (the internal store's root Secret and bootstrap Job), and
+  `object-store-space` (the pair fits each system node's boot store with headroom; `fail` when not). `argocd-access` is present while the spec has
   `access.argocd`: `fail` on an address or sources the spec check refuses, `warn` when a source range contains the
   address of a Proxmox node (where tenant traffic leaves under that address, tenants then reach the ArgoCD login
   page), the nodes' networks could not be read or a stored source has host bits (a save refuses a new one: Kubernetes

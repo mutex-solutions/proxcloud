@@ -48,10 +48,37 @@ func isStoreComponent(name string) bool {
 	return name == "objectstore" || name == "objectstore-internal"
 }
 
+// storeComponentsInBOM reports that this build's BOM declares the object store components (FeatureObjectStore). Until
+// a release carries them (BOM1), an enabled store block has nothing to install and stays blocked.
+func storeComponentsInBOM() bool {
+	b, err := Current()
+	if err != nil || b.BOM == nil {
+		return false
+	}
+	for _, c := range b.BOM.Components {
+		if c.Feature == FeatureObjectStore {
+			return true
+		}
+	}
+	return false
+}
+
+// storeJournalComplete reports that both receipts of a claim journal were confirmed: each sent and carrying its UID
+// and resourceVersion. A partial journal (a send without a recorded reply) blocks later lifecycle operations.
+func storeJournalComplete(j *StoreClaimJournal) bool {
+	return j != nil && j.Tenant.Sent && j.Internal.Sent && j.Tenant.UID != "" && j.Internal.UID != "" &&
+		j.Tenant.ResourceVersion != "" && j.Internal.ResourceVersion != ""
+}
+
 // ObjectStoreBlocked is independent of Installed: a partial first apply can
 // leave just a create intent and no volume, component or installed BOM.
+// With the store's BOM components shipped, an enabled pair is provisioned by a run (objectstore_run.go); a partial
+// claim journal still blocks, and records without the enabled pair keep their refusals.
 func (in *Installation) ObjectStoreBlocked() bool {
-	return in.Status.StoreClaims != nil || in.Spec.ObjectStore.enabled() ||
+	if in.Spec.ObjectStore.enabled() {
+		return !storeComponentsInBOM() || (in.Status.StoreClaims != nil && !storeJournalComplete(in.Status.StoreClaims))
+	}
+	return in.Status.StoreClaims != nil ||
 		slices.ContainsFunc(in.Status.Components, func(c ComponentStatus) bool { return isStoreComponent(c.Name) }) ||
 		slices.ContainsFunc(in.Status.Volumes, func(v Volume) bool { return isStoreComponent(v.Component) })
 }
@@ -153,6 +180,9 @@ func (s *Spec) PreserveObjectStore(stored *Spec, approveDelete bool) error {
 		s.ObjectStore = old.clone()
 	case old == nil && !request.Enabled:
 		s.ObjectStore = &ObjectStoreSpec{}
+	case old == nil && request.Enabled && storeComponentsInBOM():
+		// A release whose BOM declares the store components may turn an absent block on: the run provisions it.
+		s.ObjectStore = request.clone()
 	case old == nil || old.Enabled != request.Enabled:
 		if old.enabled() && !request.Enabled && approveDelete && *request == (ObjectStoreSpec{}) {
 			s.ObjectStore = &ObjectStoreSpec{}

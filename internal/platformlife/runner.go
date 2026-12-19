@@ -673,6 +673,13 @@ func (x *acq) secrets() []string {
 	if sec.FunctionWake != nil {
 		add(sec.FunctionWake.Token)
 	}
+	if sec.StoreRoots != nil {
+		for _, k := range []*S3Key{sec.StoreRoots.Tenant, sec.StoreRoots.Internal, sec.StoreRoots.Backup} {
+			if k != nil {
+				add(k.SecretKey)
+			}
+		}
+	}
 	for _, t := range []*TokenCredential{sec.CAPI, sec.CSI, sec.Sandbox} {
 		if t != nil {
 			add(t.Secret)

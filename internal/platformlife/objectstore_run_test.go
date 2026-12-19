@@ -1,0 +1,640 @@
+package platformlife
+
+import (
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+)
+
+// storeRunFixture is a BOM with the store components and the gateway, with the values a release's BOM1 gives them:
+// digest-pinned RustFS image tags and the gateway declaration.
+func storeRunFixture(t *testing.T) *BOM {
+	t.Helper()
+	b := withStoreGateway(t, embedded(t))
+	img := "rustfs/rustfs:1.0.7@sha256:" + strings.Repeat("5", 64)
+	for _, name := range []string{objectStoreTenant, objectStoreInternal} {
+		comp(t, b, ClusterWorkload, name).Values = map[string]any{"image": map[string]any{"rustfs": map[string]any{"tag": img}}}
+	}
+	return b
+}
+
+func storeRunInstallation(t *testing.T) *Installation {
+	t.Helper()
+	in := validInstallation(t)
+	in.ID = inID
+	in.Spec.ObjectStore = &ObjectStoreSpec{
+		Enabled: true, TenantSizeGiB: 100, InternalCapacityGiB: 50, StorageProfile: "std",
+		Host: "s3.example.invalid", GatewayIP: "10.200.200.205", TLSSecretRef: "edge.tls", PathStyle: true,
+	}
+	return in
+}
+
+func TestStoreRootsGeneratedAndSealed(t *testing.T) {
+	roots, err := storeRoots(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, k := range map[string]*S3Key{"tenant": roots.Tenant, "internal": roots.Internal, "backup": roots.Backup} {
+		if len(k.AccessKey) != 20 || len(k.SecretKey) != 64 {
+			t.Errorf("%s: access %d chars, secret %d chars", name, len(k.AccessKey), len(k.SecretKey))
+		}
+	}
+	if roots.Tenant.AccessKey == roots.Internal.AccessKey || roots.Tenant.SecretKey == roots.Internal.SecretKey || roots.Backup.SecretKey == roots.Tenant.SecretKey {
+		t.Fatal("distinct stores got the same credential")
+	}
+	if strings.HasPrefix(roots.Backup.AccessKey, "pcroot") || !strings.HasPrefix(roots.Backup.AccessKey, InternalBucketUser) {
+		t.Fatalf("backup user access key %q", roots.Backup.AccessKey)
+	}
+	// Existing values are kept: a second call generates only what is missing.
+	partial := &StoreRoots{Tenant: roots.Tenant, Internal: roots.Internal}
+	next, err := storeRoots(partial)
+	if err != nil || next.Tenant != roots.Tenant || next.Internal != roots.Internal || next.Backup == nil {
+		t.Fatalf("missing backup user: %v %+v", err, next)
+	}
+	// The store seals every secret key and leaves access keys and nil sets alone.
+	var s Store
+	sealed := s.seal(Secrets{ID: "pi-1", StoreRoots: roots}, func(v string) string { return "E:" + v })
+	if sealed.StoreRoots.Tenant.SecretKey != "E:"+roots.Tenant.SecretKey || sealed.StoreRoots.Tenant.AccessKey != roots.Tenant.AccessKey ||
+		sealed.StoreRoots.Backup.SecretKey != "E:"+roots.Backup.SecretKey || roots.Tenant.SecretKey == "E:"+roots.Tenant.SecretKey {
+		t.Fatal("roots sealing changed the wrong field or the input")
+	}
+	if none := s.seal(Secrets{ID: "pi-1"}, func(v string) string { return "E:" + v }); none.StoreRoots != nil {
+		t.Fatal("sealing created roots")
+	}
+	if !sameStoreRoots(roots, &StoreRoots{Tenant: roots.Tenant, Internal: roots.Internal, Backup: roots.Backup}) || sameStoreRoots(nil, roots) || sameStoreRoots(roots, &StoreRoots{Tenant: roots.Internal}) {
+		t.Fatal("sameStoreRoots compared by value wrongly")
+	}
+}
+
+func TestStoreRootSecretName(t *testing.T) {
+	if StoreRootSecretName(objectStoreTenant) != "objectstore-root" || StoreRootSecretName(objectStoreInternal) != "objectstore-internal-root" {
+		t.Fatal("root secret names differ from the gateway validation's reserved names")
+	}
+	b, in := storeRunFixture(t), storeRunInstallation(t)
+	ri := renderInput()
+	ri.ObjectStore = in.Spec.ObjectStore
+	roots, _ := storeRoots(nil)
+	s := storeRootSecret(b, ri, "store-green", objectStoreTenant, roots.Tenant)
+	if str(s, "metadata", "name") != "objectstore-root" || str(s, "metadata", "namespace") != "store-green" || s["kind"] != "Secret" ||
+		str(s, "stringData", storeAccessKeyKey) != roots.Tenant.AccessKey || str(s, "stringData", storeSecretKeyKey) != roots.Tenant.SecretKey ||
+		str(s, "metadata", "labels", "proxcloud.io/component") != objectStoreTenant {
+		t.Fatalf("root secret %v", s)
+	}
+}
+
+func TestStoreImageTag(t *testing.T) {
+	base := withObjectStores(t, plain(t))
+	c := *comp(t, base, ClusterWorkload, objectStoreTenant)
+	if _, err := storeImageTag(c); err != errStoreImagePin {
+		t.Fatalf("no values accepted: %v", err)
+	}
+	for _, bad := range []any{map[string]any{"image": "rustfs/rustfs:1.0.7"}, map[string]any{"image": map[string]any{"rustfs": map[string]any{"tag": "1.0.7"}}},
+		map[string]any{"image": map[string]any{"rustfs": map[string]any{"tag": "1.0.7@sha256:abc"}}}} {
+		c.Values = bad.(map[string]any)
+		if _, err := storeImageTag(c); err != errStoreImagePin {
+			t.Errorf("accepted %v: %v", bad, err)
+		}
+	}
+	good := "rustfs/rustfs:1.0.7@sha256:" + strings.Repeat("a", 64)
+	c.Values = map[string]any{"image": map[string]any{"rustfs": map[string]any{"tag": good}}}
+	if got, err := storeImageTag(c); err != nil || got != good {
+		t.Fatalf("pinned image: %q %v", got, err)
+	}
+}
+
+func TestStoreChartValues(t *testing.T) {
+	b, in := storeRunFixture(t), storeRunInstallation(t)
+	ri := renderInput()
+	ri.ObjectStore = in.Spec.ObjectStore
+	v, err := storeChartValues(b, ri, *comp(t, b, ClusterWorkload, objectStoreTenant))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v["fullnameOverride"] != objectStoreTenant || v["replicaCount"] != 1 {
+		t.Fatalf("name/replicas: %v %v", v["fullnameOverride"], v["replicaCount"])
+	}
+	mode := v["mode"].(map[string]any)
+	if !reflect.DeepEqual(mode, map[string]any{"standalone": map[string]any{"enabled": true}, "distributed": map[string]any{"enabled": false}}) {
+		t.Fatalf("mode %v", mode)
+	}
+	if v["existingClaim"].(map[string]any)["dataClaim"] != "objectstore-data" || v["secret"].(map[string]any)["existingSecret"] != "objectstore-root" {
+		t.Fatalf("claim/secret %v %v", v["existingClaim"], v["secret"])
+	}
+	if v["serviceAccount"].(map[string]any)["automount"] != false || v["ingress"].(map[string]any)["enabled"] != false {
+		t.Fatalf("serviceAccount/ingress %v %v", v["serviceAccount"], v["ingress"])
+	}
+	if v["nodeSelector"].(map[string]any)[GroupLabel] != GroupSystem || len(v["tolerations"].([]any)) != 0 {
+		t.Fatalf("placement %v %v", v["nodeSelector"], v["tolerations"])
+	}
+	cfg := v["config"].(map[string]any)["rustfs"].(map[string]any)
+	if cfg["obs_log_directory"] != "" || cfg["console_enable"] != "false" || cfg["environment"] != "production" {
+		t.Fatalf("config %v", cfg)
+	}
+	env := map[string]string{}
+	for _, raw := range v["extraEnv"].([]any) {
+		m := raw.(map[string]any)
+		env[m["name"].(string)] = m["value"].(string)
+	}
+	for _, k := range []string{"RUSTFS_FTP_ENABLE", "RUSTFS_FTPS_ENABLE", "RUSTFS_SFTP_ENABLE", "RUSTFS_WEBDAV_ENABLE"} {
+		if env[k] != "false" {
+			t.Errorf("%s = %q", k, env[k])
+		}
+	}
+	if !componentsPinned(v) {
+		t.Fatal("image tag lost the digest")
+	}
+	// Internal store: its own name, claim and root Secret.
+	v2, err := storeChartValues(b, ri, *comp(t, b, ClusterWorkload, objectStoreInternal))
+	if err != nil || v2["fullnameOverride"] != objectStoreInternal || v2["existingClaim"].(map[string]any)["dataClaim"] != "objectstore-internal-data" ||
+		v2["secret"].(map[string]any)["existingSecret"] != "objectstore-internal-root" {
+		t.Fatalf("internal values %v %v", v2, err)
+	}
+}
+
+func componentsPinned(v map[string]any) bool {
+	tag := v["image"].(map[string]any)["rustfs"].(map[string]any)["tag"].(string)
+	_, d, ok := strings.Cut(tag, "@")
+	return ok && sha256Digest.MatchString(d)
+}
+
+func TestGatewayChartValues(t *testing.T) {
+	b, in := storeRunFixture(t), storeRunInstallation(t)
+	ri := renderInput()
+	ri.ObjectStore = in.Spec.ObjectStore
+	v, err := gatewayChartValues(b, *comp(t, b, ClusterWorkload, servicesGateway), ri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v["enabled"] != true || v["image"] != servicesGatewayDefaultImage || v["address"] != "10.200.200.205" || v["tlsSecretName"] != "edge.tls" ||
+		!reflect.DeepEqual(v["s3"], map[string]any{"hostname": "s3.example.invalid", "tenantNamespace": "store-green", "internalNamespace": "store-blue"}) {
+		t.Fatalf("gateway values %v", v)
+	}
+	for name, edit := range map[string]func(*ObjectStoreSpec){
+		"virtual host":   func(s *ObjectStoreSpec) { s.PathStyle = false },
+		"other host":     func(s *ObjectStoreSpec) { s.Host = "other.invalid" },
+		"empty tls":      func(s *ObjectStoreSpec) { s.TLSSecretRef = "" },
+		"tenant root":    func(s *ObjectStoreSpec) { s.TLSSecretRef = "objectstore-root" },
+		"internal root":  func(s *ObjectStoreSpec) { s.TLSSecretRef = "objectstore-internal-root" },
+		"tls path":       func(s *ObjectStoreSpec) { s.TLSSecretRef = "a/b" },
+		"disabled":       func(s *ObjectStoreSpec) { s.Enabled = false },
+		"not path-style": func(s *ObjectStoreSpec) { s.PathStyle = false },
+	} {
+		s := *in.Spec.ObjectStore
+		edit(&s)
+		ri2 := ri
+		ri2.ObjectStore = &s
+		if _, err := gatewayChartValues(b, *comp(t, b, ClusterWorkload, servicesGateway), ri2); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if _, err := gatewayChartValues(withObjectStores(t, plain(t)), servicesGatewayComponent(), ri); err == nil || !strings.Contains(err.Error(), "gateway") {
+		t.Fatalf("a BOM without the gateway: %v", err)
+	}
+}
+
+func servicesGatewayComponent() Component {
+	return Component{Name: servicesGateway, Cluster: ClusterWorkload, Namespace: "platform-edge",
+		Chart: Chart{Repo: ownRepo + "charts", Name: servicesGatewayChart, Version: "0.1.0", Digest: "sha256:" + strings.Repeat("1", 64)}}
+}
+
+func TestStoreComponentsRenderOnlyWithEnabledStore(t *testing.T) {
+	b, in := storeRunFixture(t), storeRunInstallation(t)
+	// Off: Applications refuse the store and gateway components.
+	ri := renderInput()
+	if _, err := Applications(b.For(Spec{}), ri); err != nil {
+		t.Fatalf("applications without the feature selected: %v", err)
+	}
+	// On: the components render with store values and the enabled gateway.
+	ri.ObjectStore = in.Spec.ObjectStore
+	apps, err := Applications(b.For(in.Spec), ri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]map[string]any{}
+	for _, a := range apps {
+		got[str(a, "metadata", "name")] = a
+	}
+	for _, name := range []string{ClusterName + "-objectstore", ClusterName + "-objectstore-internal", ClusterName + "-services-gateway"} {
+		if got[name] == nil {
+			t.Errorf("no application %s", name)
+		}
+	}
+	if dig(got[ClusterName+"-objectstore"], "spec", "source", "helm", "valuesObject", "secret", "existingSecret") != "objectstore-root" ||
+		dig(got[ClusterName+"-services-gateway"], "spec", "source", "helm", "valuesObject", "enabled") != true {
+		t.Errorf("rendered values: %v", got)
+	}
+}
+
+func TestStoreClaimPlan(t *testing.T) {
+	b, in := storeRunFixture(t), storeRunInstallation(t)
+	in.LastRunID = "pr-0123456789abcdef"
+	route, err := b.storeGateway()
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := "44444444-4444-4444-8444-444444444444"
+	tenant, internal, j, err := storeClaimPlan(in, route, op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tenant != (kamajik8s.StoreClaimRequest{Namespace: "store-green", Component: objectStoreTenant, InstallationID: in.ID, Operation: op, SizeGiB: 100}) ||
+		internal != (kamajik8s.StoreClaimRequest{Namespace: "store-blue", Component: objectStoreInternal, InstallationID: in.ID, Operation: op, SizeGiB: 50}) {
+		t.Fatalf("requests %+v %+v", tenant, internal)
+	}
+	if j.InstallationID != in.ID || j.RunID != in.LastRunID || j.Operation != op || j.Storage != in.Spec.Storage.Boot ||
+		j.Tenant != (StoreClaimReceipt{Namespace: "store-green", SizeGiB: 100}) || j.Internal != (StoreClaimReceipt{Namespace: "store-blue", SizeGiB: 50}) ||
+		j.Tenant.Sent || j.Internal.Sent {
+		t.Fatalf("journal %+v", j)
+	}
+	if _, _, _, err := storeClaimPlan(in, route, "not-a-uuid"); err == nil {
+		t.Fatal("non-UUID operation accepted")
+	}
+	for name, edit := range map[string]func(*Installation){
+		"no capacity":   func(i *Installation) { i.Spec.ObjectStore.InternalCapacityGiB = 0 },
+		"other profile": func(i *Installation) { i.Spec.ObjectStore.StorageProfile = "other" },
+		"bad id":        func(i *Installation) { i.ID = "pi-zz" },
+		"disabled":      func(i *Installation) { i.Spec.ObjectStore.Enabled = false },
+	} {
+		bad := *in
+		sp := *in.Spec.ObjectStore
+		bad.Spec.ObjectStore = &sp
+		edit(&bad)
+		if _, _, _, err := storeClaimPlan(&bad, route, op); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestStoreClassMatch(t *testing.T) {
+	f := newPendingFixture(t)
+	if !storeClass(f.inv, f.in.Spec.Storage.Boot) {
+		t.Fatal("the fixture's std class does not match")
+	}
+	for name, edit := range map[string]func(*kamajik8s.VolumeInventory){
+		"no class":  func(v *kamajik8s.VolumeInventory) { v.Class = nil },
+		"other sub": func(v *kamajik8s.VolumeInventory) { v.Class["parameters"].(map[string]any)["storage"] = "other" },
+		"not ext4": func(v *kamajik8s.VolumeInventory) {
+			v.Class["parameters"].(map[string]any)["csi.storage.k8s.io/fstype"] = "xfs"
+		},
+	} {
+		inv := *f.inv
+		edit(&inv)
+		if storeClass(&inv, f.in.Spec.Storage.Boot) {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	if storeClass(nil, f.in.Spec.Storage.Boot) {
+		t.Fatal("nil inventory matched")
+	}
+}
+
+func TestInternalBucketPolicy(t *testing.T) {
+	doc := internalBucketPolicy()
+	stmt := doc["Statement"].([]any)
+	if len(stmt) != 2 {
+		t.Fatalf("statements %v", stmt)
+	}
+	allow := stmt[1].(map[string]any)
+	res := allow["Resource"].([]any)
+	if len(res) != 2 || res[0] != "arn:aws:s3:::"+InternalBucket || res[1] != "arn:aws:s3:::"+InternalBucket+"/*" {
+		t.Fatalf("policy resources %v", res)
+	}
+	if _, err := json.Marshal(doc); err != nil {
+		t.Fatal(err)
+	}
+	if InternalBucketUser == "root" || InternalBucketUser == "" {
+		t.Fatal("the backup user must be a limited user, not root")
+	}
+}
+
+func TestStoreBootstrapJob(t *testing.T) {
+	b := storeRunFixture(t)
+	job := StoreBootstrapJob(b, renderInput(), "store-blue")
+	if str(job, "metadata", "name") != "objectstore-bootstrap" || str(job, "metadata", "namespace") != "store-blue" ||
+		str(job, "spec", "template", "spec", "restartPolicy") != "OnFailure" {
+		t.Fatalf("job %v", job)
+	}
+	container := job["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	if container["image"] != b.Images.Clusterctl {
+		t.Fatalf("image %v", container["image"])
+	}
+	env := map[string]any{}
+	for _, raw := range container["env"].([]any) {
+		m := raw.(map[string]any)
+		env[m["name"].(string)] = dig(m, "valueFrom", "secretKeyRef")
+	}
+	// Credentials come from Secrets by reference, never as literal values.
+	for _, k := range []string{"ROOT_ACCESS", "ROOT_SECRET", "BACKUP_SECRET"} {
+		if env[k] == nil || dig(env[k].(map[string]any), "name") == "" {
+			t.Errorf("%s not a secret reference: %v", k, env[k])
+		}
+	}
+	script := container["command"].([]any)[2].(string)
+	for _, want := range []string{InternalBucket, InternalBucketUser, "/rustfs/admin/v3/add-user", "set-user-or-group-policy", "add-canned-policy", "/etc/bootstrap/policy.json"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("bootstrap script lacks %q:\n%s", want, script)
+		}
+	}
+	if strings.Contains(script, "$ROOT_SECRET\"'\"") {
+		t.Fatal("script risks quoting the root secret into a URL")
+	}
+}
+
+func TestStoreFencePolicy(t *testing.T) {
+	internal := StoreFencePolicy("store-blue", objectStoreInternal, "platform-edge", []string{"cnpg-system", "pc-db-p1"})
+	if str(internal, "metadata", "name") != "proxcloud-objectstore-egress" || str(internal, "metadata", "namespace") != "store-blue" ||
+		internal["kind"] != "CiliumNetworkPolicy" {
+		t.Fatalf("policy %v", internal)
+	}
+	egress := internal["spec"].(map[string]any)["egress"].([]any)
+	var storeRule map[string]any
+	for _, raw := range egress {
+		if eps, ok := raw.(map[string]any)["toEndpoints"]; ok {
+			for _, ep := range eps.([]any) {
+				if labels, ok := ep.(map[string]any)["matchLabels"].(map[string]any); ok && labels["k8s:io.kubernetes.pod.namespace"] == "pc-db-p1" {
+					storeRule = raw.(map[string]any)
+				}
+			}
+		}
+	}
+	if storeRule == nil {
+		t.Fatalf("no store rule to the named consumer: %v", egress)
+	}
+	port := storeRule["toPorts"].([]any)[0].(map[string]any)["ports"].([]any)[0].(map[string]any)
+	if port["port"] != "9000" || port["protocol"] != "TCP" {
+		t.Fatalf("port %v", port)
+	}
+	// The tenant store's rule names the gateway namespace.
+	tenant := StoreFencePolicy("store-green", objectStoreTenant, "platform-edge", nil)
+	found := false
+	for _, raw := range tenant["spec"].(map[string]any)["egress"].([]any) {
+		eps, _ := raw.(map[string]any)["toEndpoints"].([]any)
+		for _, ep := range eps {
+			if labels, _ := ep.(map[string]any)["matchLabels"].(map[string]any); labels["k8s:io.kubernetes.pod.namespace"] == "platform-edge" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("tenant fence does not admit the gateway")
+	}
+	// An internal fence without consumers admits only itself, DNS and the API server.
+	bare := StoreFencePolicy("store-blue", objectStoreInternal, "platform-edge", nil)
+	if len(bare["spec"].(map[string]any)["egress"].([]any)) != 3 {
+		t.Fatalf("bare internal fence: %v", bare)
+	}
+}
+
+func TestObjectStoreProviderBody(t *testing.T) {
+	b, in := storeRunFixture(t), storeRunInstallation(t)
+	ri := renderInput()
+	body := ObjectStoreProviderBody(b, ri, in.Spec.ObjectStore, "AK", "SK-secret")
+	if body["name"] != "Lab Object Storage" || body["type"] != "CLOUD" || body["status"] != "PUBLIC" {
+		t.Fatalf("body %v", body)
+	}
+	cfg := body["config"].(map[string]any)
+	if cfg["provider"] != "rustfs" || cfg["s3Endpoint"] != "https://s3.example.invalid" ||
+		cfg["adminApiUrl"] != "http://objectstore-internal.store-blue.svc.cluster.local:9000" || cfg["attachToNewProjects"] != false ||
+		cfg[ProviderMarker] != ri.ID {
+		t.Fatalf("config %v", cfg)
+	}
+	sec := body["secret"].(map[string]any)
+	if sec["adminAccessKey"] != "AK" || sec["adminSecretKey"] != "SK-secret" {
+		t.Fatalf("secret %v", sec)
+	}
+	// Adopting the body over a stored row of the same provider adopts by marker.
+	row, err := AdoptProvider([]map[string]any{{"_id": "svc-1", "name": "renamed", "config": map[string]any{"provider": "rustfs", ProviderMarker: ri.ID}}}, body)
+	if err != nil || row == nil || row["_id"] != "svc-1" {
+		t.Fatalf("adopt: %v %v", row, err)
+	}
+}
+
+func TestFreeSpaceProblem(t *testing.T) {
+	in := storeRunInstallation(t)
+	defs := []pve.StorageDef{{Storage: "local-lvm", Type: "lvmthin", Content: "images"}}
+	// 150 GiB needed, 15% headroom: 176.5 GiB total is the line (150/(1-0.15) = 176.47).
+	byNode := map[string][]pve.NodeStorage{"pve1": {{Storage: "local-lvm", Type: "lvmthin", Content: "images", Active: 1, Enabled: 1, Total: 250 << 30, Avail: 200 << 30}}}
+	if msg := freeSpaceProblem(in, defs, byNode); msg != "" {
+		t.Fatalf("fits: %s", msg)
+	}
+	byNode["pve1"][0].Avail = 160 << 30
+	if msg := freeSpaceProblem(in, defs, byNode); msg == "" {
+		t.Fatal("a node without headroom passed")
+	}
+}
+
+func TestRustfsReady(t *testing.T) {
+	pod := func(ns, status string) map[string]any {
+		return map[string]any{"metadata": map[string]any{"namespace": ns},
+			"status": map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": status}}}}
+	}
+	if !rustfsReady("store-green", []map[string]any{pod("other", "True"), pod("store-green", "True")}) {
+		t.Fatal("a Ready pod was not seen")
+	}
+	if rustfsReady("store-green", []map[string]any{pod("store-green", "False"), pod("store-blue", "True")}) {
+		t.Fatal("an unready store passed")
+	}
+}
+
+func TestStoreJournalComplete(t *testing.T) {
+	f := newPendingFixture(t)
+	j := journalFixture(t, f)
+	if !storeJournalComplete(j) {
+		t.Fatal("a complete journal was refused")
+	}
+	for name, edit := range map[string]func(*StoreClaimJournal){
+		"nil":          func(*StoreClaimJournal) {},
+		"not sent":     func(j *StoreClaimJournal) { j.Tenant.Sent = false },
+		"no uid":       func(j *StoreClaimJournal) { j.Internal.UID = "" },
+		"no resourceV": func(j *StoreClaimJournal) { j.Tenant.ResourceVersion = "" },
+	} {
+		c := *j
+		if name == "nil" {
+			if storeJournalComplete(nil) {
+				t.Error("nil journal complete")
+			}
+			continue
+		}
+		edit(&c)
+		if storeJournalComplete(&c) {
+			t.Errorf("%s: complete", name)
+		}
+	}
+}
+
+func TestStoreGateNeedsBOMComponents(t *testing.T) {
+	in := storeRunInstallation(t)
+	// The shipped BOM declares no store components: an enabled pair stays blocked.
+	if !in.ObjectStoreBlocked() || storeComponentsInBOM() {
+		t.Fatal("the shipped BOM must keep the store block while it declares no store components")
+	}
+	// With the store components in the current BOM, an enabled pair is no longer blocked; a partial journal still is.
+	storeRunFixture(t)
+	overrideCurrent(t, Embedded{SHA256: "test", BOM: storeRunFixture(t)})
+	if !storeComponentsInBOM() || in.ObjectStoreBlocked() {
+		t.Fatal("an enabled pair with the BOM's components is still blocked")
+	}
+	partial := storeRunInstallation(t)
+	partial.Status.StoreClaims = &StoreClaimJournal{Tenant: StoreClaimReceipt{Sent: true}}
+	if !partial.ObjectStoreBlocked() {
+		t.Fatal("a partial journal must block")
+	}
+	// A disabled block with records is still blocked.
+	off := storeRunInstallation(t)
+	off.Spec.ObjectStore = &ObjectStoreSpec{}
+	off.Status.Components = []ComponentStatus{{Name: objectStoreTenant}}
+	if !off.ObjectStoreBlocked() {
+		t.Fatal("records without the enabled pair must block")
+	}
+	// PreserveObjectStore: with the components shipped, an absent block may be turned on; changing a pair or turning
+	// it off still needs the deleteData approval.
+	s := Spec{ObjectStore: storeRunInstallation(t).Spec.ObjectStore.clone()}
+	if err := s.PreserveObjectStore(&Spec{}, false); err != nil {
+		t.Fatalf("enabling over an absent block: %v", err)
+	}
+	changed := *storeRunInstallation(t).Spec.ObjectStore
+	changed.TenantSizeGiB = 101
+	req := Spec{ObjectStore: &changed}
+	if err := req.PreserveObjectStore(&Spec{ObjectStore: storeRunInstallation(t).Spec.ObjectStore.clone()}, false); err != ErrObjectStorePreserved {
+		t.Fatalf("enabled pair changed: %v", err)
+	}
+}
+
+// The Check rows of an enabled store: the copy warning always; ready, admin and space from what the workload and
+// Proxmox report. A read that fails warns; a short board fails the space row.
+func TestObjectStoreChecks(t *testing.T) {
+	b := storeRunFixture(t)
+	in := storeRunInstallation(t)
+	seed := newFakeSeed(t, staticCA(t), func() string { return "" })
+	seed.sa = wlAdmin
+	kc, err := kamajik8s.BuildKubeconfig("wl", seed.url, []byte(seed.caPEM()), wlAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wl, err := kamajik8s.New(kc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pf := Preflight{Installation: in, Workload: wl}
+	// No bootstrap Job and no root Secret yet: ready warns (pods unreadable on the fake), admin warns, no CAPI row.
+	rows := checkMap(pf.objectStoreChecks(t.Context(), b, in))
+	if c := rows["object-store-copy"]; c.Status != CheckWarn || !strings.Contains(c.Message, "no copy outside the host") {
+		t.Fatalf("copy row %+v", c)
+	}
+	if rows["object-store-ready"].Status != CheckWarn || rows["object-store-admin"].Status != CheckWarn {
+		t.Fatalf("rows before the store exists: %+v", rows)
+	}
+	if _, has := rows["object-store-space"]; has {
+		t.Fatal("a space row without the CAPI token")
+	}
+	// Root Secret present and the bootstrap Job succeeded: admin ok.
+	seed.put("/api/v1/namespaces/store-blue/secrets/objectstore-internal-root", map[string]any{"data": map[string]any{storeAccessKeyKey: b64("AK")}})
+	seed.put("/apis/batch/v1/namespaces/store-blue/jobs/objectstore-bootstrap", map[string]any{"status": map[string]any{"succeeded": "1"}})
+	rows = checkMap(pf.objectStoreChecks(t.Context(), b, in))
+	if rows["object-store-admin"].Status != CheckOK {
+		t.Fatalf("admin row %+v", rows["object-store-admin"])
+	}
+	// A failed Job warns even with the Secret in place.
+	seed.put("/apis/batch/v1/namespaces/store-blue/jobs/objectstore-bootstrap", map[string]any{"status": map[string]any{"failed": "3"}})
+	if rows = checkMap(pf.objectStoreChecks(t.Context(), b, in)); rows["object-store-admin"].Status != CheckWarn {
+		t.Fatalf("admin row after failed job: %+v", rows["object-store-admin"])
+	}
+	// Disabled: no rows at all.
+	off := storeRunInstallation(t)
+	off.Spec.ObjectStore = nil
+	if got := pf.objectStoreChecks(t.Context(), b, off); got != nil {
+		t.Fatalf("disabled store rows: %+v", got)
+	}
+	// A BOM without the gateway route fails one row.
+	bare := withObjectStores(t, plain(t))
+	rows = checkMap(pf.objectStoreChecks(t.Context(), bare, in))
+	if rows["object-store"].Status != CheckFail {
+		t.Fatalf("missing route row: %+v", rows)
+	}
+}
+
+// The stores' Secrets, fence and bootstrap at the workload-machinery level: generated root credentials are sealed
+// in Secrets, written as Kubernetes Secrets (never logged), the fence policy is applied, and the bootstrap Job's
+// ConfigMap precedes the Job. The store components come from a BOM with them declared (BOM1).
+func TestStoreRunStages(t *testing.T) {
+	overrideCurrent(t, Embedded{SHA256: "store-bom", BOM: storeRunFixture(t)})
+	p := newPlatform(t, RunApply)
+	p.mutate(func(r *Run, in *Installation, _ *Secrets) {
+		in.Spec.ObjectStore = storeRunInstallation(t).Spec.ObjectStore
+		r.BOM.SHA256 = "store-bom"
+		r.ID, in.LastRunID = "pr-0123456789abcdef", "pr-0123456789abcdef"
+	})
+	p.upTo(stageWorkloadPlatform)
+	// Namespaces and inventory the run reads: the std StorageClass and the two empty lists.
+	p.wl.put("/apis/storage.k8s.io/v1/storageclasses/std", map[string]any{
+		"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
+		"metadata":    map[string]any{"name": "std", "uid": "33333333-3333-4333-8333-333333333333", "resourceVersion": "rv-1"},
+		"provisioner": csiDriver, "volumeBindingMode": "WaitForFirstConsumer", "reclaimPolicy": "Delete", "allowVolumeExpansion": true,
+		"parameters": map[string]any{"storage": "local-lvm", "csi.storage.k8s.io/fstype": "ext4"}})
+	for _, path := range []string{
+		"/api/v1/namespaces/store-green/persistentvolumeclaims",
+		"/api/v1/namespaces/store-blue/persistentvolumeclaims",
+		"/api/v1/persistentvolumes",
+	} {
+		kind := "PersistentVolumeClaimList"
+		if strings.HasSuffix(path, "persistentvolumes") {
+			kind = "PersistentVolumeList"
+		}
+		p.wl.put(path, map[string]any{"apiVersion": "v1", "kind": kind, "metadata": map[string]any{"resourceVersion": "rv-1"}, "items": []any{}})
+	}
+	end := ""
+	for range 15 {
+		end = p.once()
+		// After the bootstrap Job is applied, Kubelet runs it: mark it succeeded, as the fake has no runner.
+		if job := p.wl.obj("/apis/batch/v1/namespaces/store-blue/jobs/objectstore-bootstrap"); job != nil && str(job, "status", "succeeded") == "" {
+			job["status"] = map[string]any{"succeeded": "1"}
+		}
+		if !strings.HasPrefix(end, "defer:") {
+			break
+		}
+	}
+	if end != "complete" {
+		t.Fatalf("store apply: %s: %+v", end, p.stage(stageWorkloadPlatform))
+	}
+	_, in, sec := p.state.snapshot()
+	if sec.StoreRoots == nil || sec.StoreRoots.Tenant == nil || sec.StoreRoots.Internal == nil || sec.StoreRoots.Backup == nil {
+		t.Fatalf("roots not stored: %+v", sec.StoreRoots)
+	}
+	// The secrets are on the workload: root pairs and the backup user, never in the run or logs.
+	for _, tc := range []struct{ ns, name string }{{"store-green", "objectstore-root"}, {"store-blue", "objectstore-internal-root"}, {"store-blue", "objectstore-backup"}} {
+		s := p.wl.obj("/api/v1/namespaces/" + tc.ns + "/secrets/" + tc.name)
+		if s == nil || s["data"] == nil {
+			t.Errorf("secret %s/%s missing: %v", tc.ns, tc.name, s)
+		}
+	}
+	p.leaks(t, sec.StoreRoots.Tenant.SecretKey, sec.StoreRoots.Internal.SecretKey, sec.StoreRoots.Backup.SecretKey)
+	// The fence policy is on the cluster for both stores, and the bootstrap ConfigMap + Job for the internal store.
+	if p.wl.obj("/apis/cilium.io/v2/namespaces/store-green/ciliumnetworkpolicies/proxcloud-objectstore-egress") == nil ||
+		p.wl.obj("/apis/cilium.io/v2/namespaces/store-blue/ciliumnetworkpolicies/proxcloud-objectstore-egress") == nil {
+		t.Error("fence policy missing")
+	}
+	if p.wl.obj("/api/v1/namespaces/store-blue/configmaps/objectstore-backup-policy") == nil ||
+		p.wl.obj("/apis/batch/v1/namespaces/store-blue/jobs/objectstore-bootstrap") == nil {
+		t.Error("bootstrap ConfigMap or Job missing")
+	}
+	if !storeJournalComplete(in.Status.StoreClaims) || in.Status.StoreClaims.Tenant.Namespace != "store-green" || in.Status.StoreClaims.Internal.Namespace != "store-blue" {
+		t.Errorf("journal %+v", in.Status.StoreClaims)
+	}
+	// The rustfs provider was registered with the root key in its secret and the attach was not reset by the run.
+	var found map[string]any
+	for _, body := range p.registers {
+		if str(body, "config", "provider") == "rustfs" {
+			found = body
+		}
+	}
+	if found == nil || str(found, "config", "s3Endpoint") != "https://s3.example.invalid" || in.Status.Providers == nil || in.Status.Providers.ObjectStorage == "" {
+		t.Errorf("object storage provider not registered: %v, ids %+v", found, in.Status.Providers)
+	}
+	if str(found, "secret", "adminSecretKey") != sec.StoreRoots.Tenant.SecretKey {
+		t.Error("provider secret is not the tenant root key")
+	}
+}

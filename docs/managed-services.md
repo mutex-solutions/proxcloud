@@ -1807,9 +1807,18 @@ Three pieces are in this build:
   build with the store provisioned left. Neither the admin page nor the settings form sends `deleteData`; it is
   the API field.
 
-The store's own settings (`spec.objectStore`), the gateway chart values, the store storage-capacity check and the
-claim journal exist as unit-tested helpers only; the run path that provisions the stores and the admin settings
-page ship with the release that offers object storage.
+The run path for an enabled store block is in `internal/platformlife/objectstore_run.go`: the two RustFS stores and
+the services gateway render as BOM components (`objectstore`, `objectstore-internal`, `services-gateway`) only with
+`spec.objectStore` enabled; the pair's data claims are created through the claim receipts and the journal after the
+`std` StorageClass is checked against the boot storage; generated root credentials (both stores and the limited
+`cnpg-backup` user of the internal `cnpg-backups` bucket) are sealed in `platformSecret` and written only as
+Kubernetes Secrets (`<component>-root`, `objectstore-backup`); the egress-fence Cilium policies are applied; the
+internal-store bootstrap Job creates the bucket and attaches the one-bucket policy to the limited user; the register
+stage creates or adopts a `rustfs` provider and applies `spec.tenants.attach` to it; and the Check rows report both
+stores Ready, the admin API / bootstrap Job, the system nodes' free space, and a warning that there is no copy
+outside the host. A BOM that declares no store components (the shipped one) still refuses an enabled block, and the
+claims are not created until BOM1 adds the component pins: the RustFS image must be a digest-pinned
+`image.rustfs.tag` in the component's BOM values.
 
 #### The isolation check and the provider sync
 
@@ -4445,10 +4454,11 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
   ([Sandboxes on the platform](#sandboxes-on-the-platform)). Not built for it: an operator's own
   certificate, a sandbox registry with custom templates and template updates between releases, an
   egress address or a network of the sandboxes' own, and an upgrade in place of `pc-sandbox`.
-- **Optional stateful components beyond the sandboxes are not offered.** The lifecycle rule is in this build
+- **Optional stateful components beyond the sandboxes are not offered by the shipped BOM.** The lifecycle rule and
+  the run path for object storage are in this build
   ([Optional stateful components: feature selection and the delete-data approval](#optional-stateful-components-feature-selection-and-the-delete-data-approval)),
-  but the shipped BOM declares no `objectstore` component, no store is provisioned, and the admin page sends no
-  `deleteData` approval.
+  but the shipped BOM declares no `objectstore` component, so no store is provisioned until the BOM pins the charts,
+  and the admin page sends no `deleteData` approval.
 - **No IPv6** on the platform network, and one platform network per installation. A VLAN tag needs
   a BOM that names cluster chart 0.1.14 or newer, as this build's does, and the network is fixed after the
   first install: a platform installed without a tag never gets one

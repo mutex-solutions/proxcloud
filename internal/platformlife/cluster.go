@@ -163,7 +163,11 @@ func (x *acq) renderInput() RenderInput {
 			mtu = z.MTU
 		}
 	}
-	in := RenderInput{ArgoCD: sp.Access.ArgoCD, ID: x.in.ID, Name: x.in.Name, Region: region, RegionName: str(x.es.Config, "regions", region, "displayName"),
+	var store *ObjectStoreSpec
+	if sp.ObjectStore.enabled() {
+		store = sp.ObjectStore.clone()
+	}
+	in := RenderInput{ObjectStore: store, ArgoCD: sp.Access.ArgoCD, ID: x.in.ID, Name: x.in.Name, Region: region, RegionName: str(x.es.Config, "regions", region, "displayName"),
 		PVEAPIURL: sp.PVEAPIURL, BootStorage: sp.Storage.Boot, SeedAddress: sp.Seed.Address, SSHKeys: sp.Seed.SSHKeys, Templates: templates, WorkerMTU: mtu,
 		Network: RenderNetwork{Bridge: sp.Network.Bridge, VLAN: sp.Network.VLAN, Gateway: sp.Network.Gateway, Prefix: prefix.Bits(), DNS: sp.Network.DNS, MTU: sp.Network.MTU},
 		Cluster: RenderCluster{Endpoint: c.Endpoint, NodeRange: []string{c.NodeRange}, MetalLBRange: c.MetalLBRange,
@@ -1511,7 +1515,29 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 			return err
 		}
 	}
+	if x.in.Spec.ObjectStore.enabled() {
+		if err := x.storeClaimsStep(ctx, wl); err != nil {
+			return err
+		}
+		if err := x.storeSecrets(ctx, wl); err != nil {
+			return err
+		}
+		if err := x.storeFence(ctx, wl); err != nil {
+			return err
+		}
+	}
+	storeWave := -1
+	if x.in.Spec.ObjectStore.enabled() {
+		for _, a := range apps {
+			if a.c.Name == objectStoreInternal {
+				storeWave = a.c.Wave
+			}
+		}
+	}
 	err = x.waves(ctx, seed, wl, apps, waveStall, func(wave int) error {
+		if wave == storeWave {
+			return x.storeBootstrap(ctx, wl)
+		}
 		if wave == first {
 			if err := x.nodes(ctx, seed, wl); err != nil {
 				return err
@@ -1934,6 +1960,12 @@ func (x *acq) register(ctx context.Context) error {
 	// until then the next apply applies it to both again, the one that took it included.
 	// The sandbox provider after the two others: it needs the sandbox chart's identities, which may still be on their
 	// way, and a wait for them must not hold back the providers tenants already use.
+	if id, err := x.registerObjectStore(ctx, wl, &ids); err != nil {
+		return err
+	} else if id != "" {
+		items = append(items, StageItem{ID: "object-storage-provider", State: "done",
+			Message: "The rustfs object-storage provider is registered for the stores; spec.tenants.attach applies to it like to the two other providers."})
+	}
 	if id, err := x.registerSandbox(ctx, wl); err != nil {
 		return err
 	} else if id != "" {
@@ -1965,7 +1997,11 @@ func (x *acq) register(ctx context.Context) error {
 	}
 	if x.r.Attach != nil && choice != (Tenants{Attach: applied}).AttachChoice() {
 		all := true
-		for _, id := range []string{ids.Kubernetes, ids.Database} {
+		attachIDs := []string{ids.Kubernetes, ids.Database}
+		if ids.ObjectStorage != "" {
+			attachIDs = append(attachIDs, ids.ObjectStorage)
+		}
+		for _, id := range attachIDs {
 			done, note, err := x.r.Attach(ctx, x.in.ID, id, choice, actor)
 			if err != nil { // the providers are registered: an attach problem is a warning, never a failed install
 				done, note = false, "The attach choice was not applied: "+clip(err.Error())+" The next apply tries again."

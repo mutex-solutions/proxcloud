@@ -45,6 +45,9 @@ type RenderInput struct {
 	ArgoCD *ArgoCDAccess
 	// Sandbox is spec.sandbox (nil = no sandboxes). With mode shared, Cluster.NodeGroups holds the group sandbox.
 	Sandbox *RenderSandbox
+	// ObjectStore is spec.objectStore when the settings enable it (nil = off). Components of the objectstore feature
+	// and the services gateway render only with it.
+	ObjectStore *ObjectStoreSpec
 }
 
 // RenderNetwork is the platform network the seed and the workload VMs share. VLAN tags every NIC on Bridge (0 = none).
@@ -600,6 +603,18 @@ func componentPart(b *BOM, c Component, in RenderInput) (part, error) {
 		v["kamaji-etcd"], v["defaultDatastoreName"] = map[string]any{"deploy": false}, defaultDatastore
 		// The chart's crds/ holds the CRDs kamaji-crds renders; helm install skips existing ones, ArgoCD does not.
 		return part{values: v, pin: group, skipCRDs: true}, nil
+	case "workload/" + objectStoreTenant, "workload/" + objectStoreInternal:
+		if in.ObjectStore == nil || !in.ObjectStore.enabled() {
+			return part{}, fmt.Errorf("platform: component %s/%s is rendered only with spec.objectStore enabled", c.Cluster, c.Name)
+		}
+		v, err := storeChartValues(b, in, c)
+		return part{values: v, pin: group}, err
+	case "workload/" + servicesGateway:
+		if in.ObjectStore == nil || !in.ObjectStore.enabled() {
+			return part{}, fmt.Errorf("platform: component %s/%s is rendered only with spec.objectStore enabled", c.Cluster, c.Name)
+		}
+		v, err := gatewayChartValues(b, c, in)
+		return part{values: v}, err
 	case "workload/platform":
 		return part{
 			values: map[string]any{"platform": map[string]any{"enabled": true, "chartRepository": b.TenantCharts.Kubernetes.Repo,
