@@ -1356,7 +1356,22 @@ are several, `errors.details.problems`.
 - `spec.objectStore` is reserved for the paired tenant and internal stores. Optional `adminSources` (CIDRs that may
   reach the gateway admin ports 9443/9444, default `spec.seed.apiSources`; refused when a CIDR is malformed or
   overlaps the tenant pool, a sandbox or a public network) and `caCert` (PEM bundle for the gateway certificate when
-  it is not from a public CA). This build reads and preserves
+  it is not from a public CA).
+  `tlsSecretRef` is optional: empty uses the fixed gateway Secret name `s3-gateway-tls`; when set it must be a
+  separate Secret name (never a store's `-root` Secret). `tls` picks the gateway's certificate source (the only field
+  of an enabled store block a save may change; any other diff is still `409 object_store_preserved`):
+  - `{"mode": "internal"}` (default; absent or empty `mode` means internal): the chart mints a self-signed CA and a
+    serving certificate for `s3.<site>`; `acmeEmail` must be absent.
+  - `{"mode": "upload"}`: the operator's stored certificate for use `s3-gateway` (`PUT …/certificates/s3-gateway`),
+    which must name the exact host `s3.<site>` (or a wildcard `*.<site>` that covers it); a save or preflight is
+    refused while none is stored or it cannot serve the host.
+  - `{"mode": "acme-dns-cloudflare", "acmeEmail": "ops@example.org"}`: Let's Encrypt by DNS-01 with the Cloudflare
+    API token stored through `PUT …/store-acme-token`; the save and preflight refuse it while no token is stored or
+    the email is not valid.
+  - `acme-http` is refused (`400 invalid_installation`): the gateway address is inside the site's private load
+    balancer pool, the chart has no port 80 listener and a LAN site has no public route. Other modes and an email
+    outside `acme-dns-cloudflare` are refused. No other DNS provider exists yet: a future one adds an
+    `acme-dns-<provider>` mode and one chart branch. This build reads and preserves
   existing settings, but **does not provision storage**. Leaving the block out of a PUT or sending `null`
   keeps the stored block, even on a draft. A disabled block keeps the stored settings while disabled; if
   none exist only `enabled: false` is saved. Enabling a pair or changing an enabled pair is refused with
@@ -1437,8 +1452,13 @@ are several, `errors.details.problems`.
   cluster readable: `object-store-copy` (always a `warn`: no copy outside the host), `object-store-ready` (both RustFS
   stores have a Ready pod), `object-store-admin-sources` (`fail` when an admin source CIDR overlaps the tenant pool,
   a sandbox or a public network), `object-store-admin` (the internal store's root Secret is present and the run
-  recorded the backup-bucket bootstrap; `warn` before it), and `object-store-space` (the pair fits each system
-  node's boot store with headroom; `fail` when not; omitted once the run recorded store inventory). `argocd-access` is present while the spec has
+  recorded the backup-bucket bootstrap; `warn` before it), `object-store-space` (the pair fits each system
+  node's boot store with headroom; `fail` when not; omitted once the run recorded store inventory),
+  `object-store-tls` (the certificate source and its state: `internal` reads the gateway `Certificate s3-gateway`
+  and the CA secret `s3-ca` and prints the CA sha256 short sum; `upload` reads the stored `s3-gateway` certificate
+  and warns within 30 days of expiry or once expired; `acme-dns-cloudflare` prints the certificate's state; a read
+  failure warns, never fails), and in `acme-dns-cloudflare` mode `object-store-tls-acme` (`warn` with the
+  Certificate's Ready reason and message verbatim, pointing at `kubectl describe challenge` when empty). `argocd-access` is present while the spec has
   `access.argocd`: `fail` on an address or sources the spec check refuses, `warn` when a source range contains the
   address of a Proxmox node (where tenant traffic leaves under that address, tenants then reach the ArgoCD login
   page), the nodes' networks could not be read or a stored source has host bits (a save refuses a new one: Kubernetes
