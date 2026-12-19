@@ -135,8 +135,10 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 		t.Fatal(err)
 	}
 	pins := []string{"/release", "/kubernetes.version", "/kubernetes.nodeImage", "/seed.k3s", "/seed-k3s-job",
-		"/seed-etcd-snapshot", "/seed-k3s-config", "/seed-k3s-binary", "/images.kubeVip", "/images.clusterctl", "/images.capmox"}
-	platform, sandbox := "/tenantCharts.kubernetes", "workload/sandbox"
+		"/seed-etcd-snapshot", "/seed-k3s-config", "/seed-k3s-binary", "/images.kubeVip", "/images.clusterctl", "/images.capmox",
+		"/tenantCharts.database"}
+	barman, sandbox := "workload/barman-cloud", "workload/sandbox"
+	platform := "/tenantCharts.kubernetes"
 	own := []string{"seed/capi", "workload/capi-tenant", "workload/platform"}
 	allowed := map[string][]string{}
 	// From 0.10.2-rc.1 the platform's own cluster chart 0.1.19 moves too (seed/pc-platform); 0.10.1 is refused below.
@@ -149,19 +151,19 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	} {
 		switch {
 		case strings.HasPrefix(release, "0.10.") || strings.HasPrefix(release, "0.11."):
-			allowed[release] = slices.Concat(pins, []string{platform}, []string{"seed/capi", "seed/pc-platform", "workload/capi-tenant", "workload/platform", sandbox})
+			allowed[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/capi", "seed/pc-platform", barman, "workload/capi-tenant", "workload/platform", sandbox})
 		case strings.HasPrefix(release, "0.12.") || strings.HasPrefix(release, "0.13.") || strings.HasPrefix(release, "0.14.0"):
 			// From 0.12.0-rc.1 the three platform chart rows move instead (seed/capi, workload/capi-tenant, workload/platform).
-			allowed[release] = slices.Concat(pins, []string{platform}, own, []string{sandbox})
+			allowed[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/capi", barman, "workload/capi-tenant", "workload/platform", sandbox})
 		case strings.HasPrefix(release, "0.14."):
 			// From 0.14.1 the tenant chart already is 0.1.21: only the sandbox row.
-			allowed[release] = slices.Concat(pins, []string{platform}, []string{sandbox})
+			allowed[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{barman, sandbox})
 		case release == "0.15.0-rc.1":
-			// 0.15.0-rc.1 pins every other pin of this build's BOM but the sandbox chart (0.2.4 to 0.2.5).
-			allowed[release] = slices.Concat(pins, []string{sandbox})
+			// 0.15.0-rc.1 pins tenant chart 0.1.21 already: the database chart record, the plugin and the sandbox chart.
+			allowed[release] = slices.Concat(pins, []string{barman, sandbox})
 		default:
-			// From 0.15.0-rc.2 the pins are this build's but the Kubernetes ones: the pinned rows alone.
-			allowed[release] = slices.Clone(pins)
+			// From 0.15.0-rc.2 the pins are this build's but the Kubernetes ones: the pinned rows and the plugin alone.
+			allowed[release] = slices.Concat(pins, []string{barman})
 		}
 	}
 	// The pair gate's sentence, naming what this BOM also changes and the pins the other upgrade must reach first.
@@ -224,8 +226,9 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 		if !slices.Equal(refusedOnly, []string{"seed/cert-manager", "workload/cert-manager"}) {
 			t.Errorf("%s to %s refuses %q, want both cert-manager rows (the plan is %q)", b.Release, cur.Release, refusedOnly, rows)
 		}
-		if len(rows) < len(pins)+1 || !slices.Equal(rows[:len(pins)+1], slices.Concat(pins, []string{platform})) {
-			t.Errorf("%s to %s plans %q, which does not begin with the pinned rows and the tenant chart", b.Release, cur.Release, rows)
+		// Rows begin with release..images.capmox and both tenant chart records; the plugin is among the starting BOM's rows.
+		if len(rows) < 14 || !slices.Equal(rows[:13], slices.Concat(pins[:11], []string{platform, "/tenantCharts.database"})) || !slices.Contains(rows, barman) {
+			t.Errorf("%s to %s plans %q, which does not begin with the pinned rows, the tenant charts and the plugin", b.Release, cur.Release, rows)
 		}
 	}
 	if seen != len(allowed) {
