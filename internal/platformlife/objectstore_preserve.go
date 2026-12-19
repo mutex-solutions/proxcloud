@@ -2,6 +2,7 @@ package platformlife
 
 import (
 	"errors"
+	"net/netip"
 	"reflect"
 	"slices"
 )
@@ -18,6 +19,21 @@ type ObjectStoreSpec struct {
 	TLSSecretRef        string `json:"tlsSecretRef,omitempty"`
 	Host                string `json:"host,omitempty"`
 	PathStyle           bool   `json:"pathStyle,omitempty"`
+	// AdminSources are the CIDRs allowed to reach the admin ports (the LB source ranges and the HAProxy src ACL).
+	// Empty = spec.seed.apiSources.
+	AdminSources []string `json:"adminSources,omitempty"`
+	// CACert is an optional PEM bundle the portal verifies the gateway certificate against when it is not from a
+	// public CA (written to the rustfs provider row as config.caCert).
+	CACert string `json:"caCert,omitempty"`
+}
+
+// adminSources returns the CIDRs allowed to reach the store admin ports: AdminSources, or the seed's API sources
+// when none are given.
+func (s *ObjectStoreSpec) adminSources(seedSources []string) []string {
+	if s != nil && len(s.AdminSources) > 0 {
+		return s.AdminSources
+	}
+	return seedSources
 }
 
 func (s *ObjectStoreSpec) enabled() bool { return s != nil && s.Enabled }
@@ -88,6 +104,7 @@ func (s *ObjectStoreSpec) clone() *ObjectStoreSpec {
 		return nil
 	}
 	value := *s
+	value.AdminSources = slices.Clone(s.AdminSources)
 	return &value
 }
 
@@ -110,6 +127,11 @@ type storeInventory struct {
 	components []ComponentStatus
 	volumes    []Volume
 	claims     *StoreClaimJournal
+}
+
+// empty reports no store records at all: no claim journal, no store component and no store volume.
+func (i storeInventory) empty() bool {
+	return i.claims == nil && len(i.components) == 0 && len(i.volumes) == 0
 }
 
 func (st *Status) storeInventory() storeInventory {
@@ -144,11 +166,21 @@ func (st *Status) dropStoreRecords() {
 	st.Components = slices.DeleteFunc(st.Components, func(c ComponentStatus) bool { return isStoreComponent(c.Name) })
 	st.Volumes = slices.DeleteFunc(st.Volumes, func(v Volume) bool { return isStoreComponent(v.Component) })
 	st.StoreClaims = nil
+	st.StoreBootstrapDone = false
 }
 
 func (s *ObjectStoreSpec) equal(other *ObjectStoreSpec) bool {
-	return s == other || (s != nil && other != nil && *s == *other)
+	if s == other {
+		return true
+	}
+	if s == nil || other == nil {
+		return false
+	}
+	return reflect.DeepEqual(s, other)
 }
+
+// empty reports a bare disabled block (no extra fields), the only form a deleteData approval lets a save write.
+func (s *ObjectStoreSpec) empty() bool { return s.equal(&ObjectStoreSpec{}) }
 
 // storeDeletionApproved reports that a run's confirmed "delete the data" (DeleteDataApproval) lets it go past the
 // store block: a Remove, or an apply whose settings no longer enable the store pair. An enabled pair is still
@@ -184,15 +216,52 @@ func (s *Spec) PreserveObjectStore(stored *Spec, approveDelete bool) error {
 		// A release whose BOM declares the store components may turn an absent block on: the run provisions it.
 		s.ObjectStore = request.clone()
 	case old == nil || old.Enabled != request.Enabled:
-		if old.enabled() && !request.Enabled && approveDelete && *request == (ObjectStoreSpec{}) {
+		if old.enabled() && !request.Enabled && approveDelete && request.empty() {
 			s.ObjectStore = &ObjectStoreSpec{}
 			return nil
 		}
 		return ErrObjectStorePreserved
-	case old.Enabled && *old != *request:
+	case old.Enabled && !old.equal(request):
 		return ErrObjectStorePreserved
 	default:
 		s.ObjectStore = old.clone()
 	}
 	return nil
+}
+
+// validateObjectStoreAddresses checks the store's load balancer addresses in Validate: GatewayIP is IPv4 in the
+// MetalLB pool and distinct from the platform network's addresses
+// (gateway, seed address, API VIP). The rest of the network rules are in storeGatewayValues and ObjectStoreSourceProblems.
+func (s Spec) validateObjectStoreAddresses(bad func(string, ...any), f string, gw, seedAddr, vip netip.Addr, lbs addrRange, lbsOK bool) {
+	st := s.ObjectStore
+	if !st.enabled() {
+		return
+	}
+	fields := []struct{ name, v string }{
+		{"spec.objectStore.gatewayIP", st.GatewayIP},
+	}
+	seen := map[netip.Addr]string{}
+	for _, fd := range fields {
+		a, err := netip.ParseAddr(fd.v)
+		if err != nil || !a.Is4() {
+			bad("%s %q is not an IPv4 address in the load balancer range", fd.name, fd.v)
+			continue
+		}
+		if lbsOK && !lbs.contains(a) {
+			bad("%s %s is outside %s.metallbRange %s: MetalLB announces only addresses of that range", fd.name, a, f, s.Clusters[0].MetalLBRange)
+		}
+		if prev, dup := seen[a]; dup {
+			bad("%s and %s are the same address", prev, fd.name)
+		} else {
+			seen[a] = fd.name
+		}
+		for _, p := range []struct {
+			field string
+			addr  netip.Addr
+		}{{"spec.network.gateway", gw}, {"spec.seed.address", seedAddr}, {f + ".endpoint", vip}} {
+			if p.addr.IsValid() && p.addr == a {
+				bad("%s %s is already %s", fd.name, a, p.field)
+			}
+		}
+	}
 }

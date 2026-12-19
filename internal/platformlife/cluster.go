@@ -166,9 +166,10 @@ func (x *acq) renderInput() RenderInput {
 	var store *ObjectStoreSpec
 	if sp.ObjectStore.enabled() {
 		store = sp.ObjectStore.clone()
+		store.AdminSources = store.adminSources(sp.Seed.APISources)
 	}
 	in := RenderInput{ObjectStore: store, ArgoCD: sp.Access.ArgoCD, ID: x.in.ID, Name: x.in.Name, Region: region, RegionName: str(x.es.Config, "regions", region, "displayName"),
-		PVEAPIURL: sp.PVEAPIURL, BootStorage: sp.Storage.Boot, SeedAddress: sp.Seed.Address, SSHKeys: sp.Seed.SSHKeys, Templates: templates, WorkerMTU: mtu,
+		PVEAPIURL: sp.PVEAPIURL, BootStorage: sp.Storage.Boot, SeedAddress: sp.Seed.Address, SSHKeys: sp.Seed.SSHKeys, SeedAPISources: sp.Seed.APISources, NetworkPrefix: sp.Network.Prefix, Templates: templates, WorkerMTU: mtu,
 		Network: RenderNetwork{Bridge: sp.Network.Bridge, VLAN: sp.Network.VLAN, Gateway: sp.Network.Gateway, Prefix: prefix.Bits(), DNS: sp.Network.DNS, MTU: sp.Network.MTU},
 		Cluster: RenderCluster{Endpoint: c.Endpoint, NodeRange: []string{c.NodeRange}, MetalLBRange: c.MetalLBRange,
 			ControlPlane:         RenderMachine{Node: c.ControlPlane.Node, Cores: c.ControlPlane.Cores, MemoryMiB: c.ControlPlane.MemoryMiB, DiskGiB: c.ControlPlane.DiskGiB},
@@ -1526,18 +1527,7 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 			return err
 		}
 	}
-	storeWave := -1
-	if x.in.Spec.ObjectStore.enabled() {
-		for _, a := range apps {
-			if a.c.Name == objectStoreInternal {
-				storeWave = a.c.Wave
-			}
-		}
-	}
 	err = x.waves(ctx, seed, wl, apps, waveStall, func(wave int) error {
-		if wave == storeWave {
-			return x.storeBootstrap(ctx, wl)
-		}
 		if wave == first {
 			if err := x.nodes(ctx, seed, wl); err != nil {
 				return err
@@ -1960,6 +1950,9 @@ func (x *acq) register(ctx context.Context) error {
 	// until then the next apply applies it to both again, the one that took it included.
 	// The sandbox provider after the two others: it needs the sandbox chart's identities, which may still be on their
 	// way, and a wait for them must not hold back the providers tenants already use.
+	if err := x.ensureInternalBucket(ctx); err != nil {
+		return err
+	}
 	if id, err := x.registerObjectStore(ctx, wl, &ids); err != nil {
 		return err
 	} else if id != "" {
@@ -2078,7 +2071,7 @@ func DisableProvider(row map[string]any) bool {
 // otherwise keep the old mode, and the portal would ask a separate cluster for the shared identity's bindings (or a
 // shared one for cluster-wide reads) and be refused at every call; a domain changed in the settings would leave the
 // row naming one sandbox-proxy no longer serves.
-var providerOwned = [][]string{{"argocd"}, {"namespacePlacement"}, {"cluster", "pveApiUrl"},
+var providerOwned = [][]string{{"argocd"}, {"namespacePlacement"}, {"cluster", "pveApiUrl"}, {"s3Endpoint"}, {"adminApiUrl"}, {"caCert"},
 	{"database", "egressFence"}, {"database", "lbAddressPool"}, {"database", "storageClasses"},
 	{"database", "engines", "postgresql", "replicas"}, // [1] again when the dbaas group drops below three PVE nodes
 	{"sandbox", "mode"}, {"sandbox", "domain"}}

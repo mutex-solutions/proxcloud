@@ -1,11 +1,14 @@
 package platformlife
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
@@ -20,6 +23,14 @@ func storeRunFixture(t *testing.T) *BOM {
 		comp(t, b, ClusterWorkload, name).Values = map[string]any{"image": map[string]any{"rustfs": map[string]any{"tag": img}}}
 	}
 	return b
+}
+
+// storeRenderInput is renderInput with the MetalLB pool of the store fixture installation.
+func storeRenderInput() RenderInput {
+	ri := renderInput()
+	ri.NetworkPrefix = "10.200.200.0/24"
+	ri.Cluster.MetalLBRange = "10.200.200.200-10.200.200.220"
+	return ri
 }
 
 func storeRunInstallation(t *testing.T) *Installation {
@@ -163,15 +174,43 @@ func componentsPinned(v map[string]any) bool {
 
 func TestGatewayChartValues(t *testing.T) {
 	b, in := storeRunFixture(t), storeRunInstallation(t)
-	ri := renderInput()
+	ri := storeRenderInput()
 	ri.ObjectStore = in.Spec.ObjectStore
 	v, err := gatewayChartValues(b, *comp(t, b, ClusterWorkload, servicesGateway), ri)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if v["enabled"] != true || v["image"] != servicesGatewayDefaultImage || v["address"] != "10.200.200.205" || v["tlsSecretName"] != "edge.tls" ||
-		!reflect.DeepEqual(v["s3"], map[string]any{"hostname": "s3.example.invalid", "tenantNamespace": "store-green", "internalNamespace": "store-blue"}) {
+		!reflect.DeepEqual(v["s3"], map[string]any{"hostname": "s3.example.invalid", "tenantNamespace": "store-green", "internalNamespace": "store-blue", "adminSources": []string{"192.168.33.0/24"}}) {
 		t.Fatalf("gateway values %v", v)
+	}
+	// A separate adminSources list wins over the seed's API sources; a malformed one is refused.
+	s2 := *in.Spec.ObjectStore
+	s2.AdminSources = []string{"10.9.0.0/24"}
+	ri2 := ri
+	ri2.ObjectStore = &s2
+	v2, err := gatewayChartValues(b, *comp(t, b, ClusterWorkload, servicesGateway), ri2)
+	if err != nil || !reflect.DeepEqual(v2["s3"].(map[string]any)["adminSources"], []string{"10.9.0.0/24"}) {
+		t.Fatalf("own admin sources: %v %v", v2, err)
+	}
+	for name, src := range map[string][]string{
+		"open /0": {"0.0.0.0/0"}, "host bits": {"192.168.33.5/24"}, "not a CIDR": {"nope"}, "too many": repeatCIDRs(17),
+	} {
+		s3 := *in.Spec.ObjectStore
+		s3.AdminSources = src
+		ri3 := ri
+		ri3.ObjectStore = &s3
+		if _, err := gatewayChartValues(b, *comp(t, b, ClusterWorkload, servicesGateway), ri3); err == nil {
+			t.Errorf("admin sources %s accepted", name)
+		}
+	}
+	// Empty adminSources fall back to the seed's API sources; with neither there is nothing to admit.
+	s4 := *in.Spec.ObjectStore
+	s4.AdminSources = nil
+	ri4 := ri
+	ri4.ObjectStore, ri4.SeedAPISources = &s4, nil
+	if _, err := gatewayChartValues(b, *comp(t, b, ClusterWorkload, servicesGateway), ri4); err == nil {
+		t.Error("no admin sources at all accepted")
 	}
 	for name, edit := range map[string]func(*ObjectStoreSpec){
 		"virtual host":   func(s *ObjectStoreSpec) { s.PathStyle = false },
@@ -196,6 +235,14 @@ func TestGatewayChartValues(t *testing.T) {
 	}
 }
 
+func repeatCIDRs(n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = fmt.Sprintf("10.%d.0.0/24", i)
+	}
+	return out
+}
+
 func servicesGatewayComponent() Component {
 	return Component{Name: servicesGateway, Cluster: ClusterWorkload, Namespace: "platform-edge",
 		Chart: Chart{Repo: ownRepo + "charts", Name: servicesGatewayChart, Version: "0.1.0", Digest: "sha256:" + strings.Repeat("1", 64)}}
@@ -209,6 +256,7 @@ func TestStoreComponentsRenderOnlyWithEnabledStore(t *testing.T) {
 		t.Fatalf("applications without the feature selected: %v", err)
 	}
 	// On: the components render with store values and the enabled gateway.
+	ri = storeRenderInput()
 	ri.ObjectStore = in.Spec.ObjectStore
 	apps, err := Applications(b.For(in.Spec), ri)
 	if err != nil {
@@ -311,81 +359,106 @@ func TestInternalBucketPolicy(t *testing.T) {
 	}
 }
 
-func TestStoreBootstrapJob(t *testing.T) {
-	b := storeRunFixture(t)
-	job := StoreBootstrapJob(b, renderInput(), "store-blue")
-	if str(job, "metadata", "name") != "objectstore-bootstrap" || str(job, "metadata", "namespace") != "store-blue" ||
-		str(job, "spec", "template", "spec", "restartPolicy") != "OnFailure" {
-		t.Fatalf("job %v", job)
+func TestObjectStoreProviderBodyGatewayAdminAndTLS(t *testing.T) {
+	b, in := storeRunFixture(t), storeRunInstallation(t)
+	in.Spec.ObjectStore.CACert = "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----\n"
+	ri := renderInput()
+	body := ObjectStoreProviderBody(b, ri, in.Spec.ObjectStore, "AK", "SK")
+	cfg := body["config"].(map[string]any)
+	if cfg["s3Endpoint"] != "https://s3.example.invalid" || cfg["adminApiUrl"] != "https://s3.example.invalid:9443" {
+		t.Fatalf("provider endpoints %v %v", cfg["s3Endpoint"], cfg["adminApiUrl"])
 	}
-	container := job["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
-	if container["image"] != b.Images.Clusterctl {
-		t.Fatalf("image %v", container["image"])
+	if cfg["caCert"] != in.Spec.ObjectStore.CACert {
+		t.Fatalf("caCert %v", cfg["caCert"])
 	}
-	env := map[string]any{}
-	for _, raw := range container["env"].([]any) {
-		m := raw.(map[string]any)
-		env[m["name"].(string)] = dig(m, "valueFrom", "secretKeyRef")
+	noCA := storeRunInstallation(t)
+	cfg2 := ObjectStoreProviderBody(b, ri, noCA.Spec.ObjectStore, "AK", "SK")["config"].(map[string]any)
+	if _, has := cfg2["caCert"]; has {
+		t.Fatal("caCert written without a bundle")
 	}
-	// Credentials come from Secrets by reference, never as literal values.
-	for _, k := range []string{"ROOT_ACCESS", "ROOT_SECRET", "BACKUP_SECRET"} {
-		if env[k] == nil || dig(env[k].(map[string]any), "name") == "" {
-			t.Errorf("%s not a secret reference: %v", k, env[k])
-		}
-	}
-	script := container["command"].([]any)[2].(string)
-	for _, want := range []string{InternalBucket, InternalBucketUser, "/rustfs/admin/v3/add-user", "set-user-or-group-policy", "add-canned-policy", "/etc/bootstrap/policy.json"} {
-		if !strings.Contains(script, want) {
-			t.Errorf("bootstrap script lacks %q:\n%s", want, script)
-		}
-	}
-	if strings.Contains(script, "$ROOT_SECRET\"'\"") {
-		t.Fatal("script risks quoting the root secret into a URL")
+	// Adopting rewrites the endpoints on an old cluster.local row.
+	row, err := AdoptProvider([]map[string]any{{"_id": "svc-1", "name": "x", "config": map[string]any{
+		"provider": "rustfs", ProviderMarker: ri.ID, "s3Endpoint": "https://old", "adminApiUrl": "http://objectstore-internal.store-blue.svc.cluster.local:9000"}}}, body)
+	if err != nil || row["config"].(map[string]any)["adminApiUrl"] != "https://s3.example.invalid:9443" ||
+		row["config"].(map[string]any)["s3Endpoint"] != "https://s3.example.invalid" || row["config"].(map[string]any)["caCert"] == nil {
+		t.Fatalf("adopted row %v %v", row, err)
 	}
 }
 
 func TestStoreFencePolicy(t *testing.T) {
-	internal := StoreFencePolicy("store-blue", objectStoreInternal, "platform-edge", []string{"cnpg-system", "pc-db-p1"})
-	if str(internal, "metadata", "name") != "proxcloud-objectstore-egress" || str(internal, "metadata", "namespace") != "store-blue" ||
+	sources := []string{"192.168.33.0/24"}
+	ports := func(r map[string]any) []any {
+		return r["toPorts"].([]any)[0].(map[string]any)["ports"].([]any)
+	}
+	internal := StoreFencePolicy("store-blue", objectStoreInternal, "platform-edge", sources)
+	if str(internal, "metadata", "name") != "proxcloud-objectstore-ingress" || str(internal, "metadata", "namespace") != "store-blue" ||
 		internal["kind"] != "CiliumNetworkPolicy" {
 		t.Fatalf("policy %v", internal)
 	}
+	ingress := internal["spec"].(map[string]any)["ingress"].([]any)
+	var sawCIDR, sawHost, sawDb, sawGW bool
+	for _, raw := range ingress {
+		r := raw.(map[string]any)
+		// Every admitted rule is port 9000/TCP only.
+		p := ports(r)[0].(map[string]any)
+		if p["port"] != "9000" || p["protocol"] != "TCP" {
+			t.Fatalf("port %v", p)
+		}
+		if cs, ok := r["fromCIDRSet"].([]any); ok {
+			if cs[0].(map[string]any)["cidr"] != "192.168.33.0/24" {
+				t.Fatalf("cidr %v", cs)
+			}
+			sawCIDR = true
+		}
+		if es, ok := r["fromEntities"].([]any); ok && es[0] == "host" {
+			sawHost = true
+		}
+		if eps, ok := r["fromEndpoints"].([]any); ok {
+			labels := eps[0].(map[string]any)["matchLabels"].(map[string]any)
+			if labels["k8s:io.cilium.k8s.namespace.labels.proxcloud.io/platform-role"] == "dbaas" {
+				sawDb = true
+			}
+			if labels["k8s:io.kubernetes.pod.namespace"] == "cnpg-system" {
+				t.Fatalf("internal store admits cnpg-system: %v", labels)
+			}
+			if labels["k8s:io.kubernetes.pod.namespace"] == "platform-edge" {
+				sawGW = true
+			}
+		}
+	}
+	if !sawCIDR || !sawHost || !sawDb || !sawGW {
+		t.Fatalf("internal ingress missing a source (cidr=%v host=%v dbaas=%v gateway=%v): %v", sawCIDR, sawHost, sawDb, sawGW, ingress)
+	}
+	// Egress keeps only DNS, self and kube-apiserver: no consumer rule.
 	egress := internal["spec"].(map[string]any)["egress"].([]any)
-	var storeRule map[string]any
-	for _, raw := range egress {
-		if eps, ok := raw.(map[string]any)["toEndpoints"]; ok {
-			for _, ep := range eps.([]any) {
-				if labels, ok := ep.(map[string]any)["matchLabels"].(map[string]any); ok && labels["k8s:io.kubernetes.pod.namespace"] == "pc-db-p1" {
-					storeRule = raw.(map[string]any)
-				}
+	if len(egress) != 3 {
+		t.Fatalf("egress %v", egress)
+	}
+	// The tenant store admits the gateway namespace, the admin sources and the host; never the dbaas selector.
+	tenant := StoreFencePolicy("store-green", objectStoreTenant, "platform-edge", sources)
+	sawGW = false
+	for _, raw := range tenant["spec"].(map[string]any)["ingress"].([]any) {
+		r := raw.(map[string]any)
+		if eps, ok := r["fromEndpoints"].([]any); ok {
+			labels := eps[0].(map[string]any)["matchLabels"].(map[string]any)
+			if labels["k8s:io.kubernetes.pod.namespace"] == "platform-edge" {
+				sawGW = true
+			}
+			if labels["k8s:io.cilium.k8s.namespace.labels.proxcloud.io/platform-role"] == "dbaas" {
+				t.Fatal("tenant store admits dbaas namespaces")
 			}
 		}
 	}
-	if storeRule == nil {
-		t.Fatalf("no store rule to the named consumer: %v", egress)
+	if !sawGW {
+		t.Fatalf("tenant fence does not admit the gateway: %v", tenant)
 	}
-	port := storeRule["toPorts"].([]any)[0].(map[string]any)["ports"].([]any)[0].(map[string]any)
-	if port["port"] != "9000" || port["protocol"] != "TCP" {
-		t.Fatalf("port %v", port)
+	if strings.Contains(fmt.Sprint(tenant["spec"]), "9001") {
+		t.Fatal("a port other than 9000 was admitted")
 	}
-	// The tenant store's rule names the gateway namespace.
-	tenant := StoreFencePolicy("store-green", objectStoreTenant, "platform-edge", nil)
-	found := false
-	for _, raw := range tenant["spec"].(map[string]any)["egress"].([]any) {
-		eps, _ := raw.(map[string]any)["toEndpoints"].([]any)
-		for _, ep := range eps {
-			if labels, _ := ep.(map[string]any)["matchLabels"].(map[string]any); labels["k8s:io.kubernetes.pod.namespace"] == "platform-edge" {
-				found = true
-			}
-		}
-	}
-	if !found {
-		t.Fatal("tenant fence does not admit the gateway")
-	}
-	// An internal fence without consumers admits only itself, DNS and the API server.
-	bare := StoreFencePolicy("store-blue", objectStoreInternal, "platform-edge", nil)
-	if len(bare["spec"].(map[string]any)["egress"].([]any)) != 3 {
-		t.Fatalf("bare internal fence: %v", bare)
+	// No gateway namespace: the tenant store admits only admin sources and the host.
+	bare := StoreFencePolicy("store-green", objectStoreTenant, "", sources)
+	if n := len(bare["spec"].(map[string]any)["ingress"].([]any)); n != 2 {
+		t.Fatalf("tenant fence without a gateway: %d rules", n)
 	}
 }
 
@@ -398,7 +471,7 @@ func TestObjectStoreProviderBody(t *testing.T) {
 	}
 	cfg := body["config"].(map[string]any)
 	if cfg["provider"] != "rustfs" || cfg["s3Endpoint"] != "https://s3.example.invalid" ||
-		cfg["adminApiUrl"] != "http://objectstore-internal.store-blue.svc.cluster.local:9000" || cfg["attachToNewProjects"] != false ||
+		cfg["adminApiUrl"] != "https://s3.example.invalid:9443" || cfg["attachToNewProjects"] != false ||
 		cfg[ProviderMarker] != ri.ID {
 		t.Fatalf("config %v", cfg)
 	}
@@ -520,7 +593,7 @@ func TestObjectStoreChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	pf := Preflight{Installation: in, Workload: wl}
-	// No bootstrap Job and no root Secret yet: ready warns (pods unreadable on the fake), admin warns, no CAPI row.
+	// No root Secret yet: ready warns (pods unreadable on the fake), admin warns, no CAPI row.
 	rows := checkMap(pf.objectStoreChecks(t.Context(), b, in))
 	if c := rows["object-store-copy"]; c.Status != CheckWarn || !strings.Contains(c.Message, "no copy outside the host") {
 		t.Fatalf("copy row %+v", c)
@@ -528,21 +601,36 @@ func TestObjectStoreChecks(t *testing.T) {
 	if rows["object-store-ready"].Status != CheckWarn || rows["object-store-admin"].Status != CheckWarn {
 		t.Fatalf("rows before the store exists: %+v", rows)
 	}
+	if rows["object-store-admin-sources"].Status != CheckOK {
+		t.Fatalf("admin sources row without a site: %+v", rows["object-store-admin-sources"])
+	}
 	if _, has := rows["object-store-space"]; has {
 		t.Fatal("a space row without the CAPI token")
 	}
-	// Root Secret present and the bootstrap Job succeeded: admin ok.
+	// Root Secret present, bootstrap not recorded yet: admin warns; once recorded: OK.
 	seed.put("/api/v1/namespaces/store-blue/secrets/objectstore-internal-root", map[string]any{"data": map[string]any{storeAccessKeyKey: b64("AK")}})
-	seed.put("/apis/batch/v1/namespaces/store-blue/jobs/objectstore-bootstrap", map[string]any{"status": map[string]any{"succeeded": "1"}})
+	if rows = checkMap(pf.objectStoreChecks(t.Context(), b, in)); rows["object-store-admin"].Status != CheckWarn {
+		t.Fatalf("admin row before bootstrap: %+v", rows["object-store-admin"])
+	}
+	in.Status.StoreBootstrapDone = true
 	rows = checkMap(pf.objectStoreChecks(t.Context(), b, in))
 	if rows["object-store-admin"].Status != CheckOK {
 		t.Fatalf("admin row %+v", rows["object-store-admin"])
 	}
-	// A failed Job warns even with the Secret in place.
-	seed.put("/apis/batch/v1/namespaces/store-blue/jobs/objectstore-bootstrap", map[string]any{"status": map[string]any{"failed": "3"}})
-	if rows = checkMap(pf.objectStoreChecks(t.Context(), b, in)); rows["object-store-admin"].Status != CheckWarn {
-		t.Fatalf("admin row after failed job: %+v", rows["object-store-admin"])
+	// Admin sources overlapping a tenant network fail a row.
+	pf.Site = Site{CIDRPool: "192.168.0.0/16"}
+	if rows = checkMap(pf.objectStoreChecks(t.Context(), b, in)); rows["object-store-admin-sources"].Status != CheckFail ||
+		!strings.Contains(rows["object-store-admin-sources"].Message, "tenants must not reach") {
+		t.Fatalf("sources row over the tenant pool: %+v", rows["object-store-admin-sources"])
 	}
+	pf.Site = Site{}
+	// Recorded store inventory omits the planned-fit space row (M1).
+	in.Status.StoreClaims = &StoreClaimJournal{}
+	rows = checkMap(pf.objectStoreChecks(t.Context(), b, in))
+	if _, has := rows["object-store-space"]; has {
+		t.Fatal("space row with recorded inventory")
+	}
+	in.Status.StoreClaims = nil
 	// Disabled: no rows at all.
 	off := storeRunInstallation(t)
 	off.Spec.ObjectStore = nil
@@ -562,7 +650,15 @@ func TestObjectStoreChecks(t *testing.T) {
 // ConfigMap precedes the Job. The store components come from a BOM with them declared (BOM1).
 func TestStoreRunStages(t *testing.T) {
 	overrideCurrent(t, Embedded{SHA256: "store-bom", BOM: storeRunFixture(t)})
+	var ensured []string
 	p := newPlatform(t, RunApply)
+	p.r.EnsureBucket = func(_ context.Context, cfg client.ObjectStoreConfig, bucket, user, secret string, policy map[string]any) error {
+		if cfg.AdminURL != "https://s3.example.invalid:9444" || cfg.S3Endpoint != "https://s3.example.invalid:9444" || cfg.AdminAccessKey == "" || cfg.AdminSecretKey == "" {
+			t.Errorf("bootstrap config %+v", cfg)
+		}
+		ensured = append(ensured, bucket+"/"+user+"/"+secret)
+		return nil
+	}
 	p.mutate(func(r *Run, in *Installation, _ *Secrets) {
 		in.Spec.ObjectStore = storeRunInstallation(t).Spec.ObjectStore
 		r.BOM.SHA256 = "store-bom"
@@ -589,10 +685,6 @@ func TestStoreRunStages(t *testing.T) {
 	end := ""
 	for range 15 {
 		end = p.once()
-		// After the bootstrap Job is applied, Kubelet runs it: mark it succeeded, as the fake has no runner.
-		if job := p.wl.obj("/apis/batch/v1/namespaces/store-blue/jobs/objectstore-bootstrap"); job != nil && str(job, "status", "succeeded") == "" {
-			job["status"] = map[string]any{"succeeded": "1"}
-		}
 		if !strings.HasPrefix(end, "defer:") {
 			break
 		}
@@ -612,14 +704,20 @@ func TestStoreRunStages(t *testing.T) {
 		}
 	}
 	p.leaks(t, sec.StoreRoots.Tenant.SecretKey, sec.StoreRoots.Internal.SecretKey, sec.StoreRoots.Backup.SecretKey)
-	// The fence policy is on the cluster for both stores, and the bootstrap ConfigMap + Job for the internal store.
-	if p.wl.obj("/apis/cilium.io/v2/namespaces/store-green/ciliumnetworkpolicies/proxcloud-objectstore-egress") == nil ||
-		p.wl.obj("/apis/cilium.io/v2/namespaces/store-blue/ciliumnetworkpolicies/proxcloud-objectstore-egress") == nil {
+	// The ingress fence is on the cluster for both stores and no bootstrap Job exists.
+	if p.wl.obj("/apis/cilium.io/v2/namespaces/store-green/ciliumnetworkpolicies/proxcloud-objectstore-ingress") == nil ||
+		p.wl.obj("/apis/cilium.io/v2/namespaces/store-blue/ciliumnetworkpolicies/proxcloud-objectstore-ingress") == nil {
 		t.Error("fence policy missing")
 	}
-	if p.wl.obj("/api/v1/namespaces/store-blue/configmaps/objectstore-backup-policy") == nil ||
-		p.wl.obj("/apis/batch/v1/namespaces/store-blue/jobs/objectstore-bootstrap") == nil {
-		t.Error("bootstrap ConfigMap or Job missing")
+	if p.wl.obj("/apis/batch/v1/namespaces/store-blue/jobs/objectstore-bootstrap") != nil ||
+		p.wl.obj("/api/v1/namespaces/store-blue/configmaps/objectstore-backup-policy") != nil {
+		t.Error("bootstrap Job or ConfigMap still rendered")
+	}
+	if len(ensured) != 1 || !strings.HasPrefix(ensured[0], InternalBucket+"/"+InternalBucketUser+"/") {
+		t.Fatalf("internal bucket bootstrap: %v", ensured)
+	}
+	if !in.Status.StoreBootstrapDone {
+		t.Error("bootstrap not recorded")
 	}
 	if !storeJournalComplete(in.Status.StoreClaims) || in.Status.StoreClaims.Tenant.Namespace != "store-green" || in.Status.StoreClaims.Internal.Namespace != "store-blue" {
 		t.Errorf("journal %+v", in.Status.StoreClaims)
@@ -631,10 +729,75 @@ func TestStoreRunStages(t *testing.T) {
 			found = body
 		}
 	}
-	if found == nil || str(found, "config", "s3Endpoint") != "https://s3.example.invalid" || in.Status.Providers == nil || in.Status.Providers.ObjectStorage == "" {
+	if found == nil || str(found, "config", "s3Endpoint") != "https://s3.example.invalid" || str(found, "config", "adminApiUrl") != "https://s3.example.invalid:9443" || in.Status.Providers == nil || in.Status.Providers.ObjectStorage == "" {
 		t.Errorf("object storage provider not registered: %v, ids %+v", found, in.Status.Providers)
 	}
 	if str(found, "secret", "adminSecretKey") != sec.StoreRoots.Tenant.SecretKey {
 		t.Error("provider secret is not the tenant root key")
+	}
+}
+
+// M2: the gateway address is checked against the pool and the addresses other platform Services hold, on both the
+// preview and the render path; Validate refuses an address outside the pool or on the gateway/seed/VIP.
+func TestStoreGatewayAddressChecks(t *testing.T) {
+	b, in := storeRunFixture(t), storeRunInstallation(t)
+	for name, tc := range map[string]struct {
+		edit   func(*Installation, *ObjectStoreSpec)
+		render bool
+	}{
+		"outside pool": {func(_ *Installation, s *ObjectStoreSpec) { s.GatewayIP = "10.200.200.221" }, true},
+		"IPv6":         {func(_ *Installation, s *ObjectStoreSpec) { s.GatewayIP = "2001:db8::2" }, true},
+		"loopback":     {func(_ *Installation, s *ObjectStoreSpec) { s.GatewayIP = "127.0.0.1" }, true},
+		"Argo CD": {func(i *Installation, s *ObjectStoreSpec) {
+			i.Spec.Access.ArgoCD = &ArgoCDAccess{Address: s.GatewayIP, Sources: []string{"192.0.2.0/24"}}
+		}, true},
+		"still assigned to Argo CD": {func(i *Installation, s *ObjectStoreSpec) { i.Status.ArgoCDURL = "https://" + s.GatewayIP }, false},
+		"sandbox": {func(i *Installation, s *ObjectStoreSpec) {
+			i.Spec.Sandbox = sharedSandbox()
+			s.GatewayIP = i.Spec.Sandbox.ProxyAddress
+		}, true},
+		"still assigned to sandbox": {func(i *Installation, s *ObjectStoreSpec) {
+			i.Status.Sandbox = &SandboxStatus{Placement: SandboxShared, ProxyAddress: s.GatewayIP}
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, in2, image := gatewayPreviewFixture(t)
+			tc.edit(in2, in2.Spec.ObjectStore)
+			if _, _, err := storeGatewayValues(b, in2, "example.invalid", image); err == nil {
+				t.Error("preview accepted the address")
+			}
+			if !tc.render {
+				return // recorded status is checked by the preview only; the render input carries no status
+			}
+			ri := storeRenderInput()
+			s2 := *in.Spec.ObjectStore
+			tc.edit(in2, &s2)
+			ri.ObjectStore = &s2
+			ri.ArgoCD = in2.Spec.Access.ArgoCD
+			if sb := in2.Spec.Sandbox; sb != nil {
+				ri.Sandbox = &RenderSandbox{Mode: sb.Placement, ProxyAddress: sb.ProxyAddress}
+			}
+			if _, err := gatewayChartValues(b, *comp(t, b, ClusterWorkload, servicesGateway), ri); err == nil {
+				t.Error("render accepted the address")
+			}
+		})
+	}
+	// Validate: the gateway address outside the pool and on the API VIP fails the record.
+	for name, mut := range map[string]func(*Installation){
+		"gateway outside pool": func(i *Installation) { i.Spec.ObjectStore.GatewayIP = "10.200.200.221" },
+		"gateway on the VIP":   func(i *Installation) { i.Spec.ObjectStore.GatewayIP = i.Spec.Clusters[0].Endpoint },
+		"gateway not IPv4":     func(i *Installation) { i.Spec.ObjectStore.GatewayIP = "not-an-ip" },
+		"gateway in network":   func(i *Installation) { i.Spec.ObjectStore.GatewayIP = "10.200.200.1" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			i := storeRunInstallation(t)
+			mut(i)
+			if err := i.Validate(); err == nil {
+				t.Error("Validate accepted the gateway address")
+			}
+		})
+	}
+	if err := storeRunInstallation(t).Validate(); err != nil {
+		t.Fatalf("fixture must be valid: %v", err)
 	}
 }

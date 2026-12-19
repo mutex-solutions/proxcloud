@@ -35,9 +35,13 @@ type RenderInput struct {
 	Network     RenderNetwork
 	SeedAddress string
 	SSHKeys     []string // break-glass authorized_keys lines for the seed
-	Cluster     RenderCluster
-	Templates   map[string]int // the node image's template VMID per PVE node (stage 2)
-	WorkerMTU   int            // the tenant vnets' MTU: the Kubernetes provider's workerMtu (0 = the guest default)
+	// SeedAPISources is spec.seed.apiSources: the default store admin sources when spec.objectStore.adminSources is empty.
+	SeedAPISources []string
+	// NetworkPrefix is spec.network.prefix as written: the store address checks parse the MetalLB range against it.
+	NetworkPrefix string
+	Cluster       RenderCluster
+	Templates     map[string]int // the node image's template VMID per PVE node (stage 2)
+	WorkerMTU     int            // the tenant vnets' MTU: the Kubernetes provider's workerMtu (0 = the guest default)
 	// NodeImageLine is the Kubernetes provider's versions value for the BOM's Kubernetes version (NodeImageLine);
 	// "" = no node image is published on every node, and the provider is registered with no version of the run's.
 	NodeImageLine string

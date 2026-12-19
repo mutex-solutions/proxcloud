@@ -13,10 +13,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
@@ -41,6 +43,11 @@ const (
 	servicesGatewayDefaultImage = "docker.io/library/haproxy@sha256:64361e5b22f7cac2b38e991484233e8c25f38fa45075b660c1b0dba8af55df69"
 	// storeLogLevel and the disabled protocol switches are the installer's 45-object-store.yml defaults.
 	storeLogLevel = "info"
+	// storeAdminTenantPort and storeAdminInternalPort are the gateway's TLS admin ports (the Services the chart
+	// renders next to its 443): 9443 to the tenant store's :9000 (S3 + /rustfs/admin) and 9444 to the internal
+	// store's :9000. Each Source admits only the admin sources (LB loadBalancerSourceRanges + HAProxy src ACL).
+	storeAdminTenantPort   = 9443
+	storeAdminInternalPort = 9444
 )
 
 var (
@@ -192,9 +199,24 @@ func gatewayChartValues(b *BOM, c Component, in RenderInput) (map[string]any, er
 		s.TLSSecretRef == StoreRootSecretName(objectStoreTenant) || s.TLSSecretRef == StoreRootSecretName(objectStoreInternal) {
 		return nil, errors.New("platform: expected path-style S3 at the site hostname with a separate gateway TLS Secret name")
 	}
+	// Validate covers the pool; check the address shape and the values the render input holds.
+	inst := &Installation{Spec: Spec{
+		Network: Network{Prefix: in.NetworkPrefix}, Access: Access{ArgoCD: in.ArgoCD},
+		Clusters: []ClusterSpec{{MetalLBRange: in.Cluster.MetalLBRange}},
+	}}
+	if in.Sandbox != nil {
+		inst.Spec.Sandbox = &SandboxSpec{Placement: in.Sandbox.Mode, ProxyAddress: in.Sandbox.ProxyAddress}
+	}
+	if err := storeGatewayAddressProblem(inst, s.GatewayIP); err != nil {
+		return nil, err
+	}
+	adminSources, err := storeAdminSources(s, in.SeedAPISources)
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{
 		"enabled": true, "image": servicesGatewayDefaultImage, "address": s.GatewayIP, "tlsSecretName": s.TLSSecretRef,
-		"s3": map[string]any{"hostname": s.Host, "tenantNamespace": route.Tenant, "internalNamespace": route.Internal},
+		"s3": map[string]any{"hostname": s.Host, "tenantNamespace": route.Tenant, "internalNamespace": route.Internal, "adminSources": adminSources},
 	}, nil
 }
 
@@ -247,61 +269,41 @@ func internalBucketPolicy() map[string]any {
 	}
 }
 
-// StoreBootstrapJob is the one-shot Job that prepares the internal store after RustFS answers: with the root key it
-// creates the cnpg-backups bucket, adds the limited user, sets that user's secret and attaches the one-bucket policy,
-// then marks the bucket versioned. It runs on the workload cluster from the BOM's clusterctl image (alpine: curl is
-// not there; the admin calls are signed S3, so the Job uses a tiny shell that posts to the admin API with the root
-// signature — the request carries no secret in its arguments). Its inputs come from Secrets (root and backup user),
-// never from values; the Job holds no credential of its own.
-func StoreBootstrapJob(b *BOM, in RenderInput, internalNamespace string) map[string]any {
-	script := strings.Join([]string{
-		"set -eu",
-		"apk add --no-cache curl aws-cli >/dev/null 2>&1 || true",
-		"BASE=http://objectstore-internal." + internalNamespace + ".svc.cluster.local:9000",
-		"export AWS_ACCESS_KEY_ID=\"$ROOT_ACCESS\" AWS_SECRET_ACCESS_KEY=\"$ROOT_SECRET\" AWS_DEFAULT_REGION=us-east-1 AWS_EC2_METADATA_DISABLED=true",
-		"aws --endpoint-url \"$BASE\" s3api create-bucket --bucket " + InternalBucket + " >/dev/null 2>&1 || true",
-		"curl -fsS -X PUT \"$BASE/rustfs/admin/v3/add-user?accessKey=" + InternalBucketUser + "\" -H 'Content-Type: application/json' --data '{\"secretKey\":\"'\"$BACKUP_SECRET\"'\",\"status\":\"enabled\"}'",
-		"curl -fsS -X PUT \"$BASE/rustfs/admin/v3/add-canned-policy?name=" + InternalBucketUser + "\" -H 'Content-Type: application/json' --data @/etc/bootstrap/policy.json",
-		"curl -fsS -X PUT \"$BASE/rustfs/admin/v3/set-user-or-group-policy?policyName=" + InternalBucketUser + "&userOrGroup=" + InternalBucketUser + "&isGroup=false\"",
-		"curl -fsS -X PUT \"$BASE/rustfs/admin/v3/put-bucket-versioning?bucket=" + InternalBucket + "&versioningConfiguration=%7B%22status%22%3A%22Enabled%22%7D\"",
-	}, "\n")
-	job := with(object("batch/v1", "Job", internalNamespace, "objectstore-bootstrap"), map[string]any{
-		"spec": map[string]any{
-			"backoffLimit": 3,
-			"template": map[string]any{"spec": map[string]any{
-				"restartPolicy": "OnFailure",
-				"nodeSelector":  map[string]any{GroupLabel: GroupSystem},
-				"containers": []any{map[string]any{
-					"name":    "bootstrap",
-					"image":   b.Images.Clusterctl,
-					"command": []any{"sh", "-euc", script},
-					"env": []any{
-						map[string]any{"name": "ROOT_ACCESS", "valueFrom": map[string]any{"secretKeyRef": map[string]any{"name": StoreRootSecretName(objectStoreInternal), "key": storeAccessKeyKey}}},
-						map[string]any{"name": "ROOT_SECRET", "valueFrom": map[string]any{"secretKeyRef": map[string]any{"name": StoreRootSecretName(objectStoreInternal), "key": storeSecretKeyKey}}},
-						map[string]any{"name": "BACKUP_SECRET", "valueFrom": map[string]any{"secretKeyRef": map[string]any{"name": "objectstore-backup", "key": storeSecretKeyKey}}},
-					},
-					"volumeMounts":             []any{map[string]any{"name": "policy", "mountPath": "/etc/bootstrap", "readOnly": true}},
-					"terminationMessagePolicy": "FallbackToLogsOnError",
-				}},
-				"volumes": []any{map[string]any{"name": "policy", "configMap": map[string]any{"name": "objectstore-backup-policy"}}},
-			}},
-		},
-	})
-	policy, _ := jsonText(internalBucketPolicy())
-	cm := object("v1", "ConfigMap", internalNamespace, "objectstore-backup-policy")
-	cm["data"] = map[string]any{"policy.json": policy}
-	// one object with both documents would be invalid; the bootstrap returns the Job and the caller applies the
-	// ConfigMap from the Job's annotation, so the pod starts only once the ConfigMap is on the cluster.
-	job["metadata"].(map[string]any)["annotations"] = map[string]any{"proxcloud.io/bootstrap-policy": policy}
-	return job
-}
-
-// StoreFencePolicy is the CiliumNetworkPolicy that fences the internal store's namespace: only pods of the gateway
-// namespace (for the tenant store) or a named consumer namespace (for the internal store: the database namespaces
-// that need backups), kube-dns and the API server may reach them; the store's own pods may still start. This is the
-// "egress-fence rule that lets the platform reach the store": without it a fenced database pod cannot open the store.
-// The policy is per store namespace; egress only, the store accepts connections from the allowed sources.
-func StoreFencePolicy(namespace, storeComponent, gatewayNamespace string, consumers []string) map[string]any {
+// StoreFencePolicy is the CiliumNetworkPolicy that fences a store namespace: ingress is default-denied once selected,
+// and only the store's S3/admin port 9000 is admitted, from the gateway namespace (both stores: the tenant frontend
+// and the admin frontends 9443/9444), the admin sources CIDRs (the portal's bootstrap and checks) and the host
+// (kubelet readiness probes). The internal store also admits namespaces labelled proxcloud.io/platform-role=dbaas
+// (the managed databases that need backups). Any other port and
+// any other source is denied. A small egress allow keeps the store's own pods resolving DNS and reaching the API.
+func StoreFencePolicy(namespace, storeComponent, gatewayNamespace string, adminSources []string) map[string]any {
+	port := map[string]any{"toPorts": []any{map[string]any{"ports": []any{map[string]any{"port": "9000", "protocol": "TCP"}}}}}
+	withSrc := func(key string, src any) map[string]any {
+		r := map[string]any{key: src}
+		for k, v := range port {
+			r[k] = v
+		}
+		return r
+	}
+	byCIDR := func(cidrs []string) map[string]any {
+		eps := make([]any, 0, len(cidrs))
+		for _, c := range cidrs {
+			eps = append(eps, map[string]any{"cidr": c})
+		}
+		return withSrc("fromCIDRSet", eps)
+	}
+	ingress := []any{byCIDR(adminSources), withSrc("fromEntities", []any{"host"})}
+	// The gateway pods reach both stores (the tenant frontend proxies the tenant store, the admin frontends 9443 and
+	// 9444 proxy the tenant and internal stores); the internal store also admits dbaas-labelled namespaces.
+	if gatewayNamespace != "" {
+		ingress = append(ingress, withSrc("fromEndpoints", []any{map[string]any{"matchLabels": map[string]any{
+			"k8s:io.kubernetes.pod.namespace": gatewayNamespace,
+		}}}))
+	}
+	if storeComponent == objectStoreInternal {
+		ingress = append(ingress, withSrc("fromEndpoints", []any{map[string]any{"matchLabels": map[string]any{
+			"k8s:io.cilium.k8s.namespace.labels.proxcloud.io/platform-role": "dbaas",
+		}}}))
+	}
 	egress := []any{
 		map[string]any{"toEndpoints": []any{map[string]any{}}},
 		map[string]any{
@@ -315,30 +317,14 @@ func StoreFencePolicy(namespace, storeComponent, gatewayNamespace string, consum
 			"toPorts":    []any{map[string]any{"ports": []any{map[string]any{"port": "6443", "protocol": "TCP"}}}},
 		},
 	}
-	// The egress rule that lets the platform reach the store: the named consumer namespaces (database namespaces under
-	// the fence) may reach the store's S3 port.
-	sources := append([]string(nil), consumers...)
-	if storeComponent == objectStoreTenant && gatewayNamespace != "" {
-		sources = append(sources, gatewayNamespace)
-	}
-	if len(sources) > 0 {
-		exprs := make([]any, 0, len(sources))
-		for _, ns := range sources {
-			exprs = append(exprs, map[string]any{"matchLabels": map[string]any{"k8s:io.kubernetes.pod.namespace": ns}})
-		}
-		egress = append(egress, map[string]any{
-			"toEndpoints": exprs,
-			"toPorts":     []any{map[string]any{"ports": []any{map[string]any{"port": "9000", "protocol": "TCP"}}}},
-		})
-	}
 	return map[string]any{
 		"apiVersion": "cilium.io/v2",
 		"kind":       "CiliumNetworkPolicy",
 		"metadata": map[string]any{
-			"name": "proxcloud-objectstore-egress", "namespace": namespace,
+			"name": "proxcloud-objectstore-ingress", "namespace": namespace,
 			"labels": map[string]any{"app.kubernetes.io/managed-by": ManagedBy, "proxcloud.io/component": storeComponent},
 		},
-		"spec": map[string]any{"endpointSelector": map[string]any{}, "egress": egress},
+		"spec": map[string]any{"endpointSelector": map[string]any{}, "ingress": ingress, "egress": egress},
 	}
 }
 
@@ -352,18 +338,24 @@ func ObjectStoreProviderBody(b *BOM, in RenderInput, store *ObjectStoreSpec, adm
 	if region == "" {
 		region = "default"
 	}
-	route, _ := b.storeGateway()
+	// Both endpoints are the gateway over TLS: the S3 path on port 443 and the admin API on the tenant admin port
+	// 9443, reached with the tenant root key from the admin sources only. The portal verifies the gateway certificate;
+	// a non-public CA goes in config.caCert.
 	endpoint := "https://" + store.Host
-	adminURL := "http://objectstore-internal." + route.Internal + ".svc.cluster.local:9000"
+	adminURL := fmt.Sprintf("https://%s:%d", store.Host, storeAdminTenantPort)
+	cfg := map[string]any{
+		"provider": "rustfs", "region": storeRegion, "regions": map[string]any{region: map[string]any{}},
+		"services":   map[string]any{"object-store": map[string]any{region: true}},
+		"s3Endpoint": endpoint, "adminApiUrl": adminURL,
+		"attachToNewProjects":    false,
+		"platformInstallationId": in.ID,
+	}
+	if store.CACert != "" {
+		cfg["caCert"] = store.CACert
+	}
 	return map[string]any{
 		"name": in.Name + " Object Storage", "type": "CLOUD", "status": "PUBLIC",
-		"config": map[string]any{
-			"provider": "rustfs", "region": storeRegion, "regions": map[string]any{region: map[string]any{}},
-			"services":   map[string]any{"object-store": map[string]any{region: true}},
-			"s3Endpoint": endpoint, "adminApiUrl": adminURL,
-			"attachToNewProjects":    false,
-			"platformInstallationId": in.ID,
-		},
+		"config": cfg,
 		"secret": map[string]any{"adminAccessKey": adminKey, "adminSecretKey": adminSecret},
 	}
 }
@@ -407,9 +399,10 @@ func podConditions(pod map[string]any) []podCond {
 }
 
 // objectStoreChecks are the Check rows of an enabled store when the platform is installed and readable: both RustFS
-// stores have a Ready pod, the internal store's admin API answered (its bootstrap Job succeeded, which needs the
-// admin API with the root key), the system nodes have room for the pair with their headroom, and a warning that
-// there is no copy outside the host. Preflight calls it when the workload cluster is readable; a read that fails
+// stores have a Ready pod, the internal store's admin API answered (the run recorded the backup-bucket bootstrap,
+// which needs the admin API with the root key), the admin sources overlap nothing tenants reach, the system nodes
+// have room for the pair with their headroom (omitted once store inventory is recorded), and a warning that there
+// is no copy outside the host. Preflight calls it when the workload cluster is readable; a read that fails
 // warns.
 func (p Preflight) objectStoreChecks(ctx context.Context, b *BOM, in *Installation) []Check {
 	if !in.Spec.ObjectStore.enabled() || p.Workload == nil {
@@ -440,22 +433,25 @@ func (p Preflight) objectStoreChecks(ctx context.Context, b *BOM, in *Installati
 		}
 	}
 	out = append(out, ready)
-	// Admin API reachable: the bootstrap Job's success proves the internal store's admin API answered with the root
-	// credential, and the root Secret is present on the cluster.
-	admin := Check{ID: "object-store-admin", Status: CheckOK, Message: "The internal store's admin API answered: the bootstrap Job created the bucket and its limited user."}
+	// Admin path: the internal store's root Secret is on the cluster and the run recorded that the portal process
+	// bootstrapped the backup bucket over the admin frontend with it; the admin sources overlap nothing tenants reach.
+	src := Check{ID: "object-store-admin-sources", Status: CheckOK, Message: "The store admin sources overlap no tenant, sandbox or public network."}
+	if probs := in.ObjectStoreSourceProblems(p.Site); len(probs) > 0 {
+		src.Status, src.Message = CheckFail, strings.Join(probs, "\n")
+	}
+	out = append(out, src)
+	admin := Check{ID: "object-store-admin", Status: CheckOK, Message: "The internal store's admin API answered: the portal created the backup bucket and its limited user over the admin port."}
 	s, serr := p.Workload.GetSecretData(ctx, route.Internal, StoreRootSecretName(objectStoreInternal))
-	job, jerr := p.Workload.GetCR(ctx, "batch", "v1", "jobs", route.Internal, "objectstore-bootstrap")
 	switch {
 	case serr != nil || len(s[storeAccessKeyKey]) == 0:
 		admin.Status, admin.Message = CheckWarn, "The internal store's root-credential Secret is missing: "+errStoreRootSecret.Error()
-	case jerr != nil:
-		admin.Status, admin.Message = CheckWarn, "Could not read the bootstrap Job: "+jerr.Error()
-	case job == nil || str(job, "status", "succeeded") == "" || str(job, "status", "failed") != "":
-		admin.Status, admin.Message = CheckWarn, "The bootstrap Job has not succeeded: the admin API has not answered with the root credential yet."
+	case !in.Status.StoreBootstrapDone:
+		admin.Status, admin.Message = CheckWarn, "The backup bucket has not been created yet: the admin API has not answered with the root credential at "+in.Spec.ObjectStore.Host+"."
 	}
 	out = append(out, admin)
-	// Free space: the pair fits each system node's boot store with the headroom kept free.
-	if p.CAPI != nil {
+	// Free space: the pair fits each system node's boot store with the headroom kept free. Once the run has
+	// recorded inventory the planned-fit rule no longer applies (growth is a separate calculation): the row is omitted.
+	if p.CAPI != nil && in.Status.storeInventory().empty() {
 		space := Check{ID: "object-store-space", Status: CheckOK, Message: "Every system node has room for both stores and their headroom."}
 		defs, derr := p.CAPI.ListStorage(ctx)
 		byNode, nerr := map[string][]pve.NodeStorage{}, error(nil)
@@ -591,7 +587,7 @@ func (x *acq) storeClaimsStep(ctx context.Context, wl *kamajik8s.Client) error {
 
 // storeSecrets writes the object stores' root-credential Secrets and the backup user's Secret on the workload
 // cluster before their charts sync: generated once, sealed in Secrets (never in a message or an answer), and written
-// as Kubernetes Secrets the charts and the bootstrap Job read. The Secret names are the chart's secret.existingSecret
+// as Kubernetes Secrets the charts read. The Secret names are the chart's secret.existingSecret
 // (<component>-root); the backup user's Secret is objectstore-backup in the internal store namespace.
 func (x *acq) storeSecrets(ctx context.Context, wl *kamajik8s.Client) error {
 	if !x.in.Spec.ObjectStore.enabled() || x.bom.Feature(FeatureObjectStore) == nil {
@@ -643,8 +639,9 @@ func sameStoreRoots(a, b *StoreRoots) bool {
 	return a == b || (a != nil && b != nil && eq(a.Tenant, b.Tenant) && eq(a.Internal, b.Internal) && eq(a.Backup, b.Backup))
 }
 
-// storeFence writes the egress-fence CiliumNetworkPolicy of the internal store: the platform's fenced database
-// namespaces (consumers) may reach the store's S3 port; the tenant store's policy names the gateway namespace.
+// storeFence writes the ingress-fence CiliumNetworkPolicies of both store namespaces (StoreFencePolicy): 9000 is
+// admitted from the admin sources, the host and the gateway namespace on both, and namespaces labelled
+// proxcloud.io/platform-role=dbaas on the internal store.
 func (x *acq) storeFence(ctx context.Context, wl *kamajik8s.Client) error {
 	if !x.in.Spec.ObjectStore.enabled() || x.bom.Feature(FeatureObjectStore) == nil {
 		return nil
@@ -653,51 +650,59 @@ func (x *acq) storeFence(ctx context.Context, wl *kamajik8s.Client) error {
 	if err != nil {
 		return permanent(CodeComponentUnhealthy, "%s", err.Error())
 	}
+	sources, err := storeAdminSources(x.in.Spec.ObjectStore, x.in.Spec.Seed.APISources)
+	if err != nil {
+		return permanent(CodeComponentUnhealthy, "%s", err.Error())
+	}
 	for _, np := range []map[string]any{
-		StoreFencePolicy(route.Tenant, objectStoreTenant, route.Namespace, nil),
-		StoreFencePolicy(route.Internal, objectStoreInternal, route.Namespace, []string{"cnpg-system"}),
+		StoreFencePolicy(route.Tenant, objectStoreTenant, route.Namespace, sources),
+		StoreFencePolicy(route.Internal, objectStoreInternal, route.Namespace, sources),
 	} {
 		if err := wl.ApplyCR(ctx, "cilium.io", "v2", "ciliumnetworkpolicies", np); err != nil {
+			return classify(CodeWorkloadUnreachable, err)
+		}
+	}
+	// The earlier egress-only fence of the same namespaces is replaced by the ingress fence above.
+	for _, ns := range []string{route.Tenant, route.Internal} {
+		if err := wl.DeleteCR(ctx, "cilium.io", "v2", "ciliumnetworkpolicies", ns, "proxcloud-objectstore-egress"); err != nil && !kamajik8s.NotFound(err) {
 			return classify(CodeWorkloadUnreachable, err)
 		}
 	}
 	return nil
 }
 
-// storeBootstrap applies the internal-store bootstrap ConfigMap and Job once the internal store's chart is Healthy:
-// the cnpg-backups bucket and its limited user are created by the Job (StoreBootstrapJob). A finished Job is done; a
-// failed one waits, as Retry starts a new one. The Job is applied once; while it runs its status says so.
-func (x *acq) storeBootstrap(ctx context.Context, wl *kamajik8s.Client) error {
-	if !x.in.Spec.ObjectStore.enabled() || x.bom.Feature(FeatureObjectStore) == nil {
+// ensureInternalBucket prepares the internal store's backup bucket, limited user, policy and versioning from the
+// portal process itself (client.EnsureInternalBucket: Go SigV4 over the internal admin frontend, https://<host>:9444
+// with the gateway certificate, CA from spec.objectStore.caCert when not from a public CA). Every step is idempotent;
+// the outcome is recorded in status.storeBootstrapDone. A failed call waits with the error body so Retry tries again.
+func (x *acq) ensureInternalBucket(ctx context.Context) error {
+	s := x.in.Spec.ObjectStore
+	if !s.enabled() || x.bom.Feature(FeatureObjectStore) == nil {
 		return nil
 	}
-	route, err := x.bom.storeGateway()
-	if err != nil {
-		return permanent(CodeComponentUnhealthy, "%s", err.Error())
+	if x.in.Status.StoreBootstrapDone {
+		return nil
 	}
-	live, err := wl.GetCR(ctx, "batch", "v1", "jobs", route.Internal, "objectstore-bootstrap")
-	if err != nil && !kamajik8s.NotFound(err) {
-		return classify(CodeWorkloadUnreachable, err)
+	if x.sec.StoreRoots == nil || x.sec.StoreRoots.Internal == nil || x.sec.StoreRoots.Backup == nil {
+		return waiting(CodeComponentUnhealthy, "The internal store's root credentials are not generated yet; the backup bucket %s waits.", InternalBucket)
 	}
-	if live != nil {
-		if str(live, "status", "succeeded") != "" {
-			return nil
-		}
-		if str(live, "status", "failed") != "" {
-			return waiting(CodeComponentUnhealthy, "The internal store's bootstrap Job failed: fix the cause, then Retry starts a new one.")
-		}
-		return waiting(CodeComponentUnhealthy, "Waiting for the internal store's bootstrap Job (bucket %s and its limited user).", InternalBucket)
+	if err := x.check(ctx); err != nil {
+		return err
 	}
-	job := StoreBootstrapJob(x.bom, x.renderInput(), route.Internal)
-	policy := str(job, "metadata", "annotations", "proxcloud.io/bootstrap-policy")
-	delete(job["metadata"].(map[string]any)["annotations"].(map[string]any), "proxcloud.io/bootstrap-policy")
-	cm := object("v1", "ConfigMap", route.Internal, "objectstore-backup-policy")
-	cm["data"] = map[string]any{"policy.json": policy}
-	if err := wl.ApplyCore(ctx, "configmaps", cm); err != nil {
-		return classify(CodeWorkloadUnreachable, err)
+	root, backup := x.sec.StoreRoots.Internal, x.sec.StoreRoots.Backup
+	x.hide(root.SecretKey)
+	x.hide(backup.SecretKey)
+	adminURL := fmt.Sprintf("https://%s:%d", s.Host, storeAdminInternalPort)
+	cfg := client.ObjectStoreConfig{
+		S3Endpoint: adminURL, AdminURL: adminURL, Region: storeRegion,
+		AdminAccessKey: root.AccessKey, AdminSecretKey: root.SecretKey, CABundle: s.CACert,
 	}
-	if err := wl.ApplyCR(ctx, "batch", "v1", "jobs", job); err != nil {
-		return classify(CodeWorkloadUnreachable, err)
+	ensure := x.r.EnsureBucket
+	if ensure == nil {
+		ensure = client.EnsureInternalBucket
 	}
-	return waiting(CodeComponentUnhealthy, "The internal store's bootstrap Job was started: bucket %s and its limited user.", InternalBucket)
+	if err := ensure(ctx, cfg, InternalBucket, InternalBucketUser, backup.SecretKey, internalBucketPolicy()); err != nil {
+		return waiting(CodeComponentUnhealthy, "The internal store's backup bucket %s is not ready: %s", InternalBucket, clip(err.Error()))
+	}
+	return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.StoreBootstrapDone = true })
 }

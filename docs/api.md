@@ -1353,7 +1353,10 @@ are several, `errors.details.problems`.
   `config.platformInstallationId` is refused a status other than DISABLED while the job scheduler is off (`409`), on
   top of its release gates; `config.sandbox.mode: shared` on a sandbox provider tells the portal that its identity
   holds namespaced rights only where it bound them.
-- `spec.objectStore` is reserved for the paired tenant and internal stores. This build reads and preserves
+- `spec.objectStore` is reserved for the paired tenant and internal stores. Optional `adminSources` (CIDRs that may
+  reach the gateway admin ports 9443/9444, default `spec.seed.apiSources`; refused when a CIDR is malformed or
+  overlaps the tenant pool, a sandbox or a public network) and `caCert` (PEM bundle for the gateway certificate when
+  it is not from a public CA). This build reads and preserves
   existing settings, but **does not provision storage**. Leaving the block out of a PUT or sending `null`
   keeps the stored block, even on a draft. A disabled block keeps the stored settings while disabled; if
   none exist only `enabled: false` is saved. Enabling a pair or changing an enabled pair is refused with
@@ -1432,8 +1435,10 @@ are several, `errors.details.problems`.
   `token-scope`, `iso-store-visibility`, `boot-iso-grant`, `boot-iso`, `placement`, `boot-store`,
   `pve-api-rule`, `seed-backup`, `argocd-access`, `images`, and while `spec.objectStore` is enabled with the platform
   cluster readable: `object-store-copy` (always a `warn`: no copy outside the host), `object-store-ready` (both RustFS
-  stores have a Ready pod), `object-store-admin` (the internal store's root Secret and bootstrap Job), and
-  `object-store-space` (the pair fits each system node's boot store with headroom; `fail` when not). `argocd-access` is present while the spec has
+  stores have a Ready pod), `object-store-admin-sources` (`fail` when an admin source CIDR overlaps the tenant pool,
+  a sandbox or a public network), `object-store-admin` (the internal store's root Secret is present and the run
+  recorded the backup-bucket bootstrap; `warn` before it), and `object-store-space` (the pair fits each system
+  node's boot store with headroom; `fail` when not; omitted once the run recorded store inventory). `argocd-access` is present while the spec has
   `access.argocd`: `fail` on an address or sources the spec check refuses, `warn` when a source range contains the
   address of a Proxmox node (where tenant traffic leaves under that address, tenants then reach the ArgoCD login
   page), the nodes' networks could not be read or a stored source has host bits (a save refuses a new one: Kubernetes

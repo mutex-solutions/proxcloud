@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -82,6 +83,9 @@ type Runner struct {
 	// OnNodeDeleted records the audit entry of a Node object of the platform cluster a run deleted because no Machine
 	// owned it (nodes); why is the text of the run's item.
 	OnNodeDeleted func(in *Installation, node, why, actor string)
+	// EnsureBucket prepares the internal store's backup bucket and limited user (nil: client.EnsureInternalBucket).
+	// Tests replace it to avoid an outbound connection.
+	EnsureBucket func(ctx context.Context, cfg client.ObjectStoreConfig, bucket, user, secret string, policy map[string]any) error
 	// Register creates or adopts one provider row of the installation from a stage 10 body and answers its id
 	// (ErrProviderConflict when a row that is not the installation's is in the way). Disable sets the installation's
 	// provider rows DISABLED (Remove). The admin handler implements both.
