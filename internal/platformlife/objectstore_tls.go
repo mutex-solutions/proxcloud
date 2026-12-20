@@ -170,6 +170,15 @@ func (in *Installation) storeGatewayCA() string {
 	return in.Status.ObjectStore.TLSCA
 }
 
+// storeTrustBundle is the CA bundle the portal verifies the gateway with on the admin path and that the rustfs provider
+// row carries: spec.objectStore.caCert when the operator set one, else in internal mode the CA a run recorded.
+func (in *Installation) storeTrustBundle() string {
+	if s := in.Spec.ObjectStore; s != nil && s.CACert != "" {
+		return s.CACert
+	}
+	return in.storeGatewayCA()
+}
+
 // storeTLSChanges are the plan rows of spec.objectStore.tls for an installed platform whose store block is enabled:
 // the certificate source change (internal -> acme-dns-cloudflare ...), the CA sum change in internal mode, and the
 // warning that a return to internal mints a new CA. Nil when the settings agree with what a run built.
