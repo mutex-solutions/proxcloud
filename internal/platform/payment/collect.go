@@ -3,6 +3,7 @@ package payment
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -616,6 +617,11 @@ func (s *CollectService) notifyNoCard(ctx context.Context, profile *billing.Bill
 	_ = s.notifier.SendTemplate(ctx, "notify_customer_has_no_card", to, vars)
 }
 
+var (
+	errBillChargeCurrency     = httpx.BadRequest("The charge could not be settled: the charge currency is required.")
+	errBillChargeExchangeRate = httpx.BadRequest("A positive exchange rate is required for a cross-currency charge.")
+)
+
 // applyPaidCollectOnBill records a succeeded charge on its bill under the profile's credit lock, flipping
 // it PAID when nothing is left unpaid (the golden pricing.ApplyPaidCollectOnBill). It returns the bill when
 // this call changed it. A charge the bill already holds is a race with another pass over the same
@@ -634,6 +640,12 @@ func (s *CollectService) applyPaidCollectOnBill(ctx context.Context, txn *pricin
 		if bill.Status == pricing.BillStatusPaid {
 			closed = true
 			return nil
+		}
+		if strings.TrimSpace(txn.Currency) == "" {
+			return errBillChargeCurrency
+		}
+		if txn.Currency != baseCcy && (txn.ExchangeRate == nil || !txn.ExchangeRate.IsPositive()) {
+			return errBillChargeExchangeRate
 		}
 		pricing.ApplyPaidCollectOnBill(bill, txn, baseCcy)
 		if err := s.billing.SaveBillDoc(ctx, bill); err != nil {
