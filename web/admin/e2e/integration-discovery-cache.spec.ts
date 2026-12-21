@@ -3,6 +3,7 @@ import { expect, test, type Page } from "@playwright/test"
 import { calls, navigate, recordCalls } from "./mock-calls.ts"
 
 const GH_ID = "int-gh-e2e"
+const UBUNTU_PKG = "proxcloud-vm-ubuntu-2404"
 const STATUS = "/admin/template-updates/status"
 const DISCOVERY = "/admin/template-updates"
 
@@ -11,7 +12,7 @@ function vmTemplatesPanel(page: Page) {
 }
 
 function discoveredUbuntu(page: Page) {
-  return vmTemplatesPanel(page).getByText("proxcloud-vm-ubuntu-2404", { exact: true })
+  return vmTemplatesPanel(page).getByText(UBUNTU_PKG, { exact: true })
 }
 
 async function start(page: Page) {
@@ -57,7 +58,7 @@ test("removing the GitHub integration clears the stale Connected banner inside s
   await expect(vmTemplatesPanel(page)).toHaveCount(0)
   // The signed catalog can still list the package without the GitHub integration.
   const catalog = page.locator("[data-slot=card]").filter({ hasText: "VM catalog (" })
-  await expect(catalog.getByText("(proxcloud-vm-ubuntu-2404)", { exact: true })).toBeVisible()
+  await expect(catalog.getByText(`(${UBUNTU_PKG})`, { exact: true })).toBeVisible()
   expect(await calls(page, "GET", STATUS)).toHaveLength(2)
   expect(await calls(page, "GET", DISCOVERY)).toHaveLength(1)
 })
@@ -96,6 +97,7 @@ test("Save changes omits a blank secret and refreshes both normal and Check now 
   await expect(discoveredUbuntu(page)).toBeVisible()
   expect(await calls(page, "GET", STATUS)).toHaveLength(2)
   // The counter restarts at zero after navigation. A stale [tu-discovery, 1] would skip this GET.
+  expect(await calls(page, "GET", refreshPath)).toHaveLength(1)
   await check.click()
   await expect.poll(() => calls(page, "GET", refreshPath)).toHaveLength(2)
   expect(await calls(page, "GET", DISCOVERY)).toHaveLength(4)
