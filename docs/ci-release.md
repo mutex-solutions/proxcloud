@@ -2164,7 +2164,7 @@ its control 20/20, the bucket quota refusing past 64 MiB, `/rustfs/admin` refuse
 node-reset drill, a store pod back after 250 s with objects intact, ran on the previous candidate 26779e10, whose
 object store code is unchanged), and PostgreSQL backup with point-in-time restore into a new database (5 rows before T,
 0 after T, the original 5/5). It ran no template import or smoke, and no move to or from `0.16.0-rc.1` on a lab. The
-pull request after the tag is #NNNN; it adds `deploy/platform/previous/0.16.0-rc.1.yaml` and keeps the branch at
+pull request after the tag is #1076; it adds `deploy/platform/previous/0.16.0-rc.1.yaml` and keeps the branch at
 `0.16.0-dev`.
 
 Not verified on a lab: anything on the published images of `v0.9.0` or `v0.9.1`, the move
@@ -2797,7 +2797,7 @@ sha256sum` gives that hash. Its goldens equal the files at the tag. It is the fi
 `spec.sandbox` in both placements and `spec.sandbox.functions` with placement `shared`, as on `0.15.3` (its sandbox
 chart 0.2.5), bringing the number of kept BOMs that take functions to eighteen. `bom_verify.py --release` printed
 `all pins match` on it before the tag, and on the forty-four previous BOMs, on 2026-12-21. A platform installed by
-`v0.16.0-rc.1` or moved to its BOM records it, so a later build needs this file to go on with that platform (#NNNN).
+`v0.16.0-rc.1` or moved to its BOM records it, so a later build needs this file to go on with that platform (#1076).
 
 Not verified: an apply on a platform that `v0.8.1` or `v0.8.2`
 installed, an install by `v0.8.1` or `v0.8.2`, and an apply on a platform that
@@ -2970,7 +2970,7 @@ row, no seed part and no machine replaced, whether or not a run built sandboxes,
 `upgrade <name> to 0.16.0-dev`. The forty-four older pairs are the ones of the next paragraph and below, with
 `0.16.0-dev` in place of the candidate's release. `TestUpgradeRollsNoMachine`,
 `TestPreviousBOMsMoveAsTheirPinsDiffer`, `TestPreviousBOMsMoveWithTheKubernetesBump` and
-`TestPreviousBOMsMoveCertManager` pass with it (2026-12-21, #NNNN).
+`TestPreviousBOMsMoveCertManager` pass with it (2026-12-21, #1076).
 
 The pairs of the BOM of the candidate `v0.16.0-rc.1`, on `release/v0.16` (the forty-four below and 0.15.3 to it).
 It has the pins of the branch: the Kubernetes move (k3s `v1.36.8+k3s1`, Kubernetes 1.36.8 with its node image, kube-vip
