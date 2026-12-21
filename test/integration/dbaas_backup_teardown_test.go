@@ -57,7 +57,7 @@ func TestDbaasBackupTeardownRetriesPolicyRemoval(t *testing.T) {
 				w.WriteHeader(http.StatusNoContent)
 			}
 		default:
-			t.Error("teardown made an unexpected internal-store request")
+			t.Errorf("teardown made an unexpected internal-store request: %s %q", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusBadRequest)
 		}
 	}))
@@ -103,6 +103,9 @@ func TestDbaasBackupTeardownRetriesPolicyRemoval(t *testing.T) {
 	}
 	if err := h.TeardownProject(ctx, projectID); err == nil {
 		t.Fatal("teardown succeeded before the backup policy was removed")
+	}
+	if !bytes.Contains(logs.Bytes(), []byte("teardown: remove dbaas backup user")) {
+		t.Fatal("teardown did not log the backup user removal failure")
 	}
 	checkState(project.StatusDeleteInProgress, true)
 	if err := h.TeardownProject(ctx, projectID); err != nil {
