@@ -76,14 +76,19 @@ func (h *Handler) startFollowDeployment(ctx context.Context, fn functionDoc, ser
 	if err := h.functionUsageGate(ctx, c); err != nil {
 		return err
 	}
-	if err := next.Validate(fs.Config()); err != nil {
+	// Validate fills defaults in place (exposure, auth and others added since a
+	// record was stored). Check a separate copy so the candidate rolled out and
+	// compared in the claim transaction stays exactly as observed: a defaulted
+	// spec never equals the fresh observation and would look permanently stale.
+	check, _ := proposal.Apply(observed) // observed is unchanged, so ok is true as above
+	if err := check.Validate(fs.Config()); err != nil {
 		return err
 	}
 	// An image-only rollout needs no larger namespace quota. The release
 	// gates above can involve external calls, so keep them out of the claim
 	// transaction. As on PATCH, take the quota lock before the function row.
 	before := func(tc context.Context) error {
-		hold := fnHold{CPUMillis: next.CPUMillis, MemoryMi: next.MemoryMi, Instances: next.MaxInstances}
+		hold := fnHold{CPUMillis: check.CPUMillis, MemoryMi: check.MemoryMi, Instances: check.MaxInstances}
 		if err := h.reserveFunction(tc, c, &fn, hold); err != nil {
 			return err
 		}

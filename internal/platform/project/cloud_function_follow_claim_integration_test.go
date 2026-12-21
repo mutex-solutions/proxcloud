@@ -89,6 +89,26 @@ func TestFunctionFollowClaimSingleWinner(t *testing.T) {
 	}
 }
 
+// A function stored before exposure and auth were recorded has neither. Gate
+// validation must not change the candidate compared in the claim transaction.
+func TestFunctionFollowClaimLegacyDefaults(t *testing.T) {
+	e, id := followReady(t)
+	if ok, err := e.h.fns.SetByID(e.ctx, id, nil, []string{"exposure", "auth"}); err != nil || !ok {
+		t.Fatal("could not seed a legacy record", err)
+	}
+	if legacy := e.fn(id); legacy.Exposure != "" || legacy.Auth != "" {
+		t.Fatalf("fixture still has defaults: %q %q", legacy.Exposure, legacy.Auth)
+	}
+	fn, serving, proposal := planFollow(t, e, id)
+	if err := e.h.startFollowDeployment(e.ctx, fn, serving, proposal); err != nil || !e.settle(id, false) {
+		t.Fatal("legacy function follow rollout failed", err)
+	}
+	want := "ghcr.io/example/fixture@sha256:" + strings.Repeat("b", 64)
+	if current := e.fn(id); current.Image != want || current.DeployingID != "" {
+		t.Fatalf("expected adopted pin, got %q (deploying %q)", current.Image, current.DeployingID)
+	}
+}
+
 func TestFunctionFollowClaimRechecksState(t *testing.T) {
 	e, id := followReady(t)
 	fn, dep, proposal := planFollow(t, e, id)
