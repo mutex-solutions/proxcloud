@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 )
 
@@ -287,6 +288,7 @@ func TestPGCatalogGateAndPreviewPublish(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc, req := pgService(t, db, jobs) // the fake registry holds the golden debian-13 artifact
+	svc.Smokes = PGSmokes{DB: db}
 	const slug = "debian-14-desktop"
 	raw, sums, disk := golden(t, "os")
 	diskSHA := fmt.Sprintf("%x", sha256.Sum256(disk))
@@ -386,6 +388,41 @@ func TestPGCatalogGateAndPreviewPublish(t *testing.T) {
 	if err := svc.previewGate(ctx, decisionPkg, true); err != nil {
 		t.Fatal(err)
 	}
+	// An advance must pass the operator's acknowledgement to the preview gate.
+	// With no target nodes, a confirmed advance has nothing to change.
+	advance := PublishAllInput{ServiceID: req.ServiceID, Package: decisionPkg, Digest: listedDigest, ConfirmDigest: listedDigest}
+	if _, err := svc.PublishAll(ctx, nil, advance, "operator", true); code(err) != "preview_not_acknowledged" {
+		t.Fatalf("advance without preview acknowledgement: %v", err)
+	}
+	advance.AcknowledgePreview = true
+	provider := newSmokePVE()
+	report, err := svc.PublishAll(ctx, lifecycleFake{provider}, advance, "operator", true)
+	if err != nil || report.Error != nil || len(report.Actions) != 0 || provider.mutations != 0 {
+		t.Fatalf("acknowledged advance: report %+v, error %v, mutations %d", report, err, provider.mutations)
+	}
+
+	t.Run("acknowledgement reaches ready node", func(t *testing.T) {
+		// Only the fake provider gets a template; the receipts stand in for an import and a passing smoke test.
+		payload := rec.Payload
+		payload.Package, payload.OS, payload.Digest = decisionPkg, slug, listedDigest
+		payload.Tag = ImageTagFor(slug, "os", "", payload.BuildVersion, strings.Repeat("a", 40))
+		f := &publishAllFixture{t: t, s: svc, pv: newSmokePVE(), p: payload}
+		const vmid = 9210
+		id := f.imported(req.Node, vmid, false)
+		f.smoked(id, req.Node, vmid, SmokePass, "")
+		advance.Nodes = []pve.Node{{Node: req.Node, Status: "online"}}
+
+		report, err := svc.PublishAll(t.Context(), lifecycleFake{f.pv}, advance, "operator", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(report.Nodes) != 1 || report.Nodes[0].VMID != vmid || report.Nodes[0].State != NodePublished {
+			t.Fatalf("acknowledged ready node was not published: %+v", report.Nodes)
+		}
+		if f.pv.mutations != 1 || !isPublished(f.pv.vms[vmid].cfg.Str("tags"), payload.Variant) {
+			t.Fatalf("expected one publish tag write on the fake node, got %v", f.pv.calls)
+		}
+	})
 	// A package the catalog does not list has no preview entry to acknowledge,
 	// and with no reader (off) the gate is inert.
 	if err := svc.previewGate(ctx, "proxcloud-vm-debian-13", false); err != nil {
