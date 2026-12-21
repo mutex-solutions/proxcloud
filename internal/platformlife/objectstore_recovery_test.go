@@ -1,13 +1,11 @@
 package platformlife
 
 import (
-	"context"
 	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 )
 
@@ -26,14 +24,18 @@ func storeClaimRecoveryFixture(t *testing.T) (*platform, *kamajik8s.Client) {
 	t.Helper()
 	overrideCurrent(t, Embedded{SHA256: "store-bom", BOM: storeRunFixture(t)})
 	p := newPlatform(t, RunApply)
-	p.r.EnsureBucket = func(context.Context, client.ObjectStoreConfig, string) error { return nil }
 	p.mutate(func(r *Run, in *Installation, _ *Secrets) {
 		in.Spec.ObjectStore = storeRunInstallation(t).Spec.ObjectStore
+		// Both runners skip the external admin call once its success is recorded.
+		in.Status.StoreBootstrapDone = true
 		r.ID, in.LastRunID = "pr-0123456789abcdef", "pr-0123456789abcdef"
 	})
 	run, in, _ := p.state.snapshot()
 	p.job.Payload, _ = json.Marshal(Payload{Version: 1, RunID: run.ID, InstallationID: in.ID})
 	p.upTo(stageWorkloadPlatform)
+	p.wl.put(seedNS+"platform-edge/secrets/"+storeGatewayCASecret, map[string]any{
+		"data": map[string]any{"tls.crt": b64(p.wl.caPEM())},
+	})
 	p.wl.put("/apis/apiextensions.k8s.io/v1/customresourcedefinitions/ciliumnetworkpolicies.cilium.io", map[string]any{
 		"metadata": map[string]any{"name": "ciliumnetworkpolicies.cilium.io"},
 	})
@@ -247,14 +249,33 @@ func TestStoreClaimRecoveryRefusesIncompleteInventory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p, _ := storeClaimRecoveryFixture(t)
 			tc.edit(p.wl)
+			// Release may mint credentials before reading inventory. Capture the state at the read
+			// to prove that refusal neither creates nor changes credentials past that boundary.
+			var before *Secrets
+			p.wl.onRead = func(path string) {
+				if path == recoveryClass && before == nil {
+					_, _, before = p.state.snapshot()
+				}
+			}
 			end := p.once()
 			stage := p.stage(stageWorkloadPlatform)
 			if !strings.HasPrefix(end, "defer:") || stage.State != StageWaiting || stage.Code != tc.code || !strings.Contains(stage.Message, tc.message) {
 				t.Errorf("expected stage to stop at inventory read: outcome %q, stage %+v", end, stage)
 			}
 			_, in, sec := p.state.snapshot()
-			if in.Status.StoreClaims != nil || len(storeVolumeWrites(p.wl)) != 0 || sec.StoreRoots != nil || len(p.registers) != 0 {
-				t.Error("inventory error allowed a claim journal, PVC/PV write, store root or provider registration")
+			if in.Status.StoreClaims != nil || len(storeVolumeWrites(p.wl)) != 0 || len(p.registers) != 0 {
+				t.Error("inventory error allowed a claim journal, PVC/PV write or provider registration")
+			}
+			p.wl.mu.Lock()
+			defer p.wl.mu.Unlock()
+			if before == nil || !sameStoreRoots(before.StoreRoots, sec.StoreRoots) {
+				t.Error("inventory read was not observed or refusal changed sealed store roots")
+			}
+			for _, write := range p.wl.writes {
+				if strings.HasSuffix(write, "/secrets/"+StoreRootSecretName(objectStoreTenant)) ||
+					strings.HasSuffix(write, "/secrets/"+StoreRootSecretName(objectStoreInternal)) {
+					t.Errorf("inventory error allowed a root Secret write: %s", write)
+				}
 			}
 		})
 	}

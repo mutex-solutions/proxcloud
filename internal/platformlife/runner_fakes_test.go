@@ -819,8 +819,9 @@ type fakeSeed struct {
 	syncs     []string       // Applications a sync operation was started on
 	lastOp    map[string]any // the operation of the last one
 	onSync    func(name string)
-	writes    []string // every request of the service account that is not a GET or an access review
-	tokens    []string // TokenRequest tokens, with ttls the seconds each was asked for
+	onRead    func(path string) // observes object GETs under mu
+	writes    []string          // every request of the service account that is not a GET or an access review
+	tokens    []string          // TokenRequest tokens, with ttls the seconds each was asked for
 	ttls      []float64
 	grant     time.Duration // when set, the life every TokenRequest token gets instead of the one asked for
 	uids      int
@@ -1204,6 +1205,8 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	if r.Method != http.MethodGet {
 		f.writes = append(f.writes, r.Method+" "+path)
+	} else if f.onRead != nil {
+		f.onRead(path)
 	}
 	switch {
 	case strings.HasPrefix(path, "/apis/cilium.io/") && f.objs["/apis/apiextensions.k8s.io/v1/customresourcedefinitions/ciliumnetworkpolicies.cilium.io"] == nil &&
