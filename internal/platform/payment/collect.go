@@ -3,6 +3,7 @@ package payment
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -618,6 +619,7 @@ func (s *CollectService) notifyNoCard(ctx context.Context, profile *billing.Bill
 }
 
 var (
+	errBillChargeBaseCurrency = errors.New("The charge could not be settled: the billing base currency is unavailable.")
 	errBillChargeCurrency     = httpx.BadRequest("The charge could not be settled: the charge currency is required.")
 	errBillChargeExchangeRate = httpx.BadRequest("A positive exchange rate is required for a cross-currency charge.")
 )
@@ -628,7 +630,7 @@ var (
 // transaction and changes nothing. closed reports a bill paid some other way meanwhile, which takes no more
 // money.
 func (s *CollectService) applyPaidCollectOnBill(ctx context.Context, txn *pricing.CollectTransaction) (changed *pricing.Bill, closed bool, err error) {
-	baseCcy, _ := s.billing.BaseCurrency(ctx) // tolerated failure: read outside the lock's transaction
+	baseCcy, baseErr := s.billing.BaseCurrency(ctx) // read outside the lock's transaction
 	err = s.billing.WithProfileLock(ctx, txn.BillingProfileID, func(ctx context.Context) error {
 		bill, err := s.billing.BillByID(ctx, txn.BillID)
 		if err != nil || bill == nil { // a vanished bill has nothing to settle
@@ -643,6 +645,12 @@ func (s *CollectService) applyPaidCollectOnBill(ctx context.Context, txn *pricin
 		}
 		if strings.TrimSpace(txn.Currency) == "" {
 			return errBillChargeCurrency
+		}
+		if baseErr != nil {
+			return fmt.Errorf("%w: %v", errBillChargeBaseCurrency, baseErr)
+		}
+		if strings.TrimSpace(baseCcy) == "" {
+			return errBillChargeBaseCurrency
 		}
 		if txn.Currency != baseCcy && (txn.ExchangeRate == nil || !txn.ExchangeRate.IsPositive()) {
 			return errBillChargeExchangeRate
