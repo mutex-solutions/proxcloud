@@ -227,7 +227,7 @@ func TestMCPManagedObjectStorage(t *testing.T) {
 		t.Fatal("create must return the bucket row and the full one-GiB project quota")
 	}
 	checkBucketExists("MCP create", true)
-	checkList := func(id string, count int) {
+	checkList := func(id string, count int) (restBuckets, mcpBuckets []cloud.CloudResource) {
 		t.Helper()
 		var m, r struct{ Data []cloud.CloudResource }
 		if json.Unmarshal([]byte(tool("list_buckets", map[string]any{"id": id}, false)), &m) != nil ||
@@ -235,6 +235,7 @@ func TestMCPManagedObjectStorage(t *testing.T) {
 			len(m.Data) != count || len(r.Data) != count || count == 1 && (m.Data[0].ID != made.Data.ID || r.Data[0].ID != made.Data.ID) {
 			t.Fatalf("project %s: REST and MCP must list the same %d bucket(s)", id, count)
 		}
+		return r.Data, m.Data
 	}
 	checkList("p1", 1)
 	checkList("p2", 0)
@@ -281,9 +282,24 @@ func TestMCPManagedObjectStorage(t *testing.T) {
 			t.Fatalf("quota outage: exercised quota 503 = %t, served changed scanner sample = %t", quotaFailed, changedServed)
 		}
 		row, err := repo.FindByID(ctx, made.Data.ID)
-		if err != nil || row == nil || row.Data["sizeInBytes"] != float64(42) || row.Data["objectCount"] != float64(1) || row.Data["quotaBytes"] != float64(gib) {
-			t.Fatalf("%s: expected persisted usage of 42 bytes and one object with one-GiB quota", phase)
+		if err != nil || row == nil {
+			t.Fatalf("%s: read persisted bucket: %v", phase, err)
 		}
+		restBuckets, mcpBuckets := checkList("p1", 1)
+		checkUsage := func(surface string, data map[string]any) {
+			t.Helper()
+			for _, field := range []struct {
+				name string
+				want float64
+			}{{"sizeInBytes", 42}, {"objectCount", 1}, {"quotaBytes", gib}} {
+				if got := data[field.name]; got != field.want {
+					t.Errorf("%s %s: %s = %v, want %v", phase, surface, field.name, got, field.want)
+				}
+			}
+		}
+		checkUsage("DB", row.Data)
+		checkUsage("REST", restBuckets[0].Data)
+		checkUsage("MCP", mcpBuckets[0].Data)
 	}
 	mu.Lock()
 	quotaDown = false
