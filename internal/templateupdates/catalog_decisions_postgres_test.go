@@ -37,6 +37,21 @@ func decisionFixture(t *testing.T) catalogStore {
 	return s
 }
 
+// PreviewPublishHTTPFixture exposes the offline catalog fixture to the external
+// test package, which can mount the admin routes without an import cycle.
+func PreviewPublishHTTPFixture(t *testing.T) (*Service, string) {
+	t.Helper()
+	s := decisionFixture(t)
+	if _, err := s.accept(t.Context(), decisionExample(t, "20261212090000", nil)); err != nil {
+		t.Fatal(err)
+	}
+	smokes := PGSmokes{DB: s.db}
+	if err := smokes.Ensure(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return &Service{DB: s.db, Receipts: PGReceipts{DB: s.db}, Smokes: smokes, VMEnabled: true, Catalog: noCatalogFetch(s)}, decisionPkg
+}
+
 // decisionExample takes the fixture's second entry (debian-13-desktop) and
 // turns it into a catalog-only entry the portal does not compile in.
 func decisionExample(t *testing.T, serial string, edit func(map[string]any)) catalogBytes {
@@ -284,11 +299,12 @@ func TestPGCatalogDecisionConcurrent(t *testing.T) {
 func TestPGCatalogGateAndPreviewPublish(t *testing.T) {
 	db, jobs := pgFixture(t)
 	ctx := t.Context()
-	if err := (PGSmokes{DB: db}).Ensure(ctx); err != nil {
+	smokes := PGSmokes{DB: db}
+	if err := smokes.Ensure(ctx); err != nil {
 		t.Fatal(err)
 	}
 	svc, req := pgService(t, db, jobs) // the fake registry holds the golden debian-13 artifact
-	svc.Smokes = PGSmokes{DB: db}
+	svc.Smokes = smokes
 	const slug = "debian-14-desktop"
 	raw, sums, disk := golden(t, "os")
 	diskSHA := fmt.Sprintf("%x", sha256.Sum256(disk))
@@ -391,11 +407,11 @@ func TestPGCatalogGateAndPreviewPublish(t *testing.T) {
 	// An advance must pass the operator's acknowledgement to the preview gate.
 	// With no target nodes, a confirmed advance has nothing to change.
 	advance := PublishAllInput{ServiceID: req.ServiceID, Package: decisionPkg, Digest: listedDigest, ConfirmDigest: listedDigest}
-	if _, err := svc.PublishAll(ctx, nil, advance, "operator", true); code(err) != "preview_not_acknowledged" {
+	provider := newSmokePVE()
+	if _, err := svc.PublishAll(ctx, lifecycleFake{provider}, advance, "operator", true); code(err) != "preview_not_acknowledged" {
 		t.Fatalf("advance without preview acknowledgement: %v", err)
 	}
 	advance.AcknowledgePreview = true
-	provider := newSmokePVE()
 	report, err := svc.PublishAll(ctx, lifecycleFake{provider}, advance, "operator", true)
 	if err != nil || report.Error != nil || len(report.Actions) != 0 || provider.mutations != 0 {
 		t.Fatalf("acknowledged advance: report %+v, error %v, mutations %d", report, err, provider.mutations)
