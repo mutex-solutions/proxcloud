@@ -2,6 +2,7 @@ package platformlife
 
 import (
 	"encoding/json"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -26,7 +27,7 @@ func storeClaimRecoveryFixture(t *testing.T) (*platform, *kamajik8s.Client) {
 	p := newPlatform(t, RunApply)
 	p.mutate(func(r *Run, in *Installation, _ *Secrets) {
 		in.Spec.ObjectStore = storeRunInstallation(t).Spec.ObjectStore
-		// Both runners skip the external admin call once its success is recorded.
+		// A recorded bootstrap result keeps claim recovery independent of the store admin endpoint.
 		in.Status.StoreBootstrapDone = true
 		r.ID, in.LastRunID = "pr-0123456789abcdef", "pr-0123456789abcdef"
 	})
@@ -39,21 +40,16 @@ func storeClaimRecoveryFixture(t *testing.T) (*platform, *kamajik8s.Client) {
 	p.wl.put("/apis/apiextensions.k8s.io/v1/customresourcedefinitions/ciliumnetworkpolicies.cilium.io", map[string]any{
 		"metadata": map[string]any{"name": "ciliumnetworkpolicies.cilium.io"},
 	})
-	p.wl.put(recoveryClass, map[string]any{
-		"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
-		"metadata":    map[string]any{"name": "std", "uid": "33333333-3333-4333-8333-333333333333", "resourceVersion": "fixture-rv"},
-		"provisioner": csiDriver, "volumeBindingMode": "WaitForFirstConsumer", "reclaimPolicy": "Delete", "allowVolumeExpansion": true,
-		"parameters": map[string]any{"storage": "local-lvm", "csi.storage.k8s.io/fstype": "ext4"},
-	})
+	p.wl.put(recoveryClass, stdStorageClass("fixture-rv"))
 	// The shared platform rig has skeletal PVs for the generic list reader.
 	// This rig supplies only the PVs materialized by its synthetic bindings.
 	p.wl.drop(recoveryVolumes + "/pvc-etcd")
 	p.wl.drop(recoveryVolumes + "/pvc-tenant")
-	p.wl.volumeLists = map[string]map[string]any{}
+	p.wl.listEnvelopes = map[string]map[string]any{}
 	for path, kind := range map[string]string{
 		recoveryTenantClaims: "PersistentVolumeClaimList", recoveryInternalClaims: "PersistentVolumeClaimList", recoveryVolumes: "PersistentVolumeList",
 	} {
-		p.wl.volumeLists[path] = map[string]any{"apiVersion": "v1", "kind": kind, "metadata": map[string]any{"resourceVersion": "fixture-rv"}}
+		p.wl.listEnvelopes[path] = map[string]any{"apiVersion": "v1", "kind": kind, "metadata": map[string]any{"resourceVersion": "fixture-rv"}}
 	}
 	return p, tlsTestClient(t, p.wl)
 }
@@ -149,7 +145,7 @@ func TestStoreClaimRecoveryAtReceiptBoundaries(t *testing.T) {
 				// Approval on the run does not apply to an enabled pair.
 				p.mutate(func(r *Run, _ *Installation, _ *Secrets) { r.DeleteData = true })
 			}
-			writes, k8s, site := storeVolumeWrites(p.wl), p.k8sWrites(), len(p.pve.writes)
+			writes, k8sWrites, pveWrites := storeVolumeWrites(p.wl), p.k8sWrites(), len(p.pve.writes)
 			want := "fail:object_store_preserved"
 			if tc.receipted == 2 {
 				want = "complete"
@@ -164,10 +160,65 @@ func TestStoreClaimRecoveryAtReceiptBoundaries(t *testing.T) {
 			if inv := readRecoveryInventory(t, p, wl, tc.created, 0); !reflect.DeepEqual(inv, before) {
 				t.Error("retry changed the observed PVCs")
 			}
-			if tc.receipted < 2 && (p.k8sWrites() != k8s || len(p.pve.writes) != site || len(p.registers) != 0) {
+			if tc.receipted < 2 && (p.k8sWrites() != k8sWrites || len(p.pve.writes) != pveWrites || len(p.registers) != 0) {
 				t.Error("retry with an incomplete journal sent an external write")
 			}
 		})
+	}
+}
+
+func TestStoreClaimRecoveryRefusesRetryAfterFailedPOST(t *testing.T) {
+	p, wl := storeClaimRecoveryFixture(t)
+	const post = "POST " + recoveryTenantClaims
+	p.wl.mu.Lock()
+	p.wl.refuse = map[string]denial{post: {http.StatusInternalServerError, "synthetic claim provider failure"}}
+	p.wl.mu.Unlock()
+
+	const failed = "fail:" + CodeObjectStorePreserved
+	end := p.until(30)
+	stage := p.stage(stageWorkloadPlatform)
+	if end != failed || stage.State != StageFailed || stage.Code != CodeObjectStorePreserved ||
+		!strings.Contains(stage.Message, "was sent and not confirmed") {
+		t.Fatalf("failed POST: outcome %q, stage %s/%s: %s", end, stage.State, stage.Code, stage.Message)
+	}
+	_, in, _ := p.state.snapshot()
+	journal := in.Status.StoreClaims
+	if journal == nil || !journal.Tenant.Sent || journal.Tenant.UID != "" || journal.Tenant.ResourceVersion != "" ||
+		journal.Internal.Sent || journal.Internal.UID != "" || journal.Internal.ResourceVersion != "" {
+		t.Fatalf("expected only an unconfirmed tenant dispatch in the journal: %+v", journal)
+	}
+	if writes := storeVolumeWrites(p.wl); !reflect.DeepEqual(writes, []string{post}) {
+		t.Fatalf("volume writes after failed POST = %v, want [%s]", writes, post)
+	}
+	before := readRecoveryInventory(t, p, wl, 0, 0)
+	if len(p.registers) != 0 {
+		t.Fatal("failed POST allowed provider registration")
+	}
+
+	p.wl.mu.Lock()
+	p.wl.refuse = nil
+	p.wl.mu.Unlock()
+	p.again(stageWorkloadPlatform)
+	outcomesBeforeRetry := len(p.jobs.ends)
+	end = p.until(30)
+	if outcomes := len(p.jobs.ends); outcomes <= outcomesBeforeRetry {
+		t.Fatalf("retry recorded no new job outcome: %d before, %d after", outcomesBeforeRetry, outcomes)
+	}
+	if writes := storeVolumeWrites(p.wl); !reflect.DeepEqual(writes, []string{post}) {
+		t.Errorf("retry after provider recovery sent a volume write: %v, want only the original [%s]", writes, post)
+	}
+	if end != failed {
+		t.Errorf("retry ended %q, want %q", end, failed)
+	}
+	_, after, _ := p.state.snapshot()
+	if !reflect.DeepEqual(after.Status.StoreClaims, journal) {
+		t.Error("retry changed the claim journal")
+	}
+	if inv := readRecoveryInventory(t, p, wl, 0, 0); !reflect.DeepEqual(inv, before) {
+		t.Error("retry changed the observed volume inventory")
+	}
+	if len(p.registers) != 0 {
+		t.Error("retry allowed provider registration")
 	}
 }
 
@@ -181,17 +232,10 @@ func bindRecoveryClaim(p *platform, index int) Volume {
 	meta["annotations"].(map[string]any)["volume.kubernetes.io/selected-node"] = "pc-platform-system-pve1"
 	claim["spec"].(map[string]any)["volumeName"] = name
 	claim["status"] = map[string]any{"phase": "Bound", "capacity": map[string]any{"storage": size}}
-	p.wl.put(recoveryVolumes+"/"+name, map[string]any{
-		"apiVersion": "v1", "kind": "PersistentVolume",
-		"metadata": map[string]any{"name": name, "uid": []string{"55555555-5555-4555-8555-555555555555", "66666666-6666-4666-8666-666666666666"}[index], "resourceVersion": "pv-version"},
-		"status":   map[string]any{"phase": "Bound"},
-		"spec": map[string]any{
-			"claimRef":   map[string]any{"uid": meta["uid"], "name": meta["name"], "namespace": meta["namespace"]},
-			"volumeMode": "Filesystem", "storageClassName": "std", "accessModes": []any{"ReadWriteOnce"},
-			"capacity": map[string]any{"storage": size}, "persistentVolumeReclaimPolicy": "Delete",
-			"csi": map[string]any{"driver": csiDriver, "volumeHandle": handle, "fsType": "ext4"}, "nodeAffinity": storeAffinity("pve1"),
-		},
-	})
+	pvUID := []string{"55555555-5555-4555-8555-555555555555", "66666666-6666-4666-8666-666666666666"}[index]
+	pv := boundStorePV(meta, name, pvUID, handle, size)
+	pv["apiVersion"], pv["kind"] = "v1", "PersistentVolume"
+	p.wl.put(recoveryVolumes+"/"+name, pv)
 	return Volume{Handle: handle, Component: str(claim, "metadata", "annotations", "proxcloud.io/component"), PVC: meta["namespace"].(string) + "/" + meta["name"].(string)}
 }
 
@@ -237,10 +281,10 @@ func TestStoreClaimRecoveryRefusesIncompleteInventory(t *testing.T) {
 		edit                func(*fakeSeed)
 	}{
 		{"ambiguous list", CodeWorkloadUnreachable, "incomplete storage inventory", func(wl *fakeSeed) {
-			wl.volumeLists[recoveryTenantClaims]["metadata"].(map[string]any)["remainingItemCount"] = 1
+			wl.listEnvelopes[recoveryTenantClaims]["metadata"].(map[string]any)["remainingItemCount"] = 1
 		}},
 		{"oversized list", CodeWorkloadUnreachable, "incomplete storage inventory", func(wl *fakeSeed) {
-			wl.volumeLists[recoveryInternalClaims]["extra"] = strings.Repeat("x", 4<<20)
+			wl.listEnvelopes[recoveryInternalClaims]["extra"] = strings.Repeat("x", 4<<20)
 		}},
 		{"missing storage class", CodeComponentUnhealthy, "std StorageClass does not exist", func(wl *fakeSeed) {
 			wl.drop(recoveryClass)
@@ -249,8 +293,7 @@ func TestStoreClaimRecoveryRefusesIncompleteInventory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p, _ := storeClaimRecoveryFixture(t)
 			tc.edit(p.wl)
-			// Release may mint credentials before reading inventory. Capture the state at the read
-			// to prove that refusal neither creates nor changes credentials past that boundary.
+			// Capture the sealed roots at the inventory read: refusal must leave them as they were at that point.
 			var before *Secrets
 			p.wl.onRead = func(path string) {
 				if path == recoveryClass && before == nil {
@@ -268,8 +311,10 @@ func TestStoreClaimRecoveryRefusesIncompleteInventory(t *testing.T) {
 			}
 			p.wl.mu.Lock()
 			defer p.wl.mu.Unlock()
-			if before == nil || !sameStoreRoots(before.StoreRoots, sec.StoreRoots) {
-				t.Error("inventory read was not observed or refusal changed sealed store roots")
+			if before == nil {
+				t.Error("did not observe the std StorageClass read for the inventory check")
+			} else if !sameStoreRoots(before.StoreRoots, sec.StoreRoots) {
+				t.Error("inventory refusal changed sealed store roots")
 			}
 			for _, write := range p.wl.writes {
 				if strings.HasSuffix(write, "/secrets/"+StoreRootSecretName(objectStoreTenant)) ||
