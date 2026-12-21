@@ -641,6 +641,40 @@ the console offers it under More actions). `SHOW_CONSOLE_OUTPUT` answers an
 empty string on Proxmox: the Proxmox API has no call that returns a VM's past
 serial output, so there is no console log tail. Use the serial console.
 
+**Server power actions answer at acceptance (Proxmox).** `POST
+/api/v1/project/{id}/cloud/{resourceId}/action` with `START`, `STOP`, `REBOOT`
+or `HARDREBOOT` answers **`200`** with the server's row as soon as Proxmox
+accepts the task (its UPID exists), not when the power change is over: a soft
+`STOP` gives the guest up to 60 seconds to shut down and then powers it off, and
+a soft `REBOOT` waits for the guest to react, both in the background. A change
+Proxmox refuses at once keeps its error at the call: `409` for a server that is
+not running (`REBOOT`, `HARDREBOOT`) or whose host is down, `409` "The server is
+busy with another operation" for a lock timeout, `502` for a provider error. A
+power action on a server already in the state asked for (`START` of a running
+server, `STOP` of a stopped one) is a no-op `200`.
+
+- When the task ends, the row takes the live state (for a Protected server,
+  after its HA stack has moved it, up to a minute). The next state sample (about
+  a minute) or a full sync does so as well.
+- A task that ends failed sets `data.server.fault.message` on the row, with the
+  reason: the former 409 words ("Server … did not respond in time…") when
+  Proxmox ended the task on a timeout, a busy message for a lock timeout, or a
+  general "The power action on server … did not complete" otherwise. Only the
+  latest accepted power action of a server reports its outcome: a later
+  accepted action supersedes an earlier one, so the earlier task's failure is
+  not written on the row and its outcome is ignored (its late state refresh is
+  skipped too). A sync or a refresh carries the fault over (so a later read
+  still shows it), and the next power action that Proxmox takes (including a
+  no-op) clears it.
+- If the API process that accepted the task stops, another process follows it
+  (the durable job `pve.server.power/v1`, [durable-jobs.md](durable-jobs.md));
+  when the outcome could not be read for 20 minutes the row says the outcome is
+  not known, and the next sync puts the row in the state the server really is
+  in.
+- On a server without the job store wired (tools, tests) the request waits for
+  the task itself, as it did before: a task ended on a timeout answers `409`
+  "Server … did not respond in time…".
+
 Proxmox connection test: `POST /api/v1/admin/service/proxmox/auth`
 (`admin:service:read`) tests a connection and stores nothing. The body takes
 `apiUrl`, `apiUrls` (other nodes or a VIP to fail over to), `tokenId`,
@@ -1631,8 +1665,11 @@ are several, `errors.details.problems`.
   - `changes[]` lists every difference of the two BOMs:
     `{cluster, name, from, to, class, stage, wave, impact, blocking}`. `class` is
     `chart` (the run syncs a new chart version in `stage`, at `wave`),
-    `added` (a component the target BOM adds that is rendered only for settings that ask for its feature: the sandbox
-    chart; every other added component is `refused`),
+    `added` (a component the target BOM adds that an upgrade may add: a
+    chart marked `feature` that is rendered only for settings that ask for
+    its feature (of ours, `objectstore`, or a third-party chart on the move
+    allow-list), the `services-gateway` with `objectstore`, and the
+    `barman-cloud` plugin; every other added component is `refused`),
     `record only` (nothing of the platform is synced for it), `refused`, `seed` (the entry `seed.k3s`, from and to a
     k3s version: stage `seed-k3s` replaces k3s on the running seed VM), or `site` (a write on the site outside the
     platform's clusters: the entry `pve-api-rule` above, which is no difference of the BOMs, and next to a `seed`
@@ -1643,17 +1680,26 @@ are several, `errors.details.problems`.
     `blocking`, its reason, instead.
   - `allowed` is false when one change is refused or the target is a `-dev` BOM,
     with each reason in `blocking`. This release moves a platform only when the
-    BOMs differ in `release`, `tenantCharts` and the versions of the product's
+    BOMs differ in `release`, `tenantCharts`, the versions of the product's
     own charts (`proxcloud-platform` as `capi`, `capi-tenant` and `platform`;
-    `proxmox-kamaji-cluster` as `pc-platform`), each new version listing the old
-    one in `upgradeFrom`, and in `seed.k3s` when the target's version is newer by
-    a patch, by a k3s build (`+k3sN`) or by exactly one minor. `seed.k3s` is
+    `proxmox-kamaji-cluster` as `pc-platform`) and an allow-listed third-party
+    chart (`thirdPartyMoves`: cert-manager on the seed and the platform cluster;
+    on the platform cluster `cilium`, `cnpg`, `kamaji`, `kamaji-etcd` and
+    `proxmox-csi`), each new version listing the old
+    one in `upgradeFrom`, its values changed only by the pair's sanctioned delta
+    (`thirdPartyDeltas`), and in `seed.k3s` when the target's version is newer by
+    a patch, by a k3s build (`+k3sN`) or by exactly one minor. An allow-listed
+    third-party chart moves only in a pair with no `seed.k3s` or machines row;
+    the tenant charts are record only. An added component is class `added`
+    when it is `barman-cloud`, a chart marked `feature` of ours, with
+    `objectstore`, or on the allow-list, or the `services-gateway` with an
+    `objectstore` component in the BOM. `seed.k3s` is
     refused when the target is older ("k3s never goes back"), more than one minor
     ahead ("one minor at a time: go through 1.<n+1> first"), or the same version
     with another sha256 or URL. Everything else is refused: `kubernetes.version`,
     `kubernetes.nodeImage`, `seed.image`, `images.kubeVip`,
     every `capi.*` provider (`images.capmox` and `images.clusterctl` are `provider
-    image` rows, allowed), every third-party chart, and a
+    image` rows, allowed), every other third-party chart, and a
     component that is added, removed or changed in anything but its chart
     version.
   - `confirm` is the phrase a run that starts the upgrade must carry, present
