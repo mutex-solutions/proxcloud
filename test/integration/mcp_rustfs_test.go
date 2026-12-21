@@ -29,6 +29,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
+// TestMCPManagedObjectStorage compares tenant bucket and key operations through REST and MCP.
 func TestMCPManagedObjectStorage(t *testing.T) {
 	const region = "us-east-1"
 	const endpoint = "https://s3.fixture.test"
@@ -132,13 +133,13 @@ func TestMCPManagedObjectStorage(t *testing.T) {
 		}
 	}))
 	t.Cleanup(store.Close)
-	checkBucketExists := func(after string, want bool) {
+	checkBucketExists := func(t *testing.T, want bool) {
 		t.Helper()
 		mu.Lock()
 		exists := bucketExists
 		mu.Unlock()
 		if exists != want {
-			t.Fatalf("after %s: S3 bucket exists = %t, want %t", after, exists, want)
+			t.Fatalf("S3 bucket exists = %t, want %t", exists, want)
 		}
 	}
 	db := freshPG(t)
@@ -175,7 +176,7 @@ func TestMCPManagedObjectStorage(t *testing.T) {
 	agent := mcp.New(slog.Default(), nil, issuer, "https://id.example.test/realms/master", "https://api.example.test")
 	agent.SetRoot(router)
 	agent.Routes(router)
-	rest := func(method, path, body string, want int) []byte {
+	rest := func(t *testing.T, method, path, body string, want int) []byte {
 		t.Helper()
 		r := httptest.NewRequest(method, "/api/v1/project/"+path, strings.NewReader(body))
 		r = r.WithContext(httpx.WithRC(r.Context(), &httpx.RequestContext{Sub: subject, Issuer: issuer}))
@@ -186,182 +187,252 @@ func TestMCPManagedObjectStorage(t *testing.T) {
 		}
 		return w.Body.Bytes()
 	}
-	tool := func(name string, args map[string]any, wantError bool) string {
+	tool := func(t *testing.T, name string, args map[string]any, wantError bool) string {
 		t.Helper()
 		return callBucketMCP(t, router, subject, name, args, wantError)
 	}
-	checkRefusal := func(name string, args map[string]any, status int, message string) string {
+	refusedByBoth := func(t *testing.T, method, path, body, name string, args map[string]any, status int, reason string) (string, string) {
 		t.Helper()
-		got := tool(name, args, true)
-		if !strings.HasPrefix(got, fmt.Sprintf("HTTP %d:", status)) || !strings.Contains(strings.ToLower(got), message) {
-			t.Fatalf("%s did not report HTTP %d with expected reason", name, status)
+		restBody := rest(t, method, path, body, status)
+		toolText := tool(t, name, args, true)
+		if !strings.HasPrefix(toolText, fmt.Sprintf("HTTP %d:", status)) || !strings.Contains(strings.ToLower(toolText), reason) {
+			t.Fatalf("%s did not report HTTP %d with expected reason %q", name, status, reason)
 		}
-		return got
+		return string(restBody), toolText
 	}
 	const bucketBody = `{"type":"BUCKET","data":{"bucketName":"fixture-bucket"}}`
+	const bucketURL = "p1/cloud?serviceId=s3"
 	create := map[string]any{"id": "p1", "serviceId": "s3", "bucketName": "fixture-bucket"}
 	key := map[string]any{"id": "p1", "serviceId": "s3", "name": "fixture-key"}
 	const keyURL = "p1/s3-keys?serviceId=s3"
 	const keyBody = `{"name":"fixture-key"}`
-	const locationsRoute = "/resource-types"
-	if strings.Contains(string(rest(http.MethodGet, "p2"+locationsRoute, "", 200)), "s3Endpoint") {
-		t.Fatal("unattached object storage must not advertise a location")
-	}
-	rest(http.MethodPost, "p2/cloud?serviceId=s3", bucketBody, 400)
-	checkRefusal("create_bucket", map[string]any{"id": "p2", "serviceId": "s3", "bucketName": "fixture-bucket"}, 400, "not attached")
+	t.Run("unattached location", func(t *testing.T) {
+		if strings.Contains(string(rest(t, http.MethodGet, "p2/resource-types", "", 200)), "s3Endpoint") {
+			t.Fatal("unattached object storage must not advertise a location")
+		}
+	})
+	t.Run("unattached bucket creation", func(t *testing.T) {
+		refusedByBoth(t, http.MethodPost, "p2/cloud?serviceId=s3", bucketBody,
+			"create_bucket", map[string]any{"id": "p2", "serviceId": "s3", "bucketName": "fixture-bucket"}, 400, "not attached")
+	})
 	if _, err := db.C("project").SetByID(ctx, "p2", pgdoc.M{"services": attached}, nil); err != nil {
 		t.Fatal(err)
 	}
-	rest(http.MethodPost, "p1/cloud?serviceId=s3", bucketBody, 503)
-	checkRefusal("create_bucket", create, 503, "not ready")
-	rest(http.MethodPost, keyURL, keyBody, 503)
-	checkRefusal("create_s3_key", key, 503, "not ready")
+	t.Run("bucket creation before readiness", func(t *testing.T) {
+		refusedByBoth(t, http.MethodPost, bucketURL, bucketBody, "create_bucket", create, 503, "not ready")
+	})
+	t.Run("key creation before readiness", func(t *testing.T) {
+		refusedByBoth(t, http.MethodPost, keyURL, keyBody, "create_s3_key", key, 503, "not ready")
+	})
 	for _, id := range []string{"p1", "p2"} {
 		if err := creds.Save(ctx, &cephcred.Credential{ProjectID: id, ServiceID: "s3", RGWUID: "pc-" + id, AccessKey: "pc-" + id, SecretKey: "fixture-tenant"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	var made struct{ Data cloud.CloudResource }
-	if json.Unmarshal([]byte(tool("create_bucket", create, false)), &made) != nil || made.Data.ID == "" ||
-		made.Data.ExternalID != "fixture-bucket" || made.Data.Data["quotaBytes"] != float64(gib) {
-		t.Fatal("create must return the bucket row and the full one-GiB project quota")
+	checkCreate := func(t *testing.T, body []byte) string {
+		t.Helper()
+		var response struct{ Data cloud.CloudResource }
+		if json.Unmarshal(body, &response) != nil || response.Data.ID == "" {
+			t.Fatal("create must return a bucket resource ID")
+		}
+		if response.Data.ExternalID != "fixture-bucket" {
+			t.Error("create must return the expected bucket name")
+		}
+		if response.Data.Data["quotaBytes"] != float64(gib) {
+			t.Error("create must return the full one-GiB project quota")
+		}
+		return response.Data.ID
 	}
-	checkBucketExists("MCP create", true)
-	checkList := func(id string, count int) (restBuckets, mcpBuckets []cloud.CloudResource) {
+	checkList := func(t *testing.T, projectID, wantBucketID string) (restBuckets, mcpBuckets []cloud.CloudResource) {
 		t.Helper()
 		var m, r struct{ Data []cloud.CloudResource }
-		if json.Unmarshal([]byte(tool("list_buckets", map[string]any{"id": id}, false)), &m) != nil ||
-			json.Unmarshal(rest(http.MethodPost, id+"/resource?type=BUCKET&limit=50", "", 200), &r) != nil ||
-			len(m.Data) != count || len(r.Data) != count || count == 1 && (m.Data[0].ID != made.Data.ID || r.Data[0].ID != made.Data.ID) {
-			t.Fatalf("project %s: REST and MCP must list the same %d bucket(s)", id, count)
+		if json.Unmarshal([]byte(tool(t, "list_buckets", map[string]any{"id": projectID}, false)), &m) != nil {
+			t.Fatal("decode MCP bucket list")
+		}
+		if json.Unmarshal(rest(t, http.MethodPost, projectID+"/resource?type=BUCKET&limit=50", "", 200), &r) != nil {
+			t.Fatal("decode REST bucket list")
+		}
+		for _, list := range []struct {
+			name string
+			rows []cloud.CloudResource
+		}{{"REST", r.Data}, {"MCP", m.Data}} {
+			if wantBucketID == "" {
+				if len(list.rows) != 0 {
+					t.Errorf("project %s: %s must list no buckets", projectID, list.name)
+				}
+			} else if len(list.rows) != 1 || list.rows[0].ID != wantBucketID {
+				t.Fatalf("project %s: %s must list exactly the expected bucket", projectID, list.name)
+			}
 		}
 		return r.Data, m.Data
 	}
-	checkList("p1", 1)
-	checkList("p2", 0)
-	deleteURL := "/cloud/" + made.Data.ID + "?type=BUCKET"
-	del := map[string]any{"id": "p1", "resourceId": made.Data.ID}
-	rest(http.MethodDelete, "p2"+deleteURL, "", 404)
-	checkRefusal("delete_bucket", map[string]any{"id": "p2", "resourceId": made.Data.ID}, 404, "not found")
-	const secondBody = `{"type":"BUCKET","data":{"bucketName":"fixture-second"}}`
-	rest(http.MethodPost, "p1/cloud?serviceId=s3", secondBody, 409)
-	checkRefusal("create_bucket", map[string]any{"id": "p1", "serviceId": "s3", "bucketName": "fixture-second"}, 409, "quota")
-	mu.Lock()
-	nonempty = true
-	mu.Unlock()
-	rest(http.MethodDelete, "p1"+deleteURL, "", 409)
-	checkRefusal("delete_bucket", del, 409, "not empty")
-	checkBucketExists("nonempty delete refusals", true)
-	checkList("p1", 1)
-	es, err := services.Get(ctx, "s3")
-	if err != nil || es == nil {
-		t.Fatal("read fixture object-store configuration")
-	}
-	cc, err := es.ObjectClient(ctx, region, "pc-p1", "fixture-tenant", "pc-p1")
-	if err != nil {
-		t.Fatal("create fixture object-store client")
-	}
-	for _, phase := range []string{"healthy", "scanner unavailable", "bucket quota unavailable"} {
+	// Every later case that uses the bucket must have it even when run alone.
+	bucketID := checkCreate(t, []byte(tool(t, "create_bucket", create, false)))
+	checkBucketExists(t, true)
+	deleteURL := "/cloud/" + bucketID + "?type=BUCKET"
+	del := map[string]any{"id": "p1", "resourceId": bucketID}
+	t.Run("project isolation", func(t *testing.T) {
+		checkList(t, "p1", bucketID)
+		checkList(t, "p2", "")
+		refusedByBoth(t, http.MethodDelete, "p2"+deleteURL, "",
+			"delete_bucket", map[string]any{"id": "p2", "resourceId": bucketID}, 404, "not found")
+	})
+	t.Run("quota limit", func(t *testing.T) {
+		const secondBody = `{"type":"BUCKET","data":{"bucketName":"fixture-second"}}`
+		refusedByBoth(t, http.MethodPost, bucketURL, secondBody,
+			"create_bucket", map[string]any{"id": "p1", "serviceId": "s3", "bucketName": "fixture-second"}, 409, "quota")
+	})
+	t.Run("nonempty delete refusal", func(t *testing.T) {
 		mu.Lock()
-		scannerDown = phase == "scanner unavailable"
-		quotaDown = phase == "bucket quota unavailable"
-		scannerBefore, quotaBefore, changedBefore := failedScannerReads, failedQuotaReads, changedSamples
+		nonempty = true
 		mu.Unlock()
-		if _, err := providers.Reconcile(ctx, providers.NewBucketProvider(cc, region, "p1"), repo, "s3", time.Now().UTC()); err != nil {
-			t.Fatalf("reconcile (%s): %v", phase, err)
+		t.Cleanup(func() {
+			mu.Lock()
+			nonempty = false
+			mu.Unlock()
+		})
+		refusedByBoth(t, http.MethodDelete, "p1"+deleteURL, "", "delete_bucket", del, 409, "not empty")
+		checkBucketExists(t, true)
+		checkList(t, "p1", bucketID)
+	})
+	t.Run("bucket usage", func(t *testing.T) {
+		es, err := services.Get(ctx, "s3")
+		if err != nil || es == nil {
+			t.Fatal("read fixture object-store configuration")
 		}
-		mu.Lock()
-		scannerFailed := failedScannerReads > scannerBefore
-		quotaFailed := failedQuotaReads > quotaBefore
-		changedServed := changedSamples > changedBefore
-		mu.Unlock()
-		if scannerDown && !scannerFailed {
-			t.Fatal("scanner outage: no scanner 503 was exercised")
+		cc, err := es.ObjectClient(ctx, region, "pc-p1", "fixture-tenant", "pc-p1")
+		if err != nil {
+			t.Fatal("create fixture object-store client")
 		}
-		if quotaDown && (!quotaFailed || !changedServed) {
-			t.Fatalf("quota outage: exercised quota 503 = %t, served changed scanner sample = %t", quotaFailed, changedServed)
-		}
-		row, err := repo.FindByID(ctx, made.Data.ID)
-		if err != nil || row == nil {
-			t.Fatalf("%s: read persisted bucket: %v", phase, err)
-		}
-		restBuckets, mcpBuckets := checkList("p1", 1)
-		checkUsage := func(surface string, data map[string]any) {
+		reconcileAndCheck := func(t *testing.T, failScanner, failQuota bool) {
 			t.Helper()
-			for _, field := range []struct {
-				name string
-				want float64
-			}{{"sizeInBytes", 42}, {"objectCount", 1}, {"quotaBytes", gib}} {
-				if got := data[field.name]; got != field.want {
-					t.Errorf("%s %s: %s = %v, want %v", phase, surface, field.name, got, field.want)
+			mu.Lock()
+			scannerDown, quotaDown = failScanner, failQuota
+			scannerBefore, quotaBefore, changedBefore := failedScannerReads, failedQuotaReads, changedSamples
+			mu.Unlock()
+			defer func() {
+				mu.Lock()
+				scannerDown, quotaDown = false, false
+				mu.Unlock()
+			}()
+			if _, err := providers.Reconcile(ctx, providers.NewBucketProvider(cc, region, "p1"), repo, "s3", time.Now().UTC()); err != nil {
+				t.Fatal("reconcile fixture bucket usage")
+			}
+			mu.Lock()
+			scannerFailed := failedScannerReads > scannerBefore
+			quotaFailed := failedQuotaReads > quotaBefore
+			changedServed := changedSamples > changedBefore
+			mu.Unlock()
+			if failScanner && !scannerFailed {
+				t.Error("no scanner 503 was exercised")
+			}
+			if failQuota && (!quotaFailed || !changedServed) {
+				t.Errorf("exercised quota 503 = %t, served changed scanner sample = %t", quotaFailed, changedServed)
+			}
+			row, err := repo.FindByID(ctx, bucketID)
+			if err != nil || row == nil {
+				t.Fatalf("read persisted fixture bucket: %v", err)
+			}
+			checkUsage := func(surface string, data map[string]any) {
+				t.Helper()
+				for _, field := range []struct {
+					name string
+					want float64
+				}{{"sizeInBytes", 42}, {"objectCount", 1}, {"quotaBytes", gib}} {
+					if got, ok := data[field.name].(float64); !ok {
+						t.Errorf("%s: %s must be numeric", surface, field.name)
+					} else if got != field.want {
+						t.Errorf("%s: %s = %v, want %v", surface, field.name, got, field.want)
+					}
 				}
 			}
+			checkUsage("DB", row.Data)
+			restBuckets, mcpBuckets := checkList(t, "p1", bucketID)
+			checkUsage("REST", restBuckets[0].Data)
+			checkUsage("MCP", mcpBuckets[0].Data)
 		}
-		checkUsage("DB", row.Data)
-		checkUsage("REST", restBuckets[0].Data)
-		checkUsage("MCP", mcpBuckets[0].Data)
-	}
-	mu.Lock()
-	quotaDown = false
-	mu.Unlock()
-	locations := string(rest(http.MethodGet, "p1"+locationsRoute, "", 200))
-	if !strings.Contains(locations, `"s3Endpoint":"`+endpoint+`"`) || !strings.Contains(locations, `"region":"`+region+`"`) || strings.Contains(locations, store.URL) {
-		t.Fatal("location must show the data endpoint and signing region only")
-	}
-	var connection struct {
-		Data struct{ S3Endpoint, Region string }
-	}
-	if json.Unmarshal(rest(http.MethodGet, "p1/s3-credentials?serviceId=s3", "", 200), &connection) != nil ||
-		connection.Data.S3Endpoint != endpoint || connection.Data.Region != region {
-		t.Fatal("S3 credentials configuration must agree with the dashboard's connection details")
-	}
-	bucketURLs := rest(http.MethodPost, "p1/cloud/"+made.Data.ID+"/action", `{"action":"LIST_APIS"}`, 200)
-	if !strings.Contains(string(bucketURLs), `"s3Apis":["`+endpoint+`/fixture-bucket"]`) {
-		t.Fatal("bucket API must advertise a path-style URL at the dashboard's data endpoint")
-	}
-	var mcpKey, restKey struct {
-		Data struct{ Name, AccessKey, SecretKey string }
-	}
-	if json.Unmarshal([]byte(tool("create_s3_key", key, false)), &mcpKey) != nil ||
-		json.Unmarshal(rest(http.MethodPost, keyURL, `{"name":"rest-key"}`, 200), &restKey) != nil ||
-		mcpKey.Data.Name != "fixture-key" || mcpKey.Data.AccessKey != "pc-p1-fixture-key" || mcpKey.Data.SecretKey == "" ||
-		restKey.Data.Name != "rest-key" || restKey.Data.AccessKey != "pc-p1-rest-key" || restKey.Data.SecretKey == "" {
-		t.Fatal("successful key creation through both surfaces must return the named child key and a secret")
-	}
-	if _, err := db.C("project").SetByID(ctx, "p1", pgdoc.M{"status": project.StatusDisabled}, nil); err != nil {
-		t.Fatal(err)
-	}
-	rest(http.MethodPost, "p1/cloud?serviceId=s3", bucketBody, 409)
-	checkRefusal("create_bucket", create, 409, "suspended")
-	restRefusal := rest(http.MethodPost, keyURL, keyBody, 409)
-	mcpRefusal := checkRefusal("create_s3_key", key, 409, "suspended")
-	for _, refusal := range []string{string(restRefusal), mcpRefusal} {
-		if strings.Contains(refusal, mcpKey.Data.SecretKey) || strings.Contains(refusal, restKey.Data.SecretKey) {
-			t.Fatal("a refused retry must not include a prior key secret")
+		// Seed the healthy sample even when only one outage is selected.
+		reconcileAndCheck(t, false, false)
+		t.Run("scanner unavailable", func(t *testing.T) {
+			reconcileAndCheck(t, true, false)
+		})
+		t.Run("bucket quota unavailable", func(t *testing.T) {
+			reconcileAndCheck(t, false, true)
+		})
+	})
+	t.Run("endpoint advertisement", func(t *testing.T) {
+		locations := string(rest(t, http.MethodGet, "p1/resource-types", "", 200))
+		if !strings.Contains(locations, `"s3Endpoint":"`+endpoint+`"`) || !strings.Contains(locations, `"region":"`+region+`"`) || strings.Contains(locations, store.URL) {
+			t.Error("location must show the data endpoint and signing region only")
+		}
+		var connection struct {
+			Data struct{ S3Endpoint, Region string }
+		}
+		if json.Unmarshal(rest(t, http.MethodGet, "p1/s3-credentials?serviceId=s3", "", 200), &connection) != nil ||
+			connection.Data.S3Endpoint != endpoint || connection.Data.Region != region {
+			t.Error("S3 credentials configuration must agree with the dashboard's connection details")
+		}
+		bucketURLs := rest(t, http.MethodPost, "p1/cloud/"+bucketID+"/action", `{"action":"LIST_APIS"}`, 200)
+		if !strings.Contains(string(bucketURLs), `"s3Apis":["`+endpoint+`/fixture-bucket"]`) {
+			t.Error("bucket API must advertise a path-style URL at the dashboard's data endpoint")
+		}
+	})
+	setProjectStatus := func(t *testing.T, status string) {
+		t.Helper()
+		if _, err := db.C("project").SetByID(ctx, "p1", pgdoc.M{"status": status}, nil); err != nil {
+			t.Fatalf("set fixture project status: %v", err)
 		}
 	}
-	checkList("p1", 1)
-	mu.Lock()
-	nonempty = false
-	mu.Unlock()
-	_ = tool("delete_bucket", del, false)
-	checkBucketExists("MCP delete", false)
-	checkList("p1", 0)
-	rest(http.MethodDelete, "p1"+deleteURL, "", 404)
-	checkRefusal("delete_bucket", del, 404, "not found")
-	if _, err := db.C("project").SetByID(ctx, "p1", pgdoc.M{"status": project.StatusEnabled}, nil); err != nil {
-		t.Fatal(err)
-	}
-	var recreated struct{ Data cloud.CloudResource }
-	if json.Unmarshal(rest(http.MethodPost, "p1/cloud?serviceId=s3", bucketBody, 200), &recreated) != nil ||
-		recreated.Data.ID == "" || recreated.Data.ExternalID != "fixture-bucket" || recreated.Data.Data["quotaBytes"] != float64(gib) {
-		t.Fatal("REST create must return the same bucket shape and quota after the first bucket is deleted")
-	}
-	made = recreated
-	checkBucketExists("REST create", true)
-	checkList("p1", 1)
-	rest(http.MethodDelete, "p1/cloud/"+made.Data.ID+"?type=BUCKET", "", 202)
-	checkBucketExists("REST delete", false)
-	checkList("p1", 0)
-	auditRows(t, db, audit.Filter{ProjectID: "p1", Action: "CLOUD_RESOURCE_DELETE", Outcome: audit.OutcomeSuccess}, 2)
+	t.Run("key issuance and suspended retry", func(t *testing.T) {
+		checkKey := func(body, wantName string) string {
+			t.Helper()
+			var response struct {
+				Data struct{ Name, AccessKey, SecretKey string }
+			}
+			if json.Unmarshal([]byte(body), &response) != nil {
+				t.Fatalf("decode %s key response", wantName)
+			}
+			if response.Data.Name != wantName || response.Data.AccessKey != "pc-p1-"+wantName {
+				t.Errorf("key creation must return the named child key for %s", wantName)
+			}
+			if response.Data.SecretKey == "" {
+				t.Fatalf("key creation must return a secret for %s", wantName)
+			}
+			return response.Data.SecretKey
+		}
+		mcpSecret := checkKey(tool(t, "create_s3_key", key, false), "fixture-key")
+		restSecret := checkKey(string(rest(t, http.MethodPost, keyURL, `{"name":"rest-key"}`, 200)), "rest-key")
+		setProjectStatus(t, project.StatusDisabled)
+		t.Cleanup(func() { setProjectStatus(t, project.StatusEnabled) })
+		restRefusal, mcpRefusal := refusedByBoth(t, http.MethodPost, keyURL, keyBody, "create_s3_key", key, 409, "suspended")
+		for _, refusal := range []string{restRefusal, mcpRefusal} {
+			if strings.Contains(refusal, mcpSecret) || strings.Contains(refusal, restSecret) {
+				t.Fatal("a refused retry must not include a prior key secret")
+			}
+		}
+	})
+	t.Run("deletion lifecycle", func(t *testing.T) {
+		setProjectStatus(t, project.StatusDisabled)
+		refusedByBoth(t, http.MethodPost, bucketURL, bucketBody, "create_bucket", create, 409, "suspended")
+		checkList(t, "p1", bucketID)
+
+		var response struct{ Status int }
+		if json.Unmarshal([]byte(tool(t, "delete_bucket", del, false)), &response) != nil {
+			t.Error("decode MCP delete response")
+		} else if response.Status != http.StatusAccepted {
+			t.Errorf("MCP delete must report HTTP 202 Accepted, got %d", response.Status)
+		}
+		checkBucketExists(t, false)
+		checkList(t, "p1", "")
+		refusedByBoth(t, http.MethodDelete, "p1"+deleteURL, "", "delete_bucket", del, 404, "not found")
+
+		setProjectStatus(t, project.StatusEnabled)
+		recreatedID := checkCreate(t, rest(t, http.MethodPost, bucketURL, bucketBody, 200))
+		checkBucketExists(t, true)
+		checkList(t, "p1", recreatedID)
+		rest(t, http.MethodDelete, "p1/cloud/"+recreatedID+"?type=BUCKET", "", 202)
+		checkBucketExists(t, false)
+		checkList(t, "p1", "")
+		auditRows(t, db, audit.Filter{ProjectID: "p1", Action: "CLOUD_RESOURCE_DELETE", Outcome: audit.OutcomeSuccess}, 2)
+	})
 }
