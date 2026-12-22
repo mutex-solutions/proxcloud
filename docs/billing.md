@@ -197,6 +197,12 @@ The rating engine itself does **no rounding** except those two DECIMAL128
 division sites; the running accrual keeps scale 16 and is only re-rounded to
 scale 2 at bill-send time (`ScaleUpItems`).
 
+Running totals and forecasts are before invoice rounding, so the total can differ
+when we issue your invoice and round each item to two decimal places.
+
+For example, 10,000 sandbox runs at 0.0051 each accrue 51.00. Each item rounds to
+0.01 on its own, so the invoice totals 100.00 before tax.
+
 ---
 
 ## 4. Usage → cost accrual
@@ -678,9 +684,12 @@ Per bill:
    and a late send, still pays for that month. One that expired before the cycle began does not.
    It is not prorated: the whole remaining amount counts.
 6. Flip **`OPEN → PAID`** if nothing is left unpaid, else **`OPEN → SENT`** with
-   `dueAt = sentAt + 7 days` and a "bill generated" email. Either way `sentAt` is the issue date: the
-   PDF and the console's bill page show its UTC day. An `OPEN` bill has none, and `createdAt` is only
-   when the cycle's bill was opened.
+   `dueAt = sentAt + 7 days` and a "bill generated" email. A bill that goes to `PAID` here has no
+   `dueAt`: one left from an earlier send, before an operator moved the bill back to `OPEN`, is dropped.
+   Either way `sentAt` is the issue date: the PDF and the console's bill page show the UTC days of
+   `sentAt` and, when there is one, `dueAt`. A stored `dueAt` before `sentAt` is not shown. An `OPEN`
+   bill shows neither, also when an operator moved it back to `OPEN` and both are still stored.
+   `createdAt` is only when the cycle's bill was opened.
 
 This is the linchpin: without send, `OPEN` bills never become `SENT`, so nothing
 downstream (collect, dunning) has anything to act on.
