@@ -618,10 +618,14 @@ func (s *Service) RotateKubeconfig(ctx context.Context, projectID, clusterID str
 		return err
 	}
 	if tcp == nil {
-		return fmt.Errorf("kamaji: cluster %s: control plane not found (still provisioning?)", clusterID)
+		return fmt.Errorf("%w: cluster %s: missing control plane", ErrKubeconfigNotReady, clusterID)
 	}
-	return s.api.AnnotateSecret(ctx, ns, adminKubeconfigSecret(tcp, clusterID),
+	err = s.api.AnnotateSecret(ctx, ns, adminKubeconfigSecret(tcp, clusterID),
 		map[string]string{"certs.kamaji.clastix.io/rotate": ""})
+	if kamajik8s.NotFound(err) {
+		return fmt.Errorf("%w: cluster %s: missing secret", ErrKubeconfigNotReady, clusterID)
+	}
+	return err
 }
 
 // adminKubeconfigSecret is the Kamaji admin-kubeconfig secret for a control plane: `<tcp>-admin-
