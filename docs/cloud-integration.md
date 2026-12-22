@@ -790,8 +790,14 @@ This applies to `simple` zones with or without DHCP. From reading the SDN code, 
 gateway MAC, and on VLAN the gateway is the site's router, so neither is expected to have this
 outage. Neither zone kind was tested in the drill.
 
-Stage 60 of the installer applies the workaround on every node of a `simple` site. For a manual
-install or an existing site, run the following as root on **every Proxmox node**:
+On install and upgrade, stage 60 tries the workaround on every Proxmox node in the `pve` inventory
+that it can reach with root privileges. `make add-node` does the same for the node it adds. The
+installer tries it when `network.kind` is `simple`, any SDN zone is already `simple` (even if it
+is not the default), or the installer cannot read the zone list. If a node is missing from the
+inventory, excluded by `--limit`, unreachable, or the installer cannot verify the setting, it
+prints a warning naming the node and continues. Proxmox SSH access is optional for this step.
+
+For a manual install, or on each node named in a warning, run the following as root:
 
 ```sh
 printf '%s\n' 'net.ipv4.conf.all.arp_notify = 1' > /etc/sysctl.d/90-proxcloud-arp-notify.conf
