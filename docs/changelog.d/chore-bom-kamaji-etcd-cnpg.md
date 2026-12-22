@@ -15,7 +15,7 @@
   setting for more; by upstream's figures that holds about 80 tenant clusters.
 - **With the installer** `make upgrade` moves CloudNativePG on the management cluster, which restarts the portal's own
   database. The next `make install` moves Kamaji, etcd and CloudNativePG on the services cluster.
-- An installed platform makes these moves from 0.16.0 only. None of them has run on a lab yet.
+- An installed platform makes these moves from 0.16.0 or 0.16.1 only. None of them has run on a lab yet.
 
 ### Added
 

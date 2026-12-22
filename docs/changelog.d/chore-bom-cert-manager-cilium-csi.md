@@ -1,6 +1,6 @@
 ### Upgrade notes
 
-- **An installed platform moves to these charts from 0.16.0 only.** A platform on an older BOM upgrades to 0.16.0 first,
+- **An installed platform moves to these charts from 0.16.0 or 0.16.1 only.** A platform on an older BOM upgrades to 0.16.0 first,
   with the `v0.16.0` build. Started from an older one, the upgrade is refused (`409 upgrade_refused`), and the plan says
   which Kubernetes version, k3s and node image to reach first.
 - **Cilium restarts on the platform cluster's nodes, up to two at a time.** Upstream expects little or no effect on open
