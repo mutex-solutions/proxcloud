@@ -8,6 +8,7 @@ import {
 } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable, MoneyCell } from "@/components/data-table"
+import { InvoiceRoundingNote } from "@/components/invoice-rounding-note"
 import { QuotaOverview } from "@/components/quota-overview"
 import { StatCard } from "@/components/stat-card"
 import { Badge } from "@/components/ui/badge"
@@ -287,7 +288,9 @@ export function DashboardPage() {
                   }
                 : undefined
             }
-          />
+          >
+            {projectCost && <InvoiceRoundingNote />}
+          </StatCard>
           <StatCard
             label="Outstanding"
             value="—"
@@ -317,6 +320,7 @@ export function DashboardPage() {
           <CardHeader className="border-b">
             <CardTitle className="text-base">Cost by service</CardTitle>
             <p className="text-sm text-muted-foreground">This month, rated so far.</p>
+            {byService.length > 0 && <InvoiceRoundingNote />}
           </CardHeader>
           <CardContent className="flex flex-1 items-center">
             {byService.length > 0 ? (

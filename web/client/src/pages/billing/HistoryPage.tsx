@@ -5,6 +5,7 @@ import { toast } from "sonner"
 import { Download, FileText, Receipt } from "lucide-react"
 import { DataTable, sortableHeader, sortableRightHeader } from "@/components/data-table"
 import { EmptyState } from "@/components/empty-state"
+import { InvoiceRoundingNote } from "@/components/invoice-rounding-note"
 import { LoadMore } from "@/components/load-more"
 import { StatusBadge } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
@@ -113,8 +114,11 @@ function BillsTab({ pid, bp }: { pid: string; bp: string }) {
         accessorFn: (b) => b.grossAmount ?? 0,
         header: sortableRightHeader("Gross"),
         cell: ({ row }) => (
-          <div className="text-right font-mono tabular-nums">
-            {fmtMoney(row.original.grossAmount, row.original.invoiceCurrency)}
+          <div className="text-right">
+            <div className="font-mono tabular-nums">
+              {fmtMoney(row.original.grossAmount, row.original.invoiceCurrency)}
+            </div>
+            {row.original.status === "OPEN" && <InvoiceRoundingNote />}
           </div>
         ),
       },

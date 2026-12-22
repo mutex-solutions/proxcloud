@@ -28,6 +28,7 @@ interface StatCardProps {
   hintTitle?: string
   sparkline?: number[]
   className?: string
+  children?: React.ReactNode
 }
 
 export function StatCard({
@@ -41,6 +42,7 @@ export function StatCard({
   hintTitle,
   sparkline,
   className,
+  children,
 }: StatCardProps) {
   return (
     <Card className={cn("gap-2.5 py-4", className)}>
@@ -94,6 +96,7 @@ export function StatCard({
             )}
           </div>
         )}
+        {children}
       </div>
       {sparkline && sparkline.length > 1 && (
         <div className="mt-auto px-4">

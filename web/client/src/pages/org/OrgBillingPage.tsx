@@ -6,6 +6,7 @@ import { Bar, BarChart, Cell, Pie, PieChart, XAxis, YAxis } from "recharts"
 import { BarChart3, Plus, Trash2 } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { EmptyState } from "@/components/empty-state"
+import { InvoiceRoundingNote } from "@/components/invoice-rounding-note"
 import { StatCard } from "@/components/stat-card"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -228,6 +229,7 @@ export default function OrgBillingPage() {
           }
         />
       </div>
+      <InvoiceRoundingNote />
 
       <div className="mt-6 grid gap-4 lg:grid-cols-2">
         <Card>

@@ -197,6 +197,9 @@ The rating engine itself does **no rounding** except those two DECIMAL128
 division sites; the running accrual keeps scale 16 and is only re-rounded to
 scale 2 at bill-send time (`ScaleUpItems`).
 
+When your invoice is issued, each item is rounded to the nearest cent, so the
+total can differ from your running total.
+
 ---
 
 ## 4. Usage → cost accrual
