@@ -124,7 +124,7 @@ class GatewayMACPlayTests(unittest.TestCase):
             stub.write_text('''#!/bin/sh
 case "$1" in
   -s) printf '%s\\n' "$NODE_NAME";;
-  -u) echo 0;;
+  -u) printf '%s\\n' "$NODE_UID";;
   -n) cat "$NODE_DIR/running";;
   -p) [ "$(cat "$2")" = 'net.ipv4.conf.all.arp_notify = 1' ] || exit 1
       if [ "$NODE_NAME" != stuck ] || [ "$REFUSE_STUCK" != yes ]; then echo 1 > "$NODE_DIR/running"; fi
@@ -154,6 +154,16 @@ esac
             del hosts["inventory-alias"]["ansible_become"]
             hosts["inventory-alias"].update(ansible_connection="ssh", ansible_ssh_executable=str(ssh),
                                             ansible_ssh_transfer_method="piped", ansible_become_exe=str(sudo))
+            sudo_used = root / "sudo-used"
+            if adding:
+                # The joining node logs in without root privileges but has passwordless sudo.
+                sudo_allowed = root / "sudo-allowed"
+                sudo_allowed.write_text(f'#!/bin/sh\ntouch "{sudo_used}"\nexec "{ssh}" "$@"\n')
+                sudo_allowed.chmod(0o755)
+                del hosts["stuck"]["ansible_become"]
+                hosts["stuck"].update(ansible_connection="ssh", ansible_ssh_executable=str(ssh),
+                                      ansible_ssh_transfer_method="piped", ansible_become_exe=str(sudo_allowed),
+                                      test_node_uid="1000")
             inventory = root / "hosts.yml"
             inventory.write_text(yaml.safe_dump({"all": {"hosts": {"localhost": {"ansible_connection": "local"}},
                                                         "children": {"pve": {"hosts": hosts}}}}))
@@ -162,6 +172,7 @@ esac
             # Only the play targeting Proxmox hosts needs a stub or elevated privileges.
             plays[0].update(environment={"PATH": f"{root}:/usr/bin:/bin",
                             "NODE_NAME": "{{ test_node_name | default(inventory_hostname) }}",
+                            "NODE_UID": "{{ test_node_uid | default('0') }}",
                             "REFUSE_STUCK": "no" if adding else "yes",
                             "NODE_DIR": str(root / "{{ inventory_hostname }}")})
             writes = next(task["block"] for task in plays[0]["tasks"][0]["block"] if "block" in task)
@@ -203,6 +214,8 @@ esac
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("Registration continues", result.stdout)
             self.assertFalse(escalated.exists(), "Ansible attempted sudo on an SSH connection already running as root")
+            if adding:
+                self.assertTrue(sudo_used.exists(), "Ansible did not use sudo for the non-root SSH login")
             self.assertEqual((root / "stuck" / "running").read_text(), "1\n" if adding else "0\n")
             self.assertEqual((root / "stuck" / Path(path).name).read_text(), f"{key} = 1\n")
             self.assertFalse((root / "removed" / Path(path).name).exists())
