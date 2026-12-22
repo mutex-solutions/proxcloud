@@ -87,6 +87,47 @@ test("the Backups tab reports a failed archive listing instead of an empty list"
   await expect(tab.getByText("No backups of this server yet.")).toHaveCount(0)
 })
 
+test("a failed refresh keeps previously loaded backups and their actions", async ({ page }) => {
+  await page.clock.install()
+  await page.addInitScript(() => { globalThis.__mockIneligibleBackupStore = true })
+  await page.goto(`${P}/servers/res-server-001`)
+  await page.getByRole("tab", { name: "Backups" }).click()
+  const tab = page.getByRole("tabpanel", { name: "Backups" })
+  const archive = tab.getByRole("row").filter({ hasText: "1 GiB" })
+  await expect(archive).toBeVisible()
+
+  const actionCall = "POST /project/prj-aurora/cloud/res-server-001/action"
+  await page.clock.fastForward(16_000)
+  await page.evaluate((actionCall) => {
+    const mocks = globalThis as { __mockFail?: (call: string) => number | undefined }
+    mocks.__mockFail = (call) => call === actionCall ? 500 : undefined
+    window.dispatchEvent(new Event("offline"))
+    window.dispatchEvent(new Event("online"))
+  }, actionCall)
+  // Finish the failed refresh and its retry before checking the retained rows.
+  await page.clock.runFor(2_000)
+  const calls = await page.evaluate(() => (globalThis as { __mockCalls?: string[] }).__mockCalls ?? [])
+  expect(calls.filter((call) => call === actionCall)).toHaveLength(3)
+  await expect(archive.getByRole("button", { name: "Restore" })).toBeEnabled()
+  await expect(archive.getByRole("button", { name: /Delete backup/ })).toBeEnabled()
+  await expect(tab.getByText("Backups could not be loaded.")).toHaveCount(0)
+})
+
+test("the first backup listing waits for the connection instead of showing an empty list", async ({ page }) => {
+  await page.addInitScript(() => { globalThis.__mockIneligibleBackupStore = true })
+  await page.goto(`${P}/servers/res-server-001`)
+  const backups = page.getByRole("tab", { name: "Backups" })
+  await expect(backups).toBeVisible()
+  await page.evaluate(() => window.dispatchEvent(new Event("offline")))
+  await backups.click()
+
+  const tab = page.getByRole("tabpanel", { name: "Backups" })
+  await expect(tab.locator('[data-slot="skeleton"]')).toBeVisible()
+  await expect(tab.getByText("No backups of this server yet.")).toHaveCount(0)
+  await page.evaluate(() => window.dispatchEvent(new Event("online")))
+  await expect(tab.getByRole("row").filter({ hasText: "1 GiB" })).toBeVisible()
+})
+
 test("D14: Rebuild offers the project's own images, as Create does", async ({ page }) => {
   await page.goto(`${P}/servers/res-server-001`)
   await page.getByRole("button", { name: /more actions/i }).click()

@@ -1435,9 +1435,9 @@ function BackupsTab({ pid, resourceId, scope, canCreate }: { pid: string; resour
             : backupUnavailable}
         </p>
       </div>
-      {backups.isLoading ? (
+      {backups.isPending ? (
         <Skeleton className="h-40" />
-      ) : backups.isError ? (
+      ) : backups.isError && !rows.length ? (
         <p role="alert" className="border bg-card p-6 text-center text-sm text-destructive">
           Backups could not be loaded.
         </p>
