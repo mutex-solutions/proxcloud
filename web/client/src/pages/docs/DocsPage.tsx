@@ -27,7 +27,7 @@ function contentFor(slug: string): string | undefined {
   return files[`../../docs/content/${slug}.md`] ?? files[`../../docs/content/${slug}/index.md`]
 }
 
-// Fonts and screenshots that arrive late move the text: keeps the heading at `top` until the reader scrolls.
+// Fonts and screenshots that arrive late move the text: keeps the heading at `top` until the reader scrolls or tries to.
 function holdHeading(heading: HTMLElement, top: number) {
   const page = document.documentElement
   let y = page.scrollTop
