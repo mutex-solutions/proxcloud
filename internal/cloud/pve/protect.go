@@ -12,6 +12,7 @@ package pve
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -572,14 +573,28 @@ func (s *Service) waitReplicaRemoved(ctx context.Context, vmid int) {
 	}
 }
 
+// knownReplicationJobs refuses a job list that is missing, or has an entry that does not say whose job it is: it says
+// nothing about a VM, not that the VM has no job.
+func knownReplicationJobs(jobs []ReplicationJob) error {
+	if jobs == nil {
+		return errors.New("protection inventory unknown")
+	}
+	for _, j := range jobs {
+		if j.ID == "" || j.Guest <= 0 || j.Target == "" {
+			return errors.New("replication identity unknown")
+		}
+	}
+	return nil
+}
+
 // ReconcileProtection reads a protected VM's state and adds HA once the first sync has landed. nil = not protected.
 func (s *Service) ReconcileProtection(ctx context.Context, r ClusterResource) (map[string]any, error) {
 	jobs, err := s.C.ListReplicationJobs(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if jobs == nil { // an answer without a list says nothing, not that there is no job
-		return nil, fmt.Errorf("pve: replication jobs unknown")
+	if err := knownReplicationJobs(jobs); err != nil {
+		return nil, err
 	}
 	var job *ReplicationJob
 	for i := range jobs {

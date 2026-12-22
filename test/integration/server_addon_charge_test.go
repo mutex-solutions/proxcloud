@@ -66,7 +66,9 @@ func newAddonFixture(t *testing.T) *addonFixture {
 		Billing: billing.NewRepo(db), ExternalServices: externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("k")),
 		Projects: project.NewRepo(db), Orgs: org.NewRepo(db), Pricing: pricing.NewRepo(db),
 		Engine: pricing.NewEngine(pricing.SystemClock()), Cloud: f.repo,
-		Registry: map[string]billingresource.Provider{cloud.TypeServer: billingresource.NewServerProvider(metrics.NewRepo(db))},
+		Registry: map[string]billingresource.Provider{
+			cloud.TypeServer: billingresource.NewServerProvider(metrics.NewRepo(db)), cloud.TypeVolume: billingresource.NewVolumeProvider(),
+		},
 	})
 	return f
 }
@@ -571,7 +573,7 @@ func TestServerAddonSurvivesAMalformedRefresh(t *testing.T) {
 	for _, tc := range []struct {
 		addon addon
 		mode  string
-	}{{addons[0], "config-null"}, {addons[0], "snapshot-no-time"}, {addons[1], "config-null"}} {
+	}{{addons[0], "config-null"}, {addons[0], "snapshot-no-time"}, {addons[1], "config-null"}, {addons[1], "job-no-guest"}} {
 		t.Run(tc.addon.name+"/"+tc.mode, func(t *testing.T) {
 			f := newAddonFixture(t)
 			hour := time.Now().UTC().Truncate(time.Hour).Add(time.Hour)

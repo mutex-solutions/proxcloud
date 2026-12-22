@@ -3,10 +3,16 @@
 - **A server snapshot or protection that ends between two hourly charges is billed for the hour it started in**
   (#1126, refs #1109, `internal/cloud/server_addons.go`, `internal/cloud/repo.go`, `internal/cloud/inventory_repo.go`,
   `internal/cloud/billingresource/server.go`, `internal/cloud/billingresource/billingresource.go`,
-  `internal/cloud/pve/{snapshot,protect,syncprovider,vm_inventory_data}.go`, `internal/cloud/providers/providers.go`,
-  `internal/platform/project/cloud_writes_pve.go`, `internal/platform/billingjob/forecast.go`). Both are part of the
-  server's row, so removing one also removed what it still owed. It is now archived when the row loses it, as a
-  deleted volume is, and billed once; the last started hour of one that was charged before is billed too. A read of
-  Proxmox that fails no longer drops them from the row, and neither does a request that writes the server's row late.
-  A refresh that ends after the server's delete no longer brings its row back. Recording starts with the upgrade:
-  earlier bills and already rated periods stay as they are.
+  `internal/cloud/pve/{snapshot,protect,syncprovider,vm_inventory_data,vm_inventory_protection}.go`,
+  `internal/cloud/providers/providers.go`, `internal/platform/project/cloud_writes_pve.go`,
+  `internal/platform/billingjob/forecast.go`). Both are part of the server's row, so removing one also removed what it
+  still owed. It is now archived when the row loses it, as a deleted volume is, and billed once; the last started hour
+  of one that was charged before is billed too. A read of Proxmox that fails no longer drops them from the row, and
+  neither does a request that writes the server's row late. A refresh that ends after the server's delete no longer
+  brings its row back. Recording starts with the upgrade: earlier bills and already rated periods stay as they are.
+- **A server protection's bill line follows the time it runs, not the tag on the VM** (#1126, refs #1109,
+  `internal/cloud/server_addons.go`). A rollback, a restore or a changed tag no longer ends the line or moves its
+  start. A protection seen again after its end, for example when its replication job was removed and made again by
+  hand, is a new line: with an `hour` rule that hour can be on both lines, and with a `month` rule the new line is
+  charged for the rest of the month, as for a volume deleted and made again. The upgrade changes no running
+  protection: one on its server's row keeps its line and its start.

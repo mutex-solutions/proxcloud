@@ -13,13 +13,11 @@ import (
 func (s *Service) inventoryProtection(ctx context.Context, r ClusterResource, cfg VMConfig) (map[string]any, error) {
 	var jobs []ReplicationJob
 	err := s.C.inventoryRead(ctx, "/cluster/replication", nil, &jobs)
-	if err != nil || jobs == nil {
-		return nil, errors.Join(err, errors.New("protection inventory unknown"))
+	if err == nil {
+		err = knownReplicationJobs(jobs)
 	}
-	for _, j := range jobs {
-		if j.ID == "" || j.Guest <= 0 || j.Target == "" {
-			return nil, errors.New("replication identity unknown")
-		}
+	if err != nil {
+		return nil, err
 	}
 	var job *ReplicationJob
 	for i := range jobs {

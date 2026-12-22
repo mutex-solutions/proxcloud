@@ -156,7 +156,11 @@ func (f *vmInventoryWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if f.mode == "protection-null" {
 			write(nil)
 		} else if f.protectedSince != 0 && !f.protectedNoJob {
-			write([]any{map[string]any{"id": "101-0", "guest": 101, "target": "n2", "schedule": "*/15"}})
+			job := map[string]any{"id": "101-0", "guest": 101, "target": "n2", "schedule": "*/15"}
+			if f.mode == "job-no-guest" {
+				delete(job, "guest")
+			}
+			write([]any{job})
 		} else {
 			write([]any{})
 		}

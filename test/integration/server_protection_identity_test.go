@@ -4,11 +4,13 @@ package integration
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 )
 
 // protectionHours is what the profile pays for protection, over all its lines.
@@ -23,6 +25,18 @@ func (f *addonFixture) protectionHours() (hours int64) {
 	}
 	return hours
 }
+
+// putProtection puts a protection on the server's row as an earlier build left it.
+func (f *addonFixture) putProtection(started time.Time) {
+	f.t.Helper()
+	row := f.row()
+	row.Data["server"].(map[string]any)["protection"] = map[string]any{"state": "active", "diskGb": 8, "since": started.Format(time.RFC3339)}
+	if _, err := f.db.C("cloudResource").SetByID(f.ctx, row.ID, pgdoc.M{"data": row.Data}, nil); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func monthOf(t time.Time) time.Time { return time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC) }
 
 // protections checks that no protection is both on the row and in the archive, and returns how many are on the row.
 func (f *addonFixture) protections(when string) (live int) {
@@ -67,25 +81,31 @@ func TestServerProtectionIsBilledWhateverItsTagSays(t *testing.T) {
 		before        wireState // on the row when the writer loads it
 		during, after wireState // what the writer may read, and what is there in the end
 		live          int       // on the row in the end
+		days          bool      // the one on the row has been running for three days: it keeps its line, to the hour
 		least, most   int64     // hours billed by five hourly charges
 	}{
-		{"unchanged", running, running, running, 1, 5, 5},
-		{"rollback brings back an older start, then the real one", running, since(2 * day), running, 1, 5, 5},
-		{"rollback takes the start, then the real one", running, unstamped, running, 1, 5, 5},
-		{"a start stamped during the rollback, then the real one", running, since(-time.Second), running, 1, 5, 5},
-		{"a start stamped during the rollback stays", running, unstamped, since(-time.Second), 1, 5, 5},
-		{"changed for good", running, since(2 * day), since(2 * day), 1, 5, 5},
+		{name: "days old, unchanged", days: true, before: since(3 * day), during: since(3 * day), after: since(3 * day), live: 1},
+		{name: "days old, an older start and back", days: true, before: since(3 * day), during: since(5 * day), after: since(3 * day), live: 1},
+		{name: "days old, no start and back", days: true, before: since(3 * day), during: unstamped, after: since(3 * day), live: 1},
+		{name: "days old, a new start and back", days: true, before: since(3 * day), during: running, after: since(3 * day), live: 1},
+		{name: "days old, a new start for good", days: true, before: since(3 * day), during: unstamped, after: running, live: 1},
+		{"unchanged", running, running, running, 1, false, 5, 5},
+		{"rollback brings back an older start, then the real one", running, since(2 * day), running, 1, false, 5, 5},
+		{"rollback takes the start, then the real one", running, unstamped, running, 1, false, 5, 5},
+		{"a start stamped during the rollback, then the real one", running, since(-time.Second), running, 1, false, 5, 5},
+		{"a start stamped during the rollback stays", running, unstamped, since(-time.Second), 1, false, 5, 5},
+		{"changed for good", running, since(2 * day), since(2 * day), 1, false, 5, 5},
 		// Seen without its job it has ended; the job made again is a new one, as after a disable and an enable: the hour
 		// both ran in is on two lines.
-		{"job removed and made again", running, noJob, running, 1, 5, 6},
-		{"job removed, made again under another start", running, noJob, since(2 * day), 1, 5, 6},
-		{"job removed for good", running, noJob, noJob, 0, 1, 1},
-		{"disabled", running, off, off, 0, 1, 1},
+		{"job removed and made again", running, noJob, running, 1, false, 5, 6},
+		{"job removed, made again under another start", running, noJob, since(2 * day), 1, false, 5, 6},
+		{"job removed for good", running, noJob, noJob, 0, false, 1, 1},
+		{"disabled", running, off, off, 0, false, 1, 1},
 		// Before the upgrade: disabled then, so nothing is on record of it, or running since then.
 		// Seen, it is one started hour. Seen again by a sync that read it before and writes after it went, one more.
-		{"off, an old start comes back and goes", off, since(2 * day), off, 0, 0, 2},
-		{"off, an old start comes back and stays", off, since(2 * day), since(2 * day), 1, 5, 5},
-		{"enabled", off, off, running, 1, 5, 5},
+		{"off, an old start comes back and goes", off, since(2 * day), off, 0, false, 0, 2},
+		{"off, an old start comes back and stays", off, since(2 * day), since(2 * day), 1, false, 5, 5},
+		{"enabled", off, off, running, 1, false, 5, 5},
 	} {
 		for _, writer := range []string{"refresh", "rename", "full sync", "sampled sync"} {
 			for _, order := range []string{"before the read", "after the read", "around the read"} {
@@ -96,6 +116,16 @@ func TestServerProtectionIsBilledWhateverItsTagSays(t *testing.T) {
 					hour := now.Truncate(time.Hour).Add(time.Hour)
 					f.mustSync()
 					tc.before(f.wire, now)
+					started, least, most := now.Add(-3*day), tc.least, tc.most
+					if tc.days {
+						f.putProtection(started)
+						from := started
+						if month := monthOf(hour.Add(-time.Nanosecond)); from.Before(month) {
+							from = month // the bill of the month before is not this test's
+						}
+						least = int64((hour.Add(4*time.Hour).Sub(from) + time.Hour - 1) / time.Hour)
+						most = least
+					}
 					f.mustSync()
 					// Another request sees each state too and writes it: the writer under test is the late one.
 					during := func() { tc.during(f.wire, now); f.lateWrite(a, true, nothing, nothing) }
@@ -120,11 +150,16 @@ func TestServerProtectionIsBilledWhateverItsTagSays(t *testing.T) {
 					if live := f.protections("after the next sync"); live != tc.live {
 						t.Errorf("%d protections on the row, want %d", live, tc.live)
 					}
+					if tc.days {
+						if live, ended := f.where(a, started); live != 1 || ended != 0 {
+							t.Errorf("the one from three days ago is %d times live, %d times ended", live, ended)
+						}
+					}
 					for i := range 5 {
 						f.charge(hour.Add(time.Duration(i) * time.Hour))
 					}
-					if got := f.protectionHours(); got < tc.least || got > tc.most {
-						t.Errorf("%d hours billed, want %d to %d", got, tc.least, tc.most)
+					if got := f.protectionHours(); got < least || got > most {
+						t.Errorf("%d hours billed, want %d to %d", got, least, most)
 					}
 				})
 			}
@@ -138,11 +173,7 @@ func TestServerProtectionGapIsNotBilled(t *testing.T) {
 	a := addons[1]
 	now := time.Now().UTC().Truncate(time.Second)
 	started, ended := now.Add(-72*time.Hour), now.Add(-70*time.Hour)
-	row := f.row()
-	row.Data["server"].(map[string]any)["protection"] = map[string]any{"state": "active", "diskGb": 8, "since": started.Format(time.RFC3339)}
-	if _, err := f.db.C("cloudResource").SetByID(f.ctx, row.ID, pgdoc.M{"data": row.Data}, nil); err != nil {
-		t.Fatal(err)
-	}
+	f.putProtection(started)
 	f.lateWrite(a, true, nothing, nothing) // no job
 	if ok, err := f.db.C("cloudResourceHistory").SetFieldsOne(f.ctx, pgdoc.M{"type": cloud.TypeServerAddon}, pgdoc.M{"deletedAt": ended}, nil); err != nil || !ok {
 		t.Fatalf("age the end: %v %v", ok, err)
@@ -180,5 +211,93 @@ func TestServerProtectionComesBackAgainAndAgain(t *testing.T) {
 	f.charge(hour.Add(time.Hour))
 	if got := f.protectionHours(); got != 5 {
 		t.Errorf("%d hours billed, want 5: one for each of the three that ended, two for the one that runs", got)
+	}
+}
+
+// The sync makes a new row for a server whose VM got another hardware UUID. Its protection is billed on the old row's
+// line up to then, and from then on the new one's, not from the date on the tag again.
+func TestServerProtectionOnANewRowOwesNoTimeBefore(t *testing.T) {
+	f := newAddonFixture(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	started := now.Add(-72 * time.Hour)
+	f.wire.protectedSince = started.Unix()
+	f.putProtection(started)
+	f.mustSync()
+	f.wire.mode = "reuse" // the UUID changes
+	f.mustSync()
+	rows, err := f.repo.FindByServiceProjectAndType(f.ctx, "s", "p", cloud.TypeServer)
+	if err != nil || len(rows) != 1 || rows[0].ID == f.server.ID {
+		t.Fatalf("rows %v (%v), want one new one", rows, err)
+	}
+	f.charge(now.Truncate(time.Hour).Add(time.Hour))
+	var hours int64
+	for _, b := range billsOf(t, f.db, f.profileID) {
+		for _, it := range b.Items {
+			if strings.HasPrefix(it.ResourceID, "server_protection-"+rows[0].ID) {
+				hours += *it.TimeUnits.Hour
+			}
+		}
+	}
+	if hours != 1 {
+		t.Errorf("the new row's protection is billed %d hours, want 1", hours)
+	}
+}
+
+// A month rule is paid once per line, up front. A server, a volume and a protection that end and come back are new
+// lines, so each pays it again, and as often as the others.
+func TestServerProtectionPaysAMonthRuleAsAVolumeDoes(t *testing.T) {
+	f := newAddonFixture(t)
+	a := addons[1]
+	for _, typ := range []string{"instance", "volume", "server_protection"} {
+		mustInsert(t, f.db, "pricePlanRule", pricing.PricePlanRule{
+			ID: "month-" + typ, PricePlanID: "pp", TimeUnit: pricing.TimeUnitMonth, ResourceType: typ,
+			Prices: []pricing.PricePlanRulePrice{{AttributeName: "existence", Tiers: []pricing.PriceTier{{Value: dptr("10")}}}},
+		})
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	put := func(typ string, data map[string]any) *cloud.CloudResource {
+		t.Helper()
+		row, err := f.repo.Insert(f.ctx, &cloud.CloudResource{ServiceID: "s", ProjectID: "p", Type: typ, ExternalID: "again-" + typ, Data: data, CreatedAt: &now, UpdatedAt: &now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	start := func() []*cloud.CloudResource {
+		f.wire.protectedSince = now.Unix()
+		f.lateWrite(a, true, nothing, nothing)
+		return []*cloud.CloudResource{
+			put(cloud.TypeServer, map[string]any{"server": map[string]any{"name": "again", "status": "ACTIVE"}}),
+			put(cloud.TypeVolume, map[string]any{"volume": map[string]any{"name": "again", "size": 8, "status": "in-use"}}),
+		}
+	}
+	month := func(day int) {
+		t.Helper()
+		if err := f.driver.Charge(f.ctx, pricing.TimeUnitMonth, now.AddDate(0, 0, day)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := start()
+	month(1)
+	for _, row := range rows {
+		if err := f.repo.DeleteAndArchive(f.ctx, row, time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.wire.protectedSince = 0
+	f.lateWrite(a, true, nothing, nothing)
+	start()
+	month(1)
+	month(1)
+	paid := map[string]int64{}
+	for _, b := range billsOf(t, f.db, f.profileID) {
+		for _, it := range b.Items {
+			if !strings.HasSuffix(it.ResourceID, f.server.ID) {
+				paid[it.ResourceType] += *it.TimeUnits.Month
+			}
+		}
+	}
+	if paid["volume"] != 2 || paid["instance"] != 2 || paid["server_protection"] != 2 {
+		t.Errorf("month rules paid %v, want each twice: for the one that ended and the one that runs", paid)
 	}
 }
