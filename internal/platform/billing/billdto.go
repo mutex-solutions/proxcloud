@@ -13,8 +13,9 @@ import (
 // Money is a JSON NUMBER (a big-decimal value), so the fields are json.Number — never
 // money.Money (which quotes).
 //
-// Null-omit behavior: toBillDto never sets vatRate/dueAt/sentAt
+// Null-omit behavior: toBillDto never sets vatRate/dueAt
 // → they stay null → OMITTED; it never sets year/month → they stay 0 → primitive ints, EMITTED.
+// sentAt is null until the bill is sent → OMITTED on an OPEN bill.
 // The gross/net/unpaid math reuses the existing pricing layer (tax → FX), so this is the
 // I/O mapping only.
 type BillItemDto struct {
@@ -45,7 +46,9 @@ type BillDto struct {
 	// toBillDto leaves year/month at 0 (primitive ints — always emitted, NON_NULL keeps them).
 	Year  int `json:"year"`
 	Month int `json:"month"`
-	// vatRate/dueAt/sentAt are NOT set by toBillDto → null → omitted (NON_NULL).
+	// vatRate/dueAt are NOT set by toBillDto → null → omitted (NON_NULL).
+	// SentAt is the issue date the PDF prints; CreatedAt is when the cycle's bill was opened.
+	SentAt    *time.Time `json:"sentAt,omitempty"`
 	CreatedAt *time.Time `json:"createdAt,omitempty"`
 	UpdatedAt *time.Time `json:"updatedAt,omitempty"`
 }
@@ -144,6 +147,7 @@ func ToBillDto(profile *BillingProfile, bill *pricing.Bill, rates []pricing.TaxR
 		CollectedAmounts:          collected,
 		AppliedPromotionalCredits: promoCredits,
 		Adjustments:               adjustments,
+		SentAt:                    bill.SentAt,
 		CreatedAt:                 bill.CreatedAt,
 		UpdatedAt:                 bill.UpdatedAt,
 	}, nil
