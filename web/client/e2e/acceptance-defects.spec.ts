@@ -35,6 +35,22 @@ test("D12: a backup asks before it starts", async ({ page }) => {
   await expect(page.getByText("Backup started")).toBeVisible()
 })
 
+test("an ineligible backup store still offers restore and delete for existing archives", async ({ page }) => {
+  await page.addInitScript(() => {
+    ;(globalThis as { __mockIneligibleBackupStore?: boolean }).__mockIneligibleBackupStore = true
+  })
+  await page.goto(`${P}/servers/res-server-001`)
+  await page.getByRole("tab", { name: "Backups" }).click()
+  await expect(page.getByRole("button", { name: "Create backup" })).toBeDisabled()
+  const archive = page.getByRole("row").filter({ hasText: "1 GiB" })
+  const dialog = page.getByRole("dialog")
+  await archive.getByRole("button", { name: "Restore" }).click()
+  await expect(dialog.getByRole("button", { name: "Restore" })).toBeEnabled()
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  await archive.getByRole("button", { name: /Delete backup/ }).click()
+  await expect(dialog.getByRole("button", { name: "Delete", exact: true })).toBeEnabled()
+})
+
 test("D14: Rebuild offers the project's own images, as Create does", async ({ page }) => {
   await page.goto(`${P}/servers/res-server-001`)
   await page.getByRole("button", { name: /more actions/i }).click()

@@ -128,7 +128,7 @@ func (s *Service) createServerBackup(ctx context.Context, projectID, externalID,
 	if err != nil {
 		return err
 	}
-	if !capability.HasContent("backup") || !capability.Shared {
+	if !capability.SupportsServerBackups() {
 		return conflictf("Storage %s cannot hold server backups: it must be shared and allow backup content", store)
 	}
 	existing, err := s.ListServerBackups(ctx, projectID, externalID, store)

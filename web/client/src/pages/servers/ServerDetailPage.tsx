@@ -478,7 +478,7 @@ export function ServerDetailPage() {
 
         {features.has("serverBackups") && (
           <TabsContent value="backups" className="mt-4">
-            <BackupsTab pid={pid} resourceId={resourceId} scope={scope} />
+            <BackupsTab pid={pid} resourceId={resourceId} scope={scope} canCreate={features.has("serverBackupCreate")} />
           </TabsContent>
         )}
 
@@ -1396,7 +1396,7 @@ function PublicIpCard({
 // server goes. A restore replaces the disks; the API refuses (409 with the reason) what it would lose beyond that. ──
 type ServerBackup = { id: string; createdAt?: number; sizeBytes?: number }
 
-function BackupsTab({ pid, resourceId, scope }: { pid: string; resourceId: string; scope?: CloudScope }) {
+function BackupsTab({ pid, resourceId, scope, canCreate }: { pid: string; resourceId: string; scope?: CloudScope; canCreate: boolean }) {
   const qc = useQueryClient()
   const key = ["server-action", pid, resourceId, "LIST_BACKUPS"]
   const backups = useQuery({
@@ -1425,10 +1425,14 @@ function BackupsTab({ pid, resourceId, scope }: { pid: string; resourceId: strin
   return (
     <div className="grid gap-4">
       <div className="flex flex-wrap items-center gap-3">
-        <Button size="sm" disabled={run.isPending} onClick={() => setPending({ action: "CREATE_BACKUP", id: "" })}>
+        <Button size="sm" disabled={!canCreate || run.isPending} onClick={() => setPending({ action: "CREATE_BACKUP", id: "" })}>
           <Archive className="size-4" /> {run.isPending && !pending ? "Backing up…" : "Create backup"}
         </Button>
-        <p className="text-sm text-muted-foreground">A backup can take minutes. It is deleted with the server; to keep a server's state longer, create an image.</p>
+        <p className="text-sm text-muted-foreground">
+          {canCreate
+            ? "A backup can take minutes. It is deleted with the server; to keep a server's state longer, create an image."
+            : "New backups are unavailable with this provider's current backup storage."}
+        </p>
       </div>
       {backups.isLoading ? (
         <Skeleton className="h-40" />
@@ -1495,7 +1499,7 @@ function BackupsTab({ pid, resourceId, scope }: { pid: string; resourceId: strin
             </Button>
             <Button
               variant={pending?.action === "CREATE_BACKUP" ? "default" : "destructive"}
-              disabled={run.isPending}
+              disabled={run.isPending || (pending?.action === "CREATE_BACKUP" && !canCreate)}
               onClick={() => {
                 if (!pending) return
                 run.mutate(pending)

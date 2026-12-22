@@ -63,6 +63,11 @@ func (s StorageCapability) HasContent(ct string) bool {
 	return false
 }
 
+// SupportsServerBackups reports whether the store can hold archives that follow a server across nodes.
+func (s StorageCapability) SupportsServerBackups() bool {
+	return s.Shared && s.HasContent("backup")
+}
+
 // inherentlyShared are the plugin types PVE treats as shared whatever storage.cfg says
 // (pve-storage Plugin.pm @SHARED_STORAGE; parse_config sets shared=1 for them, glusterfs
 // kept for PVE 8). Inferring it here is a no-op when GET /storage already returns shared=1.

@@ -92,6 +92,50 @@ func TestAdminSetupStatus_FreshCompose(t *testing.T) {
 	}
 }
 
+func TestAdminSetupStatus_BackupStorage(t *testing.T) {
+	cases := []struct{ id, store, want string }{
+		{"local", "local-backups", "attention"},
+		{"unknown", "unknown-store", "attention"},
+		{"images", "shared-images", "attention"},
+		{"shared", "shared-backups", "done"},
+		{"unset", "", ""},
+	}
+	var providers []pgdoc.M
+	for _, tc := range cases {
+		providers = append(providers, pgdoc.M{
+			"_id": tc.id, "name": tc.id, "type": "CLOUD", "status": "PUBLIC",
+			"config": pgdoc.M{
+				"provider": "proxmox", "backupStorage": tc.store,
+				"capabilities": pgdoc.M{"detectedAt": "2026-11-01T00:00:00Z", "storages": pgdoc.M{
+					"local-backups":  pgdoc.M{"shared": false, "content": []string{"backup"}},
+					"shared-images":  pgdoc.M{"shared": true, "content": []string{"images"}},
+					"shared-backups": pgdoc.M{"shared": true, "content": []string{"backup"}},
+				}},
+			},
+		})
+	}
+	_, call := setupStatusEnv(t, map[string][]pgdoc.M{"externalService": providers})
+	for _, tc := range cases {
+		t.Run(tc.id, func(t *testing.T) {
+			code, steps := call(http.MethodGet, "/admin/setup/status?serviceId="+tc.id, "")
+			if got := setupStatusStates(steps)["storage/backupStore"]; code != http.StatusOK || got != tc.want {
+				t.Fatalf("HTTP %d: storage/backupStore = %q, want %q", code, got, tc.want)
+			}
+			for _, step := range steps {
+				if step.ID != "storage" {
+					continue
+				}
+				for _, item := range step.Items {
+					if item.ID == "backupStore" && tc.want == "attention" &&
+						(!strings.Contains(item.Message, tc.store) || !strings.Contains(item.Message, "shared") || !strings.Contains(item.Message, "backup content")) {
+						t.Errorf("warning %q should name the store and the shared/backup content requirements", item.Message)
+					}
+				}
+			}
+		})
+	}
+}
+
 // The catalog step reads the database: a public plan scoped to another provider does not price this one, the defaults
 // apply turns flavors, quota and region done, and an unscoped public plan with a server rule turns the price plan done.
 func TestAdminSetupStatus_CatalogAfterDefaults(t *testing.T) {

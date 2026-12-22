@@ -282,6 +282,14 @@ func storageStep(s setupSnapshot) setupStep {
 		}
 		items = append(items, it)
 	}
+	if store := p.PVEBackupStorage(); store != "" {
+		item := setupItem{ID: "backupStore", State: stateDone, Message: fmt.Sprintf("Backup storage %q is shared and allows backup content (as last detected)", store)}
+		if !caps.Storages[store].SupportsServerBackups() {
+			item.State = stateAttention
+			item.Message = fmt.Sprintf("Backup storage %q was not detected as shared with backup content. Refresh storage detection or choose a shared store that allows backup content", store)
+		}
+		items = append(items, item)
+	}
 	return newStep(stepStorage, "Storage profiles are saved, default "+def, withChecks(stepStorage, items, s.Live)...)
 }
 

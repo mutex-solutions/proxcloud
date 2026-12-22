@@ -2,10 +2,45 @@ package project
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
+
+func TestCloudFeaturesServerBackupCreate(t *testing.T) {
+	features := func(store string) []string {
+		return cloudFeatures(&externalservice.ExternalService{Config: map[string]any{
+			"provider":      "proxmox",
+			"backupStorage": store,
+			"capabilities": map[string]any{"storages": map[string]any{
+				"local":       map[string]any{"shared": false, "content": []string{"backup"}},
+				"nas-images":  map[string]any{"shared": true, "content": []string{"images"}},
+				"nas-backups": map[string]any{"shared": true, "content": []string{"backup"}},
+			}},
+		}})
+	}
+	for _, tc := range []struct {
+		name, store string
+		canCreate   bool
+	}{
+		{name: "no store"},
+		{name: "unknown store", store: "missing"},
+		{name: "non-shared store", store: "local"},
+		{name: "shared store without backup content", store: "nas-images"},
+		{name: "shared store with backup content", store: "nas-backups", canCreate: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := features(tc.store)
+			if slices.Contains(got, "serverBackupCreate") != tc.canCreate {
+				t.Errorf("features = %v, want serverBackupCreate = %t", got, tc.canCreate)
+			}
+			if slices.Contains(got, "serverBackups") != (tc.store != "") {
+				t.Errorf("features = %v, want serverBackups = %t", got, tc.store != "")
+			}
+		})
+	}
+}
 
 func TestCloudFeatures(t *testing.T) {
 	profile := func(storage string) map[string]any {
