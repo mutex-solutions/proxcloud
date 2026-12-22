@@ -5,6 +5,6 @@
   **Usage so far minus the rounded items above: this statement only** explains gaps over one cent on open statements.
   A $0.11 server and ten disks at $0.0049 show $0.11 in items, a $0.05 difference and a $0.16 total before tax.
   If each disk reaches $0.10, those rows bring the total to $1.11 with the same server cost.
-  **Total so far after adjustments minus the rounded lines above: this statement only** explains gaps over one cent
-  on statements and invoices. Three discounts of −$1.0045 print as −$1.00 each with a −$0.01 difference.
-  **Rounding** covers only a remaining gap after tax.
+  **Total after adjustments minus the rounded lines above** explains gaps over one cent on open statements and
+  issued invoices (sent or paid). Three discounts of −$1.0045 print as −$1.00 each with a −$0.01 difference.
+  On both statements and invoices, **Rounding** covers only a remaining gap after tax.

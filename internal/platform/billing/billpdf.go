@@ -286,7 +286,7 @@ func BillStatementPDF(bill *pricing.Bill, bp *BillingProfile, iss IssuerInfo, ra
 		}
 		totalRow(label, money(amt, cur), false, 9, 6)
 	}
-	showFractions("Total so far after adjustments minus the rounded lines above: this statement only")
+	showFractions("Total after adjustments minus the rounded lines above")
 	total := pricing.ChargeableAmount(pricing.CalculateGrossAmount(net, rates), cur)
 	taxLines := taxAmounts(net, rates, total.Sub(net))
 	for i, r := range rates {

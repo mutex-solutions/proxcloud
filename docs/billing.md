@@ -700,11 +700,12 @@ downstream (collect, dunning) has anything to act on.
     With no adjustments or tax, the total is $0.16 with no **Rounding** line. Running resources
     keep accruing usage on their own rows. If each disk reaches $0.10 and the server stays at
     $0.11, the invoice shows ten disk rows and a $1.11 total.
-  - **Open statements and issued invoices:** **Total so far after adjustments minus the rounded lines above: this statement only**
+  - **Open statements and issued invoices (sent or paid):** **Total after adjustments minus the rounded lines above**
     shows any gap over one cent after adding the printed adjustments. For example, three discounts
     of −$1.0045 each print as −$1.00 each. The difference of −$0.0135 prints as −$0.01.
-    Both comparisons explain the figures on this document and do not change the bill. **Rounding**
-    appears just before the total only for a remaining difference after tax (at most
+    On a $100.00 invoice with 9% GST, that −$0.01 contributes to the $105.72 total.
+  - **Open statements and issued invoices (sent or paid):** **Rounding** appears
+    just before the total only for a remaining difference after tax (at most
     one cent, plus up to half a unit for currencies charged in whole units).
 - **`CollectReceiptPDF`** — a payment receipt for a collect transaction (the
   bill-history "Download" button). Filename `Receipt-<txnId>.pdf`.

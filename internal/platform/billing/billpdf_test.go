@@ -171,6 +171,50 @@ func checkBillCells(t *testing.T, out string, cells ...string) {
 	}
 }
 
+func TestBillStatementPDF_DifferenceLabelsByStatus(t *testing.T) {
+	const usage = "Usage so far minus the rounded items above: this statement only"
+	const adjustments = "Total after adjustments minus the rounded lines above"
+	for _, tc := range []struct {
+		status                       pricing.BillStatus
+		usage, adjustments, rounding string
+	}{
+		{pricing.BillStatusOpen, usage, adjustments, "Rounding"},
+		{pricing.BillStatusSent, "", adjustments, "Rounding"},
+		{pricing.BillStatusPaid, "", adjustments, "Rounding"},
+	} {
+		t.Run(string(tc.status)+"/usage", func(t *testing.T) {
+			bill := sampleBill(tc.status)
+			bill.Adjustments = nil
+			for range 10 {
+				bill.Items = append(bill.Items, pricing.BillItem{Name: "Disk", NetAmount: decimal.RequireFromString("0.0049")})
+			}
+			if tc.status != pricing.BillStatusOpen {
+				pricing.ScaleUpItems(bill)
+			}
+			out, _ := renderBill(t, bill, sgIssuer(), nil)
+			if tc.usage != "" {
+				checkBillCells(t, out, tc.usage, "0.05 SGD")
+			} else if strings.Contains(out, usage) || strings.Contains(out, "(0.05 SGD)") {
+				t.Fatal("issued invoice includes a provisional usage difference")
+			}
+		})
+		t.Run(string(tc.status)+"/adjustments", func(t *testing.T) {
+			bill := sampleBill(tc.status)
+			discount := decimal.RequireFromString("-1.0045")
+			bill.Adjustments = []pricing.BillAdjustment{{Amount: &discount}, {Amount: &discount}, {Amount: &discount}}
+			out, _ := renderBill(t, bill, sgIssuer(), gst9)
+			checkBillCells(t, out, tc.adjustments, "-0.01 SGD", "GST 9%", "8.73 SGD", "105.72 SGD")
+		})
+		t.Run(string(tc.status)+"/rounding", func(t *testing.T) {
+			bill := sampleBill(tc.status)
+			discount := decimal.RequireFromString("-1.004")
+			bill.Adjustments = []pricing.BillAdjustment{{Amount: &discount}, {Amount: &discount}}
+			out, _ := renderBill(t, bill, sgIssuer(), gst9)
+			checkBillCells(t, out, "GST 9%", tc.rounding, "-0.01 SGD", "106.81 SGD")
+		})
+	}
+}
+
 func TestBillStatementPDF_OpenShortSandboxes(t *testing.T) {
 	bill := &pricing.Bill{Status: pricing.BillStatusOpen, InvoiceCurrency: "USD", Items: make([]pricing.BillItem, 10000)}
 	for i := range bill.Items {
@@ -222,7 +266,7 @@ func TestBillStatementPDF_SubCentAdjustmentsBoundRounding(t *testing.T) {
 		bill.Adjustments[i].Amount = &discount
 	}
 	out, _ := renderBill(t, bill, IssuerInfo{}, gst9)
-	checkBillCells(t, out, "Subtotal", "100.00 SGD", "Total so far after adjustments minus the rounded lines above: this statement only", "-0.49 SGD",
+	checkBillCells(t, out, "Subtotal", "100.00 SGD", "Total after adjustments minus the rounded lines above", "-0.49 SGD",
 		"GST 9%", "8.96 SGD", "Total", "108.47 SGD")
 	if strings.Contains(out, "(Rounding)") {
 		t.Fatal("the discounts add up to exactly 49 cents")
