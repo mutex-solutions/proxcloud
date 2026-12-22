@@ -350,11 +350,28 @@ address on that bridge. Use your own values in place of these documentation exam
 
 ```sh
 ip route get 192.0.2.100 from 198.51.100.10 iif tenant0
+# Check first (and after each reboot and SDN Apply). Insert only if the rule is absent.
+iptables -t nat -C POSTROUTING -s 198.51.100.0/24 -m iprange \
+    --dst-range 192.0.2.100-192.0.2.119 -o platform0 -j SNAT --to-source 192.0.2.2
 iptables -t nat -I POSTROUTING 1 -s 198.51.100.0/24 -m iprange \
+    --dst-range 192.0.2.100-192.0.2.119 -o platform0 -j SNAT --to-source 192.0.2.2
+# To undo the runtime rule:
+iptables -t nat -D POSTROUTING -s 198.51.100.0/24 -m iprange \
     --dst-range 192.0.2.100-192.0.2.119 -o platform0 -j SNAT --to-source 192.0.2.2
 ```
 
-Confirm direct egress for the load balancer destinations and tenant paths on each relevant node.
+Confirm direct egress for the load balancer destinations on each relevant node and test a connection
+from a tenant network. The manual rule is lost at reboot; do not assume it survives an SDN Apply.
+For persistence, use only the NAT `post-up` pattern in the persistent recipe below (`-C` before
+`-I`), with the match above. Persistence is not lab-verified: after a reboot or SDN Apply, repeat
+the route lookup, the `-C` check and the connection test. To undo a persistent setup, also remove
+its `post-up` line.
+
+This rule covers only the platform's load balancer range. With `separate` sandbox placement, the
+sandbox proxy has its own address outside that range. If tenant traffic to that address needs
+the same correction, verify its route separately and use a separate matching rule for that address,
+or use the full recipe below.
+
 One QA site observed that this single rule was enough; do not add a duplicate address or policy
 route when the direct route already exists. The database sees the translated bridge address:
 customers add it to their database's allowed networks as a `/32` (for example `192.0.2.2/32`),
@@ -988,11 +1005,8 @@ first run.
 5. **Install or Apply.** The run builds the machines, syncs the sandbox chart and registers the
    provider "\<name> Sandboxes", **disabled**. No other machine of the platform cluster is
    replaced: the run's rollout check lets through the new group's templates and nothing else.
-6. **Wait for the fence.** With healthy scheduled syncs, expect about 20–35 minutes from creation
-   of the Kubernetes Node object for the provider sync to clear the `unsecured` taint. There is
-   no hard deadline. **Check the release gates** on
-   the Ready card reads the four gates without changing anything
-   ([The sandbox provider](#the-sandbox-provider)).
+6. **Wait for the fence.** See [the sandbox provider](#the-sandbox-provider) for expected timing.
+   **Check the release gates** on the Ready card reads the four gates without changing anything.
 7. **Go live.** Add a price rule for sandbox minutes to the price plan (**System**, **Price
    plans**, resource type `sandbox`; the Platform setup defaults add none, see below). Then, on
    the provider's page under **Cloud providers**, choose a status other than Disabled and save:

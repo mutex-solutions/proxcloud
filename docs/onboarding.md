@@ -273,9 +273,8 @@ platform network), the proxy address, DNS servers and a domain whose wildcard re
 `sslip.io` name of that address). Our first Save said "Sandbox machines: choose 1 to 16 nodes": the node box must be
 ticked. **Check**, then **Apply this release** (3 plan rows). On our site **5 min 28 s, 0 retries**.
 
-Then wait for the fence: with healthy scheduled syncs, expect about **20–35 minutes from creation of the Kubernetes
-Node object**, with no hard deadline. A provider sync verifies the VM firewall and address pinning before removing
-the `unsecured` taint. **Check the release gates** on the Ready card only reads the four gates. At the original
+Then wait for the fence (see [the timing and what can delay it](managed-services.md#the-sandbox-provider)).
+**Check the release gates** on the Ready card only reads the four gates. At the original
 site they held **about 21 min after the sandbox VM was created**. Then **Cloud providers**, "homelab Sandboxes": status Public,
 save (refused while a gate, the scheduler or a `sandbox` price rule is missing), and attach it to the projects
 (ours: 1 project, a minute later). The Ready card offers the sandbox domain's certificate: it is self-signed, and
