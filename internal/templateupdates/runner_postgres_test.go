@@ -451,20 +451,17 @@ func TestPGCleanupDeadRenewsLease(t *testing.T) {
 	}
 	renewed := make(chan *durablejobs.Job, 2)
 	x.PVE = &renewalGatedPVE{fakePVE: pv, beforeDelete: func(work context.Context) {
+		var first *durablejobs.Job
 		select {
-		case <-renewed:
+		case first = <-renewed:
 		case <-work.Done():
 			t.Fatalf("waiting for the first cleanup lease renewal: %v", work.Err())
 		}
 		select {
-		case claim := <-renewed:
-			current, err := jobs.Get(work, id)
-			if err != nil {
-				t.Fatalf("read renewed job: %v", err)
-			}
-			if current.Owner != claim.Owner || current.Epoch != claim.Epoch ||
-				claim.LeaseUntil == nil || current.LeaseUntil == nil || !current.LeaseUntil.After(*claim.LeaseUntil) {
-				t.Fatal("renewal did not extend the cleanup acquisition's lease")
+		case second := <-renewed:
+			if second.Owner != first.Owner || second.Epoch != first.Epoch ||
+				first.LeaseUntil == nil || second.LeaseUntil == nil || !second.LeaseUntil.After(*first.LeaseUntil) {
+				t.Fatal("second renewal did not extend the cleanup acquisition's lease")
 			}
 		case <-work.Done():
 			t.Fatalf("waiting for the second cleanup lease renewal: %v", work.Err())
@@ -497,8 +494,12 @@ func (s pgRenewalObserver) Renew(ctx context.Context, j *durablejobs.Job, ttl ti
 	if err := s.Store.Renew(ctx, j, ttl); err != nil {
 		return err
 	}
+	current, err := s.Get(ctx, j.ID)
+	if err != nil {
+		return err
+	}
 	select {
-	case s.renewed <- j:
+	case s.renewed <- current:
 	default:
 	}
 	return nil
