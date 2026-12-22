@@ -188,21 +188,29 @@ func TestBillStatementPDF_OpenShortSandboxes(t *testing.T) {
 }
 
 func TestBillStatementPDF_SubCentUsageBoundsRounding(t *testing.T) {
-	// Functions aren't pooled at issue. Even if every item rounds down or every
-	// item rounds up, at most one cent may remain on the Rounding line.
-	for _, tc := range []struct{ amount, difference, subtotal string }{
-		{"0.0049", "49.00 USD", "49.00 USD"},
-		{"0.0051", "-49.00 USD", "51.00 USD"},
+	const label = "Usage so far minus rounded items: statement only, never invoiced"
+	// Functions aren't pooled, and sandbox items at or above half a cent round individually.
+	for _, tc := range []struct{ kind, amount, difference, subtotal, total, invoice string }{
+		{"function", "0.0049", "49.00 USD", "49.00 USD", "53.41 USD", "0.00 USD"},
+		{"sandbox", "0.0051", "-49.00 USD", "51.00 USD", "55.59 USD", "109.00 USD"},
 	} {
 		bill := &pricing.Bill{Status: pricing.BillStatusOpen, InvoiceCurrency: "USD", Items: make([]pricing.BillItem, 10000)}
 		for i := range bill.Items {
-			bill.Items[i] = pricing.BillItem{ResourceType: "function", NetAmount: decimal.RequireFromString(tc.amount)}
+			bill.Items[i] = pricing.BillItem{ResourceType: tc.kind, NetAmount: decimal.RequireFromString(tc.amount)}
 		}
-		out, _ := renderBill(t, bill, IssuerInfo{}, nil)
+		out, _ := renderBill(t, bill, IssuerInfo{}, gst9)
 		if strings.Contains(out, "(Rounding)") {
-			t.Fatalf("%s per function: accumulated usage must not appear as Rounding", tc.amount)
+			t.Fatalf("%s per %s: accumulated usage must not appear as Rounding", tc.amount, tc.kind)
 		}
-		checkBillCells(t, out, "Sub-cent usage difference", tc.difference, "Subtotal", tc.subtotal, "Total", tc.subtotal)
+		checkBillCells(t, out, label, tc.difference, "Subtotal", tc.subtotal, "Total", tc.total)
+
+		pricing.ScaleUpItems(bill)
+		bill.Status = pricing.BillStatusSent
+		out, _ = renderBill(t, bill, IssuerInfo{}, gst9)
+		if strings.Contains(out, label) {
+			t.Fatal("the provisional usage difference must disappear at issue")
+		}
+		checkBillCells(t, out, "Total", tc.invoice)
 	}
 }
 

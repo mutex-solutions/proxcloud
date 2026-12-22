@@ -690,14 +690,19 @@ downstream (collect, dunning) has anything to act on.
 - **`BillStatementPDF`** — a consumption statement (header, statement dates,
   statement-for block, an items table with subtotal + adjustments + total, and a
   payments table of applied credits). Filename `Bill-<dd.MM.yyyy>.pdf`.
-  An open statement previews the invoice's item amounts, including one line per
-  project for short sandbox runs whose combined cost rounds to a positive amount.
-  Items that round to zero are omitted. The provisional total still uses all accrued
-  usage at full precision. On statements and invoices, if accumulated fractions
-  differ from the printed amounts by more than a cent, a signed line shows the
-  difference before the subtotal or after adjustments. **Rounding** appears just
-  before the total only for a remaining difference (at most one cent, plus up to
-  half a unit for currencies charged in whole units). Printing never changes the bill.
+  The open statement previews the invoice's rounded items, including short sandbox
+  runs grouped by project (see `ScaleUpItems` above). It omits items that round to
+  zero. The provisional total uses full-precision usage. The invoice uses the rounded
+  items, so its total can change even if usage stays the same.
+  - **Open statement only:** **Usage so far minus rounded items: statement only, never invoiced**
+    shows the difference before the subtotal when it exceeds one cent in either
+    direction. This comparison has no effect on what you pay. For example, $0.11 in
+    printed items and $0.16 in accrued usage give a $0.05 difference and a $0.16
+    subtotal. With no adjustments or tax, the total is $0.16 and there is no **Rounding** line.
+  - **Open statements and issued invoices:** **Sub-cent difference after adjustments**
+    shows any gap over one cent after adding the printed adjustments. **Rounding**
+    appears just before the total only for a remaining difference after tax (at most
+    one cent, plus up to half a unit for currencies charged in whole units).
 - **`CollectReceiptPDF`** — a payment receipt for a collect transaction (the
   bill-history "Download" button). Filename `Receipt-<txnId>.pdf`.
 

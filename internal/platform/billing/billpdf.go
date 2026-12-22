@@ -266,7 +266,7 @@ func BillStatementPDF(bill *pricing.Bill, bp *BillingProfile, iss IssuerInfo, ra
 			displayed = displayed.Add(diff.Round(pdfPlaces))
 		}
 	}
-	showFractions("Sub-cent usage difference")
+	showFractions("Usage so far minus rounded items: statement only, never invoiced")
 	subtotalLabel, totalLabel := "Subtotal", "Total"
 	if iss.GSTRegistered {
 		subtotalLabel, totalLabel = "Subtotal (excl. GST)", "Total (incl. GST)"
