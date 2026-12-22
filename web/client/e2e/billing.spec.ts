@@ -79,17 +79,19 @@ for (const paymentMode of ["PREPAID", "POSTPAID"] as const) {
 }
 
 for (const [status, net, gross, tax, rounding] of [
+  [undefined, 9.405, 10.25, "$0.85", "-$0.005"],
   ["OPEN", 9.405, 10.25, "$0.85", "-$0.005"],
   ["OPEN", -9.405, -10.25, "-$0.85", "$0.005"],
   ["OPEN", 100.055, 109.06, "$9.01", "-$0.005"],
   ["OPEN", 9.405, 9.41, "$0.00", "$0.005"],
   ["SENT", 9.405, 10.26, "$0.85", "$0.005"],
+  ["SENT", -9.405, -10.26, "-$0.85", "-$0.005"],
   ["PAID", 9.405, 10.26, "$0.85", "$0.005"],
   ["PAID", 9.404999999, 10.25, "$0.85", "-$0.005"],
   ["PAID", 100.055, 109.07, "$9.01", "$0.005"],
   ["PAID", -9.405, -10.26, "-$0.85", "-$0.005"],
 ] as const) {
-  test(`${status} bill tax and rounding match the PDF for ${net} net and ${gross} gross`, async ({ page }) => {
+  test(`${status ?? "Missing status"} bill tax and rounding match the PDF for ${net} net and ${gross} gross`, async ({ page }) => {
     await page.addInitScript((bill) => { Object.assign(globalThis, { __mockBill: bill }) }, {
       id: "discounted", status, invoiceCurrency: "USD", netAmount: net, grossAmount: gross,
       items: [{ name: "Server", netAmount: 10.45 }], adjustments: [{ amount: net - 10.45 }],
