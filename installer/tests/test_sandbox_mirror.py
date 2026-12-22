@@ -31,7 +31,7 @@ filter_loader.add_directory(str(INSTALLER / "filter_plugins"))
 DEFAULTS = yaml.safe_load((INSTALLER / "playbooks/group_vars/all/defaults.yml").read_text())["pc_defaults"]
 STAGE55 = yaml.safe_load((INSTALLER / "playbooks/55-sandbox-registry.yml").read_text())
 REGISTRATION = next(play for play in yaml.safe_load((INSTALLER / "playbooks/60-register.yml").read_text())
-                    if play["name"] == "Register with the portal")
+                    if play.get("name") == "Register with the portal")
 POLICY = yaml.safe_load((INSTALLER / "playbooks/group_vars/all/prepull-policy.yml").read_text())
 # The properties of the schemas the prepull policy must cover, as Kubernetes 1.35 (k8s.io/api v0.35.10) serves them in
 # /openapi/v3 (the json names of the Go types; the installer's sandbox cluster runs k3s 1.35).

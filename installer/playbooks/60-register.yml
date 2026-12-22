@@ -4,7 +4,6 @@
   hosts: localhost
   connection: local
   gather_facts: false
-  any_errors_fatal: true
   module_defaults:
     ansible.builtin.uri: {validate_certs: false, headers: "{{ pc_pve_headers | default({}) }}", return_content: true, timeout: 60}
   tasks:
@@ -14,52 +13,17 @@
       ansible.builtin.uri: {url: "{{ pc_api }}/cluster/status"}
       register: pc_status
     - name: Read the SDN zones
-      ansible.builtin.uri: {url: "{{ pc_api }}/cluster/sdn/zones"}
+      ansible.builtin.uri: {url: "{{ pc_api }}/cluster/sdn/zones", timeout: 5}
       register: pc_zones
-    # The portal uses an existing zone as it is, or creates it on the first tenant network.
-    - name: Resolve the tenant zone kind
-      ansible.builtin.set_fact:
-        pc_tenant_zone_kind: >-
-          {{ pc_zones.json.data | selectattr('zone', 'eq', pc.network.default_zone)
-             | map(attribute='type') | first | default(pc.network.kind) }}
-    - name: Require all Proxmox nodes in the inventory for a simple tenant zone
-      when: pc_tenant_zone_kind == 'simple'
-      ansible.builtin.assert:
-        that: >-
-          (groups['pve'] | default([]) | sort) ==
-          (pc_status.json.data | selectattr('type', 'eq', 'node') | map(attribute='name') | sort)
-        fail_msg: >-
-          List every Proxmox node in the inventory group pve under its Proxmox node name, with root SSH.
-          Stage 60 needs to enable gateway MAC announcements on every node of a simple tenant zone site.
+      ignore_errors: true
 
-- name: Enable gateway MAC announcements on simple sites
-  hosts: pve
-  become: true
-  gather_facts: false
-  any_errors_fatal: true
-  tasks:
-    - when: hostvars.localhost.pc_tenant_zone_kind == 'simple'
-      block:
-        - name: Persist gateway MAC announcements
-          ansible.builtin.copy:
-            dest: /etc/sysctl.d/90-proxcloud-arp-notify.conf
-            mode: "0644"
-            content: |
-              net.ipv4.conf.all.arp_notify = 1
-        - name: Apply gateway MAC announcements if needed
-          ansible.builtin.shell: |
-            set -e
-            current=$(sysctl -n net.ipv4.conf.all.arp_notify)
-            if [ "$current" != 1 ]; then
-              sysctl -p /etc/sysctl.d/90-proxcloud-arp-notify.conf
-            fi
-          register: pc_arp_notify_apply
-          changed_when: pc_arp_notify_apply.stdout != ''
-        - name: Verify gateway MAC announcements are enabled
-          ansible.builtin.command: sysctl -n net.ipv4.conf.all.arp_notify
-          register: pc_arp_notify
-          changed_when: false
-          failed_when: pc_arp_notify.rc != 0 or pc_arp_notify.stdout != '1'
+- import_playbook: gateway-arp.yml
+  vars:
+    pc_arp_nodes: >-
+      {{ hostvars.localhost.pc_status.json.data | default([]) | selectattr('type', 'eq', 'node')
+         | map(attribute='name') | list }}
+    pc_arp_zones_known: "{{ hostvars.localhost.pc_zones.json.data is sequence }}"
+    pc_arp_zones: "{{ hostvars.localhost.pc_zones.json.data | default([], true) }}"
 
 - name: Register with the portal
   hosts: mgmt[0]
