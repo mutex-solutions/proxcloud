@@ -1,6 +1,6 @@
 ### Fixed
 
-- **Issued bills show their due date, open bills no date** (refs #1132, #1133,
+- **Issued bills show their due date, open bills no date** (#1150, refs #1132, #1133,
   `internal/platform/billing/billdto.go`, `internal/platform/billing/billpdf.go`,
   `web/client/src/pages/billing/BillDetailPage.tsx`). The bill page showed a dash as the due date of every bill.
   `GET /api/v1/bill/{billingProfileId}` and `GET /api/v1/bill/{billingProfileId}/{billId}` now answer the stored due
