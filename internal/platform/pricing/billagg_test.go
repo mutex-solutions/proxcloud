@@ -43,6 +43,18 @@ func TestBillGrossInCurrencyTaxThenFX(t *testing.T) {
 	})
 }
 
+func TestBillGrossInCurrencyIssuedNet(t *testing.T) {
+	adj := mustDec("-11.117")
+	bill := &Bill{Items: []BillItem{{NetAmount: mustDec("111.17")}}, Adjustments: []BillAdjustment{{Amount: &adj}}}
+	for status, want := range map[BillStatus]string{BillStatusOpen: "109.06", BillStatusSent: "109.05", BillStatusPaid: "109.05"} {
+		bill.Status = status
+		got, err := BillGrossInCurrency(bill, []TaxRate{taxRate(lvl(0, 9))}, "USD", "USD", time.Now(), NewExchanger(nil))
+		if err != nil || !got.Equal(mustDec(want)) {
+			t.Errorf("%s: gross %s, want %s (err %v)", status, got, want, err)
+		}
+	}
+}
+
 func TestBillNetInProfileCurrency(t *testing.T) {
 	now := time.Date(2026, 6, 22, 0, 0, 0, 0, time.UTC)
 	bill := &Bill{InvoiceCurrency: "USD", Items: []BillItem{{NetAmount: mustDec("50")}}}
