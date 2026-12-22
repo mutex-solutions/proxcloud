@@ -1395,7 +1395,7 @@ function PublicIpCard({
 // ── Backups tab: archives on the provider's backup store. They survive a disk or node failure, and go when the
 // server goes. A restore replaces the disks; the API refuses (409 with the reason) what it would lose beyond that. ──
 type ServerBackup = { id: string; createdAt?: number; sizeBytes?: number }
-const backupUnavailable = "Ask your operator to check the backup storage. You can still restore or delete existing backups."
+const backupUnavailable = "Ask your operator to check the backup storage. You can still restore or delete backups listed here."
 
 function BackupsTab({ pid, resourceId, scope, canCreate }: { pid: string; resourceId: string; scope?: CloudScope; canCreate: boolean }) {
   const qc = useQueryClient()
@@ -1437,6 +1437,10 @@ function BackupsTab({ pid, resourceId, scope, canCreate }: { pid: string; resour
       </div>
       {backups.isLoading ? (
         <Skeleton className="h-40" />
+      ) : backups.isError ? (
+        <p role="alert" className="border bg-card p-6 text-center text-sm text-destructive">
+          Backups could not be loaded.
+        </p>
       ) : !rows.length ? (
         <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">
           No backups of this server yet.

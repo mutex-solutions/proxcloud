@@ -74,6 +74,19 @@ test("Create backup confirmation is disabled when the provider withdraws eligibi
   await expect(dialog).toBeHidden()
 })
 
+test("the Backups tab reports a failed archive listing instead of an empty list", async ({ page }) => {
+  await page.addInitScript(() => {
+    globalThis.__mockIneligibleBackupStore = true
+    const mocks = globalThis as { __mockFail?: (call: string) => number | undefined }
+    mocks.__mockFail = (call) => call === "POST /project/prj-aurora/cloud/res-server-001/action" ? 500 : undefined
+  })
+  await page.goto(`${P}/servers/res-server-001`)
+  await page.getByRole("tab", { name: "Backups" }).click()
+  const tab = page.getByRole("tabpanel", { name: "Backups" })
+  await expect(tab.getByText("Backups could not be loaded.")).toBeVisible()
+  await expect(tab.getByText("No backups of this server yet.")).toHaveCount(0)
+})
+
 test("D14: Rebuild offers the project's own images, as Create does", async ({ page }) => {
   await page.goto(`${P}/servers/res-server-001`)
   await page.getByRole("button", { name: /more actions/i }).click()

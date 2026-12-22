@@ -664,9 +664,9 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   the newest archive of this server and project on the store after the task; before, the id was empty.
 - **Backups** (`LIST_BACKUPS`, `CREATE_BACKUP`, `RESTORE_BACKUP {id}`, `DELETE_BACKUP {id}`): the console offers
   creation only when `config.backupStorage` names a store last detected as shared, accepting `backup` content
-  (NFS, CephFS or PBS), and active on at least one node. Existing archives on a configured store stay listed with
-  restore and delete actions even when creation is unavailable. With no store, `LIST_BACKUPS` answers an empty list and the other three actions
-  answer `409`. Creation runs vzdump in snapshot mode, zstd, with the store's retention left out so it
+  (NFS, CephFS or PBS), and active on at least one node. Backups the console can list still have restore and delete
+  actions when creation is unavailable. With no store, `LIST_BACKUPS` answers an empty list and the other three
+  actions answer `409`. Creation runs vzdump in snapshot mode, zstd, with the store's retention left out so it
   cannot remove a tenant's archive. `notes-template` stamps each archive with the project, and every action lists the
   store and goes on only with an archive carrying this project's stamp, so a volid from elsewhere is 404. At most 7
   per server; 409 when the store lacks room for the server's provisioned disks plus `storageHeadroomPct`. Restore runs
