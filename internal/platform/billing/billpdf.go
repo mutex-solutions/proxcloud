@@ -211,14 +211,16 @@ func BillStatementPDF(bill *pricing.Bill, bp *BillingProfile, iss IssuerInfo, ra
 	pdf.CellFormat(w[4], 7, "Net Amount", "B", 1, "R", true, 0, "")
 
 	pdf.SetFont("Helvetica", "", 9)
-	subtotal := decimal.Zero
+	// Keep the tax base at full precision and add up the cents printed by money separately.
+	net, displayed := decimal.Zero, decimal.Zero
 	nr := 0
 	for i := range bill.Items {
 		it := &bill.Items[i]
-		subtotal = subtotal.Add(it.NetAmount)
-		if it.NetAmount.Cmp(decimal.Zero) <= 0 {
+		if it.NetAmount.IsZero() {
 			continue
 		}
+		net = net.Add(it.NetAmount)
+		displayed = displayed.Add(it.NetAmount.Round(2))
 		nr++
 		itemCur := it.Currency
 		if itemCur == "" {
@@ -255,8 +257,7 @@ func BillStatementPDF(bill *pricing.Bill, bp *BillingProfile, iss IssuerInfo, ra
 	if iss.GSTRegistered {
 		subtotalLabel, totalLabel = "Subtotal (excl. GST)", "Total (incl. GST)"
 	}
-	totalRow(subtotalLabel, money(subtotal, cur), true, 9, 6)
-	net := subtotal
+	totalRow(subtotalLabel, money(displayed, cur), true, 9, 6)
 	for i := range bill.Adjustments {
 		adj := &bill.Adjustments[i]
 		amt := decimal.Zero
@@ -264,6 +265,7 @@ func BillStatementPDF(bill *pricing.Bill, bp *BillingProfile, iss IssuerInfo, ra
 			amt = *adj.Amount
 		}
 		net = net.Add(amt)
+		displayed = displayed.Add(amt.Round(2))
 		label := adj.Description
 		if label == "" {
 			label = "Adjustment"
@@ -273,7 +275,11 @@ func BillStatementPDF(bill *pricing.Bill, bp *BillingProfile, iss IssuerInfo, ra
 	total := pricing.ChargeableAmount(pricing.CalculateGrossAmount(net, rates), cur)
 	taxLines := taxAmounts(net, rates, total.Sub(net))
 	for i, r := range rates {
+		displayed = displayed.Add(taxLines[i].Round(2))
 		totalRow(taxLineLabel(r), money(taxLines[i], cur), false, 9, 6)
+	}
+	if rounding := total.Sub(displayed); !rounding.IsZero() {
+		totalRow("Rounding", money(rounding, cur), false, 9, 6)
 	}
 	totalRow(totalLabel, money(total, cur), true, 11, 7)
 

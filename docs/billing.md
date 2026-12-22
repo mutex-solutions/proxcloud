@@ -690,6 +690,10 @@ downstream (collect, dunning) has anything to act on.
 - **`BillStatementPDF`** — a consumption statement (header, statement dates,
   statement-for block, an items table with subtotal + adjustments + total, and a
   payments table of applied credits). Filename `Bill-<dd.MM.yyyy>.pdf`.
+  On open statements and issued invoices, the subtotal adds up the displayed item
+  amounts. If that subtotal plus the displayed adjustments and taxes differs from
+  the total, a **Rounding** line shows the difference just before the total.
+  This leaves the provisional total and the stored bill amounts unchanged.
 - **`CollectReceiptPDF`** — a payment receipt for a collect transaction (the
   bill-history "Download" button). Filename `Receipt-<txnId>.pdf`.
 
