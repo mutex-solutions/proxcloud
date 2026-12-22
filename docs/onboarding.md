@@ -311,9 +311,10 @@ The customer console (`https://app.cloud.example.org`):
    step 3). On our site that key was still empty at the first server, so the product picked a NAS store, the shared
    store coming first, and our operator set `local` afterwards.
 3. **Kubernetes.** On a one-node site whose tenant zone is `simple` and whose platform network is a VLAN behind the
-   router, tenant workers cannot reach the platform until the node has a "leg" on the platform bridge
-   ([The path from tenants to the platform](managed-services.md#the-path-from-tenants-to-the-platform)). Our site ran
-   the five runtime commands of that section as root; they are lost at a node reboot. Then: create a cluster, version
+   router, check [the path from tenants to the platform](managed-services.md#the-path-from-tenants-to-the-platform).
+   If the node is already addressed on the platform bridge and forwarded tenant traffic routes directly out that
+   bridge, only the SNAT rule is needed. Our original site used the full dedicated-leg recipe; its runtime settings
+   are lost at a node reboot. Then: create a cluster, version
    1.36.6, one worker of 2 vCPU and 2 GiB. Ready **about 2 min 40 s** after Create. Download the kubeconfig and run
    `kubectl get nodes`: the worker is Ready, v1.36.6.
 4. **Database.** PostgreSQL 18, small (1 vCPU, 2 GiB, 20 GiB): Ready **about 1 min 30 s** after Create.

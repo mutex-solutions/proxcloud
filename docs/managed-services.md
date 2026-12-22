@@ -340,8 +340,29 @@ Consequences:
 
 The layout is not run anywhere yet: not on a lab, not on a production site.
 
-**An existing site with the platform network on a VLAN: a leg of the node.** Give the node an
-address of its own on the platform bridge and send tenant traffic for the platform network out
+**An existing VLAN site with a directly connected platform bridge: SNAT only.** If the node already
+has a connected IPv4 address on the platform bridge, look up the route **for forwarded tenant
+traffic** to the load balancer range. Use a tenant source and its incoming vnet; a lookup for the
+node's own traffic is not enough. If the lookup shows direct egress on the platform bridge
+(e.g. `dev platform0` with no `via`), add only a source NAT rule. Match the provider's tenant
+`cidrPool`, the load balancer range and the outgoing bridge; translate to the node's existing
+address on that bridge. Use your own values in place of these documentation examples:
+
+```sh
+ip route get 192.0.2.100 from 198.51.100.10 iif tenant0
+iptables -t nat -I POSTROUTING 1 -s 198.51.100.0/24 -m iprange \
+    --dst-range 192.0.2.100-192.0.2.119 -o platform0 -j SNAT --to-source 192.0.2.2
+```
+
+Confirm direct egress for the load balancer destinations and tenant paths on each relevant node.
+One QA site observed that this single rule was enough; do not add a duplicate address or policy
+route when the direct route already exists. The database sees the translated bridge address:
+customers add it to their database's allowed networks as a `/32` (for example `192.0.2.2/32`),
+using each applicable address supplied by the operator. See [Managed databases](managed-dbaas.md).
+
+**An existing VLAN site without direct egress: add a dedicated leg.** If either prerequisite
+above is missing, use the full recipe below. Give the node an address of its own on the platform
+bridge and send tenant traffic for the platform network out
 through it, so that the packet no longer passes the router and never enters the node a second
 time. The address must be on the bridge device itself: by the source a veth pair plugged into the
 bridge fails in the same way (not tested). The
