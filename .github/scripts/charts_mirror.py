@@ -375,6 +375,7 @@ class Mirror:
             code, output = self.run(cmd, self.ambient, None)
             if not code or not pause or not _TAG_LAG.search(output):
                 break
+            print("%s %s: GHCR does not serve the pushed manifest yet, next try in %d s" % (name, version, pause), flush=True)
             time.sleep(pause)
         if code:
             raise MirrorError("helm push %s %s failed: %s" % (name, version, output.strip()[-2000:]))
