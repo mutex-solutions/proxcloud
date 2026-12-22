@@ -309,13 +309,16 @@ Each cadence tick **accumulates** onto a per-resource `BillItem`:
   request added or ended since stays as that one left it (`MergeServerAddons`).
   A protection is one unbroken time that the server was seen protected. The start on the VM's tag gives the line its
   start, but a tag that a rollback, a restore or an operator changes neither ends the line nor moves its start. A
-  protection seen again after its end (its replication job removed and made again by hand) is a new line from then on,
-  and so is one that a server's new row gets, or whose tag is more than an hour old when the row first gets it: the
-  time before is not billed again. A new line costs what it costs for a server or a volume deleted and made again: with an `hour`
-  rule the hour the job is made again in can be on both lines, and with a `month` rule the new line is charged for the
-  rest of the month on top of what the ended line paid. There is no upper bound: a job removed and made again by hand
-  ten times in an hour, and seen each time, is ten more started hours. The upgrade to this behaviour changes no
-  running protection: one that is on its server's row keeps its line and its start.
+  protection is billed from its first completed sync on, also while it reads `syncing` again because its HA resource
+  is gone: that time is billed at the next charge, not only once it is active again. One that has never completed a
+  sync is not billed, whatever start an earlier protection left on the tag. A protection seen again after its end (its
+  replication job removed and made again by hand) is a new line from then on, and so is one that a server's new row
+  gets, or whose tag is more than an hour old when the row first gets it: the time before is not billed again. A new
+  line costs what it costs for a server or a volume deleted and made again: with an `hour` rule the hour the job is
+  made again in can be on both lines, and with a `month` rule the new line is charged for the rest of the month on top
+  of what the ended line paid. There is no upper bound: a job removed and made again by hand ten times in an hour, and
+  seen each time, is ten more started hours. The upgrade to this behaviour changes no running protection: one that is
+  on its server's row keeps its line and its start.
   It ends when the portal sees it gone: right after a portal action, at the next full sync for a removal made in
   Proxmox. A read that fails or is incomplete ends nothing: the row keeps what it had until a read can tell. One that
   came and went without any read seeing it is not billed. Lifetimes that ended before the upgrade to this behaviour are

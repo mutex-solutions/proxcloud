@@ -125,8 +125,8 @@ func (p *ServerProvider) instanceBR(cr *cloud.CloudResource, notEligible bool) *
 // A VM still on its first sync has nothing to fail over to yet, so it costs nothing. Neither does one on shared storage:
 // there is no replica to rate. Each protection is its own line starting at its first sync: one line per server would start
 // at the server's creation (a bill item's first watermark) and charge that gap, and again the gap between a disable and the
-// next enable. A start on the row means that first sync was done: the state is not asked, for one that reads as syncing
-// again (its HA resource is gone) can end that way.
+// next enable. cloud.ServerAddons leaves out one whose first sync is not done; the state is not asked beyond that, for one
+// that reads as syncing again (its HA resource is gone) can end that way.
 func protectionBR(cr *cloud.CloudResource) *billingapi.BillingResource {
 	server, _ := mapAt(cr.Data, "server")
 	for _, a := range cloud.ServerAddons(cr.Data) {

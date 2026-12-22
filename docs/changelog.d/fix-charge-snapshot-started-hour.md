@@ -15,4 +15,8 @@
   start. A protection seen again after its end, for example when its replication job was removed and made again by
   hand, is a new line: with an `hour` rule that hour can be on both lines, and with a `month` rule the new line is
   charged for the rest of the month, as for a volume deleted and made again. The upgrade changes no running
-  protection: one on its server's row keeps its line and its start.
+  protection: one on its server's row keeps its line and its start. A protection that shows "First sync running" again
+  because its high-availability resource was removed in Proxmox is billed at the next charge, not only once it is
+  active again; one that has never completed a sync is not billed. When a server gets a new row, for example after its
+  VM got another hardware UUID, its protection is billed from then on and no longer a second time from the date on the
+  tag.

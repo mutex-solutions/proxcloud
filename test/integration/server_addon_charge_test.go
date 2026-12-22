@@ -326,7 +326,10 @@ func (a addon) onRow(w *vmInventoryWire) (field string, value map[string]any) {
 		if w.protectedNoJob { // HA is left, which reads as protection on shared storage
 			return "protection", map[string]any{"state": "active", "mode": "shared", "diskGb": 8}
 		}
-		pr := map[string]any{"state": "active", "diskGb": 8}
+		pr := map[string]any{"state": "active", "diskGb": 8, "lastSync": int64(1)}
+		if w.protectedNeverSynced {
+			pr["lastSync"] = int64(0)
+		}
 		if w.protectedNoHA {
 			pr["state"] = "syncing"
 		}

@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shopspring/decimal"
+
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
@@ -67,15 +69,22 @@ func TestServerProtectionIsBilledWhateverItsTagSays(t *testing.T) {
 	type wireState func(w *vmInventoryWire, now time.Time)
 	since := func(ago time.Duration) wireState {
 		return func(w *vmInventoryWire, now time.Time) {
-			w.protectedSince, w.protectedUnstamped, w.protectedNoJob, w.protectedNoHA = now.Add(-ago).Unix(), false, false, false
+			w.protectedSince = now.Add(-ago).Unix()
+			w.protectedUnstamped, w.protectedNoJob, w.protectedNoHA, w.protectedNeverSynced = false, false, false, false
 		}
 	}
-	off := func(w *vmInventoryWire, _ time.Time) {
-		w.protectedSince, w.protectedUnstamped, w.protectedNoJob, w.protectedNoHA = 0, false, false, false
-	}
+	off := func(w *vmInventoryWire, now time.Time) { since(0)(w, now); w.protectedSince = 0 }
 	unstamped := func(w *vmInventoryWire, _ time.Time) { w.protectedUnstamped = true }
 	noJob := func(w *vmInventoryWire, _ time.Time) { w.protectedNoJob = true }
 	noHA := func(w *vmInventoryWire, _ time.Time) { w.protectedNoHA = true }
+	noJobNoHA := func(w *vmInventoryWire, _ time.Time) { w.protectedNoJob, w.protectedNoHA = true, true }
+	// The job is there, its tags too, and it has not synced: made again by hand (HA comes with the first sync), or its
+	// status cannot be read.
+	unsynced := func(w *vmInventoryWire, now time.Time) {
+		since(0)(w, now)
+		w.protectedNoHA, w.protectedNeverSynced = true, true
+	}
+	unsyncedHA := func(w *vmInventoryWire, now time.Time) { since(0)(w, now); w.protectedNeverSynced = true }
 	running, recent := since(0), since(59*time.Minute)
 	for _, tc := range []struct {
 		name          string
@@ -105,6 +114,14 @@ func TestServerProtectionIsBilledWhateverItsTagSays(t *testing.T) {
 		{"job removed for good", running, noJob, noJob, 0, false, 1, 1, false},
 		{"disabled", running, off, off, 0, false, 1, 1, false},
 		{"HA removed by hand, then disabled", running, noHA, off, 0, false, 1, 1, false},
+		{"job and HA removed, job made again, not synced yet", running, noJobNoHA, unsynced, 0, false, 1, 1, false},
+		{"job removed and made again, not synced yet", running, noJob, unsyncedHA, 0, false, 1, 1, false},
+		{"job and HA removed, job made again and synced", running, noJobNoHA, running, 1, false, 5, 6, false},
+		{"off, an old tag on a job that never synced", off, unsynced, unsynced, 0, false, 0, 0, false},
+		// One that had synced is billed whatever it reads as.
+		{"no HA and no sync to be read, then as before", running, unsynced, running, 1, false, 5, 5, false},
+		{"no HA and no sync to be read, then disabled", running, unsynced, off, 0, false, 1, 1, false},
+		{"no HA and no sync to be read, for good", running, unsynced, unsynced, 1, false, 5, 5, false},
 		{"HA removed by hand and put back", running, noHA, running, 1, false, 5, 5, false},
 		// Before the upgrade: disabled then, so nothing is on record of it, or running since then.
 		// Seen, it is one started hour. Seen again by a sync that read it before and writes after it went, one more.
@@ -303,16 +320,22 @@ func TestServerProtectionPaysAMonthRuleAsAVolumeDoes(t *testing.T) {
 	start()
 	month(1)
 	month(1)
-	paid := map[string]int64{}
+	// Lines and amounts, not the month counter: a pass over a line that is paid up can count once more when the prorated
+	// price does not come out even, and adds nothing.
+	lines, paid := map[string]int{}, map[string]decimal.Decimal{}
 	for _, b := range billsOf(t, f.db, f.profileID) {
 		for _, it := range b.Items {
-			if !strings.HasSuffix(it.ResourceID, f.server.ID) {
-				paid[it.ResourceType] += *it.TimeUnits.Month
+			if !strings.HasSuffix(it.ResourceID, f.server.ID) && it.NetAmount.IsPositive() {
+				lines[it.ResourceType]++
+				paid[it.ResourceType] = paid[it.ResourceType].Add(it.NetAmount)
 			}
 		}
 	}
-	if paid["volume"] != 2 || paid["instance"] != 2 || paid["server_protection"] != 2 {
-		t.Errorf("month rules paid %v, want each twice: for the one that ended and the one that runs", paid)
+	for _, typ := range []string{"instance", "volume", "server_protection"} {
+		// The two servers and volumes were made in the same second; the protection made again starts when it is seen.
+		if lines[typ] < 2 || lines[typ] != lines["volume"] || paid[typ].Sub(paid["volume"]).Abs().GreaterThan(decimal.RequireFromString("0.05")) {
+			t.Errorf("%s: %d lines for %s, a volume %d for %s: want one for the one that ended and one for the one that runs", typ, lines[typ], paid[typ], lines["volume"], paid["volume"])
+		}
 	}
 }
 
@@ -331,4 +354,32 @@ func TestServerProtectionOfAServerDeletedWithoutHA(t *testing.T) {
 	}
 	f.charge(now.Truncate(time.Hour).Add(time.Hour))
 	f.wantLine("charge", a.typ, a.lineID(f.server.ID, now), 1, a.net)
+}
+
+// An earlier build kept the start of an old tag on the row of a protection that never synced, and did not bill it. The
+// upgrade does not either. Once it has synced it is billed from then on.
+func TestServerProtectionThatNeverSyncedBeforeTheUpgrade(t *testing.T) {
+	f := newAddonFixture(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	hour := now.Truncate(time.Hour).Add(time.Hour)
+	f.wire.protectedSince = now.Add(-72 * time.Hour).Unix()
+	f.wire.protectedNoHA, f.wire.protectedNeverSynced = true, true
+	row := f.row()
+	row.Data["server"].(map[string]any)["protection"] = map[string]any{"state": "syncing", "diskGb": 8, "lastSync": 0, "since": now.Add(-72 * time.Hour).Format(time.RFC3339)}
+	if _, err := f.db.C("cloudResource").SetByID(f.ctx, row.ID, pgdoc.M{"data": row.Data}, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.charge(hour)
+	f.mustSync()
+	f.lateWrite(addons[1], true, nothing, nothing)
+	f.charge(hour)
+	if got := f.protectionHours(); got != 0 {
+		t.Errorf("%d hours billed for a protection that never synced", got)
+	}
+	f.wire.protectedNoHA, f.wire.protectedNeverSynced = false, false
+	f.mustSync()
+	f.charge(hour)
+	if got := f.protectionHours(); got != 1 {
+		t.Errorf("%d hours billed after its first sync, want 1", got)
+	}
 }

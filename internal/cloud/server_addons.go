@@ -50,7 +50,8 @@ func (a ServerAddon) key() string {
 }
 
 // ServerAddons lists the add-ons in a server row's data that have what billing needs: a start, and for a protection a
-// replica (one on shared storage costs nothing).
+// replica. One on shared storage has none, and one still on its first sync has none yet, whatever start an earlier
+// protection left on its tag.
 func ServerAddons(data map[string]any) []ServerAddon {
 	server, _ := data["server"].(map[string]any)
 	var out []ServerAddon
@@ -60,7 +61,7 @@ func ServerAddons(data map[string]any) []ServerAddon {
 			out = append(out, ServerAddon{Kind: kind, Name: name, Started: started, Value: value})
 		}
 	}
-	if pr, ok := server[AddonProtection].(map[string]any); ok && pr["mode"] != "shared" {
+	if pr, ok := server[AddonProtection].(map[string]any); ok && pr["mode"] != "shared" && !(pr["state"] == "syncing" && neverSynced(pr)) {
 		add(AddonProtection, "", pr["since"], pr)
 	}
 	snaps, _ := server[AddonSnapshots].(map[string]any)
@@ -75,6 +76,10 @@ func ServerAddons(data map[string]any) []ServerAddon {
 	}
 	return out
 }
+
+// neverSynced reports a protection without a completed sync. A read that cannot get the job's status says so too, which
+// is why MergeServerAddons keeps the last sync of one that runs.
+func neverSynced(pr map[string]any) bool { return fmt.Sprint(pr["lastSync"]) == "0" }
 
 func addonsByKey(data map[string]any) map[string]ServerAddon {
 	out := map[string]ServerAddon{}
@@ -113,9 +118,12 @@ func MergeServerAddons(before, cur, fresh map[string]any) {
 
 	was, is, reads := protectionOf(known), protectionOf(stored), protectionOf(read)
 	switch {
-	case is != nil && (reads != nil || unstampedProtection(server)): // it runs on, whatever its tag says now
+	case is != nil && (reads != nil || replicatedProtection(server)): // it runs on, whatever its tag says now
 		pr := maps.Clone(server[AddonProtection].(map[string]any))
 		pr["since"] = is.Value["since"]
+		if neverSynced(pr) {
+			pr["lastSync"] = is.Value["lastSync"]
+		}
 		server[AddonProtection] = pr
 	case is != nil && (was == nil || was.key() != is.key()), is == nil && was != nil: // began, or ended, since before
 		delete(server, AddonProtection)
@@ -149,11 +157,12 @@ func protectionOf(addons map[string]ServerAddon) *ServerAddon {
 	return nil
 }
 
-// unstampedProtection reports a replicated protection that is up but has lost its start: a rollback takes the VM's tags
-// back for a moment (pve keepProtectionTags).
-func unstampedProtection(server map[string]any) bool {
+// replicatedProtection reports a protection with a replication job that goes on: it is up, though it may have lost its
+// start (a rollback takes the VM's tags back for a moment, pve keepProtectionTags), or it has a start, though its sync
+// may not be readable. One that is syncing without a start is new.
+func replicatedProtection(server map[string]any) bool {
 	pr, _ := server[AddonProtection].(map[string]any)
-	return pr["mode"] != "shared" && (pr["state"] == "active" || pr["state"] == "degraded")
+	return pr["mode"] != "shared" && (pr["state"] == "active" || pr["state"] == "degraded" || pr["since"] != nil)
 }
 
 // setSnapshots makes the snapshots among addons those of the server. Their size is one for all, the server's disks: that
@@ -236,6 +245,12 @@ func (r *Repo) settleAddons(ctx context.Context, cur *CloudResource, next map[st
 			continue
 		}
 		if a.Kind == AddonProtection {
+			if neverSynced(a.Value) { // its job was made again under the HA resource of the one before: no replica yet
+				pr := maps.Clone(a.Value)
+				delete(pr, "since")
+				server[AddonProtection] = pr
+				continue
+			}
 			start, err := r.protectionStart(ctx, cur.ID, a, now)
 			if err != nil {
 				return err

@@ -57,9 +57,10 @@ type vmInventoryWire struct {
 	// protectedUnstamped: the protection is up and its tags hold no start (a rollback to before the enable).
 	// protectedNoJob: the replication job was removed by hand; the tags and HA are as they were.
 	// protectedNoHA: the HA resource was removed by hand, which reads as syncing.
-	protectedUnstamped, protectedNoJob, protectedNoHA bool
-	snapsRead                                         func() // runs once the snapshot list has been answered
-	listing                                           func() // runs before a VM list is answered
+	// protectedNeverSynced: the job's status has no sync yet.
+	protectedUnstamped, protectedNoJob, protectedNoHA, protectedNeverSynced bool
+	snapsRead                                                               func() // runs once the snapshot list has been answered
+	listing                                                                 func() // runs before a VM list is answered
 }
 
 func (f *vmInventoryWire) tags() string {
@@ -147,7 +148,11 @@ func (f *vmInventoryWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case strings.Contains(path, "/replication/") && strings.HasSuffix(path, "/status"):
 		f.protectionReads++
-		write(map[string]any{"last_sync": 1, "fail_count": 0})
+		lastSync := 1
+		if f.protectedNeverSynced {
+			lastSync = 0
+		}
+		write(map[string]any{"last_sync": lastSync, "fail_count": 0})
 		return
 	case path == "/cluster/replication":
 		if f.mode == "partial-protected" {
