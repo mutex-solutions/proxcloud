@@ -11,9 +11,9 @@ export function headingIds() {
       if (!/^h[1-6]$/.test(node.tagName ?? "")) continue
       const slug = text(node).toLowerCase().replace(/[^\w\- ]/g, "").replaceAll(" ", "-")
       let id = slug
-      let n = seen.get(slug) ?? 0
-      while (seen.has(id)) id = `${slug}-${++n}`
-      seen.set(slug, n)
+      let suffix = seen.get(slug) ?? 0
+      while (seen.has(id)) id = `${slug}-${++suffix}`
+      seen.set(slug, suffix)
       seen.set(id, seen.get(id) ?? 0)
       node.properties = { ...node.properties, id }
     }
