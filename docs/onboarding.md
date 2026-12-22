@@ -37,8 +37,6 @@ managed-services install, the OS image imports and the sandbox fence.
 What our site had before the first command:
 
 - One Proxmox VE node (9.2.28), named `pve`, with the datacenter firewall and the node's nftables firewall on.
-- For a `simple` tenant zone, set [gateway MAC announcements](cloud-integration.md#gateway-mac-changes-on-simple-zones)
-  on every Proxmox node before putting workloads on it.
 - An import store, a store that takes `import` content, for the OS image imports: ours was `local`, whose content
   was `iso,vztmpl,backup,import` before the first command, so the times below have no step for it. A fresh node's
   `local` holds `iso,vztmpl,backup`: then add `import` as in [Provider setup](#provider-setup), step 1.
@@ -54,6 +52,9 @@ What our site had before the first command:
   gives the `dbaas` machine 4 cores and 8 GiB.
 
 Read [managed-services.md, Prerequisites](managed-services.md#2-prerequisites) before you pick the addresses.
+
+If you use a `simple` tenant zone, set [gateway MAC announcements](cloud-integration.md#gateway-mac-changes-on-simple-zones)
+on every Proxmox node before putting workloads on it.
 
 ## Install the portal
 
