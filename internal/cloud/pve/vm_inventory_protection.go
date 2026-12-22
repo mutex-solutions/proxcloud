@@ -54,15 +54,7 @@ func (s *Service) inventoryProtection(ctx context.Context, r ClusterResource, cf
 		if err != nil {
 			return nil, err
 		}
-		for _, key := range []string{"last_sync", "fail_count"} {
-			var n int64
-			if raw, ok := status[key]; !ok || string(raw) == "null" || json.Unmarshal(raw, &n) != nil || n < 0 {
-				return nil, errors.New("replication status incomplete")
-			}
-		}
-		raw, _ := json.Marshal(status)
-		var st ReplicationStatus
-		err = json.Unmarshal(raw, &st)
+		st, err := knownReplicationStatus(status)
 		if err != nil {
 			return nil, err
 		}

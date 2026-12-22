@@ -78,8 +78,7 @@ func TestServerProtectionIsBilledWhateverItsTagSays(t *testing.T) {
 	noJob := func(w *vmInventoryWire, _ time.Time) { w.protectedNoJob = true }
 	noHA := func(w *vmInventoryWire, _ time.Time) { w.protectedNoHA = true }
 	noJobNoHA := func(w *vmInventoryWire, _ time.Time) { w.protectedNoJob, w.protectedNoHA = true, true }
-	// The job is there, its tags too, and it has not synced: made again by hand (HA comes with the first sync), or its
-	// status cannot be read.
+	// The job is there, its tags too, and it has not synced: made again by hand (HA comes with the first sync).
 	unsynced := func(w *vmInventoryWire, now time.Time) {
 		since(0)(w, now)
 		w.protectedNoHA, w.protectedNeverSynced = true, true
@@ -118,10 +117,12 @@ func TestServerProtectionIsBilledWhateverItsTagSays(t *testing.T) {
 		{"job removed and made again, not synced yet", running, noJob, unsyncedHA, 0, false, 1, 1, false},
 		{"job and HA removed, job made again and synced", running, noJobNoHA, running, 1, false, 5, 6, false},
 		{"off, an old tag on a job that never synced", off, unsynced, unsynced, 0, false, 0, 0, false},
-		// One that had synced is billed whatever it reads as.
-		{"no HA and no sync to be read, then as before", running, unsynced, running, 1, false, 5, 5, false},
-		{"no HA and no sync to be read, then disabled", running, unsynced, off, 0, false, 1, 1, false},
-		{"no HA and no sync to be read, for good", running, unsynced, unsynced, 1, false, 5, 5, false},
+		// Made again with no read in between: the job has its old id, and only its last sync, back at none, tells.
+		{"job and HA made again unseen, then synced", running, unsynced, running, 1, false, 6, 6, false},
+		{"job and HA made again unseen, then disabled", running, unsynced, off, 0, false, 1, 1, false},
+		{"job and HA made again unseen, not synced yet", running, unsynced, unsynced, 0, false, 1, 1, false},
+		// With HA left it reads as a server that HA has just moved to its other node, which is protected: billed.
+		{"job made again unseen, HA left", running, unsyncedHA, unsyncedHA, 1, false, 5, 5, false},
 		{"HA removed by hand and put back", running, noHA, running, 1, false, 5, 5, false},
 		// Before the upgrade: disabled then, so nothing is on record of it, or running since then.
 		// Seen, it is one started hour. Seen again by a sync that read it before and writes after it went, one more.
@@ -381,5 +382,28 @@ func TestServerProtectionThatNeverSyncedBeforeTheUpgrade(t *testing.T) {
 	f.charge(hour)
 	if got := f.protectionHours(); got != 1 {
 		t.Errorf("%d hours billed after its first sync, want 1", got)
+	}
+}
+
+// The replication job and the HA resource are removed and the job is made again between two syncs. Its first sync never
+// completes: nothing is billed after the hour the one before it ended in. Once it completes, billing starts.
+func TestServerProtectionMadeAgainUnseenIsBilledFromItsFirstSync(t *testing.T) {
+	f := newAddonFixture(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	hour := now.Truncate(time.Hour).Add(time.Hour)
+	f.wire.protectedSince = now.Unix()
+	f.mustSync()
+	f.wire.protectedNoHA, f.wire.protectedNeverSynced = true, true
+	for i := range 24 {
+		f.mustSync()
+		f.charge(hour.Add(time.Duration(i) * time.Hour))
+	}
+	if got := f.protectionHours(); got != 1 {
+		t.Errorf("%d hours billed for a job that never synced, want the 1 of the one before it", got)
+	}
+	f.wire.protectedNoHA, f.wire.protectedNeverSynced = false, false
+	f.mustSync()
+	if live := f.protections("synced"); live != 1 {
+		t.Errorf("%d protections on the row after the first sync, want 1", live)
 	}
 }

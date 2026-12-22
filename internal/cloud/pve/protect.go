@@ -12,6 +12,7 @@ package pve
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -88,8 +89,24 @@ func (c *Client) DeleteReplicationJob(ctx context.Context, id string, force bool
 }
 
 func (c *Client) GetReplicationStatus(ctx context.Context, node, id string) (*ReplicationStatus, error) {
+	var status map[string]json.RawMessage
+	if err := c.get(ctx, "/nodes/"+node+"/replication/"+id+"/status", nil, &status); err != nil {
+		return nil, err
+	}
+	return knownReplicationStatus(status)
+}
+
+// knownReplicationStatus refuses a status without its last sync or fail count: "not said" is not "never synced".
+func knownReplicationStatus(status map[string]json.RawMessage) (*ReplicationStatus, error) {
+	for _, key := range []string{"last_sync", "fail_count"} {
+		var n int64
+		if raw, ok := status[key]; !ok || string(raw) == "null" || json.Unmarshal(raw, &n) != nil || n < 0 {
+			return nil, errors.New("replication status incomplete")
+		}
+	}
+	raw, _ := json.Marshal(status)
 	var st ReplicationStatus
-	if err := c.get(ctx, "/nodes/"+node+"/replication/"+id+"/status", nil, &st); err != nil {
+	if err := json.Unmarshal(raw, &st); err != nil {
 		return nil, err
 	}
 	return &st, nil
@@ -589,12 +606,18 @@ func knownReplicationJobs(jobs []ReplicationJob) error {
 
 // ReconcileProtection reads a protected VM's state and adds HA once the first sync has landed. nil = not protected.
 func (s *Service) ReconcileProtection(ctx context.Context, r ClusterResource) (map[string]any, error) {
+	pr, _, err := s.reconcileProtection(ctx, r)
+	return pr, err
+}
+
+// reconcileProtection also says whether the job's status could be read: the state reports it as never synced if not.
+func (s *Service) reconcileProtection(ctx context.Context, r ClusterResource) (pr map[string]any, statusRead bool, err error) {
 	jobs, err := s.C.ListReplicationJobs(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := knownReplicationJobs(jobs); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var job *ReplicationJob
 	for i := range jobs {
@@ -603,17 +626,19 @@ func (s *Service) ReconcileProtection(ctx context.Context, r ClusterResource) (m
 		}
 	}
 	if job == nil {
-		return s.reconcileSharedProtection(ctx, r)
+		pr, err := s.reconcileSharedProtection(ctx, r)
+		return pr, true, err
 	}
 	// After a failover the row's node is the one the VM moved to, and the job has already turned around.
 	st, err := s.C.GetReplicationStatus(ctx, r.Node, job.ID)
+	statusRead = err == nil
 	if err != nil {
 		// The node holding the state is down, which is the moment this page is looked at: report, do not fail.
 		st = &ReplicationStatus{Error: "Replication state is unavailable: node " + r.Node + " does not answer"}
 	}
 	ha, err := s.C.ListHAResources(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	sid := "vm:" + strconv.Itoa(r.VMID)
 	managed := false
@@ -626,20 +651,21 @@ func (s *Service) ReconcileProtection(ctx context.Context, r ClusterResource) (m
 		// About to write, on a read that may be stale by now: a disable in between would get its HA or its tag back.
 		jobs, err := s.C.ListReplicationJobs(ctx)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if !slices.ContainsFunc(jobs, func(j ReplicationJob) bool { return j.ID == job.ID && j.RemoveJob == "" }) {
-			return s.reconcileSharedProtection(ctx, r)
+			pr, err := s.reconcileSharedProtection(ctx, r)
+			return pr, true, err
 		}
 	}
 	if stamp { // before HA, or a server HA looks after would have no bill line
 		if err := s.stampProtectionTags(ctx, r, synced); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	if synced && !managed {
 		if err := s.C.AddHAResource(ctx, r.VMID); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		managed = true
 	}
@@ -647,11 +673,11 @@ func (s *Service) ReconcileProtection(ctx context.Context, r ClusterResource) (m
 		// After the resource: PVE refuses a rule over an unmanaged resource. Retried on the next read if it fails.
 		rules, err := s.C.ListHARules(ctx)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if !slices.ContainsFunc(rules, func(rl HARule) bool { return rl.Rule == haRuleID(r.VMID) }) {
 			if err := s.C.AddNodeAffinityRule(ctx, r.VMID, []string{r.Node, job.Target}); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		}
 	}
@@ -666,7 +692,7 @@ func (s *Service) ReconcileProtection(ctx context.Context, r ClusterResource) (m
 	return map[string]any{
 		"state": state, "target": job.Target, "schedule": job.Schedule, "rpoTargetMinutes": replicationScheduleMinutes,
 		"lastSync": st.LastSync, "failCount": st.FailCount, "error": st.Error, "ha": managed,
-	}, nil
+	}, statusRead, nil
 }
 
 // stampProtectionTags sets what a live job implies: the protected tag and, once synced, when that was first seen. Not the
@@ -735,8 +761,8 @@ func (s *Service) StampProtection(ctx context.Context, r ClusterResource, data m
 	if !ok {
 		return
 	}
-	pr, err := s.ReconcileProtection(ctx, r)
-	if err != nil {
+	pr, statusRead, err := s.reconcileProtection(ctx, r)
+	if err != nil || !statusRead {
 		return
 	}
 	if pr == nil {

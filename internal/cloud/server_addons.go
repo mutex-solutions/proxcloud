@@ -44,7 +44,9 @@ type ServerAddon struct {
 // back. A protection is one unbroken time that the server was seen protected, under the start its row holds. Its tag on
 // the VM is only where that start comes from: a rollback, a restore or an operator can change the tag and change it back
 // while the protection runs on, and can bring back that of one disabled long ago. So a changed tag neither ends nor
-// starts a protection, and one seen again after its end is a new one (protectionStart).
+// starts a protection, and one seen again after its end is a new one (protectionStart). Nor does the replication job's id
+// tell: a job made again has the id of the one before. Its last sync does, which is back at none until its own first one
+// (goesOn).
 func (a ServerAddon) key() string {
 	return fmt.Sprintf("%s-%s-%d", a.Kind, a.Name, a.Started.Unix())
 }
@@ -77,8 +79,8 @@ func ServerAddons(data map[string]any) []ServerAddon {
 	return out
 }
 
-// neverSynced reports a protection without a completed sync. A read that cannot get the job's status says so too, which
-// is why MergeServerAddons keeps the last sync of one that runs.
+// neverSynced reports a protection whose job has no completed sync. A status that cannot be read is no such answer: its
+// readers leave the row's protection as it is then.
 func neverSynced(pr map[string]any) bool { return fmt.Sprint(pr["lastSync"]) == "0" }
 
 func addonsByKey(data map[string]any) map[string]ServerAddon {
@@ -118,12 +120,9 @@ func MergeServerAddons(before, cur, fresh map[string]any) {
 
 	was, is, reads := protectionOf(known), protectionOf(stored), protectionOf(read)
 	switch {
-	case is != nil && (reads != nil || replicatedProtection(server)): // it runs on, whatever its tag says now
+	case is != nil && (reads != nil || goesOn(server)): // whatever its tag says now
 		pr := maps.Clone(server[AddonProtection].(map[string]any))
 		pr["since"] = is.Value["since"]
-		if neverSynced(pr) {
-			pr["lastSync"] = is.Value["lastSync"]
-		}
 		server[AddonProtection] = pr
 	case is != nil && (was == nil || was.key() != is.key()), is == nil && was != nil: // began, or ended, since before
 		delete(server, AddonProtection)
@@ -157,12 +156,13 @@ func protectionOf(addons map[string]ServerAddon) *ServerAddon {
 	return nil
 }
 
-// replicatedProtection reports a protection with a replication job that goes on: it is up, though it may have lost its
-// start (a rollback takes the VM's tags back for a moment, pve keepProtectionTags), or it has a start, though its sync
-// may not be readable. One that is syncing without a start is new.
-func replicatedProtection(server map[string]any) bool {
+// goesOn reports a replicated protection that is up under its HA resource, though it may have lost its start (a rollback
+// takes the VM's tags back for a moment, pve keepProtectionTags) or its last sync (HA has just moved the server to its
+// other node, where the job has not run yet). Without HA, no sync means a job made again, which protects nothing yet.
+// shortcut: a job made again with HA left in place and no read in between reads like that move, and stays billed.
+func goesOn(server map[string]any) bool {
 	pr, _ := server[AddonProtection].(map[string]any)
-	return pr["mode"] != "shared" && (pr["state"] == "active" || pr["state"] == "degraded" || pr["since"] != nil)
+	return pr["mode"] != "shared" && (pr["state"] == "active" || pr["state"] == "degraded")
 }
 
 // setSnapshots makes the snapshots among addons those of the server. Their size is one for all, the server's disks: that

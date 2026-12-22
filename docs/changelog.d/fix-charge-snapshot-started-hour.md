@@ -11,12 +11,13 @@
   neither does a request that writes the server's row late. A refresh that ends after the server's delete no longer
   brings its row back. Recording starts with the upgrade: earlier bills and already rated periods stay as they are.
 - **A server protection's bill line follows the time it runs, not the tag on the VM** (#1126, refs #1109,
-  `internal/cloud/server_addons.go`). A rollback, a restore or a changed tag no longer ends the line or moves its
-  start. A protection seen again after its end, for example when its replication job was removed and made again by
-  hand, is a new line: with an `hour` rule that hour can be on both lines, and with a `month` rule the new line is
-  charged for the rest of the month, as for a volume deleted and made again. The upgrade changes no running
-  protection: one on its server's row keeps its line and its start. A protection that shows "First sync running" again
-  because its high-availability resource was removed in Proxmox is billed at the next charge, not only once it is
-  active again; one that has never completed a sync is not billed. When a server gets a new row, for example after its
-  VM got another hardware UUID, its protection is billed from then on and no longer a second time from the date on the
-  tag.
+  `internal/cloud/server_addons.go`, `internal/cloud/pve/protect.go`). A rollback, a restore or a changed tag no
+  longer ends the line or moves its start. A protection seen again after its end, for example when its replication job
+  was removed and made again by hand, is a new line: with an `hour` rule that hour can be on both lines, and with a
+  `month` rule the new line is charged for the rest of the month, as for a volume deleted and made again. The upgrade
+  changes no running protection: one on its server's row keeps its line and its start. A protection whose
+  high-availability resource was removed in Proxmox after a completed sync is billed at the next charge, also while
+  the server's data and the bill line say `syncing`; before, it was billed only once it was active again. One whose
+  replication job has never completed a sync, a job made again by hand included, is not billed. When a server gets a
+  new row, for example after its VM got another hardware UUID, its protection is billed from then on and no longer a
+  second time from the date on the tag.

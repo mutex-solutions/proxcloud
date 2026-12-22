@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -579,7 +580,7 @@ func TestServerAddonSurvivesAMalformedRefresh(t *testing.T) {
 	for _, tc := range []struct {
 		addon addon
 		mode  string
-	}{{addons[0], "config-null"}, {addons[0], "snapshot-no-time"}, {addons[1], "config-null"}, {addons[1], "job-no-guest"}} {
+	}{{addons[0], "config-null"}, {addons[0], "snapshot-no-time"}, {addons[1], "config-null"}, {addons[1], "job-no-guest"}, {addons[1], "status-403"}, {addons[1], "status-empty"}} {
 		t.Run(tc.addon.name+"/"+tc.mode, func(t *testing.T) {
 			f := newAddonFixture(t)
 			hour := time.Now().UTC().Truncate(time.Hour).Add(time.Hour)
@@ -592,6 +593,7 @@ func TestServerAddonSurvivesAMalformedRefresh(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.wire.mode = tc.mode
+			f.wire.protectedNoHA = strings.HasPrefix(tc.mode, "status-") // nothing else says that it had synced
 			row := f.row()
 			if tc.addon.typ == "server_protection" {
 				s.StampProtection(f.ctx, page[0], row.Data)

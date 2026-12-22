@@ -661,7 +661,7 @@ func TestStampProtectionKeepsTheRowWhenTheConfigIsUnread(t *testing.T) {
 	}
 	_, c := fakePVE(t, map[string]func(http.ResponseWriter, *http.Request){
 		"GET /api2/json/cluster/replication":            answer(`[{"id":"7-0","guest":7,"target":"b"}]`),
-		"GET /api2/json/nodes/a/replication/7-0/status": answer(`{"last_sync":1000}`),
+		"GET /api2/json/nodes/a/replication/7-0/status": answer(`{"last_sync":1000,"fail_count":0}`),
 		"GET /api2/json/cluster/ha/resources":           answer(`[{"sid":"vm:7"}]`),
 		"GET /api2/json/cluster/ha/rules":               answer(`[{"rule":"` + haRuleID(7) + `"}]`),
 		"GET /api2/json/nodes/a/qemu/7/config": func(w http.ResponseWriter, _ *http.Request) {

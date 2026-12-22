@@ -148,6 +148,14 @@ func (f *vmInventoryWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case strings.Contains(path, "/replication/") && strings.HasSuffix(path, "/status"):
 		f.protectionReads++
+		if f.mode == "status-403" {
+			w.WriteHeader(403)
+			return
+		}
+		if f.mode == "status-empty" {
+			write(map[string]any{})
+			return
+		}
 		lastSync := 1
 		if f.protectedNeverSynced {
 			lastSync = 0
