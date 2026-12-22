@@ -307,7 +307,8 @@ backups never write to it. An installer-registered backup store is an operator-c
 `platformManaged`) and keeps its own `cnpg-backups` bucket and `backups` prefix as before.
 
 At create, every backup-capable engine (postgresql, mysql, mariadb, ferretdb) is wired to the
-store with a weekly schedule (`0 2 * * 0`) and 30 days of retention, because a WAL/binlog archive
+store with a weekly schedule (`0 2 * * 0`) and 30 days of retention (7 for PostgreSQL on the
+platform-managed store, which accepts 1 to 30), because a WAL/binlog archive
 without a base backup underneath it restores nothing. ProxCloud writes a per-database Secret
 `<id>-backup-s3` on the DB cluster (the values never carry credentials). `SET_BACKUP
 {enabled?, schedule, retentionDays}` changes the schedule (a 5-field cron, `""` = on demand
