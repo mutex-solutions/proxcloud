@@ -11,6 +11,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 )
@@ -77,6 +78,7 @@ func TestServerProtectionIsBilledWhateverItsTagSays(t *testing.T) {
 	unstamped := func(w *vmInventoryWire, _ time.Time) { w.protectedUnstamped = true }
 	noJob := func(w *vmInventoryWire, _ time.Time) { w.protectedNoJob = true }
 	noHA := func(w *vmInventoryWire, _ time.Time) { w.protectedNoHA = true }
+	noHANoStart := func(w *vmInventoryWire, _ time.Time) { w.protectedNoHA, w.protectedUnstamped = true, true }
 	noJobNoHA := func(w *vmInventoryWire, _ time.Time) { w.protectedNoJob, w.protectedNoHA = true, true }
 	// The job is there, its tags too, and it has not synced: made again by hand (HA comes with the first sync).
 	unsynced := func(w *vmInventoryWire, now time.Time) {
@@ -123,6 +125,7 @@ func TestServerProtectionIsBilledWhateverItsTagSays(t *testing.T) {
 		{"job and HA made again unseen, not synced yet", running, unsynced, unsynced, 0, false, 1, 1, false},
 		// With HA left it reads as a server that HA has just moved to its other node, which is protected: billed.
 		{"job made again unseen, HA left", running, unsyncedHA, unsyncedHA, 1, false, 5, 5, false},
+		{"HA and the start removed, both put back", running, noHANoStart, running, 1, false, 5, 5, false},
 		{"HA removed by hand and put back", running, noHA, running, 1, false, 5, 5, false},
 		// Before the upgrade: disabled then, so nothing is on record of it, or running since then.
 		// Seen, it is one started hour. Seen again by a sync that read it before and writes after it went, one more.
@@ -405,5 +408,167 @@ func TestServerProtectionMadeAgainUnseenIsBilledFromItsFirstSync(t *testing.T) {
 	f.mustSync()
 	if live := f.protections("synced"); live != 1 {
 		t.Errorf("%d protections on the row after the first sync, want 1", live)
+	}
+}
+
+// One unbroken protection pays a month rule once, also when its HA resource and its start are gone for a pass.
+func TestServerProtectionWithoutHAAndStartPaysTheMonthOnce(t *testing.T) {
+	f := newAddonFixture(t)
+	mustInsert(t, f.db, "pricePlanRule", pricing.PricePlanRule{
+		ID: "month-protection", PricePlanID: "pp", TimeUnit: pricing.TimeUnitMonth, ResourceType: "server_protection",
+		Prices: []pricing.PricePlanRulePrice{{AttributeName: "existence", Tiers: []pricing.PriceTier{{Value: dptr("10")}}}},
+	})
+	now := time.Now().UTC().Truncate(time.Second)
+	month := func(day int) {
+		t.Helper()
+		if err := f.driver.Charge(f.ctx, pricing.TimeUnitMonth, now.AddDate(0, 0, day)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.wire.protectedSince = now.Unix()
+	f.mustSync()
+	month(1)
+	f.wire.protectedNoHA, f.wire.protectedUnstamped = true, true
+	f.mustSync()
+	f.wire.protectedNoHA, f.wire.protectedUnstamped = false, false
+	f.mustSync()
+	month(1)
+	if live, ended := f.where(addons[1], now); live != 1 || ended != 0 {
+		t.Errorf("the protection is %d times live, %d times ended", live, ended)
+	}
+	paid := 0
+	for _, b := range billsOf(t, f.db, f.profileID) {
+		for _, it := range b.Items {
+			if it.ResourceType == "server_protection" && it.NetAmount.IsPositive() {
+				paid++
+			}
+		}
+	}
+	if paid != 1 {
+		t.Errorf("%d lines paid for the month, want 1", paid)
+	}
+}
+
+// TestServerProtectionRule is the rule, cell by cell: what a read can say of a protection, against what the row held.
+// It goes through both readers, the full sync with its repair pass and the refresh, and charges the outcome.
+//
+//	keep:  the line goes on under its start
+//	end:   the line ends now
+//	start: a new line runs from now (the tag's start is 72 hours old)
+//	none:  no line
+func TestServerProtectionRule(t *testing.T) {
+	type wire = vmInventoryWire
+	const keep, end, start, none = "keep", "end", "start", "none"
+	for _, read := range []struct {
+		name string
+		set  func(w *wire)
+		// by what the row held: nothing, one that never completed a sync, one that completed a sync
+		nothing, never, completed string
+	}{
+		{"HA, start, synced", func(w *wire) {}, start, start, keep},
+		{"HA, no start, synced", func(w *wire) { w.protectedUnstamped = true }, start, start, keep},
+		{"no HA, start, synced", func(w *wire) { w.protectedNoHA = true }, start, start, keep},
+		{"no HA, no start, synced", func(w *wire) { w.protectedNoHA, w.protectedUnstamped = true, true }, start, start, keep},
+		{"HA, start, no sync", func(w *wire) { w.protectedNeverSynced = true }, none, none, keep},
+		{"HA, no start, no sync", func(w *wire) { w.protectedNeverSynced, w.protectedUnstamped = true, true }, none, none, keep},
+		{"no HA, start, no sync", func(w *wire) { w.protectedNeverSynced, w.protectedNoHA = true, true }, none, none, end},
+		{"no HA, no start, no sync", func(w *wire) { w.protectedNeverSynced, w.protectedNoHA, w.protectedUnstamped = true, true, true }, none, none, end},
+		{"read failed", func(w *wire) { w.mode = "status-403" }, none, none, keep},
+		{"read failed, no HA", func(w *wire) { w.mode, w.protectedNoHA = "status-403", true }, none, none, keep},
+		{"no job", func(w *wire) { w.protectedNoJob, w.protectedNoHA = true, true }, none, none, end},
+	} {
+		for held, want := range map[string]string{"nothing": read.nothing, "never synced": read.never, "synced": read.completed} {
+			for _, reader := range []string{"full sync", "refresh"} {
+				t.Run(read.name+"/row held "+held+"/"+reader, func(t *testing.T) {
+					f := newAddonFixture(t)
+					now := time.Now().UTC().Truncate(time.Second)
+					hour := now.Truncate(time.Hour).Add(time.Hour)
+					started, tag := now.Add(-2*time.Hour), now.Add(-72*time.Hour)
+					f.mustSync()
+					switch held {
+					case "synced":
+						f.putProtection(started)
+					case "never synced":
+						row := f.row()
+						row.Data["server"].(map[string]any)["protection"] = map[string]any{"state": "syncing", "diskGb": 8, "lastSync": 0, "since": tag.Format(time.RFC3339)}
+						if _, err := f.db.C("cloudResource").SetByID(f.ctx, row.ID, pgdoc.M{"data": row.Data}, nil); err != nil {
+							t.Fatal(err)
+						}
+					}
+					f.wire.heals, f.wire.protectedSince = true, tag.Unix()
+					read.set(f.wire)
+					s := vmTestService(t, f.wire)
+					if reader == "refresh" {
+						page, err := s.C.ClusterResources(f.ctx, "vm")
+						if err != nil || len(page) != 1 {
+							t.Fatalf("page: %v %v", page, err)
+						}
+						row, before := f.row(), f.row().Data
+						s.StampProtection(f.ctx, page[0], row.Data)
+						if _, err := f.repo.Upsert(f.ctx, row, func(cur, fresh map[string]any) { cloud.MergeServerAddons(before, cur, fresh) }); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						for range 2 { // the first pass repairs, the second reads what it repaired
+							p := s.ServerSyncProvider("r", "p", nil)
+							_, err := providers.Reconcile(f.ctx, p, f.repo, "s", time.Now().UTC())
+							if f.wire.mode != "" {
+								if err == nil {
+									t.Fatal("the sync took an answer it cannot read")
+								}
+								continue
+							}
+							if err == nil {
+								err = p.ReconcileVerifiedProtection(f.ctx)
+							}
+							if err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
+
+					var got []cloud.ServerAddon
+					for _, a := range cloud.ServerAddons(f.row().Data) {
+						if a.Kind == cloud.AddonProtection {
+							got = append(got, a)
+						}
+					}
+					h, err := f.repo.FindArchivedSince(f.ctx, "p", "s", time.Time{})
+					if err != nil {
+						t.Fatal(err)
+					}
+					outcome := none
+					switch {
+					case len(got) == 1 && got[0].Started.Equal(started) && len(h) == 0:
+						outcome = keep
+					case len(got) == 1 && !got[0].Started.Before(now) && len(h) == 0:
+						outcome = start
+					case len(got) == 0 && len(h) == 1:
+						outcome = end
+					case len(got) != 0 || len(h) != 0:
+						outcome = fmt.Sprintf("%d live, %d ended", len(got), len(h))
+					}
+					if outcome != want {
+						t.Fatalf("%s, want %s", outcome, want)
+					}
+
+					from := started
+					if month := monthOf(hour.Add(-time.Nanosecond)); from.Before(month) {
+						from = month // the bill of the month before is not this test's
+					}
+					hours := func(to time.Time) int64 { return int64((to.Sub(from) + time.Hour - 1) / time.Hour) }
+					first := map[string]int64{keep: hours(hour), end: hours(now.Add(time.Second)), start: 1}[want]
+					next := map[string]int64{keep: 1, start: 1}[want]
+					f.charge(hour)
+					if got := f.protectionHours(); got != first {
+						t.Errorf("first charge: %d hours, want %d", got, first)
+					}
+					f.charge(hour.Add(time.Hour))
+					if got := f.protectionHours(); got != first+next {
+						t.Errorf("second charge: %d hours, want %d", got, first+next)
+					}
+				})
+			}
+		}
 	}
 }

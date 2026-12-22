@@ -59,8 +59,10 @@ type vmInventoryWire struct {
 	// protectedNoHA: the HA resource was removed by hand, which reads as syncing.
 	// protectedNeverSynced: the job's status has no sync yet.
 	protectedUnstamped, protectedNoJob, protectedNoHA, protectedNeverSynced bool
-	snapsRead                                                               func() // runs once the snapshot list has been answered
-	listing                                                                 func() // runs before a VM list is answered
+	// heals lets the portal write what it repairs of a protection: the HA resource, its rule and the VM's tags.
+	heals     bool
+	snapsRead func() // runs once the snapshot list has been answered
+	listing   func() // runs before a VM list is answered
 }
 
 func (f *vmInventoryWire) tags() string {
@@ -97,6 +99,21 @@ func vmWireRow(id int, template bool) map[string]any {
 func (f *vmInventoryWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" {
 		f.mutations++
+	}
+	if f.heals && r.Method != "GET" {
+		_ = r.ParseForm()
+		switch path := strings.TrimPrefix(r.URL.Path, "/api2/json"); {
+		case path == "/cluster/ha/resources":
+			f.protectedNoHA = false
+		case strings.HasSuffix(path, "/config"):
+			if _, since, ok := strings.Cut(r.Form.Get("tags"), "pc-p-"); ok {
+				since, _, _ = strings.Cut(since, ";")
+				f.protectedSince, _ = strconv.ParseInt(since, 10, 64)
+				f.protectedUnstamped = false
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": nil})
+		return
 	}
 	if r.Method != "GET" || r.Header.Get("Authorization") != "PVEAPIToken=portal@pve!inventory=key" || r.URL.Query().Get("userid") != "" {
 		w.WriteHeader(403)

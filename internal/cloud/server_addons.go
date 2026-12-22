@@ -46,14 +46,13 @@ type ServerAddon struct {
 // while the protection runs on, and can bring back that of one disabled long ago. So a changed tag neither ends nor
 // starts a protection, and one seen again after its end is a new one (protectionStart). Nor does the replication job's id
 // tell: a job made again has the id of the one before. Its last sync does, which is back at none until its own first one
-// (goesOn).
+// (replicated).
 func (a ServerAddon) key() string {
 	return fmt.Sprintf("%s-%s-%d", a.Kind, a.Name, a.Started.Unix())
 }
 
 // ServerAddons lists the add-ons in a server row's data that have what billing needs: a start, and for a protection a
-// replica. One on shared storage has none, and one still on its first sync has none yet, whatever start an earlier
-// protection left on its tag.
+// replica (replicated), whatever start an earlier protection left on its tag.
 func ServerAddons(data map[string]any) []ServerAddon {
 	server, _ := data["server"].(map[string]any)
 	var out []ServerAddon
@@ -63,7 +62,7 @@ func ServerAddons(data map[string]any) []ServerAddon {
 			out = append(out, ServerAddon{Kind: kind, Name: name, Started: started, Value: value})
 		}
 	}
-	if pr, ok := server[AddonProtection].(map[string]any); ok && pr["mode"] != "shared" && !(pr["state"] == "syncing" && neverSynced(pr)) {
+	if pr, ok := server[AddonProtection].(map[string]any); ok && replicated(pr) {
 		add(AddonProtection, "", pr["since"], pr)
 	}
 	snaps, _ := server[AddonSnapshots].(map[string]any)
@@ -77,6 +76,15 @@ func ServerAddons(data map[string]any) []ServerAddon {
 		}
 	}
 	return out
+}
+
+// replicated reports a protection with a replica: its job has completed a sync, or it is up under its HA resource. One on
+// shared storage has none. HA stands in for the sync because HA may have just moved the server to its other node, where
+// the job has not run yet. Without HA, a job with no sync is taken for one made again, which protects nothing yet.
+// shortcut: Proxmox tells these two apart by nothing but the HA resource. A job made again with HA left in place and no
+// read in between stays billed, and one whose HA resource is removed right after such a move ends until its next sync.
+func replicated(pr map[string]any) bool {
+	return pr["mode"] != "shared" && !(pr["state"] == "syncing" && neverSynced(pr))
 }
 
 // neverSynced reports a protection whose job has no completed sync. A status that cannot be read is no such answer: its
@@ -118,10 +126,11 @@ func MergeServerAddons(before, cur, fresh map[string]any) {
 	}
 	known, stored, read := addonsByKey(before), addonsByKey(cur), addonsByKey(fresh)
 
-	was, is, reads := protectionOf(known), protectionOf(stored), protectionOf(read)
+	was, is := protectionOf(known), protectionOf(stored)
+	pr, there := server[AddonProtection].(map[string]any)
 	switch {
-	case is != nil && (reads != nil || goesOn(server)): // whatever its tag says now
-		pr := maps.Clone(server[AddonProtection].(map[string]any))
+	case is != nil && there && replicated(pr): // it goes on, whatever its tag says now
+		pr = maps.Clone(pr)
 		pr["since"] = is.Value["since"]
 		server[AddonProtection] = pr
 	case is != nil && (was == nil || was.key() != is.key()), is == nil && was != nil: // began, or ended, since before
@@ -154,15 +163,6 @@ func protectionOf(addons map[string]ServerAddon) *ServerAddon {
 		}
 	}
 	return nil
-}
-
-// goesOn reports a replicated protection that is up under its HA resource, though it may have lost its start (a rollback
-// takes the VM's tags back for a moment, pve keepProtectionTags) or its last sync (HA has just moved the server to its
-// other node, where the job has not run yet). Without HA, no sync means a job made again, which protects nothing yet.
-// shortcut: a job made again with HA left in place and no read in between reads like that move, and stays billed.
-func goesOn(server map[string]any) bool {
-	pr, _ := server[AddonProtection].(map[string]any)
-	return pr["mode"] != "shared" && (pr["state"] == "active" || pr["state"] == "degraded")
 }
 
 // setSnapshots makes the snapshots among addons those of the server. Their size is one for all, the server's disks: that
