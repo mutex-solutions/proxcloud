@@ -655,10 +655,19 @@ func TestDeleteSeedVolumeReportsWhatItCouldNotRemove(t *testing.T) {
 // The size on the row is what the replica is billed by. A read that cannot get the config keeps it: a protection
 // written without one would bill, and once ended owe, nothing.
 func TestStampProtectionKeepsTheRowWhenTheConfigIsUnread(t *testing.T) {
-	p := &lifecyclePVE{jobs: []ReplicationJob{{ID: "7-0", Guest: 7, Target: "b"}}, ha: true, rule: true}
-	svc := p.service(t)
+	answer := func(body string) func(http.ResponseWriter, *http.Request) {
+		return func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"data":` + body + `}`)) }
+	}
+	_, c := fakePVE(t, map[string]func(http.ResponseWriter, *http.Request){
+		"GET /api2/json/cluster/replication":            answer(`[{"id":"7-0","guest":7,"target":"b"}]`),
+		"GET /api2/json/nodes/a/replication/7-0/status": answer(`{"last_sync":1000}`),
+		"GET /api2/json/cluster/ha/resources":           answer(`[{"sid":"vm:7"}]`),
+		"GET /api2/json/cluster/ha/rules":               answer(`[{"rule":"` + haRuleID(7) + `"}]`),
+		"GET /api2/json/nodes/a/qemu/7/config":          func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) },
+	})
+	svc := &Service{C: c, ServiceID: "svc", PoolPrefix: "pc-"}
 	data := map[string]any{"server": map[string]any{"protection": map[string]any{"state": "active", "diskGb": 20, "since": "2026-11-07T01:00:00Z"}}}
-	svc.StampProtection(context.Background(), ClusterResource{VMID: 7, Node: "gone", Tags: tagProtected + ";" + tagProtectedSince + "1794013200"}, data)
+	svc.StampProtection(context.Background(), ClusterResource{VMID: 7, Node: "a", Tags: tagProtected + ";" + tagProtectedSince + "1794013200"}, data)
 	pr, _ := data["server"].(map[string]any)["protection"].(map[string]any)
 	if pr["diskGb"] != 20 || pr["since"] != "2026-11-07T01:00:00Z" {
 		t.Fatalf("protection = %v, want the row's", pr)
