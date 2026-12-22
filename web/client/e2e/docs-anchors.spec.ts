@@ -2,13 +2,16 @@ import { expect, test, type Page } from "@playwright/test"
 import { sections } from "../src/docs/manifest.ts"
 import { headingIds, type Node } from "../src/lib/heading-ids.ts"
 
-// The heading is at the top of the page, below the sticky header and not under it.
+// Once the fonts and screenshots are in, the heading is at the top of the page, below the sticky header and not under it.
+// A heading too near the end of its guide to reach the top is lower down, with the page scrolled to its end.
 async function expectLandedOn(page: Page, name: string) {
-  await page.evaluate(async () => { await document.fonts.ready })
+  await page.waitForLoadState("networkidle")
   const heading = page.getByRole("heading", { name, exact: true })
+  await expect(heading).toBeInViewport()
   const header = (await page.locator("header").boundingBox())!
   await expect.poll(async () => (await heading.boundingBox())!.y).toBeGreaterThanOrEqual(header.height)
-  await expect.poll(async () => (await heading.boundingBox())!.y).toBeLessThan(header.height + 100)
+  const atEnd = await page.evaluate(() => window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1)
+  if (!atEnd) await expect.poll(async () => (await heading.boundingBox())!.y).toBeLessThan(header.height + 100)
 }
 
 test("a guide URL with a fragment opens at its heading", async ({ page }) => {
@@ -23,33 +26,95 @@ test("a guide URL with a fragment opens at its heading", async ({ page }) => {
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
 })
 
-// Holds the web fonts back until the returned function is called: their arrival rewraps the text above a heading.
-async function holdFonts(page: Page) {
-  let release = () => {}
-  const held = new Promise<void>((resolve) => { release = resolve })
-  await page.route(/\.woff2/, async (route) => {
-    await held
-    await route.continue()
-  })
-  return release
+// Holds the web fonts and screenshots back until the returned function is called: their arrival moves the text.
+// They then arrive in the order of a real load, the fonts first.
+async function holdAssets(page: Page) {
+  const hold = async (files: RegExp) => {
+    let release = () => {}
+    const held = new Promise<void>((resolve) => { release = resolve })
+    await page.route(files, async (route) => {
+      await held
+      await route.continue()
+    })
+    return release
+  }
+  const releaseFonts = await hold(/\.woff2/)
+  const releaseScreenshots = await hold(/\/docs-img\//)
+  return async () => {
+    releaseFonts()
+    await page.evaluate(async () => { await document.fonts.ready })
+    releaseScreenshots()
+  }
 }
 
-test("fonts that arrive late do not move the heading under the header", async ({ page }) => {
-  const release = await holdFonts(page)
-  await page.goto("/docs/guides/kubernetes#tls-from-a-secret")
-  await expect(page.getByRole("heading", { name: "TLS from a Secret" })).toBeInViewport()
-  release()
-  await expectLandedOn(page, "TLS from a Secret")
+for (const width of [1280, 390]) {
+  test.describe(`${width} px wide`, () => {
+    test.use({ viewport: { width, height: 800 } })
+
+    for (const [url, name] of [
+      ["/docs/guides/kubernetes#tls-from-a-secret", "TLS from a Secret"],
+      ["/docs/guides/networks#reaching-the-internet", "Reaching the internet"],
+      ["/docs/guides/volumes#snapshots", "Snapshots"],
+      ["/docs/getting-started/first-server#step-4--reach-it-from-the-internet", "Step 4 — Reach it from the internet"],
+    ]) {
+      test(`fonts and screenshots that arrive late do not move ${name} away`, async ({ page }) => {
+        const release = await holdAssets(page)
+        await page.goto(url, { waitUntil: "commit" })
+        await expect(page.getByRole("heading", { name, exact: true })).toBeInViewport()
+        await release()
+        await expectLandedOn(page, name)
+      })
+    }
+
+    test("fonts that arrive after a click do not move the heading away", async ({ page }) => {
+      const release = await holdAssets(page)
+      await page.goto("/docs/guides/kubernetes", { waitUntil: "commit" })
+      await page.getByRole("link", { name: "Replace a node" }).click()
+      await expect(page.getByRole("heading", { name: "Replace a node" })).toBeInViewport()
+      await release()
+      await expectLandedOn(page, "Replace a node")
+    })
+
+    test("a reader who scrolled on is not pulled back", async ({ page }) => {
+      const release = await holdAssets(page)
+      await page.goto("/docs/guides/kubernetes#tls-from-a-secret", { waitUntil: "commit" })
+      await expect(page.getByRole("heading", { name: "TLS from a Secret" })).toBeInViewport()
+      const opened = await page.evaluate(() => window.scrollY)
+      await page.mouse.move(width / 2, 400)
+      await page.mouse.wheel(0, -opened)
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+      await release()
+      await page.waitForLoadState("networkidle")
+      expect(await page.evaluate(() => window.scrollY)).toBeLessThan(1000)
+    })
+  })
+}
+
+test("Tab continues from the heading a URL opened at", async ({ page }) => {
+  await page.goto("/docs/guides/load-balancers")
+  await page.getByRole("link", { name: "Options" }).click()
+  const heading = page.getByRole("heading", { name: "Options", exact: true })
+  await expect(heading).toBeFocused()
+  await expect(heading).toHaveCSS("outline-style", "none")
+
+  await page.goto("/docs/self-hosting/sso#the-two-sign-in-flows")
+  await expect(page.getByRole("heading", { name: "The two sign-in flows" })).toBeFocused()
+  await page.keyboard.press("Tab")
+  await expect(page.locator("main a:focus")).toHaveText("the pinned value")
 })
 
-test("fonts that arrive late do not pull back a reader who scrolled on", async ({ page }) => {
-  const release = await holdFonts(page)
-  await page.goto("/docs/guides/kubernetes#tls-from-a-secret")
-  await expect(page.getByRole("heading", { name: "TLS from a Secret" })).toBeInViewport()
-  await page.evaluate(() => window.scrollTo(0, 300))
-  release()
+test("Back returns to where the reader was", async ({ page }) => {
+  await page.goto("/docs/guides/kubernetes")
+  await page.waitForLoadState("networkidle")
   await page.evaluate(async () => { await document.fonts.ready })
-  expect(await page.evaluate(() => window.scrollY)).toBeLessThan(1000)
+  const link = page.getByRole("link", { name: "Replace a node" })
+  await link.scrollIntoViewIfNeeded()
+  const before = await page.evaluate(() => window.scrollY)
+  await link.click()
+  await expectLandedOn(page, "Replace a node")
+  await page.goBack()
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(before)
 })
 
 test("a link inside a guide goes to its heading on the same page and on another", async ({ page }) => {

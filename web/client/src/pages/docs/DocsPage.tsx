@@ -27,6 +27,29 @@ function contentFor(slug: string): string | undefined {
   return files[`../../docs/content/${slug}.md`] ?? files[`../../docs/content/${slug}/index.md`]
 }
 
+// Fonts and screenshots that arrive late move the text: keeps the heading at `top` until the reader scrolls.
+function holdHeading(heading: HTMLElement, top: number) {
+  const page = document.documentElement
+  let y = page.scrollTop
+  let height = page.scrollHeight
+  const resized = new ResizeObserver(() => {
+    window.scrollBy(0, heading.getBoundingClientRect().top - top)
+    y = page.scrollTop
+    height = page.scrollHeight
+  })
+  const release = () => {
+    resized.disconnect()
+    window.removeEventListener("scroll", onScroll)
+  }
+  const onScroll = () => {
+    // With another height it is the browser that scrolled, for text that has just moved.
+    if (page.scrollTop !== y && page.scrollHeight === height) release()
+  }
+  resized.observe(heading.parentElement!)
+  window.addEventListener("scroll", onScroll)
+  return release
+}
+
 const THEME_OPTIONS: Array<{ value: ThemePref; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { value: "light", label: "Light", icon: Sun },
   { value: "dark", label: "Dark", icon: Moon },
@@ -99,18 +122,27 @@ export default function DocsPage() {
 
   useEffect(() => {
     document.title = `${page?.title ?? slug} — ${docsTitle}`
+    const heading = () => document.getElementById(window.location.hash.slice(1))
+    let release = () => {}
     // The browser looked for the #heading before the guide was rendered.
-    const target = document.getElementById(window.location.hash.slice(1))
-    if (!target) {
-      window.scrollTo(0, 0)
-      return
+    const target = heading()
+    if (target) {
+      target.scrollIntoView()
+      target.tabIndex = -1
+      target.focus({ preventScroll: true })
+      release = holdHeading(target, parseFloat(getComputedStyle(target).scrollMarginTop))
+    } else window.scrollTo(0, 0)
+    // A #link within the guide: the browser has scrolled already. Back too, to where the reader was.
+    const onHashChange = () => {
+      release()
+      const next = heading()
+      if (next) release = holdHeading(next, next.getBoundingClientRect().top)
     }
-    target.scrollIntoView()
-    // Web fonts that arrive later rewrap the text above: go back to the heading, unless the reader has scrolled.
-    const y = window.scrollY
-    void document.fonts.ready.then(() => {
-      if (window.scrollY === y) target.scrollIntoView()
-    })
+    window.addEventListener("hashchange", onHashChange)
+    return () => {
+      release()
+      window.removeEventListener("hashchange", onHashChange)
+    }
   }, [slug, page?.title])
 
   return (
@@ -140,7 +172,7 @@ export default function DocsPage() {
             <DocsNav slug={slug} />
           </div>
         </aside>
-        <main className="min-w-0 max-w-3xl flex-1 pb-16">
+        <main className="min-w-0 max-w-3xl flex-1 pb-16 [&_:is(h1,h2,h3)]:scroll-mt-[calc(var(--navbar-height)+1rem)] [&_:is(h1,h2,h3)]:outline-none">
           {/* Mobile: the rail is hidden, so docs need a way to move between
               pages. Keyed by slug so it re-collapses after navigating. */}
           <details key={slug} className="group mb-6 border bg-card md:hidden">
@@ -161,16 +193,16 @@ export default function DocsPage() {
                 components={{
                   h1: ({ children, ...p }) => (
                     <>
-                      <h1 className="scroll-mt-[calc(var(--navbar-height)+1rem)] font-display text-3xl font-semibold tracking-tight" {...p}>
+                      <h1 className="font-display text-3xl font-semibold tracking-tight" {...p}>
                         {children}
                       </h1>
                       <div className="horizon mb-6 mt-3 max-w-[420px]" />
                     </>
                   ),
                   h2: (p) => (
-                    <h2 className="mb-3 mt-10 scroll-mt-[calc(var(--navbar-height)+1rem)] border-b pb-2 font-display text-2xl font-semibold tracking-tight" {...p} />
+                    <h2 className="mb-3 mt-10 border-b pb-2 font-display text-2xl font-semibold tracking-tight" {...p} />
                   ),
-                  h3: (p) => <h3 className="mb-2 mt-6 scroll-mt-[calc(var(--navbar-height)+1rem)] font-display text-xl font-semibold" {...p} />,
+                  h3: (p) => <h3 className="mb-2 mt-6 font-display text-xl font-semibold" {...p} />,
                   p: (p) => <p className="my-3 leading-7" {...p} />,
                   ul: (p) => <ul className="my-3 list-disc space-y-1 pl-6" {...p} />,
                   ol: (p) => <ol className="my-3 list-decimal space-y-1 pl-6" {...p} />,
