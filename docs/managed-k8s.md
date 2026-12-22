@@ -1758,8 +1758,10 @@ Full-tier sites (ceph-csi CephFS) are not built yet.
 
 ### Worker firewall
 
-**Status: code and tests only. Nothing in this section was run on a lab or on a site.** The lab tests that decide it
-are listed at the end. Until they pass, leave `config.cluster.workerFirewall` off and protect clusters one at a time.
+**Status:** Protect passed on a one-worker cluster in the [v0.9.0 lab rounds](releases/v0.9.0.md#verified-on-a-lab).
+Two workers, a new or replaced worker, and the provider-wide `config.cluster.workerFirewall` switch were not
+verified in those rounds. Leave that switch off until the remaining lab checks pass; use **Protect** on each
+cluster and verify its worker protection before accepting outside tenants.
 
 Without it a worker VM has no Proxmox firewall: CAPMOX clones it with a NIC that carries no `firewall=1` and no
 `<vmid>.fw` exists. Every port of a worker (kubelet, NodePorts) is open to the project's networks and a worker can
