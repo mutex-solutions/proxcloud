@@ -1,19 +1,20 @@
 ### Upgrade notes
 
-- **Check provider regions before upgrading** (#1148, `internal/platform/externalservice/externalservice.go`).
-  Set `config.region` with `PUT /api/v1/admin/service/{id}` and `{"config":{"region":"<name>"}}`. Choose a region
-  where sync is enabled. If bindings differ, use the first query to choose the region with the most bound projects;
-  break ties with the fewest mismatched server and database rows. **Upgrade only if you can accept the remaining
-  restore and incident risks below.** Otherwise wait for a supported repair.
+- **Set `config.region` for multi-region providers** (#1148, `internal/platform/externalservice/externalservice.go`).
+  Use `PUT /api/v1/admin/service/{id}` with `{"config":{"region":"<name>"}}` now, even on v0.16.0. This stabilizes the
+  provider region for all projects. Otherwise v0.16.0 can change regions between reads, disrupting PostgreSQL restores
+  and incident detection for any project. Choose the sync-enabled region with the most bound projects, breaking ties
+  by the fewest mismatched rows (first query below).
 
-  **Conflicting bindings:** This release cannot move a project's binding. Attaching the provider again changes
-  nothing. Projects bound elsewhere cannot restore databases. Each new server they create can stop replication and
-  high-availability incident detection for **all projects on that Proxmox provider** until sync rewrites its row.
-  Node and provider checks continue.
+  **When you set it:** Projects bound elsewhere lose PostgreSQL restores immediately. A mismatched server, including
+  one they create later, can stop replication and high-availability incident detection across the Proxmox provider.
+  Node and provider checks continue. Reattaching cannot move a binding; this release has no supported way to do so.
 
-  **Before choosing:** This read-only query lists affected providers and project IDs by bound region. `rows_elsewhere`
-  counts server and database rows that would disagree with that choice. The read-only Region field on existing
-  Proxmox, Kubernetes and database providers can show a different region from the one in use.
+  **When you upgrade:** MySQL, MariaDB and FerretDB restores also require matching provider, binding and source
+  regions. Staying on v0.16.0 preserves those restores across a mismatch but leaves the PostgreSQL and incident risks.
+
+  **Before choosing:** This query excludes deleted and deleting projects from the count and IDs. `rows_elsewhere`
+  counts mismatched server and database rows. The console's read-only Region field can show a different region.
 
   ```sql
   WITH providers AS (
@@ -21,7 +22,9 @@
            CASE WHEN jsonb_typeof(doc#>'{config,region}') = 'string' THEN doc#>>'{config,region}' END AS region
     FROM "externalService"
   ), bindings AS (
-    SELECT p.id AS project_id, s->>'serviceId' AS service_id, s->>'region' AS bound_region
+    SELECT s->>'serviceId' AS service_id, s->>'region' AS bound_region,
+           CASE WHEN coalesce(p.doc->>'status','') NOT IN ('SCHEDULED_FOR_DELETION','DELETE_IN_PROGRESS','DELETED')
+                THEN p.id END AS project_id
     FROM "project" p, jsonb_array_elements(CASE WHEN jsonb_typeof(p.doc->'services') = 'array'
                                               THEN p.doc->'services' END) s
   )
@@ -37,12 +40,10 @@
   GROUP BY id, name, bound_region ORDER BY id, projects DESC, rows_elsewhere, bound_region;
   ```
 
-  Without a nonblank `config.region`, the provider uses the first region by name where its sync service is enabled
-  (`compute` for Proxmox). For sandbox any enabled service counts. If none qualifies, the first name wins. A service
-  switch can still move that choice until you set `config.region`.
+  After upgrade, a blank setting selects the first region by name with sync enabled (`compute` for Proxmox, any
+  service for sandbox), or the first name if none qualifies. A service switch can still move that choice.
 
-  **After setting the region:** Run this read-only query (replace `<id>`) and repeat when a project bound elsewhere
-  creates a server. It lists mismatched rows and their total count. One observed server mismatch can stop detection.
+  **After setting it:** Replace `<id>` below. Recheck whenever a project bound elsewhere creates a server.
 
   ```sql
   SELECT r.id AS resource_id, r.doc->>'projectId' AS project_id, r.doc->>'type' AS type,
@@ -53,15 +54,13 @@
   ORDER BY project_id, resource_id;
   ```
 
-  Setting the region leaves existing rows unchanged. Even manual sync skips a region-only difference. There is no
-  supported way to force a repair. Rerun the query after sync rewrites changed data. The proposed follow-up covers
-  moving bindings and correcting rows whose only difference is the region.
+  Even manual sync skips region-only differences. There is no supported way to force a repair. Recheck after sync
+  rewrites changed data. The proposed follow-up covers moving bindings and correcting stale regions.
 
-  - Even with a matching binding, restores stay blocked if the source database row has a different region.
+  - A mismatched source row blocks PostgreSQL restores even with a matching binding.
   - Placement skips workers still being built for tenant Kubernetes clusters created under another Proxmox region.
     A node can be overfilled. Let one cluster change finish before starting another on that provider.
-  - New servers and databases start in the bound region. When sync rewrites a new or existing row, a region-specific
-    price rule can start or stop matching and the charge can change once for that row.
+  - New servers and databases use the bound region. Sync can change a region-filtered charge once per row it rewrites.
 
 ### Fixed
 
