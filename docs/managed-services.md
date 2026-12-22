@@ -988,8 +988,9 @@ first run.
 5. **Install or Apply.** The run builds the machines, syncs the sandbox chart and registers the
    provider "\<name> Sandboxes", **disabled**. No other machine of the platform cluster is
    replaced: the run's rollout check lets through the new group's templates and nothing else.
-6. **Wait for the fence.** About 20 minutes after a sandbox machine joined, a provider sync has
-   written its VM firewall and taken its `unsecured` taint off. **Check the release gates** on
+6. **Wait for the fence.** With healthy scheduled syncs, expect about 20–35 minutes from creation
+   of the Kubernetes Node object for the provider sync to clear the `unsecured` taint. There is
+   no hard deadline. **Check the release gates** on
    the Ready card reads the four gates without changing anything
    ([The sandbox provider](#the-sandbox-provider)).
 7. **Go live.** Add a price rule for sandbox minutes to the price plan (**System**, **Price
@@ -1115,8 +1116,8 @@ table of what runs where). MetalLB's controller is held to the system group by t
 its own webhook's configuration, and from a sandbox machine that would bring every Secret that
 is written. Everything else waits for the fence, as it should: CoreDNS, MetalLB,
 konnectivity's agent, sandbox-proxy and the agent-sandbox controller are scheduled once stage
-`register` has stored the kubeconfig and a provider sync has taken the `unsecured` taint off,
-about 20 minutes after the machines joined. Until then `kubectl logs` and `exec` on `pc-sandbox`
+`register` has stored the kubeconfig and a provider sync has taken the `unsecured` taint off
+([fence timing](#the-sandbox-provider)). Until then `kubectl logs` and `exec` on `pc-sandbox`
 answer "No agent available". A platform whose BOM names a tenant cluster chart before 0.1.20
 (v0.12.0-rc.1 and v0.12.0-rc.2 name 0.1.19) is refused `placement: separate` at the save: under
 that chart the cluster never comes up.
@@ -1366,9 +1367,14 @@ gates**).
 | `fence` | every Node that may take a sandbox is a VM of the sandbox pool whose firewall reads back as written, pinned to the Node's address; and no `FORWARD` rule of the cluster firewall, read top down, drops what the VM firewall opens toward the machines' own cluster before an ACCEPT lets it through. The gate computes that from the rule list and names the rule; it does not probe a machine | first the RuntimeClass `gvisor` must select exactly the sandbox group (`node-restriction.kubernetes.io/proxcloud-node-group: sandbox`) and tolerate `proxcloud.io/sandbox` alone; then only that group's Nodes are asked. A class changed by hand fails the gate |
 | `network-guard` | Cilium leaves the CNI config to the network guard and its heartbeat is fresh, on every schedulable node | on the sandbox group's Nodes alone, by the label a kubelet cannot set |
 
-A new sandbox machine passes `fence` about 20 minutes after it joined (the join token on its disk
-lives 15), once a provider sync has fenced it and taken its `unsecured` taint off. The gates are
-checked again, cached for a minute, before every sandbox create.
+The age gate starts at the Kubernetes Node object's `metadata.creationTimestamp`. At 20 minutes
+the Node is eligible for the next successful provider sync, which verifies its VM firewall and
+address pinning before clearing `unsecured`. Sync runs every 15 minutes, so with healthy scheduled
+syncs expect about 20–35 minutes from Node creation. Delayed or failed syncs and a firewall or
+address mismatch can take longer; there is no hard deadline. A manual provider sync can pick up
+an eligible Node sooner; checking the release gates only reads. Time measured from VM creation
+also includes the time before the Node object exists. The gates are checked again, cached for
+a minute, before every sandbox create.
 
 **The job scheduler.** The sync that fences a sandbox machine, takes its taint off and puts it
 back on a machine that lost its fence runs on the scheduler

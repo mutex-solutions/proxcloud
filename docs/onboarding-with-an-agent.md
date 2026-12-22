@@ -364,7 +364,9 @@ go live 1.5 s, the scheduler switch 19.2 s after a 2.5 s backup.
    **5 min 28 s**, 0 retries.
 3. The sandbox provider's id is `status.providers.sandbox` of the installation: use that id, never guess the provider
    by name or type. Poll `POST $API/admin/service/<sandbox id>/sandbox/release-check` every few minutes until the four
-   gates hold. Ours held about **21 min** after the sandbox machine was made.
+   gates hold. This check only reads. With healthy scheduled syncs, the fence normally takes about **20–35 minutes
+   from creation of the Kubernetes Node object**, with no hard deadline. At the original site the gates held about
+   **21 min** after the sandbox VM was created.
 4. `PUT $API/admin/service/<sandbox id>/update` `{"status": "PUBLIC"}` (refused while a gate, the scheduler or a
    `sandbox` price rule is missing), then the bulk attach of 5.8 on that provider.
 5. Save `status.sandbox.certificate` of the installation to `sandbox-ca.pem`: the sandbox domain's certificate is
@@ -471,7 +473,7 @@ The agent never:
 
 Our wall times, from [onboarding.md](onboarding.md#wrap-up): first command to sandboxes live about 1 h 28 min, of
 which the managed-services install was 17 min 33 s, the OS image imports about 5 min and the sandbox fence about
-21 min. The agent waits through those. You are needed for the first sign-in, the two root runs, the `import` content
+21 min from VM creation at that site. The agent waits through those. You are needed for the first sign-in, the two root runs, the `import` content
 of the import store when it lacks it (and the leg on a one-node VLAN site), the fingerprint, the prices, the invoice
 details, and the customer's sign-up, billing details, network, keys and kubeconfig.
 
