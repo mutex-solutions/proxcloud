@@ -167,6 +167,12 @@ func TestClientManagedTools(t *testing.T) {
 		if d.name == "set_database_access" && !*toolAnnotations(d).DestructiveHint {
 			t.Error("set_database_access must be annotated destructive")
 		}
+		if d.name == "get_database_connection" {
+			const hint = "PostgreSQL supports TLS, and clients that negotiate TLS by default (such as psql and common Go and Python drivers) use it with this URI. With Node.js pg, set the client's ssl option to enable TLS."
+			if !strings.Contains(d.desc, hint) || !strings.Contains(d.desc, "the password lands in this conversation") {
+				t.Errorf("get_database_connection must explain PostgreSQL TLS and warn about credentials: %s", d.desc)
+			}
+		}
 	}
 }
 
