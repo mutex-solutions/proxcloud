@@ -3,8 +3,11 @@
 package integration
 
 import (
+	"bytes"
+	"compress/zlib"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -112,6 +115,23 @@ func TestBillGrossMatchesStoredCollection(t *testing.T) {
 	}
 	if list.Data[0].GrossAmount.String() != txn.GrossAmount.String() || detail["grossAmount"] != 109.05 || overview["totalInvoiceAmount"] != 109.05 {
 		t.Errorf("collected %s; list %s, detail %v, operator %v", txn.GrossAmount, list.Data[0].GrossAmount, detail["grossAmount"], overview["totalInvoiceAmount"])
+	}
+	// The same amount appears again under Payments. Check the invoice total itself.
+	pdf := doAdmin(f.router, owner, http.MethodGet, path+"/download/"+id+"/statement", "")
+	_, stream, _ := bytes.Cut(pdf.Body.Bytes(), []byte("stream\n"))
+	page, err := zlib.NewReader(bytes.NewReader(stream))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer page.Close()
+	text, err := io.ReadAll(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, total, _ := bytes.Cut(text, []byte("(Total)"))
+	total, _, _ = bytes.Cut(total, []byte("(Payments)"))
+	if !bytes.Contains(total, []byte("("+txn.GrossAmount.StringFixed(2)+" USD)")) {
+		t.Errorf("collected %s; PDF total: %s", txn.GrossAmount, total)
 	}
 }
 
