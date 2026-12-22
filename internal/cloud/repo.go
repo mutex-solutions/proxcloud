@@ -132,7 +132,7 @@ func (r *Repo) upsert(ctx context.Context, res *CloudResource, merge func(cached
 			return err
 		}
 		// A server's refresh or rename that comes after its delete must not bring the row, and its bill, back.
-		if res.Type == TypeServer && res.ID != "" && (!found || id != res.ID) {
+		if merge != nil && res.Type == TypeServer && res.ID != "" && (!found || id != res.ID) {
 			return ErrRowGone
 		}
 		if found {

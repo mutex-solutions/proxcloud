@@ -56,9 +56,10 @@ type vmInventoryWire struct {
 	protectedSince int64
 	// protectedUnstamped: the protection is up and its tags hold no start (a rollback to before the enable).
 	// protectedNoJob: the replication job was removed by hand; the tags and HA are as they were.
-	protectedUnstamped, protectedNoJob bool
-	snapsRead                          func() // runs once the snapshot list has been answered
-	listing                            func() // runs before a VM list is answered
+	// protectedNoHA: the HA resource was removed by hand, which reads as syncing.
+	protectedUnstamped, protectedNoJob, protectedNoHA bool
+	snapsRead                                         func() // runs once the snapshot list has been answered
+	listing                                           func() // runs before a VM list is answered
 }
 
 func (f *vmInventoryWire) tags() string {
@@ -165,7 +166,7 @@ func (f *vmInventoryWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			write([]any{})
 		}
 		return
-	case path == "/cluster/ha/resources" && f.protectedSince != 0:
+	case path == "/cluster/ha/resources" && f.protectedSince != 0 && !f.protectedNoHA:
 		write([]any{map[string]any{"sid": "vm:101", "state": "started"}})
 		return
 	case strings.HasSuffix(path, "/snapshot"):

@@ -327,6 +327,9 @@ func (a addon) onRow(w *vmInventoryWire) (field string, value map[string]any) {
 			return "protection", map[string]any{"state": "active", "mode": "shared", "diskGb": 8}
 		}
 		pr := map[string]any{"state": "active", "diskGb": 8}
+		if w.protectedNoHA {
+			pr["state"] = "syncing"
+		}
 		if !w.protectedUnstamped {
 			pr["since"] = time.Unix(w.protectedSince, 0).UTC().Format(time.RFC3339)
 		}
@@ -537,7 +540,7 @@ func TestServerAddonOfAServerDeletedFromAnOldRead(t *testing.T) {
 				if err := f.repo.DeleteAndArchive(f.ctx, old, hour.Add(90*time.Minute)); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := f.repo.Upsert(f.ctx, late, nil); !errors.Is(err, cloud.ErrRowGone) {
+				if _, err := f.repo.Upsert(f.ctx, late, func(cur, fresh map[string]any) { cloud.MergeServerAddons(late.Data, cur, fresh) }); !errors.Is(err, cloud.ErrRowGone) {
 					t.Errorf("a refresh after the delete: %v, want ErrRowGone", err)
 				}
 				f.charge(hour.Add(2 * time.Hour))

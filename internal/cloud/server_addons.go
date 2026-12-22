@@ -188,13 +188,22 @@ func setSnapshots(server map[string]any, addons map[string]ServerAddon) {
 // shortcut: a protection that no read could see for longer than this is billed from when it is seen.
 const firstSeenWithin = time.Hour
 
-// protectionStart is the start of a protection that is new on the row of the server id. The tag's, unless that is the
-// start of one that ended or is too old to be new: it then runs from now.
+// protectionStart is the start of a protection that is new on the row of the server id ("": the row is new too). The
+// tag's, unless the time since then is another line's (that of the server's row before, or of one that ended after it)
+// or too long for a new one: it then runs from now.
 func (r *Repo) protectionStart(ctx context.Context, id string, a ServerAddon, now time.Time) (time.Time, error) {
-	if now.Sub(a.Started) > firstSeenWithin {
+	billed := id == ""
+	if !billed {
+		var err error
+		if billed, err = r.history.Exists(ctx, pgdoc.M{"type": TypeServerAddon, "data.addonOf": id,
+			"data.server.protection": pgdoc.M{"$ne": nil}, "deletedAt": pgdoc.M{"$gt": a.Started}}); err != nil {
+			return a.Started, err
+		}
+	}
+	if billed || now.Sub(a.Started) > firstSeenWithin {
 		a.Started = now.Truncate(time.Second)
 	}
-	for {
+	for { // two in one second
 		ended, err := r.ended(ctx, id, a)
 		if err != nil || !ended {
 			return a.Started, err

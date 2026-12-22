@@ -67,15 +67,16 @@ func TestServerProtectionIsBilledWhateverItsTagSays(t *testing.T) {
 	type wireState func(w *vmInventoryWire, now time.Time)
 	since := func(ago time.Duration) wireState {
 		return func(w *vmInventoryWire, now time.Time) {
-			w.protectedSince, w.protectedUnstamped, w.protectedNoJob = now.Add(-ago).Unix(), false, false
+			w.protectedSince, w.protectedUnstamped, w.protectedNoJob, w.protectedNoHA = now.Add(-ago).Unix(), false, false, false
 		}
 	}
 	off := func(w *vmInventoryWire, _ time.Time) {
-		w.protectedSince, w.protectedUnstamped, w.protectedNoJob = 0, false, false
+		w.protectedSince, w.protectedUnstamped, w.protectedNoJob, w.protectedNoHA = 0, false, false, false
 	}
 	unstamped := func(w *vmInventoryWire, _ time.Time) { w.protectedUnstamped = true }
 	noJob := func(w *vmInventoryWire, _ time.Time) { w.protectedNoJob = true }
-	running := since(0)
+	noHA := func(w *vmInventoryWire, _ time.Time) { w.protectedNoHA = true }
+	running, recent := since(0), since(59*time.Minute)
 	for _, tc := range []struct {
 		name          string
 		before        wireState // on the row when the writer loads it
@@ -83,29 +84,33 @@ func TestServerProtectionIsBilledWhateverItsTagSays(t *testing.T) {
 		live          int       // on the row in the end
 		days          bool      // the one on the row has been running for three days: it keeps its line, to the hour
 		least, most   int64     // hours billed by five hourly charges
+		again         bool      // with days: that one ended, and the one on the row runs from then on
 	}{
 		{name: "days old, unchanged", days: true, before: since(3 * day), during: since(3 * day), after: since(3 * day), live: 1},
 		{name: "days old, an older start and back", days: true, before: since(3 * day), during: since(5 * day), after: since(3 * day), live: 1},
 		{name: "days old, no start and back", days: true, before: since(3 * day), during: unstamped, after: since(3 * day), live: 1},
 		{name: "days old, a new start and back", days: true, before: since(3 * day), during: running, after: since(3 * day), live: 1},
 		{name: "days old, a new start for good", days: true, before: since(3 * day), during: unstamped, after: running, live: 1},
-		{"unchanged", running, running, running, 1, false, 5, 5},
-		{"rollback brings back an older start, then the real one", running, since(2 * day), running, 1, false, 5, 5},
-		{"rollback takes the start, then the real one", running, unstamped, running, 1, false, 5, 5},
-		{"a start stamped during the rollback, then the real one", running, since(-time.Second), running, 1, false, 5, 5},
-		{"a start stamped during the rollback stays", running, unstamped, since(-time.Second), 1, false, 5, 5},
-		{"changed for good", running, since(2 * day), since(2 * day), 1, false, 5, 5},
+		{name: "days old, a recent start, job removed and made again", days: true, again: true, before: recent, during: noJob, after: recent, live: 1},
+		{"unchanged", running, running, running, 1, false, 5, 5, false},
+		{"rollback brings back an older start, then the real one", running, since(2 * day), running, 1, false, 5, 5, false},
+		{"rollback takes the start, then the real one", running, unstamped, running, 1, false, 5, 5, false},
+		{"a start stamped during the rollback, then the real one", running, since(-time.Second), running, 1, false, 5, 5, false},
+		{"a start stamped during the rollback stays", running, unstamped, since(-time.Second), 1, false, 5, 5, false},
+		{"changed for good", running, since(2 * day), since(2 * day), 1, false, 5, 5, false},
 		// Seen without its job it has ended; the job made again is a new one, as after a disable and an enable: the hour
 		// both ran in is on two lines.
-		{"job removed and made again", running, noJob, running, 1, false, 5, 6},
-		{"job removed, made again under another start", running, noJob, since(2 * day), 1, false, 5, 6},
-		{"job removed for good", running, noJob, noJob, 0, false, 1, 1},
-		{"disabled", running, off, off, 0, false, 1, 1},
+		{"job removed and made again", running, noJob, running, 1, false, 5, 6, false},
+		{"job removed, made again under another start", running, noJob, since(2 * day), 1, false, 5, 6, false},
+		{"job removed for good", running, noJob, noJob, 0, false, 1, 1, false},
+		{"disabled", running, off, off, 0, false, 1, 1, false},
+		{"HA removed by hand, then disabled", running, noHA, off, 0, false, 1, 1, false},
+		{"HA removed by hand and put back", running, noHA, running, 1, false, 5, 5, false},
 		// Before the upgrade: disabled then, so nothing is on record of it, or running since then.
 		// Seen, it is one started hour. Seen again by a sync that read it before and writes after it went, one more.
-		{"off, an old start comes back and goes", off, since(2 * day), off, 0, false, 0, 2},
-		{"off, an old start comes back and stays", off, since(2 * day), since(2 * day), 1, false, 5, 5},
-		{"enabled", off, off, running, 1, false, 5, 5},
+		{"off, an old start comes back and goes", off, since(2 * day), off, 0, false, 0, 2, false},
+		{"off, an old start comes back and stays", off, since(2 * day), since(2 * day), 1, false, 5, 5, false},
+		{"enabled", off, off, running, 1, false, 5, 5, false},
 	} {
 		for _, writer := range []string{"refresh", "rename", "full sync", "sampled sync"} {
 			for _, order := range []string{"before the read", "after the read", "around the read"} {
@@ -124,6 +129,9 @@ func TestServerProtectionIsBilledWhateverItsTagSays(t *testing.T) {
 							from = month // the bill of the month before is not this test's
 						}
 						least = int64((hour.Add(4*time.Hour).Sub(from) + time.Hour - 1) / time.Hour)
+						if tc.again { // its hours to now, and five of the new one
+							least = int64((now.Add(time.Second).Sub(from)+time.Hour-1)/time.Hour) + 5
+						}
 						most = least
 					}
 					f.mustSync()
@@ -151,7 +159,7 @@ func TestServerProtectionIsBilledWhateverItsTagSays(t *testing.T) {
 						t.Errorf("%d protections on the row, want %d", live, tc.live)
 					}
 					if tc.days {
-						if live, ended := f.where(a, started); live != 1 || ended != 0 {
+						if live, ended := f.where(a, started); live+ended != 1 || (live == 1) == tc.again {
 							t.Errorf("the one from three days ago is %d times live, %d times ended", live, ended)
 						}
 					}
@@ -217,9 +225,15 @@ func TestServerProtectionComesBackAgainAndAgain(t *testing.T) {
 // The sync makes a new row for a server whose VM got another hardware UUID. Its protection is billed on the old row's
 // line up to then, and from then on the new one's, not from the date on the tag again.
 func TestServerProtectionOnANewRowOwesNoTimeBefore(t *testing.T) {
+	for _, age := range []time.Duration{72 * time.Hour, 59 * time.Minute} {
+		t.Run(age.String(), func(t *testing.T) { protectionOnANewRow(t, age) })
+	}
+}
+
+func protectionOnANewRow(t *testing.T, age time.Duration) {
 	f := newAddonFixture(t)
 	now := time.Now().UTC().Truncate(time.Second)
-	started := now.Add(-72 * time.Hour)
+	started := now.Add(-age)
 	f.wire.protectedSince = started.Unix()
 	f.putProtection(started)
 	f.mustSync()
@@ -300,4 +314,21 @@ func TestServerProtectionPaysAMonthRuleAsAVolumeDoes(t *testing.T) {
 	if paid["volume"] != 2 || paid["instance"] != 2 || paid["server_protection"] != 2 {
 		t.Errorf("month rules paid %v, want each twice: for the one that ended and the one that runs", paid)
 	}
+}
+
+// A server deleted while its protection reads as syncing (its HA resource is gone) owes that protection's hour too.
+func TestServerProtectionOfAServerDeletedWithoutHA(t *testing.T) {
+	f := newAddonFixture(t)
+	a := addons[1]
+	now := time.Now().UTC().Truncate(time.Second)
+	f.mustSync()
+	a.set(f.wire, now)
+	f.mustSync()
+	f.wire.protectedNoHA = true
+	f.mustSync()
+	if err := f.repo.DeleteAndArchive(f.ctx, f.row(), now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	f.charge(now.Truncate(time.Hour).Add(time.Hour))
+	f.wantLine("charge", a.typ, a.lineID(f.server.ID, now), 1, a.net)
 }
