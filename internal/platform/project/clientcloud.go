@@ -229,9 +229,13 @@ func (h *Handler) projectCostInfo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	canReadBilling := h.policy.HasProjectPermission(r.Context(), u.Sub, p, rbac.BillingProfileRead)
 	bpID := p.BillingProfileID
-	if bpID == "" {
-		if o, err := h.orgSvc.GetOrganizationForUser(r.Context(), p.OrganizationID, u.Sub); err == nil && o != nil {
+	var orgErr error
+	if canReadBilling && bpID == "" && p.OrganizationID != "" {
+		o, err := h.orgSvc.GetOrganizationForUser(r.Context(), p.OrganizationID, u.Sub)
+		orgErr = err
+		if err == nil {
 			bpID = o.BillingProfileID
 		}
 	}
@@ -240,8 +244,10 @@ func (h *Handler) projectCostInfo(w http.ResponseWriter, r *http.Request) {
 	zero := jsonNum("0")
 	credit, balance, promo := zero, zero, zero
 	var due json.Number
-	if !h.policy.HasProjectPermission(r.Context(), u.Sub, p, rbac.BillingProfileRead) {
+	if !canReadBilling {
 		bpID = ""
+	} else if orgErr != nil {
+		slog.Warn("project cost: read paying organization", "project", p.ID, "organization", p.OrganizationID, "err", orgErr)
 	} else if bpID == "" {
 		due = zero
 	} else {

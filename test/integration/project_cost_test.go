@@ -35,26 +35,44 @@ func TestProjectCostOutstandingAmount(t *testing.T) {
 	}
 	mustInsert(t, f.db, "bill", pgdoc.M{"billingProfileId": "owes", "status": "SENT", "items": []pgdoc.M{{"netAmount": 50}}})
 	mustInsert(t, f.db, "bill", pgdoc.M{"billingProfileId": "unreadable", "status": "SENT", "items": "not a list"})
+	payingOrg := f.org("Paying organization", map[string]string{"owner": rbac.RoleOwner})
+	brokenOrg := f.org("Unreadable organization", map[string]string{"owner": rbac.RoleOwner})
+	for id, fields := range map[string]pgdoc.M{
+		payingOrg: {"billingProfileId": "owes"},
+		brokenOrg: {"billingProfileId": "owes", "name": 42},
+	} {
+		if ok, err := f.db.C("organization").SetByID(ctx, id, fields, nil); err != nil || !ok {
+			t.Fatalf("set organization fixture %s: updated = %v, err = %v", id, ok, err)
+		}
+	}
 
 	for _, tc := range []struct {
-		name, sub, profile, want string
+		name, sub, organization, profile, want, warning string
 	}{
-		{name: "no billing profile", sub: "owner", want: "0"},
-		{name: "zero due", sub: "owner", profile: "clear", want: "0"},
-		{name: "amount due", sub: "owner", profile: "owes", want: "50"},
-		{name: "without billing profile read", sub: "reader", profile: "owes"},
-		{name: "bill read error", sub: "owner", profile: "unreadable"},
+		{name: "no organization or billing profile", sub: "owner", want: "0"},
+		{name: "organization has no billing profile", sub: "owner", organization: orgID, want: "0"},
+		{name: "zero due", sub: "owner", organization: orgID, profile: "clear", want: "0"},
+		{name: "project billing profile takes precedence", sub: "owner", organization: payingOrg, profile: "clear", want: "0"},
+		{name: "project billing profile does not need organization lookup", sub: "owner", organization: brokenOrg, profile: "owes", want: "50"},
+		{name: "organization amount due", sub: "owner", organization: payingOrg, want: "50"},
+		{name: "organization read error", sub: "owner", organization: brokenOrg, warning: "read paying organization"},
+		{name: "without billing profile read", sub: "reader", organization: orgID, profile: "owes"},
+		{name: "bill read error", sub: "owner", organization: orgID, profile: "unreadable", warning: "read outstanding amount"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			role := project.RoleMember
+			if tc.organization == "" {
+				role = project.RoleOwner
+			}
 			p, err := f.projects.Insert(ctx, &project.Project{
-				Name: tc.name, Status: project.StatusEnabled, OrganizationID: orgID, BillingProfileID: tc.profile,
-				Memberships: []project.Membership{{Sub: tc.sub, Role: project.RoleMember}},
+				Name: tc.name, Status: project.StatusEnabled, OrganizationID: tc.organization, BillingProfileID: tc.profile,
+				Memberships: []project.Membership{{Sub: tc.sub, Role: role}},
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			var logs bytes.Buffer
-			if tc.profile == "unreadable" {
+			if tc.warning != "" {
 				previous := slog.Default()
 				slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 				t.Cleanup(func() { slog.SetDefault(previous) })
@@ -73,8 +91,8 @@ func TestProjectCostOutstandingAmount(t *testing.T) {
 			if got := string(reply.Data["dueAmount"]); got != tc.want {
 				t.Errorf("dueAmount = %q, want %q (empty means omitted)", got, tc.want)
 			}
-			if tc.profile == "unreadable" {
-				for _, part := range []string{"level=WARN", "read outstanding amount", "project=" + p.ID, "cannot unmarshal"} {
+			if tc.warning != "" {
+				for _, part := range []string{"level=WARN", tc.warning, "project=" + p.ID, "cannot unmarshal"} {
 					if !strings.Contains(logs.String(), part) {
 						t.Errorf("log missing %q: %s", part, &logs)
 					}

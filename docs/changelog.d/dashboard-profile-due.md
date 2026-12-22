@@ -1,3 +1,9 @@
+### Upgrade notes
+
+- `GET /api/v1/project/{id}/cost-info` and the MCP tool `get_project_cost` now omit `data.dueAmount` when the
+  caller lacks `billing_profile:read` or the amount cannot be read. They previously returned `0` in those cases.
+  Treat a missing field as unknown (#1118, `docs/api.md`, `docs/auth.md`, `internal/platform/mcp/tools_client.go`).
+
 ### Fixed
 
 - The project dashboard shows the billing profile’s outstanding amount before tax for open and issued bills. An
