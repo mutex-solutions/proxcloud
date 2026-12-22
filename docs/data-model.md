@@ -688,12 +688,16 @@ over this table (not the filter DSL).
 
 ### `cloudResourceHistory`
 A soft-delete archive: when a cached resource is removed, a history row is
-written (idempotent per `cloudResourceID`) so recreation can be detected.
+written (idempotent per `cloudResourceId`) so recreation can be detected and its last interval billed. A row of type
+`SERVER_ADDON` is one ended snapshot or protection of a server that may still be there. It never had a
+`cloudResource` row: its `cloudResourceId` is a made-up dedupe key (server id, kind, name, start), it has no
+`externalId`, and `data.addonOf` is what references the server.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `_id` | string | hex id |
-| `cloudResourceID` | string FK → `cloudResource` | original id (dedupe key) |
+| `cloudResourceId` | string FK → `cloudResource`; on a `SERVER_ADDON` row a key that references nothing | original id (dedupe key) |
+| `data.addonOf` | string FK → `cloudResource` | `SERVER_ADDON` rows only: the server |
 | `projectId`, `serviceId` | string FK | as on the resource |
 | `externalId`, `type`, `region`, `data` | mixed | archived snapshot |
 | `createdAt`, `deletedAt` | time | original create / archive time |
@@ -852,6 +856,7 @@ inferred from read/write usage.
 | `function_deployments` | yes | One rollout of a function: `{id, functionId → functions, projectId, seq, the snapshot it ran (image, port, size, env, command, args, secretNames, secretsVersion, registryAuth), imageDigest (what its instances ran, for a rollback), rollbackOf, state (DEPLOYING, ACTIVE, SUPERSEDED, FAILED), message, createdAt, finishedAt}`. No value of a secret. Ten are kept per function, and the one that serves. Index on `functionId`. |
 | `function_hosts` | yes | Every function host ever issued: `{id: the host, functionId, projectId, createdAt}`. Never deleted, so a URL is not handed to another function. |
 | `shedLock` | (lock pkg) | Cross-fleet job lock so a scheduled job runs once across pods: `{_id: lock name (the id column), lockUntil, lockedAt, lockedBy}`. Claimed in one statement — `INSERT … ON CONFLICT (id) DO UPDATE … WHERE lockUntil ≤ now` (a live lock fails the WHERE guard → 0 rows → not acquired). |
+| `updateCheck` | (no doc) | A plain table with one row, for the [update check](update-check.md): `{install_id (random UUID), enabled, notice_dismissed, next_at, last_at, last_result, latest_version}`. The defaults of the row are the 24 hours before the first request; the id outlives restarts, moved pods and upgrades; the daily claim is one `UPDATE … WHERE next_at <= clock_timestamp()`. A site that is off from its first start, or a build without a signing key, has no row. |
 
 ---
 

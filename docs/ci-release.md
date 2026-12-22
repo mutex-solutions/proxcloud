@@ -71,6 +71,7 @@ counts under both names and a deleted file under its own) and matches them again
 | Sign-in: `internal/platform/{sso,user,org,projectinvite,account}/**`, `pkg/auth/**`, the Keycloak and realm job pins (`deploy/compose/compose.yaml`, the chart's `Chart.yaml`, `Chart.lock` and `values*.yaml`, `installer/playbooks/group_vars/all/versions.yml`, `web/client/e2e-keycloak/compose.yaml`), the realm files and seed of the Compose install, `deploy/charts/proxcloud/files/keycloak-sso.json`, `test/sso-drill/**` | also `sso-drill` | as their other rows | as their other rows |
 | `installer/**` | `go-test`, `installer` | none | filesystem |
 | `images/**` | `installer` | none | filesystem |
+| `update-receiver/**` (the receiver of the [update check](update-check.md)) | `update-receiver` | none | filesystem |
 | `web/client/**` (its bundled Markdown under `src/docs/content` included) | `spa-smoke (client)` | web | filesystem, web-client |
 | of which `web/client/src/lib/menu-url-placeholders.json` (a Go test reads it) | also `go-test` | as above | as above |
 | `web/admin/**` (the same) | `spa-smoke (admin)` | admin | filesystem, web-admin |
@@ -768,6 +769,29 @@ secrets alone will not be consumed without a workflow change. Secrets masking is
 best-effort and does not sanitize artifacts, substrings or transformed values.
 The OS manifest intentionally exports only `os`, `built`, `version`.
 
+`docker.yml` reads one repository secret, `UPDATE_CHECK_MASTER`: the master key of the daily
+[update check](update-check.md), which only this workflow and the receiver hold. On a `v*` tag
+`.github/scripts/update_check_key.py` derives the key of that one release, HMAC-SHA256(master key,
+version without the `v`), and only that key goes into the API's build, as a build secret:
+
+- `internal/updatecheck/maskkey` writes it into the source under random bytes that are new in every
+  build, so it is in no build log, no layer, label, environment or history, and not readable in the
+  binary. Whoever takes the program apart can still get it; it is worth that one version.
+- Before the push, a step asks the built image to sign and checks the version and the signature. It
+  then searches every layer and the image's configuration for the key and the master key, as bytes,
+  hexadecimal and base64. A build that is no release must have no key.
+- Without the secret a release builds with a warning and never sends the request.
+
+To set it:
+
+- `openssl rand -hex 32` makes the master key. The receiver ([its guide](../update-receiver/README.md))
+  holds the same value.
+- Add the secret last, when the receiver answers under its host: a release has the host and its key
+  compiled in.
+- A key taken out of one release needs no new master key: the receiver switches that version off.
+  Change the master key only when it leaked itself. Every older release then stops being counted and
+  no longer hears of a newer version.
+
 ## Hosted versus privileged self-hosted runners
 
 Standard hosted runners for public repositories do not consume the private-repo
@@ -896,7 +920,8 @@ A pull request that aims at the self-hosted runners on purpose is closed, and th
 `.github/scripts/tests/test_ci_outside.py` (job `installer`) reads every workflow file and fails when a
 workflow gets a trigger that runs with our rights on outside input (`pull_request_target`,
 `workflow_run`, `issue_comment` and the like), when a workflow that runs for a pull request names a
-runner that is not hosted, declares an environment, reads a secret other than `GITHUB_TOKEN` or has a
+runner that is not hosted, declares an environment, reads a secret other than `GITHUB_TOKEN` (one exact
+exception: `UPDATE_CHECK_MASTER` in `docker.yml`, only in the expression that asks for a tag first) or has a
 job with a write token that no condition keeps away from a pull request (and from the merge queue, where
 the workflow runs there), and when one of the three image build workflows gets a trigger other than a
 dispatch, the schedule and its one push filter. In every workflow, a job whose token may write (a `write`
@@ -922,7 +947,7 @@ no credentials) prints one line per pin and exits 1 on any failure:
 
 | Pin | What is compared |
 |---|---|
-| OCI chart, container image, VM image | Anonymous pull token, then `HEAD` of the tag's manifest: its `Docker-Content-Digest` header must equal the pin. |
+| OCI chart, container image, VM image | Anonymous pull token, then `HEAD` of the tag's manifest: its `Docker-Content-Digest` header must equal the pin. An image in a component's Helm values counts too, as `<repository>:<tag>@<digest>` or as `{repository: …, tag: "<tag>@<digest>"}` for a chart without a digest field (`kamaji-etcd`). |
 | Chart in an `https://` repository | The repository's `index.yaml` is fetched; the `digest` of the entry with that exact name and version must equal the pin. |
 | k3s binary and install script (`url` + `sha256`) | The file is downloaded (at most `--max-download-mb`, default 256) and hashed. |
 
@@ -2920,8 +2945,8 @@ the release line, the tenant charts and the versions of the product's own
 charts may differ, and so may the seed's k3s and the Kubernetes version with
 its node image, each by a patch or by one minor up; and the versions of the
 allow-listed third-party charts (`thirdPartyMoves` in `plan.go`: cert-manager on
-both clusters; `cilium`, `cnpg`, `kamaji`, `kamaji-etcd`, `proxmox-csi` and
-`mariadb-operator` on the platform cluster), in a pair that changes no k3s, Kubernetes version or node
+both clusters; `cilium`, `cnpg`, `barman-cloud`, `kamaji-crds`, `kamaji`,
+`kamaji-etcd`, `proxmox-csi` and `mariadb-operator` on the platform cluster), in a pair that changes no k3s, Kubernetes version or node
 image. `go test
 ./internal/platformlife` holds the rest:
 
@@ -2995,9 +3020,13 @@ image. `go test
   upstream by its index digest; each once, the test chart cache, below),
   renders each with the values a run gives the component's Application at the
   BOM's Kubernetes version, requires every CRD that the chart renders at the
-  one version `v1`, served and stored (cert-manager), and
+  one version `v1`, served and stored (cert-manager), no immutable field of an
+  object to differ (a selector, a `roleRef`, a StorageClass), and
   the objects the new chart stops and starts rendering to be exactly the ones
-  listed. List the old version in the chart's `upgradeFrom` only with such
+  listed. A chart that stops rendering a CRD fails, listed or not: ArgoCD would
+  prune the CRD and with it every object of its kind (it reads
+  `helm.sh/resource-policy: keep` as "do not delete with the Application" only).
+  List the old version in the chart's `upgradeFrom` only with such
   an entry, and add a sanctioned values delta to `thirdPartyDeltas` in the
   same pull request when the move changes a value.
 - **The test chart cache (`chartcache_test.go`).** The three tests above read a
@@ -3051,7 +3080,8 @@ What a release must do when it changes a pin, before its tag:
    `upgradeFrom` of both entries. A release that also moves k3s, Kubernetes or
    the node image refuses it: move cert-manager in a release of its own.
 4. Any other third-party chart: only one on the move allow-list (`thirdPartyMoves`: `cilium`, `cnpg`,
-   `kamaji`, `kamaji-etcd`, `proxmox-csi`, `mariadb-operator` on the platform cluster) moves in an upgrade. Read upstream's upgrade notes
+   `barman-cloud`, `kamaji-crds`, `kamaji`, `kamaji-etcd`, `proxmox-csi`, `mariadb-operator` on the platform cluster) moves in an upgrade.
+   `kamaji` and `kamaji-crds` move together, at one version (`BOM.Validate`). Read upstream's upgrade notes
    for the pair, add it to `thirdPartyReads` in `upgrade_chart_test.go`, list the old version in its `upgradeFrom`,
    and add its sanctioned values delta to `thirdPartyDeltas` when the move changes a value; a release that also
    moves k3s, Kubernetes or the node image refuses it like cert-manager. A third-party chart not on the allow-list,
@@ -3066,7 +3096,21 @@ only the release record changes. The other 38 plans are the ones below, with `0.
 `0.15.0-rc.2` to `0.15.0` on 2026-12-12 changed just that record, with sandboxes off. This was on CI's images of
 `a781b1f7`, not the published images.
 
-The pairs of the BOM of `main` (`0.17.0-dev`) after the Kubernetes bump (k3s `v1.36.8+k3s1`, Kubernetes 1.36.8 with
+The pairs of the BOM of `main` with cert-manager v1.21.4, `cilium` 1.19.12, `proxmox-csi` 0.5.17, `cnpg` 0.29.2,
+`barman-cloud` 0.9.0, `kamaji-crds` and `kamaji` 26.12.4-edge and `kamaji-etcd` 0.19.0 (the digests of
+`charts-mirror-v5`), each with the version of the 0.16.0 BOM in `upgradeFrom`. Its k3s, Kubernetes, node image and
+kube-vip are those of 0.16.0, so each pair from 0.16.0-rc.1, 0.16.0 and 0.16.1 has eleven
+changes: the release (record only), the nine chart rows and `workload/mariadb-operator` (added), no seed
+part and no machine replaced. Two of the rows change values, by their rows in `thirdPartyDeltas`: `kamaji` (resources and
+telemetry) and `kamaji-etcd` (the etcd image and the defragmentation). The other 44 kept BOMs have no `barman-cloud`, which
+is added, and are refused on exactly the other eight chart rows. The 32 that pin
+cert-manager v1.21.3 get the pair gate's sentence on all eight. The 12 that pin v1.20.2 get it on the six that are not
+cert-manager's, and "version v1.20.2 is not in upgradeFrom of v1.21.4" on the two cert-manager rows. All of them reach
+this BOM through 0.16.0 (`TestRefusedPreviousBOMsReachThisBOMThrough0160`), the 12 through 0.15.3 first.
+`TestUpgradeRollsNoMachine` therefore compares these three pairs; `TestThirdPartyMoveRenders` takes both versions of each chart
+from the mirror by digest and passes. No such move has run on a lab (2026-12-22).
+
+The pairs of the BOM of `main` (`0.17.0-dev`) after the Kubernetes bump and before those charts (k3s `v1.36.8+k3s1`, Kubernetes 1.36.8 with
 its node image, kube-vip v1.3.2; the release `v0.15.3` is the last on 1.36.6). Every kept BOM before 0.16.0-rc.1
 names 1.36.6 or 1.35.10, and 0.16.0-rc.1, 0.16.0 and 0.16.1 have this BOM's pins: from them the plan is the release line,
 record only, and the added `workload/mariadb-operator`, which a run renders only when `spec.databases.engines` asks for
@@ -3077,7 +3121,7 @@ candidates) are refused by the pair gate on both cert-manager rows (`seed/cert-m
 `PlanFor` gives `allowed` false and an apply answers `409 upgrade_refused`; they upgrade to a release that pins
 v1.21.3 first, then to this one ([managed-services.md](managed-services.md#upgrade-to-kubernetes-1368) gives the
 steps). `TestPreviousBOMsMoveWithTheKubernetesBump` (named `TestPreviousBOMsMoveCertManager` in the dated paragraphs
-below, that describe the pins of their own BOM) holds each pair's rows. A lab drill of 2026-12-18
+below, that describe the pins of their own BOM) held each pair's rows. A lab drill of 2026-12-18
 moved a platform from the 0.15.3-rc.1 BOM to it; its gaps are in
 [managed-services.md](managed-services.md#upgrade-to-kubernetes-1368).
 
@@ -3877,8 +3921,8 @@ upstream tag, which is also the image tag, so it makes the chart's default image
 the one of that tag. The `kamaji` chart declares `kamaji-etcd` as a dependency
 and locks `0.19.0`; that archive is vendored by sha256, as upstream's own
 package does, although the platform installs `kamaji-etcd` separately and sets
-`kamaji-etcd.deploy: false`. The BOM still pins `26.11.2-edge`, which
-`charts-mirror-v1` published from commit
+`kamaji-etcd.deploy: false`. `charts-mirror-v5` published it, and the BOM pins it.
+The BOMs up to 0.16.0 pin `26.11.2-edge`, which `charts-mirror-v1` published from commit
 `31fed7a654b361ff8332a79184e6b0d2a05eb343` with `kamaji-etcd` 0.15.0 vendored.
 
 Difference between a mirrored Kamaji chart and `charts/<chart>` of the upstream
@@ -4118,18 +4162,11 @@ For cert-manager v1.21.3: the manifest pull request was #409, the tag
 pinned in both BOM entries; `bom_verify.py` printed `all pins match` for it,
 anonymously, on 2026-11-21.
 
-Since 2026-12-22 the manifest is ahead of the BOM for eight charts, which the
-next tag, `charts-mirror-v5`, publishes. The BOM moves in later changes:
-
-| Chart | In the BOM on 2026-12-22 | In the manifest |
-|---|---|---|
-| cert-manager | v1.21.3 | v1.21.4 |
-| cilium | 1.18.16 | 1.19.12 |
-| cloudnative-pg | 0.29.1 | 0.29.2 |
-| proxmox-csi-plugin | 0.5.15 | 0.5.17 |
-| kamaji-etcd | 0.18.1 | 0.19.0 |
-| kamaji-crds, kamaji | 26.11.2-edge | 26.12.4-edge |
-| plugin-barman-cloud | 0.8.1 | 0.9.0 |
+The tag `charts-mirror-v5` published eight new versions on 2026-12-22:
+cert-manager v1.21.4, cilium 1.19.12, proxmox-csi-plugin 0.5.17, cloudnative-pg
+0.29.2, plugin-barman-cloud 0.9.0, kamaji-etcd 0.19.0, and kamaji and
+kamaji-crds 26.12.4-edge. The BOM pins all of them, so the manifest and the BOM
+are equal; `bom_verify.py` printed `all pins match`, anonymously, on 2026-12-22.
 
 The old version stays published. The script only pulls and pushes, the
 workflow has no step that deletes a package version, and a version that

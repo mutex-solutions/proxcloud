@@ -1817,9 +1817,9 @@ are several, `errors.details.problems`.
     own charts (`proxcloud-platform` as `capi`, `capi-tenant` and `platform`;
     `proxmox-kamaji-cluster` as `pc-platform`) and an allow-listed third-party
     chart (`thirdPartyMoves`: cert-manager on the seed and the platform cluster;
-    on the platform cluster `cilium`, `cnpg`, `kamaji`, `kamaji-etcd` and
-    `proxmox-csi`), each new version listing the old
-    one in `upgradeFrom`, its values changed only by the pair's sanctioned delta
+    on the platform cluster `cilium`, `cnpg`, `barman-cloud`, `kamaji-crds`,
+    `kamaji`, `kamaji-etcd`, `proxmox-csi` and `mariadb-operator`), each new
+    version listing the old one in `upgradeFrom`, its values changed only by the pair's sanctioned delta
     (`thirdPartyDeltas`), and in `seed.k3s` when the target's version is newer by
     a patch, by a k3s build (`+k3sN`) or by exactly one minor. An allow-listed
     third-party chart moves only in a pair with no `seed.k3s` or machines row;
@@ -2163,6 +2163,15 @@ may open a `subscriptions/listen` stream: it gets one event at once and then
 stays open and silent, so a proxy that buffered the answer would hold that event
 until the client gives up waiting (`TestMCPAnswersAreNotHeldByAProxy`). No
 keep-alive is sent on the stream, so an edge with an idle timeout ends it.
+
+`GET /api/v1/admin/update-check` (`admin:platform_config:read`) answers the state of the daily
+[update check](update-check.md): `state` (`on`, `off`, or, set by the deployment or the build, `env_off`, `log`, `no_key`),
+`endpoint` and `headers` (the exact request, with a new time, request id and token on each read), `nextAt`, `lastAt`,
+`lastResult` (`ok`, `unreachable`, `http_<status>`, `bad_answer`), `noticeDismissed`, and, when a newer stable release is
+known, `newerVersion` and `newerUrl`. `PUT` on the same path (`admin:platform_config:update`) takes
+`{"enabled": bool, "noticeDismissed": bool}`, each optional but not both missing, and answers the new state. In the states
+`env_off`, `log` and `no_key` it answers `409` with what sets them. The audit event holds the two switches, not the
+installation's id.
 
 `GET /api/v1/admin/mcp/reach` (`admin:hmac_key:manage`; the console's API keys
 page, "MCP endpoint") checks whether `/mcp` is usable from outside. The API asks

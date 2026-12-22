@@ -51,6 +51,7 @@ jobs:
       installer: ${{ steps.classify.outputs.installer }}
       spa_smoke: ${{ steps.classify.outputs.spa_smoke }}
       sso_drill: ${{ steps.classify.outputs.sso_drill }}
+      update_receiver: ${{ steps.classify.outputs.update_receiver }}
       rebrand_gate: 'true'
       base_check: 'true'
       reason: ${{ steps.classify.outputs.reason }}
@@ -344,7 +345,7 @@ jobs:
           cache: true
       - name: Platform integration tests (testcontainers PostgreSQL)
         run: |
-          go test -json -tags=integration ./internal/platform/project -run '^(TestBuildArchiveSurvivesCleanupAndRestart|TestPVESubnetRefreshFollowsTheLiveZone|TestPricePreviewReadsOnlyTheProjectsOwnServer|TestPVEServerRefreshKeepsTheRowIdentity|TestLBPairApplyOrderAndStatus|TestLBCertificatesReachThePair|TestLBClusterStateConverges|TestLBControllerEnable|TestLBTenantAddressRows|TestPVEQuotaReservationHoldsParallelCreates|TestCreateIdempotencyKey|TestSandboxSetNetworkAction|TestCreateStillWantedReadsTheProjectNow|TestServerEgressRecordAndStamp|TestServerCreateForgetsAStaleEgressRecord|TestServerCreateJobResumesAfterTheProcessStops|TestServerCreateJobFailures|TestServerCreateJobLeaseAndStop|TestServerPowerActionAnswersAtAcceptanceAndJobShowsFailure|TestServerPowerActionWithoutJobsKeepsTheTimeout409|TestServerPowerActionStaleFaultIsIgnored|TestServerPowerActionTaskWriteFailureFallsBackToTheRequest|TestServerPowerActionUnreadableTaskPastLifetimeWritesOutcomeUnknown)$' 2>&1 | python3 .github/scripts/go_test_report.py
+          go test -json -tags=integration ./internal/platform/project -run '^(TestBuildArchiveSurvivesCleanupAndRestart|TestPVESubnetRefreshFollowsTheLiveZone|TestPricePreviewReadsOnlyTheProjectsOwnServer|TestPVEServerRefreshKeepsTheRowIdentity|TestPVEServerRefreshEndsAddonsOnlyOnAGoodRead|TestPVEServerLateRowWriteEndsNoSnapshot|TestLBPairApplyOrderAndStatus|TestLBCertificatesReachThePair|TestLBClusterStateConverges|TestLBControllerEnable|TestLBTenantAddressRows|TestPVEQuotaReservationHoldsParallelCreates|TestCreateIdempotencyKey|TestSandboxSetNetworkAction|TestCreateStillWantedReadsTheProjectNow|TestServerEgressRecordAndStamp|TestServerCreateForgetsAStaleEgressRecord|TestServerCreateJobResumesAfterTheProcessStops|TestServerCreateJobFailures|TestServerCreateJobLeaseAndStop|TestServerPowerActionAnswersAtAcceptanceAndJobShowsFailure|TestServerPowerActionWithoutJobsKeepsTheTimeout409|TestServerPowerActionStaleFaultIsIgnored|TestServerPowerActionTaskWriteFailureFallsBackToTheRequest|TestServerPowerActionUnreadableTaskPastLifetimeWritesOutcomeUnknown)$' 2>&1 | python3 .github/scripts/go_test_report.py
           go test -json -race -tags=integration ./internal/platform/project -run '^TestFunction' 2>&1 | python3 .github/scripts/go_test_report.py
           go test -json -tags=integration ./internal/platform/admin -run '^TestProviderSaveHandsOverTheFunctionFloors$' 2>&1 | python3 .github/scripts/go_test_report.py
           go test -json -tags=integration ./internal/cloud/syncjob -run '^TestSweptBuildAddressesFreedRightAfterTheDestroy$' 2>&1 | python3 .github/scripts/go_test_report.py
@@ -395,6 +396,22 @@ jobs:
       # No --with-deps: the runner image already has the libraries, and apt fetched the fonts at 20 kB/s.
       - run: npx playwright install --only-shell chromium
       - run: npm run test:smoke
+
+  # The receiver of the update check (update-receiver/): Node's own test runner and SQLite, no package. Seconds.
+  update-receiver:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.update_receiver == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.22.2"
+      # A file, not the directory: node --test does not take one.
+      - run: node --test update-receiver/worker.test.mjs
 
   # Fails on any old-brand string in file contents or file names. The pattern uses
   # character classes so this file never matches itself.
@@ -526,7 +543,7 @@ jobs:
   test-gate:
     name: test-gate
     if: always()
-    needs: [changes, go-test, go-guest, go-platform, sso-drill, spa-smoke, installer, rebrand-gate, base-check]
+    needs: [changes, go-test, go-guest, go-platform, sso-drill, spa-smoke, update-receiver, installer, rebrand-gate, base-check]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
