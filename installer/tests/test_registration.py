@@ -25,7 +25,8 @@ import proxcloud as f  # noqa: E402
 init_plugin_loader()
 filter_loader.add_directory(str(INSTALLER / "filter_plugins"))
 DEFAULTS = yaml.safe_load((INSTALLER / "playbooks/group_vars/all/defaults.yml").read_text())["pc_defaults"]
-PLAY = yaml.safe_load((INSTALLER / "playbooks/60-register.yml").read_text())[1]
+STAGE = yaml.safe_load((INSTALLER / "playbooks/60-register.yml").read_text())
+PLAY = next(play for play in STAGE if play["name"] == "Register with the portal")
 TASKS = {task["name"]: task for task in PLAY["tasks"]}
 CA = (HERE / "fixtures/pve-ca.pem").read_text()  # public, disposable self-signed fixture; private key discarded
 PIN = ":".join(["AB"] * 32)
@@ -98,6 +99,29 @@ class ConnectionTests(unittest.TestCase):
 
 
 class StageRenderTests(unittest.TestCase):
+    def test_simple_tenant_zone_gets_persistent_gateway_announcements_on_every_pve_node(self):
+        path = "/etc/sysctl.d/90-proxcloud-arp-notify.conf"
+        writes = [(play, block, task["ansible.builtin.copy"])
+                  for play in STAGE for block in play["tasks"] for task in block.get("block", [])
+                  if task.get("ansible.builtin.copy", {}).get("dest") == path]
+        self.assertEqual(len(writes), 1, "stage 60 does not install the gateway announcement setting")
+        play, block, write = writes[0]
+        self.assertEqual(play["hosts"], "pve")
+        self.assertEqual(write["content"], "net.ipv4.conf.all.arp_notify = 1\n")
+        prepare = {t["name"]: t for t in STAGE[0]["tasks"]}
+        zone_kind = prepare["Resolve the tenant zone kind"]["ansible.builtin.set_fact"]["pc_tenant_zone_kind"]
+        for configured, existing, applies in (("simple", None, True), ("evpn", "simple", True),
+                                              ("simple", "evpn", False), ("vlan", None, False)):
+            with self.subTest(configured=configured, existing=existing):
+                zones = [{"zone": "tenant", "type": existing}] if existing else []
+                templar = Templar(loader=DataLoader(), variables={
+                    "pc": {"network": {"default_zone": "tenant", "kind": configured}},
+                    "pc_zones": {"json": {"data": zones}},
+                })
+                kind = templar.template(zone_kind)
+                templar.available_variables = {"hostvars": {"localhost": {"pc_tenant_zone_kind": kind}}}
+                self.assertIs(templar.template("{{ " + block["when"] + " }}"), applies)
+
     def render(self, directory, site=None, row=None, pin=PIN, rows=None):
         # Only synthetic files created here; never point this renderer at a real site's generated directory.
         root = Path(directory)
