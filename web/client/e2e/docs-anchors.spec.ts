@@ -79,14 +79,46 @@ for (const width of [1280, 390]) {
       const release = await holdAssets(page)
       await page.goto("/docs/guides/kubernetes#tls-from-a-secret", { waitUntil: "commit" })
       await expect(page.getByRole("heading", { name: "TLS from a Secret" })).toBeInViewport()
-      const opened = await page.evaluate(() => window.scrollY)
-      await page.mouse.move(width / 2, 400)
-      await page.mouse.wheel(0, -opened)
-      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
+      // As the scrollbar or a search in the page does: no wheel, touch or key event comes with it.
+      await page.evaluate(() => window.scrollTo(0, 0))
       await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
       await release()
       await page.waitForLoadState("networkidle")
       expect(await page.evaluate(() => window.scrollY)).toBeLessThan(1000)
+    })
+
+    for (const input of ["wheel", "touchmove", "PageUp"]) {
+      test(`a first scroll by ${input} is kept when a screenshot arrives in the same frame`, async ({ page }) => {
+        const release = await holdAssets(page)
+        await page.goto("/docs/getting-started/first-server#step-4--reach-it-from-the-internet", { waitUntil: "commit" })
+        const heading = page.getByRole("heading", { name: "Step 4 — Reach it from the internet" })
+        await expect(heading).toBeInViewport()
+        await release()
+        await expectLandedOn(page, "Step 4 — Reach it from the internet")
+        const before = (await heading.boundingBox())!.y
+        // The browser sends the input before it scrolls. The screenshot below the heading then changes the page's height.
+        await page.evaluate((input) => {
+          window.dispatchEvent(input === "PageUp" ? new KeyboardEvent("keydown", { key: input }) : new Event(input))
+          window.scrollBy(0, -200)
+          document.querySelector<HTMLElement>('img[src$="server-detail.png"]')!.style.height = "900px"
+        }, input)
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+        expect((await heading.boundingBox())!.y).toBeCloseTo(before + 200, 0)
+      })
+    }
+
+    test("the link that Tab reached stays in place when the screenshots arrive", async ({ page }) => {
+      const release = await holdAssets(page)
+      await page.goto("/docs/guides/networks#reaching-the-internet", { waitUntil: "commit" })
+      await expect(page.getByRole("heading", { name: "Reaching the internet" })).toBeFocused()
+      await page.keyboard.press("Tab")
+      const link = page.locator("main a:focus")
+      await expect(link).toBeInViewport()
+      const before = (await link.boundingBox())!.y
+      await release()
+      await page.waitForLoadState("networkidle")
+      // The fonts can still move it by a line or two.
+      expect(Math.abs((await link.boundingBox())!.y - before)).toBeLessThan(60)
     })
   })
 }

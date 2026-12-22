@@ -37,16 +37,21 @@ function holdHeading(heading: HTMLElement, top: number) {
     y = page.scrollTop
     height = page.scrollHeight
   })
+  const listeners = new AbortController()
+  const { signal } = listeners
   const release = () => {
     resized.disconnect()
-    window.removeEventListener("scroll", onScroll)
-  }
-  const onScroll = () => {
-    // With another height it is the browser that scrolled, for text that has just moved.
-    if (page.scrollTop !== y && page.scrollHeight === height) release()
+    listeners.abort()
   }
   resized.observe(heading.parentElement!)
-  window.addEventListener("scroll", onScroll)
+  // What ends the hold: wheel, touch or a scrolling key (not Tab), and for the scrollbar or a search the scroll itself.
+  window.addEventListener("wheel", release, { signal, passive: true })
+  window.addEventListener("touchmove", release, { signal, passive: true })
+  window.addEventListener("keydown", (e) => { if (/^(Arrow|Page|Home|End| )/.test(e.key)) release() }, { signal })
+  window.addEventListener("scroll", () => {
+    // With another height it is the browser that scrolled, for text that has just moved.
+    if (page.scrollTop !== y && page.scrollHeight === height) release()
+  }, { signal })
   return release
 }
 
