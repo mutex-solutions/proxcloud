@@ -1785,8 +1785,9 @@ function ConnectionInfoCard({ info, onClose }: { info: ConnectionInfo; onClose: 
           </Button>
           {info.engine === "postgresql" && (
             <p className="text-xs text-muted-foreground">
-              PostgreSQL supports TLS, and clients that negotiate TLS by default (such as psql and common Go and Python
-              drivers) use it with this URI. With Node.js pg, set the client's ssl option to enable TLS.
+              PostgreSQL supports TLS; psql and common Go and Python drivers negotiate it by default with this URI.
+              With Node.js <code>pg</code>, set <code>{"ssl: { rejectUnauthorized: false }"}</code> to encrypt the
+              connection without verifying the server.
             </p>
           )}
         </>
