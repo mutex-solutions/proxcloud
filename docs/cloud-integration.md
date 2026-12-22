@@ -778,6 +778,40 @@ point (`proxmox.go` header):
 Getting tenancy wrong over-bills a customer for resources that are not theirs,
 or worse, exposes them.
 
+#### Gateway MAC changes on simple zones
+
+On a tenant network in a `simple` zone, stopping one server can cut the other servers' outbound
+traffic on that vnet for about 45 seconds. In Proxmox VE 9.3.1 (`libpve-network-perl` 1.6.16,
+`ifupdown2` 3.3.0-1+pmx14), the hypervisor's SDN leaves the vnet bridge without a fixed MAC.
+When the port supplying the bridge's MAC leaves, the bridge can take a different MAC. Guests
+keep sending to the old gateway MAC until they refresh their neighbour entry.
+
+This applies to `simple` zones with or without DHCP. From reading the SDN code, EVPN pins the
+gateway MAC, and on VLAN the gateway is the site's router, so neither is expected to have this
+outage. Neither zone kind was tested in the drill.
+
+Stage 60 of the installer applies the workaround on every node of a `simple` site. For a manual
+install or an existing site, run the following as root on **every Proxmox node**:
+
+```sh
+printf '%s\n' 'net.ipv4.conf.all.arp_notify = 1' > /etc/sysctl.d/90-proxcloud-arp-notify.conf
+sysctl -p /etc/sysctl.d/90-proxcloud-arp-notify.conf
+sysctl -n net.ipv4.conf.all.arp_notify  # must print 1
+```
+
+The file persists the setting; you can load it without a reboot or a network reload. The kernel
+takes the maximum of `conf.all` and the interface value, so this covers existing and future vnets.
+The bridge MAC can still change. The node announces the gateway's new MAC with gratuitous ARP,
+and guests must accept the announcement. This is a node-wide setting: other IPv4 interfaces can
+also announce their addresses when they come up or their MAC changes.
+
+In a one-node drill, stopping the server whose port had been attached longest caused 38.5–46 s
+of lost outbound TCP connectivity without the setting. With it enabled at runtime, no loss was
+measured in two such stops (samples every 0.5 s, Ubuntu 24.04 and 26.04 guests, IP filter on).
+A packet capture showed the gateway announcement from the new MAC. Starts never changed the MAC
+in the drill, so the workaround was not exercised by a start. A reboot, a network reload with the
+setting on, and other guest operating systems were not tested.
+
 ### Project provisioning
 
 `BootstrapProxmoxOnto` (`internal/platform/project/bootstrap.go`) attaches a
