@@ -1,17 +1,35 @@
 ### Upgrade notes
 
-- **Check multi-region providers before upgrading** (#1148). Without `config.region`, the effective region is now
-  fixed: the first by name with any service enabled, or the first by name if none is enabled. When sync next rewrites
-  a resource row, a region-specific price rule can start or stop matching and its charge can change once. Existing
-  project bindings keep their region. To choose the region yourself, set `config.region` before upgrading. This
-  read-only query lists affected providers:
+- **Check provider regions before upgrading** (#1148, `internal/platform/externalservice/externalservice.go`).
+  Set `config.region` to the region the provider's projects are already bound to. Check that sync is enabled there.
+  If the bindings disagree, review those projects before upgrading: no single choice matches them all. This read-only
+  query lists providers without a choice among several regions or with a whitespace-only setting, and their bindings:
 
   ```sql
-  SELECT id, doc->>'name' FROM "externalService"
-  WHERE (jsonb_typeof(doc#>'{config,region}') IS DISTINCT FROM 'string' OR doc#>>'{config,region}' = '')
-    AND (SELECT count(*) FROM jsonb_object_keys(CASE WHEN jsonb_typeof(doc#>'{config,regions}') = 'object'
-         THEN doc#>'{config,regions}' END)) > 1;
+  WITH providers AS (
+    SELECT id, doc->>'name' AS name, doc#>'{config,regions}' AS regions,
+           CASE WHEN jsonb_typeof(doc#>'{config,region}') = 'string' THEN doc#>>'{config,region}' END AS region
+    FROM "externalService"
+  ), bindings AS (
+    SELECT p.id AS project_id, s->>'serviceId' AS service_id, s->>'region' AS bound_region
+    FROM "project" p, jsonb_array_elements(CASE WHEN jsonb_typeof(p.doc->'services') = 'array'
+                                              THEN p.doc->'services' END) s
+  )
+  SELECT id, name, project_id, bound_region FROM providers LEFT JOIN bindings ON service_id = id
+  WHERE coalesce(region, '') ~ '^[[:space:]]*$'
+    AND (region <> '' OR (SELECT count(*) FROM jsonb_object_keys(
+         CASE WHEN jsonb_typeof(regions) = 'object' THEN regions END)) > 1)
+  ORDER BY id, bound_region, project_id;
   ```
+
+  Without a nonblank `config.region`, the provider uses the first region by name where its sync service is enabled
+  (`compute` for Proxmox). For sandbox any enabled service counts. If none qualifies, the first name wins. A service
+  switch can still move that choice until you set `config.region`.
+
+  Project bindings stay unchanged. A different provider region blocks database restores. Proxmox incident checks
+  stop trusting a project's server inventory while a server row has a different region. New servers and databases
+  start in the bound region. When sync rewrites a resource row, including a new one, a region-specific price rule
+  can start or stop matching and the charge can change once for that row.
 
 ### Fixed
 

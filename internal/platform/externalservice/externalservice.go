@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -208,24 +209,53 @@ func (e *ExternalService) S3WebsiteEndpoint() string { return str(e.Config["s3We
 // CephRegion is the provider region (the RGW zonegroup used for SigV4).
 func (e *ExternalService) CephRegion() string { return e.providerRegion() }
 
+// ValidateProviderRegion checks the resulting settings of a create or region edit.
+func ValidateProviderRegion(region, regions any) error {
+	names, _ := regions.(map[string]any)
+	if len(names) > 1 && strings.TrimSpace(str(region)) == "" {
+		return fmt.Errorf("config.region is required when config.regions names more than one region")
+	}
+	return nil
+}
+
 func (e *ExternalService) providerRegion() string {
-	if r := str(e.Config["region"]); r != "" {
+	if r := str(e.Config["region"]); strings.TrimSpace(r) != "" {
 		return r
 	}
 	names := e.RegionNames()
 	if len(names) == 0 {
 		return ""
 	}
-	// On older multi-region rows, choosing a region with nothing enabled can stop sync.
+	gate := e.syncServiceSlug()
 	services, _ := e.Config["services"].(map[string]any)
 	for _, region := range names {
 		for slug := range services {
-			if e.ServiceEnabledInRegion(slug, region) {
+			if (gate == "" || slug == gate) && e.ServiceEnabledInRegion(slug, region) {
 				return region
 			}
 		}
 	}
 	return names[0]
+}
+
+// Match the regional switches in syncjob.Job.syncService and its provider handlers.
+func (e *ExternalService) syncServiceSlug() string {
+	switch {
+	case e.IsProxmox():
+		return "compute"
+	case e.IsKamaji():
+		return "kubernetes"
+	case e.IsDbaas():
+		return "database"
+	case e.IsObjectStore():
+		return "object-store"
+	case e.IsTrueNAS():
+		return "shares"
+	case e.IsPowerDNS():
+		return "dns"
+	default:
+		return "" // Sandbox has no regional sync gate; any enabled service counts.
+	}
 }
 
 // DefaultRGWUIDPrefix is the per-project RGW user id prefix used when config.uidPrefix is absent.

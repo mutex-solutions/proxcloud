@@ -223,10 +223,8 @@ func providerRegionErr(cfg, stored pgdoc.M) *httpx.HTTPError {
 	if !setsRegions {
 		rawRegions = stored["regions"]
 	}
-	regions, _ := rawRegions.(map[string]any)
-	region, _ := rawRegion.(string)
-	if len(regions) > 1 && strings.TrimSpace(region) == "" {
-		return httpx.BadRequest("config.region is required when config.regions names more than one region")
+	if err := externalservice.ValidateProviderRegion(rawRegion, rawRegions); err != nil {
+		return httpx.BadRequest(err.Error())
 	}
 	return nil
 }
