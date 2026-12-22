@@ -3,7 +3,9 @@
 package integration
 
 import (
+	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -275,6 +277,81 @@ func protectionOnANewRow(t *testing.T, age time.Duration) {
 	}
 	if hours != 1 {
 		t.Errorf("the new row's protection is billed %d hours, want 1", hours)
+	}
+}
+
+// The rule for a snapshot, cell by cell. It is billed from its own date to its end. On a server's new row it has a line
+// of its own, from when that row was made: the time before is on the old row's line, and only the hour of the change can
+// be on both. The snapshot here is 72 hours old and already charged when things happen to it.
+func TestServerSnapshotRule(t *testing.T) {
+	for _, newRow := range []bool{false, true} {
+		for _, tc := range []struct {
+			event string
+			after int64 // hours after the 73rd, which it is in
+		}{{"still there", 1}, {"ended before the next charge", 0}, {"server deleted", 0}} {
+			t.Run(fmt.Sprintf("%s/new row=%v", tc.event, newRow), func(t *testing.T) {
+				f := newAddonFixture(t)
+				a := addons[0]
+				now := time.Now().UTC().Truncate(time.Second)
+				last := now.Truncate(time.Hour)
+				started := now.Add(-72 * time.Hour)
+				if _, err := f.db.C("cloudResource").SetByID(f.ctx, f.server.ID, pgdoc.M{"createdAt": started.Add(-time.Hour)}, nil); err != nil {
+					t.Fatal(err)
+				}
+				a.set(f.wire, started)
+				f.mustSync()
+				f.charge(last)
+				current := f.server.ID
+				if newRow {
+					f.wire.mode = "reuse" // the VM gets another hardware UUID
+					f.mustSync()
+					rows, err := f.repo.FindByServiceProjectAndType(f.ctx, "s", "p", cloud.TypeServer)
+					if err != nil || len(rows) != 1 || rows[0].ID == f.server.ID {
+						t.Fatalf("rows %v (%v), want one new one", rows, err)
+					}
+					current = rows[0].ID
+				}
+				switch tc.event {
+				case "ended before the next charge":
+					a.unset(f.wire)
+					f.mustSync()
+				case "server deleted":
+					row, err := f.repo.FindByID(f.ctx, current)
+					if err != nil || row == nil {
+						t.Fatalf("row: %v", err)
+					}
+					if err := f.repo.DeleteAndArchive(f.ctx, row, time.Now().UTC().Add(time.Second)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				f.charge(last.Add(time.Hour))
+				f.charge(last.Add(2 * time.Hour))
+
+				hours := map[string]int64{}
+				for _, b := range billsOf(t, f.db, f.profileID) {
+					for _, it := range b.Items {
+						if it.ResourceType == a.typ {
+							hours[it.ResourceID] += *it.TimeUnits.Hour
+						}
+					}
+				}
+				before := int64(73)
+				if month := monthOf(last.Add(-time.Nanosecond)); started.Before(month) {
+					before = int64((now.Add(time.Second).Sub(month) + time.Hour - 1) / time.Hour) // the month before has no charge here
+				}
+				want := map[string]int64{a.lineID(f.server.ID, started): before + tc.after}
+				if newRow {
+					want = map[string]int64{a.lineID(f.server.ID, started): before, a.lineID(current, started): 1 + tc.after}
+				}
+				total := int64(0)
+				for _, n := range hours {
+					total += n
+				}
+				if !maps.Equal(hours, want) {
+					t.Errorf("%d hours in total, by line %v; want %v", total, hours, want)
+				}
+			})
+		}
 	}
 }
 
@@ -582,58 +659,76 @@ func TestServerProtectionRule(t *testing.T) {
 	}
 }
 
+// pass is one full sync of the server as the sync job runs it: read, write the row, then repair protection on the VM.
+// between runs after the row's write.
+func (f *addonFixture) pass(between func()) (repair error) {
+	f.t.Helper()
+	p := vmTestService(f.t, f.wire).ServerSyncProvider("r", "p", nil)
+	if _, err := providers.Reconcile(f.ctx, p, f.repo, "s", time.Now().UTC()); err != nil {
+		f.t.Fatal(err)
+	}
+	between()
+	return p.ReconcileVerifiedProtection(f.ctx)
+}
+
+// enabled is what the portal's enable leaves on the VM: a job and the tag, no start, no HA, the first sync running.
+func (f *addonFixture) enabled() {
+	f.wire.heals, f.wire.protectedSince = true, time.Now().Unix()
+	f.wire.protectedNoHA, f.wire.protectedUnstamped, f.wire.protectedNeverSynced = true, true, true
+}
+
+// end disables the protection or deletes the server.
+func (f *addonFixture) end(how string) {
+	f.t.Helper()
+	if how == "disabled" {
+		f.wire.protectedSince, f.wire.protectedUnstamped = 0, false
+		f.lateWrite(addons[1], true, nothing, nothing)
+	} else if err := f.repo.DeleteAndArchive(f.ctx, f.row(), time.Now().UTC().Add(time.Second)); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 // A full sync that first sees a completed first sync writes several things, one after the other: the server's row, then
 // on the VM the start tag, then the HA resource. Whatever lands in a gap between two of them, the protection was seen
 // and is billed: by a charge that runs there, when it is disabled there, and when the server is deleted there.
 func TestServerProtectionIsBilledInEveryGapOfTheSync(t *testing.T) {
-	a := addons[1]
-	gaps := []struct {
-		after string
-		write func(w *vmInventoryWire)
-	}{
-		{"the row", func(w *vmInventoryWire) {}},
-		{"the start tag", func(w *vmInventoryWire) { w.protectedUnstamped, w.protectedSince = false, time.Now().Unix() }},
-		{"the HA resource", func(w *vmInventoryWire) { w.protectedNoHA = false }},
-	}
-	for g := range gaps {
+	for _, gap := range []struct {
+		after               string
+		refuseTag, refuseHA bool // the repair stops there
+	}{{"the row", true, true}, {"the start tag", false, true}, {"the HA resource", false, false}} {
 		for _, event := range []string{"charge", "disabled", "server deleted"} {
-			t.Run("after "+gaps[g].after+"/"+event, func(t *testing.T) {
+			t.Run("after "+gap.after+"/"+event, func(t *testing.T) {
 				f := newAddonFixture(t)
 				hour := time.Now().UTC().Truncate(time.Hour).Add(time.Hour)
-				// As the portal enables it: a job and the tag, no start, no HA, and the first sync running.
-				f.wire.protectedSince = time.Now().Unix()
-				f.wire.protectedNoHA, f.wire.protectedUnstamped, f.wire.protectedNeverSynced = true, true, true
-				f.mustSync()
+				f.enabled()
+				if err := f.pass(nothing); err != nil {
+					t.Fatal(err)
+				}
 				if live := f.protections("first sync running"); live != 0 {
 					t.Fatal("billed before its first sync")
 				}
 				f.wire.protectedNeverSynced = false
-				f.mustSync()
-				for _, w := range gaps[:g+1] {
-					w.write(f.wire)
+				f.wire.refuseTag, f.wire.refuseHA = gap.refuseTag, gap.refuseHA
+				_ = f.pass(nothing)
+				if tag, ha := !f.wire.protectedUnstamped, !f.wire.protectedNoHA; tag == gap.refuseTag || ha == gap.refuseHA {
+					t.Fatalf("the repair left tag %v, HA %v", tag, ha)
 				}
 				want := int64(1)
-				switch event {
-				case "charge":
+				if event == "charge" {
 					f.charge(hour)
 					if got := f.protectionHours(); got != 1 {
 						t.Errorf("%d hours billed by the charge in the gap, want 1", got)
 					}
-					for _, w := range gaps[g+1:] {
-						w.write(f.wire)
+					f.wire.refuseTag, f.wire.refuseHA = false, false
+					if err := f.pass(nothing); err != nil {
+						t.Fatal(err)
 					}
-					f.mustSync()
 					want = 2
 					if live := f.protections("the next pass"); live != 1 {
 						t.Errorf("%d protections on the row, want 1", live)
 					}
-				case "disabled":
-					f.wire.protectedSince, f.wire.protectedUnstamped = 0, false
-					f.lateWrite(a, true, nothing, nothing)
-				case "server deleted":
-					if err := f.repo.DeleteAndArchive(f.ctx, f.row(), time.Now().UTC().Add(time.Second)); err != nil {
-						t.Fatal(err)
-					}
+				} else {
+					f.end(event)
 				}
 				f.charge(hour)
 				f.charge(hour.Add(time.Hour))
@@ -642,5 +737,86 @@ func TestServerProtectionIsBilledInEveryGapOfTheSync(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The first sync completes after the pass has read the server and before it repairs. The repair must not get ahead of the
+// row: a server that the portal has put under HA has its bill line. The next pass does both.
+func TestServerProtectionRepairNeverGetsAheadOfTheRow(t *testing.T) {
+	for _, passes := range []int{1, 2} {
+		for _, event := range []string{"disabled", "server deleted"} {
+			t.Run(fmt.Sprintf("%d passes/%s", passes, event), func(t *testing.T) {
+				f := newAddonFixture(t)
+				hour := time.Now().UTC().Truncate(time.Hour).Add(time.Hour)
+				f.enabled()
+				if err := f.pass(func() { f.wire.protectedNeverSynced = false }); err != nil {
+					t.Fatal(err)
+				}
+				want := int64(0) // the row's read did not see the sync, so nothing is on the VM or on the bill
+				if passes == 2 {
+					want = 1
+					if err := f.pass(nothing); err != nil {
+						t.Fatal(err)
+					}
+				}
+				tag, ha := !f.wire.protectedUnstamped, !f.wire.protectedNoHA
+				if live := f.protections("after the passes"); int64(live) != want || tag != (want == 1) || ha != (want == 1) {
+					t.Errorf("tag %v, HA %v, %d lines on the row; want all or none, %d", tag, ha, live, want)
+				}
+				f.end(event)
+				f.charge(hour)
+				f.charge(hour.Add(time.Hour))
+				if got := f.protectionHours(); got != want {
+					t.Errorf("%d hours billed, want %d", got, want)
+				}
+			})
+		}
+	}
+}
+
+// A refresh puts the tag and HA on the VM before it writes the row. A disable that lands in between has its hour billed:
+// the late write starts a line that the next full sync ends. A known limit of docs/billing.md: a server deleted there
+// is not billed for that protection.
+func TestServerProtectionEndedWhileARefreshRepairs(t *testing.T) {
+	for _, event := range []string{"disabled", "server deleted"} {
+		t.Run(event, func(t *testing.T) {
+			f := newAddonFixture(t)
+			a := addons[1]
+			hour := time.Now().UTC().Truncate(time.Hour).Add(time.Hour)
+			f.enabled()
+			if err := f.pass(nothing); err != nil {
+				t.Fatal(err)
+			}
+			f.wire.protectedNeverSynced = false
+			page, err := vmTestService(t, f.wire).C.ClusterResources(f.ctx, "vm")
+			if err != nil {
+				t.Fatal(err)
+			}
+			row, before := f.row(), f.row().Data
+			vmTestService(t, f.wire).StampProtection(f.ctx, page[0], row.Data)
+			if f.wire.protectedUnstamped || f.wire.protectedNoHA {
+				t.Fatal("the refresh repaired nothing")
+			}
+			f.end(event)
+			_, err = f.repo.Upsert(f.ctx, row, func(cur, fresh map[string]any) { cloud.MergeServerAddons(before, cur, fresh) })
+			want := int64(1)
+			if event == "server deleted" {
+				want = 0
+				if !errors.Is(err, cloud.ErrRowGone) {
+					t.Fatalf("the late write: %v", err)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.lateWrite(a, false, nothing, nothing)
+				f.mustSync()
+			}
+			f.charge(hour)
+			f.charge(hour.Add(time.Hour))
+			if got := f.protectionHours(); got != want {
+				t.Errorf("%d hours billed, want %d", got, want)
+			}
+		})
 	}
 }

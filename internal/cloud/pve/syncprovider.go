@@ -143,6 +143,7 @@ type ServerSyncProvider struct {
 	unread    map[int]bool
 	inventory *vmInventory
 	skipped   []SkippedVM
+	unsynced  map[int]bool // the VMs whose replication job had no completed sync when List read it
 }
 
 // Skipped is what the last List left out of the project's servers, and why.
@@ -190,6 +191,7 @@ func (p *ServerSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, e
 	vms, _ := splitVMs(p.inventory.page, p.svc.PoolFor(p.projectID))
 	p.unread = map[int]bool{}
 	p.skipped = nil
+	p.unsynced = map[int]bool{}
 	var known map[string]bool
 	if p.isSampled && p.cached != nil {
 		known = make(map[string]bool, len(p.cached))
@@ -241,6 +243,7 @@ func (p *ServerSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, e
 			}
 			if protection != nil {
 				data["server"].(map[string]any)["protection"] = protection
+				p.unsynced[r.VMID] = protection["mode"] == nil && protection["lastSync"] == int64(0)
 			}
 			snaps, err := p.inventory.snapshots(ctx, r)
 			if err != nil {

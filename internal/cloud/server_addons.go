@@ -51,6 +51,15 @@ func (a ServerAddon) key() string {
 	return fmt.Sprintf("%s-%s-%d", a.Kind, a.Name, a.Started.Unix())
 }
 
+// BilledFrom is where the add-on's line on a server row made at row starts. A server that gets a new row brings its old
+// snapshots, with their dates: the time before is on the old row's line.
+func (a ServerAddon) BilledFrom(row *time.Time) time.Time {
+	if a.Kind == AddonSnapshots && row != nil && row.After(a.Started) {
+		return *row
+	}
+	return a.Started
+}
+
 // ServerAddons lists the add-ons in a server row's data that have what billing needs: a start, and for a protection a
 // replica (replicated), whatever start an earlier protection left on its tag.
 func ServerAddons(data map[string]any) []ServerAddon {
@@ -241,7 +250,7 @@ func (r *Repo) settleAddons(ctx context.Context, cur *CloudResource, next map[st
 	now := time.Now().UTC()
 	// The sync that first sees a completed sync writes the row before it may set the start tag on the VM (it repairs only
 	// what it has verified). The row gets its start here, so that what ends before the next read is billed too.
-	if pr, ok := server[AddonProtection].(map[string]any); ok && replicated(pr) && !neverSynced(pr) && pr["since"] == nil {
+	if pr, ok := server[AddonProtection].(map[string]any); ok && replicated(pr) && pr["since"] == nil {
 		pr = maps.Clone(pr)
 		pr["since"] = now.Format(time.RFC3339)
 		server[AddonProtection] = pr
@@ -284,15 +293,15 @@ func (r *Repo) settleAddons(ctx context.Context, cur *CloudResource, next map[st
 		if has(live, k) {
 			continue
 		}
-		end := now
-		if !end.After(a.Started) { // the start is the provider's clock, which may run ahead of this one
-			end = a.Started.Add(time.Second)
+		from, end := a.BilledFrom(cur.CreatedAt), now
+		if !end.After(from) { // the start is the provider's clock, which may run ahead of this one
+			end = from.Add(time.Second)
 		}
 		// No external id: this must not read as a delete of the server (WasUserDeletedAfter).
 		if err := r.archive(ctx, &CloudResource{
 			ID: cur.ID + "-" + k, ProjectID: cur.ProjectID, ServiceID: cur.ServiceID, Region: cur.Region, Type: TypeServerAddon,
 			Data:      map[string]any{DataAddonOf: cur.ID, "server": map[string]any{"name": old["name"], a.Kind: a.Value}},
-			CreatedAt: &a.Started,
+			CreatedAt: &from,
 		}, end); err != nil {
 			return err
 		}

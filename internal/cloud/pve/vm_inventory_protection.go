@@ -88,6 +88,9 @@ func (p *ServerSyncProvider) ReconcileVerifiedProtection(ctx context.Context) er
 		if r.Type != "qemu" || r.Pool != p.inventory.pool.PoolID || r.Template == 1 || isHolder(r.Tags) {
 			continue
 		}
+		if p.unsynced[r.VMID] { // a sync that has completed since is not on the row: tag and HA follow the row, next pass
+			continue
+		}
 		if _, err := p.svc.ReconcileProtection(ctx, r); err != nil {
 			return err
 		}

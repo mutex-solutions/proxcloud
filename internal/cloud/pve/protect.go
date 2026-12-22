@@ -658,7 +658,7 @@ func (s *Service) reconcileProtection(ctx context.Context, r ClusterResource) (p
 			return pr, true, err
 		}
 	}
-	if stamp { // before HA, or a server HA looks after would have no bill line
+	if stamp { // before HA: a server's new row takes its start from the tag
 		if err := s.stampProtectionTags(ctx, r, synced); err != nil {
 			return nil, false, err
 		}

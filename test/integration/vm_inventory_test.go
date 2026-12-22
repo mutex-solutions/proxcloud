@@ -60,9 +60,11 @@ type vmInventoryWire struct {
 	// protectedNeverSynced: the job's status has no sync yet.
 	protectedUnstamped, protectedNoJob, protectedNoHA, protectedNeverSynced bool
 	// heals lets the portal write what it repairs of a protection: the HA resource, its rule and the VM's tags.
-	heals     bool
-	snapsRead func() // runs once the snapshot list has been answered
-	listing   func() // runs before a VM list is answered
+	heals bool
+	// refuseTag and refuseHA make the VM's tags or its HA resource refuse that repair.
+	refuseTag, refuseHA bool
+	snapsRead           func() // runs once the snapshot list has been answered
+	listing             func() // runs before a VM list is answered
 }
 
 func (f *vmInventoryWire) tags() string {
@@ -102,6 +104,10 @@ func (f *vmInventoryWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if f.heals && r.Method != "GET" {
 		_ = r.ParseForm()
+		if f.refuseTag && strings.HasSuffix(r.URL.Path, "/config") || f.refuseHA && strings.HasSuffix(r.URL.Path, "/ha/resources") {
+			w.WriteHeader(500)
+			return
+		}
 		switch path := strings.TrimPrefix(r.URL.Path, "/api2/json"); {
 		case path == "/cluster/ha/resources":
 			f.protectedNoHA = false

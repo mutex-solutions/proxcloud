@@ -9,7 +9,12 @@
   still owed. It is now archived when the row loses it, as a deleted volume is, and billed once; the last started hour
   of one that was charged before is billed too. A read of Proxmox that fails no longer drops them from the row, and
   neither does a request that writes the server's row late. A refresh that ends after the server's delete no longer
-  brings its row back. Recording starts with the upgrade: earlier bills and already rated periods stay as they are.
+  brings its row back. Recording starts with the upgrade: issued bills and already rated periods stay as they are.
+- **An old snapshot is no longer charged a second time when its server gets a new row** (#1126, #1141,
+  `internal/cloud/server_addons.go`, `internal/cloud/billingresource/server.go`). After its VM got another hardware
+  UUID, for example, a server has a new row, and its snapshots were billed on it again from their original dates. They
+  are now billed there from when the new row was made; the time before stays on the old row's line. At most the
+  started hour of the change is on both.
 - **A server protection's bill line follows the time it runs, not the tag on the VM** (#1126, refs #1109,
   `internal/cloud/server_addons.go`, `internal/cloud/pve/protect.go`). A rollback, a restore or a changed tag no
   longer ends the line or moves its start. A protection seen again after its end, for example when its replication job
@@ -20,4 +25,6 @@
   the server's data and the bill line say `syncing`; before, it was billed only once it was active again. One whose
   replication job has never completed a sync, a job made again by hand included, is not billed. When a server gets a
   new row, for example after its VM got another hardware UUID, its protection is billed from then on and no longer a
-  second time from the date on the tag.
+  second time from the date on the tag. A server deleted earlier this month while its protection read `syncing` after
+  a completed sync owes the time from that protection's last charge to the delete, once. `docs/billing.md` lists the
+  known limits.

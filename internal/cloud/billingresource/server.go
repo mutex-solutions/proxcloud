@@ -160,6 +160,7 @@ func snapshotBRs(cr *cloud.CloudResource) []*billingapi.BillingResource {
 		if a.Kind != cloud.AddonSnapshots {
 			continue
 		}
+		from := a.BilledFrom(cr.CreatedAt)
 		out = append(out, &billingapi.BillingResource{
 			ResourceID:   fmt.Sprintf("server_snapshot-%s-%s-%d", cr.ID, a.Name, a.Started.Unix()),
 			ProjectID:    cr.ProjectID,
@@ -169,7 +170,7 @@ func snapshotBRs(cr *cloud.CloudResource) []*billingapi.BillingResource {
 				"size_gb":      numOf(a.Value["diskGb"]),
 			},
 			BillingResourceType: serverSnapshotType(),
-			CreatedAt:           &a.Started,
+			CreatedAt:           &from,
 		})
 	}
 	return out
