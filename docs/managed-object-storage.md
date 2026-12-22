@@ -292,7 +292,7 @@ this release still pins 1.0.7, and a later one moves it. Two of the nine bear on
   1.0.7): the staged parts of a multipart upload can take more space than the bucket's quota allows. Watch the free
   space of the tenants' store.
 
-Both ranges also cover the installer's own RustFS 1.0.4. The other seven are about the Swift API, remote storage tiers,
+Both ranges also cover the installer's own RustFS 1.0.4. The other seven are about the second object API next to S3, remote storage tiers,
 legal holds, policy variables, table credentials, the recovery of an interrupted delete and the Console; the product
 configures no storage tier and keeps the Console off, and the effect of the others here was not tested.
 
