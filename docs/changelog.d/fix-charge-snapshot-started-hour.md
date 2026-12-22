@@ -1,7 +1,7 @@
 ### Fixed
 
 - **A server snapshot or protection that ends between two hourly charges is billed for the hour it started in**
-  (#1109, `internal/cloud/server_addons.go`, `internal/cloud/repo.go`, `internal/cloud/inventory_repo.go`,
+  (#1126, refs #1109, `internal/cloud/server_addons.go`, `internal/cloud/repo.go`, `internal/cloud/inventory_repo.go`,
   `internal/cloud/billingresource/server.go`, `internal/cloud/billingresource/billingresource.go`,
   `internal/cloud/pve/{snapshot,protect,syncprovider}.go`, `internal/platform/project/cloud_writes_pve.go`). Both are
   part of the server's row, so removing one also removed what it still owed. It is now archived when the row loses it,
