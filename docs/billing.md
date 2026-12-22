@@ -317,10 +317,13 @@ Each cadence tick **accumulates** onto a per-resource `BillItem`:
   (its replication job removed and made again by hand) is a new line from then on, and so is one that a server's new
   row gets, or whose tag is more than an hour old when the row first gets it: the time before is not billed again. A
   new line costs what it costs for a server or a volume deleted and made again: with an `hour` rule the hour the job
-  is made again in can be on both lines, and with a `month` rule the new line is charged for the rest of the month on
-  top of what the ended line paid. The upgrade to this behaviour changes no running protection: one that is on its
-  server's row keeps its line and its start. A snapshot on a server's new row is billed from when that row was made,
-  on a line of its own: the time before is on the old row's line.
+  is made again in can be on both lines, and with a `month` rule the new line, if it is still there on a later day
+  (UTC), is charged for the rest of the month on top of what the ended line paid. The upgrade to this behaviour
+  changes no running protection: one that is on its server's row keeps its line and its start. A snapshot on a
+  server's new row is billed from when that row was made, on a line of its own: the time before is on the old row's
+  line. With an `hour` rule the hour of the change can be on both, and with a `month` rule the rest of the month is
+  charged again, as for the server itself (see the known limits below). For a server that the portal takes over with
+  its snapshots there is no old row: they are billed from that moment, and the time before is not billed.
   It ends when the portal sees it gone: right after a portal action, at the next full sync for a removal made in
   Proxmox. A read that fails or is incomplete ends nothing: the row keeps what it had until a read can tell. One that
   came and went without any read seeing it is not billed. Lifetimes that ended before the upgrade to this behaviour are
@@ -344,8 +347,10 @@ see in time:
   sync completes and that ends before the next full sync or refresh: its short life is lost.
 - A server deleted while a refresh is just seeing its protection's first completed sync is not billed for that
   protection: at most one started hour lost.
-- The first sync of a job made by hand completes within the seconds between a full sync's read and its repair, and the
-  protection ends before the next read: its short life is lost.
+- A job made by hand after a full sync has read the VM, whose first sync completes before that sync's repair step
+  seconds later: the VM gets its start tag and its HA resource although the server has no bill line yet. An operator
+  sees high availability on and no protection line until the next full sync or refresh. If the protection ends before
+  that, it is not billed: at most one started hour lost.
 - A row that the release before this one left with a completed sync and no start, and whose protection ends before the
   row's next write after the upgrade (15 minutes at most), is not billed: at most one started hour lost, once.
 - A row that the release before this one billed for a job that had never synced, because its HA resource was there,
@@ -355,14 +360,21 @@ see in time:
   node. The same if Proxmox still holds the old job's last sync, which a forced removal can leave for a moment.
 - A server that HA has moved, and whose HA resource is removed before its first sync from the new node, reads like a
   job made again: its line ends, the time until that sync is not billed, and a new line starts there. The same if
-  Proxmox has lost its record of the last sync and the HA resource is gone.
-- Every end and return that the portal sees is a new line, with no upper bound: a job removed and made again by hand
-  ten times in an hour is ten more started hours, and with a `month` rule the rest of the month again each time.
+  Proxmox has lost its record of the last sync and the HA resource is gone. With a `month` rule that new line is
+  charged for the rest of the month again.
+- Every end and return that the portal sees is a new line, with no upper bound: with an `hour` rule, a job removed and
+  made again by hand ten times in an hour is ten more started hours. With a `month` rule only a line that is still
+  there at a month pass of a later day (UTC) pays, for the rest of the month from its start: ten times within an hour
+  is paid once, and such a protection pays at most once a day.
 - A protection that no read could see for more than an hour after its start is billed from when it is seen: the time
   before is lost.
-- When a server gets a new row, the old one is archived and the new one made in two steps, and the hour of the change
-  can be on both lines: one started hour too much for each snapshot and for the protection. The time between the two
-  steps is not billed.
+- When a server gets a new row, for example because its VM got another hardware UUID, its snapshots and its protection
+  get new lines. With an `hour` rule the hour of the change can be on both lines: one started hour too much for each.
+  With a `month` rule the rest of the month is charged again on each new line, as for the server itself: with a rule
+  of 10 a month that is 9.96 too much for a change on the 1st, 5.01 on the 16th and 0.50 on the 30th. Only a site that
+  prices snapshots, protection or servers by the month is affected; the default prices have no `month` rule. The
+  customer cannot avoid it. The old row is archived and the new one made in two steps, and the time between them is
+  not billed.
 - While Proxmox cannot be read, the row keeps what it had and stays billed until a read can tell; after 30 minutes
   without a good read nothing on that provider is billed (*Metering staleness*).
 - Hours are counted from elapsed time. If the charge at a full hour did not run, something that lived from 05:50 to

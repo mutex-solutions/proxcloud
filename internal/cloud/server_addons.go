@@ -52,7 +52,7 @@ func (a ServerAddon) key() string {
 }
 
 // BilledFrom is where the add-on's line on a server row made at row starts. A server that gets a new row brings its old
-// snapshots, with their dates: the time before is on the old row's line.
+// snapshots, with their dates: the time before is on the old row's line, if there was one.
 func (a ServerAddon) BilledFrom(row *time.Time) time.Time {
 	if a.Kind == AddonSnapshots && row != nil && row.After(a.Started) {
 		return *row

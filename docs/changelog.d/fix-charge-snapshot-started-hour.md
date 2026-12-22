@@ -13,8 +13,10 @@
 - **An old snapshot is no longer charged a second time when its server gets a new row** (#1126, #1141,
   `internal/cloud/server_addons.go`, `internal/cloud/billingresource/server.go`). After its VM got another hardware
   UUID, for example, a server has a new row, and its snapshots were billed on it again from their original dates. They
-  are now billed there from when the new row was made; the time before stays on the old row's line. At most the
-  started hour of the change is on both.
+  are now billed there from when the new row was made; the time before stays on the old row's line. With an `hour`
+  rule at most the started hour of the change is on both lines. With a `month` rule, which the default prices do not
+  have, the rest of the month is still charged again on the new line, as for the server itself. A server that the
+  portal takes over with old snapshots is billed for them from that moment, no longer from their own dates.
 - **A server protection's bill line follows the time it runs, not the tag on the VM** (#1126, refs #1109,
   `internal/cloud/server_addons.go`, `internal/cloud/pve/protect.go`). A rollback, a restore or a changed tag no
   longer ends the line or moves its start. A protection seen again after its end, for example when its replication job
@@ -25,6 +27,6 @@
   the server's data and the bill line say `syncing`; before, it was billed only once it was active again. One whose
   replication job has never completed a sync, a job made again by hand included, is not billed. When a server gets a
   new row, for example after its VM got another hardware UUID, its protection is billed from then on and no longer a
-  second time from the date on the tag. A server deleted earlier this month while its protection read `syncing` after
-  a completed sync owes the time from that protection's last charge to the delete, once. `docs/billing.md` lists the
-  known limits.
+  second time from the date on the tag; a `month` rule charges the rest of the month again there too. A server deleted
+  earlier this month while its protection read `syncing` after a completed sync owes the time from that protection's
+  last charge to the delete, once. `docs/billing.md` lists the known limits.

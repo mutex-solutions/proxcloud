@@ -1371,8 +1371,9 @@ Actions on a server: `GET_PROTECTION`, `ENABLE_PROTECTION`, `DISABLE_PROTECTION`
   which can be a little later); a server's row that has none yet takes it from there if it is less than an hour old.
   The row keeps its start while the protection runs, whatever happens to the tag, and one seen again after its end
   starts anew ([billing.md](billing.md#accrual-onto-the-bill-savechargingtobill--updatebillitems)). The full sync puts
-  tag and HA on the VM only for a sync that its row already shows, so HA can come one pass later. Any live replication
-  job on a tenant VM counts, including one an operator made by hand.
+  tag and HA on the VM only for a sync that its row already shows, so HA can come one pass later. The one exception is
+  a job made by hand in the seconds after the pass has read the VM: HA is then on up to one pass before the bill line.
+  Any live replication job on a tenant VM counts, including one an operator made by hand.
 - **Operator migrate.** `POST /admin/service/{id}/server/{vmid}/migrate {target}`. Sends only the delta when a replica
   exists; PVE turns it into an HA request for a managed VM, and the route waits until the VM is on the target.
 - **After a failover**, the node the VM left keeps its cloud-init volume, because PVE regenerates that volume on start
