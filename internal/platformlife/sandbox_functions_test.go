@@ -58,12 +58,13 @@ func syncOldWithCurrentKubernetes(t *testing.T, old, cur Embedded) Embedded {
 	return own
 }
 
-// takeThirdParty gives b every allow-listed third-party chart (thirdPartyMoves) of cur that b has: a pair of the two
-// then moves none.
+// takeThirdParty gives b every allow-listed third-party chart (thirdPartyMoves) of cur that b has, with its values: a
+// pair of the two then moves none.
 func takeThirdParty(b, cur *BOM) {
 	for i := range b.Components {
 		if c := &b.Components[i]; thirdPartyMove(c) {
-			c.Chart = compBOM(cur, c.Cluster, c.Name).Chart
+			now := compBOM(cur, c.Cluster, c.Name)
+			c.Chart, c.Values = now.Chart, now.Values
 		}
 	}
 }

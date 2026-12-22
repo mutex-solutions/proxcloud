@@ -231,6 +231,28 @@ var thirdPartyReads = []thirdPartyRead{
 	// Datastore.Audit on it (ProxCloudCSI has it). The render differs in two images and the version labels; the
 	// sidecars and the StorageClass stay.
 	{ClusterWorkload, "proxmox-csi", "proxmox-csi-plugin", "0.5.15", "0.5.17", nil, nil},
+	// docs/src/release_notes/v1.30.md at v1.30.2. The render differs in the operator's image, the CRDs (new optional
+	// fields), one verb (delete on leases) and the version labels. The operator's new defaults meet no database: its
+	// PostgreSQL image is for a cluster without imageName (the database chart always sets one), its PgBouncer image for a
+	// Pooler (the chart renders none). Upstream drops support of PostgreSQL 14, which the database chart still offers: the
+	// operator's webhook does not refuse it.
+	{ClusterWorkload, "cnpg", "cloudnative-pg", "0.29.1", "0.29.2", nil, nil},
+	// CHANGELOG.md of the plugin at v0.16.0: zstd, s3AddressingStyle and SSE-C are new optional ObjectStore fields;
+	// restoreAdditionalCommandArgs, which the database chart sets, stays. The render differs in the two images, the CRD
+	// and the version labels.
+	{ClusterWorkload, barmanCloud, "plugin-barman-cloud", "0.8.1", "0.9.0", nil, nil},
+	// The releases 26.11.3-edge to 26.12.4-edge. The CRDs gain DataStore.spec.defragmentation, .migration and .exclusive
+	// and TenantControlPlane.status.conditions; no field goes, and the one new default (networkProfile {}) meets no
+	// object: the provider always writes the field.
+	{ClusterWorkload, "kamaji-crds", "kamaji-crds", "26.11.2-edge", "26.12.4-edge", nil, nil},
+	// The chart's notes (artifacthub.io/changes of 0.19.0) and CHANGELOG-3.6.md of etcd, 3.6.13 to 3.6.18: a patch step
+	// on the same storage version, no flag of the chart changed. The StatefulSet changes in its image and labels alone.
+	{ClusterWorkload, "kamaji-etcd", "kamaji-etcd", "0.18.1", "0.19.0", nil, nil},
+	// The control plane builder (internal/builders/controlplane/deployment.go) writes the same Deployment for a shared
+	// etcd DataStore, so no tenant API server rolls; the konnectivity agent gains --keepalive-time=60s, so the agents in
+	// every tenant cluster do. The Role is for the defragmentation CronJob.
+	{ClusterWorkload, "kamaji", "kamaji", "26.11.2-edge", "26.12.4-edge", nil, []string{"rbac.authorization.k8s.io/v1 Role kamaji-system/kamaji-manager-role",
+		"rbac.authorization.k8s.io/v1 RoleBinding kamaji-system/kamaji-manager-rolebinding"}},
 }
 
 type thirdPartyRead struct {
@@ -247,8 +269,9 @@ var thirdPartyUpstream = map[string]struct{ repo, digest string }{}
 
 // The check a release makes of every allow-listed third-party chart move, as TestUpgradeRollsNoMachine does of the
 // cluster chart: every row a BOM pair allows for a third-party chart on thirdPartyMoves is a move the release read
-// (thirdPartyReads), and each read move renders with the values a run gives the component's Application at the BOM's
-// Kubernetes version (the chart's values schema and kubeVersion pass) and stops and starts rendering exactly the
+// (thirdPartyReads), and each read move renders with the values a run gives the component's Application, the installed
+// chart with those of the BOM that pins it and the new one with this BOM's (thirdPartyDeltas is their difference), at the
+// BOM's Kubernetes version (the chart's values schema and kubeVersion pass) and stops and starts rendering exactly the
 // objects the release named, never a CRD among the stopped, and changes no field the API server holds immutable
 // (immutableFields): such a sync never succeeds. For cert-manager, also: every CRD stays at the one version v1, served
 // and stored.
@@ -284,27 +307,24 @@ func TestThirdPartyMoveRenders(t *testing.T) {
 		}
 		t.Skip("helm not installed")
 	}
-	apps, err := Applications(cur.For(Spec{}), renderInput())
-	if err != nil {
-		t.Fatal(err)
-	}
-	byName := map[string]map[string]any{}
-	for _, a := range apps {
-		byName[str(a, "metadata", "name")] = a
-	}
-	for _, m := range thirdPartyReads {
+	// The file with the values b's Application of the component gets.
+	valuesFile := func(b *BOM, m thirdPartyRead) string {
 		appName := m.component
 		if m.cluster == ClusterWorkload {
 			appName = ClusterName + "-" + m.component
 		}
-		a, found := byName[appName]
-		if !found {
-			t.Fatalf("release %s renders no Application %s for the read move %s/%s", cur.Release, appName, m.cluster, m.component)
+		apps, err := Applications(b.For(Spec{}), renderInput())
+		if err != nil {
+			t.Fatal(err)
 		}
-		if got := str(a, "spec", "source", "chart"); got != m.chart {
+		i := slices.IndexFunc(apps, func(a map[string]any) bool { return str(a, "metadata", "name") == appName })
+		if i < 0 {
+			t.Fatalf("release %s renders no Application %s for the read move %s/%s", b.Release, appName, m.cluster, m.component)
+		}
+		if got := str(apps[i], "spec", "source", "chart"); got != m.chart {
 			t.Fatalf("Application %s is chart %s, the read names %s", appName, got, m.chart)
 		}
-		values := dig(a, "spec", "source", "helm", "valuesObject")
+		values := dig(apps[i], "spec", "source", "helm", "valuesObject")
 		if values == nil {
 			values = map[string]any{}
 		}
@@ -312,9 +332,21 @@ func TestThirdPartyMoveRenders(t *testing.T) {
 		if err := os.WriteFile(v, yamlDoc(t, values), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		return v
+	}
+	for _, m := range thirdPartyReads {
+		installed := slices.IndexFunc(boms, func(b *BOM) bool {
+			return slices.ContainsFunc(b.Components, func(c Component) bool {
+				return c.Cluster == m.cluster && c.Name == m.component && c.Chart.Version == m.from
+			})
+		})
+		if installed < 0 {
+			t.Fatalf("no BOM pins %s/%s at %s", m.cluster, m.component, m.from)
+		}
+		v, vOld := valuesFile(cur, m), valuesFile(boms[installed], m)
 		from, to := thirdPartyArchive(t, boms, m.chart, m.from), thirdPartyArchive(t, boms, m.chart, m.to)
 		ns := compBOM(cur, m.cluster, m.component).Namespace
-		old, now := thirdPartyRender(t, helm, from, m.component, ns, m.from, v, cur.Kubernetes.Version, m.chart == "cert-manager"),
+		old, now := thirdPartyRender(t, helm, from, m.component, ns, m.from, vOld, cur.Kubernetes.Version, m.chart == "cert-manager"),
 			thirdPartyRender(t, helm, to, m.component, ns, m.to, v, cur.Kubernetes.Version, m.chart == "cert-manager")
 		var removed, added []string
 		for k := range old {

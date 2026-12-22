@@ -719,7 +719,7 @@ func TestPlatformRunOnAPreviousBOM(t *testing.T) {
 		for i := range b.Components {
 			for _, o := range old.Components {
 				if c := &b.Components[i]; c.Cluster == o.Cluster && c.Name == o.Name && strings.HasSuffix(o.Chart.Repo, "/charts-mirror") {
-					c.Chart = o.Chart
+					c.Chart, c.Values = o.Chart, o.Values
 				}
 			}
 		}

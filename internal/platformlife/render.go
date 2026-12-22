@@ -621,7 +621,12 @@ func componentPart(b *BOM, c Component, in RenderInput) (part, error) {
 		// The StatefulSet and the setup and teardown hook Jobs: kamaji-crds, which owns the namespace's metadata, syncs in
 		// the same wave and may create kamaji-system after them.
 		v := placementValues(group)
-		v["replicas"], v["datastore"], v["jobs"] = 1, map[string]any{"enabled": true, "name": defaultDatastore}, placementValues(group)
+		datastore := map[string]any{"enabled": true, "name": defaultDatastore}
+		if dig(c.Values, "datastore", "defragmentation") != nil {
+			// Kamaji's CronJob makes these pods, and the chart's jobs values do not place them.
+			datastore["defragmentation"] = placementValues(group)
+		}
+		v["replicas"], v["datastore"], v["jobs"] = 1, datastore, placementValues(group)
 		return part{values: v, pin: group}, nil
 	case "workload/kamaji":
 		v := placementValues(group)

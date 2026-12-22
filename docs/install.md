@@ -99,6 +99,20 @@ pods wait, and DNS through Cilium's proxy fails on that node. Mounted volumes st
 mounted. [managed-services.md](managed-services.md#a-cilium-move) has what upstream
 changed and the pre-flight check to make first. **No drill covers this path.**
 
+**Kamaji 26.12.4-edge, etcd v3.6.18 and plugin-barman-cloud v0.16.0** (`kamaji_image`, `kamaji_etcd_chart`,
+`kamaji_etcd_image_tag`, `barman_plugin`) are on the services cluster only and move at the next `make install` too.
+etcd is one server there: while it restarts, the API of every tenant cluster fails, and some tenant API servers
+answer again only minutes later. A new plugin restarts every PostgreSQL and FerretDB database with backups.
+Stage 50 gives both Kamaji charts the values of the platform BOM: more CPU and memory for the
+controller, no reports to the vendor, and a defragmentation of etcd on Sundays
+([managed-services.md](managed-services.md#a-kamaji-and-etcd-move)). **No drill covers this path.**
+
+**CloudNativePG 0.29.2** (`cnpg_chart`) is on both clusters. `make upgrade` moves it on the management cluster, where
+the new operator restarts the portal's own database; the next `make install` moves it on the services cluster,
+where it restarts every PostgreSQL and FerretDB database of the tenants
+([managed-services.md](managed-services.md#a-database-operator-move)). Run each in a quiet hour.
+**No drill covers this path.**
+
 ## Options
 
 [`installer/playbooks/group_vars/all/defaults.yml`](../installer/playbooks/group_vars/all/defaults.yml) documents every option; [`versions.yml`](../installer/playbooks/group_vars/all/versions.yml) pins every version. Override them under `proxcloud:` in the site's `group_vars`; the two are deep-merged. The ones most sites touch:

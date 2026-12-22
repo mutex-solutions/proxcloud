@@ -128,15 +128,17 @@ func thirdPartyRefused(c PlanChange) bool {
 }
 
 // The answer for each previous BOM by name, while this build's BOM names Kubernetes 1.36.8, k3s v1.36.8+k3s1, the
-// 1.36.8 node image and kube-vip v1.3.2 (the pins of the 0.16.0 BOM) and moves four third-party rows: cert-manager
-// v1.21.3 -> v1.21.4 on both clusters, cilium 1.18.16 -> 1.19.12 and proxmox-csi 0.5.15 -> 0.5.17. Only a BOM with this
-// build's Kubernetes pins may make that move: 0.16.0-rc.1, 0.16.0 and 0.16.1. Their plan is the release,
-// the four rows as class chart and workload/mariadb-operator, which this BOM adds (class added from every kept BOM,
-// rendered only with mariadb in spec.databases.engines; the pair gate holds back moves, not additions). Every other kept
-// BOM is on Kubernetes 1.36.6 or 1.35.10 and is refused on exactly those four rows: the pair gate's sentence names what
-// else the pair changes and the pins the other upgrade must reach first, which are those of 0.16.0. The 12 that pin
-// cert-manager v1.20.2 (0.8.0 to 0.10.1 and their candidates) are told on the two cert-manager rows that the release did
-// not check a move from v1.20.2, and get the gate's sentence on the other two.
+// 1.36.8 node image and kube-vip v1.3.2 (the pins of the 0.16.0 BOM) and moves nine third-party rows: cert-manager
+// v1.21.3 -> v1.21.4 on both clusters, cilium 1.18.16 -> 1.19.12, proxmox-csi 0.5.15 -> 0.5.17, cnpg 0.29.1 -> 0.29.2,
+// barman-cloud 0.8.1 -> 0.9.0, kamaji-crds and kamaji 26.11.2-edge -> 26.12.4-edge and kamaji-etcd 0.18.1 -> 0.19.0. Only
+// a BOM with this build's Kubernetes pins may make that move: 0.16.0-rc.1, 0.16.0 and 0.16.1. Their plan is
+// the release, the nine rows as class chart and workload/mariadb-operator, which this BOM adds (class added from every
+// kept BOM, rendered only with mariadb in spec.databases.engines; the pair gate holds back moves, not additions). Every
+// other kept BOM is on Kubernetes 1.36.6 or 1.35.10 and is refused on exactly those rows but barman-cloud, which it does
+// not have (class added): the pair gate's sentence names what else the pair changes and the pins the other upgrade must
+// reach first, which are those of 0.16.0. The 12 that pin cert-manager v1.20.2 (0.8.0 to 0.10.1 and their candidates)
+// are told on the two cert-manager rows that the release did not check a move from v1.20.2, and get the gate's sentence
+// on the others.
 //
 // The other rows of a refused plan are the ones the pair has all the same, and rows names them per release: the release
 // line, the two rows of the machines roll (kubernetes.version and kubernetes.nodeImage) and the five rows of the seed's
@@ -144,8 +146,7 @@ func thirdPartyRefused(c PlanChange) bool {
 // differ per BOM: the tenant chart to 0.1.21 record only from every BOM below 0.14.1; seed/pc-platform, the platform's
 // own cluster chart to 0.1.19 as class chart, up to 0.11.1; workload/sandbox, the sandbox chart to 0.2.6, class added
 // from a BOM without it and class chart from 0.12.0-rc.1 on (TestSandboxChartMovePlansByPlacement); and the three rows of
-// the platform chart, to 0.1.4, up to 0.14.0. A newly kept BOM needs its line. When a pin release moves another
-// allow-listed third-party chart (cnpg, barman-cloud, kamaji-crds, kamaji or kamaji-etcd), its rows join thirdParty.
+// the platform chart, to 0.1.4, up to 0.14.0. A newly kept BOM needs its line.
 func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	cur := embedded(t)
 	prev, err := Previous()
@@ -160,9 +161,11 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	gateway, engine := "workload/services-gateway", "workload/mariadb-operator"
 	platform := "/tenantCharts.kubernetes"
 	own := []string{"seed/capi", "workload/capi-tenant", "workload/platform"}
-	thirdParty := []string{"seed/cert-manager", "workload/cilium", "workload/cert-manager", "workload/proxmox-csi"}
-	// The platform cluster's rows of wave 0 and 1, in the BOM's order.
-	early := []string{"workload/cilium", "workload/cert-manager", barman, "workload/proxmox-csi"}
+	// The platform cluster's rows of wave 0 and 1, in the BOM's order, and Kamaji's of wave 2 before the stores'.
+	early := []string{"workload/cilium", "workload/cert-manager", "workload/cnpg", barman, "workload/proxmox-csi"}
+	kamaji := []string{"workload/kamaji-crds", "workload/kamaji-etcd"}
+	thirdParty := slices.Concat([]string{"seed/cert-manager"}, early, kamaji, []string{"workload/kamaji"})
+	stores = slices.Concat(kamaji, stores, []string{"workload/kamaji"})
 	rows := map[string][]string{}
 	// From 0.10.2-rc.1 the platform's own cluster chart 0.1.19 moves too (seed/pc-platform); 0.10.1 is refused below.
 	for _, release := range []string{
@@ -246,15 +249,19 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 				t.Errorf("%s: %s is class %s and moves %s to %s, want record only from %s to 0.1.21", b.Release, row, c.Class, c.From, c.To, from)
 			}
 		}
-		if !slices.Equal(moved, thirdParty) {
-			t.Errorf("%s to %s moves the third-party rows %q, want %q", b.Release, cur.Release, moved, thirdParty)
+		moves := thirdParty
+		if b.Kubernetes != cur.Kubernetes { // the BOMs before 0.16.0 have no plugin: added, not moved
+			moves = slices.DeleteFunc(slices.Clone(thirdParty), func(r string) bool { return r == barman })
+		}
+		if !slices.Equal(moved, moves) {
+			t.Errorf("%s to %s moves the third-party rows %q, want %q", b.Release, cur.Release, moved, moves)
 		}
 		if b.Kubernetes == cur.Kubernetes {
 			if len(refused) != 0 {
 				t.Errorf("%s to %s is refused on %q, and has this BOM's Kubernetes pins", b.Release, cur.Release, refused)
 			}
-		} else if !slices.Equal(refused, thirdParty) {
-			t.Errorf("%s to %s is refused on %q, want exactly %q", b.Release, cur.Release, refused, thirdParty)
+		} else if !slices.Equal(refused, moves) {
+			t.Errorf("%s to %s is refused on %q, want exactly %q", b.Release, cur.Release, refused, moves)
 		}
 		if want, ok := rows[b.Release]; ok {
 			seen++
@@ -794,7 +801,8 @@ func TestThirdPartyMovesPlan(t *testing.T) {
 		"cnpg":        {"RESTARTS EVERY PostgreSQL and FerretDB database", inPlace, "applications must reconnect"},
 		barmanCloud:   {"RESTARTS EVERY PostgreSQL and FerretDB database with backups turned on", inPlace, "applications must reconnect", "A database without backups does not restart", "once or twice"},
 		"kamaji-crds": {"before the kamaji controller", "nothing restarts for this row", "never prunes"},
-		"kamaji":      {"The Kamaji controller restarts", "after its CRDs (kamaji-crds) are in", "keep serving"},
+		"kamaji":      {"The Kamaji controller restarts", "after its CRDs (kamaji-crds) are in", "keep serving", "none restarts", "konnectivity"},
+		"kamaji-etcd": {"the API server of EVERY tenant cluster fails", "pods that run there keep running", "keeps its volume, its certificates and etcd's users", "Tell the tenants"},
 	} {
 		for _, w := range want {
 			if got := rows["workload/"+name].Impact; !strings.Contains(got, w) {

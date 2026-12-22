@@ -499,9 +499,25 @@ type thirdPartyDelta struct {
 // upgradeCompatibility names the minor the cluster was installed with), and the release that moves it then writes that
 // value into the target BOM entry. The value stays in the installed entry after the move, and the next hop's row may
 // replace it. A move the table has no row for changes no values: any other values change, and a delta row for another
-// pair of versions, is refused as before. No move of this release needs one: Cilium 1.18.16 to 1.19.12 renders the same bytes with
+// pair of versions, is refused as before. Cilium 1.18.16 to 1.19.12 needs none: it renders the same bytes with
 // upgradeCompatibility "1.18" and without it (the chart's newest default that reads it is of 1.18).
-var thirdPartyDeltas = []thirdPartyDelta{}
+//   - kamaji: resources, because the chart's default limits (200m CPU, 100Mi) restart the controller in a loop once a
+//     tenant cluster exists (#1094), and telemetry off (the chart reports to its vendor unless told not to).
+//   - kamaji-etcd: the etcd server's image, newer than the chart's (etcd's RBAC separates the tenants), and the
+//     defragmentation the new chart and the new Kamaji can schedule. etcd 3.6.18 is also the first 3.6 that makes the
+//     rename at the end of a defragmentation durable, so the schedule comes with the image and not before it.
+var thirdPartyDeltas = []thirdPartyDelta{
+	{thirdPartyChart{ClusterWorkload, "kamaji", "kamaji"}, "26.11.2-edge", "26.12.4-edge", map[string]any{
+		"resources": map[string]any{"limits": map[string]any{"cpu": "1", "memory": "512Mi"}, "requests": map[string]any{"cpu": "100m", "memory": "128Mi"}},
+		"telemetry": map[string]any{"disabled": true},
+	}},
+	{thirdPartyChart{ClusterWorkload, "kamaji-etcd", "kamaji-etcd"}, "0.18.1", "0.19.0", map[string]any{
+		"image": map[string]any{"repository": "quay.io/coreos/etcd", "tag": "v3.6.18@sha256:e7cdad1d740f7bc56a7a7e74fcb25a69da77cf73794d9c196023c9d848fc084f"},
+		"datastore": map[string]any{"defragmentation": map[string]any{"schedule": "0 3 * * 0", "timeZone": "Etc/UTC",
+			"rule":  "dbSizeFree > 200*1024*1024 && dbSize + dbSizeInUse < dbQuota*0.9",
+			"image": "ghcr.io/ahrtr/etcd-defrag:v0.48.0@sha256:7b579eff06a7e2feeb16360f67a7540dfa1b8365456df417b80df94b3f9b44b5"}},
+	}},
+}
 
 // thirdPartyDeltaFor is the values delta sanctioned for the move of chart from version from to version to: nil when
 // the pair has none. A row never matches the same version twice: a values-only change is no move.
@@ -584,11 +600,18 @@ const cnpgPrimaryRestart = "A database with one instance does not answer until i
 //   - cloudnative-pg: docs/src/installation_upgrade.md ("Upgrades") and rolling_update.md of v1.30: an operator update rolls
 //     every cluster at once, unless ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES is on, which the product does not set. The
 //     prose mentions a switchover, but the database chart sets no primaryUpdateMethod, so the default "restart" holds:
-//     updatePrimaryPod (internal/controller/cluster_upgrade.go, v1.30.2) deletes the primary's pod and handleSwitchover
+//     updatePrimaryPod (internal/controller/cluster_upgrade.go, the same in v1.30.1 and v1.30.2) deletes the primary's pod and handleSwitchover
 //     elects no other primary until every instance is Ready. The plugin's sidecar takes the same path.
 //   - plugin-barman-cloud: the plugin's Deployment is Recreate (web/docs/installation.mdx). The operator compares each
 //     pod with what the plugin would inject now (checkPodSpecIsOutdated), and the sidecar's image is the plugin's version.
-//   - kamaji: a changed control plane Deployment is rolled out blue/green (docs/content/guides/upgrade.md).
+//   - kamaji: a changed control plane Deployment is rolled out blue/green (docs/content/guides/upgrade.md). 26.12.4-edge
+//     builds the one of 26.11.2-edge for a shared etcd (internal/builders/controlplane/deployment.go) and adds
+//     --keepalive-time to the konnectivity agent (internal/resources/konnectivity/agent.go), a DaemonSet in the tenant's
+//     cluster.
+//   - kamaji-etcd: one member (render.go), so a restart is a gap; the tenant API server's probes are Kamaji's
+//     defaultProbe (/livez every 10 seconds, three failures). etcd 3.6.12 to 3.6.18 on one data directory, with the
+//     chart's flags and etcd's users on, was run with the two released binaries on a workstation: data, revision, users
+//     and roles stay.
 //   - cilium and proxmox-csi-plugin: thirdPartyReads (upgrade_chart_test.go) names what was read.
 var thirdPartyRestarts = map[string]string{
 	"cilium": "The Cilium agent and its Envoy proxy are each replaced on up to two nodes at a time, and the one operator pod once. While a node's agent is down, " +
@@ -611,10 +634,18 @@ var thirdPartyRestarts = map[string]string{
 	"kamaji-crds": "The Kamaji CRDs (DataStore, KubeconfigGenerator, TenantControlPlane) are updated in place, before the kamaji controller of the same " +
 		"version starts in a later wave; until then the installed controller runs with the new CRDs. The chart has no pod, so nothing restarts for this " +
 		"row. ArgoCD never prunes this component: a CRD the new chart no longer renders stays, with every object of its kind.",
-	"kamaji": "The Kamaji controller restarts at the new version, after its CRDs (kamaji-crds) are in. The new pod starts before the old one stops. While the " +
-		"new one takes over, tenant clusters are not created, changed, scaled or deleted for a short time. The API servers of existing ones are Deployments of their own and " +
-		"keep serving. The new controller then reads every tenant control plane, and one that it renders differently gets new pods, which are Ready before the old ones " +
-		"stop. Whether this version does that is in the notes of this release (docs/managed-services.md, \"Third-party chart moves\").",
+	"kamaji-etcd": "etcd restarts, and meanwhile the API server of EVERY tenant cluster fails: one etcd server holds the state of all of them. The old pod " +
+		"stops first and the node then pulls the new image, so the pull is part of the gap. In that time kubectl and every controller in the tenant clusters fail, and " +
+		"no tenant cluster is created, changed, scaled or deleted; pods that run there keep running. A tenant API server that does not reach etcd for about half " +
+		"a minute is restarted, with a growing back-off, so some answer again only minutes after etcd does: the run waits for them before the next wave. " +
+		"The data stays: the StatefulSet is updated in place and keeps its volume, its certificates and etcd's users, and etcd 3.6.18 opens what 3.6.12 wrote. " +
+		"The move also schedules a defragmentation, Sundays at 03:00 UTC: it does nothing unless at least 200 MiB can be won back, and while it does, the " +
+		"tenant API servers wait, for seconds on a small database. Not tried on a lab. Tell the tenants before you start.",
+	"kamaji": "The Kamaji controller restarts at the new version, after its CRDs (kamaji-crds) are in, with more CPU and memory than the chart gives " +
+		"it and with its reports to the vendor turned off. The new pod starts before the old one stops. While the new one takes over, tenant clusters are not created, changed, scaled or deleted for a short time. The API servers of existing ones are Deployments of their own and " +
+		"keep serving. The new controller then reads every tenant control plane. It renders the API servers as before, so none restarts. It gives the konnectivity " +
+		"agent a new flag, so in every tenant cluster the agent's pods are replaced, one node at a time: kubectl logs and exec, and calls of the API server to a " +
+		"webhook in the cluster, can fail for a moment. Not tried on a lab.",
 }
 
 // thirdPartyImpact is the impact of an allow-listed third-party chart row. cert-manager's is what its release measured
