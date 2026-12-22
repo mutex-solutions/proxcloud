@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test"
+import type {} from "../src/mocks/backup-fixture.d.ts"
 
 // The customer console defects of the production acceptance on v0.8.0 that the console decides (D9 to D15 and two
 // of its UX findings). Runs on the mock app: src/mocks answers as a Proxmox site whose images show their display on
@@ -37,11 +38,12 @@ test("D12: a backup asks before it starts", async ({ page }) => {
 
 test("an ineligible backup store still offers restore and delete for existing archives", async ({ page }) => {
   await page.addInitScript(() => {
-    ;(globalThis as { __mockIneligibleBackupStore?: boolean }).__mockIneligibleBackupStore = true
+    globalThis.__mockIneligibleBackupStore = true
   })
   await page.goto(`${P}/servers/res-server-001`)
   await page.getByRole("tab", { name: "Backups" }).click()
   await expect(page.getByRole("button", { name: "Create backup" })).toBeDisabled()
+  await expect(page.getByText(/ask your operator to check the backup storage/i)).toBeVisible()
   const archive = page.getByRole("row").filter({ hasText: "1 GiB" })
   const dialog = page.getByRole("dialog")
   await archive.getByRole("button", { name: "Restore" }).click()

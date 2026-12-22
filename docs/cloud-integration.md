@@ -663,9 +663,9 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
 - **Backup id**: `CREATE_BACKUP` answers `{id}`, the new archive's volid, from v0.8.2. vzdump reports none, so it is
   the newest archive of this server and project on the store after the task; before, the id was empty.
 - **Backups** (`LIST_BACKUPS`, `CREATE_BACKUP`, `RESTORE_BACKUP {id}`, `DELETE_BACKUP {id}`): the console offers
-  creation only when `config.backupStorage` names a store last detected as shared and accepting `backup` content
-  (NFS, CephFS or PBS). Existing archives on a configured store stay listed with restore and delete actions even
-  when creation is unavailable. With no store, `LIST_BACKUPS` answers an empty list and the other three actions
+  creation only when `config.backupStorage` names a store last detected as shared, accepting `backup` content
+  (NFS, CephFS or PBS), and active on at least one node. Existing archives on a configured store stay listed with
+  restore and delete actions even when creation is unavailable. With no store, `LIST_BACKUPS` answers an empty list and the other three actions
   answer `409`. Creation runs vzdump in snapshot mode, zstd, with the store's retention left out so it
   cannot remove a tenant's archive. `notes-template` stamps each archive with the project, and every action lists the
   store and goes on only with an archive carrying this project's stamp, so a volid from elsewhere is 404. At most 7

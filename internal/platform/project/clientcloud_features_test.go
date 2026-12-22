@@ -10,13 +10,15 @@ import (
 
 func TestCloudFeaturesServerBackupCreate(t *testing.T) {
 	features := func(store string) []string {
+		active := map[string]any{"node-a": map[string]any{"active": true}}
 		return cloudFeatures(&externalservice.ExternalService{Config: map[string]any{
 			"provider":      "proxmox",
 			"backupStorage": store,
 			"capabilities": map[string]any{"storages": map[string]any{
-				"local":       map[string]any{"shared": false, "content": []string{"backup"}},
-				"nas-images":  map[string]any{"shared": true, "content": []string{"images"}},
-				"nas-backups": map[string]any{"shared": true, "content": []string{"backup"}},
+				"local":        map[string]any{"shared": false, "content": []string{"backup"}, "nodes": active},
+				"nas-images":   map[string]any{"shared": true, "content": []string{"images"}, "nodes": active},
+				"nas-inactive": map[string]any{"shared": true, "content": []string{"backup"}, "nodes": map[string]any{"node-a": map[string]any{"active": false}}},
+				"nas-backups":  map[string]any{"shared": true, "content": []string{"backup"}, "nodes": active},
 			}},
 		}})
 	}
@@ -28,6 +30,7 @@ func TestCloudFeaturesServerBackupCreate(t *testing.T) {
 		{name: "unknown store", store: "missing"},
 		{name: "non-shared store", store: "local"},
 		{name: "shared store without backup content", store: "nas-images"},
+		{name: "shared backup store active on no node", store: "nas-inactive"},
 		{name: "shared store with backup content", store: "nas-backups", canCreate: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

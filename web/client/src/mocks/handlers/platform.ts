@@ -207,7 +207,7 @@ on("GET /init/:pid", ({ params }) => ({
       "svc-proxmox-1": params.pid === "prj-staging"
         ? ["serverSnapshots", "volumeRetype", "serverPassword"]
         : ["serverSnapshots", "volumeRetype", "volumeSnapshots", "subnets", "serverBackups", "serverRebuild", "serverPassword", "publicIp",
-          ...((globalThis as { __mockIneligibleBackupStore?: boolean }).__mockIneligibleBackupStore ? [] : ["serverBackupCreate"])],
+          ...(globalThis.__mockIneligibleBackupStore ? [] : ["serverBackupCreate"])],
     },
     menu: {
       ...uiMenu.menu,

@@ -63,9 +63,17 @@ func (s StorageCapability) HasContent(ct string) bool {
 	return false
 }
 
-// SupportsServerBackups reports whether the store can hold archives that follow a server across nodes.
+// SupportsServerBackups reports whether the store accepts backups, is shared and is active on at least one node.
 func (s StorageCapability) SupportsServerBackups() bool {
-	return s.Shared && s.HasContent("backup")
+	if !s.Shared || !s.HasContent("backup") {
+		return false
+	}
+	for _, node := range s.Nodes {
+		if node.Active {
+			return true
+		}
+	}
+	return false
 }
 
 // inherentlyShared are the plugin types PVE treats as shared whatever storage.cfg says

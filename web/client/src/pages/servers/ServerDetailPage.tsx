@@ -1395,6 +1395,7 @@ function PublicIpCard({
 // ── Backups tab: archives on the provider's backup store. They survive a disk or node failure, and go when the
 // server goes. A restore replaces the disks; the API refuses (409 with the reason) what it would lose beyond that. ──
 type ServerBackup = { id: string; createdAt?: number; sizeBytes?: number }
+const backupUnavailable = "Ask your operator to check the backup storage. You can still restore or delete existing backups."
 
 function BackupsTab({ pid, resourceId, scope, canCreate }: { pid: string; resourceId: string; scope?: CloudScope; canCreate: boolean }) {
   const qc = useQueryClient()
@@ -1431,7 +1432,7 @@ function BackupsTab({ pid, resourceId, scope, canCreate }: { pid: string; resour
         <p className="text-sm text-muted-foreground">
           {canCreate
             ? "A backup can take minutes. It is deleted with the server; to keep a server's state longer, create an image."
-            : "New backups are unavailable with this provider's current backup storage."}
+            : backupUnavailable}
         </p>
       </div>
       {backups.isLoading ? (
@@ -1487,7 +1488,9 @@ function BackupsTab({ pid, resourceId, scope, canCreate }: { pid: string; resour
             </DialogTitle>
             <DialogDescription>
               {pending?.action === "CREATE_BACKUP"
-                ? "Back up this server now? The server keeps running. A backup can take minutes, and the server takes no other action until it is done."
+                ? (canCreate
+                  ? "Back up this server now? The server keeps running. A backup can take minutes, and the server takes no other action until it is done."
+                  : backupUnavailable)
                 : pending?.action === "RESTORE_BACKUP"
                   ? "The server stops, and its disks and settings are replaced with this backup. Everything written since is lost, and so are its snapshots. A running server restarts."
                   : "Delete this backup? This cannot be undone."}
