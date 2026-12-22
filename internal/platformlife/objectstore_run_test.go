@@ -670,7 +670,11 @@ func TestStoreRunStages(t *testing.T) {
 		return nil
 	}
 	// The store is enabled on a platform that already runs: Kamaji's etcd and a managed database have their volumes.
-	storeVolumeLists(p, storeTestVolume("etcd", "kamaji-system"), storeTestVolume("tenant", "pc-db-tenant"))
+	// A deleted database left a released volume, and somebody made a volume of another class by hand.
+	released, other := storeTestVolume("gone", "pc-db-gone"), storeTestVolume("other", "")
+	released["status"] = map[string]any{"phase": "Released"}
+	other["spec"].(map[string]any)["storageClassName"] = "manual"
+	storeVolumeLists(p, storeTestVolume("etcd", "kamaji-system"), storeTestVolume("tenant", "pc-db-tenant"), released, other)
 	end := ""
 	for range 30 {
 		end = p.once()

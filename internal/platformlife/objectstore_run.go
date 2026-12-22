@@ -581,10 +581,11 @@ func (x *acq) storeClaimsStep(ctx context.Context, wl *kamajik8s.Client) error {
 		return permanent(CodeComponentUnhealthy, "The workload's std StorageClass does not match the boot storage %s (ext4, WaitForFirstConsumer, Delete, expansion): object storage needs it before the claims.", x.in.Spec.Storage.Boot)
 	}
 	// The volumes are the whole cluster's: Kamaji's etcd and every managed database have one on a platform that runs.
-	// Only a volume of a store namespace, or one without an owner that a fresh claim could bind, is in the way.
+	// Only a volume of a store namespace (bound or released), or one of the class std without an owner that a fresh
+	// claim could bind, is in the way.
 	if len(inv.Claims) > 0 || slices.ContainsFunc(inv.PVs, func(pv map[string]any) bool {
 		ns := str(pv, "spec", "claimRef", "namespace")
-		return ns == "" || ns == route.Tenant || ns == route.Internal
+		return ns == route.Tenant || ns == route.Internal || (ns == "" && str(pv, "spec", "storageClassName") == "std")
 	}) {
 		return permanent(CodeObjectStorePreserved, "%s The workload already holds claims or volumes under the store namespaces without a claim journal.", ErrObjectStorePreserved.Error())
 	}
