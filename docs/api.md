@@ -47,16 +47,34 @@ envelope (`pkg/httpx/response.go`):
 - A few endpoints return a bare object/list with no envelope (e.g.
   `account/details`, some affiliate reads) via `Raw`.
 
-### Project cost overview: outstanding amount
+### Project cost overview
 
-`GET /api/v1/project/{id}/cost-info` returns the billing profile's
-`data.dueAmount` as a number when known: the unpaid amount before tax on open
-and issued bills. An authorized caller receives `0` when nothing is outstanding
-or the project has no paying billing profile. The field is omitted if the caller
-lacks `billing_profile:read`, the organization lookup for the paying profile
-fails, or the outstanding amount cannot be read. The rest of the cost
-overview still returns; an omitted field does not mean zero. The MCP
-`get_project_cost` tool passes through the same response.
+`GET /api/v1/project/{id}/cost-info` returns the costs of the project and the
+funds of the billing profile that pays for it. The MCP `get_project_cost` tool
+passes through the same response.
+
+**A field that is left out is unknown, not zero.** An amount that was read and is
+zero is `0`; so is every amount of a project with no paying billing profile.
+
+| Fields of `data` | Left out when |
+|---|---|
+| `balance`, `accountCredit`, `promotionalCredits`, `dueAmount` | the caller lacks `billing_profile:read`, the organization lookup for the paying profile fails, or that amount cannot be read (`balance` needs the credits and the bills) |
+| `currentMonthCosts`, `lastMonthCosts`, `forecastedMonthEndCosts`, `proratedMonthEndCosts`, `forecastApproximate`, `forecastApproximateReasons`, `forecastUnratedTypes`, and the breakdowns `projects` and `billingProfileCostInfo` | as above, or the bills cannot be read |
+| `payableAmount` | as above, or the profile or the tax rates cannot be read, or something is payable and there is no exchange rate from `currency` to `payableCurrency` |
+| `payableCurrency` | as above, or the profile cannot be read; it is sent when only the exchange rate or the tax rates are missing |
+| `currency` | the installation has no base currency, or it cannot be read; it needs no permission |
+
+Two amounts say what is owed:
+
+- `payableAmount` is what is left to pay **with tax** on issued (`SENT`) bills,
+  in `payableCurrency`, the currency of the billing profile. It is the sum of the
+  `unpaidGrossAmount` of those bills and what a card is charged for them. A bill
+  paid past its total takes nothing off the others.
+- `dueAmount` is the unpaid **net**, before tax, of issued and open bills. It is
+  the figure that `balance` (credits minus due) uses.
+
+`dueAmount` and every other amount except `payableAmount` are in `currency`, the
+base currency.
 
 ### Creating a resource once: `Idempotency-Key`
 
@@ -1477,7 +1495,7 @@ are several, `errors.details.problems`.
   ([managed-object-storage.md](managed-object-storage.md#network-and-dns)).
   `tlsSecretRef` is optional: empty uses the fixed gateway Secret name `s3-gateway-tls`; when set it must be a
   separate Secret name (never a store's `-root` Secret). `tls` picks the gateway's certificate source (the only field
-  of an enabled store block a save may change; any other diff is still `409 object_store_preserved`):
+  a save may change once a run built the stores; any other diff is then `409 object_store_preserved`):
   - `{"mode": "internal"}` (default; absent or empty `mode` means internal): the chart mints a self-signed CA and a
     serving certificate for `s3.<site>`; `acmeEmail` must be absent.
   - `{"mode": "upload"}`: the operator's stored certificate for use `s3-gateway` (`PUT …/certificates/s3-gateway`),
@@ -1491,10 +1509,15 @@ are several, `errors.details.problems`.
     outside `acme-dns-cloudflare` are refused. No other DNS provider exists yet: a future one adds an
     `acme-dns-<provider>` mode and one chart branch. `gatewayIP` must not be the
   address of `access.argocd` or `sandbox.proxyAddress` (`400 invalid_installation`, whichever of them the save changes),
-  nor, when it is new, one a run last gave to either. Leaving the block out of a PUT or sending `null`
-  keeps the stored block, even on a draft. A disabled block keeps the stored settings while disabled; if
-  none exist only `enabled: false` is saved. An absent block can be enabled; enabling a stored disabled block or
-  changing an enabled pair is refused with `409 object_store_preserved`. A TLS reference is a Secret name, not its contents. Never send keys here.
+  nor, when it is new, one a run last gave to either. While no run built a store, the
+  saved block is free: leaving it out of a PUT or sending `null` takes it back, `{"enabled": false}` switches it off
+  without `deleteData`, and it can be changed and enabled again. Once anything shows that a run built one, or may have,
+  the answer of `GET /installations/{id}` lists it in `objectStoreHeldBy` (strings; absent otherwise): the claim journal,
+  a store component or volume in the status, `status.storeBootstrapDone`, `status.objectStore`, the object storage
+  provider, or the root credentials a run seals in stage `workload-platform`. From then on a PUT without the block,
+  one that enables or disables it and any diff but `tls` is refused with `409 object_store_preserved`, whose message
+  names what holds the block; it is never a `200` that keeps the block. Send the block as you read it. A disabled block
+  keeps the stored settings while disabled; if none exist only `enabled: false` is saved. A TLS reference is a Secret name, not its contents. Never send keys here.
   If the pair is not enabled and either store has a recorded component or volume or the claim journal is present, or
   the journal of an enabled pair is incomplete, preflight fails, the plan is blocked and an apply returns
   `409 object_store_preserved` before enqueue. A Remove returns it whenever anything is recorded of a store (the claim
@@ -1511,7 +1534,8 @@ are several, `errors.details.problems`.
   build that supports the full lifecycle; do not clear the stored settings or volume inventory to retry.
 - `GET|PUT /installations/{id}`: the PUT replaces `name` and `spec`, names
   the `rev` it read (`409 rev_conflict` otherwise), and may carry `deleteData: "delete the data"`
-  (`400 invalid_delete_data` for any other value) to turn an enabled store block off. It is refused during a run
+  (`400 invalid_delete_data` for any other value) to turn the block of a built store off. A PUT without
+  `spec.objectStore` takes a block no run built back, and is `409 object_store_preserved` for any other. It is refused during a run
   (`409 run_active`) and for a fixed field (`409 fixed_fields`): `serviceId`
   always; once a run succeeded also `provisionedBy` (but a stored `installer`
   may become `portal`), `layout`, `name`,
@@ -1584,7 +1608,11 @@ are several, `errors.details.problems`.
   `pve-api-rule`, `seed-backup`, `argocd-access`, `images`, and while `spec.objectStore` is enabled with the platform
   cluster readable: `object-store-copy` (always a `warn`: no copy outside the host), `object-store-address` (`fail`
   when a LoadBalancer Service other than the store gateway's own has `gatewayIP` or asks for it, `warn` when the
-  Services cannot be read or the next apply takes the address away there), `object-store-ready` (both RustFS
+  Services cannot be read or the next apply takes the address away there), `object-store-claims` (until a run sent the
+  stores' claims, so absent once `status.storeClaims` exists: `fail` with the names when a claim or volume is in a store
+  namespace, a volume was released by one, or a `std` volume has no owner, by the rule the apply refuses by, and when
+  the `std` StorageClass does not match the boot storage. Volumes that cannot be read, also because the platform cluster
+  could not be opened, are `fail` on an installed platform, and `warn` before the first install finished), `object-store-ready` (both RustFS
   stores have a Ready pod), `object-store-admin-sources` (`fail` when an admin source CIDR overlaps the tenant pool,
   a sandbox or a public network), `object-store-admin` (the internal store's root Secret is present and the run
   recorded that the portal reached the internal store's admin frontend with the root credential
