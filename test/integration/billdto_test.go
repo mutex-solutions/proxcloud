@@ -93,6 +93,10 @@ func TestBillDatesOverHTTP(t *testing.T) {
 		"bill-paid": {pricing.BillStatusPaid, sent, due, sent, due},
 		// The credit balance covered it at the send, so it never became due.
 		"bill-paid-at-send": {pricing.BillStatusPaid, sent, "", sent, ""},
+		// Issued again with nothing left to pay, when the send still kept the due date of the first issue.
+		"bill-due-before-sent": {pricing.BillStatusPaid, due, sent, due, ""},
+		"bill-due-as-sent":     {pricing.BillStatusSent, sent, sent, sent, sent},
+		"bill-due-not-sent":    {pricing.BillStatusSent, "", due, "", due},
 		// An operator set a sent bill back to OPEN, or left the status out: the update keeps both instants.
 		"bill-reopened":  {pricing.BillStatusOpen, sent, due, "", ""},
 		"bill-no-status": {"", sent, due, "", ""},

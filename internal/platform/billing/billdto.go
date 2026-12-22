@@ -157,10 +157,14 @@ func ToBillDto(profile *BillingProfile, bill *pricing.Bill, rates []pricing.TaxR
 }
 
 // issuedDates returns the stored issue and due instants of an issued bill, nil for any other. An
-// operator can set a sent bill back to OPEN, which keeps both stored.
+// operator can set a sent bill back to OPEN, which keeps both stored. A due date before the issue date
+// is the one of an earlier send, which a later send with nothing left to pay used to keep: not shown.
 func issuedDates(bill *pricing.Bill) (sentAt, dueAt *time.Time) {
 	switch bill.Status {
 	case pricing.BillStatusSent, pricing.BillStatusPaid:
+		if bill.SentAt != nil && bill.DueAt != nil && bill.DueAt.Before(*bill.SentAt) {
+			return bill.SentAt, nil
+		}
 		return bill.SentAt, bill.DueAt
 	}
 	return nil, nil
