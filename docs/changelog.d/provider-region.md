@@ -1,6 +1,6 @@
 ### Upgrade notes
 
-- **Check providers with several regions before upgrading.** Without `config.region`, the effective region is now
+- **Check multi-region providers before upgrading** (#1148). Without `config.region`, the effective region is now
   fixed: the first by name with any service enabled, or the first by name if none is enabled. When sync next rewrites
   a resource row, a region-specific price rule can start or stop matching and its charge can change once. Existing
   project bindings keep their region. To choose the region yourself, set `config.region` before upgrading. This
@@ -15,7 +15,7 @@
 
 ### Fixed
 
-- **Provider reads now agree on one region.** The admin API returns `400` when a create or a region edit leaves
+- **Provider reads now agree on one region** (#1148). The admin API returns `400` when a create or a region edit leaves
   several regions without `config.region`. Unrelated edits still work (`internal/platform/externalservice/`:
   `externalservice.go`, `proxmox.go`, `kamaji.go`, `dbaas.go`, `sandbox.go`;
   `internal/platform/admin/externalservicemut.go`).
