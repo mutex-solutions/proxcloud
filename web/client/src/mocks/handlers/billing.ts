@@ -4,7 +4,7 @@ import { on } from "../router"
 import { db } from "../db"
 import {
   accountCreditTransactions, billingSummary, bills, collectTransactions,
-  costInfo, countries, orgCostInfo, paymentGateways, savingsPlans,
+  costInfo, countries, orgCostInfo, paymentGateways, projectCostInfo, savingsPlans,
 } from "../fixtures/billing"
 
 // For e2e specs: __mockBillingSummary stands in another profile (a postpaid one), __mockCostInfo another month of
@@ -12,7 +12,9 @@ import {
 const hooks = globalThis as { __mockBillingSummary?: Partial<BillingSummary>; __mockCostInfo?: Partial<CostInfo> }
 
 on("GET /project/:pid/billing", () => ({ data: { ...billingSummary, ...hooks.__mockBillingSummary } }))
-on("GET /project/:pid/cost-info", () => ({ data: costInfo }))
+on("GET /project/:pid/cost-info", ({ params }) => ({
+  data: { ...projectCostInfo, projects: { [params.pid]: costInfo } },
+}))
 on("GET /bill/:bp/cost-info", () => ({
   data: { ...orgCostInfo, billingProfileCostInfo: { ...costInfo, ...hooks.__mockCostInfo } },
 }))

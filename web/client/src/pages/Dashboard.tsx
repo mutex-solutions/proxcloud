@@ -288,10 +288,10 @@ export function DashboardPage() {
             }
           />
           <StatCard
-            label="Due now"
-            numericValue={projectCost?.dueAmount ?? 0}
+            label="Outstanding"
+            numericValue={cost?.dueAmount ?? 0}
             format={{ style: "currency", currency }}
-            hint={summary?.status ? `Billing profile ${String(summary.status).toLowerCase()}` : undefined}
+            hint="Billing profile · open and issued bills"
             icon={Receipt}
           />
         </div>

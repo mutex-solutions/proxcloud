@@ -15,7 +15,7 @@ export const billingSummary: BillingSummary = {
   fullName: "Dev User",
 }
 
-export const costInfo: CostInfo = {
+export const costInfo = {
   currentMonthCosts: 342.18,
   forecastedMonthEndCosts: 941.0,
   forecastedMonthEndCostsByType: { SERVER: 628.1, VOLUME: 134.48, DATABASE_CLUSTER: 89.38, IMAGE: 34.04, BUCKET: 55.0 },
@@ -25,15 +25,36 @@ export const costInfo: CostInfo = {
   lastMonthCosts: 887.55,
   currentMonthCostsByType: { SERVER: 228.4, VOLUME: 48.9, DATABASE_CLUSTER: 32.5, IMAGE: 12.38, BUCKET: 20.0 },
   lastMonthCostsByType: { SERVER: 610.2, VOLUME: 130.1, DATABASE_CLUSTER: 90.25, IMAGE: 32.0, BUCKET: 25.0 },
-  dueAmount: 0,
-  balance: 128.4,
-  accountCredit: 50,
-  promotionalCredits: 25,
   topResourcePrices: [
     { currentCost: 96.2, forecastedCost: 264.55, price: 96.2, resource: { id: "res-server-004", type: "SERVER", name: "gpu-trainer", createdAt: "2026-06-12T09:30:00Z" } },
     { currentCost: 66.1, forecastedCost: 181.78, price: 66.1, resource: { id: "res-server-001", type: "SERVER", name: "web-01", createdAt: "2026-06-12T09:30:00Z" } },
     { currentCost: 32.5, forecastedCost: 89.38, price: 32.5, resource: { id: "res-database-cluster-001", type: "DATABASE_CLUSTER", name: "orders-db", createdAt: "2026-06-12T09:30:00Z" } },
   ],
+} satisfies CostInfo
+
+export const projectCostInfo = {
+  billingProfileCostInfo: {
+    ...costInfo,
+    currentMonthCosts: 442.18,
+    currentMonthCostsByType: { ...costInfo.currentMonthCostsByType, SERVER: 328.4 },
+    forecastedMonthEndCosts: 1041,
+    forecastedMonthEndCostsByType: { ...costInfo.forecastedMonthEndCostsByType, SERVER: 728.1 },
+    topResourcePrices: [
+      { currentCost: 100, forecastedCost: 100, resource: { id: "res-staging-001", type: "SERVER", name: "staging-worker" } },
+      ...costInfo.topResourcePrices,
+    ],
+  },
+  balance: 0.14,
+  dueAmount: 0.13,
+  accountCredit: 0.27,
+  promotionalCredits: 0,
+  currentMonthCosts: costInfo.currentMonthCosts,
+  lastMonthCosts: costInfo.lastMonthCosts,
+  proratedMonthEndCosts: costInfo.forecastedMonthEndCosts,
+  forecastedMonthEndCosts: costInfo.forecastedMonthEndCosts,
+  forecastApproximate: costInfo.forecastApproximate,
+  forecastApproximateReasons: costInfo.forecastApproximateReasons,
+  forecastUnratedTypes: costInfo.forecastUnratedTypes,
 }
 
 export const orgCostInfo = {

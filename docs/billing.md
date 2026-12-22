@@ -728,6 +728,9 @@ Applied credits are embedded on the bill as `AppliedAccountCredit` /
 - **`DueBills`** = the `dueAt` instants of `SENT` bills whose `dueAt` has passed
   (the dunning trigger inputs).
 
+The project dashboard's **Outstanding** card shows `CurrentDue` for the whole
+billing profile, including unpaid amounts on open and issued bills.
+
 Per bill, the **unpaid amount** (`GetUnpaidAmountBillProductCurrency`) is
 `scaleHalfUp( (Σ item nets + Σ adjustments) − Σ applied account/promo/collected
 amounts )`.
