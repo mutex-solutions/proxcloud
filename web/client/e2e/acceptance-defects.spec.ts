@@ -53,6 +53,27 @@ test("an ineligible backup store still offers restore and delete for existing ar
   await expect(dialog.getByRole("button", { name: "Delete", exact: true })).toBeEnabled()
 })
 
+test("Create backup confirmation is disabled when the provider withdraws eligibility", async ({ page }) => {
+  await page.goto(`${P}/servers/res-server-001`)
+  await page.getByRole("tab", { name: "Backups" }).click()
+  await page.getByRole("button", { name: "Create backup" }).click()
+  const dialog = page.getByRole("dialog")
+  const confirm = dialog.getByRole("button", { name: "Create backup" })
+  await expect(confirm).toBeEnabled()
+
+  // Reconnecting after the project features go stale lets the API withdraw the offer while the dialog is open.
+  await page.clock.setFixedTime(Date.now() + 61_000)
+  await page.evaluate(() => {
+    globalThis.__mockIneligibleBackupStore = true
+    window.dispatchEvent(new Event("offline"))
+    window.dispatchEvent(new Event("online"))
+  })
+  await expect(dialog.getByText(/ask your operator to check the backup storage/i)).toBeVisible()
+  await expect(confirm).toBeDisabled()
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  await expect(dialog).toBeHidden()
+})
+
 test("D14: Rebuild offers the project's own images, as Create does", async ({ page }) => {
   await page.goto(`${P}/servers/res-server-001`)
   await page.getByRole("button", { name: /more actions/i }).click()

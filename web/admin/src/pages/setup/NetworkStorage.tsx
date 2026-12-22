@@ -465,7 +465,7 @@ function StorageForm({ serviceId, cfg }: { serviceId: string; cfg: Doc }) {
           </Select>
         </div>
         {storeSelect("st-import", "Import store (import content)", importStorage, setImportStorage, withContent("import"))}
-        {storeSelect("st-backup", "Backup store (backup content)", selectedBackupStore, setBackupStorage, backupStores)}
+        {storeSelect("st-backup", "Backup store (shared, active, backup content)", selectedBackupStore, setBackupStorage, backupStores)}
       </div>
 
       {ids.length && !withContent("import").length ? (
