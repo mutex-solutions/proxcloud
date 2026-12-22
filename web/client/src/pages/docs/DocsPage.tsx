@@ -8,6 +8,7 @@ import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { BookOpen, Check, ChevronDown, Monitor, Moon, PanelsTopLeft, Sun } from "lucide-react"
 import { docsTitle, sections, defaultSlug } from "@/docs/manifest"
+import { headingIds } from "@/lib/heading-ids"
 import { useTheme, type ThemePref } from "@/lib/theme"
 import { Button } from "@/components/ui/button"
 import {
@@ -98,7 +99,18 @@ export default function DocsPage() {
 
   useEffect(() => {
     document.title = `${page?.title ?? slug} — ${docsTitle}`
-    window.scrollTo(0, 0)
+    // The browser looked for the #heading before the guide was rendered.
+    const target = document.getElementById(window.location.hash.slice(1))
+    if (!target) {
+      window.scrollTo(0, 0)
+      return
+    }
+    target.scrollIntoView()
+    // Web fonts that arrive later rewrap the text above: go back to the heading, unless the reader has scrolled.
+    const y = window.scrollY
+    void document.fonts.ready.then(() => {
+      if (window.scrollY === y) target.scrollIntoView()
+    })
   }, [slug, page?.title])
 
   return (
@@ -145,19 +157,20 @@ export default function DocsPage() {
               {section ? <div className="text-eyebrow mb-3">{section.title}</div> : null}
               <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
+                rehypePlugins={[headingIds]}
                 components={{
                   h1: ({ children, ...p }) => (
                     <>
-                      <h1 className="font-display text-3xl font-semibold tracking-tight" {...p}>
+                      <h1 className="scroll-mt-[calc(var(--navbar-height)+1rem)] font-display text-3xl font-semibold tracking-tight" {...p}>
                         {children}
                       </h1>
                       <div className="horizon mb-6 mt-3 max-w-[420px]" />
                     </>
                   ),
                   h2: (p) => (
-                    <h2 className="mb-3 mt-10 border-b pb-2 font-display text-2xl font-semibold tracking-tight" {...p} />
+                    <h2 className="mb-3 mt-10 scroll-mt-[calc(var(--navbar-height)+1rem)] border-b pb-2 font-display text-2xl font-semibold tracking-tight" {...p} />
                   ),
-                  h3: (p) => <h3 className="mb-2 mt-6 font-display text-xl font-semibold" {...p} />,
+                  h3: (p) => <h3 className="mb-2 mt-6 scroll-mt-[calc(var(--navbar-height)+1rem)] font-display text-xl font-semibold" {...p} />,
                   p: (p) => <p className="my-3 leading-7" {...p} />,
                   ul: (p) => <ul className="my-3 list-disc space-y-1 pl-6" {...p} />,
                   ol: (p) => <ol className="my-3 list-decimal space-y-1 pl-6" {...p} />,
