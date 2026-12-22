@@ -861,10 +861,11 @@ platform network: a one-node site with a `simple` tenant zone and the platform n
 router is this case (found on the first production site, v0.8.0). The workers then run, stay `not_joined`, and
 cloud-init's `kubeadm join` has timed out on `https://<endpoint>:6443`. kubeadm runs once: after the path is
 repaired such workers must be replaced: **Replace** on each machine, by the tenant or the operator, and for a group of two or more with one such machine Cluster API does it by itself after the startup timeout ([A worker that does not join](#a-worker-that-does-not-join)). The rule, its
-table, the Check row `tenant-path` that warns of the layout, and the two supported layouts (a platform network routed
-by the node on a new one-node site; a leg of the node on an existing one, run by hand on one production site and
-not lab-verified) are in [managed-services.md](managed-services.md#the-path-from-tenants-to-the-platform). Nothing
-in the product opens the path as a test. The worker's join error is shown to the operator in the admin console's Machines view.
+table, the Check row `tenant-path` that warns of the layout, and the supported layouts are in
+[managed-services.md](managed-services.md#the-path-from-tenants-to-the-platform). On an existing VLAN site, check
+[when one source NAT rule is enough](managed-services.md#an-existing-vlan-site-with-a-directly-connected-platform-bridge-snat-only)
+before adding a dedicated leg. Nothing in the product opens the path as a test. The worker's join error is shown
+to the operator in the admin console's Machines view.
 In an EVPN zone that egress is the zone's (Proxmox holds the gateway and does the SNAT). In a **VLAN zone**
 Proxmox holds no gateway and does no DHCP or SNAT: the network is a bare VLAN (the API writes and answers
 `dhcp: false`, `snat: false`), and the site must provide a router that holds the subnet's first address (the
