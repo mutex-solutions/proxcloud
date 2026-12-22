@@ -145,6 +145,8 @@ export type DatabaseLimits = {
 
 export type DatabaseEngineOffer = {
   versions?: string[]
+  // Out of support: no new database, but an existing one still takes backups and restores into a new one.
+  retiredVersions?: string[]
   default?: string
   // Allowed replica counts (e.g. [1, 3]); absent = 1 or 3.
   replicas?: number[]
@@ -253,7 +255,13 @@ export type ProjectCostResponse = CostInfo & {
   projects?: Record<string, CostInfo>
   billingProfileCostInfo?: CostInfo
   proratedMonthEndCosts?: number
+  /** The base currency: the one of every amount here but payableAmount. */
+  currency?: string
+  /** Unpaid net of open and issued bills, before tax. A field left out is unknown, not zero. */
   dueAmount?: number
+  /** Left to pay on issued bills, with tax, in payableCurrency. */
+  payableAmount?: number
+  payableCurrency?: string
   balance?: number
   accountCredit?: number
   promotionalCredits?: number

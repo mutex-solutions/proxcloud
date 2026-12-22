@@ -75,8 +75,8 @@ selling, billing, and operating Proxmox VE private-cloud capacity (a Go backend,
   native-test, external-envd, image-provenance and runtime acceptance limits.
 
 - [Managed PostgreSQL version baseline](managed-postgresql-version-baseline.md) —
-  same-major patch image targets, new-provider PG18 default, unchanged existing pins
-  and explicit registry/runtime/backup/major-migration acceptance limits.
+  the images of new databases (Debian 13), why an existing database keeps its image,
+  the refusal of new PostgreSQL 14 databases, and how to move a database.
 
 - [Dependency patch baseline](dependency-patch-baseline.md) — narrow verified Vite
   and Ansible security-floor pins, actual-new-byte test requirements and explicit
@@ -151,8 +151,8 @@ selling, billing, and operating Proxmox VE private-cloud capacity (a Go backend,
 - [api.md](api.md) — the HTTP surfaces: the customer `/api/v1`, the operator
   admin routes, the public `/admin-api/v1`, and the `/mcp` endpoint.
 - [admin-api-delete-organization-project.md](admin-api-delete-organization-project.md) —
-  proposed design for the Admin API delete of an organization and of a project:
-  preconditions, what is kept, refusals, audit, MCP and UI.
+  the Admin API delete of an organization and of a project: preconditions,
+  refusals, what is kept, locks, audit, MCP and UI.
 - [glossary.md](glossary.md) — domain vocabulary (organization vs. project vs.
   billing profile, user vs. member vs. owner, pricing terms, and more).
 - [testing.md](testing.md) — unit tests and the tag-gated integration suite

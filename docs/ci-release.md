@@ -674,6 +674,16 @@ Do not assume `latest` or the Compose-only `dev` tag is a CI output. Pin an
 actually published version/digest; source `main` image tags use `dev-<short-sha>`.
 No image is produced for some documentation/chart-only commits.
 
+The API image knows its version: `docker.yml` passes the build argument `REVISION` (the tag on a tag, else the
+commit), the Go build stamps it into `internal/version`, and `proxcloud-api version` prints `0.17.0`, `0.17.0-rc.1`
+or `0.17.0-dev+<7-char-sha>`. Before the scan and the push, the build runs that command and fails when the answer is
+not the version it builds (the linker ignores a stamp whose variable was renamed). The images of a tag are built at
+the tag, so a release never carries the stamp of the `dev-<short-sha>` image of its commit. Stage 35 of the
+installer (`images.build`, the default) passes the same argument: the `vX.Y.Z` or `vX.Y.Z-rc.N` tag of its checkout
+when no image source is modified, else the commit. A build without the argument, or from a source archive without
+git, says `X.Y.Z-dev`: the base is `PortalVersion`, whose meaning does not change. The consoles read the version from
+the API after the sign-in; it is not stamped into their images, whose files anybody can fetch.
+
 The configured destination for app Helm publication is
 `oci://ghcr.io/mutex-solutions/charts` (it holds the `0.4.0-rc.1` prerelease and
 `0.4.0` stable charts).
@@ -1083,8 +1093,9 @@ so `main` could not be tagged until the next release commit dropped `-dev`: the 
 `all pins match`, on the BOM and on the thirty-one previous BOMs). The pull request after that tag
 set the BOM on `main` to `0.15.0-dev` and added `deploy/platform/previous/0.14.0.yaml`, so `main`
 could not be tagged until the next release commit dropped `-dev`. `release/v0.15` was cut from `main` at `7fe8bebd`
-with that BOM, and the pull request after the cut set the BOM on `main` to `0.16.0-dev`, so `main` cannot be tagged
-until the next release commit drops `-dev`. The release branch `release/v0.14`, cut at
+with that BOM, and the pull request after the cut set the BOM on `main` to `0.16.0-dev`. `release/v0.16` was cut
+from `main` at `37d2f5ec` with that BOM, and `main` moved to `0.17.0-dev` after the release `v0.16.1`, so it cannot be
+tagged until the next release commit drops `-dev`. The release branch `release/v0.14`, cut at
 the tag `v0.14.0`, was set to `0.14.1-dev` with the same kept BOM (#702), so it could not be tagged
 either: the commit of the candidate `v0.14.1-rc.1` sets its release to `0.14.1-rc.1` (checked on
 2026-12-05 on that commit: `--release` prints `all pins match`, on the BOM and on the thirty-two
@@ -3055,7 +3066,7 @@ only the release record changes. The other 38 plans are the ones below, with `0.
 `0.15.0-rc.2` to `0.15.0` on 2026-12-12 changed just that record, with sandboxes off. This was on CI's images of
 `a781b1f7`, not the published images.
 
-The pairs of the BOM of `main` (`0.16.0-dev`) after the Kubernetes bump (k3s `v1.36.8+k3s1`, Kubernetes 1.36.8 with
+The pairs of the BOM of `main` (`0.17.0-dev`) after the Kubernetes bump (k3s `v1.36.8+k3s1`, Kubernetes 1.36.8 with
 its node image, kube-vip v1.3.2; the release `v0.15.3` is the last on 1.36.6). Every kept BOM before 0.16.0-rc.1
 names 1.36.6 or 1.35.10, and 0.16.0-rc.1, 0.16.0 and 0.16.1 have this BOM's pins: from them the plan is the release line,
 record only, and the added `workload/mariadb-operator`, which a run renders only when `spec.databases.engines` asks for

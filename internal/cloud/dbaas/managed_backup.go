@@ -14,7 +14,7 @@ var ErrBackupConflict = errors.New("database or backup settings changed; refresh
 
 // ErrBackupOff answers a backup request for a database made before its location
 // had the platform store: only its owner turns backups on, with SET_BACKUP.
-var ErrBackupOff = errors.New("backups are not turned on for this database; turn them on first (SET_BACKUP with enabled: true), which restarts its instances")
+var ErrBackupOff = errors.New("backups are not turned on for this database; turn them on first (SET_BACKUP with enabled: true), which can restart its instances")
 
 // errBackupUnwired stops a first patch before any write: the namespace and the
 // credentials come first, then the patch runs again on a fresh read.
@@ -70,7 +70,7 @@ func (s *Service) platformBackupTarget(app map[string]any, projectID, dbID strin
 		digStr(app, "spec", "destination", "server") != "https://kubernetes.default.svc" || digStr(app, "spec", "source", "targetRevision") == "" ||
 		digStr(app, "spec", "source", "chart") != s.cfg.ChartName || digStr(app, "spec", "source", "repoURL") != s.cfg.ChartRepo ||
 		digStr(values, "proxcloud", "projectId") != projectID || digStr(values, "proxcloud", "resourceId") != dbID ||
-		!slices.Contains(s.cfg.Engines[engine].Versions, digStr(values, "engineVersion")) {
+		(!slices.Contains(s.cfg.Engines[engine].Versions, digStr(values, "engineVersion")) && !VersionRetired(engine, digStr(values, "engineVersion"))) {
 		return nil
 	}
 	return values
