@@ -1090,10 +1090,11 @@ function DatabaseFormDialog({
               placeholder="192.0.2.0/24, 198.51.100.7/32"
             />
             <p className="text-xs text-muted-foreground">
-              Restricts which source addresses may reach the endpoint. Empty = no restriction. If tenant traffic is
-              translated, ask your operator which source addresses reach the database. Allow each translated IPv4
-              address as a /32. With source NAT on the platform bridge, this is the node's address on that bridge.
-              Other customers may share translated addresses, so keep the database password secret.
+              Restricts which source addresses may reach the endpoint. Empty = no restriction. With Outbound internet
+              access (SNAT) enabled on your network, the connection may be translated. Your operator may also
+              translate it elsewhere. When that happens, the database sees the translated address, not your server's
+              own. Ask your operator which addresses reach the database and allow each translated IPv4 address as a
+              /32. Other customers may share those addresses, so keep the database password secret.
             </p>
           </div>
         </fieldset>
