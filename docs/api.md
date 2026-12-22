@@ -982,7 +982,7 @@ and the operator's) run one at a time: a change waits up to 30 s for another cha
 controller enable and the CSI gateway switch below take the lock before their first write).
 
 `/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/worker-firewall` is the Proxmox VM firewall of one cluster's
-workers ([managed-k8s.md](managed-k8s.md#worker-firewall); not verified on a lab). `GET` (`admin:service:read`) reports
+workers ([managed-k8s.md](managed-k8s.md#worker-firewall); Protect verified on one worker only). `GET` (`admin:service:read`) reports
 and writes nothing; `POST` protects the workers and answers after it has watched the nodes, up to a minute, or `409`
 with the reason when it refused or took the firewall off again; `DELETE` removes the firewall and the cluster's
 security group, or answers `409` and changes nothing when a worker is on a node that is down or another server uses
