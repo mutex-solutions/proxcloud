@@ -127,30 +127,26 @@ func (p *ServerProvider) instanceBR(cr *cloud.CloudResource, notEligible bool) *
 // at the server's creation (a bill item's first watermark) and charge that gap, and again the gap between a disable and the
 // next enable.
 func protectionBR(cr *cloud.CloudResource) *billingapi.BillingResource {
-	server, ok := mapAt(cr.Data, "server")
-	if !ok {
-		return nil
+	server, _ := mapAt(cr.Data, "server")
+	for _, a := range cloud.ServerAddons(cr.Data) {
+		state := str(a.Value["state"])
+		if a.Kind != cloud.AddonProtection || (state != "active" && state != "degraded") {
+			continue
+		}
+		return &billingapi.BillingResource{
+			ResourceID:   fmt.Sprintf("server_protection-%s-%d", cr.ID, a.Started.Unix()),
+			ProjectID:    cr.ProjectID,
+			ResourceType: "server_protection",
+			Values: map[string]any{
+				"display_name": server["name"],
+				"size_gb":      numOf(a.Value["diskGb"]),
+				"state":        state,
+			},
+			BillingResourceType: serverProtectionType(),
+			CreatedAt:           &a.Started,
+		}
 	}
-	pr, ok := mapAt(server, "protection")
-	if !ok || (str(pr["state"]) != "active" && str(pr["state"]) != "degraded") || str(pr["mode"]) == "shared" {
-		return nil
-	}
-	since, err := time.Parse(time.RFC3339, str(pr["since"]))
-	if err != nil {
-		return nil // no stamp yet: the next read adds it to a server with a synced job
-	}
-	return &billingapi.BillingResource{
-		ResourceID:   fmt.Sprintf("server_protection-%s-%d", cr.ID, since.Unix()),
-		ProjectID:    cr.ProjectID,
-		ResourceType: "server_protection",
-		Values: map[string]any{
-			"display_name": server["name"],
-			"size_gb":      numOf(pr["diskGb"]),
-			"state":        str(pr["state"]),
-		},
-		BillingResourceType: serverProtectionType(),
-		CreatedAt:           &since,
-	}
+	return nil
 }
 
 // snapshotBRs bills each disk snapshot of a server as its own line, from the moment it was taken: one line per
@@ -158,35 +154,22 @@ func protectionBR(cr *cloud.CloudResource) *billingapi.BillingResource {
 // snapshot went and a new one came. size_gb is the VM's provisioned disks, not the blocks the snapshot pins: Proxmox
 // reports no per-snapshot usage (pve.StampSnapshots).
 func snapshotBRs(cr *cloud.CloudResource) []*billingapi.BillingResource {
-	server, ok := mapAt(cr.Data, "server")
-	if !ok {
-		return nil
-	}
-	sn, ok := mapAt(server, "snapshots")
-	if !ok {
-		return nil
-	}
-	items, _ := sn["items"].([]any)
-	out := make([]*billingapi.BillingResource, 0, len(items))
-	for _, it := range items {
-		m, ok := it.(map[string]any)
-		if !ok {
-			continue
-		}
-		taken, err := time.Parse(time.RFC3339, str(m["createdAt"]))
-		if err != nil {
+	server, _ := mapAt(cr.Data, "server")
+	var out []*billingapi.BillingResource
+	for _, a := range cloud.ServerAddons(cr.Data) {
+		if a.Kind != cloud.AddonSnapshots {
 			continue
 		}
 		out = append(out, &billingapi.BillingResource{
-			ResourceID:   fmt.Sprintf("server_snapshot-%s-%s-%d", cr.ID, str(m["name"]), taken.Unix()),
+			ResourceID:   fmt.Sprintf("server_snapshot-%s-%s-%d", cr.ID, a.Name, a.Started.Unix()),
 			ProjectID:    cr.ProjectID,
 			ResourceType: "server_snapshot",
 			Values: map[string]any{
-				"display_name": fmt.Sprintf("%v / %s", server["name"], str(m["name"])),
-				"size_gb":      numOf(sn["diskGb"]),
+				"display_name": fmt.Sprintf("%v / %s", server["name"], a.Name),
+				"size_gb":      numOf(a.Value["diskGb"]),
 			},
 			BillingResourceType: serverSnapshotType(),
-			CreatedAt:           &taken,
+			CreatedAt:           &a.Started,
 		})
 	}
 	return out

@@ -301,13 +301,16 @@ Each cadence tick **accumulates** onto a per-resource `BillItem`:
   from being a refund. A row deleted after the cycle's timestamp but before its charge ran is
   rated up to its `deletedAt`, and the watermark moves there, not to the cycle: otherwise the
   next charge rates the unit between the two again. `month` rules skip them, being paid up front when first rated.
-- A server's snapshots and its protection have no row of their own: they are part of the server's data. When a write of
-  the server's row no longer has one it had, that one is archived on its own in the same transaction
-  (`archiveEndedAddons` in `internal/cloud/server_addons.go`), and the rule above then bills it: created and removed
-  between two hourly charges is one hour, once, on the line it would have had. It ends when the portal sees it gone:
-  right after a portal action, at the next full sync for a removal made in Proxmox. A read that fails ends nothing:
-  the row keeps what it had until a read can tell. One that came and went without any read seeing it is not billed.
-  Lifetimes that ended before the upgrade to this behaviour are not on record, and no earlier bill changes.
+- A server's snapshots and its protection have no row of their own: they are part of the server's data. Once one was
+  written to the server's row it is either on that row (live) or archived on its own (ended), never both and never
+  neither (`internal/cloud/server_addons.go`). A write of the row that ends one archives it in the same transaction,
+  and the rule above then bills it: created and removed between two hourly charges is one hour, once, on the line it
+  would have had. A write that started from an older read of the row decides only on what it knew: what another
+  request added or ended since stays as that one left it (`MergeServerAddons`).
+  It ends when the portal sees it gone: right after a portal action, at the next full sync for a removal made in
+  Proxmox. A read that fails or is incomplete ends nothing: the row keeps what it had until a read can tell. One that
+  came and went without any read seeing it is not billed. Lifetimes that ended before the upgrade to this behaviour are
+  not on record, and no earlier bill changes.
 - Update per-rule/per-attribute applied amounts: `round16(perUnit) × diff` (a new
   amount), accumulated for `ADD_TO_TOTAL`. Each applied rule carries the time unit of the pass
   that charged it (`timeUnit`). `OVERWRITE_TOTAL` stores the amount as is, on
@@ -564,7 +567,7 @@ rows, archived rows, metering, rules), on the primary. The request path goes thr
 `billing.CachedForecaster`: the resolved input is cached 60 s per (profile, UTC billing month),
 concurrent requests share one resolution (singleflight), and a resolution is bounded to 3 s,
 detached from the caller's cancellation. A profile with more than 2000 billable resources is not
-resolved. A timeout, the cap, an error or a panic all give `unavailable`, never a failed read.
+resolved (snapshots and protections that ended this month are not counted: they add nothing more). A timeout, the cap, an error or a panic all give `unavailable`, never a failed read.
 A timeout or the cap is remembered for the same 60 s, so such a profile costs one bounded
 resolution per minute rather than one per request; other errors are retried on the next request.
 Only the resolution is cached: bills are read fresh and the projection uses the request's time.

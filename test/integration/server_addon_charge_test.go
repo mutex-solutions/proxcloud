@@ -241,8 +241,12 @@ func TestServerAddonOfAProviderWhoseClockIsAhead(t *testing.T) {
 // A snapshot taken while a sync is under way is on the row (the portal's refresh wrote it) and not in what the sync
 // read before. That is no end: the row keeps it, and nothing is put on record.
 func TestServerAddonBegunDuringASyncIsNotEnded(t *testing.T) {
-	for _, kind := range []string{"full", "sampled"} {
-		t.Run(kind, func(t *testing.T) {
+	for _, tc := range []struct {
+		kind string
+		skew time.Duration // the provider's clock less ours
+	}{{"full", 0}, {"full", -5 * time.Second}, {"full", -10 * time.Minute}, {"full", 20 * time.Second}, {"sampled", 0}, {"sampled", -5 * time.Second}} {
+		kind := tc.kind
+		t.Run(fmt.Sprintf("%s/%s", kind, tc.skew), func(t *testing.T) {
 			f := newAddonFixture(t)
 			f.mustSync()
 			s := vmTestService(t, f.wire)
@@ -254,7 +258,7 @@ func TestServerAddonBegunDuringASyncIsNotEnded(t *testing.T) {
 					t.Errorf("row: %v", err)
 					return
 				}
-				started = time.Now().UTC().Truncate(time.Second)
+				started = time.Now().UTC().Add(tc.skew).Truncate(time.Second)
 				row.Data["server"].(map[string]any)["snapshots"] = map[string]any{"diskGb": 8,
 					"items": []any{map[string]any{"name": "before-upgrade", "createdAt": started.Format(time.RFC3339)}}}
 				if _, err := f.repo.Insert(f.ctx, row); err != nil {
@@ -309,4 +313,291 @@ func TestServerAddonEndedAfterAChargeOwesItsLastHour(t *testing.T) {
 	f.charge(last.Add(time.Hour))
 	f.wantLine("the first, ended", a.typ, a.lineID(f.server.ID, first), 2, "0.000544")
 	f.wantLine("the second, there", a.typ, a.lineID(f.server.ID, second), 1, a.net)
+}
+
+// onRow is how a server's row holds what the wire shows of the add-on.
+func (a addon) onRow(w *vmInventoryWire) (field string, value map[string]any) {
+	if a.typ == "server_protection" {
+		if w.protectedSince == 0 {
+			return "protection", nil
+		}
+		return "protection", map[string]any{"state": "active", "diskGb": 8, "since": time.Unix(w.protectedSince, 0).UTC().Format(time.RFC3339)}
+	}
+	if len(w.snaps) == 0 {
+		return "snapshots", nil
+	}
+	items := []any{}
+	for _, s := range w.snaps {
+		m := s.(map[string]any)
+		items = append(items, map[string]any{"name": m["name"], "createdAt": time.Unix(m["snaptime"].(int64), 0).UTC().Format(time.RFC3339)})
+	}
+	return "snapshots", map[string]any{"diskGb": 8, "items": items}
+}
+
+func (f *addonFixture) row() *cloud.CloudResource {
+	f.t.Helper()
+	row, err := f.repo.FindByID(f.ctx, f.server.ID)
+	if err != nil || row == nil {
+		f.t.Fatalf("server row: %v", err)
+	}
+	return row
+}
+
+// lateWrite is a portal request that writes the server's row back (pveRefreshServerRow, RENAME): it loads the row, reads
+// the provider unless reads is false (a rename, or a refresh whose read fails), and writes. loaded and read run in between.
+func (f *addonFixture) lateWrite(a addon, reads bool, loaded, read func()) {
+	f.t.Helper()
+	row, before := f.row(), f.row().Data
+	loaded()
+	if reads {
+		field, value := a.onRow(f.wire)
+		server := row.Data["server"].(map[string]any)
+		delete(server, field)
+		if value != nil {
+			server[field] = value
+		}
+	}
+	read()
+	if _, err := f.repo.Upsert(f.ctx, row, func(cur, fresh map[string]any) { cloud.MergeServerAddons(before, cur, fresh) }); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func nothing() {}
+
+// where says on how many places an add-on is: live on its server's row, ended in the archive.
+func (f *addonFixture) where(a addon, started time.Time) (live, ended int) {
+	f.t.Helper()
+	for _, x := range cloud.ServerAddons(f.row().Data) {
+		if x.Started.Equal(started) {
+			live++
+		}
+	}
+	h, err := f.repo.FindArchivedSince(f.ctx, "p", "s", started.Add(-time.Hour))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	for i := range h {
+		if h[i].CreatedAt.Equal(started) {
+			ended++
+		}
+	}
+	return live, ended
+}
+
+// The reviewer's replay: a late write of the row must not end a snapshot that is still there. Charged before the next
+// sync put it back, it was billed 3 hours for 2.
+func TestServerAddonLateWriteBillsNoHourTwice(t *testing.T) {
+	a := addons[0]
+	f := newAddonFixture(t)
+	hour := time.Now().UTC().Truncate(time.Hour).Add(time.Hour)
+	started := time.Now().UTC().Truncate(time.Second)
+	f.mustSync()
+	f.lateWrite(a, false, nothing, func() {
+		a.set(f.wire, started)
+		f.lateWrite(a, true, nothing, nothing)
+	})
+	f.charge(hour)
+	f.mustSync()
+	f.charge(hour.Add(time.Hour))
+	f.wantLine("two hours", a.typ, a.lineID(f.server.ID, started), 2, "0.000544")
+}
+
+// Once an add-on is on its server's row it is on the row or in the archive, never on both and never on neither, whatever
+// writes the row late: each kind of writer, with each thing the portal can do to the add-on, before and after the writer's
+// read of the provider. One that is there is live, one that is gone has ended by the next sync at the latest, and the
+// charge bills its hour once.
+func TestServerAddonIsLiveOrEndedWhateverTheOrder(t *testing.T) {
+	writers := map[string]func(f *addonFixture, a addon, loaded, read func()){
+		"refresh":      func(f *addonFixture, a addon, loaded, read func()) { f.lateWrite(a, true, loaded, read) },
+		"rename":       func(f *addonFixture, a addon, loaded, read func()) { f.lateWrite(a, false, loaded, read) },
+		"full sync":    func(f *addonFixture, a addon, loaded, read func()) { f.syncBetween(a, false, loaded, read) },
+		"sampled sync": func(f *addonFixture, a addon, loaded, read func()) { f.syncBetween(a, true, loaded, read) },
+	}
+	begin, end := "begins", "ends"
+	for _, a := range addons {
+		for writer, write := range writers {
+			for _, there := range []bool{false, true} {
+				for _, events := range [][2][]string{
+					{nil, nil}, {{begin}, nil}, {nil, {begin}}, {{end}, nil}, {nil, {end}},
+					{{begin, end}, nil}, {{begin}, {end}}, {nil, {begin, end}},
+					{{end, begin}, nil}, {{end}, {begin}}, {nil, {end, begin}},
+				} {
+					if first := append(append([]string{}, events[0]...), events[1]...); len(first) > 0 && (first[0] == end) != there {
+						continue
+					}
+					t.Run(fmt.Sprintf("%s/%s/there=%v/%v", a.name, writer, there, events), func(t *testing.T) {
+						f := newAddonFixture(t)
+						hour := time.Now().UTC().Truncate(time.Hour).Add(time.Hour)
+						next := time.Now().UTC().Truncate(time.Second)
+						var current time.Time
+						var all []time.Time
+						portal := func(what []string) func() {
+							return func() {
+								for _, e := range what {
+									if e == begin {
+										next = next.Add(time.Second)
+										current, all = next, append(all, next)
+										a.set(f.wire, current)
+									} else {
+										current = time.Time{}
+										a.unset(f.wire)
+									}
+									f.lateWrite(a, true, nothing, nothing)
+								}
+							}
+						}
+						f.mustSync()
+						if there {
+							portal([]string{begin})()
+						}
+						check := func(when string, settled bool) {
+							t.Helper()
+							for i, started := range all {
+								live, ended := f.where(a, started)
+								if live+ended != 1 || (started.Equal(current) && live != 1) || (settled && !started.Equal(current) && ended != 1) {
+									t.Errorf("%s: add-on %d (there: %v) is %d times live, %d times ended", when, i, started.Equal(current), live, ended)
+								}
+							}
+						}
+						write(f, a, portal(events[0]), portal(events[1]))
+						check("after the write", false)
+						f.mustSync()
+						check("after the next sync", true)
+						f.charge(hour)
+						for _, started := range all {
+							f.wantLine("charge", a.typ, a.lineID(f.server.ID, started), 1, a.net)
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+// syncBetween is a sync with loaded run before it lists the VMs and read after it read the add-ons.
+func (f *addonFixture) syncBetween(a addon, sampled bool, loaded, read func()) {
+	f.t.Helper()
+	once := func(hook *func(), fn func()) func() { return func() { *hook = nil; fn() } }
+	s := vmTestService(f.t, f.wire)
+	now := time.Now().UTC()
+	var p providers.Provider = s.ServerSyncProvider("r", "p", nil)
+	if sampled { // reads no add-on: everything happens between its load of the rows and its write
+		page, err := s.C.ClusterResources(f.ctx, "vm")
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		p = s.SampledServerProvider("r", "p", page, map[string]*cloud.CloudResource{"101": f.row()})
+		loaded()
+		read()
+	} else {
+		f.wire.listing = once(&f.wire.listing, loaded)
+		f.wire.snapsRead = once(&f.wire.snapsRead, read)
+	}
+	_, err := providers.Reconcile(f.ctx, p, f.repo, "s", now)
+	var unknown *cloud.InventoryUntrustedError
+	if err != nil && !errors.As(err, &unknown) { // a protection's tags changed under the read: refused, nothing written
+		f.t.Fatal(err)
+	}
+}
+
+// The portal's delete of a server archives the row it loaded before the provider's delete. What the row held of
+// add-ons by then is what counts, and a refresh that comes after it brings nothing back.
+func TestServerAddonOfAServerDeletedFromAnOldRead(t *testing.T) {
+	for _, a := range addons {
+		for _, ends := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/ends=%v", a.name, ends), func(t *testing.T) {
+				f := newAddonFixture(t)
+				hour := time.Now().UTC().Truncate(time.Hour).Add(time.Hour)
+				started := time.Now().UTC().Truncate(time.Second)
+				f.mustSync()
+				if ends {
+					a.set(f.wire, started)
+					f.lateWrite(a, true, nothing, nothing)
+				}
+				old := f.row()
+				if ends {
+					a.unset(f.wire)
+				} else {
+					a.set(f.wire, started)
+				}
+				f.lateWrite(a, true, nothing, nothing)
+				late := f.row()
+				f.charge(hour)
+				f.charge(hour.Add(time.Hour))
+				if err := f.repo.DeleteAndArchive(f.ctx, old, hour.Add(90*time.Minute)); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.repo.Upsert(f.ctx, late, nil); !errors.Is(err, cloud.ErrRowGone) {
+					t.Errorf("a refresh after the delete: %v, want ErrRowGone", err)
+				}
+				f.charge(hour.Add(2 * time.Hour))
+				hours, net := int64(3), map[string]string{"snapshot": "0.000816", "protection": "0.0012"}[a.name]
+				if ends {
+					hours, net = 1, a.net
+				}
+				f.wantLine("charge", a.typ, a.lineID(f.server.ID, started), hours, net)
+			})
+		}
+	}
+}
+
+// One snapshot dated ahead of our clock must not hide another one that the same read found.
+func TestServerAddonAheadOfTheClockHidesNoOther(t *testing.T) {
+	f := newAddonFixture(t)
+	hour := time.Now().UTC().Truncate(time.Hour).Add(time.Hour)
+	ahead, other := time.Now().UTC().Add(20*time.Second).Truncate(time.Second), time.Now().UTC().Truncate(time.Second)
+	a := map[string]any{"name": "ahead", "snaptime": ahead.Unix()}
+	f.wire.snaps = []any{a}
+	f.mustSync()
+	f.wire.snaps = []any{a, map[string]any{"name": "other", "snaptime": other.Unix()}}
+	f.mustSync()
+	f.wire.snaps = []any{a}
+	f.mustSync()
+	f.charge(hour)
+	f.wantLine("the other", "server_snapshot", fmt.Sprintf("server_snapshot-%s-other-%d", f.server.ID, other.Unix()), 1, "0.000272")
+}
+
+// A refresh whose answers are 200 and hold nothing usable (no config, a snapshot without its time) changes nothing the
+// bill is made of: same line, same size, and no lifetime that never was.
+func TestServerAddonSurvivesAMalformedRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		addon addon
+		mode  string
+	}{{addons[0], "config-null"}, {addons[0], "snapshot-no-time"}, {addons[1], "config-null"}} {
+		t.Run(tc.addon.name+"/"+tc.mode, func(t *testing.T) {
+			f := newAddonFixture(t)
+			hour := time.Now().UTC().Truncate(time.Hour).Add(time.Hour)
+			started := time.Now().UTC().Truncate(time.Second)
+			tc.addon.set(f.wire, started)
+			f.mustSync()
+			s := vmTestService(t, f.wire)
+			page, err := s.C.ClusterResources(f.ctx, "vm")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.wire.mode = tc.mode
+			row := f.row()
+			if tc.addon.typ == "server_protection" {
+				s.StampProtection(f.ctx, page[0], row.Data)
+			} else {
+				s.StampSnapshots(f.ctx, page[0], row.Data)
+			}
+			before := f.row().Data
+			if _, err := f.repo.Upsert(f.ctx, row, func(cur, fresh map[string]any) { cloud.MergeServerAddons(before, cur, fresh) }); err != nil {
+				t.Fatal(err)
+			}
+			if live, ended := f.where(tc.addon, started); live != 1 || ended != 0 {
+				t.Errorf("after the refresh: %d times live, %d times ended", live, ended)
+			}
+			f.wire.mode = ""
+			tc.addon.unset(f.wire)
+			f.mustSync()
+			f.charge(hour)
+			f.wantLine("charge", tc.addon.typ, tc.addon.lineID(f.server.ID, started), 1, tc.addon.net)
+			if h, err := f.repo.FindArchivedSince(f.ctx, "p", "s", time.Time{}); err != nil || len(h) != 1 {
+				t.Errorf("%d ended lifetimes on record (%v), want 1", len(h), err)
+			}
+		})
+	}
 }

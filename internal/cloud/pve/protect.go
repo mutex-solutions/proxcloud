@@ -714,7 +714,7 @@ func (s *Service) reconcileSharedProtection(ctx context.Context, r ClusterResour
 
 // StampProtection adds a protected VM's state to its row, including the replicated size billing rates. It moves the
 // VM's protection forward too. Best effort: a failed read leaves data as it is. Without it the protection ends on the
-// bill, so data comes with what the row had (CarryServerAddons).
+// bill, so data comes with what the row had (cloud.CopyServerAddons).
 func (s *Service) StampProtection(ctx context.Context, r ClusterResource, data map[string]any) {
 	srv, ok := data["server"].(map[string]any)
 	if !ok {
@@ -730,7 +730,7 @@ func (s *Service) StampProtection(ctx context.Context, r ClusterResource, data m
 	}
 	// Not r.Tags: they lag the stamp the call above may have just written.
 	cfg, err := s.C.GetVMConfig(ctx, r.Node, r.VMID)
-	if err != nil {
+	if err != nil || cfg == nil {
 		return
 	}
 	pr["diskGb"] = diskGbOf(cfg)

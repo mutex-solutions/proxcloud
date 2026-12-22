@@ -55,6 +55,7 @@ type vmInventoryWire struct {
 	snaps          []any
 	protectedSince int64
 	snapsRead      func() // runs once the snapshot list has been answered
+	listing        func() // runs before a VM list is answered
 }
 
 func (f *vmInventoryWire) tags() string {
@@ -162,6 +163,8 @@ func (f *vmInventoryWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			write(nil)
 		} else if f.mode == "snapshot-403" {
 			w.WriteHeader(403)
+		} else if f.mode == "snapshot-no-time" {
+			write([]any{map[string]any{"name": "current"}, map[string]any{"name": "before-upgrade"}})
 		} else {
 			write(append([]any{map[string]any{"name": "current"}}, f.snaps...))
 			if f.snapsRead != nil {
@@ -197,6 +200,9 @@ func (f *vmInventoryWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("type") == "node" {
 			write([]any{map[string]any{"type": "node", "node": "n1", "status": "online"}})
 			return
+		}
+		if f.listing != nil {
+			f.listing()
 		}
 		if f.mode == "null-page" {
 			write(nil)
@@ -335,6 +341,10 @@ func (f *vmInventoryWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			w.WriteHeader(500)
 			_ = json.NewEncoder(w).Encode(map[string]any{"errors": map[string]string{"vmid": fmt.Sprintf("Configuration file 'nodes/n1/qemu-server/%d.conf' does not exist", id)}})
+			return
+		}
+		if f.mode == "config-null" {
+			write(nil)
 			return
 		}
 		f.reads++

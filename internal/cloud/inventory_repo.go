@@ -38,7 +38,7 @@ func (r *Repo) UpdateIfUnchanged(ctx context.Context, expected, fresh *CloudReso
 		if !sameInventoryRow(&cur, expected) {
 			return nil
 		}
-		if err := r.archiveEndedAddons(tc, &cur, fresh.Data); err != nil {
+		if err := r.settleAddons(tc, &cur, fresh.Data); err != nil {
 			return err
 		}
 		changed, err = r.resources.SetByID(tc, cur.ID, toDbRecord(fresh), nil)
