@@ -449,6 +449,9 @@ func TestPGCleanupDeadRenewsLease(t *testing.T) {
 	if _, err := db.Pool.Exec(ctx, `UPDATE durable_job SET state='dead',finished_at=clock_timestamp(),last_error='lease_expired' WHERE id=$1`, id); err != nil {
 		t.Fatal(err)
 	}
+	var originalOwner string
+	var originalEpoch int64
+	var originalDeadline time.Time
 	renewed := make(chan *durablejobs.Job, 2)
 	x.PVE = &renewalGatedPVE{fakePVE: pv, beforeDelete: func(work context.Context) {
 		var first *durablejobs.Job
@@ -459,16 +462,33 @@ func TestPGCleanupDeadRenewsLease(t *testing.T) {
 		}
 		select {
 		case second := <-renewed:
-			if second.Owner != first.Owner || second.Epoch != first.Epoch ||
-				first.LeaseUntil == nil || second.LeaseUntil == nil || !second.LeaseUntil.After(*first.LeaseUntil) {
+			if first.Owner != originalOwner || first.Epoch != originalEpoch ||
+				second.Owner != originalOwner || second.Epoch != originalEpoch {
+				t.Fatal("renewal changed the cleanup acquisition's owner or epoch")
+			}
+			if !second.LeaseUntil.After(*first.LeaseUntil) {
 				t.Fatal("second renewal did not extend the cleanup acquisition's lease")
 			}
 		case <-work.Done():
 			t.Fatalf("waiting for the second cleanup lease renewal: %v", work.Err())
 		}
+		// Let the original deadline pass on the same clock that fences the final receipt write.
+		if _, err := db.Pool.Exec(work, `SELECT pg_sleep_until($1)`, originalDeadline); err != nil {
+			t.Fatalf("waiting for the original cleanup lease deadline: %v", err)
+		}
 	}}
-	r := &Runner{Store: pgRenewalObserver{Store: jobs, renewed: renewed}, Receipts: rec, Lease: 3 * time.Second,
-		Dead: rec.DeadUncleaned, ClaimDead: jobs.ClaimDead,
+	r := &Runner{Store: pgRenewalObserver{Store: jobs, db: db, renewed: renewed}, Receipts: rec, Lease: 3 * time.Second,
+		Dead: rec.DeadUncleaned,
+		ClaimDead: func(ctx context.Context, id string, ttl time.Duration) (*durablejobs.Job, error) {
+			job, err := jobs.ClaimDead(ctx, id, ttl)
+			if job != nil {
+				if job.LeaseUntil == nil {
+					t.Fatal("cleanup claim has no lease deadline")
+				}
+				originalOwner, originalEpoch, originalDeadline = job.Owner, job.Epoch, *job.LeaseUntil
+			}
+			return job, err
+		},
 		BuildCleanup: func(context.Context, VMPayload) (*Executor, error) { return x, nil }}
 	if did, err := r.RunOnce(ctx); !did || err != nil {
 		t.Fatalf("did=%v err=%v", did, err)
@@ -487,16 +507,24 @@ func TestPGCleanupDeadRenewsLease(t *testing.T) {
 
 type pgRenewalObserver struct {
 	*durablejobs.Store
+	db      *pgdoc.DB
 	renewed chan<- *durablejobs.Job
 }
 
 func (s pgRenewalObserver) Renew(ctx context.Context, j *durablejobs.Job, ttl time.Duration) error {
+	var before time.Time
+	if err := s.db.Pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&before); err != nil {
+		return err
+	}
 	if err := s.Store.Renew(ctx, j, ttl); err != nil {
 		return err
 	}
 	current, err := s.Get(ctx, j.ID)
 	if err != nil {
 		return err
+	}
+	if current.LeaseUntil == nil || current.LeaseUntil.Before(before.Add(ttl)) {
+		return errors.New("renewal did not grant a full lease")
 	}
 	select {
 	case s.renewed <- current:
