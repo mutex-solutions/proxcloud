@@ -198,7 +198,7 @@ export default function OrgBillingPage() {
         }
       />
 
-      <div className="grid gap-4 md:grid-cols-3">
+      <section aria-label="Organization cost totals" className="grid gap-4 md:grid-cols-3">
         <StatCard
           label={proj === "__all__" ? "All projects" : projName(proj)}
           numericValue={scopeTotal}
@@ -228,8 +228,8 @@ export default function OrgBillingPage() {
                 }
           }
         />
-      </div>
-      <InvoiceRoundingNote />
+        <div className="col-span-full"><InvoiceRoundingNote /></div>
+      </section>
 
       <div className="mt-6 grid gap-4 lg:grid-cols-2">
         <Card>

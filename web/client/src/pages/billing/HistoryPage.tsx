@@ -5,7 +5,6 @@ import { toast } from "sonner"
 import { Download, FileText, Receipt } from "lucide-react"
 import { DataTable, sortableHeader, sortableRightHeader } from "@/components/data-table"
 import { EmptyState } from "@/components/empty-state"
-import { InvoiceRoundingNote } from "@/components/invoice-rounding-note"
 import { LoadMore } from "@/components/load-more"
 import { StatusBadge } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
@@ -13,7 +12,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { apiFetch } from "@/lib/api"
 import { fmtDate, fmtDateTime, fmtMoney } from "@/lib/format"
-import { useBillingSummary, useCursorList, useProjectId } from "@/lib/hooks"
+import { useBillingBills, useBillingSummary, useCursorList, useProjectId } from "@/lib/hooks"
 import type { Bill, Transaction } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { useBankTransfers } from "./BankTransferPanel"
@@ -68,7 +67,7 @@ function BillsTab({ pid, bp }: { pid: string; bp: string }) {
   const navigate = useNavigate()
   const {
     rows: bills, isLoading, error, hasNextPage, fetchNextPage, isFetchingNextPage,
-  } = useCursorList<Bill>(["bills", bp], `/bill/${bp}`)
+  } = useBillingBills(bp)
   // PENDING bank transfers keyed by the bill they pay — surfaced as a column so an unpaid bill with
   // a transfer in flight reads as "awaiting transfer" / "submitted", not just "unpaid".
   const { data: transfers } = useBankTransfers(bp)
@@ -114,11 +113,8 @@ function BillsTab({ pid, bp }: { pid: string; bp: string }) {
         accessorFn: (b) => b.grossAmount ?? 0,
         header: sortableRightHeader("Gross"),
         cell: ({ row }) => (
-          <div className="text-right">
-            <div className="font-mono tabular-nums">
-              {fmtMoney(row.original.grossAmount, row.original.invoiceCurrency)}
-            </div>
-            {row.original.status === "OPEN" && <InvoiceRoundingNote />}
+          <div className="text-right font-mono tabular-nums">
+            {fmtMoney(row.original.grossAmount, row.original.invoiceCurrency)}
           </div>
         ),
       },

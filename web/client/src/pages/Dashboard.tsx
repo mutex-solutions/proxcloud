@@ -252,7 +252,7 @@ export function DashboardPage() {
           ))}
         </div>
       ) : (
-        <div className="grid gap-4 @3xl:grid-cols-3 @container md:grid-cols-3">
+        <section aria-label="Project cost totals" className="grid gap-4 @3xl:grid-cols-3 @container md:grid-cols-3">
           <StatCard
             label="Balance"
             numericValue={summary?.balance ?? 0}
@@ -288,9 +288,7 @@ export function DashboardPage() {
                   }
                 : undefined
             }
-          >
-            {projectCost && <InvoiceRoundingNote />}
-          </StatCard>
+          />
           <StatCard
             label="Outstanding"
             value="—"
@@ -299,7 +297,8 @@ export function DashboardPage() {
             hint="Billing profile · open and issued bills, before tax"
             icon={Receipt}
           />
-        </div>
+          {projectCost && <div className="col-span-full"><InvoiceRoundingNote /></div>}
+        </section>
       )}
 
       <div className="mt-6">
@@ -320,7 +319,6 @@ export function DashboardPage() {
           <CardHeader className="border-b">
             <CardTitle className="text-base">Cost by service</CardTitle>
             <p className="text-sm text-muted-foreground">This month, rated so far.</p>
-            {byService.length > 0 && <InvoiceRoundingNote />}
           </CardHeader>
           <CardContent className="flex flex-1 items-center">
             {byService.length > 0 ? (

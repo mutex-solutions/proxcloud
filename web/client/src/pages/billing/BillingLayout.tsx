@@ -6,7 +6,7 @@ import { PageHeader } from "@/components/layout/PageHeader"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { fmtMoney, forecastExplanation } from "@/lib/format"
-import { useBillingSummary, useOrgCostInfo, useProjectId } from "@/lib/hooks"
+import { useBillingBills, useBillingSummary, useOrgCostInfo, useProjectId } from "@/lib/hooks"
 import type { BillingSummary, CostInfo } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -28,6 +28,10 @@ export default function BillingLayout() {
   const base = `/p/${pid}/billing`
   const { pathname } = useLocation()
   const onFunds = pathname.startsWith(`${base}/funds`)
+  const { data: summary, isLoading } = useBillingSummary(pid)
+  // Observe History's loaded pages without requesting bills on other tabs.
+  const { rows: bills } = useBillingBills(summary?.id, false)
+  const noteAboveHistory = pathname === `${base}/history` && bills.some((bill) => bill.status === "OPEN")
 
   return (
     <>
@@ -53,7 +57,7 @@ export default function BillingLayout() {
         }
       />
 
-      <SummaryStrip pid={pid} />
+      <SummaryStrip summary={summary} isLoading={isLoading} showRoundingNote={!noteAboveHistory} />
 
       <nav
         aria-label="Billing sections"
@@ -75,6 +79,7 @@ export default function BillingLayout() {
         ))}
       </nav>
 
+      {noteAboveHistory && <div className="mb-3"><InvoiceRoundingNote /></div>}
       <Outlet />
     </>
   )
@@ -115,8 +120,9 @@ function dailyBurn(cost: CostInfo | undefined, soFar: number, now: Date): number
   return undefined
 }
 
-function SummaryStrip({ pid }: { pid: string }) {
-  const { data: summary, isLoading } = useBillingSummary(pid)
+function SummaryStrip({ summary, isLoading, showRoundingNote }: {
+  summary?: BillingSummary; isLoading: boolean; showRoundingNote: boolean
+}) {
   // The balance pays for every project on the profile, so the spend beside it is the profile's too.
   const { data: orgCost, isLoading: costLoading } = useOrgCostInfo(summary?.id)
   const cost = orgCost?.billingProfileCostInfo
@@ -161,7 +167,7 @@ function SummaryStrip({ pid }: { pid: string }) {
           {...creditLeft(summary, balance, burn, currency)}
         />
       </dl>
-      <InvoiceRoundingNote />
+      {showRoundingNote && <InvoiceRoundingNote />}
     </section>
   )
 }
