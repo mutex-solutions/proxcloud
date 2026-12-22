@@ -289,9 +289,10 @@ export function DashboardPage() {
           />
           <StatCard
             label="Outstanding"
-            numericValue={cost?.dueAmount ?? 0}
+            value="—"
+            numericValue={cost?.dueAmount}
             format={{ style: "currency", currency }}
-            hint="Billing profile · open and issued bills"
+            hint="Billing profile · open and issued bills, before tax"
             icon={Receipt}
           />
         </div>

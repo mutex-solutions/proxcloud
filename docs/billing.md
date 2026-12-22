@@ -729,7 +729,9 @@ Applied credits are embedded on the bill as `AppliedAccountCredit` /
   (the dunning trigger inputs).
 
 The project dashboard's **Outstanding** card shows `CurrentDue` for the whole
-billing profile, including unpaid amounts on open and issued bills.
+billing profile: unpaid amounts before tax on open and issued bills. An issued
+bill's payable amount includes applicable tax. If the dashboard cannot load the
+outstanding amount, the card shows a dash.
 
 Per bill, the **unpaid amount** (`GetUnpaidAmountBillProductCurrency`) is
 `scaleHalfUp( (Σ item nets + Σ adjustments) − Σ applied account/promo/collected

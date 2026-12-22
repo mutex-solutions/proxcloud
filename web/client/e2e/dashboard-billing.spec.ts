@@ -1,18 +1,31 @@
-import { expect, test } from "@playwright/test"
+import { expect, test, type Page } from "@playwright/test"
+
+const projectId = "prj-aurora"
+const dashboard = `/p/${projectId}/dashboard`
+const card = (page: Page, label: string) =>
+  page.locator('[data-slot="card"]').filter({ has: page.getByText(label, { exact: true }) })
 
 test("dashboard shows the billing profile's outstanding amount", async ({ page }) => {
-  await page.goto("/p/prj-aurora/dashboard")
+  await page.goto(dashboard)
 
-  const cards = page.locator('[data-slot="card"]')
-  const card = (label: string) => cards.filter({ has: page.getByText(label, { exact: true }) })
-  // The animated amount renders a reel of digits; only the current characters are active.
-  const displayedAmount = async (label: string) => (await card(label)
-    .locator("number-flow-react :is(.digit__num, .symbol__value):not([inert])")
-    .allTextContents()).join("")
+  const displayedAmount = (label: string, amount: string) => {
+    const stat = card(page, label)
+    return stat.getByRole("img", { name: amount, exact: true }).or(stat.getByText(amount, { exact: true }))
+  }
 
-  await expect.poll(() => displayedAmount("Outstanding")).toBe("$0.13")
-  await expect(card("Outstanding").getByText("Billing profile · open and issued bills")).toBeVisible()
-  await expect.poll(() => displayedAmount("This month")).toBe("$342.18")
+  await expect(displayedAmount("Outstanding", "$0.13")).toBeVisible()
+  await expect(displayedAmount("This month", "$342.18")).toBeVisible()
   await expect(page.getByRole("row", { name: /gpu-trainer/ })).toBeVisible()
   await expect(page.getByRole("row", { name: /staging-worker/ })).toHaveCount(0)
+  await expect(card(page, "Outstanding").getByText("Billing profile · open and issued bills, before tax", { exact: true })).toBeVisible()
+})
+
+test("dashboard shows an unavailable outstanding amount if the cost request fails", async ({ page }) => {
+  await page.addInitScript((pid) => {
+    const hooks = globalThis as { __mockFail?: (call: string) => number | undefined }
+    hooks.__mockFail = (call) => call === `GET /project/${pid}/cost-info` ? 500 : undefined
+  }, projectId)
+  await page.goto(dashboard)
+
+  await expect(card(page, "Outstanding").getByText("—", { exact: true })).toBeVisible({ timeout: 15_000 })
 })
