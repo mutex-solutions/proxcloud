@@ -17,8 +17,15 @@
           register: pc_arp_node
           changed_when: false
 
-        - when: (pc_arp_node.stdout | default('')) in pc_arp_nodes
-          become: true
+        - name: Read the login user ID
+          when: (pc_arp_node.stdout | default('')) in pc_arp_nodes
+          become: false
+          ansible.builtin.command: id -u
+          register: pc_arp_uid
+          changed_when: false
+
+        - when: (pc_arp_uid.rc | default(1)) == 0
+          become: "{{ (pc_arp_uid.stdout | default('')) != '0' }}"
           block:
             - name: Persist gateway MAC announcements
               ansible.builtin.copy:

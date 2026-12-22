@@ -104,6 +104,8 @@ class GatewayMACPlayTests(unittest.TestCase):
         imports = [play for play in STAGE if play.get("import_playbook") == "gateway-arp.yml"]
         self.assertEqual(len(imports), 1, "stage 60 has no shared, best-effort gateway announcement play")
         self.assertLess(STAGE.index(imports[0]), STAGE.index(PLAY))
+        zone_read = next(task for task in STAGE[0]["tasks"] if task.get("register") == "pc_zones")
+        self.assertIs(zone_read.get("ignore_errors"), True, "a failed zone read must not stop stage 60")
         self.assertGatewayPlay(imports[0])
 
     def test_add_node_applies_the_same_workaround_even_on_retry(self):
@@ -122,6 +124,7 @@ class GatewayMACPlayTests(unittest.TestCase):
             stub.write_text('''#!/bin/sh
 case "$1" in
   -s) printf '%s\\n' "$NODE_NAME";;
+  -u) echo 0;;
   -n) cat "$NODE_DIR/running";;
   -p) [ "$(cat "$2")" = 'net.ipv4.conf.all.arp_notify = 1' ] || exit 1
       if [ "$NODE_NAME" != stuck ] || [ "$REFUSE_STUCK" != yes ]; then echo 1 > "$NODE_DIR/running"; fi
@@ -130,8 +133,16 @@ case "$1" in
 esac
 ''')
             stub.chmod(0o755)
-            for command in ("hostname", "sysctl"):
+            for command in ("hostname", "id", "sysctl"):
                 (root / command).symlink_to(stub)
+            # SSH already logged in as root; a Proxmox node need not have sudo installed.
+            ssh = root / "ssh"
+            ssh.write_text('#!/bin/sh\nfor command do :; done\nexec /bin/sh -c "$command"\n')
+            ssh.chmod(0o755)
+            sudo = root / "sudo"
+            escalated = root / "sudo-attempted"
+            sudo.write_text(f'#!/bin/sh\ntouch "{escalated}"\nexit 127\n')
+            sudo.chmod(0o755)
             hosts = {"offline": {"ansible_host": "127.0.0.1", "ansible_port": 1,
                                  "ansible_connection": "ssh", "ansible_ssh_timeout": 1}}
             for alias, name in (("inventory-alias", "healthy"), ("stuck", "stuck"), ("removed", "removed")):
@@ -140,6 +151,9 @@ esac
                 (node / "running").write_text("0\n")
                 hosts[alias] = {"ansible_connection": "local", "ansible_python_interpreter": sys.executable,
                                 "ansible_become": False, "test_node_name": name}
+            del hosts["inventory-alias"]["ansible_become"]
+            hosts["inventory-alias"].update(ansible_connection="ssh", ansible_ssh_executable=str(ssh),
+                                            ansible_ssh_transfer_method="piped", ansible_become_exe=str(sudo))
             inventory = root / "hosts.yml"
             inventory.write_text(yaml.safe_dump({"all": {"hosts": {"localhost": {"ansible_connection": "local"}},
                                                         "children": {"pve": {"hosts": hosts}}}}))
@@ -150,8 +164,8 @@ esac
                             "NODE_NAME": "{{ test_node_name | default(inventory_hostname) }}",
                             "REFUSE_STUCK": "no" if adding else "yes",
                             "NODE_DIR": str(root / "{{ inventory_hostname }}")})
-            persist = next(task["ansible.builtin.copy"] for task in plays[0]["tasks"][0]["block"][1]["block"]
-                           if "ansible.builtin.copy" in task)
+            writes = next(task["block"] for task in plays[0]["tasks"][0]["block"] if "block" in task)
+            persist = next(task["ansible.builtin.copy"] for task in writes if "ansible.builtin.copy" in task)
             del persist["owner"], persist["group"]
             (root / entry["import_playbook"]).write_text(yaml.safe_dump(plays))
             playbook = root / "test.yml"
@@ -174,9 +188,21 @@ esac
                                           capture_output=True, text=True, timeout=30)
                 self.assertEqual(fallback.returncode, 0, fallback.stdout + fallback.stderr)
                 self.assertIn("WARNING: gateway MAC announcements were not verified on healthy", fallback.stdout)
+                for kind in ("simple", "evpn"):
+                    with self.subTest(kind=kind, zones=[]):
+                        empty_site = subprocess.run([*cli, "--limit", "localhost", "-e", json.dumps({
+                            "pc_zones": {"json": {"data": []}}, "pc": {"network": {"kind": kind}},
+                        })], capture_output=True, text=True, timeout=30)
+                        self.assertEqual(empty_site.returncode, 0, empty_site.stdout + empty_site.stderr)
+                        warning = "WARNING: gateway MAC announcements were not verified on healthy"
+                        if kind == "simple":
+                            self.assertIn(warning, empty_site.stdout)
+                        else:
+                            self.assertNotIn("WARNING: gateway MAC announcements were not verified", empty_site.stdout)
             result = subprocess.run(cli, capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("Registration continues", result.stdout)
+            self.assertFalse(escalated.exists(), "Ansible attempted sudo on an SSH connection already running as root")
             self.assertEqual((root / "stuck" / "running").read_text(), "1\n" if adding else "0\n")
             self.assertEqual((root / "stuck" / Path(path).name).read_text(), f"{key} = 1\n")
             self.assertFalse((root / "removed" / Path(path).name).exists())
