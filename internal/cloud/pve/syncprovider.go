@@ -143,6 +143,7 @@ type ServerSyncProvider struct {
 	unread    map[int]bool
 	inventory *vmInventory
 	skipped   []SkippedVM
+	listedAt  time.Time // when the last List began, to the second (what a snapshot's start is known to)
 }
 
 // Skipped is what the last List left out of the project's servers, and why.
@@ -172,12 +173,34 @@ func (p *ServerSyncProvider) Superseded(cached, fresh *cloud.CloudResource) bool
 }
 
 // MergeCached carries over what a fresh list of the project's servers does not know: a power task's fault
-// (CarryServerFault), written on the row by the power job runner until a new power action replaces it.
+// (CarryServerFault), written on the row by the power job runner until a new power action replaces it. And the row's
+// snapshots and protection, where the row knows better than the list: a sample does not read them, and the row it
+// carried them from may have changed since; one that began while a full pass was reading is not in what it read. A row
+// written without them ends them on the bill.
 func (p *ServerSyncProvider) MergeCached(cached, fresh map[string]any) {
 	CarryServerFault(cached, fresh)
+	if uuid, _ := cached[vmUUIDKey].(string); p.isSampled && uuid != "" || cloud.ServerAddonBegunSince(cached, p.listedAt) {
+		CarryServerAddons(cached, fresh)
+	}
+}
+
+// CarryServerAddons gives a fresh read of a server the snapshots and protection of its stored row, or none if it has none.
+func CarryServerAddons(stored, fresh map[string]any) {
+	old, _ := stored["server"].(map[string]any)
+	cur, _ := fresh["server"].(map[string]any)
+	if cur == nil {
+		return
+	}
+	for _, k := range []string{"protection", "snapshots"} {
+		delete(cur, k)
+		if v, ok := old[k]; ok {
+			cur[k] = v
+		}
+	}
 }
 
 func (p *ServerSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, error) {
+	p.listedAt = nowUTC().Truncate(time.Second)
 	var err error
 	p.inventory, err = p.svc.readVMInventory(ctx, p.projectID, p.Type(), p.sampled, p.isSampled)
 	if err != nil {

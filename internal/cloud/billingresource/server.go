@@ -36,6 +36,14 @@ var serverWrittenOffStatuses = map[string]bool{"DELETED": true, "ERROR": true, "
 
 func (p *ServerProvider) GetBillingInformation(ctx context.Context, bc billingapi.BillingContext, cr *cloud.CloudResource) ([]*billingapi.BillingResource, error) {
 	out := []*billingapi.BillingResource{}
+	if cr.Type == cloud.TypeServerAddon { // an ended snapshot or protection: its own line, nothing of the server's
+		addon := *cr
+		addon.ID = str(cr.Data[cloud.DataAddonOf])
+		if pr := protectionBR(&addon); pr != nil {
+			out = append(out, pr)
+		}
+		return append(out, snapshotBRs(&addon)...), nil
+	}
 	if cr.PendingCreate() {
 		return out, nil // no server yet: billing starts when it exists (its row's info.createdAt), as before the create job
 	}

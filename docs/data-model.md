@@ -688,7 +688,9 @@ over this table (not the filter DSL).
 
 ### `cloudResourceHistory`
 A soft-delete archive: when a cached resource is removed, a history row is
-written (idempotent per `cloudResourceID`) so recreation can be detected.
+written (idempotent per `cloudResourceID`) so recreation can be detected and its last interval billed. A row of type
+`SERVER_ADDON` is one ended snapshot or protection of a server that may still be there: its `cloudResourceID` is its
+own, it has no `externalId`, and `data.addonOf` is the server's `cloudResource` id.
 
 | Field | Type | Meaning |
 |---|---|---|

@@ -193,14 +193,20 @@ const snapshotLockAttempts = 3
 // "used" excludes its snapshots), so the metered size is the VM's provisioned disks.
 // ponytail: provisioned GiB per snapshot is a proxy for the blocks each one pins; real usage needs a node-side read
 // (zfs list -t snapshot, rbd du), add it if the price is ever to follow the actual delta.
-// Best effort: a failed read leaves the row without them until the next pass.
+// Best effort: a failed read leaves data as it is. Without them they end on the bill, so data comes with what the row
+// had (CarryServerAddons).
 func (s *Service) StampSnapshots(ctx context.Context, r ClusterResource, data map[string]any) {
+	srv, ok := data["server"].(map[string]any)
+	if !ok {
+		return
+	}
 	rows, err := s.C.ListSnapshots(ctx, r.Node, r.VMID)
-	if err != nil {
+	if err != nil || rows == nil {
 		return
 	}
 	rows = slices.DeleteFunc(rows, func(x Snapshot) bool { return isPlatformSnapshot(x.Name) })
 	if len(rows) == 0 {
+		delete(srv, "snapshots")
 		return
 	}
 	cfg, err := s.C.GetVMConfig(ctx, r.Node, r.VMID)
@@ -212,9 +218,7 @@ func (s *Service) StampSnapshots(ctx context.Context, r ClusterResource, data ma
 	for _, row := range rows {
 		items = append(items, map[string]any{"name": row.Name, "createdAt": time.Unix(row.SnapTime, 0).UTC().Format(time.RFC3339)})
 	}
-	if srv, ok := data["server"].(map[string]any); ok {
-		srv["snapshots"] = map[string]any{"items": items, "diskGb": diskGbOf(cfg)}
-	}
+	srv["snapshots"] = map[string]any{"items": items, "diskGb": diskGbOf(cfg)}
 }
 
 func (s *Service) resolveOwned(ctx context.Context, projectID, externalID string) (*ClusterResource, error) {

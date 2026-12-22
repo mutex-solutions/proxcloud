@@ -1446,6 +1446,7 @@ func (h *Handler) pveRefreshServerRow(ctx context.Context, ps *pve.Service, proj
 	stored := cr.Data
 	cr.Data = pve.ServerData(*vm, ps.ServerAddresses(ctx, *vm), nil)
 	pve.KeepRowIdentity(stored, cr.Data)
+	pve.CarryServerAddons(stored, cr.Data)
 	ps.StampProtection(ctx, *vm, cr.Data)
 	ps.StampSnapshots(ctx, *vm, cr.Data)
 	if saved, err := h.cloud.Insert(ctx, cr); err == nil {

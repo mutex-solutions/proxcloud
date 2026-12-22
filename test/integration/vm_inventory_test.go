@@ -50,11 +50,19 @@ type vmInventoryWire struct {
 	lb         bool
 	agentIPs   []string
 	agentAsked int
+	// snaps are VM 101's snapshots next to PVE's "current" entry. protectedSince (unix) makes it a replicated,
+	// HA-managed VM whose first sync landed then.
+	snaps          []any
+	protectedSince int64
+	snapsRead      func() // runs once the snapshot list has been answered
 }
 
 func (f *vmInventoryWire) tags() string {
 	if f.lb {
 		return "proxcloud;pc-c-1;pc-lb-abc"
+	}
+	if f.protectedSince != 0 {
+		return fmt.Sprintf("proxcloud;pc-c-1;pc-protected;pc-p-%d", f.protectedSince)
 	}
 	return "proxcloud;pc-c-1"
 }
@@ -140,9 +148,14 @@ func (f *vmInventoryWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if f.mode == "protection-null" {
 			write(nil)
+		} else if f.protectedSince != 0 {
+			write([]any{map[string]any{"id": "101-0", "guest": 101, "target": "n2", "schedule": "*/15"}})
 		} else {
 			write([]any{})
 		}
+		return
+	case path == "/cluster/ha/resources" && f.protectedSince != 0:
+		write([]any{map[string]any{"sid": "vm:101", "state": "started"}})
 		return
 	case strings.HasSuffix(path, "/snapshot"):
 		if f.mode == "snapshot-null" {
@@ -150,7 +163,10 @@ func (f *vmInventoryWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else if f.mode == "snapshot-403" {
 			w.WriteHeader(403)
 		} else {
-			write([]any{})
+			write(append([]any{map[string]any{"name": "current"}}, f.snaps...))
+			if f.snapsRead != nil {
+				f.snapsRead()
+			}
 		}
 		return
 	case strings.Contains(path, "/storage/"):
@@ -225,7 +241,7 @@ func (f *vmInventoryWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if f.mode == "migration" {
 			row["lock"] = "migrate"
 		}
-		if f.lb {
+		if f.lb || f.protectedSince != 0 {
 			row["tags"] = f.tags()
 		}
 		if f.power == "stopped" || f.power == "paused" {

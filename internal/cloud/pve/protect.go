@@ -578,6 +578,9 @@ func (s *Service) ReconcileProtection(ctx context.Context, r ClusterResource) (m
 	if err != nil {
 		return nil, err
 	}
+	if jobs == nil { // an answer without a list says nothing, not that there is no job
+		return nil, fmt.Errorf("pve: replication jobs unknown")
+	}
 	var job *ReplicationJob
 	for i := range jobs {
 		if jobs[i].Guest == r.VMID && jobs[i].RemoveJob == "" {
@@ -710,23 +713,31 @@ func (s *Service) reconcileSharedProtection(ctx context.Context, r ClusterResour
 }
 
 // StampProtection adds a protected VM's state to its row, including the replicated size billing rates. It moves the
-// VM's protection forward too. Best effort: a failed read leaves the row without it until the next pass.
+// VM's protection forward too. Best effort: a failed read leaves data as it is. Without it the protection ends on the
+// bill, so data comes with what the row had (CarryServerAddons).
 func (s *Service) StampProtection(ctx context.Context, r ClusterResource, data map[string]any) {
-	pr, err := s.ReconcileProtection(ctx, r)
-	if err != nil || pr == nil {
+	srv, ok := data["server"].(map[string]any)
+	if !ok {
 		return
 	}
-	tags := r.Tags // lags the stamp the call above may have just written, which is why the config is asked first
-	if cfg, err := s.C.GetVMConfig(ctx, r.Node, r.VMID); err == nil {
-		pr["diskGb"] = diskGbOf(cfg)
-		tags = cfg.Str("tags")
+	pr, err := s.ReconcileProtection(ctx, r)
+	if err != nil {
+		return
 	}
-	if since, err := strconv.ParseInt(TagValue(tags, tagProtectedSince), 10, 64); err == nil {
+	if pr == nil {
+		delete(srv, "protection")
+		return
+	}
+	// Not r.Tags: they lag the stamp the call above may have just written.
+	cfg, err := s.C.GetVMConfig(ctx, r.Node, r.VMID)
+	if err != nil {
+		return
+	}
+	pr["diskGb"] = diskGbOf(cfg)
+	if since, err := strconv.ParseInt(TagValue(cfg.Str("tags"), tagProtectedSince), 10, 64); err == nil {
 		pr["since"] = time.Unix(since, 0).UTC().Format(time.RFC3339)
 	}
-	if srv, ok := data["server"].(map[string]any); ok {
-		srv["protection"] = pr
-	}
+	srv["protection"] = pr
 }
 
 // powerHAPowerPoll is the interval of waitHAPower's reads. Variables for tests.

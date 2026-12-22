@@ -142,8 +142,8 @@ attribute schema (`BillingResourceType`):
 | `volume` | `VolumeProvider` (`volume.go`) | `size`, `bootable`, `type`, `status`, `availability_zone` | status `error`/`deleting`/`creating`/`error_deleting` (a legacy set: Proxmox volumes report only `in-use`/`available`) |
 | `floating_ip` | `FloatingIPProvider` (`floatingip.go`) | `existence` (typically a flat per-IP charge), `status`, `floating_network_id`. Rows derive from the public-IP allocations (`pvePublicIp`), one per allocation, billed from the moment of allocation. A load balancer pair's address (VIP) is an allocation of owner `lb:<id>` (`server_id` on the row), billed the same way; the VM inventory's orphan sweep never releases it, it goes with the balancer | — |
 | `image` | `ImageProvider` (`image.go`) | `size_gb` (a project template's disk, rounded up to whole GiB), `status`. Catalog templates are the operator's and never bill | — |
-| `server_snapshot` | `ServerProvider` | `size_gb` (the server's provisioned disks, not the blocks the snapshot pins: Proxmox reports no per-snapshot usage). One line per snapshot, billed from the moment it was taken, read at each full sync and after a portal action on the server; replication and backup snapshots do not count | — |
-| `server_protection` | `ServerProvider` | `size_gb` (the replica's space), `state`. The Protected add-on, one line per protection from its first successful replication sync until it is disabled; a server on shared storage has no replica and costs nothing | before the first sync |
+| `server_snapshot` | `ServerProvider` | `size_gb` (the server's provisioned disks, not the blocks the snapshot pins: Proxmox reports no per-snapshot usage). One line per snapshot, billed from the moment it was taken, read at each full sync and after a portal action on the server; replication and backup snapshots do not count. One removed before the next charge still owes the hour it started in (see *Accrual onto the bill*) | — |
+| `server_protection` | `ServerProvider` | `size_gb` (the replica's space), `state`. The Protected add-on, one line per protection from its first successful replication sync until it is disabled; one disabled before the next charge still owes the hour it started in (see *Accrual onto the bill*). A server on shared storage has no replica and costs nothing | before the first sync |
 | `kubernetes_cluster` | `KubernetesClusterProvider` (`kubernetescluster.go`) | `version`, `status`, `endpoint`, `cp_replicas`, `node_groups`. The control-plane fee only: the worker VMs are the project's own servers and bill as such | until the control plane has an endpoint |
 | `database_cluster` | `DatabaseClusterProvider` (`databasecluster.go`) | `engine`, `version`, `status`, `replicas`, `vcpus_total`, `ram_gb_total`, `storage_gb_total`, `autoscale_enabled`, `read_endpoint_lb`. The full price (it runs on platform nodes), totals already multiplied by replicas | until it has an endpoint |
 | `bucket` | `BucketProvider` (`bucket.go`) | `size_gb` (used, rounded up), `quota_gb` (the quota, or the used size without one), `object_count` | — |
@@ -301,6 +301,13 @@ Each cadence tick **accumulates** onto a per-resource `BillItem`:
   from being a refund. A row deleted after the cycle's timestamp but before its charge ran is
   rated up to its `deletedAt`, and the watermark moves there, not to the cycle: otherwise the
   next charge rates the unit between the two again. `month` rules skip them, being paid up front when first rated.
+- A server's snapshots and its protection have no row of their own: they are part of the server's data. When a write of
+  the server's row no longer has one it had, that one is archived on its own in the same transaction
+  (`archiveEndedAddons` in `internal/cloud/server_addons.go`), and the rule above then bills it: created and removed
+  between two hourly charges is one hour, once, on the line it would have had. It ends when the portal sees it gone:
+  right after a portal action, at the next full sync for a removal made in Proxmox. A read that fails ends nothing:
+  the row keeps what it had until a read can tell. One that came and went without any read seeing it is not billed.
+  Lifetimes that ended before the upgrade to this behaviour are not on record, and no earlier bill changes.
 - Update per-rule/per-attribute applied amounts: `round16(perUnit) × diff` (a new
   amount), accumulated for `ADD_TO_TOTAL`. Each applied rule carries the time unit of the pass
   that charged it (`timeUnit`). `OVERWRITE_TOTAL` stores the amount as is, on

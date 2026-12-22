@@ -138,6 +138,9 @@ func (r *Repo) upsert(ctx context.Context, res *CloudResource, merge func(cached
 			if merge != nil && res.Data != nil {
 				merge(cur.Data, res.Data)
 			}
+			if err := r.archiveEndedAddons(tc, &cur, res.Data); err != nil {
+				return err
+			}
 			rec := toDbRecord(res)
 			if own {
 				cur.Data, cur.UpdatedAt = res.Data, res.UpdatedAt
@@ -198,6 +201,9 @@ func (r *Repo) update(ctx context.Context, res *CloudResource, own bool) (*Cloud
 		// would leave the row out of every sync, for good.
 		if res.UpdatedAt == nil || (cur.UpdatedAt != nil && cur.UpdatedAt.After(*res.UpdatedAt)) {
 			return nil // OCC reject (DB newer) — caller re-reads latest
+		}
+		if err := r.archiveEndedAddons(tc, &cur, res.Data); err != nil {
+			return err
 		}
 		if _, err := r.resources.SetByID(tc, id, toDbRecord(res), nil); err != nil {
 			return err

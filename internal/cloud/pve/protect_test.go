@@ -651,3 +651,16 @@ func TestDeleteSeedVolumeReportsWhatItCouldNotRemove(t *testing.T) {
 		t.Fatal("want an error")
 	}
 }
+
+// The size on the row is what the replica is billed by. A read that cannot get the config keeps it: a protection
+// written without one would bill, and once ended owe, nothing.
+func TestStampProtectionKeepsTheRowWhenTheConfigIsUnread(t *testing.T) {
+	p := &lifecyclePVE{jobs: []ReplicationJob{{ID: "7-0", Guest: 7, Target: "b"}}, ha: true, rule: true}
+	svc := p.service(t)
+	data := map[string]any{"server": map[string]any{"protection": map[string]any{"state": "active", "diskGb": 20, "since": "2026-11-07T01:00:00Z"}}}
+	svc.StampProtection(context.Background(), ClusterResource{VMID: 7, Node: "gone", Tags: tagProtected + ";" + tagProtectedSince + "1794013200"}, data)
+	pr, _ := data["server"].(map[string]any)["protection"].(map[string]any)
+	if pr["diskGb"] != 20 || pr["since"] != "2026-11-07T01:00:00Z" {
+		t.Fatalf("protection = %v, want the row's", pr)
+	}
+}
