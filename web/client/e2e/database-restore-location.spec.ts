@@ -187,6 +187,7 @@ test("a late history source selects its own location, engine and version, never 
 
 test("manual restore only lists matching sources and requires an explicit Start empty to change location", async ({ page }) => {
   const { dialog, location, source, version, submit } = await open(page, "normal", "")
+  await expect(dialog).toContainText("If tenant traffic is translated, ask your operator which source addresses reach the database.")
   await source.click()
   await expect(page.getByRole("option")).toHaveText(["Start empty", "orders-west"])
   await page.getByRole("option", { name: "orders-west" }).click()
