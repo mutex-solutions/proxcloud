@@ -462,24 +462,29 @@ func TestServerProtectionRule(t *testing.T) {
 	for _, read := range []struct {
 		name string
 		set  func(w *wire)
-		// by what the row held: nothing, one that never completed a sync, one that completed a sync
-		nothing, never, completed string
+		// by what the row held: nothing, one that never completed a sync, one that completed a sync and has no start
+		// (only a build before this one wrote that), one that completed a sync
+		nothing, never, noStart, completed string
 	}{
-		{"HA, start, synced", func(w *wire) {}, start, start, keep},
-		{"HA, no start, synced", func(w *wire) { w.protectedUnstamped = true }, start, start, keep},
-		{"no HA, start, synced", func(w *wire) { w.protectedNoHA = true }, start, start, keep},
-		{"no HA, no start, synced", func(w *wire) { w.protectedNoHA, w.protectedUnstamped = true, true }, start, start, keep},
-		{"HA, start, no sync", func(w *wire) { w.protectedNeverSynced = true }, none, none, keep},
-		{"HA, no start, no sync", func(w *wire) { w.protectedNeverSynced, w.protectedUnstamped = true, true }, none, none, keep},
-		{"no HA, start, no sync", func(w *wire) { w.protectedNeverSynced, w.protectedNoHA = true, true }, none, none, end},
-		{"no HA, no start, no sync", func(w *wire) { w.protectedNeverSynced, w.protectedNoHA, w.protectedUnstamped = true, true, true }, none, none, end},
-		{"read failed", func(w *wire) { w.mode = "status-403" }, none, none, keep},
-		{"read failed, no HA", func(w *wire) { w.mode, w.protectedNoHA = "status-403", true }, none, none, keep},
-		{"no job", func(w *wire) { w.protectedNoJob, w.protectedNoHA = true, true }, none, none, end},
+		{"HA, start, synced", func(w *wire) {}, start, start, start, keep},
+		{"HA, no start, synced", func(w *wire) { w.protectedUnstamped = true }, start, start, start, keep},
+		{"no HA, start, synced", func(w *wire) { w.protectedNoHA = true }, start, start, start, keep},
+		{"no HA, no start, synced", func(w *wire) { w.protectedNoHA, w.protectedUnstamped = true, true }, start, start, start, keep},
+		{"HA, start, no sync", func(w *wire) { w.protectedNeverSynced = true }, none, none, none, keep},
+		{"HA, no start, no sync", func(w *wire) { w.protectedNeverSynced, w.protectedUnstamped = true, true }, none, none, none, keep},
+		{"no HA, start, no sync", func(w *wire) { w.protectedNeverSynced, w.protectedNoHA = true, true }, none, none, none, end},
+		{"no HA, no start, no sync", func(w *wire) { w.protectedNeverSynced, w.protectedNoHA, w.protectedUnstamped = true, true, true }, none, none, none, end},
+		{"read failed", func(w *wire) { w.mode = "status-403" }, none, none, none, keep},
+		{"read failed, no HA", func(w *wire) { w.mode, w.protectedNoHA = "status-403", true }, none, none, none, keep},
+		{"no job", func(w *wire) { w.protectedNoJob, w.protectedNoHA = true, true }, none, none, none, end},
 	} {
-		for held, want := range map[string]string{"nothing": read.nothing, "never synced": read.never, "synced": read.completed} {
+		for held, want := range map[string]string{"nothing": read.nothing, "never synced": read.never, "synced, no start": read.noStart, "synced": read.completed} {
 			for _, reader := range []string{"full sync", "refresh"} {
 				t.Run(read.name+"/row held "+held+"/"+reader, func(t *testing.T) {
+					want := want
+					if held == "synced, no start" && reader == "refresh" && strings.HasPrefix(read.name, "read failed") {
+						want = start // the refresh writes the row all the same, and any write gives such a row its start
+					}
 					f := newAddonFixture(t)
 					now := time.Now().UTC().Truncate(time.Second)
 					hour := now.Truncate(time.Hour).Add(time.Hour)
@@ -488,9 +493,13 @@ func TestServerProtectionRule(t *testing.T) {
 					switch held {
 					case "synced":
 						f.putProtection(started)
-					case "never synced":
+					case "never synced", "synced, no start":
 						row := f.row()
-						row.Data["server"].(map[string]any)["protection"] = map[string]any{"state": "syncing", "diskGb": 8, "lastSync": 0, "since": tag.Format(time.RFC3339)}
+						pr := map[string]any{"state": "syncing", "diskGb": 8, "lastSync": 0, "since": tag.Format(time.RFC3339)}
+						if held == "synced, no start" {
+							pr = map[string]any{"state": "syncing", "diskGb": 8, "lastSync": 1}
+						}
+						row.Data["server"].(map[string]any)["protection"] = pr
 						if _, err := f.db.C("cloudResource").SetByID(f.ctx, row.ID, pgdoc.M{"data": row.Data}, nil); err != nil {
 							t.Fatal(err)
 						}
@@ -569,6 +578,69 @@ func TestServerProtectionRule(t *testing.T) {
 					}
 				})
 			}
+		}
+	}
+}
+
+// A full sync that first sees a completed first sync writes several things, one after the other: the server's row, then
+// on the VM the start tag, then the HA resource. Whatever lands in a gap between two of them, the protection was seen
+// and is billed: by a charge that runs there, when it is disabled there, and when the server is deleted there.
+func TestServerProtectionIsBilledInEveryGapOfTheSync(t *testing.T) {
+	a := addons[1]
+	gaps := []struct {
+		after string
+		write func(w *vmInventoryWire)
+	}{
+		{"the row", func(w *vmInventoryWire) {}},
+		{"the start tag", func(w *vmInventoryWire) { w.protectedUnstamped, w.protectedSince = false, time.Now().Unix() }},
+		{"the HA resource", func(w *vmInventoryWire) { w.protectedNoHA = false }},
+	}
+	for g := range gaps {
+		for _, event := range []string{"charge", "disabled", "server deleted"} {
+			t.Run("after "+gaps[g].after+"/"+event, func(t *testing.T) {
+				f := newAddonFixture(t)
+				hour := time.Now().UTC().Truncate(time.Hour).Add(time.Hour)
+				// As the portal enables it: a job and the tag, no start, no HA, and the first sync running.
+				f.wire.protectedSince = time.Now().Unix()
+				f.wire.protectedNoHA, f.wire.protectedUnstamped, f.wire.protectedNeverSynced = true, true, true
+				f.mustSync()
+				if live := f.protections("first sync running"); live != 0 {
+					t.Fatal("billed before its first sync")
+				}
+				f.wire.protectedNeverSynced = false
+				f.mustSync()
+				for _, w := range gaps[:g+1] {
+					w.write(f.wire)
+				}
+				want := int64(1)
+				switch event {
+				case "charge":
+					f.charge(hour)
+					if got := f.protectionHours(); got != 1 {
+						t.Errorf("%d hours billed by the charge in the gap, want 1", got)
+					}
+					for _, w := range gaps[g+1:] {
+						w.write(f.wire)
+					}
+					f.mustSync()
+					want = 2
+					if live := f.protections("the next pass"); live != 1 {
+						t.Errorf("%d protections on the row, want 1", live)
+					}
+				case "disabled":
+					f.wire.protectedSince, f.wire.protectedUnstamped = 0, false
+					f.lateWrite(a, true, nothing, nothing)
+				case "server deleted":
+					if err := f.repo.DeleteAndArchive(f.ctx, f.row(), time.Now().UTC().Add(time.Second)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				f.charge(hour)
+				f.charge(hour.Add(time.Hour))
+				if got := f.protectionHours(); got != want {
+					t.Errorf("%d hours billed, want %d", got, want)
+				}
+			})
 		}
 	}
 }

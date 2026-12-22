@@ -42,7 +42,7 @@ type ServerAddon struct {
 
 // key identifies an add-on for billing. A snapshot is its name and start, which never change: deleted, it does not come
 // back. A protection is one unbroken time that the server was seen protected, under the start its row holds. Its tag on
-// the VM is only where that start comes from: a rollback, a restore or an operator can change the tag and change it back
+// the VM is only where that start comes from, if it has one by then: a rollback, a restore or an operator can change the tag and change it back
 // while the protection runs on, and can bring back that of one disabled long ago. So a changed tag neither ends nor
 // starts a protection, and one seen again after its end is a new one (protectionStart). Nor does the replication job's id
 // tell: a job made again has the id of the one before. Its last sync does, which is back at none until its own first one
@@ -239,6 +239,13 @@ func (r *Repo) settleAddons(ctx context.Context, cur *CloudResource, next map[st
 		return nil
 	}
 	now := time.Now().UTC()
+	// The sync that first sees a completed sync writes the row before it may set the start tag on the VM (it repairs only
+	// what it has verified). The row gets its start here, so that what ends before the next read is billed too.
+	if pr, ok := server[AddonProtection].(map[string]any); ok && replicated(pr) && !neverSynced(pr) && pr["since"] == nil {
+		pr = maps.Clone(pr)
+		pr["since"] = now.Format(time.RFC3339)
+		server[AddonProtection] = pr
+	}
 	stored, live := addonsByKey(cur.Data), addonsByKey(next)
 	for k, a := range live {
 		if has(stored, k) {
