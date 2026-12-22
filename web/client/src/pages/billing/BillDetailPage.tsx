@@ -194,10 +194,13 @@ export default function BillDetailPage() {
   const net = Number(bill.netAmount ?? 0)
   const gross = Number(bill.grossAmount ?? 0)
   const adjTotal = adjustments.reduce((s, a) => s + Number(a.amount ?? 0), 0)
-  // Round the decimal net as collection does. Multiplying by 100 first can turn 9.405 into 940.4999…
-  const roundedNet = Number(net.toLocaleString("en-US", { useGrouping: false, maximumFractionDigits: 2 }))
-  const rounding = roundedNet - net
-  const tax = gross - roundedNet
+  const open = bill.status === "OPEN"
+  // The statement rounds tax on the full net; the invoice rounds net first. Drop subtraction noise at half cents.
+  const round2 = (n: number) => Number(n.toLocaleString("en-US", { useGrouping: false, maximumFractionDigits: 2 }))
+  const roundedNet = round2(net)
+  // Without a tax breakdown, a gross equal to the rounded net shows no separate tax.
+  const tax = open && gross !== roundedNet ? round2(Number((gross - net).toPrecision(13))) : gross - roundedNet
+  const rounding = gross - tax - net
   // The lines that carry a sub-cent part (subtotal, adjustments, rounding) show it, so the block adds up as printed.
   // Every amount of the DTO is in the profile's currency (ToBillDto converts items and adjustments with the net).
   const fine = (v: number) =>
@@ -205,8 +208,6 @@ export default function BillDetailPage() {
       Math.abs(v) < 1e-6 ? 0 : v,
     )
   const unpaid = Number(bill.unpaidGrossAmount ?? 0)
-  // An OPEN bill is still accruing: nothing is due on it yet, though the balance already counts it.
-  const open = bill.status === "OPEN"
 
   return (
     <>
