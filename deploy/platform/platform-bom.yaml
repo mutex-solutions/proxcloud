@@ -93,8 +93,8 @@ components:
     cluster: seed
     wave: 1
     namespace: cert-manager
-    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cert-manager, version: v1.21.3, digest: "sha256:0f159f17f9ed152737a96aa113f042c43ce1b28061660d14aef7d5c6c2a88600"}
-    upgradeFrom: ["v1.20.2"]
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cert-manager, version: v1.21.4, digest: "sha256:e5e1a996efe723d19696e8cacc9ec9071f4d69ef2c980923ea92ddeccdf0a48c"}
+    upgradeFrom: ["v1.21.3"]
     values: {crds: {enabled: true}}  # = stage 40's Application (installer/playbooks/templates/apps-operators.yml.j2)
   - name: capi
     cluster: seed
@@ -113,14 +113,15 @@ components:
     cluster: workload
     wave: 0
     namespace: kube-system
-    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cilium, version: 1.18.16, digest: "sha256:d588295d0f5c6475f140a05da585a5749f992a63493b008ed89535c7f33e2533"}
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cilium, version: 1.19.12, digest: "sha256:f0abb789720fe77924a993e60b1cd2e1784c078019c6a8d984f582dd28652f15"}
+    upgradeFrom: ["1.18.16"]
     group: all
   - name: cert-manager
     cluster: workload
     wave: 1
     namespace: cert-manager
-    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cert-manager, version: v1.21.3, digest: "sha256:0f159f17f9ed152737a96aa113f042c43ce1b28061660d14aef7d5c6c2a88600"}
-    upgradeFrom: ["v1.20.2"]
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cert-manager, version: v1.21.4, digest: "sha256:e5e1a996efe723d19696e8cacc9ec9071f4d69ef2c980923ea92ddeccdf0a48c"}
+    upgradeFrom: ["v1.21.3"]
     group: system
   - name: metallb
     cluster: workload
@@ -150,7 +151,8 @@ components:
     cluster: workload
     wave: 1
     namespace: csi-proxmox
-    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: proxmox-csi-plugin, version: 0.5.15, digest: "sha256:a9d68723c59ce27b950c9e6d893cdd5eb9ee29660c5c5a0d81617cc65ba7fb4b"}
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: proxmox-csi-plugin, version: 0.5.17, digest: "sha256:a9618044f1fea015f72d1ff82935be45a54ed23dd39cd291e3dd411a367d4239"}
+    upgradeFrom: ["0.5.15"]
     group: system                  # the node DaemonSet tolerates every group
     stateful: true
   - name: capi-tenant

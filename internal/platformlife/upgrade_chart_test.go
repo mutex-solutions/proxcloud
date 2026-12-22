@@ -213,13 +213,24 @@ func TestNodeDeletionTimeoutChangesNoMachine(t *testing.T) {
 // component is not stateful). A BOM pair whose move of an allow-listed third-party chart is class chart must be one of
 // them.
 var thirdPartyReads = []thirdPartyRead{
-	// website content/docs/releases/upgrading/upgrading-1.20-1.21.md lines 8-19: the chart no longer creates the
-	// controller's tokenrequest Role and RoleBinding. Its other two items (Challenge and Order verbs of
-	// cert-manager-edit, the removed ServiceMonitor and PodMonitor values) touch nothing the product sets or uses.
-	{ClusterSeed, "cert-manager", "cert-manager", "v1.20.2", "v1.21.3", []string{"rbac.authorization.k8s.io/v1 Role cert-manager/cert-manager-tokenrequest",
-		"rbac.authorization.k8s.io/v1 RoleBinding cert-manager/cert-manager-tokenrequest"}, nil},
-	{ClusterWorkload, "cert-manager", "cert-manager", "v1.20.2", "v1.21.3", []string{"rbac.authorization.k8s.io/v1 Role cert-manager/cert-manager-tokenrequest",
-		"rbac.authorization.k8s.io/v1 RoleBinding cert-manager/cert-manager-tokenrequest"}, nil},
+	// A patch: the release notes of v1.21.4 name no breaking item. The render differs in the images, the version labels
+	// and one description in the Certificate CRD. One fix can issue a certificate again: the Ingress, Gateway and
+	// ListenerSet shims drop a DNS name that is in the Certificate twice. No object of a platform goes through a shim.
+	{ClusterSeed, "cert-manager", "cert-manager", "v1.21.3", "v1.21.4", nil, nil},
+	{ClusterWorkload, "cert-manager", "cert-manager", "v1.21.3", "v1.21.4", nil, nil},
+	// Documentation/operations/upgrade.rst at v1.19.12, "1.19 Upgrade Notes". Network policy: a "**." DNS pattern now
+	// matches several labels (a sandbox rule takes one leading "*." alone, network.go), fromRequires and toRequires are
+	// refused, toServices with toPorts is stricter and mutual authentication is off by default (no policy of the
+	// product uses any of them). Selectors mean the local cluster by default (no Cluster Mesh). Removed: the BGPv1 CRD
+	// (MetalLB announces, in L2) and flags the chart wrote itself; kube-proxy replacement stays off. No value of the BOM
+	// entry was renamed or removed. upgradeCompatibility "1.18" changes no byte of the render, so the move has no delta.
+	{ClusterWorkload, "cilium", "cilium", "1.18.16", "1.19.12", nil, []string{"rbac.authorization.k8s.io/v1 Role kube-system/cilium-operator-ztunnel",
+		"rbac.authorization.k8s.io/v1 RoleBinding kube-system/cilium-operator-ztunnel"}},
+	// CHANGELOG.md at v0.23.0 (0.22.1 and 0.23.0): the node plugin waits until a disk can be read before it probes it,
+	// and no longer formats one that is not ready; the controller reads a store from GET /storage, which wants
+	// Datastore.Audit on it (ProxCloudCSI has it). The render differs in two images and the version labels; the
+	// sidecars and the StorageClass stay.
+	{ClusterWorkload, "proxmox-csi", "proxmox-csi-plugin", "0.5.15", "0.5.17", nil, nil},
 }
 
 type thirdPartyRead struct {
@@ -238,7 +249,9 @@ var thirdPartyUpstream = map[string]struct{ repo, digest string }{}
 // cluster chart: every row a BOM pair allows for a third-party chart on thirdPartyMoves is a move the release read
 // (thirdPartyReads), and each read move renders with the values a run gives the component's Application at the BOM's
 // Kubernetes version (the chart's values schema and kubeVersion pass) and stops and starts rendering exactly the
-// objects the release named, never a CRD among the stopped. For cert-manager, also: every CRD stays at the one version v1, served and stored.
+// objects the release named, never a CRD among the stopped, and changes no field the API server holds immutable
+// (immutableFields): such a sync never succeeds. For cert-manager, also: every CRD stays at the one version v1, served
+// and stored.
 // Render only: ArgoCD's server-side apply of the CRDs, the hooks and the rolling update are what the lab drill shows.
 func TestThirdPartyMoveRenders(t *testing.T) {
 	cur := embedded(t)
@@ -307,6 +320,8 @@ func TestThirdPartyMoveRenders(t *testing.T) {
 		for k := range old {
 			if now[k] == nil {
 				removed = append(removed, k)
+			} else if was, is := immutableFields(old[k]), immutableFields(now[k]); !reflect.DeepEqual(was, is) {
+				t.Errorf("%s/%s %s to %s changes an immutable field of %s: %s to %s", m.cluster, m.component, m.from, m.to, k, jsonOf(was), jsonOf(is))
 			}
 		}
 		for k := range now {
@@ -327,6 +342,23 @@ func TestThirdPartyMoveRenders(t *testing.T) {
 			t.Errorf("%s/%s %s to %s with %s: removed %q, added %q; the release read removed %q, added %q", m.cluster, m.component, m.from, m.to, filepath.Base(v), removed, added, m.removed, m.added)
 		}
 	}
+}
+
+// immutableFields are the fields of o an update may not change, for the kinds the allow-listed charts render.
+func immutableFields(o map[string]any) []any {
+	switch o["kind"] {
+	case "Deployment", "DaemonSet":
+		return []any{dig(o, "spec", "selector")}
+	case "StatefulSet":
+		return []any{dig(o, "spec", "selector"), dig(o, "spec", "serviceName"), dig(o, "spec", "podManagementPolicy"), dig(o, "spec", "volumeClaimTemplates")}
+	case "RoleBinding", "ClusterRoleBinding":
+		return []any{o["roleRef"]}
+	case "StorageClass":
+		return []any{o["provisioner"], o["parameters"], o["reclaimPolicy"], o["volumeBindingMode"]}
+	case "Service":
+		return []any{dig(o, "spec", "clusterIP")}
+	}
+	return nil
 }
 
 // thirdPartyArchive is the archive of chart at version: from the chart mirror by the digest a BOM pins, else from

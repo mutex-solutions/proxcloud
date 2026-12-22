@@ -74,7 +74,8 @@ cert-manager stays for TLS/ingress and the CSI gateway. k3s's bundled Traefik an
 ServiceLB serve the portal on the management host's ports 80 and 443. MetalLB and
 the services cluster arrive with split mode.
 
-**cert-manager v1.20.2 to v1.21.3** (`cert_manager_chart`, the platform BOM's pin).
+**cert-manager v1.21.4** (`cert_manager_chart`, the platform BOM's pin; v0.10.2 to
+v0.16.0 pin v1.21.3, older ones v1.20.2).
 1.21 lists Kubernetes 1.33 to 1.36, so the installer's 1.35.10 is inside it, and none
 of upstream's three 1.20 to 1.21 breaking items touches what the installer sets (the
 values are `crds.enabled: true` only). **No drill covers this path.**
@@ -83,12 +84,20 @@ values are `crds.enabled: true` only). **No drill covers this path.**
   Application with the new version, and ArgoCD upgrades it in place, CRDs included.
   The stage's wait (`rollout status deploy/cert-manager-webhook`) can pass on the old
   Deployment before ArgoCD has synced; read the Application (`k3s kubectl -n argocd
-  get application cert-manager`) for Synced and Healthy at v1.21.3.
+  get application cert-manager`) for Synced and Healthy at v1.21.4.
 - Stage 50, the services cluster (split mode): `make upgrade` does not run it, so
   cert-manager moves there at the next `make install` (`helm upgrade --install`
   from charts.jetstack.io, in place). Besides the product, plugin-barman-cloud uses
   it there (two Certificates and an Issuer, `cert-manager.io/v1`); none of the
   breaking items touches them.
+
+**Cilium 1.18.16 to 1.19.12 and proxmox-csi 0.5.15 to 0.5.17** (`cilium_chart`,
+`proxmox_csi_chart`) are on the services cluster only, so stage 50 moves them, at the next
+`make install`; `make upgrade` does not. Cilium 1.19 lists Kubernetes 1.32 to 1.35, so
+1.35.10 is inside it. While a node's Cilium agent restarts, open connections keep going, new
+pods wait, and DNS through Cilium's proxy fails on that node. Mounted volumes stay
+mounted. [managed-services.md](managed-services.md#a-cilium-move) has what upstream
+changed and the pre-flight check to make first. **No drill covers this path.**
 
 ## Options
 

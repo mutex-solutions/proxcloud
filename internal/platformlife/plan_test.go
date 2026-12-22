@@ -128,29 +128,24 @@ func thirdPartyRefused(c PlanChange) bool {
 }
 
 // The answer for each previous BOM by name, while this build's BOM names Kubernetes 1.36.8, k3s v1.36.8+k3s1, the
-// 1.36.8 node image and kube-vip v1.3.2 and moves cert-manager v1.20.2 -> v1.21.3: every kept BOM before 0.16.0-rc.1
-// sits on Kubernetes 1.36.6 or 1.35.10, so the pair gate refuses every pair that also plans cert-manager, and the
-// allowed plans below hold the rows that move no third-party chart. 0.16.0-rc.1, 0.16.0 and 0.16.1 have every pin of
-// this build's BOM: the release and workload/mariadb-operator, which this BOM adds (class added from every kept BOM, rendered only with
-// mariadb in spec.databases.engines; the pair gate holds back moves, not additions). (When a pin release moves an
-// allow-listed third-party chart, as cilium, cnpg, barman-cloud, kamaji-crds, kamaji, kamaji-etcd or proxmox-csi on the
-// platform cluster, tests to a BOM with this build's Kubernetes pins gain its rows
-// as class chart and every pair that replaces machines refuses them with the gate's sentence: the checks below
-// accept either without naming the chart, and allowed names the exact rows per release.) Every plan of another
-// kept BOM carries the release line, the two rows of the machines roll
-// (kubernetes.version and kubernetes.nodeImage) and the five rows of the seed's k3s (seed.k3s, seed-k3s-job,
-// seed-etcd-snapshot, seed-k3s-config, seed-k3s-binary) with images.kubeVip, which moves only together with a node
-// image. Beyond those the rows differ per BOM: the tenant chart to 0.1.21 record only from every BOM below 0.14.1
-// (the run writes it on the Kubernetes provider and touches no cluster); seed/pc-platform, the platform's own cluster
-// chart to 0.1.19 as class chart, from 0.10.2-rc.1 to 0.11.1 (no machine is replaced, TestUpgradeRollsNoMachine);
-// workload/sandbox, the sandbox chart to 0.2.6, class added from a BOM without it (which no run renders until the
-// settings ask for sandboxes) and class chart from 0.12.0-rc.1 on, kept only where sandboxes are built
-// (TestSandboxChartMovePlansByPlacement); and the three rows of the platform chart, moved from 0.1.3 to 0.1.4, from
-// 0.12.0-rc.1 through 0.14.0. Every BOM not named below is refused by the pair gate on both cert-manager rows, with
-// the gate's sentence naming this BOM's pins: cert-manager plans class chart on both clusters (v1.20.2 to v1.21.3)
-// from a BOM on this build's Kubernetes pins only (0.16.0 onward); until then its upgrade waits for the BOM after
-// this one. images.capmox is new in this BOM: class provider image from every kept BOM before 0.16.0-rc.1, none of
-// which names one, and never refused. A newly kept BOM needs its line.
+// 1.36.8 node image and kube-vip v1.3.2 (the pins of the 0.16.0 BOM) and moves four third-party rows: cert-manager
+// v1.21.3 -> v1.21.4 on both clusters, cilium 1.18.16 -> 1.19.12 and proxmox-csi 0.5.15 -> 0.5.17. Only a BOM with this
+// build's Kubernetes pins may make that move: 0.16.0-rc.1, 0.16.0 and 0.16.1. Their plan is the release,
+// the four rows as class chart and workload/mariadb-operator, which this BOM adds (class added from every kept BOM,
+// rendered only with mariadb in spec.databases.engines; the pair gate holds back moves, not additions). Every other kept
+// BOM is on Kubernetes 1.36.6 or 1.35.10 and is refused on exactly those four rows: the pair gate's sentence names what
+// else the pair changes and the pins the other upgrade must reach first, which are those of 0.16.0. The 12 that pin
+// cert-manager v1.20.2 (0.8.0 to 0.10.1 and their candidates) are told on the two cert-manager rows that the release did
+// not check a move from v1.20.2, and get the gate's sentence on the other two.
+//
+// The other rows of a refused plan are the ones the pair has all the same, and rows names them per release: the release
+// line, the two rows of the machines roll (kubernetes.version and kubernetes.nodeImage) and the five rows of the seed's
+// k3s with images.kubeVip, images.clusterctl and images.capmox (class provider image, from no image). Beyond those they
+// differ per BOM: the tenant chart to 0.1.21 record only from every BOM below 0.14.1; seed/pc-platform, the platform's
+// own cluster chart to 0.1.19 as class chart, up to 0.11.1; workload/sandbox, the sandbox chart to 0.2.6, class added
+// from a BOM without it and class chart from 0.12.0-rc.1 on (TestSandboxChartMovePlansByPlacement); and the three rows of
+// the platform chart, to 0.1.4, up to 0.14.0. A newly kept BOM needs its line. When a pin release moves another
+// allow-listed third-party chart (cnpg, barman-cloud, kamaji-crds, kamaji or kamaji-etcd), its rows join thirdParty.
 func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	cur := embedded(t)
 	prev, err := Previous()
@@ -165,7 +160,10 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	gateway, engine := "workload/services-gateway", "workload/mariadb-operator"
 	platform := "/tenantCharts.kubernetes"
 	own := []string{"seed/capi", "workload/capi-tenant", "workload/platform"}
-	allowed := map[string][]string{}
+	thirdParty := []string{"seed/cert-manager", "workload/cilium", "workload/cert-manager", "workload/proxmox-csi"}
+	// The platform cluster's rows of wave 0 and 1, in the BOM's order.
+	early := []string{"workload/cilium", "workload/cert-manager", barman, "workload/proxmox-csi"}
+	rows := map[string][]string{}
 	// From 0.10.2-rc.1 the platform's own cluster chart 0.1.19 moves too (seed/pc-platform); 0.10.1 is refused below.
 	for _, release := range []string{
 		"0.10.2-rc.1", "0.10.2", "0.11.0-rc.1", "0.11.0-rc.2", "0.11.0",
@@ -177,23 +175,23 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	} {
 		switch {
 		case strings.HasPrefix(release, "0.10.") || strings.HasPrefix(release, "0.11."):
-			allowed[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/capi", "seed/pc-platform", barman, "workload/capi-tenant"}, stores, []string{"workload/platform", gateway, engine, sandbox})
+			rows[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/cert-manager", "seed/capi", "seed/pc-platform"}, early, []string{"workload/capi-tenant"}, stores, []string{"workload/platform", gateway, engine, sandbox})
 		case strings.HasPrefix(release, "0.12.") || strings.HasPrefix(release, "0.13.") || strings.HasPrefix(release, "0.14.0"):
 			// From 0.12.0-rc.1 the three platform chart rows move instead (seed/capi, workload/capi-tenant, workload/platform).
-			allowed[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/capi", barman, "workload/capi-tenant"}, stores, []string{"workload/platform", gateway, engine, sandbox})
+			rows[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/cert-manager", "seed/capi"}, early, []string{"workload/capi-tenant"}, stores, []string{"workload/platform", gateway, engine, sandbox})
 		case strings.HasPrefix(release, "0.14."):
 			// From 0.14.1 the tenant chart already is 0.1.21: only the sandbox row.
-			allowed[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{barman}, stores, []string{gateway, engine, sandbox})
+			rows[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/cert-manager"}, early, stores, []string{gateway, engine, sandbox})
 		case release == "0.15.0-rc.1":
 			// 0.15.0-rc.1 pins tenant chart 0.1.21 already: the database chart record, the plugin and the sandbox chart.
-			allowed[release] = slices.Concat(pins, []string{barman}, stores, []string{gateway, engine, sandbox})
+			rows[release] = slices.Concat(pins, []string{"seed/cert-manager"}, early, stores, []string{gateway, engine, sandbox})
 		case strings.HasPrefix(release, "0.16."):
-			// 0.16.0-rc.1, 0.16.0 and 0.16.1 keep this build's pins: the release line and the component this BOM adds.
-			allowed[release] = []string{"/release", engine}
+			// The Kubernetes pins are this build's: the release line, the third-party charts and the component this BOM adds.
+			rows[release] = slices.Concat([]string{"/release"}, thirdParty, []string{engine})
 		default:
 			// From 0.15.0-rc.2 the pins are this build's but the Kubernetes ones and the sandbox chart: the pinned rows,
 			// the plugin and the sandbox row.
-			allowed[release] = slices.Concat(pins, []string{barman}, stores, []string{gateway, engine, sandbox})
+			rows[release] = slices.Concat(pins, []string{"seed/cert-manager"}, early, stores, []string{gateway, engine, sandbox})
 		}
 	}
 	// The pair gate's sentence, naming what this BOM also changes and the pins the other upgrade must reach first.
@@ -203,18 +201,25 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 		") and node image (" + cur.Kubernetes.NodeImage.Tag + "), with that release's build, then start this one"
 	seen := 0
 	for _, b := range prev {
-		var rows, refusedOnly, thirdPartyRows []string
+		var got, refused, moved []string
 		for _, c := range Classify(b.BOM, cur) {
 			row := c.Cluster + "/" + c.Name
-			rows = append(rows, row)
-			moves := thirdPartyRow(row) && c.Class != ClassAdded // the pair gate holds a move back, not an addition (barman-cloud, mariadb-operator)
-			if moves {
-				thirdPartyRows = append(thirdPartyRows, row)
+			got = append(got, row)
+			if thirdPartyRow(row) && c.Class != ClassAdded { // the pair gate holds a move back, not an addition (barman-cloud, mariadb-operator)
+				moved = append(moved, row)
+				if from, to := comp(t, b.BOM, c.Cluster, c.Name).Chart.Version, comp(t, cur, c.Cluster, c.Name).Chart.Version; c.From != from || c.To != to || c.Blocking == "" && c.Class != ClassChart {
+					t.Errorf("%s: %s is class %s and moves %s to %s, want chart from %s to %s", b.Release, row, c.Class, c.From, c.To, from, to)
+				}
 			}
 			if c.Blocking != "" {
-				refusedOnly = append(refusedOnly, row)
-				if !thirdPartyRefused(c) || c.Blocking != gate {
-					t.Errorf("%s: %s refused with %q, want only an allow-listed third-party row refused with the pair gate's sentence", b.Release, row, c.Blocking)
+				refused = append(refused, row)
+				want := gate
+				if c.Name == "cert-manager" && c.From == "v1.20.2" {
+					want = "not supported by this release: version v1.20.2 is not in upgradeFrom of v1.21.4: the release did not check this move. " +
+						"It checked the move from v1.21.3: first finish an upgrade to a release that pins such a version, with that release's build, then start this one"
+				}
+				if c.Blocking != want {
+					t.Errorf("%s: %s refused with %q, want %q", b.Release, row, c.Blocking, want)
 				}
 			}
 			if c.Name == "images.capmox" && (c.Class != ClassProviderImage || c.From != "" || c.To != cur.Images.CAPMOX || c.Stage != stageCluster || c.Blocking != "") {
@@ -222,18 +227,6 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 			}
 			if row == engine && (c.Class != ClassAdded || c.Blocking != "" || c.From != "" || c.Stage != stageWorkloadPlatform || !strings.Contains(c.Impact, "feature db-mariadb, spec.databases")) {
 				t.Errorf("%s: %s is class %s from %q (%q, %q), want added, only for settings that ask for it", b.Release, row, c.Class, c.From, c.Blocking, c.Impact)
-			}
-			if moves && row != "seed/cert-manager" && row != "workload/cert-manager" &&
-				(c.Blocking == "" && c.Class != ClassChart || c.From != comp(t, b.BOM, c.Cluster, c.Name).Chart.Version || c.To != comp(t, cur, c.Cluster, c.Name).Chart.Version) {
-				t.Errorf("%s: %s is class %s and moves %s to %s, want chart from the BOM's version to this BOM's", b.Release, row, c.Class, c.From, c.To)
-			}
-			if row == "seed/cert-manager" || row == "workload/cert-manager" {
-				if c.From != "v1.20.2" || c.To != "v1.21.3" {
-					t.Errorf("%s: %s moves %s to %s", b.Release, row, c.From, c.To)
-				}
-				if c.Blocking == "" && c.Class != ClassChart {
-					t.Errorf("%s: %s is class %s, want chart", b.Release, row, c.Class)
-				}
 			}
 			if from := comp(t, b.BOM, ClusterSeed, ClusterName).Chart.Version; row == "seed/pc-platform" && (c.Class != ClassChart || c.From != from || c.To != "0.1.19" || c.Blocking != "") {
 				t.Errorf("%s: %s is class %s and moves %s to %s (%q), want chart from %s to 0.1.19", b.Release, row, c.Class, c.From, c.To, c.Blocking, from)
@@ -253,29 +246,33 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 				t.Errorf("%s: %s is class %s and moves %s to %s, want record only from %s to 0.1.21", b.Release, row, c.Class, c.From, c.To, from)
 			}
 		}
-		if want, ok := allowed[b.Release]; ok {
+		if !slices.Equal(moved, thirdParty) {
+			t.Errorf("%s to %s moves the third-party rows %q, want %q", b.Release, cur.Release, moved, thirdParty)
+		}
+		if b.Kubernetes == cur.Kubernetes {
+			if len(refused) != 0 {
+				t.Errorf("%s to %s is refused on %q, and has this BOM's Kubernetes pins", b.Release, cur.Release, refused)
+			}
+		} else if !slices.Equal(refused, thirdParty) {
+			t.Errorf("%s to %s is refused on %q, want exactly %q", b.Release, cur.Release, refused, thirdParty)
+		}
+		if want, ok := rows[b.Release]; ok {
 			seen++
-			if !slices.Equal(rows, want) {
-				t.Errorf("%s to %s plans %q, want %q", b.Release, cur.Release, rows, want)
+			if !slices.Equal(got, want) {
+				t.Errorf("%s to %s plans %q, want %q", b.Release, cur.Release, got, want)
 			}
 			continue
 		}
-		if b.Kubernetes.Version != "1.35.10" && b.Kubernetes.Version != "1.36.6" {
-			t.Errorf("%s (Kubernetes %s) has no stated answer: add its rows to allowed", b.Release, b.Kubernetes.Version)
-		}
-		// Every pair a move that replaces machines plans: the gate refuses every allow-listed third-party row (today
-		// both cert-manager rows), and the pair's rows begin with exactly the pinned rows of a pair that moves
-		// Kubernetes and kube-vip (this BOM), the starting BOM's own rows coming after.
-		if !slices.Equal(refusedOnly, thirdPartyRows) || !slices.Contains(refusedOnly, "seed/cert-manager") || !slices.Contains(refusedOnly, "workload/cert-manager") {
-			t.Errorf("%s to %s refuses %q, want every allow-listed third-party row of the pair %q (the plan is %q)", b.Release, cur.Release, refusedOnly, thirdPartyRows, rows)
+		if comp(t, b.BOM, ClusterSeed, "cert-manager").Chart.Version != "v1.20.2" {
+			t.Errorf("%s (Kubernetes %s) has no stated answer: add its rows", b.Release, b.Kubernetes.Version)
 		}
 		// Rows begin with release..images.capmox and both tenant chart records; the plugin is among the starting BOM's rows.
-		if len(rows) < 14 || !slices.Equal(rows[:13], slices.Concat(pins[:11], []string{platform, "/tenantCharts.database"})) || !slices.Contains(rows, barman) {
-			t.Errorf("%s to %s plans %q, which does not begin with the pinned rows, the tenant charts and the plugin", b.Release, cur.Release, rows)
+		if len(got) < 14 || !slices.Equal(got[:13], slices.Concat(pins[:11], []string{platform, "/tenantCharts.database"})) || !slices.Contains(got, barman) {
+			t.Errorf("%s to %s plans %q, which does not begin with the pinned rows, the tenant charts and the plugin", b.Release, cur.Release, got)
 		}
 	}
-	if seen != len(allowed) {
-		t.Errorf("%d of the %d BOMs named in allowed are embedded", seen, len(allowed))
+	if seen != len(rows) {
+		t.Errorf("%d of the %d BOMs named in rows are embedded", seen, len(rows))
 	}
 }
 
@@ -298,16 +295,16 @@ func movedThirdParty(from, to *BOM) []string {
 	return out
 }
 
-// The route the docs give the 12 kept BOMs the pair gate refuses on both cert-manager rows (those that pin v1.20.2):
-// they upgrade to a release that pins v1.21.3 first, then to this BOM. From the three on Kubernetes 1.36.6 they move
-// straight to 0.15.3; from the nine on 1.35.10 they move to 0.10.1 first, because a move to 0.15.3 would also change
-// Kubernetes, k3s and the node image next to cert-manager and is refused like this one. This build is read as a
-// release (0.16.0), so the development-BOM block does not mix in: the plan is refused on the allow-listed
-// third-party rows the pair moves (today the two cert-manager rows).
-func TestRefusedPreviousBOMsReachThisBOMThroughAReleaseThatPinsCertManager1213(t *testing.T) {
+// The route the docs give every kept BOM this build refuses: to a BOM with this build's Kubernetes pins and the
+// third-party charts this BOM moves from (0.16.0; 0.16.0-rc.1 here, which has its pins), then to this one. The 32 that
+// pin cert-manager v1.21.3 (0.10.2-rc.1 to 0.15.3) move to 0.16.0 directly. The 12 that pin v1.20.2 upgrade to a
+// release that pins v1.21.3 before it: the three on Kubernetes 1.36.6 straight to 0.15.3, the nine on 1.35.10 to 0.10.1
+// first, because a move to 0.15.3 would also change Kubernetes, k3s and the node image next to cert-manager. This build
+// is read as a release (0.17.0), so the development-BOM block does not mix in.
+func TestRefusedPreviousBOMsReachThisBOMThrough0160(t *testing.T) {
 	cur := embedded(t)
 	release := Embedded{SHA256: "this-release", BOM: copyBOM(cur)}
-	release.Release = "0.16.0"
+	release.Release = "0.17.0"
 	overrideCurrent(t, release)
 	allowed := func(from, to *BOM) (bool, []string) {
 		var refused []string
@@ -322,29 +319,30 @@ func TestRefusedPreviousBOMsReachThisBOMThroughAReleaseThatPinsCertManager1213(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	var on13510, on1366 []string
+	var on13510, on1366, pinned []string // pinned: cert-manager v1.21.3
 	for _, b := range prev {
 		ok, refused := allowed(b.BOM, release.BOM)
 		if ok {
 			continue
 		}
-		// Every allow-listed third-party row the pair moves is refused, and nothing else (unless the review of the
-		// route below adds a non-third-party refusal, which no kept BOM has today).
+		// Every allow-listed third-party row the pair moves is refused, and nothing else.
 		want := movedThirdParty(b.BOM, release.BOM)
 		if !slices.Equal(refused, want) || !slices.Contains(refused, "seed/cert-manager") || !slices.Contains(refused, "workload/cert-manager") {
 			t.Errorf("%s to this BOM is refused on %v, want the allow-listed third-party rows the pair moves %v (cert-manager's among them)", b.Release, refused, want)
 		}
-		switch b.Kubernetes.Version {
-		case "1.35.10":
+		switch v := comp(t, b.BOM, ClusterSeed, "cert-manager").Chart.Version; {
+		case v == "v1.21.3" && b.Kubernetes.Version == "1.36.6":
+			pinned = append(pinned, b.Release)
+		case b.Kubernetes.Version == "1.35.10":
 			on13510 = append(on13510, b.Release)
-		case "1.36.6":
+		case b.Kubernetes.Version == "1.36.6":
 			on1366 = append(on1366, b.Release)
 		default:
 			t.Errorf("%s (Kubernetes %s) refused: a new refused BOM needs its line in the route", b.Release, b.Kubernetes.Version)
 		}
 	}
-	if len(on13510) != 9 || len(on1366) != 3 {
-		t.Fatalf("refused BOMs: %d on 1.35.10 and %d on 1.36.6, want 9 and 3", len(on13510), len(on1366))
+	if len(on13510) != 9 || len(on1366) != 3 || len(pinned) != 32 {
+		t.Fatalf("refused BOMs: %d on 1.35.10, %d on 1.36.6 and %d with cert-manager v1.21.3, want 9, 3 and 32", len(on13510), len(on1366), len(pinned))
 	}
 	bom := func(release string) *BOM {
 		b, ok := Lookup(previousSHA256[release])
@@ -359,8 +357,12 @@ func TestRefusedPreviousBOMsReachThisBOMThroughAReleaseThatPinsCertManager1213(t
 			t.Fatalf("step refused on %v", refused)
 		}
 	}
+	last := bom("0.16.0-rc.1")
+	step(last, release.BOM)
+	for _, r := range pinned {
+		step(bom(r), last)
+	}
 	for _, r := range on13510 {
-		step(bom(r), bom("0.10.1"))
 		if ok, refused := allowed(bom(r), bom("0.10.2")); ok || len(refused) == 0 {
 			t.Errorf("%s to 0.10.2 straight: allowed %v, refused %v; the route goes through 0.10.1", r, ok, refused)
 		}
@@ -370,18 +372,16 @@ func TestRefusedPreviousBOMsReachThisBOMThroughAReleaseThatPinsCertManager1213(t
 		step(bom(r), bom("0.10.1"))
 		step(bom("0.10.1"), bom("0.10.2"))
 		step(bom("0.10.1"), bom("0.15.3"))
-		step(bom("0.10.2"), bom("0.15.3"))
-		step(bom("0.10.2"), release.BOM)
-		step(bom("0.15.3"), release.BOM)
 	}
 	for _, r := range on1366 {
 		step(bom(r), bom("0.15.3"))
 		step(bom(r), bom("0.10.2"))
-		step(bom("0.15.3"), release.BOM)
-		step(bom("0.10.2"), release.BOM)
+		if ok, refused := allowed(bom(r), last); ok || len(refused) == 0 {
+			t.Errorf("%s to 0.16.0 straight: allowed %v, refused %v; the route goes through 0.15.3", r, ok, refused)
+		}
 	}
 	// PlanFor reports the refusal the operator sees: allowed false, the allow-listed third-party rows the pair moves
-	// in Blocking (today the two cert-manager rows).
+	// in Blocking.
 	in := installed(&BOMRef{Release: "0.8.0", SHA256: previousSHA256["0.8.0"]})
 	in.Spec.NodeImage.Mode = ImageBOM
 	p, err := PlanFor(in, "")
@@ -392,7 +392,7 @@ func TestRefusedPreviousBOMsReachThisBOMThroughAReleaseThatPinsCertManager1213(t
 		t.Fatalf("PlanFor from 0.8.0 to a release: %+v, %v", p.Upgrade, err)
 	}
 	run := &Run{ID: "r"}
-	err = startApply(run, in, release.SHA256, "upgrade lab to 0.16.0", "", SeedBackup{Seen: true}, RollRead{Read: true})
+	err = startApply(run, in, release.SHA256, "upgrade lab to 0.17.0", "", SeedBackup{Seen: true}, RollRead{Read: true})
 	var refused *UpgradeRefused
 	if !errors.As(err, &refused) || len(refused.Reasons) != len(wantRefused) ||
 		!slices.ContainsFunc(refused.Reasons, func(b string) bool { return strings.HasPrefix(b, "seed/cert-manager: "+later) }) ||
@@ -778,11 +778,19 @@ func TestThirdPartyMovesPlan(t *testing.T) {
 		if m.chart != "cert-manager" && (!strings.HasPrefix(row.Impact, m.name+" moves to the new chart version.") || !strings.Contains(row.Impact, "no seed backup is needed")) {
 			t.Errorf("%s/%s impact: %q", m.cluster, m.name, row.Impact)
 		}
+		// The row says itself what restarts (below), or names the release notes for it.
+		_, says := thirdPartyRestarts[m.chart]
+		if m.chart != "cert-manager" && strings.Contains(row.Impact, "What the move restarts, and what stops meanwhile, is in the notes of this release") == says {
+			t.Errorf("%s/%s impact does not say what restarts: %q", m.cluster, m.name, row.Impact)
+		}
 	}
-	// What an operator must know before confirming: which databases restart, and that the CRDs go first and stay.
+	// What an operator must know before confirming: which databases restart, that the CRDs go first and stay, and what
+	// stops while Cilium and the CSI driver are replaced.
 	// The database chart sets no primaryUpdateMethod (TestDatabasePrimaryUpdateMethod): the primary restarts in place.
 	const inPlace = "then the primary's pod is deleted and created again in place, with NO switchover to a replica, and the database takes no writes until that pod is Ready"
 	for name, want := range map[string][]string{
+		"cilium":      {"DNS lookups through Cilium's DNS proxy fail there"},
+		"proxmox-csi": {"A mounted volume stays mounted"},
 		"cnpg":        {"RESTARTS EVERY PostgreSQL and FerretDB database", inPlace, "applications must reconnect"},
 		barmanCloud:   {"RESTARTS EVERY PostgreSQL and FerretDB database with backups turned on", inPlace, "applications must reconnect", "A database without backups does not restart", "once or twice"},
 		"kamaji-crds": {"before the kamaji controller", "nothing restarts for this row", "never prunes"},

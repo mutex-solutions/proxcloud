@@ -3274,7 +3274,19 @@ an unfinished replacement of the machines: an installation that stands in one to
 candidate of it goes on to that BOM with a Retry, and the move to this one is refused until the
 replacement is finished.
 
-The BOM of `0.16.0`, whose pins this build keeps, moves Kubernetes: `kubernetes.version` 1.36.6 to
+The BOM on `main` moves three third-party charts of the 0.16.0 BOM and nothing else of it: cert-manager v1.21.3 to
+v1.21.4 on the seed and on the platform cluster, `cilium` 1.18.16 to 1.19.12 and `proxmox-csi` 0.5.15 to 0.5.17
+([A Cilium move](#a-cilium-move), [A proxmox-csi move](#a-proxmox-csi-move), [A cert-manager move](#a-cert-manager-move)).
+From the BOMs of 0.16.0-rc.1, 0.16.0 and 0.16.1 the plan has the release row, four `chart` rows
+(`seed/cert-manager` in stage 6; `workload/cilium` in wave 0, `workload/cert-manager` and `workload/proxmox-csi` in wave
+1 of stage 9) and `workload/mariadb-operator` as `added`, with no seed part, no machine replaced and no Proxmox write.
+**Every older platform upgrades to 0.16.0 first**, with the `v0.16.0` build: its move here would also change k3s,
+Kubernetes and the node image, so all four chart rows are refused and an apply answers `409 upgrade_refused`. The 12
+kept BOMs that pin cert-manager v1.20.2 (0.8.0 to 0.10.1 and their candidates) go to 0.15.3 before that
+([Upgrade to Kubernetes 1.36.8](#upgrade-to-kubernetes-1368) has the steps). `TestPreviousBOMsMoveWithTheKubernetesBump`
+and `TestRefusedPreviousBOMsReachThisBOMThrough0160` hold the rows and the route. **No such move has run on a lab.**
+
+The BOM of 0.16.0 moves Kubernetes: `kubernetes.version` 1.36.6 to
 1.36.8, `kubernetes.nodeImage` to the image built for it (`ubuntu-2604-k8s-1.36.8-20261216002352-6d27c72c6094`),
 `seed.k3s` `v1.36.6+k3s1` to `v1.36.8+k3s1`, and `images.kubeVip` to v1.3.2, which moves only
 together with the node image. Every kept BOM before `0.16.0-rc.1` names 1.36.6 or 1.35.10, so a move to it from the 32
@@ -3286,10 +3298,8 @@ record only, and no machines or `seed.k3s` row.
 The 12 kept BOMs that pin cert-manager v1.20.2 (0.8.0 to 0.10.1 and their candidates) are refused
 by the pair gate on both cert-manager rows (`seed/cert-manager` and `workload/cert-manager`, class
 refused): the plan refuses the whole move and an apply answers `409 upgrade_refused`. They upgrade
-first to a released BOM that pins v1.21.3 and then to this one;
-[Upgrade to Kubernetes 1.36.8](#upgrade-to-kubernetes-1368) gives the steps. A newly kept BOM needs
-its line; `TestPreviousBOMsMoveWithTheKubernetesBump` (named `TestPreviousBOMsMoveCertManager` before
-this BOM) holds them.
+first to a released BOM that pins v1.21.3 and then to that one;
+[Upgrade to Kubernetes 1.36.8](#upgrade-to-kubernetes-1368) gives the steps.
 
 The BOM of the candidate `v0.11.0-rc.1` (`0.11.0-rc.1`) has the pins of 0.10.2 but
 `tenantCharts.kubernetes`: cluster chart `proxmox-kamaji-cluster` 0.1.17, which brings the load
@@ -3712,10 +3722,9 @@ only by the pair's sanctioned delta (`thirdPartyDeltas`): the target BOM entry m
 the chart reads for that move alone (a compatibility version the chart checks while it upgrades),
 named by one row per pair: the chart, the installed and the target version, and the value. The
 delta is laid over the installed entry: a leaf replaces an installed value (so the value a move
-wrote stays in the installed entry and the next hop's row replaces it: Cilium writes
-`upgradeCompatibility` `"1.18"` for 1.18 to 1.19, then `"1.19"` for 1.19 to 1.20), a `nil` removes
+wrote stays in the installed entry, and the next hop's row may replace it), a `nil` removes
 an installed key, and a map merges key by key, at any depth (`resources.limits.cpu`, `telemetry.disabled`).
-A move with no row changes no values; any value the
+No move has a row today ([A Cilium move](#a-cilium-move) says why Cilium needs none). A move with no row changes no values; any value the
 row does not name, in the installed entry or in the target, is refused. The
 release that moves a chart writes the delta in the same pull request as its `upgradeFrom`.
 
@@ -3731,9 +3740,11 @@ apply of that build offers), then with this one.
 
 Every move listed is read and compared as a render only (`TestThirdPartyMoveRenders`,
 `thirdPartyReads` in `upgrade_chart_test.go`): the release names the pair's upstream upgrade notes and
-the objects the new chart stops and starts rendering. What each move restarts, and what stops
-meanwhile, is in the release notes of the release that pins it; for `cnpg`, `barman-cloud`, `kamaji-crds`
-and `kamaji` the plan's row says it too:
+the objects the new chart stops and starts rendering, and no immutable field may differ. What each move
+restarts, and what stops meanwhile, is in the row's text in the plan and in the release notes of the
+release that pins it (for `kamaji-etcd` and `mariadb-operator` in the release notes alone). The moves of
+`cilium`, `proxmox-csi` and `cert-manager` have their own sections below; for `cnpg`, `barman-cloud`, `kamaji-crds`
+and `kamaji`:
 
 | Component | What restarts |
 |---|---|
@@ -3758,7 +3769,7 @@ delete the control plane of every tenant cluster.
 
 No machine is replaced and nothing is
 written on Proxmox, so no seed backup is asked for. There is no way back: a platform does not go back
-to a BOM it left, and a third-party chart documents no downgrade.
+to a BOM it left.
 
 A component an upgrade may add to an installed platform (class `added`) is a chart marked with a
 feature that is rendered only for settings that ask for it (`BOM.For`), or the `barman-cloud`
@@ -3771,6 +3782,81 @@ other installation the move changes nothing of a feature component. A third-part
 any other way (without a feature, not on the allow-list and not `barman-cloud`, or `rustfs`
 without the `objectstore` feature) is refused as any other addition. As a move (chart version),
 `rustfs` stays off the allow-list and is refused.
+
+#### A Cilium move
+
+The BOM on `main` moves the platform cluster's Cilium from 1.18.16 to 1.19.12, one minor, which is the only step
+upstream tests. **Read and rendered, not run on a lab.**
+
+**What the chart changes** with the platform's values (`operator.replicas: 1`, `hubble.enabled: false`,
+`ipam.mode: kubernetes`):
+
+- Added: a Role and a RoleBinding `cilium-operator-ztunnel` in `kube-system`. Removed: nothing. No immutable field differs.
+- Changed: the DaemonSets `cilium` and `cilium-envoy` and the Deployment `cilium-operator` (new images, so new pods),
+  the ConfigMaps `cilium-config` and `cilium-envoy-config`, the operator's ClusterRole and the Service `cilium-envoy`.
+- New defaults in `cilium-config`: `policy-default-local-cluster` true, `mesh-auth-enabled` false,
+  `packetization-layer-pmtud-mode` `blackhole` (new pods probe the path MTU). Gone: `enable-node-port`,
+  `enable-internal-traffic-policy` and `enable-svc-source-range-check`, flags 1.19 no longer has.
+- kube-proxy replacement stays off, the tunnel stays VXLAN, and Cilium announces no address: MetalLB does, in layer 2.
+  The BGP version 1 API that 1.19 removes was never used. Its CRD `ciliumbgppeeringpolicies.cilium.io` stays on the
+  cluster, unused.
+- No value was renamed or removed, and `upgradeCompatibility: "1.18"` changes no byte of the render, so the move has no
+  values delta.
+
+**CRDs.** The chart renders none: Cilium's operator writes them when the new one starts. The versions the product uses
+(`cilium.io/v2`) stay served and stored.
+
+**Network policies keep their meaning.** Of upstream's changes, none meets a policy the product writes: `**.` in a DNS
+pattern (a sandbox rule takes one leading `*.` alone), `fromRequires` and `toRequires`, `toServices` with `toPorts`, and
+mutual authentication. The policies of the sandbox chart, of a sandbox and a function, of the database fence and of the
+object store fence were read by both versions' parsers with the same result, and pass the schemas of the 1.19.12 CRDs.
+A policy somebody added by hand is for its owner to check: the pre-flight check below does.
+
+**What stops.** The agent and Envoy are each replaced on up to two nodes at a time.
+
+| While a node's agent is down | |
+|---|---|
+| Open connections, and new ones between running pods | Keep going, by upstream's statement for traffic that meets no policy or an L3/L4 policy |
+| DNS of a sandbox, or of a function with network rules of its own | Fails on that node: it goes through Cilium's DNS proxy, in the agent |
+| A new pod on that node | Waits: Cilium's operator taints the node until the agent is Ready |
+| A new or changed network policy on that node | Applies when the agent is back |
+| Services, load balancer addresses, the platform API address | Not touched: kube-proxy, MetalLB and kube-vip do not restart |
+
+Kubernetes stops the old pod before it pulls the new image, so the pull is part of the gap. Upstream therefore asks for a
+**pre-flight check**, which pulls the images on every node and validates the policies on the cluster. The run does not
+make it. By hand, on the platform cluster, before the upgrade:
+
+```sh
+helm template cilium-preflight oci://ghcr.io/mutex-solutions/charts-mirror/cilium --version 1.19.12 \
+  -n kube-system --set preflight.enabled=true --set agent=false --set operator.enabled=false > cilium-preflight.yaml
+kubectl create -f cilium-preflight.yaml
+kubectl -n kube-system rollout status ds/cilium-pre-flight-check
+kubectl -n kube-system rollout status deploy/cilium-pre-flight-check   # not Ready: a policy is not valid, read its log
+kubectl delete -f cilium-preflight.yaml
+```
+
+Its objects are all named `cilium-pre-flight`, so ArgoCD leaves them alone. Cilium 1.19 lists Kubernetes 1.32 to 1.35;
+the platform runs 1.36, as it did with 1.18 ([Upgrade to Kubernetes 1.36.6](#upgrade-to-kubernetes-1366)).
+
+A tenant cluster and the separate sandbox cluster keep their Cilium: it comes from their own cluster chart.
+
+#### A proxmox-csi move
+
+The BOM on `main` moves `proxmox-csi` from chart 0.5.15 (driver v0.22.0) to 0.5.17 (v0.23.0). **Read and rendered, not
+run on a lab.** The chart's templates are the same: two images and the version labels differ, nothing is added or
+removed, and the four sidecars and the StorageClass `std` stay as they are.
+
+- **Why:** the node plugin of v0.22.0 could format a disk that holds data. A disk that had just been attached and did
+  not answer yet was taken for an empty one. The new one waits up to 10 seconds until the disk can be read, and refuses
+  to go on when it cannot; Kubernetes then tries again.
+- **The controller asks Proxmox another question:** it reads a store from `GET /storage` and no longer from
+  `GET /storage/<store>`. That lists the stores on which the token has `Datastore.Audit` or `Datastore.AllocateSpace`;
+  `ProxCloudCSI` holds both, so no right changes. A token without them now gets "not found or not visible".
+- **What stops:** a mounted volume stays mounted, and its reads and writes do not pass the driver. The one controller
+  pod is replaced with a gap: until the new one leads, no volume is created, attached, detached, resized or deleted. The
+  node plugin is replaced one node at a time: none is mounted or unmounted there meanwhile. A pod that needs it waits.
+
+A tenant cluster keeps its driver: it comes from the tenant's cluster chart.
 
 #### A cert-manager move
 
@@ -3837,6 +3923,11 @@ images its API answered every call slowly for about 30 seconds, cert-manager's a
 (up to 3.1 seconds, one client timeout of 4 seconds); nothing was refused. The platform cluster's
 answers stayed under 1.1 seconds.
 
+**v1.21.3 to v1.21.4** (the BOM on `main`) is a patch: the images, the version labels and one description in the
+Certificate CRD differ, and no object is added or removed. It has not run on a lab. One of its fixes can issue a
+certificate again: a Certificate made from an Ingress or a Gateway that names the same DNS name twice loses the repeat.
+The platform makes none that way.
+
 **Not drilled.** The installer path (stage 40 at `make upgrade`, stage 50 at the next `make
 install`, and the two Certificates and the Issuer of plugin-barman-cloud on the services cluster);
 the moves from 0.10.1-rc.1 and 0.10.1-rc.2; the refusal on a real platform on a BOM from 0.8.0 to
@@ -3895,7 +3986,7 @@ to it. The release notes of such a release must say so.
 
 ### Upgrade to Kubernetes 1.36.8
 
-**Drilled on a three-node lab (2026-12-18).** The BOM of this release names Kubernetes 1.36.8, k3s
+**Drilled on a three-node lab (2026-12-18).** The BOM of 0.16.0 names Kubernetes 1.36.8, k3s
 `v1.36.8+k3s1`, the node image built for it (`ubuntu-2604-k8s-1.36.8-20261216002352-6d27c72c6094`, exported,
 published and attested by run
 [49682933500](https://github.com/mutex-solutions/proxcloud/actions/runs/49682933500), see
@@ -3932,10 +4023,12 @@ explicitly (the lease 60/40/5 seconds through `vipLease`, `vip_interface` empty 
 so kube-vip's own changed defaults do not apply to the render. The lab drill measured the API gap while the
 VIP holder was replaced (the table above).
 
-**The plan, from every kept BOM.** Every kept BOM before 0.16.0-rc.1 names 1.36.6 (0.10.1-rc.1 to 0.15.3) or 1.35.10
-(0.8.0 to 0.10.0 and their candidates); 0.16.0-rc.1, 0.16.0 and 0.16.1 are on 1.36.8 with this build's pins, so from
-them the plan has the release row alone, record only, and replaces no machine. From the 32 kept BOMs on
-1.36.6 that pin cert-manager v1.21.3 (0.10.2-rc.1 to 0.15.3) the move is allowed and has the `roll` row, the two `machines` rows, the
+**The plan, from every kept BOM.** This is the move to the BOM of 0.16.0, made with the `v0.16.0` build. The BOM on
+`main` has the same Kubernetes pins and also moves third-party charts, so it takes a platform from 0.16.0 only
+([What this release moves](#what-this-release-moves-and-what-it-refuses)). Every kept BOM before 0.16.0-rc.1 names 1.36.6 (0.10.1-rc.1 to 0.15.3) or 1.35.10
+(0.8.0 to 0.10.0 and their candidates); 0.16.0-rc.1 (and 0.16.1) is on 1.36.8 with the pins of 0.16.0, so between them the plan has the
+release row alone, record only, and replaces no machine. From the 32 kept BOMs on 1.36.6 that pin cert-manager v1.21.3
+(0.10.2-rc.1 to 0.15.3) the move is allowed and has the `roll` row, the two `machines` rows, the
 `seed.k3s` row with its four `site` rows and `images.kubeVip` among the machines rows, the
 `images.capmox` row (kind `provider image`), and the
 chart and tenant rows of the starting BOM ([What this release moves](#what-this-release-moves-and-what-it-refuses)
@@ -3946,16 +4039,16 @@ chart move with a move that replaces machines. From the 12 kept BOMs that pin ce
 `workload/cert-manager` carry the pair gate's sentence (v1.20.2 to v1.21.3 next to
 `kubernetes.version`, `kubernetes.nodeImage`, `seed.k3s` and `images.kubeVip`), `allowed` is false,
 and an apply answers `409 upgrade_refused`, for the seed part and the platform part alike. Such a
-platform first upgrades to a released BOM that pins v1.21.3, then to this one:
+platform first upgrades to a released BOM that pins v1.21.3, then to 0.16.0:
 
 - From 0.10.1-rc.1, 0.10.1-rc.2 or 0.10.1 (Kubernetes 1.36.6): to `0.15.3` (or `0.10.2`) directly,
-  then to this BOM.
+  then to 0.16.0.
 - From 0.8.0 to 0.10.0 and their candidates (Kubernetes 1.35.10): to `0.10.1` with the `v0.10.1`
   build first (both parts; the move the 0.10.2 paragraph above describes), then to `0.15.3` (or
-  `0.10.2`), then to this one. A move straight from them to 0.15.3 is refused like the one to this
-  BOM: it also changes Kubernetes and k3s next to cert-manager.
+  `0.10.2`), then to 0.16.0. A move straight from them to 0.15.3 is refused like the one to
+  0.16.0: it also changes Kubernetes and k3s next to cert-manager.
 
-`Classify` and `PlanFor` give these answers for every pair (`TestPreviousBOMsMoveWithTheKubernetesBump`).
+`Classify` and `PlanFor` give these answers for every pair (`TestRefusedPreviousBOMsReachThisBOMThrough0160`).
 The plan refuses a BOM whose k3s or Kubernetes is ahead of this one (installer pins stay one minor
 behind, as ever).
 
@@ -4165,6 +4258,7 @@ moves no third-party chart, so both stay at their pin:
 - **Cilium 1.18.16** (the platform cluster's CNI): its compatibility page lists 1.30 to 1.33, and
   says that other versions depend on Kubernetes' own compatibility. It was outside the list on
   1.35.10 already; 1.36 is one minor further. The first Cilium that lists 1.36 is 1.20.
+  The BOM on `main` moves it to 1.19.12, which lists 1.32 to 1.35: closer, still outside.
 
 No source says either breaks on 1.36. cert-manager v1.21.3 issued a new certificate and renewed
 one on 1.36, on the seed and on the platform cluster, on the lab after its move (2026-11-21); v1.20.2
@@ -4665,6 +4759,7 @@ drill build must carry the BOM of the build before it
 | U14 A machine size edited together with the upgrade; a chart-only upgrade | `unexpected_rollout` at the step, nothing of it synced; the chart-only upgrade still replaces nothing |
 | U15 Three control plane machines | No API gap; that the kube-vip hand-over needs no change of the lease values |
 | U16 A minor step: the BOM with k3s `v1.36.6+k3s1` and Kubernetes 1.36.6 is the first that carries one, so the drill of its candidate from the BOM of 0.10.0 is U7, U10 and U16 in one ([Upgrade to Kubernetes 1.36.6](#upgrade-to-kubernetes-1366)) | Whether the seed's k3s and the roll hold across a minor; every gap of that section's table, to replace "not measured"; the seed's pods across the containerd step; cert-manager v1.20.2 and Cilium 1.18.16 on 1.36; the Proxmox, IPAM, addon and Kamaji providers reconciling on 1.36; a new tenant cluster at 1.35.10 and one at 1.36.6, and a new database, on the 1.36 platform; a CIDR with host bits in `allowedCidrs` refused by the API server; the version skew during a pause; the way back of stage 5a with the snapshot restore, tried once on purpose with the command of the message (on a clone of the seed, or after the round): that the seed answers again on 1.35.10, what the upgrade Job's object does after the restore, and that **Retry** then moves the seed again |
+| U17 The third-party charts of the BOM on `main`: a platform on 0.16.0 with one tenant cluster, one database under a write loop, running sandboxes and functions, probed every second through the whole run | The gap of a node's DNS proxy while its Cilium agent is replaced, with and without the pre-flight check; that pod to pod, ClusterIP, every load balancer address and one long database connection lose nothing; that the fences still deny (sandbox to a private address, database to the internet, store port 9000 from a third namespace); that the network guard's chain in the CNI config stays on the sandbox nodes; a volume created, attached, resized and deleted on the new driver, and the mounted ones untouched; no Certificate issued again |
 | U9 The seed backup: start U7 without ticking the box, then with it; a backup on the import store or on the platform's ISO store | The `409 seed_backup_missing`, its sentence and the box in step 4; the `seed-backup` row saying "cannot see" for an archive on the site's own backup store (a directory store, a Proxmox Backup Server) and turning `ok` for one on the import or the ISO store; an old archive of an earlier VM with the seed's VMID not counting |
 
 ## Known issue: old machines are not deleted on pve-manager 9.2.30 and later

@@ -9,7 +9,7 @@ pc_versions:
   argocd_chart: 10.14.0        # argo-cd; stage 40 from oci://ghcr.io/mutex-solutions/charts-mirror, stage 50 from upstream
   cnpg_chart: 0.29.1           # https://cloudnative-pg.github.io/charts
   rabbitmq_operator: v2.23.2   # historical pin only; stage 40 never installs/upgrades/removes it
-  cert_manager_chart: v1.21.3  # ingress TLS and CSI gateway certificates; retained without RabbitMQ; stage 40 from the chart mirror
+  cert_manager_chart: v1.21.4  # ingress TLS and CSI gateway certificates; retained without RabbitMQ; stage 40 from the chart mirror
   keycloak: "26.8.4"
   # Chart + image tag of ProxCloud itself, with images.build=false. It must be a published release.
   # Stable broker-free release v0.16.1 (after v0.16.0); its tag publishes its chart and images. Keep
@@ -32,9 +32,9 @@ pc_versions:
   capi_kamaji: v0.22.0
   caaph: v0.6.4
   kube_vip: v0.8.9                   # the services-cluster static pod's image (compared with the chart's default, TestChartKubeadmControlPlaneMatchesTheInstaller); the platform's kube-vip v1.3.2 moves only with the console's upgrade, whose render passes the BOM's image
-  cilium_chart: 1.18.16
+  cilium_chart: 1.19.12
   metallb_chart: 0.16.2        # https://metallb.github.io/metallb
-  proxmox_csi_chart: 0.5.15    # oci://ghcr.io/sergelogvinov/charts/proxmox-csi-plugin
+  proxmox_csi_chart: 0.5.17    # oci://ghcr.io/sergelogvinov/charts/proxmox-csi-plugin
   kamaji_etcd_chart: 0.18.1    # https://clastix.github.io/charts
   kamaji_image: 26.11.2-edge   # clastix/kamaji; stage 50 installs chart 0.0.0+latest with this image, the BOM the mirrored chart of this version
   barman_plugin: v0.15.1       # github.com/cloudnative-pg/plugin-barman-cloud

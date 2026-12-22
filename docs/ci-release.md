@@ -2978,7 +2978,8 @@ image. `go test
   upstream by its index digest; each once, the test chart cache, below),
   renders each with the values a run gives the component's Application at the
   BOM's Kubernetes version, requires every CRD that the chart renders at the
-  one version `v1`, served and stored (cert-manager), and
+  one version `v1`, served and stored (cert-manager), no immutable field of an
+  object to differ (a selector, a `roleRef`, a StorageClass), and
   the objects the new chart stops and starts rendering to be exactly the ones
   listed. A chart that stops rendering a CRD fails, listed or not: ArgoCD would
   prune the CRD and with it every object of its kind (it reads
@@ -3053,7 +3054,18 @@ only the release record changes. The other 38 plans are the ones below, with `0.
 `0.15.0-rc.2` to `0.15.0` on 2026-12-12 changed just that record, with sandboxes off. This was on CI's images of
 `a781b1f7`, not the published images.
 
-The pairs of the BOM of `main` (`0.16.0-dev`) after the Kubernetes bump (k3s `v1.36.8+k3s1`, Kubernetes 1.36.8 with
+The pairs of the BOM of `main` with cert-manager v1.21.4, `cilium` 1.19.12 and `proxmox-csi` 0.5.17 (the digests of
+`charts-mirror-v5`), each with the version of the 0.16.0 BOM in `upgradeFrom`. Its k3s, Kubernetes, node image and
+kube-vip are those of 0.16.0, so the pair from 0.16.0-rc.1 (and from the 0.16.0 of the tag, which `main` does not keep
+yet) has six changes: the release (record only), the four chart rows and `workload/mariadb-operator` (added), no seed
+part and no machine replaced. The other 44 kept BOMs are refused on exactly the four chart rows. The 32 that pin
+cert-manager v1.21.3 get the pair gate's sentence on all four. The 12 that pin v1.20.2 get it on `cilium` and
+`proxmox-csi`, and "version v1.20.2 is not in upgradeFrom of v1.21.4" on the two cert-manager rows. All of them reach
+this BOM through 0.16.0 (`TestRefusedPreviousBOMsReachThisBOMThrough0160`), the 12 through 0.15.3 first.
+`TestUpgradeRollsNoMachine` therefore compares one pair; `TestThirdPartyMoveRenders` takes both versions of each chart
+from the mirror by digest and passes. No such move has run on a lab (2026-12-22).
+
+The pairs of the BOM of `main` (`0.16.0-dev`) after the Kubernetes bump and before those charts (k3s `v1.36.8+k3s1`, Kubernetes 1.36.8 with
 its node image, kube-vip v1.3.2; the release `v0.15.3` is the last on 1.36.6). Every kept BOM before 0.16.0-rc.1
 names 1.36.6 or 1.35.10, and 0.16.0-rc.1, 0.16.0 and 0.16.1 have this BOM's pins: from them the plan is the release line,
 record only, and the added `workload/mariadb-operator`, which a run renders only when `spec.databases.engines` asks for
@@ -3064,7 +3076,7 @@ candidates) are refused by the pair gate on both cert-manager rows (`seed/cert-m
 `PlanFor` gives `allowed` false and an apply answers `409 upgrade_refused`; they upgrade to a release that pins
 v1.21.3 first, then to this one ([managed-services.md](managed-services.md#upgrade-to-kubernetes-1368) gives the
 steps). `TestPreviousBOMsMoveWithTheKubernetesBump` (named `TestPreviousBOMsMoveCertManager` in the dated paragraphs
-below, that describe the pins of their own BOM) holds each pair's rows. A lab drill of 2026-12-18
+below, that describe the pins of their own BOM) held each pair's rows. A lab drill of 2026-12-18
 moved a platform from the 0.15.3-rc.1 BOM to it; its gaps are in
 [managed-services.md](managed-services.md#upgrade-to-kubernetes-1368).
 
@@ -4105,15 +4117,15 @@ For cert-manager v1.21.3: the manifest pull request was #409, the tag
 pinned in both BOM entries; `bom_verify.py` printed `all pins match` for it,
 anonymously, on 2026-11-21.
 
-Since 2026-12-22 the manifest is ahead of the BOM for eight charts, which the
-next tag, `charts-mirror-v5`, publishes. The BOM moves in later changes:
+The tag `charts-mirror-v5` published eight new versions on 2026-12-22. The BOM
+pins three of them, cert-manager v1.21.4, cilium 1.19.12 and proxmox-csi-plugin
+0.5.17; `bom_verify.py` printed `all pins match` for them, anonymously, on
+2026-12-22. For the other five the manifest is ahead of the BOM, which moves in
+later changes:
 
-| Chart | In the BOM on 2026-12-22 | In the manifest |
+| Chart | In the BOM | In the manifest |
 |---|---|---|
-| cert-manager | v1.21.3 | v1.21.4 |
-| cilium | 1.18.16 | 1.19.12 |
 | cloudnative-pg | 0.29.1 | 0.29.2 |
-| proxmox-csi-plugin | 0.5.15 | 0.5.17 |
 | kamaji-etcd | 0.18.1 | 0.19.0 |
 | kamaji-crds, kamaji | 26.11.2-edge | 26.12.4-edge |
 | plugin-barman-cloud | 0.8.1 | 0.9.0 |
