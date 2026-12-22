@@ -57,11 +57,12 @@ func (k *kubeconfigAPI) AnnotateSecret(context.Context, string, string, map[stri
 
 func TestKubeconfigWhileCreating(t *testing.T) {
 	db := freshPG(t)
+	rows := cloud.NewRepo(db)
 	kube := &kubeconfigAPI{}
 	orgs, bills, users := org.NewRepo(db), billing.NewRepo(db), user.NewRepo(db)
 	es := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key"))
 	h := project.NewHandler(project.NewService(project.NewRepo(db), orgs, bills, users, nil), project.NewPolicy(org.NewPolicy(orgs)),
-		org.NewService(orgs, bills, nil), users, audit.NewService(audit.NewRepo(db), slog.Default()), bills, cloud.NewRepo(db), es, nil, nil, "r1")
+		org.NewService(orgs, bills, nil), users, audit.NewService(audit.NewRepo(db), slog.Default()), bills, rows, es, nil, nil, "r1")
 	h.SetKamaji(func(es *externalservice.ExternalService) (*kamaji.Service, error) {
 		return kamaji.NewWithAPI(kube, es.KamajiConfig(), es.ID), nil
 	})
@@ -205,4 +206,16 @@ func TestKubeconfigWhileCreating(t *testing.T) {
 	checkFailure("/api/v1/project/p2/cloud/foreign/action", 404, action, rotate)
 	checkFailure("/api/v1/project/p1/cloud/missing/action", 404, action, rotate)
 	checkFailure("/api/v1/project/p1/cloud/foreign/action", 404, action, rotate)
+
+	// Kubernetes objects can still exist after the portal archives the cluster.
+	row, err := rows.FindByID(t.Context(), "row")
+	if err != nil || row == nil {
+		t.Fatalf("cluster before deletion: %v, %v", row, err)
+	}
+	if err := rows.DeleteAndArchive(t.Context(), row, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	kube.tcp = map[string]any{"metadata": map[string]any{"name": "tcp-a"}}
+	kube.secret = map[string][]byte{"admin.conf": []byte("example-config")}
+	checkFailure(path, 404, action, rotate)
 }
