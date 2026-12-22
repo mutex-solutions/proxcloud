@@ -169,6 +169,10 @@ sequenceDiagram
     S->>A: Delete Application (cascades through the rendered objects)
 ```
 
+If the TenantControlPlane or its admin-kubeconfig Secret does not exist yet, the download answers
+`409` with `Retry-After: 10`. Retry after 10 seconds. You can download the kubeconfig as soon as
+the Secret is available, even while workers are still joining.
+
 - Each cluster is one ArgoCD `Application` named `<clusterId>` in the ArgoCD
   namespace: source = the pinned chart, full generated values inline,
   destination = namespace `pc-<projectId>`, project `proxcloud-k8s`, finalizer

@@ -12,6 +12,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -179,6 +180,10 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 	switch action {
 	case "GET_KUBECONFIG":
 		kc, err := ks.AdminKubeconfig(r.Context(), proj.ID, cr.ExternalID)
+		if errors.Is(err, kamaji.ErrKubeconfigNotReady) {
+			w.Header().Set("Retry-After", "10")
+			err = httpx.NewError(http.StatusConflict, http.StatusConflict, "The control plane is still being created. Try again in a moment.")
+		}
 		if err != nil {
 			h.fail(w, err)
 			return true
