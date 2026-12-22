@@ -266,7 +266,7 @@ func BillStatementPDF(bill *pricing.Bill, bp *BillingProfile, iss IssuerInfo, ra
 			displayed = displayed.Add(diff.Round(pdfPlaces))
 		}
 	}
-	showFractions("Usage so far minus rounded items: statement only, never invoiced")
+	showFractions("Usage so far minus the rounded items above: this statement only")
 	subtotalLabel, totalLabel := "Subtotal", "Total"
 	if iss.GSTRegistered {
 		subtotalLabel, totalLabel = "Subtotal (excl. GST)", "Total (incl. GST)"
@@ -286,7 +286,7 @@ func BillStatementPDF(bill *pricing.Bill, bp *BillingProfile, iss IssuerInfo, ra
 		}
 		totalRow(label, money(amt, cur), false, 9, 6)
 	}
-	showFractions("Sub-cent difference after adjustments")
+	showFractions("Total so far after adjustments minus the rounded lines above: this statement only")
 	total := pricing.ChargeableAmount(pricing.CalculateGrossAmount(net, rates), cur)
 	taxLines := taxAmounts(net, rates, total.Sub(net))
 	for i, r := range rates {

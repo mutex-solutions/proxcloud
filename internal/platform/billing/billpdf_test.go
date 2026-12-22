@@ -188,7 +188,7 @@ func TestBillStatementPDF_OpenShortSandboxes(t *testing.T) {
 }
 
 func TestBillStatementPDF_SubCentUsageBoundsRounding(t *testing.T) {
-	const label = "Usage so far minus rounded items: statement only, never invoiced"
+	const label = "Usage so far minus the rounded items above: this statement only"
 	// Functions aren't pooled, and sandbox items at or above half a cent round individually.
 	for _, tc := range []struct{ kind, amount, difference, subtotal, total, invoice string }{
 		{"function", "0.0049", "49.00 USD", "49.00 USD", "53.41 USD", "0.00 USD"},
@@ -222,7 +222,7 @@ func TestBillStatementPDF_SubCentAdjustmentsBoundRounding(t *testing.T) {
 		bill.Adjustments[i].Amount = &discount
 	}
 	out, _ := renderBill(t, bill, IssuerInfo{}, gst9)
-	checkBillCells(t, out, "Subtotal", "100.00 SGD", "Sub-cent difference after adjustments", "-0.49 SGD",
+	checkBillCells(t, out, "Subtotal", "100.00 SGD", "Total so far after adjustments minus the rounded lines above: this statement only", "-0.49 SGD",
 		"GST 9%", "8.96 SGD", "Total", "108.47 SGD")
 	if strings.Contains(out, "(Rounding)") {
 		t.Fatal("the discounts add up to exactly 49 cents")
