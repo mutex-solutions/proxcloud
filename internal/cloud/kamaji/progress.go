@@ -313,7 +313,7 @@ func groupProgress(states []MachineState, mds []map[string]any, desired int, app
 // KubeconfigPending reports whether a missing credential still fits initial control plane creation.
 func KubeconfigPending(data map[string]any, rowCreated *time.Time) bool {
 	c, _ := data["cluster"].(map[string]any)
-	if digStr(c, "attention", "code") == CodeControlPlaneStalled || (c["cp_status"] == "Ready" && c["endpoint"] != nil) {
+	if c["cp_status"] == "Ready" && c["endpoint"] != nil {
 		return false
 	}
 	// Progress can be absent or stale. Use the same clock and bound as clusterAttention, even before the first sync.

@@ -80,15 +80,17 @@ func TestKubeconfigWhileCreating(t *testing.T) {
 	const path = "/api/v1/project/p1/cloud/row/action"
 	const action = `{"action":"GET_KUBECONFIG"}`
 	const message = "The control plane is still being created. Try again in a moment."
-	checkRetry := func(stage string) {
-		t.Helper()
+	errorLog := func(t *testing.T) *bytes.Buffer {
 		var logs bytes.Buffer
-		defer slog.SetDefault(slog.Default())
-		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+		previous := slog.Default()
+		t.Cleanup(func() { slog.SetDefault(previous) })
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelError})))
+		return &logs
+	}
+	checkRetry := func(t *testing.T, stage string) {
+		t.Helper()
+		logs := errorLog(t)
 		w := post(path, action)
-		if !strings.Contains(logs.String(), "pc-c-a") || !strings.Contains(logs.String(), stage) {
-			t.Errorf("%s: operator log lacks cluster or cause: %s", stage, &logs)
-		}
 		var env struct{ Errors struct{ Message string } }
 		if json.Unmarshal(w.Body.Bytes(), &env) != nil || w.Code != 409 || env.Errors.Message != message || w.Header().Get("Retry-After") != "10" {
 			t.Errorf("%s: REST %d %s, Retry-After %q; want 409 and 10", stage, w.Code, w.Body, w.Header().Get("Retry-After"))
@@ -104,10 +106,17 @@ func TestKubeconfigWhileCreating(t *testing.T) {
 			!strings.HasPrefix(rpc.Result.Content[0].Text, "HTTP 409: ") || !strings.Contains(rpc.Result.Content[0].Text, message) {
 			t.Errorf("%s: MCP %s, want HTTP 409 with retry message", stage, w.Body)
 		}
+		if logs.Len() != 0 {
+			t.Errorf("%s: expected wait logged as error: %s", stage, logs)
+		}
 	}
-	checkRetry("missing control plane")
+	t.Run("unknown age", func(t *testing.T) { checkRetry(t, "missing control plane") })
+	if _, err := db.C("cloudResource").SetByID(context.Background(), "row", pgdoc.M{"createdAt": time.Now()}, nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("new cluster", func(t *testing.T) { checkRetry(t, "missing control plane") })
 	kube.tcp = map[string]any{"metadata": map[string]any{"name": "tcp-a"}}
-	checkRetry("missing secret")
+	t.Run("new cluster awaiting secret", func(t *testing.T) { checkRetry(t, "missing secret") })
 	kube.secret = map[string][]byte{"admin.conf": []byte("example-config")}
 	w := post(path, action)
 	var env struct {
@@ -137,14 +146,16 @@ func TestKubeconfigWhileCreating(t *testing.T) {
 		cluster pgdoc.M
 		age     time.Duration
 	}{
-		{"stalled control plane", pgdoc.M{"attention": pgdoc.M{"code": "control_plane_stalled"}}, time.Minute},
-		{"old row without progress", nil, time.Hour},
+		{"old row without progress", nil, 16 * time.Minute},
 		{"old application on a new row", pgdoc.M{"created_at": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)}, time.Minute},
 		{"ready control plane missing secret", pgdoc.M{"cp_status": "Ready", "endpoint": "192.0.2.1:6443"}, time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			logs := errorLog(t)
+			cause := "missing control plane"
 			kube.tcp = nil
 			if tc.cluster["cp_status"] == "Ready" {
+				cause = "missing secret"
 				kube.tcp = map[string]any{"metadata": map[string]any{"name": "tcp-a"}}
 			}
 			if _, err := db.C("cloudResource").SetByID(context.Background(), "row", pgdoc.M{
@@ -152,6 +163,9 @@ func TestKubeconfigWhileCreating(t *testing.T) {
 				t.Fatal(err)
 			}
 			w := post(path, action)
+			if !strings.Contains(logs.String(), "pc-c-a") || !strings.Contains(logs.String(), cause) {
+				t.Errorf("operator log lacks cluster or cause: %s", logs)
+			}
 			if w.Code != 409 || w.Header().Get("Retry-After") != "" || !strings.Contains(w.Body.String(), "The kubeconfig is unavailable. Contact the operator.") {
 				t.Errorf("%d %s, Retry-After %q; want 409 without retry", w.Code, w.Body, w.Header().Get("Retry-After"))
 			}

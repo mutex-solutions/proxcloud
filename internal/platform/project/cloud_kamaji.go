@@ -181,12 +181,12 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 	case "GET_KUBECONFIG":
 		kc, err := ks.AdminKubeconfig(r.Context(), proj.ID, cr.ExternalID)
 		if errors.Is(err, kamaji.ErrKubeconfigNotReady) {
-			message := "The kubeconfig is unavailable. Contact the operator."
 			if kamaji.KubeconfigPending(cr.Data, cr.CreatedAt) {
 				w.Header().Set("Retry-After", "10")
-				message = "The control plane is still being created. Try again in a moment."
+				err = httpx.NewError(http.StatusConflict, http.StatusConflict, "The control plane is still being created. Try again in a moment.")
+			} else {
+				err = httpx.NewError(http.StatusConflict, http.StatusConflict, "The kubeconfig is unavailable. Contact the operator.").WithCause(err)
 			}
-			err = httpx.NewError(http.StatusConflict, http.StatusConflict, message).WithCause(err)
 		}
 		if err != nil {
 			h.fail(w, err)

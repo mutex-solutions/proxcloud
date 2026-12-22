@@ -230,8 +230,10 @@ sequenceDiagram
 You can download the kubeconfig as soon as the Secret is available, even while workers are still joining.
 If the TenantControlPlane or its admin-kubeconfig Secret is missing during creation, follow the
 [API retry interval](api.md#error-model). The MCP tool `get_kubeconfig` reports the same status and message in
-its error text. If the control plane is ready, has stalled or has exceeded the 15-minute creation window,
-the answer is `409` without `Retry-After`: `The kubeconfig is unavailable. Contact the operator.` Stop retrying.
+its error text. If either object is missing when the control plane is ready or more than 15 minutes have passed
+since creation began, the answer is `409` without `Retry-After`: `The kubeconfig is unavailable. Contact the operator.`
+Stop automatic retries. A slow cluster can still finish creating after that window. Once both objects are available,
+the download returns `200` with the kubeconfig.
 
 ### Deletion and orphan finalization
 
