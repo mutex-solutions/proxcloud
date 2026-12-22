@@ -679,8 +679,9 @@ Per bill:
    It is not prorated: the whole remaining amount counts.
 6. Flip **`OPEN → PAID`** if nothing is left unpaid, else **`OPEN → SENT`** with
    `dueAt = sentAt + 7 days` and a "bill generated" email. Either way `sentAt` is the issue date: the
-   PDF and the console's bill page show its UTC day. An `OPEN` bill has none, and `createdAt` is only
-   when the cycle's bill was opened.
+   PDF and the console's bill page show the UTC days of `sentAt` and, when there is one, `dueAt`. An
+   `OPEN` bill shows neither, also when an operator moved it back to `OPEN` and both are still stored.
+   `createdAt` is only when the cycle's bill was opened.
 
 This is the linchpin: without send, `OPEN` bills never become `SENT`, so nothing
 downstream (collect, dunning) has anything to act on.
