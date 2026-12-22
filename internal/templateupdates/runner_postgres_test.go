@@ -427,7 +427,7 @@ func TestPGCleanupDeadThrottled(t *testing.T) {
 	}
 }
 
-// The cleanup acquisition extends its lease while cleanup is in progress.
+// The cleanup acquisition keeps extending its lease while cleanup is in progress.
 func TestPGCleanupDeadRenewsLease(t *testing.T) {
 	db, jobs := pgFixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -449,8 +449,13 @@ func TestPGCleanupDeadRenewsLease(t *testing.T) {
 	if _, err := db.Pool.Exec(ctx, `UPDATE durable_job SET state='dead',finished_at=clock_timestamp(),last_error='lease_expired' WHERE id=$1`, id); err != nil {
 		t.Fatal(err)
 	}
-	renewed := make(chan *durablejobs.Job, 1)
+	renewed := make(chan *durablejobs.Job, 2)
 	x.PVE = &renewalGatedPVE{fakePVE: pv, beforeDelete: func(work context.Context) {
+		select {
+		case <-renewed:
+		case <-work.Done():
+			t.Fatalf("waiting for the first cleanup lease renewal: %v", work.Err())
+		}
 		select {
 		case claim := <-renewed:
 			current, err := jobs.Get(work, id)
@@ -462,7 +467,7 @@ func TestPGCleanupDeadRenewsLease(t *testing.T) {
 				t.Fatal("renewal did not extend the cleanup acquisition's lease")
 			}
 		case <-work.Done():
-			t.Fatalf("waiting for a successful cleanup lease renewal: %v", work.Err())
+			t.Fatalf("waiting for the second cleanup lease renewal: %v", work.Err())
 		}
 	}}
 	r := &Runner{Store: pgRenewalObserver{Store: jobs, renewed: renewed}, Receipts: rec, Lease: 3 * time.Second,
