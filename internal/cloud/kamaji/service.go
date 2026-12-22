@@ -537,14 +537,14 @@ func (s *Service) AdminKubeconfig(ctx context.Context, projectID, clusterID stri
 		return nil, err
 	}
 	if tcp == nil {
-		return nil, ErrKubeconfigNotReady
+		return nil, fmt.Errorf("%w: cluster %s: missing control plane", ErrKubeconfigNotReady, clusterID)
 	}
 	data, err := s.api.GetSecretData(ctx, ns, adminKubeconfigSecret(tcp, clusterID))
 	if err != nil {
 		return nil, err
 	}
 	if data == nil {
-		return nil, ErrKubeconfigNotReady
+		return nil, fmt.Errorf("%w: cluster %s: missing secret", ErrKubeconfigNotReady, clusterID)
 	}
 	// The secret holds the kubeconfig under "admin.conf" (kamaji convention); fall back to the
 	// single value if the key differs across kamaji versions.

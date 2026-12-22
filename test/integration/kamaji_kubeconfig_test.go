@@ -3,12 +3,14 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -80,7 +82,13 @@ func TestKubeconfigWhileCreating(t *testing.T) {
 	const message = "The control plane is still being created. Try again in a moment."
 	checkRetry := func(stage string) {
 		t.Helper()
+		var logs bytes.Buffer
+		defer slog.SetDefault(slog.Default())
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 		w := post(path, action)
+		if !strings.Contains(logs.String(), "pc-c-a") || !strings.Contains(logs.String(), stage) {
+			t.Errorf("%s: operator log lacks cluster or cause: %s", stage, &logs)
+		}
 		var env struct{ Errors struct{ Message string } }
 		if json.Unmarshal(w.Body.Bytes(), &env) != nil || w.Code != 409 || env.Errors.Message != message || w.Header().Get("Retry-After") != "10" {
 			t.Errorf("%s: REST %d %s, Retry-After %q; want 409 and 10", stage, w.Code, w.Body, w.Header().Get("Retry-After"))
@@ -123,6 +131,32 @@ func TestKubeconfigWhileCreating(t *testing.T) {
 	kube.tcp, kube.tcpErr, kube.secretErr = nil, kamajik8s.ErrUnreachable, nil
 	checkFailure(path, 500)
 	kube.tcpErr = nil
+
+	for _, tc := range []struct {
+		name    string
+		cluster pgdoc.M
+		age     time.Duration
+	}{
+		{"stalled control plane", pgdoc.M{"attention": pgdoc.M{"code": "control_plane_stalled"}}, time.Minute},
+		{"old row without progress", nil, time.Hour},
+		{"old application on a new row", pgdoc.M{"created_at": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)}, time.Minute},
+		{"ready control plane missing secret", pgdoc.M{"cp_status": "Ready", "endpoint": "192.0.2.1:6443"}, time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kube.tcp = nil
+			if tc.cluster["cp_status"] == "Ready" {
+				kube.tcp = map[string]any{"metadata": map[string]any{"name": "tcp-a"}}
+			}
+			if _, err := db.C("cloudResource").SetByID(context.Background(), "row", pgdoc.M{
+				"createdAt": time.Now().Add(-tc.age), "data": pgdoc.M{"cluster": tc.cluster}}, nil); err != nil {
+				t.Fatal(err)
+			}
+			w := post(path, action)
+			if w.Code != 409 || w.Header().Get("Retry-After") != "" || !strings.Contains(w.Body.String(), "The kubeconfig is unavailable. Contact the operator.") {
+				t.Errorf("%d %s, Retry-After %q; want 409 without retry", w.Code, w.Body, w.Header().Get("Retry-After"))
+			}
+		})
+	}
 
 	mustInsert(t, db, "project", pgdoc.M{"_id": "p2", "status": project.StatusEnabled, "memberships": []pgdoc.M{{"sub": "other", "role": project.RoleOwner}}})
 	mustInsert(t, db, "cloudResource", pgdoc.M{"_id": "foreign", "serviceId": "k8s", "projectId": "p2", "type": cloud.TypeKubernetesCluster, "externalId": "pc-c-b"})

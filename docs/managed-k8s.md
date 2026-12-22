@@ -169,10 +169,6 @@ sequenceDiagram
     S->>A: Delete Application (cascades through the rendered objects)
 ```
 
-If the TenantControlPlane or its admin-kubeconfig Secret does not exist yet, the download answers
-`409` with `Retry-After: 10`. Retry after 10 seconds. You can download the kubeconfig as soon as
-the Secret is available, even while workers are still joining.
-
 - Each cluster is one ArgoCD `Application` named `<clusterId>` in the ArgoCD
   namespace: source = the pinned chart, full generated values inline,
   destination = namespace `pc-<projectId>`, project `proxcloud-k8s`, finalizer
@@ -228,6 +224,14 @@ the Secret is available, even while workers are still joining.
   place says what a newer chart adds; for 0.1.13 to 0.1.14 that is the automatic replacement of a worker that
   does not join ("A worker that does not join" below), while Replace and the worker firewall work on any chart
   version. Nothing moves a cluster by itself: a platform upgrade changes the provider's version only.
+
+### Downloading the kubeconfig
+
+You can download the kubeconfig as soon as the Secret is available, even while workers are still joining.
+If the TenantControlPlane or its admin-kubeconfig Secret is missing during creation, follow the
+[API retry interval](api.md#error-model). The MCP tool `get_kubeconfig` reports the same status and message in
+its error text. If the control plane is ready, has stalled or has exceeded the 15-minute creation window,
+the answer is `409` without `Retry-After`: `The kubeconfig is unavailable. Contact the operator.` Stop retrying.
 
 ### Deletion and orphan finalization
 
