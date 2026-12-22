@@ -690,10 +690,14 @@ downstream (collect, dunning) has anything to act on.
 - **`BillStatementPDF`** — a consumption statement (header, statement dates,
   statement-for block, an items table with subtotal + adjustments + total, and a
   payments table of applied credits). Filename `Bill-<dd.MM.yyyy>.pdf`.
-  On open statements and issued invoices, the subtotal adds up the displayed item
-  amounts. If that subtotal plus the displayed adjustments and taxes differs from
-  the total, a **Rounding** line shows the difference just before the total.
-  This leaves the provisional total and the stored bill amounts unchanged.
+  An open statement previews the invoice's item amounts, including one line per
+  project for short sandbox runs whose combined cost rounds to a positive amount.
+  Items that round to zero are omitted. The provisional total still uses all accrued
+  usage at full precision. On statements and invoices, if accumulated fractions
+  differ from the printed amounts by more than a cent, a signed line shows the
+  difference before the subtotal or after adjustments. **Rounding** appears just
+  before the total only for a remaining difference (at most one cent, plus up to
+  half a unit for currencies charged in whole units). Printing never changes the bill.
 - **`CollectReceiptPDF`** — a payment receipt for a collect transaction (the
   bill-history "Download" button). Filename `Receipt-<txnId>.pdf`.
 

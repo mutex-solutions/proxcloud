@@ -171,6 +171,71 @@ func checkBillCells(t *testing.T, out string, cells ...string) {
 	}
 }
 
+func TestBillStatementPDF_OpenShortSandboxes(t *testing.T) {
+	bill := &pricing.Bill{Status: pricing.BillStatusOpen, InvoiceCurrency: "USD", Items: make([]pricing.BillItem, 10000)}
+	for i := range bill.Items {
+		bill.Items[i] = pricing.BillItem{ProjectID: "one", ResourceType: "sandbox", NetAmount: decimal.RequireFromString("0.0049")}
+	}
+	out, _ := renderBill(t, bill, IssuerInfo{}, gst9)
+	if strings.Contains(out, "(Rounding)") {
+		t.Fatal("10,000 short sandboxes should print 49.00 USD of usage and no rounding")
+	}
+	checkBillCells(t, out, `Sandbox runs below 0.005 each \(10000\)`, "49.00 USD",
+		"Subtotal", "49.00 USD", "GST 9%", "4.41 USD", "Total", "53.41 USD")
+	if len(bill.Items) != 10000 || bill.Items[0].NetAmount.String() != "0.0049" {
+		t.Fatal("rendering changed the open bill")
+	}
+}
+
+func TestBillStatementPDF_SubCentUsageBoundsRounding(t *testing.T) {
+	// Functions aren't pooled at issue. Even if every item rounds down or every
+	// item rounds up, at most one cent may remain on the Rounding line.
+	for _, tc := range []struct{ amount, difference, subtotal string }{
+		{"0.0049", "49.00 USD", "49.00 USD"},
+		{"0.0051", "-49.00 USD", "51.00 USD"},
+	} {
+		bill := &pricing.Bill{Status: pricing.BillStatusOpen, InvoiceCurrency: "USD", Items: make([]pricing.BillItem, 10000)}
+		for i := range bill.Items {
+			bill.Items[i] = pricing.BillItem{ResourceType: "function", NetAmount: decimal.RequireFromString(tc.amount)}
+		}
+		out, _ := renderBill(t, bill, IssuerInfo{}, nil)
+		if strings.Contains(out, "(Rounding)") {
+			t.Fatalf("%s per function: accumulated usage must not appear as Rounding", tc.amount)
+		}
+		checkBillCells(t, out, "Sub-cent usage difference", tc.difference, "Subtotal", tc.subtotal, "Total", tc.subtotal)
+	}
+}
+
+func TestBillStatementPDF_SubCentAdjustmentsBoundRounding(t *testing.T) {
+	bill := sampleBill(pricing.BillStatusSent)
+	discount := decimal.RequireFromString("-0.0049")
+	bill.Adjustments = make([]pricing.BillAdjustment, 100)
+	for i := range bill.Adjustments {
+		bill.Adjustments[i].Amount = &discount
+	}
+	out, _ := renderBill(t, bill, IssuerInfo{}, gst9)
+	checkBillCells(t, out, "Subtotal", "100.00 SGD", "Sub-cent difference after adjustments", "-0.49 SGD",
+		"GST 9%", "8.96 SGD", "Total", "108.47 SGD")
+	if strings.Contains(out, "(Rounding)") {
+		t.Fatal("the discounts add up to exactly 49 cents")
+	}
+}
+
+func TestBillStatementPDF_RoundingLimit(t *testing.T) {
+	// The largest remaining difference is one cent, plus at most half a unit
+	// when the currency rounds the charge to whole units.
+	bill := &pricing.Bill{Status: pricing.BillStatusOpen, Items: []pricing.BillItem{
+		{NetAmount: decimal.RequireFromString("1.494")},
+		{NetAmount: decimal.RequireFromString("0.003")},
+		{NetAmount: decimal.RequireFromString("0.003")},
+	}}
+	for currency, limit := range map[string]string{"USD": "0.01", "JPY": "0.51"} {
+		bill.InvoiceCurrency = currency
+		out, _ := renderBill(t, bill, IssuerInfo{}, nil)
+		checkBillCells(t, out, "Rounding", limit+" "+currency)
+	}
+}
+
 func TestBillStatementPDF_OpenRounding(t *testing.T) {
 	bill := &pricing.Bill{Status: pricing.BillStatusOpen, InvoiceCurrency: "USD", Items: []pricing.BillItem{
 		{Name: "Server", NetAmount: decimal.RequireFromString("0.012")},
@@ -182,7 +247,7 @@ func TestBillStatementPDF_OpenRounding(t *testing.T) {
 	if strings.Count(out, "(Rounding)") != 1 {
 		t.Fatal("want one Rounding line between 0.01 USD of displayed items and the 0.02 USD total")
 	}
-	checkBillCells(t, out, "Server", "0.01 USD", "Disk", "0.00 USD", "Snapshot", "0.00 USD",
+	checkBillCells(t, out, "Server", "0.01 USD",
 		"Subtotal", "0.01 USD", "Rounding", "0.01 USD", "Total", "0.02 USD")
 }
 
