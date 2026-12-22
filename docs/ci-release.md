@@ -1118,7 +1118,7 @@ BOMs; on its commit, before the tag, `--release` prints `all pins match`), and i
 BOMs; on its commit, before the tag, `--release` prints `all pins match`), and its commit also raises the compiled catalog serial floor
 (`internal/templateupdates/catalog_floor.go`) from `20261215154507` to `20261216020216`, the serial of the current published,
 attestation-verified catalog v1 (`python3 images/vm_catalog.py floor` on `main`):
-`release_policy.py line` refuses a tag whose floor is still the placeholder. The release branch `release/v0.16`, cut from `main` at `37d2f5ec`, holds `main`'s `0.16.0-dev`, so it could not be tagged either: the commit of the candidate `v0.16.0-rc.1` sets its release to `0.16.0-rc.1` (`bom-verify.yml` compares it with `--release` on its pull request, and the forty-four previous BOMs). The release pull request of `v0.16.0` sets it to `0.16.0` in the same way (forty-five previous BOMs), and the pull request after that tag (#NNNN) sets the branch to `0.16.1-dev` and adds `deploy/platform/previous/0.16.0.yaml`, so the branch cannot be tagged until the next release commit drops `-dev`. The gate does not compare the BOM's release with the tag
+`release_policy.py line` refuses a tag whose floor is still the placeholder. The release branch `release/v0.16`, cut from `main` at `37d2f5ec`, holds `main`'s `0.16.0-dev`, so it could not be tagged either: the commit of the candidate `v0.16.0-rc.1` sets its release to `0.16.0-rc.1` (`bom-verify.yml` compares it with `--release` on its pull request, and the forty-four previous BOMs). The release pull request of `v0.16.0` sets it to `0.16.0` in the same way (forty-five previous BOMs), and the pull request after that tag (#1100) sets the branch to `0.16.1-dev` and adds `deploy/platform/previous/0.16.0.yaml`, so the branch cannot be tagged until the next release commit drops `-dev`. The gate does not compare the BOM's release with the tag
 (below): a commit whose BOM has no `-dev` passes this part for any tag.
 
 Not verified:
@@ -2188,7 +2188,7 @@ The round of 2026-12-22 ran on one lab on CI's images of `255db01d` and passed:
   the five rows written before the chosen time and none of the five written after it.
 
 The hand-started nightly run of `test.yml` on the commit, twenty rounds (50971367200), was green on its first attempt.
-The tag `v0.16.0` is on `255db01d` (2026-12-22) and took Latest. The pull request after the tag (#NNNN) adds
+The tag `v0.16.0` is on `255db01d` (2026-12-22) and took Latest. The pull request after the tag (#1100) adds
 `deploy/platform/previous/0.16.0.yaml` and sets the branch and `PortalVersion` to `0.16.1-dev`. The
 `v0.16.0` release pull request joins the fragments, moves the version lines, the app chart and the installer pin, and the
 BOM's release from `0.16.0-dev` to `0.16.0`, and keeps all 45 previous BOMs (through `0.16.0-rc.1`).
@@ -2834,7 +2834,7 @@ hash. Its goldens equal the files at the tag and differ from the 0.16.0-rc.1 one
 `spec.sandbox` in both placements and `spec.sandbox.functions` with placement `shared`, as on `0.16.0-rc.1`, bringing
 the number of kept BOMs that take functions to nineteen. `bom_verify.py --release` printed `all pins match` on it before
 the tag, and on the forty-five previous BOMs, on 2026-12-22. A platform installed by `v0.16.0` or moved to its BOM
-records it, so a later build needs this file to go on with that platform (#NNNN).
+records it, so a later build needs this file to go on with that platform (#1100).
 
 Not verified: an apply on a platform that `v0.8.1` or `v0.8.2`
 installed, an install by `v0.8.1` or `v0.8.2`, and an apply on a platform that
@@ -3006,7 +3006,7 @@ release, record only, with no `workload/sandbox` row, no `/tenantCharts.kubernet
 replaced, whether or not a run built sandboxes, phrase `upgrade <name> to 0.16.1-dev`. The forty-five older pairs are
 the ones of the next paragraphs and below, with `0.16.1-dev` in place of the release. `TestUpgradeRollsNoMachine`,
 `TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveWithTheKubernetesBump` pass with it (2026-12-22,
-#NNNN).
+#1100).
 
 The pairs of the BOM on `release/v0.16` after the candidate `v0.16.0-rc.1` (the forty-four below and 0.16.0-rc.1 to
 it). The branch has the pins of the candidate, so the pair from 0.16.0-rc.1 differs in the release line alone:
