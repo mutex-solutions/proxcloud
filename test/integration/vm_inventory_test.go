@@ -54,13 +54,19 @@ type vmInventoryWire struct {
 	// HA-managed VM whose first sync landed then.
 	snaps          []any
 	protectedSince int64
-	snapsRead      func() // runs once the snapshot list has been answered
-	listing        func() // runs before a VM list is answered
+	// protectedUnstamped: the protection is up and its tags hold no start (a rollback to before the enable).
+	// protectedNoJob: the replication job was removed by hand; the tags and HA are as they were.
+	protectedUnstamped, protectedNoJob bool
+	snapsRead                          func() // runs once the snapshot list has been answered
+	listing                            func() // runs before a VM list is answered
 }
 
 func (f *vmInventoryWire) tags() string {
 	if f.lb {
 		return "proxcloud;pc-c-1;pc-lb-abc"
+	}
+	if f.protectedUnstamped {
+		return "proxcloud;pc-c-1;pc-protected"
 	}
 	if f.protectedSince != 0 {
 		return fmt.Sprintf("proxcloud;pc-c-1;pc-protected;pc-p-%d", f.protectedSince)
@@ -149,7 +155,7 @@ func (f *vmInventoryWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if f.mode == "protection-null" {
 			write(nil)
-		} else if f.protectedSince != 0 {
+		} else if f.protectedSince != 0 && !f.protectedNoJob {
 			write([]any{map[string]any{"id": "101-0", "guest": 101, "target": "n2", "schedule": "*/15"}})
 		} else {
 			write([]any{})

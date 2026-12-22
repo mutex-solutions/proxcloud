@@ -321,7 +321,14 @@ func (a addon) onRow(w *vmInventoryWire) (field string, value map[string]any) {
 		if w.protectedSince == 0 {
 			return "protection", nil
 		}
-		return "protection", map[string]any{"state": "active", "diskGb": 8, "since": time.Unix(w.protectedSince, 0).UTC().Format(time.RFC3339)}
+		if w.protectedNoJob { // HA is left, which reads as protection on shared storage
+			return "protection", map[string]any{"state": "active", "mode": "shared", "diskGb": 8}
+		}
+		pr := map[string]any{"state": "active", "diskGb": 8}
+		if !w.protectedUnstamped {
+			pr["since"] = time.Unix(w.protectedSince, 0).UTC().Format(time.RFC3339)
+		}
+		return "protection", pr
 	}
 	if len(w.snaps) == 0 {
 		return "snapshots", nil

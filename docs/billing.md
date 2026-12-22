@@ -307,6 +307,10 @@ Each cadence tick **accumulates** onto a per-resource `BillItem`:
   and the rule above then bills it: created and removed between two hourly charges is one hour, once, on the line it
   would have had. A write that started from an older read of the row decides only on what it knew: what another
   request added or ended since stays as that one left it (`MergeServerAddons`).
+  A protection is one unbroken time that the server was seen protected. The start on the VM's tag gives the line its
+  start, but a tag that a rollback, a restore or an operator changes neither ends the line nor moves its start. A
+  protection seen again after its end (its replication job removed and made again by hand) is a new line from then on,
+  and so is one whose tag is more than an hour old when the row first gets it: the time before is not billed.
   It ends when the portal sees it gone: right after a portal action, at the next full sync for a removal made in
   Proxmox. A read that fails or is incomplete ends nothing: the row keeps what it had until a read can tell. One that
   came and went without any read seeing it is not billed. Lifetimes that ended before the upgrade to this behaviour are

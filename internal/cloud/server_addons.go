@@ -40,7 +40,11 @@ type ServerAddon struct {
 	Value   map[string]any // the field of its kind, with this add-on only
 }
 
-// key is the same for as long as the add-on lives; a new one under an old name has another start.
+// key identifies an add-on for billing. A snapshot is its name and start, which never change: deleted, it does not come
+// back. A protection is one unbroken time that the server was seen protected, under the start its row holds. Its tag on
+// the VM is only where that start comes from: a rollback, a restore or an operator can change the tag and change it back
+// while the protection runs on, and can bring back that of one disabled long ago. So a changed tag neither ends nor
+// starts a protection, and one seen again after its end is a new one (protectionStart).
 func (a ServerAddon) key() string {
 	return fmt.Sprintf("%s-%s-%d", a.Kind, a.Name, a.Started.Unix())
 }
@@ -107,8 +111,13 @@ func MergeServerAddons(before, cur, fresh map[string]any) {
 	}
 	known, stored, read := addonsByKey(before), addonsByKey(cur), addonsByKey(fresh)
 
-	was, is, reads := protectionKey(known), protectionKey(stored), protectionKey(read)
-	if is != reads && (is != was || reads == "" && unstampedProtection(server)) {
+	was, is, reads := protectionOf(known), protectionOf(stored), protectionOf(read)
+	switch {
+	case is != nil && (reads != nil || unstampedProtection(server)): // it runs on, whatever its tag says now
+		pr := maps.Clone(server[AddonProtection].(map[string]any))
+		pr["since"] = is.Value["since"]
+		server[AddonProtection] = pr
+	case is != nil && (was == nil || was.key() != is.key()), is == nil && was != nil: // began, or ended, since before
 		delete(server, AddonProtection)
 		if v, ok := curServer[AddonProtection]; ok {
 			server[AddonProtection] = v
@@ -131,17 +140,17 @@ func MergeServerAddons(before, cur, fresh map[string]any) {
 
 func has(m map[string]ServerAddon, k string) bool { _, ok := m[k]; return ok }
 
-func protectionKey(addons map[string]ServerAddon) string {
-	for k, a := range addons {
+func protectionOf(addons map[string]ServerAddon) *ServerAddon {
+	for _, a := range addons {
 		if a.Kind == AddonProtection {
-			return k
+			return &a
 		}
 	}
-	return ""
+	return nil
 }
 
 // unstampedProtection reports a replicated protection that is up but has lost its start: a rollback takes the VM's tags
-// back for a moment (pve keepProtectionTags). It has not ended.
+// back for a moment (pve keepProtectionTags).
 func unstampedProtection(server map[string]any) bool {
 	pr, _ := server[AddonProtection].(map[string]any)
 	return pr["mode"] != "shared" && (pr["state"] == "active" || pr["state"] == "degraded")
@@ -174,36 +183,72 @@ func setSnapshots(server map[string]any, addons map[string]ServerAddon) {
 	server[AddonSnapshots] = field
 }
 
+// firstSeenWithin is how old the start on a protection's tag may be when the row gets it: a new one is stamped at the
+// first sync of its replica and read by the next full sync (15 minutes).
+// shortcut: a protection that no read could see for longer than this is billed from when it is seen.
+const firstSeenWithin = time.Hour
+
+// protectionStart is the start of a protection that is new on the row of the server id. The tag's, unless that is the
+// start of one that ended or is too old to be new: it then runs from now.
+func (r *Repo) protectionStart(ctx context.Context, id string, a ServerAddon, now time.Time) (time.Time, error) {
+	if now.Sub(a.Started) > firstSeenWithin {
+		a.Started = now.Truncate(time.Second)
+	}
+	for {
+		ended, err := r.ended(ctx, id, a)
+		if err != nil || !ended {
+			return a.Started, err
+		}
+		if next := now.Truncate(time.Second); next.After(a.Started) {
+			a.Started = next
+		} else {
+			a.Started = a.Started.Add(time.Second)
+		}
+	}
+}
+
+func (r *Repo) ended(ctx context.Context, id string, a ServerAddon) (bool, error) {
+	return r.history.Exists(ctx, pgdoc.M{"cloudResourceId": id + "-" + a.key()})
+}
+
 // settleAddons keeps the invariant over a write that replaces the data of cur, a stored SERVER row, by next: what next
-// no longer has is archived, as a deleted volume's row is, and still owes the time up to now; what is new in next but
-// has ended before (a slow writer read it, others wrote and ended it meanwhile) is taken out of it. It runs in the
-// write's transaction, under the row's lock.
+// no longer has is archived, as a deleted volume's row is, and still owes the time up to now. What is new in next and
+// has ended before is taken out if it is a snapshot (a slow writer read it, others wrote and ended it meanwhile), and
+// is a new one if it is a protection. It runs in the write's transaction, under the row's lock.
 func (r *Repo) settleAddons(ctx context.Context, cur *CloudResource, next map[string]any) error {
 	server, ok := next["server"].(map[string]any)
 	if cur.Type != TypeServer || !ok {
 		return nil
 	}
+	now := time.Now().UTC()
 	stored, live := addonsByKey(cur.Data), addonsByKey(next)
 	for k, a := range live {
 		if has(stored, k) {
 			continue
 		}
-		ended, err := r.history.Exists(ctx, pgdoc.M{"cloudResourceId": cur.ID + "-" + k})
+		if a.Kind == AddonProtection {
+			start, err := r.protectionStart(ctx, cur.ID, a, now)
+			if err != nil {
+				return err
+			}
+			if !start.Equal(a.Started) {
+				pr := maps.Clone(a.Value)
+				pr["since"] = start.Format(time.RFC3339)
+				server[AddonProtection] = pr
+			}
+			continue
+		}
+		ended, err := r.ended(ctx, cur.ID, a)
 		if err != nil {
 			return err
 		}
-		if !ended {
-			continue
-		}
-		delete(live, k)
-		if a.Kind == AddonProtection {
-			delete(server, AddonProtection)
-		} else {
+		if ended {
+			delete(live, k)
 			setSnapshots(server, live)
 		}
 	}
+	live = addonsByKey(next)
 	old, _ := cur.Data["server"].(map[string]any)
-	now := time.Now().UTC()
 	for k, a := range stored {
 		if has(live, k) {
 			continue
