@@ -69,11 +69,14 @@ func TestToBillDto_SentUnpaid(t *testing.T) {
 	}
 }
 
-// TestBillDtoJSON_NonNull: year/month emitted as 0; vatRate/dueAt omitted, and sentAt on a bill
-// that was never sent; items always present; money fields are JSON NUMBERS (unquoted).
+// TestBillDtoJSON_NonNull: year/month emitted as 0; vatRate/dueAt omitted, and sentAt on an
+// OPEN bill, also when one is stored; items always present; money fields are JSON NUMBERS (unquoted).
 func TestBillDtoJSON_NonNull(t *testing.T) {
 	profile := &BillingProfile{Currency: "USD"}
-	dto, err := ToBillDto(profile, goldenBill(pricing.BillStatusOpen, "1"), nil, "USD", pricing.NewExchanger(nil), time.Now().UTC())
+	bill := goldenBill(pricing.BillStatusOpen, "1")
+	sent := time.Date(2026, 7, 1, 0, 30, 0, 0, time.UTC)
+	bill.SentAt = &sent // an operator set a sent bill back to OPEN
+	dto, err := ToBillDto(profile, bill, nil, "USD", pricing.NewExchanger(nil), time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}

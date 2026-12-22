@@ -80,16 +80,25 @@ func TestBillSentAtOverHTTP(t *testing.T) {
 	mustInsert(t, f.db, "billingConfiguration", pgdoc.M{"baseCurrency": "USD", "defaultConfiguration": true})
 	mustInsert(t, f.db, "billingProfile", pgdoc.M{"_id": bpID, "organizationId": payer, "status": billing.StatusActive, "currency": "USD"})
 
-	want := map[string]string{"bill-open": "", "bill-sent": "2026-06-01T00:30:00Z", "bill-paid": "2026-05-01T00:30:00Z"}
-	for id, status := range map[string]pricing.BillStatus{
-		"bill-open": pricing.BillStatusOpen, "bill-sent": pricing.BillStatusSent, "bill-paid": pricing.BillStatusPaid,
-	} {
+	type billCase struct {
+		status pricing.BillStatus
+		stored string // the bill's stored sentAt
+		want   string // the answered one; "" is no sentAt
+	}
+	cases := map[string]billCase{
+		"bill-open": {status: pricing.BillStatusOpen},
+		"bill-sent": {pricing.BillStatusSent, "2026-06-01T00:30:00Z", "2026-06-01T00:30:00Z"},
+		"bill-paid": {pricing.BillStatusPaid, "2026-05-01T00:30:00Z", "2026-05-01T00:30:00Z"},
+		// An operator set a sent bill back to OPEN: the update keeps the stored instant.
+		"bill-reopened": {pricing.BillStatusOpen, "2026-06-01T00:30:00Z", ""},
+	}
+	for id, c := range cases {
 		doc := pgdoc.M{
-			"_id": id, "billingProfileId": bpID, "status": string(status), "invoiceCurrency": "USD", "items": []any{},
+			"_id": id, "billingProfileId": bpID, "status": string(c.status), "invoiceCurrency": "USD", "items": []any{},
 			"createdAt": time.Date(2026, 4, 1, 1, 0, 0, 0, time.UTC),
 		}
-		if want[id] != "" {
-			sentAt, err := time.Parse(time.RFC3339, want[id])
+		if c.stored != "" {
+			sentAt, err := time.Parse(time.RFC3339, c.stored)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -115,35 +124,32 @@ func TestBillSentAtOverHTTP(t *testing.T) {
 			t.Fatalf("GET %s: %v in %s", path, err, w.Body)
 		}
 	}
-	check := func(where string, bill map[string]any) {
-		t.Helper()
-		id, _ := bill["id"].(string)
-		got, present := bill["sentAt"]
-		if want[id] == "" {
-			if present {
-				t.Errorf("%s: %s has sentAt %v, want none on an open bill", where, id, got)
-			}
-			return
-		}
-		if got != want[id] {
-			t.Errorf("%s: %s has sentAt %v (createdAt %v), want %s", where, id, got, bill["createdAt"], want[id])
-		}
-	}
 
 	var list []map[string]any
 	get("/bill/"+bpID, &list)
-	if len(list) != len(want) {
-		t.Fatalf("list has %d bills, want %d", len(list), len(want))
-	}
+	listed := map[string]map[string]any{}
 	for _, bill := range list {
-		check("list", bill)
+		id, _ := bill["id"].(string)
+		listed[id] = bill
 	}
-	for id := range want {
-		var bill map[string]any
-		get("/bill/"+bpID+"/"+id, &bill)
-		if bill["id"] != id {
-			t.Fatalf("detail of %s answers %v", id, bill["id"])
+	if len(list) != len(cases) || len(listed) != len(cases) {
+		t.Fatalf("list has %d bills with %d ids, want %d", len(list), len(listed), len(cases))
+	}
+	for id, c := range cases {
+		var detail map[string]any
+		get("/bill/"+bpID+"/"+id, &detail)
+		for where, bill := range map[string]map[string]any{"list": listed[id], "detail": detail} {
+			if bill["id"] != id {
+				t.Errorf("%s: no bill %s, got id %v", where, id, bill["id"])
+				continue
+			}
+			got, present := bill["sentAt"]
+			if c.want == "" && present {
+				t.Errorf("%s: %s has sentAt %v, want none on an open bill", where, id, got)
+			}
+			if c.want != "" && got != c.want {
+				t.Errorf("%s: %s has sentAt %v (createdAt %v), want %s", where, id, got, bill["createdAt"], c.want)
+			}
 		}
-		check("detail", bill)
 	}
 }

@@ -15,7 +15,7 @@ import (
 //
 // Null-omit behavior: toBillDto never sets vatRate/dueAt
 // → they stay null → OMITTED; it never sets year/month → they stay 0 → primitive ints, EMITTED.
-// sentAt is null until the bill is sent → OMITTED on an OPEN bill.
+// sentAt is OMITTED on an OPEN bill, also when one is stored.
 // The gross/net/unpaid math reuses the existing pricing layer (tax → FX), so this is the
 // I/O mapping only.
 type BillItemDto struct {
@@ -132,6 +132,12 @@ func ToBillDto(profile *BillingProfile, bill *pricing.Bill, rates []pricing.TaxR
 		promoCredits[i] = c
 	}
 
+	// An operator can set a sent bill back to OPEN, which keeps the stored instant.
+	sentAt := bill.SentAt
+	if bill.Status == pricing.BillStatusOpen {
+		sentAt = nil
+	}
+
 	return &BillDto{
 		ID:                        bill.ID,
 		Status:                    string(bill.Status),
@@ -147,7 +153,7 @@ func ToBillDto(profile *BillingProfile, bill *pricing.Bill, rates []pricing.TaxR
 		CollectedAmounts:          collected,
 		AppliedPromotionalCredits: promoCredits,
 		Adjustments:               adjustments,
-		SentAt:                    bill.SentAt,
+		SentAt:                    sentAt,
 		CreatedAt:                 bill.CreatedAt,
 		UpdatedAt:                 bill.UpdatedAt,
 	}, nil
