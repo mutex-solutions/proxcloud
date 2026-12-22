@@ -350,22 +350,57 @@ address on that bridge. Use your own values in place of these documentation exam
 
 ```sh
 ip route get 192.0.2.100 from 198.51.100.10 iif tenant0
-# Check first (and after each reboot and SDN Apply). Insert only if the rule is absent.
-iptables -t nat -C POSTROUTING -s 198.51.100.0/24 -m iprange \
-    --dst-range 192.0.2.100-192.0.2.119 -o platform0 -j SNAT --to-source 192.0.2.2
-iptables -t nat -I POSTROUTING 1 -s 198.51.100.0/24 -m iprange \
-    --dst-range 192.0.2.100-192.0.2.119 -o platform0 -j SNAT --to-source 192.0.2.2
-# To undo the runtime rule:
-iptables -t nat -D POSTROUTING -s 198.51.100.0/24 -m iprange \
-    --dst-range 192.0.2.100-192.0.2.119 -o platform0 -j SNAT --to-source 192.0.2.2
 ```
 
-Confirm direct egress for the load balancer destinations on each relevant node and test a connection
-from a tenant network. The manual rule is lost at reboot; do not assume it survives an SDN Apply.
-For persistence, use only the NAT `post-up` pattern in the persistent recipe below (`-C` before
-`-I`), with the match above. Persistence is not lab-verified: after a reboot or SDN Apply, repeat
-the route lookup, the `-C` check and the connection test. To undo a persistent setup, also remove
-its `post-up` line.
+**Apply.** On each relevant node, first confirm direct egress to the load balancer destinations
+and inspect existing NAT rules (`iptables -w -t nat -S POSTROUTING`). If a rule you already manage
+does the same translation, verify it rather than adding another. Otherwise, as root, insert this
+specific rule before broader NAT rules. Use a comment unique to this rule on the node.
+
+```sh
+iptables -w -t nat -C POSTROUTING -s 198.51.100.0/24 -o platform0 -m iprange \
+    --dst-range 192.0.2.100-192.0.2.119 -m comment --comment proxcloud-tenant-lb-snat \
+    -j SNAT --to-source 192.0.2.2 2>/dev/null || \
+iptables -w -t nat -I POSTROUTING 1 -s 198.51.100.0/24 -o platform0 -m iprange \
+    --dst-range 192.0.2.100-192.0.2.119 -m comment --comment proxcloud-tenant-lb-snat \
+    -j SNAT --to-source 192.0.2.2
+```
+
+**Verify.** Repeat the forwarded route lookup, check that the exact rule is present and its comment
+appears once, then test a connection from a tenant machine to a service in the load balancer range.
+
+```sh
+iptables -w -t nat -C POSTROUTING -s 198.51.100.0/24 -o platform0 -m iprange \
+    --dst-range 192.0.2.100-192.0.2.119 -m comment --comment proxcloud-tenant-lb-snat \
+    -j SNAT --to-source 192.0.2.2 && \
+iptables-save -t nat | grep -Ec -- '--comment "?proxcloud-tenant-lb-snat"?([[:space:]]|$)'  # expect 1
+```
+
+**Persist.** The manual rule is lost at reboot; do not assume it survives an SDN Apply. Put the
+guarded apply command above on one `post-up` line in the `iface` stanza for the bridge holding the
+node's platform address (`platform0` in this example). Put the guarded delete command below on one
+`post-down` line in the same stanza: keep the `if` through `fi` on one line, with `;` before `fi`,
+and leave out the count command. Use the bridge's existing stanza in `/etc/network/interfaces`
+if it is defined there. If Proxmox SDN defines it, a file of your own under `/etc/network/interfaces.d/`
+can carry the hooks for that bridge only if ifupdown2 merges the stanzas on your node. The reload
+caveats in the persistent recipe below also apply: a reload can interrupt connectivity, and the
+hook arrangement is not lab-verified. After a reboot or SDN Apply, use the **Verify** steps above.
+The full recipe's address and policy-routing checks and cleanup do not apply to this setup.
+
+**Undo.** Remove both hooks if you installed them, then remove the exact runtime rule and check
+that its comment no longer appears. If you find a duplicate of this exact rule, run the guarded
+delete again and recheck. Do not flush the chain.
+
+```sh
+if iptables -w -t nat -C POSTROUTING -s 198.51.100.0/24 -o platform0 -m iprange \
+    --dst-range 192.0.2.100-192.0.2.119 -m comment --comment proxcloud-tenant-lb-snat \
+    -j SNAT --to-source 192.0.2.2 2>/dev/null; then
+    iptables -w -t nat -D POSTROUTING -s 198.51.100.0/24 -o platform0 -m iprange \
+        --dst-range 192.0.2.100-192.0.2.119 -m comment --comment proxcloud-tenant-lb-snat \
+        -j SNAT --to-source 192.0.2.2
+fi
+iptables-save -t nat | grep -Ec -- '--comment "?proxcloud-tenant-lb-snat"?([[:space:]]|$)'  # expect 0
+```
 
 This rule covers only the platform's load balancer range. With `separate` sandbox placement, the
 sandbox proxy has its own address outside that range. If tenant traffic to that address needs
@@ -386,37 +421,47 @@ bridge fails in the same way (not tested). The
 commands below were run by hand, as root, on the one production site, at runtime, and the path
 opened (a tenant server got an HTTP answer from the API address, `insert_failed` stopped growing,
 the node's own route was unchanged). They are **not lab-verified**. Replace the four values: the
-platform bridge (`plat140`), the platform network (`192.168.140.0/24`), a free address in it for
-the node (`192.168.140.2`) and the provider's tenant pool, `cidrPool` (`10.100.0.0/16`). `140` is
-a free routing table number, `1400` and `1401` free rule priorities.
+platform bridge (`plat140`), the platform network (`192.0.2.0/24`), a free address in it for
+the node (`192.0.2.2`) and the provider's tenant pool, `cidrPool` (`198.51.100.0/24`). Also
+substitute an actual tenant address and vnet and the tenant cluster's API address in the checks.
+Use an unused routing table number (`140`) and unused rule priorities (`1400`, `1401`).
 
 ```sh
 # read first
 ip -br addr show plat140; ip rule; ip route show table 140; sysctl net.ipv4.conf.all.rp_filter
-arping -c 2 -I plat140 192.168.140.2        # expect no answer: the address is free
+arping -c 2 -I plat140 192.0.2.2            # expect no answer: the address is free
+```
+
+```sh
 # apply
-ip addr add 192.168.140.2/24 dev plat140 noprefixroute
-ip route add 192.168.140.0/24 dev plat140 src 192.168.140.2 table 140
-ip rule add pref 1400 from 10.100.0.0/16 to 192.168.140.0/24 lookup 140
-ip rule add pref 1401 from 192.168.140.2 to 192.168.140.0/24 lookup 140
-iptables -t nat -I POSTROUTING 1 -s 10.100.0.0/16 -d 192.168.140.0/24 -o plat140 -j SNAT --to-source 192.168.140.2
+ip addr add 192.0.2.2/24 dev plat140 noprefixroute
+ip route add 192.0.2.0/24 dev plat140 src 192.0.2.2 table 140
+ip rule add pref 1400 from 198.51.100.0/24 to 192.0.2.0/24 lookup 140
+ip rule add pref 1401 from 192.0.2.2 to 192.0.2.0/24 lookup 140
+iptables -t nat -I POSTROUTING 1 -s 198.51.100.0/24 -d 192.0.2.0/24 -o plat140 -j SNAT --to-source 192.0.2.2
+```
+
+```sh
 # verify
-ip route get <a platform address>                  # unchanged: still through the router, the node's own path
-ip route get <a platform address> from <a tenant server's address> iif <its vnet>    # "dev plat140 table 140"
-conntrack -S | head -3                             # insert_failed no longer grows during the next line
-# from a tenant server: curl -k -m 5 https://<the cluster's API address>:6443/healthz   -> an HTTP answer
+ip route get 192.0.2.100                           # unchanged: still through the router, the node's own path
+ip route get 192.0.2.100 from 198.51.100.10 iif tenant0    # "dev plat140 table 140"
+conntrack -S | head -3                             # compare insert_failed before and after the tenant request
+# from a tenant server: curl -k -m 5 https://192.0.2.100:6443/healthz   -> an HTTP answer
+```
+
+```sh
 # undo
-iptables -t nat -D POSTROUTING -s 10.100.0.0/16 -d 192.168.140.0/24 -o plat140 -j SNAT --to-source 192.168.140.2
+iptables -t nat -D POSTROUTING -s 198.51.100.0/24 -d 192.0.2.0/24 -o plat140 -j SNAT --to-source 192.0.2.2
 ip rule del pref 1401; ip rule del pref 1400
 ip route flush table 140
-ip addr del 192.168.140.2/24 dev plat140
+ip addr del 192.0.2.2/24 dev plat140
 ```
 
 - The rules select tenant sources only and the main routing table gets no route, so the node's
   own traffic, the LAN and your other VMs keep their paths. If a line is lost, the path is closed
   for tenants again and nothing else changes.
 - The platform now sees the leg's address as the source of every tenant: a database's
-  `allowedCidrs` must hold it (`192.168.140.2/32`), where they held the node's address before.
+  `allowedCidrs` must hold it (`192.0.2.2/32`), where they held the node's address before.
 - **It does not last.** The lines are lost at a reboot of the node, and whether they survive an
   SDN Apply is not known: run the verify lines after each. The persistent form is below, and is
   not verified.
@@ -433,16 +478,22 @@ directory; check that yours has the line `source /etc/network/interfaces.d/*`). 
 ```sh
 cat > /etc/network/interfaces.d/pc-tenant-leg <<'LEG'
 iface plat140
-    post-up ip addr replace 192.168.140.2/24 dev plat140 noprefixroute
-    post-up ip route replace 192.168.140.0/24 dev plat140 src 192.168.140.2 table 140
-    post-up ip rule del pref 1400 2>/dev/null; ip rule add pref 1400 from 10.100.0.0/16 to 192.168.140.0/24 lookup 140
-    post-up ip rule del pref 1401 2>/dev/null; ip rule add pref 1401 from 192.168.140.2 to 192.168.140.0/24 lookup 140
-    post-up iptables -t nat -C POSTROUTING -s 10.100.0.0/16 -d 192.168.140.0/24 -o plat140 -j SNAT --to-source 192.168.140.2 2>/dev/null || iptables -t nat -I POSTROUTING 1 -s 10.100.0.0/16 -d 192.168.140.0/24 -o plat140 -j SNAT --to-source 192.168.140.2
+    post-up ip addr replace 192.0.2.2/24 dev plat140 noprefixroute
+    post-up ip route replace 192.0.2.0/24 dev plat140 src 192.0.2.2 table 140
+    post-up ip rule del pref 1400 2>/dev/null; ip rule add pref 1400 from 198.51.100.0/24 to 192.0.2.0/24 lookup 140
+    post-up ip rule del pref 1401 2>/dev/null; ip rule add pref 1401 from 192.0.2.2 to 192.0.2.0/24 lookup 140
+    post-up iptables -t nat -C POSTROUTING -s 198.51.100.0/24 -d 192.0.2.0/24 -o plat140 -j SNAT --to-source 192.0.2.2 2>/dev/null || iptables -t nat -I POSTROUTING 1 -s 198.51.100.0/24 -d 192.0.2.0/24 -o plat140 -j SNAT --to-source 192.0.2.2
 LEG
 ifreload -a
+```
+
+```sh
 # verify, now and after every SDN Apply and reboot
 ip -br addr show plat140; ip rule | grep -c 'lookup 140'      # the address; exactly 2 rules
-iptables -t nat -S POSTROUTING | grep -c -- '--to-source 192.168.140.2'    # exactly 1
+iptables -t nat -S POSTROUTING | grep -c -- '--to-source 192.0.2.2'    # exactly 1
+```
+
+```sh
 # undo: delete the file, then the undo block of the runtime commands above
 rm /etc/network/interfaces.d/pc-tenant-leg
 ```
