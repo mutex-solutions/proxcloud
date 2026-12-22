@@ -191,16 +191,13 @@ export default function BillDetailPage() {
   const filtered = projFilter !== "__all__"
   const itemsSubtotal = items.reduce((s, it) => s + Number(it.netAmount ?? 0), 0)
 
-  // Invoice lines that add up to the total: the bill's net already holds the adjustments, and the
-  // gross is net plus tax rounded half-up to cents. Tax keeps its sign (a credit-note bill is
-  // negative); the sub-cent part that rounding dropped gets its own line instead of reading as tax.
-  // Credits reduce what was collected.
-  const cents = (n: number) => (Math.sign(n) * Math.round(Math.abs(n) * 100)) / 100
   const net = Number(bill.netAmount ?? 0)
   const gross = Number(bill.grossAmount ?? 0)
   const adjTotal = adjustments.reduce((s, a) => s + Number(a.amount ?? 0), 0)
-  const rounding = cents(net) - net
-  const tax = cents(gross - cents(net))
+  // Round the decimal net as collection does. Multiplying by 100 first can turn 9.405 into 940.4999…
+  const roundedNet = Number(net.toLocaleString("en-US", { useGrouping: false, maximumFractionDigits: 2 }))
+  const rounding = roundedNet - net
+  const tax = gross - roundedNet
   // The lines that carry a sub-cent part (subtotal, adjustments, rounding) show it, so the block adds up as printed.
   // Every amount of the DTO is in the profile's currency (ToBillDto converts items and adjustments with the net).
   const fine = (v: number) =>

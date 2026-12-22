@@ -78,6 +78,23 @@ for (const paymentMode of ["PREPAID", "POSTPAID"] as const) {
   })
 }
 
+for (const [net, gross, tax, rounding] of [
+  [9.405, 10.26, "$0.85", "$0.005"],
+  [9.404999999, 10.25, "$0.85", "-$0.005"],
+  [100.055, 109.07, "$9.01", "$0.005"],
+  [-9.405, -10.26, "-$0.85", "-$0.005"],
+] as const) {
+  test(`invoice tax uses the rounded net for ${net}`, async ({ page }) => {
+    await page.addInitScript((bill) => { Object.assign(globalThis, { __mockBill: bill }) }, {
+      id: "discounted", status: "PAID", invoiceCurrency: "USD", netAmount: net, grossAmount: gross,
+      items: [{ name: "Server", netAmount: 10.45 }], adjustments: [{ amount: net - 10.45 }],
+    })
+    await page.goto(`${base}/history/bills/discounted`)
+    await expect(page.getByText("Tax", { exact: true }).locator("..")).toHaveText(`Tax${tax}`)
+    await expect(page.getByText("Rounding", { exact: true }).locator("..")).toHaveText(`Rounding${rounding}`)
+  })
+}
+
 // The issue and due dates are UTC days, as on the bill's PDF: the fixtures send at 00:30 UTC and are due at 00:00 UTC,
 // still the day before in Los Angeles, and create the bill on another day.
 test.describe("the dates of a bill, west of UTC", () => {

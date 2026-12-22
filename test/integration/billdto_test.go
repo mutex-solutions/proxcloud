@@ -4,10 +4,8 @@ package integration
 
 import (
 	"bytes"
-	"compress/zlib"
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -118,16 +116,7 @@ func TestBillGrossMatchesStoredCollection(t *testing.T) {
 	}
 	// The same amount appears again under Payments. Check the invoice total itself.
 	pdf := doAdmin(f.router, owner, http.MethodGet, path+"/download/"+id+"/statement", "")
-	_, stream, _ := bytes.Cut(pdf.Body.Bytes(), []byte("stream\n"))
-	page, err := zlib.NewReader(bytes.NewReader(stream))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer page.Close()
-	text, err := io.ReadAll(page)
-	if err != nil {
-		t.Fatal(err)
-	}
+	text := invoiceFirstPage(t, pdf.Body.Bytes())
 	_, total, _ := bytes.Cut(text, []byte("(Total)"))
 	total, _, _ = bytes.Cut(total, []byte("(Payments)"))
 	if !bytes.Contains(total, []byte("("+txn.GrossAmount.StringFixed(2)+" USD)")) {

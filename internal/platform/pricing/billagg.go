@@ -87,8 +87,7 @@ func BillTaxBase(status BillStatus, net decimal.Decimal) decimal.Decimal {
 // a savings-discount / price-adjustment-rule BillAdjustment must move the taxed gross too
 // (items-only would under/over-tax a bill carrying adjustments).
 func BillGrossInCurrency(bill *Bill, rates []TaxRate, targetCurrency, baseCurrency string, now time.Time, x *Exchanger) (decimal.Decimal, error) {
-	net := GetNetAmountBillProductCurrencyWithAdjustments(bill)
-	gross := CalculateGrossAmount(BillTaxBase(bill.Status, net), rates)
+	gross := CalculateGrossAmount(GetNetAmountBillProductCurrencyWithAdjustments(bill), rates)
 	rate, err := x.GetExchangeRate(baseCurrency, targetCurrency, now)
 	if err != nil {
 		return decimal.Zero, err

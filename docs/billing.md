@@ -779,6 +779,8 @@ credits for the remainder:
 A completed **card** payment is applied via `ApplyPaidCollectOnBill`, which appends
 an `AppliedCollectedCredit` using the transaction's **own frozen** exchange rate
 and flips the bill `PAID` when nothing is left unpaid.
+When account credit and a card split a bill, each part's tax is rounded separately, so their gross amounts can add up
+to a cent more or less than the invoice total.
 
 An operator's recorded payment (`RecordManualPayment`) above what the bill owes pays the bill and
 the rest becomes spendable account credit (`metadata.overpaymentCredited` on the transaction).
