@@ -110,8 +110,9 @@ This is the request path as it is built in `sandbox-proxy` (its function mode, o
   cluster and the API server answers `404`; otherwise it is refused with the reason: `400` where the allow is there
   and where the portal may not read it (`403`); `503` where the read fails, takes more than 10 seconds or answers
   anything but that policy or a `404`. The portal checks the policy and its permissions at runtime. The managed
-  sandbox chart pinned by the platform BOM does not grant that read, so allow-list mode is unavailable on that
-  deployment. A rollback whose rules let the function reach more than
+  sandbox chart pinned by the platform BOM does not grant that read or permission to write function network
+  policies, so both `allowInternet: false` and `denyOut` are refused on that deployment. A rollback whose rules
+  let the function reach more than
   its current ones says so in its answer (`warning`), and every change of the rules is audited as `SET_NETWORK` with
   the rules, and `widened: true` when they let out more than before. Whether they do is read from the CIDRs and names
   alone: a name may resolve anywhere, so where that cannot be shown the rules count as widened.
@@ -671,8 +672,8 @@ token and ends the functions before it deletes a cluster, and the operator's for
   ([The API](#the-api)).
 - **Public endpoints**: the pinned managed sandbox chart does not deploy the public proxy
   ([Public endpoints](#public-endpoints)).
-- **An allow list of a function's outbound rules** (`allowInternet: false`): the pinned managed sandbox chart
-  does not grant the portal the required policy read
+- **Outbound rules that restrict egress** (`allowInternet: false` or `denyOut`): the pinned managed sandbox chart
+  does not grant the portal the policy read for allow-list mode or permission to write function policies
   ([Who can call a function](#who-can-call-a-function-and-what-it-gets)).
 
 Known limits of what is built (the two stops below were measured on a lab, the others were not):

@@ -68,7 +68,8 @@ isolation or replace capacity planning.
 ## Before accepting outside tenants
 
 Use [Protect](managed-k8s.md#worker-firewall) on tenant Kubernetes clusters and verify that the
-worker firewall and address filters are in place before accepting outside tenants.
+worker firewall and address filters are in place before accepting outside tenants. Repeat this
+for each new tenant cluster while the provider's worker firewall switch is off.
 
 Check operator credentials and roles, the live network rules, per-project quotas and capacity,
 and the chosen sandbox placement. Review the release's test limits, and verify metering, your

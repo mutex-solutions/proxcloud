@@ -1760,8 +1760,9 @@ Full-tier sites (ceph-csi CephFS) are not built yet.
 
 **Status:** Protect passed on a one-worker cluster in the [v0.9.0 lab rounds](releases/v0.9.0.md#verified-on-a-lab).
 Two workers, a new or replaced worker, and the provider-wide `config.cluster.workerFirewall` switch were not
-verified in those rounds. Leave that switch off until the remaining lab checks pass; use **Protect** on each
-cluster and verify its worker protection before accepting outside tenants.
+verified in those rounds. Leave that switch off until the remaining lab checks pass. Use **Protect** on each
+cluster and verify its worker protection before accepting outside tenants; repeat for each new cluster while the
+switch stays off.
 
 Without it a worker VM has no Proxmox firewall: CAPMOX clones it with a NIC that carries no `firewall=1` and no
 `<vmid>.fw` exists. Every port of a worker (kubelet, NodePorts) is open to the project's networks and a worker can
@@ -1910,7 +1911,10 @@ and never takes the firewall off the others.
 still references is left to the tenant as an ordinary group. A group delete that Proxmox refuses does not hold back
 the cluster's token and addresses: those are released, and the release is run again for the group.
 
-**Lab tests owed** (two or more nodes, PVE 9.2 with `proxmox-firewall`; none was run):
+**Lab checks** (PVE 9.2 with `proxmox-firewall`). The [v0.9.0 lab rounds](releases/v0.9.0.md#verified-on-a-lab)
+covered Protect on one worker: it stayed Ready, the kubelet port closed from a second tenant machine, and
+NodePort and LoadBalancer still answered. Remove and cluster deletion cleaned up the rules. The remaining checks
+include repeating those traffic checks across two or more workers:
 
 1. Protect a running cluster with a workload under a `curl` loop from another pod and from outside: seconds lost while
    `firewall=1` is set on a live NIC and while the firewall first loads, with connections that were open before.
