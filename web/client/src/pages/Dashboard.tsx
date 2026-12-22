@@ -261,7 +261,8 @@ export function DashboardPage() {
           />
           <StatCard
             label="This month"
-            numericValue={projectCost?.currentMonthCosts ?? 0}
+            value="—"
+            numericValue={projectCost && (projectCost.currentMonthCosts ?? 0)}
             format={{ style: "currency", currency }}
             hint={forecastLabel(projectCost, currency)}
             hintTitle={forecastExplanation(projectCost)}
