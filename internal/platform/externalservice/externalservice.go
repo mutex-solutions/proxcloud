@@ -14,6 +14,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/truenas"
 	"net/netip"
 	"net/url"
+	"slices"
 	"time"
 )
 
@@ -204,15 +205,27 @@ func (e *ExternalService) AdminAPIURL() string { return str(e.Config["adminApiUr
 // does not offer static website hosting.
 func (e *ExternalService) S3WebsiteEndpoint() string { return str(e.Config["s3WebsiteEndpoint"]) }
 
-// CephRegion is config.region (the RGW zonegroup used for SigV4), falling back to the first configured region.
-func (e *ExternalService) CephRegion() string {
+// CephRegion is the provider region (the RGW zonegroup used for SigV4).
+func (e *ExternalService) CephRegion() string { return e.providerRegion() }
+
+func (e *ExternalService) providerRegion() string {
 	if r := str(e.Config["region"]); r != "" {
 		return r
 	}
-	if rs := e.RegionNames(); len(rs) > 0 {
-		return rs[0]
+	names := e.RegionNames()
+	if len(names) == 0 {
+		return ""
 	}
-	return ""
+	// On older multi-region rows, choosing a region with nothing enabled can stop sync.
+	services, _ := e.Config["services"].(map[string]any)
+	for _, region := range names {
+		for slug := range services {
+			if e.ServiceEnabledInRegion(slug, region) {
+				return region
+			}
+		}
+	}
+	return names[0]
 }
 
 // DefaultRGWUIDPrefix is the per-project RGW user id prefix used when config.uidPrefix is absent.
@@ -335,7 +348,7 @@ func (e *ExternalService) PrometheusMetricsConfig() metrics.PrometheusConfig {
 	}
 }
 
-// RegionNames returns the keys of config.regions (the regions this service serves).
+// RegionNames returns the keys of config.regions in name order.
 func (e *ExternalService) RegionNames() []string {
 	regions, ok := e.Config["regions"].(map[string]any)
 	if !ok {
@@ -345,6 +358,7 @@ func (e *ExternalService) RegionNames() []string {
 	for k := range regions {
 		out = append(out, k)
 	}
+	slices.Sort(out)
 	return out
 }
 

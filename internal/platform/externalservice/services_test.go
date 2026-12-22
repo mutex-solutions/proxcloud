@@ -2,6 +2,47 @@ package externalservice
 
 import "testing"
 
+func TestProviderRegion(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  map[string]any
+		want string
+	}{
+		{"none", nil, ""},
+		{"one", map[string]any{"regions": map[string]any{"west": nil}}, "west"},
+		{"explicit", map[string]any{
+			"region": "west", "regions": map[string]any{"east": nil, "west": nil},
+			"services": map[string]any{"compute": map[string]any{"east": true}},
+		}, "west"},
+		{"first enabled by name", map[string]any{
+			"regions": map[string]any{"west": nil, "east": nil, "north": nil},
+			"services": map[string]any{
+				"compute":     map[string]any{"east": false, "west": true},
+				"key-manager": map[string]any{"north": true},
+			},
+		}, "north"},
+		{"no services on", map[string]any{
+			"regions":  map[string]any{"west": nil, "east": nil},
+			"services": map[string]any{"compute": map[string]any{"west": false, "east": false}},
+		}, "east"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			es := &ExternalService{Config: tc.cfg}
+			for name, read := range map[string]func() string{
+				"Ceph": es.CephRegion, "PVE": es.PVERegion, "Kamaji": es.KamajiRegion,
+				"Dbaas": es.DbaasRegion, "Sandbox": es.SandboxRegion,
+			} {
+				for i := range 100 {
+					if got := read(); got != tc.want {
+						t.Errorf("%s read %d: got %q, want %q", name, i, got, tc.want)
+						break
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestServiceEnabledInRegion(t *testing.T) {
 	svc := func(cfg map[string]any) *ExternalService { return &ExternalService{Config: cfg} }
 	cases := []struct {
