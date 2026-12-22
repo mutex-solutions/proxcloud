@@ -443,19 +443,22 @@ type thirdPartyChart struct {
 
 // thirdPartyMoves are the third-party charts an upgrade may move (docs/managed-services.md, "Third-party chart
 // moves"): cert-manager on the seed and on the platform cluster, and the platform cluster's cilium, CloudNativePG
-// (component cnpg, chart cloudnative-pg), kamaji, kamaji-etcd, proxmox-csi (chart proxmox-csi-plugin) and the database
-// engines' operators (mariadb-operator), which a release also adds through this list (Classify). Each moves
+// (component cnpg, chart cloudnative-pg), barman-cloud (chart plugin-barman-cloud), kamaji-crds, kamaji, kamaji-etcd,
+// proxmox-csi (chart proxmox-csi-plugin) and the database engines' operators (mariadb-operator), which a release also
+// adds through this list (Classify). kamaji and kamaji-crds move together (BOM.Validate). Each moves
 // under the rules of the product's own charts: to a version whose entry lists the installed one in upgradeFrom (the
 // release read that pair's upgrade notes and compared the render, thirdPartyReads and TestThirdPartyMoveRenders in
 // upgrade_chart_test.go), with every other field of the component unchanged and values changed only by the pair's
 // sanctioned delta (thirdPartyDeltas); and only in a pair that changes no k3s, Kubernetes version or node image (the
 // pair gate in Classify). The tenant charts (tenantCharts) are not components and already move as record only. The
-// other third-party charts (argocd, metallb, kamaji-crds, barman-cloud, rustfs) are refused.
+// other third-party charts (argocd, metallb, rustfs) are refused.
 var thirdPartyMoves = []thirdPartyChart{
 	{ClusterSeed, "cert-manager", "cert-manager"},
 	{ClusterWorkload, "cert-manager", "cert-manager"},
 	{ClusterWorkload, "cilium", "cilium"},
 	{ClusterWorkload, "cnpg", "cloudnative-pg"},
+	{ClusterWorkload, barmanCloud, "plugin-barman-cloud"},
+	{ClusterWorkload, "kamaji-crds", "kamaji-crds"},
 	{ClusterWorkload, "kamaji", "kamaji"},
 	{ClusterWorkload, "kamaji-etcd", "kamaji-etcd"},
 	{ClusterWorkload, "mariadb-operator", "mariadb-operator"},
@@ -570,17 +573,54 @@ const certManagerImpact = "cert-manager moves to the new chart version. ArgoCD a
 	"on the seed and on the platform cluster)."
 
 // thirdPartyImpact is the impact of an allow-listed third-party chart row. cert-manager's is what its release measured
-// and read (certManagerImpact); the others say what the chart's Application move does and name the release notes of
-// the move for what restarts.
+// and read (certManagerImpact); thirdPartyRestarts says what a move of the charts it names restarts, from upstream's
+// documents and source, not from a lab; the others name the release notes of the move for that.
 func thirdPartyImpact(c *Component) string {
 	if c.Chart.Name == "cert-manager" {
 		return certManagerImpact
 	}
-	return c.Name + " moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently, and the chart's own rollout " +
-		"replaces the pods it changed. What the move restarts, and what stops meanwhile, is in the notes of this release (docs/managed-services.md, " +
-		"\"Third-party chart moves\"); the release read the pair's upgrade notes and compared the render before it listed the installed version in upgradeFrom. " +
+	restarts, ok := thirdPartyRestarts[c.Chart.Name]
+	if !ok {
+		restarts = "ArgoCD syncs only the objects the new chart renders differently, and the chart's own rollout " +
+			"replaces the pods it changed. What the move restarts, and what stops meanwhile, is in the notes of this release (docs/managed-services.md, " +
+			"\"Third-party chart moves\"); the release read the pair's upgrade notes and compared the render before it listed the installed version in upgradeFrom. "
+	}
+	return c.Name + " moves to the new chart version. " + restarts +
 		"No machine of the platform cluster is replaced and nothing is written on Proxmox, so no seed backup is needed. " +
 		"There is no way back: a platform does not go back to a BOM, and a third-party chart documents no downgrade."
+}
+
+// cnpgPrimaryRestart is how CloudNativePG replaces the pods of one database, for the two rows that make it do so.
+const cnpgPrimaryRestart = "A database with one instance does not answer until its pod is back. One with more instances replaces its replicas first, " +
+	"one at a time; then the primary's pod is deleted and created again in place, with NO switchover to a replica, and the database takes no writes until " +
+	"that pod is Ready. Meanwhile only the read-only endpoint of a PostgreSQL database still answers, from the replicas. Open connections are cut and " +
+	"applications must reconnect. "
+
+// thirdPartyRestarts is what restarts, per chart name, in the impact of its row (thirdPartyImpact).
+//   - cloudnative-pg: docs/src/installation_upgrade.md ("Upgrades") and rolling_update.md of v1.30: an operator update rolls
+//     every cluster at once, unless ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES is on, which the product does not set. The
+//     prose mentions a switchover, but the database chart sets no primaryUpdateMethod, so the default "restart" holds:
+//     updatePrimaryPod (internal/controller/cluster_upgrade.go, v1.30.2) deletes the primary's pod and handleSwitchover
+//     elects no other primary until every instance is Ready. The plugin's sidecar takes the same path.
+//   - plugin-barman-cloud: the plugin's Deployment is Recreate (web/docs/installation.mdx). The operator compares each
+//     pod with what the plugin would inject now (checkPodSpecIsOutdated), and the sidecar's image is the plugin's version.
+//   - kamaji: a changed control plane Deployment is rolled out blue/green (docs/content/guides/upgrade.md).
+var thirdPartyRestarts = map[string]string{
+	"cloudnative-pg": "The CloudNativePG operator restarts. A new operator version then RESTARTS EVERY PostgreSQL and FerretDB database of the " +
+		"tenants, all at about the same time: each database pod carries the operator's instance manager and is created again with the new one. " + cnpgPrimaryRestart +
+		"The data volumes stay. Tell the tenants before you start. " +
+		"The databases of other engines do not restart. ",
+	"plugin-barman-cloud": "The backup plugin's pod is stopped before the new one starts, so no backup starts for a moment. A new plugin version " +
+		"then RESTARTS EVERY PostgreSQL and FerretDB database with backups turned on: the plugin runs as a sidecar in each of their pods, and a pod with another " +
+		"sidecar image is created again. " + cnpgPrimaryRestart + "The data volumes and the stored backups stay. A database without " +
+		"backups does not restart for this row. When cnpg moves in the same upgrade, a database with backups restarts once or twice. ",
+	"kamaji-crds": "The Kamaji CRDs (DataStore, KubeconfigGenerator, TenantControlPlane) are updated in place, before the kamaji controller of the same " +
+		"version starts in a later wave; until then the installed controller runs with the new CRDs. The chart has no pod, so nothing restarts for this " +
+		"row. ArgoCD never prunes this component: a CRD the new chart no longer renders stays, with every object of its kind. ",
+	"kamaji": "The Kamaji controller restarts at the new version, after its CRDs (kamaji-crds) are in. The new pod starts before the old one stops. While the " +
+		"new one takes over, tenant clusters are not created, changed, scaled or deleted for a short time. The API servers of existing ones are Deployments of their own and " +
+		"keep serving. The new controller then reads every tenant control plane, and one that it renders differently gets new pods, which are Ready before the old ones " +
+		"stop. Whether this version does that is in the notes of this release (docs/managed-services.md, \"Third-party chart moves\"). ",
 }
 
 // k3sVersion splits "v1.35.10+k3s1" into major, minor, patch and the k3s build.

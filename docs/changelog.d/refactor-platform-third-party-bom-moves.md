@@ -7,7 +7,7 @@
   chart of the product (installed version in `upgradeFrom`; same version with another digest refused; every
   other component field unchanged), and only in a pair that changes no k3s, Kubernetes version or node image
   (the pair gate; a pair with such a row refuses each third-party row with its sentence). Every other
-  third-party chart (`argocd`, `metallb`, `kamaji-crds`, `barman-cloud`, `rustfs`) stays refused. The refusal
+  third-party chart (`argocd`, `metallb`, `rustfs`) stays refused; `kamaji-crds` and `barman-cloud` have their own entry. The refusal
   now names the allow-list. The tenant charts stay record only, as before.
 - **A sanctioned per-pair values delta** (`thirdPartyDeltas`): a third-party move changes no values unless the
   table has a row for the pair (chart, installed and target version) and the value it allows, which the target

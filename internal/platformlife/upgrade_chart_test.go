@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -237,7 +238,7 @@ var thirdPartyUpstream = map[string]struct{ repo, digest string }{}
 // cluster chart: every row a BOM pair allows for a third-party chart on thirdPartyMoves is a move the release read
 // (thirdPartyReads), and each read move renders with the values a run gives the component's Application at the BOM's
 // Kubernetes version (the chart's values schema and kubeVersion pass) and stops and starts rendering exactly the
-// objects the release named. For cert-manager, also: every CRD stays at the one version v1, served and stored.
+// objects the release named, never a CRD among the stopped. For cert-manager, also: every CRD stays at the one version v1, served and stored.
 // Render only: ArgoCD's server-side apply of the CRDs, the hooks and the rolling update are what the lab drill shows.
 func TestThirdPartyMoveRenders(t *testing.T) {
 	cur := embedded(t)
@@ -315,6 +316,13 @@ func TestThirdPartyMoveRenders(t *testing.T) {
 		}
 		slices.Sort(removed)
 		slices.Sort(added)
+		// ArgoCD prunes what a chart stops rendering, helm.sh/resource-policy: keep or not (it reads that as Delete=false
+		// alone), and deleting a CRD deletes every object of its kind. No read sanctions that.
+		for _, k := range removed {
+			if strings.Contains(k, " CustomResourceDefinition ") {
+				t.Errorf("%s/%s %s to %s stops rendering %s: ArgoCD would prune it with every object of its kind", m.cluster, m.component, m.from, m.to, k)
+			}
+		}
 		if !slices.Equal(removed, m.removed) || !slices.Equal(added, m.added) {
 			t.Errorf("%s/%s %s to %s with %s: removed %q, added %q; the release read removed %q, added %q", m.cluster, m.component, m.from, m.to, filepath.Base(v), removed, added, m.removed, m.added)
 		}

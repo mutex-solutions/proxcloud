@@ -13,7 +13,13 @@ import (
 // upgrade started as StartRun starts it. The applies of the installing run are forgotten: applied lists the upgrade's.
 func upgrading(t *testing.T) (p *platform, from, to BOMRef) {
 	t.Helper()
-	old := nextRelease(t, ownCharts)
+	return upgradingTo(t, ownCharts)
+}
+
+// upgradingTo is upgrading to a 0.9.0 whose BOM is 0.8.1's with edit applied.
+func upgradingTo(t *testing.T, edit func(*BOM)) (p *platform, from, to BOMRef) {
+	t.Helper()
+	old := nextRelease(t, edit)
 	cur, _ := Current()
 	from, to = refOf(old), refOf(cur)
 	p = newPlatform(t, RunApply)
@@ -176,6 +182,30 @@ func TestUpgradeMovesThePlatform(t *testing.T) {
 	}
 	if app := p.seed.obj(appsPath + "pc-platform-cilium"); str(app, "metadata", "labels", "proxcloud.io/bom-release") != "0.9.0" {
 		t.Errorf("an unchanged component keeps the old release label: %v", app["metadata"])
+	}
+}
+
+// The new Kamaji CRDs are in before the new controller starts: while ArgoCD has not synced kamaji-crds at the new
+// version, the Application of kamaji keeps the version the platform left.
+func TestUpgradeAppliesTheKamajiCRDsBeforeTheController(t *testing.T) {
+	p, _, _ := upgradingTo(t, newerThirdParty)
+	installed := p.seed.obj(appsPath + "pc-platform-kamaji")
+	p.seed.unsynced["pc-platform-kamaji-crds"] = true
+	if end := p.until(30); end != "defer:waiting_workload_platform" {
+		t.Fatalf("end %s: %+v", end, p.stage(stageWorkloadPlatform))
+	}
+	revision := func(name string) string {
+		return str(p.seed.obj(appsPath+name), "spec", "source", "targetRevision")
+	}
+	if crds, kamaji := revision("pc-platform-kamaji-crds"), revision("pc-platform-kamaji"); crds != "26.12.3-edge" || kamaji != str(installed, "spec", "source", "targetRevision") || kamaji == crds {
+		t.Fatalf("while the CRDs are not synced: kamaji-crds %s, kamaji %s", crds, kamaji)
+	}
+	delete(p.seed.unsynced, "pc-platform-kamaji-crds")
+	if end := p.until(30); end != "complete" {
+		t.Fatalf("end %s: %+v", end, p.stage(stageWorkloadPlatform))
+	}
+	if kamaji := revision("pc-platform-kamaji"); kamaji != "26.12.3-edge" {
+		t.Fatalf("after the CRDs: kamaji %s", kamaji)
 	}
 }
 

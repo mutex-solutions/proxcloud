@@ -62,7 +62,7 @@
       "class": "chart",
       "stage": "workload-platform",
       "wave": 1,
-      "impact": "cnpg moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently, and the chart's own rollout replaces the pods it changed. What the move restarts, and what stops meanwhile, is in the notes of this release (docs/managed-services.md, \"Third-party chart moves\"); the release read the pair's upgrade notes and compared the render before it listed the installed version in upgradeFrom. No machine of the platform cluster is replaced and nothing is written on Proxmox, so no seed backup is needed. There is no way back: a platform does not go back to a BOM, and a third-party chart documents no downgrade."
+      "impact": "cnpg moves to the new chart version. The CloudNativePG operator restarts. A new operator version then RESTARTS EVERY PostgreSQL and FerretDB database of the tenants, all at about the same time: each database pod carries the operator's instance manager and is created again with the new one. A database with one instance does not answer until its pod is back. One with more instances replaces its replicas first, one at a time; then the primary's pod is deleted and created again in place, with NO switchover to a replica, and the database takes no writes until that pod is Ready. Meanwhile only the read-only endpoint of a PostgreSQL database still answers, from the replicas. Open connections are cut and applications must reconnect. The data volumes stay. Tell the tenants before you start. The databases of other engines do not restart. No machine of the platform cluster is replaced and nothing is written on Proxmox, so no seed backup is needed. There is no way back: a platform does not go back to a BOM, and a third-party chart documents no downgrade."
     },
     {
       "cluster": "workload",
@@ -86,6 +86,16 @@
     },
     {
       "cluster": "workload",
+      "name": "kamaji-crds",
+      "from": "26.11.2-edge",
+      "to": "26.12.3-edge",
+      "class": "chart",
+      "stage": "workload-platform",
+      "wave": 2,
+      "impact": "kamaji-crds moves to the new chart version. The Kamaji CRDs (DataStore, KubeconfigGenerator, TenantControlPlane) are updated in place, before the kamaji controller of the same version starts in a later wave; until then the installed controller runs with the new CRDs. The chart has no pod, so nothing restarts for this row. ArgoCD never prunes this component: a CRD the new chart no longer renders stays, with every object of its kind. No machine of the platform cluster is replaced and nothing is written on Proxmox, so no seed backup is needed. There is no way back: a platform does not go back to a BOM, and a third-party chart documents no downgrade."
+    },
+    {
+      "cluster": "workload",
       "name": "kamaji-etcd",
       "from": "0.18.1",
       "to": "0.19.0",
@@ -102,7 +112,7 @@
       "class": "chart",
       "stage": "workload-platform",
       "wave": 3,
-      "impact": "kamaji moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently, and the chart's own rollout replaces the pods it changed. What the move restarts, and what stops meanwhile, is in the notes of this release (docs/managed-services.md, \"Third-party chart moves\"); the release read the pair's upgrade notes and compared the render before it listed the installed version in upgradeFrom. No machine of the platform cluster is replaced and nothing is written on Proxmox, so no seed backup is needed. There is no way back: a platform does not go back to a BOM, and a third-party chart documents no downgrade."
+      "impact": "kamaji moves to the new chart version. The Kamaji controller restarts at the new version, after its CRDs (kamaji-crds) are in. The new pod starts before the old one stops. While the new one takes over, tenant clusters are not created, changed, scaled or deleted for a short time. The API servers of existing ones are Deployments of their own and keep serving. The new controller then reads every tenant control plane, and one that it renders differently gets new pods, which are Ready before the old ones stop. Whether this version does that is in the notes of this release (docs/managed-services.md, \"Third-party chart moves\"). No machine of the platform cluster is replaced and nothing is written on Proxmox, so no seed backup is needed. There is no way back: a platform does not go back to a BOM, and a third-party chart documents no downgrade."
     },
     {
       "cluster": "workload",

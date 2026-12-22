@@ -2909,8 +2909,8 @@ the release line, the tenant charts and the versions of the product's own
 charts may differ, and so may the seed's k3s and the Kubernetes version with
 its node image, each by a patch or by one minor up; and the versions of the
 allow-listed third-party charts (`thirdPartyMoves` in `plan.go`: cert-manager on
-both clusters; `cilium`, `cnpg`, `kamaji`, `kamaji-etcd`, `proxmox-csi` and
-`mariadb-operator` on the platform cluster), in a pair that changes no k3s, Kubernetes version or node
+both clusters; `cilium`, `cnpg`, `barman-cloud`, `kamaji-crds`, `kamaji`,
+`kamaji-etcd`, `proxmox-csi` and `mariadb-operator` on the platform cluster), in a pair that changes no k3s, Kubernetes version or node
 image. `go test
 ./internal/platformlife` holds the rest:
 
@@ -2980,7 +2980,10 @@ image. `go test
   BOM's Kubernetes version, requires every CRD that the chart renders at the
   one version `v1`, served and stored (cert-manager), and
   the objects the new chart stops and starts rendering to be exactly the ones
-  listed. List the old version in the chart's `upgradeFrom` only with such
+  listed. A chart that stops rendering a CRD fails, listed or not: ArgoCD would
+  prune the CRD and with it every object of its kind (it reads
+  `helm.sh/resource-policy: keep` as "do not delete with the Application" only).
+  List the old version in the chart's `upgradeFrom` only with such
   an entry, and add a sanctioned values delta to `thirdPartyDeltas` in the
   same pull request when the move changes a value.
 - **The test chart cache (`chartcache_test.go`).** The three tests above read a
@@ -3034,7 +3037,8 @@ What a release must do when it changes a pin, before its tag:
    `upgradeFrom` of both entries. A release that also moves k3s, Kubernetes or
    the node image refuses it: move cert-manager in a release of its own.
 4. Any other third-party chart: only one on the move allow-list (`thirdPartyMoves`: `cilium`, `cnpg`,
-   `kamaji`, `kamaji-etcd`, `proxmox-csi`, `mariadb-operator` on the platform cluster) moves in an upgrade. Read upstream's upgrade notes
+   `barman-cloud`, `kamaji-crds`, `kamaji`, `kamaji-etcd`, `proxmox-csi`, `mariadb-operator` on the platform cluster) moves in an upgrade.
+   `kamaji` and `kamaji-crds` move together, at one version (`BOM.Validate`). Read upstream's upgrade notes
    for the pair, add it to `thirdPartyReads` in `upgrade_chart_test.go`, list the old version in its `upgradeFrom`,
    and add its sanctioned values delta to `thirdPartyDeltas` when the move changes a value; a release that also
    moves k3s, Kubernetes or the node image refuses it like cert-manager. A third-party chart not on the allow-list,

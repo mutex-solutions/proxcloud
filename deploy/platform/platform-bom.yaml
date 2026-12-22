@@ -53,8 +53,9 @@ tenantCharts:                      # what the providers pin for new tenant clust
 # for pc-platform only a version TestUpgradeRollsNoMachine passed, internal/platformlife/upgrade_chart_test.go;
 # for sandbox only a version TestSandboxChartMoveReplacesOnlyTheProxy compared, sandbox_functions_test.go;
 # of the third-party charts only those on thirdPartyMoves (plan.go: cert-manager on both clusters, and on the
-# platform cluster cilium, cnpg, kamaji, kamaji-etcd, proxmox-csi, mariadb-operator) may move, and only to a version
-# whose move is listed in thirdPartyReads there (internal/platformlife/upgrade_chart_test.go, TestThirdPartyMoveRenders); a
+# platform cluster cilium, cnpg, barman-cloud, kamaji-crds, kamaji, kamaji-etcd, proxmox-csi, mariadb-operator) may
+# move, and only to a version whose move is listed in thirdPartyReads there (internal/platformlife/upgrade_chart_test.go,
+# TestThirdPartyMoveRenders); kamaji and kamaji-crds have one version, the CRDs in the earlier wave (Validate); a
 # values change in such a move needs a row in thirdPartyDeltas (plan.go); another third-party chart is refused
 # whatever it lists);
 # feature: the component is rendered only for an installation whose settings ask for it. A component marked

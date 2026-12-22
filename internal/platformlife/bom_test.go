@@ -273,7 +273,8 @@ func TestValidate(t *testing.T) {
 		{"a comparison", func(t *testing.T, b *BOM) { b.Kubernetes.Version = ">=1.35.10" }, []string{"kubernetes.version", "not an exact version"}},
 		{"a release keeps no pending digest and no 0.0.0+ version", func(t *testing.T, b *BOM) {
 			b.Release = "0.7.0"
-			comp(t, b, "workload", "kamaji").Chart.Version = "0.0.0+latest"               // as before the chart mirror
+			comp(t, b, "workload", "kamaji").Chart.Version = "0.0.0+latest" // as before the chart mirror
+			comp(t, b, "workload", "kamaji-crds").Chart.Version = "0.0.0+latest"
 			b.Images.Clusterctl = strings.Split(b.Images.Clusterctl, "@")[0] + "@pending" // as before its first publication
 			b.TenantCharts.Kubernetes.Digest = "pending"
 		},
@@ -318,9 +319,23 @@ func TestValidate(t *testing.T) {
 			c.Chart.Repo, c.Chart.Digest = mirrorRepo+"-own", "pending"
 		}, nil},
 		{"a 0.0.0+ version with a pending digest in a -dev release", func(t *testing.T, b *BOM) {
-			c := comp(t, b, "workload", "kamaji")
-			c.Chart.Repo, c.Chart.Version, c.Chart.Digest = "https://clastix.github.io/charts", "0.0.0+latest", "pending"
+			for _, name := range []string{"kamaji-crds", "kamaji"} {
+				c := comp(t, b, "workload", name)
+				c.Chart.Repo, c.Chart.Version, c.Chart.Digest = "https://clastix.github.io/charts", "0.0.0+latest", "pending"
+			}
 		}, nil},
+		// kamaji and its CRDs: one version, together, the CRDs first.
+		{"a kamaji controller ahead of its CRDs", func(t *testing.T, b *BOM) { comp(t, b, "workload", "kamaji").Chart.Version = "99.1.1-edge" },
+			[]string{"workload/kamaji is version 99.1.1-edge and workload/kamaji-crds "}},
+		{"kamaji CRDs ahead of the controller", func(t *testing.T, b *BOM) { comp(t, b, "workload", "kamaji-crds").Chart.Version = "99.1.1-edge" },
+			[]string{"and workload/kamaji-crds 99.1.1-edge"}},
+		{"kamaji and its CRDs in one wave", func(t *testing.T, b *BOM) {
+			comp(t, b, "workload", "kamaji").Wave = comp(t, b, "workload", "kamaji-crds").Wave
+		},
+			[]string{"must follow workload/kamaji-crds in a later wave"}},
+		{"kamaji without its CRDs", func(_ *testing.T, b *BOM) {
+			b.Components = slices.DeleteFunc(b.Components, func(c Component) bool { return c.Name == "kamaji-crds" })
+		}, []string{"kamaji and kamaji-crds come together"}},
 		{"pending on a third-party image", func(_ *testing.T, b *BOM) {
 			b.Images.KubeVip = strings.Split(b.Images.KubeVip, "@")[0] + "@pending"
 		}, []string{"images.kubeVip: digest pending is allowed only for our own packages"}},
