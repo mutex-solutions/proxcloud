@@ -1,4 +1,4 @@
-## 2026-12-22: Project API exposes server backup create eligibility
+## 2026-12-22: PR #1123 Project API exposes server backup create eligibility
 
 **What changed**
 - The project API and Setup status apply the backup create path's shared-store rule to the last storage detection.
