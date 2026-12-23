@@ -3430,8 +3430,9 @@ A physical server can need longer to start. Restart one node at a time, and the 
 - A cluster with three control plane replicas is answered by the others, as long as two members of etcd run. One with a single
   replica is away until Kubernetes starts it on another machine. By default it waits five minutes before it does that for a machine that
   does not answer.
-- A PostgreSQL or FerretDB database with several instances on different machines fails over. One with a single instance is away until
-  its machine is back, when its volume is on that Proxmox node.
+- A PostgreSQL or FerretDB database with several instances on different machines fails over while the platform cluster's API answers.
+  All control plane machines are on one Proxmox node: when that node stops and the primary was on it too, the database is away
+  until the node is back. One with a single instance is away until its machine is back, when its volume is on that Proxmox node.
 - etcd needs two of its three members. Never stop two `kamaji` machines at the same time, and look first which members are where and that
   all three run: `kubectl -n kamaji-system get pods -o wide`. The loss of a machine with two members stops every customer API.
 
@@ -3739,7 +3740,7 @@ With several replicas on several machines it was not measured.
 
 | Action | One replica | Several replicas |
 |---|---|---|
-| Restart of a PostgreSQL or FerretDB database ([details](managed-dbaas.md#planned-restarts)); a new size, or a parameter that needs a restart, restarts it too | 24 seconds (test cluster) | No writes for 4 to 9 seconds, up to 14 with backups (test cluster) |
+| Restart of a PostgreSQL or FerretDB database ([details](managed-dbaas.md#planned-restarts)); a new size, or a parameter that needs a restart, restarts it too | 24 seconds (test cluster) | No writes for 4 to 9 seconds, up to 14 with backups (test cluster). This is the switchover: a database has it when it had several instances at this upgrade, or gets them after it ([the exception](managed-dbaas.md#several-instances-on-a-small-site)). Without it 19 seconds or more |
 | Turning backups on | 20 to 31 seconds, 48 the first time on a machine | The primary restarts in place, as with one instance |
 | Platform update, `SET_HA` or a new Kubernetes version of a customer cluster | Requests to the API can fail for some seconds | The same. In a test 33 of 5,007 failed; none of 5,025 when the old API servers had `--shutdown-delay-duration` already |
 
@@ -3767,7 +3768,9 @@ runs already does not move to a machine that is added later.
   ([managed-k8s.md](managed-k8s.md#high-availability-of-the-control-plane)). It needs three members of etcd, which this
   upgrade makes, on more than one machine: while all three are on one the portal does not offer it.
 - **A customer's database:** its owner chooses three instances under **Scale replicas** (`SCALE_REPLICAS`,
-  [managed-dbaas.md](managed-dbaas.md#several-instances-on-a-small-site)).
+  [managed-dbaas.md](managed-dbaas.md#several-instances-on-a-small-site)). After the upgrade that also moves a PostgreSQL or FerretDB
+  database to the current database chart, which gives it the switchover. One with backups on a store that you configured
+  yourself keeps its chart: move it with `bump-chart` before.
 - **The platform**, with an apply of its own before the upgrade, not together with it:
   - three `kamaji` machines and three `dbaas` machines, each on a Proxmox node of its own. With two `kamaji` machines one of them holds
     two of the three etcd members, and without it every customer API stops;

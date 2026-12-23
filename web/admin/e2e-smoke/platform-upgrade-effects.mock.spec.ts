@@ -30,7 +30,10 @@ const customers = async ({ oneMember, twoNodes, machines }: { oneMember?: boolea
     { id: "k-pending", type: "KUBERNETES_CLUSTER", serviceId: kubernetes, project, data: { cluster: { name: "soon-ha", cp_replicas: 3, cp_replicas_live: 1 } } },
     { id: "k-other", type: "KUBERNETES_CLUSTER", serviceId: "another-provider", project, data: { cluster: { name: "elsewhere", cp_replicas: 1 } } },
     { id: "d-1", type: "DATABASE_CLUSTER", serviceId: database, project, data: { database: { name: "orders", replicas: 1 } } },
-    { id: "d-3", type: "DATABASE_CLUSTER", serviceId: database, project, data: { database: { name: "ha-orders", replicas: 3 } } },
+    { id: "d-3", type: "DATABASE_CLUSTER", serviceId: database, project, data: { database: { name: "ha-orders", replicas: 3, replicas_ready: 3 } } },
+    { id: "d-pending", type: "DATABASE_CLUSTER", serviceId: database, project, data: { database: { name: "soon-orders", replicas: 3, replicas_ready: 1 } } },
+    { id: "d-shrinking", type: "DATABASE_CLUSTER", serviceId: database, project, data: { database: { name: "one-orders", replicas: 1, replicas_ready: 3 } } },
+    { id: "d-unread", type: "DATABASE_CLUSTER", serviceId: database, project, data: { database: { name: "unread-orders", replicas: 3 } } },
   )
 }
 
@@ -43,9 +46,11 @@ test("the upgrade names what customers notice and which services have one replic
   await expect(effects).not.toContainText("Tell these customers first")
   const single = box.getByRole("group", { name: "Services with one replica" })
   await single.getByText("2 Kubernetes clusters with one control plane replica").click()
-  await single.getByText("1 database with one instance").click()
+  await single.getByText("4 databases with one instance").click()
   await expect(single.getByRole("listitem")).toHaveText(["shop in project acme-production",
-    "soon-ha in project acme-production: high availability is turned on and not there yet, 1 of 3 replicas run", "orders in project acme-production"])
+    "soon-ha in project acme-production: high availability is turned on and not there yet, 1 of 3 replicas run", "orders in project acme-production",
+    "soon-orders in project acme-production: 1 of 3 instances are ready", "one-orders in project acme-production",
+    "unread-orders in project acme-production: 3 instances are asked for, and how many run could not be read"])
   await expect(single.getByRole("link", { name: "shop" })).toHaveAttribute("href", /\/clients\/cloud-resources\/k-1$/)
   await expect(single).not.toContainText("Turn on high availability")
   await expect(single).toContainText("Clusters cannot have several here: the group kamaji has one machine.")
@@ -55,6 +60,20 @@ test("the upgrade names what customers notice and which services have one replic
 test("several kamaji machines: after the upgrade the owners of clusters can turn on high availability", async ({ page }) => {
   await open(page, customers, { machines: 3 })
   await expect(page.getByRole("group", { name: "Services with one replica" })).toContainText("After the upgrade their owners can change that on the service's own page, with “Turn on high availability” or “Scale replicas”.")
+})
+
+test("three kamaji machines and all members of etcd on one: the portal refuses high availability, and so does step 4", async ({ page }) => {
+  await open(page, async (arg) => {
+    const { mockPlatform } = await import(/* @vite-ignore */ "/src/mocks/handlers/platform.ts" as string)
+    const { db } = await import(/* @vite-ignore */ "/src/mocks/db.ts" as string)
+    const inst = mockPlatform.installations[0]
+    inst.spec.clusters[0].nodeGroups.find((g: { name: string }) => g.name === "kamaji").count = arg.machines
+    inst.status.etcd = { members: 3, machines: 1, nodes: 1 }
+    db.cloudResources.push({ id: "k-1", type: "KUBERNETES_CLUSTER", serviceId: inst.status.providers.kubernetes, data: { cluster: { name: "shop", cp_replicas: 1 } } })
+  }, { machines: 3 })
+  const single = page.getByRole("group", { name: "Services with one replica" })
+  await expect(single).toContainText("Clusters cannot have several here: all members of etcd are on one machine.")
+  await expect(single).not.toContainText("Turn on high availability")
 })
 
 test("a platform with one member of etcd: these customers are told first", async ({ page }) => {

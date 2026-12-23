@@ -6,7 +6,8 @@
   which actions a database does not take now (`PatchDatabaseAction`), from the Application the change is written over and
   from what ArgoCD last applied (`status.history`), not from the pinned chart or the health of the database. The autoscale tick follows the MariaDB rule
   in its own write. In component "Platform runs" stage 10 writes that block from the `dbaas` group (`ProviderBodies`), and
-  the offer of one instance and three on every site.
+  the offer of one instance and three on every site. `SetInstances` pins a PostgreSQL or FerretDB database on a chart before 0.6.2 to
+  the provider's chart when it adds instances, except on a store the operator configured. The sync writes `replicas_ready` in the row.
 - Component "Managed Kubernetes": the cluster action `SET_HA` (`cloud_kamaji_ha.go`, `kamaji.SetHA`). It reads
   `status.etcd` of the managed-services installation that registered the provider
   (`externalservice.Service.SharedEtcd`), a new read of the collection `platformInstallation` outside component
@@ -19,8 +20,10 @@
 - No new right on any cluster, no new environment variable, no migration.
 
 **Why**
+- A database that gets several instances after a platform upgrade was not touched by that run, and its old chart names no
+  switchover. The portal may only read `Cluster` objects, so the chart brings it.
 - The placement of a site can change after a database was made, and an older chart ignores the soft rule: the portal must
-  look at the database's own chart, not at the provider's.
+  look at the chart the database has after the change.
 - CloudNativePG refuses an image and parameters in one change when it switches over, and ArgoCD would try that change for
   ever.
 - A pinned chart can wait for minutes, or for ever if its sync fails: neither a MariaDB restart nor a bill may trust it.

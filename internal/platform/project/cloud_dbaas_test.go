@@ -334,18 +334,21 @@ func TestDbaasRetiredVersion(t *testing.T) {
 	}
 }
 
-// SCALE_REPLICAS writes the location's placement for the instances it adds, decides on the database's own chart and not
-// the provider's, and refuses before anything is written. The replica counts of the engine stay a limit of their own.
+// SCALE_REPLICAS writes the location's placement for the instances it adds, takes the provider's chart where that has the
+// switchover (dbaas.SetInstances) and decides on the chart the database then has, and refuses before anything is written. The replica counts of the engine stay a limit of their own.
 func TestDbaasScalePlacement(t *testing.T) {
 	for _, tc := range []struct {
-		chart string
-		offer []int
-		code  int
-	}{{"0.6.1", []int{1, 3}, http.StatusConflict}, {"0.6.2", []int{1, 3}, http.StatusOK}, {"0.6.2", []int{1}, http.StatusBadRequest}} {
+		chart, provider string
+		offer           []int
+		code            int
+	}{
+		{"0.6.1", "0.6.1", []int{1, 3}, http.StatusConflict}, {"0.5.3", "0.6.2", []int{1, 3}, http.StatusOK},
+		{"0.6.2", "0.6.1", []int{1, 3}, http.StatusOK}, {"0.6.2", "0.6.1", []int{1}, http.StatusBadRequest},
+	} {
 		h, a, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 1, false)
 		old, _ := h.dbaasFor(es)
 		cfg := old.Config()
-		cfg.ChartVersion, cfg.ZoneKey, cfg.AntiAffinity, cfg.Machines = "0.6.1", "kubernetes.io/hostname", dbaas.AntiAffinityPreferred, 1
+		cfg.ChartVersion, cfg.ZoneKey, cfg.AntiAffinity, cfg.Machines = tc.provider, "kubernetes.io/hostname", dbaas.AntiAffinityPreferred, 1
 		cfg.Engines[dbaas.EnginePostgreSQL] = dbaas.EngineOffer{Versions: []string{"fixture"}, Replicas: tc.offer}
 		svc := dbaas.NewWithAPI(a, cfg, "service")
 		h.dbaasFor = func(*externalservice.ExternalService) (*dbaas.Service, error) { return svc, nil }

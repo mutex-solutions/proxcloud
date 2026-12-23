@@ -7,13 +7,18 @@ import type { Installation, Upgrade } from "./model"
 
 type Row = {
   id: string; serviceId?: string; project?: { name?: string }
-  data?: { cluster?: { name?: string; cp_replicas?: number; cp_replicas_live?: number }; database?: { name?: string; replicas?: number } }
+  data?: { cluster?: { name?: string; cp_replicas?: number; cp_replicas_live?: number }; database?: { name?: string; replicas?: number; replicas_ready?: number } }
 }
 
-// The control plane replicas that run; a row from before the live count has only those asked for.
-const planes = (r: Row) => Number(r.data?.cluster?.cp_replicas_live ?? r.data?.cluster?.cp_replicas)
-// High availability was turned on and is not there yet: until it is, a restart of one machine stops the API.
-const pending = (r: Row) => planes(r) < 2 && Number(r.data?.cluster?.cp_replicas) > 1
+const asked = (r: Row) => Number(r.data?.cluster?.cp_replicas ?? r.data?.database?.replicas ?? 1)
+// The replicas that run; undefined when a database's were not read. A cluster's row from before the live count has only
+// those asked for.
+const live = (r: Row) => r.data?.cluster ? r.data.cluster.cp_replicas_live ?? asked(r) : r.data?.database?.replicas_ready
+// One replica, also when more are asked for and not there yet: until they are, a restart of one machine stops the service.
+const single = (r: Row) => Math.min(asked(r), live(r) ?? 0) < 2
+const missing = (r: Row) => asked(r) < 2 ? ""
+  : r.data?.cluster ? `: high availability is turned on and not there yet, ${live(r)} of ${asked(r)} replicas run`
+    : live(r) === undefined ? `: ${asked(r)} instances are asked for, and how many run could not be read` : `: ${live(r)} of ${asked(r)} instances are ready`
 
 function Single({ label, rows }: { label: string; rows: Row[] }) {
   if (!rows.length) return null
@@ -25,7 +30,7 @@ function Single({ label, rows }: { label: string; rows: Row[] }) {
           <li key={r.id}>
             <Link to={`/clients/cloud-resources/${r.id}`} className={LINK}>{r.data?.cluster?.name || r.data?.database?.name || r.id}</Link>
             {r.project?.name ? ` in project ${r.project.name}` : ""}
-            {pending(r) ? `: high availability is turned on and not there yet, ${planes(r)} of ${r.data?.cluster?.cp_replicas} replicas run` : ""}
+            {missing(r)}
           </li>
         ))}
       </ul>
@@ -37,15 +42,19 @@ export function UpgradeEffects({ installation, upgrade }: { installation: Instal
   const providers = installation.status.providers
   const k8s = useAdminList<Row>("/admin/cloud-resource?type=KUBERNETES_CLUSTER", !!providers?.kubernetes)
   const dbs = useAdminList<Row>("/admin/cloud-resource?type=DATABASE_CLUSTER", !!providers?.database)
-  const clusters = (k8s.data?.data ?? []).filter((r) => r.serviceId === providers?.kubernetes && planes(r) < 2)
-  const databases = (dbs.data?.data ?? []).filter((r) => r.serviceId === providers?.database && r.data?.database && Number(r.data.database.replicas ?? 1) === 1)
+  const clusters = (k8s.data?.data ?? []).filter((r) => r.serviceId === providers?.kubernetes && single(r))
+  const databases = (dbs.data?.data ?? []).filter((r) => r.serviceId === providers?.database && r.data?.database && single(r))
   const error = k8s.error ?? dbs.error
   const c = installation.spec.clusters[0]
   const nodes = [...new Set([c.controlPlane.node, ...c.nodeGroups.flatMap((g) => g.nodes)])]
   const alone = c.nodeGroups.filter((g) => ["kamaji", "dbaas"].includes(g.name) && ((g.autoscale?.enabled && g.autoscale.min) || g.count) === 1).map((g) => g.name)
   const effects = upgrade.effects ?? []
-  // The portal offers clusters several replicas only on three members of etcd that are not all on one machine.
-  const noHA = c.etcdMembers === 1 ? "this platform keeps one member of etcd" : alone.includes("kamaji") ? "the group kamaji has one machine" : ""
+  // The portal offers clusters several replicas only on three members of etcd that are not all on one machine: where they
+  // run once a run recorded it, before that by the settings.
+  const machines = installation.status.etcd?.machines
+  const noHA = c.etcdMembers === 1 ? "this platform keeps one member of etcd"
+    : machines ? (machines === 1 ? "all members of etcd are on one machine" : "")
+      : alone.includes("kamaji") ? "the group kamaji has one machine" : ""
   return (
     <div className="grid gap-2">
       {effects.length ? (

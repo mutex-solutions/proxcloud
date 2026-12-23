@@ -480,9 +480,13 @@ what is there; `machines` is the group's count, and its minimum when it autoscal
 - `SCALE_REPLICAS` writes the provider's placement when it adds instances, so a database made with one instance, or
   before the provider had a placement, gets the current one; a setting the provider no longer has goes back to the
   chart's default. A lower count changes no placement.
+- **A postgresql or ferretdb database on a chart older than 0.6.2 takes the provider's chart in the same change**, when
+  that is 0.6.2 or later: with the older one its primary restarts in place, without a switchover, and its instances cannot share a
+  machine. The new chart by itself restarts neither engine. Two cases keep the chart: a lower count, and a database with a backup block
+  on a store the operator configured. For the second use `bump-chart` first. Every other engine keeps its chart.
 - It answers `409` in one case: the location is `preferred`, `machines` is lower than the count asked for (or not
-  set), and the database's **own** chart is older than 0.6.2. Move the database to the provider's chart first
-  ([bump-chart](#chart-pin--platform-update)). The provider's chart does not decide.
+  set), and the database is still on a chart older than 0.6.2 after that. Move it to the provider's chart first
+  ([bump-chart](#chart-pin--platform-update)).
 - **What happens to the instance that runs.** CloudNativePG first makes the new instances and waits until they are
   ready. If the placement of the old one then differs, it replaces that pod once, as in a
   [planned restart](#planned-restarts): new connections are refused for 5 seconds, or for up to 180 on a database that
@@ -560,7 +564,9 @@ cluster with the images on the node; a real volume adds the time it needs to det
 
 **With several instances** the replicas restart first. From chart 0.6.2 on the old primary then shuts down and an updated
 replica takes over: nobody can write in between, 4 to 9 seconds in a test, and up to 14 with backups. On an older chart the
-primary restarts in place, as with one instance, until the platform upgrade to this release has set the same there.
+primary restarts in place, as with one instance: 19 seconds or more without writes in the test. The platform upgrade to this
+release sets the switchover on a database that has several instances then. One that gets them later has it from its new chart
+([`SCALE_REPLICAS`](#several-instances-on-a-small-site)).
 Turning backups on restarts it in place on every chart.
 
 **When the platform or a machine restarts** ([more](managed-services.md#when-a-machine-or-a-proxmox-node-stops)):
@@ -588,7 +594,8 @@ and the third restarts it once with the 5 seconds already in place:
 - turning backups on, on the platform's store, when the provider's chart is 0.6.1 or later.
 
 The database's row carries the live value as `database.shutdown_wait_seconds` (postgresql and ferretdb; absent while it
-cannot be read), and the console's dialogs state it. They say 180 when it is absent.
+cannot be read), and the console's dialogs state it. They say 180 when it is absent. In the same way
+`database.replicas_ready` is how many instances are ready, beside `database.replicas`, the number asked for.
 
 By hand, for one database: `kubectl -n pc-db-<project> patch clusters.postgresql.cnpg.io <id> --type merge -p
 '{"spec":{"smartShutdownTimeout":5}}'` (`<id>-pg` for ferretdb). ArgoCD leaves it, because the older chart does not name
@@ -605,7 +612,8 @@ chart; [managed-postgresql-version-baseline.md](managed-postgresql-version-basel
 Databases keep their chart pin when the provider's `chartVersion` moves. Operator override:
 `GET /api/v1/admin/service/{id}/db-clusters` lists pins; `POST .../db-clusters/bump-chart`
 (all) or `POST .../db-clusters/{clusterId}/bump-chart` (one) re-pins onto the provider's
-current version.
+current version. Two actions of a customer move a postgresql or ferretdb database too: turning backups on, on the platform's
+store, and [more instances](#several-instances-on-a-small-site).
 
 From chart 0.5.2 a PostgreSQL (or FerretDB) database of one instance has no PodDisruptionBudget
 (`enablePDB: false` on its CloudNativePG Cluster). With the budget, a drain of the database's node

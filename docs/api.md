@@ -877,7 +877,7 @@ all of them are on one machine. Beside `available: true` it says that the portal
 three physical nodes. Each database entry carries `databasePlacementNote` (from v0.17.0) where several
 instances of one database can share a physical node: one sentence for the customer. Elsewhere the key is absent.
 `databaseMaxNewReplicas` (from v0.17.0) is the most instances a *new* database can have there, when that is less than its
-engine offers. An existing one is not held to it: `SCALE_REPLICAS` looks at the database's own chart.
+engine offers. An existing one is not held to it: `SCALE_REPLICAS` moves a postgresql or ferretdb database to the provider's chart where that is needed.
 
 **Whether network changes are paused.** A network change ends in an SDN apply, which reloads the network of every
 node and commits every staged SDN edit. The portal refuses it, before it stages anything and once more right before
@@ -1170,7 +1170,7 @@ From v0.17.0 some actions of a managed database answer `409` and change nothing
 |---|---|
 | `UPGRADE`, `SET_PARAMETERS` | an earlier change of the database is not applied yet; `SET_PARAMETERS` still takes the parameters that were applied last, which the refusal names (not on the MariaDB databases of the next row) |
 | `RESTART`, `RESIZE`, `SET_PARAMETERS`, `UPGRADE` | a MariaDB database with several instances on which database chart 0.6.2 or later is not fully applied |
-| `SCALE_REPLICAS` | more instances than the location has database machines, on a database chart older than 0.6.2 ([managed-dbaas.md](managed-dbaas.md#several-instances-on-a-small-site)) |
+| `SCALE_REPLICAS` | more instances than the location has database machines, on a database that stays on a chart older than 0.6.2 ([managed-dbaas.md](managed-dbaas.md#several-instances-on-a-small-site)) |
 
 From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_HA` (v0.17.0), `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
 and the operator's) run one at a time: a change waits up to 30 s for another change of the same cluster, then answers

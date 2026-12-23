@@ -292,6 +292,51 @@ func TestSetInstances(t *testing.T) {
 	}
 }
 
+// A postgresql or ferretdb database on an older chart takes the provider's when it gets more instances: with the old one its
+// primary would restart in place (chart 0.6.2 renders the switchover), and instances could not share a machine. Every other
+// database keeps its pin.
+func TestSetInstancesTakesTheChart(t *testing.T) {
+	for _, tc := range []struct {
+		name, engine, pin, provider string
+		from, to                    int
+		backup                      any
+		platformStore               bool
+		want                        string
+	}{
+		{"postgresql", EnginePostgreSQL, "0.5.3", "0.6.2", 1, 3, nil, false, "0.6.2"},
+		{"ferretdb", EngineFerretDB, "0.5.3", "0.6.2", 1, 3, nil, false, "0.6.2"},
+		{"backups on the platform's store", EnginePostgreSQL, "0.6.1", "0.6.2", 1, 3, map[string]any{"enabled": true}, true, "0.6.2"},
+		{"backups on an operator's store", EnginePostgreSQL, "0.5.3", "0.6.2", 1, 3, map[string]any{"enabled": true}, false, "0.5.3"},
+		{"fewer instances", EnginePostgreSQL, "0.5.3", "0.6.2", 3, 1, nil, false, "0.5.3"},
+		{"the provider's chart has no switchover", EnginePostgreSQL, "0.5.3", "0.6.1", 1, 3, nil, false, "0.5.3"},
+		{"on a chart with it", EnginePostgreSQL, "0.6.2", "0.7.0", 1, 3, nil, false, "0.6.2"},
+		{"mariadb, whose pods a newer chart restarts", EngineMariaDB, "0.5.3", "0.6.2", 1, 3, nil, false, "0.5.3"},
+	} {
+		api := newFakeAPI()
+		values := map[string]any{"engine": tc.engine, "instances": float64(tc.from)}
+		if tc.backup != nil {
+			values["backup"] = tc.backup
+		}
+		app := syncedOn(values, tc.pin)
+		app["metadata"] = map[string]any{"name": "pc-d-1", "namespace": "argocd", "uid": "u", "resourceVersion": "7",
+			"labels": map[string]any{LabelManagedBy: ManagedByValue, LabelService: "svc-dbaas"}}
+		api.apps[key("argocd", "pc-d-1")] = app
+		cfg := Config{ArgoNamespace: "argocd", ChartVersion: tc.provider, ZoneKey: "kubernetes.io/hostname", AntiAffinity: AntiAffinityPreferred, Machines: 1}
+		if tc.want != "0.6.2" {
+			cfg.Machines = 3 // an older chart needs them
+		}
+		cfg.Backup.PlatformManaged = tc.platformStore
+		err := NewWithAPI(api, cfg, "svc-dbaas").SetInstances(t.Context(), "pc-d-1", tc.to, func(map[string]any) error { return nil })
+		after := api.apps[key("argocd", "pc-d-1")]
+		if got := digStr(after, "spec", "source", "targetRevision"); err != nil || got != tc.want || appValues(after)["instances"] != tc.to {
+			t.Errorf("%s: chart %s with %v (%v), want %s", tc.name, got, appValues(after), err, tc.want)
+		}
+		if soft := digStr(appValues(after), "scheduling", "antiAffinity"); tc.to > tc.from && (soft == AntiAffinityPreferred) != (tc.want == "0.6.2") {
+			t.Errorf("%s: antiAffinity %q on chart %s", tc.name, soft, tc.want)
+		}
+	}
+}
+
 // A create carries the placement of the provider's chart, and a value the chart would refuse never leaves the provider.
 func TestCreatePlacement(t *testing.T) {
 	cfg := testConfig()

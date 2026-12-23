@@ -24,14 +24,19 @@
   ([table](docs/managed-dbaas.md#several-instances-on-a-small-site)). The console says there that instances on one node
   stop together (`databasePlacementNote`). On a managed-services platform each run writes both, and offers one instance and three
   on every site; before, a site with fewer than three Proxmox nodes for databases offered one. On an older chart a new database gets no more instances than there are
-  machines (`databaseMaxNewReplicas`); an existing one may be scaled when its own chart is 0.6.2 or later.
+  machines (`databaseMaxNewReplicas`); an existing one may be scaled when its chart is 0.6.2 or later, or becomes it with the change.
 
 ### Changed
 
 - **`SCALE_REPLICAS` writes the location's current placement when it adds instances.** Before, a database made with one
   instance kept the placement of its create. A setting that was removed from the provider goes too. It answers `409` when
-  the database's own chart is older than 0.6.2 and the location has fewer database machines than the instances asked for:
+  the database stays on a chart older than 0.6.2 and the location has fewer database machines than the instances asked for:
   the new ones would have stayed Pending.
+- **`SCALE_REPLICAS` moves a PostgreSQL or FerretDB database on a chart before 0.6.2 to the provider's chart** when it adds
+  instances. Planned restarts then switch over to a replica, where the primary restarted in place before. The chart alone restarts
+  neither engine. A database with backups on a store that the operator configured keeps its chart.
+- **The row of a PostgreSQL or FerretDB database carries `replicas_ready`**, the instances that are ready, beside `replicas`, the
+  ones asked for.
 - **A Kubernetes cluster with high availability is refused at create** (`409`) where the platform is known to run its
   shared etcd with fewer than three members in service, or with all of them on one machine: the API would still stop with one machine.
 

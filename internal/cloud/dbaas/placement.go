@@ -54,6 +54,11 @@ func (c Config) placementRefusal(chartVersion string, n int) error {
 // SetInstances serves SCALE_REPLICAS; check sees the live values first. The placement is written only when instances are
 // added, because a changed one replaces the instances that run. That is also why a replicated MariaDB whose restart can
 // lose writes (mariaDBHeld) keeps the placement it has.
+//
+// A postgresql or ferretdb database on a chart before haChart takes the provider's chart with them: on its own its primary
+// would restart in place although a replica could take over, and the instances could not share a machine. The bump restarts
+// neither engine. Not with a store the operator configured, whose plugin a newer chart may not fit (backups turned on keep
+// the chart there too).
 func (s *Service) SetInstances(ctx context.Context, dbID string, n int, check func(values map[string]any) error) error {
 	return s.PatchDatabaseApp(ctx, dbID, func(app map[string]any) error {
 		values, chartVersion := appValues(app), digStr(app, "spec", "source", "targetRevision")
@@ -64,6 +69,12 @@ func (s *Service) SetInstances(ctx context.Context, dbID string, n int, check fu
 			return err
 		}
 		if n > intAt(values, "instances") {
+			engine, pin := digStr(values, "engine"), s.cfg.ChartVersion
+			if (engine == EnginePostgreSQL || engine == EngineFerretDB) && (s.cfg.Backup.PlatformManaged || values["backup"] == nil) &&
+				!chartAtLeast(chartVersion, haChart) && chartAtLeast(pin, haChart) && ValidateUpgradePath(chartVersion, pin) == nil {
+				chartVersion = pin
+				dig(app, "spec", "source").(map[string]any)["targetRevision"] = pin
+			}
 			if err := s.cfg.placementRefusal(chartVersion, n); err != nil {
 				return err
 			}

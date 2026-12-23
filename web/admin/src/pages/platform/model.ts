@@ -67,6 +67,7 @@ export type Installation = {
     clusters?: { name: string; endpoint?: string; kubernetesVersion?: string; argocdTokenExpiresAt?: string; controlPlaneReplicas?: number; autoscale?: BuiltAutoscale }[]
     components?: { name: string; cluster: string; version: string }[]
     volumes?: { component: string }[]
+    etcd?: { members?: number; machines?: number; nodes?: number } // machines, nodes: where the three members ran when a run last ended the step
     storeClaims?: unknown // the claim journal of the two stores: there from the first claim a run sent, before any volume is recorded
     providers?: { kubernetes?: string; database?: string; sandbox?: string }
     // What a run built for spec.sandbox; certificate is sandbox-proxy's self-signed one (PEM), for clients to trust.
