@@ -563,8 +563,9 @@ func (x *acq) ended(ctx context.Context, err error) end {
 
 // finish ends the run and sets the installation's phase: ready or removed when it succeeded, failed otherwise (a
 // cancelled run included). One failed run leaves the phase the installation had when the run started: the one stage
-// validate refused before anything was written (x.unchanged). Not an upgrade's run: its start already recorded
-// status.targetBom, and a ready platform has none.
+// validate refused before anything was written (x.unchanged). When that run began an upgrade, status.targetBom goes too:
+// the upgrade has not started, and an apply on the installed release can make what the refusal asks for (more machines,
+// more memory). A run that continues an upgrade leaves both: earlier ones changed the platform.
 func (x *acq) finish(ctx context.Context, state, code, msg string) end {
 	now := time.Now().UTC()
 	if state != RunSucceeded {
@@ -590,8 +591,10 @@ func (x *acq) finish(ctx context.Context, state, code, msg string) end {
 			in.Status.Phase = PhaseRemoved
 		case state == RunSucceeded:
 			in.Status.Phase = PhaseReady
-		case state == RunFailed && x.unchanged && run.FromBOM == nil && run.FromPhase != "":
-			in.Status.Phase = run.FromPhase
+		case state == RunFailed && x.unchanged && (run.FromBOM == nil || run.Began) && run.FromPhase != "":
+			if in.Status.Phase = run.FromPhase; run.Began {
+				in.Status.TargetBOM = nil
+			}
 		default:
 			in.Status.Phase = PhaseFailed
 		}
