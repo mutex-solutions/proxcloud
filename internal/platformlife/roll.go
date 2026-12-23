@@ -138,8 +138,8 @@ func rollRows(in *Installation, from, to *BOM, r RollRead) []PlanChange {
 			text = fmt.Sprintf("The %d control plane machines are replaced one at a time, one more machine first. No gap of the platform cluster's API is expected: "+
 				"the other machines keep etcd and the API address.", u.Machines)
 		case u.Group == GroupSystem:
-			text = "The platform's operators (ArgoCD, Cluster API for tenants, CloudNativePG, MetalLB, cert-manager) restart on the new machine. A MetalLB " +
-				"address may move to another node (seconds). Tenant API servers, tenant workloads and databases keep running."
+			text = "The platform's operators (ArgoCD, Cluster API for tenants, CloudNativePG, MetalLB, cert-manager) restart on the new machine. Its machines " +
+				"answer for the load balancer addresses: they move to another machine, and the new one can disturb every address for some seconds. Tenant API servers, tenant workloads and databases keep running."
 		case u.Group == groupKamaji && kamajiMachines == 1:
 			text = "The one kamaji machine is replaced: ALL tenant API servers are away while their pods restart on the new machine, and kamaji-etcd moves " +
 				"with its disk. Tenant workloads keep running; nothing in a tenant cluster can be created or changed meanwhile."
@@ -164,6 +164,9 @@ func rollRows(in *Installation, from, to *BOM, r RollRead) []PlanChange {
 				"is away for the whole clone and join, and stays away if the new machine fails to join, until a Retry succeeds.", u.Node)
 			if u.Group == groupKamaji && in.autoscaledOnce(groupKamaji) { // with requests they fit no other machine that is full
 				text += " Tenant API servers from this machine may be away until its replacement has joined, not only for a restart."
+			}
+			if u.Group == GroupSystem && u.Machines == 1 && in.soleAnnouncer(in.Status.Clusters[0].Announcers) {
+				text += " It is the only machine that answers for the load balancer addresses: NO tenant API server, database or other address answers meanwhile."
 			}
 		}
 		if u.Machines > 0 {
@@ -760,7 +763,7 @@ func (x *acq) unitState(ctx context.Context, seed *kamajik8s.Client, units []rol
 	if err != nil && !kamajik8s.NotFound(err) {
 		return nil, false, "", nil, classify(CodeSeedAPIUnreachable, err)
 	}
-	want, settled, counts := ownerState(owner)
+	want, _, settled, counts := ownerState(owner)
 	conds := map[string]map[string]any{}
 	cloned := map[string]int{} // ProxmoxMachine -> the template it was cloned from, where CAPMOX names it
 	for _, pm := range infra {
@@ -777,12 +780,9 @@ func (x *acq) unitState(ctx context.Context, seed *kamajik8s.Client, units []rol
 		nodeOf[u.Name] = u.Node
 	}
 	unitOf := func(m map[string]any) string {
-		labels, _ := dig(m, "metadata", "labels").(map[string]any)
-		if _, cp := labels["cluster.x-k8s.io/control-plane"]; cp {
-			return units[0].Name
-		}
-		for _, u := range units[1:] {
-			if labels["proxcloud.io/machine-deployment"] == u.Owner || labels["cluster.x-k8s.io/deployment-name"] == u.Owner {
+		owner := ownerOf(m)
+		for _, u := range units {
+			if u.Owner == owner {
 				return u.Name
 			}
 		}
