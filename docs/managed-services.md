@@ -5787,11 +5787,11 @@ The stages of an apply, rendered from the target BOM:
 | The run's `bom`, `fromBom` | The target, and the BOM the platform left | The same |
 
 The page shows it in the run card ("This run upgrades the platform from release A to release B")
-and, after a run that did not succeed, in step 4 ("The upgrade to release B has not finished").
+and, after a run that passed stage 1 and did not succeed, in step 4 ("The upgrade to release B has not finished").
 
 ### Failure, Retry, Cancel and Remove
 
-- The run that begins an upgrade and ends in stage 1 has changed nothing: `status.targetBom` goes away, the platform has the phase it
+- The run that begins an upgrade and ends in stage 1 (refused, cancelled or out of time) has changed nothing: `status.targetBom` goes away, the platform has the phase it
   had, and an apply on the installed release can make what the check asked for. Then start the upgrade again in step 4.
 - Any other failed or cancelled upgrade run keeps `status.targetBom`. Every later apply, **Retry** and
   **Apply this release** alike, continues to the target without a new confirmation. No apply goes

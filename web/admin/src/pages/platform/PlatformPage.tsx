@@ -268,9 +268,10 @@ function RunCard({ run, installation, blocked, canManage, dirty, focus, onRetry,
           This run upgrades the platform from release <span className="font-mono">{run.fromBom.release}</span> to release <span className="font-mono">{run.bom.release}</span>.
           {run.part === "seed"
             ? " It is the first of two actions: it imports the node image and moves the seed, and replaces no machine. The record names release " + run.fromBom.release + " until the second action, Platform cluster in step 4, has succeeded."
-            : ` The record names release ${run.fromBom.release} until the last stage is done${notStarted ? ". The upgrade did not start and nothing was changed: start it again in step 4" : ended ? `; ${roll ? "Resume" : "Retry"} continues to release ${run.bom.release}` : ""}.`}
+            : ` The record names release ${run.fromBom.release} until the last stage is done${notStarted ? "" : ended ? `; ${roll ? "Resume" : "Retry"} continues to release ${run.bom.release}` : ""}.`}
         </p>
       ) : null}
+      {notStarted ? <p className="text-sm">The upgrade did not start and nothing was changed: start it again in step 4.</p> : null}
       {active ? <p className="text-sm text-muted-foreground">This page reads the run every few seconds. You can leave it: the run goes on.</p> : null}
       <ol aria-label="Stages">
         {(run.stages ?? []).map((s, i, all) => <StageRow key={s.id} stage={s} n={stageNumbers(all)[i]} kind={run.kind} />)}
