@@ -715,6 +715,301 @@ func TestResizedGroupIsWaitedFor(t *testing.T) {
 	}
 }
 
+const infraNS = "/apis/infrastructure.cluster.x-k8s.io/v1alpha2/namespaces/pc-platform/proxmoxmachines/"
+
+// madeFrom writes a machine of the MachineDeployment (or the control plane) owner, made from template.
+func (p *platform) madeFrom(name, owner, template, phase string) {
+	labels := map[string]any{"cluster.x-k8s.io/cluster-name": ClusterName, "proxcloud.io/machine-deployment": owner}
+	if owner == "pc-platform-cp" {
+		labels = map[string]any{"cluster.x-k8s.io/cluster-name": ClusterName, "cluster.x-k8s.io/control-plane": ""}
+	} else {
+		labels[nodeGroupLabel] = strings.Split(owner, "-")[2]
+	}
+	m := meta(name, labels)
+	m["spec"], m["status"] = map[string]any{"infrastructureRef": map[string]any{"name": name + "-infra"}}, map[string]any{"phase": phase}
+	p.seed.put(capiNS+"machines/"+name, m)
+	pm := meta(name+"-infra", nil)
+	pm["metadata"].(map[string]any)["annotations"] = map[string]any{clonedFrom: template}
+	p.seed.put(infraNS+name+"-infra", pm)
+}
+
+// refuse has CAPMOX give the machine up: its node has no room.
+func (p *platform) refuse(name string) {
+	p.seed.obj(infraNS + name + "-infra")["status"] = map[string]any{"conditions": []any{map[string]any{"type": vmProvisioned, "status": "False",
+		"reason": "VMProvisionFailed", "message": "cannot reserve 4294967296B of memory on node pve3"}}}
+}
+
+func (p *platform) unmachine(name string) {
+	p.seed.drop(capiNS + "machines/" + name)
+	p.seed.drop(infraNS + name + "-infra")
+}
+
+// asks has a MachineDeployment, or the KubeadmControlPlane, name template for its one machine, with every count as it
+// should be: what Cluster API can still report of the machines before.
+func (p *platform) asks(owner, template string) {
+	ref := map[string]any{"spec": map[string]any{"infrastructureRef": map[string]any{"name": template}}}
+	o, path, key := settledDeployment(owner, ""), kcpPath, "machineTemplate"
+	if owner != "pc-platform-cp" {
+		o, path, key = settledDeployment(owner, strings.Split(owner, "-")[2]), capiNS+"machinedeployments/"+owner, "template"
+	}
+	o["spec"].(map[string]any)[key] = ref
+	p.seed.put(path, o)
+}
+
+// On a first install no node is Ready before stage 9 installs Cilium, and an apply that repairs Cilium finds none
+// either: stage 7 asks the groups and the control plane for up-to-date machines, not for ready ones, also a group that
+// autoscales.
+func TestClusterEndsBeforeTheNodesAreReady(t *testing.T) {
+	t.Run("fixed groups", func(t *testing.T) { endsBeforeReady(t, false) })
+	t.Run("an autoscaled group", func(t *testing.T) { endsBeforeReady(t, true) })
+}
+
+func endsBeforeReady(t *testing.T, autoscale bool) {
+	p := newPlatform(t, RunApply)
+	p.only(stageCluster)
+	if autoscale {
+		p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.group(groupKamaji).Autoscale = scale(1, 3) })
+	}
+	owners := []string{"pc-platform-cp", "pc-platform-system-pve1", "pc-platform-kamaji-pve2", "pc-platform-dbaas-pve3"}
+	for _, o := range owners {
+		p.asks(o, "a")
+	}
+	paths := []string{kcpPath, capiNS + "machinedeployments/pc-platform-dbaas-pve3"}
+	for _, path := range append(paths, capiNS+"machinedeployments/pc-platform-system-pve1", capiNS+"machinedeployments/pc-platform-kamaji-pve2") {
+		s := p.seed.obj(path)["status"].(map[string]any)
+		delete(s, "readyReplicas") // Cluster API leaves a zero count out
+		delete(s, "availableReplicas")
+	}
+	for _, path := range paths {
+		s := p.seed.obj(path)["status"].(map[string]any)
+		s["upToDateReplicas"] = 0
+		if end := p.once(); end != "defer:waiting_cluster" || !strings.Contains(p.stage(stageCluster).Message, "(machines being built or replaced)") {
+			t.Fatalf("%s has no machine up to date: %s: %+v", path, end, p.stage(stageCluster))
+		}
+		s["upToDateReplicas"] = 1
+	}
+	if end := p.once(); end != "complete" {
+		t.Fatalf("no node is Ready: %s: %+v", end, p.stage(stageCluster))
+	}
+}
+
+// Cluster API's counts can still be those of the machines before a change of the size. A machine made from another
+// template than its owner names now is not done, whatever they say, and each one replaced starts the deadline again.
+func TestClusterWaitsForMachinesOfTheNewTemplate(t *testing.T) {
+	p := newPlatform(t, RunApply)
+	p.only(stageCluster)
+	for _, o := range []string{"pc-platform-cp", "pc-platform-dbaas-pve3"} {
+		p.asks(o, "new")
+		p.madeFrom(o+"-x", o, "old", "Running")
+	}
+	waits := func(want string) *Stage {
+		t.Helper()
+		end, s := p.once(), p.stage(stageCluster)
+		if end != "defer:waiting_cluster" || !strings.Contains(s.Message, want) {
+			t.Fatalf("want a wait with %q: %s: %q", want, end, s.Message)
+		}
+		return &s
+	}
+	soon := func() (at time.Time) { // the stage is about to run out of time
+		at = time.Now().Add(time.Minute)
+		p.mutate(func(run *Run, _ *Installation, _ *Secrets) {
+			for i := range run.Stages {
+				if run.Stages[i].ID == stageCluster {
+					run.Stages[i].Deadline = &at
+				}
+			}
+		})
+		return at
+	}
+	waits("2 of 4 machines are of an earlier size")
+	at := soon()
+	if s := waits("2 of 4 machines are of an earlier size"); !s.Deadline.Equal(at) {
+		t.Fatalf("nothing was replaced, and the deadline moved to %v", s.Deadline)
+	}
+	p.madeFrom("pc-platform-dbaas-pve3-x", "pc-platform-dbaas-pve3", "new", "Running")
+	if s := waits("1 of 4 machines are of an earlier size"); time.Until(*s.Deadline) < clusterStall-time.Minute || s.Progress != "machines left to replace: 1" {
+		t.Fatalf("one machine was replaced: deadline %v, progress %q", s.Deadline, s.Progress)
+	}
+	p.madeFrom("pc-platform-cp-x", "pc-platform-cp", "new", "Running")
+	if end := p.once(); end != "complete" {
+		t.Fatalf("every machine is of the new template: %s: %+v", end, p.stage(stageCluster))
+	}
+}
+
+// ArgoCD can call settings Synced that it never synced, from a comparison it stored (compareAgain). Stage 7 asks for a
+// new one: it finds the difference and the run waits for the sync, or there is nothing to sync.
+func TestClusterDoesNotTakeUnsyncedSettingsForSynced(t *testing.T) {
+	look := compareLook
+	compareLook = time.Millisecond
+	t.Cleanup(func() { compareLook = look })
+	for _, health := range []string{"Healthy", "Progressing"} {
+		for _, found := range []string{"OutOfSync", "Synced"} {
+			t.Run(health+" "+found, func(t *testing.T) {
+				p := newPlatform(t, RunApply)
+				p.only(stageCluster)
+				if end := p.once(); end != "complete" {
+					t.Fatalf("the platform as it was: %s", end)
+				}
+				was := dig(p.seed.obj(appsPath+ClusterName), "spec", "source")
+				p.again(stageCluster)
+				p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.group("dbaas").Cores += 2 })
+				p.seed.unsynced[ClusterName] = true
+				if end := p.once(); end != "defer:waiting_cluster" {
+					t.Fatalf("not compared yet: %s", end)
+				}
+				status := func(app map[string]any, sync string, synced any) {
+					app["status"] = map[string]any{"health": map[string]any{"status": health}, "reconciledAt": time.Now().Format(time.RFC3339Nano),
+						"sync":           map[string]any{"status": sync, "comparedTo": map[string]any{"source": dig(app, "spec", "source")}},
+						"resources":      []any{map[string]any{"kind": "MachineDeployment", "name": "pc-platform-dbaas-pve3", "status": sync}},
+						"operationState": map[string]any{"phase": "Succeeded", "syncResult": map[string]any{"source": synced}}}
+				}
+				asked := 0
+				p.seed.onRefresh = func(_ string, app map[string]any) {
+					asked++
+					delete(app["metadata"].(map[string]any)["annotations"].(map[string]any), refreshAnnotation)
+					status(app, found, was)
+				}
+				status(p.seed.obj(appsPath+ClusterName), "Synced", was) // the stored result
+				if found == "Synced" {
+					md := p.seed.obj(capiNS + "machinedeployments/pc-platform-dbaas-pve3")["status"].(map[string]any)
+					md["upToDateReplicas"] = 0
+					for range 2 { // every look of a wait takes the one answer
+						if end := p.once(); end != "defer:waiting_cluster" || asked != 1 {
+							t.Fatalf("nothing to sync, and a machine on its way: %s, asked %d times", end, asked)
+						}
+					}
+					md["upToDateReplicas"] = 1
+					if end := p.once(); end != "complete" || asked != 1 {
+						t.Fatalf("nothing to sync: %s, asked %d times: %+v", end, asked, p.stage(stageCluster))
+					}
+					return
+				}
+				for range 2 {
+					if end := p.once(); end != "defer:waiting_cluster" || asked != 1 {
+						t.Fatalf("a difference: %s, asked %d times: %+v", end, asked, p.stage(stageCluster))
+					}
+				}
+				app := p.seed.obj(appsPath + ClusterName)
+				status(app, "Synced", dig(app, "spec", "source"))
+				if end := p.once(); end != "complete" {
+					t.Fatalf("after the sync: %s: %+v", end, p.stage(stageCluster))
+				}
+			})
+		}
+	}
+}
+
+// A replacement that Proxmox refuses ends the run, and setting a size that fits is the way out: the machine given up is
+// of an earlier size then, before the sync and after it, and the run waits until Cluster API has removed it.
+func TestRefusedReplacementAndTheWayBack(t *testing.T) {
+	const md, name = "pc-platform-dbaas-pve3", "pc-platform-dbaas-pve3-new"
+	p := newPlatform(t, RunApply)
+	p.only(stageCluster)
+	p.asks(md, "large")
+	p.madeFrom(md+"-x", md, "small", "Running")
+	p.madeFrom(name, md, "large", "Provisioning")
+	p.refuse(name)
+	if end, s := p.once(), p.stage(stageCluster); end != "fail:"+CodeMachineFailed || !strings.Contains(s.Message, "cannot reserve") {
+		t.Fatalf("the replacement: %s: %+v", end, s)
+	}
+	p.again(stageCluster)
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.group("dbaas").Cores++ })
+	p.seed.unsynced[ClusterName] = true
+	if end, s := p.once(), p.stage(stageCluster); end != "defer:waiting_cluster" || !strings.Contains(s.Message, "It counts once ArgoCD has synced these settings.") || item(s, name).State != "Failed" {
+		t.Fatalf("before the sync: %s: %+v", end, s)
+	}
+	delete(p.seed.unsynced, ClusterName)
+	p.asks(md, "small")
+	if end, s := p.once(), p.stage(stageCluster); end != "defer:waiting_cluster" || !strings.Contains(s.Message, "It is of an earlier size, and Cluster API removes it.") {
+		t.Fatalf("after the sync: %s: %+v", end, s)
+	}
+	p.unmachine(name)
+	if end := p.once(); end != "complete" {
+		t.Fatalf("removed: %s: %+v", end, p.stage(stageCluster))
+	}
+}
+
+// Another way out is another node: the refused machine goes with the MachineDeployment of the node that left, or alone,
+// and the run waits for it like for the machines that drain there.
+func TestRefusedMachineThatIsLeavingIsWaitedFor(t *testing.T) {
+	const md, name = "pc-platform-dbaas-pve3", "pc-platform-dbaas-pve3-new"
+	refused := func() *platform {
+		p := newPlatform(t, RunApply)
+		p.only(stageCluster)
+		p.asks(md, "large")
+		p.madeFrom(name, md, "large", "Provisioning")
+		p.refuse(name)
+		return p
+	}
+	moved := refused()
+	moved.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.group("dbaas").Nodes = []string{"pve1"} })
+	moved.asks("pc-platform-dbaas-pve1", "small")
+	moved.madeFrom("pc-platform-dbaas-pve1-x", "pc-platform-dbaas-pve1", "small", "Running")
+	// Until ArgoCD has these settings nothing takes the place of the old machine: its MachineDeployment stays.
+	moved.seed.unsynced[ClusterName] = true
+	if end, s := moved.once(), moved.stage(stageCluster); end != "defer:waiting_cluster" || moved.seed.obj(capiNS+"machinedeployments/"+md) == nil ||
+		!strings.Contains(s.Message, "It counts once ArgoCD has synced these settings.") {
+		t.Fatalf("before the sync: %s: %+v", end, s)
+	}
+	delete(moved.seed.unsynced, ClusterName)
+	deleted := refused()
+	deleted.seed.obj(capiNS + "machines/" + name)["metadata"].(map[string]any)["deletionTimestamp"] = "2026-12-23T00:00:00Z"
+	for what, p := range map[string]*platform{"its node left the group": moved, "it is in deletion": deleted} {
+		for range 2 { // the second look finds no MachineDeployment of the node that left
+			if end, s := p.once(), p.stage(stageCluster); end != "defer:waiting_cluster" || !strings.Contains(s.Message, "Cluster API is removing it.") || item(s, name).State != "Failed" {
+				t.Fatalf("%s: %s: %+v", what, end, s)
+			}
+		}
+		p.unmachine(name)
+		if p == moved {
+			p.unmachine(md + "-x")
+		}
+		if end := p.once(); end != "complete" {
+			t.Fatalf("%s, removed: %s: %+v", what, end, p.stage(stageCluster))
+		}
+	}
+}
+
+// A comparison that failed is none: ArgoCD then lists every live object as one to prune, under the source of this run,
+// and the machines are still those of the settings before.
+func TestClusterDoesNotTakeAFailedRenderForSynced(t *testing.T) {
+	look := compareLook
+	compareLook = time.Millisecond
+	t.Cleanup(func() { compareLook = look })
+	p := newPlatform(t, RunApply)
+	p.only(stageCluster)
+	if end := p.once(); end != "complete" {
+		t.Fatalf("the platform as it was: %s", end)
+	}
+	was := dig(p.seed.obj(appsPath+ClusterName), "spec", "source")
+	p.again(stageCluster)
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.group("dbaas").Cores += 2 })
+	p.seed.unsynced[ClusterName] = true
+	p.once()
+	failed := func(app map[string]any) {
+		app["status"] = map[string]any{"health": map[string]any{"status": "Healthy"}, "reconciledAt": time.Now().Format(time.RFC3339Nano),
+			"sync":           map[string]any{"status": "Unknown", "comparedTo": map[string]any{"source": dig(app, "spec", "source")}},
+			"conditions":     []any{map[string]any{"type": "ComparisonError", "message": "failed to generate manifest"}},
+			"resources":      []any{map[string]any{"kind": "MachineDeployment", "name": "pc-platform-dbaas-pve3", "status": "OutOfSync", "requiresPruning": true}},
+			"operationState": map[string]any{"phase": "Succeeded", "syncResult": map[string]any{"source": was}}}
+	}
+	p.seed.onRefresh = func(_ string, app map[string]any) {
+		delete(app["metadata"].(map[string]any)["annotations"].(map[string]any), refreshAnnotation)
+		failed(app)
+	}
+	failed(p.seed.obj(appsPath + ClusterName))
+	for range 2 {
+		if end, s := p.once(), p.stage(stageCluster); end != "defer:waiting_cluster" || !strings.Contains(s.Message, "failed to generate manifest") || len(p.receipt(stageCluster).Compared) != 0 {
+			t.Fatalf("a failed comparison: %s: %+v", end, s)
+		}
+	}
+	// The stored answer reads Synced, and the new comparison it is asked for fails.
+	p.seed.obj(appsPath + ClusterName)["status"].(map[string]any)["sync"].(map[string]any)["status"] = "Synced"
+	if end := p.once(); end != "defer:waiting_cluster" || len(p.receipt(stageCluster).Compared) != 0 {
+		t.Fatalf("a failed new comparison: %s: %+v", end, p.stage(stageCluster))
+	}
+}
+
 // A sync that keeps failing is not waited out to the stage's time limit: ArgoCD spends about 40 minutes on the ten
 // attempts of one operation. After four failed attempts, the last of them in this run, the stage fails with what the
 // attempt failed on. An attempt that failed before this run began does not count: a Retry gives the fix one attempt.

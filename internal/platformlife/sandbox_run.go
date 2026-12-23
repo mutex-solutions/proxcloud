@@ -624,7 +624,7 @@ func (x *acq) sandboxCluster(ctx context.Context, seed, wl *kamajik8s.Client) er
 		return classify(CodeWorkloadUnreachable, err)
 	}
 	running := 0
-	total, moving := machinesOf(groups, live)
+	total, moving := machinesOf(groups, live, true)
 	for _, m := range machines {
 		if str(m, "status", "phase") == "Running" {
 			running++
