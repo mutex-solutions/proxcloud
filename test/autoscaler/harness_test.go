@@ -223,6 +223,15 @@ func start(t *testing.T, image string) *cluster {
 	c.kubectl("-n", "capi-system", "rollout", "status", "deployment/capi-controller-manager", "--timeout=5m")
 	c.kubectl("create", "namespace", namespace)
 
+	// The manager is rolled out before kube-proxy sends the webhook's Service to it: the first object would be refused.
+	probe := jsonList(t, []object{{"apiVersion": "cluster.x-k8s.io/v1beta2", "kind": "Cluster", "metadata": object{"name": "probe", "namespace": namespace}, "spec": object{}}})
+	c.eventually(time.Minute, "Cluster API's webhook answers", func() string {
+		if _, err := c.try(probe, "apply", "--dry-run=server", "-f", "-"); err != nil && strings.Contains(err.Error(), "failed to call webhook") {
+			return err.Error()
+		}
+		return ""
+	})
+
 	// Both sides are this cluster: its admin's certificate under the names Cluster API and the chart read.
 	raw, err := run(t, "", "kind", "get", "kubeconfig", "--name", c.name)
 	if err != nil {
