@@ -8,8 +8,8 @@
   in its own write. In component "Platform runs" stage 10 writes that block from the `dbaas` group (`ProviderBodies`), and
   the offer of one instance and three on every site.
 - Component "Managed Kubernetes": the cluster action `SET_HA` (`cloud_kamaji_ha.go`, `kamaji.SetHA`). It reads
-  `status.etcd.members` of the managed-services installation that registered the provider
-  (`externalservice.Service.SharedEtcdMembers`), a new read of the collection `platformInstallation` outside component
+  `status.etcd` of the managed-services installation that registered the provider
+  (`externalservice.Service.SharedEtcd`), a new read of the collection `platformInstallation` outside component
   "Platform runs". Only a run writes it.
 - The cluster's row carries `cp_replicas_live`, the replicas that exist, at most those on the TenantControlPlane's spec, beside `cp_replicas`, the ones asked for. Billing
   reads the first.

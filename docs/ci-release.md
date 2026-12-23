@@ -737,8 +737,7 @@ candidate `0.16.0-rc.1`, of `0.16.0` and of `0.16.1`.
 
 Four versions the BOM of `main` names are `pending`, and a release needs each tag first: `proxmox-kamaji-cluster` `0.2.0`,
 `database-cluster` `0.6.2`, `proxcloud-services-gateway` `0.3.3` (`upgradeFrom` `0.3.1` and `0.3.2`) and
-`proxcloud-sandbox` `0.2.7` (`upgradeFrom` as `0.2.6`, and `0.2.6`). The last one also needs the digest of its proxy
-image in its `values.yaml` before the tag.
+`proxcloud-sandbox` `0.2.7` (`upgradeFrom` as `0.2.6`, and `0.2.6`).
 
 `make image` / `make push` build/push **only the API**. `make deploy` sets only
 `api.image.tag`; it does not roll matching frontend/sandbox images automatically.

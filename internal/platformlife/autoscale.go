@@ -651,7 +651,14 @@ func kamajiRoom(g NodeGroup, replicas []int, etcd int) string {
 	if cpu < memory {
 		need, have = fmt.Sprintf("%.1f CPU cores", float64(pods*controlPlaneCPU)/1000), fmt.Sprintf("%.1f", float64(holds*controlPlaneCPU)/1000)
 	}
-	return fmt.Sprintf("%d control planes%s need %s and the group holds %s at its maximum. Raise the maximum or use larger machines.", planes, beside, need, have)
+	most, more, gap := "", "Add machines to the group", ""
+	if scaled(g) {
+		most, more = " at its maximum", "Raise the maximum"
+	}
+	if g.floor() == 1 {
+		gap = ", and while the only one is replaced every tenant API server is away, for minutes"
+	}
+	return fmt.Sprintf("%d control planes%s need %s and the group holds %s%s. %s. Larger machines also help, but an apply replaces the ones that run%s.", planes, beside, need, have, most, more, gap)
 }
 
 // autoscaleChanges are the plan rows autoscale/<group> of an installed platform: the groups whose settings differ from

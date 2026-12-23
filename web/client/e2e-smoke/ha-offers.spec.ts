@@ -60,7 +60,7 @@ const cluster = (kubernetesHA: object | undefined, cp_replicas = 1) => [
   { type: "KUBERNETES_CLUSTER", data: { cluster: { id: "pc-x-1", name: "prod", version: "1.35.10", chart_version: "0.2.0", status: "READY", sync_status: "Synced", endpoint: "10.0.0.5:6443", cp_replicas, cp_replicas_live: cp_replicas, node_groups: [], storage_classes: ["std"] } } },
 ] as const
 const turnOn = (page: Page) => page.getByRole("button", { name: "Turn on high availability" })
-const NOT_HERE = "High availability is not offered at this location yet: the store that its Kubernetes clusters share (etcd) does not have three members."
+const NOT_HERE = "High availability is not offered at this location yet: the store that its Kubernetes clusters share (etcd) does not have three members in service."
 const UNKNOWN = "The portal does not know how many members the store has that the Kubernetes clusters of this location share (etcd)."
 
 test("a cluster with one control plane replica gets three, after its price was shown", async ({ page }) => {
@@ -109,7 +109,8 @@ test("what the portal cannot tell is said before the click, and a refusal stays 
   const why = "Another change of this cluster is running. Try again in a moment."
   await serve(page, ...cluster({ available: true, message: UNKNOWN }), () => ({ status: 409, message: why }))
   await page.goto("/p/p1/kubernetes/x1")
-  await expect(page.getByTestId("k8s-ha-message")).toHaveCount(0)
+  await expect(page.getByTestId("k8s-ha-message")).toHaveText(UNKNOWN)
+  await expect(page.getByTestId("k8s-single-replica")).not.toContainText("recommend")
   await turnOn(page).click()
   const dialog = page.getByRole("dialog")
   await expect(dialog.getByRole("note")).toHaveText(UNKNOWN)

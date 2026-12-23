@@ -254,12 +254,46 @@ func (x *acq) etcd(ctx context.Context, seed, wl *kamajik8s.Client, c Component)
 			if err := x.endSinglePlanes(ctx, wl); err != nil {
 				return appOf{}, err
 			}
+			if err := x.etcdPlaces(ctx, wl, c.Namespace); err != nil {
+				return appOf{}, err
+			}
 		}
 		if err := x.etcdStep(ctx, etcdDone, fmt.Sprintf("etcd of the tenant clusters has %d members.", x.etcdRecord().Members)); err != nil {
 			return appOf{}, err
 		}
 	}
 	return x.etcdApp(x.in.renderEtcd())
+}
+
+// etcdPlaces records on how many machines and Proxmox nodes the three members run. It comes after everything else of the
+// step: the portal offers high availability by it, and not by the number of members, which stands there before they do.
+func (x *acq) etcdPlaces(ctx context.Context, wl *kamajik8s.Client, ns string) error {
+	pods, err := wl.ListPods(ctx, ns, "")
+	if err != nil {
+		return classify(CodeWorkloadUnreachable, err)
+	}
+	nodes, err := wl.ListNodes(ctx)
+	if err != nil {
+		return classify(CodeWorkloadUnreachable, err)
+	}
+	machines, hosts := map[string]bool{}, map[string]bool{}
+	for i := range etcdThree {
+		at := slices.IndexFunc(pods, func(p map[string]any) bool { return str(p, "metadata", "name") == etcdPod(i) })
+		if at < 0 || str(pods[at], "spec", "nodeName") == "" {
+			return nil // an apply does not wait for a member that is away; the next one records it
+		}
+		name := str(pods[at], "spec", "nodeName")
+		machines[name] = true
+		for _, n := range nodes {
+			if str(n, "metadata", "name") == name {
+				hosts[str(n, "metadata", "labels", "topology.kubernetes.io/zone")] = true // the cluster chart's label
+			}
+		}
+	}
+	if e := x.etcdRecord(); e.Machines == len(machines) && e.Nodes == len(hosts) {
+		return nil
+	}
+	return x.recordEtcd(ctx, func(e *EtcdStatus) { e.Machines, e.Nodes = len(machines), len(hosts) })
 }
 
 // etcdFinishVote is the first thing of stage 9 while the record says that a run stopped between two voters and three.
@@ -1617,6 +1651,10 @@ func ReadEtcd(ctx context.Context, in *Installation, b *BOM, s RollSite) EtcdRea
 		if g.Name != groupKamaji {
 			continue
 		}
+		if n := g.floor(); n < etcdThree {
+			r.Warnings = append(r.Warnings, fmt.Sprintf("The group kamaji has %d of the three machines that three members need to survive the loss of one. A member stays on the Proxmox node it starts on, so machines you add "+
+				"after the growth do not help. For high availability add them first, with an apply of their own.", n))
+		}
 		if why := kamajiRoom(g, replicas, etcdThree); why != "" {
 			block("Three members of etcd do not fit the group kamaji: %s%s", why, or)
 		}
@@ -1702,17 +1740,18 @@ func histogramP99(text, name string) float64 {
 	return 0
 }
 
-// NeedEtcd completes p with what the site says about the members of etcd, for the apply without a target and for the
+// NeedEtcd completes p with what the site says about the members of etcd, for the apply without a target and for each
 // upgrade on offer: the row etcd.members when the run adds members, and why it would stop. read is called for a BOM that
 // manages them alone. The reasons against an upgrade that has begun stand in p.Blocking, like those against an apply.
 func (p *Plan) NeedEtcd(in *Installation, read func(b *BOM) EtcdRead) {
+	moves := slices.DeleteFunc([]*Upgrade{p.Upgrade, p.Replacement}, func(u *Upgrade) bool { return u == nil })
 	at := func(ref BOMRef, blocking *[]string, changes *[]PlanChange) bool {
 		b, ok := Lookup(ref.SHA256)
 		if !ok || etcdComponent(b.BOM) == nil {
 			return false
 		}
 		r := read(b.BOM)
-		if r.err != nil && p.Upgrade != nil && ref == p.Upgrade.To { // no reason to refuse here: stage 1 of an upgrade needs the answer
+		if r.err != nil && slices.ContainsFunc(moves, func(u *Upgrade) bool { return u.To == ref }) { // no reason to refuse here: stage 1 of an upgrade needs the answer
 			*changes = append(*changes, PlanChange{Cluster: ClusterName, Name: "etcd.members", Class: ClassChart, Stage: stageWorkloadPlatform,
 				Impact: "Whether the etcd of the tenant clusters grows, and whether there is room, could not be read (" + clip(r.err.Error()) + "). Read the plan again; the run reads it in its first stage."})
 		}
@@ -1730,7 +1769,10 @@ func (p *Plan) NeedEtcd(in *Installation, read func(b *BOM) EtcdRead) {
 		return len(r.Blocking) > 0
 	}
 	at(p.Target, &p.Blocking, &p.Changes)
-	if u := p.Upgrade; u != nil && u.To.SHA256 != p.Target.SHA256 {
+	for _, u := range moves {
+		if u.To.SHA256 == p.Target.SHA256 {
+			continue
+		}
 		if at(u.To, &u.Blocking, &u.Changes) {
 			u.Allowed, u.Confirm = false, ""
 		}

@@ -33,7 +33,7 @@
   the database's own chart is older than 0.6.2 and the location has fewer database machines than the instances asked for:
   the new ones would have stayed Pending.
 - **A Kubernetes cluster with high availability is refused at create** (`409`) where the platform is known to run its
-  shared etcd with fewer than three members: the API would still stop with one machine.
+  shared etcd with fewer than three members in service, or with all of them on one machine: the API would still stop with one machine.
 
 ### Fixed
 

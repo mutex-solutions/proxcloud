@@ -872,8 +872,9 @@ profile that can be a class, whatever chart new clusters get: a cluster without 
 `ENABLE_BLOCK_VOLUMES`, which looks at the provider and the chart the cluster runs on. It is always false where the
 Kubernetes provider runs shared workers: that action is refused there.
 It also carries `kubernetesHA: {"available": bool, "message": string}` (from v0.17.0): whether a cluster there may have
-three control plane replicas. `message` says why not; beside `available: true` it says that the portal cannot tell how
-many members the shared etcd has. Each database entry carries `databasePlacementNote` (from v0.17.0) where several
+three control plane replicas. `message` says why not: the shared etcd does not have three members in service, or
+all of them are on one machine. Beside `available: true` it says that the portal cannot tell how many members there are, or that they are on fewer than
+three physical nodes. Each database entry carries `databasePlacementNote` (from v0.17.0) where several
 instances of one database can share a physical node: one sentence for the customer. Elsewhere the key is absent.
 `databaseMaxNewReplicas` (from v0.17.0) is the most instances a *new* database can have there, when that is less than its
 engine offers. An existing one is not held to it: `SCALE_REPLICAS` looks at the database's own chart.
@@ -1635,7 +1636,8 @@ are several, `errors.details.problems`.
   From v0.17.0 `etcdMembers` (`3`, also when it is left out of a new installation, or `1`) is the number of members of the etcd that holds the
   state of the tenant clusters ([managed-services.md](managed-services.md#three-members-of-etcd)). A PUT that leaves it
   out keeps the stored value. `1` is a `409 fixed_fields` once the store has more. `status.etcd` is what runs built:
-  `{members, existing, critical, clusterId, memberIds[], snapshot {takenAt, revision, hash}, paused[], certsEnd}`. `critical`: a
+  `{members, machines, nodes, existing, critical, clusterId, memberIds[], snapshot {takenAt, revision, hash}, paused[], certsEnd}`. `members` is what a run asked for, written before
+  they are there; `machines` and `nodes` are on how many machines and Proxmox nodes three members ran when a run last ended the step, and are absent before that. `critical`: a
   run stands between two voting members and three. `paused` are the tenant control planes (`<namespace>/<name>`) that a
   stopped run left unchangeable until a Retry, and the one it was at, whose settings can be corrected. `certsEnd` is when etcd's certificates end.
   `status.tenantsBaselineAt` is when an upgrade noted the tenants that were down before it: one made later does not

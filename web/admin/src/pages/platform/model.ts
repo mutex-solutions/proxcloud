@@ -17,7 +17,7 @@ export type Spec = {
   // mode: "bridge" (also what a spec without one means) or "routed" (ProxCloud makes the vnet named bridge). vlan: bridge mode only.
   network: { mode?: string; bridge: string; vlan?: number; prefix: string; gateway: string; dns: string[]; mtu?: number }
   seed: { mode?: string; pool?: string; node: string; address: string; cores: number; memoryMiB: number; diskGiB: number; sshKeys?: string[]; apiSources: string[] }
-  clusters: { name?: string; roles?: string[]; endpoint: string; nodeRange: string; metallbRange: string; controlPlane: Machine; nodeGroups: NodeGroup[] }[]
+  clusters: { name?: string; roles?: string[]; endpoint: string; nodeRange: string; metallbRange: string; controlPlane: Machine; nodeGroups: NodeGroup[]; etcdMembers?: number }[]
   nodeImage?: { mode?: string; templates?: Record<string, number> }
   // Who gets the two providers; a spec without it means "none". Applied by a run when it differs from status.tenantsAttach.
   tenants?: { attach?: Attach }

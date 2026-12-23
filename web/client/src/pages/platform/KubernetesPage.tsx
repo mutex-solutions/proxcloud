@@ -1773,11 +1773,11 @@ function ClusterDetail({
           {singleReplica && haOffer ? (
             <p className="text-sm text-muted-foreground" data-testid="k8s-single-replica">
               The control plane has one replica: the cluster's API does not answer while the machine that runs it restarts. Your
-              nodes and workloads keep running.{haOffer.available ? " For a cluster you depend on we recommend high availability." : ""}{" "}
+              nodes and workloads keep running.{haOffer.available && !haOffer.message ? " For a cluster you depend on we recommend high availability." : ""}{" "}
               <Link to="/docs/guides/high-availability" className="underline underline-offset-4">What stops when</Link>
             </p>
           ) : null}
-          {singleReplica && haOffer?.available === false ? (
+          {singleReplica && haOffer?.message ? (
             <p className="text-xs text-muted-foreground" data-testid="k8s-ha-message">{haOffer.message}</p>
           ) : null}
 

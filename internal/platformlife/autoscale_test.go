@@ -510,7 +510,7 @@ func TestAutoscalePlanKamaji(t *testing.T) {
 		want                     string
 	}{
 		{14, 0, 3, 2, ""},
-		{15, 0, 3, 2, "16 control planes need 10 GiB and the group holds 9.4 GiB at its maximum. Raise the maximum or use larger machines."},
+		{15, 0, 3, 2, "16 control planes need 10 GiB and the group holds 9.4 GiB at its maximum. Raise the maximum. Larger machines also help, but an apply replaces the ones that run, and while the only one is replaced every tenant API server is away, for minutes."},
 		{15, 0, 4, 2, ""},
 		{0, 0, 3, 2, ""},
 		{0, 4, 3, 2, ""}, // four of three replicas: 12 pods, 3 more while one of them is replaced
@@ -537,7 +537,7 @@ func TestAutoscalePlanKamaji(t *testing.T) {
 		}
 	}
 	// 32 GiB with 2 cores: the cores are what is short (14 of 135 thousandths each).
-	if got := kamajiRoom(NodeGroup{Cores: 2, MemoryMiB: 32768, Count: 1}, slices.Repeat([]int{1}, 14), 1); !strings.HasPrefix(got, "15 control planes need 2.0 CPU cores and the group holds 1.9 at its maximum.") {
+	if got := kamajiRoom(NodeGroup{Cores: 2, MemoryMiB: 32768, Count: 1}, slices.Repeat([]int{1}, 14), 1); !strings.HasPrefix(got, "15 control planes need 2.0 CPU cores and the group holds 1.9. Add machines to the group. ") {
 		t.Errorf("many small cores: %q", got)
 	}
 	// What one asks for is the constant the plan counts with.

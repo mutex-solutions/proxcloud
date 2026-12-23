@@ -21,8 +21,9 @@
 - The run stops when etcd's ids are not the record's, or a member is missing that the record, the DataStore or the live Application
   names. The annotation `proxcloud.io/etcd-identity` on the StatefulSet accepts
   others by name.
-- The portal reads `status.etcd.members` for a create with several control planes and for `SET_HA`. A run records it on
-  every site, also one that keeps one member and a new platform.
+- The portal reads `status.etcd` (`members`, `machines`, `nodes`) for a create with several control planes and for `SET_HA`. A run records
+  `members` on every site before it changes the store, and `machines` and `nodes` at the end of the step, when three members are in service and
+  the policy against several control planes is gone.
 - The installer (`services-platform.sh`, stage 50) gives a new services cluster three members and leaves a store with one member at its
   chart and image. The growth is code of the platform run alone.
 - New setting `spec.clusters[].etcdMembers`, new record `status.etcd`, new plan row `etcd.members`, new code `etcd_stopped`.

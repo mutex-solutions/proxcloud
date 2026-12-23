@@ -249,7 +249,7 @@ A restart of a Proxmox node stops the platform machines on it, and what ran on t
 
 A service goes on through a restart of one machine only when it has several replicas and the platform has several machines for them.
 
-1. Give the platform three `kamaji` and three `dbaas` machines, each on a Proxmox node of its own, and two or more `system` machines. Three control plane machines cover the loss of one of them, not of their Proxmox node, because all three are on the same one. Do this in an apply of its own, before or after an upgrade.
+1. Give the platform three `kamaji` and three `dbaas` machines, each on a Proxmox node of its own, and two or more `system` machines. Three control plane machines cover the loss of one of them, not of their Proxmox node, because all three are on the same one. Do this in an apply of its own, **before** the upgrade that grows etcd to three members and before a service gets more replicas: what runs already does not move to a machine that is added later. While all members of etcd are on one machine, clusters are not offered high availability. The operator guide (docs/managed-services.md, "How to become highly available") says what to do on a platform that grew first.
 2. Ask the owners of the services that step 4 lists to press **Turn on high availability** on the cluster's page, or **Scale replicas** on the database's page. Both pages recommend it. A cluster does not go back to one replica.
 
 Each object store is one pod, and a sandbox runs on one machine: neither has several replicas.

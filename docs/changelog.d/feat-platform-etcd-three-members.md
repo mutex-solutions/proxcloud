@@ -4,8 +4,11 @@
   the `kamaji` group, and memory in that group for its control planes, the largest one twice, and 768 MiB. The plan shows the
   row `etcd.members` and refuses the upgrade while there is no room.
 - **The Homelab preset has room for two tenant clusters with one control plane.** Its one `kamaji` machine of 4 GiB is too small for
-  the growth with three of them, or with one that has three control planes. Give the group more or larger machines with an apply
-  before the upgrade.
+  the growth with three of them, or with one that has three control planes. Add a machine to the group with an apply
+  before the upgrade. Larger machines help too, but the apply replaces the one that runs, and every customer API is away meanwhile: 104 seconds
+  and 6 minutes 54 seconds where it was measured.
+- **For high availability add `kamaji` machines before this upgrade.** The new members stay on the Proxmox node they start on, and a machine that
+  is added later gets none ([details](docs/managed-services.md#how-to-become-highly-available)). The plan says so in the row `etcd.members`.
 - **A site without the room can keep one member** (`spec.clusters[0].etcdMembers: 1`,
   [how](docs/managed-services.md#three-members-of-etcd)), as long as no tenant cluster has several control planes. New clusters with three control planes
   are refused there from the moment the run is about to restart etcd.
@@ -24,7 +27,7 @@
   those with three control planes too. An upgrade now grows the store from one member to three and then replaces the
   members one at a time. New platforms start with three. The run saves and checks a snapshot first
   ([details](docs/managed-services.md#three-members-of-etcd)).
-- `status.etcd` of an installation: the members, their ids, the snapshot, the end of the certificates and the tenant clusters a
+- `status.etcd` of an installation: the members, their ids, on how many machines and Proxmox nodes they run, the snapshot, the end of the certificates and the tenant clusters a
   run has paused.
 - A warning in the plan when the disk of etcd is slow.
 

@@ -306,7 +306,11 @@ type ComponentStatus struct {
 // EtcdStatus is how far runs have grown the tenants' etcd (component kamaji-etcd). The ids are etcd's own, in hex: they do
 // not fit a JSON number.
 type EtcdStatus struct {
-	Members   int           `json:"members,omitempty"`   // the largest member count a run asked for, written before it is applied
+	Members int `json:"members,omitempty"` // the largest member count a run asked for, written before it is applied
+	// Machines and Nodes are how many machines and Proxmox nodes the three members ran on when a run last ended the step: all
+	// vote, every tenant API server knows them, and clusters with several control planes may be made. 0: not ended yet.
+	Machines  int           `json:"machines,omitempty"`
+	Nodes     int           `json:"nodes,omitempty"`
 	Existing  bool          `json:"existing,omitempty"`  // members join a cluster that exists; never false again
 	Critical  bool          `json:"critical,omitempty"`  // a run stands between two members that vote and three
 	ClusterID string        `json:"clusterId,omitempty"` // what every member must report

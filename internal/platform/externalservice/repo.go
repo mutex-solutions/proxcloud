@@ -10,7 +10,7 @@ import (
 // documents; the Service layer decrypts.
 type Repo struct {
 	col *pgdoc.Store
-	// installations is platformlife.InstallationCollection, read only (PlatformEtcdMembers). That package imports this one.
+	// installations is platformlife.InstallationCollection, read only (PlatformEtcd). That package imports this one.
 	installations *pgdoc.Store
 }
 
@@ -28,18 +28,24 @@ func (r *Repo) FindByID(ctx context.Context, id string) (*ExternalService, error
 	return &es, nil
 }
 
-// PlatformEtcdMembers is status.etcd.members of a managed-services installation: how many members the etcd its
-// Kubernetes clusters share has. 0 when the installation is gone or its runs have not recorded it.
-func (r *Repo) PlatformEtcdMembers(ctx context.Context, installationID string) (int, error) {
+// SharedEtcd is the part of platformlife.EtcdStatus the portal goes by. Members is what a run asked for, written before
+// they are there; Machines and Nodes are 0 until three members are in service.
+type SharedEtcd struct {
+	Members  int `json:"members"`
+	Machines int `json:"machines"`
+	Nodes    int `json:"nodes"`
+}
+
+// PlatformEtcd is status.etcd of a managed-services installation: the etcd its Kubernetes clusters share. Zero when the
+// installation is gone or its runs have not recorded it.
+func (r *Repo) PlatformEtcd(ctx context.Context, installationID string) (SharedEtcd, error) {
 	var in struct {
 		Status struct {
-			Etcd struct {
-				Members int `json:"members"`
-			} `json:"etcd"`
+			Etcd SharedEtcd `json:"etcd"`
 		} `json:"status"`
 	}
 	_, err := r.installations.Get(ctx, installationID, &in)
-	return in.Status.Etcd.Members, err
+	return in.Status.Etcd, err
 }
 
 // FindAll returns every external service.

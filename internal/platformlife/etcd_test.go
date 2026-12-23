@@ -66,7 +66,8 @@ func (w *etcdWorld) grown(t *testing.T, end string) {
 		t.Fatalf("end %s: %+v\n%v\npartitions %v", end, p.stage(stageWorkloadPlatform), w.asked, w.parts)
 	}
 	e := p.record()
-	if all, up := w.voters(); all != 3 || up != 3 || e.Members != 3 || !e.Existing || e.Critical || len(e.MemberIDs) != 3 || e.ClusterID != hexID(w.cluster) || len(e.Paused) != 0 || e.CertsEnd == nil {
+	if all, up := w.voters(); all != 3 || up != 3 || e.Members != 3 || !e.Existing || e.Critical || len(e.MemberIDs) != 3 || e.ClusterID != hexID(w.cluster) || len(e.Paused) != 0 || e.CertsEnd == nil ||
+		e.Machines == 0 {
 		t.Errorf("%d voters, %d run, record %+v", all, up, e)
 	}
 	if len(w.broken) != 0 {
@@ -250,6 +251,9 @@ func TestEtcdWaitsForTheThirdPodBeforeTheSecondVotes(t *testing.T) {
 	end := p.overdue(stageWorkloadPlatform)
 	if all, _ := w.voters(); end != "fail:"+CodeEtcdStopped || all != 1 || !w.member(1).IsLearner || p.record().Critical {
 		t.Fatalf("%s: %d voters, %+v", end, all, p.record())
+	}
+	if e := p.record(); e.Members != 3 || e.Machines != 0 || e.Nodes != 0 {
+		t.Errorf("three members are asked for and one votes, which the portal must not take for three: %+v", e)
 	}
 	w.starts[2] = true
 	delete(p.wl.objs, etcdPods+etcdPod(2))
@@ -648,7 +652,15 @@ func TestEtcdOneMemberSite(t *testing.T) {
 		t.Error("the rule does not stay")
 	}
 	p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Spec.Clusters[0].EtcdMembers = 3 })
+	tick, early := p.wl.tick, false
+	p.wl.tick = func() {
+		early = early || (w.get(rule) != nil && p.record().Machines != 0)
+		tick()
+	}
 	w.grown(t, p.until(40))
+	if early {
+		t.Error("the record offers several control planes while the rule against them stands")
+	}
 	if p.wl.obj(rule) != nil || p.wl.obj("/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies/"+planesPolicy) != nil {
 		t.Error("with three members the rule stays")
 	}
@@ -681,7 +693,7 @@ func TestEtcdChecksComeFirst(t *testing.T) {
 		want string // "" = the run may start
 		warn string
 	}{
-		"room":      {func(*platform, *etcdWorld) {}, "", ""},
+		"room":      {func(*platform, *etcdWorld) {}, "", "The group kamaji has 1 of the three machines that three members need to survive the loss of one."},
 		"slow disk": {func(_ *platform, w *etcdWorld) { w.wal = slow }, "", "one write in a hundred takes 24 ms or more to sync, and etcd wants under 10 ms"},
 		"no disk": {func(p *platform, _ *etcdWorld) { p.pve.avail = 20 << 30 },
 			"Store local-lvm on node pve2 has 20 GiB free, and two more members of etcd and a snapshot of it need 32 GiB: make room for 12 GiB. Or keep one member (etcdMembers: 1)", ""},
@@ -690,7 +702,7 @@ func TestEtcdChecksComeFirst(t *testing.T) {
 		"no memory": {func(p *platform, w *etcdWorld) {
 			p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.group(groupKamaji).MemoryMiB = 4096 })
 			w.tenant("pc-a", "a-kamaji-cp", 3, 3)
-		}, "Three members of etcd do not fit the group kamaji: 6 control planes and 3 etcd members need 5 GiB and the group holds 3.1 GiB", ""},
+		}, "Three members of etcd do not fit the group kamaji: 6 control planes and 3 etcd members need 5 GiB and the group holds 3.1 GiB. Add machines to the group. Larger machines also help, but an apply replaces the ones that run, and while the only one is replaced every tenant API server is away, for minutes. 1 tenant clusters have several control planes", ""},
 		"one member, and nothing against it": {func(p *platform, w *etcdWorld) { one(p); w.tenant("pc-a", "a-kamaji-cp", 1, 1); p.pve.avail = 0 }, "", ""},
 		"one member, and a cluster of three": {func(p *platform, w *etcdWorld) { one(p); w.tenant("pc-a", "a-kamaji-cp", 3, 3) },
 			"etcdMembers is 1, and 1 tenant clusters have several control planes, which a restart of the one etcd member stops all together: pc-a/a-kamaji-cp. Set etcdMembers to 3 and make room for 32 GiB", ""},
@@ -745,6 +757,55 @@ func TestEtcdChecksComeFirst(t *testing.T) {
 				t.Errorf("%s: %s: %s\nplan %q", name, end, s.Message, plan.Upgrade.Blocking)
 			}
 		}
+	}
+}
+
+// The move that takes the place of an unfinished upgrade meets the same checks of etcd as any other.
+func TestEtcdHoldsAReplacementToo(t *testing.T) {
+	p, _ := oneMember(t)
+	p.pve.avail = 20 << 30
+	_, in, sec := p.state.snapshot()
+	from, okF := Lookup(previousSHA256["0.16.0"])
+	unfinished, okU := Lookup(previousSHA256["0.16.1"])
+	if !okF || !okU {
+		t.Fatal("this build does not embed 0.16.0 and 0.16.1")
+	}
+	installed, target := refOf(from), refOf(unfinished)
+	in.Status.BOM, in.Status.TargetBOM = &installed, &target
+	seed, wl := RollClients(t.Context(), in, sec)
+	es, _ := p.r.Provider(t.Context(), "")
+	site := RollSite{CAPI: must(TokenClient(es, sec.CAPI)), Seed: seed, Workload: wl}
+	plan := must(PlanFor(in, ""))
+	if plan.Replacement == nil || !plan.Replacement.Allowed {
+		t.Fatalf("no replacement to hold: %+v", plan.Replacement)
+	}
+	plan.NeedEtcd(in, func(b *BOM) EtcdRead { return ReadEtcd(t.Context(), in, b, site) })
+	if u := plan.Replacement; u.Allowed || u.Confirm != "" || !strings.Contains(strings.Join(u.Blocking, " "), "make room for 12 GiB") ||
+		!slices.ContainsFunc(u.Changes, func(c PlanChange) bool { return c.Name == "etcd.members" }) {
+		t.Errorf("the replacement: allowed %v, %q", u.Allowed, u.Blocking)
+	}
+	if len(plan.Blocking) != 0 || !plan.Upgrade.Allowed {
+		t.Errorf("the unfinished upgrade grows nothing and may go on: %q, %+v", plan.Blocking, plan.Upgrade)
+	}
+}
+
+// The record says where the members run, as each run finds them: three on one machine are no high availability.
+func TestEtcdRecordsWhereItsMembersRun(t *testing.T) {
+	p, _ := three(t)
+	if e := p.record(); e.Machines != 1 || e.Nodes != 1 {
+		t.Errorf("all on one machine: %+v", e)
+	}
+	for i, name := range []string{"pc-platform-system-pve1", "pc-platform-kamaji-pve2", "pc-platform-dbaas-pve3"} {
+		zone := []string{"pve1", "pve2", "pve2"}[i]
+		dig(p.wl.obj("/api/v1/nodes/"+name), "metadata", "labels").(map[string]any)["topology.kubernetes.io/zone"] = zone
+		p.wl.objs[etcdPods+etcdPod(i)]["spec"].(map[string]any)["nodeName"] = name
+	}
+	p.apply(t)
+	if end := p.until(5); end != "complete" {
+		t.Fatalf("%s: %+v", end, p.stage(stageWorkloadPlatform))
+	}
+	if e := p.record(); e.Machines != 3 || e.Nodes != 2 {
+		t.Errorf("three machines on two Proxmox nodes: %+v", e)
 	}
 }
 

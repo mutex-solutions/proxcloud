@@ -626,13 +626,14 @@ recommends the change while the cluster has one replica.
 - **Up only.** `ha` must be `true` (`400` otherwise), and a cluster that has three replicas answers `409`. There is no
   way back to one.
 - **It needs three members of the etcd that the clusters share.** On an etcd of one member, three API servers
-  still stop with that member. The portal reads the number where a platform run recorded it (`status.etcd.members` of
-  the managed-services installation that registered the Kubernetes provider):
+  still stop with that member, and with three members on one machine they stop with that machine. The portal reads what a platform run recorded
+  (`status.etcd` of the managed-services installation that registered the Kubernetes provider):
 
-  | Members | `SET_HA`, and create with `ha: true` | `kubernetesHA` in the project's service list |
+  | Members of etcd | `SET_HA`, and create with `ha: true` | `kubernetesHA` in the project's service list |
   |---|---|---|
-  | 3 or more | taken | `{"available": true}` |
-  | 1 or 2 | `409`, "High availability is not offered at this location yet: …" | `{"available": false, "message": …}` |
+  | 3 in service, on 3 physical nodes | taken | `{"available": true}` |
+  | 3 in service, on several machines of fewer nodes | taken; `SET_HA` answers a `warning` beside `result` | `{"available": true, "message": …}` |
+  | 3 on one machine, fewer than 3, or a run that has not ended the growth | `409`, "High availability is not offered at this location yet: …" | `{"available": false, "message": …}` |
   | not known | taken; `SET_HA` answers a `warning` beside `result` | `{"available": true, "message": …}` |
 
   "Not known" is a provider that no installation registered (a services cluster the installer built), or one whose platform

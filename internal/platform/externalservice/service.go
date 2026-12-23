@@ -51,10 +51,10 @@ func (s *Service) Get(ctx context.Context, id string) (*ExternalService, error) 
 	return s.decrypt(es), nil
 }
 
-// SharedEtcdMembers is how many members the etcd has that the Kubernetes clusters of provider es share, 0 = not known: a
+// SharedEtcd is what runs recorded of the etcd that the Kubernetes clusters of provider es share. Zero = not known: a
 // provider no managed-services installation registered, or one whose runs have not recorded it.
-func (s *Service) SharedEtcdMembers(ctx context.Context, es *ExternalService) (int, error) {
-	return s.repo.PlatformEtcdMembers(ctx, str(es.Config["platformInstallationId"]))
+func (s *Service) SharedEtcd(ctx context.Context, es *ExternalService) (SharedEtcd, error) {
+	return s.repo.PlatformEtcd(ctx, str(es.Config["platformInstallationId"]))
 }
 
 // SetTemplateImage is Repo.SetTemplateImage (image adoption of a sandbox provider's built-in template).

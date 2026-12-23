@@ -1348,7 +1348,7 @@ changed, in these cases:
 |---|---|
 | A node runs more machines of the group than its share of the new maximum. Cluster API would cut them at once, whatever runs there. Other `nodes`, or the same in another order, give each node another share too, at the same maximum | Lower the minimum first, wait until the autoscaler has removed what is not needed, then lower the maximum. With other nodes a larger maximum does it as well |
 | `kamaji`: a customer cluster is on a chart older than 0.2.0, whose control plane cannot state the memory it needs | Apply the platform update on that cluster first |
-| `kamaji`: the control planes do not fit the group at its maximum. Counted are the pods of all of them and, once more, those of the largest (the message names the sum), machine by machine at nine tenths of its memory, 640 MiB and 135 thousandths of a core each, and 256 MiB for each of three etcd members. Checked when the group is turned on, when its maximum changes and when its machines get smaller | Raise the maximum, or use larger machines |
+| `kamaji`: the control planes do not fit the group at its maximum. Counted are the pods of all of them and, once more, those of the largest (the message names the sum), machine by machine at nine tenths of its memory, 640 MiB and 135 thousandths of a core each, and 256 MiB for each of three etcd members. Checked when the group is turned on, when its maximum changes and when its machines get smaller | Raise the maximum, or add machines to a group of a fixed size. Larger machines also help, but the apply replaces those that run: with one machine every customer API is away meanwhile |
 | A node has no room for its share of a new maximum (`capacity`, above) | A lower maximum, smaller machines, or free memory on the node |
 | The seed or the platform cluster did not answer, so what runs is not known. Only where a group is turned on or gets other bounds or nodes: every other apply, also one that repairs the platform cluster while the `kamaji` group still waits for its control planes, and a Retry in the middle of a replacement of the machines, asks for nothing here | Read the plan again |
 
@@ -3718,7 +3718,7 @@ and under it the customers' clusters and databases that have one replica, by nam
 | Service | One replica | Several replicas | Measured |
 |---|---|---|---|
 | Kubernetes API, three members of etcd | No interruption expected. An open connection is closed once | The same | Requests on new connections that failed: 0 of 6,040 with one API server, 0 of 33,186 with three (test cluster of one machine, [table](#three-members-of-etcd)) |
-| Kubernetes API, a site that keeps one member of etcd | About 10 to 16 seconds, for some clusters minutes | Such a site can have none | – |
+| Kubernetes API, a site that keeps one member of etcd | About 10 to 16 seconds, for some clusters minutes | Such a site can have none | 9.2 seconds when etcd started again at once, 16.2 when it was away for 5 seconds, 42 when it was away for 20 (test cluster, once each) |
 | PostgreSQL and FerretDB, with and without backups | No interruption: no database restarts | The same | No write failed, with one instance and with three, with backups on (test cluster, [details](#a-database-operator-move)) |
 | Nodes, workloads and load balancers of customer clusters; servers | Not touched | – | – |
 | `kubectl logs`, `exec` and webhooks of a cluster with one node | Some seconds, while its konnectivity agent is replaced | – | – |
@@ -3747,31 +3747,53 @@ With several replicas on several machines it was not measured.
 
 1. Back up the seed VM and the portal database, and check that the databases have recent backups
    ([Before you start](#before-you-start)).
-2. Upgrade the portal when no server, image or load balancer is being made. Then go on with the platform soon: until it is
+2. When customers are to get high availability and the group `kamaji` has fewer than three machines, add them now, with an apply of its own
+   ([why before](#how-to-become-highly-available)).
+3. Upgrade the portal when no server, image or load balancer is being made. Then go on with the platform soon: until it is
    upgraded a PostgreSQL or FerretDB database with clients connected is away for over three minutes when it restarts.
-3. Open step 4. Read **What customers notice** and make room where the plan asks for it (`etcd.members`). Tell the customers of each
+4. Open step 4. Read **What customers notice** and make room where the plan asks for it (`etcd.members`). Tell the customers of each
    line that says so.
-4. Start the upgrade. Make no networks and no clusters meanwhile.
-5. When the run stops, press **Retry** soon: clusters that wait for their turn serve, but cannot be changed or deleted.
-6. Afterwards tell the owners of services with one replica that they can have several (below).
+5. Start the upgrade. Make no networks and no clusters meanwhile.
+6. When the run stops, press **Retry** soon: clusters that wait for their turn serve, but cannot be changed or deleted.
+7. Afterwards tell the owners of services with one replica that they can have several (below).
 
 #### How to become highly available
 
 A service survives a restart of one machine only when both parts hold: it has several replicas, and the platform has several
-machines for them.
+machines for them. **The machines come first**, before the upgrade that grows etcd and before a service gets more replicas: what
+runs already does not move to a machine that is added later.
 
 - **A customer's cluster:** its owner presses **Turn on high availability** (`SET_HA`), and there is no way back
   ([managed-k8s.md](managed-k8s.md#high-availability-of-the-control-plane)). It needs three members of etcd, which this
-  upgrade makes.
+  upgrade makes, on more than one machine: while all three are on one the portal does not offer it.
 - **A customer's database:** its owner chooses three instances under **Scale replicas** (`SCALE_REPLICAS`,
   [managed-dbaas.md](managed-dbaas.md#several-instances-on-a-small-site)).
-- **The platform**, with an apply of its own, not together with an upgrade:
+- **The platform**, with an apply of its own before the upgrade, not together with it:
   - three `kamaji` machines and three `dbaas` machines, each on a Proxmox node of its own. With two `kamaji` machines one of them holds
     two of the three etcd members, and without it every customer API stops;
   - two or more `system` machines;
   - three control plane machines. They are all on one Proxmox node
     ([why](#presets-and-the-control-plane-count)), so they cover the loss of a machine and not of that node.
 - **Not available with several replicas:** each object store is one pod, and a sandbox runs on one machine.
+
+**When etcd grew before the machines came**, its members stay together: each volume is on the Proxmox node its member started on. The same
+holds for the instances of a database, and the API servers of a cluster stay until something replaces them. Look where they are:
+
+```bash
+kubectl -n kamaji-system get pods -o wide -l app.kubernetes.io/name=kamaji-etcd   # the members
+kubectl get pods -A -o wide -l kamaji.clastix.io/name                             # the API servers
+```
+
+What can be done, read from the code and not tried:
+
+- **etcd, new machines on the same Proxmox node:** when all three members run, delete the pod of one member
+  (`kubectl -n kamaji-system delete pod kamaji-etcd-2`). It starts on a machine without a member where there is room. Take the next one only
+  when all three run again. Then press **Apply this release**: the run records where the members are, and the portal offers high availability.
+- **etcd, new machines on another Proxmox node:** this release has no way to move a member there when the boot store is local to each node.
+  High availability of clusters is not offered while all members are on one machine.
+- **A cluster with three API servers:** delete its API server pods one at a time, the next one when all three are Ready. Connections to that one are cut.
+- **A PostgreSQL or FerretDB database with several instances:** its owner scales it to one instance and back to three. The new ones go to other
+  machines where possible. Until they are ready it has one instance.
 
 What a restart or a loss of a machine stops is in [When a machine or a Proxmox node stops](#when-a-machine-or-a-proxmox-node-stops).
 
@@ -4530,7 +4552,9 @@ moves, when one of these is missing:
   needs 16 GiB for the two more members; its Check does not count them.
 - **Memory in the group `kamaji`** for all control planes, one of them twice (the largest), and 256 MiB for each member. One
   machine of 4 GiB, as in the Homelab preset, has room for two tenant clusters with one control plane, and for none with
-  three. Give the group more or larger machines with an apply before the upgrade.
+  three. Add a machine to the group with an apply before the upgrade: no machine is replaced for it. Larger machines help too, but an apply **replaces the
+  ones that run**. When the group has one, every customer API is away for that: 104 seconds and 6 minutes 54 seconds where it was measured
+  ([table](#what-stops-and-for-how-long)). Tell the customers before.
 - **Both Secrets** `kamaji-etcd-certs` and `kamaji-etcd-root-client-certs`, signed by the same CA. With one missing the
   chart would make a new one that the store does not accept.
 - **No volume of an earlier growth** (`data-kamaji-etcd-1`, `-2`) beside a store with one member.
@@ -4698,7 +4722,7 @@ curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/j
 - From then on nobody can create a cluster with three control planes there. Right before the restart the run applies the
   admission policy `proxcloud-single-control-planes`, which refuses such a control plane on the platform cluster. The portal
   refuses it (`409`) as soon as the run has written `status.etcd.members`, at the start of the same step. A
-  cluster asked for before that waits without a control plane: delete it. Both end when the store has three members.
+  cluster asked for before that waits without a control plane: delete it. Both end when a run has ended the growth to three members.
 - `1` is refused once the store has more than one member. `3` or no value is three; a save that leaves the field out keeps what is
   stored.
 
@@ -4706,7 +4730,9 @@ curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/j
 a new cluster three ([install.md](install.md#stages)).
 
 **What it does not cover.** All members can be on one `kamaji` machine, or on one Proxmox node: the loss of a machine with two
-of them stops the tenant APIs until it is back. An older portal does not know the three members: the policy stops its apply at
+of them stops the tenant APIs until it is back. At the end of the step each run records on how many machines and Proxmox nodes they are
+(`status.etcd.machines`, `nodes`), and the portal goes by it: no high availability with one machine, a note below three Proxmox nodes. A
+machine that is added later gets no member by itself ([what to do](#how-to-become-highly-available)). An older portal does not know the three members: the policy stops its apply at
 `kamaji-etcd`, but that is after it has put older charts back, CloudNativePG's among them, and every tenant database restarts
 for that. Do not start one.
 

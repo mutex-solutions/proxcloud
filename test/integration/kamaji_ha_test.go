@@ -51,7 +51,7 @@ func TestKubernetesHighAvailability(t *testing.T) {
 		_, body := r.call(http.MethodGet, "/project/p1/service", "")
 		return body
 	}
-	const unknown, refused = "The portal does not know how many members", "High availability is not offered at this location yet"
+	const unknown, refused, nodes = "The portal does not know how many members", "High availability is not offered at this location yet", "The members of the store"
 
 	row, id := cluster("one")
 	if code, body := setHA(row, `{"ha":false}`); code != http.StatusBadRequest || !strings.Contains(body, "cannot be turned off") {
@@ -64,19 +64,25 @@ func TestKubernetesHighAvailability(t *testing.T) {
 	// The provider belongs to an installation whose etcd is known.
 	set("externalService", "k8s", pgdoc.M{"config.platformInstallationId": "pi-1"})
 	mustInsert(t, r.db, "platformInstallation", pgdoc.M{"_id": "pi-1", "serviceId": "pve", "status": pgdoc.M{"phase": "ready"}})
-	for _, members := range []int{1, 2} { // two: a member is being added
-		set("platformInstallation", "pi-1", pgdoc.M{"status.etcd": pgdoc.M{"members": members}})
+	for _, members := range []pgdoc.M{{"members": 1}, {"members": 2}, // a member is being added
+		{"members": 3}, // a run asked for the third one and has not ended the step
+		{"members": 3, "machines": 1, "nodes": 1}} { // all three stop with one machine
+		set("platformInstallation", "pi-1", pgdoc.M{"status.etcd": members})
 		if code, body := setHA(row, `{"ha":true}`); code != http.StatusConflict || !strings.Contains(body, refused) || replicas(id) != float64(1) {
-			t.Errorf("%d members: %d %s, replicas %v", members, code, body, replicas(id))
+			t.Errorf("%v: %d %s, replicas %v", members, code, body, replicas(id))
 		}
 		if code, body := createHA(); code != http.StatusConflict || !strings.Contains(body, refused) {
-			t.Errorf("create on %d members: %d %s", members, code, body)
+			t.Errorf("create on %v: %d %s", members, code, body)
 		}
 		if body := services(); !strings.Contains(body, `"kubernetesHA":{"available":false,"message":"`+refused) {
-			t.Errorf("services on %d members: %s", members, body)
+			t.Errorf("services on %v: %s", members, body)
 		}
 	}
-	set("platformInstallation", "pi-1", pgdoc.M{"status.etcd": pgdoc.M{"members": 3}})
+	set("platformInstallation", "pi-1", pgdoc.M{"status.etcd": pgdoc.M{"members": 3, "machines": 3, "nodes": 2}})
+	if body := services(); !strings.Contains(body, `"kubernetesHA":{"available":true,"message":"`+nodes) {
+		t.Errorf("services on two physical nodes: %s", body)
+	}
+	set("platformInstallation", "pi-1", pgdoc.M{"status.etcd": pgdoc.M{"members": 3, "machines": 3, "nodes": 3}})
 	if body := services(); !strings.Contains(body, `"kubernetesHA":{"available":true}`) {
 		t.Errorf("services on three members: %s", body)
 	}

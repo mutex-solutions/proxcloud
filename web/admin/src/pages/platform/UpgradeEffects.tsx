@@ -7,8 +7,13 @@ import type { Installation, Upgrade } from "./model"
 
 type Row = {
   id: string; serviceId?: string; project?: { name?: string }
-  data?: { cluster?: { name?: string; cp_replicas?: number }; database?: { name?: string; replicas?: number } }
+  data?: { cluster?: { name?: string; cp_replicas?: number; cp_replicas_live?: number }; database?: { name?: string; replicas?: number } }
 }
+
+// The control plane replicas that run; a row from before the live count has only those asked for.
+const planes = (r: Row) => Number(r.data?.cluster?.cp_replicas_live ?? r.data?.cluster?.cp_replicas)
+// High availability was turned on and is not there yet: until it is, a restart of one machine stops the API.
+const pending = (r: Row) => planes(r) < 2 && Number(r.data?.cluster?.cp_replicas) > 1
 
 function Single({ label, rows }: { label: string; rows: Row[] }) {
   if (!rows.length) return null
@@ -20,6 +25,7 @@ function Single({ label, rows }: { label: string; rows: Row[] }) {
           <li key={r.id}>
             <Link to={`/clients/cloud-resources/${r.id}`} className={LINK}>{r.data?.cluster?.name || r.data?.database?.name || r.id}</Link>
             {r.project?.name ? ` in project ${r.project.name}` : ""}
+            {pending(r) ? `: high availability is turned on and not there yet, ${planes(r)} of ${r.data?.cluster?.cp_replicas} replicas run` : ""}
           </li>
         ))}
       </ul>
@@ -31,13 +37,15 @@ export function UpgradeEffects({ installation, upgrade }: { installation: Instal
   const providers = installation.status.providers
   const k8s = useAdminList<Row>("/admin/cloud-resource?type=KUBERNETES_CLUSTER", !!providers?.kubernetes)
   const dbs = useAdminList<Row>("/admin/cloud-resource?type=DATABASE_CLUSTER", !!providers?.database)
-  const clusters = (k8s.data?.data ?? []).filter((r) => r.serviceId === providers?.kubernetes && Number(r.data?.cluster?.cp_replicas) === 1)
+  const clusters = (k8s.data?.data ?? []).filter((r) => r.serviceId === providers?.kubernetes && planes(r) < 2)
   const databases = (dbs.data?.data ?? []).filter((r) => r.serviceId === providers?.database && r.data?.database && Number(r.data.database.replicas ?? 1) === 1)
   const error = k8s.error ?? dbs.error
   const c = installation.spec.clusters[0]
   const nodes = [...new Set([c.controlPlane.node, ...c.nodeGroups.flatMap((g) => g.nodes)])]
   const alone = c.nodeGroups.filter((g) => ["kamaji", "dbaas"].includes(g.name) && ((g.autoscale?.enabled && g.autoscale.min) || g.count) === 1).map((g) => g.name)
   const effects = upgrade.effects ?? []
+  // The portal offers clusters several replicas only on three members of etcd that are not all on one machine.
+  const noHA = c.etcdMembers === 1 ? "this platform keeps one member of etcd" : alone.includes("kamaji") ? "the group kamaji has one machine" : ""
   return (
     <div className="grid gap-2">
       {effects.length ? (
@@ -66,7 +74,8 @@ export function UpgradeEffects({ installation, upgrade }: { installation: Instal
                   {upgrade.parts?.length
                     ? "each of these is away while the machine it runs on is replaced."
                     : "this upgrade does not stop these unless the table says so. A restart of the machine they run on does."}{" "}
-                  Their owners can change that on the service's own page, with “Turn on high availability” or “Scale replicas”.
+                  After the upgrade their owners can change that on the service's own page, with {noHA ? "" : "“Turn on high availability” or "}“Scale replicas”.
+                  {clusters.length && noHA ? ` Clusters cannot have several here: ${noHA}.` : ""}
                 </p>
                 <Single label={clusters.length === 1 ? "Kubernetes cluster with one control plane replica" : "Kubernetes clusters with one control plane replica"} rows={clusters} />
                 <Single label={databases.length === 1 ? "database with one instance" : "databases with one instance"} rows={databases} />

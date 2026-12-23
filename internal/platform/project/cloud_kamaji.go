@@ -57,9 +57,11 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 		h.fail(w, httpx.BadRequest(err.Error()))
 		return
 	}
-	if spec.HA && h.kamajiHA(r.Context(), es)["available"] != true {
-		h.fail(w, errHANotOffered)
-		return
+	if spec.HA {
+		if err := haRefusal(h.kamajiHA(r.Context(), es)); err != nil {
+			h.fail(w, err)
+			return
+		}
 	}
 	if err := kamajiCreateAllowed(ks, &spec); err != nil {
 		h.fail(w, err)
