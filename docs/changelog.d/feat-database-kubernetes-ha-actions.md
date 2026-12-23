@@ -36,7 +36,7 @@
   instances. Planned restarts then switch over to a replica, where the primary restarted in place before. The chart alone restarts
   neither engine. A database with backups on a store that the operator configured keeps its chart.
 - **The row of a PostgreSQL or FerretDB database carries `replicas_ready`**, the instances that are ready, beside `replicas`, the
-  ones asked for.
+  ones asked for. The database's page shows "1 of 3 ready" until all are.
 - **A Kubernetes cluster with high availability is refused at create** (`409`) where the platform is known to run its
   shared etcd with fewer than three members in service, or with all of them on one machine: the API would still stop with one machine.
 

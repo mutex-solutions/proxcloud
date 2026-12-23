@@ -854,11 +854,10 @@ func Classify(from, to *BOM) []PlanChange {
 			pin(side.name+"."+p[0], p[1], p[2], ClassRefused, "the Cluster API providers are upgraded (clusterctl upgrade) only by a later release")
 		}
 	}
-	for _, tc := range [][3]string{{"tenantCharts.kubernetes", chart(from.TenantCharts.Kubernetes), chart(to.TenantCharts.Kubernetes)},
-		{"tenantCharts.database", chart(from.TenantCharts.Database), chart(to.TenantCharts.Database)}} {
-		pin(tc[0], tc[1], tc[2], ClassRecordOnly,
-			"The run writes the chart on the provider: new tenants get it. An existing tenant keeps its chart until its own chart upgrade.")
-	}
+	const tenantChart = "The run writes the chart on the provider: new tenants get it. An existing tenant keeps its chart until its own chart upgrade."
+	pin("tenantCharts.kubernetes", chart(from.TenantCharts.Kubernetes), chart(to.TenantCharts.Kubernetes), ClassRecordOnly, tenantChart)
+	pin("tenantCharts.database", chart(from.TenantCharts.Database), chart(to.TenantCharts.Database), ClassRecordOnly,
+		tenantChart+" Adding instances to a PostgreSQL or FerretDB database, or turning its backups on, can move it to this chart too.")
 
 	find := func(b *BOM, cluster, name string) *Component {
 		for i := range b.Components {

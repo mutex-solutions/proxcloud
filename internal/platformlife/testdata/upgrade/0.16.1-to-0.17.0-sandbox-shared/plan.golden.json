@@ -44,7 +44,7 @@
       "from": "ghcr.io/mutex-solutions/charts/database-cluster:0.5.3@sha256:b674833a48b6a8374c319421b161c3c7f146b107980f74b263a1512e13ae6c7e",
       "to": "ghcr.io/mutex-solutions/charts/database-cluster:0.6.2@pending",
       "class": "record only",
-      "impact": "The run writes the chart on the provider: new tenants get it. An existing tenant keeps its chart until its own chart upgrade."
+      "impact": "The run writes the chart on the provider: new tenants get it. An existing tenant keeps its chart until its own chart upgrade. Adding instances to a PostgreSQL or FerretDB database, or turning its backups on, can move it to this chart too."
     },
     {
       "cluster": "seed",

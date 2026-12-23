@@ -595,7 +595,8 @@ and the third restarts it once with the 5 seconds already in place:
 
 The database's row carries the live value as `database.shutdown_wait_seconds` (postgresql and ferretdb; absent while it
 cannot be read), and the console's dialogs state it. They say 180 when it is absent. In the same way
-`database.replicas_ready` is how many instances are ready, beside `database.replicas`, the number asked for.
+`database.replicas_ready` is how many instances are ready, beside `database.replicas`, the number asked for. While it is
+lower, the database's page shows "1 of 3 ready" and keeps reading.
 
 By hand, for one database: `kubectl -n pc-db-<project> patch clusters.postgresql.cnpg.io <id> --type merge -p
 '{"spec":{"smartShutdownTimeout":5}}'` (`<id>-pg` for ferretdb). ArgoCD leaves it, because the older chart does not name

@@ -299,24 +299,17 @@ func TestSetInstancesTakesTheChart(t *testing.T) {
 	for _, tc := range []struct {
 		name, engine, pin, provider string
 		from, to                    int
-		backup                      any
-		platformStore               bool
 		want                        string
 	}{
-		{"postgresql", EnginePostgreSQL, "0.5.3", "0.6.2", 1, 3, nil, false, "0.6.2"},
-		{"ferretdb", EngineFerretDB, "0.5.3", "0.6.2", 1, 3, nil, false, "0.6.2"},
-		{"backups on the platform's store", EnginePostgreSQL, "0.6.1", "0.6.2", 1, 3, map[string]any{"enabled": true}, true, "0.6.2"},
-		{"backups on an operator's store", EnginePostgreSQL, "0.5.3", "0.6.2", 1, 3, map[string]any{"enabled": true}, false, "0.5.3"},
-		{"fewer instances", EnginePostgreSQL, "0.5.3", "0.6.2", 3, 1, nil, false, "0.5.3"},
-		{"the provider's chart has no switchover", EnginePostgreSQL, "0.5.3", "0.6.1", 1, 3, nil, false, "0.5.3"},
-		{"on a chart with it", EnginePostgreSQL, "0.6.2", "0.7.0", 1, 3, nil, false, "0.6.2"},
-		{"mariadb, whose pods a newer chart restarts", EngineMariaDB, "0.5.3", "0.6.2", 1, 3, nil, false, "0.5.3"},
+		{"postgresql", EnginePostgreSQL, "0.5.3", "0.6.2", 1, 3, "0.6.2"},
+		{"ferretdb", EngineFerretDB, "0.5.3", "0.6.2", 1, 3, "0.6.2"},
+		{"fewer instances", EnginePostgreSQL, "0.5.3", "0.6.2", 3, 1, "0.5.3"},
+		{"the provider's chart has no switchover", EnginePostgreSQL, "0.5.3", "0.6.1", 1, 3, "0.5.3"},
+		{"on a chart with it", EnginePostgreSQL, "0.6.2", "0.7.0", 1, 3, "0.6.2"},
+		{"mariadb, whose pods a newer chart restarts", EngineMariaDB, "0.5.3", "0.6.2", 1, 3, "0.5.3"},
 	} {
 		api := newFakeAPI()
 		values := map[string]any{"engine": tc.engine, "instances": float64(tc.from)}
-		if tc.backup != nil {
-			values["backup"] = tc.backup
-		}
 		app := syncedOn(values, tc.pin)
 		app["metadata"] = map[string]any{"name": "pc-d-1", "namespace": "argocd", "uid": "u", "resourceVersion": "7",
 			"labels": map[string]any{LabelManagedBy: ManagedByValue, LabelService: "svc-dbaas"}}
@@ -325,7 +318,6 @@ func TestSetInstancesTakesTheChart(t *testing.T) {
 		if tc.want != "0.6.2" {
 			cfg.Machines = 3 // an older chart needs them
 		}
-		cfg.Backup.PlatformManaged = tc.platformStore
 		err := NewWithAPI(api, cfg, "svc-dbaas").SetInstances(t.Context(), "pc-d-1", tc.to, func(map[string]any) error { return nil })
 		after := api.apps[key("argocd", "pc-d-1")]
 		if got := digStr(after, "spec", "source", "targetRevision"); err != nil || got != tc.want || appValues(after)["instances"] != tc.to {
@@ -333,6 +325,57 @@ func TestSetInstancesTakesTheChart(t *testing.T) {
 		}
 		if soft := digStr(appValues(after), "scheduling", "antiAffinity"); tc.to > tc.from && (soft == AntiAffinityPreferred) != (tc.want == "0.6.2") {
 			t.Errorf("%s: antiAffinity %q on chart %s", tc.name, soft, tc.want)
+		}
+	}
+}
+
+// With backups the chart moves only while the database's own block is on the platform's store. The marker alone does not say
+// it: it stays when the provider goes to an operator's store and back. On one machine the kept chart is a refusal.
+func TestSetInstancesTakesTheChartWithBackups(t *testing.T) {
+	config := func(platform bool) Config {
+		cfg := platformRetentionFixture()
+		cfg.ChartVersion, cfg.AntiAffinity, cfg.Machines = "0.5.3", AntiAffinityPreferred, 1
+		if !platform {
+			cfg.Backup = BackupConfig{Endpoint: "https://operator.invalid", Bucket: "operator-store", AccessKey: "fixture-only", SecretKey: "fixture-only"}
+		}
+		return cfg
+	}
+	for _, tc := range []struct {
+		name           string
+		created        bool // on the platform's store, else on the operator's
+		marker         string
+		operatorBackup bool // SET_BACKUP while the provider has the operator's store
+		now            bool // the provider has the platform's store
+		moves          bool
+	}{
+		{"platform's store", true, platformBackupPolicy, false, true, true},
+		{"platform's store, marked by an older release", true, legacyPlatformBackupPolicy, false, true, true},
+		{"operator's store", false, "", false, false, false},
+		{"operator's store, the platform's came later", false, "", false, true, false},
+		{"platform's store, the operator's came later", true, platformBackupPolicy, true, false, false},
+		{"platform's store, moved to the operator's, the platform's is back", true, platformBackupPolicy, true, true, false},
+	} {
+		api, spec := newFakeAPI(), testSpec(EnginePostgreSQL, "17")
+		if _, err := NewWithAPI(api, config(tc.created), "svc").CreateDatabase(t.Context(), spec); err != nil {
+			t.Fatal(tc.name, err)
+		}
+		if tc.marker != "" {
+			api.apps[key("argocd", spec.ID)]["metadata"].(map[string]any)["annotations"].(map[string]any)[backupPolicyAnnotation] = tc.marker
+		}
+		if tc.operatorBackup {
+			if err := NewWithAPI(api, config(false), "svc").SetBackup(t.Context(), spec.ProjectID, spec.ID, BackupSpec{RetentionDays: 7}); err != nil {
+				t.Fatal(tc.name, err)
+			}
+		}
+		meta := api.apps[key("argocd", spec.ID)]["metadata"].(map[string]any)
+		meta["uid"], meta["resourceVersion"] = "u", "7"
+		cfg := config(tc.now)
+		cfg.ChartVersion = "0.6.2"
+		err := NewWithAPI(api, cfg, "svc").SetInstances(t.Context(), spec.ID, 3, func(map[string]any) error { return nil })
+		after := api.apps[key("argocd", spec.ID)]
+		pin, n := digStr(after, "spec", "source", "targetRevision"), intAt(appValues(after), "instances")
+		if tc.moves && (err != nil || pin != "0.6.2" || n != 3) || !tc.moves && (!isConflict(err) || pin != "0.5.3" || n != 1) {
+			t.Errorf("%s: chart %s, %d instances (%v), want the chart to move: %t", tc.name, pin, n, err, tc.moves)
 		}
 	}
 }

@@ -197,6 +197,71 @@ test("a database that grows to three instances: the dialog says what they do not
   await expect(page.getByRole("dialog").getByRole("note")).toHaveText(NOTE)
 })
 
+const grown = (extra: object = {}) => [
+  { provider: "dbaas", databasePlatformVersion: "0.6.2", databaseEngines: { postgresql: { versions: ["17"], replicas: [1, 3, 5] } } },
+  { type: "DATABASE_CLUSTER", data: { database: { id: "pc-x-1", name: "orders", engine: "postgresql", version: "17", chart_version: "0.6.2", replicas: 1, status: "READY", sync_status: "Synced", ...extra } as Record<string, unknown> } },
+] as const
+const instances = (page: Page) => page.locator("dt", { hasText: /^Instances$/ }).locator("xpath=following-sibling::dd[1]")
+
+test("a database that grows says how many instances are ready, also while its status reads READY", async ({ page }) => {
+  await page.clock.install()
+  const [service, row] = grown({ replicas_ready: 1 })
+  await serve(page, service, row, () => { row.data.database.replicas = 3; return {} })
+  await page.goto("/p/p1/databases/x1")
+  await expect(instances(page)).toHaveText("1")
+  await page.getByRole("button", { name: "Scale replicas" }).click()
+  const dialog = page.getByRole("dialog", { name: "Scale replicas" })
+  await dialog.getByRole("combobox").click()
+  await page.getByRole("option", { name: "3 — high availability" }).click()
+  await dialog.getByRole("button", { name: "Apply" }).click()
+  await expect(dialog).toHaveCount(0)
+  await page.clock.runFor(16_000) // the row is read again: READY, with one of three
+  await expect(page.getByText("Working on it")).toHaveCount(0)
+  await expect(instances(page)).toHaveText("1 of 3 ready")
+  const note = page.getByTestId("db-single-instance")
+  await expect(note).toContainText("one instance that is ready: it is away while it restarts")
+  await expect(note).not.toContainText("recommend")
+  await page.getByRole("button", { name: "Scale replicas" }).click()
+  await dialog.getByRole("combobox").click()
+  await expect(page.getByRole("option")).toHaveText(["1 — single node", "3 — high availability"]) // back, not further up
+  await page.keyboard.press("Escape")
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+
+  row.data.database.replicas_ready = 3
+  await page.clock.runFor(16_000)
+  await expect(instances(page)).toHaveText("3")
+  await expect(note).toHaveCount(0)
+})
+
+test("a choice that the scale dialog stops offering while it is open is not sent", async ({ page }) => {
+  await page.clock.install()
+  const [service, row] = grown({ replicas: 3, status: "PROGRESSING" }) // no ready count yet
+  await serve(page, service, row)
+  await page.goto("/p/p1/databases/x1")
+  await page.getByRole("button", { name: "Scale replicas" }).click()
+  const dialog = page.getByRole("dialog", { name: "Scale replicas" })
+  await dialog.getByRole("combobox").click()
+  await page.getByRole("option", { name: "5 — high availability" }).click()
+  await expect(dialog.getByRole("button", { name: "Apply" })).toBeEnabled()
+  row.data.database.replicas_ready = 1
+  await page.clock.runFor(16_000)
+  await expect(page.locator("dd", { hasText: "1 of 3 ready" })).toHaveCount(1)
+  await expect(dialog.getByRole("combobox")).toHaveText("3 — high availability")
+  await expect(dialog.getByRole("button", { name: "Apply" })).toBeDisabled()
+})
+
+test("a database row without the ready count shows the instances asked for, and is not read again", async ({ page }) => {
+  await page.clock.install()
+  const [service, row] = grown({ replicas: 3 })
+  await serve(page, service, row)
+  await page.goto("/p/p1/databases/x1")
+  await expect(instances(page)).toHaveText("3")
+  await expect(page.getByTestId("db-single-instance")).toHaveCount(0)
+  row.data.database.replicas = 5
+  await page.clock.runFor(61_000)
+  await expect(instances(page)).toHaveText("3")
+})
+
 test("a database of an older release: the scale dialog names its long shutdown, and a new database gets no more instances than fit", async ({ page }) => {
   const { sent } = await serve(page,
     { provider: "dbaas", databasePlatformVersion: "0.5.3", databaseMaxNewReplicas: 1, databaseEngines: { postgresql: { versions: ["17"], replicas: [1, 3] } } },

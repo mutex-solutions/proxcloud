@@ -122,6 +122,12 @@ function dbSettled(d: Db): boolean {
   return s === "READY" || s === "DEGRADED" || s === "SUSPENDED" || s === "UNKNOWN"
 }
 
+// The instances that are ready, while they are fewer than the ones asked for; undefined otherwise, and when the row does
+// not say. The status can read READY meanwhile: ArgoCD reports the revision before the change for a while.
+function fewerReady(d: Db): number | undefined {
+  return d.replicas_ready != null && Number(d.replicas_ready) < Number(d.replicas) ? Number(d.replicas_ready) : undefined
+}
+
 function endpointOf(d: Db): string {
   const host = String(d.endpoint ?? "")
   if (!host) return ""
@@ -224,7 +230,7 @@ function useDatabasesData(pid: string) {
     queryFn: () =>
       apiFetch<CloudResource[]>(`/project/${pid}/resource?type=DATABASE_CLUSTER`, { method: "POST", cloud: dScope }),
     enabled: !!pid && !!dScope,
-    refetchInterval: (query) => ((query.state.data ?? []).some((r) => !dbSettled(database(r))) ? 15000 : false),
+    refetchInterval: (query) => ((query.state.data ?? []).some((r) => !dbSettled(database(r)) || fewerReady(database(r)) != null) ? 15000 : false),
   })
 
   const invalidate = useCallback(
@@ -1159,6 +1165,9 @@ function DatabaseDetail({
   const endpoint = endpointOf(d)
   const busy = !dbSettled(d)
   const allowedReplicas = engines[engine]?.replicas?.length ? engines[engine].replicas! : [1, 3]
+  const replicas = Number(d.replicas ?? 1)
+  const ready = fewerReady(d)
+  const growing = replicas > 1 && ready != null
 
   const [resizeOpen, setResizeOpen] = useState(false)
   const [storageOpen, setStorageOpen] = useState(false)
@@ -1294,7 +1303,7 @@ function DatabaseDetail({
                   <p role="note" className="mb-4 text-sm text-warning-text">{d.notice}</p>
                 )}
                 <dl className="grid gap-x-8 gap-y-3 text-sm sm:grid-cols-2">
-                  <DbRow k="Instances" v={String(d.replicas ?? 1)} />
+                  <DbRow k="Instances" v={ready != null ? `${ready} of ${replicas} ready` : String(replicas)} />
                   <DbRow k="Compute" v={computeOf(d) || "\u2014"} />
                   <DbRow k="Storage" v={diskOf(d) || "\u2014"} />
                   <DbRow k="Storage class" v={(d.storage_class as string) || "cluster default"} mono />
@@ -1307,10 +1316,10 @@ function DatabaseDetail({
             <Card>
               <CardHeader><CardTitle className="text-base">Size and lifecycle</CardTitle></CardHeader>
               <CardContent className="flex flex-wrap gap-2">
-                {Number(d.replicas ?? 1) === 1 && allowedReplicas.some((n) => n > 1) ? (
+                {(growing ? ready === 1 : replicas === 1 && allowedReplicas.some((n) => n > 1)) ? (
                   <p className="basis-full text-sm text-muted-foreground" data-testid="db-single-instance">
-                    This database has one instance: it is away while it restarts, and while the machine that runs it does. For a
-                    database you depend on we recommend several instances (Scale replicas).{" "}
+                    This database has one instance{growing ? " that is ready" : ""}: it is away while it restarts, and while the machine that runs it does.{" "}
+                    {growing ? "This ends when the others are ready." : "For a database you depend on we recommend several instances (Scale replicas)."}{" "}
                     <Link to="/docs/guides/high-availability" className="underline underline-offset-4">What stops when</Link>
                   </p>
                 ) : null}
@@ -1539,7 +1548,7 @@ function DatabaseDetail({
       {replicasOpen && (
         <ScaleReplicasDialog
           current={Number(d.replicas) || 1}
-          allowed={allowedReplicas}
+          allowed={growing ? allowedReplicas.filter((n) => n <= replicas) : allowedReplicas}
           placementNote={placementNote}
           interruption={engine === "postgresql" || engine === "ferretdb"
             ? closesConnections(d.shutdown_wait_seconds)
@@ -2001,7 +2010,9 @@ function ScaleReplicasDialog({
   onClose: () => void
   onSubmit: (replicas: number) => Promise<void>
 }) {
-  const [sel, setSel] = useState(String(current))
+  const [picked, setSel] = useState(String(current))
+  // The row is read again while the dialog is open: a choice it no longer offers is not sent.
+  const sel = allowed.includes(Number(picked)) ? picked : String(current)
   const [pending, setPending] = useState(false)
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
