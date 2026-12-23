@@ -456,8 +456,109 @@ the new write node" happens INSIDE the cluster, behind the LB:
 | opensearch | LB targets all nodes (every node coordinates); cluster re-elects internally |
 | kafka | Strimzi-created LBs: ONE bootstrap address + one per broker (advertised addresses), so N+1 LoadBalancer Services per cluster; partition leadership moves internally |
 
-Clients see a few seconds of connection resets during a failover, reconnect to the SAME
-host:port, and land on the new primary. No DNS TTL.
+Clients reconnect to the SAME host:port and land on the new primary. No DNS TTL. In a planned restart nobody can write
+for some seconds ([Planned restarts](#planned-restarts)). When the machine of a postgresql primary is lost it is longer:
+44 to 75 seconds in the test below and up to 87 in an earlier series, on a cluster that calls a machine lost after 16
+seconds. Kubernetes' own default is 50 seconds, so count on about a minute and a half, sometimes more. This holds while
+the CloudNativePG operator runs. When it is lost with the same node, count on
+[about six minutes or more](#when-the-cloudnativepg-operator-is-lost-too).
+
+### What a failover can lose
+
+A failover happens when the primary fails without a clean stop, for example with its machine. A planned restart, a new
+size or an update of a postgresql or ferretdb database loses nothing that was confirmed: the old primary first hands
+everything to the replicas.
+
+| Engine | Instances | Confirmed writes a failover can lose |
+|---|---|---|
+| postgresql, ferretdb | 1 | none: there is no failover. The database is away until its instance runs again on its volume |
+| postgresql, ferretdb | 2 | the last ones: a write is confirmed before the replica has it |
+| postgresql, ferretdb, chart before 0.6.2 | 3 | the last ones, as with 2 |
+| postgresql, ferretdb, chart 0.6.2 or later | 3 | none when one machine fails while both replicas follow; the exceptions are below |
+| mysql | 3 | none when one machine fails: the group's majority has a write before it is confirmed |
+| mariadb | 2 or more | none while a replica answers. After 10 seconds without an answer the primary confirms alone |
+| valkey | 2 or more | the last ones: a write is confirmed before a replica has it |
+| opensearch | 3 | none for an index with a replica shard, which is OpenSearch's default. An index without one is away with its node |
+| kafka | 3 | none for a producer with `acks=all` on a topic with the chart's defaults (three copies, `min.insync.replicas` 2): two brokers have the record. The last ones with `acks=1`, or on a topic that was made with less |
+
+The table is about the data. A ferretdb database is reached through its frontend, one pod with any number of instances:
+when its machine is lost, clients cannot connect until the pod runs on another one, also when no write is lost.
+
+The postgresql rows with two and three instances are measured (below); ferretdb has the same setting on the same
+kind of `Cluster` and was not tried. The other engines are read in their and their operators' documentation and in the
+chart, not tried.
+
+**Three instances of postgresql or ferretdb** (`spec.postgresql.synchronous` on the CloudNativePG `Cluster`: `any`, `1`,
+`preferred`). A write is confirmed once one of the two replicas has it on disk. What that means:
+
+- **Every write waits for a replica.** With one client that writes without a pause, the median write took 4.2 to 7.8 ms
+  instead of 2.0 to 4.1 ms (three runs each). All instances were on one computer: a real network adds its round trip.
+- **Writes go on without a replica**, after a pause, while the CloudNativePG operator runs
+  ([without it](#when-the-cloudnativepg-operator-is-lost-too) they wait). With the machine of one replica lost there was no pause. With both
+  lost at once nobody could write for 78 seconds (machines called lost after 16 seconds), then the primary confirmed
+  alone. What it confirms alone can be lost, also for some seconds after a replica is back.
+- **"Ready" is not "follows the primary".** CloudNativePG waits for every replica that is Ready, also for one that is up
+  and cannot follow. While the other replica answers, nothing is noticed. If that one goes too, **every write waits until
+  one of them follows again**. In a test nobody could write for 88 seconds, until the machine of the other replica was
+  started again. The console does not show such an instance yet. The operator sees it: it is missing in
+  `select application_name, state from pg_stat_replication` on the primary.
+- **Two instances that stop together are not covered**: the primary and the replica that had the write on one machine
+  ([small sites](#several-instances-on-a-small-site)), or one failure right after the other. The third takes over with
+  what it has.
+- **A client can opt out**: `SET synchronous_commit = local`, also on its role or database, confirms before a replica has
+  the write. It is no parameter of the console, and CloudNativePG refuses `synchronous_standby_names` as one.
+- **An existing database** takes it with `bump-chart` to 0.6.2, one that is scaled from one or two to three instances
+  with the scaling, when its chart is 0.6.2. CloudNativePG reloads the configuration: nothing restarts, and no write
+  failed in the test (longest wait 0.7 seconds).
+
+**Why not with two instances.** The one replica is then the only one that can confirm. In a test it was up but could not
+follow: every write waited for the 128 seconds until it was repaired by hand, and would have waited longer. With the old
+setting writes went on. An old primary that cannot follow after a failover is that state (#1200), so the failover itself
+could stop the database. Losing the machine of the replica also stopped writes, for 17 seconds, where three instances did
+not notice. Offer three instances where confirmed writes matter.
+
+**Why `failoverQuorum` is off.** With it CloudNativePG fails over only when it can prove that a replica has every confirmed
+write. In the test of a double failure (the replica away for a while, then the primary's machine lost and the stale
+replica back) it held the failover back, and nothing was lost; without it the stale replica took over and all writes of
+the time it was away were gone, 10,332 of 21,975 in the test. That was a cluster of two instances with the setting of
+three; with three the other replica must be gone too. But "held back" has no end when the old primary does not
+come back: somebody must then promote an instance by hand (`kubectl cnpg promote`), and the console neither shows the
+state nor can do that. It also refuses a failover when the primary and one replica stop together. CloudNativePG 1.30
+still calls it experimental in its documentation.
+
+**The measurement** (2026-12-23, CloudNativePG 1.30.2 and PostgreSQL 18.7, a kind cluster in a virtual machine on a busy
+computer). The CloudNativePG operator ran on the control plane node, which no test stopped. Five clusters with several
+clients that write all the time. In each of seven rounds the node with the primaries lost its network and their processes
+were killed; in two of the rounds the whole node was killed. Then every confirmed write was looked for on the new
+primary:
+
+| Instances and setting | Kills that lost writes | Writes lost | Nobody could write, median |
+|---|---|---|---|
+| 3, before chart 0.6.2 | 1 of 7 | 4 | 47 s |
+| 3, chart 0.6.2 | 0 of 7 | 0 | 50 s |
+| 3, chart 0.6.2 with `failoverQuorum` | 0 of 7 | 0 | 51 s |
+| 2 (as the chart has it) | 3 of 7 | 9 | 45 s |
+| 2, with the setting of three | 0 of 6 | 0 | 45 s |
+
+The last row counts six kills: after the one of round 5 the check could not connect, and a later one found nothing lost. Every old
+primary followed again after its node was back. In an earlier series of 35 kills two old primaries, both of a cluster of
+two instances, could not follow again and had to be rebuilt. There two instances lost 1 write in one kill with their own
+setting, and 3 in one kill with the setting of three, because the replica was just back and not waited for yet. Three
+instances lost nothing in that series, with either setting.
+
+### When the CloudNativePG operator is lost too
+
+This is about postgresql and ferretdb. Only the operator picks a new primary, and only the operator takes a lost replica
+off the list the primary waits for. The platform runs it as one pod on a machine of the node group `system`. When that
+machine is lost, Kubernetes by default waits 50 seconds and then another 300 before it starts the pod on another one, so
+about six minutes. With no other `system` machine that has room, it starts when the lost one is back. Until it runs:
+
+- **A primary that was lost at the same time is not replaced.** Nobody can write, with any number of instances.
+- **A primary of three instances (chart 0.6.2 or later) that lost both replicas at the same time confirms no write.**
+  This is the case where three instances share two Proxmox nodes, and the node with both replicas and the operator is
+  the one that fails. With two instances, or with three on an older chart, that primary writes on.
+
+This is read in the source of CloudNativePG 1.30.2 and in what the platform installs; it was not tried.
 
 ### Several instances on a small site
 
@@ -495,7 +596,8 @@ what is there; `machines` is the group's count, and its minimum when it autoscal
   is replaced (read in the source of CloudNativePG 1.30.2, not run on a lab).
 - **What it does not survive.** With fewer than three nodes, several instances can run on one node and stop together
   with it. The project's service list says so in `databasePlacementNote`, and the console shows it at create and in
-  the scale dialog.
+  the scale dialog. A postgresql or ferretdb primary that is left alone can also have to
+  [wait for the operator](#when-the-cloudnativepg-operator-is-lost-too).
 
 ### Actions a database does not take now
 

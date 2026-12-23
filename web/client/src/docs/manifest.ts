@@ -30,6 +30,7 @@ export const sections: DocSection[] = [
       { slug: "guides/functions", title: "Functions" },
       { slug: "guides/kubernetes", title: "Kubernetes clusters" },
       { slug: "guides/high-availability", title: "What stops when" },
+      { slug: "guides/databases", title: "Databases" },
     ],
   },
   {

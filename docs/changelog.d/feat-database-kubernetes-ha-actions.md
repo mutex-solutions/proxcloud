@@ -4,8 +4,9 @@
   `SET_PARAMETERS` wait until the earlier change is on the cluster. A script that sends several changes in a row waits
   and sends the refused one again. While it waits, `SET_PARAMETERS` only takes back the parameters applied last.
 - **The price preview (`POST /pricing/{projectId}/service/{serviceId}` and `/types`) can answer an error.** It is `500`
-  when a price plan cannot be read, and `422` when a rule cannot rate the resource. Both answered `200` with an empty
-  list or a price that was too low before.
+  when a price plan, or a server named by its id alone, cannot be read, `404` for a project that is not the caller's, and `422` when a rule cannot rate the
+  resource. In a list (`/types`) that last one is an `error` on the resource's own entry, with an empty `billingCycles`,
+  and the others keep their price. All of them answered `200` with an empty list or a price that was too low before.
 - **A MariaDB database with several instances on a chart before 0.6.2 can no longer be restarted, resized, upgraded or
   given other parameters.** This holds for taking parameters back too. Move it to `database-cluster` 0.6.2 first, and
   wait until that sync succeeded ([why](docs/managed-dbaas.md#actions-a-database-does-not-take-now)).
@@ -42,8 +43,8 @@
 
 ### Fixed
 
-- **A price that could not be read is no longer shown as "no price" or as a lower one.** The price preview now answers an
-  error.
+- **The price preview no longer passes a price that could not be read as "no price" or as a lower one.** It answers an
+  error. Create server shows it with "Try again" and no total, also when only the price of the volumes is missing.
 - **A failed read of the organization no longer lets a suspended project start sandboxes.** The request answers an error.
 - **A new database version and new parameters no longer block each other.** Sent one shortly after the other, both
   reached CloudNativePG in one change. With several instances from database chart 0.6.2 on it refuses that.

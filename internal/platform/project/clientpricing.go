@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -38,6 +39,8 @@ type pricingResourceDTO struct {
 	ResourceID    string            `json:"resourceId,omitempty"`
 	Currency      string            `json:"currency,omitempty"`
 	BillingCycles []pricingCycleDTO `json:"billingCycles"`
+	// Error says why the price plan cannot rate this resource of a list. BillingCycles is empty then.
+	Error string `json:"error,omitempty"`
 }
 
 type pricingCycleDTO struct {
@@ -75,7 +78,8 @@ func (h *Handler) pricingSingle(w http.ResponseWriter, r *http.Request) {
 }
 
 // pricingTypes handles POST /pricing/{projectId}/service/{esId}/types: rate a
-// list of BillingResources → a list of PricingResource (each carrying its resourceId).
+// list of BillingResources → a list of PricingResource (each carrying its resourceId). A resource that a rule cannot rate
+// carries an error and leaves the others their price; a failed read fails the request.
 func (h *Handler) pricingTypes(w http.ResponseWriter, r *http.Request) {
 	profile, err := h.previewProfile(r)
 	if err != nil {
@@ -95,7 +99,10 @@ func (h *Handler) pricingTypes(w http.ResponseWriter, r *http.Request) {
 	out := make([]pricingResourceDTO, 0, len(req.BillingResources))
 	for _, br := range req.BillingResources {
 		dto, err := h.priceResource(r.Context(), chi.URLParam(r, "projectId"), esID, profile, br)
-		if err != nil {
+		var refused *httpx.HTTPError
+		if errors.As(err, &refused) && refused.Status == http.StatusUnprocessableEntity {
+			dto = pricingResourceDTO{ResourceID: br.ResourceID, BillingCycles: []pricingCycleDTO{}, Error: refused.Msg}
+		} else if err != nil {
 			h.fail(w, err)
 			return
 		}
@@ -145,13 +152,17 @@ func (h *Handler) resolveBillingProfileID(ctx context.Context, proj *Project) (s
 
 // priceResource rates one BillingResource → PricingResource:
 // select the profile's price plans (public + scoped to the external service), apply every plan's rules
-// per time unit, sum the net amounts converted to a monthly figure. A plan or rule that cannot be read, or that cannot rate
-// the resource, is an error: a sum without it would show a price that is too low.
+// per time unit, sum the net amounts converted to a monthly figure. A server, plan or rule that cannot be read, or a rule that
+// cannot rate the resource, is an error: a sum without it would show a price that is too low.
 func (h *Handler) priceResource(ctx context.Context, projectID, esID string, profile *billing.BillingProfile, req pricingResourceReq) (pricingResourceDTO, error) {
+	values, err := h.resourceValues(ctx, projectID, req)
+	if err != nil {
+		return pricingResourceDTO{}, err
+	}
 	res := &pricing.BillingResource{
 		ResourceID:          req.ResourceID,
 		ResourceType:        req.ResourceType,
-		Values:              h.resourceValues(ctx, projectID, req),
+		Values:              values,
 		DisplayPrice:        true,
 		BillingResourceType: billingResourceTypeFor(req.ResourceType),
 	}
@@ -204,21 +215,21 @@ func (h *Handler) priceResource(ctx context.Context, projectID, esID string, pro
 // values — derives them from the cached server's flavor (vcpus/ram/disk) so the per-vCPU/RAM rules
 // still rate. Non-instance types fall back to whatever the request carried. The server must be the
 // project's own: a resource id of another project is rated as if no server were named, so the
-// preview cannot be used to read what another tenant runs.
-func (h *Handler) resourceValues(ctx context.Context, projectID string, req pricingResourceReq) map[string]any {
-	if len(req.Values) > 0 || req.ResourceID == "" {
-		return req.Values
+// preview cannot be used to read what another tenant runs. A failed read is an error, not "no server".
+func (h *Handler) resourceValues(ctx context.Context, projectID string, req pricingResourceReq) (map[string]any, error) {
+	if len(req.Values) > 0 || req.ResourceID == "" || (req.ResourceType != "instance" && req.ResourceType != "") {
+		return req.Values, nil
 	}
 	cr, err := h.cloud.FindByID(ctx, req.ResourceID)
-	if err != nil || !resourceOwnedBy(cr, projectID) {
-		return req.Values
+	if err != nil {
+		return nil, err
 	}
-	if req.ResourceType == "instance" || req.ResourceType == "" {
+	if resourceOwnedBy(cr, projectID) {
 		if vals := instanceValuesFromServer(cr); vals != nil {
-			return vals
+			return vals, nil
 		}
 	}
-	return req.Values
+	return req.Values, nil
 }
 
 // instanceValuesFromServer builds the "instance" billing-resource attribute values (instance_type/

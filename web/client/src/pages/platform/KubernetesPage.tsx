@@ -39,7 +39,7 @@ import { gpuCapacityViolations, serverQuotaViolations } from "@/lib/quota"
 import type { CloudResource, Location, ProjectService, QuotaMetric } from "@/lib/types"
 import { isPrivateNetwork, networkName } from "../network/NetworksPage"
 import { ApplianceList, type ClusterCertificate, ClusterServices, type Health, type LB } from "../network/LoadBalancersPage"
-import { type BillingResource, monthlyPrice, serverName, serverStatus, serverIPs, usePricePreview } from "../servers/serverFields"
+import { type BillingResource, monthlyPrice, priceError, serverName, serverStatus, serverIPs, usePricePreview } from "../servers/serverFields"
 
 type Cluster = Record<string, any>
 type BlockVolumes = ProjectService["kubernetesBlockVolumes"]
@@ -2339,7 +2339,8 @@ function HighAvailabilityDialog({ pid, scope, c, message, onClose, onEnable }: {
   const [now, then] = resources.map((r) => prices.data?.get(r.resourceId))
   const [before, after] = [monthlyPrice(now), monthlyPrice(then)]
   const currency = then?.currency || "USD"
-  const priced = prices.isSuccess && !prices.isPlaceholderData // no way back: nothing is sent before its price was read
+  const failed = priceError(prices, resources.map((r) => r.resourceId))
+  const priced = prices.isSuccess && !failed // no way back: nothing is sent before its price was read
   const enable = useMutation({ mutationFn: onEnable })
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
@@ -2352,9 +2353,9 @@ function HighAvailabilityDialog({ pid, scope, c, message, onClose, onEnable }: {
             Your nodes and workloads keep running.
           </DialogDescription>
         </DialogHeader>
-        {prices.isError ? (
+        {failed ? (
           <div role="alert" className="flex items-center justify-between gap-3 text-sm text-destructive">
-            The price could not be read: {prices.error.message}
+            The price could not be read: {failed}
             <Button size="sm" variant="outline" onClick={() => void prices.refetch()} disabled={prices.isFetching}>Try again</Button>
           </div>
         ) : <p className="text-sm" data-testid="k8s-ha-price">

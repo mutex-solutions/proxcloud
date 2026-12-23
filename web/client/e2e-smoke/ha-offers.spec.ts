@@ -13,7 +13,7 @@ type Sent = { action: string; data: unknown }
 // serve answers the console's calls for one resource and one service; answer decides each action.
 async function serve(page: Page, service: object, row: { type: string; data: object }, answer: (sent: Sent) => { status?: number; message?: string; warning?: string } = () => ({})) {
   const sent: Sent[] = [], priced: unknown[] = []
-  const pricing: { answer: "rated" | "no price" | "failed" | Promise<void> } = { answer: "rated" }
+  const pricing: { answer: "rated" | "no price" | "unratable" | "failed" | Promise<void> } = { answer: "rated" }
   await page.addInitScript(([key, user]) => { sessionStorage.setItem(key, user) }, [
     `oidc.user:${ISSUER}:proxcloud-ui`,
     JSON.stringify({ access_token: "at", token_type: "Bearer", scope: "openid", expires_at: Math.floor(Date.now() / 1000) + 3600, profile: { sub: "u-1", email: "pat@example.com" } }),
@@ -39,7 +39,9 @@ async function serve(page: Page, service: object, row: { type: string; data: obj
       if (pricing.answer === "failed") return refuse(500, "internal error")
       if (pricing.answer === "no price") return ok([])
       await pricing.answer
-      return ok(billingResources.map((r: { resourceId: string; values: { cp_replicas: number } }) => ({
+      return ok(billingResources.map((r: { resourceId: string; values: { cp_replicas: number } }) => pricing.answer === "unratable" && r.values.cp_replicas === 3 ? {
+        resourceId: r.resourceId, billingCycles: [], error: "The price plan cannot rate this resource",
+      } : ({
         resourceId: r.resourceId, currency: "USD", billingCycles: [{ type: "month", value: r.values.cp_replicas * 10 }],
       })))
     }
@@ -143,6 +145,22 @@ test("nothing can be sent before the price was read, and a failed read is not ca
   await turnOn(page).click()
   await expect(dialog.getByRole("alert")).toContainText("The price could not be read")
   await expect(dialog).not.toContainText("No price is published")
+  await expect(send).toBeDisabled()
+  // An answer with no body and no status text (a proxy's 502 over HTTP/2) is a failed read too.
+  await page.evaluate(() => {
+    const real = window.fetch
+    window.fetch = (...a) => {
+      if (!String(a[0]).endsWith("/types")) return real(...a)
+      window.fetch = real
+      return Promise.resolve(new Response(null, { status: 502 }))
+    }
+  })
+  await dialog.getByRole("button", { name: "Try again" }).click()
+  await expect(dialog.getByRole("alert")).toContainText("The price could not be read: HTTP 502")
+  await expect(send).toBeDisabled()
+  pricing.answer = "unratable"
+  await dialog.getByRole("button", { name: "Try again" }).click()
+  await expect(dialog.getByRole("alert")).toContainText("The price plan cannot rate this resource")
   await expect(send).toBeDisabled()
   pricing.answer = "no price"
   await dialog.getByRole("button", { name: "Try again" }).click()

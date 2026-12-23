@@ -1,7 +1,7 @@
 // Field readers for a SERVER cloud resource, shared by the server pages and the pages that list
 // servers (Kubernetes nodes, server detail). Kept out of the page modules: a module that exports
 // both components and plain functions cannot be React Fast Refreshed in place.
-import { keepPreviousData, useQuery } from "@tanstack/react-query"
+import { useQuery } from "@tanstack/react-query"
 import { apiFetch, type CloudScope } from "@/lib/api"
 import { fmtMiB } from "@/lib/format"
 import type { CloudResource } from "@/lib/types"
@@ -61,6 +61,7 @@ export type PricePreview = {
   resourceId?: string
   currency?: string
   billingCycles?: Array<{ type?: string; value?: number | string }>
+  error?: string // a rule cannot rate this resource: that is not "no price"
 }
 export function monthlyPrice(p: PricePreview | undefined | null): number | undefined {
   const v = Number(p?.billingCycles?.find((c) => c.type === "month")?.value)
@@ -86,12 +87,20 @@ export function usePricePreview(pid: string, scope: CloudScope | undefined, reso
         body: { billingResources: resources },
       }),
     enabled: !!pid && !!scope && resources.length > 0,
-    // The last answer stays up while a changed size is rated, so the total does not blink.
-    placeholderData: keepPreviousData,
     staleTime: 60_000,
     retry: false,
     select: (rows) => new Map((rows ?? []).map((r) => [r.resourceId ?? "", r])),
   })
+}
+
+// Why the price of these resources is not known: the request failed, or a rule cannot rate one of them.
+export function priceError(prices: ReturnType<typeof usePricePreview>, ids: string[]): string | undefined {
+  return prices.isError ? prices.error.message : ids.map((id) => prices.data?.get(id)?.error).find(Boolean)
+}
+// No answer yet for these resources. The answer for another selection is never shown in its place: a volume keeps its
+// id when its size changes, so the smaller size's price would read as this one's.
+export function pricesPending(prices: ReturnType<typeof usePricePreview>, ids: string[]): boolean {
+  return prices.isPending && ids.length > 0
 }
 
 // The project's own images (made from a server or imported) in the shape of the public catalog's entries: a server is

@@ -14,7 +14,7 @@
   "Platform runs". Only a run writes it.
 - The cluster's row carries `cp_replicas_live`, the replicas that exist, at most those on the TenantControlPlane's spec, beside `cp_replicas`, the ones asked for. Billing
   reads the first.
-- The price preview (`clientpricing.go`) answers an error when a read of the store or the rating fails, instead of an empty
+- The price preview (`clientpricing.go`) answers an error when a read of the store or the rating fails (in a list, on the entry of the resource a rule cannot rate), instead of an empty
   or partial price.
 - The project's service list carries `kubernetesHA`, `databasePlacementNote` and `databaseMaxNewReplicas`. New MCP tool `enable_kubernetes_ha`.
 - No new right on any cluster, no new environment variable, no migration.

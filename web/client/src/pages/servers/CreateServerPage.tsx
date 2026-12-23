@@ -29,7 +29,7 @@ import {
   useProjectQuota, usePublicNetworks, useUIMenu,
 } from "@/lib/hooks"
 import type { FlavorCategory, ImageGrouping } from "@/lib/hooks"
-import { type BillingResource, HOURS_PER_MONTH, monthlyPrice, projectImages as ownProjectImages, usePricePreview } from "./serverFields"
+import { type BillingResource, HOURS_PER_MONTH, monthlyPrice, priceError, pricesPending, projectImages as ownProjectImages, usePricePreview } from "./serverFields"
 import { fmtBytes, fmtGiB, fmtMiB, fmtMoney, fmtRate } from "@/lib/format"
 import { gpuCapacityViolations, gpuFromFlavor, serverQuotaViolations, volumeBatchQuotaViolations } from "@/lib/quota"
 import type { CloudResource, Location, QuotaMetric } from "@/lib/types"
@@ -439,12 +439,16 @@ export default function CreateServerPage() {
       set: true,
     })),
   ]
-  // A total only when the server itself is rated: a sum of volumes alone would read as the whole price.
+  // A total only when the server itself is rated and every price of the selection was read: a sum without one of them
+  // would read as the whole price.
+  const flavorIds = selectedFlavor ? [`flavor:${selectedFlavor.externalId}`] : []
+  const volumeIds = volumeResources.map((r) => r.resourceId)
+  const priceFailure = priceError(flavorPrices, flavorIds) ?? priceError(volumePrices, volumeIds)
+  const pricePending = pricesPending(flavorPrices, flavorIds) || pricesPending(volumePrices, volumeIds)
   const monthlyTotal =
-    flavorPrice(selectedFlavor) !== undefined
+    !priceFailure && !pricePending && flavorPrice(selectedFlavor) !== undefined
       ? summaryLines.reduce((sum, line) => sum + (line.price ?? 0), 0)
       : undefined
-  const pricePending = (flavorPrices.isLoading || (volumeResources.length > 0 && volumePrices.isLoading)) && !!selectedFlavor
   const coresLeft = quotaLeft(projectQuota.data?.compute?.cores)
   const ramLeft = quotaLeft(projectQuota.data?.compute?.ramMb)
 
@@ -705,6 +709,8 @@ export default function CreateServerPage() {
                                 <div className="mt-2 font-mono text-sm font-medium">
                                   {fmtMoney(price, currency)} <span className="text-xs font-normal text-muted-foreground">/mo</span>
                                 </div>
+                              ) : flavorPrices.data?.get(`flavor:${f.externalId}`)?.error ? (
+                                <div className="mt-2 text-xs text-destructive-text">Price could not be read</div>
                               ) : null}
                               {flavorQuotaViolations.length > 0 ? (
                                 <div className="mt-2 text-xs text-destructive-text">Exceeds project quota</div>
@@ -1269,7 +1275,22 @@ export default function CreateServerPage() {
                 ))}
               </ul>
               <div className="border-t border-border px-5 py-4" data-testid="create-price">
-                {monthlyTotal !== undefined ? (
+                {priceFailure ? (
+                  <div role="alert" className="flex items-center justify-between gap-3 text-sm text-destructive-text">
+                    The price could not be read: {priceFailure}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={flavorPrices.isFetching || volumePrices.isFetching}
+                      onClick={() => {
+                        if (priceError(flavorPrices, flavorIds)) void flavorPrices.refetch()
+                        if (priceError(volumePrices, volumeIds)) void volumePrices.refetch()
+                      }}
+                    >
+                      Try again
+                    </Button>
+                  </div>
+                ) : monthlyTotal !== undefined ? (
                   <>
                     <div className="flex items-end justify-between gap-3">
                       <span className="text-sm font-medium">Per month</span>

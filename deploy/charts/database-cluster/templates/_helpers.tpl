@@ -424,3 +424,25 @@ opensearch.org/opensearch-cluster: {{ $name }}
 opensearch.org/opensearch-nodepool: nodes
 {{- end -}}
 {{- end }}
+
+{{/*
+spec.postgresql.synchronous of a CloudNativePG Cluster of three or more instances (postgresql, and the backend of
+ferretdb): PostgreSQL confirms a write once one replica has it on disk too. CloudNativePG's default confirms it before,
+and a failover can then lose it. preferred: the operator takes a replica that is not Ready off the list, so writes go on without one while it runs.
+The operator applies a change of this with a reload, not a restart.
+
+Not with two instances: Ready does not mean "follows the primary". With one replica that is up and cannot follow, every
+write waits until somebody repairs it. With three the other replica answers.
+
+failoverQuorum stays off: after some double failures it means no failover until the old primary is back or somebody
+promotes an instance by hand, which neither the customer nor the portal can.
+See docs/managed-dbaas.md, "What a failover can lose".
+*/}}
+{{- define "database-cluster.cnpgSynchronous" -}}
+{{- if ge (int .Values.instances) 3 -}}
+synchronous:
+  method: any
+  number: 1
+  dataDurability: preferred
+{{- end -}}
+{{- end -}}

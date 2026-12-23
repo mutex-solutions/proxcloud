@@ -74,6 +74,9 @@ spec:
   # the CNPG APP database (the one the frontend connects to, deployment.yaml),
   # not the image default of `postgres`. Order matters: pg_cron first.
   postgresql:
+    {{- with include "database-cluster.cnpgSynchronous" . }}
+    {{- . | nindent 4 }}
+    {{- end }}
     shared_preload_libraries:
       - pg_cron
       - pg_documentdb_core

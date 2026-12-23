@@ -57,10 +57,16 @@ spec:
     {{- . | nindent 4 }}
     {{- end }}
   {{- end }}
-  {{- with .Values.postgresql.parameters }}
+  {{- $synchronous := include "database-cluster.cnpgSynchronous" . }}
+  {{- if or $synchronous .Values.postgresql.parameters }}
   postgresql:
+    {{- with $synchronous }}
+    {{- . | nindent 4 }}
+    {{- end }}
+    {{- with .Values.postgresql.parameters }}
     parameters:
       {{- toYaml . | nindent 6 }}
+    {{- end }}
   {{- end }}
   {{- if .Values.users }}
   {{/*

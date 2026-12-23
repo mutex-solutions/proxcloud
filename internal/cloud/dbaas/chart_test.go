@@ -550,6 +550,40 @@ func TestChartSeveralInstancesSwitchOver(t *testing.T) {
 	}
 }
 
+// Three CloudNativePG instances confirm a write once a replica has it too (chart 0.6.2), and go on writing when no replica
+// is there. Not two: a single replica that is Ready and cannot follow would stop every write. The customer's parameters
+// stay next to it.
+func TestChartThreeInstancesConfirmOnAReplica(t *testing.T) {
+	for _, engine := range []string{EnginePostgreSQL, EngineFerretDB} {
+		for instances, want := range map[int]string{
+			1: "null",
+			2: "null",
+			3: `{"dataDurability":"preferred","method":"any","number":1}`,
+		} {
+			for _, params := range []map[string]any{nil, {"work_mem": "8MB"}} {
+				values := BuildValues(testConfig(), chartSpec(engine, instances))
+				values["postgresql"] = map[string]any{"parameters": params}
+				found := false
+				for _, d := range renderChart(t, values) {
+					if d["kind"] != "Cluster" {
+						continue
+					}
+					found = true
+					if got := asJSON(t, dig(d, "spec", "postgresql", "synchronous")); got != want {
+						t.Errorf("%s with %d instances: synchronous %s, want %s", engine, instances, got, want)
+					}
+					if params != nil && dig(d, "spec", "postgresql", "parameters", "work_mem") != "8MB" {
+						t.Errorf("%s with %d instances: the customer's parameters are gone", engine, instances)
+					}
+				}
+				if !found {
+					t.Errorf("%s with %d instances: no Cluster rendered", engine, instances)
+				}
+			}
+		}
+	}
+}
+
 // The global grant of mariadb's `app` holds nothing that writes past read_only (chart 0.6.2): no ALL PRIVILEGES, no READ
 // ONLY ADMIN, and no SUPER on 10.6, where SUPER contains it. The object keeps its name, or ArgoCD's prune of the old
 // one would revoke everything after the new one was granted.

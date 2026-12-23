@@ -85,4 +85,8 @@ type: application
 # instances (nothing restarts for it), reads scheduling.antiAffinity (required, the
 # default, renders what 0.6.1 did) and takes READ ONLY ADMIN from mariadb's `app`
 # (on 10.6 SUPER too), so that it no longer writes on a read-only server.
+# A CloudNativePG Cluster of three or more instances confirms a write once a replica
+# has it (spec.postgresql.synchronous: any 1, preferred). A running database takes it
+# with a reload; each write then waits for the network and the disk of a replica. Two
+# instances stay as they were: _helpers.tpl, database-cluster.cnpgSynchronous.
 version: 0.6.2

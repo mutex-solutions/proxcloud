@@ -278,7 +278,12 @@ Published charts:
   update; the update restarts the pods of a MariaDB or Kafka of one instance, of every MySQL and OpenSearch and of the
   HAProxy of every MariaDB, and not those of PostgreSQL and FerretDB, whose operator annotates running pods.
 
-  0.6.2 also has three changes for databases with several instances:
+  0.6.2 also has four changes for databases with several instances:
+  - **PostgreSQL and FerretDB with three instances confirm a write once a replica has it** (`postgresql.synchronous` on
+    the `Cluster`: `any`, 1, `preferred`). A failover then loses no confirmed write while both replicas follow. Each write
+    waits for a replica: for one client on a test cluster the median went from 2.0 to 4.1 ms to 4.2 to 7.8 ms. A running
+    database takes it with a reload. Two instances are unchanged. See
+    [what a failover can lose](../../docs/managed-dbaas.md#what-a-failover-can-lose).
   - **PostgreSQL and FerretDB restart through a switchover** (`primaryUpdateMethod: switchover`): the replicas are
     updated first, then the old primary shuts down and an updated replica takes over. Nobody can write from that shutdown
     until the takeover, 7.5 to 14 seconds in a test; before 0.6.2 nobody could until the primary itself was back. Turning
@@ -320,7 +325,8 @@ the matching tag. The current source versions are database `0.6.2`, Kubernetes `
 `0.1.4`, sandbox `0.2.7` and services gateway `0.3.3`. Services gateway `0.3.3` finishes the uploads and
 downloads it holds when a pod is replaced, for up to 295 seconds; `0.3.2` takes the chunked uploads of current AWS
 clients. Database `0.6.2` keeps the machine of a database that an eviction would stop, and restarts a PostgreSQL or
-FerretDB database of several instances through a switchover. Database `0.6.1` closes open connections 5 seconds into a planned restart of a PostgreSQL or FerretDB
+FerretDB database of several instances through a switchover, and with three instances confirms its writes once a replica
+has them. Database `0.6.1` closes open connections 5 seconds into a planned restart of a PostgreSQL or FerretDB
 database, and starts the first backup after the restart that turning backups on makes. Database `0.6.0` runs a
 new PostgreSQL database on the Debian 13 images and keeps an existing one on its image
 ([baseline](../../docs/managed-postgresql-version-baseline.md)). Sandbox `0.2.7`

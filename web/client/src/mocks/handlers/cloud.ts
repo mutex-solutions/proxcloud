@@ -65,6 +65,9 @@ on("POST /project/:pid/resource", ({ query }) => {
 type BillingResource = { resourceId?: string; resourceType?: string; values?: Record<string, any> }
 function mockPrice(r: BillingResource) {
   const v = r.values ?? {}
+  // __mockPriceErrors: a spec's stand-in for a rule that cannot rate a resource (by its resourceId).
+  const error = (globalThis as { __mockPriceErrors?: Record<string, string> }).__mockPriceErrors?.[r.resourceId ?? ""]
+  if (error) return { resourceId: r.resourceId, billingCycles: [], error }
   // __mockPrices: an e2e spec's stand-in for a plan that rates a resource (by its resourceId) at another monthly value.
   const month =
     (globalThis as { __mockPrices?: Record<string, number> }).__mockPrices?.[r.resourceId ?? ""] ??
