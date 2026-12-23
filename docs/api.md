@@ -1962,7 +1962,9 @@ are several, `errors.details.problems`.
   open|refused|none}`; `left[]` names what the cleanup could not remove, with the command. One probe tests one node
   ([managed-services.md](managed-services.md#the-path-from-tenants-to-the-platform)). Not verified on a lab.
 - `GET /installations/{id}/plan[?target=<sha256>]`: what an apply does
-  (`installed`, `target`, `newer`, `changes`, `blocking`, `upgrade`). `target` is
+  (`installed`, `target`, `newer`, `changes`, `blocking`, `upgrade`). `upgrade.effects` holds
+  `{service, interrupts, what}` for each service customers use: `what` is what they notice of the upgrade, `interrupts`
+  says to tell them first. It is absent when the upgrade replaces machines: the rows `roll/...` say it then. `target` is
   the BOM an apply without `targetBom` runs with: this release's for a new
   installation (`changes` then lists every component), the installed one for an
   installed platform, and the target of an upgrade that has started. On an
@@ -2265,13 +2267,12 @@ run on the platform. Stage 10 (`register`) creates the Kubernetes and Databases
 providers, or adopts the rows that carry `config.platformInstallationId`; on
 an adopted row it rewrites `config.argocd`, `config.namespacePlacement`,
 `config.cluster.pveApiUrl`, `config.cluster.controlPlaneRequests` (true while the `kamaji` group autoscales: new
-control planes state the CPU and memory they need), `config.cluster.haControlPlane` (from v0.17.0; `false` while the
-tenants' etcd has one member: `SET_HA` and a new cluster with `ha: true` answer `409`; a `PUT
-/api/v1/admin/service/{id}` changes neither of the two, nor `config.reservedPlatformMemory` and
-`config.sandbox.maxMachines` of the Proxmox provider),
+control planes state the CPU and memory they need; a `PUT /api/v1/admin/service/{id}` does not change it, nor
+`config.reservedPlatformMemory` and `config.sandbox.maxMachines` of the Proxmox provider),
 `config.database.{egressFence,backup,lbAddressPool,storageClasses}`,
-`config.database.engines.postgresql.replicas` (`[1]` when the dbaas group
-spans fewer than three PVE nodes), the kubeconfig, the object store's
+`config.database.engines.postgresql.replicas` (`[1, 3]`; before v0.17.0 `[1]` when the dbaas group
+spans fewer than three PVE nodes), `config.database.scheduling.{zoneKey,antiAffinity,machines}` (from v0.17.0, by the
+Proxmox nodes and machines of that group; the block's other keys stay), the kubeconfig, the object store's
 `secret.adminAccessKey` and `secret.adminSecretKey` and the database row's
 `secret.backupAccessKey` and `secret.backupSecretKey` when the body carries them
 (sealed; a re-apply after a Remove mints new keys), and leaves the name,

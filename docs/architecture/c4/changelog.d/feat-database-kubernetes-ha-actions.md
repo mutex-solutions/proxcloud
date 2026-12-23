@@ -5,7 +5,8 @@
   `zoneKey`, `antiAffinity`, `machines`), at create and in `SCALE_REPLICAS` (`Service.SetInstances`). `holds.go` decides
   which actions a database does not take now (`PatchDatabaseAction`), from the Application the change is written over and
   from what ArgoCD last applied (`status.history`), not from the pinned chart or the health of the database. The autoscale tick follows the MariaDB rule
-  in its own write.
+  in its own write. In component "Platform runs" stage 10 writes that block from the `dbaas` group (`ProviderBodies`), and
+  the offer of one instance and three on every site.
 - Component "Managed Kubernetes": the cluster action `SET_HA` (`cloud_kamaji_ha.go`, `kamaji.SetHA`). It reads
   `status.etcd.members` of the managed-services installation that registered the provider
   (`externalservice.Service.SharedEtcdMembers`), a new read of the collection `platformInstallation` outside component

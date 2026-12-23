@@ -117,17 +117,4 @@ func TestKubernetesHighAvailability(t *testing.T) {
 	if code, body := createHA(); code != http.StatusOK {
 		t.Errorf("create without a known etcd: %d %s", code, body)
 	}
-
-	// What the run wrote on the provider is enough, also where the record says nothing.
-	row, _ = cluster("last")
-	set("externalService", "k8s", pgdoc.M{"config.cluster.haControlPlane": false})
-	if body := services(); !strings.Contains(body, `"kubernetesHA":{"available":false,"message":"`+refused) {
-		t.Errorf("services with haControlPlane false: %s", body)
-	}
-	if code, body := setHA(row, `{"ha":true}`); code != http.StatusConflict || !strings.Contains(body, refused) {
-		t.Errorf("SET_HA with haControlPlane false: %d %s", code, body)
-	}
-	if code, body := createHA(); code != http.StatusConflict || !strings.Contains(body, refused) {
-		t.Errorf("create with haControlPlane false: %d %s", code, body)
-	}
 }

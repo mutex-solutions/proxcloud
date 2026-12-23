@@ -6,7 +6,7 @@
 
 The create form starts on the lowest Kubernetes version your operator offers, with **High availability** (three control-plane replicas instead of one) off. Pick a newer version or turn high availability on yourself; ask your operator which versions they have run on this site.
 
-High availability can also come later: **Turn on high availability** on the cluster's page shows the price before and after. It cannot be turned off again, and API requests can fail for some seconds while it is applied. Some locations do not offer it; the page and the create form then say why.
+High availability can also come later: **Turn on high availability** on the cluster's page shows the price before and after. It cannot be turned off again, and API requests can fail for some seconds while it is applied. Some locations do not offer it; the page and the create form then say why. [What stops when](/docs/guides/high-availability) says what it protects from.
 
 A first cluster needs two things from you: a **name** and, for its node group, a **flavor** (the size of each worker). The rest has a default:
 

@@ -21,8 +21,10 @@
 - The run stops when etcd's ids are not the record's, or a member is missing that the record, the DataStore or the live Application
   names. The annotation `proxcloud.io/etcd-identity` on the StatefulSet accepts
   others by name.
-- New provider setting a run writes: `config.cluster.haControlPlane` (Kubernetes provider), `false` with one member. The create of a
-  cluster reads it.
+- The portal reads `status.etcd.members` for a create with several control planes and for `SET_HA`. A run records it on
+  every site, also one that keeps one member and a new platform.
+- The installer (`services-platform.sh`, stage 50) gives a new services cluster three members and leaves a store with one member at its
+  chart and image. The growth is code of the platform run alone.
 - New setting `spec.clusters[].etcdMembers`, new record `status.etcd`, new plan row `etcd.members`, new code `etcd_stopped`.
   The plan and stage 1 also read etcd's metrics through the API server's pod proxy.
 - Renders of kamaji-etcd before chart 0.19.0 are unchanged.

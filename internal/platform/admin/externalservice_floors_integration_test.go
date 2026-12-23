@@ -141,7 +141,7 @@ func TestProviderSaveKeepsWhatARunWrote(t *testing.T) {
 	}
 	h := &Handler{repo: NewRepo(db)}
 	for _, doc := range []pgdoc.M{
-		{"_id": "k8s", "name": "k", "config": map[string]any{"provider": "kamaji", "cluster": map[string]any{"controlPlaneRequests": true, "haControlPlane": false, "dnsZone": "a.example"}}},
+		{"_id": "k8s", "name": "k", "config": map[string]any{"provider": "kamaji", "cluster": map[string]any{"controlPlaneRequests": true, "dnsZone": "a.example"}}},
 		{"_id": "pve", "name": "p", "config": map[string]any{"provider": "proxmox", "sandbox": map[string]any{"pool": "sbx", "maxMachines": 6}}},
 	} {
 		if err := h.repo.InsertDocKeepID(ctx, externalServiceCollection, doc); err != nil {
@@ -161,8 +161,8 @@ func TestProviderSaveKeepsWhatARunWrote(t *testing.T) {
 		return doc["config"].(map[string]any)
 	}
 	// The form of a page opened before the run turned the requests on.
-	cluster := put("k8s", strings.NewReader(`{"name":"k2","config":{"cluster":{"dnsZone":"b.example","controlPlaneRequests":false,"haControlPlane":true}}}`))["cluster"].(map[string]any)
-	if cluster["controlPlaneRequests"] != true || cluster["haControlPlane"] != false || cluster["dnsZone"] != "b.example" {
+	cluster := put("k8s", strings.NewReader(`{"name":"k2","config":{"cluster":{"dnsZone":"b.example","controlPlaneRequests":false}}}`))["cluster"].(map[string]any)
+	if cluster["controlPlaneRequests"] != true || cluster["dnsZone"] != "b.example" {
 		t.Errorf("the cluster block after a save: %v", cluster)
 	}
 	// A run holds memory after the save has read the provider: the body is read only then.

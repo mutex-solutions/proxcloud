@@ -22,6 +22,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/mutex-solutions/proxcloud/deploy"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
@@ -565,8 +566,8 @@ func TestProviderBodiesCarryStage60Keys(t *testing.T) {
 		body           map[string]any
 		added, removed []string
 	}{
-		{k8s, []string{"config.namespacePlacement", "config.attachToNewProjects", "config.platformInstallationId", "config.cluster.haControlPlane"}, nil},
-		{db, []string{"config.namespacePlacement", "config.attachToNewProjects", "config.platformInstallationId", "config.database.egressFence"},
+		{k8s, []string{"config.namespacePlacement", "config.attachToNewProjects", "config.platformInstallationId"}, nil},
+		{db, []string{"config.namespacePlacement", "config.attachToNewProjects", "config.platformInstallationId", "config.database.egressFence", "config.database.scheduling"},
 			[]string{"config.database.backup", "secret.backupAccessKey", "secret.backupSecretKey"}},
 	} {
 		stage60 := keyPaths(loop[i])
@@ -646,10 +647,17 @@ func TestProviderBodiesAreReadByTheProviders(t *testing.T) {
 		}
 		return &es
 	}
-	for _, threeNodes := range []bool{true, false} {
-		if !threeNodes {
-			in.Cluster.NodeGroups[2].Nodes = []string{"pve1", "pve2"}
-		}
+	for _, site := range []struct {
+		nodes                 []string
+		machines              int
+		zoneKey, antiAffinity string
+		most                  int // instances of a new database on a chart before 0.6.2, 0 = no limit
+	}{
+		{[]string{"pve1", "pve2", "pve3"}, 4, "topology.kubernetes.io/zone", dbaas.AntiAffinityRequired, 0},
+		{[]string{"pve1", "pve2"}, 3, "kubernetes.io/hostname", dbaas.AntiAffinityPreferred, 3},
+		{[]string{"pve1"}, 1, "kubernetes.io/hostname", dbaas.AntiAffinityPreferred, 1},
+	} {
+		in.Cluster.NodeGroups[2].Nodes, in.Cluster.NodeGroups[2].Count = site.nodes, site.machines
 		k8sBody, dbBody := ProviderBodies(b, in, plantKubeconfig)
 		if dig(dbBody, "config", "database", "backup") != nil || dig(dbBody, "secret", "backupAccessKey") != nil {
 			t.Errorf("without object storage the database provider gained a backup block: %v", dbBody)
@@ -661,13 +669,12 @@ func TestProviderBodiesAreReadByTheProviders(t *testing.T) {
 			t.Errorf("kubernetes provider: %+v (validate %v)", kc, kc.Validate())
 		}
 		dc := db.DbaasConfig()
-		want := []int{1}
-		if threeNodes {
-			want = []int{1, 3}
-		}
 		if !db.IsDbaas() || dc.Validate() != nil || !dc.EgressFence || dc.Backup.Enabled() || dc.NamespacePlacement.NodeSelector[GroupLabel] != "dbaas" ||
-			!reflect.DeepEqual(dc.Engines["postgresql"].Replicas, want) || db.AttachToNewProjects() || dc.ChartVersion != b.TenantCharts.Database.Version {
-			t.Errorf("database provider (%d dbaas nodes): %+v (validate %v)", len(in.Cluster.NodeGroups[2].Nodes), dc, dc.Validate())
+			!reflect.DeepEqual(dc.Engines["postgresql"].Replicas, []int{1, 3}) || db.AttachToNewProjects() || dc.ChartVersion != b.TenantCharts.Database.Version {
+			t.Errorf("database provider (%d dbaas nodes): %+v (validate %v)", len(site.nodes), dc, dc.Validate())
+		}
+		if dc.ZoneKey != site.zoneKey || dc.AntiAffinity != site.antiAffinity || dc.Machines != site.machines || dc.PlacementLimit("0.5.3") != site.most || dc.PlacementLimit("0.6.2") != 0 {
+			t.Errorf("%d machines on %v: placement %q, %q, %d machines, at most %d", site.machines, site.nodes, dc.ZoneKey, dc.AntiAffinity, dc.Machines, dc.PlacementLimit("0.5.3"))
 		}
 	}
 }

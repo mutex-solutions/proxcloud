@@ -612,7 +612,14 @@ func TestEtcdCertificates(t *testing.T) {
 }
 
 // A site that keeps one member gets the image and the certificates and nothing else; one that asks for three later grows.
+// The record says one, also on a new platform: the portal offers no cluster with several control planes for it.
 func TestEtcdOneMemberSite(t *testing.T) {
+	made := newPlatform(t, RunApply)
+	made.only(stageWorkloadPlatform)
+	made.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Spec.Clusters[0].EtcdMembers = 1 })
+	if end := made.until(10); end != "complete" || made.record().Members != 1 {
+		t.Fatalf("a new platform with one member: %s, %+v", end, made.record())
+	}
 	p, w := oneMember(t)
 	p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Spec.Clusters[0].EtcdMembers = 1 })
 	const rule = "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/" + planesPolicy
@@ -630,11 +637,11 @@ func TestEtcdOneMemberSite(t *testing.T) {
 	w.broken = nil // the one member was away, as the plan said
 	// The rule against clusters with several control planes was there before the run looked for them for the last time, and
 	// before the restart; it stays until the store has three members.
-	made := slices.IndexFunc(p.wl.calls, func(c string) bool { return strings.HasPrefix(c, "PATCH "+rule) })
-	if !ruled || !slices.ContainsFunc(p.wl.calls[max(made, 0):], func(c string) bool {
+	at := slices.IndexFunc(p.wl.calls, func(c string) bool { return strings.HasPrefix(c, "PATCH "+rule) })
+	if !ruled || !slices.ContainsFunc(p.wl.calls[max(at, 0):], func(c string) bool {
 		return strings.HasPrefix(c, "GET /apis/kamaji.clastix.io/v1alpha1/tenantcontrolplanes ")
 	}) {
-		t.Errorf("there when etcd's Application moved: %v; made at call %d", ruled, made)
+		t.Errorf("there when etcd's Application moved: %v; made at call %d", ruled, at)
 	}
 	p.apply(t)
 	if p.wl.obj(rule) == nil {
@@ -959,28 +966,6 @@ func TestEtcdOneMemberIsNotRestartedUnderAnHACluster(t *testing.T) {
 	}
 	if i := item(p.stage(StageValidate), etcdItem); i == nil || i.State != CheckWarn || !strings.Contains(i.Message, "pc-a/a-kamaji-cp") {
 		t.Errorf("it is not said: %+v", p.stage(StageValidate).Items)
-	}
-}
-
-// The provider makes no cluster with several control planes on a site with one member, and says so both ways, so that a
-// site that grows offers them. A release before the growth says nothing.
-func TestHAClustersFollowTheEtcdMembers(t *testing.T) {
-	kept, _ := Lookup(previousSHA256["0.16.1"])
-	for _, c := range []struct {
-		b       *BOM
-		members int
-		want    any
-	}{{plain(t), 1, false}, {plain(t), 3, true}, {kept.BOM, 1, nil}} {
-		in := renderInput()
-		in.Etcd = RenderEtcd{Members: c.members, Endpoints: true}
-		k, _ := ProviderBodies(c.b, in, "kc")
-		if got := dig(k, "config", "cluster", "haControlPlane"); got != c.want {
-			t.Errorf("%s with %d members: %v", c.b.Release, c.members, got)
-		}
-		row := map[string]any{"name": k["name"], "config": map[string]any{"provider": "kamaji", ProviderMarker: in.ID, "cluster": map[string]any{"haControlPlane": c.want != true}}}
-		if got, err := AdoptProvider([]map[string]any{row}, k); err != nil || (c.want != nil && dig(got, "config", "cluster", "haControlPlane") != c.want) {
-			t.Errorf("the adopted row: %v, %v", got, err)
-		}
 	}
 }
 

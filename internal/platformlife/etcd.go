@@ -322,8 +322,8 @@ func (x *acq) etcdKeepsMembers(ctx context.Context, wl *kamajik8s.Client, ns str
 }
 
 // singlePlanes keeps every tenant control plane that is made from now on at one API server, where the one member of etcd is
-// about to restart. The provider's haControlPlane says the same to the portal, but only once a run has registered it, and
-// a cluster that was asked for before comes after that. It waits once, so that every API server of the platform cluster
+// about to restart. The record (Status.Etcd.Members) says the same to the portal, but a cluster that was asked for before the
+// run wrote it can come after that. It waits once, so that every API server of the platform cluster
 // knows the rule before the run looks which clusters there are. The rule stays until the store has three members.
 func (x *acq) singlePlanes(ctx context.Context, wl *kamajik8s.Client) error {
 	in, err := wl.GetClusterScoped(ctx, admissionGroup, "v1", "validatingadmissionpolicybindings", planesPolicy)
@@ -1730,8 +1730,11 @@ func (p *Plan) NeedEtcd(in *Installation, read func(b *BOM) EtcdRead) {
 		return len(r.Blocking) > 0
 	}
 	at(p.Target, &p.Blocking, &p.Changes)
-	if u := p.Upgrade; u != nil && u.To.SHA256 != p.Target.SHA256 && at(u.To, &u.Blocking, &u.Changes) {
-		u.Allowed, u.Confirm = false, ""
+	if u := p.Upgrade; u != nil && u.To.SHA256 != p.Target.SHA256 {
+		if at(u.To, &u.Blocking, &u.Changes) {
+			u.Allowed, u.Confirm = false, ""
+		}
+		u.Effects = in.effects(u.Changes) // the growth replaces API servers, also when the release moves no chart for it
 	}
 }
 

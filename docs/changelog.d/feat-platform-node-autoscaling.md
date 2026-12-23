@@ -48,4 +48,5 @@
   `database-cluster` 0.6.2. A release BOM with that cluster chart does not validate with a build of the Proxmox provider
   before `v0.9.2-pc.2`.
 - A separate sandbox cluster keeps the cluster chart it was built with until one of its groups, or the `kamaji` group,
-  autoscales; it then moves to the chart of the BOM. No machine of it is replaced.
+  autoscales; it then moves to the chart of the BOM. That replaces the pods of its control plane once, so requests to its API
+  can fail for some seconds, and none of its machines.

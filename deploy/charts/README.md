@@ -101,7 +101,7 @@ Published charts:
   do. `internal/cloud/sandbox/chart_test.go` pins both renders and keeps what it shares with `deploy/sandbox-cluster`
   equal; `test/policy` runs its policies through the API server's CEL. The platform BOM pinned 0.1.0 up to 0.12.0,
   0.2.1 in 0.13.0-rc.1, 0.2.2 from 0.13.0 to 0.14.2, 0.2.3 in 0.14.3, 0.2.4 in 0.15.0-rc.1 and 0.2.5 from
-  0.15.0-rc.2 to 0.15.3; the BOM of `main` pins 0.2.6.
+  0.15.0-rc.2 to 0.15.3 and 0.2.6 from 0.16.0-rc.1 to 0.16.1; the BOM of `main` names 0.2.7.
 
   0.2.0 adds what serverless functions need on that cluster, behind `functions.enabled` (default `false`):
   ClusterRole `proxcloud-function-namespace` (Deployments, their scale, Secrets write-only, pod lists, logs, the
@@ -178,18 +178,18 @@ Published charts:
   0.2.6 changes the CiliumNetworkPolicy `sandbox-warming-deny-all` and nothing else: empty `ingress: []` / `egress: []`
   lists Cilium rejects ("rule must have at least one of Ingress, IngressDeny, Egress, EgressDeny", leaving the policy
   `VALID False` and the warming pods un-fenced, #857) become one empty rule per direction (`[{}]`), which selects the
-  warming pods into default-deny and admits no pod-network traffic. No image, script, mount or other object moved
-  (`TestSandboxChartMoveFrom025ChangesOnlyTheWarmingPolicy`). Published from the tag `proxcloud-sandbox-v0.2.6`
-  (`sha256:159131c6acf9e533e7ce28a246ee189efae63530d45bf34ef98e0edfe23f928a`), and pinned by the platform BOM of `main`
-  with that digest and `upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5"]`: from 0.2.5 the move
+  warming pods into default-deny and admits no pod-network traffic. No image, script, mount or other object moved.
+  Published from the tag `proxcloud-sandbox-v0.2.6`
+  (`sha256:159131c6acf9e533e7ce28a246ee189efae63530d45bf34ef98e0edfe23f928a`), and pinned by the platform BOMs of
+  0.16.0-rc.1 to 0.16.1 with that digest and `upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5"]`: from 0.2.5 the move
   updates the policy in place and restarts no pod; from 0.2.2 to 0.2.4 it also changes the images as above.
 
-  0.2.7 changes the proxy image and nothing else: a build of `main` `63b3b4ee` or later. While the portal restarts, what
+  0.2.7 changes the proxy image and nothing else: the build of `main` `29fc9e89`, by digest. While the portal restarts, what
   stands in front of it answers 404; the older proxies took that for the portal's answer and called a paused sandbox or a
   function without an instance "not found" for ten seconds. This one answers `503` with `Retry-After` and asks again
   ([managed-sandbox.md §4.4](../../docs/managed-sandbox.md#44-wake-and-the-tokens-a-tenant-needs)). The move from 0.2.6
-  replaces sandbox-proxy one replica at a time, with its drain. Not published: `images.proxy` still says `@pending`, and
-  the publish job refuses it until the digest is written.
+  replaces sandbox-proxy one replica at a time, with its drain (`TestSandboxChartMoveFrom025And026ReplacesOnlyTheProxy`).
+  Not published yet: its tag `proxcloud-sandbox-v0.2.7` does that. The platform BOM of `main` names it as `pending`, with `upgradeFrom` as 0.2.6 has it and 0.2.6.
 
   0.1.18 of `proxmox-kamaji-cluster` reads three optional keys of a node group: `pool` (its Proxmox pool instead of
   `proxmox.pool`), `addresses` (its own ranges: an `InClusterIPPool` `<release>-<group>` with the network's prefix and
@@ -329,9 +329,9 @@ Database `0.5.3` passes the path-style flag to the Barman base restore command. 
 `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`, absent in `v0.7.0`).
 The split installer packages the checkout's chart and registers that version for a new provider. It skips
 existing providers. The platform BOM of `main` names Kubernetes `0.2.0` (tenant clusters,
-`pc-sandbox` and the platform cluster) and database `0.6.2` as `pending` until their tags publish them, and
-pins the published versions of the others (sandbox: see above;
-platform `0.1.4`: `delete` on MachineDeployments for the provider's service account (a removed
+`pc-sandbox` and the platform cluster), database `0.6.2`, services gateway `0.3.3` and sandbox `0.2.7` as `pending`
+until their tags publish them, and pins the published version of the other
+(platform `0.1.4`: `delete` on MachineDeployments for the provider's service account (a removed
 node group), on top of `delete` on Machines and read access to MachineHealthChecks of `0.1.3`);
 they are independent of the app's `0.16.1`. A published version is never replaced: a
 tag whose version is published with the same content is skipped, one whose version is

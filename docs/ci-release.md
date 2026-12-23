@@ -732,8 +732,13 @@ digest `sha256:66e36fa6968c77a0be743b3b09a9674f3656417581434f2066945ee819d71f4b`
 `0.2.3` and `0.2.4`) and is pinned by the platform BOMs of `v0.15.0-rc.2` to `v0.15.3`. All three runs succeeded on their first attempt.
 `proxcloud-sandbox` `0.2.6` (the warming deny-all rules Cilium accepts, #857) is published from the tag
 `proxcloud-sandbox-v0.2.6` (digest `sha256:159131c6acf9e533e7ce28a246ee189efae63530d45bf34ef98e0edfe23f928a`,
-`upgradeFrom` `0.1.0`, `0.2.1`, `0.2.2`, `0.2.3`, `0.2.4` and `0.2.5`) and is pinned by the platform BOM of `main`
-and by those of the candidate `0.16.0-rc.1`, of `0.16.0` and of `0.16.1`.
+`upgradeFrom` `0.1.0`, `0.2.1`, `0.2.2`, `0.2.3`, `0.2.4` and `0.2.5`) and is pinned by the platform BOMs of the
+candidate `0.16.0-rc.1`, of `0.16.0` and of `0.16.1`.
+
+Four versions the BOM of `main` names are `pending`, and a release needs each tag first: `proxmox-kamaji-cluster` `0.2.0`,
+`database-cluster` `0.6.2`, `proxcloud-services-gateway` `0.3.3` (`upgradeFrom` `0.3.1` and `0.3.2`) and
+`proxcloud-sandbox` `0.2.7` (`upgradeFrom` as `0.2.6`, and `0.2.6`). The last one also needs the digest of its proxy
+image in its `values.yaml` before the tag.
 
 `make image` / `make push` build/push **only the API**. `make deploy` sets only
 `api.image.tag`; it does not roll matching frontend/sandbox images automatically.
@@ -3102,10 +3107,10 @@ only the release record changes. The other 38 plans are the ones below, with `0.
 The pairs of the BOM of `main` with cert-manager v1.21.4, `cilium` 1.19.12, `proxmox-csi` 0.5.17, `cnpg` 0.29.2,
 `kamaji-crds` and `kamaji` 26.12.4-edge and `kamaji-etcd` 0.19.0 (the digests of
 `charts-mirror-v5`), each with the version of the 0.16.0 BOM in `upgradeFrom`. Its k3s, Kubernetes, node image and
-kube-vip are those of 0.16.0, so each pair from 0.16.0-rc.1, 0.16.0 and 0.16.1 has sixteen
+kube-vip are those of 0.16.0, so each pair from 0.16.0-rc.1, 0.16.0 and 0.16.1 has seventeen
 changes: the release and the two tenant charts (record only), `images.clusterctl` and `images.capmox` (the provider build
 `-pc.2`), the eight third-party chart rows, `seed/pc-platform`,
-`workload/services-gateway` and `workload/mariadb-operator` (added), no seed
+`workload/services-gateway` (0.3.1 to 0.3.3), `workload/sandbox` (0.2.6 to 0.2.7) and `workload/mariadb-operator` (added), no seed
 part and no machine replaced. Two of the rows change values, by their rows in `thirdPartyDeltas`: `kamaji` (resources and
 telemetry) and `kamaji-etcd` (the etcd image and the defragmentation). The other 44 kept BOMs have no `barman-cloud`, which
 is added, and are refused on exactly the eight third-party rows. `barman-cloud` stays at 0.8.1 with no `upgradeFrom`, on

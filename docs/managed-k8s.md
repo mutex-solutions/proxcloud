@@ -114,7 +114,6 @@ Seed-file twin of the form: `deploy/seed/external-service-dev.json`
 | Node startup timeout | `config.cluster.nodeStartupTimeoutSeconds` | API only (the form keeps the key). Seconds a worker may run without a Node before Cluster API replaces it; absent = 1800, `0` = never. `0` or a whole number from 900 to 86400: the save answers 400 to anything else ([Values the save refuses](#values-the-save-refuses)). Read by cluster chart 0.1.14 and later. See [A worker that does not join](#a-worker-that-does-not-join). |
 | Repair guard | `config.cluster.repairMaxUnhealthy` | API only. Machines of a node group that may be without a Node while one is still replaced; absent = 1. A whole number of 1 or more, never a percentage: the save answers 400 to anything else. |
 | Control plane requests | `config.cluster.controlPlaneRequests` | Written by a managed platform whose `kamaji` node group autoscales, not by hand. A save of the provider keeps it, also from a page that was opened before the run. `true`: the control plane of a new cluster states the CPU and memory it needs (135m and 640Mi per replica), so that a machine more is added when none has room. Read by cluster chart 0.2.0 and later. |
-| Clusters with three control planes | `config.cluster.haControlPlane` | Written by a managed platform, not by hand; a save of the provider keeps it. `false` on a site whose etcd has one member: `SET_HA` and a new cluster with `ha: true` are refused (`409`), because each restart of that etcd would stop all its control planes. Absent or `true`: allowed. |
 | Namespace placement | `config.namespacePlacement` | Optional, API only: `{nodeSelector, tolerations}`. A `pc-*` namespace gets the `scheduler.alpha.kubernetes.io/node-selector` and `…/defaultTolerations` annotations and the label `proxcloud.io/platform-role: kamaji`, so the API server puts new tenant control-plane pods there on that node group. They are stamped when the namespace is next ensured: a project's first attach to the provider, or a new cluster create. Nothing in the sync ensures a namespace again, so a project attached before the key was set keeps its namespace as it is until then, and pods already running are not moved. Needs the `PodNodeSelector` and `PodTolerationRestriction` admission plugins on the management cluster's API server; without them the annotations do nothing. Absent: nothing is stamped. A selector that is not label keys and values, or a toleration the API server would refuse, is refused when the provider is built: the API server checks the annotation on every pod create, so it would refuse every pod there. |
 
 ### Values the save refuses
@@ -611,6 +610,19 @@ From v0.17.0 an existing cluster gets them with the action `SET_HA`:
 {"action": "SET_HA", "data": {"ha": true}}
 ```
 
+What each number of replicas survives ([numbers and where they were measured](managed-services.md#what-stops-and-for-how-long)):
+
+| | One replica | Three replicas |
+|---|---|---|
+| Upgrade of a managed-services platform with three members of etcd | No interruption expected; an open connection is closed once | The same |
+| The same with one member of etcd | About 10 to 16 seconds, for some clusters minutes | Not offered there |
+| Platform update or new Kubernetes version of the cluster | Requests can fail for some seconds | The same |
+| The machine that runs the API server stops | Away until Kubernetes starts it on another machine, or the machine is back | The others answer, when they are on other machines and two members of etcd run |
+| The only Proxmox node, or the only `kamaji` machine, stops | Away until it is back | The same |
+
+The cluster's nodes and workloads are not affected by any of these, unless they are on the Proxmox node that stops. The cluster's page
+recommends the change while the cluster has one replica.
+
 - **Up only.** `ha` must be `true` (`400` otherwise), and a cluster that has three replicas answers `409`. There is no
   way back to one.
 - **It needs three members of the etcd that the clusters share.** On an etcd of one member, three API servers
@@ -620,10 +632,11 @@ From v0.17.0 an existing cluster gets them with the action `SET_HA`:
   | Members | `SET_HA`, and create with `ha: true` | `kubernetesHA` in the project's service list |
   |---|---|---|
   | 3 or more | taken | `{"available": true}` |
-  | 1 or 2, or `config.cluster.haControlPlane` is `false` | `409`, "High availability is not offered at this location yet: …" | `{"available": false, "message": …}` |
+  | 1 or 2 | `409`, "High availability is not offered at this location yet: …" | `{"available": false, "message": …}` |
   | not known | taken; `SET_HA` answers a `warning` beside `result` | `{"available": true, "message": …}` |
 
-  "Not known" is a provider that no installation registered, or one whose platform runs have not recorded the number.
+  "Not known" is a provider that no installation registered (a services cluster the installer built), or one whose platform
+  runs have not recorded the number: the first apply or upgrade with a BOM that has `kamaji-etcd` 0.19.0 does, also when the site keeps one member.
   Check it yourself there: `kubectl -n kamaji-system get statefulset`.
 - **While it is applied** the replica that runs is replaced once: Kamaji writes the number of replicas into the
   arguments of the konnectivity server beside the API server (read in the source of Kamaji 26.12.4). API requests can

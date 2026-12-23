@@ -19,6 +19,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/mutex-solutions/proxcloud/deploy"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 )
@@ -820,25 +821,25 @@ func storeInternalService(namespace string) string {
 // none otherwise), namespace placement on the group, the database egress
 // fence, the platform's internal backup store when spec.objectStore is enabled and the run has the limited
 // internal store's root credential (in.StoreBackupAdmin; sealed in the row secret for the portal to create each
-// project's limited user; never in config or any answer), no backup store otherwise, PostgreSQL replicas 3 only
-// with three dbaas nodes, held back from new projects, and the marker that adopts a row at the next run. kubeconfig
+// project's limited user; never in config or any answer), no backup store otherwise, PostgreSQL with one instance or
+// three, placed by the machines of the dbaas group, held back from new projects, and the marker that adopts a row at the next run. kubeconfig
 // is the workload's proxcloud service account (provider secret).
 func ProviderBodies(b *BOM, in RenderInput, kubeconfig string) (kubernetes, database map[string]any) {
 	regions := map[string]any{in.Region: map[string]any{"displayName": in.RegionName}}
 	argo := func(project string, c Chart) map[string]any {
 		return map[string]any{"namespace": argoNamespace, "project": project, "chartRepo": c.Repo, "chartName": c.Name, "chartVersion": c.Version}
 	}
-	dbNodes := map[string]bool{}
+	// Where the instances of a database go: each on a Proxmox node of its own where three have database machines, else on a
+	// machine of its own where one is free. machines are those that exist for certain, of a group that autoscales its minimum:
+	// the portal holds a new database to them on a chart that cannot share a machine (dbaas.Config.PlacementLimit).
+	scheduling := map[string]any{"zoneKey": "kubernetes.io/hostname", "antiAffinity": dbaas.AntiAffinityPreferred, "machines": 0}
 	for _, g := range in.Cluster.NodeGroups {
-		if g.Name == "dbaas" {
-			for _, n := range g.Nodes {
-				dbNodes[n] = true
+		if g.Name == GroupDBaaS {
+			scheduling["machines"] = g.Count
+			if len(g.Nodes) >= 3 {
+				scheduling["zoneKey"], scheduling["antiAffinity"] = "topology.kubernetes.io/zone", dbaas.AntiAffinityRequired
 			}
 		}
-	}
-	replicas := []any{1}
-	if len(dbNodes) >= 3 {
-		replicas = []any{1, 3}
 	}
 	versions := map[string]any{}
 	if in.NodeImageLine != "" {
@@ -852,11 +853,6 @@ func ProviderBodies(b *BOM, in RenderInput, kubeconfig string) (kubernetes, data
 	// once it does no more, so that the row does not keep the answer of the run before.
 	if slices.Contains(in.Cluster.Autoscaled, groupKamaji) {
 		cluster["controlPlaneRequests"] = slices.ContainsFunc(in.Cluster.NodeGroups, func(g RenderNodeGroup) bool { return g.Name == groupKamaji && g.Max > 0 })
-	}
-	// A cluster with several control planes would stop with the one member of etcd at each of its restarts, so a site that
-	// keeps one offers none. Written both ways: a site can grow later, and the row would keep the old answer.
-	if etcdComponent(b) != nil {
-		cluster["haControlPlane"] = in.Etcd.Members > 1
 	}
 	kubernetes = map[string]any{
 		"name": in.Name + " Kubernetes", "type": "CLOUD", "status": "PUBLIC",
@@ -872,8 +868,8 @@ func ProviderBodies(b *BOM, in RenderInput, kubeconfig string) (kubernetes, data
 		"secret": map[string]any{"kubeconfig": kubeconfig},
 	}
 	databaseConfig := map[string]any{
-		"lbAddressPool": "services", "storageClasses": []any{"std"}, "egressFence": true,
-		"engines": map[string]any{"postgresql": map[string]any{"versions": []any{"17", "18"}, "default": "18", "replicas": replicas}},
+		"lbAddressPool": "services", "storageClasses": []any{"std"}, "egressFence": true, "scheduling": scheduling,
+		"engines": map[string]any{"postgresql": map[string]any{"versions": []any{"17", "18"}, "default": "18", "replicas": []any{1, 3}}},
 	}
 	dbSecret := map[string]any{"kubeconfig": kubeconfig}
 	// The platform's internal store, when the run holds its root credential and the BOM names the store. Without

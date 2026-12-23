@@ -2642,9 +2642,11 @@ func DisableProvider(row map[string]any) bool {
 // otherwise keep the old mode, and the portal would ask a separate cluster for the shared identity's bindings (or a
 // shared one for cluster-wide reads) and be refused at every call; a domain changed in the settings would leave the
 // row naming one sandbox-proxy no longer serves.
-var providerOwned = [][]string{{"argocd"}, {"namespacePlacement"}, {"cluster", "pveApiUrl"}, {"cluster", "controlPlaneRequests"}, {"cluster", "haControlPlane"}, {"s3Endpoint"}, {"adminApiUrl"}, {"caCert"},
+var providerOwned = [][]string{{"argocd"}, {"namespacePlacement"}, {"cluster", "pveApiUrl"}, {"cluster", "controlPlaneRequests"}, {"s3Endpoint"}, {"adminApiUrl"}, {"caCert"},
 	{"database", "egressFence"}, {"database", "backup"}, {"database", "lbAddressPool"}, {"database", "storageClasses"},
-	{"database", "engines", "postgresql", "replicas"}, // [1] again when the dbaas group drops below three PVE nodes
+	{"database", "engines", "postgresql", "replicas"}, // [1] before 0.17 where the dbaas group spans fewer than three PVE nodes
+	// Each key by itself: the operator's nodeSelector and tolerations are in the same block.
+	{"database", "scheduling", "zoneKey"}, {"database", "scheduling", "antiAffinity"}, {"database", "scheduling", "machines"},
 	{"sandbox", "mode"}, {"sandbox", "domain"}}
 
 // AdoptProvider finds among the stored provider rows the one a stage 10 body adopts, the row of the body's

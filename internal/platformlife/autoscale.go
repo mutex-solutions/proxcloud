@@ -662,6 +662,8 @@ func (in *Installation) autoscaleChanges(r *AutoscaleRead) []PlanChange {
 		return nil
 	}
 	built, own := in.built(), in.Spec.sandboxMode() == SandboxSeparate
+	// The sandbox cluster takes the BOM's cluster chart for the first group that needs it (sandboxAccess's record).
+	moves := own && in.Status.Sandbox != nil && in.Status.Sandbox.ChartVersion != "" && !kamaji.ChartHasAutoscale(in.Status.Sandbox.ChartVersion)
 	var out []PlanChange
 	for _, g := range in.Spec.machineGroups() {
 		had, once := built[g.Name]
@@ -742,6 +744,11 @@ func (in *Installation) autoscaleChanges(r *AutoscaleRead) []PlanChange {
 			c.Impact += " A new machine takes sandboxes after about 25 to 45 minutes. The autoscaler removes no machine with a running sandbox."
 		case sandbox:
 			c.Impact += " No sandbox runs on this group. A new machine takes pods after about 25 to 45 minutes."
+		}
+		if moves && (sandbox || g.Name == groupKamaji) {
+			moves = false // said once
+			c.Impact += " The cluster " + SandboxClusterName + " moves to the cluster chart of this release with it. That replaces the pods of its control plane once: requests to its API can fail for some seconds. " +
+				"None of its machines is replaced."
 		}
 		switch {
 		case r == nil || !in.rebounds(g):

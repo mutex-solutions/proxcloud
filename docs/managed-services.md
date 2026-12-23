@@ -1374,7 +1374,8 @@ a sandbox that runs there is lost, and the plan says so, for a group of a fixed 
   tries them again: it waits up to 30 minutes for those once more. Such a cluster serves with its old API servers, and no
   other change of them takes effect until an apply has replaced them. Until then the group does not shrink. The control plane
   of a separate sandbox cluster gets the same request in stage 9, where Kamaji replaces its API server without the steps
-  above; when that cluster was built with a chart before 0.2.0 it moves to the BOM's, which replaces none of its machines.
+  above; when that cluster was built with a chart before 0.2.0 it moves to the BOM's, which replaces the pods of its control
+  plane once and none of its machines. Requests to its API can fail for some seconds then. The plan's row says it.
 - **`dbaas`.** A machine with an instance of PostgreSQL, FerretDB or Kafka is not removed, whatever the database's size and
   chart. Neither is one with a MariaDB of one instance, or any MySQL or OpenSearch, from database chart 0.6.2 on; the plan
   names the databases on an older chart. A Valkey of one instance is not marked and may be moved. So the group gives up
@@ -2368,7 +2369,7 @@ row clash is `provider_conflict`. What the portal host must resolve and reach fo
 what the Check rows show when it is missing are in
 [managed-object-storage.md](managed-object-storage.md#network-and-dns).
 
-The gateway's certificate source is `spec.objectStore.tls.mode` (default `internal`; the gateway chart, 0.3.2,
+The gateway's certificate source is `spec.objectStore.tls.mode` (default `internal`; the gateway chart, 0.3.3,
 renders the cert-manager objects per mode, and the run reconciles the rest):
 
 - `internal` (default): the chart renders a SelfSigned Issuer `s3-selfsigned`, the CA Certificate `s3-ca` (Secret
@@ -2410,7 +2411,7 @@ system nodes' free space (omitted once the run recorded store inventory), and a 
 outside the host. A BOM that declares no store components still refuses an enabled block; the shipped BOM declares
 them (`objectstore` and `objectstore-internal` on the upstream-pinned `rustfs` chart 1.0.7, with
 `images.rustfs` as the digest-pinned RustFS server image the renderer writes into `image.rustfs.repository` and
-`image.rustfs.tag`, and `services-gateway` on `proxcloud-services-gateway` 0.3.2). The chart mirror manifest
+`image.rustfs.tag`, and `services-gateway` on `proxcloud-services-gateway` 0.3.3). The chart mirror manifest
 (`deploy/platform/charts-mirror.yaml`) lists `rustfs` 1.0.7; once the mirror publishes it, the BOM components move to
 `ghcr.io/mutex-solutions/charts-mirror/rustfs` with the run's manifest digest.
 
@@ -3401,6 +3402,39 @@ Reboot or shut down a seed through the guest (`qm reboot`, `qm shutdown`), not w
 put the backup job in place before you need it: it is the only way back that keeps the platform
 cluster.
 
+### When a machine or a Proxmox node stops
+
+A reboot of a Proxmox node stops the platform machines on it. They start again with the node when they have `onboot`
+([below](#after-a-proxmox-node-reboots)), and what ran on them comes back after that. Plan a window for it.
+
+Measured once each on a test site of three Proxmox nodes, themselves VMs, with one `system` machine, one `kamaji` machine and one
+control plane machine:
+
+| What happened | How long customers noticed it |
+|---|---|
+| All three nodes were powered on after a stop | After 2 minutes 34 seconds every cluster API, every database, the S3 gateway and the sandbox proxy answered |
+| Two nodes restarted within three minutes | What ran on them was away for 335 seconds |
+
+A physical server can need longer to start. Restart one node at a time, and the next one only when everything answers again.
+
+| What stops | What stops with it, until it is back |
+|---|---|
+| The only Proxmox node of the platform | Everything on the platform: every customer cluster's API, every database, object storage and sandboxes, also those with several replicas |
+| The only `kamaji` machine | The API of every customer cluster, also with three control plane replicas: they and all members of etcd are on it. Nodes and workloads of the clusters keep running when they are on another Proxmox node |
+| The only `dbaas` machine | Every database, also with several instances |
+| The only `system` machine | Object storage, access to sandboxes and functions, and the platform's operators: no database fails over and nothing can be created or changed. Customer APIs and databases on other machines are expected to go on |
+| The only control plane machine | The platform cluster's API: nothing is created, changed, repaired or failed over. Customer APIs and databases went on answering while it was away for 65 seconds in a replacement (lab) |
+
+**With several machines in a group**, when one of them stops (read from the code, not measured):
+
+- A cluster with three control plane replicas is answered by the others, as long as two members of etcd run. One with a single
+  replica is away until Kubernetes starts it on another machine. By default it waits five minutes before it does that for a machine that
+  does not answer.
+- A PostgreSQL or FerretDB database with several instances on different machines fails over. One with a single instance is away until
+  its machine is back, when its volume is on that Proxmox node.
+- etcd needs two of its three members. Never stop two `kamaji` machines at the same time, and look first which members are where and that
+  all three run: `kubectl -n kamaji-system get pods -o wide`. The loss of a machine with two members stops every customer API.
+
 ### After a Proxmox node reboots
 
 Proxmox starts, at boot, only the VMs that have `onboot`. Up to v0.8.0 only the seed had it: after a
@@ -3558,8 +3592,10 @@ its documentation as remembered, and was not checked in its code or on a node.
   exists) clears the stored block and its secret keys. The Check for an egress fence beside an operator-configured
   store is the note `configNotes` on the provider row (`Validate` still refuses the combination when the provider
   is built; the platform-managed store is admitted).
-- **Database replicas.** PostgreSQL 17 and 18; three replicas are offered only when the `dbaas`
-  group spans three or more Proxmox nodes, otherwise one.
+- **Database replicas.** PostgreSQL 17 and 18, with one instance or three on every site. The run writes where they go
+  (`config.database.scheduling`), from the `dbaas` group: with three or more Proxmox nodes each instance is on a node of its
+  own; with fewer each is on a machine of its own while one is free, and from database chart 0.6.2 instances can share
+  one ([what that does not survive](managed-dbaas.md#several-instances-on-a-small-site)).
 - **No node image for tenants until it is published.** The install imports the node image and does
   not publish it, so the Kubernetes provider is registered with no version until the ready card's
   button, or you in Template updates, published it
@@ -3671,6 +3707,74 @@ A ProxCloud upgrade does not change an installed platform. The platform stays on
 installed it, and **Apply this release** keeps running with that BOM. Moving the platform to the BOM
 of the ProxCloud release that now runs is a separate run, an **upgrade**, which the operator starts.
 
+### What stops, and for how long
+
+Step 4 shows this for your platform before the upgrade starts: a table **What customers notice**, one line for each service,
+and under it the customers' clusters and databases that have one replica, by name and project. By API the table is
+`upgrade.effects` of the plan.
+
+**This release, from 0.16.x.** No machine is replaced.
+
+| Service | One replica | Several replicas | Measured |
+|---|---|---|---|
+| Kubernetes API, three members of etcd | No interruption expected. An open connection is closed once | The same | Requests on new connections that failed: 0 of 6,040 with one API server, 0 of 33,186 with three (test cluster of one machine, [table](#three-members-of-etcd)) |
+| Kubernetes API, a site that keeps one member of etcd | About 10 to 16 seconds, for some clusters minutes | Such a site can have none | – |
+| PostgreSQL and FerretDB, with and without backups | No interruption: no database restarts | The same | No write failed, with one instance and with three, with backups on (test cluster, [details](#a-database-operator-move)) |
+| Nodes, workloads and load balancers of customer clusters; servers | Not touched | – | – |
+| `kubectl logs`, `exec` and webhooks of a cluster with one node | Some seconds, while its konnectivity agent is replaced | – | – |
+| Object storage | The gateway's two pods are replaced one after the other. An upload or a download still open 30 seconds later is cut | – | Not measured |
+| Sandboxes and functions | Running ones stay. A connection still open two minutes after its `sandbox-proxy` was replaced is cut. On the platform cluster DNS lookups fail on a machine while Cilium restarts there | – | Not measured |
+| The portal and its API, in the portal's own upgrade before | No customer service goes through it | – | 2.5 to 3.8 seconds away (Compose, one machine, five replacements) |
+
+**A release with a newer Kubernetes or node image** replaces every machine. This one does not; an upgrade to 0.10.1 did:
+
+| Service | A one-node site | A lab of three nodes, one machine in each group |
+|---|---|---|
+| Kubernetes API, one `kamaji` machine | 104 seconds | 6 minutes 54 seconds |
+| A database of one instance | 75 seconds | 4 minutes 8 seconds |
+
+With several replicas on several machines it was not measured.
+
+**What a customer or you start on one service.** These restarts are not part of the platform upgrade:
+
+| Action | One replica | Several replicas |
+|---|---|---|
+| Restart of a PostgreSQL or FerretDB database ([details](managed-dbaas.md#planned-restarts)); a new size, or a parameter that needs a restart, restarts it too | 24 seconds (test cluster) | No writes for 4 to 9 seconds, up to 14 with backups (test cluster) |
+| Turning backups on | 20 to 31 seconds, 48 the first time on a machine | The primary restarts in place, as with one instance |
+| Platform update, `SET_HA` or a new Kubernetes version of a customer cluster | Requests to the API can fail for some seconds | The same. In a test 33 of 5,007 failed; none of 5,025 when the old API servers had `--shutdown-delay-duration` already |
+
+#### How to upgrade
+
+1. Back up the seed VM and the portal database, and check that the databases have recent backups
+   ([Before you start](#before-you-start)).
+2. Upgrade the portal when no server, image or load balancer is being made. Then go on with the platform soon: until it is
+   upgraded a PostgreSQL or FerretDB database with clients connected is away for over three minutes when it restarts.
+3. Open step 4. Read **What customers notice** and make room where the plan asks for it (`etcd.members`). Tell the customers of each
+   line that says so.
+4. Start the upgrade. Make no networks and no clusters meanwhile.
+5. When the run stops, press **Retry** soon: clusters that wait for their turn serve, but cannot be changed or deleted.
+6. Afterwards tell the owners of services with one replica that they can have several (below).
+
+#### How to become highly available
+
+A service survives a restart of one machine only when both parts hold: it has several replicas, and the platform has several
+machines for them.
+
+- **A customer's cluster:** its owner presses **Turn on high availability** (`SET_HA`), and there is no way back
+  ([managed-k8s.md](managed-k8s.md#high-availability-of-the-control-plane)). It needs three members of etcd, which this
+  upgrade makes.
+- **A customer's database:** its owner chooses three instances under **Scale replicas** (`SCALE_REPLICAS`,
+  [managed-dbaas.md](managed-dbaas.md#several-instances-on-a-small-site)).
+- **The platform**, with an apply of its own, not together with an upgrade:
+  - three `kamaji` machines and three `dbaas` machines, each on a Proxmox node of its own. With two `kamaji` machines one of them holds
+    two of the three etcd members, and without it every customer API stops;
+  - two or more `system` machines;
+  - three control plane machines. They are all on one Proxmox node
+    ([why](#presets-and-the-control-plane-count)), so they cover the loss of a machine and not of that node.
+- **Not available with several replicas:** each object store is one pod, and a sandbox runs on one machine.
+
+What a restart or a loss of a machine stops is in [When a machine or a Proxmox node stops](#when-a-machine-or-a-proxmox-node-stops).
+
 ### What this release moves, and what it refuses
 
 The plan in step 4 (`GET …/plan`, `upgrade`) compares the installed BOM with this release's and
@@ -3732,12 +3836,12 @@ v1.21.4 on the seed and on the platform cluster, `cilium` 1.18.16 to 1.19.12, `p
 0.29.1 to 0.29.2, `kamaji-crds` and `kamaji` 26.11.2-edge to 26.12.4-edge, and `kamaji-etcd` 0.18.1 to 0.19.0
 ([A Cilium move](#a-cilium-move), [A proxmox-csi move](#a-proxmox-csi-move),
 [A cert-manager move](#a-cert-manager-move), [A Kamaji and etcd move](#a-kamaji-and-etcd-move),
-[A database operator move](#a-database-operator-move)). The API servers of every tenant cluster are replaced once and
-keep answering, unless the site keeps one etcd member ([Three members of etcd](#three-members-of-etcd)); then **tell the tenants
-first: their APIs stop for a while.** Tenant databases keep running. `barman-cloud` stays at 0.8.1, because a new version of it would restart
+[A database operator move](#a-database-operator-move)). What that stops is in
+[What stops, and for how long](#what-stops-and-for-how-long). `barman-cloud` stays at 0.8.1, because a new version of it would restart
 every database with backups.
 From the BOMs of 0.16.0-rc.1, 0.16.0 and 0.16.1 the plan has the release row, the rows of the two tenant charts
-(record only), `images.clusterctl` and `images.capmox`, the rows of ProxCloud's own `pc-platform` and `services-gateway`, eight rows of third-party charts
+(record only), `images.clusterctl` and `images.capmox`, the rows of ProxCloud's own `pc-platform`, `services-gateway` (0.3.3, with object
+storage alone) and `sandbox` (0.2.7, with sandboxes built alone), eight rows of third-party charts
 (`seed/cert-manager` in stage 6; in stage 9 `cilium` in wave 0, `cert-manager`, `cnpg` and `proxmox-csi`
 in wave 1, `kamaji-crds` and `kamaji-etcd` in wave 2, `kamaji` in wave 3)
 and `workload/mariadb-operator` as `added`, with no seed part, no machine replaced and no Proxmox write.
@@ -4475,10 +4579,17 @@ new ones are Ready, while the load balancers still send to them. The run moves t
 6. When they are gone Kamaji gets the cluster back and writes its own selector.
 
 Step 2 has 5 minutes from the start of the new API servers. After that Kamaji gets the cluster back while they start, so that
-a setting that keeps them from starting can be corrected. Its Service then names every Ready API server, so requests that need an
-agent can fail for some seconds with `No agent available`. The wait of step 3 has 5 minutes of its own, from the moment
+a setting that keeps them from starting can be corrected. The wait of step 3 has 5 minutes of its own, from the moment
 the agents can look. It also ends then when the run cannot ask an API server for its agent; its message says which one and why.
-Requests that need an agent can fail in that case too, until the agents have found the new API servers.
+
+**Two rare cases** in which requests that need an agent (webhooks, aggregated APIs such as metrics, `logs`, `exec`) can fail for some
+seconds with `No agent available`. Other requests need none:
+
+- **The new API servers need more than 5 minutes to get Ready**, for example while a machine is added for them. Kamaji's Service
+  then names each one as soon as it is Ready, before it has an agent. How many requests fail was not measured.
+- **The control plane goes back to settings it had before.** Kubernetes then takes the old ReplicaSet again, whose age is over the 5
+  minutes from the start. Measured once on a test cluster: 63 of 2,059 new requests through konnectivity failed, all within 14
+  seconds, and none of the others. An upgrade, and turning autoscaling on for the first time, make new settings.
 
 - **When the run stops in between, nothing goes on by itself**, for however long: the API servers that the Service names serve until
   the next run finishes that cluster, as its first step. A setting of the cluster that is changed meanwhile is taken into the same
@@ -4585,11 +4696,14 @@ curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/j
 - An upgrade that restarts the member is refused while a tenant cluster has several control planes. It is asked again right
   before the restart. An apply that does not restart it goes on, with a warning.
 - From then on nobody can create a cluster with three control planes there. Right before the restart the run applies the
-  admission policy `proxcloud-single-control-planes`, which refuses such a control plane on the platform cluster, and at the
-  end it sets `config.cluster.haControlPlane` of the Kubernetes provider to `false`, so that the portal refuses it at once. A
-  cluster asked for in between waits without a control plane: delete it. Both go when the store has three members.
+  admission policy `proxcloud-single-control-planes`, which refuses such a control plane on the platform cluster. The portal
+  refuses it (`409`) as soon as the run has written `status.etcd.members`, at the start of the same step. A
+  cluster asked for before that waits without a control plane: delete it. Both end when the store has three members.
 - `1` is refused once the store has more than one member. `3` or no value is three; a save that leaves the field out keeps what is
   stored.
+
+**A services cluster the installer built** is not grown: `make install` leaves an etcd with one member as it is and gives
+a new cluster three ([install.md](install.md#stages)).
 
 **What it does not cover.** All members can be on one `kamaji` machine, or on one Proxmox node: the loss of a machine with two
 of them stops the tenant APIs until it is back. An older portal does not know the three members: the policy stops its apply at
@@ -5399,8 +5513,8 @@ and does not guess.
   replaces the seed's k3s asks for the seed backup before it starts ([The seed's k3s](#the-seeds-k3s)).
 - Do not change machine sizes, nodes or node groups in the same step: apply such a change before
   the upgrade or after it. Together with the upgrade it is refused in stage 7 (`unexpected_rollout`).
-- Every tenant cluster and database keeps running. Tenants that are unhealthy before the upgrade
-  do not stop it.
+- What stops for tenants, and whom to tell: [What stops, and for how long](#what-stops-and-for-how-long). Tenants that are
+  unhealthy before the upgrade do not stop it.
 
 ### Starting it
 

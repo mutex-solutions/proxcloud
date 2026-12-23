@@ -72,23 +72,12 @@ type Upgrade struct {
 	// not started. When it is not ok, Blocking carries seed_backup_missing: the one reason the operator can answer
 	// (seedBackupTaken on the apply), so Allowed and Confirm stay as the BOMs decide them.
 	SeedBackup *Check `json:"seedBackup,omitempty"`
-	// Effects is what customers notice of the move, by service. Nothing fills it yet.
+	// Effects is what customers notice of the move, by service (effects.go). None on a move that replaces machines: its
+	// rows roll/<unit> say it per machine.
 	Effects []Effect `json:"effects,omitempty"`
 	// Parts are set on a move that replaces the platform cluster's machines: its two operator actions, "seed" then
 	// "platform". Allowed, Confirm and Blocking above are then those of the platform part (the apply without a part).
 	Parts []UpgradePart `json:"parts,omitempty"`
-}
-
-// Effect is one interruption an upgrade makes, or does not make, as a customer of the platform sees it.
-type Effect struct {
-	Service string `json:"service"`         // what the customer uses: a Kubernetes API, a database, ...
-	Setup   string `json:"setup,omitempty"` // of which form, as "3 control planes" or "1 instance"
-	What    string `json:"what"`            // what stops meanwhile
-	// SecondsMin and SecondsMax bound how long it stops; both 0: not at all.
-	SecondsMin int    `json:"secondsMin"`
-	SecondsMax int    `json:"secondsMax"`
-	HAAvoids   bool   `json:"haAvoids,omitempty"` // the same service with several replicas does not stop
-	Component  string `json:"component"`          // the row of Changes that causes it, <cluster>/<name>
 }
 
 // MovesSeed reports a move that replaces the seed's k3s.
@@ -438,6 +427,7 @@ func move(in *Installation, target string) (run Embedded, up *Upgrade, err error
 	if machines && len(in.Spec.Clusters) > 0 {
 		u.setParts(in, from.BOM, to.BOM)
 	}
+	u.Effects = in.effects(u.Changes)
 	return to, u, nil
 }
 

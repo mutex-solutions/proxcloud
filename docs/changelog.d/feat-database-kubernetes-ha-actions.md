@@ -9,9 +9,6 @@
 - **A MariaDB database with several instances on a chart before 0.6.2 can no longer be restarted, resized, upgraded or
   given other parameters.** This holds for taking parameters back too. Move it to `database-cluster` 0.6.2 first, and
   wait until that sync succeeded ([why](docs/managed-dbaas.md#actions-a-database-does-not-take-now)).
-- **Upgrade the platform soon after the portal.** Until a platform run has recorded how many members the shared etcd has,
-  a customer can give a cluster three control plane replicas, with a warning. There is no way back, and it does not
-  protect the cluster while etcd has one member.
 
 ### Added
 
@@ -25,7 +22,8 @@
   `config.database.scheduling.antiAffinity` (`required` or `preferred`) and `machines`. With `preferred` and database
   chart 0.6.2, three instances run on fewer than three machines
   ([table](docs/managed-dbaas.md#several-instances-on-a-small-site)). The console says there that instances on one node
-  stop together (`databasePlacementNote`). On an older chart a new database gets no more instances than there are
+  stop together (`databasePlacementNote`). On a managed-services platform each run writes both, and offers one instance and three
+  on every site; before, a site with fewer than three Proxmox nodes for databases offered one. On an older chart a new database gets no more instances than there are
   machines (`databaseMaxNewReplicas`); an existing one may be scaled when its own chart is 0.6.2 or later.
 
 ### Changed

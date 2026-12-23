@@ -410,8 +410,11 @@ func TestValidate(t *testing.T) {
 				// Each case states its own pending pins, and the build of the provider when it is about it.
 				b.Images.CAPMOX = "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.2@" + sha
 				b.Images.Clusterctl = strings.Split(b.Images.Clusterctl, "@")[0] + "@" + sha
-				for _, c := range []*Chart{&b.TenantCharts.Kubernetes, &b.TenantCharts.Database, &comp(t, b, "seed", ClusterName).Chart} {
-					c.Digest = sha
+				b.TenantCharts.Kubernetes.Digest, b.TenantCharts.Database.Digest = sha, sha
+				for i := range b.Components {
+					if c := &b.Components[i].Chart; c.Digest == pendingDigest {
+						c.Digest = sha
+					}
 				}
 			}
 			tc.mutate(t, b)
@@ -525,6 +528,10 @@ func TestBOMMatchesInstallerVersions(t *testing.T) {
 		flags = strings.ReplaceAll(flags, "\n", " ") + " "
 		var walk func(path string, v any)
 		walk = func(path string, v any) {
+			if l, isList := v.([]any); isList { // a --set-json, without its quotes
+				raw, _ := json.Marshal(l)
+				v = strings.ReplaceAll(string(raw), `"`, "")
+			}
 			if m, isMap := v.(map[string]any); isMap {
 				for k, v := range m {
 					walk(path+"."+k, v)
@@ -537,6 +544,13 @@ func TestBOMMatchesInstallerVersions(t *testing.T) {
 			}
 		}
 		walk("", comp(t, b, ClusterWorkload, name).Values)
+		if name == kamajiEtcd { // a new store is the one a run makes on a new platform
+			three, err := etcdValues(RenderEtcd{Members: etcdThree})
+			if err != nil {
+				t.Fatal(err)
+			}
+			walk("", three)
+		}
 	}
 	etcd := comp(t, b, ClusterWorkload, "kamaji-etcd").Values
 	for _, image := range []any{dig(etcd, "image", "tag"), dig(etcd, "datastore", "defragmentation", "image")} {

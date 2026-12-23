@@ -215,10 +215,46 @@ Tenants autoscale the node groups of their own clusters themselves, once their c
 
 After a ProxCloud upgrade, step 4 compares the installed platform release with the one this ProxCloud carries and shows one of three things.
 
-- **Upgrade to release X**, with a table of what differs and what the run does for each entry. This release moves a platform when the two releases differ in ProxCloud's own charts, in an allow-listed third-party chart (cert-manager on both clusters; on the platform cluster cilium, cnpg, barman-cloud, kamaji-crds, kamaji, kamaji-etcd, proxmox-csi and mariadb-operator, when the pair also changes no k3s, Kubernetes version or node image) or in the seed's k3s. The rows say what stops for tenants meanwhile: a move of kamaji-etcd first gives etcd three members (the row etcd.members), then replaces them one at a time, and replaces the API servers of each tenant cluster once, one cluster at a time. New connections keep being answered; a connection that stays open is closed once, and a request on it in that moment can get a 503; on a platform that keeps one member it stops the API of every tenant cluster until etcd is back. A move of cnpg restarts no tenant database. Until this upgrade has run, a PostgreSQL or FerretDB database with open connections is away for over three minutes when it restarts, also when its owner turns backups on: do not leave it for long after the ProxCloud upgrade. Read them and tell the tenants before you start. The button asks you to type `upgrade <name> to <release>`. Take a backup of the seed VM and a dump of the portal database first, and do not change machine sizes or node groups in the same step.
+- **Upgrade to release X**, with a table of what differs and what the run does for each entry. This release moves a platform when the two releases differ in ProxCloud's own charts, in an allow-listed third-party chart (cert-manager on both clusters; on the platform cluster cilium, cnpg, barman-cloud, kamaji-crds, kamaji, kamaji-etcd, proxmox-csi and mariadb-operator, when the pair also changes no k3s, Kubernetes version or node image) or in the seed's k3s. Above it stands **What customers notice**, and the clusters and databases that have one replica: see [What stops for customers](#what-stops-for-customers). The button asks you to type `upgrade <name> to <release>`. Take a backup of the seed VM and a dump of the portal database first, and do not change machine sizes or node groups in the same step.
 - **Kubernetes upgrade to release X**, when the release carries another Kubernetes version or node image: see the next section.
 - **The platform stays on release Y**, with the reasons. A release that changes the seed image, a Cluster API provider, or a third-party chart outside that allow-list (or beside a k3s, Kubernetes or node image change) cannot be moved to yet. Nothing is wrong with the platform, and **Apply this release** keeps working.
 - **The upgrade to release X has not finished**: a run toward it started and did not succeed. **Retry** and **Apply this release** both continue to release X. Nothing goes back to release Y, which the record names until a run has succeeded. When release X belongs to an earlier ProxCloud than the one installed now, a second box, **Upgrade to release Z instead**, offers the move to this ProxCloud's release in its place: use it when the upgrade to X cannot finish.
+
+### What stops for customers
+
+| Service | This release, from 0.16.x |
+|---|---|
+| Kubernetes clusters | No interruption expected, with one control plane replica or three. The API servers of each cluster are replaced once, one cluster at a time; on a test cluster no request on a new connection failed. A connection that stays open is closed once, and a request on it in that moment can get a 503. In a cluster with one node, webhooks, `kubectl logs` and `exec` fail for some seconds. |
+| The same, on a platform that keeps one member of etcd | The API of every cluster stops for about 10 to 16 seconds, for some clusters for minutes. Tell their owners first. |
+| Databases | No interruption expected, with one instance or several: none restarts. On a test cluster no write failed. |
+| Object storage | An upload or a download that is still open 30 seconds after its gateway pod was told to stop is cut and must be repeated. |
+| Sandboxes and functions | Running ones stay. A connection that is still open two minutes after its proxy was replaced is cut, and DNS lookups fail on a machine while its network agent restarts. |
+| Servers, networks, load balancers, and the nodes and workloads of customer clusters | Not touched. |
+
+Upgrade the platform soon after ProxCloud itself. Until then a PostgreSQL or FerretDB database with open connections is away for over three minutes when it restarts, also when its owner turns backups on.
+
+A release that replaces the platform's machines stops every service with one replica for longer. In an earlier one the customer APIs were away for 104 seconds on a site of one node and 6 minutes 54 seconds on a lab with one machine in each group, a database of one instance for 75 seconds and 4 minutes 8 seconds.
+
+### When a machine or a Proxmox node stops
+
+A restart of a Proxmox node stops the platform machines on it, and what ran on them comes back only after they do. Plan a window, and restart one node at a time: the next one only when everything answers again. Measured once each on a test site of three Proxmox nodes, themselves VMs: after all three were powered on, every cluster API, database, the S3 gateway and the sandbox proxy answered after 2 minutes 34 seconds; two node restarts within three minutes kept what ran on them away for 335 seconds. A physical server can need longer to start.
+
+- **The platform is on one Proxmox node:** everything on it stops, also services with several replicas.
+- **One `kamaji` machine:** the API of every customer cluster stops with it, also with three replicas.
+- **One `dbaas` machine:** every database stops with it, also with several instances.
+- **One `system` machine:** object storage and access to sandboxes stop, and no database fails over meanwhile.
+- **One control plane machine:** nothing is created, repaired or failed over until it is back. In a replacement on a lab, customer APIs and databases went on answering.
+
+### Make services highly available
+
+A service goes on through a restart of one machine only when it has several replicas and the platform has several machines for them.
+
+1. Give the platform three `kamaji` and three `dbaas` machines, each on a Proxmox node of its own, and two or more `system` machines. Three control plane machines cover the loss of one of them, not of their Proxmox node, because all three are on the same one. Do this in an apply of its own, before or after an upgrade.
+2. Ask the owners of the services that step 4 lists to press **Turn on high availability** on the cluster's page, or **Scale replicas** on the database's page. Both pages recommend it. A cluster does not go back to one replica.
+
+Each object store is one pod, and a sandbox runs on one machine: neither has several replicas.
+
+### Other rows
 
 From a release before 0.12.0 the table has a row **sandbox** of kind `added`: the newer release can build sandboxes. The upgrade builds nothing for it and replaces no machine for it; sandboxes come only when you then choose them in the settings and apply.
 

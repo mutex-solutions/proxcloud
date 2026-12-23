@@ -5,8 +5,6 @@
   give the lost right to others. On 10.6 a `SET GLOBAL` that needs `SUPER` is refused: set parameters in the console. A
   user that a customer gave all global rights keeps them; revoke `READ ONLY ADMIN` from it, or its writes can be lost
   during a switchover.
-- **The next replacement of the S3 gateway still cuts uploads and downloads after 30 seconds.** The pods that stop run the
-  old chart. From chart 0.3.3 on they finish.
 
 ### Changed
 

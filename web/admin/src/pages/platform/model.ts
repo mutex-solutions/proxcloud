@@ -198,6 +198,8 @@ export type Upgrade = {
   from: BOMRef; to: BOMRef; allowed: boolean; inProgress?: boolean
   confirm?: string // what to type to start it
   changes: PlanChange[]; blocking: string[]
+  // What customers notice, by service; absent on a move that replaces machines, whose rows roll/<unit> say it.
+  effects?: { service: string; interrupts: boolean; what: string }[]
   // The seed-backup row, on a move that replaces the seed's k3s and has not started. When it is not ok, blocking
   // carries seed_backup_missing, which the operator answers with seedBackupTaken on the apply.
   seedBackup?: Check

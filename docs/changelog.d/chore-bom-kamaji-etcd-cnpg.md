@@ -1,16 +1,9 @@
 ### Upgrade notes
 
-- **The etcd that holds the state of all tenant clusters moves to a new version.** With three members, which this release
-  gives it first, no tenant API stops. With one member, and on a services cluster built by the installer, **the API of every
-  tenant cluster fails while etcd restarts**, for some of them minutes: tell the tenants first. Pods in the tenant
-  clusters keep running, and so do the databases. The data and the volume stay.
-- **In every tenant cluster the konnectivity agent is replaced**, one node at a time: `kubectl logs` and `exec` can fail
-  for a moment.
 - **A limit set by hand on the Kamaji controller (#1094) is replaced** by the release's: 1 CPU and 512 MiB. There is no
   setting for more; by upstream's figures that holds about 80 tenant clusters.
 - **With the installer** `make upgrade` moves CloudNativePG on the management cluster. The next `make install` moves
-  Kamaji, etcd and CloudNativePG on the services cluster. No database restarts.
-- An installed platform makes these moves from 0.16.0 or 0.16.1 only. None of them has run on a lab yet.
+  Kamaji and CloudNativePG on the services cluster, and leaves its etcd as it is. No database restarts.
 
 ### Added
 

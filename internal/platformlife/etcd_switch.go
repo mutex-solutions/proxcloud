@@ -740,7 +740,10 @@ func serveOnly(ctx context.Context, wl *kamajik8s.Client, ns, name, hash string,
 	return named()
 }
 
-// agentSlice ends the name of the EndpointSlice a run adds to a control plane's Service.
+// agentSlice ends the name of the EndpointSlice a run adds to a control plane's Service. Cilium 1.19.12 drops a pod's port
+// from the ClusterIP when this slice stops naming the pod, although Kamaji's own slice still does. Nothing uses that
+// ClusterIP for the agents now: they come through the load balancer address, which kube-proxy serves. With
+// kubeProxyReplacement=true on the platform cluster, agents that connect again would find no server: change this first.
 const agentSlice = "-proxcloud-agents"
 
 // noAgent is what a konnectivity server without an agent answers (0.34 to 0.37). Any other failure is the way to it, and says nothing.

@@ -2,8 +2,8 @@ package project
 
 // cloud_kamaji_ha.go: three replicas of a cluster's hosted control plane. The clusters of a managed platform share one
 // etcd, and three API servers on an etcd of one member stop with that member: there high availability is not offered,
-// at create as for an existing cluster. How many members it has is what a platform run recorded; the run also writes on the
-// provider that it makes no such cluster (config.cluster.haControlPlane false), and either of the two is enough.
+// at create as for an existing cluster. How many members it has is what a platform run recorded (status.etcd.members of
+// the installation), and nothing else says it.
 
 import (
 	"context"
@@ -27,9 +27,6 @@ var errHANotOffered = httpx.NewError(http.StatusConflict, http.StatusConflict, h
 // kamajiHA says whether a cluster of provider es may have three control plane replicas (kubernetesHA in the project's
 // service list). An unknown number of members is no refusal, but the message says what is not known.
 func (h *Handler) kamajiHA(ctx context.Context, es *externalservice.ExternalService) map[string]any {
-	if es.KamajiConfig().Defaults.NoHA {
-		return map[string]any{"available": false, "message": haNotOffered}
-	}
 	members, err := h.esSvc.SharedEtcdMembers(ctx, es)
 	if err != nil {
 		slog.WarnContext(ctx, "kamaji: read the members of the shared etcd", "service", es.ID, "err", err)

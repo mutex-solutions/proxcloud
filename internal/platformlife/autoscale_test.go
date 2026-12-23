@@ -452,6 +452,21 @@ func TestAutoscalePlanRows(t *testing.T) {
 				t.Errorf("the system group switched off: %+v", row)
 			}
 			in.Status.Sandbox.Autoscale, sb.System.Autoscale = nil, nil
+			// Built with a chart before 0.2.0 the cluster moves to this BOM's, and the first row that asks for it says so.
+			const moved = " The cluster pc-sandbox moves to the cluster chart of this release with it. That replaces the pods of its control plane once: requests to its API can fail for some seconds. " +
+				"None of its machines is replaced."
+			for chart, want := range map[string]bool{"0.1.21": true, kamaji.AutoscaleChartVersion: false} {
+				in.Status.Sandbox.ChartVersion = chart
+				if row, _ := planRow(t, in, nil, SandboxGroup); row == nil || strings.HasSuffix(row.Impact, moved) != want {
+					t.Errorf("a sandbox cluster on chart %s: %+v", chart, row)
+				}
+			}
+			in.Status.Sandbox.ChartVersion, in.group(groupKamaji).Autoscale = "0.1.21", scale(1, 3)
+			k, _ := planRow(t, in, nil, groupKamaji)
+			if s, _ := planRow(t, in, nil, SandboxGroup); k == nil || !strings.HasSuffix(k.Impact, moved) || strings.Contains(s.Impact, moved) {
+				t.Errorf("with the kamaji group in the same apply: %+v, %+v", k, s)
+			}
+			in.Status.Sandbox.ChartVersion, in.group(groupKamaji).Autoscale = "", nil
 		}
 		// Nothing of the sandboxes is built for it: no rows of the pool, the access and the machines.
 		if slices.ContainsFunc(p.Changes, func(c PlanChange) bool { return c.Name == "sandbox" || c.Name == "sandbox-pool" }) {

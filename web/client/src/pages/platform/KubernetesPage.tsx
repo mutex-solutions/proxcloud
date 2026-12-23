@@ -6,7 +6,7 @@
 // allowlist. Actions map to Go cloud_kamaji.go: create/delete + GET_KUBECONFIG / UPGRADE /
 // SET_NODE_GROUPS / SET_HA / SET_OIDC / GET_LOAD_BALANCER / RELEASE_LOAD_BALANCER_ADDRESS / ENABLE_BLOCK_VOLUMES.
 import { useCallback, useMemo, useState } from "react"
-import { useNavigate, useParams } from "react-router-dom"
+import { Link, useNavigate, useParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
@@ -1770,6 +1770,13 @@ function ClusterDetail({
             </Button>
           </div>
 
+          {singleReplica && haOffer ? (
+            <p className="text-sm text-muted-foreground" data-testid="k8s-single-replica">
+              The control plane has one replica: the cluster's API does not answer while the machine that runs it restarts. Your
+              nodes and workloads keep running.{haOffer.available ? " For a cluster you depend on we recommend high availability." : ""}{" "}
+              <Link to="/docs/guides/high-availability" className="underline underline-offset-4">What stops when</Link>
+            </p>
+          ) : null}
           {singleReplica && haOffer?.available === false ? (
             <p className="text-xs text-muted-foreground" data-testid="k8s-ha-message">{haOffer.message}</p>
           ) : null}
@@ -2120,8 +2127,8 @@ function ClusterDetail({
             <DialogHeader>
               <DialogTitle>Upgrade cluster</DialogTitle>
               <DialogDescription>
-                The control plane upgrades first (zero-downtime rollout), then node groups rotate to the new
-                version's image — a new node comes up and is drained into before the old one is removed.
+                The control plane upgrades first: its new API servers start before the old ones stop, and requests to
+                the API can fail for some seconds. Then node groups rotate to the new version's image — a new node comes up and is drained into before the old one is removed.
                 All groups roll at once, so the project needs temporary capacity for one extra instance per
                 node group; at the quota ceiling the rollout waits until room frees up, then continues.
               </DialogDescription>

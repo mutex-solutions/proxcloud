@@ -9,7 +9,7 @@
 // GET_LOGS / SET_PARAMETERS / SET_READ_ENDPOINT / SET_BACKUP / CREATE_BACKUP / LIST_BACKUPS /
 // SET_INDEX_POLICIES.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
-import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom"
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import {
   completedMySQLBackups, confirmRestoreSource, restoreIdentity, restoreSourcesFor,
   sameRestoreSource, type RestoreSource,
@@ -1307,6 +1307,13 @@ function DatabaseDetail({
             <Card>
               <CardHeader><CardTitle className="text-base">Size and lifecycle</CardTitle></CardHeader>
               <CardContent className="flex flex-wrap gap-2">
+                {Number(d.replicas ?? 1) === 1 && allowedReplicas.some((n) => n > 1) ? (
+                  <p className="basis-full text-sm text-muted-foreground" data-testid="db-single-instance">
+                    This database has one instance: it is away while it restarts, and while the machine that runs it does. For a
+                    database you depend on we recommend several instances (Scale replicas).{" "}
+                    <Link to="/docs/guides/high-availability" className="underline underline-offset-4">What stops when</Link>
+                  </p>
+                ) : null}
                 <Button size="sm" variant="outline" onClick={() => setResizeOpen(true)}>Resize</Button>
                 {supports(engine, "RESIZE_STORAGE") && (
                   <Button size="sm" variant="outline" onClick={() => setStorageOpen(true)}>Resize storage</Button>

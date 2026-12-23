@@ -7,7 +7,7 @@ set -euo pipefail
 : "${CSI_TOKEN_ID:?}" "${CSI_TOKEN_SECRET:?}" "${REGION:?}" "${STORAGE:?}"
 : "${CILIUM_VERSION:?}" "${CERT_MANAGER_VERSION:?}" "${METALLB_VERSION:?}" "${CSI_VERSION:?}" "${ARGOCD_VERSION:?}" "${CNPG_VERSION:?}"
 : "${CAPI_VERSION:?}" "${CAPMOX_VERSION:?}" "${CAPMOX_IMAGE:?}" "${IPAM_VERSION:?}" "${KAMAJI_CP_VERSION:?}" "${CAAPH_VERSION:?}"
-: "${KAMAJI_IMAGE_TAG:?}" "${KAMAJI_ETCD_VERSION:?}" "${KAMAJI_ETCD_IMAGE_TAG:?}" "${ETCD_DEFRAG_IMAGE:?}" "${BARMAN_PLUGIN_VERSION:?}"
+: "${KAMAJI_IMAGE_TAG:?}" "${KAMAJI_ETCD_VERSION:?}" "${KAMAJI_ETCD_IMAGE_TAG:?}" "${ETCD_DEFRAG_IMAGE:?}" "${KAMAJI_ETCD_HOLD:?}" "${BARMAN_PLUGIN_VERSION:?}"
 BUNDLE="$(cd "$(dirname "$0")" && pwd)"
 : "${CHART_REPO:?}"
 
@@ -93,8 +93,15 @@ esac
 log kamaji
 up kamaji-crds kamaji-crds --repo https://clastix.github.io/charts --version 0.0.0+latest -n kamaji-system --create-namespace
 # kamaji-etcd and kamaji get the values of the platform BOM (deploy/platform/platform-bom.yaml says why; bom_test.go).
+# A new cluster gets three members, with the memory and the spread a platform run gives them (etcdValues of
+# internal/platformlife). A store with one member stays as it is (KAMAJI_ETCD_HOLD, stage 50): its restart stops the API of
+# every tenant cluster, and nothing here grows it. A later etcd image on three members needs a check of their health
+# between two of them, which helm does not make.
+[ "$KAMAJI_ETCD_HOLD" != no ] ||
 up kamaji-etcd kamaji-etcd --repo https://clastix.github.io/charts --version "$KAMAJI_ETCD_VERSION" \
-  -n kamaji-system --set replicas=1 --set datastore.enabled=true --set datastore.name=default \
+  -n kamaji-system --set replicas=3 --set resources.requests.memory=256Mi \
+  --set-json 'topologySpreadConstraints=[{"labelSelector":{"matchLabels":{"app.kubernetes.io/instance":"kamaji-etcd","app.kubernetes.io/name":"kamaji-etcd"}},"maxSkew":1,"topologyKey":"kubernetes.io/hostname","whenUnsatisfiable":"ScheduleAnyway"}]' \
+  --set datastore.enabled=true --set datastore.name=default \
   --set image.repository=quay.io/coreos/etcd --set image.tag="$KAMAJI_ETCD_IMAGE_TAG" \
   --set 'datastore.defragmentation.schedule=0 3 * * 0' --set datastore.defragmentation.timeZone=Etc/UTC \
   --set 'datastore.defragmentation.rule=dbSizeFree > 200*1024*1024 && dbSize + dbSizeInUse < dbQuota*0.9' \

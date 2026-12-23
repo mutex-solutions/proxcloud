@@ -473,6 +473,9 @@ Where the instances of a database go is the provider's setting, and which instan
 The offer is `[1, 3]` in all three. On an older chart the portal holds a new database to the number of machines
 (`databaseMaxNewReplicas` in the service list, and a `400` at create). To offer less, write less into `replicas`.
 
+On a managed-services platform each run writes `replicas` and the three keys of `scheduling` from the `dbaas` group, over
+what is there; `machines` is the group's count, and its minimum when it autoscales. Elsewhere they are yours to write.
+
 - A chart before 0.6.2 does not read `antiAffinity`: it always puts each instance on a machine of its own.
 - `SCALE_REPLICAS` writes the provider's placement when it adds instances, so a database made with one instance, or
   before the provider had a placement, gets the current one; a setting the provider no longer has goes back to the
@@ -559,6 +562,19 @@ cluster with the images on the node; a real volume adds the time it needs to det
 replica takes over: nobody can write in between, 4 to 9 seconds in a test, and up to 14 with backups. On an older chart the
 primary restarts in place, as with one instance, until the platform upgrade to this release has set the same there.
 Turning backups on restarts it in place on every chart.
+
+**When the platform or a machine restarts** ([more](managed-services.md#when-a-machine-or-a-proxmox-node-stops)):
+
+| | One instance | Several instances |
+|---|---|---|
+| Upgrade of a managed-services platform from 0.16.x | No restart, no failed write in a test | The same |
+| An upgrade that replaces the machines | Away: 75 seconds on a one-node site, 4 minutes 8 seconds on a lab | An instance on another machine takes over; not measured |
+| The machine that runs it stops | Away until the machine is back, when its volume is on that Proxmox node | An instance on another machine takes over; not measured |
+| The only Proxmox node, or the only `dbaas` machine, stops | Away until it is back | The same |
+
+To get several instances use `SCALE_REPLICAS`, **Scale replicas** in the console
+([what it does to the instance that runs](#several-instances-on-a-small-site)). The database's page recommends it while the database
+has one instance and the engine offers more.
 
 **An application must reconnect**, and should try again for a minute.
 

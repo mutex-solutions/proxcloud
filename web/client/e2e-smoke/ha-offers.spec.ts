@@ -69,6 +69,8 @@ test("a cluster with one control plane replica gets three, after its price was s
   const { sent, priced } = await serve(page, service, row, () => { row.data.cluster.cp_replicas = 3; return {} })
   await page.goto("/p/p1/kubernetes/x1")
   await expect(page.getByText("1 replica", { exact: true })).toBeVisible()
+  await expect(page.getByTestId("k8s-single-replica")).toContainText("For a cluster you depend on we recommend high availability.")
+  await expect(page.getByTestId("k8s-single-replica").getByRole("link")).toHaveAttribute("href", /\/docs\/guides\/high-availability$/)
   await turnOn(page).click()
   const dialog = page.getByRole("dialog", { name: "Turn on high availability for prod" })
   await expect(dialog).toContainText("This cannot be turned off again")
@@ -94,6 +96,7 @@ test("a location that does not offer it says why, on the cluster and in the crea
   await serve(page, ...cluster({ available: false, message: NOT_HERE }))
   await page.goto("/p/p1/kubernetes/x1")
   await expect(page.getByTestId("k8s-ha-message")).toHaveText(NOT_HERE)
+  await expect(page.getByTestId("k8s-single-replica")).not.toContainText("recommend") // nothing to press here
   await expect(turnOn(page)).toHaveCount(0)
   await page.getByRole("button", { name: "All clusters" }).click()
   await page.getByRole("button", { name: "Create cluster" }).first().click()
@@ -162,6 +165,7 @@ test("no offer for a cluster that has three replicas, or from an API that does n
     await page.goto("/p/p1/kubernetes/x1")
     await expect(page.getByRole("button", { name: "Configure OIDC" })).toBeVisible()
     await expect(turnOn(page)).toHaveCount(0)
+    await expect(page.getByTestId("k8s-single-replica")).toHaveCount(0)
   }
 })
 
@@ -171,6 +175,7 @@ test("a database that grows to three instances: the dialog says what they do not
     { provider: "dbaas", databasePlatformVersion: "0.6.2", databasePlacementNote: NOTE, databaseEngines: { postgresql: { versions: ["17"], replicas: [1, 3] } } },
     { type: "DATABASE_CLUSTER", data: { database: { id: "pc-x-1", name: "orders", engine: "postgresql", version: "17", chart_version: "0.6.2", replicas: 1, status: "READY", sync_status: "Synced", shutdown_wait_seconds: 5 } } })
   await page.goto("/p/p1/databases/x1")
+  await expect(page.getByTestId("db-single-instance")).toContainText("we recommend several instances (Scale replicas)")
   await page.getByRole("button", { name: "Scale replicas" }).click()
   const dialog = page.getByRole("dialog", { name: "Scale replicas" })
   await expect(dialog).toContainText("Open connections are closed after 5 seconds, and no new ones are accepted in the meantime.")
@@ -182,6 +187,7 @@ test("a database that grows to three instances: the dialog says what they do not
   await dialog.getByRole("button", { name: "Apply" }).click()
   await expect(dialog).toHaveCount(0)
   expect(sent).toEqual([{ action: "SCALE_REPLICAS", data: { replicas: 3 } }])
+  await expect(page.getByTestId("db-single-instance")).toHaveCount(0)
 
   await page.goto("/p/p1/databases")
   await page.getByRole("button", { name: "Create database" }).first().click()
@@ -208,4 +214,9 @@ test("a database of an older release: the scale dialog names its long shutdown, 
   await dialog.getByRole("combobox").filter({ hasText: "single node" }).click()
   await expect(page.getByRole("option")).toHaveText(["1 — single node"])
   expect(sent).toEqual([])
+})
+
+test("the guide both pages link to opens", async ({ page }) => {
+  await page.goto("/docs/guides/high-availability")
+  await expect(page.getByRole("heading", { level: 1, name: "What stops when" })).toBeVisible()
 })

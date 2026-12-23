@@ -7,21 +7,16 @@
   the growth with three of them, or with one that has three control planes. Give the group more or larger machines with an apply
   before the upgrade.
 - **A site without the room can keep one member** (`spec.clusters[0].etcdMembers: 1`,
-  [how](docs/managed-services.md#three-members-of-etcd)), as long as no tenant cluster has several control planes. There the API
-  of every tenant cluster still stops while etcd restarts: tell the tenants first. New clusters with three control planes
+  [how](docs/managed-services.md#three-members-of-etcd)), as long as no tenant cluster has several control planes. New clusters with three control planes
   are refused there from the moment the run is about to restart etcd.
-- **The API servers of every tenant cluster are replaced once**, one cluster at a time. Requests keep being answered. A
-  connection that stays open, such as a watch or `kubectl logs -f`, is closed once and must be made again. A request sent on
-  it in that moment can be refused or get a `503` with `Retry-After`: `kubectl` and clients built with client-go send most of these
-  again by themselves ([which not](docs/managed-services.md#three-members-of-etcd)).
-- **The konnectivity agents of every tenant cluster are replaced once more**, one machine at a time. In a cluster with one machine
-  webhooks, `kubectl logs` and `exec` fail for the seconds that takes.
 - **When the run stops, press Retry soon.** Tenant clusters that wait for their turn serve as before and cannot be changed
   or deleted until then. The run's message names them all, and apart from them the one it was at. When the new API servers of that
   one do not start because of a setting, have it corrected first: the Retry takes the new one.
 - **Do not start a portal of 0.16 on an upgraded platform.** Its apply stops at etcd, where nobody can take
   members away any more, but only after it has put Cilium and CloudNativePG back, and every tenant database restarts for that.
-- Tried on a test cluster, not on a lab. A services cluster built by the installer is not changed by this.
+- **A services cluster built by the installer keeps its etcd of one member**, with the version it has: stage 50 leaves it alone and
+  says so. It does not get the two fixes in etcd's permission check, and nothing renews its certificates, which end one year
+  after the install ([how to see the date](docs/install.md#stages)). A new one gets three members.
 
 ### Added
 

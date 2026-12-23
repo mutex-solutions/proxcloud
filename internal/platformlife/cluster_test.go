@@ -1271,11 +1271,13 @@ func TestAdoptProvider(t *testing.T) {
 	if row, err := AdoptProvider(nil, body); row != nil || err != nil {
 		t.Fatalf("no rows: %v %v", row, err)
 	}
-	// The replicas offered follow the dbaas group: a row adopted after the group dropped below three PVE nodes offers 1.
-	_, dbBody := ProviderBodies(cur.BOM, RenderInput{ID: inID, Name: "lab", Region: "r1", Cluster: RenderCluster{NodeGroups: []RenderNodeGroup{{Name: "dbaas", Nodes: []string{"pve1", "pve2"}}}}}, "KUBECONFIG")
+	// The placement follows the dbaas group, and the offer of 0.16 on a small site goes. What the operator has beside them stays.
+	_, dbBody := ProviderBodies(cur.BOM, RenderInput{ID: inID, Name: "lab", Region: "r1", Cluster: RenderCluster{NodeGroups: []RenderNodeGroup{{Name: "dbaas", Nodes: []string{"pve1", "pve2"}, Count: 2}}}}, "KUBECONFIG")
 	wide := map[string]any{"_id": "svc-9", "name": "lab Databases", "config": map[string]any{"provider": "dbaas", ProviderMarker: inID,
-		"database": map[string]any{"engines": map[string]any{"postgresql": map[string]any{"replicas": []any{1, 3}, "versions": "the operator's"}}}}}
-	if row, err := AdoptProvider([]map[string]any{wide}, dbBody); err != nil || !reflect.DeepEqual(dig(row, "config", "database", "engines", "postgresql", "replicas"), []any{1}) ||
+		"database": map[string]any{"engines": map[string]any{"postgresql": map[string]any{"replicas": []any{1}, "versions": "the operator's"}},
+			"scheduling": map[string]any{"zoneKey": "topology.kubernetes.io/zone", "nodeSelector": "the operator's"}}}}
+	if row, err := AdoptProvider([]map[string]any{wide}, dbBody); err != nil || !reflect.DeepEqual(dig(row, "config", "database", "engines", "postgresql", "replicas"), []any{1, 3}) ||
+		!reflect.DeepEqual(dig(row, "config", "database", "scheduling"), map[string]any{"zoneKey": "kubernetes.io/hostname", "antiAffinity": "preferred", "machines": 2, "nodeSelector": "the operator's"}) ||
 		dig(row, "config", "database", "engines", "postgresql", "versions") != "the operator's" {
 		t.Fatalf("replicas on an adopted row: %v %v", row, err)
 	}
