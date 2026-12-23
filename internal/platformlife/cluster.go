@@ -338,7 +338,8 @@ func lastSyncIsCurrent(app map[string]any) bool {
 // "need to prune extra resources only but automated prune is disabled"), so a sync result of the new source never
 // comes, and none is needed: every object the chart renders is on the cluster as rendered. Read from ArgoCD's
 // controller source, not seen on a lab. A comparison that failed (Unknown: the chart did not render, for example) says
-// nothing: ArgoCD then lists every live object as one to prune, under the source it could not render.
+// nothing: ArgoCD then lists every live object as one to prune, under the source it could not render. The objects a hook
+// left on the cluster are in the list without a status, and ArgoCD does not count them for its own (seen on a lab).
 func onlyPruneLeft(app map[string]any) bool {
 	source := dig(app, "spec", "source")
 	resources, _ := dig(app, "status", "resources").([]any)
@@ -349,7 +350,7 @@ func onlyPruneLeft(app map[string]any) bool {
 		return false
 	}
 	for _, r := range resources {
-		if m, _ := r.(map[string]any); str(m, "status") != "Synced" && m["requiresPruning"] != true {
+		if m, _ := r.(map[string]any); str(m, "status") != "Synced" && m["requiresPruning"] != true && m["hook"] != true {
 			return false
 		}
 	}
@@ -1012,6 +1013,10 @@ func (x *acq) tenantGate(ctx context.Context, wl *kamajik8s.Client, baseline boo
 			return nil
 		}
 		down = append([]string{}, down...) // never nil: an empty note is a note
+		// The run saw the Kamaji controller available (kamajiRoom). Down now, it went down in the upgrade.
+		if x.receipt().KamajiRoom {
+			down = exceptKamaji(down)
+		}
 		now := time.Now().UTC()
 		return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) {
 			in.Status.TenantsDownBefore, in.Status.TenantsBaselineAt = &down, &now
@@ -2052,6 +2057,10 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 	}
 	// Before anything else of the stage can wait: a store left between two voting members and three.
 	if err := x.etcdFinishVote(ctx, seed, wl); err != nil {
+		return err
+	}
+	// Before the first thing that needs the Kamaji controller, a replacement a run left half way included.
+	if err := x.kamajiRoom(ctx, seed, wl); err != nil {
 		return err
 	}
 	if err := x.finishSwitches(ctx, wl); err != nil {
