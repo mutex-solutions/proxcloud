@@ -202,6 +202,9 @@ func PlanFor(in *Installation, target string) (Plan, error) {
 	}
 	p.Target = refOf(run)
 	p.Changes = append(p.Changes, in.storeEnableChange(run.BOM)...)
+	if in.Status.TargetBOM == nil { // else the row is the upgrade's
+		p.Changes = append(p.Changes, in.announcersChange(run.BOM)...)
+	}
 	if target == "" && in.Status.TargetBOM == nil {
 		target = cur.SHA256
 	}
@@ -259,6 +262,96 @@ func (in *Installation) argoAccessChange() *PlanChange {
 		}
 	}
 	return c
+}
+
+// platformAnnouncers is announcers of the settings under b.
+func (in *Installation) platformAnnouncers(b *BOM) []string {
+	var groups []RenderNodeGroup
+	for _, g := range in.Spec.platformCluster().NodeGroups {
+		groups = append(groups, renderGroup(g))
+	}
+	return announcers(b, groups)
+}
+
+// keepAnswering are the groups of names that go on answering in stage 7: a group that autoscales stops there, before it can
+// grow (excludeAnnouncers). system always answers.
+func (in *Installation) keepAnswering(names []string) []string {
+	return slices.DeleteFunc(slices.Clone(names), func(name string) bool {
+		return name != GroupSystem && slices.ContainsFunc(in.Spec.platformCluster().NodeGroups, func(g NodeGroup) bool { return g.Name == name && scaled(g) })
+	})
+}
+
+// announcersChange is the plan row announcers of an installed platform: which machines answer for the load balancer
+// addresses under b, against what a run built (status.clusters[0].announcers). Stage 7 takes off the groups that
+// autoscale and adds and removes machines, stage 9 names the groups of b: a change that needs both moves addresses twice.
+// nil when nothing changes, and under a platform chart that cannot name the groups.
+func (in *Installation) announcersChange(b *BOM) []PlanChange {
+	if !in.Installed() || len(in.Spec.Clusters) == 0 || len(in.Status.Clusters) == 0 {
+		return nil
+	}
+	cur := in.Status.Clusters[0]
+	from, to := cur.Announcers, in.platformAnnouncers(b)
+	// Every group that has a speaker is named (none runs on a sandbox machine, whose taint it does not tolerate): the same
+	// machines answer as before, and nothing moves.
+	if to == nil || (from == nil && len(to) == len(in.Spec.Clusters[0].NodeGroups)) {
+		return nil
+	}
+	kept := in.keepAnswering(from)
+	var more, fewer, had, gets []string
+	for _, g := range in.Spec.platformCluster().NodeGroups {
+		n := g.floor()
+		was, known := cur.AnnouncerMachines[g.Name]
+		if !known || n == was || !slices.Contains(kept, g.Name) {
+			continue
+		}
+		had, gets = append(had, fmt.Sprintf("%s: %d", g.Name, was)), append(gets, fmt.Sprintf("%s: %d", g.Name, n))
+		if n > was {
+			more = append(more, g.Name)
+		} else {
+			fewer = append(fewer, g.Name)
+		}
+	}
+	stage7, stage9 := len(kept) < len(from) || len(had) > 0, !slices.Equal(kept, to)
+	if !stage7 && !stage9 {
+		return nil
+	}
+	c := PlanChange{Cluster: ClusterName, Name: "announcers", From: "the machines of every group", To: "the machines of " + strings.Join(to, ", "), Class: ClassChart, Stage: stageWorkloadPlatform}
+	if from != nil {
+		c.From = "the machines of " + strings.Join(from, ", ")
+	}
+	if stage7 {
+		c.Stage = stageCluster
+	}
+	var says []string
+	if slices.Equal(from, to) {
+		c.From, c.To = "the machines of "+strings.Join(had, ", "), "the machines of "+strings.Join(gets, ", ")
+	} else {
+		times := "once"
+		if stage7 && stage9 {
+			times = "once or twice, in stages " + stageCluster + " and " + stageWorkloadPlatform
+		}
+		says = append(says, "Only these machines answer for the load balancer addresses (tenant cluster APIs, databases, ArgoCD, the S3 gateway, sandbox-proxy). An address that another "+
+			"machine answers for now moves "+times+", and a connection open to it can be cut. Afterwards a machine that joins or leaves another group moves no address.")
+	}
+	if len(more) > 0 {
+		says = append(says, "A machine that joins "+strings.Join(more, ", ")+" can disturb every address for some seconds, and some addresses move to it.")
+	}
+	if len(fewer) > 0 {
+		says = append(says, "An address that a removed machine of "+strings.Join(fewer, ", ")+" answers for moves, and a connection open to it can be cut.")
+	}
+	if stage7 && stage9 && in.soleAnnouncer(kept) {
+		says = append(says, "Between the two stages one machine of system answers alone: while it is away NO address answers.")
+	}
+	if in.soleAnnouncer(to) {
+		says = append(says, "The settings let the group system have one machine and no other group has a fixed size: while that machine is away NO address answers. Give system two machines.")
+	}
+	c.Impact = strings.Join(says, " ")
+	return []PlanChange{c}
+}
+
+// soleAnnouncer reports that groups are system alone and the settings give system one machine.
+func (in *Installation) soleAnnouncer(groups []string) bool {
+	return len(groups) == 1 && slices.ContainsFunc(in.Spec.platformCluster().NodeGroups, func(g NodeGroup) bool { return g.Name == GroupSystem && g.floor() < 2 })
 }
 
 // move decides the BOM an apply of in runs with. target is the sha256 the apply names ("" = none): without one an
@@ -324,7 +417,7 @@ func move(in *Installation, target string) (run Embedded, up *Upgrade, err error
 	case !ok || (want != cur.SHA256 && (pending == nil || want != pending.SHA256)):
 		return Embedded{}, nil, ErrBadTarget
 	}
-	u := &Upgrade{From: refOf(from), To: refOf(to), Changes: in.featureRows(Classify(from.BOM, to.BOM), to.BOM), Blocking: []string{}}
+	u := &Upgrade{From: refOf(from), To: refOf(to), Changes: append(in.featureRows(Classify(from.BOM, to.BOM), to.BOM), in.announcersChange(to.BOM)...), Blocking: []string{}}
 	if strings.HasSuffix(to.Release, "-dev") {
 		u.Blocking = append(u.Blocking, fmt.Sprintf("release %s is a development BOM: no later build embeds it, so a platform moved to it could be applied by "+
 			"this build alone. Only the BOM of a release is a target (docs/ci-release.md, \"Upgrade drill builds\")", to.Release))

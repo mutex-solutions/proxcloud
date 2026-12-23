@@ -272,6 +272,11 @@ type ClusterStatus struct {
 	// Autoscaler is set by the first run that has such a group, before it renders one, and never cleared.
 	Autoscale  map[string]AutoscaleStatus `json:"autoscale,omitempty"`
 	Autoscaler bool                       `json:"autoscaler,omitempty"`
+	// Announcers are the node groups whose machines answer for the load balancer addresses, as the last run applied them
+	// (announcers). Absent: every machine, what a platform chart before 0.1.5 renders.
+	// AnnouncerMachines are the machines the settings gave each of them then (the minimum of one that autoscales).
+	Announcers        []string       `json:"announcers,omitempty"`
+	AnnouncerMachines map[string]int `json:"announcerMachines,omitempty"`
 	// Roll is set while an upgrade replaces the cluster's machines: from the moment stage 7 begins the roll until the
 	// run that succeeds (stage 11 clears it with status.targetBom). While it is set KubernetesVersion and Templates
 	// still name what the unreached units run, until the last unit is done.

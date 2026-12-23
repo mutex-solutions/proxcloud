@@ -322,7 +322,7 @@ func TestPlanSaysWhenTheSandboxCertificateEnds(t *testing.T) {
 	b := sandboxBOM(t)
 	in := validInstallation(t)
 	in.Status.BOM = &BOMRef{Release: b.Release, SHA256: b.SHA256}
-	in.Status.Clusters = []ClusterStatus{{Name: ClusterName}}
+	in.Status.Clusters = []ClusterStatus{{Name: ClusterName, Announcers: in.platformAnnouncers(b.BOM)}}
 	in.Spec.Sandbox = sharedSandbox()
 	now := time.Now().UTC()
 	built := SandboxStatus{Placement: SandboxShared, NodeRange: "10.200.200.64/28", ProxyAddress: "10.200.200.210", Count: 1, Nodes: []string{"pve1"}, BuiltAt: &now}
