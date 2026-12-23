@@ -202,6 +202,7 @@ func (x *acq) renderInput() RenderInput {
 		in.Cluster.NodeGroups = append(in.Cluster.NodeGroups, renderGroup(g))
 	}
 	in.Cluster.Autoscaler = x.in.autoscaler() || autoscales(c.NodeGroups)
+	in.Cluster.EveryAnnounces = x.in.everyAnnounces()
 	in.Cluster.Paused, in.Cluster.HoldKamaji = x.rolls, x.in.holdKamaji()
 	for _, name := range NodeGroupNames {
 		if x.in.autoscaledOnce(name) {
@@ -1090,7 +1091,8 @@ func machineDeployments(c ClusterSpec) []string {
 }
 
 // cluster is stage 7: the CAPI token's Secret and the workload cluster's Application on the seed, the
-// MachineDeployments of nodes no longer in a group deleted (the Application is stateful, so ArgoCD prunes nothing),
+// MachineDeployments of nodes no longer in a group deleted (the Application is stateful, so ArgoCD prunes nothing; not
+// before another machine answers for the load balancer addresses, lastAnnouncers),
 // then the wait for ArgoCD's sync of these settings, the control plane, the admin kubeconfig and every Machine Running
 // and of the current size (a change of cores or memory replaces machines one by one). Cluster API v1.14 no longer
 // sets a Machine Failed and CAPMOX has no failure fields: what went wrong is on the ProxmoxMachine's condition, which
@@ -1161,7 +1163,7 @@ func (x *acq) cluster(ctx context.Context) error {
 	if err := seed.ApplyCore(ctx, "secrets", PVECredentialsSecret(x.bom, in, PVEToken{ID: x.sec.CAPI.TokenID, Secret: x.sec.CAPI.Secret})); err != nil {
 		return classify(CodeSeedAPIUnreachable, err)
 	}
-	if err := x.excludeAnnouncers(ctx, seed); err != nil {
+	if err := x.nameAnnouncers(ctx, seed); err != nil {
 		return err
 	}
 	if x.rolls {
@@ -1263,6 +1265,12 @@ func (x *acq) cluster(ctx context.Context) error {
 		return classify(CodeSeedAPIUnreachable, err)
 	}
 	rendered, dropped := machineDeployments(c), []string(nil)
+	var held, kept []string // lastAnnouncers, and those of them that are dropped otherwise
+	if synced && slices.ContainsFunc(mds, func(md map[string]any) bool { return !slices.Contains(rendered, str(md, "metadata", "name")) }) {
+		if held, err = x.lastAnnouncers(ctx, seed, rendered); err != nil {
+			return err
+		}
+	}
 	for _, md := range mds {
 		name := str(md, "metadata", "name")
 		// Not before ArgoCD has these settings: until then nothing takes the place of its machines.
@@ -1270,6 +1278,10 @@ func (x *acq) cluster(ctx context.Context) error {
 			continue
 		}
 		dropped = append(dropped, name)
+		if slices.Contains(held, name) {
+			kept = append(kept, name)
+			continue
+		}
 		if err := seed.DeleteCR(ctx, capiGroup, capiVersion, "machinedeployments", ClusterName, name); err != nil {
 			return classify(CodeSeedAPIUnreachable, err)
 		}
@@ -1487,14 +1499,17 @@ func (x *acq) cluster(ctx context.Context) error {
 	if err != nil {
 		return classify(CodeSeedAPIUnreachable, err)
 	}
-	if !initialized || len(kc["value"]) == 0 || running != total || len(machines) != total || len(moving) > 0 || !synced {
+	if !initialized || len(kc["value"]) == 0 || running != total || len(machines) != total || len(moving) > 0 || !synced || len(kept) > 0 {
 		for _, k := range kcps {
 			if a := cond(k, "Available"); a != nil && str(a, "status") != "True" {
 				note += strings.TrimSuffix(fmt.Sprintf(" Control plane: %s: %s", str(a, "reason"), oneLine(str(a, "message"))), ": ")
 			}
 		}
-		if len(dropped) > 0 {
-			note += " Being drained and removed: " + strings.Join(dropped, ", ") + "."
+		if len(kept) > 0 {
+			note += " Kept until MetalLB's speaker is ready on a machine that takes over the load balancer addresses: " + strings.Join(kept, ", ") + "."
+		}
+		if gone := slices.DeleteFunc(dropped, func(name string) bool { return slices.Contains(kept, name) }); len(gone) > 0 {
+			note += " Being drained and removed: " + strings.Join(gone, ", ") + "."
 		}
 		note += machineNote + appNote + scalingNote(c.NodeGroups, moving)
 		return waiting(CodeControlPlaneTimeout, "%d of %d machines are Running (%d exist); control plane initialized: %t.%s", running, total, len(machines), initialized, clip(note))
@@ -1920,47 +1935,40 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 }
 
 // recordAnnouncers writes the node groups whose machines answer for the load balancer addresses, once the wave of the
-// platform chart is Synced, and how many machines the settings give each.
+// platform chart is Synced. Nothing while none are named.
 func (x *acq) recordAnnouncers(ctx context.Context) error {
-	groups := x.in.platformAnnouncers(x.bom)
-	var machines map[string]int
-	for _, g := range x.in.Spec.platformCluster().NodeGroups {
-		if slices.Contains(groups, g.Name) {
-			if machines == nil {
-				machines = map[string]int{}
-			}
-			machines[g.Name] = g.floor()
-		}
-	}
-	return x.writeAnnouncers(ctx, groups, machines)
-}
-
-func (x *acq) writeAnnouncers(ctx context.Context, groups []string, machines map[string]int) error {
-	cur := x.in.Status.Clusters
-	if len(cur) == 0 || (slices.Equal(cur[0].Announcers, groups) && maps.Equal(cur[0].AnnouncerMachines, machines)) {
+	if x.in.everyAnnounces() {
 		return nil
 	}
-	return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) {
-		in.Status.Clusters[0].Announcers, in.Status.Clusters[0].AnnouncerMachines = groups, machines
-	})
+	return x.writeAnnouncers(ctx, x.in.platformAnnouncers(x.bom))
 }
 
-// excludeAnnouncers stands before anything of stage 7 lets a group grow by itself: a group that is to autoscale and whose
-// machines still answer for the load balancer addresses stops doing so first, and the stage waits for that sync. Its
-// first new machine would disturb every address (#1202), and stage 9, which renders the rest of the change, comes only
-// after that machine has joined. Read from the live Application, which a run that ended early may have left ahead of
-// the record; patched and not rendered, because on an upgrade the chart itself moves in stage 9. A group that is to
-// answer from now on is added there too. The sync needs the registration that stage 8 renews: it is renewed here first.
-func (x *acq) excludeAnnouncers(ctx context.Context, seed *kamajik8s.Client) error {
-	if !autoscales(x.in.Spec.platformCluster().NodeGroups) {
+func (x *acq) writeAnnouncers(ctx context.Context, groups []string) error {
+	if cur := x.in.Status.Clusters; len(cur) == 0 || slices.Equal(cur[0].Announcers, groups) {
 		return nil
 	}
+	return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Clusters[0].Announcers = groups })
+}
+
+// nameAnnouncers stands before anything of stage 7 changes a machine. A machine that joins a group whose machines answer
+// for the load balancer addresses disturbs every one of them (#1202), so when the run changes machines of a group that
+// is not to answer, or lets it autoscale, the groups that are not to answer stop first, and the stage waits for that
+// sync: one move of addresses instead of one per machine. It is also what first names the machines of a platform built
+// before the chart could: an upgrade that changes no machine moves no address. Read from the live Application, which a
+// run that ended early may have left ahead of the record; patched and not rendered, because on an upgrade the chart
+// itself moves in stage 9. Groups are only taken off here: one that is to answer from now on is added in stage 9, when
+// its new machines have joined. The sync needs the registration that stage 8 renews: it is renewed here first. Without a
+// ready speaker on a machine of system, which is in every choice, the run goes on without it: the others are what still
+// answers, and with no machine of system the sync could not succeed (the webhook of MetalLB's controller runs there),
+// while this stage is what builds one.
+func (x *acq) nameAnnouncers(ctx context.Context, seed *kamajik8s.Client) error {
+	to := x.in.platformAnnouncers(x.bom)
 	apps, err := x.apps(ClusterWorkload)
 	if err != nil {
 		return err
 	}
 	i := slices.IndexFunc(apps, func(a appOf) bool { return a.c.Name == platformComponent })
-	if i < 0 {
+	if i < 0 || to == nil {
 		return nil
 	}
 	a := apps[i]
@@ -1968,28 +1976,50 @@ func (x *acq) excludeAnnouncers(ctx context.Context, seed *kamajik8s.Client) err
 	if err != nil {
 		return classify(CodeSeedAPIUnreachable, err)
 	}
-	named := namedAnnouncers(live)
-	if len(named) == 0 { // not installed yet, or by a chart that cannot name them
+	// Not installed yet, or by a chart that would drop the value without a word: an upgrade that brings the chart.
+	if !versionAtLeast(str(live, "spec", "source", "targetRevision"), announcersChart) {
 		return nil
 	}
-	cur := x.in.Status.Clusters[0]
-	kept := x.in.keepAnswering(named)
-	if len(kept) == len(named) && len(x.in.keepAnswering(cur.Announcers)) == len(cur.Announcers) {
+	named, recorded := namedAnnouncers(live), x.in.Status.Clusters[0].Announcers
+	if len(named) == 0 {
+		named = speakerGroups
+	}
+	answer := slices.DeleteFunc(slices.Clone(speakerGroups), func(g string) bool { return !slices.Contains(named, g) && !slices.Contains(recorded, g) })
+	kept := slices.DeleteFunc(slices.Clone(named), func(g string) bool { return !slices.Contains(to, g) })
+	changed := speakerGroups
+	if !x.rolls {
+		cluster, err := seed.GetApplication(ctx, argoNamespace, ClusterName)
+		if err != nil {
+			return classify(CodeSeedAPIUnreachable, err)
+		}
+		changed = x.in.changedGroups(cluster, x.renderInput().Templates)
+	} else if rollOf(x.in) != nil { // it has begun
+		changed = nil
+	}
+	leave := x.in.notToAnswer(answer, to, changed)
+	if len(leave) == 0 {
 		return nil
 	}
 	_, wl, err := x.clusters(ctx)
 	if err != nil {
 		return err
 	}
+	speaking, err := speakingMachines(ctx, seed, wl)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(speaking, func(m map[string]any) bool { return str(m, "metadata", "labels", nodeGroupLabel) == GroupSystem }) {
+		return nil
+	}
 	if err := x.argoRegistration(ctx, seed, wl); err != nil {
 		return err
 	}
-	if len(kept) < len(named) {
-		// The record first: until the sync these machines may answer, and a later look sees it from the record alone.
-		if err := x.writeAnnouncers(ctx, named, cur.AnnouncerMachines); err != nil {
+	if !slices.Equal(named, kept) {
+		if err := x.check(ctx); err != nil { // before the record: a cancel between the two would leave one that names every group
 			return err
 		}
-		if err := x.check(ctx); err != nil {
+		// The record first: until the sync these machines may answer, and a later look or run sees it from the record alone.
+		if err := x.writeAnnouncers(ctx, answer); err != nil {
 			return err
 		}
 		patch := map[string]any{"platform": map[string]any{"metallb": map[string]any{"nodeSelectors": announcerSelectors(kept)}}}
@@ -2009,9 +2039,67 @@ func (x *acq) excludeAnnouncers(ctx context.Context, seed *kamajik8s.Client) err
 				return err
 			}
 		}
-		return waiting(CodeComponentUnhealthy, "Waiting for ArgoCD to sync %s (%s): before a group autoscales, its machines stop answering for the load balancer addresses. %s", a.name(), state, clip(detail))
+		return waiting(CodeComponentUnhealthy, "Waiting for ArgoCD to sync %s (%s): the machines of %s stop answering for the load balancer addresses before this run changes them. %s",
+			a.name(), state, strings.Join(leave, " and "), clip(detail))
 	}
-	return x.writeAnnouncers(ctx, kept, cur.AnnouncerMachines)
+	return x.writeAnnouncers(ctx, kept)
+}
+
+// speakingMachines are the machines of the platform cluster that can answer for a load balancer address: a ready MetalLB
+// speaker, on a Node that carries the label the L2Advertisement selects by. Cluster API writes that label only after the
+// Node has joined, so the speaker can be ready before. A machine that is being deleted is none.
+func speakingMachines(ctx context.Context, seed, wl *kamajik8s.Client) ([]map[string]any, error) {
+	pods, err := wl.ListPodsAllNamespaces(ctx, "app.kubernetes.io/name=metallb,app.kubernetes.io/component=speaker")
+	if err != nil {
+		return nil, apiAway(classify(CodeWorkloadUnreachable, err))
+	}
+	nodes, err := wl.ListNodes(ctx)
+	if err != nil {
+		return nil, apiAway(classify(CodeWorkloadUnreachable, err))
+	}
+	groupOf := map[string]string{}
+	for _, n := range nodes {
+		groupOf[str(n, "metadata", "name")] = str(n, "metadata", "labels", GroupLabel)
+	}
+	machines, err := seed.ListCRs(ctx, capiGroup, capiVersion, "machines", ClusterName, clusterSelector)
+	if err != nil {
+		return nil, classify(CodeSeedAPIUnreachable, err)
+	}
+	return slices.DeleteFunc(machines, func(m map[string]any) bool {
+		node := cmp.Or(str(m, "status", "nodeRef", "name"), str(m, "metadata", "name"))
+		return str(m, "metadata", "deletionTimestamp") != "" || groupOf[node] == "" || groupOf[node] != str(m, "metadata", "labels", nodeGroupLabel) || !slices.ContainsFunc(pods, func(p map[string]any) bool {
+			return str(p, "spec", "nodeName") == node && condition(p, "Ready") == "True"
+		})
+	}), nil
+}
+
+// lastAnnouncers are the MachineDeployments not in rendered that must stay for now: without them the load balancer
+// addresses can lose the last machine that answers. system is in every choice of announcers, so one machine of it with a
+// ready speaker is enough, whatever a run that ended early left named. While system has none, each other group keeps its
+// last one: which of them answer is not known for sure.
+func (x *acq) lastAnnouncers(ctx context.Context, seed *kamajik8s.Client, rendered []string) ([]string, error) {
+	if !x.in.Installed() {
+		return nil, nil
+	}
+	_, wl, err := x.clusters(ctx)
+	if err != nil {
+		return nil, err
+	}
+	speaking, err := speakingMachines(ctx, seed, wl)
+	if err != nil {
+		return nil, err
+	}
+	var last []string
+	for _, g := range speakerGroups { // system first
+		of := slices.DeleteFunc(slices.Clone(speaking), func(m map[string]any) bool { return str(m, "metadata", "labels", nodeGroupLabel) != g })
+		if len(of) > 0 && !slices.ContainsFunc(of, func(m map[string]any) bool { return slices.Contains(rendered, ownerOf(m)) }) {
+			last = append(last, ownerOf(of[0]))
+		}
+		if g == GroupSystem && len(of) > 0 {
+			break
+		}
+	}
+	return last, nil
 }
 
 // argoAddress records where the platform cluster's ArgoCD answers (spec.access.argocd): status.argocdUrl once the

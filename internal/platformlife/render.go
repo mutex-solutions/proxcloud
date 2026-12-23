@@ -89,6 +89,9 @@ type RenderCluster struct {
 	// that autoscale or once did (Installation.autoscaledOnce).
 	Autoscaler, Paused, HoldKamaji bool
 	Autoscaled                     []string
+	// EveryAnnounces: no run has named the machines that answer for the load balancer addresses yet
+	// (Installation.everyAnnounces), so none is named and every machine goes on answering.
+	EveryAnnounces bool
 }
 
 // Roll is one step of a roll. The units up to Step (rollOrder; 1 is the control plane) render at the BOM's Kubernetes
@@ -218,6 +221,11 @@ func ClusterChartVersion(b *BOM) string {
 
 // announcersChart is the first platform chart that takes the machines which answer for the load balancer addresses.
 const announcersChart = "0.1.5"
+
+// speakerGroups are the node groups whose machines run a MetalLB speaker, in the order announcers names them. None runs on
+// a sandbox machine, whose taint it does not tolerate, and a control plane machine answers for nothing (kubeadm's label
+// node.kubernetes.io/exclude-from-external-load-balancers).
+var speakerGroups = []string{GroupSystem, GroupDBaaS, groupKamaji}
 
 // announcers are the node groups whose machines answer for the load balancer addresses of the platform cluster (MetalLB,
 // layer 2): system, where the pods of every Service with externalTrafficPolicy Local run (the S3 gateway, sandbox-proxy).
@@ -720,7 +728,7 @@ func componentPart(b *BOM, c Component, in RenderInput) (part, error) {
 	case "workload/" + platformComponent:
 		metallb := map[string]any{"addresses": []any{in.Cluster.MetalLBRange}}
 		// Never sent to a chart that would drop it without a word.
-		if groups := announcers(b, in.Cluster.NodeGroups); groups != nil {
+		if groups := announcers(b, in.Cluster.NodeGroups); groups != nil && !in.Cluster.EveryAnnounces {
 			metallb["nodeSelectors"] = announcerSelectors(groups)
 		}
 		return part{

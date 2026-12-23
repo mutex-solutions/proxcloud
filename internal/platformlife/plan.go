@@ -7,12 +7,15 @@ package platformlife
 // comes with the live read.
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 )
@@ -202,9 +205,6 @@ func PlanFor(in *Installation, target string) (Plan, error) {
 	}
 	p.Target = refOf(run)
 	p.Changes = append(p.Changes, in.storeEnableChange(run.BOM)...)
-	if in.Status.TargetBOM == nil { // else the row is the upgrade's
-		p.Changes = append(p.Changes, in.announcersChange(run.BOM)...)
-	}
 	if target == "" && in.Status.TargetBOM == nil {
 		target = cur.SHA256
 	}
@@ -273,76 +273,149 @@ func (in *Installation) platformAnnouncers(b *BOM) []string {
 	return announcers(b, groups)
 }
 
-// keepAnswering are the groups of names that go on answering in stage 7: a group that autoscales stops there, before it can
-// grow (excludeAnnouncers). system always answers.
-func (in *Installation) keepAnswering(names []string) []string {
-	return slices.DeleteFunc(slices.Clone(names), func(name string) bool {
-		return name != GroupSystem && slices.ContainsFunc(in.Spec.platformCluster().NodeGroups, func(g NodeGroup) bool { return g.Name == name && scaled(g) })
-	})
+// everyAnnounces reports an installed platform of which no run has named the machines that answer for the load balancer
+// addresses. It stays so, also through an upgrade: naming them moves addresses, which only a run that changes machines
+// does (nameAnnouncers).
+func (in *Installation) everyAnnounces() bool {
+	return in.Installed() && (len(in.Status.Clusters) == 0 || in.Status.Clusters[0].Announcers == nil)
 }
 
-// announcersChange is the plan row announcers of an installed platform: which machines answer for the load balancer
-// addresses under b, against what a run built (status.clusters[0].announcers). Stage 7 takes off the groups that
-// autoscale and adds and removes machines, stage 9 names the groups of b: a change that needs both moves addresses twice.
-// nil when nothing changes, and under a platform chart that cannot name the groups.
-func (in *Installation) announcersChange(b *BOM) []PlanChange {
-	if !in.Installed() || len(in.Spec.Clusters) == 0 || len(in.Status.Clusters) == 0 {
-		return nil
-	}
-	cur := in.Status.Clusters[0]
-	from, to := cur.Announcers, in.platformAnnouncers(b)
-	// Every group that has a speaker is named (none runs on a sandbox machine, whose taint it does not tolerate): the same
-	// machines answer as before, and nothing moves.
-	if to == nil || (from == nil && len(to) == len(in.Spec.Clusters[0].NodeGroups)) {
-		return nil
-	}
-	kept := in.keepAnswering(from)
-	var more, fewer, had, gets []string
+// changedGroups are the node groups whose machines the settings change against live, the platform cluster's Application on
+// the seed: more or fewer, of another size, on other nodes, on another store, or autoscaled from now on. templates, when
+// given, are the node templates of the run: another one replaces the machines too.
+func (in *Installation) changedGroups(live map[string]any, templates map[string]int) []string {
+	values := dig(live, "spec", "source", "helm", "valuesObject")
+	groups, _ := dig(values, "nodeGroups").([]any)
+	var out []string
 	for _, g := range in.Spec.platformCluster().NodeGroups {
-		n := g.floor()
-		was, known := cur.AnnouncerMachines[g.Name]
-		if !known || n == was || !slices.Contains(kept, g.Name) {
+		i := slices.IndexFunc(groups, func(v any) bool { return dig(v, "name") == g.Name })
+		if i < 0 {
 			continue
 		}
-		had, gets = append(had, fmt.Sprintf("%s: %d", g.Name, was)), append(gets, fmt.Sprintf("%s: %d", g.Name, n))
-		if n > was {
-			more = append(more, g.Name)
-		} else {
-			fewer = append(fewer, g.Name)
+		// A node's template and its share of the machines, whatever the order of the nodes.
+		shares := func(pins []string, n int) map[string]int { // "<node>=<vmid>"
+			out := map[string]int{}
+			for j, pin := range pins {
+				if len(templates) == 0 {
+					pin, _, _ = strings.Cut(pin, "=")
+				}
+				out[pin] = evenShare(n, len(pins), j)
+			}
+			return out
+		}
+		var pins []string
+		for _, node := range g.Nodes {
+			pins = append(pins, fmt.Sprintf("%s=%d", node, templates[node]))
+		}
+		count, _ := dig(groups[i], "machineCount").(float64)
+		had := shares(strings.Split(fmt.Sprint(dig(groups[i], "machineImageId")), ","), int(count))
+		same := dig(values, "proxmox", "storage") == in.Spec.Storage.Boot && maps.Equal(had, shares(pins, g.floor())) && scaled(g) == (dig(groups[i], "autoscale") == true) &&
+			sameJSON([]any{dig(groups[i], "machineCores"), dig(groups[i], "machineMemoryMiB"), dig(groups[i], "machineRootVolume", "diskSize")},
+				[]any{g.Cores, g.MemoryMiB, g.DiskGiB})
+		if !same {
+			out = append(out, g.Name)
 		}
 	}
-	stage7, stage9 := len(kept) < len(from) || len(had) > 0, !slices.Equal(kept, to)
-	if !stage7 && !stage9 {
+	return out
+}
+
+// notToAnswer are the groups of answer that are not in to and whose machines come or go: in this run (changed), or by the
+// autoscaler. While there is one, the groups that are not in to stop answering before the machines change.
+func (in *Installation) notToAnswer(answer, to, changed []string) []string {
+	var out []string
+	for _, g := range in.Spec.platformCluster().NodeGroups {
+		if slices.Contains(answer, g.Name) && !slices.Contains(to, g.Name) && (scaled(g) || slices.Contains(changed, g.Name)) {
+			out = append(out, g.Name)
+		}
+	}
+	return out
+}
+
+// ReadChangedGroups is changedGroups of the live site, for the plan.
+func ReadChangedGroups(ctx context.Context, in *Installation, sec *Secrets) ([]string, error) {
+	seed, err := storedSeed(in, sec)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second) // a seed that is down must not hold the page
+	defer cancel()
+	live, err := seed.GetApplication(ctx, argoNamespace, ClusterName)
+	if err != nil {
+		return nil, err
+	}
+	return in.changedGroups(live, in.Spec.NodeImage.Templates), nil // none in mode bom: the run finds those
+}
+
+// NeedAnnouncers adds the row announcers to the apply and to the moves of p. read (ReadChangedGroups) is called once, and
+// only when a BOM of p can name the machines that answer. A site that cannot be read shows no changed machine: the run
+// cannot start there either, and reads it again.
+func (p *Plan) NeedAnnouncers(in *Installation, read func() ([]string, error)) {
+	if !in.Installed() || len(in.Spec.Clusters) == 0 || len(in.Status.Clusters) == 0 {
+		return
+	}
+	read = sync.OnceValues(read)
+	row := func(rows []PlanChange, from, to BOMRef, replaces bool) []PlanChange {
+		a, okA := Lookup(from.SHA256)
+		b, okB := Lookup(to.SHA256)
+		if !okA || !okB || in.platformAnnouncers(b.BOM) == nil {
+			return rows
+		}
+		changed := speakerGroups
+		if !replaces {
+			changed, _ = read()
+		}
+		return append(rows, in.announcersChange(a.BOM, b.BOM, changed)...)
+	}
+	if in.Status.TargetBOM == nil { // else the row is the upgrade's
+		p.Changes = row(p.Changes, p.Target, p.Target, false)
+	}
+	for _, u := range []*Upgrade{p.Upgrade, p.Replacement} {
+		if u != nil {
+			u.Changes = row(u.Changes, u.From, u.To, hasMachines(u.Changes))
+		}
+	}
+}
+
+// announcersChange is the plan row announcers of an installed platform for a run from BOM from to BOM b (the same on an
+// apply) that changes the machines of the groups changed: whether another set of machines is to answer for the load
+// balancer addresses afterwards, and whether a machine that answers comes or goes. nil when neither.
+func (in *Installation) announcersChange(from, b *BOM, changed []string) []PlanChange {
+	to, had := in.platformAnnouncers(b), in.Status.Clusters[0].Announcers
+	answer := had
+	if had == nil {
+		answer = speakerGroups
+	}
+	leave := in.notToAnswer(answer, to, changed)
+	joins := slices.DeleteFunc(slices.Clone(to), func(g string) bool { return !slices.Contains(changed, g) })
+	early := in.platformAnnouncers(from) == nil // stage 7 comes before the chart that can name them
+	moves := !early && (len(leave) > 0 || (had != nil && !slices.Equal(had, to)))
+	if !moves && len(joins) == 0 && len(leave) == 0 {
 		return nil
 	}
-	c := PlanChange{Cluster: ClusterName, Name: "announcers", From: "the machines of every group", To: "the machines of " + strings.Join(to, ", "), Class: ClassChart, Stage: stageWorkloadPlatform}
-	if from != nil {
-		c.From = "the machines of " + strings.Join(from, ", ")
+	c := PlanChange{Cluster: ClusterName, Name: "announcers", From: "the machines of every group", Class: ClassChart, Stage: stageCluster}
+	if had != nil {
+		c.From = "the machines of " + strings.Join(had, ", ")
 	}
-	if stage7 {
-		c.Stage = stageCluster
-	}
+	c.To = c.From
 	var says []string
-	if slices.Equal(from, to) {
-		c.From, c.To = "the machines of "+strings.Join(had, ", "), "the machines of "+strings.Join(gets, ", ")
-	} else {
-		times := "once"
-		if stage7 && stage9 {
-			times = "once or twice, in stages " + stageCluster + " and " + stageWorkloadPlatform
+	if moves {
+		c.To = "the machines of " + strings.Join(to, ", ")
+		if len(leave)+len(joins) == 0 {
+			c.Stage = stageWorkloadPlatform
 		}
 		says = append(says, "Only these machines answer for the load balancer addresses (tenant cluster APIs, databases, ArgoCD, the S3 gateway, sandbox-proxy). An address that another "+
-			"machine answers for now moves "+times+", and a connection open to it can be cut. Afterwards a machine that joins or leaves another group moves no address.")
+			"machine answers for now moves, and a connection open to it can be cut. A group whose machines this run changes stops answering in stage "+stageCluster+
+			", before that, and a group that is to answer starts in stage "+stageWorkloadPlatform+": when both happen an address can move twice. Afterwards a machine that joins or leaves another group moves no address.")
+	} else if len(leave) > 0 {
+		says = append(says, "The machines of "+strings.Join(leave, ", ")+" change before stage "+stageWorkloadPlatform+" brings the chart that names the machines which answer for the load "+
+			"balancer addresses: one that joins can disturb every address for some seconds. If the settings change these machines, make the upgrade first with the settings as they were, "+
+			"then change them.")
 	}
-	if len(more) > 0 {
-		says = append(says, "A machine that joins "+strings.Join(more, ", ")+" can disturb every address for some seconds, and some addresses move to it.")
+	if len(joins) > 0 {
+		says = append(says, "The machines of "+strings.Join(joins, ", ")+" answer for the load balancer addresses and change: one that joins can disturb every address for some seconds, "+
+			"and an address of one that leaves moves.")
 	}
-	if len(fewer) > 0 {
-		says = append(says, "An address that a removed machine of "+strings.Join(fewer, ", ")+" answers for moves, and a connection open to it can be cut.")
-	}
-	if stage7 && stage9 && in.soleAnnouncer(kept) {
-		says = append(says, "Between the two stages one machine of system answers alone: while it is away NO address answers.")
-	}
-	if in.soleAnnouncer(to) {
+	if !early && in.soleAnnouncer(to) {
 		says = append(says, "The settings let the group system have one machine and no other group has a fixed size: while that machine is away NO address answers. Give system two machines.")
 	}
 	c.Impact = strings.Join(says, " ")
@@ -417,7 +490,7 @@ func move(in *Installation, target string) (run Embedded, up *Upgrade, err error
 	case !ok || (want != cur.SHA256 && (pending == nil || want != pending.SHA256)):
 		return Embedded{}, nil, ErrBadTarget
 	}
-	u := &Upgrade{From: refOf(from), To: refOf(to), Changes: append(in.featureRows(Classify(from.BOM, to.BOM), to.BOM), in.announcersChange(to.BOM)...), Blocking: []string{}}
+	u := &Upgrade{From: refOf(from), To: refOf(to), Changes: in.featureRows(Classify(from.BOM, to.BOM), to.BOM), Blocking: []string{}}
 	if strings.HasSuffix(to.Release, "-dev") {
 		u.Blocking = append(u.Blocking, fmt.Sprintf("release %s is a development BOM: no later build embeds it, so a platform moved to it could be applied by "+
 			"this build alone. Only the BOM of a release is a target (docs/ci-release.md, \"Upgrade drill builds\")", to.Release))

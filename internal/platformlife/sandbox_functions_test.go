@@ -859,7 +859,7 @@ func TestFunctionsPlanRows(t *testing.T) {
 	b := functionsBOM(t)
 	in := validInstallation(t)
 	in.Status.BOM = &BOMRef{Release: b.Release, SHA256: b.SHA256}
-	in.Status.Clusters = []ClusterStatus{{Name: ClusterName, Announcers: in.platformAnnouncers(b.BOM)}}
+	in.Status.Clusters = []ClusterStatus{{Name: ClusterName}}
 	rows := func() map[string]PlanChange {
 		t.Helper()
 		p, err := PlanFor(in, "")
