@@ -113,7 +113,7 @@ func TestEffectsKnowEveryMove(t *testing.T) {
 		}
 	}
 	slices.Sort(got)
-	want := []string{"cert-manager", "cilium", "cnpg", "kamaji", "kamaji-crds", "kamaji-etcd", "proxmox-csi", "sandbox", "services-gateway"}
+	want := []string{"capi-tenant", "cert-manager", "cilium", "cnpg", "kamaji", "kamaji-crds", "kamaji-etcd", "platform", "proxmox-csi", "sandbox", "services-gateway"}
 	if !slices.Equal(got, want) {
 		t.Errorf("components that move: %v, effects.go was written for %v", got, want)
 	}
