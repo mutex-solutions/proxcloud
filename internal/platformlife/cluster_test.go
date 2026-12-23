@@ -33,6 +33,16 @@ func meta(name string, labels map[string]any) map[string]any {
 	return map[string]any{"metadata": map[string]any{"name": name, "labels": labels}}
 }
 
+// settledDeployment is the MachineDeployment of a node group as Cluster API reports it once its one machine is current
+// and Ready.
+func settledDeployment(name string, group any) map[string]any {
+	md := meta(name, map[string]any{"cluster.x-k8s.io/cluster-name": ClusterName, nodeGroupLabel: group})
+	md["metadata"].(map[string]any)["generation"] = 1
+	md["spec"] = map[string]any{"replicas": 1}
+	md["status"] = map[string]any{"observedGeneration": 1, "replicas": 1, "upToDateReplicas": 1, "readyReplicas": 1, "availableReplicas": 1}
+	return md
+}
+
 // platform is an installation whose seed is ready, with the seed's and the workload's API on fakes and everything a
 // controller would have made already there: ArgoCD up, the Cluster initialized, its Machines Running, the nodes Ready.
 // The clusterctl inventories are empty until the run starts the hook's sync.
@@ -129,7 +139,7 @@ func newPlatform(t *testing.T, kind string) *platform {
 		labels := map[string]any{}
 		if i > 0 {
 			labels[GroupLabel] = strings.Split(name, "-")[2]
-			p.seed.put(capiNS+"machinedeployments/"+name, meta(name, map[string]any{"cluster.x-k8s.io/cluster-name": ClusterName, "proxcloud.io/node-group": labels[GroupLabel]}))
+			p.seed.put(capiNS+"machinedeployments/"+name, settledDeployment(name, labels[GroupLabel]))
 		}
 		n := meta(name, labels)
 		n["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
@@ -643,13 +653,65 @@ func TestClusterWaitingNote(t *testing.T) {
 	end, s := p.once(), p.stage(stageCluster)
 	i := slices.IndexFunc(s.Items, func(it StageItem) bool { return it.ID == "pc-platform-kamaji-pve2-x" })
 	if end != "defer:waiting_cluster" || i < 0 || s.Items[i].Message != "VM 132: "+ready || !strings.Contains(s.Message, "pc-platform-kamaji-pve2-x (VM 132): "+ready) ||
-		!strings.Contains(s.Message, "Control plane: NotAvailable: etcd member pc-platform-cp-x is not healthy") || strings.Contains(s.Message, "Application") {
+		!strings.Contains(s.Message, "Control plane: NotAvailable: etcd member pc-platform-cp-x is not healthy") || strings.Contains(s.Message, "Application pc-platform is") {
 		t.Fatalf("end %s, items %+v, message %q", end, s.Items, s.Message)
 	}
 	app("OutOfSync")
 	p.once()
 	if msg := p.stage(stageCluster).Message; !strings.Contains(msg, "Application pc-platform is OutOfSync/Progressing") || strings.Index(msg, "Application") < strings.Index(msg, "Cluster API:") {
 		t.Fatalf("an Application that is not synced: %q", msg)
+	}
+}
+
+// A change of a group's machine size replaces machines that are all Running until then: the stage is done when ArgoCD
+// has synced the new size and every machine has it, and a replacement CAPMOX gave up fails the run (#1198: on a test site the run
+// succeeded three seconds before the templates were written, and the machine without room was never reported).
+func TestResizedGroupIsWaitedFor(t *testing.T) {
+	const dbaas = capiNS + "machinedeployments/pc-platform-dbaas-pve3"
+	start := func(t *testing.T) *platform {
+		p := newPlatform(t, RunApply)
+		p.only(stageCluster)
+		if end := p.once(); end != "complete" {
+			t.Fatalf("the platform as it was: %s: %+v", end, p.stage(stageCluster))
+		}
+		p.again(stageCluster)
+		p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.group("dbaas").Cores += 2 })
+		return p
+	}
+	waits := func(p *platform, want string) {
+		t.Helper()
+		if end, s := p.once(), p.stage(stageCluster); end != "defer:waiting_cluster" || !strings.Contains(s.Message, want) {
+			t.Fatalf("want a wait with %q: %s: %q", want, end, s.Message)
+		}
+	}
+	p := start(t)
+	p.seed.unsynced[ClusterName] = true
+	waits(p, "ArgoCD has not synced Application pc-platform with these settings yet")
+	delete(p.seed.unsynced, ClusterName)
+	md := settledDeployment("pc-platform-dbaas-pve3", "dbaas")
+	md["metadata"].(map[string]any)["generation"] = 2 // Cluster API has not seen the new template yet
+	p.seed.put(dbaas, md)
+	waits(p, "Not settled: dbaas (machines being built or replaced)")
+	md["status"].(map[string]any)["observedGeneration"], md["status"].(map[string]any)["upToDateReplicas"] = 2, 0 // the old machine alone is left
+	p.seed.put(dbaas, md)
+	waits(p, "Not settled: dbaas")
+	md["status"].(map[string]any)["upToDateReplicas"] = 1
+	p.seed.put(dbaas, md)
+	if end := p.once(); end != "complete" {
+		t.Fatalf("every machine has the new size: %s: %+v", end, p.stage(stageCluster))
+	}
+
+	p = start(t)
+	md["status"].(map[string]any)["upToDateReplicas"] = 0
+	p.seed.put(dbaas, md)
+	m := meta("pc-platform-dbaas-pve3-new", map[string]any{"cluster.x-k8s.io/cluster-name": ClusterName})
+	m["spec"], m["status"] = map[string]any{"infrastructureRef": map[string]any{"name": "new-infra"}}, map[string]any{"phase": "Provisioning"}
+	p.seed.put(capiNS+"machines/pc-platform-dbaas-pve3-new", m)
+	pm := meta("new-infra", nil)
+	pm["status"] = map[string]any{"conditions": []any{map[string]any{"type": vmProvisioned, "status": "False", "reason": "VMProvisionFailed", "message": "cannot reserve 4294967296B of memory on node pve3"}}}
+	p.seed.put("/apis/infrastructure.cluster.x-k8s.io/v1alpha2/namespaces/pc-platform/proxmoxmachines/new-infra", pm)
+	if end, s := p.once(), p.stage(stageCluster); end != "fail:"+CodeMachineFailed || !strings.Contains(s.Message, "cannot reserve") {
+		t.Fatalf("a replacement without room: %s: %+v", end, s)
 	}
 }
 

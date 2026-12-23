@@ -170,7 +170,7 @@ func TestRunNotesAFailedMachineAboveTheMinimum(t *testing.T) {
 	failed := p.seed.obj(capiNS + "machines/pc-platform-kamaji-pve2-2")
 	failed["status"] = map[string]any{"phase": "Failed", "failureMessage": "clone failed: no memory"}
 	if end, s := p.once(), p.stage(stageCluster); end != "defer:waiting_cluster" || !strings.Contains(s.Message, "Its group has its minimum without it, and the autoscaler removes it.") ||
-		!strings.Contains(s.Message, "Being scaled: kamaji (1 of 2 machines ready)") || item(s, "pc-platform-kamaji-pve2-2").State != "Failed" {
+		!strings.Contains(s.Message, "Not settled: kamaji (1 of 2 machines ready)") || item(s, "pc-platform-kamaji-pve2-2").State != "Failed" {
 		t.Fatalf("above the minimum: %s %+v", end, s)
 	}
 	if _, in, _ := p.state.snapshot(); in.Status.Clusters[0].Autoscale != nil {
@@ -464,7 +464,7 @@ func TestRunScalesTheSandboxCluster(t *testing.T) {
 	p.size(p.wl, SandboxClusterName, SandboxSystemGroup, "pve1", 1, 1)
 	p.size(p.wl, SandboxClusterName, SandboxGroup, "pve1", 3, 2) // a third is on its way
 	p.upTo(stageSeedPlatform)
-	if end, s := p.until(4), p.stage(stageWorkloadPlatform); end != "defer:waiting_workload_platform" || !strings.Contains(s.Message, "3 of 4 machines are Running (3 exist). Being scaled: sandbox (2 of 3 machines ready)") {
+	if end, s := p.until(4), p.stage(stageWorkloadPlatform); end != "defer:waiting_workload_platform" || !strings.Contains(s.Message, "3 of 4 machines are Running (3 exist). Not settled: sandbox (2 of 3 machines ready)") {
 		t.Fatalf("on its way: %s %+v", end, s)
 	}
 	// A machine more than the maximum has room for: the Application is not written, or Cluster API would cut one at once.

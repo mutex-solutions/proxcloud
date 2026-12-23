@@ -489,11 +489,15 @@ func sandboxDeployments(ctx context.Context, wl *kamajik8s.Client) ([]map[string
 }
 
 // machinesOf is how many machines groups have when nothing is on its way: the count of a fixed group, and what the
-// autoscaler asks for of the others, at least their minimum. unsettled names the autoscaled groups on their way.
+// autoscaler asks for of the others, at least their minimum. unsettled names the groups on their way:
+// autoscaled ones, and fixed ones whose machines are being built or replaced by ones of another size.
 func machinesOf(groups []NodeGroup, live map[string]groupLive) (total int, unsettled []string) {
 	for _, g := range groups {
 		if !scaled(g) {
 			total += g.Count
+			if l, seen := live[g.Name]; seen && !l.Settled {
+				unsettled = append(unsettled, g.Name+" (machines being built or replaced)")
+			}
 			continue
 		}
 		l := live[g.Name]
@@ -1204,10 +1208,14 @@ func statesRequests(d map[string]any) bool {
 	return unavailable(d) == "" && n("status", "updatedReplicas") == n("status", "replicas")
 }
 
-// scalingNote is what a waiting message adds while the autoscaler sizes a group.
-func scalingNote(moving []string) string {
+// scalingNote is what a waiting message adds while machines are added, removed or replaced.
+func scalingNote(groups []NodeGroup, moving []string) string {
 	if len(moving) == 0 {
 		return ""
 	}
-	return " Being scaled: " + strings.Join(moving, ", ") + ". Above its minimum the autoscaler removes a machine that never joined after 25 minutes (45 for sandbox machines)."
+	note := " Not settled: " + strings.Join(moving, ", ") + "."
+	if autoscales(groups) {
+		note += " Above its minimum the autoscaler removes a machine that never joined after 25 minutes (45 for sandbox machines)."
+	}
+	return note
 }
