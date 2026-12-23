@@ -703,6 +703,13 @@ func TestEtcdChecksComeFirst(t *testing.T) {
 			p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.group(groupKamaji).MemoryMiB = 4096 })
 			w.tenant("pc-a", "a-kamaji-cp", 3, 3)
 		}, "Three members of etcd do not fit the group kamaji: 6 control planes and 3 etcd members need 5 GiB and the group holds 3.1 GiB. Add machines to the group. Larger machines also help, but an apply replaces the ones that run, and while the only one is replaced every tenant API server is away, for minutes. 1 tenant clusters have several control planes", ""},
+		// Stage 7 of the upgrade brings the machines that the settings add (TestUpgradeWaitsForAddedMachines).
+		"more machines, saved and not applied": {func(p *platform, w *etcdWorld) {
+			p.mutate(func(_ *Run, in *Installation, _ *Secrets) {
+				in.group(groupKamaji).MemoryMiB, in.group(groupKamaji).Count = 4096, 2
+			})
+			w.tenant("pc-a", "a-kamaji-cp", 3, 3)
+		}, "", "The group kamaji has 2 of the three machines"},
 		"one member, and nothing against it": {func(p *platform, w *etcdWorld) { one(p); w.tenant("pc-a", "a-kamaji-cp", 1, 1); p.pve.avail = 0 }, "", ""},
 		"one member, and a cluster of three": {func(p *platform, w *etcdWorld) { one(p); w.tenant("pc-a", "a-kamaji-cp", 3, 3) },
 			"etcdMembers is 1, and 1 tenant clusters have several control planes, which a restart of the one etcd member stops all together: pc-a/a-kamaji-cp. Set etcdMembers to 3 and make room for 32 GiB", ""},
@@ -718,11 +725,17 @@ func TestEtcdChecksComeFirst(t *testing.T) {
 		w.wal = ""
 		c.edit(p, w)
 		p.only(StageValidate)
-		p.mutate(func(run *Run, _ *Installation, _ *Secrets) { run.Stages[0].State = StagePending })
+		p.mutate(func(run *Run, in *Installation, _ *Secrets) {
+			run.Stages[0].State, run.Began, run.FromPhase, in.Status.Phase = StagePending, true, PhaseReady, PhaseApplying
+		})
 		applied := len(p.seed.applied)
 		end := p.once()
 		s := p.stage(StageValidate)
 		_, in, sec := p.state.snapshot()
+		// A refused start leaves no upgrade behind, so an apply on the installed release can add the machines.
+		if refused := strings.HasPrefix(end, "fail:"); refused != (in.Status.TargetBOM == nil) || refused && in.Status.Phase != PhaseReady {
+			t.Errorf("%s: %s leaves the target %v and phase %s", name, end, in.Status.TargetBOM, in.Status.Phase)
+		}
 		cur, _ := Current()
 		seed, wl := RollClients(t.Context(), in, sec)
 		x := &acq{r: p.r, in: in, sec: sec}
@@ -757,6 +770,33 @@ func TestEtcdChecksComeFirst(t *testing.T) {
 				t.Errorf("%s: %s: %s\nplan %q", name, end, s.Message, plan.Upgrade.Blocking)
 			}
 		}
+	}
+}
+
+// A run that continues an upgrade keeps its target when stage validate refuses it: runs before it changed the platform.
+func TestARefusedRetryKeepsTheUpgrade(t *testing.T) {
+	p, _ := oneMember(t)
+	p.pve.avail = 20 << 30
+	p.only(StageValidate)
+	p.mutate(func(run *Run, _ *Installation, _ *Secrets) {
+		run.Stages[0].State, run.Began, run.FromPhase = StagePending, false, PhaseFailed
+	})
+	end := p.once()
+	if _, in, _ := p.state.snapshot(); end != "fail:"+CodePreflightFailed || in.Status.TargetBOM == nil || in.Status.Phase != PhaseFailed {
+		t.Errorf("%s: target %v, phase %s", end, in.Status.TargetBOM, in.Status.Phase)
+	}
+}
+
+// A cancel in stage validate, like a refusal there, leaves no upgrade behind.
+func TestACancelInValidateForgetsTheUpgrade(t *testing.T) {
+	p, _ := oneMember(t)
+	p.only(StageValidate)
+	p.mutate(func(run *Run, _ *Installation, _ *Secrets) {
+		run.Stages[0].State, run.Began, run.FromPhase, run.CancelRequested = StagePending, true, PhaseReady, true
+	})
+	end := p.once()
+	if run, in, _ := p.state.snapshot(); run.State != RunCancelled || in.Status.TargetBOM != nil || in.Status.Phase != PhaseReady {
+		t.Errorf("%s: run %s, target %v, phase %s", end, run.State, in.Status.TargetBOM, in.Status.Phase)
 	}
 }
 

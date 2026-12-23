@@ -105,12 +105,12 @@ func TestStartApply(t *testing.T) {
 		}
 	}
 	if err := startApply(run, in, cur.SHA256, "upgrade lab to 0.9.0", "", SeedBackup{}, RollRead{}); err != nil || run.BOM != refOf(cur) || run.FromBOM == nil || *run.FromBOM != ref ||
-		in.Status.TargetBOM == nil || *in.Status.TargetBOM != refOf(cur) || *in.Status.BOM != ref {
+		in.Status.TargetBOM == nil || *in.Status.TargetBOM != refOf(cur) || *in.Status.BOM != ref || !run.Began {
 		t.Fatalf("the upgrade's first run: %+v, status %+v, %v", run, in.Status, err)
 	}
 	// Retry: no target, no confirmation, the same target.
 	retry := &Run{}
-	if err := startApply(retry, in, "", "", "", SeedBackup{}, RollRead{}); err != nil || retry.BOM != refOf(cur) || *retry.FromBOM != ref {
+	if err := startApply(retry, in, "", "", "", SeedBackup{}, RollRead{}); err != nil || retry.BOM != refOf(cur) || *retry.FromBOM != ref || retry.Began {
 		t.Fatalf("Retry: %+v %v", retry, err)
 	}
 
@@ -436,7 +436,7 @@ func TestUpgradeWaitsForTenants(t *testing.T) {
 	tenant("db-1", "Degraded")
 	tcp("NotReady")
 	if end := p.once(); end != "defer:waiting_workload_platform" || p.stage(stageWorkloadPlatform).Code != CodeTenantsUnhealthy ||
-		!strings.Contains(p.stage(stageWorkloadPlatform).Message, "2 of the 4 things") || !strings.Contains(p.stage(stageWorkloadPlatform).Message, "TenantControlPlane t-1/k1 (NotReady)") {
+		!strings.Contains(p.stage(stageWorkloadPlatform).Message, "2 of the 5 things") || !strings.Contains(p.stage(stageWorkloadPlatform).Message, "TenantControlPlane t-1/k1 (NotReady)") {
 		t.Fatalf("end %s: %+v", end, p.stage(stageWorkloadPlatform))
 	}
 	// The wait runs out and the run fails. Retry still waits for the tenant the wave broke: the note of who was down

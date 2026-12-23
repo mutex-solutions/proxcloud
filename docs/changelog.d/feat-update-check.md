@@ -12,7 +12,7 @@
     row per installation and day, with the version and the method, for 90 days; daily totals for good. The receiver does
     not read or store an IP address. It also serves other apps of the project; each has its own key, and its rows are kept
     apart.
-  - **A copy goes to PostHog**, an analytics service, in its cloud in the EU: the row per installation and day, under the
+  - **A copy goes to PostHog**, an analytics service, in its cloud in the US: the row per installation and day, under the
     hash and never under the id. It stays there as long as the project's plan at PostHog keeps events (one year on the
     free plan), not for 90 days.
   - **To turn it off:** the switch in System → Platform; `UPDATE_CHECK=off` in the `.env` of a Compose install, then
@@ -29,5 +29,6 @@
   with a link to the release on GitHub. Nothing is downloaded or installed, and customers do not see it.
 - **`GET` and `PUT /api/v1/admin/update-check`**: the state, the exact request and the switch
   (`admin:platform_config:read` and `:update`). `proxcloud-api update-check` prints what a build would send.
-- **The receiver is in the repository** (`update-receiver/`, image `ghcr.io/mutex-solutions/app-updates`): one Go program
-  with a SQLite database, which the project runs on its own cluster.
+- **The service that answers is a separate project, and its code is not public.** [docs/update-check.md](docs/update-check.md)
+  says what it gets, what it does with that and what it keeps, how the request is signed, and how to look at the request of
+  your own portal.

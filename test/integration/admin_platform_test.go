@@ -48,7 +48,7 @@ func platformBody(gateway string, seedCores int, rev int64) string {
 			"storage":   map[string]any{"boot": "local-lvm", "iso": "local"},
 			"network":   map[string]any{"bridge": "vmbr1", "prefix": "10.200.200.0/24", "gateway": gateway, "dns": []string{"10.200.200.1"}},
 			"seed": map[string]any{"node": "pve1", "address": "10.200.200.10", "cores": seedCores, "memoryMiB": 4096, "diskGiB": 30,
-				"apiSources": []string{"192.168.33.0/24"}},
+				"apiSources": []string{"192.168.50.0/24"}},
 			"clusters": []any{map[string]any{
 				"endpoint": "10.200.200.20", "nodeRange": "10.200.200.30-10.200.200.49", "metallbRange": "10.200.200.200-10.200.200.220",
 				"controlPlane": map[string]any{"node": "pve1", "cores": 2, "memoryMiB": 4096, "diskGiB": 30},
@@ -168,7 +168,7 @@ func TestAdminPlatformInstallations(t *testing.T) {
 		"network": pgdoc.M{"cidrPool": "10.100.0.0/16"}}, "secret": pgdoc.M{"tokenSecret": enc.Encrypt(portalToken)}})
 	presetBody := func(preset string) string {
 		return `{"name":"home","serviceId":"svc-home","preset":"` + preset + `","spec":{"pveApiUrl":"https://10.90.0.2:8006","storage":{"boot":"local-lvm","iso":"local"},
-			"network":{"prefix":"10.90.0.0/24","gateway":"10.90.0.1","dns":["10.90.0.1"]},"seed":{"node":"pve1","address":"10.90.0.5","apiSources":["192.168.33.0/24"]},
+			"network":{"prefix":"10.90.0.0/24","gateway":"10.90.0.1","dns":["10.90.0.1"]},"seed":{"node":"pve1","address":"10.90.0.5","apiSources":["192.168.50.0/24"]},
 			"clusters":[{"endpoint":"10.90.0.10","nodeRange":"10.90.0.20-10.90.0.60","metallbRange":"10.90.0.100-10.90.0.150"}]}}`
 	}
 	if a := call("admin-sub", http.MethodPost, base, presetBody("production"), http.StatusBadRequest); code(a) != "invalid_installation" ||
@@ -750,6 +750,39 @@ func TestPlatformRunOnAPreviousBOM(t *testing.T) {
 		t.Fatalf("the sandbox chart in the plan of the move: %v", last)
 	}
 	call(http.MethodPost, up+"/runs", fmt.Sprintf(`{"kind":"apply","targetBom":%q}`, cur.SHA256), http.StatusBadRequest)
+	// A control plane of 4 GiB: the plan and the run refuse the same move with the same reason, and the record does not
+	// say that an upgrade has started. The apply that raises the memory stays possible.
+	small := installed("svc-pve-4", "0.8.0", sha080)
+	smallID := strings.TrimPrefix(small, "/admin/platform/installations/")
+	if _, err := db.C(platformlife.InstallationCollection).SetByID(ctx, smallID, pgdoc.M{"spec": pgdoc.M{"clusters": []pgdoc.M{{"controlPlane": pgdoc.M{"node": "pve1", "cores": 2, "memoryMiB": 4096, "diskGiB": 30}}}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	plan = call(http.MethodGet, small+"/plan", "", http.StatusOK)["data"].(map[string]any)
+	held, _ := plan["upgrade"].(map[string]any)
+	reasons, _ := held["blocking"].([]any)
+	if held["allowed"] != false || held["confirm"] != nil || len(reasons) != 1 || !strings.HasPrefix(fmt.Sprint(reasons[0]), "controlPlane.memory: A control plane machine of the platform cluster has 4 GiB") {
+		t.Fatalf("the plan of a move with a control plane of 4 GiB: %v", held)
+	}
+	if a := fmt.Sprint(call(http.MethodPost, small+"/runs", apply, http.StatusConflict)); !strings.Contains(a, platformlife.CodeUpgradeRefused) || !strings.Contains(a, fmt.Sprint(reasons[0])) {
+		t.Fatalf("an upgrade with a control plane of 4 GiB: %v", a)
+	}
+	if in, err := store.Get(ctx, smallID); err != nil || in.Status.TargetBOM != nil || in.LastRunID != "" {
+		t.Fatalf("the refused upgrade left %+v %v", in, err)
+	}
+	// The same while an approved switch-off of object storage waits for its apply: the plan shows no upgrade then, and the run
+	// would make one. The apply that deletes the stores names no target and stays possible.
+	if _, err := db.C(platformlife.InstallationCollection).SetByID(ctx, smallID, pgdoc.M{"spec.objectStore": pgdoc.M{"enabled": false},
+		"status.components": []any{pgdoc.M{"name": "objectstore", "cluster": "workload"}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	const approval = `"kind":"apply","deleteData":"` + platformlife.DeleteDataApproval + `"`
+	if a := fmt.Sprint(call(http.MethodPost, small+"/runs", strings.Replace(apply, `"kind":"apply"`, approval, 1), http.StatusConflict)); !strings.Contains(a, fmt.Sprint(reasons[0])) {
+		t.Fatalf("an upgrade with a control plane of 4 GiB that also deletes the stores: %v", a)
+	}
+	if in, err := store.Get(ctx, smallID); err != nil || in.Status.TargetBOM != nil || in.LastRunID != "" {
+		t.Fatalf("the refused upgrade left %+v %v", in, err)
+	}
+	call(http.MethodPost, small+"/runs", "{"+approval+"}", http.StatusAccepted)
 	from, to := platformlife.BOMRef{Release: "0.8.0", SHA256: sha080}, platformlife.BOMRef{Release: "0.9.0", SHA256: cur.SHA256}
 	fail := func(runID any) {
 		t.Helper()
@@ -1902,18 +1935,18 @@ func TestPlatformArgoSourcesWithHostBits(t *testing.T) {
 		return w.Body.String()
 	}
 	base := "/admin/platform/installations"
-	const refusal = "spec.access.argocd.sources: 192.168.33.5/24 has host bits set: use 192.168.33.0/24"
-	if got := call(http.MethodPost, base, body(0, "192.168.33.5/24"), http.StatusBadRequest); !strings.Contains(got, refusal) {
+	const refusal = "spec.access.argocd.sources: 192.168.50.5/24 has host bits set: use 192.168.50.0/24"
+	if got := call(http.MethodPost, base, body(0, "192.168.50.5/24"), http.StatusBadRequest); !strings.Contains(got, refusal) {
 		t.Fatalf("create with host bits: %s", got)
 	}
 	var created struct {
 		Data platformlife.Installation `json:"data"`
 	}
-	if err := json.Unmarshal([]byte(call(http.MethodPost, base, body(0, "192.168.33.0/24"), http.StatusOK)), &created); err != nil || created.Data.ID == "" {
+	if err := json.Unmarshal([]byte(call(http.MethodPost, base, body(0, "192.168.50.0/24"), http.StatusOK)), &created); err != nil || created.Data.ID == "" {
 		t.Fatalf("create: %v %+v", err, created)
 	}
 	one := base + "/" + created.Data.ID
-	if got := call(http.MethodPut, one, body(1, "192.168.33.0/24", "10.8.0.9/24"), http.StatusBadRequest); !strings.Contains(got, "10.8.0.9/24 has host bits set: use 10.8.0.0/24") {
+	if got := call(http.MethodPut, one, body(1, "192.168.50.0/24", "10.8.0.9/24"), http.StatusBadRequest); !strings.Contains(got, "10.8.0.9/24 has host bits set: use 10.8.0.0/24") {
 		t.Fatalf("update that adds host bits: %s", got)
 	}
 
@@ -1922,16 +1955,16 @@ func TestPlatformArgoSourcesWithHostBits(t *testing.T) {
 	if found, err := db.C(platformlife.InstallationCollection).Get(ctx, created.Data.ID, &old); err != nil || !found {
 		t.Fatal(found, err)
 	}
-	old["spec"].(map[string]any)["access"].(map[string]any)["argocd"].(map[string]any)["sources"] = []any{"192.168.33.5/24"}
+	old["spec"].(map[string]any)["access"].(map[string]any)["argocd"].(map[string]any)["sources"] = []any{"192.168.50.5/24"}
 	if err := db.C(platformlife.InstallationCollection).Upsert(ctx, created.Data.ID, old); err != nil {
 		t.Fatal(err)
 	}
-	call(http.MethodPut, one, body(1, "192.168.33.5/24"), http.StatusOK)                // the list as it is
-	call(http.MethodPut, one, body(2, "192.168.33.5/24", "10.8.0.0/24"), http.StatusOK) // and one more network
-	if got := call(http.MethodPut, one, body(3, "192.168.33.5/24", "10.9.0.9/24"), http.StatusBadRequest); !strings.Contains(got, "use 10.9.0.0/24") {
+	call(http.MethodPut, one, body(1, "192.168.50.5/24"), http.StatusOK)                // the list as it is
+	call(http.MethodPut, one, body(2, "192.168.50.5/24", "10.8.0.0/24"), http.StatusOK) // and one more network
+	if got := call(http.MethodPut, one, body(3, "192.168.50.5/24", "10.9.0.9/24"), http.StatusBadRequest); !strings.Contains(got, "use 10.9.0.0/24") {
 		t.Fatalf("a second source with host bits beside the stored one: %s", got)
 	}
-	if got := call(http.MethodGet, one, "", http.StatusOK); !strings.Contains(got, `"sources":["192.168.33.5/24","10.8.0.0/24"]`) {
+	if got := call(http.MethodGet, one, "", http.StatusOK); !strings.Contains(got, `"sources":["192.168.50.5/24","10.8.0.0/24"]`) {
 		t.Fatalf("the stored source was rewritten: %s", got)
 	}
 }
