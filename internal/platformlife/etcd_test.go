@@ -787,6 +787,19 @@ func TestARefusedRetryKeepsTheUpgrade(t *testing.T) {
 	}
 }
 
+// A cancel in stage validate, like a refusal there, leaves no upgrade behind.
+func TestACancelInValidateForgetsTheUpgrade(t *testing.T) {
+	p, _ := oneMember(t)
+	p.only(StageValidate)
+	p.mutate(func(run *Run, _ *Installation, _ *Secrets) {
+		run.Stages[0].State, run.Began, run.FromPhase, run.CancelRequested = StagePending, true, PhaseReady, true
+	})
+	end := p.once()
+	if run, in, _ := p.state.snapshot(); run.State != RunCancelled || in.Status.TargetBOM != nil || in.Status.Phase != PhaseReady {
+		t.Errorf("%s: run %s, target %v, phase %s", end, run.State, in.Status.TargetBOM, in.Status.Phase)
+	}
+}
+
 // The move that takes the place of an unfinished upgrade meets the same checks of etcd as any other.
 func TestEtcdHoldsAReplacementToo(t *testing.T) {
 	p, _ := oneMember(t)

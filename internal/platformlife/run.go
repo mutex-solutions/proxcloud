@@ -148,7 +148,7 @@ type Run struct {
 	BOM            BOMRef `json:"bom"` // frozen at creation
 	// FromBOM is set on an upgrade run: the installed BOM it moves the platform from. BOM is then the target.
 	FromBOM *BOMRef `json:"fromBom,omitempty"`
-	// Began: this run started the upgrade (no target was recorded before it). When stage validate refuses it, the target
+	// Began: this run started the upgrade (no target was recorded before it). When it ends in stage validate, the target
 	// goes away again (finish).
 	Began bool `json:"began,omitempty"`
 	// FromPhase is the installation's phase when the run started: a run that is refused before it changed anything
