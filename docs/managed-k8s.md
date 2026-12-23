@@ -114,7 +114,7 @@ Seed-file twin of the form: `deploy/seed/external-service-dev.json`
 | Node startup timeout | `config.cluster.nodeStartupTimeoutSeconds` | API only (the form keeps the key). Seconds a worker may run without a Node before Cluster API replaces it; absent = 1800, `0` = never. `0` or a whole number from 900 to 86400: the save answers 400 to anything else ([Values the save refuses](#values-the-save-refuses)). Read by cluster chart 0.1.14 and later. See [A worker that does not join](#a-worker-that-does-not-join). |
 | Repair guard | `config.cluster.repairMaxUnhealthy` | API only. Machines of a node group that may be without a Node while one is still replaced; absent = 1. A whole number of 1 or more, never a percentage: the save answers 400 to anything else. |
 | Control plane requests | `config.cluster.controlPlaneRequests` | Written by a managed platform whose `kamaji` node group autoscales, not by hand. A save of the provider keeps it, also from a page that was opened before the run. `true`: the control plane of a new cluster states the CPU and memory it needs (135m and 640Mi per replica), so that a machine more is added when none has room. Read by cluster chart 0.2.0 and later. |
-| Clusters with three control planes | `config.cluster.haControlPlane` | Written by a managed platform, not by hand. `false` on a site whose etcd has one member: a new cluster with `ha: true` is refused, because each restart of that etcd would stop all its control planes. Absent or `true`: allowed. |
+| Clusters with three control planes | `config.cluster.haControlPlane` | Written by a managed platform, not by hand; a save of the provider keeps it. `false` on a site whose etcd has one member: `SET_HA` and a new cluster with `ha: true` are refused (`409`), because each restart of that etcd would stop all its control planes. Absent or `true`: allowed. |
 | Namespace placement | `config.namespacePlacement` | Optional, API only: `{nodeSelector, tolerations}`. A `pc-*` namespace gets the `scheduler.alpha.kubernetes.io/node-selector` and `…/defaultTolerations` annotations and the label `proxcloud.io/platform-role: kamaji`, so the API server puts new tenant control-plane pods there on that node group. They are stamped when the namespace is next ensured: a project's first attach to the provider, or a new cluster create. Nothing in the sync ensures a namespace again, so a project attached before the key was set keeps its namespace as it is until then, and pods already running are not moved. Needs the `PodNodeSelector` and `PodTolerationRestriction` admission plugins on the management cluster's API server; without them the annotations do nothing. Absent: nothing is stamped. A selector that is not label keys and values, or a toleration the API server would refuse, is refused when the provider is built: the API server checks the annotation on every pod create, so it would refuse every pod there. |
 
 ### Values the save refuses
@@ -602,6 +602,44 @@ carries this provider's label, with that cluster's name label and a node group l
 do not have. A deleted worker Machine is made again by its MachineSet, so the action does not lower a node group's
 count; it does take a node away until the new one is Ready.
 
+### High availability of the control plane
+
+A cluster's API server runs on the platform's machines, with one replica or three. `ha: true` at create gives three.
+From v0.17.0 an existing cluster gets them with the action `SET_HA`:
+
+```json
+{"action": "SET_HA", "data": {"ha": true}}
+```
+
+- **Up only.** `ha` must be `true` (`400` otherwise), and a cluster that has three replicas answers `409`. There is no
+  way back to one.
+- **It needs three members of the etcd that the clusters share.** On an etcd of one member, three API servers
+  still stop with that member. The portal reads the number where a platform run recorded it (`status.etcd.members` of
+  the managed-services installation that registered the Kubernetes provider):
+
+  | Members | `SET_HA`, and create with `ha: true` | `kubernetesHA` in the project's service list |
+  |---|---|---|
+  | 3 or more | taken | `{"available": true}` |
+  | 1 or 2, or `config.cluster.haControlPlane` is `false` | `409`, "High availability is not offered at this location yet: …" | `{"available": false, "message": …}` |
+  | not known | taken; `SET_HA` answers a `warning` beside `result` | `{"available": true, "message": …}` |
+
+  "Not known" is a provider that no installation registered, or one whose platform runs have not recorded the number.
+  Check it yourself there: `kubectl -n kamaji-system get statefulset`.
+- **While it is applied** the replica that runs is replaced once: Kamaji writes the number of replicas into the
+  arguments of the konnectivity server beside the API server (read in the source of Kamaji 26.12.4). API requests can
+  fail for some seconds. Nodes and workloads keep running.
+- **Quota and price.** No quota entry counts control planes, at create as here: they run on the platform's machines and
+  not as servers of the project. The price follows the plan's rules on `cp_replicas` ([Billing](#4-billing)). The
+  console shows the price before and after, and sends nothing while it could not read it. "No price is published" means
+  that the portal read the price plans and found none for the project.
+- **Is it there yet?** The cluster's page shows "1 of 3 replicas" until the new ones exist, and reads the cluster again
+  at least once a minute. While it stays so, the API still stops with one machine: look at the sync state.
+- **Platform update first?** Not needed. From cluster chart 0.2.0 the replicas are also spread over the machines
+  where possible, and a budget keeps two of the three through a drain.
+
+In the console the button is **Turn on high availability** on the cluster's page. The MCP tool is
+`enable_kubernetes_ha`. Not run on a lab yet.
+
 ### Autoscaling a node group
 
 From cluster chart 0.2.0 a node group can have a minimum and a maximum instead of a count
@@ -801,7 +839,7 @@ templates and its MachineHealthCheck, which select nothing and go with the clust
 
 **Two changes of one cluster.** Every change of a cluster reads its Application and writes all of it back. From
 v0.15.0 the read and the write are one step under a lock of the cluster (`k8s-app-<provider id>-<cluster id>`, a row of
-the `shedLock` table, so it holds across API replicas): `UPGRADE`, `SET_NODE_GROUPS`, `SET_OIDC`, `SET_ADDONS`,
+the `shedLock` table, so it holds across API replicas): `UPGRADE`, `SET_NODE_GROUPS`, `SET_HA`, `SET_OIDC`, `SET_ADDONS`,
 `APPLY_PLATFORM_UPDATE`, the operator's bump of the chart, the switch to the CSI gateway and the load balancer
 controller's enable of one cluster run one after the other, and none writes back values that another one changed after its read. A change waits up to 30 s
 for the one that runs, then answers `409 Another change of this cluster is running. Try again in a moment.` and
@@ -839,7 +877,11 @@ lab yet.
 - `kubernetes_cluster` — the flat control-plane fee: a price-plan rule on
   attribute `existence` (e.g. `0.10`/hour), charged once the API endpoint exists
   (`internal/cloud/billingresource/kubernetescluster.go`). Worker VMs bill through
-  the ordinary instance rules; never add k8s rules for them.
+  the ordinary instance rules; never add k8s rules for them. A rule on attribute
+  `cp_replicas` (1 or 3) charges more for a control plane with high availability; with
+  the flat rule alone `SET_HA` changes no price. It counts the replicas that exist, at most those the hosted control
+  plane was given, not the ones asked for (`cp_replicas_live` in the cluster's row): a `SET_HA` that does not reach the
+  control plane costs nothing, also while an update runs a second pod beside the first.
 - Example rules live in `deploy/seed/price-plan-seed.json`.
 
 ## 5. Troubleshooting

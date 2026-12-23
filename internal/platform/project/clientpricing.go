@@ -51,14 +51,12 @@ var pricingTimeUnits = []string{"minute", "hour", "month"}
 // pricingSingle handles POST /pricing/{projectId}/service/{esId}: rate one
 // BillingResource (the request body) → single PricingResource.
 func (h *Handler) pricingSingle(w http.ResponseWriter, r *http.Request) {
-	u, err := h.users.Require(r.Context(), httpx.RC(r.Context()).Sub)
+	profile, err := h.previewProfile(r)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	profile, ok := h.pricingProfile(r, u.Sub)
-	if !ok {
-		// billing not created or no billing profile → empty.
+	if profile == nil {
 		httpx.OK(w, pricingResourceDTO{BillingCycles: []pricingCycleDTO{}})
 		return
 	}
@@ -68,20 +66,23 @@ func (h *Handler) pricingSingle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	esID := chi.URLParam(r, "externalServiceId")
-	dto := h.priceResource(r.Context(), chi.URLParam(r, "projectId"), esID, profile, req)
+	dto, err := h.priceResource(r.Context(), chi.URLParam(r, "projectId"), esID, profile, req)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
 	httpx.OK(w, dto)
 }
 
 // pricingTypes handles POST /pricing/{projectId}/service/{esId}/types: rate a
 // list of BillingResources → a list of PricingResource (each carrying its resourceId).
 func (h *Handler) pricingTypes(w http.ResponseWriter, r *http.Request) {
-	u, err := h.users.Require(r.Context(), httpx.RC(r.Context()).Sub)
+	profile, err := h.previewProfile(r)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	profile, ok := h.pricingProfile(r, u.Sub)
-	if !ok {
+	if profile == nil {
 		httpx.List(w, []pricingResourceDTO{})
 		return
 	}
@@ -93,52 +94,60 @@ func (h *Handler) pricingTypes(w http.ResponseWriter, r *http.Request) {
 	esID := chi.URLParam(r, "externalServiceId")
 	out := make([]pricingResourceDTO, 0, len(req.BillingResources))
 	for _, br := range req.BillingResources {
-		out = append(out, h.priceResource(r.Context(), chi.URLParam(r, "projectId"), esID, profile, br))
+		dto, err := h.priceResource(r.Context(), chi.URLParam(r, "projectId"), esID, profile, br)
+		if err != nil {
+			h.fail(w, err)
+			return
+		}
+		out = append(out, dto)
 	}
 	httpx.List(w, out)
 }
 
-// pricingProfile resolves the project's BillingProfile when billing is created and the project has
-// one (billing must be created and the project must have a profile). ok=false → empty.
-func (h *Handler) pricingProfile(r *http.Request, sub string) (*billing.BillingProfile, bool) {
-	if _, _, created, err := h.billing.Configuration(r.Context()); err != nil || !created {
-		return nil, false
+// previewProfile is pricingProfile for the project of a preview request.
+func (h *Handler) previewProfile(r *http.Request) (*billing.BillingProfile, error) {
+	u, err := h.users.Require(r.Context(), httpx.RC(r.Context()).Sub)
+	if err != nil {
+		return nil, err
 	}
-	proj, err := h.svc.GetProject(r.Context(), sub, chi.URLParam(r, "projectId"))
-	if err != nil || proj == nil {
-		return nil, false
+	proj, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "projectId"))
+	if err != nil {
+		return nil, err
 	}
-	bpID := h.resolveBillingProfileID(r.Context(), proj)
-	if bpID == "" {
-		return nil, false
+	return h.pricingProfile(r.Context(), proj)
+}
+
+// pricingProfile resolves the project's BillingProfile: nil when nothing has a price here (billing is not set up, or the
+// project has no profile). A failed read is an error, never "no price": a customer decides on the answer.
+func (h *Handler) pricingProfile(ctx context.Context, proj *Project) (*billing.BillingProfile, error) {
+	if _, _, created, err := h.billing.Configuration(ctx); err != nil || !created {
+		return nil, err
 	}
-	profile, err := h.billing.FindByID(r.Context(), bpID)
-	if err != nil || profile == nil {
-		return nil, false
+	bpID, err := h.resolveBillingProfileID(ctx, proj)
+	if err != nil || bpID == "" {
+		return nil, err
 	}
-	return profile, true
+	return h.billing.FindByID(ctx, bpID)
 }
 
 // resolveBillingProfileID returns the project's own billingProfileId, falling back to the owning
 // org's billing profile id.
-func (h *Handler) resolveBillingProfileID(ctx context.Context, proj *Project) string {
-	if proj.BillingProfileID != "" {
-		return proj.BillingProfileID
-	}
-	if proj.OrganizationID == "" {
-		return ""
+func (h *Handler) resolveBillingProfileID(ctx context.Context, proj *Project) (string, error) {
+	if proj.BillingProfileID != "" || proj.OrganizationID == "" {
+		return proj.BillingProfileID, nil
 	}
 	o, err := h.orgSvc.FindOrganization(ctx, proj.OrganizationID)
 	if err != nil || o == nil {
-		return ""
+		return "", err
 	}
-	return o.BillingProfileID
+	return o.BillingProfileID, nil
 }
 
 // priceResource rates one BillingResource → PricingResource:
 // select the profile's price plans (public + scoped to the external service), apply every plan's rules
-// per time unit, sum the net amounts converted to a monthly figure.
-func (h *Handler) priceResource(ctx context.Context, projectID, esID string, profile *billing.BillingProfile, req pricingResourceReq) pricingResourceDTO {
+// per time unit, sum the net amounts converted to a monthly figure. A plan or rule that cannot be read, or that cannot rate
+// the resource, is an error: a sum without it would show a price that is too low.
+func (h *Handler) priceResource(ctx context.Context, projectID, esID string, profile *billing.BillingProfile, req pricingResourceReq) (pricingResourceDTO, error) {
 	res := &pricing.BillingResource{
 		ResourceID:          req.ResourceID,
 		ResourceType:        req.ResourceType,
@@ -153,21 +162,28 @@ func (h *Handler) priceResource(ctx context.Context, projectID, esID string, pro
 		planIDs = profile.PricePlanConfig.PricePlanIDs
 		includePublic = profile.PricePlanConfig.IncludePublicPricePlans
 	}
-	plans := pricing.SelectPricePlansForService(h.pricing.PlanSource(ctx), planIDs, includePublic, esID)
+	source := h.pricing.PlanSource(ctx)
+	plans := pricing.SelectPricePlansForService(source, planIDs, includePublic, esID)
+	if source.Err != nil {
+		return pricingResourceDTO{}, source.Err
+	}
 
 	// billingConfiguration.settings.timeUnitLimits — the per-unit month-size override (threaded
 	// into toMonthlyPrice); nil → the per-unit defaults apply.
-	limits, _ := h.billing.TimeUnitLimits(ctx)
+	limits, err := h.billing.TimeUnitLimits(ctx)
+	if err != nil {
+		return pricingResourceDTO{}, err
+	}
 	total := decimal.Zero
 	for _, plan := range plans {
 		for _, tu := range pricingTimeUnits {
 			rules, err := h.pricing.RulesByPricePlanIDAndTimeUnit(ctx, plan.ID, tu)
-			if err != nil || len(rules) == 0 {
-				continue
+			if err != nil {
+				return pricingResourceDTO{}, err
 			}
 			results, err := h.engine.ApplyPricePlanRules(rules, res, tu)
 			if err != nil {
-				continue // attribute missing / not eligible → no contribution (best-effort preview)
+				return pricingResourceDTO{}, httpx.NewError(http.StatusUnprocessableEntity, http.StatusUnprocessableEntity, "The price plan cannot rate this resource: "+err.Error())
 			}
 			for _, rr := range results {
 				for _, a := range rr.Amounts {
@@ -181,7 +197,7 @@ func (h *Handler) priceResource(ctx context.Context, projectID, esID string, pro
 	if len(plans) > 0 {
 		dto.BillingCycles = []pricingCycleDTO{{Type: "month", Value: json.Number(total.String())}}
 	}
-	return dto
+	return dto, nil
 }
 
 // resourceValues returns the request's values, or — when the FE sends an instance resource with no
@@ -263,14 +279,7 @@ func (h *Handler) attachPricePlan(ctx context.Context, proj *Project, cr *cloud.
 	if rt == "" {
 		return
 	}
-	if _, _, created, err := h.billing.Configuration(ctx); err != nil || !created {
-		return
-	}
-	bpID := h.resolveBillingProfileID(ctx, proj)
-	if bpID == "" {
-		return
-	}
-	profile, err := h.billing.FindByID(ctx, bpID)
+	profile, err := h.pricingProfile(ctx, proj)
 	if err != nil || profile == nil {
 		return
 	}
@@ -278,7 +287,9 @@ func (h *Handler) attachPricePlan(ctx context.Context, proj *Project, cr *cloud.
 	if rt == "instance" {
 		req.Values = instanceValuesFromServer(cr)
 	}
-	cr.PricePlan = h.priceResource(ctx, proj.ID, cr.ServiceID, profile, req)
+	if dto, err := h.priceResource(ctx, proj.ID, cr.ServiceID, profile, req); err == nil {
+		cr.PricePlan = dto
+	}
 }
 
 // billingResourceTypeFor looks up a resource type's attribute schema in the catalog (nil when the

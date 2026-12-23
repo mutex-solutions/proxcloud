@@ -242,6 +242,11 @@ spec:
     preferredAddressTypes: [InternalIP, Hostname]
   network:
     serviceType: LoadBalancer
+  apiServer:
+    # One list: the control plane provider hands it to Kamaji whole, and Kamaji adds it to its own arguments.
+    extraArgs:
+      # From chart 0.2.0. An API server that is told to stop goes on serving while the load balancer takes it out.
+      - --shutdown-delay-duration=10s
 ---
 # Source: proxmox-kamaji-cluster/templates/node-groups.yaml
 apiVersion: bootstrap.cluster.x-k8s.io/v1beta2

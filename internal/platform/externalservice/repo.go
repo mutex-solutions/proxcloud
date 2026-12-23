@@ -10,10 +10,12 @@ import (
 // documents; the Service layer decrypts.
 type Repo struct {
 	col *pgdoc.Store
+	// installations is platformlife.InstallationCollection, read only (PlatformEtcdMembers). That package imports this one.
+	installations *pgdoc.Store
 }
 
 func NewRepo(db *pgdoc.DB) *Repo {
-	return &Repo{col: db.C("externalService")}
+	return &Repo{col: db.C("externalService"), installations: db.C("platformInstallation")}
 }
 
 // FindByID returns the service by _id (nil when absent).
@@ -24,6 +26,20 @@ func (r *Repo) FindByID(ctx context.Context, id string) (*ExternalService, error
 		return nil, err
 	}
 	return &es, nil
+}
+
+// PlatformEtcdMembers is status.etcd.members of a managed-services installation: how many members the etcd its
+// Kubernetes clusters share has. 0 when the installation is gone or its runs have not recorded it.
+func (r *Repo) PlatformEtcdMembers(ctx context.Context, installationID string) (int, error) {
+	var in struct {
+		Status struct {
+			Etcd struct {
+				Members int `json:"members"`
+			} `json:"etcd"`
+		} `json:"status"`
+	}
+	_, err := r.installations.Get(ctx, installationID, &in)
+	return in.Status.Etcd.Members, err
 }
 
 // FindAll returns every external service.

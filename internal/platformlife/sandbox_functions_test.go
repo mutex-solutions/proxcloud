@@ -1406,6 +1406,8 @@ func TestSandboxChartMoveReplacesOnlyTheProxy(t *testing.T) {
 	if !sameJSON(oldV, newV) {
 		t.Errorf("the values of pc-sandbox change in more than the add-on's version:\n%v\n%v", oldV, newV)
 	}
+	// The other change is the cluster chart's own (0.2.0): the API server's shutdown delay.
+	withoutShutdownDelay(isSep["KamajiControlPlane/pc-sandbox-kamaji-cp"])
 	diff := differing(wasSep, isSep)
 	if len(diff) != 1 || !strings.HasPrefix(diff[0], "HelmChartProxy/") || str(wasSep[diff[0]], "spec", "version") != oldChart.Version || str(isSep[diff[0]], "spec", "version") != newChart.Version {
 		t.Fatalf("the cluster chart of pc-sandbox changes %v, want the sandbox add-on's HelmChartProxy alone", diff)

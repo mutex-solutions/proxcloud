@@ -304,6 +304,12 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
     }
   }
 
+  if (r?.type === "KUBERNETES_CLUSTER" && action === "SET_HA") {
+    const next = { ...r, data: { ...r.data, cluster: { ...r.data?.cluster, cp_replicas: 3, cp_replicas_live: 1 } } }
+    db.cloud = db.cloud.map((x) => (x === r ? next : x))
+    return ok("UPDATING")
+  }
+
   // Managed Kubernetes: a full replace of the node groups, with the API's refusals of an autoscaled one. A new row object,
   // as for SET_NETWORK above. Going to autoscale keeps the live nodes, raised to the minimum; a fixed count is applied.
   if (r?.type === "KUBERNETES_CLUSTER" && action === "SET_NODE_GROUPS") {

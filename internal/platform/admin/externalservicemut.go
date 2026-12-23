@@ -894,10 +894,11 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 	httpx.OK(w, doc)
 }
 
-// runOwnedConfig are the keys of a provider's config that a platform run alone writes for its autoscaled groups: the
-// memory every placement keeps free, the requests of new control planes and how many sandbox machines there may be. The
+// runOwnedConfig are the keys of a provider's config that a platform run alone writes, for its autoscaled groups and its
+// etcd: the memory every placement keeps free, the requests of new control planes, whether a cluster may have several, and
+// how many sandbox machines there may be. The
 // console sends a config block back as it read it, which may have been before the run.
-var runOwnedConfig = [][]string{{"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}}
+var runOwnedConfig = [][]string{{"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"cluster", "haControlPlane"}, {"sandbox", "maxMachines"}}
 
 // writeProvider runs write, the write of an operator's change of a provider, with the run's keys in doc as they are stored
 // at that moment. The row is locked until then, so a run's own write (PlatformSandboxSite, PlatformRegister) comes before

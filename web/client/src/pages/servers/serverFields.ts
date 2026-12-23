@@ -1,6 +1,8 @@
 // Field readers for a SERVER cloud resource, shared by the server pages and the pages that list
 // servers (Kubernetes nodes, server detail). Kept out of the page modules: a module that exports
 // both components and plain functions cannot be React Fast Refreshed in place.
+import { keepPreviousData, useQuery } from "@tanstack/react-query"
+import { apiFetch, type CloudScope } from "@/lib/api"
 import { fmtMiB } from "@/lib/format"
 import type { CloudResource } from "@/lib/types"
 
@@ -67,6 +69,30 @@ export function monthlyPrice(p: PricePreview | undefined | null): number | undef
 // The preview rates by the month; an hour of it, on the 720-hour month the API uses unless an
 // operator changed it, so it is shown as an approximation.
 export const HOURS_PER_MONTH = 720
+
+// The price preview (POST /pricing/{pid}/service/{serviceId}/types) rates billing resources against
+// the project's price plans, by the attributes billing itself reads off a server, a volume and a
+// cluster's control plane (internal/cloud/billingresource): nothing here knows a price.
+export type BillingResource = {
+  resourceId: string; resourceType: "instance" | "volume" | "kubernetes_cluster"; values: Record<string, unknown>
+}
+
+export function usePricePreview(pid: string, scope: CloudScope | undefined, resources: BillingResource[]) {
+  return useQuery({
+    queryKey: ["price-preview", pid, scope?.serviceId, resources],
+    queryFn: () =>
+      apiFetch<PricePreview[]>(`/pricing/${pid}/service/${scope!.serviceId}/types`, {
+        method: "POST",
+        body: { billingResources: resources },
+      }),
+    enabled: !!pid && !!scope && resources.length > 0,
+    // The last answer stays up while a changed size is rated, so the total does not blink.
+    placeholderData: keepPreviousData,
+    staleTime: 60_000,
+    retry: false,
+    select: (rows) => new Map((rows ?? []).map((r) => [r.resourceId ?? "", r])),
+  })
+}
 
 // The project's own images (made from a server or imported) in the shape of the public catalog's entries: a server is
 // created from one, and rebuilt from one, by its template id. Create and Rebuild offer the same images through this.

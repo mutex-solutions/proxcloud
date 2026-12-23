@@ -66,7 +66,9 @@ whenever `instances > 1` (CNPG `podAntiAffinityType: required`, the equivalent r
 `podAntiAffinity` on every other engine). With fewer zones than instances the surplus pod
 stays Pending. A single-node or single-zone site overrides the key with
 `config.database.scheduling.zoneKey` (chart value `scheduling.zoneKey`), for example
-`kubernetes.io/hostname`.
+`kubernetes.io/hostname`. From chart 0.6.2 `config.database.scheduling.antiAffinity: preferred` lets instances
+share a machine where there are fewer machines than instances ([several instances on a small
+site](#several-instances-on-a-small-site)).
 
 Storage classes named `capacity` or `capacity-*` (HDD-backed NFS) are never offered to
 databases: the provider's `storageClasses` list drops them and a create naming one is
@@ -132,6 +134,10 @@ Admin UI → System → Cloud providers → Add provider → **Database (DBaaS)*
 - `config.database.lbAddressPool`, `config.database.scheduling.zoneKey`,
   `config.database.storageClasses` — the MetalLB pool, the replica spread key and the storage
   allowlist (see Networking on Proxmox).
+- `config.database.scheduling.antiAffinity` (`required`, the default, or `preferred`) and
+  `config.database.scheduling.machines` (how many database machines there are for certain) — optional, API
+  only: how strict the spread is ([several instances on a small site](#several-instances-on-a-small-site)).
+  Another value of `antiAffinity` is refused when the provider is built.
 - `config.database.limits` (`maxCpu`, `maxMemoryGiB`, `maxStorageGiB`) — optional, API only (a form
   save keeps it): the largest size of one instance that a create, `RESIZE`, `RESIZE_STORAGE` and the
   `SET_AUTOSCALE` ceilings accept, the most the autoscale tick grows a database to, and the
@@ -227,7 +233,8 @@ sequenceDiagram
   again (put back by hand, for example) is listed again, under a new id, only at the first
   refresh two minutes after the archive.
 - **Actions** — `GET_CONNECTION_INFO` (secret + LB read on demand, never stored),
-  `RESIZE {cpu,memoryGiB}`, `RESIZE_STORAGE {storageGiB}` (grow-only), `SCALE_REPLICAS`,
+  `RESIZE {cpu,memoryGiB}`, `RESIZE_STORAGE {storageGiB}` (grow-only), `SCALE_REPLICAS {replicas}`
+  ([several instances on a small site](#several-instances-on-a-small-site)),
   `UPGRADE {version}` (catalog-gated, upward-only vs live values; off for valkey),
   `RESTART`, `RESET_PASSWORD` (returned once), `SET_ALLOWED_CIDRS`, `SET_SSO` (opensearch only:
   Dashboards OIDC against a **public** IdP client — no client secret is ever stored),
@@ -247,7 +254,8 @@ sequenceDiagram
   mysql/mariadb: port 3307 of the existing proxy), `SET_BACKUP`, `CREATE_BACKUP`,
   `LIST_BACKUPS` (below), `SET_INDEX_POLICIES {policies}` (opensearch retention) and
   `SET_CUSTOM_DOMAIN {domain, certPem, keyPem, caPem?}` (opensearch BYO certificate on
-  Dashboards). Engine-gated via `dbaas.Capabilities`.
+  Dashboards). Engine-gated via `dbaas.Capabilities`. Some wait or are refused:
+  [actions a database does not take now](#actions-a-database-does-not-take-now).
 - **Delete** — Application delete only; the ArgoCD resources-finalizer cascades the chart. The
   periodic sweep (`syncjob.sweepDbaasOrphans`) then reaps the marker, auth, backup-credential and customer-user secrets and
   GCs the emptied namespace. Project teardown also removes the namespace of a project that never had a database, once nothing is pending and no Application of the project is left.
@@ -451,6 +459,59 @@ the new write node" happens INSIDE the cluster, behind the LB:
 Clients see a few seconds of connection resets during a failover, reconnect to the SAME
 host:port, and land on the new primary. No DNS TTL.
 
+### Several instances on a small site
+
+Where the instances of a database go is the provider's setting, and which instance counts an engine offers is
+`config.database.engines.<engine>.replicas`. What fits which site:
+
+| Site | `zoneKey` | `antiAffinity` | Three instances |
+|---|---|---|---|
+| 3 or more Proxmox nodes with database machines | `topology.kubernetes.io/zone` | `required` | on any chart |
+| fewer nodes, 3 or more database machines | `kubernetes.io/hostname` | `preferred` | on any chart |
+| fewer of both | `kubernetes.io/hostname` | `preferred` | from database chart 0.6.2 |
+
+The offer is `[1, 3]` in all three. On an older chart the portal holds a new database to the number of machines
+(`databaseMaxNewReplicas` in the service list, and a `400` at create). To offer less, write less into `replicas`.
+
+- A chart before 0.6.2 does not read `antiAffinity`: it always puts each instance on a machine of its own.
+- `SCALE_REPLICAS` writes the provider's placement when it adds instances, so a database made with one instance, or
+  before the provider had a placement, gets the current one; a setting the provider no longer has goes back to the
+  chart's default. A lower count changes no placement.
+- It answers `409` in one case: the location is `preferred`, `machines` is lower than the count asked for (or not
+  set), and the database's **own** chart is older than 0.6.2. Move the database to the provider's chart first
+  ([bump-chart](#chart-pin--platform-update)). The provider's chart does not decide.
+- **What happens to the instance that runs.** CloudNativePG first makes the new instances and waits until they are
+  ready. If the placement of the old one then differs, it replaces that pod once, as in a
+  [planned restart](#planned-restarts): new connections are refused for 5 seconds, or for up to 180 on a database that
+  still has the long shutdown (`shutdown_wait_seconds`), and then until an instance takes writes again. The scale dialog
+  names the seconds of the database. `kubernetes.io/hostname` with `preferred` is CloudNativePG's own default, so there nothing
+  is replaced (read in the source of CloudNativePG 1.30.2, not run on a lab).
+- **What it does not survive.** With fewer than three nodes, several instances can run on one node and stop together
+  with it. The project's service list says so in `databasePlacementNote`, and the console shows it at create and in
+  the scale dialog.
+
+### Actions a database does not take now
+
+Both answer `409` and change nothing. They are decided on the database's Application as it is at that moment.
+
+- **`UPGRADE` and `SET_PARAMETERS` wait for an earlier change**: `An earlier change of this database is not applied
+  yet. Wait until it is, then try again`. With several instances and chart 0.6.2 or later CloudNativePG refuses a new
+  image and new parameters in one change, and that change would then never be applied. "Applied" means that ArgoCD has
+  put the current settings on the cluster; the database need not be healthy. There is one exception:
+  `SET_PARAMETERS` with exactly the parameters that were applied last is taken whatever else waits, except for the MariaDB
+  databases of the next point. So parameters that the operator refused can be taken back; the refusal names the ones to
+  send. Set the right ones after that.
+- **A MariaDB database with several instances is not restarted before chart 0.6.2 is on the cluster**: `RESTART`,
+  `RESIZE`, `SET_PARAMETERS` and `UPGRADE` are refused, and the autoscale tick leaves its CPU and memory alone. On an
+  older chart the application's user may write on a read-only server, and writes that reach the old primary while the
+  operator moves it are lost. No confirmation overrides this. Move the database to chart 0.6.2 or later. The actions are
+  taken again when a sync with that chart has succeeded. That sync ends only once the database's proxies are replaced,
+  which closes the connections that hold the old right. From then on the actions are taken also while the database is
+  down. If that sync failed, repair the cause and sync the Application again.
+- **What the `app` user of MariaDB may no longer do** from chart 0.6.2 on: write while the server is read-only
+  (`READ ONLY ADMIN`), give that right to others and, on 10.6, anything that needs `SUPER`, such as `SET GLOBAL`. Set
+  parameters in the console instead.
+
 ## Vertical autoscale (opt-in, surcharge-priced)
 
 `SET_AUTOSCALE {enabled, maxCpu, maxMemoryGiB, maxStorageGiB}` — available on every engine.
@@ -476,7 +537,7 @@ see `deploy/dbaas-cluster/README.md`.
 ## Planned restarts
 
 **A planned restart of a postgresql or ferretdb database closes open connections after 5 seconds.** That holds for a
-restart asked for, turning backups on, a new size, a setting that needs a restart, and a move of the operator. The
+restart asked for, turning backups on, a new size and a setting that needs a restart. The
 database chart sets it from 0.6.1 on (`smartShutdownTimeout: 5`); it is no setting. PostgreSQL first shuts down in
 *smart* mode, which refuses new connections and waits for the open ones, and a pooled connection never ends by itself.
 After the 5 seconds it shuts down in *fast* mode: open transactions roll back, and nothing that was committed is lost. *Immediate*
@@ -488,8 +549,16 @@ cluster with the images on the node; a real volume adds the time it needs to det
 | What | 5 seconds | CloudNativePG's default, 180 seconds |
 |---|---|---|
 | Backups turned on | 20 to 31 s; 48 s the first time on a node, which pulls the sidecar's image | 209 s |
-| The operator moves to a new version | 21 s | 200 s |
+| The operator moves to a new version, without in-place updates (before v0.17) | 21 s | 200 s |
 | Restart from the console | 24 s | not measured |
+
+**A move of the operator restarts no database** from v0.17 on: it replaces its instance manager inside the running pods
+([A database operator move](managed-services.md#a-database-operator-move)).
+
+**With several instances** the replicas restart first. From chart 0.6.2 on the old primary then shuts down and an updated
+replica takes over: nobody can write in between, 4 to 9 seconds in a test, and up to 14 with backups. On an older chart the
+primary restarts in place, as with one instance, until the platform upgrade to this release has set the same there.
+Turning backups on restarts it in place on every chart.
 
 **An application must reconnect**, and should try again for a minute.
 
@@ -579,7 +648,11 @@ Application CR is readable by anyone with argocd read).
   is READY. Nothing counts the room before a create.
 - **Replica pod Pending** — the zone anti-affinity is a hard rule; fewer zones than
   `instances` leaves the surplus pod unschedulable. Add a zone, lower the replica count or set
-  `config.database.scheduling.zoneKey` to a key the nodes do vary on.
+  `config.database.scheduling.zoneKey` to a key the nodes do vary on; from chart 0.6.2 `antiAffinity: preferred`
+  makes the rule a soft one.
+- **MariaDB with several instances: the HAProxy pods are missing or keep their old configuration (chart 0.6.2 or later)** —
+  they are applied after the database's users, databases and grants. One of those that is not Ready stops the sync before
+  them: `kubectl -n pc-db-<project> get users.k8s.mariadb.com,databases.k8s.mariadb.com,grants.k8s.mariadb.com`.
 - **Database shows PROGRESSING with sync `OutOfSync` and backups on (postgresql)** — the
   `barmancloud.cnpg.io` `ObjectStore` CRD is missing: install `plugin-barman-cloud`.
 - **Application Degraded on first create (ferretdb)** — frontend crash-loops until the CNPG

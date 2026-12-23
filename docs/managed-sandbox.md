@@ -1141,7 +1141,7 @@ found" for an unknown host at once, without calling the portal. With it, the end
 cannot resume, and a proxy that cannot reach the portal answers 503 with `Retry-After` after five seconds. A 404
 without the portal's error envelope comes from what stands in front of the portal, for example while its container is
 replaced: the proxy answers 503 with `Retry-After` for it too, does not remember it and asks again at the next request.
-The function wake works the same way. This needs a `proxcloud-sandbox` chart after 0.2.6 that pins a newer proxy image:
+The function wake works the same way. This needs chart `proxcloud-sandbox` 0.2.7, which pins a newer proxy image:
 the proxy of 0.2.6 and older takes every 404 as the portal's answer and remembers it for ten seconds.
 
 `GET_ACCESS` (native action, a read) returns the sandbox's host pattern `{port}-<id>.<domain>` and its traffic token

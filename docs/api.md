@@ -871,6 +871,12 @@ operator's (`…/block-volumes` below). `existing` is true when any Proxmox prov
 profile that can be a class, whatever chart new clusters get: a cluster without block volumes may then get them with
 `ENABLE_BLOCK_VOLUMES`, which looks at the provider and the chart the cluster runs on. It is always false where the
 Kubernetes provider runs shared workers: that action is refused there.
+It also carries `kubernetesHA: {"available": bool, "message": string}` (from v0.17.0): whether a cluster there may have
+three control plane replicas. `message` says why not; beside `available: true` it says that the portal cannot tell how
+many members the shared etcd has. Each database entry carries `databasePlacementNote` (from v0.17.0) where several
+instances of one database can share a physical node: one sentence for the customer. Elsewhere the key is absent.
+`databaseMaxNewReplicas` (from v0.17.0) is the most instances a *new* database can have there, when that is less than its
+engine offers. An existing one is not held to it: `SCALE_REPLICAS` looks at the database's own chart.
 
 **Whether network changes are paused.** A network change ends in an SDN apply, which reloads the network of every
 node and commits every staged SDN edit. The portal refuses it, before it stages anything and once more right before
@@ -1146,7 +1152,26 @@ cluster: a create or an edit whose `max` does not fit is refused, and so is a se
 | 409 | `Another change is being placed on this provider. Try again in a moment.` (a cluster create or edit, a server create or `ENABLE_PROTECTION`: one placement at a time on a Proxmox provider, and this one waited 30 s) |
 | 503 | `Free capacity cannot be checked right now. Try again in a moment.` (a server create on a site where a node group was ever set to autoscale, while the management cluster does not answer) |
 
-From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
+From v0.17.0 `{"action": "SET_HA", "data": {"ha": true}}` gives an existing cluster three control plane replicas. It
+answers `{"result": "UPDATING"}`, with a `warning` when the portal does not know how many members the shared etcd has.
+There is no way back ([managed-k8s.md](managed-k8s.md#high-availability-of-the-control-plane)). Answers:
+
+| HTTP | Text |
+|---|---|
+| 400 | `ha must be true: high availability cannot be turned off again` |
+| 409 | `This cluster's control plane has three replicas already` |
+| 409 | `High availability is not offered at this location yet: the store that its Kubernetes clusters share (etcd) does not have three members, so the API would still stop with one machine. Ask your platform operator.` (a create with `ha: true` too) |
+
+From v0.17.0 some actions of a managed database answer `409` and change nothing
+([managed-dbaas.md](managed-dbaas.md#actions-a-database-does-not-take-now)):
+
+| Action | When |
+|---|---|
+| `UPGRADE`, `SET_PARAMETERS` | an earlier change of the database is not applied yet; `SET_PARAMETERS` still takes the parameters that were applied last, which the refusal names (not on the MariaDB databases of the next row) |
+| `RESTART`, `RESIZE`, `SET_PARAMETERS`, `UPGRADE` | a MariaDB database with several instances on which database chart 0.6.2 or later is not fully applied |
+| `SCALE_REPLICAS` | more instances than the location has database machines, on a database chart older than 0.6.2 ([managed-dbaas.md](managed-dbaas.md#several-instances-on-a-small-site)) |
+
+From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_HA` (v0.17.0), `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
 and the operator's) run one at a time: a change waits up to 30 s for another change of the same cluster, then answers
 `409 Another change of this cluster is running. Try again in a moment.` and changes nothing (the load balancer
 controller enable, the CSI gateway switch and the block volumes action below take the lock before their first write).
@@ -2240,9 +2265,10 @@ run on the platform. Stage 10 (`register`) creates the Kubernetes and Databases
 providers, or adopts the rows that carry `config.platformInstallationId`; on
 an adopted row it rewrites `config.argocd`, `config.namespacePlacement`,
 `config.cluster.pveApiUrl`, `config.cluster.controlPlaneRequests` (true while the `kamaji` group autoscales: new
-control planes state the CPU and memory they need; a `PUT /api/v1/admin/service/{id}` does not change it, nor
-`config.reservedPlatformMemory` and `config.sandbox.maxMachines` of the Proxmox provider), `config.cluster.haControlPlane`
-(from v0.17.0; `false` while the tenants' etcd has one member: a new cluster with `ha: true` is a `400`),
+control planes state the CPU and memory they need), `config.cluster.haControlPlane` (from v0.17.0; `false` while the
+tenants' etcd has one member: `SET_HA` and a new cluster with `ha: true` answer `409`; a `PUT
+/api/v1/admin/service/{id}` changes neither of the two, nor `config.reservedPlatformMemory` and
+`config.sandbox.maxMachines` of the Proxmox provider),
 `config.database.{egressFence,backup,lbAddressPool,storageClasses}`,
 `config.database.engines.postgresql.replicas` (`[1]` when the dbaas group
 spans fewer than three PVE nodes), the kubeconfig, the object store's

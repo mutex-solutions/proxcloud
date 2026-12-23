@@ -796,7 +796,8 @@ func publishedClusterChart(t *testing.T, version string) string {
 
 // The separate sandbox cluster is pinned to the chart it was built with, and the pin moves to the BOM's when a group of
 // it is set to autoscale. That move replaces no machine: every machine and bootstrap template and every
-// MachineDeployment's machine template is the one the old chart rendered, and so is the control plane.
+// MachineDeployment's machine template is the one the old chart rendered, and so is the control plane but for the
+// shutdown delay of its API server (0.2.0), which replaces the control plane's pods once.
 func TestSandboxChartMoveReplacesNoMachine(t *testing.T) {
 	facts := func(chart string, in RenderInput) map[string]any {
 		v, err := SandboxClusterValues(embedded(t), in)
@@ -807,7 +808,10 @@ func TestSandboxChartMoveReplacesNoMachine(t *testing.T) {
 		for _, o := range helmObjects(t, SandboxClusterName, chart, v) {
 			key := fmt.Sprintf("%s %s", o["kind"], str(o, "metadata", "name"))
 			switch o["kind"] {
-			case "KamajiControlPlane", "ProxmoxMachineTemplate", "KubeadmConfigTemplate", "ProxmoxCluster", "InClusterIPPool":
+			case "KamajiControlPlane":
+				withoutShutdownDelay(o)
+				out[key] = o
+			case "ProxmoxMachineTemplate", "KubeadmConfigTemplate", "ProxmoxCluster", "InClusterIPPool":
 				out[key] = o
 			case "MachineDeployment":
 				out[key] = dig(o, "spec", "template")
@@ -823,5 +827,13 @@ func TestSandboxChartMoveReplacesNoMachine(t *testing.T) {
 		if now := facts("", in); len(old) < 8 || !reflect.DeepEqual(old, now) {
 			t.Errorf("the move from chart %s renders other machines or another control plane:\n%s\n%s", v, jsonOf(old), jsonOf(now))
 		}
+	}
+}
+
+// withoutShutdownDelay takes from a rendered KamajiControlPlane what cluster chart 0.2.0 adds to one without sign-in.
+func withoutShutdownDelay(kcp map[string]any) {
+	spec, _ := kcp["spec"].(map[string]any)
+	if sameJSON(spec["apiServer"], map[string]any{"extraArgs": []any{"--shutdown-delay-duration=10s"}}) {
+		delete(spec, "apiServer")
 	}
 }

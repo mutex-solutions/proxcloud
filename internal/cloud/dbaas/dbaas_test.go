@@ -183,6 +183,9 @@ func (f *fakeAPI) ApplyApplication(_ context.Context, app map[string]any) error 
 	if meta["creationTimestamp"] == nil {
 		meta["creationTimestamp"] = time.Now().UTC().Format(time.RFC3339)
 	}
+	if old := f.apps[key(ns, name)]; app["status"] == nil && old["status"] != nil {
+		app["status"] = old["status"] // ArgoCD's: an apply does not touch it
+	}
 	f.apps[key(ns, name)] = app
 	return nil
 }

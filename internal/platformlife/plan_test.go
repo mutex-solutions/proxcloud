@@ -829,6 +829,20 @@ func TestThirdPartyMovesPlan(t *testing.T) {
 	}
 }
 
+// The impact of cnpg and docs/managed-services.md say that a database with several instances switches to a replica at a
+// planned restart: an existing one because the run sets it (shortDatabaseStops), a new one because the database chart does.
+func TestDatabasePrimaryUpdateMethod(t *testing.T) {
+	for _, f := range []string{"postgresql/cluster.yaml", "ferretdb/cnpg-cluster.yaml"} {
+		b, err := os.ReadFile("../../deploy/charts/database-cluster/templates/" + f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(string(b), "primaryUpdate") != 1 || !strings.Contains(string(b), "\n  primaryUpdateMethod: switchover\n") {
+			t.Errorf("%s updates the primary in another way: correct thirdPartyRestarts (plan.go) and docs/managed-services.md", f)
+		}
+	}
+}
+
 // The sanctioned values delta (thirdPartyDeltas) is a NEW mechanism, not an existing key: a third-party move changes
 // no values unless the table has a row for the pair (cluster, component, chart, installed and target versions). With
 // a row, the target entry must carry exactly the installed values with the delta laid over them (applyValuesDelta:

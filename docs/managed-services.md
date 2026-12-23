@@ -1374,8 +1374,8 @@ a sandbox that runs there is lost, and the plan says so, for a group of a fixed 
   back: the run goes on with the next one and succeeds, its last stage names the clusters that are left, and the next apply
   tries them again: it waits up to 30 minutes for those once more. Such a cluster serves with its old API servers, and no
   other change of them takes effect until an apply has replaced them. Until then the group does not shrink. The control plane
-  of a separate sandbox cluster gets the same; when that cluster was built with a chart before 0.2.0 it moves to the BOM's,
-  which replaces none of its machines.
+  of a separate sandbox cluster gets the same request in stage 9, where Kamaji replaces its API server without the steps
+  above; when that cluster was built with a chart before 0.2.0 it moves to the BOM's, which replaces none of its machines.
 - **`dbaas`.** A machine with an instance of PostgreSQL, FerretDB or Kafka is not removed, whatever the database's size and
   chart. Neither is one with a MariaDB of one instance, or any MySQL or OpenSearch, from database chart 0.6.2 on; the plan
   names the databases on an older chart. A Valkey of one instance is not marked and may be moved. So the group gives up
@@ -4620,9 +4620,10 @@ Tried on a test cluster, not on a lab.
   field has CloudNativePG's default; this restarts nothing and changes no chart pin:
   - `smartShutdownTimeout: 5`. The default is 180 seconds, in which the database refuses new connections and waits for
     the open ones: away for over three minutes with clients connected (measured: 200 s, against 21 s with 5).
-  - `primaryUpdateMethod: switchover`, with several instances. A replica takes over, where the default restarts the
-    primary in place: 4 to 9 seconds without writes, against 19; with backups the longest was 14. Turning backups on still
-    restarts the primary in place. Also on a database whose timeout was set by hand.
+  - `primaryUpdateMethod: switchover`, with several instances. The replicas restart first; then the old primary shuts
+    down and an updated replica takes over, with no writes in between. The default restarts the primary in place. 4 to 9
+    seconds without writes, against 19; with backups the longest was 14. Turning backups on still restarts the primary in
+    place. A new database gets the same from chart 0.6.2. Also on a database whose timeout was set by hand.
 - When such a patch fails the run stops before the wave under `workload_api_unreachable` and tries again. When the
   operator was down before the upgrade it goes on, because the operator has to admit the patch and the upgrade may be
   what repairs it, and asks again after the wave of `cnpg`. So one database whose patch the running operator refuses holds the

@@ -467,6 +467,8 @@ function ProjectDatabases({ pid }: { pid: string }) {
           engines={createEngines}
           limits={createSvc?.databaseLimits}
           storageClasses={createSvc?.databaseStorageClasses}
+          maxReplicas={createSvc?.databaseMaxNewReplicas}
+          placementNote={createSvc?.databasePlacementNote}
           locations={dLocs}
           locKey={createLoc ? locKeyOf(createLoc) : ""}
           onLocKey={setCreateLocKey}
@@ -580,6 +582,7 @@ export function DatabaseClusterDetailPage() {
           resource={resource}
           engines={enginesFor(rowServiceId(resource))}
           limits={serviceFor(rowServiceId(resource))?.databaseLimits}
+          placementNote={serviceFor(rowServiceId(resource))?.databasePlacementNote}
           platformVersion={platformVersionFor(rowServiceId(resource))}
           backupService={backupService}
           backupScope={backupScope}
@@ -615,11 +618,14 @@ export function DatabaseClusterDetailPage() {
 const CLUSTER_DEFAULT_STORAGE = "__cluster-default__"
 
 function DatabaseFormDialog({
-  engines, limits, storageClasses, restoreSources, checkingRestore, initialRestore, pid, scope, locations, locKey, onLocKey, onClose, onSubmit,
+  engines, limits, storageClasses, maxReplicas, placementNote, restoreSources, checkingRestore, initialRestore, pid, scope, locations, locKey, onLocKey, onClose, onSubmit,
 }: {
   engines: Record<string, DatabaseEngineOffer>
   limits?: DatabaseLimits
   storageClasses?: string[]
+  maxReplicas?: number // databaseMaxNewReplicas
+  // What several instances do not survive at the location (databasePlacementNote).
+  placementNote?: string
   // The page supplies only unambiguous sources at the selected location.
   restoreSources: RestoreSource[]
   checkingRestore: boolean
@@ -661,7 +667,9 @@ function DatabaseFormDialog({
   const version = preferredVersion && versions.includes(preferredVersion)
     ? preferredVersion
     : offer.default && versions.includes(offer.default) ? offer.default : versions[0] ?? ""
-  const allowedReplicas = offer.replicas?.length ? offer.replicas : [1, 3]
+  const offered = offer.replicas?.length ? offer.replicas : [1, 3]
+  const fitting = offered.filter((n) => !maxReplicas || n <= maxReplicas)
+  const allowedReplicas = fitting.length ? fitting : offered // none fits: the API says why
   const [replicasSel, setReplicasSel] = useState("")
   const replicas = allowedReplicas.includes(Number(replicasSel)) ? Number(replicasSel) : allowedReplicas[0]
   // OpenSearch only: deploy Dashboards (own private endpoint). Ignored for other engines.
@@ -979,6 +987,7 @@ function DatabaseFormDialog({
               </Select>
             </div>
           </div>
+          {replicas > 1 && placementNote ? <p role="note" className="text-xs text-muted-foreground">{placementNote}</p> : null}
 
           {engine === "opensearch" ? (
             <div className="flex items-center justify-between border p-3">
@@ -1125,13 +1134,14 @@ type ConnectionInfo = {
 }
 
 function DatabaseDetail({
-  pid, scope, resource, engines, limits, platformVersion, backupService, backupScope, paramCatalog, onDeleted, onPatch,
+  pid, scope, resource, engines, limits, placementNote, platformVersion, backupService, backupScope, paramCatalog, onDeleted, onPatch,
 }: {
   pid: string
   scope: CloudScope | undefined
   resource: CloudResource
   engines: Record<string, DatabaseEngineOffer>
   limits?: DatabaseLimits
+  placementNote?: string
   platformVersion: string
   backupService?: ProjectService
   backupScope?: CloudScope
@@ -1523,6 +1533,10 @@ function DatabaseDetail({
         <ScaleReplicasDialog
           current={Number(d.replicas) || 1}
           allowed={allowedReplicas}
+          placementNote={placementNote}
+          interruption={engine === "postgresql" || engine === "ferretdb"
+            ? closesConnections(d.shutdown_wait_seconds)
+            : "The database then takes no writes for some seconds."}
           onClose={() => setReplicasOpen(false)}
           onSubmit={async (replicas) => {
             await act("SCALE_REPLICAS", { replicas })
@@ -1971,10 +1985,12 @@ function UpgradeVersionDialog({
 }
 
 function ScaleReplicasDialog({
-  current, allowed, onClose, onSubmit,
+  current, allowed, placementNote, interruption, onClose, onSubmit,
 }: {
   current: number
   allowed: number[]
+  placementNote?: string
+  interruption: string
   onClose: () => void
   onSubmit: (replicas: number) => Promise<void>
 }) {
@@ -1987,7 +2003,8 @@ function ScaleReplicasDialog({
           <DialogTitle>Scale replicas</DialogTitle>
           <DialogDescription>
             Changes the number of database instances. Scaling to 1 removes the standby replicas —
-            the data itself is kept.
+            the data itself is kept. When you add instances, those that run can be replaced once after the new ones are
+            ready. {interruption} Your application must reconnect.
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-2 py-2">
@@ -2004,6 +2021,7 @@ function ScaleReplicasDialog({
               ))}
             </SelectContent>
           </Select>
+          {Number(sel) > 1 && placementNote ? <p role="note" className="text-xs text-muted-foreground">{placementNote}</p> : null}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>

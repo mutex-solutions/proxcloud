@@ -6,7 +6,7 @@
 import { useId, useMemo, useRef, useState } from "react"
 import { isValidServerName, SERVER_NAME_RULE } from "@/lib/server-name"
 import { Link, useNavigate } from "react-router-dom"
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { Check, CircleAlert, CircleCheck, HardDrive, Plus, Server, Trash2 } from "lucide-react"
 import { CopyButton } from "@/components/detail-list"
@@ -29,7 +29,7 @@ import {
   useProjectQuota, usePublicNetworks, useUIMenu,
 } from "@/lib/hooks"
 import type { FlavorCategory, ImageGrouping } from "@/lib/hooks"
-import { HOURS_PER_MONTH, monthlyPrice, projectImages as ownProjectImages, type PricePreview } from "./serverFields"
+import { type BillingResource, HOURS_PER_MONTH, monthlyPrice, projectImages as ownProjectImages, usePricePreview } from "./serverFields"
 import { fmtBytes, fmtGiB, fmtMiB, fmtMoney, fmtRate } from "@/lib/format"
 import { gpuCapacityViolations, gpuFromFlavor, serverQuotaViolations, volumeBatchQuotaViolations } from "@/lib/quota"
 import type { CloudResource, Location, QuotaMetric } from "@/lib/types"
@@ -124,11 +124,6 @@ type VolumeType = {
 }
 type DataVolumeDraft = { id: number; sizeGiB: number; type: string }
 
-// The price preview (POST /pricing/{pid}/service/{serviceId}/types) rates billing resources against
-// the project's price plans, by the attributes billing itself reads off a server and a volume
-// (internal/cloud/billingresource): nothing here knows a price.
-type BillingResource = { resourceId: string; resourceType: "instance" | "volume"; values: Record<string, unknown> }
-
 function flavorBillingResource(f: Flavor): BillingResource {
   const gpu = gpuFromFlavor(f.data?.extra_specs)
   const ram = f.data?.ram ?? 0
@@ -157,23 +152,6 @@ function volumeBillingResource(id: string, sizeGiB: number, type: VolumeType | u
       status: "in-use",
     },
   }
-}
-
-function usePricePreview(pid: string, scope: CloudScope | undefined, resources: BillingResource[]) {
-  return useQuery({
-    queryKey: ["price-preview", pid, scope?.serviceId, resources],
-    queryFn: () =>
-      apiFetch<PricePreview[]>(`/pricing/${pid}/service/${scope!.serviceId}/types`, {
-        method: "POST",
-        body: { billingResources: resources },
-      }),
-    enabled: !!pid && !!scope && resources.length > 0,
-    // The last answer stays up while a changed size is rated, so the total does not blink.
-    placeholderData: keepPreviousData,
-    staleTime: 60_000,
-    retry: false,
-    select: (rows) => new Map((rows ?? []).map((r) => [r.resourceId ?? "", r])),
-  })
 }
 
 function imageMinimumDisk(image?: TemplateImage): number {

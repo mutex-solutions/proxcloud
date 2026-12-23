@@ -678,8 +678,8 @@ var thirdPartyRestarts = map[string]string{
 		"instance manager inside the running pods of the tenants' PostgreSQL and FerretDB databases: no pod is created again, PostgreSQL keeps " +
 		"running and open connections stay. On a test cluster, with one and with three instances and with backups turned on, no write failed. The " +
 		"pods go on showing the old operator's image. A backup or a restore that runs during the move can fail and must be started again. The run first sets " +
-		"on each database that a later restart closes open connections after 5 seconds and, with several instances, switches to a replica: this " +
-		"restarts nothing. The databases of other engines are not touched.",
+		"on each database that a later restart closes open connections after 5 seconds and, with several instances, switches to a replica in " +
+		"place of restarting the primary: setting it restarts nothing. The databases of other engines are not touched.",
 	"plugin-barman-cloud": "The backup plugin's pod is stopped before the new one starts, so no backup starts for a moment. A new plugin version " +
 		"then RESTARTS EVERY PostgreSQL and FerretDB database with backups turned on: the plugin runs as a sidecar in each of their pods, and a pod with another " +
 		"sidecar image is created again. A database with one instance does not answer until its pod is back; one with more takes no writes for seconds while " +
