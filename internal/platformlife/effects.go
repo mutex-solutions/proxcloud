@@ -48,8 +48,8 @@ func (in *Installation) effects(changes []PlanChange) []Effect {
 	}
 	out := []Effect{clusters, databases}
 	if slices.ContainsFunc(changes, func(c PlanChange) bool { return c.Name == "announcers" }) { // the settings change machines in the same run
-		out = append(out, Effect{Service: "Addresses of clusters and databases", Interrupts: true, What: "This run also changes platform machines that answer for these addresses: all of them can fail for some " +
-			"seconds, and an open connection can be cut, with several replicas too."})
+		out = append(out, Effect{Service: "Addresses of clusters and databases", Interrupts: true, What: "A platform machine that joins during this run, because the settings change or a group autoscales, can answer for " +
+			"these addresses: all of them can then fail for some seconds, and an open connection can be cut, with several replicas too."})
 	}
 	if moves(servicesGateway) {
 		out = append(out, Effect{Service: "Object storage", Interrupts: true, What: "The stores keep running. The two pods of the gateway are replaced one after the other: an upload or a " +

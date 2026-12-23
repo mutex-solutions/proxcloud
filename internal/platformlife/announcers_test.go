@@ -589,6 +589,121 @@ func TestRunTakesOverTheNamesOfALostRecord(t *testing.T) {
 	}
 }
 
+// names has the platform chart's Application name groups, synced.
+func (p *platform) names(groups ...string) {
+	p.seed.mu.Lock()
+	dig(p.seed.objs[poolApp], "spec", "source", "helm", "valuesObject", "platform", "metallb").(map[string]any)["nodeSelectors"] = announcerSelectors(groups)
+	p.seed.mu.Unlock()
+	p.synced()
+}
+
+// A resize that was cancelled after it had asked for system alone and before ArgoCD had synced that, and then a restored
+// record from before it, or one that names system alone from an earlier time: every machine may still answer, so the
+// resize waits for the sync, however it is started again.
+func TestRunWaitsForTheExclusionOfALostRecord(t *testing.T) {
+	alone, all := []string{"system"}, []string{"system", "dbaas", "kamaji"}
+	for name, record := range map[string][]string{"no record": nil, "an earlier one": alone} {
+		t.Run(name, func(t *testing.T) {
+			p := builtRun(t, true, func(in *Installation) { in.group(GroupSystem).Count, in.group(GroupDBaaS).Count = 2, 2 })
+			p.synced()
+			p.seed.unsynced["pc-platform-platform"] = true
+			if end := p.once(); end != "defer:waiting_cluster" || !slices.Equal(p.named(), alone) {
+				t.Fatalf("the first try: %s, named %v: %+v", end, p.named(), p.stage(stageCluster))
+			}
+			p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Status.Clusters[0].Announcers = record })
+			p.again(stageCluster)
+			grows := func() bool {
+				groups, _ := dig(p.seed.obj(appsPath+ClusterName), "spec", "source", "helm", "valuesObject", "nodeGroups").([]any)
+				return slices.ContainsFunc(groups, func(g any) bool { return dig(g, "name") == GroupDBaaS && dig(g, "machineCount") == 2.0 })
+			}
+			for range 2 {
+				if end := p.once(); end != "defer:waiting_cluster" || grows() || !slices.Equal(p.recorded(), all) ||
+					!strings.Contains(p.stage(stageCluster).Message, "the machines of dbaas stop answering") {
+					t.Fatalf("before the sync: %s, dbaas grows %t, the record %v: %+v", end, grows(), p.recorded(), p.stage(stageCluster))
+				}
+			}
+			p.synced()
+			if end := p.once(); end != "defer:waiting_cluster" || !grows() || !slices.Equal(p.recorded(), alone) || p.asked() != 1 {
+				t.Fatalf("after the sync: %s, dbaas grows %t, the record %v, %d patches: %+v", end, grows(), p.recorded(), p.asked(), p.stage(stageCluster))
+			}
+		})
+	}
+}
+
+// A run restored from while it stood in stage 9, past the take-over of stage 7: what the platform names is rendered as
+// it is, at every look, also where the settings would choose other groups. The next plan names that move.
+func TestAResumedRunMovesNoAddress(t *testing.T) {
+	alone, all := []string{"system"}, []string{"system", "dbaas", "kamaji"}
+	p := builtRun(t, false, func(in *Installation) { in.Status.Clusters[0].Announcers = nil })
+	p.names(alone...)
+	p.mutate(func(run *Run, _ *Installation, _ *Secrets) {
+		for i := range run.Stages {
+			if run.Stages[i].ID == stageCluster {
+				run.Stages[i].State = StageDone
+			}
+		}
+	})
+	const other = "pc-platform-kamaji" // in the wave of the platform chart
+	p.seed.unsynced[other] = true
+	p.seed.objs[appsPath+other]["status"] = map[string]any{"sync": map[string]any{"status": "OutOfSync"}}
+	for range 2 {
+		if end := p.once(); end != "defer:waiting_workload_platform" || !slices.Equal(p.named(), alone) || p.recorded() != nil {
+			t.Fatalf("end %s, named %v, the record %v: %+v", end, p.named(), p.recorded(), p.stage(stageWorkloadPlatform))
+		}
+	}
+	delete(p.seed.unsynced, other)
+	for range 2 { // the second: the worker was lost between the record and the end of the stage
+		if end := p.until(30); end != "complete" || !slices.Equal(p.named(), alone) || !slices.Equal(p.recorded(), alone) {
+			t.Fatalf("end %s, named %v, the record %v: %+v", end, p.named(), p.recorded(), p.stage(stageWorkloadPlatform))
+		}
+		kept := p.receipt(stageWorkloadPlatform)
+		p.again(stageWorkloadPlatform)
+		p.mutate(func(run *Run, _ *Installation, _ *Secrets) {
+			for i := range run.Stages {
+				if run.Stages[i].ID == stageWorkloadPlatform {
+					run.Stages[i].Receipt = &kept
+				}
+			}
+		})
+	}
+	if row := p.announcersRow(t); row == nil || row.From != "the machines of system" || row.To != "the machines of system, dbaas, kamaji" || row.Stage != stageWorkloadPlatform {
+		t.Errorf("the plan of a new run: %+v", row)
+	}
+	p.again(stageCluster)
+	p.again(stageWorkloadPlatform)
+	if end := p.until(30); end != "complete" || !slices.Equal(p.named(), all) || !slices.Equal(p.recorded(), all) {
+		t.Fatalf("the next run: %s, named %v, the record %v", end, p.named(), p.recorded())
+	}
+}
+
+// The upgrade that corrects a restored record, on a platform whose machines a cancelled resize had named: it changes no
+// machine and moves no address, although the settings would choose other groups. Once it has recorded them, the plan
+// names that move, also the plan of a Retry of the same upgrade.
+func TestTheWayOutMovesNoAddress(t *testing.T) {
+	alone := []string{"system"}
+	p, old, cur := restored(t)
+	p.names(alone...)
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Status.Clusters[0].Announcers = nil })
+	if row := p.announcersRow(t); row != nil {
+		t.Errorf("the plan of the upgrade: %+v", row)
+	}
+	_, in, _ := p.state.snapshot()
+	p.start(t, cur.SHA256, must(PlanFor(in, "")).Upgrade.Confirm)
+	moves := func(row *PlanChange) bool {
+		return row != nil && row.To == "the machines of system, dbaas, kamaji" && row.Stage == stageWorkloadPlatform
+	}
+	if end := p.until(30); end != "complete" || p.asked() != 0 || !slices.Equal(p.named(), alone) || !slices.Equal(p.recorded(), alone) {
+		t.Fatalf("end %s, %d patches, named %v, the record %v: %+v", end, p.asked(), p.named(), p.recorded(), p.stage(stageWorkloadPlatform))
+	}
+	if row := p.announcersRow(t); !moves(row) {
+		t.Errorf("the plan after it: %+v", row)
+	}
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Status.BOM, in.Status.TargetBOM = &old, &cur }) // it failed after stage 9
+	if row := p.announcersRow(t); !moves(row) {
+		t.Errorf("the plan of a Retry: %+v", row)
+	}
+}
+
 // The upgrade from 0.16.1, with one and with two machines per group: no machine is named, nothing is asked of the
 // platform chart's Application but its new version, and the plan has no row. The first change of machines afterwards
 // names them.

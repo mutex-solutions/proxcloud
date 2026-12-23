@@ -2858,8 +2858,11 @@ once, and do not wait for the addresses first. Of a group that moves in the same
 is kept as above. A machine that joins in that run can disturb every address. On a platform whose machines a run had
 named, stage 9 puts the table in place; on one where none had, the next run that changes `kamaji` or `dbaas` does.
 
-A portal database restored from before a run named the machines has no record of them. The upgrade that corrects such a
-record ([how](#when-the-record-is-older-than-the-platform)) takes them over from the seed's Application.
+A portal database restored from before a run named the machines has no record of them. The next run, also the upgrade that
+corrects such a record ([how](#when-the-record-is-older-than-the-platform)) and a run that was restored in the middle, takes
+them over from the seed's Application as they are, and moves no address when it changes no machine. When the settings would
+name other groups, the plan after it has the row `announcers`. When the run does change machines, it first waits until
+ArgoCD has synced the names, because until then every machine may still answer.
 
 **What still moves or disturbs an address:**
 
@@ -4377,7 +4380,7 @@ does not validate. From `0.16.0` the plan has, beside the rows of the third-part
 above, the release, both tenant charts and `mariadb-operator` (record only and
 added), `pc-platform` 0.1.19 to 0.2.0 (chart, stage `cluster`) and `proxcloud-platform` 0.1.4 to 0.1.5 on `capi`,
 `capi-tenant` and `platform` (chart), with no part and no seed, machines or site row. The row `announcers` comes on top only
-when the settings also change machines ([Which machines answer](#which-machines-answer-for-the-addresses)). A
+when the settings also change machines, or let a group autoscale that is not to answer ([Which machines answer](#which-machines-answer-for-the-addresses)). A
 separate sandbox cluster keeps the chart it was built with until one of its groups, or the `kamaji` group, autoscales.
 
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the

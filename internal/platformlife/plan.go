@@ -422,7 +422,7 @@ func (in *Installation) announcersChange(from, b *BOM, changed []string) []PlanC
 	}
 	leave := in.notToAnswer(answer, to, changed)
 	joins := slices.DeleteFunc(slices.Clone(to), func(g string) bool { return !slices.Contains(changed, g) })
-	early := in.platformAnnouncers(from) == nil // stage 7 comes before the chart that can name them
+	early := had == nil && in.platformAnnouncers(from) == nil // stage 7 comes before the chart that can name them
 	moves := !early && (len(leave) > 0 || (had != nil && !slices.Equal(had, to)))
 	if !moves && len(joins) == 0 && len(leave) == 0 {
 		return nil

@@ -28,4 +28,5 @@
 - The chart `proxcloud-platform` 0.1.5 takes `platform.metallb.nodeSelectors`, the machines that answer for the addresses.
   Empty, it renders what 0.1.4 rendered. The platform BOM names 0.1.5 on `capi`, `capi-tenant` and `platform`; the chart is
   published by its own tag.
-- `status.clusters[].announcers` of an installation holds the groups a run named.
+- `status.clusters[].announcers` of an installation holds the groups a run named. When a restored portal database has no
+  record of them, a run takes them over from the platform as they are.

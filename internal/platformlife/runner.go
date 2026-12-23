@@ -298,6 +298,7 @@ type acq struct {
 	full         *BOM     // the run's BOM with every component: the sandbox chart also when no Application of it is rendered
 	from         *BOM     // on an upgrade run, the BOM the platform is moved from
 	rolls        bool     // the move from from to bom replaces the platform cluster's machines (roll.go)
+	announcers   []string // stage 9 renders these in place of the settings' choice (keepAnnouncers)
 	portal, capi *pve.Client
 	si           int // the stage being run
 	// doneNote is what the stage being run leaves as its message when it ends done (a finished stage has none otherwise).

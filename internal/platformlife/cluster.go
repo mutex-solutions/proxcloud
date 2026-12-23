@@ -204,7 +204,7 @@ func (x *acq) renderInput() RenderInput {
 		in.Cluster.NodeGroups = append(in.Cluster.NodeGroups, renderGroup(g))
 	}
 	in.Cluster.Autoscaler = x.in.autoscaler() || autoscales(c.NodeGroups)
-	in.Cluster.EveryAnnounces = x.in.everyAnnounces()
+	in.Cluster.EveryAnnounces, in.Cluster.Announcers = x.in.everyAnnounces(), x.announcers
 	in.Cluster.Paused, in.Cluster.HoldKamaji = x.rolls, x.in.holdKamaji()
 	for _, name := range NodeGroupNames {
 		if x.in.autoscaledOnce(name) {
@@ -1957,6 +1957,9 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 	if err := x.storeMintRoots(ctx); err != nil {
 		return err
 	}
+	if err := x.keepAnnouncers(ctx, seed); err != nil {
+		return err
+	}
 	apps, err := x.apps(ClusterWorkload)
 	if err != nil {
 		return err
@@ -2110,9 +2113,34 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 	return err
 }
 
+// keepAnnouncers has stage 9 render the machines that answer for the load balancer addresses as the live Application names
+// them, when no run recorded them: the portal database came back from before a run named them. Rendered from that record
+// every machine would answer again, and rendered from the settings addresses could move that no plan announced. The next
+// run has the record, and its plan says when another choice is due. Read here and not in stage 7, which a restored run
+// may have passed.
+func (x *acq) keepAnnouncers(ctx context.Context, seed *kamajik8s.Client) error {
+	if !x.in.everyAnnounces() && !x.receipt().AnnouncersKept {
+		return nil
+	}
+	live, err := seed.GetApplication(ctx, argoNamespace, ClusterName+"-"+platformComponent)
+	if err != nil {
+		return classify(CodeSeedAPIUnreachable, err)
+	}
+	x.announcers = namedAnnouncers(live)
+	return nil
+}
+
 // recordAnnouncers writes the node groups whose machines answer for the load balancer addresses, once the wave of the
 // platform chart is Synced. Nothing while none are named.
 func (x *acq) recordAnnouncers(ctx context.Context) error {
+	if len(x.announcers) > 0 {
+		if x.receipt().AnnouncersKept || len(x.in.Status.Clusters) == 0 {
+			return nil
+		}
+		return x.recordReceipt(ctx, func(r *StageReceipt, in *Installation, _ *Secrets) {
+			r.AnnouncersKept, in.Status.Clusters[0].Announcers = true, x.announcers
+		})
+	}
 	if x.in.everyAnnounces() {
 		return nil
 	}
@@ -2133,7 +2161,8 @@ func (x *acq) writeAnnouncers(ctx context.Context, groups []string) error {
 // before the chart could: an upgrade that changes no machine moves no address. Read from the live Application, which a
 // run that ended early may have left ahead of the record; patched and not rendered, because on an upgrade the chart
 // itself moves in stage 9. Groups are only taken off here: one that is to answer from now on is added in stage 9, when
-// its new machines have joined. The sync needs the registration that stage 8 renews: it is renewed here first. Without a
+// its new machines have joined. When none leaves, and no run recorded what the platform names, the record stays empty here
+// (keepAnnouncers). The sync needs the registration that stage 8 renews: it is renewed here first. Without a
 // ready speaker on a machine of system, which is in every choice, the run goes on without it: the others are what still
 // answers, and with no machine of system the sync could not succeed (the webhook of MetalLB's controller runs there),
 // while this stage is what builds one.
@@ -2156,17 +2185,10 @@ func (x *acq) nameAnnouncers(ctx context.Context, seed *kamajik8s.Client) error 
 	if !versionAtLeast(str(live, "spec", "source", "targetRevision"), announcersChart) {
 		return nil
 	}
-	named, recorded := namedAnnouncers(live), x.in.Status.Clusters[0].Announcers
+	named, answer := namedAnnouncers(live), mayAnnounce(live, x.in.Status.Clusters[0].Announcers)
 	if len(named) == 0 {
 		named = speakerGroups
-	} else if recorded == nil {
-		// A portal database restored from before a run named them: without a record stage 9 would have every machine answer again.
-		if err := x.writeAnnouncers(ctx, named); err != nil {
-			return err
-		}
-		recorded = named
 	}
-	answer := slices.DeleteFunc(slices.Clone(speakerGroups), func(g string) bool { return !slices.Contains(named, g) && !slices.Contains(recorded, g) })
 	kept := slices.DeleteFunc(slices.Clone(named), func(g string) bool { return !slices.Contains(to, g) })
 	changed := speakerGroups
 	if !x.rolls {
@@ -2196,14 +2218,14 @@ func (x *acq) nameAnnouncers(ctx context.Context, seed *kamajik8s.Client) error 
 	if err := x.argoRegistration(ctx, seed, wl); err != nil {
 		return err
 	}
+	if err := x.check(ctx); err != nil { // before the record: a cancel between the two would leave one that names every group
+		return err
+	}
+	// The record first: until the sync these machines may answer, and a later look or run sees it from the record alone.
+	if err := x.writeAnnouncers(ctx, answer); err != nil {
+		return err
+	}
 	if !slices.Equal(named, kept) {
-		if err := x.check(ctx); err != nil { // before the record: a cancel between the two would leave one that names every group
-			return err
-		}
-		// The record first: until the sync these machines may answer, and a later look or run sees it from the record alone.
-		if err := x.writeAnnouncers(ctx, answer); err != nil {
-			return err
-		}
 		patch := map[string]any{"platform": map[string]any{"metallb": map[string]any{"nodeSelectors": announcerSelectors(kept)}}}
 		if live, err = seed.MergePatchCR(ctx, argoGroup, argoVersion, "applications", argoNamespace, a.name(),
 			map[string]any{"spec": map[string]any{"source": map[string]any{"helm": map[string]any{"valuesObject": patch}}}}); err != nil {

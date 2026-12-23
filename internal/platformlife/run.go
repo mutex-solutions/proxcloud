@@ -248,6 +248,9 @@ type StageReceipt struct {
 	// Switching are the tenant control planes ("<namespace>/<name>") whose API servers are being replaced right now. A
 	// Cancel waits for them (switchControlPlane).
 	Switching []string `json:"switching,omitempty"`
+	// AnnouncersKept: stage 9 found the machines that answer for the load balancer addresses named on the platform and not
+	// in the record, and renders and records them as they are (keepAnnouncers).
+	AnnouncersKept bool `json:"announcersKept,omitempty"`
 }
 
 // Terminal reports a run state that will not change any more.

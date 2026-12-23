@@ -102,6 +102,9 @@ type RenderCluster struct {
 	// EveryAnnounces: no run has named the machines that answer for the load balancer addresses yet
 	// (Installation.everyAnnounces), so none is named and every machine goes on answering.
 	EveryAnnounces bool
+	// Announcers are rendered in place of the settings' choice: what the live platform names without a record of it
+	// (acq.keepAnnouncers).
+	Announcers []string
 }
 
 // Roll is one step of a roll. The units up to Step (rollOrder; 1 is the control plane) render at the BOM's Kubernetes
@@ -282,6 +285,22 @@ func namedAnnouncers(app map[string]any) (groups []string) {
 		}
 	}
 	return groups
+}
+
+// mayAnnounce are the groups whose machines can answer for the load balancer addresses now: those the live Application
+// names, those recorded, and those its last sync left, because what it names may not be synced yet and the record can be
+// older than both (a restored portal database). With no record and no sync to go by it is every group.
+func mayAnnounce(live map[string]any, recorded []string) []string {
+	named, left := namedAnnouncers(live), recorded
+	if str(live, "status", "operationState", "phase") == "Succeeded" {
+		left = namedAnnouncers(map[string]any{"spec": map[string]any{"source": dig(live, "status", "operationState", "syncResult", "source")}})
+	}
+	if len(named) == 0 || len(left) == 0 {
+		return speakerGroups
+	}
+	return slices.DeleteFunc(slices.Clone(speakerGroups), func(g string) bool {
+		return !slices.Contains(named, g) && !slices.Contains(recorded, g) && !slices.Contains(left, g)
+	})
 }
 
 // ClusterValues are the proxmox-kamaji-cluster values of the workload cluster: controlPlane.kind kubeadm, its control
@@ -760,7 +779,9 @@ func componentPart(b *BOM, c Component, in RenderInput) (part, error) {
 	case "workload/" + platformComponent:
 		metallb := map[string]any{"addresses": []any{in.Cluster.MetalLBRange}}
 		// Never sent to a chart that would drop it without a word.
-		if groups := announcers(b, in.Cluster.NodeGroups); groups != nil && !in.Cluster.EveryAnnounces {
+		if groups := announcers(b, in.Cluster.NodeGroups); groups != nil && len(in.Cluster.Announcers) > 0 {
+			metallb["nodeSelectors"] = announcerSelectors(in.Cluster.Announcers)
+		} else if groups != nil && !in.Cluster.EveryAnnounces {
 			metallb["nodeSelectors"] = announcerSelectors(groups)
 		}
 		return part{
