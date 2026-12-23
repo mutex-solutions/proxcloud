@@ -1968,7 +1968,8 @@ are several, `errors.details.problems`.
 - `GET /installations/{id}/plan[?target=<sha256>]`: what an apply does
   (`installed`, `target`, `newer`, `changes`, `blocking`, `upgrade`). `upgrade.effects` holds
   `{service, interrupts, what}` for each service customers use: `what` is what they notice of the upgrade, `interrupts`
-  says to tell them first. It is absent when the upgrade replaces machines: the rows `roll/...` say it then. `target` is
+  says to tell them first. It is absent when the upgrade replaces machines: the rows `roll/...` say it then. With the row `announcers` in
+  `upgrade.changes` it has a line for the addresses of clusters and databases. `target` is
   the BOM an apply without `targetBom` runs with: this release's for a new
   installation (`changes` then lists every component), the installed one for an
   installed platform, and the target of an upgrade that has started. On an

@@ -9,6 +9,7 @@
   and 6 minutes 54 seconds where it was measured.
 - **For high availability add `kamaji` machines before this upgrade.** The new members stay on the Proxmox node they start on, and a machine that
   is added later gets none ([details](docs/managed-services.md#how-to-become-highly-available)). The plan says so in the row `etcd.members`.
+  Do it at a quiet hour: a machine that joins before this upgrade can disturb every load balancer address for some seconds (#1202).
 - **A site without the room can keep one member** (`spec.clusters[0].etcdMembers: 1`,
   [how](docs/managed-services.md#three-members-of-etcd)), as long as no tenant cluster has several control planes. New clusters with three control planes
   are refused there from the moment the run is about to restart etcd.

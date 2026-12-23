@@ -2839,7 +2839,10 @@ traffic to these addresses enters through its machines: size their CPU and netwo
 - There is no action that only names the machines. A second `system` machine alone does not do it either: every machine goes
   on answering until a run changes `kamaji` or `dbaas`.
 - **Do not change machines in the same apply as the upgrade to 0.17.0.** They change in stage 7, before stage 9 brings the
-  chart, so each new machine still disturbs every address. Upgrade first. The plan says so. If autoscaling was turned on in
+  chart, so each new machine still disturbs every address. Upgrade first. The plan says so. `kamaji` and `dbaas` machines for
+  [high availability](#how-to-become-highly-available), or `kamaji` machines that `etcd.members` asks for, are the exception: add
+  them before the upgrade, with an apply of their own. Each one disturbs every address for some seconds, and the plan of the older
+  release does not say it: choose a quiet hour. If autoscaling was turned on in
   that apply, the next apply puts the table in place, also when it changes no machine.
 
 When `system` moves to other nodes and none of its machines with a ready speaker stays, stage 7 keeps the machines of one
@@ -2855,6 +2858,9 @@ once, and do not wait for the addresses first. Of a group that moves in the same
 is kept as above. A machine that joins in that run can disturb every address. On a platform whose machines a run had
 named, stage 9 puts the table in place; on one where none had, the next run that changes `kamaji` or `dbaas` does.
 
+A portal database restored from before a run named the machines has no record of them. The upgrade that corrects such a
+record ([how](#when-the-record-is-older-than-the-platform)) takes them over from the seed's Application.
+
 **What still moves or disturbs an address:**
 
 - A machine that answers is lost: its addresses go to another one that answers.
@@ -2866,7 +2872,8 @@ named, stage 9 puts the table in place; on one where none had, the next run that
   another reason, in stage 9 (`workload-platform`). When both happen in one run an address can move twice.
 
 The plan has the row `announcers` when the run changes which groups answer, or changes machines of a group that answers. To
-see the second it reads the seed; when the seed does not answer, the row can be missing.
+see the second it reads the seed; when the seed does not answer, the row can be missing. In an upgrade the table **What
+customers notice** then has a line for the addresses too.
 
 The S3 gateway and `sandbox-proxy` keep the caller's address (`externalTrafficPolicy: Local`): only a `system` machine
 that runs one of their pods answers for them, and a machine without such a pod does not disturb them.
@@ -3500,7 +3507,7 @@ A physical server can need longer to start. Restart one node at a time, and the 
 | The only Proxmox node of the platform | Everything on the platform: every customer cluster's API, every database, object storage and sandboxes, also those with several replicas |
 | The only `kamaji` machine | The API of every customer cluster, also with three control plane replicas: they and all members of etcd are on it. Nodes and workloads of the clusters keep running when they are on another Proxmox node |
 | The only `dbaas` machine | Every database, also with several instances |
-| The only `system` machine | Object storage, access to sandboxes and functions, and the platform's operators: no database fails over and nothing can be created or changed. Customer APIs and databases on other machines are expected to go on |
+| The only `system` machine | Object storage, access to sandboxes and functions, and the platform's operators: no database fails over and nothing can be created or changed. Customer APIs and databases on other machines are expected to go on, while a machine of another group [answers for their addresses](#which-machines-answer-for-the-addresses). Once a run has named `system` alone (`kamaji` and `dbaas` both autoscale), none does: no customer API and no database is reached |
 | The only control plane machine | The platform cluster's API: nothing is created, changed, repaired or failed over. Customer APIs and databases went on answering while it was away for 65 seconds in a replacement (lab) |
 
 **With several machines in a group**, when one of them stops (read from the code, not measured):
@@ -3511,6 +3518,7 @@ A physical server can need longer to start. Restart one node at a time, and the 
 - A PostgreSQL or FerretDB database with several instances on different machines fails over while the platform cluster's API answers.
   All control plane machines are on one Proxmox node: when that node stops and the primary was on it too, the database is away
   until the node is back. One with a single instance is away until its machine is back, when its volume is on that Proxmox node.
+- The load balancer addresses that the machine answered for move to another one that answers. Open connections through it are cut.
 - etcd needs two of its three members. Never stop two `kamaji` machines at the same time, and look first which members are where and that
   all three run: `kubectl -n kamaji-system get pods -o wide`. The loss of a machine with two members stops every customer API.
 
@@ -3796,7 +3804,7 @@ and under it the customers' clusters and databases that have one replica, by nam
 
 | Service | One replica | Several replicas | Measured |
 |---|---|---|---|
-| Kubernetes API, three members of etcd | No interruption expected. An open connection is closed once | The same | Requests on new connections that failed: 0 of 6,040 with one API server, 0 of 33,186 with three (test cluster of one machine, [table](#three-members-of-etcd)) |
+| Kubernetes API, three members of etcd | No interruption expected. An open connection is closed once. No load balancer address moves | The same | Requests on new connections that failed: 0 of 6,040 with one API server, 0 of 33,186 with three (test cluster of one machine, [table](#three-members-of-etcd)) |
 | Kubernetes API, a site that keeps one member of etcd | About 10 to 16 seconds, for some clusters minutes | Such a site can have none | 9.2 seconds when etcd started again at once, 16.2 when it was away for 5 seconds, 42 when it was away for 20 (test cluster, once each) |
 | PostgreSQL and FerretDB, with and without backups | No interruption: no database restarts | The same | No write failed, with one instance and with three, with backups on (test cluster, [details](#a-database-operator-move)) |
 | Nodes, workloads and load balancers of customer clusters; servers | Not touched | – | – |
@@ -3827,7 +3835,9 @@ With several replicas on several machines it was not measured.
 1. Back up the seed VM and the portal database, and check that the databases have recent backups
    ([Before you start](#before-you-start)).
 2. When customers are to get high availability and the group `kamaji` has fewer than three machines, add them now, with an apply of its own
-   ([why before](#how-to-become-highly-available)).
+   ([why before](#how-to-become-highly-available)) at a quiet hour: each new machine can
+   [disturb every address](#which-machines-answer-for-the-addresses) for some seconds. Leave the machines as they are in the
+   upgrade itself.
 3. Upgrade the portal when no server, image or load balancer is being made. Then go on with the platform soon: until it is
    upgraded a PostgreSQL or FerretDB database with clients connected is away for over three minutes when it restarts.
 4. Open step 4. Read **What customers notice** and make room where the plan asks for it (`etcd.members`). Tell the customers of each
@@ -3852,7 +3862,8 @@ runs already does not move to a machine that is added later.
 - **The platform**, with an apply of its own before the upgrade, not together with it:
   - three `kamaji` machines and three `dbaas` machines, each on a Proxmox node of its own. With two `kamaji` machines one of them holds
     two of the three etcd members, and without it every customer API stops;
-  - two or more `system` machines;
+  - two or more `system` machines. After the upgrade they alone answer for the load balancer addresses from the first change of
+    other machines on ([how](#which-machines-answer-for-the-addresses));
   - three control plane machines. They are all on one Proxmox node
     ([why](#presets-and-the-control-plane-count)), so they cover the loss of a machine and not of that node.
 - **Not available with several replicas:** each object store is one pod, and a sandbox runs on one machine.
@@ -4359,9 +4370,11 @@ platform on it is taken `spec.sandbox` in both placements and `spec.sandbox.func
 phrase is `upgrade <name> to 0.16.2-dev`.
 
 The BOM of `main` names cluster chart `proxmox-kamaji-cluster` 0.2.0 for the platform cluster and for new tenant
-clusters, and `database-cluster` 0.6.2. Both charts are `pending` until their tags publish them, and the release that
-ships them also needs `images.capmox` at `v0.9.2-pc.2` or newer: a release BOM with this cluster chart and an older build
-does not validate. From `0.16.0` the plan has the release, both tenant charts and `mariadb-operator` (record only and
+clusters, and `database-cluster` 0.6.2. Both charts are `pending` until their tags publish them, as are `proxcloud-platform`
+0.1.5, `proxcloud-services-gateway` 0.3.3 and `proxcloud-sandbox` 0.2.7. The release that ships the cluster chart also needs
+`images.capmox` at `v0.9.2-pc.2` or newer: a release BOM with this cluster chart and an older build
+does not validate. From `0.16.0` the plan has, beside the rows of the third-party charts, the gateway and sandboxes given
+above, the release, both tenant charts and `mariadb-operator` (record only and
 added), `pc-platform` 0.1.19 to 0.2.0 (chart, stage `cluster`) and `proxcloud-platform` 0.1.4 to 0.1.5 on `capi`,
 `capi-tenant` and `platform` (chart), with no part and no seed, machines or site row. The row `announcers` comes on top only
 when the settings also change machines ([Which machines answer](#which-machines-answer-for-the-addresses)). A
@@ -4635,7 +4648,8 @@ moves, when one of these is missing:
   needs 16 GiB for the two more members; its Check does not count them.
 - **Memory in the group `kamaji`** for all control planes, one of them twice (the largest), and 256 MiB for each member. One
   machine of 4 GiB, as in the Homelab preset, has room for two tenant clusters with one control plane, and for none with
-  three. Add a machine to the group with an apply before the upgrade: no machine is replaced for it. Larger machines help too, but an apply **replaces the
+  three. Add a machine to the group with an apply before the upgrade: no machine is replaced for it, and the new one can
+  [disturb every address](#which-machines-answer-for-the-addresses) for some seconds. Larger machines help too, but an apply **replaces the
   ones that run**. When the group has one, every customer API is away for that: 104 seconds and 6 minutes 54 seconds where it was measured
   ([table](#what-stops-and-for-how-long)). Tell the customers before.
 - **Both Secrets** `kamaji-etcd-certs` and `kamaji-etcd-root-client-certs`, signed by the same CA. With one missing the

@@ -214,6 +214,11 @@ func TestAnnouncersPlanRow(t *testing.T) {
 		if announcersRow(p.Changes) != nil || (changed == nil) != (row == nil) || (row != nil && !strings.Contains(row.Impact, "make the upgrade first")) {
 			t.Errorf("from 0.16.1, changed %v: apply %+v, upgrade %+v", changed, announcersRow(p.Changes), row)
 		}
+		// What customers notice says it too, also after the row of etcd (NeedEtcd) has made that table again.
+		p.NeedEtcd(in, func(*BOM) EtcdRead { return EtcdRead{Members: 1} })
+		if got := slices.ContainsFunc(p.Upgrade.Effects, func(e Effect) bool { return e.Interrupts && strings.HasPrefix(e.Service, "Addresses") }); got != (row != nil) {
+			t.Errorf("from 0.16.1, changed %v: effects %+v", changed, p.Upgrade.Effects)
+		}
 	}
 }
 
@@ -568,6 +573,19 @@ func TestRunNamesNoMachineWithoutAChange(t *testing.T) {
 	p = builtRun(t, true, func(in *Installation) { in.group(GroupDBaaS).Count = 2 }) // beside one system machine dbaas answers
 	if end := p.once(); end != "defer:waiting_cluster" || p.asked() != 0 || p.recorded() != nil || !strings.Contains(p.stage(stageCluster).Message, "machines are Running") {
 		t.Fatalf("end %s, %d patches, the record %v: %+v", end, p.asked(), p.recorded(), p.stage(stageCluster))
+	}
+}
+
+// A record from before a run named the machines (a restored portal database): what the Application names is taken over,
+// and no machine that had stopped answering answers again.
+func TestRunTakesOverTheNamesOfALostRecord(t *testing.T) {
+	p := builtRun(t, false, func(in *Installation) {
+		in.Status.Clusters[0].Announcers = nil
+		in.group(GroupSystem).Count = 1
+	})
+	want := p.named()
+	if end := p.until(30); end != "complete" || p.asked() != 0 || !slices.Equal(p.named(), want) || !slices.Equal(p.recorded(), want) {
+		t.Fatalf("end %s, %d patches, the Application names %v, the record %v, want %v", end, p.asked(), p.named(), p.recorded(), want)
 	}
 }
 

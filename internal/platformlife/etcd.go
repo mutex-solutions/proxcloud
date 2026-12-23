@@ -1652,8 +1652,8 @@ func ReadEtcd(ctx context.Context, in *Installation, b *BOM, s RollSite) EtcdRea
 			continue
 		}
 		if n := g.floor(); n < etcdThree {
-			r.Warnings = append(r.Warnings, fmt.Sprintf("The group kamaji has %d of the three machines that three members need to survive the loss of one. A member stays on the Proxmox node it starts on, so machines you add "+
-				"after the growth do not help. For high availability add them first, with an apply of their own.", n))
+			r.Warnings = append(r.Warnings, fmt.Sprintf("The group kamaji has %d of the three machines that three members need to survive the loss of one. A member stays on the Proxmox node it starts on: machines added "+
+				"after the growth do not help. For high availability add them first, with an apply of their own at a quiet hour.", n))
 		}
 		if why := kamajiRoom(g, replicas, etcdThree); why != "" {
 			block("Three members of etcd do not fit the group kamaji: %s%s", why, or)

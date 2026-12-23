@@ -11,7 +11,7 @@ Where a location can put several instances on one machine, the create form says 
 
 A FerretDB database is reached through one more part that runs once, with any number of instances. If its machine fails, nobody can connect until that part runs on another one, even when no write is lost.
 
-Your application must reconnect, and should keep trying.
+Your application must reconnect, and should keep trying. [What stops when](/docs/guides/high-availability) has restarts and platform upgrades, and how to get more instances.
 
 ## What a failover can lose
 

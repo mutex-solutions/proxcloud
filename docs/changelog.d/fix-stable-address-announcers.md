@@ -5,7 +5,9 @@
   node, node template or boot store, or autoscaling turned on. That run moves addresses once, before the machines change,
   and a connection open to an address that moves can be cut. The plan has the row `announcers`. How many requests fail then
   was not measured on a site: choose a quiet hour.
-- **Do not change machines in the same apply as the upgrade.** Upgrade first, then change them.
+- **Do not change machines in the same apply as the upgrade.** Upgrade first, then change them. Only machines that high
+  availability or etcd's third member needs come before it, with an apply of their own at a quiet hour: each one that joins can disturb every
+  address for some seconds ([managed-services.md](docs/managed-services.md#how-to-become-highly-available)).
 - **Give the group `system` two machines.** With one, the machines of `kamaji` and `dbaas` answer too where these groups have
   a fixed size, and a machine that joins them still disturbs the addresses. When both autoscale, the one `system` machine
   answers alone, and no address answers while it is away. The plan says so.

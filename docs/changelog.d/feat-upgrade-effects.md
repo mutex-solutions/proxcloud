@@ -26,7 +26,8 @@
 
 - **Step 4 of the platform page says what customers notice of an upgrade**, for each service, and lists the clusters with one
   control plane replica and the databases with one instance, by name and project. The plan has it as `upgrade.effects`. The page no longer
-  says that everything keeps running.
+  says that everything keeps running. When the settings change platform machines in the same run, a line says what that does to the
+  addresses of clusters and databases.
 - **The page of a cluster or a database with one replica recommends high availability**, where the location offers it, and links to
   a new guide, "What stops when".
 

@@ -2159,6 +2159,12 @@ func (x *acq) nameAnnouncers(ctx context.Context, seed *kamajik8s.Client) error 
 	named, recorded := namedAnnouncers(live), x.in.Status.Clusters[0].Announcers
 	if len(named) == 0 {
 		named = speakerGroups
+	} else if recorded == nil {
+		// A portal database restored from before a run named them: without a record stage 9 would have every machine answer again.
+		if err := x.writeAnnouncers(ctx, named); err != nil {
+			return err
+		}
+		recorded = named
 	}
 	answer := slices.DeleteFunc(slices.Clone(speakerGroups), func(g string) bool { return !slices.Contains(named, g) && !slices.Contains(recorded, g) })
 	kept := slices.DeleteFunc(slices.Clone(named), func(g string) bool { return !slices.Contains(to, g) })

@@ -406,6 +406,7 @@ func (p *Plan) NeedAnnouncers(in *Installation, read func() ([]string, error)) {
 	for _, u := range []*Upgrade{p.Upgrade, p.Replacement} {
 		if u != nil {
 			u.Changes = row(u.Changes, u.From, u.To, hasMachines(u.Changes))
+			u.Effects = in.effects(u.Changes)
 		}
 	}
 }
@@ -443,7 +444,7 @@ func (in *Installation) announcersChange(from, b *BOM, changed []string) []PlanC
 	} else if len(leave) > 0 {
 		says = append(says, "The machines of "+strings.Join(leave, ", ")+" change before stage "+stageWorkloadPlatform+" brings the chart that names the machines which answer for the load "+
 			"balancer addresses: one that joins can disturb every address for some seconds. If the settings change these machines, make the upgrade first with the settings as they were, "+
-			"then change them.")
+			"then change them. Machines of kamaji that the row etcd.members asks for are the exception: add them before the upgrade, with an apply of their own at a quiet hour.")
 	}
 	if len(joins) > 0 {
 		says = append(says, "The machines of "+strings.Join(joins, ", ")+" answer for the load balancer addresses and change: one that joins can disturb every address for some seconds, "+

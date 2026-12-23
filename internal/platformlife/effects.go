@@ -47,6 +47,10 @@ func (in *Installation) effects(changes []PlanChange) []Effect {
 		databases.What = "Every PostgreSQL and FerretDB database with backups restarts. With one instance it is away until its pod is back; with several it takes no writes for some seconds."
 	}
 	out := []Effect{clusters, databases}
+	if slices.ContainsFunc(changes, func(c PlanChange) bool { return c.Name == "announcers" }) { // the settings change machines in the same run
+		out = append(out, Effect{Service: "Addresses of clusters and databases", Interrupts: true, What: "This run also changes platform machines that answer for these addresses: all of them can fail for some " +
+			"seconds, and an open connection can be cut, with several replicas too."})
+	}
 	if moves(servicesGateway) {
 		out = append(out, Effect{Service: "Object storage", Interrupts: true, What: "The stores keep running. The two pods of the gateway are replaced one after the other: an upload or a " +
 			"download that is still open 30 seconds later is cut and must be repeated, and a new connection can be refused for a moment."})

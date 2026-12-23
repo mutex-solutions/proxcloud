@@ -14,6 +14,8 @@ A managed Kubernetes cluster and a managed database each run with one replica or
 
 The numbers are single measurements, not a promise. What has no number was not measured. Your operator knows how your location is built: where the whole platform runs on one physical node, a restart of that node stops everything on it, with several replicas too. On a test location of three nodes with one platform machine of each kind, every API and database answered 2 minutes 34 seconds after all nodes were powered on; two node restarts within three minutes kept what ran on them away for 335 seconds. Some locations keep their Kubernetes clusters on a store with one member; there the API of every cluster also stops for seconds to minutes in some platform upgrades, and high availability is not offered. The same holds where all control planes share one platform machine.
 
+When a platform machine is added, replaced or lost, the addresses of clusters and databases can move to another machine. For some seconds connections can then fail, with several replicas too.
+
 When a cluster's API is away your nodes and workloads keep running. You cannot use `kubectl`, and nothing is scheduled or scaled until it is back.
 
 ## Turn it on
@@ -23,6 +25,6 @@ When a cluster's API is away your nodes and workloads keep running. You cannot u
 
 ## What your application should do
 
-- **Reconnect, and try again for a minute.** With several replicas an open connection can still be closed.
+- **Reconnect, and keep trying for some minutes.** With several replicas an open connection can still be closed, and a failover takes time: [Databases](/docs/guides/databases) says how long, and what a failover can lose.
 - **Look before you repeat a write** whose connection broke without an answer: it may have been taken.
 - **Run several copies of your own workload** in a Kubernetes cluster, on more than one node. A highly available control plane does not protect a pod whose node stops.
