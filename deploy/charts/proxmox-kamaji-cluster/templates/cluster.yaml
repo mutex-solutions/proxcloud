@@ -99,6 +99,7 @@ spec:
     probes:
       startup: {initialDelaySeconds: 10, timeoutSeconds: 15, periodSeconds: 10, failureThreshold: 24}
       liveness: {initialDelaySeconds: 10, timeoutSeconds: 15, periodSeconds: 10, failureThreshold: 8}
+      readiness: {timeoutSeconds: 15}
     {{- if $resources }}
     # The autoscaler of the cluster these pods run on removes no machine that holds one: its API would be away.
     podAdditionalMetadata: {annotations: {cluster-autoscaler.kubernetes.io/safe-to-evict: "false"}}

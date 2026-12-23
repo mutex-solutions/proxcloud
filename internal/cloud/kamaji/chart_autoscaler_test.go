@@ -126,6 +126,7 @@ const (
     probes:
       startup: {initialDelaySeconds: 10, timeoutSeconds: 15, periodSeconds: 10, failureThreshold: 24}
       liveness: {initialDelaySeconds: 10, timeoutSeconds: 15, periodSeconds: 10, failureThreshold: 8}
+      readiness: {timeoutSeconds: 15}
 `
 	readyEverySecond = `    # From chart 0.2.1. kubeadm's times here too: asked every second and not every ten, so one that refuses leaves the
     # Service soon, and 15s for an answer and not 1s, so one that is only slow stays in it.
@@ -608,13 +609,15 @@ func TestChartKonnectivityFindsADeadTunnel(t *testing.T) {
 
 // kubeadmTimes are kubeadm's startup and liveness probes (cmd/kubeadm/app/util/staticpod/utils.go). The provider's CRD has
 // the times of all three containers under spec.deployment.probes and one container's under spec.apiServer.probes; it knows
-// no spec.deployment.probes.apiServer, and an unknown field is dropped without a word. Readiness is readinessPeriod's.
+// no spec.deployment.probes.apiServer, and an unknown field is dropped without a word. The API server's readiness is readinessPeriod.
 var kubeadmTimes = map[string]any{
 	"startup":  map[string]any{"initialDelaySeconds": 10, "timeoutSeconds": 15, "periodSeconds": 10, "failureThreshold": 24},
 	"liveness": map[string]any{"initialDelaySeconds": 10, "timeoutSeconds": 15, "periodSeconds": 10, "failureThreshold": 8},
+	// The pod is Ready only when all three are, so none may be called unready for being slow.
+	"readiness": map[string]any{"timeoutSeconds": 15},
 }
 
-// readinessPeriod is kubeadm's too, for the API server alone. The three failures are Kamaji's and kubeadm's alike.
+// readinessPeriod is kubeadm's too: it asks the API server every second. The three failures are Kamaji's and kubeadm's alike.
 var readinessPeriod = map[string]any{"readiness": map[string]any{"timeoutSeconds": 15, "periodSeconds": 1}}
 
 func controlPlaneSpec(t *testing.T, values string) map[string]any {

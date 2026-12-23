@@ -468,6 +468,7 @@ spec:
     probes:
       startup: {initialDelaySeconds: 10, timeoutSeconds: 15, periodSeconds: 10, failureThreshold: 24}
       liveness: {initialDelaySeconds: 10, timeoutSeconds: 15, periodSeconds: 10, failureThreshold: 8}
+      readiness: {timeoutSeconds: 15}
   apiServer:
     # From chart 0.2.1. kubeadm's times here too: asked every second and not every ten, so one that refuses leaves the
     # Service soon, and 15s for an answer and not 1s, so one that is only slow stays in it.

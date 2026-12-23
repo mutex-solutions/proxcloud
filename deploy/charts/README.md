@@ -281,7 +281,7 @@ Published charts:
   |---|---|---|
   | Startup | 3 failures, 1 s an answer: 30 s | after 10 s, 24 failures, 15 s an answer: 240 s |
   | Liveness | 3 failures, 1 s an answer | after 10 s, 8 failures, 15 s an answer |
-  | Readiness of the API server | every 10 s, 3 failures, 1 s an answer | every second, 3 failures, 15 s an answer |
+  | Readiness | every 10 s, 3 failures, 1 s an answer | 15 s an answer; the API server is asked every second |
 
   - **The controller manager and the scheduler have the same times**, as with kubeadm. Kamaji gives them the same short
     ones, they are in the API server's pod, and the pod is Ready only when all of them are.

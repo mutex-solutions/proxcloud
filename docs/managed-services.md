@@ -4669,7 +4669,7 @@ member defragments it answers nobody; with one member nothing takes over. So the
   volume is as large as the quota.
 
 On a workstation 500 MB of live data took 4.5 seconds, and 565 MB of dead data 0.14 seconds: the live part counts. Above
-about 30 seconds tenant API servers restart, and above about 45 the kubelet restarts etcd, which then starts again from the
+about 30 seconds tenant API servers restart (about 80 from cluster chart 0.2.1), and above about 45 the kubelet restarts etcd, which then starts again from the
 old file. A file past the 90 % is left alone and needs an operator. `kubectl get datastore default -o wide` shows the last
 result. For the CronJob Kamaji keeps a second Secret with etcd's root certificate in `kamaji-system`, next to the chart's.
 etcd 3.6.18 is also the first 3.6 that makes the end of a defragmentation safe against a power loss.

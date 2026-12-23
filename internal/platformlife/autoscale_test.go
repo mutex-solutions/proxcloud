@@ -858,8 +858,9 @@ func withoutPlaneArgs(kcp map[string]any) {
 		delete(spec, "apiServer")
 	}
 	if sameJSON(spec["deployment"], map[string]any{"probes": map[string]any{
-		"startup":  map[string]any{"initialDelaySeconds": 10, "timeoutSeconds": 15, "periodSeconds": 10, "failureThreshold": 24},
-		"liveness": map[string]any{"initialDelaySeconds": 10, "timeoutSeconds": 15, "periodSeconds": 10, "failureThreshold": 8}}}) {
+		"startup":   map[string]any{"initialDelaySeconds": 10, "timeoutSeconds": 15, "periodSeconds": 10, "failureThreshold": 24},
+		"liveness":  map[string]any{"initialDelaySeconds": 10, "timeoutSeconds": 15, "periodSeconds": 10, "failureThreshold": 8},
+		"readiness": map[string]any{"timeoutSeconds": 15}}}) {
 		delete(spec, "deployment")
 	}
 	if addons, _ := spec["addons"].(map[string]any); sameJSON(addons["konnectivity"], map[string]any{
