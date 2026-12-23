@@ -61,6 +61,15 @@ type RenderInput struct {
 	// a pod annotation of the store chart, so a changed credential rolls the store's pod, which reads it only at start.
 	// Never the credential itself.
 	StoreRootSums map[string]string
+	// Etcd is what the tenants' etcd is rendered with. Not read below chart etcdChart of kamaji-etcd.
+	Etcd RenderEtcd
+}
+
+// RenderEtcd is the member count of the tenants' etcd, whether new members join a cluster that exists, and whether the
+// DataStore is in the render: Kamaji then gives every tenant API server the addresses of Members members.
+type RenderEtcd struct {
+	Members             int
+	Existing, Endpoints bool
 }
 
 // RenderNetwork is the platform network the seed and the workload VMs share. VLAN tags every NIC on Bridge (0 = none).
@@ -494,14 +503,18 @@ func renderApplication(b *BOM, in RenderInput, c Component, p part, ownsMetadata
 	if p.ignore != nil {
 		spec["ignoreDifferences"] = p.ignore
 	}
-	name := c.Name
-	if c.Cluster == ClusterWorkload {
-		name = ClusterName + "-" + c.Name
-	}
-	app := object("argoproj.io/v1alpha1", "Application", argoNamespace, name)
+	app := object("argoproj.io/v1alpha1", "Application", argoNamespace, applicationName(c))
 	app["metadata"].(map[string]any)["labels"] = labels(b, in, c.Name)
 	app["spec"] = spec
 	return app, nil
+}
+
+// applicationName is the name of a component's Application on the seed.
+func applicationName(c Component) string {
+	if c.Cluster == ClusterWorkload {
+		return ClusterName + "-" + c.Name
+	}
+	return c.Name
 }
 
 func destination(cluster string, in RenderInput) string {
@@ -535,6 +548,12 @@ type part struct {
 	skipCRDs bool
 	noPrune  bool
 }
+
+// cnpgInPlaceChart is the cloudnative-pg chart from which on the operator is told to replace its instance manager inside
+// the running database pods, so that a new operator restarts no database. The setting is the STRING "true": the chart writes it
+// into a ConfigMap, and the API server refuses one with a boolean while the new operator starts all the same and
+// restarts every database. Turning it off later restarts them too.
+const cnpgInPlaceChart = "0.29.2"
 
 // componentPart holds what each chart needs from a site, after services-platform.sh (installer stage 50). A component
 // the BOM gains is an error here until it is given its part.
@@ -589,7 +608,13 @@ func componentPart(b *BOM, c Component, in RenderInput) (part, error) {
 				"annotations": map[string]any{argoAddressAnnotation: a.Address}, "loadBalancerSourceRanges": sources}}
 		}
 		return part{values: v, pin: group}, nil
-	case "workload/cnpg", "workload/barman-cloud":
+	case "workload/cnpg":
+		p := part{pin: group}
+		if versionAtLeast(c.Chart.Version, cnpgInPlaceChart) { // an apply of an older BOM renders as it did
+			p.values = map[string]any{"config": map[string]any{"data": map[string]any{"ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES": "true"}}}
+		}
+		return p, nil
+	case "workload/barman-cloud":
 		return part{pin: group}, nil
 	case "workload/mariadb-operator":
 		// The controller and its webhook; the webhook's certificate is cert-manager's, which leaves out a third Deployment
@@ -642,9 +667,15 @@ func componentPart(b *BOM, c Component, in RenderInput) (part, error) {
 			datastore["defragmentation"] = placementValues(group)
 		}
 		v["replicas"], v["datastore"], v["jobs"] = 1, datastore, placementValues(group)
-		// Its one member keeps its machine from an autoscaler. Written whether one runs or not, so that turning it on
-		// restarts nothing, and from this chart on, whose move replaces the pod anyway: an apply of an older release does not.
-		if versionAtLeast(c.Chart.Version, "0.19.0") {
+		if versionAtLeast(c.Chart.Version, etcdChart) { // an apply of an older BOM renders as it did
+			members, err := etcdValues(in.Etcd)
+			if err != nil {
+				return part{}, err
+			}
+			maps.Copy(v, members)
+			datastore["enabled"] = in.Etcd.Endpoints
+			// Every member keeps its machine from an autoscaler. Written whether one runs or not, so that turning it on
+			// restarts nothing, and from this chart on, whose move replaces the pods anyway.
 			v["podAnnotations"] = map[string]any{safeToEvict: "false"}
 		}
 		return part{values: v, pin: group}, nil
@@ -821,6 +852,11 @@ func ProviderBodies(b *BOM, in RenderInput, kubeconfig string) (kubernetes, data
 	// once it does no more, so that the row does not keep the answer of the run before.
 	if slices.Contains(in.Cluster.Autoscaled, groupKamaji) {
 		cluster["controlPlaneRequests"] = slices.ContainsFunc(in.Cluster.NodeGroups, func(g RenderNodeGroup) bool { return g.Name == groupKamaji && g.Max > 0 })
+	}
+	// A cluster with several control planes would stop with the one member of etcd at each of its restarts, so a site that
+	// keeps one offers none. Written both ways: a site can grow later, and the row would keep the old answer.
+	if etcdComponent(b) != nil {
+		cluster["haControlPlane"] = in.Etcd.Members > 1
 	}
 	kubernetes = map[string]any{
 		"name": in.Name + " Kubernetes", "type": "CLOUD", "status": "PUBLIC",

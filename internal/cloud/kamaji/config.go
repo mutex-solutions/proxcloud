@@ -315,6 +315,9 @@ type ClusterDefaults struct {
 	// (config.cluster.controlPlaneRequests, written by a platform run whose kamaji group autoscales). Nothing on a chart
 	// below AutoscaleChartVersion.
 	ControlPlaneRequests bool
+	// NoHA refuses a NEW cluster with several control planes (config.cluster.haControlPlane false, written by a platform run
+	// on a site whose etcd has one member: each restart of it stops them all together).
+	NoHA bool
 	// Shared, when set, puts every cluster's workers on one provider-run placement and credential
 	// instead of the project's pool and vnet with tokens minted per cluster. For a site whose portal
 	// token may not mint tokens. Workers then neither sync nor bill, and tenants share a network.
@@ -492,6 +495,9 @@ func (s ClusterSpec) ValidateCreate(d ClusterDefaults) error {
 	if len(d.Versions) == 0 {
 		return fmt.Errorf("cluster: this provider offers no Kubernetes version yet. An operator must publish a Kubernetes node image " +
 			"in Template updates and enter its version on the provider (cluster.versions)")
+	}
+	if s.HA && d.NoHA {
+		return fmt.Errorf("cluster: this platform has no room yet for a cluster with three control planes. Create it with one, or ask the operator")
 	}
 	return s.Validate(d)
 }

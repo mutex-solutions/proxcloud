@@ -68,6 +68,12 @@ func TestSpecValidate(t *testing.T) {
 	if err := bad.ValidateCreate(d); err == nil || !strings.Contains(err.Error(), "is not a CIDR") {
 		t.Errorf("not a cidr: %v", err)
 	}
+	// A platform whose etcd has one member makes no cluster with several control planes. One that is there stays valid.
+	ha, one := testSpec(), d
+	ha.HA, one.NoHA = true, true
+	if err := ha.ValidateCreate(one); err == nil || !strings.Contains(err.Error(), "no room yet for a cluster with three control planes") || ha.Validate(one) != nil || ha.ValidateCreate(d) != nil {
+		t.Errorf("a cluster with several control planes: %v", err)
+	}
 	// Flavor allowlist: when configured, only listed flavors pass.
 	allow := d
 	allow.Flavors = []string{"m5.large"}

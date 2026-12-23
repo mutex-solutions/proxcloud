@@ -289,4 +289,11 @@ func TestKamajiControlPlaneRequests(t *testing.T) {
 			t.Errorf("controlPlaneRequests %v reads %v", v, got)
 		}
 	}
+	// Only a boolean false refuses clusters with several control planes.
+	for v, want := range map[any]bool{true: false, false: true, "false": false, nil: false} {
+		es := &ExternalService{Config: map[string]any{"cluster": map[string]any{"haControlPlane": v}}}
+		if got := es.KamajiConfig().Defaults.NoHA; got != want {
+			t.Errorf("haControlPlane %v reads %v", v, got)
+		}
+	}
 }

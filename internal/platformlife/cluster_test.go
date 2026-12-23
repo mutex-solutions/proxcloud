@@ -60,6 +60,8 @@ type platform struct {
 	sbx     *fakeSeed
 	sites   []*SandboxSite
 	siteErr error
+	// etcd are the controllers around the tenants' etcd and API servers.
+	etcd *etcdWorld
 }
 
 func newPlatform(t *testing.T, kind string) *platform {
@@ -152,6 +154,7 @@ func newPlatform(t *testing.T, kind string) *platform {
 	}
 	pv("pvc-etcd", "kamaji-system", csiDriver)
 	pv("pvc-tenant", "pc-db-tenant", csiDriver)
+	newEtcdWorld(t, p)
 	p.wl.put(seedNS+"proxcloud-system/secrets/proxcloud-token", map[string]any{"data": map[string]any{"token": b64(providerToken), "ca.crt": b64(p.wl.caPEM())}})
 	return p
 }
@@ -1333,6 +1336,7 @@ func removal(t *testing.T) *platform {
 func TestRemoveResumesAfterTheSeedIsGone(t *testing.T) {
 	p := removal(t)
 	p.only(StageRemoveCluster)
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Status.Etcd = &EtcdStatus{Members: 3, Existing: true} }) // a new store must not join this one
 	p.seed.mu.Lock()
 	for k := range p.seed.objs {
 		if strings.HasPrefix(k, capiNS+"machines/") {
@@ -1343,7 +1347,7 @@ func TestRemoveResumesAfterTheSeedIsGone(t *testing.T) {
 	if end := p.until(8); end != "complete" {
 		t.Fatalf("end %s: %+v", end, p.stage(StageRemoveCluster))
 	}
-	if _, in, _ := p.state.snapshot(); len(in.Status.Clusters)+len(in.Status.Volumes) != 0 {
+	if _, in, _ := p.state.snapshot(); len(in.Status.Clusters)+len(in.Status.Volumes) != 0 || in.Status.Etcd != nil {
 		t.Fatalf("status after the cluster part: %+v", in.Status)
 	}
 	delete(p.pve.vms, 120)
@@ -1366,6 +1370,15 @@ func TestRemoveRefusedWithTenants(t *testing.T) {
 	}
 	if p.disabled != 0 || p.k8sWrites() != 0 || len(p.pve.writes) != 0 || p.seed.obj(capiNS+"clusters/pc-platform") == nil {
 		t.Fatalf("something changed: disabled %d, kubernetes %v %v, proxmox %v", p.disabled, p.seed.writes, p.wl.writes, p.pve.writes)
+	}
+	// One that is being deleted while a stopped upgrade holds it paused is let go: Kamaji would never finish it, nor the Remove.
+	p = removal(t)
+	path := planePath("pc-1234", "pc-1234-prod-kamaji-cp")
+	p.wl.put(path, map[string]any{"metadata": map[string]any{"name": "pc-1234-prod-kamaji-cp", "namespace": "pc-1234", "deletionTimestamp": "2026-12-23T10:00:00Z",
+		"annotations": map[string]any{kamajiPaused: "true", etcdPausedMark: markWaits}}})
+	p.wl.put(appsPath+"pc-1234-prod", meta("pc-1234-prod", map[string]any{"app.kubernetes.io/managed-by": "proxcloud"}))
+	if end := p.once(); end != "fail:"+CodeTenantsExist || annotated(p.wl.obj(path), kamajiPaused) || annotated(p.wl.obj(path), etcdPausedMark) {
+		t.Fatalf("a paused cluster in deletion: %s, %v", end, p.wl.obj(path))
 	}
 	// A workload that does not answer cannot say there are none: retried, and passed only with the confirmation.
 	p = removal(t)

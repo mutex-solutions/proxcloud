@@ -148,8 +148,10 @@ components:
     cluster: workload
     wave: 1
     namespace: cnpg-system
-    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: plugin-barman-cloud, version: 0.9.0, digest: "sha256:d091528cff3da604709c15f7dadfcfc664427777ecb0db2359a1687a11e2bab8"}
-    upgradeFrom: ["0.8.1"]
+    # No upgradeFrom, on purpose: the plugin runs as a sidecar in every database with backups, so a new version restarts
+    # them all, and a database with several instances then takes no writes for seconds. A later version needs a way to
+    # move it without that gap first.
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: plugin-barman-cloud, version: 0.8.1, digest: "sha256:7421977ecd9984f2e7a6fb000f27012a776504b328ead1709a9aebc0138c0080"}
     group: system
   - name: proxmox-csi
     cluster: workload

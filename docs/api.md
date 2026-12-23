@@ -1585,7 +1585,7 @@ are several, `errors.details.problems`.
   `routed`, where `bridge` names a vnet the install makes and every machine is on one node; `vlan`: 1 to 4094, mode
   `bridge` only, and only with a BOM whose cluster chart is 0.1.14 or newer), `seed {mode, pool, node, address,
   cores, memoryMiB, diskGiB, sshKeys[], apiSources[]}`, one cluster `{name,
-  roles, endpoint, nodeRange, metallbRange, controlPlane, nodeGroups[]}` with
+  roles, endpoint, nodeRange, metallbRange, controlPlane, nodeGroups[], etcdMembers?}` with
   exactly the groups `system`, `kamaji` and `dbaas` (each `{name, nodes[], count, cores, memoryMiB, diskGiB,
   autoscale}`), `nodeImage {mode,
   templates}`, and from v0.9.0 the optional `tenants {attach}`: who gets the two providers, `all` (the projects that
@@ -1607,6 +1607,12 @@ are several, `errors.details.problems`.
   the group may shrink), and `autoscaler: true` beside each once the cluster has had such a group. A plan has one row
   `autoscale/<group>` per change, with `blocking` when the site does not allow it (more machines run on a node than its
   share of the new maximum, customer clusters on an older chart, a `kamaji` group too small for its control planes).
+  From v0.17.0 `etcdMembers` (`3`, also when it is left out of a new installation, or `1`) is the number of members of the etcd that holds the
+  state of the tenant clusters ([managed-services.md](managed-services.md#three-members-of-etcd)). A PUT that leaves it
+  out keeps the stored value. `1` is a `409 fixed_fields` once the store has more. `status.etcd` is what runs built:
+  `{members, existing, critical, clusterId, memberIds[], snapshot {takenAt, revision, hash}, paused[], certsEnd}`. `critical`: a
+  run stands between two voting members and three. `paused` are the tenant control planes (`<namespace>/<name>`) that a
+  stopped run left unchangeable until a Retry, and the one it was at, whose settings can be corrected. `certsEnd` is when etcd's certificates end.
   `status.tenantsBaselineAt` is when an upgrade noted the tenants that were down before it: one made later does not
   hold it.
   The optional `access {argocd {address, sources[]}}` gives the platform cluster's ArgoCD (never the seed's) an
@@ -1941,7 +1947,14 @@ are several, `errors.details.problems`.
   and when the node has no room for them `blocking` holds the message of the
   Check row `capacity`, with the numbers. The route reads the nodes with the CAPI
   token for that case alone; when they cannot be read nothing is added, and stage
-  1 of the apply, which runs the same row, decides (`preflight_failed`). It holds
+  1 of the apply, which runs the same row, decides (`preflight_failed`). `blocking` also holds `record_outdated: ...`
+  when the platform runs newer charts than the record's release has (a restored portal database): an apply without a
+  target ends with that code and writes nothing, and `upgrade` is the way out. `unexpected_rollout: ...` blocks an upgrade
+  whose settings have fewer machines than serve now, as those of a restored record can
+  ([managed-services.md](managed-services.md#when-the-record-is-older-than-the-platform)). `changes`, or `upgrade.changes`
+  when only the upgrade does it, holds `{cluster: "pc-platform", name: "etcd.members", from: "1", to: "3", class: "chart",
+  stage: "workload-platform", impact, blocking}` while the run would give the tenants' etcd more members; what stands against it
+  (no room, a certificate, a volume left over) is in `blocking` beside it as `etcd.members: ...`. `changes` holds
   `{cluster: "pc-platform", name: "access.argocd", from, to, class: "chart", stage: "workload-platform", impact}`
   when `spec.access.argocd` differs from what a run built (`status.argocdUrl`, `status.argocdSources`): `from` and
   `to` are the URLs (`to` empty: the address is removed; both equal: only the sources change), and `impact` says
@@ -2153,7 +2166,7 @@ are several, `errors.details.problems`.
   refuses the pool, the ACL row or the token of the sandbox machines; nothing of the cluster was changed in either
   case.
   An upgrade run has `fromBom`; its codes `unexpected_rollout`, `capacity_short` and `rollout_stalled` (stage 7) and
-  `tenants_unhealthy` (stage 9, and stage 7 between two units of a replacement of machines) are in
+  `tenants_unhealthy` (stage 9, and stage 7 between two units of a replacement of machines), and `etcd_stopped` of any apply (stage 9), are in
   [managed-services.md](managed-services.md#upgrade-between-boms).
   A Kubernetes `401` or `403` from the seed or the platform cluster is counted
   in `retries` and tried again, because an API server answers so while it
@@ -2161,7 +2174,8 @@ are several, `errors.details.problems`.
   the fifth fails the stage with its code and the server's text.
 - `POST /installations/{id}/runs/{runId}/cancel`: the runner stops at its next
   claim or write; the run ends `cancelled` and the installation `failed`.
-  Nothing is deleted.
+  Nothing is deleted. In stage 9 it waits a minute or two while etcd stands between two voting members and three, and while the API servers
+  of a tenant cluster are being replaced (stage 11 too).
 
 - `GET /installations/{id}/seed-kubeconfig` (`admin:service:manage`, although
   a GET): `{kubeconfig, expiresAt}`, a kubeconfig of the seed with a one-hour
@@ -2227,7 +2241,9 @@ providers, or adopts the rows that carry `config.platformInstallationId`; on
 an adopted row it rewrites `config.argocd`, `config.namespacePlacement`,
 `config.cluster.pveApiUrl`, `config.cluster.controlPlaneRequests` (true while the `kamaji` group autoscales: new
 control planes state the CPU and memory they need; a `PUT /api/v1/admin/service/{id}` does not change it, nor
-`config.reservedPlatformMemory` and `config.sandbox.maxMachines` of the Proxmox provider), `config.database.{egressFence,backup,lbAddressPool,storageClasses}`,
+`config.reservedPlatformMemory` and `config.sandbox.maxMachines` of the Proxmox provider), `config.cluster.haControlPlane`
+(from v0.17.0; `false` while the tenants' etcd has one member: a new cluster with `ha: true` is a `400`),
+`config.database.{egressFence,backup,lbAddressPool,storageClasses}`,
 `config.database.engines.postgresql.replicas` (`[1]` when the dbaas group
 spans fewer than three PVE nodes), the kubeconfig, the object store's
 `secret.adminAccessKey` and `secret.adminSecretKey` and the database row's

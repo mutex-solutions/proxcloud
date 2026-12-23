@@ -481,7 +481,7 @@ func TestAutoscalePlanKamaji(t *testing.T) {
 	in.group("kamaji").Autoscale = scale(1, 3)
 	r := &AutoscaleRead{groups: map[string]groupLive{"kamaji": live("pve2", 1)}, controlPlanes: []int{1, 1, 1}, oldClusters: []string{"pc-c-1", "pc-c-2"}}
 	const only = " A machine is removed only when no tenant API server runs on it."
-	const replaced = " Each tenant API server is replaced once by one with a memory request, one after the other. The group can grow meanwhile and shrinks only when all are done." + only
+	const replaced = " Each tenant API server is replaced once by one with a memory request, one after the other; the old one leaves the load balancer before it stops. The group can grow meanwhile and shrinks only when all are done." + only
 	row, p := planRow(t, in, r, "kamaji")
 	if row == nil || !strings.HasSuffix(row.Impact, "customers' servers and clusters."+replaced) || len(p.Blocking) != 1 ||
 		p.Blocking[0] != "autoscale/kamaji: 2 clusters run a cluster chart older than 0.2.0, whose control planes cannot state the memory they need: pc-c-1, pc-c-2. Update them first." {
@@ -509,13 +509,20 @@ func TestAutoscalePlanKamaji(t *testing.T) {
 			r.controlPlanes = append(r.controlPlanes, 3)
 		}
 		g.Autoscale, g.Cores = scale(1, c.max), c.cores
-		got := kamajiRoom(*g, r.controlPlanes)
+		got := kamajiRoom(*g, r.controlPlanes, 1)
 		if (c.want == "") != (got == "") || !strings.HasPrefix(got, c.want) {
 			t.Errorf("%d clusters and %d of three replicas on %d machines: %q, want %q", c.clusters, c.ha, c.max, got, c.want)
 		}
 	}
+	// Three etcd members take two of the fifteen places.
+	g.Autoscale, g.Cores = scale(1, 3), 2
+	for clusters, want := range map[int]string{12: "", 13: "14 control planes and 3 etcd members need 10 GiB and the group holds 9.4 GiB"} {
+		if got := kamajiRoom(*g, slices.Repeat([]int{1}, clusters), etcdThree); (want == "") != (got == "") || !strings.HasPrefix(got, want) {
+			t.Errorf("%d clusters beside etcd: %q, want %q", clusters, got, want)
+		}
+	}
 	// 32 GiB with 2 cores: the cores are what is short (14 of 135 thousandths each).
-	if got := kamajiRoom(NodeGroup{Cores: 2, MemoryMiB: 32768, Count: 1}, slices.Repeat([]int{1}, 14)); !strings.HasPrefix(got, "15 control planes need 2.0 CPU cores and the group holds 1.9 at its maximum.") {
+	if got := kamajiRoom(NodeGroup{Cores: 2, MemoryMiB: 32768, Count: 1}, slices.Repeat([]int{1}, 14), 1); !strings.HasPrefix(got, "15 control planes need 2.0 CPU cores and the group holds 1.9 at its maximum.") {
 		t.Errorf("many small cores: %q", got)
 	}
 	// What one asks for is the constant the plan counts with.
@@ -540,7 +547,7 @@ func TestAutoscalePlanKamaji(t *testing.T) {
 		t.Fatalf("not ready: %+v %q", row, p.Blocking)
 	}
 	in.Status.Clusters[0].Autoscale["kamaji"] = AutoscaleStatus{Min: 1, Max: 9, Ready: true, Nodes: "pve2"}
-	if row, p = planRow(t, in, r, "kamaji"); len(p.Blocking) != 1 || !strings.Contains(p.Blocking[0], "41 control planes need") || strings.Contains(row.Impact, "replaced once") || !strings.HasSuffix(row.Impact, only) {
+	if row, p = planRow(t, in, r, "kamaji"); len(p.Blocking) != 1 || !strings.Contains(p.Blocking[0], "41 control planes and 3 etcd members need") || strings.Contains(row.Impact, "replaced once") || !strings.HasSuffix(row.Impact, only) {
 		t.Fatalf("a lower maximum that does not hold them: %q", p.Blocking)
 	}
 	in.Status.Clusters[0].Autoscale["kamaji"] = AutoscaleStatus{Min: 1, Max: 3, Ready: true, Nodes: "pve2"}
@@ -550,14 +557,14 @@ func TestAutoscalePlanKamaji(t *testing.T) {
 	// Smaller machines at the same maximum hold fewer control planes: by their memory, or by their cores.
 	for what, size := range map[string][3]int{"memory": {8192, 2, 1}, "cores": {4096, 4, 1}, "larger now": {2048, 1, 0}} {
 		in.Status.Clusters[0].Autoscale["kamaji"] = AutoscaleStatus{Min: 1, Max: 3, Ready: true, Nodes: "pve2", MemoryMiB: size[0], Cores: size[1]}
-		if row, p = planRow(t, in, r, "kamaji"); row == nil || len(p.Blocking) != size[2] || (size[2] == 1 && !strings.Contains(p.Blocking[0], "41 control planes need")) {
+		if row, p = planRow(t, in, r, "kamaji"); row == nil || len(p.Blocking) != size[2] || (size[2] == 1 && !strings.Contains(p.Blocking[0], "41 control planes and 3 etcd members need")) {
 			t.Errorf("%s: %+v, blocking %q", what, row, p.Blocking)
 		}
 	}
 	// Turned on again at the count it was fixed at: nothing has checked it for that many control planes.
 	in.Status.Clusters[0].Autoscale["kamaji"] = AutoscaleStatus{Min: 3, Max: 3}
 	r.oldClusters = nil
-	if _, p = planRow(t, in, r, "kamaji"); len(p.Blocking) != 1 || !strings.Contains(p.Blocking[0], "41 control planes need") {
+	if _, p = planRow(t, in, r, "kamaji"); len(p.Blocking) != 1 || !strings.Contains(p.Blocking[0], "41 control planes and 3 etcd members need") {
 		t.Errorf("fixed at 3 to 1-3: %q", p.Blocking)
 	}
 }

@@ -54,6 +54,7 @@ kubernetes:
     attachToNewProjects: false
     cluster:
       dataStoreName: default
+      haControlPlane: true
       pveApiUrl: https://192.0.2.11:8006
       rootVolumeGiB: 30
       rwxGiB: 0

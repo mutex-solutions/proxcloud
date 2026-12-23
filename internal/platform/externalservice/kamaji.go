@@ -23,8 +23,10 @@ package externalservice
 //	      "imageVariants":     {"nvidia": {"1.35.4": "<node-image-id>"}},  // optional per-version variants
 //	      "pveApiUrl":         "https://192.0.2.11:8006",  // the PVE API as CAPMOX reaches it
 //	      "workerMtu":         1450,                       // EVPN vnets
-//	      "controlPlaneRequests": true                     // new control planes state the CPU and memory they need; written
+//	      "controlPlaneRequests": true,                    // new control planes state the CPU and memory they need; written
 //	                                                       // by a platform run whose kamaji group autoscales
+//	      "haControlPlane":       true                     // false: no cluster with several control planes is made; written
+//	                                                       // by a platform run, false on a site with one etcd member
 //	    },
 //	    "namespacePlacement": {           // optional: pins every pod of pc-* (the tenant control planes) to a node
 //	                                      // group through the PodNodeSelector/PodTolerationRestriction annotations
@@ -119,6 +121,7 @@ func (e *ExternalService) KamajiConfig() kamaji.Config {
 			WorkerFirewall: cl["workerFirewall"] == true, // anything but a boolean true is off (KamajiClusterProblems names it)
 
 			ControlPlaneRequests: cl["controlPlaneRequests"] == true, // written by a platform run alone
+			NoHA:                 cl["haControlPlane"] == false,      // so is this
 
 			ProxmoxServiceID: str(cl["proxmoxServiceId"]),
 		},

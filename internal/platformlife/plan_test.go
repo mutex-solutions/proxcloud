@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -128,14 +127,14 @@ func thirdPartyRefused(c PlanChange) bool {
 }
 
 // The answer for each previous BOM by name, while this build's BOM names Kubernetes 1.36.8, k3s v1.36.8+k3s1, the
-// 1.36.8 node image and kube-vip v1.3.2 (the pins of the 0.16.0 BOM) and moves nine third-party rows: cert-manager
+// 1.36.8 node image and kube-vip v1.3.2 (the pins of the 0.16.0 BOM) and moves eight third-party rows: cert-manager
 // v1.21.3 -> v1.21.4 on both clusters, cilium 1.18.16 -> 1.19.12, proxmox-csi 0.5.15 -> 0.5.17, cnpg 0.29.1 -> 0.29.2,
-// barman-cloud 0.8.1 -> 0.9.0, kamaji-crds and kamaji 26.11.2-edge -> 26.12.4-edge and kamaji-etcd 0.18.1 -> 0.19.0. Only
+// kamaji-crds and kamaji 26.11.2-edge -> 26.12.4-edge and kamaji-etcd 0.18.1 -> 0.19.0. barman-cloud stays at 0.8.1: a
+// new plugin would restart every database with backups (its row is there only from a BOM that has none, class added). Only
 // a BOM with this build's Kubernetes pins may make that move: 0.16.0-rc.1, 0.16.0 and 0.16.1. Their plan is
-// the release, images.clusterctl and images.capmox (from -pc.1), the rows of the cluster and database charts, the nine rows as class chart and workload/mariadb-operator, which this BOM adds (class added from every
+// the release, images.clusterctl and images.capmox (from -pc.1), the rows of the cluster and database charts, the eight rows as class chart and workload/mariadb-operator, which this BOM adds (class added from every
 // kept BOM, rendered only with mariadb in spec.databases.engines; the pair gate holds back moves, not additions). Every
-// other kept BOM is on Kubernetes 1.36.6 or 1.35.10 and is refused on exactly those rows but barman-cloud, which it does
-// not have (class added): the pair gate's sentence names what else the pair changes and the pins the other upgrade must
+// other kept BOM is on Kubernetes 1.36.6 or 1.35.10 and is refused on exactly those rows: the pair gate's sentence names what else the pair changes and the pins the other upgrade must
 // reach first, which are those of 0.16.0. The 12 that pin cert-manager v1.20.2 (0.8.0 to 0.10.1 and their candidates)
 // are told on the two cert-manager rows that the release did not check a move from v1.20.2, and get the gate's sentence
 // on the others.
@@ -164,7 +163,7 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	// The platform cluster's rows of wave 0 and 1, in the BOM's order, and Kamaji's of wave 2 before the stores'.
 	early := []string{"workload/cilium", "workload/cert-manager", "workload/cnpg", barman, "workload/proxmox-csi"}
 	kamaji := []string{"workload/kamaji-crds", "workload/kamaji-etcd"}
-	thirdParty := slices.Concat([]string{"seed/cert-manager"}, early, kamaji, []string{"workload/kamaji"})
+	moves := slices.DeleteFunc(slices.Concat([]string{"seed/cert-manager"}, early, kamaji, []string{"workload/kamaji"}), func(r string) bool { return r == barman })
 	stores = slices.Concat(kamaji, stores, []string{"workload/kamaji"})
 	rows := map[string][]string{}
 	// The platform's own cluster chart moves from every one of them; 0.10.1 is refused below.
@@ -185,7 +184,7 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 		case strings.HasPrefix(release, "0.16."):
 			// The Kubernetes pins are this build's: the release line, the two images of the machine provider, the tenant
 			// charts, the third-party charts, the platform's cluster chart, the services gateway and the component this BOM adds.
-			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform, "/tenantCharts.database", "seed/cert-manager", platformCluster}, thirdParty[1:], []string{gateway, engine})
+			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform, "/tenantCharts.database", "seed/cert-manager", platformCluster}, moves[1:], []string{gateway, engine})
 		default:
 			// From 0.14.1 the platform chart is this build's: the pinned rows, the cluster chart, the plugin and the sandbox row.
 			rows[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/cert-manager", platformCluster}, early, stores, []string{gateway, engine, sandbox})
@@ -242,10 +241,6 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 				!strings.Contains(c.From, "/proxmox-kamaji-cluster:"+from+"@") || !strings.Contains(c.To, "/proxmox-kamaji-cluster:0.2.0@")) {
 				t.Errorf("%s: %s is class %s and moves %s to %s, want record only from %s to 0.2.0", b.Release, row, c.Class, c.From, c.To, from)
 			}
-		}
-		moves := thirdParty
-		if b.Kubernetes != cur.Kubernetes { // the BOMs before 0.16.0 have no plugin: added, not moved
-			moves = slices.DeleteFunc(slices.Clone(thirdParty), func(r string) bool { return r == barman })
 		}
 		if !slices.Equal(moved, moves) {
 			t.Errorf("%s to %s moves the third-party rows %q, want %q", b.Release, cur.Release, moved, moves)
@@ -798,16 +793,14 @@ func TestThirdPartyMovesPlan(t *testing.T) {
 	}
 	// What an operator must know before confirming: which databases restart, that the CRDs go first and stay, and what
 	// stops while Cilium and the CSI driver are replaced.
-	// The database chart sets no primaryUpdateMethod (TestDatabasePrimaryUpdateMethod): the primary restarts in place.
-	const inPlace = "then the primary's pod is deleted and created again in place, with NO switchover to a replica, and the database takes no writes until that pod is Ready"
 	for name, want := range map[string][]string{
 		"cilium":      {"DNS lookups through Cilium's DNS proxy fail there"},
 		"proxmox-csi": {"A mounted volume stays mounted"},
-		"cnpg":        {"RESTARTS EVERY PostgreSQL and FerretDB database", inPlace, "applications must reconnect"},
-		barmanCloud:   {"RESTARTS EVERY PostgreSQL and FerretDB database with backups turned on", inPlace, "applications must reconnect", "A database without backups does not restart", "once or twice"},
+		"cnpg":        {"no pod is created again", "open connections stay", "with several instances, switches to a replica"},
+		barmanCloud:   {"RESTARTS EVERY PostgreSQL and FerretDB database with backups turned on", "takes no writes for seconds", "applications must reconnect", "A database without backups does not restart"},
 		"kamaji-crds": {"before the kamaji controller", "nothing restarts for this row", "never prunes"},
 		"kamaji":      {"The Kamaji controller restarts", "after its CRDs (kamaji-crds) are in", "keep serving", "none restarts", "konnectivity"},
-		"kamaji-etcd": {"the API server of EVERY tenant cluster fails", "pods that run there keep running", "keeps its volume, its certificates and etcd's users", "Tell the tenants"},
+		"kamaji-etcd": {"first grows to three", "one at a time, each only when all are healthy", "On a site that keeps one member (etcdMembers: 1) the API server of EVERY tenant cluster fails", "Pods that run in the tenant clusters are not touched", "keeps its volume and etcd's users", "tell the tenants"},
 	} {
 		for _, w := range want {
 			if got := rows["workload/"+name].Impact; !strings.Contains(got, w) {
@@ -833,21 +826,6 @@ func TestThirdPartyMovesPlan(t *testing.T) {
 	}
 	if len(refused) != 1 || refused[0].Name != "metallb" || !strings.Contains(refused[0].Blocking, thirdPartyNames()) {
 		t.Fatalf("refused: %+v", refused)
-	}
-}
-
-// The impact of cnpg and barman-cloud says that a database's primary restarts in place. That holds while the database
-// chart leaves primaryUpdateMethod and primaryUpdateStrategy at CloudNativePG's defaults: a chart that sets one must
-// change cnpgPrimaryRestart too.
-func TestDatabasePrimaryUpdateMethod(t *testing.T) {
-	for _, f := range []string{"postgresql/cluster.yaml", "ferretdb/cnpg-cluster.yaml"} {
-		b, err := os.ReadFile("../../deploy/charts/database-cluster/templates/" + f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(b), "primaryUpdate") {
-			t.Errorf("%s sets how the primary is updated: correct cnpgPrimaryRestart (plan.go) and docs/managed-services.md", f)
-		}
 	}
 }
 

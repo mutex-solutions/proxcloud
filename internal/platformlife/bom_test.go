@@ -451,9 +451,10 @@ func readYAML(t *testing.T, path string, out any) {
 // API roll the services and sandbox clusters, with none of the upgrade's gates, so the installer path takes a minor
 // step in a release of its own. The kubectl in the clusterctl image follows pc_defaults.services.k8s_version
 // (deploy/tests/test_clusterctl_image.py) and is supported one minor from the API server, which is the bound here.
-// barman_plugin is not compared: it is the plugin's release (v0.16.0), and the BOM names the chart that packs it (0.9.0).
+// barman_plugin is the plugin's release, and the BOM names the chart that packs it: barmanPluginOf has the pair.
 func TestBOMMatchesInstallerVersions(t *testing.T) {
 	b := embedded(t)
+	barmanPluginOf := map[string]string{"0.8.1": "v0.15.1"} // plugin-barman-cloud's chart version: its appVersion
 	var vf struct {
 		V map[string]any `yaml:"pc_versions"`
 	}
@@ -497,6 +498,7 @@ func TestBOMMatchesInstallerVersions(t *testing.T) {
 		// chart default, TestChartKubeadmControlPlaneMatchesTheInstaller), and the platform's images.kubeVip moves
 		// only with the console's upgrade, whose render passes the BOM's image to the chart (v1.3.2 since the
 		// Kubernetes 1.36.8 BOM move, the installer at v0.8.9).
+		{"barman_plugin", "workload barman-cloud", barmanPluginOf[chart(ClusterWorkload, barmanCloud)]},
 		{"cilium_chart", "workload cilium", chart(ClusterWorkload, "cilium")},
 		{"metallb_chart", "workload metallb", chart(ClusterWorkload, "metallb")},
 		{"proxmox_csi_chart", "workload proxmox-csi", chart(ClusterWorkload, "proxmox-csi")},

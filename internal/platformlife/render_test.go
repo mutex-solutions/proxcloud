@@ -43,6 +43,7 @@ func renderInput() RenderInput {
 		},
 		Templates: map[string]int{"pve1": 9100, "pve2": 9101, "pve3": 9102},
 		WorkerMTU: 1450,
+		Etcd:      RenderEtcd{Members: 3, Endpoints: true},
 	}
 }
 
@@ -148,6 +149,29 @@ func TestRenderGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	golden(t, "seed-bootstrap-manifest.golden.json", []byte(manifest))
+}
+
+// The operator replaces its instance manager inside the running database pods, by a setting that must be the string
+// "true" (cnpgInPlaceChart). An apply of a BOM with an older operator renders none: every kept BOM, the goldens below.
+func TestDatabaseOperatorUpdatesInPlace(t *testing.T) {
+	setting := func(b *BOM) any {
+		apps, err := Applications(b.For(Spec{}), renderInput())
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(apps, func(a map[string]any) bool { return str(a, "metadata", "name") == "pc-platform-cnpg" })
+		return dig(apps[i], "spec", "source", "helm", "valuesObject", "config", "data", "ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES")
+	}
+	if got := setting(embedded(t)); got != "true" {
+		t.Errorf("this build's BOM renders %#v, want the string \"true\"", got)
+	}
+	kept, ok := Lookup(previousSHA256["0.16.1"])
+	if !ok {
+		t.Fatal("this build does not embed the 0.16.1 BOM")
+	}
+	if got := setting(kept.BOM); got != nil {
+		t.Errorf("an apply of the 0.16.1 BOM renders %#v, want no setting", got)
+	}
 }
 
 // The same for each previous BOM, under testdata/previous/<release>/: what an apply renders for a platform that
@@ -541,7 +565,7 @@ func TestProviderBodiesCarryStage60Keys(t *testing.T) {
 		body           map[string]any
 		added, removed []string
 	}{
-		{k8s, []string{"config.namespacePlacement", "config.attachToNewProjects", "config.platformInstallationId"}, nil},
+		{k8s, []string{"config.namespacePlacement", "config.attachToNewProjects", "config.platformInstallationId", "config.cluster.haControlPlane"}, nil},
 		{db, []string{"config.namespacePlacement", "config.attachToNewProjects", "config.platformInstallationId", "config.database.egressFence"},
 			[]string{"config.database.backup", "secret.backupAccessKey", "secret.backupSecretKey"}},
 	} {
