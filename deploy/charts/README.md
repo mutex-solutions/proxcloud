@@ -245,13 +245,25 @@ Published charts:
   so the chart renders one list, the flag before the sign-in arguments. More than one replica also gets a soft spread
   over the machines, counted per pod template, and a PodDisruptionBudget with `maxUnavailable: 1`.
 
+  0.2.0 also replaces a dead tunnel to the workers after about 80 seconds (some seconds more with three API servers). The API server reaches kubelets,
+  webhooks and the metrics API through a connection that the konnectivity agent on each worker opens to the konnectivity
+  server. When it dies without a reset, only the agent can replace it, and by default it checks once an hour. The chart
+  gives the agent and the server `--keepalive-time=60s`, and the agent `--sync-forever=true`: it goes on looking for API
+  servers, so new ones have a tunnel before the old ones stop. Kamaji adds `konnectivity.server.extraArgs` and
+  `konnectivity.agent.extraArgs` to its own arguments, so the chart renders nothing else but the server's port, which
+  the provider's CRD requires. From 26.12.4-edge Kamaji gives the agent the same 60s by itself. Keep the agent's
+  value well above 30s: the server closes the connection of an agent that asks more often (`too_many_pings`).
+
   **What the chart restarts on an existing cluster that takes 0.2.0:** the pods of its hosted control plane, once. Each holds the
   API server, the controller manager, the scheduler and the konnectivity server. Kamaji starts as many new pods as there
   are replicas and stops the old ones when the new ones are Ready. The old ones do not have the delay yet, so requests
   can fail for some seconds in this one update; `kubectl logs` and `exec` break until the agents have reconnected. Where
-  the argument is already on the control plane, one replica restarts nothing. With the same values the rest of the
+  the arguments are already on the control plane, one replica restarts nothing. The konnectivity agents in the
+  customer cluster are replaced too, one worker at a time and about half a minute each, unless they have both arguments
+  already: a platform upgrade that replaced the cluster's API servers wrote them, and Kamaji sets the keepalive from
+  26.12.4-edge. With the same values the rest of the
   render is byte for byte what 0.1.19 and 0.1.21 gave (`TestChartWithoutAutoscalingIsThePublishedChart`): no machine,
-  add-on, workload or CSI controller is replaced. The platform's own cluster (kubeadm) renders the same bytes as a whole.
+  other add-on, workload or CSI controller is replaced. The platform's own cluster (kubeadm) renders the same bytes as a whole.
 
   **The portal's platform update can restart one pod more:** the load balancer controller's. It moves a cluster to the
   chart and, where that controller is the one of an earlier portal release, also to the portal's image

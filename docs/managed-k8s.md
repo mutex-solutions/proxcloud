@@ -906,6 +906,7 @@ kubectl get application <cluster-id> -n argocd -o jsonpath='{.status.health}{"\n
 | Application `OutOfSync` / `SyncFailed` | `argocd app get <cluster-id>` sync error. "not permitted in project proxcloud-k8s" → the chart needs a cluster-scoped resource; add exactly that group/kind to `deploy/mgmt-cluster/appproject.yaml`. Chart pull errors → registry or pin problem (§1.4). |
 | Application Healthy but cluster unusable | Health checks not loaded or wrong: verify the `argocd-health.yaml` keys exist in `argocd-cm` and the application controller was restarted. |
 | Cluster shows **Needs attention** | The reason is on the cluster page per node group; the table under "Provisioning status" in §3 has every code. The operator's detail is **Machines** on the provider page. `not_joined` on the lab of 2026-11-17 was a cluster network without a router: the VM ran, and its kubelet never reached the API endpoint. |
+| `kubectl logs` and `exec` fail with `No agent available`, webhooks time out, nodes are Ready | The tunnel to the workers. From cluster chart 0.2.0, or on a platform with Kamaji 26.12.4-edge or newer, it heals by itself in about 80 seconds, some more with three API servers; otherwise restart the agents ("The tunnel back to the workers" in §9). |
 | Cluster stuck `PROGRESSING`, no endpoint | `kubectl get tcp -n pc-<projectId>` → TenantControlPlane status. Pending CP pods → management-cluster capacity or DataStore. |
 | Delete hangs | The Application keeps its finalizer while the cascade runs; inspect what is left in the tree (`argocd app get`). Remove the finalizer by hand only if you accept orphaning the rendered objects, then clean up per §3. |
 | Orphaned namespaces/secrets | §3 orphan-finalization check. |
@@ -1074,6 +1075,35 @@ Proxmox holds no gateway and does no DHCP or SNAT: the network is a bare VLAN (t
 Without that router a worker boots, never reaches its control plane, and the cluster stays `PROGRESSING` with
 no ready node. Nothing in a
 tenant reaches the PVE API: proxmox-csi's controller runs on the services cluster and calls the CSI gateway.
+
+**The tunnel back to the workers (konnectivity).** The API server cannot dial a worker. The konnectivity agent, a pod on
+each worker, opens a connection to port 8132 of the cluster's API address, and the API server uses it for `kubectl logs`,
+`exec`, admission webhooks and the metrics API. When the path of that connection dies without a word, for example because
+the address moved to another machine, the agent has to notice: it holds one connection per API server and opens no second
+one. By default it checks once an hour. The agent's own health check stays green meanwhile, so Kubernetes does not restart
+it.
+
+From cluster chart 0.2.0 both ends check after 60 silent seconds and wait 20 seconds for the answer. Measured with the
+konnectivity server and agent v0.36.0 and v0.35.0 in containers, one agent, one request a second, all packets of the live
+connection dropped:
+
+| `--keepalive-time` | Rounds | Requests failed for |
+|---|---|---|
+| default (1h) | 3 | more than 400 s, the end of the test |
+| 60s, requests until the fault | 10 | 80 to 82 s |
+| 60s, tunnel idle 9 to 53 s before the fault | 10 | 27 to 71 s |
+
+- **What the platform update of an existing cluster restarts for it:** the pods of the hosted control plane, once, which
+  chart 0.2.0 replaces in any case. The agents get the same value from Kamaji 26.12.4-edge, which the platform BOM pins, as
+  soon as the platform runs it. The chart also gives them `--sync-forever=true`: an agent goes on looking for API servers,
+  so new ones have a tunnel before the old ones stop. A platform upgrade that replaced the cluster's API servers has written
+  it already; otherwise the update also replaces the agents, once.
+- **How the agents are replaced:** one worker at a time. An agent that is told to stop goes on serving for the 30 seconds
+  Kubernetes gives it, and with other workers the server sends new requests to their agents. A cluster with ONE worker has no
+  tunnel between the end of the old agent and the start of the new one: 2 to 3 s in five rounds with containers, plus the
+  time the kubelet needs to start a pod. A `logs -f` or `exec` that runs through the old agent ends with it.
+- **A cluster below chart 0.2.0 on an older Kamaji whose tunnel is dead:** `kubectl -n kube-system rollout restart daemonset konnectivity-agent`.
+  Nodes stay Ready in this fault, because the kubelet dials the API server itself.
 
 Earlier releases gave tenant workers a `pve-api` Service on the services subnet that forwarded to the PVE nodes
 (`config.cluster.pveCsiUrl`), for a proxmox-csi controller inside the tenant. Stage 60 (`make upgrade` runs it)

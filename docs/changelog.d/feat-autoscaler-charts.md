@@ -3,7 +3,8 @@
 - **A customer cluster that takes cluster chart 0.2.0 gets new control plane pods once**, also without an autoscaled group:
   the API server, the controller manager and the scheduler. The new pods start beside the old ones, which stop when the
   new ones are ready. The API can fail requests for some seconds in this one update, and `kubectl logs` and `exec` break
-  for a moment. No machine, add-on or workload is replaced. A load balancer controller of an earlier portal release gets
+  for a moment. No machine or workload is replaced, and of the add-ons only the konnectivity agents, once, unless the
+  platform upgrade has done it before. A load balancer controller of an earlier portal release gets
   the portal's image in the same update, which restarts its one pod. A cluster takes the chart when its owner or you apply the
   platform update on its page. The platform's own cluster renders the same objects as before.
 - **A database takes `database-cluster` 0.6.2 with its next chart update.** That restarts the pods of a MariaDB or Kafka of

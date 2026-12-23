@@ -101,8 +101,19 @@ controlPlane:
 )
 
 // What chart 0.2.0 adds to a tenant cluster that asks for nothing: the API server's shutdown delay, in the one list with
-// the sign-in arguments, and for several replicas the spread and the budget. All of it is the hosted control plane's.
+// the sign-in arguments, for several replicas the spread and the budget, and the keepalive of the konnectivity tunnel.
+// The agent's keepalive reaches the customer cluster's workers; the rest is the hosted control plane's.
 const (
+	tunnelKeepalive = `    # From chart 0.2.0. Each end asks after 60 silent seconds whether the other is there, and drops the connection when no
+    # answer comes within 20 more; the default is one hour. The agent's must stay above 30s: the server cuts an agent that
+    # asks more often. Kamaji adds both lists to its own arguments, so none of those is repeated here, but for the
+    # agent's 60s, which it sets itself from 26.12.4-edge. The port has no default once a server is given.
+    # --sync-forever: an agent goes on looking for API servers, so new ones have a tunnel before the old ones stop. A
+    # platform run that replaces the API servers writes the same argument on a cluster that names none.
+    konnectivity:
+      server: {port: 8132, extraArgs: [--keepalive-time=60s]}
+      agent: {extraArgs: [--sync-forever=true, --keepalive-time=60s]}
+`
 	shutdownDelay = `    # One list: the control plane provider hands it to Kamaji whole, and Kamaji adds it to its own arguments.
     extraArgs:
       # From chart 0.2.0. An API server that is told to stop goes on serving while the load balancer takes it out.
@@ -141,10 +152,10 @@ func without(t *testing.T, out string, texts ...string) string {
 }
 
 // A cluster that never had a group that autoscales gets from this chart what the published charts gave it, and for a
-// tenant cluster the texts above: moving to 0.2.0 replaces the control plane's pods once, and no machine and no
-// add-on. The platform's own cluster (kubeadm) gets the same bytes. The sums are of `helm template pc-c-1 -n
-// pc-p1 --api-versions cilium.io/v2` (Helm goldenHelm) of the charts 0.1.19 and 0.1.21 as published (archives sha256
-// 52da4b33... and 4aa3323f...), which render these documents alike.
+// tenant cluster the texts above: moving to 0.2.0 replaces the control plane's pods once, the konnectivity agents where
+// Kamaji is older than 26.12.4-edge, and no machine and no other add-on. The platform's own cluster (kubeadm) gets the
+// same bytes. The sums are of `helm template pc-c-1 -n pc-p1 --api-versions cilium.io/v2` (Helm goldenHelm) of the charts
+// 0.1.19 and 0.1.21 as published (archives sha256 52da4b33... and 4aa3323f...), which render these documents alike.
 func TestChartWithoutAutoscalingIsThePublishedChart(t *testing.T) {
 	for name, tc := range map[string]struct{ values, sum string }{
 		"tenant":   {oldTenant, "f78cf818edec7cd3c72a8d01b2462e0caaee4ad1899b1c4ed994a5b4367696c7"},
@@ -157,6 +168,7 @@ func TestChartWithoutAutoscalingIsThePublishedChart(t *testing.T) {
 		published := out
 		if name == "tenant" { // three replicas with sign-in
 			published = strings.Replace(without(t, out, severalSpread, severalBudget), shutdownDelay, "    extraArgs:\n", 1)
+			published = strings.Replace(published, tunnelKeepalive, "    konnectivity: {}\n", 1)
 		}
 		if sum := fmt.Sprintf("%x", sha256.Sum256([]byte(published))); sum != tc.sum {
 			t.Errorf("%s: the render is sha256 %s, the published charts 0.1.19 and 0.1.21 rendered %s\n%s", name, sum, tc.sum, out)
@@ -559,6 +571,27 @@ func TestChartControlPlaneResources(t *testing.T) {
 	one := controlPlaneSpec(t, "kamajiControlPlane: {replicas: 1, "+resources+"}\n")
 	if !reflect.DeepEqual(one["deployment"], map[string]any{"podAdditionalMetadata": keep}) || !reflect.DeepEqual(dig(one, "apiServer", "resources"), requests("100m", "448Mi")) {
 		t.Errorf("one replica without OIDC: %v", one)
+	}
+}
+
+// --sync-forever is what a platform run writes before it replaces API servers (platformlife, agentFlag): a cluster a run has
+// been at keeps its agents when it takes the chart. The keepalive is the 60s Kamaji sets by itself from 26.12.4-edge,
+// and on an older one the cluster gets it from the chart. Below the server's 30s the agent would be cut
+// (too_many_pings). The port is required by the provider's CRD as soon as a server is given; 8132 is its default, which
+// the firewall rules of sandboxes name too.
+var konnectivityKeepalive = map[string]any{
+	"server": map[string]any{"port": 8132, "extraArgs": []any{"--keepalive-time=60s"}},
+	"agent":  map[string]any{"extraArgs": []any{"--sync-forever=true", "--keepalive-time=60s"}},
+}
+
+func TestChartKonnectivityFindsADeadTunnel(t *testing.T) {
+	for _, values := range []string{"{}\n", oldTenant} {
+		if got := dig(controlPlaneSpec(t, values), "addons", "konnectivity"); !reflect.DeepEqual(got, konnectivityKeepalive) {
+			t.Errorf("konnectivity %v, want %v", got, konnectivityKeepalive)
+		}
+	}
+	if out, err := renderCluster(t, oldPlatform); err != nil || strings.Contains(out, "konnectivity") {
+		t.Errorf("kubeadm mode: %v\n%s", err, out)
 	}
 }
 
