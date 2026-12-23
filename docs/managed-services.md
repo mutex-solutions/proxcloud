@@ -1365,9 +1365,8 @@ a sandbox that runs there is lost, and the plan says so, for a group of a fixed 
   removed. ArgoCD, cert-manager and the operators may be moved.
 - **`kamaji`.** Each tenant API server is replaced by one that states the memory it needs, one after the other;
   without that the group would never grow. The old one leaves the load balancer before it stops
-  ([how](#three-members-of-etcd)). In a cluster whose API servers no run has replaced before, the konnectivity agents are
-  replaced with them, one machine at a time: with one machine, webhooks, `logs` and `exec` fail there for the seconds that
-  takes. A machine is removed only when no tenant API server runs on it, and never one with a member of `kamaji-etcd`.
+  ([how](#three-members-of-etcd)). A machine is removed only when no tenant API server runs on it, and never one with a
+  member of `kamaji-etcd`.
   Turning it on does not restart `kamaji-etcd`: its pods got the mark with the etcd move of this release. New clusters get
   the request from the start (`config.cluster.controlPlaneRequests` of the Kubernetes provider, which the run writes). Until
   the last one is replaced the group grows and does not shrink. One that does not come up within 30 minutes holds nobody
@@ -4516,8 +4515,8 @@ Requests that need an agent can fail in that case too, until the agents have fou
   Not measured: the autoscaler's change through ArgoCD, a load balancer address, a webhook itself (the requests through konnectivity were reads of a pod through the API
   server), and a client that repeats.
 
-The autoscaler's change of the control planes ([Node autoscaling](#node-autoscaling)) uses the same steps, and gives a cluster that
-does not have them yet the same arguments.
+The autoscaler's change of the control planes ([Node autoscaling](#node-autoscaling)) uses the same steps. The cluster chart it needs,
+0.2.0, has both arguments already, so it replaces no agent.
 
 **When the run stops.** The stage has 20 minutes for each finished part and each tenant cluster. It ends with
 `etcd_stopped`, or with `tenants_unhealthy` for the API servers of a cluster, and the message says what it waited for.

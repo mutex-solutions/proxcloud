@@ -4,9 +4,7 @@
   platform without it: `pc-platform` moves from cluster chart 0.1.19 to 0.2.0, which renders the same objects, and no
   machine is replaced. Before you turn it on:
   - `kamaji`: update every customer cluster to chart 0.2.0 first (the plan names the ones that are not). That replaces its
-    API server once. When you turn autoscaling on, each tenant API server is replaced once more, one after the other, and with
-    it the konnectivity agents of a cluster that did not get `--sync-forever` before: with one machine, webhooks,
-    `kubectl logs` and `exec` fail there for some seconds.
+    API server once. When you turn autoscaling on, each tenant API server is replaced once more, one after the other.
   - `system` with object storage: both object stores restart once.
   - `dbaas`: update databases of one instance to chart 0.6.2 first (the plan names the ones that are not), or they can be
     restarted on another machine.

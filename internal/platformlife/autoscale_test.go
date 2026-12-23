@@ -797,7 +797,7 @@ func publishedClusterChart(t *testing.T, version string) string {
 // The separate sandbox cluster is pinned to the chart it was built with, and the pin moves to the BOM's when a group of
 // it is set to autoscale. That move replaces no machine: every machine and bootstrap template and every
 // MachineDeployment's machine template is the one the old chart rendered, and so is the control plane but for the
-// shutdown delay of its API server (0.2.0), which replaces the control plane's pods once.
+// arguments of its API server and of konnectivity (0.2.0), which replace the control plane's pods and the agents once.
 func TestSandboxChartMoveReplacesNoMachine(t *testing.T) {
 	facts := func(chart string, in RenderInput) map[string]any {
 		v, err := SandboxClusterValues(embedded(t), in)
@@ -809,7 +809,7 @@ func TestSandboxChartMoveReplacesNoMachine(t *testing.T) {
 			key := fmt.Sprintf("%s %s", o["kind"], str(o, "metadata", "name"))
 			switch o["kind"] {
 			case "KamajiControlPlane":
-				withoutShutdownDelay(o)
+				withoutPlaneArgs(o)
 				out[key] = o
 			case "ProxmoxMachineTemplate", "KubeadmConfigTemplate", "ProxmoxCluster", "InClusterIPPool":
 				out[key] = o
@@ -830,10 +830,15 @@ func TestSandboxChartMoveReplacesNoMachine(t *testing.T) {
 	}
 }
 
-// withoutShutdownDelay takes from a rendered KamajiControlPlane what cluster chart 0.2.0 adds to one without sign-in.
-func withoutShutdownDelay(kcp map[string]any) {
+// withoutPlaneArgs takes from a rendered KamajiControlPlane what cluster chart 0.2.0 adds to one without sign-in. The run
+// writes shutdownFlag and agentFlag on a cluster of an older chart (controlPlaneArgs), so the chart must have both.
+func withoutPlaneArgs(kcp map[string]any) {
 	spec, _ := kcp["spec"].(map[string]any)
-	if sameJSON(spec["apiServer"], map[string]any{"extraArgs": []any{"--shutdown-delay-duration=10s"}}) {
+	if sameJSON(spec["apiServer"], map[string]any{"extraArgs": []any{shutdownFlag}}) {
 		delete(spec, "apiServer")
+	}
+	if addons, _ := spec["addons"].(map[string]any); sameJSON(addons["konnectivity"], map[string]any{
+		"server": map[string]any{"port": 8132, "extraArgs": []any{"--keepalive-time=60s"}}, "agent": map[string]any{"extraArgs": []any{agentFlag, "--keepalive-time=60s"}}}) {
+		addons["konnectivity"] = map[string]any{}
 	}
 }
