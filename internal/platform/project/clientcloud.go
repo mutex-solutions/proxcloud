@@ -5,8 +5,12 @@ package project
 // no cloud writes. The actual provisioning writes are the cloud-write endpoints in cloud_writes.go.
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -18,7 +22,9 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/feature"
+	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/version"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -35,7 +41,7 @@ func emptyCostInfo() map[string]any {
 // nil keeps the forecast at the current cost, flagged approximate.
 func (h *Handler) SetForecaster(f billing.Forecaster) { h.forecaster = f }
 
-// initUI returns {id, menu, kycRequests}. The menu = base
+// initUI returns {id, menu, features, kycRequests}, and the portal's version unless the operator hides it. The menu = base
 // provider items (admin Custom Menu) + the cloud service items derived from every non-disabled
 // CLOUD externalService's config.services (keyed by serviceName, {newMenuItem:false, enabled}).
 // KYC requests are empty (no KYC integration). Project-membership-gated.
@@ -54,12 +60,16 @@ func (h *Handler) initUI(w http.ResponseWriter, r *http.Request) {
 			features[es.ID] = cloudFeatures(es)
 		}
 	}
-	httpx.OK(w, map[string]any{
+	out := map[string]any{
 		"id":          p.ID,
 		"menu":        map[string]any{"items": h.uiMenuItems(r)},
 		"features":    features,
 		"kycRequests": []any{},
-	})
+	}
+	if h.svc.ShowVersion(r.Context()) {
+		out["version"] = version.String()
+	}
+	httpx.OK(w, out)
 }
 
 // cloudFeatures lists the optional client actions a provider's backend serves, keyed into
@@ -81,8 +91,11 @@ func cloudFeatures(es *externalservice.ExternalService) []string {
 	if len(es.PVENetworkConfig().PublicNetworks) > 0 {
 		out = append(out, "publicIp")
 	}
-	if es.PVEBackupStorage() != "" {
+	if store := es.PVEBackupStorage(); store != "" {
 		out = append(out, "serverBackups")
+		if es.PVECapabilities().Storages[store].SupportsServerBackups() {
+			out = append(out, "serverBackupCreate")
+		}
 	}
 	if es.PVEImportStorage() != "" {
 		out = append(out, "imageImport")
@@ -169,9 +182,13 @@ func (h *Handler) projectServices(w http.ResponseWriter, r *http.Request) {
 		if h.fnBillingExternal { // functions are offered nowhere (functionsOffered): the menu entry hides with the routes
 			delete(dto, "functions")
 		}
+		if es.IsKamaji() {
+			dto["kubernetesBlockVolumes"] = h.projectBlockVolumes(r.Context(), p, es)
+			dto["kubernetesHA"] = h.kamajiHA(r.Context(), es)
+		}
 		out = append(out, dto)
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // serviceOfProject loads an external service that must be ATTACHED to the project: an unknown or
@@ -217,10 +234,10 @@ func (h *Handler) projectServiceByID(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// projectCostInfo handles GET /{id}/cost-info: the project's billing-usage overview. Live
-// cloud-usage costs are 0 (no metering); balance/credits are real. projects map +
-// billingProfileCostInfo populated so the dashboard charts render. Billing profile = the
-// project's, else the org's.
+// projectCostInfo handles GET /{id}/cost-info: the project's billing-usage overview.
+// The paying billing profile is the project's, else the organization's. A figure nobody could read is left out, never
+// sent as 0: all of them without billing_profile:read or when the paying profile is unknown, and each one whose own
+// read failed. A project that nobody pays for owes nothing, so its figures are zeros.
 func (h *Handler) projectCostInfo(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
@@ -230,81 +247,130 @@ func (h *Handler) projectCostInfo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	ctx, now := r.Context(), time.Now().UTC()
+	data := map[string]any{}
+	// currency is the one of every net figure; payableAmount has its own (payableCurrency).
+	baseCcy, err := h.billing.BaseCurrency(ctx)
+	if err != nil {
+		slog.Warn("project cost: read base currency", "project", p.ID, "err", err)
+	} else if baseCcy != "" {
+		data["currency"] = baseCcy
+	}
+	if !h.policy.HasProjectPermission(ctx, u.Sub, p, rbac.BillingProfileRead) {
+		httpx.OK(w, data)
+		return
+	}
 	bpID := p.BillingProfileID
+	if bpID == "" && p.OrganizationID != "" {
+		o, err := h.orgSvc.GetOrganizationForUser(ctx, p.OrganizationID, u.Sub)
+		if err != nil {
+			slog.Warn("project cost: read paying organization", "project", p.ID, "organization", p.OrganizationID, "err", err)
+			httpx.OK(w, data)
+			return
+		}
+		bpID = o.BillingProfileID
+	}
 	if bpID == "" {
-		if o, err := h.orgSvc.GetOrganizationForUser(r.Context(), p.OrganizationID, u.Sub); err == nil && o != nil {
-			bpID = o.BillingProfileID
+		for _, k := range []string{"balance", "accountCredit", "promotionalCredits", "dueAmount", "payableAmount"} {
+			data[k] = jsonNum("0")
 		}
+		if baseCcy != "" {
+			data["payableCurrency"] = baseCcy
+		}
+		putCosts(data, p.ID, emptyCostInfo(), emptyCostInfo())
+		httpx.OK(w, data)
+		return
 	}
-	// The balance, the credits and the bills behind the cost figures are the billing profile's:
-	// without billing_profile:read the answer keeps its shape and carries zeros.
-	if !h.policy.HasProjectPermission(r.Context(), u.Sub, p, rbac.BillingProfileRead) {
-		bpID = ""
+
+	unread := func(what string, err error) {
+		slog.Warn("project cost: read "+what, "project", p.ID, "billingProfile", bpID, "err", err)
 	}
-	now := time.Now().UTC()
-	zero := jsonNum("0")
-	credit, balance, promo, due := zero, zero, zero, zero
-	if bpID != "" {
-		bal := billing.NewBalanceService(h.billing)
-		if v, err := h.billing.AccountCreditTotal(r.Context(), bpID); err == nil {
-			credit = jsonNum(v.String())
+	put := func(key, what string, v decimal.Decimal, err error) {
+		if err != nil {
+			unread(what, err)
+			return
 		}
-		if v, err := h.billing.AvailablePromotionalTotal(r.Context(), bpID, now); err == nil {
-			promo = jsonNum(v.String())
-		}
-		if v, err := bal.CurrentBalance(r.Context(), bpID, now); err == nil {
-			balance = jsonNum(v.String())
-		}
-		if v, err := bal.CurrentDue(r.Context(), bpID); err == nil {
-			due = jsonNum(v.String())
-		}
+		data[key] = jsonNum(v.String())
+	}
+	// Balance, credits and due stay org-level: funds are pooled at the billing profile, not per project.
+	bal := billing.NewBalanceService(h.billing)
+	credit, err := h.billing.AccountCreditTotal(ctx, bpID)
+	put("accountCredit", "account credit", credit, err)
+	promo, err := h.billing.AvailablePromotionalTotal(ctx, bpID, now)
+	put("promotionalCredits", "promotional credit", promo, err)
+	balance, err := bal.CurrentBalance(ctx, bpID, now)
+	put("balance", "balance", balance, err)
+	due, err := bal.CurrentDue(ctx, bpID)
+	put("dueAmount", "outstanding amount", due, err)
+
+	bills, err := h.billing.BillsByBillingProfile(ctx, bpID)
+	if err != nil {
+		unread("bills", err)
+		httpx.OK(w, data)
+		return
+	}
+	payable, payableCcy, err := h.payableAmount(ctx, bpID, bills, baseCcy, now)
+	put("payableAmount", "payable amount", payable, err)
+	if payableCcy != "" {
+		data["payableCurrency"] = payableCcy
 	}
 	// Cost overview from the profile's bills, split by scope so a project dashboard isn't shown the
 	// whole org's cost:
 	//   - projects[p.ID] + the top-level cost cards = THIS project's slice (bill items grouped by
 	//     projectId), so only this project's cost + top resources show.
 	//   - billingProfileCostInfo = the org (billing-profile) aggregate across every project.
-	// Balance/credits/due stay org-level — funds are pooled at the billing profile, not per project.
-	projCostInfo, bpCostInfo := emptyCostInfo(), emptyCostInfo()
-	if bpID != "" {
-		if bills, err := h.billing.BillsByBillingProfile(r.Context(), bpID); err == nil {
-			// Month-end forecast: current cost + what the charge job still adds this month for what
-			// runs now (billing/forecast.go). Same projection for the profile and this project.
-			fc := billing.MonthEndForecast(r.Context(), h.forecaster, bpID, bills, now)
-			// resource-id → createdAt (this project's cache) so each topResourcePrices entry carries
-			// the resource's real creation time. Absent = the resource is gone: the console shows
-			// it as deleted and does not link to it.
-			created := map[string]*time.Time{}
-			if rs, e := h.cloud.FindAllByProjectID(r.Context(), p.ID); e == nil {
-				for i := range rs {
-					if rs[i].CreatedAt != nil {
-						created[rs[i].ID] = rs[i].CreatedAt
-					}
-				}
+	projCostInfo := emptyCostInfo()
+	// Month-end forecast: current cost + what the charge job still adds this month for what
+	// runs now (billing/forecast.go). Same projection for the profile and this project.
+	fc := billing.MonthEndForecast(ctx, h.forecaster, bpID, bills, now)
+	// resource-id → createdAt (this project's cache) so each topResourcePrices entry carries
+	// the resource's real creation time. Absent = the resource is gone: the console shows
+	// it as deleted and does not link to it.
+	created := map[string]*time.Time{}
+	if rs, e := h.cloud.FindAllByProjectID(ctx, p.ID); e == nil {
+		for i := range rs {
+			if rs[i].CreatedAt != nil {
+				created[rs[i].ID] = rs[i].CreatedAt
 			}
-			createdFn := func(id string) *time.Time { return created[id] }
-			bpCostInfo = billing.CostInfoMap(billing.BillCostBreakdown(bills, now, createdFn))
-			billing.ApplyForecast(bpCostInfo, fc, "")
-			if ci, ok := billing.ProjectCostInfoMap(bills, now, createdFn)[p.ID].(map[string]any); ok {
-				projCostInfo = ci
-			}
-			billing.ApplyForecast(projCostInfo, fc, p.ID)
 		}
 	}
-	// The FE dashboard reads the per-project cost from `projects[projectId]` (Top-Cost-Generators +
-	// the "from the current project" lines); billingProfileCostInfo is the org aggregate. The
-	// top-level cost fields repeat this project's.
-	httpx.OK(w, map[string]any{
-		"projects":               map[string]any{p.ID: projCostInfo},
-		"billingProfileCostInfo": bpCostInfo,
-		"balance":                balance, "dueAmount": due, "accountCredit": credit, "promotionalCredits": promo,
-		"currentMonthCosts": projCostInfo["currentMonthCosts"], "lastMonthCosts": projCostInfo["lastMonthCosts"],
-		"proratedMonthEndCosts":      projCostInfo["forecastedMonthEndCosts"],
-		"forecastedMonthEndCosts":    projCostInfo["forecastedMonthEndCosts"],
-		"forecastApproximate":        projCostInfo["forecastApproximate"],
-		"forecastApproximateReasons": projCostInfo["forecastApproximateReasons"],
-		"forecastUnratedTypes":       projCostInfo["forecastUnratedTypes"],
-	})
+	createdFn := func(id string) *time.Time { return created[id] }
+	bpCostInfo := billing.CostInfoMap(billing.BillCostBreakdown(bills, now, createdFn))
+	billing.ApplyForecast(bpCostInfo, fc, "")
+	if ci, ok := billing.ProjectCostInfoMap(bills, now, createdFn)[p.ID].(map[string]any); ok {
+		projCostInfo = ci
+	}
+	billing.ApplyForecast(projCostInfo, fc, p.ID)
+	putCosts(data, p.ID, projCostInfo, bpCostInfo)
+	httpx.OK(w, data)
+}
+
+// putCosts adds the bill-derived costs. The FE dashboard reads the per-project cost from `projects[projectId]`
+// (Top-Cost-Generators + the "from the current project" lines); billingProfileCostInfo is the org aggregate. The
+// top-level cost fields repeat this project's.
+func putCosts(data map[string]any, projectID string, proj, profile map[string]any) {
+	data["projects"] = map[string]any{projectID: proj}
+	data["billingProfileCostInfo"] = profile
+	data["proratedMonthEndCosts"] = proj["forecastedMonthEndCosts"]
+	for _, k := range []string{"currentMonthCosts", "lastMonthCosts", "forecastedMonthEndCosts",
+		"forecastApproximate", "forecastApproximateReasons", "forecastUnratedTypes"} {
+		data[k] = proj[k]
+	}
+}
+
+// payableAmount is billing.PayableAmount with the paying profile and its tax rates, picked as the bill pages and the
+// card charge pick them. The currency is the profile's, also when the amount is not known ("" = no profile read).
+func (h *Handler) payableAmount(ctx context.Context, bpID string, bills []pricing.Bill, baseCcy string, now time.Time) (decimal.Decimal, string, error) {
+	bp, err := h.billing.FindByIDReadOnly(ctx, bpID)
+	if err != nil {
+		return decimal.Zero, "", err
+	}
+	if bp == nil {
+		return decimal.Zero, "", errors.New("billing profile not found")
+	}
+	taxes, taxesErr := billing.LoadTaxTable(ctx, h.pricing)
+	amount, currency, err := billing.PayableAmount(bp, bills, taxes, baseCcy, pricing.NewExchanger(nil), now)
+	return amount, currency, errors.Join(taxesErr, err)
 }
 
 // projectLocations handles GET /{projectId}/service/{serviceType}/location: one Location per
@@ -347,7 +413,7 @@ func (h *Handler) projectLocations(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // instanceMetadataOptions returns the admin-configured metadata options the client create-form
@@ -358,7 +424,7 @@ func (h *Handler) instanceMetadataOptions(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if h.metadata == nil {
-		httpx.List(w, []any{})
+		httpx.List(w, r, []any{})
 		return
 	}
 	opts, err := h.metadata.AvailableOptions(r.Context(), r.Header.Get("x-service-id"), r.Header.Get("x-region-id"))
@@ -366,7 +432,7 @@ func (h *Handler) instanceMetadataOptions(w http.ResponseWriter, r *http.Request
 		h.fail(w, err)
 		return
 	}
-	httpx.List(w, opts)
+	httpx.List(w, r, opts)
 }
 
 // pricingSingle / pricingTypes live in clientpricing.go — they rate the FE's
@@ -478,7 +544,7 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }
 
 // searchValuesForResource returns the per-type searchable flat fields the FE Fuse.js filters on,
@@ -688,7 +754,16 @@ func externalServiceDto(es *externalservice.ExternalService) map[string]any {
 		dcfg := es.DbaasConfig()
 		engines := map[string]any{}
 		for name, offer := range dcfg.Engines {
-			entry := map[string]any{"versions": offer.Versions, "default": offer.Default}
+			// versions is what a new database can have. A retired version is listed apart: its existing databases
+			// still take backups and restore into a new one.
+			versions := slices.DeleteFunc(slices.Clone(offer.Versions), func(v string) bool { return dbaas.VersionRetired(name, v) })
+			entry := map[string]any{"versions": versions}
+			if slices.Contains(versions, offer.Default) {
+				entry["default"] = offer.Default
+			}
+			if retired := dbaas.RetiredVersions(name); len(retired) > 0 {
+				entry["retiredVersions"] = retired
+			}
 			replicas := []any{}
 			for _, n := range offer.ReplicaChoices() {
 				replicas = append(replicas, n)
@@ -705,6 +780,13 @@ func externalServiceDto(es *externalservice.ExternalService) map[string]any {
 		}
 		if len(dcfg.StorageClasses) > 0 {
 			dto["databaseStorageClasses"] = dcfg.StorageClasses
+		}
+		// databaseEngines is also what an existing database may be scaled to, on its own chart; a new one gets the provider's.
+		if limit := dcfg.PlacementLimit(dcfg.ChartVersion); limit > 0 {
+			dto["databaseMaxNewReplicas"] = limit
+		}
+		if note := dcfg.PlacementNote(); note != "" {
+			dto["databasePlacementNote"] = note
 		}
 		projectDatabaseBackup(dto, dcfg)
 		// The tunable catalog per engine — the client renders the form from this rather than

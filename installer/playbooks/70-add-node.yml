@@ -27,6 +27,10 @@
         pc_member_ip: "{{ rows | selectattr('name', 'ne', pc_node) | map(attribute='ip') | first }}"
         pc_cluster_version: "{{ pc_c.results[1].json.data.version }}"
         pc_needs_frr: "{{ pc_c.results[2].json.data | selectattr('type', 'eq', 'evpn') | length > 0 }}"
+    # Before the join: a member whose SDN apply must wait would be half added.
+    - name: Check that an SDN apply harms nobody
+      when: pc_node not in pc_members
+      ansible.builtin.include_tasks: tasks/sdn-apply-check.yml
 
 - name: Check and join the node
   hosts: "{{ pc_node }}"
@@ -99,9 +103,15 @@
         msg:
           - "nftables firewall: {{ pc_nf.results[0].json.data.nftables | default(0) }} (must be 1)"
           - "active storages: {{ pc_nf.results[1].json.data | selectattr('active', 'eq', 1) | map(attribute='storage') | join(', ') }}"
-          - "GPU nodes: add this node to /cluster/mapping/pci for each alias it serves."
+          - "GPU nodes: map each card in /cluster/mapping/pci, then run installer/playbooks/files/gpu-scan.py --apply on the node as root."
           - "No replication job was added. Protected VMs that can take a replica here are the operator's call."
           - "A 2-node cluster: pvecm qdevice setup <host>, on a machine outside the cluster."
+
+- import_playbook: gateway-arp.yml
+  vars:
+    pc_arp_hosts: "{{ pc_node }}"
+    pc_arp_nodes: "{{ [pc_node] }}"
+    pc_arp_zones: "{{ hostvars.localhost.pc_c.results[2].json.data }}"
 
 - name: Give the new node its template copies
   import_playbook: 20-templates.yml

@@ -29,12 +29,15 @@ export const sections: DocSection[] = [
       { slug: "guides/sandboxes", title: "Sandboxes" },
       { slug: "guides/functions", title: "Functions" },
       { slug: "guides/kubernetes", title: "Kubernetes clusters" },
+      { slug: "guides/high-availability", title: "What stops when" },
+      { slug: "guides/databases", title: "Databases" },
     ],
   },
   {
     title: "Concepts",
     pages: [
       { slug: "concepts/billing-and-metering", title: "How metering & billing work" },
+      { slug: "concepts/billing-and-metering/invoice-rounding", title: "Invoice rounding" },
       { slug: "concepts/provisioning", title: "How provisioning works" },
       { slug: "concepts/identity", title: "How identity works" },
     ],

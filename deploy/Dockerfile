@@ -19,7 +19,15 @@ COPY deploy/platform ./deploy/platform
 COPY deploy/mgmt-cluster/argocd-health.yaml ./deploy/mgmt-cluster/
 COPY deploy/dbaas-cluster/argocd-health.yaml ./deploy/dbaas-cluster/
 COPY deploy/templates/images.yaml ./deploy/templates/
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/proxcloud-api ./cmd/api
+# What the build is made from: the release tag or the commit (docker.yml). The API shows it as its version
+# (internal/version); without it the build says X.Y.Z-dev. Declared after the downloads, whose layers it must not change.
+ARG REVISION=
+# The build secret update_check_key (docker.yml, a release tag only) is this release's key for the daily update check.
+# maskkey writes it into the source under fresh random bytes: it is in no build log, in no layer or history of the image
+# and not readable in the binary (docs/update-check.md says what that is worth). Without it the build works and never
+# asks for updates.
+RUN --mount=type=secret,id=update_check_key go run ./internal/updatecheck/maskkey /run/secrets/update_check_key internal/updatecheck/key_release.go
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X github.com/mutex-solutions/proxcloud/internal/version.revision=${REVISION}" -o /out/proxcloud-api ./cmd/api
 # The load balancer controller of the managed clusters (cmd/lb-controller): a second binary of this image, so it has no
 # image, tag or workflow of its own and runs the portal's version. The cluster chart starts it by its command.
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/lb-controller ./cmd/lb-controller
@@ -48,4 +56,9 @@ RUN adduser -S -D -H -u 10001 -G root proxcloud \
 USER 10001
 
 EXPOSE 8080 8081
+# Docker only, Kubernetes ignores it. The Compose install names the same check without the two start settings and takes
+# them from here: Engine 25.0 and later asks a new container every second for a minute, or until it is ready, and an
+# older Engine ignores start-interval and asks every 5 seconds.
+HEALTHCHECK --interval=5s --retries=30 --start-period=60s --start-interval=1s \
+  CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/actuator/health/readiness"]
 ENTRYPOINT ["/usr/local/bin/proxcloud-api"]

@@ -22,7 +22,9 @@ package externalservice
 //	      "versions":          {"1.35.10": "pve1=9210,pve2=9211"},  // version→template per PVE node
 //	      "imageVariants":     {"nvidia": {"1.35.4": "<node-image-id>"}},  // optional per-version variants
 //	      "pveApiUrl":         "https://192.0.2.11:8006",  // the PVE API as CAPMOX reaches it
-//	      "workerMtu":         1450                        // EVPN vnets
+//	      "workerMtu":         1450,                       // EVPN vnets
+//	      "controlPlaneRequests": true                     // new control planes state the CPU and memory they need; written
+//	                                                       // by a platform run whose kamaji group autoscales
 //	    },
 //	    "namespacePlacement": {           // optional: pins every pod of pc-* (the tenant control planes) to a node
 //	                                      // group through the PodNodeSelector/PodTolerationRestriction annotations
@@ -49,16 +51,7 @@ import (
 // IsKamaji reports whether this is a Kamaji Managed-Kubernetes provider (config.provider == "kamaji").
 func (e *ExternalService) IsKamaji() bool { return e.Provider() == "kamaji" }
 
-// KamajiRegion is config.region, falling back to the first configured region (ceph precedent).
-func (e *ExternalService) KamajiRegion() string {
-	if r := str(e.Config["region"]); r != "" {
-		return r
-	}
-	if rs := e.RegionNames(); len(rs) > 0 {
-		return rs[0]
-	}
-	return ""
-}
+func (e *ExternalService) KamajiRegion() string { return e.providerRegion() }
 
 // KamajiConfig assembles the kamaji.Config for kamaji.New: the decrypted management kubeconfig
 // (secret.kubeconfig) + the argocd/cluster config blocks with their defaults.
@@ -124,6 +117,8 @@ func (e *ExternalService) KamajiConfig() kamaji.Config {
 			DNSServers:     strList(cl["dnsServers"]),
 			NodeGroupMTU:   intOf(cl["workerMtu"]),
 			WorkerFirewall: cl["workerFirewall"] == true, // anything but a boolean true is off (KamajiClusterProblems names it)
+
+			ControlPlaneRequests: cl["controlPlaneRequests"] == true, // written by a platform run alone
 
 			ProxmoxServiceID: str(cl["proxmoxServiceId"]),
 		},

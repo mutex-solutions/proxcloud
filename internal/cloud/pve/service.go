@@ -28,8 +28,8 @@ type Service struct {
 	SeedArtifacts *SeedArtifactRepo
 	SeedReader    *Client
 	// FirewallLock serialises the provider's security group writes across API replicas (ShedLock.Hold: a lease the
-	// holder extends, so a holder that dies frees the lock within one lease), see memberset.go. Nil = no lock: tools
-	// and tests.
+	// holder extends, so a holder that dies frees the lock within one lease), see memberset.go. takeVMID uses it under a
+	// name of its own. Nil = no lock: tools and tests.
 	FirewallLock func(ctx context.Context, name string, lease, wait time.Duration) (release func(), acquired bool, err error)
 	// MemberAddrs says which private address the platform assigned to which server of a project (memberset.go). Nil =
 	// not known: a rule whose remote is a group is refused.
@@ -37,6 +37,44 @@ type Service struct {
 	// KnownServers answers the vmids (as strings) the portal holds a SERVER row for in a project. With it, a pool VM
 	// without TagManaged gets a row only if it already has one (skipVM); nil = every VM without a build mark gets one.
 	KnownServers func(ctx context.Context, projectID string) (map[string]bool, error)
+	// LegBridges answers the platform bridges on which a node may need a leg, each with its SDN zone, as the cluster of
+	// c has them (platformlife.Store.LegBridges): BeforeApply looks for a leg added by hand there. Nil = not looked for:
+	// tools and tests.
+	LegBridges func(ctx context.Context, c *Client) (map[string]string, error)
+	// ApplyGuardOff is config.network.applyGuard "off": BeforeApply refuses nothing.
+	ApplyGuardOff bool
+	// Applying hears of every network apply right before Proxmox is asked for it: the sync then looks whether tenants
+	// still reach the platform (syncjob.checkTenantPath). Nil = nobody looks: tools and tests.
+	Applying func(ctx context.Context)
+	// ReservedPlatformMemory is the memory per node, in MiB, that the platform's own node groups may still grow into
+	// (config.reservedPlatformMemory, written by a platform run). ReserveMem keeps it free. Nil = none.
+	ReservedPlatformMemory map[string]int64
+	// PendingVMs, when set, reads what is promised on the nodes and Proxmox may have no VM of yet: the workers of clusters
+	// that are decided, those an autoscaler may still add, and the servers being built. It is called before Proxmox's list
+	// of VMs is read, and pending given that list then: what is built in between is in one of the two. A server create
+	// reads the same by itself.
+	PendingVMs func(ctx context.Context) (pending func(vms []ClusterResource) []ClusterResource, err error)
+}
+
+// HeldMem reads the VMs, and all the memory that is promised on each node and not taken yet: ReserveMem and that of
+// PendingVMs.
+func (s *Service) HeldMem(ctx context.Context) (vms []ClusterResource, held map[string]int64, err error) {
+	pending := func([]ClusterResource) []ClusterResource { return nil }
+	if s.PendingVMs != nil {
+		if pending, err = s.PendingVMs(ctx); err != nil {
+			return nil, nil, err
+		}
+	}
+	if vms, err = s.C.ClusterResources(ctx, "vm"); err != nil {
+		return nil, nil, err
+	}
+	if held, err = s.ReserveMem(ctx, vms); err != nil {
+		return nil, nil, err
+	}
+	for _, r := range pending(vms) {
+		held[r.Node] += r.MaxMem
+	}
+	return vms, held, nil
 }
 
 func (s *Service) knownServers(ctx context.Context, projectID string) (map[string]bool, error) {
@@ -62,7 +100,7 @@ func NewService(cfg Config, serviceID, poolPrefix string) (*Service, error) {
 	if poolPrefix == "" {
 		poolPrefix = "pc-"
 	}
-	s := &Service{C: c, ServiceID: serviceID, PoolPrefix: poolPrefix}
+	s := &Service{C: c, ServiceID: serviceID, PoolPrefix: poolPrefix, ReservedPlatformMemory: cfg.ReservedPlatformMemory}
 	if cfg.SeedInventoryTokenID != "" && cfg.SeedInventorySecret != "" {
 		cfg.TokenID, cfg.Secret = cfg.SeedInventoryTokenID, cfg.SeedInventorySecret
 		s.SeedReader, err = New(cfg)

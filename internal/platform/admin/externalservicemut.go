@@ -211,6 +211,24 @@ func (h *Handler) externalServiceCreate(w http.ResponseWriter, r *http.Request) 
 	httpx.OK(w, doc)
 }
 
+func providerRegionErr(cfg, stored pgdoc.M) *httpx.HTTPError {
+	rawRegion, setsRegion := cfg["region"]
+	rawRegions, setsRegions := cfg["regions"]
+	if !setsRegion && !setsRegions {
+		return nil // Allow unrelated edits to older providers with several regions.
+	}
+	if !setsRegion {
+		rawRegion = stored["region"]
+	}
+	if !setsRegions {
+		rawRegions = stored["regions"]
+	}
+	if err := externalservice.ValidateProviderRegion(rawRegion, rawRegions); err != nil {
+		return httpx.BadRequest(err.Error())
+	}
+	return nil
+}
+
 // createExternalService validates and stores a new provider row from a POST /admin/service body and answers the
 // stored document (secret encrypted, `_id` set). The handler and a platform run's stage 10 share it.
 func (h *Handler) createExternalService(ctx context.Context, body map[string]any) (pgdoc.M, error) {
@@ -235,6 +253,9 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 		doc["status"] = "PUBLIC"
 	}
 	cfg, _ := doc["config"].(map[string]any)
+	if herr := providerRegionErr(cfg, nil); herr != nil {
+		return nil, herr
+	}
 	if cfg["provider"] == "truenas" {
 		if _, err := externalservice.ParseSNATSources(cfg["snatSources"]); err != nil {
 			return nil, httpx.BadRequest(err.Error())
@@ -403,16 +424,22 @@ func (h *Handler) applyServiceConnectionBody(req *http.Request, doc pgdoc.M) *ht
 	if herr := platformOnlySecretErr(body["secret"]); herr != nil {
 		return herr
 	}
+	c, _ := body["config"].(map[string]any)
+	stored, _ := doc["config"].(map[string]any)
+	if herr := providerRegionErr(c, stored); herr != nil {
+		return herr
+	}
 	for _, k := range []string{"name", "status", "defaultPricePlan"} {
 		if v, ok := body[k]; ok {
 			doc[k] = v
 		}
 	}
-	if c, ok := body["config"].(map[string]any); ok {
+	if c != nil {
 		// Checked before the merge: a bad value must leave the stored doc as it was.
 		if err := externalservice.ValidateAttachPolicy(c); err != nil {
 			return httpx.BadRequest(err.Error())
 		}
+		dropGatewayTokenID(c, body["secret"])
 		cfg := ensureConfig(doc)
 		storedNetwork, storedCluster := cfg["network"], cfg["cluster"]
 		for k, v := range c {
@@ -439,6 +466,9 @@ func (h *Handler) applyServiceConnectionBody(req *http.Request, doc pgdoc.M) *ht
 			if herr := h.validatePVEStorageProfiles(req, cfg, raw); herr != nil {
 				return herr
 			}
+		}
+		if id, ok := c["csiGatewayTokenId"]; ok && id == "" {
+			delete(ensureMap(doc, "secret"), "csiGatewaySecret") // the token is taken away: its secret goes with it
 		}
 		if cfg["provider"] == "powerdns" {
 			if _, err := powerdns.OwnershipResolvers(cfg["ownershipResolvers"]); err != nil {
@@ -763,6 +793,25 @@ func platformOnlySecretErr(secret any) *httpx.HTTPError {
 	return nil
 }
 
+// dropGatewayTokenID takes config.csiGatewayTokenId out of a body that does not carry its secret. The provider form
+// sends back the id it read, so a page opened before a rotation of the token would put the old id beside the new
+// secret. The two are one value: set together, or cleared with an empty id.
+func dropGatewayTokenID(cfg map[string]any, secret any) {
+	s, _ := secret.(map[string]any)
+	if v, _ := s["csiGatewaySecret"].(string); v == "" && cfg["csiGatewayTokenId"] != "" {
+		delete(cfg, "csiGatewayTokenId")
+	}
+}
+
+// gatewayToken is the CSI gateway's token pair on a provider document, the secret as it is stored.
+func gatewayToken(doc pgdoc.M) (pair [2]string) {
+	cfg, _ := doc["config"].(map[string]any)
+	secret, _ := doc["secret"].(map[string]any)
+	pair[0], _ = cfg["csiGatewayTokenId"].(string)
+	pair[1], _ = secret["csiGatewaySecret"].(string)
+	return pair
+}
+
 // setSecretLeaf applies the blank-keeps / "-"-clears convention to one encrypted secret
 // leaf: a non-blank value is encrypted and stored, blank leaves the stored value untouched,
 // and the literal "-" removes it (so an operator can revoke a credential without pasting a
@@ -800,6 +849,7 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 		return
 	}
 	connection, status := objectStoreConnection(doc), doc["status"]
+	token := gatewayToken(doc)
 	wasFunctions, _ := functionsBlock(doc) // a struct: apply may change the doc's maps in place
 	if aerr := apply(r, doc); aerr != nil {
 		httpx.WriteError(w, aerr)
@@ -821,7 +871,9 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 		httpx.WriteError(w, herr)
 		return
 	}
-	if err := h.repo.ReplaceDoc(r.Context(), externalServiceCollection, id, doc); httpx.WriteError(w, err) {
+	if err := h.writeProvider(r.Context(), id, doc, gatewayToken(doc) != token, func(ctx context.Context) error {
+		return h.repo.ReplaceDoc(ctx, externalServiceCollection, id, doc)
+	}); httpx.WriteError(w, err) {
 		return
 	}
 	// A lower floor lets the reaper stop functions the old one held: their stops are dated from now, not before.
@@ -840,6 +892,62 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 	// TODO(audit): CONFIGURE/UPDATE PLATFORM audit event {setting:...}
 	shapeExternalService(doc)
 	httpx.OK(w, doc)
+}
+
+// runOwnedConfig are the keys of a provider's config that a platform run alone writes, for its autoscaled groups: the
+// memory every placement keeps free, the requests of new control planes and how many sandbox machines there may be. The
+// console sends a config block back as it read it, which may have been before the run. The same goes for the last two,
+// written at a network apply and by the state sync after it: without them nobody looks for the tenants' path any more.
+var runOwnedConfig = [][]string{{"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}, {"networkApplied"}, {"tenantPath"}}
+
+// writeProvider runs write, the write of an operator's change of a provider, with the run's keys in doc as they are stored
+// at that moment. The row is locked until then, so a run's own write (PlatformSandboxSite, PlatformRegister) comes before
+// or after: doc was read earlier, with live checks in between, and would take back what a run wrote since. The same holds
+// for the CSI gateway's token, which may have been minted or replaced meanwhile (csigw.Tokens.Ensure): the pair the row
+// holds now goes into doc too, unless this change is about it (setsToken). write stores doc, as a whole or in part.
+func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, setsToken bool, write func(ctx context.Context) error) error {
+	return h.repo.db.WithTx(ctx, func(ctx context.Context) error {
+		var now pgdoc.M
+		found, err := h.repo.c(externalServiceCollection).GetForUpdate(ctx, id, &now)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return serviceNotFoundErr(id)
+		}
+		stored, _ := now["config"].(map[string]any)
+		keepRunOwned(stored, ensureConfig(doc))
+		if pair := gatewayToken(now); !setsToken && pair != gatewayToken(doc) {
+			for i, at := range []struct{ block, key string }{{"config", "csiGatewayTokenId"}, {"secret", "csiGatewaySecret"}} {
+				if m := ensureMap(doc, at.block); pair[i] == "" {
+					delete(m, at.key)
+				} else {
+					m[at.key] = pair[i]
+				}
+			}
+		}
+		return write(ctx)
+	})
+}
+
+// keepRunOwned gives cfg the runOwnedConfig keys of stored, and takes away those that stored does not have.
+func keepRunOwned(stored, cfg map[string]any) {
+	for _, path := range runOwnedConfig {
+		from, to, key := stored, cfg, path[len(path)-1]
+		if len(path) == 2 {
+			from, _ = stored[path[0]].(map[string]any)
+			block, ok := cfg[path[0]].(map[string]any)
+			if !ok {
+				continue // the save took the block away, or it never had one
+			}
+			to = block
+		}
+		if v, ok := from[key]; ok {
+			to[key] = v
+		} else {
+			delete(to, key)
+		}
+	}
 }
 
 // ensureConfig returns the doc's `config` sub-map, creating an empty one when absent or non-map

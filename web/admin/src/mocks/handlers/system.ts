@@ -77,6 +77,7 @@ on("DELETE /admin/service/:id", ({ params }) => {
 })
 
 on("GET /admin/service/:id/gpu-info", ({ params }) => ({ data: db.gpuInfoByService[params.id] ?? [] }))
+on("POST /admin/service/:id/server/:vmid/sort-gpus", () => ({ data: { sorted: true } }))
 on("GET /admin/service/:id/firewall-size", () => ({ data: { lines: 1240, warnAbove: 5000 } }))
 
 // Per-service catalog reads: Proxmox templates rendered image-like + the flavor catalog.
@@ -421,6 +422,15 @@ on("DELETE /admin/integrations/:id", ({ params }) => {
 // ─── Platform + billing configuration ─────────────────────────────────────────
 
 on("GET /admin/platform-configuration/current", () => ({ data: db.platformConfiguration }))
+
+on("GET /admin/update-check", () => ({ data: db.updateCheck }))
+
+on("PUT /admin/update-check", ({ opts }) => {
+  const { enabled, noticeDismissed } = (opts.body ?? {}) as Doc
+  if (enabled !== undefined) db.updateCheck.state = enabled ? "on" : "off"
+  if (noticeDismissed !== undefined) db.updateCheck.noticeDismissed = noticeDismissed
+  return { data: { ...db.updateCheck } }
+})
 
 on("PUT /admin/platform-configuration/:id", ({ opts }) => {
   Object.assign(db.platformConfiguration, (opts.body ?? {}) as Doc)

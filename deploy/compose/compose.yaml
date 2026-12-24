@@ -238,6 +238,8 @@ services:
       PROXCLOUD_DB_URL: postgres://proxcloud:${PG_PASSWORD}@postgres:5432/proxcloud?sslmode=disable
       PROXCLOUD_ENCRYPTION_DEFAULT_KEY: ${ENCRYPTION_KEY:?run ./proxcloud-up.sh}
       PROXCLOUD_SSO_KC_CLIENT_SECRET: ${SSO_CLIENT_SECRET}
+      # The portal's mail server is also set in the customer realm of this stack's Keycloak ("Forgot password?").
+      PROXCLOUD_SSO_KC_MANAGE_MAIL: "true"
       PROXCLOUD_SELF_API_BASE_URL: https://${API_HOST:?run ./proxcloud-up.sh}${URL_PORT-}
       PROXCLOUD_SELF_UI_BASE_URL: https://${APP_HOST}${URL_PORT-}
       PROXCLOUD_SELF_ADMIN_BASE_URL: https://${ADMIN_HOST}${URL_PORT-}
@@ -269,6 +271,11 @@ services:
       # Off: an upgrade run of the platform checks for a machine rollout before the cluster chart syncs
       # (docs/managed-services.md, "Upgrade between BOMs").
       PROXCLOUD_PLATFORM_SKIP_ROLLOUT_GATE: ${PLATFORM_SKIP_ROLLOUT_GATE:-false}
+      # The daily update check (docs/update-check.md): on (default), off, or log (printed to the API's log, not sent).
+      # Optional .env keys: UPDATE_CHECK=off or DO_NOT_TRACK=1 stops every request.
+      PROXCLOUD_UPDATE_CHECK: ${UPDATE_CHECK:-on}
+      DO_NOT_TRACK: ${DO_NOT_TRACK:-}
+      PROXCLOUD_INSTALL_METHOD: compose
       # The sandbox flag and the debug triggers flag stay at their defaults (off). Only the debug
       # triggers flag mounts the unauthenticated job triggers (POST /debug/...) on the management
       # port 8081, the scheduler does not: from the first release after v0.6.0, and
@@ -277,7 +284,9 @@ services:
       # container address.
     healthcheck:
       # Readiness, on the management port (8081), which Traefik does not route. Traefik sends
-      # requests to the API only while this check passes.
+      # requests to the API only while this check passes. While a container starts it is asked every second: that
+      # comes from the image (HEALTHCHECK in deploy/Dockerfile), because with start_interval in this file Compose before
+      # v2.20.2 cannot read it and a later one refuses an Engine before 25.0.
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/actuator/health/readiness"]
       interval: 5s
       retries: 30

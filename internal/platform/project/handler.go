@@ -175,8 +175,17 @@ type Handler struct {
 	sbNotifier sandboxNotifier
 	// dnsOwnership holds short-lived, nonexclusive TXT proofs for new zones only.
 	dnsOwnership *pgdoc.Store
+	// inviteCleanup deletes a project's invitations and cancels their queued mail (SetInviteCleanup; nil = teardown leaves
+	// them).
+	inviteCleanup func(ctx context.Context, projectID string) error
 	// afterBind runs right after a binding is stored (SetAfterBindForTest; nil outside tests).
 	afterBind func(ctx context.Context, projectID string) error
+}
+
+// SetInviteCleanup wires the invitations leg of the teardown (projectinvite.Repo.DeleteForProject; that package imports
+// this one).
+func (h *Handler) SetInviteCleanup(f func(ctx context.Context, projectID string) error) {
+	h.inviteCleanup = f
 }
 
 // SetSandbox wires the sandbox service factory (enables sandbox provisioning and the SANDBOX
@@ -494,7 +503,7 @@ func (h *Handler) billingSummary(w http.ResponseWriter, r *http.Request) {
 // getBillingProfile(sub,id) read gate (bp 404 → org 404 → BILLING_PROFILE_READ 403). Then the
 // project status is synced (NEW → DISABLED) + the billingProfileId swap.
 // A move to a profile that cannot pay disables the project, and is refused while it holds anything billable (holdForProfile), so
-// there is nothing to suspend here.
+// there is nothing to suspend here. A project on its way out is refused (409).
 func (h *Handler) changeBillingProfile(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
@@ -576,8 +585,7 @@ func (h *Handler) changeBillingProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	proj.BillingProfileID = target.ID
 	if err := h.moveBilling(r.Context(), proj.ID, func(ctx context.Context) error {
-		_, err := h.svc.SaveIfStatus(ctx, proj, expect)
-		return err
+		return h.svc.ChangeBillingProfile(ctx, proj, expect)
 	}); err != nil {
 		h.fail(w, err)
 		return
@@ -787,7 +795,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	httpx.List(w, views)
+	httpx.List(w, r, views)
 }
 
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
@@ -1039,7 +1047,7 @@ func (h *Handler) getMembers(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	httpx.List(w, members)
+	httpx.List(w, r, members)
 }
 
 func (h *Handler) addUserToProject(w http.ResponseWriter, r *http.Request) {

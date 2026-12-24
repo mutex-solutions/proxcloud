@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -41,6 +42,7 @@ type JobStore interface {
 type RunState interface {
 	Load(ctx context.Context, runID string) (*Run, *Installation, *Secrets, error)
 	Mutate(ctx context.Context, runID string, fn func(*Run, *Installation, *Secrets) error) error
+	LegBridges(ctx context.Context, c *pve.Client) (map[string]string, error)
 }
 
 // Imports is what stage 2 uses of Template updates (TemplateUpdates in production).
@@ -94,7 +96,8 @@ type Runner struct {
 	Disable  func(ctx context.Context, installationID string) error
 	// SandboxSite writes on the installation's Proxmox provider what makes its sync fence the sandbox machines
 	// (SandboxSite), or takes it away (a nil Config). ErrProviderConflict when the provider holds a sandbox pool or a
-	// sandbox network that is not this installation's. The admin handler implements it. Nil in tests: nothing is written.
+	// sandbox network that is not this installation's. The same hook writes the memory held for autoscaled groups
+	// (SandboxSite.ReservedMemory). The admin handler implements it. Nil in tests: nothing is written.
 	SandboxSite func(ctx context.Context, in *Installation, site *SandboxSite) error
 	// The three calls a run makes about functions (sandbox_functions.go); the portal's function records are not this
 	// package's. providerID is the installation's sandbox provider.
@@ -115,15 +118,31 @@ type Runner struct {
 	// placement (SandboxProviderOff), once the last sandbox machine is gone: an off, a Remove, and the off that cleans
 	// a failed build. The admin handler implements it. Nil in tests: no row is written.
 	SandboxOff func(ctx context.Context, installationID string, at time.Time) error
+	// EtcdExec runs etcdctl or etcdutl beside the tenants' etcd (nil: in the tool pod, etcd.go). Tests replace it.
+	EtcdExec func(ctx context.Context, cmd []string) (*kamajik8s.ExecResult, error)
 	// Attach applies an attach choice (AttachAll, AttachNew, AttachNone) to one provider of the installation: the
 	// attach policy, and for AttachAll a bulk attach of every project. done=false with a note when it could not be
 	// applied yet (the provider is disabled); the register stage then tries again at the next apply. Nil: no choice is
 	// applied. The admin handler implements it.
 	Attach func(ctx context.Context, installationID, serviceID, choice, actor string) (done bool, note string, err error)
+	// BlockVolumes says whether tenant clusters on the installation's Proxmox provider get block volumes (note), after it
+	// has made the CSI gateway's Proxmox token work when mint asks for it. An error is why they do not: an item in state
+	// warn, never a failed run. The admin handler implements it. Nil in tests: no item.
+	BlockVolumes func(ctx context.Context, serviceID string, mint bool) (note string, err error)
 	// SDNLock takes the site's SDN apply lock (the one a tenant network change takes) for the routed platform network;
 	// acquired=false when another change holds it. Nil in tests: no lock.
 	SDNLock func(ctx context.Context) (release func(), acquired bool, err error)
-	Log     *slog.Logger
+	// SDNApplying is pve.Service.Applying of the run's own applies, with the Proxmox provider. Nil in tests.
+	SDNApplying func(ctx context.Context, serviceID string)
+	// PlaceLock takes the lock under which every placement on a Proxmox provider reads what is free and records what it
+	// takes (project.Handler.PlaceLock); acquired=false when another placement keeps it. Capacity is the capacity check
+	// alone, with the provider as it is now: why the settings do not fit, or nothing. Nil in tests: no lock, no check.
+	PlaceLock func(ctx context.Context, serviceID string) (release func(), acquired bool, err error)
+	Capacity  func(ctx context.Context, in *Installation) (short []string, err error)
+	// ProjectName is a project's name as its owner gave it ("" when it is not known), for a message that has to say whose
+	// database stands in the way (databasesIn). The admin handler implements it. Nil: the message has the id alone.
+	ProjectName func(ctx context.Context, id string) string
+	Log         *slog.Logger
 	// SkipRolloutGate turns off the check an upgrade run makes before it lets the cluster chart of the target BOM sync
 	// (rolloutGate; PROXCLOUD_PLATFORM_SKIP_ROLLOUT_GATE). The check reads ArgoCD's comparison and has not run on a
 	// lab: the switch is for a site where ArgoCD reports it otherwise than the check expects. On a run that replaces
@@ -284,6 +303,7 @@ type acq struct {
 	full         *BOM     // the run's BOM with every component: the sandbox chart also when no Application of it is rendered
 	from         *BOM     // on an upgrade run, the BOM the platform is moved from
 	rolls        bool     // the move from from to bom replaces the platform cluster's machines (roll.go)
+	announcers   []string // stage 9 renders these in place of the settings' choice (keepAnnouncers)
 	portal, capi *pve.Client
 	si           int // the stage being run
 	// doneNote is what the stage being run leaves as its message when it ends done (a finished stage has none otherwise).
@@ -369,14 +389,15 @@ func (x *acq) execute(ctx context.Context) end {
 	if x.si = slices.IndexFunc(run.Stages, func(s Stage) bool { return s.State != StageDone && s.State != StageSkipped }); x.si < 0 {
 		x.si = len(run.Stages)
 	}
-	if run.CancelRequested {
+	if run.CancelRequested && !holdsCancel(run, in, x.si) {
 		return x.finish(ctx, RunCancelled, "", "")
 	}
 	// This build cannot establish that both stores are empty or manage their
 	// PVCs. Stop even a resumed run before filtering the BOM, re-inventorying
 	// volumes or disabling a provider. Remove confirmation is not data consent.
-	if in.ObjectStoreBlocked() && !run.deleteDataAllowed(in) {
-		return x.finish(ctx, RunFailed, CodeObjectStorePreserved, ErrObjectStorePreserved.Error())
+	// A Remove an earlier portal started without the approval ends here too.
+	if err := in.storeRefusal(run.Kind, run.DeleteData); err != nil {
+		return x.finish(ctx, RunFailed, CodeObjectStorePreserved, err.Error())
 	}
 	if run.Kind == RunApply {
 		b, ok := Lookup(run.BOM.SHA256)
@@ -441,7 +462,7 @@ var stageDefs = map[string]stageDef{
 	StageSeedIdentity:     {10 * time.Minute, (*acq).seedIdentity},
 	stageSeedK3s:          {20 * time.Minute, (*acq).seedK3s},
 	stageSeedPlatform:     {30 * time.Minute, (*acq).seedPlatform},
-	stageCluster:          {60 * time.Minute, (*acq).cluster},
+	stageCluster:          {clusterStall, (*acq).cluster},
 	stageWorkloadAccess:   {10 * time.Minute, (*acq).workloadAccess},
 	stageWorkloadPlatform: {waveStall, (*acq).workloadPlatform},
 	stageRegister:         {5 * time.Minute, (*acq).register},
@@ -546,12 +567,25 @@ func (x *acq) ended(ctx context.Context, err error) end {
 }
 
 // finish ends the run and sets the installation's phase: ready or removed when it succeeded, failed otherwise (a
-// cancelled run included). One failed run leaves the phase the installation had when the run started: the one stage
-// validate refused before anything was written (x.unchanged). Not an upgrade's run: its start already recorded
-// status.targetBom, and a ready platform has none.
+// cancelled run included). Two runs leave the phase the installation had when they started. The one stage validate refused
+// before anything was written (x.unchanged). And the one that began an upgrade and ended in stage validate, which writes
+// nothing: status.targetBom goes too, because the upgrade has not started, and an apply on the installed release can make
+// what a refusal asks for (more machines, more memory). A run that continues an upgrade keeps both: runs before it
+// changed the platform.
 func (x *acq) finish(ctx context.Context, state, code, msg string) end {
 	now := time.Now().UTC()
+	if state != RunSucceeded {
+		msg = strings.TrimSpace(strings.TrimSpace(msg+" "+x.autoscalerAfter(ctx, code)) + " " + x.imageHooksAfter(ctx))
+	}
 	err := x.record(ctx, func(run *Run, in *Installation, _ *Secrets) {
+		msg := msg
+		if state != RunSucceeded {
+			var inHand []string
+			if x.si < len(run.Stages) && run.Stages[x.si].Receipt != nil {
+				inHand = run.Stages[x.si].Receipt.Switching
+			}
+			msg = strings.TrimSpace(msg + " " + in.pausedNote(inHand))
+		}
 		run.State, run.Code, run.Message, run.FinishedAt = state, code, msg, &now
 		if state == RunFailed && x.si < len(run.Stages) {
 			if st := &run.Stages[x.si]; st.StartedAt != nil && st.State != StageDone && st.State != StageSkipped {
@@ -563,6 +597,8 @@ func (x *acq) finish(ctx context.Context, state, code, msg string) end {
 			in.Status.Phase = PhaseRemoved
 		case state == RunSucceeded:
 			in.Status.Phase = PhaseReady
+		case run.Began && run.FromPhase != "" && x.si < len(run.Stages) && run.Stages[x.si].ID == StageValidate:
+			in.Status.Phase, in.Status.TargetBOM = run.FromPhase, nil
 		case state == RunFailed && x.unchanged && run.FromBOM == nil && run.FromPhase != "":
 			in.Status.Phase = run.FromPhase
 		default:
@@ -607,7 +643,7 @@ func (x *acq) write(ctx context.Context, honourCancel bool, fn func(*Run, *Insta
 	}
 	err := x.r.Jobs.Checkpoint(context.WithoutCancel(ctx), x.j, func(tc context.Context) error {
 		return x.r.State.Mutate(tc, x.runID, func(run *Run, in *Installation, sec *Secrets) error {
-			if run.CancelRequested && honourCancel {
+			if run.CancelRequested && honourCancel && !holdsCancel(run, in, x.si) {
 				return errCancelled
 			}
 			fn(run, in, sec)

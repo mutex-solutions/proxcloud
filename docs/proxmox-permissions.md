@@ -15,7 +15,7 @@ ProxCloud needs no `root@pam` access on the cluster. The [installer](install.md)
 
 Every token is created with **privilege separation** (`--privsep 1`). A privilege-separated token's rights are the **intersection** of the user's ACLs and the token's ACLs, so each ACL below is granted to both the user and the token.
 
-The admin **Test connection** button on the Proxmox provider reads the token's effective permissions (`GET /access/permissions`) and lists each `ProxCloudPlatform` privilege the token lacks, plus a warning for a `root@pam` token, and one (`mint-scope`) for a token that holds `User.Modify` or `Permissions.Modify` on `/`, `/access` or `/access/groups`, or `Permissions.Modify` on `/pool`, where the product needs neither ([the mint grant](#the-mint-grant-in-m1)). Missing privileges are only reported as warnings. A cluster without GPUs can, for example, leave out `/mapping/pci`. The list it checks is `pve.PlatformPrivileges` in `internal/cloud/pve/access.go`. Keep it in sync with this page. The setup checks of the same test (`?checks=all`, [api.md](api.md)) read more with the same token: the pool `pc-templates`, and for an EVPN zone each node's package list (`GET /nodes/{node}/apt/versions`) to find `frr-pythontools`. That last read is expected to work with `PVEAuditor` on `/nodes` but is not lab-verified; when it is refused the check says so and stays a warning.
+The admin **Test connection** button on the Proxmox provider reads the token's effective permissions (`GET /access/permissions`) and lists each `ProxCloudPlatform` privilege the token lacks, plus a warning for a `root@pam` token, and one (`mint-scope`) for a token that holds `User.Modify` or `Permissions.Modify` on `/`, `/access` or `/access/groups`, or `Permissions.Modify` on `/pool`, where the product needs neither ([the mint grant](#the-mint-grant-in-m1)). Missing privileges are only reported as warnings. A cluster without GPUs can, for example, leave out `/mapping/pci`. With `config.gpus` set, the test of a stored provider also warns (`gpu-mappings`) when the token sees none of the PCI mappings named there: Proxmox leaves a mapping out of its list, without an error, when the token has no right on it. The list it checks is `pve.PlatformPrivileges` in `internal/cloud/pve/access.go`. Keep it in sync with this page. The setup checks of the same test (`?checks=all`, [api.md](api.md)) read more with the same token: the pool `pc-templates`, and for an EVPN zone each node's package list (`GET /nodes/{node}/apt/versions`) to find `frr-pythontools`. That last read is expected to work with `PVEAuditor` on `/nodes` but is not lab-verified; when it is refused the check says so and stays a warning.
 
 ## Inventory visibility repair
 
@@ -88,11 +88,19 @@ sync/refresh afterward. Unrelated projects with a single owner are not blocked.
 |---|---|
 | `pc-<projectId>` | one per project, created by the portal (the prefix is the provider's `poolPrefix`) |
 | `pc-templates` | OS and k8s node templates |
-| `proxcloud-system` | management VMs, the services cluster and its storage VMs. The platform token gets `NoAccess` here. Its name must **not** start with `poolPrefix`. |
+| `proxcloud-system` | The installer's management VMs (`mgmt.placement: pve-vm`), the services cluster and its storage VMs. The portal's platform token gets `NoAccess` here; managed-services CAPMOX and CSI have separate grants. Its name must **not** start with `poolPrefix`. |
 | `proxcloud-seed` | [managed services](#managed-services) from the console only: the seed VM (k3s with Cluster API, CAPMOX and ArgoCD). Only `capmox@pve!capi` holds a role there; the portal token and every `csi@pve` token get `NoAccess`. That fences the seed VM, not its disks on the boot store ([what the seed pool does not fence](#what-the-seed-pool-does-not-fence)). Its name must **not** start with `poolPrefix`. |
 | `proxcloud-sbx` | [managed services](#managed-services) with `spec.sandbox` only: the sandbox machines of the managed platform, a node group of the platform cluster or the workers of its own cluster `pc-sandbox`. Created and deleted by the portal token; no script names it ([sandboxes on the managed platform](#sandboxes-on-the-managed-platform)). Its name must **not** start with `poolPrefix`. |
 | `proxcloud-sandbox` | `sandbox.enabled` only: the sandbox cluster's workers ([managed-sandbox.md](managed-sandbox.md)). No project owns it, so nothing in it is synced or billed to a tenant. Its name must **not** start with `poolPrefix`. |
 | `proxcloud-sandbox-entry` | `sandbox.entry.public.bridge` set: the sandbox entry appliance (HAProxy, stage 56). The platform token holds only `ProxCloudSandboxEntry` there. Its name must **not** start with `poolPrefix`. |
+
+Keep a Compose portal VM on this Proxmox cluster out of the platform, template and tenant pools.
+Leave it unpooled or put it in a dedicated operator-only pool. Verify effective privileges at
+the VM for the portal, CAPMOX and CSI identities, including inherited grants and their user-level
+grants. A dedicated pool does not cancel inherited `/pool` rights: fence service identities with
+`NoAccess` where needed, keeping the managed workload grants in place. If disk isolation is
+required, use storage outside those identities' grants; moving the VM to another pool alone
+does not isolate its disk.
 
 ## ProxCloudPlatform
 
@@ -117,7 +125,7 @@ sync/refresh afterward. Unrelated projects with a single owner are not blocked.
 | `SDN.Use` | attach NICs to vnets and public bridges |
 | `Datastore.AllocateSpace`, `Datastore.Audit` | VM disks and volumes, storage listing |
 | `Datastore.AllocateTemplate` | upload a server's seed CD and customer images. Seed cleanup requires a separate complete global read view and owned artifact journal; absent either, the CD remains with a durable operator warning. Once proven unreferenced after its grace, a denied delete can overwrite it with an empty CD. Physical deletion needs `Datastore.Allocate` on the seed store alone, next to the existing roles on that path (a child ACL replaces parent roles). Never grant it cluster-wide just for cleanup. See [server-seed-safety.md](server-seed-safety.md). |
-| `Mapping.Audit`, `Mapping.Use` | GPU PCI mappings |
+| `Mapping.Audit`, `Mapping.Use` | GPU PCI mappings. Without them every create of a GPU server answers `409` "GPU model … is not set up correctly on this site", and the API log has the reason (`backend request failed`) |
 
 An existing site adds the two newest with `pveum role modify ProxCloudPlatform --append 1 --privs "VM.GuestAgent.Unrestricted Datastore.AllocateTemplate"`. Without them Test connection warns, and the two actions answer 409 and name the missing privilege. `VM.Backup` is added the same way; without it the backup actions answer 409 naming it, before a running server is stopped. For image import grant `pveum acl modify /storage/<importStorage> --roles PVEDatastoreAdmin --users proxcloud@pve --tokens 'proxcloud@pve!platform' --propagate 0`.
 
@@ -134,7 +142,7 @@ ACLs:
 | `/mapping/pci` | `ProxCloudPlatform` | 1 | GPU clusters only |
 | `/storage/<importStorage>` | `PVEDatastoreAdmin` | 0 | image import only: PVE wants `Datastore.Allocate` to delete any file that is not a backup, and the import store is the one place the portal needs that. Without it an imported image works, the uploaded file stays on the store, and Test connection warns. The installer adds it with a NAS. It shadows the `/storage` grant on that store, so with minted cluster tokens add `ProxCloudKubeMint` on the same path too |
 
-There is no ACL on `/vms`. VMs get their rights only through their pool, so a VM outside `pc-*`/`pc-templates` is invisible to the portal. The sandbox pool (`sandbox.enabled`) and the sandbox entry pool are the other exceptions to `/pool`: the workers run tenant code and the entry appliance faces the internet, so the portal holds only what its sync needs there.
+There is no ACL on `/vms`. VMs get their rights only through their pool, so a VM outside `pc-*`/`pc-templates` is invisible to the portal. That goes for the GPUs it holds too: `installer/playbooks/files/gpu-scan.py`, run as root on the node, finds them. It also writes the descriptions of the GPU mappings, so the token needs no `Mapping.Modify`. The sandbox pool (`sandbox.enabled`) and the sandbox entry pool are the other exceptions to `/pool`: the workers run tenant code and the entry appliance faces the internet, so the portal holds only what its sync needs there.
 
 | Path | Role | Propagate | Note |
 |---|---|---|---|
@@ -254,22 +262,45 @@ Privileges: `VM.Audit VM.Config.Disk Datastore.Allocate Datastore.AllocateSpace 
 | `csi@pve!csi` | `/storage/<csi storage>` | `ProxCloudCSI` | 0 | `services.storage`, the `std` StorageClass (installs before granted `/storage`) |
 | `csi@pve!gateway` | `/pool` | `ProxCloudCSI` | 1 | the workers of every tenant cluster sit in project pools under it |
 | `csi@pve!gateway` | `/storage` | `ProxCloudCSI` | 1 | the stores of the clusters' StorageClasses are chosen after stage 10 |
+| `csi@pve!gateway-<8 hex>` | `/pool/<project pool>` | `ProxCloudCAPI` | 1 | the portal's own token: one row per project with a cluster, written with its first |
+| `csi@pve!gateway-<8 hex>` | `/storage/<store>` | `ProxCloudCSI` | 1 | the stores of the profiles that hold boot disks, and any store that still holds a cluster's disk |
 
 The user `csi@pve` holds the same role on `/pool` and `/storage`, since a privilege-separated token gets the intersection, and its own row on `/pool/proxcloud-system`.
 
 ### The CSI gateway token
 
-`csi@pve!gateway` is the only PVE credential tenant block volumes use (`internal/cloud/csigw`). Tenant clusters' proxmox-csi
+One token of `csi@pve` per Proxmox provider is the only PVE credential tenant block volumes use (`internal/cloud/csigw`): `csi@pve!gateway-<8 hex>` where the portal made it, `csi@pve!gateway` on an installer site. Tenant clusters' proxmox-csi
 controllers present a per-cluster credential to the gateway, never a PVE token, and the gateway sends on only the calls
 it allows. Its rights are broad on purpose: `Datastore.Allocate` on a store reaches every disk there, and the gateway's
 registry, not PVE, decides which disk and which VM a cluster may touch. Keep the token on the portal API alone.
 
 The gateway does not read pools with this token. `ProxCloudCSI` has no `Pool.Audit`, and without it `/cluster/resources`
 leaves out a VM's `pool` field (seen on PVE 9.2), so the gateway reads which VMs are a cluster's workers with the
-portal's own token, which also never sees `proxcloud-system`.
+portal's own token, which also never sees `proxcloud-system`. Proxmox shows a token its own tasks alone, so a task that
+runs while **New token** replaces the token is read with the portal's token too (`Sys.Audit` on `/nodes`).
 
-The installer (split mode) creates the token in stage 10 and writes it to the compute provider in stage 60
-(`config.csiGatewayTokenId`, `secret.csiGatewaySecret`). By hand:
+**The portal makes the token itself** (from v0.17.0; not verified on a lab): at the first install of managed services
+with the gateway listener on, and with **Turn on block volumes**, **Check and repair** and **New token** on the
+provider's page. It needs nothing beyond the managed-services script: `User.Modify` on the group that holds `csi@pve`
+makes the token, `Permissions.Modify` below `/storage` (`ProxCloudKubeMint`) writes a store's row, and on a pool Proxmox
+takes `Pool.Allocate` with every privilege of the role written. That is why the row on a pool is `ProxCloudCAPI` and not
+`ProxCloudCSI`: the portal lacks `Datastore.Allocate`, so Proxmox lets it write no role that holds it there. The token
+gets the intersection with its user:
+
+| Path | The token's role | What it holds, with `csi@pve` |
+|---|---|---|
+| `/storage/<store>` | `ProxCloudCSI` | the same |
+| `/pool/<project pool>` | `ProxCloudCAPI` | `VM.Audit`, `VM.Config.Disk`, `Datastore.AllocateSpace`, `Datastore.Audit` |
+
+It has no row on `proxcloud-system`, on the seed pool or on the sandbox pool. A path where the token holds its rights
+already gets no row, so an installer token with its two wide rows is never touched. **What this does not limit:**
+`Datastore.Allocate` opens every disk on that store, whatever VM owns it. When a customer's storage profile uses the
+platform's boot store, that includes the disks of the platform's own machines; give customers a store of their own
+where that matters. Without that right Proxmox hides the clusters' disks from the token instead of refusing the
+listing, so the portal reads the token's rights before it takes a disk for gone.
+
+The installer (split mode) creates its token in stage 10 and writes it to the compute provider in stage 60
+(`config.csiGatewayTokenId`, `secret.csiGatewaySecret`). By hand, on a site without the script's grants:
 
 ```sh
 pveum user token add csi@pve gateway --privsep 1

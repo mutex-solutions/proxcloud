@@ -64,6 +64,15 @@ func (x *acq) validate(ctx context.Context) error {
 	}
 	switch {
 	case len(bad) == 0:
+		if err := x.keepsMachines(ctx); err != nil {
+			return err
+		}
+		if err := x.autoscaleChecks(ctx); err != nil {
+			return err
+		}
+		if err := x.etcdChecks(ctx); err != nil {
+			return err
+		}
 		return x.rollChecks(ctx)
 	case len(bad) == 1 && bad[0].ID == "isolation":
 		return permanent(CodeIsolationNotEnforced, "%s", clip(bad[0].Message))

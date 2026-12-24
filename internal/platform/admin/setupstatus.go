@@ -218,11 +218,19 @@ func connectStep(s setupSnapshot) setupStep {
 func networkStep(s setupSnapshot) setupStep {
 	n := s.Provider.PVENetworkConfig()
 	zone, hasZone := n.Zones[n.DefaultZone]
-	return newStep(stepNetwork, "Project networks use zone "+n.DefaultZone+" and "+n.CIDRPool, withChecks(stepNetwork, []setupItem{
+	items := []setupItem{
 		checkItem("cidrPool", n.CIDRPool != "", "Project networks are cut from "+n.CIDRPool, "No address pool for project networks (config.network.cidrPool): creating a network fails"),
 		checkItem("zone", hasZone, "Default zone "+n.DefaultZone+" ("+zone.Kind+")", "No default zone (config.network.defaultZone and zones): creating a network fails"),
 		seedsItem(s.Provider, s.APIBaseURL),
-	}, s.Live)...)
+	}
+	// As the services sync last found it; no item while changes go through.
+	if st, known := s.Provider.PVENetworkChanges(); known && !st.OK {
+		items = append(items, setupItem{ID: "networkChanges", State: stateAttention, Message: "Network changes are paused: " + st.Reason})
+	}
+	if st := s.Provider.PVETenantPath(); len(st.Nodes) > 0 {
+		items = append(items, setupItem{ID: "tenantPath", State: stateAttention, Message: "Tenants may be cut off from the platform: " + st.Reason})
+	}
+	return newStep(stepNetwork, "Project networks use zone "+n.DefaultZone+" and "+n.CIDRPool, withChecks(stepNetwork, items, s.Live)...)
 }
 
 // seedBase is where a server on a DHCP vnet fetches its seed (project.pveSeedStep): config.metadata.url, else the
@@ -288,6 +296,14 @@ func storageStep(s setupSnapshot) setupStep {
 			it = setupItem{ID: "importStore", State: stateDone, Message: "A store takes import content (as last detected)"}
 		}
 		items = append(items, it)
+	}
+	if store := p.PVEBackupStorage(); store != "" {
+		item := setupItem{ID: "backupStore", State: stateDone, Message: fmt.Sprintf("Backup storage %q is shared, allows backup content and is active on at least one node (as last detected)", store)}
+		if !caps.Storages[store].SupportsServerBackups() {
+			item.State = stateAttention
+			item.Message = fmt.Sprintf("Backup storage %q must be shared, allow backup content and be active on at least one node. Check Datacenter → Storage in Proxmox, then run storage detection in Platform setup → Storage", store)
+		}
+		items = append(items, item)
 	}
 	return newStep(stepStorage, "Storage profiles are saved, default "+def, withChecks(stepStorage, items, s.Live)...)
 }

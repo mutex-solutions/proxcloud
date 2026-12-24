@@ -30,6 +30,7 @@ import { timeAgo } from "@/lib/format"
 import { useAdminGet } from "@/lib/hooks"
 import { parseSNATSources, SNAT_SOURCES_HELP, type CloudProvider } from "./CloudProvidersPage"
 import { ProviderProjectsTab } from "./ProviderProjectsTab"
+import { BlockVolumesCard, ClusterStorageCell, EnableBlockVolumesDialog, type ClusterStorage } from "./BlockVolumes"
 import {
   KamajiProviderForm,
   kamajiConfigBlocks,
@@ -158,7 +159,7 @@ function KamajiConnectionTab({ id, provider }: TabProps) {
     })
   }
   return (
-    <>
+    <div className="grid grid-cols-1 gap-6">
     <Card>
       <CardHeader>
         <CardTitle className="text-eyebrow">Managed Kubernetes (Kamaji) connection</CardTitle>
@@ -178,8 +179,9 @@ function KamajiConnectionTab({ id, provider }: TabProps) {
         </div>
       </CardContent>
     </Card>
+    <BlockVolumesCard id={id} />
     <KamajiClustersCard id={id} />
-    </>
+    </div>
   )
 }
 
@@ -389,15 +391,19 @@ function KamajiClustersCard({ id }: { id: string }) {
   const q = useAdminGet<{
     providerChartVersion?: string
     clusters?: KamajiCluster[]
+    spreadClusters?: Record<string, string[]> | null // cluster id → the Proxmox nodes of workers that cannot all reach each other
+    spreadError?: string
   }>(`/admin/service/${id}/k8s-clusters`)
   const pin = q.data?.providerChartVersion ?? ""
   const clusters = q.data?.clusters ?? []
   // Behind the pin: by its chart, or by its load balancer controller's image alone (a release that changed only the
   // controller). "Bump all" moves both kinds.
   const behind = clusters.filter((c) => pin && (c.chartVersion !== pin || c.lbControllerBehind))
+  const spread = q.data?.spreadClusters ?? {}
   const [machinesOf, setMachinesOf] = useState<{ id: string; name?: string } | null>(null)
   const [firewallOf, setFirewallOf] = useState<{ id: string; name?: string } | null>(null)
   const [lbOf, setLbOf] = useState<KamajiCluster | null>(null)
+  const [blockOf, setBlockOf] = useState<KamajiCluster | null>(null)
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["admin-get", `/admin/service/${id}/k8s-clusters`] })
 
   const bumpOne = useMutation({
@@ -442,7 +448,8 @@ function KamajiClustersCard({ id }: { id: string }) {
           {pin && clusters.length > 0 ? `${behind.length} of ${clusters.length} cluster(s) behind the pin. ` : null}
           Re-pinning re-renders the
           chart for that cluster — platform components restart with a rolling update, and when the
-          node template changed between chart versions the nodes rotate too (surge-first).
+          node template changed between chart versions the nodes rotate too (surge-first). The hosted API server can be
+          replaced once: requests to it can then fail for some seconds.
           Customers can also apply this themselves from the cluster page. The provider's worker repair setting
           (startup timeout, guard, or off) is written into a cluster's values at every change of that cluster;
           Apply settings writes it now for a cluster that is already on the pin.
@@ -450,6 +457,32 @@ function KamajiClustersCard({ id }: { id: string }) {
           Update controller, or Bump all, sets its image to the portal's, which restarts the controller's pod and
           replaces no machine.
         </p>
+        {Object.keys(spread).length > 0 ? (
+          <div role="alert" className="grid gap-2 border border-warning/40 bg-warning/5 p-3 text-sm" data-testid="spread-clusters">
+            <p className="font-medium">Clusters whose workers cannot all reach each other</p>
+            <ul className="list-disc pl-5">
+              {Object.entries(spread).map(([cid, nodes]) => (
+                <li key={cid}>{clusters.find((c) => c.id === cid)?.name || cid}: workers or room for them on {nodes.join(", ")}</li>
+              ))}
+            </ul>
+            <p>
+              Their network is in a simple zone, which does not connect Proxmox nodes: pods, DNS and Services fail between
+              workers on different nodes while the cluster reads READY. ProxCloud does not move these workers. With the
+              cluster's owner, do one of these:
+            </p>
+            <ul className="list-disc pl-5">
+              <li>
+                Create a new cluster and move the workloads. It gets one node, or several on a network of an EVPN or VLAN zone.
+              </li>
+              <li>
+                Bring this one to one node. Bump it first if its chart is before 0.1.13. Save the data of volumes on the nodes
+                that lose their workers, give autoscaled groups a fixed size, lower the node groups until one Proxmox node
+                has all workers, and raise them again.
+              </li>
+            </ul>
+          </div>
+        ) : null}
+        {q.data?.spreadError ? <p className="text-sm text-warning-text">{q.data.spreadError}</p> : null}
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
@@ -457,20 +490,22 @@ function KamajiClustersCard({ id }: { id: string }) {
               <TableHead>Project</TableHead>
               <TableHead>Chart version</TableHead>
               <TableHead>Load balancer</TableHead>
+              <TableHead>Storage</TableHead>
               <TableHead />
             </TableRow>
           </TableHeader>
           <TableBody>
             {q.isLoading ? (
-              <TableRow><TableCell colSpan={5} className="text-center text-sm text-muted-foreground">Loading…</TableCell></TableRow>
+              <TableRow><TableCell colSpan={6} className="text-center text-sm text-muted-foreground">Loading…</TableCell></TableRow>
             ) : clusters.length === 0 ? (
-              <TableRow><TableCell colSpan={5} className="text-center text-sm text-muted-foreground">No managed clusters.</TableCell></TableRow>
+              <TableRow><TableCell colSpan={6} className="text-center text-sm text-muted-foreground">No managed clusters.</TableCell></TableRow>
             ) : (
               clusters.map((c) => (
                 <TableRow key={c.id}>
                   <TableCell>
                     <span className="font-medium">{c.name || c.id}</span>{" "}
                     <span className="font-mono text-xs text-muted-foreground">{c.id}</span>
+                    {spread[c.id] ? <span className="ml-2 text-xs text-warning-text">workers on {spread[c.id].length} unconnected nodes</span> : null}
                   </TableCell>
                   <TableCell className="font-mono text-xs">{c.projectId || "—"}</TableCell>
                   <TableCell className="font-mono text-sm">
@@ -480,6 +515,12 @@ function KamajiClustersCard({ id }: { id: string }) {
                   <TableCell className="text-sm">
                     {LB_MODES[c.loadBalancer ?? ""] ?? c.loadBalancer}
                     {c.lbControllerBehind ? <span className="ml-2 text-xs text-warning-text" data-testid="lb-controller-behind">controller image behind</span> : null}
+                  </TableCell>
+                  <TableCell className="text-sm">
+                    <ClusterStorageCell c={c} />
+                    {c.blockVolumes === "" ? (
+                      <Button size="sm" variant="outline" className="mt-1" aria-label={`Enable block volumes on ${c.name || c.id}`} onClick={() => setBlockOf(c)}>Enable block volumes</Button>
+                    ) : null}
                   </TableCell>
                   <TableCell className="space-x-2 text-right">
                     <Button size="sm" variant="ghost" onClick={() => setMachinesOf(c)}>Machines</Button>
@@ -508,11 +549,12 @@ function KamajiClustersCard({ id }: { id: string }) {
       {machinesOf && <ClusterMachinesDialog serviceId={id} cluster={machinesOf} onClose={() => setMachinesOf(null)} />}
       {firewallOf && <WorkerFirewallDialog serviceId={id} cluster={firewallOf} onClose={() => setFirewallOf(null)} />}
       {lbOf && <ClusterLoadBalancerDialog serviceId={id} cluster={lbOf} pin={pin} onClose={() => setLbOf(null)} onChanged={invalidate} />}
+      {blockOf && <EnableBlockVolumesDialog serviceId={id} cluster={blockOf} onClose={() => setBlockOf(null)} onChanged={invalidate} />}
     </Card>
   )
 }
 
-type KamajiCluster = { id: string; name?: string; projectId?: string; chartVersion?: string; loadBalancer?: string; lbControllerBehind?: boolean }
+type KamajiCluster = { id: string; name?: string; projectId?: string; chartVersion?: string; loadBalancer?: string; lbControllerBehind?: boolean } & ClusterStorage
 // A cluster's load balancer mode, read off its values: which Services of type LoadBalancer get the product balancer.
 const LB_MODES: Record<string, string> = { "": "MetalLB only", default: "Default", "class-only": "Class only" }
 
@@ -965,6 +1007,7 @@ function ConnectionTab({ id, provider }: TabProps) {
     return (
       <div className="grid gap-6">
         <ProxmoxConnectionTab id={id} provider={provider} />
+        <BlockVolumesCard id={id} />
         <ProxmoxConfigCard id={id} provider={provider} />
       </div>
     )
@@ -1294,7 +1337,13 @@ function FirewallFileCard({ id }: { id: string }) {
 }
 
 // ── 6b. GPU (PVE resource-mapping capacity + unpriced-flavor guard) ─────────────────────
-type GpuRegionCapacity = { region: string; gpus: Array<{ name: string; total: number; inUse: number }> }
+type GpuCard = {
+  node: string; address: string; mapping: string; model: string; socket: number | null; switch?: string; group?: string
+  link?: string; free: boolean; holders: Array<{ vmid: number; name: string }>; problems: string[]
+}
+type GpuRegionCapacity = {
+  region: string; gpus: Array<{ name: string; total: number; inUse: number }>; cards?: GpuCard[]; problems?: string[]
+}
 // ── Storage (detected capabilities + per-storage class override) ─────────────
 // config.capabilities is written by detection (services sync / Re-detect / profile save);
 // config.storageClasses.<id> holds the admin override (class, wins) and the installer's fio
@@ -1414,6 +1463,91 @@ function StorageTab({ id, provider }: TabProps) {
   )
 }
 
+// Every GPU card of the provider: where it sits, who has it, what is wrong with it. A server gets cards in this order.
+function GpuCards({ id, regions }: { id: string; regions: GpuRegionCapacity[] }) {
+  const qc = useQueryClient()
+  const cards = regions.flatMap((r) => r.cards ?? [])
+  const problems = regions.flatMap((r) => r.problems ?? [])
+  const sort = useMutation({
+    mutationFn: (vmid: number) => apiFetch<{ sorted: boolean }>(`/admin/service/${id}/server/${vmid}/sort-gpus`, { method: "POST" }),
+    onSuccess: (d) => {
+      toast.success(d?.sorted ? "GPUs sorted. The server sees the new order at its next start" : "The GPUs are in order already")
+      void qc.invalidateQueries({ queryKey: ["admin-get", `/admin/service/${id}/gpu-info`] })
+    },
+    onError: (e) => toast.error(errMsg(e)),
+  })
+  if (cards.length + problems.length === 0) return null
+  const cardsOf = (vmid: number) => cards.filter((c) => c.holders.some((h) => h.vmid === vmid))
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-eyebrow">GPU cards</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-sm text-muted-foreground">
+          The place of a card comes from <span className="font-mono text-xs">gpu-scan.py</span>, run as root on its node (see the
+          guide "Connect a cloud"). Link is the most the card and its slot both take: equal cards in unequal slots are not equally fast.
+        </p>
+        {problems.map((p) => (
+          <p key={p} className="text-sm text-destructive">{p}</p>
+        ))}
+        {cards.length > 0 && (
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Card</TableHead>
+                  <TableHead>Model</TableHead>
+                  <TableHead>Socket</TableHead>
+                  <TableHead>Switch</TableHead>
+                  <TableHead>Link</TableHead>
+                  <TableHead>Held by</TableHead>
+                  <TableHead>Problems</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {cards.map((c) => (
+                  <TableRow key={`${c.node}/${c.mapping}`}>
+                    <TableCell>
+                      <span className="font-medium">{c.node}</span> <span className="font-mono text-xs">{c.address}</span>
+                      <div className="font-mono text-[10px] text-muted-foreground">
+                        {c.mapping}{c.group ? ` · IOMMU group ${c.group}` : ""}
+                      </div>
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">{c.model}</TableCell>
+                    <TableCell className="tabular-nums">{c.socket ?? "unknown"}</TableCell>
+                    <TableCell className="font-mono text-xs">{c.switch || "—"}</TableCell>
+                    <TableCell className="text-xs">{c.link || "unknown"}</TableCell>
+                    <TableCell className="text-sm">
+                      {c.holders.length === 0 ? (c.free ? "free" : "—") : c.holders.map((h) => (
+                        <div key={`${h.vmid}-${h.name}`} className="flex items-center gap-2">
+                          {h.vmid ? `${h.name} (${h.vmid})` : h.name}
+                          {h.vmid && cardsOf(h.vmid).length > 1 && cardsOf(h.vmid)[0] === c ? (
+                            <Button
+                              variant="outline" size="sm" disabled={sort.isPending} onClick={() => sort.mutate(h.vmid)}
+                              title="Gives a stopped server the same GPUs in the order of this table"
+                              aria-label={`Sort the GPUs of ${h.name}`}
+                            >
+                              Sort GPUs
+                            </Button>
+                          ) : null}
+                        </div>
+                      ))}
+                    </TableCell>
+                    <TableCell className="max-w-md whitespace-normal text-xs text-destructive">
+                      {c.problems.map((p) => <div key={p}>{p}</div>)}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
 type UnpricedFlavor = { region: string; id: string; name: string; gpuModel?: string; gpuCount?: number; reason?: string }
 
 function GpuTab({ id }: { id: string }) {
@@ -1473,6 +1607,7 @@ function GpuTab({ id }: { id: string }) {
           )}
         </CardContent>
       </Card>
+      <GpuCards id={id} regions={capQ.data ?? []} />
       <Card>
         <CardHeader>
           <CardTitle className="text-eyebrow">Unpriced flavors</CardTitle>
@@ -1873,11 +2008,45 @@ export default function CloudProviderDetailPage() {
           clears on the first sync after the site enforces again.
         </p>
       ) : null}
+      {p.config?.networkChanges?.ok === false ? (
+        <p role="alert" className="mb-4 rounded-md border border-destructive/40 p-3 text-sm break-words text-destructive">
+          Network changes are paused on this site: {p.config.networkChanges.reason ?? "no reason was recorded"}. Tenants
+          cannot create, change or delete networks until this is repaired; running servers, clusters and databases are not touched.
+          Read by the services sync{p.config.networkChanges.at ? ` at ${new Date(p.config.networkChanges.at).toLocaleString()}` : ""}.
+          After the repair the next network change goes through, and this clears on the next sync.{" "}
+          <span className="font-mono">config.network.applyGuard: "off"</span> switches the pause off.
+        </p>
+      ) : null}
+      {p.config?.tenantPath?.ok === false ? (
+        <p role="alert" className="mb-4 rounded-md border border-destructive/40 p-3 text-sm break-words text-destructive">
+          Tenants may be cut off from the platform: {p.config.tenantPath.reason ?? "no reason was recorded"}.
+          {p.config.tenantPath.at ? ` Last looked at ${new Date(p.config.tenantPath.at).toLocaleString()}.` : ""} While this
+          provider is enabled, ProxCloud looks every minute. This clears when a worker on each of these nodes reports again, or when no
+          worker is left there.
+        </p>
+      ) : null}
       {p.config?.firewallEnforced?.warning ? (
         <p role="status" className="mb-4 rounded-md border border-amber-500/50 bg-amber-500/5 p-3 text-sm break-words">
           Proxmox skips a rule of this product: {p.config.firewallEnforced.warning}. Every such rule only allows
           traffic, so it allows nothing until the set is there again; this clears on the first sync after that.
         </p>
+      ) : null}
+      {p.meteringWaits?.length ? (
+        <div role="status" className="mb-4 rounded-md border border-warning/50 bg-warning/5 p-3 text-sm">
+          <p>
+            The servers of these projects cannot be verified in Proxmox now. Each is billed at its last known state for 30
+            minutes, then not billed until it can be verified again. Other projects are not affected. To end the wait,
+            clear the cause named here: bring the node back, or unlock a VM whose lock no running task holds.
+          </p>
+          <ul className="mt-2 space-y-1">
+            {p.meteringWaits.map((w) => (
+              <li key={w.projectId} className="break-words">
+                {w.project || w.projectId} (<span className="font-mono">{w.projectId}</span>):{" "}
+                {w.billingStopped ? "billing stopped" : "still billed"}, last verified {new Date(w.lastOkAt).toLocaleString()}. {w.reason}
+              </li>
+            ))}
+          </ul>
+        </div>
       ) : null}
       {p.configNotes?.length ? (
         <ul aria-label="Notes on this provider's settings" className="mb-4 space-y-1 border border-warning/50 bg-warning/5 p-3 text-sm">

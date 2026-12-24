@@ -9,7 +9,19 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
+
+// ErrCreditDecimals refuses an account credit an operator grants or edits with a fraction of a cent, which no bill can use.
+var ErrCreditDecimals = httpx.BadRequest("Invalid amount: a credit can have at most 2 decimals.")
+
+// CheckCreditDecimals answers ErrCreditDecimals for an amount of more than 2 decimals; trailing zeros do not count.
+func CheckCreditDecimals(amount decimal.Decimal) error {
+	if !amount.Equal(amount.Truncate(2)) {
+		return ErrCreditDecimals
+	}
+	return nil
+}
 
 // Repo access for the credit-settlement pay path: the bill, the
 // spendable account-credit balance docs (accountCredit) + promotional credits, and the
@@ -83,11 +95,16 @@ func (r *Repo) PromotionalCreditCandidates(ctx context.Context, billingProfileID
 // Reads inside fn must hit tables that exist: an undefined table aborts the transaction, so the ones
 // a fresh install may not have yet are created first.
 func (r *Repo) WithProfileLock(ctx context.Context, profileID string, fn func(ctx context.Context) error) error {
-	for _, t := range []*pgdoc.Store{r.acctCredits, r.promoCredit, r.counters, r.bills, r.collects} {
+	for _, t := range []*pgdoc.Store{r.acctCredits, r.promoCredit, r.counters, r.bills, r.collects, r.profiles} {
 		if err := t.Ensure(ctx); err != nil {
 			return err
 		}
 	}
+	return r.lockProfile(ctx, profileID, fn)
+}
+
+// lockProfile is WithProfileLock for a caller that made sure of the tables itself.
+func (r *Repo) lockProfile(ctx context.Context, profileID string, fn func(ctx context.Context) error) error {
 	db := r.acctCredits.DB()
 	return db.WithTx(ctx, func(ctx context.Context) error {
 		if err := db.LockXact(ctx, pricing.ProfileLockKey(profileID)); err != nil {

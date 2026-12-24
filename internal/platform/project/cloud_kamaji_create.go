@@ -4,6 +4,7 @@ package project
 // of, where they sit, what they run under. The chart turns the result into CAPMOX objects.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -52,6 +53,23 @@ func (h *Handler) kamajiCompute(ctx context.Context, p *Project, d kamaji.Cluste
 		}
 	}
 	return nil, httpx.BadRequest("This project has no Proxmox service for the worker nodes")
+}
+
+// kamajiComputeOf is the Proxmox provider that hosts an existing cluster's workers: the one recorded when it was made
+// (kamaji.ClusterCSI). A project may have two, and kamajiCompute names the first. A cluster without a record (made
+// before there was one) falls back to that.
+func (h *Handler) kamajiComputeOf(ctx context.Context, p *Project, recorded string, d kamaji.ClusterDefaults) (*externalservice.ExternalService, error) {
+	if recorded == "" {
+		return h.kamajiCompute(ctx, p, d)
+	}
+	es, err := h.esSvc.Get(ctx, recorded)
+	if err != nil {
+		return nil, err
+	}
+	if !es.IsProxmox() {
+		return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, "The cluster's workers are recorded on "+es.Name+", which is not a Proxmox provider")
+	}
+	return es, nil
 }
 
 // kamajiGroupFlavor is the flavor a group may use: an active one, or the retired one it already runs, so that retiring a
@@ -112,9 +130,14 @@ func (h *Handler) kamajiHydrateGroups(ctx context.Context, compute *externalserv
 			tags = append(tags, pve.ProfileTag(p))
 		}
 		ng.Tags = tags
-		total += ng.Count
+		// No more of one group than refuses the request: a sum of what the client sent could wrap to a number that passes,
+		// here and in the quota.
+		total += min(ng.Most(), kamajiMaxWorkers+1)
 	}
 	if total > kamajiMaxWorkers {
+		if slices.ContainsFunc(groups, autoscales) {
+			return httpx.BadRequest(fmt.Sprintf("A cluster holds at most %d workers, with each autoscaled group counted at its maximum", kamajiMaxWorkers))
+		}
 		return httpx.BadRequest(fmt.Sprintf("A cluster holds at most %d workers", kamajiMaxWorkers))
 	}
 	return nil
@@ -167,34 +190,76 @@ func (h *Handler) kamajiHydrateGroups(ctx context.Context, compute *externalserv
 // kamajiPlaceLock from this check to the Application that records the request, so the next check reads what the one
 // before it asked for. When the values cannot be read, the request fails closed like a failed usage read; with no
 // worker key limited the values are not read.
-func (h *Handler) kamajiEnforceQuota(ctx context.Context, proj *Project, compute *externalservice.ExternalService, d kamaji.ClusterDefaults, ks *kamaji.Service, clusterID string, groups, prev, kept []kamaji.NodeGroup) error {
+//
+// A group that autoscales counts at the most it may have, here, on the row (nodeGroupsWanted) and in a sibling's values:
+// its maximum, or what runs while that is more, since a lowered maximum removes nothing (kamaji.GroupPlacement.Most).
+// Once the cluster holds such a group, a key the edit does not raise over kept asks for nothing: the room up to the
+// maximum was granted when it was set, and is held against everything else of the project since (kamajiReserve). Without
+// that an edit that changes nothing would ask again for every worker the autoscaler has not made. A key it does raise
+// asks for the new maximum less the worker rows, and at least for the raise (prev is kept there). With the new groups goes
+// what the MachineDeployments still allow by limits that an earlier edit has lowered (kamajiUnapplied). That needs kept to be
+// what the cluster holds now, so for such a cluster it is read from the live values, under the place lock: the row was
+// read before the lock, and a sync that began before the last edit may write older bounds back to it. Those groups count
+// at the size the values carry (kamajiValueGroups): a flavor the operator changed since is written with this edit, and the
+// edit asks for the difference.
+//
+// What runs above the maximum of a request is only known once its shares are placed. Where they come out larger than
+// asked for, this check runs a second time with them (kamajiPlacer.edit).
+//
+// clusters are the provider's, as kamajiQuotaClusters read them under the place lock.
+func (h *Handler) kamajiEnforceQuota(ctx context.Context, proj *Project, compute *externalservice.ExternalService, d kamaji.ClusterDefaults, ks *kamaji.Service, clusters []kamaji.ClusterValues, clusterID string, groups, prev, kept []kamaji.NodeGroup) error {
 	if d.Shared != nil {
 		return nil
 	}
+	limits := pveQuotaLimits(proj, compute)
+	var cluster kamaji.ClusterValues // the one that is edited
+	if i := slices.IndexFunc(clusters, func(c kamaji.ClusterValues) bool { return c.ID == clusterID }); i >= 0 {
+		cluster = clusters[i]
+		if now := kamajiValueGroups(cluster.Values); cluster.Live != nil || slices.ContainsFunc(slices.Concat(now, kept), autoscales) {
+			kept = now
+		}
+	}
+	if slices.ContainsFunc(kept, autoscales) {
+		prev = kept // the row's replicas are what the autoscaler had made at the last sync, and say nothing of the room held
+	}
 	// The catalog as it is: a group on a flavor retired since still holds that size, and hydrating has already vetted groups.
 	flavor := func(id string) (*pveflavor.Flavor, error) { return h.pveFlavors.Get(ctx, id) }
-	want, err := kamajiWorkerDemand(groups, prev, d.RootVolumeGiB, flavor)
-	if err != nil {
-		return err
+	// siblings is what the project's other clusters have asked for and no worker row holds yet: those of this Kubernetes
+	// provider by the values read above, and what those of its other Kubernetes providers on the same Proxmox may grow into.
+	siblings := func(rows []cloud.CloudResource) (pveQuotaDemand, error) {
+		if !kamajiWorkersLimited(limits) {
+			return pveQuotaDemand{}, nil
+		}
+		elsewhere := slices.DeleteFunc(slices.Clone(rows), func(r cloud.CloudResource) bool {
+			return r.Type == cloud.TypeKubernetesCluster && r.ServiceID == ks.ServiceID()
+		})
+		reserve, err := h.kamajiReserve(ctx, proj.ID, compute.ID, elsewhere)
+		if err != nil {
+			return reserve, errQuotaUsageUnavailable().WithCause(err)
+		}
+		return pveUsageWithGap(kamajiSiblingGap(proj, compute, clusters, rows, clusterID), reserve), nil
 	}
-	limits := pveQuotaLimits(proj, compute)
 	if clusterID == "" {
+		want, err := kamajiWorkerDemand(groups, nil, d.RootVolumeGiB, flavor)
+		if err != nil {
+			return err
+		}
 		if !kamajiWorkersLimited(limits) {
 			if herr := h.enforcePVEQuota(ctx, proj, compute, want); herr != nil {
 				return herr
 			}
 			return nil
 		}
-		rows, err := h.cloud.FindAllByProjectID(ctx, proj.ID)
+		held, rows, err := h.pveHeldAndRows(ctx, proj.ID, compute.ID)
 		if err != nil {
 			return errQuotaUsageUnavailable()
 		}
-		gap, err := h.kamajiSiblingGap(ctx, proj, compute, ks, rows, "")
+		gap, err := siblings(rows)
 		if err != nil {
 			return err
 		}
 		if herr := checkPVEQuota(limits, want, func() (pveQuotaDemand, error) {
-			u, err := h.pveQuotaUsageOf(ctx, proj.ID, compute.ID, rows)
+			u, err := h.pveQuotaUsageOf(ctx, proj.ID, compute.ID, held, rows)
 			return pveUsageWithGap(u, gap), err
 		}, func() (int, error) { return 0, nil }); herr != nil {
 			return herr
@@ -208,15 +273,13 @@ func (h *Handler) kamajiEnforceQuota(ctx context.Context, proj *Project, compute
 	if err != nil {
 		return errQuotaUsageUnavailable()
 	}
-	var gap pveQuotaDemand
-	if kamajiWorkersLimited(limits) {
-		if gap, err = h.kamajiSiblingGap(ctx, proj, compute, ks, rows, clusterID); err != nil {
-			return err
-		}
-	}
 	mds, err := ks.MachineDeployments(ctx, proj.ID, clusterID)
 	if err != nil {
 		return errQuotaUsageUnavailable()
+	}
+	byGroups, err := kamajiWorkerDemand(groups, prev, d.RootVolumeGiB, flavor)
+	if err != nil {
+		return err
 	}
 	named := map[string]bool{}
 	for _, g := range slices.Concat(groups, prev) {
@@ -230,50 +293,107 @@ func (h *Handler) kamajiEnforceQuota(ctx context.Context, proj *Project, compute
 	if err != nil {
 		return err
 	}
-	own := pveUsageOf(kamajiWorkerRows(rows, compute.ID, clusterID, kamajiStaying(mds, named)), compute.ID)
-	fromRows := pveQuotaDemand{Servers: total.Servers - own.Servers, VCPUs: total.VCPUs - own.VCPUs, RAMMb: total.RAMMb - own.RAMMb, DiskGb: total.DiskGb - own.DiskGb}
-	want.Servers = max(want.Servers, fromRows.Servers)
-	want.VCPUs = max(want.VCPUs, fromRows.VCPUs)
-	want.RAMMb = max(want.RAMMb, fromRows.RAMMb)
-	want.DiskGb = max(want.DiskGb, fromRows.DiskGb)
-	// One read of the usage for both checks.
-	var used *pveQuotaDemand
-	usage := func() (pveQuotaDemand, error) {
-		if used == nil {
-			u, err := h.pveQuotaUsageOf(ctx, proj.ID, compute.ID, rows)
-			if err != nil {
-				return u, err
-			}
-			u = pveUsageWithGap(u, gap)
-			used = &u
+	// What the edit asks for beside rows: want, and more where it asked for nothing by want. leaving are the worker rows
+	// that more takes out of the usage, waiting is what the usage takes in for ArgoCD.
+	asks := func(rows []cloud.CloudResource) (want, more, leaving, waiting pveQuotaDemand) {
+		unapplied, left := kamajiUnapplied(cluster, groups, func(group, node string) pveQuotaDemand {
+			return pveUsageOf(kamajiWorkerRows(rows, compute.ID, clusterID+"-"+group+"-"+node, func(string) bool { return false }), compute.ID)
+		})
+		for _, name := range left {
+			delete(named, name) // its workers stay, whatever an older row says
 		}
-		return *used, nil
+		own := pveUsageOf(kamajiWorkerRows(rows, compute.ID, clusterID, kamajiStaying(mds, named)), compute.ID)
+		// Asked for with a key the edit raises alone: one that raises nothing passes, also over a limit.
+		for _, key := range []struct{ grow, unapplied *int }{{&grow.Servers, &unapplied.Servers}, {&grow.VCPUs, &unapplied.VCPUs}, {&grow.RAMMb, &unapplied.RAMMb}, {&grow.DiskGb, &unapplied.DiskGb}} {
+			if *key.grow <= 0 {
+				*key.unapplied = 0
+			}
+		}
+		all := pveUsageWithGap(total, unapplied)
+		fromRows := pveQuotaDemand{Servers: all.Servers - own.Servers, VCPUs: all.VCPUs - own.VCPUs, RAMMb: all.RAMMb - own.RAMMb, DiskGb: all.DiskGb - own.DiskGb}
+		want.Servers = max(byGroups.Servers, fromRows.Servers)
+		want.VCPUs = max(byGroups.VCPUs, fromRows.VCPUs)
+		want.RAMMb = max(byGroups.RAMMb, fromRows.RAMMb)
+		want.DiskGb = max(byGroups.DiskGb, fromRows.DiskGb)
+		if slices.ContainsFunc(kept, autoscales) {
+			if grow.Servers <= 0 {
+				want.Servers = 0
+			}
+			if grow.VCPUs <= 0 {
+				want.VCPUs = 0
+			}
+			if grow.RAMMb <= 0 {
+				want.RAMMb = 0
+			}
+			if grow.DiskGb <= 0 {
+				want.DiskGb = 0
+			}
+		}
+		// What ArgoCD has not applied yet is said to be in use, not to be requested by this edit.
+		inUse := func(want *int, grow, unapplied int) int {
+			n := max(0, min(*want-grow, unapplied))
+			*want -= n
+			return n
+		}
+		waiting = pveQuotaDemand{Servers: inUse(&want.Servers, grow.Servers, unapplied.Servers), VCPUs: inUse(&want.VCPUs, grow.VCPUs, unapplied.VCPUs),
+			RAMMb: inUse(&want.RAMMb, grow.RAMMb, unapplied.RAMMb), DiskGb: inUse(&want.DiskGb, grow.DiskGb, unapplied.DiskGb)}
+		// Per key that asked for nothing. fromRows is the new groups less the worker rows, grow the new groups less kept:
+		// their difference is the worker rows over kept.
+		ask := func(more, leaving *int, want, fromRows, grow int) {
+			if want <= 0 && grow > 0 {
+				*more, *leaving = grow, grow-fromRows
+			}
+		}
+		ask(&more.Servers, &leaving.Servers, want.Servers, fromRows.Servers, grow.Servers)
+		ask(&more.VCPUs, &leaving.VCPUs, want.VCPUs, fromRows.VCPUs, grow.VCPUs)
+		ask(&more.RAMMb, &leaving.RAMMb, want.RAMMb, fromRows.RAMMb, grow.RAMMb)
+		ask(&more.DiskGb, &leaving.DiskGb, want.DiskGb, fromRows.DiskGb, grow.DiskGb)
+		return want, more, leaving, waiting
 	}
+	// An edit that asks for nothing under a limit passes without the usage, so also while that cannot be read. For any
+	// other the rows are read again, after the reservations (pveHeldAndRows).
+	if want, more, _, _ := asks(rows); !pveQuotaAsks(limits, want) && !pveQuotaAsks(limits, more) {
+		return nil
+	}
+	held, rows, err := h.pveHeldAndRows(ctx, proj.ID, compute.ID)
+	if err != nil {
+		return errQuotaUsageUnavailable()
+	}
+	gap, err := siblings(rows)
+	if err != nil {
+		return err
+	}
+	want, more, leaving, waiting := asks(rows)
+	u, err := h.pveQuotaUsageOf(ctx, proj.ID, compute.ID, held, rows)
+	if err != nil {
+		return errQuotaUsageUnavailable()
+	}
+	u = pveUsageWithGap(pveUsageWithGap(u, gap), waiting)
 	noFloating := func() (int, error) { return 0, nil }
-	if herr := checkPVEQuota(limits, want, usage, noFloating); herr != nil {
+	if herr := checkPVEQuota(limits, want, func() (pveQuotaDemand, error) { return u, nil }, noFloating); herr != nil {
 		return herr
 	}
-	// Per key that asked for nothing. fromRows is the new groups less the worker rows, grow the new groups less kept:
-	// their difference is the worker rows over kept.
-	var more, leaving pveQuotaDemand
-	ask := func(more, leaving *int, want, fromRows, grow int) {
-		if want <= 0 && grow > 0 {
-			*more, *leaving = grow, grow-fromRows
-		}
-	}
-	ask(&more.Servers, &leaving.Servers, want.Servers, fromRows.Servers, grow.Servers)
-	ask(&more.VCPUs, &leaving.VCPUs, want.VCPUs, fromRows.VCPUs, grow.VCPUs)
-	ask(&more.RAMMb, &leaving.RAMMb, want.RAMMb, fromRows.RAMMb, grow.RAMMb)
-	ask(&more.DiskGb, &leaving.DiskGb, want.DiskGb, fromRows.DiskGb, grow.DiskGb)
-	if herr := checkPVEQuota(limits, more,
-		func() (pveQuotaDemand, error) {
-			u, err := usage()
-			u.Servers, u.VCPUs, u.RAMMb, u.DiskGb = u.Servers-leaving.Servers, u.VCPUs-leaving.VCPUs, u.RAMMb-leaving.RAMMb, u.DiskGb-leaving.DiskGb
-			return u, err
-		}, noFloating); herr != nil {
+	u.Servers, u.VCPUs, u.RAMMb, u.DiskGb = u.Servers-leaving.Servers, u.VCPUs-leaving.VCPUs, u.RAMMb-leaving.RAMMb, u.DiskGb-leaving.DiskGb
+	if herr := checkPVEQuota(limits, more, func() (pveQuotaDemand, error) { return u, nil }, noFloating); herr != nil {
 		return herr
 	}
 	return nil
+}
+
+// kamajiQuotaClusters are the clusters of the whole provider with their live values and sizes, for kamajiEnforceQuota. They
+// are read only when a worker key is limited, and once per check of an edit, under the place lock.
+func kamajiQuotaClusters(ctx context.Context, ks *kamaji.Service, limits map[string]any) ([]kamaji.ClusterValues, error) {
+	if !kamajiWorkersLimited(limits) {
+		return nil, nil
+	}
+	clusters, err := ks.ListClusterValues(ctx)
+	if err == nil {
+		err = ks.ReadLive(ctx, clusters)
+	}
+	if err != nil {
+		return nil, errQuotaUsageUnavailable().WithCause(err)
+	}
+	return clusters, nil
 }
 
 // kamajiWorkersLimited reports whether limits holds a key the workers count against (servers, vcpus, ramMb, diskGb).
@@ -293,53 +413,235 @@ func pveUsageWithGap(u, gap pveQuotaDemand) pveQuotaDemand {
 }
 
 // kamajiSiblingGap is what the project's other clusters on this provider have asked for and no worker row holds
-// yet: per key, max(0, what a cluster's live values ask for less its worker rows). self is the cluster being changed
-// ("" at a create), and is not a sibling: its own request is what the caller checks. A cluster of another project, or
-// on another Proxmox provider of the project, runs in another pool and is no sibling.
-func (h *Handler) kamajiSiblingGap(ctx context.Context, proj *Project, compute *externalservice.ExternalService, ks *kamaji.Service, rows []cloud.CloudResource, self string) (pveQuotaDemand, error) {
-	clusters, err := ks.ListClusterValues(ctx)
-	if err != nil {
-		return pveQuotaDemand{}, errQuotaUsageUnavailable()
-	}
+// yet: per key, max(0, what a cluster may have (kamajiClusterDemand) less its worker rows). self is the cluster being
+// changed ("" at a create), and is not a sibling: its own request is what the caller checks. A cluster of another project, or
+// on another Proxmox provider of the project, runs in another pool and is no sibling. clusters are the live values of
+// every cluster of the Kubernetes provider (ListClusterValues, ReadLive).
+func kamajiSiblingGap(proj *Project, compute *externalservice.ExternalService, clusters []kamaji.ClusterValues, rows []cloud.CloudResource, self string) pveQuotaDemand {
 	var gap pveQuotaDemand
 	pool := compute.PoolFor(proj.ID)
 	for _, c := range clusters {
 		if c.ID == self || digAnyStr(c.Values, "proxmox", "pool") != pool {
 			continue
 		}
-		desired := kamajiWorkerValuesDemand(c.Values)
+		desired := kamajiClusterDemand(c)
 		recorded := pveUsageOf(kamajiWorkerRows(rows, compute.ID, c.ID, func(string) bool { return false }), compute.ID)
-		gap.Servers += max(0, desired.Servers-recorded.Servers)
-		gap.VCPUs += max(0, desired.VCPUs-recorded.VCPUs)
-		gap.RAMMb += max(0, desired.RAMMb-recorded.RAMMb)
-		gap.DiskGb += max(0, desired.DiskGb-recorded.DiskGb)
+		gap = pveUsageWithGap(gap, pveMissing(desired, recorded))
 	}
-	return gap, nil
+	return gap
 }
 
-// kamajiWorkerValuesDemand is what a cluster's live chart values ask Proxmox for: its node groups at the size the
-// values carry (what the chart renders machines from).
-func kamajiWorkerValuesDemand(values map[string]any) pveQuotaDemand {
+// pveMissing is what desired holds more than recorded, per worker key and never below 0.
+func pveMissing(desired, recorded pveQuotaDemand) pveQuotaDemand {
+	return pveQuotaDemand{Servers: max(0, desired.Servers-recorded.Servers), VCPUs: max(0, desired.VCPUs-recorded.VCPUs),
+		RAMMb: max(0, desired.RAMMb-recorded.RAMMb), DiskGb: max(0, desired.DiskGb-recorded.DiskGb)}
+}
+
+// kamajiReserve is the room the project's clusters with a node group that autoscales may still grow into on the Proxmox
+// provider svcID: per cluster, its groups at the most they may have less its worker rows. Everything of the project that
+// is not a cluster counts it as used, or it could take the room the autoscaler was promised when the maximum was set; a
+// cluster's own check reads its siblings' values instead (kamajiSiblingGap). A cluster without such a group reserves
+// nothing, unless its MachineDeployments still allow more than its values: a lower maximum, a fixed size and a removed
+// group give their room back once ArgoCD has applied them. It is read off the clusters' live values, at the sizes they
+// carry: a row can be older than the last edit, and a flavor can be gone from the catalog while machines of it are made.
+// The management cluster of a provider where no group was ever set to autoscale is not asked (kamajiMarkScaled).
+// A management cluster that does not answer leaves the rows, so that a volume can be made or a server resized while it is
+// away.
+func (h *Handler) kamajiReserve(ctx context.Context, projectID, svcID string, rows []cloud.CloudResource) (pveQuotaDemand, error) {
 	var out pveQuotaDemand
-	raw, _ := values["nodeGroups"].([]any)
-	for _, r := range raw {
-		g, ok := r.(map[string]any)
-		if !ok {
+	growing, err := h.kamajiMayGrow(ctx, rows)
+	if err != nil {
+		return out, err
+	}
+	live := map[string]map[string]kamaji.ClusterValues{} // Kubernetes provider → cluster; nil when not read
+	for i := range growing {
+		groups := nodeGroupsWanted(&growing[i])
+		es, err := h.esSvc.Get(ctx, growing[i].ServiceID)
+		if errors.Is(err, externalservice.ErrNotFound) {
+			continue // the provider is gone, and its autoscalers with it
+		}
+		if err != nil {
+			return out, err
+		}
+		d := es.KamajiConfig().Defaults
+		if d.ProxmoxServiceID != "" && d.ProxmoxServiceID != svcID {
 			continue
 		}
-		n := intAny(g["machineCount"])
-		rv, _ := g["machineRootVolume"].(map[string]any)
-		out.Servers += n
-		out.VCPUs += n * intAny(g["machineCores"])
-		out.RAMMb += n * intAny(g["machineMemoryMiB"])
-		out.DiskGb += n * intAny(rv["diskSize"])
+		if _, read := live[es.ID]; !read {
+			live[es.ID] = h.kamajiValuesByID(ctx, es)
+		}
+		cluster := live[es.ID][growing[i].ExternalID]
+		most := kamajiClusterDemand(cluster)
+		if live[es.ID] == nil && !slices.ContainsFunc(groups, autoscales) ||
+			live[es.ID] != nil && !kamaji.Autoscales(cluster.Values) && pveMissing(most, kamajiWorkerValuesDemand(cluster.Values)) == (pveQuotaDemand{}) {
+			continue
+		}
+		if d.ProxmoxServiceID == "" {
+			proj, err := h.svc.GetProjectByID(ctx, projectID)
+			if err != nil {
+				return out, err
+			}
+			compute, err := h.kamajiCompute(ctx, proj, d)
+			if err != nil {
+				return out, err
+			}
+			d.ProxmoxServiceID = compute.ID
+		}
+		if d.ProxmoxServiceID != svcID {
+			continue
+		}
+		if live[es.ID] == nil {
+			if most, err = kamajiWorkerDemand(groups, nil, d.RootVolumeGiB, func(id string) (*pveflavor.Flavor, error) { return h.pveFlavors.Get(ctx, id) }); err != nil {
+				return out, err
+			}
+		}
+		workers := kamajiWorkerRows(rows, svcID, growing[i].ExternalID, func(string) bool { return false })
+		out = pveUsageWithGap(out, pveMissing(most, pveUsageOf(workers, svcID)))
+	}
+	return out, nil
+}
+
+// kamajiMayGrow are the clusters of rows whose room to grow a quota check looks at: those on a Kubernetes provider where a
+// group was ever set to autoscale, or whose own row says so.
+func (h *Handler) kamajiMayGrow(ctx context.Context, rows []cloud.CloudResource) ([]cloud.CloudResource, error) {
+	rows = slices.DeleteFunc(slices.Clone(rows), func(r cloud.CloudResource) bool { return r.Type != cloud.TypeKubernetesCluster })
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	scaled, err := h.kamajiEverScaled(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(rows, func(r cloud.CloudResource) bool {
+		return !scaled[r.ServiceID] && !slices.ContainsFunc(nodeGroupsWanted(&r), autoscales)
+	}), nil
+}
+
+// kamajiQuotaReads reports whether a quota check of a server of the project on es reads a management cluster (kamajiReserve).
+func (h *Handler) kamajiQuotaReads(ctx context.Context, proj *Project, es *externalservice.ExternalService) (bool, error) {
+	if !kamajiWorkersLimited(pveQuotaLimits(proj, es)) {
+		return false, nil
+	}
+	rows, err := h.cloud.FindByProjectAndType(ctx, proj.ID, cloud.TypeKubernetesCluster)
+	if err != nil {
+		return false, err
+	}
+	growing, err := h.kamajiMayGrow(ctx, rows)
+	return len(growing) > 0, err
+}
+
+// kamajiValuesByID is a Kubernetes provider's clusters by id with their live values and sizes, nil when they cannot be
+// read. A cluster that is being deleted is not in it.
+func (h *Handler) kamajiValuesByID(ctx context.Context, es *externalservice.ExternalService) map[string]kamaji.ClusterValues {
+	if h.kamajiFor == nil {
+		return nil
+	}
+	clusters, err := h.kamajiLiveClusters(ctx, es)
+	if err != nil {
+		slog.Warn("kamaji: clusters not read, the room they may grow into is taken from their rows", "service", es.ID, "err", err)
+		return nil
+	}
+	out := map[string]kamaji.ClusterValues{}
+	for _, c := range clusters {
+		out[c.ID] = c
 	}
 	return out
 }
 
+// kamajiValueGroups are the node groups of live chart values at the size the values carry, which is what the machines are
+// made from. The catalog may say another size for the same flavor by now.
+func kamajiValueGroups(values map[string]any) []kamaji.NodeGroup {
+	out := nodeGroupsOf(kamaji.NodeGroupsFromValues(values), false)
+	for i, g := range kamaji.GroupPlacements(values) {
+		out[i].Cores, out[i].MemoryMiB, out[i].RootVolumeGiB = g.Cores, g.MemoryMiB, g.DiskGiB
+	}
+	return out
+}
+
+// kamajiWorkerValuesDemand is what a cluster's live chart values ask Proxmox for: its node groups at the size the
+// values carry (what the chart renders machines from), one that autoscales at the most it may have.
+func kamajiWorkerValuesDemand(values map[string]any) pveQuotaDemand {
+	var out pveQuotaDemand
+	for _, g := range kamaji.GroupPlacements(values) {
+		n := g.Most()
+		out.Servers += n
+		out.VCPUs += n * g.Cores
+		out.RAMMb += n * g.MemoryMiB
+		out.DiskGb += n * g.DiskGiB
+	}
+	return out
+}
+
+// kamajiDeployedMost is how many machines the MachineDeployments of a cluster's group allow now, 0 for a cluster that
+// never had an autoscaler. The nodes the group's image names and the ones it leaves are not added up: while a group moves,
+// its new machines stand for the old ones.
+func kamajiDeployedMost(c kamaji.ClusterValues, g kamaji.GroupPlacement) int {
+	named, left := 0, 0
+	for node, n := range c.Live[g.Name] {
+		if slices.Contains(g.Nodes(), node) {
+			named += n
+		} else {
+			left += n
+		}
+	}
+	return max(named, left)
+}
+
+// kamajiClusterDemand is the most a cluster may have: per group and key what its values ask for (kamajiWorkerValuesDemand),
+// or what its MachineDeployments still allow where that is more (ReadLive). The autoscaler goes by those until ArgoCD has
+// applied the values.
+func kamajiClusterDemand(c kamaji.ClusterValues) pveQuotaDemand {
+	var out pveQuotaDemand
+	for _, g := range c.Groups() {
+		asked, live, size := g.Most(), kamajiDeployedMost(c, g), kamajiLiveSize(c, g)
+		out.Servers += max(asked, live)
+		out.VCPUs += max(asked*g.Cores, live*size.Cores)
+		out.RAMMb += max(asked*g.MemoryMiB, live*size.MemoryMiB)
+		out.DiskGb += max(asked*g.DiskGiB, live*size.DiskGiB)
+	}
+	return out
+}
+
+// kamajiLiveSize is the size of the machines a group's MachineDeployments make now, the one of the values where they do
+// not say.
+func kamajiLiveSize(c kamaji.ClusterValues, g kamaji.GroupPlacement) kamaji.MachineSize {
+	s := c.LiveSize[g.Name]
+	return kamaji.MachineSize{Cores: cmp.Or(s.Cores, g.Cores), MemoryMiB: cmp.Or(s.MemoryMiB, g.MemoryMiB), DiskGiB: cmp.Or(s.DiskGiB, g.DiskGiB)}
+}
+
+// kamajiUnapplied is, per key, what the MachineDeployments of a cluster still allow beyond next, the groups an edit asks
+// for: what this edit or an earlier one takes back, in number or in size, until ArgoCD has applied it. An edit asks for it
+// with its groups, or it would hand the same room to another one. Machines that run are no exception: the edit takes the
+// cluster's worker rows off the sum, and a machine without a row is counted nowhere else. A group this edit removes gives
+// its own room back, since its objects are deleted right after. left are the groups that left the values before: their
+// workers stay in the usage, so theirs is what they may have beyond those (workers).
+func kamajiUnapplied(c kamaji.ClusterValues, next []kamaji.NodeGroup, workers func(group, node string) pveQuotaDemand) (out pveQuotaDemand, left []string) {
+	times := func(n int, s kamaji.MachineSize) pveQuotaDemand {
+		return pveQuotaDemand{Servers: n, VCPUs: n * s.Cores, RAMMb: n * s.MemoryMiB, DiskGb: n * s.DiskGiB}
+	}
+	inValues := len(kamaji.GroupPlacements(c.Values)) // Groups has them first
+	for i, g := range c.Groups() {
+		counted, stays := times(g.Most(), kamaji.MachineSize{Cores: g.Cores, MemoryMiB: g.MemoryMiB, DiskGiB: g.DiskGiB}), i < inValues
+		for _, n := range next {
+			if n.Name == g.Name {
+				counted, stays = times(n.Most(), kamaji.MachineSize{Cores: n.Cores, MemoryMiB: n.MemoryMiB, DiskGiB: n.RootVolumeGiB}), true
+			}
+		}
+		if !stays {
+			left = append(left, g.Name)
+			for node := range c.Live[g.Name] {
+				counted = pveUsageWithGap(counted, workers(g.Name, node))
+			}
+		}
+		out = pveUsageWithGap(out, pveMissing(times(kamajiDeployedMost(c, g), kamajiLiveSize(c, g)), counted))
+	}
+	return out, left
+}
+
 // kamajiWorkerRows are the rows the usage counts for a cluster's workers: the SERVER rows named after the cluster's id
 // (<cluster id>-<group>-<node>-<hash>) that the portal did not create, and each one's root disk, which is a VOLUME row
-// of its own tied to the server by vmid. A SERVER row adds no disk to the usage; a worker's other disks are not what a
+// of its own tied to the server by vmid. A SERVER row adds its disk to the usage only while no disk of the server has a
+// row (pveUsageOf); a worker's other disks are not what a
 // node group asks for. The row keeps no tag of the VM, so the cluster's own tag cannot be asked here: Cluster API
 // clones a worker off the node template, which carries no creation stamp, while every server the portal creates does.
 // A server for which staying is true is left out.
@@ -379,33 +681,90 @@ func kamajiStaying(mds []kamaji.MachineDeployment, named map[string]bool) func(n
 }
 
 // KamajiCheckNodeGroups vets a node group edit: flavors and sizes against what the cluster's row says it runs, the
-// quota against its worker rows and its MachineDeployments too (kamajiEnforceQuota).
-func (h *Handler) KamajiCheckNodeGroups(ctx context.Context, proj *Project, compute *externalservice.ExternalService, d kamaji.ClusterDefaults, ks *kamaji.Service, cr *cloud.CloudResource, groups []kamaji.NodeGroup) error {
-	prev := nodeGroupsFromCache(cr)
-	if err := h.kamajiHydrateGroups(ctx, compute, d, cr.ExternalID, groups, prev); err != nil {
-		return err
+// quota against its worker rows and its MachineDeployments too (kamajiEnforceQuota). What the edit adds is held until
+// release, never nil, is called: once the values are written, or the edit is refused.
+func (h *Handler) KamajiCheckNodeGroups(ctx context.Context, proj *Project, compute *externalservice.ExternalService, d kamaji.ClusterDefaults, ks *kamaji.Service, cr *cloud.CloudResource, groups []kamaji.NodeGroup) (release func(), err error) {
+	if err := h.kamajiHydrateGroups(ctx, compute, d, cr.ExternalID, groups, nodeGroupsFromCache(cr)); err != nil {
+		return func() {}, err
 	}
-	return h.kamajiEnforceQuota(ctx, proj, compute, d, ks, cr.ExternalID, groups, prev, nodeGroupsWanted(cr))
+	return h.kamajiHoldQuota(ctx, proj, compute, d, ks, cr, groups)
 }
 
-// kamajiWorkerDemand is what groups add on top of prev. A flavor deleted from the catalog (nil) has no known size, so its
-// workers count as nothing: moving off one asks for the whole new size while the old workers still hold theirs.
+// kamajiHoldQuota is kamajiEnforceQuota for an edit, or for a new cluster (a cr without an id), with what it adds to the
+// cluster's live values held against the rest of the project from the check on, as a server create holds its own
+// (reservePVEServer): a server created between the check and the write of the values would take the same room. From the
+// write on the values hold it (kamajiReserve), which finds a new cluster by its row.
+func (h *Handler) kamajiHoldQuota(ctx context.Context, proj *Project, compute *externalservice.ExternalService, d kamaji.ClusterDefaults, ks *kamaji.Service, cr *cloud.CloudResource, groups []kamaji.NodeGroup) (release func(), err error) {
+	release = func() {}
+	if d.Shared != nil {
+		return release, nil
+	}
+	limits := pveQuotaLimits(proj, compute)
+	clusters, err := kamajiQuotaClusters(ctx, ks, limits)
+	if err != nil {
+		return release, err
+	}
+	check := func(ctx context.Context) error {
+		return h.kamajiEnforceQuota(ctx, proj, compute, d, ks, clusters, cr.ExternalID, groups, nodeGroupsFromCache(cr), nodeGroupsWanted(cr))
+	}
+	if !kamajiWorkersLimited(limits) {
+		return release, check(ctx)
+	}
+	flavor := func(id string) (*pveflavor.Flavor, error) { return h.pveFlavors.Get(ctx, id) }
+	asked, err := kamajiWorkerDemand(groups, nil, d.RootVolumeGiB, flavor)
+	if err != nil {
+		return release, err
+	}
+	now, err := kamajiWorkerDemand(nodeGroupsWanted(cr), nil, d.RootVolumeGiB, flavor)
+	if err != nil {
+		return release, err
+	}
+	if i := slices.IndexFunc(clusters, func(c kamaji.ClusterValues) bool { return c.ID == cr.ExternalID }); i >= 0 {
+		now = kamajiWorkerValuesDemand(clusters[i].Values)
+	}
+	more := pveMissing(asked, now)
+	if !pveQuotaAsks(limits, more) {
+		return release, check(ctx)
+	}
+	var checked error
+	_, held, herr := h.holdPVEQuota(ctx, proj, compute, more, "", 0, "", func(ctx context.Context) *httpx.HTTPError {
+		if checked = check(ctx); checked == nil {
+			return nil
+		}
+		return errQuotaUsageUnavailable()
+	})
+	switch {
+	case checked != nil:
+		return release, checked
+	case herr != nil:
+		return release, herr
+	}
+	return held, nil
+}
+
+// kamajiWorkerDemand is what groups add on top of prev, one that autoscales at its maximum. A group that carries its size
+// counts at that, any other at its flavor's. A flavor deleted from the
+// catalog (nil) has no known size, so its workers count as nothing: moving off one asks for the whole new size while the
+// old workers still hold theirs.
 func kamajiWorkerDemand(groups, prev []kamaji.NodeGroup, rootGiB int, flavor func(string) (*pveflavor.Flavor, error)) (pveQuotaDemand, error) {
 	var want pveQuotaDemand
 	add := func(gs []kamaji.NodeGroup, sign int) error {
 		for _, ng := range gs {
-			fl, err := flavor(ng.FlavorID)
-			if err != nil {
-				return err
-			}
-			if fl == nil {
-				continue
+			fl := &pveflavor.Flavor{VCPUs: ng.Cores, RAMMb: ng.MemoryMiB}
+			if ng.Cores == 0 || ng.MemoryMiB == 0 || ng.RootVolumeGiB == 0 {
+				var err error
+				if fl, err = flavor(ng.FlavorID); err != nil {
+					return err
+				}
+				if fl == nil {
+					continue
+				}
 			}
 			disk := ng.RootVolumeGiB
 			if disk == 0 {
 				disk = max(rootGiB, fl.DiskGb)
 			}
-			n := sign * ng.Count
+			n := sign * ng.Most()
 			want.Servers += n
 			want.VCPUs += n * fl.VCPUs
 			want.RAMMb += n * fl.RAMMb
@@ -435,6 +794,20 @@ func (h *Handler) kamajiNetwork(ctx context.Context, proj *Project, compute *ext
 	return strAny(n["vnet"]), strAny(n["zone"]), nil
 }
 
+// kamajiAdmitCluster fills in the node groups of a cluster about to be made and checks the project's quota for them. What
+// they ask for is held until release, never nil, is called.
+func (h *Handler) kamajiAdmitCluster(ctx context.Context, proj *Project, ks *kamaji.Service, spec *kamaji.ClusterSpec) (release func(), err error) {
+	d := ks.Config().Defaults
+	compute, err := h.kamajiCompute(ctx, proj, d)
+	if err != nil {
+		return func() {}, err
+	}
+	if err := h.kamajiHydrateGroups(ctx, compute, d, spec.ID, spec.NodeGroups, nil); err != nil {
+		return func() {}, err
+	}
+	return h.kamajiHoldQuota(ctx, proj, compute, d, ks, &cloud.CloudResource{}, spec.NodeGroups)
+}
+
 // kamajiProvisionCluster resolves the cluster's infrastructure and the secrets it runs under. What it took
 // (addresses, tokens, dataset) is released again when it fails, and by KamajiReleaseCluster after a delete.
 func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, ks *kamaji.Service, spec *kamaji.ClusterSpec) (sec kamaji.ClusterSecrets, err error) {
@@ -448,17 +821,15 @@ func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, ks 
 	if err != nil {
 		return sec, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox client not ready")
 	}
-	if err := h.kamajiHydrateGroups(ctx, compute, d, spec.ID, spec.NodeGroups, nil); err != nil {
-		return sec, err
-	}
-	if err := h.kamajiEnforceQuota(ctx, proj, compute, d, ks, "", spec.NodeGroups, nil, nil); err != nil {
-		return sec, err
-	}
 	if h.publicIPs == nil {
 		return sec, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "IP allocation service not configured")
 	}
 
-	storage, classes := kamajiStorage(compute, d, spec)
+	nas, err := h.kamajiNAS(ctx, proj, d)
+	if err != nil {
+		return sec, err
+	}
+	storage, classes := kamajiStorage(compute, d, spec, nas != nil)
 	if storage == "" {
 		return sec, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "The Proxmox provider has no storage profile for boot disks")
 	}
@@ -467,6 +838,14 @@ func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, ks 
 	if kamaji.ChartHasPlacement(ks.Config().ChartVersion) {
 		if perr := kamajiPlaceCreate(d, spec, func() (*kamajiCapacity, *httpx.HTTPError) {
 			return h.kamajiSnapshot(ctx, ks, compute, storage)
+		}, func() (bool, error) {
+			bridge := ""
+			if d.Shared != nil {
+				bridge = d.Shared.Bridge
+			} else if bridge, _, _ = h.kamajiNetwork(ctx, proj, compute, spec.NetworkID); bridge == "" {
+				return false, nil // refused below
+			}
+			return h.kamajiOneNode(ctx, compute, bridge)
 		}); perr != nil {
 			return sec, perr
 		}
@@ -474,6 +853,11 @@ func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, ks 
 	gatewayCSI, err := h.kamajiGatewayCSI(ks.Config(), compute)
 	if err != nil {
 		return sec, err
+	}
+	gatewayCSI = gatewayCSI && len(classes) > 0 // no class: the chart would run no controller for the credential
+	if !gatewayCSI && d.Shared == nil {
+		slog.Info("kamaji: cluster made without block volumes", "cluster", spec.ID, "because",
+			cmp.Or(h.blockVolumesOff(ks.Config().ChartVersion, false, compute).Message, "no storage profile can be a StorageClass of it"))
 	}
 	// The load balancer controller, in default mode, when every gate holds; otherwise the cluster is made as before
 	// (MetalLB alone). Read before anything is reserved; minted after.
@@ -581,15 +965,16 @@ func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, ks 
 	case gatewayCSI:
 		cred := csigw.Credential{ID: spec.ID, ProjectID: proj.ID, ComputeServiceID: compute.ID, Region: in.Region,
 			Pool: in.Pool, Storages: classStorages(classes)}
-		if sec.CSIGateway, err = h.csiGW.Reg.ControllerSecret(ctx, cred, h.csiGW.Endpoint); err != nil {
+		if sec.CSIGateway, err = h.csiGW.Tokens.ControllerSecret(ctx, cred); err != nil {
+			err = kamajiGatewayErr(err)
 			return sec, err
 		}
 		sec.CSIManifest = kamajiCSINamespace
 	case len(classes) > 0: // sharedWorkers: the operator's token, on the API URL CAPMOX uses
 		sec.CSIManifest = kamajiCSIManifest(apiURL, d.Shared.CSITokenID, d.Shared.CSISecret, in.Region)
 	}
-	if d.RWXGiB > 0 {
-		if err = h.kamajiRWX(ctx, proj, spec.ID, d.RWXGiB, &in); err != nil {
+	if nas != nil {
+		if err = h.kamajiRWX(ctx, proj, nas, spec.ID, d.RWXGiB, &in); err != nil {
 			return sec, err
 		}
 		spec.Infra = in
@@ -597,17 +982,22 @@ func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, ks 
 	return sec, nil
 }
 
-// kamajiRWX gives a cluster its dataset: one ordinary share of the project, so it bills, counts against the share
-// quota and follows the project's addresses like any other. No TrueNAS provider on the project: no RWX class.
-func (h *Handler) kamajiRWX(ctx context.Context, proj *Project, clusterID string, sizeGiB int, in *kamaji.ClusterInfra) error {
+// kamajiNAS is the TrueNAS provider a new cluster of the project gets its NFS dataset and class on, nil when it gets
+// none: the Kubernetes provider gives no dataset, or the project has no such provider.
+func (h *Handler) kamajiNAS(ctx context.Context, proj *Project, d kamaji.ClusterDefaults) (*externalservice.ExternalService, error) {
+	if d.RWXGiB <= 0 {
+		return nil, nil
+	}
 	services, err := h.trueNASServices(ctx, proj)
-	if err != nil {
-		return err
+	if err != nil || len(services) == 0 {
+		return nil, err
 	}
-	if len(services) == 0 {
-		return nil
-	}
-	es := services[0]
+	return services[0], nil
+}
+
+// kamajiRWX gives a cluster its dataset on es: one ordinary share of the project, so it bills, counts against the
+// share quota and follows the project's addresses like any other.
+func (h *Handler) kamajiRWX(ctx context.Context, proj *Project, es *externalservice.ExternalService, clusterID string, sizeGiB int, in *kamaji.ClusterInfra) error {
 	if err := h.shareQuotaCheck(ctx, proj, es, "", sizeGiB); err != nil {
 		return err
 	}
@@ -831,29 +1221,34 @@ func kamajiTenantClasses(gateway bool, d kamaji.ClusterDefaults, classes []kamaj
 	return nil
 }
 
-// kamajiStorage picks the boot store and the StorageClasses: every profile that can hold a boot disk,
-// the default one first, which the chart makes the default class.
-func kamajiStorage(compute *externalservice.ExternalService, d kamaji.ClusterDefaults, spec *kamaji.ClusterSpec) (string, []kamaji.StorageClass) {
+// kamajiStorage picks the boot store, the first profile's that can hold a boot disk (the default one's when it can),
+// and the StorageClasses. rwx: the cluster gets the NFS class too.
+func kamajiStorage(compute *externalservice.ExternalService, d kamaji.ClusterDefaults, spec *kamaji.ClusterSpec, rwx bool) (string, []kamaji.StorageClass) {
 	node := kamajiFirstNode(d, spec)
-	profiles := compute.PVEStorageProfiles()
-	def := compute.PVEDefaultStorageProfile()
+	for _, p := range compute.PVEBlockProfiles() {
+		if st := p.StorageFor(node); st != "" {
+			return st, kamajiClasses(compute, node, rwx)
+		}
+	}
+	return "", nil
+}
+
+// kamajiClasses are the StorageClasses of a cluster whose first node is node: one per profile that can hold a boot
+// disk and has a store there, the default profile first, which the chart makes the default class.
+func kamajiClasses(compute *externalservice.ExternalService, node string, rwx bool) []kamaji.StorageClass {
 	var classes []kamaji.StorageClass
-	for slug, p := range profiles {
-		st := p.StorageFor(node)
-		if st == "" || !p.BootDisk() {
-			continue
-		}
-		c := kamaji.StorageClass{Name: slug, Storage: st}
-		if slug == def {
-			classes = append([]kamaji.StorageClass{c}, classes...)
-		} else {
-			classes = append(classes, c)
+	for _, p := range compute.PVEBlockProfiles() {
+		if st := p.StorageFor(node); st != "" && kamajiClassName(p.Slug, rwx) {
+			classes = append(classes, kamaji.StorageClass{Name: p.Slug, Storage: st})
 		}
 	}
-	if len(classes) == 0 {
-		return "", nil
-	}
-	return classes[0].Storage, classes
+	return classes
+}
+
+// kamajiClassName reports whether a profile's slug can be the name of a cluster's StorageClass. Not one Kubernetes does
+// not take, nor with rwx the NFS class's: either stops the add-on.
+func kamajiClassName(slug string, rwx bool) bool {
+	return kamaji.ValidClassName(slug) && !(rwx && slug == kamaji.RWXClassName)
 }
 
 // kamajiFirstNode is the first PVE node pinned by the version's image.
@@ -881,6 +1276,15 @@ const kamajiMintRefused = "Could not mint the cluster's Proxmox tokens: the oper
 func kamajiMintErr(err error) *httpx.HTTPError {
 	if pve.IsForbidden(err) {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, kamajiMintRefused).WithCause(fmt.Errorf("mint cluster tokens: %w", err))
+	}
+	return upstreamErr(computeBackend, err)
+}
+
+// kamajiGatewayErr answers a failed grant or mint of the CSI gateway (csigw.Tokens). What Proxmox refuses, a dead
+// gateway token included, is the operator's to fix, as in kamajiMintErr.
+func kamajiGatewayErr(err error) *httpx.HTTPError {
+	if csigw.Refused(err) || errors.Is(err, csigw.ErrNoGatewayToken) {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, kamajiMintRefused).WithCause(fmt.Errorf("csi gateway token: %w", err))
 	}
 	return upstreamErr(computeBackend, err)
 }
@@ -919,17 +1323,24 @@ metadata:
 // the gateway's PVE token. Every storage profile is then offered. A pinned chart older than
 // kamaji.GatewayChartVersion is refused: it has no services-side controller, so the cluster's PVCs would never bind.
 func (h *Handler) kamajiGatewayCSI(cfg kamaji.Config, compute *externalservice.ExternalService) (bool, error) {
-	if h.csiGW == nil || h.csiGW.Endpoint.URL == "" || cfg.Defaults.Shared != nil {
-		return false, nil
-	}
-	if _, ok := compute.PVECSIGatewayConfig(); !ok {
-		return false, nil
-	}
-	if !kamaji.ChartHasGatewayCSI(cfg.ChartVersion) {
+	switch off := h.blockVolumesOff(cfg.ChartVersion, cfg.Defaults.Shared != nil, compute); off.Code {
+	case csigw.CodeOK:
+		return true, nil
+	case csigw.CodeChartTooOld:
 		return false, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, fmt.Sprintf(
 			"The Kubernetes provider pins cluster chart %s; the CSI gateway needs %s or later", cfg.ChartVersion, kamaji.GatewayChartVersion))
 	}
-	return true, nil
+	return false, nil
+}
+
+// blockVolumesOff is csigw.Endpoint.Off on this portal's gateway: what in the settings keeps a cluster from block
+// volumes, with no call to Proxmox.
+func (h *Handler) blockVolumesOff(chart string, shared bool, compute *externalservice.ExternalService) csigw.State {
+	var ep csigw.Endpoint
+	if h.csiGW != nil {
+		ep = h.csiGW.Endpoint
+	}
+	return ep.Off(chart, shared, compute)
 }
 
 // CSIGateway is what a cluster's block volumes need from the portal: the gateway's registry, and where the controllers
@@ -940,6 +1351,10 @@ type CSIGateway struct {
 	Endpoint csigw.Endpoint
 	// GW builds the gateway's PVE client of a compute provider (csigw.ProviderClients), for the release.
 	GW func(ctx context.Context, serviceID string) (*pve.Client, error)
+	// Tokens grants the gateway's Proxmox token a cluster's pool and stores and mints the cluster's credential.
+	Tokens *csigw.Tokens
+	// CallWait is how long a migration waits for the new controller's first call (0: a minute).
+	CallWait time.Duration
 }
 
 // SetCSIGateway turns on gateway CSI for new clusters (nil = no block volumes, except on sharedWorkers).

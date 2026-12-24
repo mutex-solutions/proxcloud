@@ -40,7 +40,7 @@ Your users create VMs, networks, Kubernetes clusters and databases themselves. Y
 | Compute | VMs from Debian and Ubuntu templates (CachyOS builds too, without runtime acceptance yet), flavors, project quotas, GPU flavors through Proxmox PCI resource mappings, server backups |
 | Networking | Private networks per project, security groups, public IPs, load balancers (a high-availability pair of HAProxy appliances by default, or one VM with `ha: false`; TCP, HTTP, TLS and HTTPS listeners, and UDP on a pair only), DNS zones through PowerDNS |
 | Storage | Volumes on local ZFS, TrueNAS or Ceph; S3 buckets on RustFS or Ceph RGW; NFS and SMB file shares on TrueNAS |
-| [Managed Kubernetes](docs/managed-k8s.md) | Control planes on Kamaji, workers as Proxmox VMs through Cluster API, Cilium and MetalLB, block volumes through a CSI gateway that keeps Proxmox credentials out of the tenant cluster. No autoscaling or GPU node groups yet |
+| [Managed Kubernetes](docs/managed-k8s.md) | Control planes on Kamaji, workers as Proxmox VMs through Cluster API, Cilium and MetalLB, block volumes through a CSI gateway that keeps Proxmox credentials out of the tenant cluster (its listener is set up with managed services). Node groups can autoscale between a minimum and a maximum (one group ran on a test site). No GPU node groups yet |
 | [Managed databases](docs/managed-dbaas.md) | PostgreSQL 17 and 18 through CloudNativePG on the managed-services platform. MySQL, MariaDB, OpenSearch, Kafka and Valkey (beta) need a [database cluster](deploy/dbaas-cluster/README.md) where you install their operators yourself; FerretDB runs there over a CloudNativePG backend, with no operator of its own |
 | [Sandboxes](docs/managed-sandbox.md) | Short-lived containers for untrusted code under gVisor, with an [E2B-compatible API](docs/e2b-compat.md) and custom templates. Off by default |
 | [Functions](docs/managed-functions.md) | Your container image behind a stable internal HTTPS URL, run under gVisor. Off by default; read the limits [below](#before-you-go-live) |
@@ -124,9 +124,9 @@ scheduler. It's off by default; turning it on starts scheduled resource sync and
 - **Sandboxes and functions.** Sandboxes are off by default. **Do not use `shared` sandbox placement
   for untrusted tenants.** It puts sandbox workers in the same cluster as managed Kubernetes control
   planes and databases. See [placement options and verification limits](docs/managed-services.md#sandboxes-on-the-platform).
-  On stable v0.15, functions require `shared`, so keep them off for untrusted tenants. Function endpoints
+  On stable v0.17, functions require `shared`, so keep them off for untrusted tenants. Function endpoints
   lack caller authentication and rate limiting: **do not expose the proxy to the internet**.
-  See the [v0.15 release limits](docs/releases/v0.15.3.md#known-issues).
+  See the [v0.17 release limits](docs/releases/v0.17.0.md#known-issues).
 - **Billing.** Follow the [billing accuracy checklist](docs/billing-accuracy.md#check-before-charging-customers)
   to compare metered usage and an invoice against your cluster before charging customers.
 
@@ -150,6 +150,7 @@ sign-in. The managed services run on Kubernetes clusters that the platform build
 | [Onboarding](docs/onboarding.md) | One Proxmox node to the first customer workloads, chapter by chapter |
 | [Onboarding with an agent](docs/onboarding-with-an-agent.md) | The same path driven by an agent through the API and MCP tools |
 | [Configuration](docs/configuration.md) | The main configuration reference: `application.yml` keys and the environment variables that override them |
+| [Update check](docs/update-check.md) | The daily question for a newer version, which lets the project count installations: every field, and how to turn it off |
 | [Development](docs/development.md) | Building, running the stack locally and the edit/run loop |
 | [All docs](docs/README.md) | The full index |
 
@@ -157,14 +158,14 @@ sign-in. The managed services run on Kubernetes clusters that the platform build
 
 The [C4 diagrams](docs/architecture/c4/README.md) mark the components that are planned but not built yet.
 Every release since v0.8.0 has notes in [docs/releases](docs/releases) with what changed, what ran on a lab and the known issues,
-and the [CHANGELOG](CHANGELOG.md) collects each release. Merged work waits for the next release as fragments in
-[docs/changelog.d](docs/changelog.d).
+and the [CHANGELOG](CHANGELOG.md) collects each release. Merged work waits for the next release as
+[change log fragments](docs/ci-release.md#change-log-fragments) in `docs/changelog.d`.
 
 ## Community
 
 - **Contribute.** Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Issues and pull requests are welcome.
 - **Report a bug or ask for a feature.** [Open an issue](https://github.com/mutex-solutions/proxcloud/issues/new/choose).
-- **Report a vulnerability.** Follow [SECURITY.md](SECURITY.md): open only a minimal public issue asking for a private contact, with no details of the vulnerability.
+- **Report a vulnerability.** Follow [SECURITY.md](SECURITY.md): report it privately on the repository's [Security tab](https://github.com/mutex-solutions/proxcloud/security/advisories/new), never in a public issue.
 
 ProxCloud builds on [Proxmox VE](https://www.proxmox.com/en/products/proxmox-virtual-environment/overview),
 [Kamaji (CLASTIX)](https://github.com/clastix/kamaji), [Cluster API](https://cluster-api.sigs.k8s.io/),

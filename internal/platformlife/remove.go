@@ -112,9 +112,6 @@ func (x *acq) removeCluster(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := x.disableProviders(ctx); err != nil {
-		return err
-	}
 	// The workload answers: its volumes are read again, against the BOM that named its namespaces (the installed
 	// one, else this release's). Otherwise the recorded ones stand. A recorded store component's volume stays: the
 	// BOM of a build without the store feature names no store namespace, and the operator's deleteData approval
@@ -127,6 +124,10 @@ func (x *acq) removeCluster(ctx context.Context) error {
 					vols = append(vols, v)
 				}
 			}
+			// A store's volume no run recorded: found now, before anything is deleted, and refused like a recorded one.
+			if !x.run.DeleteData && slices.ContainsFunc(vols, func(v Volume) bool { return isStoreComponent(v.Component) }) {
+				return permanent(CodeObjectStorePreserved, "%s", errStoreRemove.Error())
+			}
 			if !slices.Equal(vols, x.in.Status.Volumes) {
 				if err := x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Volumes = vols }); err != nil {
 					return err
@@ -134,10 +135,18 @@ func (x *acq) removeCluster(ctx context.Context) error {
 			}
 		}
 	}
+	if err := x.disableProviders(ctx); err != nil {
+		return err
+	}
 	// Only while the platform cluster answers: a cluster that does not cannot delete the sandbox cluster's machines,
 	// and those are then deleted by their tag once the platform cluster is gone (clusterRemoved).
 	if wl != nil {
 		if err := x.removeSandboxCluster(ctx, seed); err != nil {
+			return err
+		}
+	}
+	if live { // a run that ended without its last word can have left one, and the machine would never go
+		if err := x.dropImageHooks(ctx, seed); err != nil {
 			return err
 		}
 	}
@@ -202,6 +211,9 @@ func (x *acq) clusterRemoved(ctx context.Context) error {
 	if err := x.deleteVolumes(ctx); err != nil {
 		return err
 	}
+	if err := x.reserveMemory(ctx, map[string]int{}); err != nil { // no machine is added any more
+		return err
+	}
 	// The sandbox machines Cluster API did not delete (a separate cluster whose platform cluster no longer answered),
 	// then the ACL row or token and the pool. With the portal token: the pool is the one it holds its role on.
 	if x.in.Status.Sandbox != nil {
@@ -212,7 +224,9 @@ func (x *acq) clusterRemoved(ctx context.Context) error {
 			return err
 		}
 	}
-	return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Clusters, in.Status.Volumes = nil, nil })
+	return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) {
+		in.Status.Clusters, in.Status.Volumes, in.Status.Etcd = nil, nil, nil
+	})
 }
 
 // tenantsGone refuses the remove while tenant Applications exist on the workload, and answers the workload's client
@@ -224,6 +238,9 @@ func (x *acq) tenantsGone(ctx context.Context, seed *kamajik8s.Client, empty boo
 		return nil, err
 	}
 	apps, err := wl.ListApplications(ctx, argoNamespace, tenantSelector)
+	if err == nil {
+		_, _ = x.pausedControlPlanes(ctx, wl) // a tenant cluster in deletion that a stopped upgrade left paused goes now
+	}
 	switch {
 	case kamajik8s.NotFound(err): // no ArgoCD on the workload yet: no provider ever created anything
 		return wl, nil

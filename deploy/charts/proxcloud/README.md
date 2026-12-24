@@ -16,7 +16,7 @@ Three ways to install it:
 Docker Compose (`docker compose up` at the repo root) is the fourth option, for a
 single development machine.
 
-**Release status (2026-12-17):** the chart/BOM selects `v0.15.3`, the current stable
+**Release status (2026-12-24):** the chart/BOM selects `v0.17.0`, the current stable
 release (after the first stable `v0.4.0`; it has breaking API changes, see the
 changelog). Its tag publishes this chart version
 and the images; verify the actual public chart and image artifacts before
@@ -33,7 +33,7 @@ fresh cluster (kind, k3d, minikube or a real one) with no operators. Needs
 `helm` 3.8+, `kubectl` and a default StorageClass.
 
 **Images first.** The chart pulls `ghcr.io/mutex-solutions/proxcloud-{api,web,admin}`
-at the chart's `appVersion` (`v0.15.3`). **Verify the release's images are
+at the chart's `appVersion` (`v0.17.0`). **Verify the release's images are
 published and pullable before using these pull defaults.** Otherwise use images
 built from the checkout containing the PostgreSQL job engine, or explicitly pin a
 known compatible new image/tag/digest. Do not point the new chart at a v0.3.x API:
@@ -42,7 +42,7 @@ verified pullable, build the three images from the core-containing checkout and
 load them into the cluster:
 
 ```sh
-docker build -t proxcloud-api:local -f deploy/Dockerfile .
+docker build -t proxcloud-api:local -f deploy/Dockerfile --build-arg REVISION="$(git rev-parse HEAD)" .
 docker build -t proxcloud-web:local --build-arg APP=client web
 docker build -t proxcloud-admin:local --build-arg APP=admin web
 kind load docker-image proxcloud-api:local proxcloud-web:local proxcloud-admin:local
@@ -187,6 +187,7 @@ complete production set: `installer/playbooks/templates/app-proxcloud.yml.j2`.
 | `api.selfUrls.{base,api,ui,admin}` | `""` | Public URLs (`PROXCLOUD_SELF_*`): mail links, redirects, MCP metadata; ui and admin also form the CORS list. |
 | `api.corsAllowedOrigins` | `[]` | Extra CORS origins. |
 | `api.defaultRegion` | `""` (`default`) | Region assumed when a provider names none. |
+| `api.updateCheck` | `"on"` | The daily [update check](../../../docs/update-check.md): `on`, `off`, or `log` (the request goes to the API's log, nothing is sent). `DO_NOT_TRACK=1` and `HTTPS_PROXY` go through `api.extraEnv`. |
 | `api.jobs.schedulerEnabled` | `false` | Admit new scheduled billing/sync work. Opt in deliberately after fresh-install verification or the migration/cutover checklist; false does not stop existing durable workers. |
 | `api.jobs.debugTriggers` | `false` | On-demand `POST :8081/debug/*` triggers, with no authentication: any pod that can reach the API pod can run them. Development and lab only. `schedulerEnabled` does not expose them; in production run a job on demand with the authenticated `/api/v1/admin/job/*` endpoints ([jobs-scheduling.md](../../../docs/jobs-scheduling.md#manual-triggers)). |
 | `api.jobs.workerConcurrency` | `2` | Bounded workers per API pod, `1..16`; always run even with scheduler/debug off. |
@@ -196,7 +197,7 @@ complete production set: `installer/playbooks/templates/app-proxcloud.yml.j2`.
 | `jobsMigration.*` | unset | Existing upgrades require retain/cutover + stopped old producers/consumers, drain/reconciliation and snapshot evidence ([runbook](../../../docs/postgres-jobs-migration.md)). |
 | `api.billing.{provider,url,token,timeout,callbackToken}` | `native` | `external` hands rating to a separate billing service ([`docs/configuration.md`](../../../docs/configuration.md)). |
 | `api.mail.{from,businessName}`, `api.mail.smtp.{host,port,username,existingSecret,passwordKey}` | off | Bootstrap SMTP gateway; operators can also set mail in the console. |
-| `api.csiGateway.{enabled,url,allowedCIDRs,service.*}` | off | Listener for tenant clusters' proxmox-csi controllers ([`docs/managed-k8s.md`](../../../docs/managed-k8s.md)); needs cert-manager. |
+| `api.csiGateway.{enabled,url,allowedCIDRs,service.*}` | off | Listener for tenant clusters' proxmox-csi controllers ([`docs/managed-k8s.md`](../../../docs/managed-k8s.md)); needs cert-manager. Off: no Kubernetes cluster gets block volumes. To turn it on, set `enabled`, `service.loadBalancerIP` (a free address of your load balancer that the platform's nodes reach) and `allowedCIDRs`; an empty `url` is made from that address and `port`. `allowedCIDRs` are the platform's nodes (the Check's row `block-volumes` names them); empty refuses everyone. The Proxmox token it uses is made by the portal: by the install of managed services, or with **Turn on block volumes** on the Proxmox provider's page. |
 | `api.replicas` | `1` | API replicas (jobs are fleet-locked, so more than one is safe). |
 | `api.image.{repository,tag}`, `ui.image.*`, `admin.image.*` | `ghcr.io/mutex-solutions/proxcloud-{api,web,admin}`, appVersion | Images. |
 | `api.ingress`, `ui.ingress`, `admin.ingress` | off | Per-component Ingress (`enabled`, `className`, `host`, `path`, `annotations`, `tls`). |
@@ -281,9 +282,9 @@ agents sign in with (PKCE always, redirects only to `http://127.0.0.1` and
 `http://localhost`, no password grant).
 It never deletes clients it does not manage. With `auth.sso.enabled` it also
 writes the customer realm's sign-in rules from `files/keycloak-sso.json` (the
-flows `proxcloud first login` and `proxcloud post login`, a fixed address,
-optional names) and never deletes an identity provider or an authentication
-flow. `realmImport.json` is the
+flows `proxcloud first login`, `proxcloud post login` and `proxcloud reset
+password`, a fixed address, optional names) and never deletes an identity
+provider or an authentication flow. `realmImport.json` is the
 alternative: your own realm export in a ConfigMap.
 
 With `keycloakx.enabled`, the chart mounts the `proxcloud` login theme

@@ -1,8 +1,8 @@
 # deploy/charts — every Helm chart this repo ships
 
 Six charts live here, each published from its own tag. The sixth,
-[proxcloud-services-gateway](proxcloud-services-gateway/README.md), is an opt-in S3 gateway: off by default and not
-in the platform BOM yet.
+[proxcloud-services-gateway](proxcloud-services-gateway/README.md), is an opt-in S3 gateway: off by default,
+and pinned by the platform BOM for the managed platform's object storage.
 
 Published charts:
 
@@ -90,8 +90,8 @@ Published charts:
   its tag; the platform BOM pins it for new tenant clusters (`tenantCharts.kubernetes`), while the platform
   cluster (`pc-platform`) stays on 0.1.16.
 
-- **`proxcloud-services-gateway`**: the opt-in S3 gateway of the managed platform, 0.1.0, off by default and not
-  in the platform BOM yet. See [its README](proxcloud-services-gateway/README.md).
+- **`proxcloud-services-gateway`**: the opt-in S3 gateway of the managed platform, off by default; the
+  platform BOM pins it for `spec.objectStore`. See [its README](proxcloud-services-gateway/README.md).
 - **`proxcloud-sandbox`**: the sandbox runtime of the managed platform, 0.1.0. `mode: shared` runs it on a
   node group `sandbox` of the platform cluster, `mode: separate` on the platform-owned sandbox cluster, where cluster
   chart 0.1.18's `addons.sandbox` installs it. It carries `deploy/sandbox-cluster`'s node-setup, telemetry, guardrail,
@@ -101,7 +101,7 @@ Published charts:
   do. `internal/cloud/sandbox/chart_test.go` pins both renders and keeps what it shares with `deploy/sandbox-cluster`
   equal; `test/policy` runs its policies through the API server's CEL. The platform BOM pinned 0.1.0 up to 0.12.0,
   0.2.1 in 0.13.0-rc.1, 0.2.2 from 0.13.0 to 0.14.2, 0.2.3 in 0.14.3, 0.2.4 in 0.15.0-rc.1 and 0.2.5 from
-  0.15.0-rc.2 to 0.15.3; the BOM of `main` pins 0.2.6.
+  0.15.0-rc.2 to 0.15.3 and 0.2.6 from 0.16.0-rc.1 to 0.16.1; those of 0.17.0-rc.1 and 0.17.0 pin 0.2.7.
 
   0.2.0 adds what serverless functions need on that cluster, behind `functions.enabled` (default `false`):
   ClusterRole `proxcloud-function-namespace` (Deployments, their scale, Secrets write-only, pod lists, logs, the
@@ -178,11 +178,18 @@ Published charts:
   0.2.6 changes the CiliumNetworkPolicy `sandbox-warming-deny-all` and nothing else: empty `ingress: []` / `egress: []`
   lists Cilium rejects ("rule must have at least one of Ingress, IngressDeny, Egress, EgressDeny", leaving the policy
   `VALID False` and the warming pods un-fenced, #857) become one empty rule per direction (`[{}]`), which selects the
-  warming pods into default-deny and admits no pod-network traffic. No image, script, mount or other object moved
-  (`TestSandboxChartMoveFrom025ChangesOnlyTheWarmingPolicy`). Published from the tag `proxcloud-sandbox-v0.2.6`
-  (`sha256:159131c6acf9e533e7ce28a246ee189efae63530d45bf34ef98e0edfe23f928a`), and pinned by the platform BOM of `main`
-  with that digest and `upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5"]`: from 0.2.5 the move
+  warming pods into default-deny and admits no pod-network traffic. No image, script, mount or other object moved.
+  Published from the tag `proxcloud-sandbox-v0.2.6`
+  (`sha256:159131c6acf9e533e7ce28a246ee189efae63530d45bf34ef98e0edfe23f928a`), and pinned by the platform BOMs of
+  0.16.0-rc.1 to 0.16.1 with that digest and `upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5"]`: from 0.2.5 the move
   updates the policy in place and restarts no pod; from 0.2.2 to 0.2.4 it also changes the images as above.
+
+  0.2.7 changes the proxy image and nothing else: the build of `main` `29fc9e89`, by digest. While the portal restarts, what
+  stands in front of it answers 404; the older proxies took that for the portal's answer and called a paused sandbox or a
+  function without an instance "not found" for ten seconds. This one answers `503` with `Retry-After` and asks again
+  ([managed-sandbox.md §4.4](../../docs/managed-sandbox.md#44-wake-and-the-tokens-a-tenant-needs)). The move from 0.2.6
+  replaces sandbox-proxy one replica at a time, with its drain (`TestSandboxChartMoveFrom025And026ReplacesOnlyTheProxy`).
+  The platform BOMs of 0.17.0-rc.1 and 0.17.0 pin it, with `upgradeFrom` as 0.2.6 has it and 0.2.6.
 
   0.1.18 of `proxmox-kamaji-cluster` reads three optional keys of a node group: `pool` (its Proxmox pool instead of
   `proxmox.pool`), `addresses` (its own ranges: an `InClusterIPPool` `<release>-<group>` with the network's prefix and
@@ -210,8 +217,135 @@ Published charts:
   controller on stayed OutOfSync. The decoded schema bytes are unchanged; a cluster without Gateway Fabric renders
   what 0.1.20 gave. Published on 2026-12-10 from the tag `proxmox-kamaji-cluster-v0.1.21` on `main` (`58ec323d`, the
   `helm` run 48527573136; digest `sha256:0ff5d7e9efc2b84b5949d84397d2f8f75d5724ba561279532e3b7c77d550ebac`), and
-  pinned by the platform BOM of `main` for new tenant clusters and a new `pc-sandbox` (`tenantCharts.kubernetes`, a
+  pinned by the platform BOMs of 0.15.0-rc.1 to 0.16.1 for new tenant clusters and a new `pc-sandbox` (`tenantCharts.kubernetes`, a
   record-only row of the upgrade plan: an existing cluster, `pc-sandbox` included, keeps the chart it was built with).
+
+  0.2.0 lets node groups grow and shrink. A group with `autoscale: true`, `machineCountMin` and `machineCountMax` gets
+  MachineDeployments without `spec.replicas` and with the autoscaler's annotations (limits per node, and what a new
+  machine looks like), and `templates/autoscaler.yaml` renders the upstream cluster autoscaler next to the cluster's
+  Cluster API objects: a Deployment, a ServiceAccount, a Role without `delete`, and on a cluster that serves
+  `cilium.io/v2` a CiliumNetworkPolicy.
+  - **The replica count is Cluster API's to keep.** Its webhook fills a missing `spec.replicas` with the live count, so
+    neither switching a group on nor a later sync changes it. It cuts a count above a lowered maximum at once: a
+    node's share in `machinePlacementMax` must never be below the machines that run there.
+  - **The image follows the cluster's Kubernetes minor** (`autoscaler.images`); a minor that is not in the map gets
+    `v<minor>.0`. A new minor goes into the map with its node image in `test/autoscaler`.
+  - **Once rendered it stays** (`autoscaler.enabled`), and fixed groups then carry minimum = maximum: only a start of
+    the autoscaler frees a node whose removal it did not finish. `autoscaler.paused` sets it to 0 replicas.
+  - `kamajiControlPlane.resources` gives the hosted control plane's containers requests. No autoscaler removes the
+    machine of such a pod. Setting it replaces the control plane's pods once.
+  - **It adds nothing while no node is Ready** (`scale-up-from-zero` off) and does not remove a machine whose node stopped
+    answering (`scale-down-unready-enabled` off); `values.yaml` has the reasons.
+
+  0.2.0 also makes requests that fail while a hosted control plane is updated rare. Every API server gets
+  `--shutdown-delay-duration=10s`: told to stop, it serves for 10 seconds more while the load balancer takes it out. That
+  is not zero: under load, 2 of 6,553 requests failed in an update whose old pods had the flag, and a request on a
+  connection that was already open can be answered `503` while its API server stops. A client must try again.
+  The control plane provider hands `apiServer.extraArgs` to Kamaji whole and Kamaji adds the list to its own arguments,
+  so the chart renders one list, the flag before the sign-in arguments. More than one replica also gets a soft spread
+  over the machines, counted per pod template, and a PodDisruptionBudget with `maxUnavailable: 1`.
+
+  0.2.0 also replaces a dead tunnel to the workers after about 80 seconds (some seconds more with three API servers). The API server reaches kubelets,
+  webhooks and the metrics API through a connection that the konnectivity agent on each worker opens to the konnectivity
+  server. When it dies without a reset, only the agent can replace it, and by default it checks once an hour. The chart
+  gives the agent and the server `--keepalive-time=60s`, and the agent `--sync-forever=true`: it goes on looking for API
+  servers, so new ones have a tunnel before the old ones stop. Kamaji adds `konnectivity.server.extraArgs` and
+  `konnectivity.agent.extraArgs` to its own arguments, so the chart renders nothing else but the server's port, which
+  the provider's CRD requires. From 26.12.4-edge Kamaji gives the agent the same 60s by itself. Keep the agent's
+  value well above 30s: the server closes the connection of an agent that asks more often (`too_many_pings`).
+
+  **What the chart restarts on an existing cluster that takes 0.2.0:** the pods of its hosted control plane, once. Each holds the
+  API server, the controller manager, the scheduler and the konnectivity server. Kamaji starts as many new pods as there
+  are replicas and stops the old ones when the new ones are Ready. The old ones do not have the delay yet, so requests
+  can fail for some seconds in this one update; `kubectl logs` and `exec` break until the agents have reconnected. Where
+  the arguments are already on the control plane, one replica restarts nothing. The konnectivity agents in the
+  customer cluster are replaced too, one worker at a time and about half a minute each, unless they have both arguments
+  already: a platform upgrade that replaced the cluster's API servers wrote them, and Kamaji sets the keepalive from
+  26.12.4-edge. With the same values the rest of the
+  render is byte for byte what 0.1.19 and 0.1.21 gave (`TestChartWithoutAutoscalingIsThePublishedChart`): no machine,
+  other add-on, workload or CSI controller is replaced. The platform's own cluster (kubeadm) renders the same bytes as a whole.
+
+  **The portal's platform update can restart one pod more:** the load balancer controller's. It moves a cluster to the
+  chart and, where that controller is the one of an earlier portal release, also to the portal's image
+  (`SetChartVersion`). For that moment a change to a Service of type LoadBalancer waits; served addresses keep answering.
+  `internal/cloud/kamaji/chart_autoscaler_test.go` pins the render; `test/autoscaler` runs it every night against the
+  real Cluster API core and each image of the map in kind (`.github/workflows/autoscaler.yml`).
+
+  0.2.1 gives the hosted control plane the time that kubeadm gives one (`spec.deployment.probes` and
+  `spec.apiServer.probes` of the `KamajiControlPlane`). Kamaji kills a container that is not live 30 seconds after its
+  start, and one whose answer takes longer than a second three times in a row. On a machine whose cores are busy, as when
+  an update starts a second set of API servers beside the first, the API servers then restarted in a loop, and each start
+  costs more than a running one.
+
+  | Check | Kamaji | From 0.2.1 |
+  |---|---|---|
+  | Startup | 3 failures, 1 s an answer: 30 s | after 10 s, 24 failures, 15 s an answer: 240 s |
+  | Liveness | 3 failures, 1 s an answer | after 10 s, 8 failures, 15 s an answer |
+  | Readiness | every 10 s, 3 failures, 1 s an answer | 15 s an answer; the API server is asked every second |
+
+  - **The controller manager and the scheduler have the same times**, as with kubeadm. Kamaji gives them the same short
+    ones, they are in the API server's pod, and the pod is Ready only when all of them are.
+  - **An API server that is only slow stays in the Service.** On a test site with a busy machine three answers slower than a second took the one API
+    server of a cluster out of it for 24 seconds while it served. One that refuses the connection is marked not Ready after about 3 seconds, where it was up to 30; the load
+    balancer follows after that.
+  - **One that hangs is noticed later**: not Ready after three answers of 15 seconds, and restarted after eight, about two minutes.
+  - **Older platforms take the chart too.** Every platform BOM names version v0.22.0 of the control plane provider, which passes the
+    times on. v0.21.0 dropped them unless each component had times of its own.
+  - **What it restarts:** the pods of a hosted control plane, once, when a cluster takes the chart. A cluster that comes from a
+    chart below 0.2.0 has that one restart in any case, and with it what 0.2.0 changes (above). From 0.2.0 to 0.2.1 with the
+    same values no machine and no add-on changes. The portal's platform update can also move the load balancer
+    controller's image (above). The platform's own cluster (kubeadm) renders the same bytes.
+
+  0.2.2 gives each container of a hosted control plane a CPU request, by the default of `kamajiControlPlane.resources`: 30m for the
+  API server, 10m for the controller manager, 5m each for the scheduler and the konnectivity server (a new key, `konnectivity`). Kamaji
+  requests nothing, and a pod without a request is the first to wait on a busy machine. The portal's own requests, where the machines
+  autoscale, are laid over it and are larger.
+  - **The numbers are small on purpose:** 50m in all, so that on usual machines memory runs out before a pod stays Pending
+    ([the calculation](../../docs/managed-k8s.md#cpu-of-a-hosted-control-plane)). All four containers have one: in a pod where some
+    request CPU, one that does not gets almost nothing when they compete.
+  - **The etcd beside them must request CPU too**, or it is served last. A platform run gives it 50m from the first BOM that pins this
+    chart (`etcdValues` in `internal/platformlife`), and the installer gives it to a new etcd. The installer leaves an etcd that is
+    there as it is, with one member or three: [give that one a request by hand](../../docs/install.md#a-cpu-request-for-an-etcd-that-runs)
+    before a cluster takes 0.2.2. To keep the clusters below 0.2.2 is not enough there: the next `make install` moves the installer's
+    own sandbox cluster to the chart of the checkout.
+  - **What it restarts:** the pods of a hosted control plane, once, when a cluster takes the chart. No machine and no add-on
+    changes. The platform's own cluster (kubeadm) renders the same bytes.
+
+  0.3.0 can name the nodes that answer for the addresses of a customer cluster's own MetalLB: `proxmox.metallb.nodeSelectors`, a
+  list of label selectors, goes into the cluster's `L2Advertisement` (#1206). The portal writes it when the cluster's owner
+  chose that only fixed node groups answer. Empty, the default, it renders what the version before rendered, so taking the
+  chart restarts nothing by itself. Not published yet, and no platform BOM pins it.
+
+  0.6.2 of `database-cluster` annotates the pods of a database that has one instance, or whose operator makes no
+  disruption budget (MySQL and OpenSearch, at every size), with `cluster-autoscaler.kubernetes.io/safe-to-evict:
+  "false"`: an autoscaled node group keeps their machine while it is reachable. Valkey is left out, its CRD has no field
+  for pod annotations: an autoscaler may move a Valkey of one instance. An existing database gets it with its next chart
+  update; the update restarts the pods of a MariaDB or Kafka of one instance, of every MySQL and OpenSearch and of the
+  HAProxy of every MariaDB, and not those of PostgreSQL and FerretDB, whose operator annotates running pods.
+
+  0.6.2 also has four changes for databases with several instances:
+  - **PostgreSQL and FerretDB with three instances confirm a write once a replica has it** (`postgresql.synchronous` on
+    the `Cluster`: `any`, 1, `preferred`). A failover then loses no confirmed write while both replicas follow. Each write
+    waits for a replica: for one client on a test cluster the median went from 2.0 to 4.1 ms to 4.2 to 7.8 ms. A running
+    database takes it with a reload. Two instances are unchanged. See
+    [what a failover can lose](../../docs/managed-dbaas.md#what-a-failover-can-lose).
+  - **PostgreSQL and FerretDB restart through a switchover** (`primaryUpdateMethod: switchover`): the replicas are
+    updated first, then the old primary shuts down and an updated replica takes over. Nobody can write from that shutdown
+    until the takeover, 7.5 to 14 seconds in a test; before 0.6.2 nobody could until the primary itself was back. Turning
+    backups on is the exception: that restarts the primary in place. Setting the field restarts nothing. The operator
+    then refuses a new image and new PostgreSQL parameters in one update.
+  - **`scheduling.antiAffinity`: `required` (the default, the render of 0.6.1) or `preferred`.** With `preferred` instances
+    share a machine or a node when there is no other, for a site with fewer than three; they stop together with it.
+    Changing it or `scheduling.zoneKey` on a running database replaces its instances one after the other.
+  - **MariaDB's `app` no longer writes on a read-only server.** Its global grant lists every privilege but `READ ONLY
+    ADMIN`, and on 10.6 also not `SUPER`, which contains it there. During a switchover such writes landed on the old
+    primary and were lost. The grant is the same with one instance. With several, the proxies are replaced after the
+    grant (sync wave 2), which ends the connections that still hold the old privileges. An empty ConfigMap in wave 3,
+    `<id>-haproxy-replaced`, makes ArgoCD wait for them before the sync succeeds. The portal reads that.
+
+  0.6.3 of `database-cluster` turns TCP keepalive on: a silent connection of which one side is gone ends after 90 seconds.
+  PostgreSQL and FerretDB take it with a reload. The HAProxy of a MariaDB is replaced, as by every chart update. See
+  [silent connections](../../docs/managed-dbaas.md#silent-connections).
 
 ## Publishing
 
@@ -228,7 +362,7 @@ own cadence). All six go to `oci://ghcr.io/mutex-solutions/charts`.
 | `proxcloud-sandbox` | `proxcloud-sandbox-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 | `proxcloud-services-gateway` | `proxcloud-services-gateway-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 
-The app chart/BOM selects the stable release `v0.15.3` (after the first stable
+The app chart/BOM selects the stable release `v0.17.0` (after the first stable
 `v0.4.0`); its tag publishes the app chart and images. Local
 rendering and a source pin are not proof that pull URLs exist. Use the
 source-build path until the required release images and chart are verified
@@ -236,22 +370,26 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag. The current source versions are database `0.5.3`, Kubernetes `0.1.21`, platform
-`0.1.4`, sandbox `0.2.6` and services gateway `0.3.1`. Database `0.5.3` passes the path-style flag to the Barman base restore command. Sandbox `0.2.6` gives
-the warming deny-all policy a rule Cilium accepts.
-Before adopting it on a backup-enabled site, verify the plugin and its ObjectStore CRD support
+the matching tag. The current source versions are database `0.6.3`, Kubernetes `0.3.0`, platform
+`0.1.6`, sandbox `0.2.7` and services gateway `0.3.3`. Services gateway `0.3.3` finishes the uploads and
+downloads it holds when a pod is replaced, for up to 295 seconds; `0.3.2` takes the chunked uploads of current AWS
+clients. Platform `0.1.6` lets the Database provider delete a pod and a volume claim, which the rebuild of a database
+instance needs; `0.1.5` names the machines that answer for the load balancer addresses
+(`platform.metallb.nodeSelectors`; empty renders what `0.1.4` rendered).
+Database `0.6.3` turns TCP keepalive on. Database `0.6.2` keeps the machine of a database that an eviction would stop, and restarts a PostgreSQL or
+FerretDB database of several instances through a switchover, and with three instances confirms its writes once a replica
+has them. Database `0.6.1` closes open connections 5 seconds into a planned restart of a PostgreSQL or FerretDB
+database, and starts the first backup after the restart that turning backups on makes. Database `0.6.0` runs a
+new PostgreSQL database on the Debian 13 images and keeps an existing one on its image
+([baseline](../../docs/managed-postgresql-version-baseline.md)). Sandbox `0.2.7`
+takes a newer sandbox-proxy; `0.2.6` gives the warming deny-all policy a rule Cilium accepts.
+Database `0.5.3` passes the path-style flag to the Barman base restore command. Before adopting `0.5.3` or later on a backup-enabled site, verify the plugin and its ObjectStore CRD support
 `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`, absent in `v0.7.0`).
 The split installer packages the checkout's chart and registers that version for a new provider. It skips
-existing providers. The platform BOM of `main` still pins the published versions (sandbox: see above;
-database `0.5.2`: no disruption budget for a PostgreSQL of one instance;
-Kubernetes `0.1.21` for new tenant clusters and `pc-sandbox`: the Gateway API schema carriers synced with
-server-side apply, on top of where Cilium's operator and MetalLB's controller may run of `0.1.20` and the load
-balancer controller's watch of `0.1.19`, and `0.1.19` for the platform cluster, on top of
-the node deletion timeout of `0.1.16`, the version and the delete-first rollout per node of a node group of
-`0.1.15`, and the node groups' MachineHealthCheck, the VLAN tag and the control plane count of the platform
-cluster of `0.1.14`; platform `0.1.4`: `delete` on MachineDeployments for the provider's service account (a removed
-node group), on top of `delete` on Machines and read access to MachineHealthChecks of `0.1.3`);
-they are independent of the app's `0.15.3`. A published version is never replaced: a
+existing providers. The platform BOM of 0.17.0 pins Kubernetes `0.2.1` (tenant clusters,
+`pc-sandbox` and the platform cluster), database `0.6.2`, platform `0.1.5`, services gateway `0.3.3` and sandbox `0.2.7`
+by digest;
+they are independent of the app's `0.17.0`. A published version is never replaced: a
 tag whose version is published with the same content is skipped, one whose version is
 published with other content fails its job. These are release operations, not commands
 to run during normal setup.

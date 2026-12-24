@@ -31,9 +31,9 @@ const (
 // Check is one row of the preflight. The ids are part of the API (docs/api.md): flags, scheduler (a warning, present only while the job scheduler is off), spec, network, bridge (a failure before the
 // first install, a warning after it), isolation (a warning when the rules in place differ from the provider's settings only in what names the installation's own sandbox range, which a run writes itself),
 // tenant-network and tenant-path (a warning or ok, never a failure; absent when the provider names no zone), sandbox (present while spec.sandbox asks for sandboxes), csi-vmid (a warning or ok, never a failure), credentials,
-// machines (a warning or ok, never a failure; absent while the installation has no VM), nodes (a warning or ok, never a failure; absent while the platform cluster cannot be read), certificates (a warning or ok, never a failure; absent while the seed or the platform cluster cannot be read), capacity (a failure before the first install; after it a warning, and a failure only where the settings make a control plane larger than the one a run built and it does not fit; a warning when it cannot be read; absent while the CAPI token is not stored), privileges:capi, privileges:csi, privileges:kubemint, mint-scope, pool-fence, token-scope, iso-store-visibility,
+// machines (a warning or ok, never a failure; absent while the installation has no VM), kamaji-cpu (a warning or ok, never a failure; absent until a machine of the group kamaji has run for half an hour), nodes (a warning or ok, never a failure; absent while the platform cluster cannot be read), certificates (a warning or ok, never a failure; absent while the seed or the platform cluster cannot be read), capacity (a failure before the first install; after it a warning, and a failure only where the settings make a control plane larger than the one a run built and it does not fit; a warning when it cannot be read; absent while the CAPI token is not stored), privileges:capi, privileges:csi, privileges:kubemint, mint-scope, pool-fence, token-scope, iso-store-visibility,
 // boot-iso-grant, boot-iso, placement, argocd-access (present while spec.access.argocd is set: a failure on an address or networks Validate refuses, a warning when the operator networks contain a Proxmox node's address), boot-store (a failure when the store is missing or takes no disk image, a warning
-// when it holds other VMs' disks), pve-api-rule (a warning or ok, never a failure), seed-backup (a warning or ok, never a failure; present once the installation has a seed VM), images. A run's first stage fails preflight_failed with the failed rows as its items, or
+// when it holds other VMs' disks), pve-api-rule (a warning or ok, never a failure), seed-backup (a warning or ok, never a failure; present once the installation has a seed VM), images, block-volumes (a warning or ok, never a failure; the admin handler adds it, last). A run's first stage fails preflight_failed with the failed rows as its items, or
 // isolation_not_enforced when isolation is the only one.
 type Check struct {
 	ID      string `json:"id"`
@@ -219,9 +219,13 @@ func (p Preflight) Run(ctx context.Context) []Check {
 	spec = append(spec, in.ControlPlaneCountProblems()...)
 	spec = append(spec, in.SandboxProblems()...)
 	spec = append(spec, in.DatabaseProblems()...)
+	spec = append(spec, in.AutoscaleProblems()...)
 	spec = append(spec, in.SandboxTLSProblems(p.Certificates, time.Now())...)
 	spec = append(spec, in.ObjectStoreTLSProblems(&Secrets{Certificates: p.Certificates, StoreACME: p.StoreACME}, time.Now())...)
 	row("spec", spec, "The installation is complete and consistent.")
+	if note := in.controlPlaneNote(); note != "" {
+		out = append(out, Check{ID: "control-plane-memory", Status: CheckWarn, Message: note})
+	}
 
 	mgmt, complete, err := p.Portal.C.ManagementCIDRs(ctx)
 	site := p.Site
@@ -336,6 +340,10 @@ func (p Preflight) Run(ctx context.Context) []Check {
 		case len(vms) > 0:
 			row("machines", nil, fmt.Sprintf("The platform's %d VMs run and start when their node boots.", len(vms)))
 		}
+	}
+
+	if c := kamajiCPUCheck(ctx, p.CAPI, in); c != nil {
+		out = append(out, *c)
 	}
 
 	if c := NodesCheck(ctx, p.Seed, p.Workload); c != nil {
@@ -777,9 +785,11 @@ const tenantPathGuide = `docs/managed-services.md, "The path from tenants to the
 // The row reads the layout only: the default zone as Proxmox has it (as the provider's config names it when it does
 // not exist yet), the nodes of the platform machines, and whether such a node holds the platform gateway on the
 // platform bridge (a vnet of a simple zone with that gateway on a subnet, or the node's own interface). It opens no
-// connection, so it cannot prove the path, and it does not see an address added on a node at runtime.
+// connection, so it cannot prove the path. Of what was added on a node by hand it sees one thing: a leg that Proxmox
+// reports as "error <bridge>" (pve.Service.LegStates), which the next network reload removes. A leg the node keeps
+// itself (the node leg command, or the file of the docs before v0.17) reads like none, so the row never turns ok.
 func (p Preflight) tenantPath(ctx context.Context, site Site, zones []pve.SDNZone, zonesErr error) Check {
-	const reads = " This row reads the configuration only: it opens no connection, and it does not see an address or a rule added on a node by hand. "
+	const reads = " This row reads the configuration only: it opens no connection, and of what was added on a node by hand it sees only a leg that Proxmox itself reports. "
 	// What opens a connection. In a VLAN zone the test is refused (tenantprobe.go, vlan_zone), so the row names what
 	// applies there instead of a button that answers 409.
 	limit := reads + "\"Test the tenant path\" opens one from a tenant network, once the platform is installed (POST …/tenant-path-probe)."
@@ -851,9 +861,10 @@ func (p Preflight) tenantPath(ctx context.Context, site Site, zones []pve.SDNZon
 	}
 	routed := "The platform network " + n.Prefix + " is routed by the node itself (it holds the gateway " + n.Gateway + " on " + n.Bridge + "), so tenant traffic to it never leaves the node. " + how + "."
 	var bridge string // what the platform bridge is, when the node does not route it
+	var cure string   // of a site that has the network already; only where the node leg command runs
 	if i := slices.IndexFunc(vnets, func(v pve.SDNVnet) bool { return v.Vnet == n.Bridge }); i >= 0 {
-		switch zt := zoneType(vnets[i].Zone); zt {
-		case "simple":
+		switch zt := zoneType(vnets[i].Zone); {
+		case zt == "simple":
 			subs, err := p.Portal.C.ListSDNSubnets(ctx, n.Bridge)
 			if err != nil {
 				return unknown("the subnets of the vnet "+n.Bridge, err)
@@ -862,7 +873,22 @@ func (p Preflight) tenantPath(ctx context.Context, site Site, zones []pve.SDNZon
 				return ok(routed)
 			}
 			bridge = "a vnet of the simple zone " + vnets[i].Zone + " with no subnet whose gateway is " + n.Gateway
-		case "vlan":
+		case zt == "vlan" && n.VLAN == 0: // with a tag the leg command is refused (legZone)
+			nodes, err := p.Portal.LegStates(ctx, n.Bridge, vnets[i].Zone)
+			if err != nil {
+				return unknown("the nodes", err)
+			}
+			if hand := nodes[pve.LegByHand]; len(hand) > 0 {
+				return Check{ID: "tenant-path", Status: CheckWarn, Message: "Node " + strings.Join(hand, ", ") + " has a leg on the platform bridge " + n.Bridge +
+					" that was added by hand (Proxmox reports \"error " + n.Bridge + "\"). The next network reload there removes it (a customer's new network, Apply in Proxmox, a reboot), and tenant Kubernetes clusters and managed databases then lose the platform. " +
+					"Run the node leg command on that node (Managed services, step 3): it keeps the address and makes the leg stay. " +
+					"An IPv6 address from a router advertisement on that VLAN (ip -6 addr show dev " + n.Bridge + ") and a connected address added with ip addr add read the same. " +
+					"While ProxCloud sees such a leg, network changes are paused (config.network.applyGuard). More in " + tenantPathGuide + "." + limit}
+			}
+			cure = " On each such node without one, run the node leg command (Managed services, step 3). This row cannot see whether the rule or the command is in place."
+			if dark := slices.Concat(nodes[pve.LegUnknown], nodes[pve.NodeUnread]); len(dark) > 0 {
+				cure += " Whether a leg was added by hand could not be read on node " + strings.Join(dark, ", ") + ": it does not answer, or it has not loaded the current SDN configuration."
+			}
 			bridge = "a vnet of the VLAN zone " + vnets[i].Zone + ", on which Proxmox puts no address (a gateway the node holds on a VLAN interface of its own is not read)"
 		default:
 			bridge = "a vnet of the zone " + vnets[i].Zone + ", which this row cannot tell to be routed by the node"
@@ -890,8 +916,9 @@ func (p Preflight) tenantPath(ctx context.Context, site Site, zones []pve.SDNZon
 		". A tenant's TCP connection to a platform address on the same node then leaves the node translated, comes back into it through " + n.Bridge +
 		", and the node's connection tracking drops it. Tenant Kubernetes workers then never join their cluster (they stay \"not joined\") and tenants cannot reach managed databases. " +
 		"The install and the platform's own machines are not affected.\n" +
-		"Two layouts are supported. A new one-node site: make the platform network one the node routes (a vnet of a simple zone whose subnet has the platform gateway). " +
-		"An existing site: give the node a leg on the platform bridge, by hand as root. Both, with what to check first, are in " + tenantPathGuide + "." + limit}
+		"A new one-node site: make the platform network one the node routes (mode routed, or a vnet of a simple zone whose subnet has the platform gateway). " +
+		"An existing site: a node that has a connected address on the platform bridge already, and whose route for tenant traffic leaves on it directly, needs one SNAT rule only." +
+		cure + " What to check first is in " + tenantPathGuide + "." + limit}
 }
 
 // argoAccessCheck is the row argocd-access, present while spec.access.argocd is set: a failure on what Validate

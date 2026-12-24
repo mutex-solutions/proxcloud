@@ -12,6 +12,8 @@ package pve
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -87,8 +89,24 @@ func (c *Client) DeleteReplicationJob(ctx context.Context, id string, force bool
 }
 
 func (c *Client) GetReplicationStatus(ctx context.Context, node, id string) (*ReplicationStatus, error) {
+	var status map[string]json.RawMessage
+	if err := c.get(ctx, "/nodes/"+node+"/replication/"+id+"/status", nil, &status); err != nil {
+		return nil, err
+	}
+	return knownReplicationStatus(status)
+}
+
+// knownReplicationStatus refuses a status without its last sync or fail count: "not said" is not "never synced".
+func knownReplicationStatus(status map[string]json.RawMessage) (*ReplicationStatus, error) {
+	for _, key := range []string{"last_sync", "fail_count"} {
+		var n int64
+		if raw, ok := status[key]; !ok || string(raw) == "null" || json.Unmarshal(raw, &n) != nil || n < 0 {
+			return nil, errors.New("replication status incomplete")
+		}
+	}
+	raw, _ := json.Marshal(status)
 	var st ReplicationStatus
-	if err := c.get(ctx, "/nodes/"+node+"/replication/"+id+"/status", nil, &st); err != nil {
+	if err := json.Unmarshal(raw, &st); err != nil {
 		return nil, err
 	}
 	return &st, nil
@@ -272,8 +290,11 @@ func hasPassthrough(cfg VMConfig) bool {
 	return false
 }
 
-// ReserveMem is the memory each node must keep free to take its protected VMs if their primary dies. Without it a
-// failover can find no room to start in. Feed it to PickNode.
+// ReserveMem is the memory each node must keep free: to take its protected VMs if their primary dies (without it a
+// failover can find no room to start in), and for the machines the platform's autoscaler may still add there
+// (ReservedPlatformMemory). Feed it to PickNode.
+// ponytail: the platform's part is fixed by its run, so while its groups run more than their minimum those machines
+// count twice, once here and once as used. It keeps too much free, never too little.
 func (s *Service) ReserveMem(ctx context.Context, vms []ClusterResource) (map[string]int64, error) {
 	jobs, err := s.C.ListReplicationJobs(ctx)
 	if err != nil {
@@ -289,24 +310,24 @@ func (s *Service) ReserveMem(ctx context.Context, vms []ClusterResource) (map[st
 			out[j.Target] += mem[j.Guest]
 		}
 	}
+	for node, mib := range s.ReservedPlatformMemory {
+		out[node] += mib << 20
+	}
 	return out, nil
 }
 
-// PickProtectionTarget picks the replica node: PickNode over the nodes holding the VM's storages, minus its own.
+// PickProtectionTarget picks the replica node: PickNode over the nodes holding the VM's storages, minus its own. Memory
+// held for clusters (HeldMem) is no room: once their nodes run there, the failover would find none.
 func (s *Service) PickProtectionTarget(ctx context.Context, vm *ClusterResource, storages map[string]bool, diskBytes int64, headroomPct, overcommit float64) (string, error) {
 	nodes, err := s.C.Nodes(ctx)
 	if err != nil {
 		return "", err
 	}
-	vms, err := s.C.ClusterResources(ctx, "vm")
+	vms, held, err := s.HeldMem(ctx)
 	if err != nil {
 		return "", err
 	}
 	rows, err := s.C.ClusterResources(ctx, "storage")
-	if err != nil {
-		return "", err
-	}
-	reserve, err := s.ReserveMem(ctx, vms)
 	if err != nil {
 		return "", err
 	}
@@ -332,7 +353,7 @@ func (s *Service) PickProtectionTarget(ctx context.Context, vm *ClusterResource,
 		return "", conflictf("No other node has room for this server's disks")
 	}
 	target, err := PickNode(nodes, vms, SchedReq{
-		VCPUs: int(vm.MaxCPU), RAMMb: vm.MaxMem >> 20, OvercommitCPU: overcommit, AllowedNodes: allowed, ReserveMem: reserve,
+		VCPUs: int(vm.MaxCPU), RAMMb: vm.MaxMem >> 20, OvercommitCPU: overcommit, AllowedNodes: allowed, ReserveMem: held,
 	})
 	if err != nil {
 		return "", conflictf("No other node has capacity to take this server over")
@@ -572,11 +593,34 @@ func (s *Service) waitReplicaRemoved(ctx context.Context, vmid int) {
 	}
 }
 
+// knownReplicationJobs refuses a job list that is missing, or has an entry that does not say whose job it is: it says
+// nothing about a VM, not that the VM has no job.
+func knownReplicationJobs(jobs []ReplicationJob) error {
+	if jobs == nil {
+		return errors.New("protection inventory unknown")
+	}
+	for _, j := range jobs {
+		if j.ID == "" || j.Guest <= 0 || j.Target == "" {
+			return errors.New("replication identity unknown")
+		}
+	}
+	return nil
+}
+
 // ReconcileProtection reads a protected VM's state and adds HA once the first sync has landed. nil = not protected.
 func (s *Service) ReconcileProtection(ctx context.Context, r ClusterResource) (map[string]any, error) {
+	pr, _, err := s.reconcileProtection(ctx, r)
+	return pr, err
+}
+
+// reconcileProtection also says whether the job's status could be read: the state reports it as never synced if not.
+func (s *Service) reconcileProtection(ctx context.Context, r ClusterResource) (pr map[string]any, statusRead bool, err error) {
 	jobs, err := s.C.ListReplicationJobs(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	if err := knownReplicationJobs(jobs); err != nil {
+		return nil, false, err
 	}
 	var job *ReplicationJob
 	for i := range jobs {
@@ -585,17 +629,19 @@ func (s *Service) ReconcileProtection(ctx context.Context, r ClusterResource) (m
 		}
 	}
 	if job == nil {
-		return s.reconcileSharedProtection(ctx, r)
+		pr, err := s.reconcileSharedProtection(ctx, r)
+		return pr, true, err
 	}
 	// After a failover the row's node is the one the VM moved to, and the job has already turned around.
 	st, err := s.C.GetReplicationStatus(ctx, r.Node, job.ID)
+	statusRead = err == nil
 	if err != nil {
 		// The node holding the state is down, which is the moment this page is looked at: report, do not fail.
 		st = &ReplicationStatus{Error: "Replication state is unavailable: node " + r.Node + " does not answer"}
 	}
 	ha, err := s.C.ListHAResources(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	sid := "vm:" + strconv.Itoa(r.VMID)
 	managed := false
@@ -608,20 +654,21 @@ func (s *Service) ReconcileProtection(ctx context.Context, r ClusterResource) (m
 		// About to write, on a read that may be stale by now: a disable in between would get its HA or its tag back.
 		jobs, err := s.C.ListReplicationJobs(ctx)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if !slices.ContainsFunc(jobs, func(j ReplicationJob) bool { return j.ID == job.ID && j.RemoveJob == "" }) {
-			return s.reconcileSharedProtection(ctx, r)
+			pr, err := s.reconcileSharedProtection(ctx, r)
+			return pr, true, err
 		}
 	}
-	if stamp { // before HA, or a server HA looks after would have no bill line
+	if stamp { // before HA: a server's new row takes its start from the tag
 		if err := s.stampProtectionTags(ctx, r, synced); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	if synced && !managed {
 		if err := s.C.AddHAResource(ctx, r.VMID); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		managed = true
 	}
@@ -629,11 +676,11 @@ func (s *Service) ReconcileProtection(ctx context.Context, r ClusterResource) (m
 		// After the resource: PVE refuses a rule over an unmanaged resource. Retried on the next read if it fails.
 		rules, err := s.C.ListHARules(ctx)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if !slices.ContainsFunc(rules, func(rl HARule) bool { return rl.Rule == haRuleID(r.VMID) }) {
 			if err := s.C.AddNodeAffinityRule(ctx, r.VMID, []string{r.Node, job.Target}); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		}
 	}
@@ -648,7 +695,7 @@ func (s *Service) ReconcileProtection(ctx context.Context, r ClusterResource) (m
 	return map[string]any{
 		"state": state, "target": job.Target, "schedule": job.Schedule, "rpoTargetMinutes": replicationScheduleMinutes,
 		"lastSync": st.LastSync, "failCount": st.FailCount, "error": st.Error, "ha": managed,
-	}, nil
+	}, statusRead, nil
 }
 
 // stampProtectionTags sets what a live job implies: the protected tag and, once synced, when that was first seen. Not the
@@ -710,23 +757,31 @@ func (s *Service) reconcileSharedProtection(ctx context.Context, r ClusterResour
 }
 
 // StampProtection adds a protected VM's state to its row, including the replicated size billing rates. It moves the
-// VM's protection forward too. Best effort: a failed read leaves the row without it until the next pass.
+// VM's protection forward too. Best effort: a failed read leaves data as it is. Without it the protection ends on the
+// bill, so data comes with what the row had (cloud.CopyServerAddons).
 func (s *Service) StampProtection(ctx context.Context, r ClusterResource, data map[string]any) {
-	pr, err := s.ReconcileProtection(ctx, r)
-	if err != nil || pr == nil {
+	srv, ok := data["server"].(map[string]any)
+	if !ok {
 		return
 	}
-	tags := r.Tags // lags the stamp the call above may have just written, which is why the config is asked first
-	if cfg, err := s.C.GetVMConfig(ctx, r.Node, r.VMID); err == nil {
-		pr["diskGb"] = diskGbOf(cfg)
-		tags = cfg.Str("tags")
+	pr, statusRead, err := s.reconcileProtection(ctx, r)
+	if err != nil || !statusRead {
+		return
 	}
-	if since, err := strconv.ParseInt(TagValue(tags, tagProtectedSince), 10, 64); err == nil {
+	if pr == nil {
+		delete(srv, "protection")
+		return
+	}
+	// Not r.Tags: they lag the stamp the call above may have just written.
+	cfg, err := s.C.GetVMConfig(ctx, r.Node, r.VMID)
+	if err != nil || cfg == nil {
+		return
+	}
+	pr["diskGb"] = diskGbOf(cfg)
+	if since, err := strconv.ParseInt(TagValue(cfg.Str("tags"), tagProtectedSince), 10, 64); err == nil {
 		pr["since"] = time.Unix(since, 0).UTC().Format(time.RFC3339)
 	}
-	if srv, ok := data["server"].(map[string]any); ok {
-		srv["protection"] = pr
-	}
+	srv["protection"] = pr
 }
 
 // powerHAPowerPoll is the interval of waitHAPower's reads. Variables for tests.

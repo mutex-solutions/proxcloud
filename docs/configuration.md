@@ -41,6 +41,9 @@ Legend: **env** = environment variable, **file** = `application.yml` key, **helm
 | Write rate | `PROXCLOUD_SERVER_WRITE_RATE_PER_MINUTE`, `PROXCLOUD_SERVER_WRITE_BURST` | — (env only) | through `api.extraEnv` | `600`, `300` | One principal's mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) on one API pod: a bucket of `BURST` requests that refills at `RATE` a minute. Past it the answer is `429` with `Retry-After`, and its message names the same seconds. `RATE=0` = no limit. |
 | Shutdown delay | `PROXCLOUD_SERVER_SHUTDOWN_DELAY` | — (env only) | `api.shutdown.delaySeconds` | `5s` | How long a stopping pod stays up, already not ready, before it stops taking connections. |
 | Shutdown grace | `PROXCLOUD_SERVER_SHUTDOWN_GRACE` | — (env only) | `api.shutdown.graceSeconds` | `16m` | How long a stopping pod lets the requests that run finish. A server create is not one: it builds in a durable job, which the pod cancels and lets undo what it made (seconds), and another process resumes. A rebuild, an image made from a server and a load balancer create still run inside their request for up to 15 minutes, and a rebuild cut half way can leave its server without a boot disk. |
+| Update check | `PROXCLOUD_UPDATE_CHECK` | — (env only) | `api.updateCheck` | `on` | Asks the project for the newest version once a day, which lets it count installations: `on`, `log` (print the request, send nothing) or `off`. A value the API does not know is `off`. See [update-check.md](update-check.md). |
+| No tracking | `DO_NOT_TRACK` | — (env only) | through `api.extraEnv` | empty | Anything but empty, `0` or `false` turns the update check off, whatever the row above says. |
+| Install method | `PROXCLOUD_INSTALL_METHOD` | — (env only) | set by the chart | `unknown` | `compose` or `helm`, set by the Compose file and the chart; the update check sends it. |
 
 **Request limits.** The body cap is applied before authentication (a signed Admin API request's body is read to
 check its signature). A body that announces more than the cap gets `413`; one that announces no length is cut off
@@ -171,12 +174,18 @@ issuer: every customer account could then act as an operator
 (file: `auth.allow-shared-realm`; no helm value) starts it anyway, for a development
 machine only. The root `docker-compose.yml` sets it; nothing else does.
 
+`PROXCLOUD_AUTH_MCP_REQUIRE_AUDIENCE=true` (file: `auth.mcp-require-audience`; helm: through
+`api.extraEnv`) refuses a customer's sign-in token on `/mcp` that was not issued for it: neither
+the audience nor the client is `proxcloud-mcp`. Off by default; such a client is then named in the
+log. How a client is moved: [auth.md](auth.md#tokens-issued-for-mcp).
+
 ### Per-organization SSO
 
 | Concern | env | helm | Default | Meaning |
 |---------|-----|------|---------|---------|
 | Keycloak client | `PROXCLOUD_SSO_KC_CLIENT_ID` | — | `proxcloud-idp-admin` | Service-account client the API uses to manage organizations' identity providers. |
 | Client secret | `PROXCLOUD_SSO_KC_CLIENT_SECRET` | `auth.sso.clientSecret` (or `sso-client-secret` in `api.existingSecret`) | — | Its secret. The chart sets the SSO env only with `auth.sso.enabled`. |
+| Realm mail | `PROXCLOUD_SSO_KC_MANAGE_MAIL` | set with `keycloakx.enabled` and `auth.sso.enabled` | `false` | `true` for the Keycloak ProxCloud installs: the API sets the portal's mail server and "Forgot password" in the customer realm ([auth.md](auth.md#per-organization-sso-guard)). Needs `manage-realm`. |
 | Reserved domains | `PROXCLOUD_SSO_RESERVED_DOMAINS` | `auth.sso.reservedDomains` | — | Email domains no organization may claim (comma list); the self URL domains are always reserved. |
 | Internal IdPs | `PROXCLOUD_SSO_ALLOW_INTERNAL_IDP` | `auth.sso.allowInternalIdp` | `false` | Development only: allows a customer IdP on http or a private address. |
 
@@ -193,18 +202,21 @@ read from env:
 | Default region | `PROXCLOUD_DEFAULT_REGION` | `proxcloud.default-region` | `default` | Region stamped on a provider binding when the provider sets none (`project/bootstrap.go`), and the admin handlers' region fallback. |
 | CSI gateway address | `PROXCLOUD_CSI_GATEWAY_ADDR` | `proxcloud.csi-gateway.addr` | — (off) | Listener for tenant clusters' proxmox-csi controllers (e.g. `:8443`), see [managed-k8s.md](managed-k8s.md). Separate from `:8080` and `:8081` on purpose. |
 | CSI gateway certificate | `PROXCLOUD_CSI_GATEWAY_TLS_CERT`, `PROXCLOUD_CSI_GATEWAY_TLS_KEY` | `proxcloud.csi-gateway.tls-cert`, `.tls-key` | — | PEM files. The listener serves TLS only; an address without both fails startup. Read again a minute after the last handshake, so a renewal in place needs no restart. |
-| CSI gateway URL and CA | `PROXCLOUD_CSI_GATEWAY_URL`, `PROXCLOUD_CSI_GATEWAY_CA_FILE` | `proxcloud.csi-gateway.url`, `.ca-file` | — (off) | `https://<host>:<port>` as the services cluster reaches the gateway, and the PEM CA that signs its certificate. Set, new Kubernetes clusters run their proxmox-csi controller on the services cluster against the gateway; empty, they get no proxmox-csi (except on `sharedWorkers`). Required together. Independent of the address: the replica that creates a cluster need not serve the gateway. The listener also answers `PUT /lb/v1/state`, the call of a cluster's load balancer controller ([managed-k8s.md](managed-k8s.md)). |
+| CSI gateway URL and CA | `PROXCLOUD_CSI_GATEWAY_URL`, `PROXCLOUD_CSI_GATEWAY_CA_FILE` | `proxcloud.csi-gateway.url`, `.ca-file` | — (off) | `https://<host>:<port>` as the services cluster reaches the gateway, and the PEM CA that signs its certificate. Set, new Kubernetes clusters run their proxmox-csi controller on the services cluster against the gateway; empty, they get no proxmox-csi (except on `sharedWorkers`). Required together. When the certificate file is on this replica and is not for the host of the URL, no cluster gets block volumes and the operator reads why (`gateway_certificate`), until the file is replaced: no restart is needed. Independent of the address: the replica that creates a cluster need not serve the gateway. The listener also answers `PUT /lb/v1/state`, the call of a cluster's load balancer controller ([managed-k8s.md](managed-k8s.md)). |
 | Load balancer controller image | `PROXCLOUD_LB_CONTROLLER_IMAGE` | `proxcloud.csi-gateway.lb-controller-image` | — (off) | The image the load balancer controllers of managed Kubernetes clusters run: this API's own (`proxcloud-api`, which carries `cmd/lb-controller`). Set with a gateway URL, new clusters on a provider that serves the product balancer get a controller ([managed-k8s.md](managed-k8s.md)); empty, none does. Written on a cluster at its create, at "Enable load balancer controller" and at its chart bump, never by the sync. Compose sets it with `--cluster-gateway`, the installer chart with `api.csiGateway.enabled`. |
-| CSI gateway self-signed certificate | `PROXCLOUD_CSI_GATEWAY_SELF_SIGNED` | `proxcloud.csi-gateway.self-signed` | `false` | `true`: on start, when the certificate file does not exist, the API writes an ECDSA P-256 key and a self-signed certificate (ten years, SAN = the host of the URL) to the two files, and the certificate is the CA (`CA_FILE` defaults to the certificate). A certificate without its key stops the start. Needs the URL and both paths. For a site with no certificate of its own: Docker Compose sets it with `--cluster-gateway`. Keep the files: the clusters trust that certificate. |
+| CSI gateway self-signed certificate | `PROXCLOUD_CSI_GATEWAY_SELF_SIGNED` | `proxcloud.csi-gateway.self-signed` | `false` | `true`: on start, when the certificate file does not exist, the API writes an ECDSA P-256 key and a self-signed certificate (ten years, SAN = the host of the URL) to the two files, and the certificate is the CA (`CA_FILE` defaults to the certificate). When both files exist and the certificate does not cover the host of the URL (the address changed), the same key signs a new one for the earlier hosts and this one, and the file becomes that certificate followed by the first, which the clusters go on trusting (from v0.17.0; before, the old one stayed). A pair the API did not make is left as it is, with a warning in the log. A certificate without its key stops the start. Needs the URL and both paths. For a site with no certificate of its own: Docker Compose sets it with `--cluster-gateway`. Keep the files: the clusters trust that certificate. |
 
 In Helm the gateway rows come from `api.csiGateway.*`: `enabled` sets the address from
-`port` (default `8443`), `url` the URL, and the certificate, key and CA are a cert-manager
+`port` (default `8443`), `url` the URL (empty: made from `service.loadBalancerIP` and `port`), and the certificate, key and CA are a cert-manager
 certificate the chart mounts; `service.*` and `allowedCIDRs` expose the port to the
 services cluster's nodes only.
 
 The gateway's PVE token is per compute provider: `config.csiGatewayTokenId` and `secret.csiGatewaySecret` on the Proxmox
-provider ([proxmox-permissions.md](proxmox-permissions.md#the-csi-gateway-token)). Without them the gateway answers its
-clusters with an error.
+provider ([proxmox-permissions.md](proxmox-permissions.md#the-csi-gateway-token)). The portal makes it: the first install
+of managed services, or `POST /api/v1/admin/service/{id}/block-volumes` (**Turn on block volumes** on the provider's
+page). Without them the gateway answers its clusters with an error, and new clusters get no block volumes. The two are
+one value: a provider update that names `csiGatewayTokenId` without a `csiGatewaySecret` beside it leaves both as they
+are, and an empty `csiGatewayTokenId` clears both.
 
 ### Scheduled jobs (billing / metrics crons)
 
@@ -232,13 +244,13 @@ keys live in the provider's `config` (full shape and behaviour:
 | `storageProfiles.<slug>` | Connection tab, Storage profiles block | — | `storages` (node or `*` → storage id), optional `label`, flags `shared` / `snapshots` / `thin` / `liveMigrate` / `replication`, caps `bootDisk` / `dbaas` (`false` closes the profile). Validated against a live detection on save. |
 | `capabilities` | capability detection (sync cycle, Storage tab Re-detect, profile save) | absent until first detection | `{detectedAt, storages}`. Never hand-edited. |
 | `storageClasses.<storage>` | Storage tab class select / `PUT /api/v1/admin/service/{id}/storage-classes`; installer | — | `class` = admin override (`performance` / `standard` / `capacity`, wins over the detected class); `suggestedClass` = installer fio result, shown only. |
-| `backupStorage` | installer (stage 60, with a NAS `backup` export); `PUT /api/v1/admin/service/{id}` (`{"config":{"backupStorage":"nas-backup"}}`); no UI field yet | none | The shared store server backups go to (NFS, CephFS or PBS, with `backup` content). Absent: the customer console offers no backups, and `LIST_BACKUPS` on a server answers an empty list while `CREATE_BACKUP`, `RESTORE_BACKUP` and `DELETE_BACKUP` answer `409`. The store is checked when a backup is created (409), not on save. |
-| `importStorage` | installer (stage 60, with a NAS `templates` export); `PUT /api/v1/admin/service/{id}` (`{"config":{"importStorage":"nas-templates"}}`); no UI field yet | none | The store with `import` content the portal streams customer images to. Absent: the customer console offers no image import. Test connection warns when the token cannot delete files there. |
+| `backupStorage` | installer (stage 60, with a NAS `backup` export); **Platform setup → Storage**; `PUT /api/v1/admin/service/{id}` (`{"config":{"backupStorage":"nas-backup"}}`) | none | The shared store server backups go to (NFS, CephFS or PBS, with `backup` content). Setup status warns when the store was not detected as shared, accepting `backup` content, and active on at least one node. With no store, `LIST_BACKUPS` answers an empty list and `CREATE_BACKUP`, `RESTORE_BACKUP` and `DELETE_BACKUP` answer `409`. Creation checks live storage. |
+| `importStorage` | installer (stage 60, with a NAS `templates` export); **Platform setup → Storage**; `PUT /api/v1/admin/service/{id}` (`{"config":{"importStorage":"nas-templates"}}`) | none | The store with `import` content the portal streams customer images to. Absent: the customer console offers no image import. Test connection warns when the token cannot delete files there. |
 | `importUnknownSizeMaxGiB` | `PUT /api/v1/admin/service/{id}` (`{"config":{"importUnknownSizeMaxGiB":20}}`); no UI field yet | none | A URL whose server states no size is refused unless this is set. Such an image is spooled to the portal's temporary directory up to this limit, so size that disk for it. |
 | `storageHeadroomPct` | `PUT /api/v1/admin/service/{id}` (`{"config":{"storageHeadroomPct":15}}`); no UI field yet | `10` | Percent of a storage's total size that must stay free after placing a disk (server create, add volume, retype). `0` is allowed; a value that is not a number or outside 0–99 falls back to 10. |
 | `isoStorage` | `PUT /api/v1/admin/service/{id}`; no UI field yet | `local` | Node-local store where a Kubernetes node's bootstrap ISO (its kubeadm join token) lands. Never a shared store; keep it in line with the installer's `services.iso_storage`, see [managed-k8s.md](managed-k8s.md). |
 | `lbImage` | `PUT /api/v1/admin/service/{id}`; no UI field yet | `debian-13` | Template a load balancer VM is cloned from (Debian family, guest agent and cloud-init). |
-| `csiGatewayTokenId` | installer (stage 60, split mode: `csi@pve!gateway`); with `secret.csiGatewaySecret` | none | The CSI gateway's PVE token for this provider, see below. |
+| `csiGatewayTokenId` | the portal (`csi@pve!gateway-<8 hex>`: the first install of managed services, or **Turn on block volumes**); installer (stage 60, split mode: `csi@pve!gateway`); with `secret.csiGatewaySecret` | none | The CSI gateway's PVE token for this provider, see below. |
 
 Network MTU is set per EVPN zone on the Proxmox provider
 (`config.network.zones.<zone>.mtu`, default 1450; vlan and simple zones take no MTU).
@@ -309,6 +321,9 @@ console (Admin → Integrations, stored in the database) wins; otherwise the
 `PROXCLOUD_MAIL_*` **environment variables** below (`internal/platform/mail/mail.go`)
 are the fallback. With neither (no integration and `PROXCLOUD_MAIL_SMTP_HOST`
 unset) the service uses a no-op mailer and email side-effects silently do nothing.
+In the Keycloak ProxCloud installs, the customer realm gets the same mail server
+(password reset mails); with the chart this needs `keycloakx.enabled` and
+`auth.sso.enabled`.
 
 | Concern | env | Default | Meaning |
 |---------|-----|---------|---------|

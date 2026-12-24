@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -43,7 +44,7 @@ func functionsBOM(t *testing.T) Embedded {
 }
 
 // syncOldWithCurrentKubernetes returns an own copy of old that takes this build's Kubernetes pins, k3s, kube-vip and
-// cert-manager pin, keeping the sandbox chart's own pin and moving it alone: a chart-move test renders old's chart
+// third-party charts (takeThirdParty), keeping the sandbox chart's own pin and moving it alone: a chart-move test renders old's chart
 // with the same values (kubernetesVersion among them) as this build's, and the pair gate refuses a move that replaces
 // machines beside a third-party chart. When old is an embedded previous BOM the copy is what Previous() and Lookup()
 // answer for the rest of the test (overridePrevious).
@@ -51,21 +52,27 @@ func syncOldWithCurrentKubernetes(t *testing.T, old, cur Embedded) Embedded {
 	t.Helper()
 	own := Embedded{SHA256: old.SHA256, BOM: copyBOM(old.BOM)}
 	own.Kubernetes, own.Seed.K3s, own.Images.KubeVip = cur.Kubernetes, cur.Seed.K3s, cur.Images.KubeVip
-	for i := range own.Components {
-		if c := &own.Components[i]; c.Name == "cert-manager" {
-			now := comp(t, cur.BOM, c.Cluster, "cert-manager")
-			c.Chart.Version, c.Chart.Digest, c.UpgradeFrom = now.Chart.Version, now.Chart.Digest, nil
-		}
-	}
+	takeThirdParty(own.BOM, cur.BOM)
 	if prev, err := Previous(); err == nil && slices.ContainsFunc(prev, func(b Embedded) bool { return b.Release == old.Release && b.SHA256 == old.SHA256 }) {
 		overridePrevious(t, old.Release, own)
 	}
 	return own
 }
 
+// takeThirdParty gives b every allow-listed third-party chart (thirdPartyMoves) of cur that b has, with its values: a
+// pair of the two then moves none.
+func takeThirdParty(b, cur *BOM) {
+	for i := range b.Components {
+		if c := &b.Components[i]; thirdPartyMove(c) {
+			now := compBOM(cur, c.Cluster, c.Name)
+			c.Chart, c.Values = now.Chart, now.Values
+		}
+	}
+}
+
 // bom0120 is the BOM of 0.12.0, the release a site runs before this one: it pins sandbox chart 0.1.0, the last without
 // functions. It is an own copy (syncOldWithCurrentKubernetes, bom0120's reason): the 0.12.0 of the rounds below takes
-// this build's Kubernetes pins, k3s, kube-vip and cert-manager pin, and keeps its sandbox chart's 0.1.0, which moves
+// this build's Kubernetes pins, k3s, kube-vip and third-party charts, and keeps its sandbox chart's 0.1.0, which moves
 // alone.
 func bom0120(t *testing.T) Embedded {
 	t.Helper()
@@ -74,9 +81,9 @@ func bom0120(t *testing.T) Embedded {
 		t.Fatal("this build does not embed the 0.12.0 BOM with sandbox chart 0.1.0")
 	}
 	// The pair gate: a move that replaces machines plans no third-party chart, and kube-vip moves only with a node
-	// image. This build's BOM moves Kubernetes, kube-vip and cert-manager at once, so the only plan these tests can
-	// make of 0.12.0 moves nothing else: 0.12.0 toward this build's BOM with this build's Kubernetes pins, k3s and
-	// kube-vip, and its cert-manager pin (v1.21.3, already the same). The chart moves alone beside that.
+	// image. This build's BOM names another Kubernetes, kube-vip and third-party charts than 0.12.0, so the only plan
+	// these tests can make of 0.12.0 moves none of them: 0.12.0 with this build's Kubernetes pins, k3s, kube-vip and
+	// third-party charts. The sandbox chart moves alone beside that.
 	return syncOldWithCurrentKubernetes(t, old, functionsBOM(t))
 }
 
@@ -122,16 +129,17 @@ func (p *platform) newApply(id string) {
 	}
 }
 
-// The sandbox chart has functions from 0.2.0 on. This build's BOM pins 0.2.6, by the digest its tag published, and may
+// The sandbox chart has functions from 0.2.0 on. This build's BOM pins 0.2.7 (pending until its tag publishes it), and may
 // move a platform there from 0.1.0, from 0.2.1 (the pin of the candidate 0.13.0-rc.1), from 0.2.2 (the pin of every
-// release from 0.13.0-rc.2 to 0.14.2), from 0.2.3 (the pin of 0.14.3), from 0.2.4 (the pin of 0.15.0-rc.1) and from
-// 0.2.5 (the pin of 0.15.0-rc.2 to 0.15.3) and from nothing else: a new installation and
+// release from 0.13.0-rc.2 to 0.14.2), from 0.2.3 (the pin of 0.14.3), from 0.2.4 (the pin of 0.15.0-rc.1), from
+// 0.2.5 (the pin of 0.15.0-rc.2 to 0.15.3) and from 0.2.6 (the pin of 0.16.0-rc.1 to 0.16.1) and from nothing else: a new installation and
 // one this BOM installed are taken the block. Every BOM before 0.13.0-rc.1 pins 0.1.0 or no sandbox chart: under each
 // of them the save refuses the block, and under 0.12.0 it names the upgrade to this release. The kept BOM of
 // 0.13.0-rc.1 pins 0.2.1, which has functions too, those of 0.13.0-rc.2, 0.13.0, 0.14.0-rc.1, 0.14.0, 0.14.1-rc.1,
 // 0.14.1 and 0.14.2 pin 0.2.2, that of 0.14.3 pins 0.2.3, that of 0.15.0-rc.1 pins 0.2.4, those of 0.15.0-rc.2,
-// 0.15.0, 0.15.1, 0.15.2-rc.1, 0.15.2, 0.15.3-rc.1 and 0.15.3 pin 0.2.5, and that of 0.16.0-rc.1 pins 0.2.6, this
-// build's own, which has them as this build's does: these eighteen kept BOMs accept the functions block.
+// 0.15.0, 0.15.1, 0.15.2-rc.1, 0.15.2, 0.15.3-rc.1 and 0.15.3 pin 0.2.5, those of 0.16.0-rc.1, 0.16.0 and
+// 0.16.1 pin 0.2.6, and those of 0.17.0-rc.1 and 0.17.0 pin 0.2.7, this build's own: these twenty-two kept BOMs accept the
+// functions block.
 // Without the tick the block changes nothing of what a BOM takes.
 func TestFunctionsNeedTheChartThisBuildPins(t *testing.T) {
 	for v, want := range map[string]bool{"0.1.0": false, "0.1.99": false, "0.2.0": true, "0.2.1": true, "0.10.0": true, "1.0.0": true, "": false, "0.2": false, "v": false, "0.2.0-rc.1": false} {
@@ -143,8 +151,8 @@ func TestFunctionsNeedTheChartThisBuildPins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c := cur.Feature(FeatureSandbox); c == nil || c.Chart.Version != "0.2.6" || c.Chart.Digest != "sha256:159131c6acf9e533e7ce28a246ee189efae63530d45bf34ef98e0edfe23f928a" ||
-		!slices.Equal(c.UpgradeFrom, []string{"0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5"}) {
+	if c := cur.Feature(FeatureSandbox); c == nil || c.Chart.Version != "0.2.7" ||
+		!slices.Equal(c.UpgradeFrom, []string{"0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6"}) {
 		t.Fatalf("the sandbox chart this build pins: %+v", c)
 	}
 	in := validInstallation(t)
@@ -155,7 +163,7 @@ func TestFunctionsNeedTheChartThisBuildPins(t *testing.T) {
 			t.Errorf("this build's BOM (%+v) refuses spec.sandbox.functions: %v", ref, probs)
 		}
 	}
-	takes := map[string]bool{"0.13.0-rc.1": true, "0.13.0-rc.2": true, "0.13.0": true, "0.14.0-rc.1": true, "0.14.0": true, "0.14.1-rc.1": true, "0.14.1": true, "0.14.2": true, "0.14.3": true, "0.15.0-rc.1": true, "0.15.0-rc.2": true, "0.15.0": true, "0.15.1": true, "0.15.2-rc.1": true, "0.15.2": true, "0.15.3-rc.1": true, "0.15.3": true, "0.16.0-rc.1": true}
+	takes := map[string]bool{"0.13.0-rc.1": true, "0.13.0-rc.2": true, "0.13.0": true, "0.14.0-rc.1": true, "0.14.0": true, "0.14.1-rc.1": true, "0.14.1": true, "0.14.2": true, "0.14.3": true, "0.15.0-rc.1": true, "0.15.0-rc.2": true, "0.15.0": true, "0.15.1": true, "0.15.2-rc.1": true, "0.15.2": true, "0.15.3-rc.1": true, "0.15.3": true, "0.16.0-rc.1": true, "0.16.0": true, "0.16.1": true, "0.17.0-rc.1": true, "0.17.0": true}
 	for release, sha := range previousSHA256 {
 		in.Status.BOM = &BOMRef{Release: release, SHA256: sha}
 		if probs := in.SandboxProblems(); (len(probs) == 0) != takes[release] {
@@ -187,7 +195,7 @@ func TestFunctionsAreSharedOnly(t *testing.T) {
 		sb      *SandboxSpec
 		refused bool
 	}{
-		"separate with functions": {withFunctions(separateSandbox(), "https://192.168.33.10:8443"), true},
+		"separate with functions": {withFunctions(separateSandbox(), "https://192.168.50.10:8443"), true},
 		"separate, not enabled":   {separateSandbox(), false},
 		"shared with functions":   {withFunctions(sharedSandbox(), portalURL), false},
 	} {
@@ -227,7 +235,7 @@ func TestValidateFunctions(t *testing.T) {
 		{"a certificate that is not read while off is still checked", "portalCA is not PEM certificates", sharedSandbox(), &SandboxFunctions{PortalCA: "nonsense"}},
 		{"too large", "portalCA is not PEM certificates", sharedSandbox(), &SandboxFunctions{Enabled: true, PortalURL: portalURL, PortalCA: strings.Repeat(ca, 200)}},
 		{"shared takes an address too", "", sharedSandbox(), &SandboxFunctions{Enabled: true, PortalURL: "https://10.200.200.70"}},
-		{"separate: an address", "", separateSandbox(), &SandboxFunctions{Enabled: true, PortalURL: "https://192.168.33.10:8443"}},
+		{"separate: an address", "", separateSandbox(), &SandboxFunctions{Enabled: true, PortalURL: "https://192.168.50.10:8443"}},
 		{"separate: a name", "its host is an IPv4 address", separateSandbox(), &SandboxFunctions{Enabled: true, PortalURL: "https://portal.example.org"}},
 		{"separate: IPv6", "its host is an IPv4 address", separateSandbox(), &SandboxFunctions{Enabled: true, PortalURL: "https://[2001:db8::1]"}},
 		{"separate: inside the sandbox range", "the portal answers at an address of its own", separateSandbox(), &SandboxFunctions{Enabled: true, PortalURL: "https://10.200.200.70"}},
@@ -683,7 +691,7 @@ func TestFunctionsRunRefusedUnderAChartWithoutThem(t *testing.T) {
 // stage cluster before it writes anything, and says that functions are offered with shared only.
 func TestSeparateFunctionsRunRefused(t *testing.T) {
 	functionsBOM(t)
-	sb := withFunctions(separateSandbox(), "https://192.168.33.10:8443")
+	sb := withFunctions(separateSandbox(), "https://192.168.50.10:8443")
 	sb.System.Nodes = []string{"pve1"}
 	p := sandboxPlatform(t, RunApply, sb)
 	fns := p.functions()
@@ -702,7 +710,7 @@ func TestSeparateFunctionsRunRefused(t *testing.T) {
 func TestApplyBuildsTheFunctionSideOfTheSeparateCluster(t *testing.T) {
 	functionsBOM(t)
 	offerSeparate(t)
-	sb := withFunctions(separateSandbox(), "https://192.168.33.10:8443")
+	sb := withFunctions(separateSandbox(), "https://192.168.50.10:8443")
 	sb.System.Nodes = []string{"pve1"}
 	p := sandboxPlatform(t, RunApply, sb)
 	fns := p.functions()
@@ -726,7 +734,7 @@ func TestApplyBuildsTheFunctionSideOfTheSeparateCluster(t *testing.T) {
 	}
 	app := p.seed.obj(appsPath + SandboxClusterName)
 	fn, _ := dig(app, "spec", "source", "helm", "valuesObject", "addons", "sandbox", "values", "functions").(map[string]any)
-	if fn["enabled"] != true || fn["wakeURL"] != "https://192.168.33.10:8443/api/v1/internal/functions" || fn["wakeTokenVersion"] != wake.Version || in.Status.Sandbox.Functions == nil {
+	if fn["enabled"] != true || fn["wakeURL"] != "https://192.168.50.10:8443/api/v1/internal/functions" || fn["wakeTokenVersion"] != wake.Version || in.Status.Sandbox.Functions == nil {
 		t.Fatalf("the add-on's functions block: %v, status %+v", fn, in.Status.Sandbox.Functions)
 	}
 	// Applied once without the block, before pc-sandbox answered, and again with it once the Secret was there.
@@ -737,7 +745,7 @@ func TestApplyBuildsTheFunctionSideOfTheSeparateCluster(t *testing.T) {
 		t.Fatal("no fence input was written")
 	}
 	for _, s := range p.sites {
-		if portal, _ := s.Config["portal"].(map[string]any); portal["address"] != "192.168.33.10" || portal["port"] != 8443 {
+		if portal, _ := s.Config["portal"].(map[string]any); portal["address"] != "192.168.50.10" || portal["port"] != 8443 {
 			t.Fatalf("the fence input's portal: %v", s.Config["portal"])
 		}
 	}
@@ -763,7 +771,7 @@ func TestSandboxOffEndsTheFunctionsFirst(t *testing.T) {
 	now := time.Now().UTC()
 	p.mutate(func(_ *Run, in *Installation, sec *Secrets) {
 		in.Status.Sandbox = &SandboxStatus{Placement: SandboxSeparate, NodeRange: "10.200.200.64/28", ProxyAddress: "10.200.200.150", Count: 1, BuiltAt: &now,
-			Functions: &FunctionsStatus{PortalURL: "https://192.168.33.10", TokenVersion: "pr-0"}}
+			Functions: &FunctionsStatus{PortalURL: "https://192.168.50.10", TokenVersion: "pr-0"}}
 		in.Status.Providers = &ProviderIDs{Kubernetes: "svc-kamaji", Database: "svc-dbaas", Sandbox: "svc-sandbox"}
 		sec.Sandbox = &TokenCredential{TokenID: "capmox@pve!pc-sandbox", Secret: "minted-0123456789"}
 		sec.FunctionWake = &FunctionWake{Token: "token-of-the-old-cluster", Version: "pr-0"}
@@ -899,17 +907,17 @@ func TestFunctionsPlanRows(t *testing.T) {
 		t.Fatalf("sandboxes and functions in one apply: %+v", r)
 	}
 	// Separate: the fence opens the portal's address and port; a rotation waits; a rebuild stops functions.
-	in.Spec.Sandbox = withFunctions(separateSandbox(), "https://192.168.33.10:8443")
+	in.Spec.Sandbox = withFunctions(separateSandbox(), "https://192.168.50.10:8443")
 	in.Status.Sandbox = &SandboxStatus{Placement: SandboxSeparate, NodeRange: "10.200.200.64/28", ProxyAddress: "10.200.200.150", Count: 1, Nodes: []string{"pve1"},
 		SystemCount: 1, SystemNodes: []string{"pve2"}, BuiltAt: &now}
 	c = rows()["sandbox-functions"]
-	for _, want := range []string{"the fence of the sandbox machines opens 192.168.33.10 port 8443 and nothing else new", "holds a machine rotation back", "A rebuild of pc-sandbox", "The sandbox chart on pc-sandbox"} {
+	for _, want := range []string{"the fence of the sandbox machines opens 192.168.50.10 port 8443 and nothing else new", "holds a machine rotation back", "A rebuild of pc-sandbox", "The sandbox chart on pc-sandbox"} {
 		if !strings.Contains(c.Impact, want) {
 			t.Errorf("on, separate: the row lacks %q: %s", want, c.Impact)
 		}
 	}
 	// Built and kept as it is: no row. The apply keeps the token and renders the chart as before.
-	in.Status.Sandbox.Functions = &FunctionsStatus{PortalURL: "https://192.168.33.10:8443", TokenVersion: "pr-1"}
+	in.Status.Sandbox.Functions = &FunctionsStatus{PortalURL: "https://192.168.50.10:8443", TokenVersion: "pr-1"}
 	if c, ok := rows()["sandbox-functions"]; ok {
 		t.Errorf("built, nothing changed: %+v", c)
 	}
@@ -925,10 +933,10 @@ func TestFunctionsPlanRows(t *testing.T) {
 		t.Errorf("built with this portalCA, nothing changed: %+v", c)
 	}
 	// Another URL: the proxy calls there with the same token.
-	in.Spec.Sandbox.Functions.PortalURL = "https://192.168.33.11"
-	if c = rows()["sandbox-functions"]; c.From != "on (https://192.168.33.10:8443)" || c.To != "on (https://192.168.33.11)" ||
-		!strings.Contains(c.Impact, "calls the portal at https://192.168.33.11/api/v1/internal/functions from then on, with the same wake token") ||
-		!strings.Contains(c.Impact, "opens 192.168.33.11 port 443") || !strings.Contains(c.Impact, "is cut once") {
+	in.Spec.Sandbox.Functions.PortalURL = "https://192.168.50.11"
+	if c = rows()["sandbox-functions"]; c.From != "on (https://192.168.50.10:8443)" || c.To != "on (https://192.168.50.11)" ||
+		!strings.Contains(c.Impact, "calls the portal at https://192.168.50.11/api/v1/internal/functions from then on, with the same wake token") ||
+		!strings.Contains(c.Impact, "opens 192.168.50.11 port 443") || !strings.Contains(c.Impact, "is cut once") {
 		t.Errorf("another URL: %+v", c)
 	}
 	// Off, sandboxes stay.
@@ -949,25 +957,25 @@ func TestFunctionsPlanRows(t *testing.T) {
 }
 
 // The upgrade a site makes to this release, on the real pairs: from the BOM of 0.12.0, from that of the candidate
-// 0.13.0-rc.1, from that of 0.14.2, from that of 0.14.3 and from that of 0.15.3 to this build's. Every pair differs in
-// the release line, in the tenant chart (0.1.20 to 0.1.21, record only) and in the sandbox chart, 0.1.0, 0.2.1, 0.2.2,
-// 0.2.3 or 0.2.5 to 0.2.6; the pairs of 0.12.0 and 0.13.0-rc.1 also in the platform chart (0.1.3 to 0.1.4: three rows
+// 0.13.0-rc.1, from that of 0.14.2, from that of 0.14.3, from that of 0.15.3 and from that of 0.16.1 to this build's. Every
+// pair differs in the release line, in the tenant chart (to 0.2.0, record only) and in the sandbox chart, 0.1.0, 0.2.1,
+// 0.2.2, 0.2.3, 0.2.5 or 0.2.6 to 0.2.7; the pairs of 0.12.0 and 0.13.0-rc.1 also in the platform chart (0.1.3 to 0.1.4: three rows
 // of class chart in every plan). What the move does with the sandbox chart differs by installation, and the three plans
 // of each pair are files to review (testdata/upgrade/<release>-to-<target>-sandbox-*; the file names keep the target
 // each pair was first written for: 0.13.0 for the first two, 0.14.3 for that of 0.14.2, 0.15.0 for that of 0.14.3,
-// 0.16.0 for that of 0.15.3):
+// 0.16.0 for that of 0.15.3, 0.17.0 for that of 0.16.1):
 //
 //   - none: no sandboxes. The release row, the tenant chart's and, where the pair has them, the platform chart's
 //     rows: nothing of the sandbox chart runs there, so it has no row.
 //   - shared: the Application pc-platform-sandbox moves. Every pair from 0.1.0 to 0.2.4 changes node-setup's init image
 //     (the Go 1.27.5 runtime, which kills a timed-out exec, TestSandboxChartMoveFrom022To024ChangesOnlyTheImages), so
-//     node-setup is replaced one node at a time, and sandbox-proxy's image (the Go 1.27.5 build), so the proxy's
+//     node-setup is replaced one node at a time, and sandbox-proxy's image, so the proxy's
 //     replicas are replaced once, one at a time; from 0.1.0 the proxy also gets its drain
 //     (TestSandboxChartMoveReplacesOnlyTheProxy; from 0.2.1 its image alone,
 //     TestSandboxChartMoveFromTheCandidateChangesOnlyTheProxyImage). From every source but 0.2.3 the move adds the Role
 //     and RoleBinding of the prepull read (RBAC alone). From 0.2.5 the move changes the CiliumNetworkPolicy
-//     sandbox-warming-deny-all alone, which Cilium updates in place: no pod is restarted
-//     (TestSandboxChartMoveFrom025ChangesOnlyTheWarmingPolicy).
+//     sandbox-warming-deny-all, which Cilium updates in place, and sandbox-proxy's image; from 0.2.6 that image alone
+//     (TestSandboxChartMoveFrom025And026ReplacesOnlyTheProxy).
 //   - separate: the add-on's version in the Application of pc-sandbox, upgraded in place inside that cluster.
 //
 // None of them has a machines row or a roll row, so the separate cluster does not refuse the move, and none has a row
@@ -1002,6 +1010,12 @@ func TestSandboxChartMovePlansByPlacement(t *testing.T) {
 	}
 	v0153 = syncOldWithCurrentKubernetes(t, v0153, target)
 	t.Run(v0153.Release, func(t *testing.T) { sandboxChartMovePlans(t, v0153, "0.16.0") })
+	v0161, ok := Lookup(previousSHA256["0.16.1"])
+	if !ok || v0161.Feature(FeatureSandbox) == nil || v0161.Feature(FeatureSandbox).Chart.Version != "0.2.6" {
+		t.Fatal("this build does not embed the 0.16.1 BOM with sandbox chart 0.2.6")
+	}
+	v0161 = syncOldWithCurrentKubernetes(t, v0161, target)
+	t.Run(v0161.Release, func(t *testing.T) { sandboxChartMovePlans(t, v0161, "0.17.0") })
 }
 
 // sandboxChartMovePlans plans the move from old to this build's pins under the release name target, with and without
@@ -1048,8 +1062,8 @@ func sandboxChartMovePlans(t *testing.T, old Embedded, target string) {
 		}
 		return chart, rows
 	}
-	// The tenant chart's record (0.1.20 to 0.1.21; the database chart's 0.5.2 to 0.5.3 too, the plugin and the three
-	// rows of the platform chart (0.1.3 to 0.1.4) of a pair that moves it (0.14.2 and 0.14.3 pin 0.1.4) follow).
+	// The tenant chart's record (to 0.2.0; the database chart's to 0.6.2 too, the plugin and the three
+	// rows of the platform chart, to 0.1.5, follow).
 	// images.clusterctl and images.capmox too: every kept BOM pins clusterctl v1.14.4-1 or older and no provider image.
 	platform := []string{"release (" + ClassRecordOnly + ")", "images.clusterctl (" + ClassProviderImage + ")", "images.capmox (" + ClassProviderImage + ")"}
 	if old.TenantCharts.Kubernetes.Version != cur.TenantCharts.Kubernetes.Version {
@@ -1059,16 +1073,26 @@ func sandboxChartMovePlans(t *testing.T, old Embedded, target string) {
 	if comp(t, old.BOM, ClusterWorkload, "platform").Chart.Version != comp(t, cur.BOM, ClusterWorkload, "platform").Chart.Version {
 		platform = append(platform, "seed/capi ("+ClassChart+")")
 	}
-	platform = append(platform, "workload/barman-cloud ("+ClassAdded+")")
+	// The platform's own cluster chart, 0.1.19 on every BOM these moves start from.
+	platform = append(platform, "seed/"+ClusterName+" ("+ClassChart+")")
+	// Added from a BOM without them (0.16.1 has all but the last).
+	added := func(names ...string) {
+		for _, name := range names {
+			if !slices.ContainsFunc(old.Components, func(c Component) bool { return c.Cluster == ClusterWorkload && c.Name == name }) {
+				platform = append(platform, "workload/"+name+" ("+ClassAdded+")")
+			}
+		}
+	}
+	added("barman-cloud")
 	if comp(t, old.BOM, ClusterWorkload, "platform").Chart.Version != comp(t, cur.BOM, ClusterWorkload, "platform").Chart.Version {
 		platform = append(platform, "workload/capi-tenant ("+ClassChart+")")
 	}
 	// The object store pair (feature objectstore, added from a BOM without it) and the gateway that fronts them.
-	platform = append(platform, "workload/objectstore ("+ClassAdded+")", "workload/objectstore-internal ("+ClassAdded+")")
+	added(objectStoreTenant, objectStoreInternal)
 	if comp(t, old.BOM, ClusterWorkload, "platform").Chart.Version != comp(t, cur.BOM, ClusterWorkload, "platform").Chart.Version {
 		platform = append(platform, "workload/platform ("+ClassChart+")")
 	}
-	platform = append(platform, "workload/services-gateway ("+ClassAdded+")", "workload/mariadb-operator ("+ClassAdded+")")
+	added(servicesGateway, "mariadb-operator")
 	if c, rows := row("none", func(*Installation) {}); c != nil || !slices.Equal(rows, platform) {
 		t.Errorf("no sandboxes: %v, with a row for a chart nothing renders: %+v", rows, c)
 	}
@@ -1077,23 +1101,21 @@ func sandboxChartMovePlans(t *testing.T, old Embedded, target string) {
 		t.Errorf("sandboxes not built yet: %+v", c)
 	}
 	moved := append(slices.Clone(platform), "workload/sandbox ("+ClassChart+")")
-	// From 0.2.5 the move changes the warming deny-all policy alone: no replica and no node rolls.
-	rolls := was != "0.2.5"
+	// From 0.2.6 the move changes the proxy's image alone: no node rolls.
+	only := was == "0.2.6"
+	says := func(impact string) bool {
+		return strings.Contains(impact, "Running sandboxes stay, and no machine is replaced") && strings.Contains(impact, "its replicas are replaced one at a time") && strings.Contains(impact, "is cut once") &&
+			strings.Contains(impact, "changes only the image of sandbox-proxy") == only && strings.Contains(impact, "node-setup's pods are replaced one node at a time") != only
+	}
 	c, rows := row("shared", func(in *Installation) { in.Spec.Sandbox, in.Status.Sandbox = sharedSandbox(), shared })
 	if c == nil || !slices.Equal(rows, moved) || c.From != was || c.To != to || c.Stage != stageWorkloadPlatform || c.Wave == nil ||
-		!strings.Contains(c.Impact, "The Application pc-platform-sandbox moves") ||
-		!strings.Contains(c.Impact, "Running sandboxes stay, and no machine is replaced") ||
-		(rolls && (!strings.Contains(c.Impact, "its replicas are replaced one at a time") || !strings.Contains(c.Impact, "is cut once") ||
-			!strings.Contains(c.Impact, "node-setup's pods are replaced one node at a time"))) ||
-		(!rolls && (!strings.Contains(c.Impact, "changes only the CiliumNetworkPolicy sandbox-warming-deny-all") ||
-			!strings.Contains(c.Impact, "no pod is restarted") || strings.Contains(c.Impact, "its replicas are replaced"))) {
+		!strings.Contains(c.Impact, "The Application pc-platform-sandbox moves") || !says(c.Impact) {
 		t.Errorf("shared: %v: %+v", rows, c)
 	}
 	c, rows = row("separate", func(in *Installation) { in.Spec.Sandbox, in.Status.Sandbox = separateSandbox(), separate })
 	if c == nil || !slices.Equal(rows, moved) || c.From != was || c.To != to || c.Stage != stageWorkloadPlatform || c.Wave != nil ||
 		!strings.Contains(c.Impact, "add-on of the cluster pc-sandbox") || !strings.Contains(c.Impact, "addonCharts.sandbox.version") || !strings.Contains(c.Impact, "in place") ||
-		!strings.Contains(c.Impact, "no machine is replaced") || strings.Contains(c.Impact, "The Application pc-platform-sandbox") ||
-		(!rolls && (!strings.Contains(c.Impact, "changes only the CiliumNetworkPolicy sandbox-warming-deny-all") || !strings.Contains(c.Impact, "no pod is restarted") || strings.Contains(c.Impact, "its replicas are replaced"))) {
+		!says(c.Impact) || strings.Contains(c.Impact, "The Application pc-platform-sandbox") {
 		t.Errorf("separate: %v: %+v", rows, c)
 	}
 	// Built, and the settings switch them off in this apply: the chart is deleted, not moved.
@@ -1108,7 +1130,7 @@ func sandboxChartMovePlans(t *testing.T, old Embedded, target string) {
 	for _, ref := range []BOMRef{from, refOf(cur)} {
 		in := validInstallation(t)
 		in.Status.BOM, in.Status.Sandbox = &ref, separate
-		in.Spec.Sandbox = withFunctions(separateSandbox(), "https://192.168.33.10:8443")
+		in.Spec.Sandbox = withFunctions(separateSandbox(), "https://192.168.50.10:8443")
 		if err := in.Validate(); err == nil || !strings.Contains(err.Error(), "offers functions with placement shared only") || !strings.Contains(err.Error(), "Set placement shared for functions") {
 			t.Errorf("separate with the tick on %s: %v", ref.Release, err)
 		}
@@ -1224,16 +1246,16 @@ func sameButRuntime(t *testing.T, name string, was, is map[string]map[string]any
 	}
 }
 
-// sameButProxyImage says the Deployment sandbox-proxy of two renders differs in its image alone, which is proxy025 in
-// the newer one: its replicas are replaced one at a time, with the drain the old ones already have. It sets the image
+// sameButProxyImage says the Deployment sandbox-proxy of two renders differs in its image alone, which is a build after
+// proxy025 in the newer one (chart 0.2.7): its replicas are replaced one at a time, with the drain the old ones already have. It sets the image
 // back in is.
 func sameButProxyImage(t *testing.T, name string, was, is map[string]map[string]any) {
 	t.Helper()
 	oldDep, dep := was["Deployment/sandbox-proxy"], is["Deployment/sandbox-proxy"]
 	oldC := dig(oldDep, "spec", "template", "spec", "containers").([]any)[0].(map[string]any)
 	c := dig(dep, "spec", "template", "spec", "containers").([]any)[0].(map[string]any)
-	if oldC["image"] == proxy025 || c["image"] != proxy025 {
-		t.Errorf("%s: the proxy image: %v then %v, want the proxy of 0.2.5 in the new chart alone", name, oldC["image"], c["image"])
+	if now := fmt.Sprint(c["image"]); now == oldC["image"] || now == proxy025 || !strings.HasPrefix(now, strings.Split(proxy025, "dev-")[0]+"dev-") {
+		t.Errorf("%s: the proxy image: %v then %s, want a newer build in the new chart", name, oldC["image"], now)
 	}
 	c["image"] = oldC["image"]
 	if !sameJSON(oldDep, dep) {
@@ -1397,6 +1419,8 @@ func TestSandboxChartMoveReplacesOnlyTheProxy(t *testing.T) {
 	if !sameJSON(oldV, newV) {
 		t.Errorf("the values of pc-sandbox change in more than the add-on's version:\n%v\n%v", oldV, newV)
 	}
+	// The other change is the cluster chart's own (0.2.0): the arguments of the API server and of konnectivity.
+	withoutPlaneArgs(isSep["KamajiControlPlane/pc-sandbox-kamaji-cp"])
 	diff := differing(wasSep, isSep)
 	if len(diff) != 1 || !strings.HasPrefix(diff[0], "HelmChartProxy/") || str(wasSep[diff[0]], "spec", "version") != oldChart.Version || str(isSep[diff[0]], "spec", "version") != newChart.Version {
 		t.Fatalf("the cluster chart of pc-sandbox changes %v, want the sandbox add-on's HelmChartProxy alone", diff)
@@ -1416,7 +1440,7 @@ func TestSandboxChartMoveReplacesOnlyTheProxy(t *testing.T) {
 	}
 }
 
-// The move a site of the candidate makes: 0.13.0-rc.1 pins sandbox chart 0.2.1, this build's BOM 0.2.5 (upgradeFrom
+// The move a site of the candidate makes: 0.13.0-rc.1 pins sandbox chart 0.2.1, this build's BOM 0.2.7 (upgradeFrom
 // lists 0.2.1). The two charts as published, with the values a run writes under each BOM (with functions and without),
 // render every object the same but the Deployment sandbox-proxy, which differs in its image alone, the DaemonSet
 // node-setup, which differs in its runtime image alone, and the Role and RoleBinding proxcloud-sandbox-prepull, which
@@ -1475,14 +1499,13 @@ func TestSandboxChartMoveFromTheCandidateChangesOnlyTheProxyImage(t *testing.T) 
 
 // The move a site of 0.14.2 (or of any release from 0.13.0-rc.2 on) makes, whose BOM pins sandbox chart 0.2.2, that
 // of a site of 0.14.3, whose BOM pins 0.2.3 (release/v0.14), and that of a site of 0.15.0-rc.1, whose BOM pins 0.2.4
-// (chart024, by its published digest), to this build's 0.2.6 (upgradeFrom lists all of them). The charts as published,
+// (chart024, by its published digest), to this build's 0.2.7 (upgradeFrom lists all of them). The charts as published,
 // with the values a run writes under each BOM (the same under all, with functions and without; the BOM of 0.2.4 is this
 // build's with that one pin).
 //
 // Shared: the CiliumNetworkPolicy sandbox-warming-deny-all differs in its two empty rule lists alone ([] to [{}], 0.2.6,
 // sameButWarmingPolicy; Cilium updates the policy in place, no pod restarts), the DaemonSet node-setup differs in its
-// runtime image alone (sameButRuntime) and the Deployment sandbox-proxy in its image alone (sameButProxyImage), the Go
-// 1.27.5 builds; every other object is the same bytes. From 0.2.2 the Role proxcloud-sandbox-prepull (list on the pods
+// runtime image alone (sameButRuntime) and the Deployment sandbox-proxy in its image alone (sameButProxyImage); every other object is the same bytes. From 0.2.2 the Role proxcloud-sandbox-prepull (list on the pods
 // of the chart's namespace, and no other rule) and its RoleBinding to the portal's identity are new as well (RBAC
 // alone). node-setup rolls one node at a time and sandbox-proxy one replica at a time, with the drain the old replicas
 // have: a connection open through a replaced replica is cut once, and no sandbox ends.
@@ -1500,8 +1523,8 @@ func TestSandboxChartMoveFrom022To024ChangesOnlyTheImages(t *testing.T) {
 	}
 	cur := functionsBOM(t)
 	newChart := cur.Feature(FeatureSandbox).Chart
-	if newChart.Version != "0.2.6" {
-		t.Fatalf("this build does not pin sandbox chart 0.2.6: %+v", cur.Feature(FeatureSandbox))
+	if newChart.Version != "0.2.7" {
+		t.Fatalf("this build does not pin sandbox chart 0.2.7: %+v", cur.Feature(FeatureSandbox))
 	}
 	fns := sandboxRender(sharedSandbox())
 	fns.Sandbox.Functions = &RenderFunctions{WakeURL: portalURL + "/api/v1/internal/functions", TokenVersion: "pr-0123456789abcdef"}
@@ -1586,65 +1609,69 @@ func TestSandboxChartMoveFrom022To024ChangesOnlyTheImages(t *testing.T) {
 	}
 }
 
-// The move a site of 0.15.0-rc.2, 0.15.0, 0.15.1, 0.15.2-rc.1, 0.15.2, 0.15.3-rc.1 or 0.15.3 makes, whose BOM pins
-// sandbox chart 0.2.5 (chart025), to this build's 0.2.6 (upgradeFrom lists 0.2.5). The two charts as published: 0.2.6
-// differs from 0.2.5 in the CiliumNetworkPolicy sandbox-warming-deny-all alone, which gains one empty ingress rule and
-// one empty egress rule in place of [] because Cilium rejects the empty lists (#857). Every other object is the same
-// bytes and no image moved, so the move restarts nothing: ArgoCD updates the policy in place, the warming pods are
-// then fenced by a policy Cilium accepts, and running sandboxes stay.
-func TestSandboxChartMoveFrom025ChangesOnlyTheWarmingPolicy(t *testing.T) {
-	helm, err := exec.LookPath("helm")
-	if err != nil {
-		if os.Getenv("CI") != "" {
-			t.Fatal("helm is required in CI, or this test proves nothing")
-		}
-		t.Skip("helm not installed")
-	}
-	old, ok := Lookup(previousSHA256["0.15.3"])
-	cur := functionsBOM(t)
-	if ok {
-		old = syncOldWithCurrentKubernetes(t, old, cur) // the pair gate (bom0120)
-	}
-	oldChart, newChart := old.Feature(FeatureSandbox).Chart, cur.Feature(FeatureSandbox).Chart
-	if !ok || oldChart.Version != "0.2.5" || oldChart.Digest != chart025.Digest || !slices.Contains(cur.Feature(FeatureSandbox).UpgradeFrom, "0.2.5") || newChart.Version != "0.2.6" {
-		t.Fatalf("this build does not embed the 0.15.3 BOM with sandbox chart 0.2.5, or does not move from it to 0.2.6: %+v", cur.Feature(FeatureSandbox))
-	}
+// The move a site of 0.15.0-rc.2 to 0.15.3 makes, whose BOM pins sandbox chart 0.2.5 (chart025), and that of a site of
+// 0.16.0-rc.1 to 0.16.1, whose BOM pins 0.2.6, to this build's 0.2.7. From 0.2.6 the Deployment sandbox-proxy changes, in
+// its image alone (sameButProxyImage): one replica at a time is replaced, with the drain the old ones have. From 0.2.5 the
+// CiliumNetworkPolicy sandbox-warming-deny-all changes too, which gains one empty rule per direction in place of [] because
+// Cilium rejects the empty lists (#857); it is updated in place. Every other object is the same bytes, so node-setup does
+// not roll and running sandboxes stay. With placement separate the values of pc-sandbox differ in the add-on's version
+// alone, and the add-on renders the same comparison inside pc-sandbox.
+func TestSandboxChartMoveFrom025And026ReplacesOnlyTheProxy(t *testing.T) {
+	helm := helmBin(t)
+	const policy, proxy = "CiliumNetworkPolicy/sandbox-warming-deny-all", "Deployment/sandbox-proxy"
 	fns := sandboxRender(sharedSandbox())
 	fns.Sandbox.Functions = &RenderFunctions{WakeURL: portalURL + "/api/v1/internal/functions", TokenVersion: "pr-0123456789abcdef"}
-	for name, in := range map[string]RenderInput{"without functions": sandboxRender(sharedSandbox()), "with functions": fns} {
-		before, after := sandboxAppValues(t, old.BOM, in), sandboxAppValues(t, cur.BOM, in)
-		if !sameJSON(before, after) || (before["functions"] != nil) != (in.Sandbox.Functions != nil) {
-			t.Fatalf("%s: the sandbox chart's values change with the BOM:\n%v\n%v", name, before, after)
+	for release, from := range map[string]struct {
+		chart string
+		diff  []string
+	}{"0.15.3": {"0.2.5", []string{policy, proxy}}, "0.16.1": {"0.2.6", []string{proxy}}} {
+		old, ok := Lookup(previousSHA256[release])
+		cur := functionsBOM(t)
+		if !ok {
+			t.Fatalf("this build does not embed the %s BOM", release)
 		}
-		was := byKindName(t, helm, pinnedChart(t, oldChart), "sandbox", sandboxNamespace, before)
-		is := byKindName(t, helm, pinnedChart(t, newChart), "sandbox", sandboxNamespace, after)
-		if diff := differing(was, is); !slices.Equal(diff, []string{"CiliumNetworkPolicy/sandbox-warming-deny-all"}) || len(is) != len(was) {
-			t.Fatalf("%s: sandbox chart %s to %s changes %v, want the warming deny-all alone (%d and %d objects)", name, oldChart.Version, newChart.Version, diff, len(was), len(is))
+		old = syncOldWithCurrentKubernetes(t, old, cur) // the pair gate (bom0120)
+		oldChart, newChart := old.Feature(FeatureSandbox).Chart, cur.Feature(FeatureSandbox).Chart
+		if oldChart.Version != from.chart || !slices.Contains(cur.Feature(FeatureSandbox).UpgradeFrom, from.chart) || newChart.Version != "0.2.7" {
+			t.Fatalf("this build does not move the %s BOM from sandbox chart %s to 0.2.7: %+v", release, from.chart, cur.Feature(FeatureSandbox))
 		}
-		sameButWarmingPolicy(t, name, was, is)
-	}
-	oldV, err := SandboxClusterValues(old.BOM, sandboxRender(separateSandbox()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	newV, err := SandboxClusterValues(cur.BOM, sandboxRender(separateSandbox()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	addon := maps.Clone(dig(newV, "addons", "sandbox", "values").(map[string]any))
-	addon["mode"] = SandboxSeparate
-	wasSep := byKindName(t, helm, pinnedChart(t, oldChart), "sandbox", sandboxNamespace, addon)
-	isSep := byKindName(t, helm, pinnedChart(t, newChart), "sandbox", sandboxNamespace, addon)
-	if diff := differing(wasSep, isSep); !slices.Equal(diff, []string{"CiliumNetworkPolicy/sandbox-warming-deny-all"}) || len(isSep) != len(wasSep) {
-		t.Fatalf("separate: sandbox chart %s to %s changes %v, want the warming deny-all alone (%d and %d objects)", oldChart.Version, newChart.Version, diff, len(wasSep), len(isSep))
-	}
-	sameButWarmingPolicy(t, "separate", wasSep, isSep)
-	if dig(oldV, "addonCharts", "sandbox", "version") != oldChart.Version || dig(newV, "addonCharts", "sandbox", "version") != newChart.Version {
-		t.Fatalf("the add-on's version: %v then %v", dig(oldV, "addonCharts", "sandbox"), dig(newV, "addonCharts", "sandbox"))
-	}
-	dig(newV, "addonCharts", "sandbox").(map[string]any)["version"] = oldChart.Version
-	if !sameJSON(oldV, newV) {
-		t.Errorf("the values of pc-sandbox change in more than the add-on's version:\n%v\n%v", oldV, newV)
+		compare := func(name string, before, after any) {
+			t.Helper()
+			was := byKindName(t, helm, pinnedChart(t, oldChart), "sandbox", sandboxNamespace, before)
+			is := byKindName(t, helm, pinnedChart(t, newChart), "sandbox", sandboxNamespace, after)
+			if diff := differing(was, is); !slices.Equal(diff, from.diff) || len(is) != len(was) {
+				t.Fatalf("%s: sandbox chart %s to %s changes %v, want %v (%d and %d objects)", name, oldChart.Version, newChart.Version, diff, from.diff, len(was), len(is))
+			}
+			sameButProxyImage(t, name, was, is)
+			if len(from.diff) > 1 {
+				sameButWarmingPolicy(t, name, was, is)
+			}
+		}
+		for name, in := range map[string]RenderInput{"without functions": sandboxRender(sharedSandbox()), "with functions": fns} {
+			before, after := sandboxAppValues(t, old.BOM, in), sandboxAppValues(t, cur.BOM, in)
+			if !sameJSON(before, after) || (before["functions"] != nil) != (in.Sandbox.Functions != nil) {
+				t.Fatalf("%s %s: the sandbox chart's values change with the BOM:\n%v\n%v", release, name, before, after)
+			}
+			compare(release+" "+name, before, after)
+		}
+		oldV, err := SandboxClusterValues(old.BOM, sandboxRender(separateSandbox()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		newV, err := SandboxClusterValues(cur.BOM, sandboxRender(separateSandbox()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		addon := maps.Clone(dig(newV, "addons", "sandbox", "values").(map[string]any))
+		addon["mode"] = SandboxSeparate
+		compare(release+" separate", addon, addon)
+		if dig(oldV, "addonCharts", "sandbox", "version") != oldChart.Version || dig(newV, "addonCharts", "sandbox", "version") != newChart.Version {
+			t.Fatalf("the add-on's version: %v then %v", dig(oldV, "addonCharts", "sandbox"), dig(newV, "addonCharts", "sandbox"))
+		}
+		dig(newV, "addonCharts", "sandbox").(map[string]any)["version"] = oldChart.Version
+		if !sameJSON(oldV, newV) {
+			t.Errorf("%s: the values of pc-sandbox change in more than the add-on's version:\n%v\n%v", release, oldV, newV)
+		}
 	}
 }
 
@@ -1703,6 +1730,10 @@ func TestUpgradeMovesTheSandboxChart(t *testing.T) {
 				t.Fatalf("installed with sandbox chart %q", installed())
 			}
 			valuesBefore := chartValues()
+			if placement == SandboxSeparate { // where routed has put them, and the fake cluster made none
+				p.size(p.seed, ClusterName, groupKamaji, "pve1", 1, 1)
+				p.size(p.seed, ClusterName, GroupDBaaS, "pve1", 1, 1)
+			}
 			p.start(t, to.SHA256, "upgrade lab to "+cur.Release)
 			if end := p.until(30); end != "complete" {
 				t.Fatalf("the upgrade: %s: %+v\n%+v", end, p.stage(stageCluster), p.stage(stageWorkloadPlatform))
@@ -1720,7 +1751,7 @@ func TestUpgradeMovesTheSandboxChart(t *testing.T) {
 			}
 			in.Spec.Sandbox.Functions = &SandboxFunctions{Enabled: true, PortalURL: portalURL}
 			if placement == SandboxSeparate {
-				in.Spec.Sandbox.Functions.PortalURL = "https://192.168.33.10:8443"
+				in.Spec.Sandbox.Functions.PortalURL = "https://192.168.50.10:8443"
 				if err := in.Validate(); err == nil || !strings.Contains(err.Error(), "offers functions with placement shared only") {
 					t.Fatalf("separate, the tick after the upgrade: %v", err)
 				}

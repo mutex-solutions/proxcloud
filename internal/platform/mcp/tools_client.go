@@ -54,6 +54,9 @@ func dataParam(desc string, required bool) param {
 	return param{name: "data", typ: "object", desc: desc, required: required, in: "body"}
 }
 
+// inviteProjectID is the project of an invitation, under the name invite_user_to_project has for it.
+var inviteProjectID = param{name: "projectId", typ: "string", desc: "Project id.", required: true, in: "path"}
+
 // serviceIDParam picks the provider a create goes to. Without it the API picks the project's
 // Proxmox provider, which cannot create clusters or databases.
 func serviceIDParam(kind string) param {
@@ -82,7 +85,7 @@ var clientCoreTools = []toolDef{
 	},
 	{
 		name:   "list_project_services",
-		desc:   "List the project's cloud services (one per provider: compute, object storage, Kubernetes, databases, DNS, shares, sandboxes) with their id, kind and the catalog the create forms use: sandboxTemplates and sandboxLimits on a sandbox service, the engines on a database service, the versions on a Kubernetes service (kubernetesVersions) with, only when the provider sets them, the image variants per version (kubernetesImageVariants) and the flavors a node group may use (kubernetesFlavorIds; without that list, any id of list_flavors). A service id is the serviceId of create_kubernetes_cluster and create_database.",
+		desc:   "List the project's cloud services (one per provider: compute, object storage, Kubernetes, databases, DNS, shares, sandboxes) with their id, kind and the catalog the create forms use: sandboxTemplates and sandboxLimits on a sandbox service, the engines on a database service (with databasePlacementNote where several instances can share one physical node, and databaseMaxNewReplicas where a new database can have fewer instances than its engine offers), the versions on a Kubernetes service (kubernetesVersions) with, only when the provider sets them, the image variants per version (kubernetesImageVariants) and the flavors a node group may use (kubernetesFlavorIds; without that list, any id of list_flavors), and kubernetesBlockVolumes: whether a new cluster there gets StorageClasses for block volumes (available), whether an existing one without them may get them with enable_kubernetes_block_volumes (existing), and what a claim does when not; and kubernetesHA: whether a cluster there may have three control plane replicas (available), with a message when not or when the portal cannot tell what they protect from. A service id is the serviceId of create_kubernetes_cluster and create_database.",
 		method: "GET",
 		path:   "/api/v1/project/{id}/service",
 		params: []param{projectID},
@@ -96,14 +99,14 @@ var clientCoreTools = []toolDef{
 	},
 	{
 		name:   "get_project_billing",
-		desc:   "Get the project's billing-profile summary including financials (balance, due).",
+		desc:   "Get the project's billing-profile summary including its financials (balance, accountCredit, promotionalCredit, currentMonthUsage). A figure that could not be read is left out: a missing field is unknown, not zero.",
 		method: "GET",
 		path:   "/api/v1/project/{id}/billing",
 		params: []param{projectID},
 	},
 	{
 		name:   "get_project_cost",
-		desc:   "Get the project's cost overview: current/last month costs, cost by resource type, top cost generators, balance, due amount and credits, plus an estimated month-end cost (forecastedMonthEndCosts; forecastApproximate says when part of it is held at its current cost). A negative balance does not by itself refuse a create: the operator's suspension policy does, by suspending the billing profile.",
+		desc:   "Get the project's cost overview: current/last month costs, cost by resource type, top cost generators, balance and credits, plus an estimated month-end cost (forecastedMonthEndCosts; forecastApproximate says when part of it is held at its current cost). payableAmount is what is left to pay with tax on issued bills, in payableCurrency; dueAmount is the unpaid net of issued and open bills, before tax, in currency like every other amount. A field is left out when the caller lacks billing_profile:read or it could not be read (payableAmount also when no exchange rate from currency to payableCurrency is available): a missing field is unknown, not zero. A negative balance does not by itself refuse a create: the operator's suspension policy does, by suspending the billing profile.",
 		method: "GET",
 		path:   "/api/v1/project/{id}/cost-info",
 		params: []param{projectID},
@@ -148,6 +151,23 @@ var clientCoreTools = []toolDef{
 			{name: "projectId", typ: "string", desc: "Project id to invite the user into.", required: true, in: "body"},
 		},
 	},
+	{
+		name:   "list_project_invites",
+		desc:   "List a project's pending invitations (id, email, expiresAt, inviteUrl). A project admin sees every one, another member the ones they sent. An id is what delete_project_invite takes.",
+		method: "GET",
+		path:   "/api/v1/project-invites/project/{projectId}",
+		params: []param{inviteProjectID},
+	},
+	{
+		name:   "delete_project_invite",
+		desc:   "Withdraw a pending project invitation: its link stops working. Someone who has accepted already stays a member of the project.",
+		method: "DELETE",
+		path:   "/api/v1/project-invites/project/{projectId}/{inviteId}",
+		params: []param{
+			inviteProjectID,
+			{name: "inviteId", typ: "string", desc: "Invitation id (from list_project_invites or invite_user_to_project).", required: true, in: "path"},
+		},
+	},
 }
 
 // Lists read the platform's resource cache (kept current by the sync and by every write).
@@ -181,7 +201,7 @@ var clientComputeTools = []toolDef{
 		params: []param{
 			projectID,
 			{name: "type", in: "body", fixed: "SERVER"},
-			dataParam("Server spec: {\"name\": string (required), \"flavorId\": string (required, from list_flavors), \"imageId\": string (required, from list_public_images, or a project image's external id), \"networkIds\": [string] (required, the first is used: a network id from list_networks), \"keyName\": string (an SSH keypair name), \"securityGroupNames\": [string], \"rootVolume\": {\"sizeGiB\": integer, \"type\": string}, \"userData\": string (cloud-init), \"adminUser\": string and \"adminPass\": string (set together; adminUser \"root\" opens root password SSH to that password and is exposed to brute force, prefer a normal user or a key)}.", true),
+			dataParam("Server spec: {\"name\": string (required), \"flavorId\": string (required, from list_flavors), \"imageId\": string (required, from list_public_images, or a project image's external id), \"networkIds\": [string] (required, the first is used: a network id from list_networks), \"keyName\": string (an SSH keypair name), \"securityGroupNames\": [string], \"gpuSameSocket\": boolean (GPU flavors: refuse with 409 unless all GPUs are known to share one CPU socket), \"rootVolume\": {\"sizeGiB\": integer, \"type\": string}, \"userData\": string (cloud-init), \"adminUser\": string and \"adminPass\": string (set together; adminUser \"root\" opens root password SSH to that password and is exposed to brute force, prefer a normal user or a key)}.", true),
 		},
 	},
 	{
@@ -242,6 +262,9 @@ var clientComputeTools = []toolDef{
 		"Server resource id.")),
 }
 
+// s3KeyServiceParam is the object store an S3 key tool works on.
+var s3KeyServiceParam = param{name: "serviceId", typ: "string", desc: "Id of the project's object-storage service (from list_project_services) the key is on. Omit for the project's default object store.", in: "query"}
+
 // Managed services: S3 buckets, Kubernetes clusters, databases, DNS zones.
 var clientManagedTools = []toolDef{
 	{
@@ -285,37 +308,66 @@ var clientManagedTools = []toolDef{
 		},
 	},
 	{
+		name:   "list_s3_keys",
+		desc:   "List the project's additional S3 access keys: [{id, name, rgwUid, accessKey, createdAt}], without the secret keys. A key's id is what delete_s3_key takes. The project's own key pair is not in the list. Requires project API access.",
+		method: "GET",
+		path:   "/api/v1/project/{id}/s3-keys",
+		strict: true,
+		params: []param{
+			projectID,
+			s3KeyServiceParam,
+			{name: "secrets", in: "query", fixed: false},
+		},
+	},
+	{
+		name:     "delete_s3_key",
+		desc:     "Irreversibly delete one additional S3 access key: what uses it loses access at once, and the grants buckets gave it are removed. The buckets and their objects stay. Ask the user to confirm the key and project before deleting. The project's own key pair cannot be deleted. Requires project API access.",
+		method:   "DELETE",
+		path:     "/api/v1/project/{id}/s3-keys/{keyId}",
+		strict:   true,
+		validate: validateObjectStoreWrite,
+		params: []param{
+			projectID,
+			{name: "keyId", typ: "string", desc: "Id of the key (the id from list_s3_keys or create_s3_key).", required: true, in: "path"},
+			s3KeyServiceParam,
+		},
+	},
+	{
 		name:     "create_s3_key",
-		desc:     "Create an additional S3 access key for the project: an access key and secret key pair for the AWS CLI or any S3 client. Ask the user to confirm the project and key name before creating. The key reaches no bucket until a bucket grants it one in the console. Returns the new key {id, name, rgwUid, accessKey, secretKey, createdAt}: the secret key is returned once and lands in this conversation, so handle it like a password; no MCP tool lists existing keys or returns a secret again. Requires project API access.",
+		desc:     "Create an additional S3 access key for the project: an access key and secret key pair for the AWS CLI or any S3 client. Ask the user to confirm the project and key name before creating. The key reaches no bucket until a bucket grants it one in the console. Returns the new key {id, name, rgwUid, accessKey, secretKey, createdAt}: the secret key is returned once and lands in this conversation, so handle it like a password; no MCP tool returns it again. delete_s3_key deletes the key by that id. Requires project API access.",
 		method:   "POST",
 		path:     "/api/v1/project/{id}/s3-keys",
 		strict:   true,
 		validate: validateObjectStoreWrite,
 		params: []param{
 			projectID,
-			{name: "serviceId", typ: "string", desc: "Id of the project's object-storage service (from list_project_services) to create the key on. Omit for the project's default object store.", in: "query"},
+			s3KeyServiceParam,
 			{name: "name", typ: "string", desc: "Key name: 3 to 32 lowercase letters, digits and hyphens, starting and ending with a letter or digit. It is part of the key's user id and policy ARNs; use a fresh name for each key.", in: "body", required: true},
 		},
 	},
-	listOf("list_kubernetes_clusters", "List the project's managed Kubernetes clusters with their status (refreshed on read).", "KUBERNETES_CLUSTER"),
+	listOf("list_kubernetes_clusters", "List the project's managed Kubernetes clusters with their status (refreshed on read). This read can also delete workers: the old ones of a node group that moved to other hosts, once the group has its count of ready workers there.", "KUBERNETES_CLUSTER"),
 	{
 		name:   "create_kubernetes_cluster",
-		desc:   "Create a managed Kubernetes cluster. The versions are on the Kubernetes service in list_project_services (kubernetesVersions), with, only when the provider sets them, the image variants per version (kubernetesImageVariants) and the flavors a node group may use (kubernetesFlavorIds); without that list a flavorId is any id of list_flavors. Its worker nodes are billed as servers; quota and GPU quota apply. The name is a display label for people: it need not be unique and no object is named after it. The cluster's externalId (pc-c-…) never changes and names its objects: its workers are the servers of list_servers whose name starts with that externalId.",
+		desc:   "Create a managed Kubernetes cluster. The versions are on the Kubernetes service in list_project_services (kubernetesVersions), with, only when the provider sets them, the image variants per version (kubernetesImageVariants) and the flavors a node group may use (kubernetesFlavorIds); without that list a flavorId is any id of list_flavors. kubernetesBlockVolumes on the same service says whether the cluster gets block volumes: with available false, for the versions its message names or else for all, a PersistentVolumeClaim stays Pending unless the cluster has another StorageClass, so tell the user before creating. Its worker nodes are billed as servers while they exist; quota and GPU quota apply, to a node group that autoscales at its max. A cluster holds at most 15 workers, counted the same way. Autoscaling is refused (409) on a provider whose platform version is older, and when the hosts have no room for the max: that room is held for the group from the start. With ha true the control plane has three replicas, which can cost more; it is refused (409) where kubernetesHA on the same service has available false. The name is a display label for people: it need not be unique and no object is named after it. The cluster's externalId (pc-c-…) never changes and names its objects: its workers are the servers of list_servers whose name starts with that externalId.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/cloud",
 		params: []param{
 			projectID,
 			serviceIDParam("Kubernetes"),
 			{name: "type", in: "body", fixed: "KUBERNETES_CLUSTER"},
-			dataParam("Cluster spec: {\"name\": string (required, a display label: trimmed, at most 64 characters, no control characters, need not be unique), \"version\": string, \"ha\": boolean, \"networkId\": string, \"allowedCidrs\": [string], \"nodeGroups\": [{\"name\": string, \"flavorId\": string, \"count\": integer, \"autoscale\": boolean, \"min\": integer, \"max\": integer, \"imageVariant\": string, \"rootVolumeGiB\": integer, \"labels\": {string: string}, \"taints\": [\"key=value:Effect\"]}] (required)}.", true),
+			dataParam("Cluster spec: {\"name\": string (required, a display label: trimmed, at most 64 characters, no control characters, need not be unique), \"version\": string, \"ha\": boolean, \"networkId\": string, \"allowedCidrs\": [string], \"nodeGroups\": [{\"name\": string, \"flavorId\": string, \"count\": integer (a fixed size), \"autoscale\": boolean, \"min\": integer, \"max\": integer (with autoscale true instead of count: the group starts at min, nodes are added when pods do not fit by what they request and removed after about 10 minutes when not needed), \"imageVariant\": string, \"rootVolumeGiB\": integer, \"labels\": {string: string}, \"taints\": [\"key=value:Effect\"]}] (required)}.", true),
 		},
 	},
 	action("get_kubeconfig", "Get a cluster's admin kubeconfig. Returns {data: {result: {kubeconfig}}}: like every action's answer, it sits under result in the data envelope. It is a cluster-admin credential: it lands in this conversation, so handle it like a password.", "GET_KUBECONFIG",
 		"Kubernetes cluster resource id."),
-	destructive(action("set_kubernetes_node_groups", "Replace a cluster's node groups (add, remove, resize). The list is the whole new set: a group left out is deleted with its nodes. Its workers are drained and deleted after the answer: until a worker's VM is gone it stays in list_servers and is billed.", "SET_NODE_GROUPS",
+	destructive(action("set_kubernetes_node_groups", "Replace a cluster's node groups (add, remove, resize, turn autoscale on or off). The list is the whole new set: a group left out is deleted with its nodes, and one sent without autoscale true gets the fixed size count. For a group that autoscales, list_kubernetes_clusters shows autoscale, min and max, with the nodes it has now in replicas: to switch it off without removing nodes, send replicas as count. A higher max is refused (409) when the hosts have no room for it. A lower max removes nothing at once: nodes leave when they are not needed, and count toward the quota and the 15 workers of a cluster until then. A cluster on an older platform version answers 409 until its platform update is applied. Its workers are drained and deleted after the answer: until a worker's VM is gone it stays in list_servers and is billed. When the change moves a group to other hosts, its old workers stay, serve and are billed until the group has its count of ready workers there, with no time limit; the cluster's next read or the 15-minute sync then deletes them.", "SET_NODE_GROUPS",
 		"Kubernetes cluster resource id.", dataParam("{\"nodeGroups\": [ ...same shape as create_kubernetes_cluster... ]}.", true))),
 	destructive(action("upgrade_kubernetes_cluster", "Upgrade a cluster to the next Kubernetes minor version (one minor at a time, never backwards). The control plane rolls first, then the node groups. It also deletes workers: those that an earlier node group removal left behind, at once, and those on a node that the new version's image is not on, once the group has its count of ready workers on the other nodes (until then they stay, serve and are billed, with no time limit; the cluster's next read or the 15-minute sync removes them).", "UPGRADE",
 		"Kubernetes cluster resource id.", dataParam("{\"version\": string} (offered by the Kubernetes service).", true))),
+	action("enable_kubernetes_ha", "Give an existing cluster three control plane replicas instead of one. It cannot be turned off again, and the control plane can cost more then, as the price plan says: ask the user first. While the change is applied the first replica is replaced once, and API requests can fail for some seconds; the workloads keep running. Refused (409) when the cluster has them already, or where the location does not offer it (kubernetesHA in list_project_services says why). A warning in the answer says that the portal cannot tell what the replicas protect from at this location: show it to the user.", "SET_HA",
+		"Kubernetes cluster resource id.", param{name: "ha", in: "data", fixed: true}),
+	action("enable_kubernetes_block_volumes", "Give an existing cluster that has none its StorageClasses for block volumes; no node is replaced. Refused (409) with the reason when it has them already, when the cluster has a StorageClass or CSI driver of the same name, when its platform version is too old (the platform update on its console page comes first, and that can replace nodes), or when the location offers none. A cluster whose default StorageClass is another one (NFS) is refused until makeDefault is true, because the new block class then becomes the default: show the user that text and ask first. The answer names the classes; volumes can be claimed once the add-on runs, a few minutes later.", "ENABLE_BLOCK_VOLUMES",
+		"Kubernetes cluster resource id.", dataParam("{\"makeDefault\": boolean} (default false).", false)),
 	deleteOf("delete_kubernetes_cluster", "Delete a managed Kubernetes cluster. Irreversible: the control plane and all worker nodes are deleted, and the workloads and data on the cluster are lost. An id that is not a Kubernetes cluster is refused (409).", "KUBERNETES_CLUSTER",
 		"Kubernetes cluster resource id (from list_kubernetes_clusters)."),
 	listOf("list_databases", "List the project's managed databases with their status (refreshed on read).", "DATABASE_CLUSTER"),
@@ -328,12 +380,12 @@ var clientManagedTools = []toolDef{
 			projectID,
 			serviceIDParam("database"),
 			{name: "type", in: "body", fixed: "DATABASE_CLUSTER"},
-			dataParam("Database spec: {\"name\": string (required, at most 64 characters), \"engine\": string (required), \"version\": string, \"replicas\": integer, \"cpu\": integer, \"memoryGiB\": integer, \"storageGiB\": integer, \"storageClass\": string, \"allowedCidrs\": [string]}.", true),
+			dataParam("Database spec: {\"name\": string (required, at most 64 characters), \"engine\": string (required), \"version\": string (required), \"replicas\": integer (required), \"cpu\": integer (required), \"memoryGiB\": integer (required), \"storageGiB\": integer (required), \"storageClass\": string, \"allowedCidrs\": [string]}.", true),
 		},
 	},
 	deleteOf("delete_database", "Delete a managed database. Irreversible: the instance and all data stored in it are destroyed. An id that is not a database is refused (409).", "DATABASE_CLUSTER",
 		"Database resource id (from list_databases)."),
-	action("get_database_connection", "Get how to connect to a managed database as its built-in user: {result: {engine, host, port, dbname, username, password, uri}}. It is a credential: the password lands in this conversation, so handle it like a password. Answers an error while the database's credentials or address are not ready yet, as soon after create_database.", "GET_CONNECTION_INFO",
+	action("get_database_connection", "Get how to connect to a managed database as its built-in user: {result: {engine, host, port, dbname, username, password, uri}}. It is a credential: the password lands in this conversation, so handle it like a password. Answers an error while the database's credentials or address are not ready yet, as soon after create_database. PostgreSQL supports TLS; psql and common Go and Python drivers negotiate it by default with this URI. With Node.js pg, set ssl: { rejectUnauthorized: false } to encrypt the connection without verifying the server.", "GET_CONNECTION_INFO",
 		"Database resource id (from list_databases)."),
 	// Destructive: the lists are the whole set, and a database left out is dropped with its data.
 	destructive(action("set_database_access", "Set the logical databases and users of a managed database (postgresql, mariadb and opensearch; valkey takes users only). The lists are the whole new set: a database left out is dropped with its data, a user left out is removed. Read the current names first: data.database.databases and data.database.users of get_cloud_resource. The answer's credentials {user: password} holds the password of each newly listed user, once: it lands in this conversation. With backupFirst true a backup starts before the change where the database's backups are on (backupStarted in the answer).", "MANAGE_ACCESS",
@@ -392,7 +444,7 @@ var clientSandboxTools = []toolDef{
 	},
 	{
 		name:   "create_sandbox",
-		desc:   "Start an isolated sandbox (gVisor) to run code in. A create whose GPU, CPU or memory request cannot fit the free capacity of any eligible sandbox node is refused at once with 409 and the shortfall. The call waits until the sandbox is RUNNING, usually a few seconds. One that does not start within the location's startup budget (by default 120 s to find a node), or whose start cannot succeed, is answered 503 with the phase it stopped in and the reason, for example \"sandbox startup scheduling: waiting for a schedulable node; check size, GPU and pool capacity\". The failed sandbox is deleted before the 503 (up to three tries); if no try reached the cluster, the sandbox stays in list_sandboxes until it is deleted or ends. A sandbox deleted while the create waits answers 503 too, phase control-plane. At its timeout a running sandbox is deleted. Managed pause/resume/fork and autoPause/autoResume are currently held with a fixed 403, or 400 for autoPause where the location stores no snapshots; named snapshot capture and ordinary CREATE are separate capabilities. Billed per minute while running. The templates (sandboxTemplates) and limits (sandboxLimits) are on the sandbox service in list_project_services; the project's own templates are in list_sandbox_templates.",
+		desc:   "Start an isolated sandbox (gVisor) to run code in. A create whose GPU, CPU or memory request cannot fit the free capacity of any eligible sandbox node is refused at once with 409 and the shortfall. Where the operator lets the sandbox machines autoscale, a create that would fit one machine more makes the platform add it: the call then waits up to 120 s and usually ends with 503, \"no sandbox machine has room yet\"; send the create again after 25 to 45 minutes, not at once. The call waits until the sandbox is RUNNING, usually a few seconds. One that does not start within the location's startup budget (by default 120 s to find a node), or whose start cannot succeed, is answered 503 with the phase it stopped in and the reason, for example \"sandbox startup scheduling: waiting for a schedulable node; check size, GPU and pool capacity\". The failed sandbox is deleted before the 503 (up to three tries); if no try reached the cluster, the sandbox stays in list_sandboxes until it is deleted or ends. A sandbox deleted while the create waits answers 503 too, phase control-plane. At its timeout a running sandbox is deleted. Managed pause/resume/fork and autoPause/autoResume are currently held with a fixed 403, or 400 for autoPause where the location stores no snapshots; named snapshot capture and ordinary CREATE are separate capabilities. Billed per minute while running. The templates (sandboxTemplates) and limits (sandboxLimits) are on the sandbox service in list_project_services; the project's own templates are in list_sandbox_templates.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/cloud",
 		params: []param{

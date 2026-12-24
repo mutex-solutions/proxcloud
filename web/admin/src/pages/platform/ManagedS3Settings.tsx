@@ -28,8 +28,11 @@ function Field({ id, label, hint, problems, value, onChange, readOnly, inputMode
   )
 }
 
-export function ManagedS3Settings({ value, onChange, site, problems = [], readOnly = false, storedCert, caSum, tokenStored, onToken, onCert, onDownloadCA }: {
+export function ManagedS3Settings({ value, onChange, site, free = false, heldBy, tooEarly, problems = [], readOnly = false, storedCert, caSum, tokenStored, onToken, onCert, onDownloadCA }: {
   value: ManagedS3Form; onChange: (v: ManagedS3Form) => void; site: string; problems?: S3Problem[]; readOnly?: boolean
+  // free: no run built the stored pair, so it can be switched off and changed; else heldBy is what the server says holds it.
+  free?: boolean; heldBy?: string[]
+  tooEarly?: string // why the stores cannot be switched on yet: the installed release has none
   // The stored certificate for s3-gateway (what it says, never its key), the recorded internal CA sum and whether a
   // Cloudflare token is stored. None of them are form state: token and certificate upload are separate write-only
   // actions the parent supplies (onToken, onCert, onDownloadCA), never part of the settings save.
@@ -38,21 +41,23 @@ export function ManagedS3Settings({ value, onChange, site, problems = [], readOn
 }) {
   const set = (p: Partial<ManagedS3Form>) => onChange({ ...value, ...p })
   const host = site.trim() ? s3Host(site) : "s3.<site>"
-  // An enabled pair that is stored cannot be switched off here, and no box can stand in for the approval it needs.
-  const locked = value.stored?.enabled === true
+  // A stored pair that a run built, or may have, cannot be switched off here, and no box can stand in for the approval
+  // it needs. One that no run built (free) can.
+  const locked = value.stored?.enabled === true && !free
+  const hint = locked ? [SWITCH_OFF_LOCKED, heldBy?.length ? `Recorded: ${heldBy.join("; ")}.` : ""].filter(Boolean).join(" ") : value.enabled ? undefined : tooEarly
   const enabledProblem = problems.find((p) => p.field === "s3-enabled")
   const siteProblem = problems.find((p) => p.field === "s3-site")
-  const describedBy = [locked ? "s3-enabled-hint" : "", enabledProblem ? "s3-enabled-error" : ""].filter(Boolean).join(" ") || undefined
+  const describedBy = [hint ? "s3-enabled-hint" : "", enabledProblem ? "s3-enabled-error" : ""].filter(Boolean).join(" ") || undefined
   return (
     <form className="grid gap-6" aria-label="Managed S3 settings" onSubmit={(e) => e.preventDefault()}>
       <fieldset className="grid gap-3" disabled={readOnly}>
         <legend className="border-b pb-1 text-sm font-semibold">Managed S3</legend>
         <span className="flex items-center gap-2">
-          <Checkbox id="s3-enabled" checked={value.enabled} disabled={readOnly || locked} aria-describedby={describedBy} aria-invalid={enabledProblem ? true : undefined}
+          <Checkbox id="s3-enabled" checked={value.enabled} disabled={readOnly || !!hint} aria-describedby={describedBy} aria-invalid={enabledProblem ? true : undefined}
             onCheckedChange={(on) => set({ enabled: on === true })} />
           <Label htmlFor="s3-enabled" className="font-normal">Enable the tenant and internal stores together</Label>
         </span>
-        {locked ? <p id="s3-enabled-hint" className="text-xs text-muted-foreground">{SWITCH_OFF_LOCKED}</p> : null}
+        {hint ? <p id="s3-enabled-hint" className="text-xs text-muted-foreground">{hint}</p> : null}
         {enabledProblem ? <p id="s3-enabled-error" role="alert" className="text-xs text-destructive">{enabledProblem.message}</p> : null}
       </fieldset>
 

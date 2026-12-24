@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +32,9 @@ type fakeAPI struct {
 	vpas        map[string]map[string]any            // key ns/name
 	crs         map[string]map[string]map[string]any // plural → ns/name → object
 	pods        map[string]map[string]any            // key ns/name
+	logs        map[string]string                    // key ns/pod
+	pvcs        map[string]map[string]any            // key ns/name
+	refuse      error                                // what a delete of a volume claim or a pod answers
 	ops         []string
 	failApply   bool
 	failDelete  map[string]bool // secret names whose DeleteSecret fails
@@ -182,11 +186,18 @@ func (f *fakeAPI) ApplyApplication(_ context.Context, app map[string]any) error 
 	if meta["creationTimestamp"] == nil {
 		meta["creationTimestamp"] = time.Now().UTC().Format(time.RFC3339)
 	}
+	if old := f.apps[key(ns, name)]; app["status"] == nil && old["status"] != nil {
+		app["status"] = old["status"] // ArgoCD's: an apply does not touch it
+	}
 	f.apps[key(ns, name)] = app
 	return nil
 }
 func (f *fakeAPI) GetApplication(_ context.Context, ns, name string) (map[string]any, error) {
 	return f.apps[key(ns, name)], nil
+}
+func (f *fakeAPI) EndSync(_ context.Context, _, name, startedAt string) error {
+	f.ops = append(f.ops, "endsync:"+name+"@"+startedAt)
+	return nil
 }
 func (f *fakeAPI) ListApplications(_ context.Context, ns, labelSelector string) ([]map[string]any, error) {
 	var out []map[string]any
@@ -242,7 +253,21 @@ func (f *fakeAPI) PodLogs(_ context.Context, ns, pod, container string, tail int
 	if f.failDelete[pod] {
 		return "", errors.New("container is not running")
 	}
+	if text, ok := f.logs[key(ns, pod)]; ok {
+		return text, nil
+	}
 	return fmt.Sprintf("log of %s/%s container=%s tail=%d", ns, pod, container, tail), nil
+}
+
+func (f *fakeAPI) GetCore(_ context.Context, _, ns, name string) (map[string]any, error) {
+	return f.pvcs[key(ns, name)], nil
+}
+
+func (f *fakeAPI) DeleteCoreUID(_ context.Context, plural, _, name, uid string) error {
+	if f.refuse == nil {
+		f.ops = append(f.ops, "del:"+plural+"/"+name+"@"+uid)
+	}
+	return f.refuse
 }
 
 // matchesSelector honours the label selectors the Service actually uses (k=v comma lists).
@@ -938,6 +963,10 @@ func TestSyncProviderSaysWhyADatabaseIsNotScheduled(t *testing.T) {
 		strings.Contains(got, "preemption") {
 		t.Fatalf("status_message = %q", got)
 	}
+	// Whether a node is on its way, or none can come, is not known here: the text promises neither.
+	if !strings.Contains(got, "If this location adds nodes by itself, one may be on its way") || !strings.Contains(got, "if that does not help, ask your operator") || strings.Contains(got, "frees it") {
+		t.Fatalf("what comes next: %q", got)
+	}
 	app["status"] = map[string]any{"health": map[string]any{"status": "Healthy"}, "sync": map[string]any{"status": "Synced"}}
 	if got := message(); got != nil {
 		t.Fatalf("a ready database: %v", got)
@@ -1137,6 +1166,107 @@ func TestSetChartVersionAndPins(t *testing.T) {
 	fins, _ := dig(app, "metadata", "finalizers").([]any)
 	if len(fins) != 1 {
 		t.Fatal("patch dropped the resources-finalizer")
+	}
+}
+
+// A sync that waits for the database to be healthy does not read a newer spec, so a change ends it, once the change is
+// stored. An unchanged spec must not: ArgoCD does not repeat an ended sync of the same spec.
+func TestPatchEndsTheRunningSync(t *testing.T) {
+	for _, tc := range []struct {
+		name, phase string
+		cpu         int
+		fail        bool
+		want        []string
+	}{
+		{"a change under a running sync", "Running", 4, false, []string{"app:pc-d-1a2b3c4d", "endsync:pc-d-1a2b3c4d@2026-12-22T10:00:00Z"}},
+		{"nothing changed", "Running", 2, false, []string{"app:pc-d-1a2b3c4d"}},
+		{"no sync runs", "Succeeded", 4, false, []string{"app:pc-d-1a2b3c4d"}},
+		{"the change is refused", "Running", 4, true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, spec := newFakeAPI(), testSpec(EnginePostgreSQL, "17")
+			spec.ID, spec.CPU = "pc-d-1a2b3c4d", 2
+			s := NewWithAPI(copyReadAPI{api}, testConfig(), "svc-dbaas")
+			if _, err := s.CreateDatabase(t.Context(), spec); err != nil {
+				t.Fatal(err)
+			}
+			api.apps[key("argocd", spec.ID)]["status"] = map[string]any{"operationState": map[string]any{"phase": tc.phase, "startedAt": "2026-12-22T10:00:00Z"}}
+			api.ops, api.failApply = nil, tc.fail
+			err := s.PatchDatabaseValues(t.Context(), spec.ID, func(values map[string]any) error {
+				values["resources"].(map[string]any)["cpu"] = tc.cpu
+				return nil
+			})
+			if (err != nil) != tc.fail || !slices.Equal(api.ops, tc.want) {
+				t.Fatalf("%v: %v, want %v", err, api.ops, tc.want)
+			}
+		})
+	}
+}
+
+// ArgoCD starts no delete while a sync runs, and the sync of a database that never gets healthy does not end by itself:
+// the delete ends it, after the Application is marked deleted (before, ArgoCD could start the next one). The sweep does it
+// again for one that is still there.
+func TestDeleteEndsTheRunningSync(t *testing.T) {
+	for phase, end := range map[string][]string{"Running": {"endsync:pc-d-1@2026-12-22T10:00:00Z"}, "Succeeded": nil, "": nil} {
+		api := newFakeAPI()
+		s := NewWithAPI(api, testConfig(), "svc-dbaas")
+		labels := map[string]any{LabelProject: "p1", LabelService: "svc-dbaas", LabelManagedBy: ManagedByValue}
+		app := map[string]any{
+			"metadata": map[string]any{"name": "pc-d-1", "namespace": "argocd", "labels": labels},
+			"status":   map[string]any{"operationState": map[string]any{"phase": phase, "startedAt": "2026-12-22T10:00:00Z"}},
+		}
+		api.apps[key("argocd", "pc-d-1")] = app
+		if err := s.DeleteDatabase(t.Context(), "p1", "pc-d-1"); err != nil || !slices.Equal(api.ops, append([]string{"delapp:pc-d-1"}, end...)) {
+			t.Errorf("delete, sync %q: %v (%v)", phase, api.ops, err)
+		}
+
+		api.ops = nil
+		app["metadata"].(map[string]any)["deletionTimestamp"] = "2026-12-22T10:05:00Z"
+		api.apps[key("argocd", "pc-d-1")] = app
+		api.secrets[key("pc-db-p1", MarkerSecretName("pc-d-1"))] = map[string]any{"metadata": map[string]any{
+			"name": MarkerSecretName("pc-d-1"), "namespace": "pc-db-p1", "creationTimestamp": "2026-12-22T09:00:00Z", "labels": labels}}
+		if n, err := s.FinalizeAllOrphans(t.Context()); err != nil || n != 1 || !slices.Equal(api.ops, end) {
+			t.Errorf("sweep, sync %q: %d pending, %v (%v)", phase, n, api.ops, err)
+		}
+	}
+}
+
+// The row carries the live wait of a planned restart, which a platform upgrade sets on a database that keeps its chart, and
+// how many instances are ready beside the number asked for: a scale-up that is not there yet is no high availability.
+func TestSyncProviderShutdownWait(t *testing.T) {
+	for engine, cluster := range map[string]string{EnginePostgreSQL: "", EngineFerretDB: "-pg", EngineMySQL: ""} {
+		api := newFakeAPI()
+		s := NewWithAPI(api, testConfig(), "svc-dbaas")
+		spec := testSpec(engine, testConfig().Engines[engine].Default)
+		if _, err := s.CreateDatabase(t.Context(), spec); err != nil {
+			t.Fatal(err)
+		}
+		read := func(field string) any {
+			rows, err := s.SyncProvider("RegionOne", "p1").List(t.Context())
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("rows %v, %v", rows, err)
+			}
+			return rows[0].Data["database"].(map[string]any)[field]
+		}
+		if wait, ready := read("shutdown_wait_seconds"), read("replicas_ready"); wait != nil || ready != nil {
+			t.Errorf("%s, no Cluster read: %v, %v ready", engine, wait, ready)
+		}
+		name := spec.ID + cluster
+		api.crs["clusters"] = map[string]map[string]any{key("pc-db-p1", name): {
+			"metadata": map[string]any{"name": name}, "spec": map[string]any{"smartShutdownTimeout": 180.0}}}
+		cluster := api.crs["clusters"][key("pc-db-p1", name)]
+		for _, ready := range []float64{0, 1} {
+			if ready > 0 {
+				cluster["status"] = map[string]any{"readyInstances": ready}
+			}
+			wait, got := read("shutdown_wait_seconds"), read("replicas_ready")
+			if engine == EngineMySQL && (wait != nil || got != nil) || engine != EngineMySQL && (wait != 180.0 || got != ready) {
+				t.Errorf("%s: wait %v, %v ready, want %v", engine, wait, got, ready)
+			}
+		}
+		if got := read("replicas"); got != spec.Replicas {
+			t.Errorf("%s: %v replicas asked for, want %d", engine, got, spec.Replicas)
+		}
 	}
 }
 

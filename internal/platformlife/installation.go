@@ -126,6 +126,9 @@ type ClusterSpec struct {
 	MetalLBRange string      `json:"metallbRange"` // first-last, tenant-facing load balancers
 	ControlPlane Machine     `json:"controlPlane"`
 	NodeGroups   []NodeGroup `json:"nodeGroups"`
+	// EtcdMembers is 1 for a site that has no room for three members of the tenants' etcd; 0 and 3 mean three. It is refused
+	// once the store has more than one, and while a tenant cluster has several control planes.
+	EtcdMembers int `json:"etcdMembers,omitempty"`
 }
 
 // Machine is the control plane: the size of one of its machines, their count and their Proxmox node. Replicas is 1 or
@@ -145,14 +148,16 @@ type Machine struct {
 // Count is the number of control plane machines: Replicas, and 1 for a spec stored before the field.
 func (m Machine) Count() int { return max(m.Replicas, 1) }
 
-// NodeGroup is one MachineDeployment per PVE node; Count is split across Nodes as the chart splits machineCount.
+// NodeGroup is one MachineDeployment per PVE node; Count is split across Nodes as the chart splits machineCount. With
+// Autoscale on, Count is not read and the minimum and the maximum are split the same way (autoscale.go).
 type NodeGroup struct {
-	Name      string   `json:"name"`
-	Nodes     []string `json:"nodes"`
-	Count     int      `json:"count"`
-	Cores     int      `json:"cores"`
-	MemoryMiB int      `json:"memoryMiB"`
-	DiskGiB   int      `json:"diskGiB"`
+	Name      string     `json:"name"`
+	Nodes     []string   `json:"nodes"`
+	Count     int        `json:"count"`
+	Cores     int        `json:"cores"`
+	MemoryMiB int        `json:"memoryMiB"`
+	DiskGiB   int        `json:"diskGiB"`
+	Autoscale *Autoscale `json:"autoscale,omitempty"`
 }
 
 // NodeImage: bom imports the BOM's node image; templates names a template per node (installer sites).
@@ -166,18 +171,24 @@ type Status struct {
 	Phase string  `json:"phase"`
 	BOM   *BOMRef `json:"bom,omitempty"` // the BOM of the last successful apply; nil = never succeeded
 	// TargetBOM is the BOM an upgrade is moving the platform to: set when its first run starts, cleared by the run that
-	// succeeds (which sets BOM to it). While it is set BOM still names the BOM the platform left, Components say per
+	// succeeds (which sets BOM to it) and when that first run ends in stage validate. While it is set BOM still names the BOM the platform left, Components say per
 	// component what has moved, and every apply continues to it.
 	TargetBOM *BOMRef `json:"targetBom,omitempty"`
 	// TenantsDownBefore are the tenants that were not healthy when the upgrade first reached the workload's waves
 	// (non-nil, also when empty: the list was taken). They do not hold its runs; every other tenant does, in every run
 	// of the upgrade, a Retry included. Cleared with TargetBOM.
-	TenantsDownBefore *[]string         `json:"tenantsDownBefore,omitempty"`
+	TenantsDownBefore *[]string `json:"tenantsDownBefore,omitempty"`
+	// TenantsBaselineAt is when that note was taken; written and cleared with it. What a tenant made later does not hold
+	// a run (tenantGate): during a roll it may need a machine that only the paused autoscaler adds. nil beside a note is
+	// an upgrade an earlier release started, whose runs wait for every tenant.
+	TenantsBaselineAt *time.Time        `json:"tenantsBaselineAt,omitempty"`
 	Seed              *SeedStatus       `json:"seed,omitempty"`
 	Clusters          []ClusterStatus   `json:"clusters,omitempty"`
 	Components        []ComponentStatus `json:"components,omitempty"`
-	Volumes           []Volume          `json:"volumes,omitempty"`
-	Providers         *ProviderIDs      `json:"providers,omitempty"`
+	// Etcd is the etcd that holds the state of all tenant clusters (etcd.go); nil until a run managed its members.
+	Etcd      *EtcdStatus  `json:"etcd,omitempty"`
+	Volumes   []Volume     `json:"volumes,omitempty"`
+	Providers *ProviderIDs `json:"providers,omitempty"`
 	// StoreClaims survives a failed run, even before a single volume exists.
 	StoreClaims *StoreClaimJournal `json:"storeClaims,omitempty"`
 	// StoreBootstrapDone records that a run proved the portal reaches the internal store's admin frontend with the
@@ -191,6 +202,10 @@ type Status struct {
 	// disabled, so an attach of every project waits for the operator, and the two other providers must not be attached
 	// again at every apply until then.
 	SandboxAttach string `json:"sandboxAttach,omitempty"`
+	// ObjectStoreAttach is the same record for the object storage provider, which a later apply than the first may
+	// register. It is written with the provider ("none" while the choice waits); "" beside a recorded provider is
+	// v0.16.0, whose runs applied the choice to it together with the two others: TenantsAttach then speaks for it.
+	ObjectStoreAttach string `json:"objectStoreAttach,omitempty"`
 	// KubernetesOffered are the Kubernetes versions a run or POST …/kubernetes-version offered on the Kubernetes
 	// provider (or found there). A run offers a version once: one the operator removed from the provider since is not
 	// added again by an apply, only by the route.
@@ -258,6 +273,14 @@ type ClusterStatus struct {
 	ControlPlaneReplicas int            `json:"controlPlaneReplicas,omitempty"`
 	Templates            map[string]int `json:"templates,omitempty"`
 	ArgoCDTokenExpiresAt *time.Time     `json:"argocdTokenExpiresAt,omitempty"`
+	// Autoscale is what the last run built of each group that autoscales or once did, by group (AutoscaleStatus).
+	// Autoscaler is set by the first run that has such a group, before it renders one, and never cleared.
+	Autoscale  map[string]AutoscaleStatus `json:"autoscale,omitempty"`
+	Autoscaler bool                       `json:"autoscaler,omitempty"`
+	// Announcers are the node groups whose machines answer for the load balancer addresses, as the last run applied them
+	// (announcers). Absent: every machine, on a platform built with a platform chart before 0.1.5, until a run changes the
+	// machines of a group that is not to answer (nameAnnouncers).
+	Announcers []string `json:"announcers,omitempty"`
 	// Roll is set while an upgrade replaces the cluster's machines: from the moment stage 7 begins the roll until the
 	// run that succeeds (stage 11 clears it with status.targetBom). While it is set KubernetesVersion and Templates
 	// still name what the unreached units run, until the last unit is done.
@@ -282,6 +305,32 @@ type ComponentStatus struct {
 	Digest    string     `json:"digest,omitempty"`
 	AppliedAt *time.Time `json:"appliedAt,omitempty"`
 	Managed   bool       `json:"managed"`
+}
+
+// EtcdStatus is how far runs have grown the tenants' etcd (component kamaji-etcd). The ids are etcd's own, in hex: they do
+// not fit a JSON number.
+type EtcdStatus struct {
+	Members int `json:"members,omitempty"` // the largest member count a run asked for, written before it is applied
+	// Machines and Nodes are how many machines and Proxmox nodes the three members ran on when a run last ended the step: all
+	// vote, every tenant API server knows them, and clusters with several control planes may be made. 0: not ended yet.
+	Machines  int           `json:"machines,omitempty"`
+	Nodes     int           `json:"nodes,omitempty"`
+	Existing  bool          `json:"existing,omitempty"`  // members join a cluster that exists; never false again
+	Critical  bool          `json:"critical,omitempty"`  // a run stands between two members that vote and three
+	ClusterID string        `json:"clusterId,omitempty"` // what every member must report
+	MemberIDs []string      `json:"memberIds,omitempty"` // by ordinal
+	Snapshot  *EtcdSnapshot `json:"snapshot,omitempty"`  // the one taken before the growth, for disaster only
+	// Paused are the tenant control planes ("<namespace>/<name>") a run holds back until it replaces their API servers one
+	// cluster at a time. They serve, and cannot be changed or deleted. For the reader: a run finds them on the cluster.
+	Paused   []string   `json:"paused,omitempty"`
+	CertsEnd *time.Time `json:"certsEnd,omitempty"` // when the servers' certificates end
+}
+
+// EtcdSnapshot is a verified snapshot of the tenants' etcd: what etcdutl says of the file.
+type EtcdSnapshot struct {
+	TakenAt  time.Time `json:"takenAt"`
+	Revision int64     `json:"revision"`
+	Hash     string    `json:"hash"`
 }
 
 // Volume is a proxmox-csi volume of the platform's own PVCs, deleted by its exact handle at Remove.
@@ -648,6 +697,9 @@ func (in *Installation) validate(stored *Spec) error {
 			}
 		}
 
+		if n := c.EtcdMembers; n != 0 && n != 1 && n != etcdThree {
+			bad("%s.etcdMembers %d: 3, or 1 for a site without the room", f, n)
+		}
 		cp := c.ControlPlane
 		if !nodeRE.MatchString(cp.Node) {
 			bad("%s.controlPlane.node %q is not a node name", f, cp.Node)
@@ -675,11 +727,9 @@ func (in *Installation) validate(stored *Spec) error {
 			if len(slices.Compact(slices.Sorted(slices.Values(g.Nodes)))) != len(g.Nodes) {
 				bad("%s.nodes: a node is listed twice", gf)
 			}
-			if g.Count < len(g.Nodes) || g.Count > maxGroupCount {
-				bad("%s.count %d: at least one machine per chosen node, at most %d", gf, g.Count, maxGroupCount)
-			}
+			checkSize(bad, gf, g.Autoscale, g.Count, len(g.Nodes))
 			machine(gf, g.Cores, g.MemoryMiB, g.DiskGiB)
-			machines += g.Count
+			machines += g.ceiling()
 			surge += len(g.Nodes) // one MachineDeployment per node, each surging by one in a rollout
 		}
 		if !slices.Equal(slices.Sorted(slices.Values(names)), slices.Sorted(slices.Values(NodeGroupNames))) {
@@ -710,6 +760,7 @@ func (in *Installation) validate(stored *Spec) error {
 		if ci == 0 {
 			s.validateSandbox(bad, prefix, map[string]netip.Addr{"spec.network.gateway": gw, "spec.seed.address": seedAddr, f + ".endpoint": vip}, c, nodes, lbs, nodesOK && lbsOK)
 			s.validateObjectStoreAddresses(bad, f, gw, seedAddr, vip, lbs, lbsOK)
+			in.validateStoreGatewayTaken(bad, stored)
 		}
 	}
 	return errors.Join(errs...)
@@ -905,6 +956,9 @@ func FixedChanges(old, next *Installation) []string {
 			return names
 		}
 		same(f+".nodeGroups", groups(c.NodeGroups), groups(n.NodeGroups))
+		if e := old.Status.Etcd; e != nil && e.Members > 1 && n.EtcdMembers == 1 { // members are never taken out
+			out = append(out, f+".etcdMembers")
+		}
 	}
 	return append(out, sandboxFixed(old, next)...)
 }
@@ -926,6 +980,9 @@ func KeepMachines(old, next *Spec) {
 		}
 		if len(c.NodeGroups) == 0 {
 			c.NodeGroups = slices.Clone(o.NodeGroups)
+		}
+		if c.EtcdMembers == 0 { // a console from before the field drops it: three is said
+			c.EtcdMembers = o.EtcdMembers
 		}
 	}
 }

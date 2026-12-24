@@ -139,6 +139,8 @@ func TestClientManagedTools(t *testing.T) {
 		{"get_kubeconfig", pr, sent{"POST", actionURI, map[string]any{"action": "GET_KUBECONFIG"}}},
 		{"set_kubernetes_node_groups", with(pr, "data", groups), sent{"POST", actionURI, map[string]any{"action": "SET_NODE_GROUPS", "data": groups}}},
 		{"upgrade_kubernetes_cluster", with(pr, "data", map[string]any{"version": "1.31"}), sent{"POST", actionURI, map[string]any{"action": "UPGRADE", "data": map[string]any{"version": "1.31"}}}},
+		{"enable_kubernetes_block_volumes", with(pr, "data", map[string]any{"makeDefault": true}), sent{"POST", actionURI, map[string]any{"action": "ENABLE_BLOCK_VOLUMES", "data": map[string]any{"makeDefault": true}}}},
+		{"enable_kubernetes_ha", with(pr, "ha", false), sent{"POST", actionURI, map[string]any{"action": "SET_HA", "data": map[string]any{"ha": true}}}},
 		{"delete_kubernetes_cluster", pr, sent{"DELETE", resourceURI + "?type=KUBERNETES_CLUSTER", nil}},
 		{"list_databases", map[string]any{"id": "p1"}, sent{"POST", "/api/v1/project/p1/resource?type=DATABASE_CLUSTER", nil}},
 		{"create_database", map[string]any{"id": "p1", "serviceId": "db1", "data": map[string]any{"name": "d", "engine": "postgres"}}, sent{"POST", "/api/v1/project/p1/cloud?serviceId=db1", map[string]any{"type": "DATABASE_CLUSTER", "data": map[string]any{"name": "d", "engine": "postgres"}}}},
@@ -166,6 +168,13 @@ func TestClientManagedTools(t *testing.T) {
 		// Its name does not say it: a database or user left out of the list is dropped.
 		if d.name == "set_database_access" && !*toolAnnotations(d).DestructiveHint {
 			t.Error("set_database_access must be annotated destructive")
+		}
+		if d.name == "get_database_connection" {
+			for _, phrase := range []string{"PostgreSQL", "TLS", "by default", "Node.js pg", "ssl: { rejectUnauthorized: false }", "without verifying the server", "the password lands in this conversation"} {
+				if !strings.Contains(d.desc, phrase) {
+					t.Errorf("get_database_connection description is missing %q", phrase)
+				}
+			}
 		}
 	}
 }

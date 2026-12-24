@@ -215,7 +215,7 @@ func (h *BillingHandler) billInvoiceGateways(w http.ResponseWriter, r *http.Requ
 		fail(w, err)
 		return
 	}
-	httpx.List(w, gws)
+	httpx.List(w, r, gws)
 }
 
 // billByID handles GET /api/v1/bill/{billingProfileId}/{billId}: one bill of
@@ -271,7 +271,7 @@ func (h *BillingHandler) collectTransactionsByBill(w http.ResponseWriter, r *htt
 			out = append(out, txs[i])
 		}
 	}
-	httpx.List(w, billing.CollectTransactionsToDtos(out))
+	httpx.List(w, r, billing.CollectTransactionsToDtos(out))
 }
 
 func (h *BillingHandler) bills(w http.ResponseWriter, r *http.Request) {
@@ -312,7 +312,7 @@ func (h *BillingHandler) bills(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	httpx.List(w, dtos)
+	httpx.List(w, r, dtos)
 }
 
 // billStatementDownload handles GET /bill/{bpId}/download/{billId}/
@@ -341,11 +341,12 @@ func (h *BillingHandler) billStatementDownload(w http.ResponseWriter, r *http.Re
 		return
 	}
 	issuer, _ := h.billing.IssuerInfo(r.Context())
-	var allRates []pricing.TaxRate
-	if h.pricing != nil {
-		allRates, _ = h.pricing.AllTaxRates(r.Context())
+	taxes, err := billing.LoadTaxTable(r.Context(), h.pricing)
+	if err != nil {
+		fail(w, err)
+		return
 	}
-	data, _, err := billing.BillStatementPDF(bill, bp, issuer, billing.InvoiceTaxRates(allRates, bp, bill, time.Now().UTC()))
+	data, _, err := billing.BillStatementPDF(bill, bp, issuer, taxes.ForBill(bp, bill, time.Now().UTC()))
 	if err != nil {
 		fail(w, err)
 		return
@@ -354,21 +355,20 @@ func (h *BillingHandler) billStatementDownload(w http.ResponseWriter, r *http.Re
 	_, _ = w.Write(data)
 }
 
-// toBillDtos maps bills via billing.ToBillDto: the profile's tax
+// toBillDtos maps bills via billing.ToBillDto: each bill's tax
 // rates (nil pricing repo or no rates → no tax) + base currency + a same-currency Exchanger
 // (live FX deferred). Empty bills → empty slice (the common seed case).
 func (h *BillingHandler) toBillDtos(ctx context.Context, bp *billing.BillingProfile, bills []pricing.Bill) ([]billing.BillDto, error) {
 	baseCcy, _ := h.billing.BaseCurrency(ctx)
 	now := time.Now().UTC()
-	var rates []pricing.TaxRate
-	if h.pricing != nil {
-		all, _ := h.pricing.AllTaxRates(ctx)
-		rates = pricing.SelectTaxRates(all, bp.Country, bp.Company, now)
+	taxes, err := billing.LoadTaxTable(ctx, h.pricing)
+	if err != nil {
+		return nil, err
 	}
 	x := pricing.NewExchanger(nil)
 	out := make([]billing.BillDto, 0, len(bills))
 	for i := range bills {
-		d, err := billing.ToBillDto(bp, &bills[i], rates, baseCcy, x, now)
+		d, err := billing.ToBillDto(bp, &bills[i], taxes.ForBill(bp, &bills[i], now), baseCcy, x, now)
 		if err != nil {
 			return nil, err
 		}
@@ -392,7 +392,7 @@ func (h *BillingHandler) promotionalCredits(w http.ResponseWriter, r *http.Reque
 		fail(w, err)
 		return
 	}
-	httpx.List(w, billing.PromotionalCreditsToDtos(pcs))
+	httpx.List(w, r, billing.PromotionalCreditsToDtos(pcs))
 }
 
 // savingsContracts lists a profile's savings contracts (single envelope,
@@ -437,7 +437,7 @@ func (h *BillingHandler) savingsPlans(w http.ResponseWriter, r *http.Request) {
 	for i := range plans {
 		dtos = append(dtos, billing.SavingsPlanToDto(&plans[i]))
 	}
-	httpx.List(w, dtos)
+	httpx.List(w, r, dtos)
 }
 
 // accountCreditTransactions lists a profile's account-credit transactions
@@ -469,7 +469,7 @@ func (h *BillingHandler) accountCreditTransactions(w http.ResponseWriter, r *htt
 		fail(w, err)
 		return
 	}
-	httpx.List(w, billing.AccountCreditTransactionsToDtos(items))
+	httpx.List(w, r, billing.AccountCreditTransactionsToDtos(items))
 }
 
 // accountCreditTransaction gets one transaction by id:
@@ -528,7 +528,7 @@ func (h *BillingHandler) collectTransactions(w http.ResponseWriter, r *http.Requ
 		fail(w, err)
 		return
 	}
-	httpx.List(w, billing.CollectTransactionsToDtos(txs))
+	httpx.List(w, r, billing.CollectTransactionsToDtos(txs))
 }
 
 // collectTransactionByID gets one collect transaction by id:
@@ -645,7 +645,7 @@ func (h *BillingHandler) paymentGateways(w http.ResponseWriter, r *http.Request)
 		fail(w, err)
 		return
 	}
-	httpx.List(w, gws)
+	httpx.List(w, r, gws)
 }
 
 // bankTransfers lists the profile's bank transfers, newest first, without the proof bytes.
@@ -668,7 +668,7 @@ func (h *BillingHandler) bankTransfers(w http.ResponseWriter, r *http.Request) {
 	for _, d := range docs {
 		out = append(out, billing.BankTransferPublic(d))
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // bankTransferSubmit records the customer's "I have transferred" step (BILLING_PROFILE_ADD_FUNDS).
@@ -866,7 +866,7 @@ func (h *BillingHandler) listCards(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	httpx.List(w, cards)
+	httpx.List(w, r, cards)
 }
 
 // stripeCardConfirm is the whitelisted redirect
@@ -949,8 +949,7 @@ func (h *BillingHandler) setDefaultCard(w http.ResponseWriter, r *http.Request) 
 		fail(w, httpx.NotFound(fmt.Sprintf("Could not find the card with id %s . ", cardID)))
 		return
 	}
-	bp.DefaultCardID = card.ID
-	updated, err := h.billing.Update(r.Context(), bp)
+	updated, err := h.billing.SetDefaultCard(r.Context(), bp, card.ID)
 	if err != nil {
 		fail(w, err)
 		return
@@ -1092,10 +1091,15 @@ func (h *BillingHandler) createOrder(w http.ResponseWriter, r *http.Request) {
 		fail(w, httpx.BadRequest("invalid request body"))
 		return
 	}
-	var rates []pricing.TaxRate
-	if h.pricing != nil {
-		all, _ := h.pricing.AllTaxRates(r.Context())
-		rates = pricing.SelectTaxRates(all, bp.Country, bp.Company, time.Now().UTC())
+	taxes, err := billing.LoadTaxTable(r.Context(), h.pricing)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	rates, err := taxes.ForProfile(bp, time.Now().UTC())
+	if err != nil {
+		fail(w, err)
+		return
 	}
 	totalNet, totalTax := decimal.Zero, decimal.Zero
 	for i := range req.Items {
@@ -1103,10 +1107,14 @@ func (h *BillingHandler) createOrder(w http.ResponseWriter, r *http.Request) {
 		if req.Items[i].NetAmount != nil {
 			net = *req.Items[i].NetAmount
 		}
-		tax := pricing.CalculateTaxAmount(net, rates)
+		// Rounded to what a charge in the currency can carry, so that the order's total can be charged.
+		tax := pricing.ChargeableTax(net, rates, bp.Currency)
 		req.Items[i].TaxAmount = &tax
 		totalNet = totalNet.Add(net)
 		totalTax = totalTax.Add(tax)
+	}
+	if totalNet.IsPositive() && totalTax.IsNegative() { // many small discounts, each with its tax rounded
+		totalTax = decimal.Zero
 	}
 	o := &order.Order{
 		BillingProfileID: bp.ID, NetAmount: &totalNet, TaxAmount: &totalTax,
@@ -1366,7 +1374,7 @@ func (h *BillingHandler) refuseDelete(ctx context.Context, bp *billing.BillingPr
 // countries returns the static billing country list. Authed via the RS layer but takes
 // no User/permission.
 func (h *BillingHandler) countries(w http.ResponseWriter, r *http.Request) {
-	httpx.List(w, billing.Countries())
+	httpx.List(w, r, billing.Countries())
 }
 
 func (h *BillingHandler) principal(w http.ResponseWriter, r *http.Request) (*user.User, bool) {
@@ -1556,5 +1564,5 @@ func (h *BillingHandler) list(w http.ResponseWriter, r *http.Request) {
 		seen[o.BillingProfileID] = true
 		summaries = append(summaries, billing.ToSummary(bp).WithFinancials(r.Context(), h.billing, time.Now().UTC()))
 	}
-	httpx.List(w, summaries)
+	httpx.List(w, r, summaries)
 }

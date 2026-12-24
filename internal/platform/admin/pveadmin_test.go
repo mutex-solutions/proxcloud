@@ -497,6 +497,44 @@ func TestPVEConnectionTestCSIVMID(t *testing.T) {
 	}
 }
 
+// Proxmox leaves a mapping the token has no right on out of the list, without an error. A provider that offers GPUs and
+// sees none of them warns in the plain test too; one that offers none says nothing.
+func TestPVEConnectionTestGPUMappings(t *testing.T) {
+	gpus := map[string]any{"gpu2": map[string]any{"alias": "nvidia-a6000"}, "gpu1": map[string]any{"alias": "nvidia-p40"}}
+	const hidden = "none of the PCI mappings in config.gpus (gpu1, gpu2)"
+	for _, tt := range []struct {
+		name, mappings, status, says string
+		gpus                         map[string]any
+	}{
+		{"none visible", `{"data":[]}`, checkWarn, hidden, gpus},
+		{"only one that is not configured", `{"data":[{"id":"nic","map":["node=pve1"]}]}`, checkWarn, hidden, gpus},
+		{"unreadable", "!403", checkWarn, "Could not read the PCI mappings", gpus},
+		{"one visible", `{"data":[{"id":"gpu1","map":["node=pve1"]}]}`, checkOK, "", gpus},
+		{"no GPUs", `{"data":[]}`, "", "", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			es := &externalservice.ExternalService{ID: "svc1", Config: map[string]any{"provider": "proxmox", "gpus": tt.gpus}}
+			for _, all := range []bool{false, true} {
+				out, herr := pveConnectionTest(context.Background(), fakeCluster(t, map[string]string{"/cluster/mapping/pci": tt.mappings}), es, all, true)
+				if herr != nil {
+					t.Fatalf("%+v", herr)
+				}
+				warned := slices.ContainsFunc(out.Warnings, func(w string) bool { return tt.says != "" && strings.Contains(w, tt.says) })
+				if warned != (tt.status == checkWarn) {
+					t.Errorf("all=%v: warnings = %q", all, out.Warnings)
+				}
+				status := ""
+				if c := checkRow(out.Checks, "gpu-mappings"); c != nil {
+					status = c.Status
+				}
+				if all && status != tt.status {
+					t.Errorf("row %q, want %q", status, tt.status)
+				}
+			}
+		})
+	}
+}
+
 // A stored provider adds its own checks; each finding is a warning and a row.
 func TestPVEConnectionTestStoredProvider(t *testing.T) {
 	es := &externalservice.ExternalService{ID: "svc1", Config: map[string]any{
@@ -892,6 +930,8 @@ func TestProxmoxSetupScriptRoute(t *testing.T) {
 		"?managedServices=true&bootStorage=local-lvm&isoStorage=" + url.QueryEscape("local'$(id)'"),
 		"?bootStorage=local-lvm",
 		"?isoStorage=local",
+		"?leg=", // the node leg command is an installation's (test/integration, TestPlatformNodeLegCommand)
+		"?leg=192.168.140.2&tokenId=proxcloud@pve!platform",
 	} {
 		if rec := get(query, op); rec.Code != http.StatusBadRequest || strings.Contains(rec.Body.String(), "pveum") {
 			t.Errorf("GET %q: %d %s", query, rec.Code, rec.Body.String())
@@ -916,5 +956,56 @@ func TestPVEDetectResponseShape(t *testing.T) {
 	if len(got) != 3 || string(got["detectedAt"]) != `"2026-11-01T00:00:00Z"` || !strings.Contains(string(got["storages"]), `"local-zfs"`) ||
 		string(got["proposedProfiles"]) != `{"std":{"snapshots":true,"storages":{"*":"local-zfs"}}}` {
 		t.Fatalf("detect answer: %s", raw)
+	}
+}
+
+// The operator's table: where each card is, who has it, what is wrong with it, and the mappings that lead to no card.
+func TestGPURegion(t *testing.T) {
+	node := map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Query().Get("check-node") != "":
+			node[r.URL.Query().Get("check-node")] = "asked"
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpu2","checks":[{"severity":"error","message":"'iommugroup' does not match"}]}]}`))
+		case r.URL.Path == "/api2/json/cluster/mapping/pci":
+			_, _ = w.Write([]byte(`{"data":[
+				{"id":"gpu2","map":["node=n1,path=0000:17:00.0,id=10de:2204,iommugroup=2"]},
+				{"id":"gpu1","map":["node=n1,path=0000:16:00.0,id=10de:2204,iommugroup=1,description=proxcloud socket=0 link=5.0x16 at=pci0000:15/0000:15:01.0/0000:16:00.0"]}]}`))
+		case r.URL.Path == "/api2/json/cluster/resources":
+			_, _ = w.Write([]byte(`{"data":[{"type":"qemu","vmid":101,"node":"n1","name":"train"}]}`))
+		default:
+			_, _ = w.Write([]byte(`{"data":{"hostpci0":"mapping=gpu1,pcie=1"}}`))
+		}
+	}))
+	defer srv.Close()
+	ps, err := pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "t", Secret: "s"}, "svc", "pc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gpus := map[string]any{}
+	for _, id := range []string{"gpu1", "gpu2", "gpu3"} {
+		gpus[id] = map[string]any{"alias": "NVIDIA_3090"}
+	}
+	h := &Handler{}
+	h.SetGPUHolds(func(context.Context, *externalservice.ExternalService) ([]pve.GPUHold, error) {
+		return []pve.GPUHold{{Node: "n1", MappingIDs: []string{"gpu2"}}}, nil
+	})
+	out := h.gpuRegion(context.Background(), ps, &externalservice.ExternalService{Config: map[string]any{"gpus": gpus}})
+	if len(out.Cards) != 2 || len(out.Gpus) != 1 || out.Gpus[0] != (GPUModelCapacity{Name: "nvidia-3090", Total: 2, InUse: 2}) || len(node) != 1 {
+		t.Fatalf("%+v", out)
+	}
+	if len(out.Problems) != 1 || !strings.Contains(out.Problems[0], "gpu3") {
+		t.Errorf("a mapping that is not there: %q", out.Problems)
+	}
+	raw, _ := json.Marshal(out.Cards)
+	var cards []GPUCardView
+	_ = json.Unmarshal(raw, &cards)
+	bad, good := cards[0], cards[1] // the unknown place first
+	if good.Address != "0000:16:00.0" || good.Socket == nil || *good.Socket != 0 || good.Link != "5.0 GT/s x16" || len(good.Problems) != 0 ||
+		len(good.Holders) != 1 || good.Holders[0] != (GPUCardHolder{VMID: 101, Name: "train"}) {
+		t.Errorf("%+v", good)
+	}
+	if bad.Socket != nil || bad.Holders[0].VMID != 0 || len(bad.Problems) != 2 || !strings.Contains(bad.Problems[0], "gpu-scan.py") || !strings.Contains(bad.Problems[1], "iommugroup") {
+		t.Errorf("%+v", bad)
 	}
 }

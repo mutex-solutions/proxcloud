@@ -1,8 +1,10 @@
 package dbaas
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -37,6 +39,69 @@ func (o EngineOffer) ReplicaChoices() []int {
 		return []int{1}
 	}
 	return o.Replicas
+}
+
+// retiredVersions are the versions the engine's own project supports no more. A NEW database of one is refused, even
+// when a provider's catalog still lists it. An existing one keeps running, keeps its backups and can be restored, even
+// when the catalog no longer lists it. PostgreSQL 14: https://www.postgresql.org/support/versioning/ (2026-11-12).
+var retiredVersions = map[string][]string{EnginePostgreSQL: {"14"}}
+
+// ErrVersionRetired refuses a new database of a retired version; the HTTP adapter answers reason "version_retired".
+var ErrVersionRetired = errors.New("out of support, choose a newer version")
+
+// RetiredVersions lists an engine's retired versions (nil for most engines).
+func RetiredVersions(engine string) []string { return retiredVersions[engine] }
+
+// VersionRetired reports whether a version is retired.
+func VersionRetired(engine, version string) bool {
+	return slices.Contains(retiredVersions[engine], version)
+}
+
+// PostgresOSBase is the Debian release of the images a NEW PostgreSQL database runs on (values.postgresql.osBase).
+// A database without the key keeps the images on Debian 11 it was made with: another Debian release has another glibc
+// and ICU, whose sort order can differ, and an index on text built with the old order then answers wrong. So nothing
+// sets the key on an existing database, and a restore, which is a physical copy, takes it from its source.
+// docs/managed-postgresql-version-baseline.md has the way to move one.
+const PostgresOSBase = "trixie"
+
+// postgresOSBaseChart is the first chart that reads values.postgresql.osBase (0.6.0).
+var postgresOSBaseChart = []int{0, 6}
+
+// chartReadsOSBase reports whether a chart version reads the key. The key must never sit in the values of an older
+// chart: that chart renders the Debian 11 image, and the next chart bump would then move the database.
+func chartReadsOSBase(chartVersion string) bool {
+	return chartAtLeast(chartVersion, postgresOSBaseChart)
+}
+
+// chartAtLeast compares a chart version with a release; one that cannot be read is older than any.
+func chartAtLeast(chartVersion string, release []int) bool {
+	numbers, _, _ := strings.Cut(strings.TrimPrefix(chartVersion, "v"), "-")
+	v, err := parseVersion(numbers)
+	return err == nil && slices.Compare(v, release) >= 0
+}
+
+// postgresOSBase is the Debian release a database's Application renders; "" is Debian 11.
+func postgresOSBase(app map[string]any) string {
+	if !chartReadsOSBase(digStr(app, "spec", "source", "targetRevision")) {
+		return ""
+	}
+	return digStr(app, "spec", "source", "helm", "valuesObject", "postgresql", "osBase")
+}
+
+// postgresNotice tells the owner of a PostgreSQL database that it gets no more fixes where it is, and the way out. ""
+// when there is nothing to say, or while the provider's own chart has no newer image to offer.
+func postgresNotice(app map[string]any, providerChart string) string {
+	values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
+	version := digStr(values, "engineVersion")
+	switch {
+	case digStr(values, "engine") != EnginePostgreSQL:
+		return ""
+	case VersionRetired(EnginePostgreSQL, version):
+		return fmt.Sprintf("PostgreSQL %s is out of support and gets no more fixes. Copy the data into a new database of a newer version.", version)
+	case postgresOSBase(app) == "" && chartReadsOSBase(providerChart):
+		return "This database runs an older system image that gets no more fixes. Copy the data into a new database to get them."
+	}
+	return ""
 }
 
 // Capabilities gates day-2 actions per engine. An action lands here only after its mechanism is
@@ -84,15 +149,18 @@ func (o EngineOffer) ReplicaChoices() []int {
 // mechanism. ferretdb/kafka are out by nature — ferretdb authenticates through its CNPG
 // backend's app role, and kafka already ships its KafkaUser.
 //
+// REBUILD_INSTANCE (postgresql/ferretdb) builds one instance that cannot follow its primary again (instances.go). It is
+// not values-shaped: CloudNativePG makes a new instance once the volume and the pod of the old one are gone.
+//
 // SET_AUTOSCALE (all engines) opts into the surcharge-priced vertical autoscale tick
 // (autoscale.go): CPU/RAM bounds work wherever RESIZE does; the disk leg additionally requires
 // RESIZE_STORAGE, so it self-disables for valkey/opensearch.
 var Capabilities = map[string]map[string]bool{
-	EnginePostgreSQL: {"SET_PARAMETERS": true, "BACKUP": true, "RESTORE": true, "SET_READ_ENDPOINT": true, "RESIZE": true, "RESIZE_STORAGE": true, "SCALE_REPLICAS": true, "RESTART": true, "RESET_PASSWORD": true, "UPGRADE": true, "SET_AUTOSCALE": true, "MANAGE_ACCESS": true},
+	EnginePostgreSQL: {"REBUILD_INSTANCE": true, "SET_PARAMETERS": true, "BACKUP": true, "RESTORE": true, "SET_READ_ENDPOINT": true, "RESIZE": true, "RESIZE_STORAGE": true, "SCALE_REPLICAS": true, "RESTART": true, "RESET_PASSWORD": true, "UPGRADE": true, "SET_AUTOSCALE": true, "MANAGE_ACCESS": true},
 	EngineMySQL:      {"SET_PARAMETERS": true, "BACKUP": true, "RESTORE": true, "SET_READ_ENDPOINT": true, "RESIZE": true, "RESIZE_STORAGE": true, "SCALE_REPLICAS": true, "RESTART": false, "RESET_PASSWORD": true, "UPGRADE": true, "SET_AUTOSCALE": true},
 	EngineMariaDB:    {"SET_PARAMETERS": true, "BACKUP": true, "RESTORE": true, "SET_READ_ENDPOINT": true, "RESIZE": true, "RESIZE_STORAGE": true, "SCALE_REPLICAS": true, "RESTART": true, "RESET_PASSWORD": true, "UPGRADE": true, "SET_AUTOSCALE": true, "MANAGE_ACCESS": true},
 	EngineValkey:     {"SET_PARAMETERS": true, "RESIZE": true, "RESIZE_STORAGE": false, "SCALE_REPLICAS": true, "RESTART": false, "RESET_PASSWORD": false, "UPGRADE": false, "SET_AUTOSCALE": true, "MANAGE_ACCESS": true},
-	EngineFerretDB:   {"BACKUP": true, "RESTORE": true, "RESIZE": true, "RESIZE_STORAGE": true, "SCALE_REPLICAS": true, "RESTART": true, "RESET_PASSWORD": true, "UPGRADE": true, "SET_AUTOSCALE": true},
+	EngineFerretDB:   {"REBUILD_INSTANCE": true, "BACKUP": true, "RESTORE": true, "RESIZE": true, "RESIZE_STORAGE": true, "SCALE_REPLICAS": true, "RESTART": true, "RESET_PASSWORD": true, "UPGRADE": true, "SET_AUTOSCALE": true},
 	// SET_INDEX_POLICIES was gated by the handler but declared by NO engine, so the action 400'd
 	// before its dispatch could run and opensearch retention policies were dead end-to-end (the
 	// console offered the dialog, the server refused every submit).

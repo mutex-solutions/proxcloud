@@ -6,11 +6,14 @@ package admin
 
 import (
 	"context"
+	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -26,6 +29,7 @@ func (h *Handler) routeCloudAdmin(r chi.Router) {
 	r.Post("/service/{id}/storage/detect", h.proxmoxDetectStorage)
 	r.Get("/service/{id}/firewall-size", h.proxmoxFirewallSize)
 	r.Post("/service/{id}/server/{vmid}/migrate", h.proxmoxMigrateServer)
+	r.Post("/service/{id}/server/{vmid}/sort-gpus", h.proxmoxSortGPUs)
 	r.Put("/service/{id}/storage-classes", h.proxmoxStorageClasses)
 	r.Get("/service/os-images", h.imagesAll)
 	r.Get("/service/regions", h.serviceRegionsList)
@@ -39,6 +43,9 @@ func (h *Handler) routeCloudAdmin(r chi.Router) {
 	r.Get("/service/{id}/k8s-clusters/{clusterId}/machines", h.kamajiClusterMachines)
 	r.Post("/service/{id}/k8s-clusters/{clusterId}/machines/{machine}/replace", h.kamajiClusterMachineReplace)
 	r.Post("/service/{id}/k8s-clusters/{clusterId}/csi-gateway", h.kamajiClusterCSIGateway)
+	r.Post("/service/{id}/k8s-clusters/{clusterId}/block-volumes", h.kamajiClusterBlockVolumes)
+	r.Get("/service/{id}/block-volumes", h.blockVolumes)
+	r.Post("/service/{id}/block-volumes", h.blockVolumesEnsure)
 	r.Get("/service/{id}/k8s-clusters/{clusterId}/load-balancer", h.kamajiClusterLoadBalancerView)
 	r.Post("/service/{id}/k8s-clusters/{clusterId}/load-balancer", h.kamajiClusterLoadBalancer)
 	r.Get("/service/{id}/k8s-clusters/{clusterId}/worker-firewall", h.kamajiClusterWorkerFirewall)
@@ -141,6 +148,32 @@ type GPUModelCapacity struct {
 type GPURegionCapacity struct {
 	Region string             `json:"region"`
 	Gpus   []GPUModelCapacity `json:"gpus"`
+	// Cards is every card, by node, socket and address: the order in which a server gets them.
+	Cards []GPUCardView `json:"cards"`
+	// Problems are those that belong to no card.
+	Problems []string `json:"problems"`
+}
+
+// GPUCardView is one card for the operator: where it is, who has it, what is wrong with it.
+type GPUCardView struct {
+	Node    string `json:"node"`
+	Address string `json:"address"` // several, separated by a space, when one mapping holds several cards
+	Mapping string `json:"mapping"`
+	Model   string `json:"model"`
+	Socket  *int   `json:"socket"` // null = unknown
+	Switch  string `json:"switch,omitempty"`
+	Group   string `json:"group,omitempty"` // the IOMMU group
+	Link    string `json:"link,omitempty"`
+	Free    bool   `json:"free"`
+	// Holders are the VMs that have it; vmid 0 is a server being built.
+	Holders  []GPUCardHolder `json:"holders"`
+	Problems []string        `json:"problems"`
+}
+
+// GPUCardHolder is a VM that has a card.
+type GPUCardHolder struct {
+	VMID int    `json:"vmid"`
+	Name string `json:"name"`
 }
 
 // ── handlers ───────────────────────────────────────────────────────────────
@@ -148,13 +181,13 @@ type GPURegionCapacity struct {
 // pveTemplateImages renders a proxmox provider's template catalog image-like.
 func (h *Handler) pveTemplateImages(ctx context.Context, es *externalservice.ExternalService) []map[string]any {
 	out := []map[string]any{}
-	var found []pve.DiscoveredTemplate
+	var rows []pve.ClusterResource
 	if h.pveFor != nil {
 		if ps, err := h.pveFor(es); err == nil {
-			found, _ = ps.C.Templates(ctx) // an unreachable cluster leaves the configured pins
+			rows, _ = ps.C.ClusterResources(ctx, "vm") // an unreachable cluster leaves the configured pins
 		}
 	}
-	for _, t := range es.PVEImageCatalog(found) {
+	for _, t := range es.PVEImages(rows) {
 		out = append(out, map[string]any{
 			"id": t.Slug, "name": t.Name, "status": "active", "visibility": "public",
 			"os_distro": t.OSDistro, "min_disk": t.MinDiskGb,
@@ -182,7 +215,7 @@ func (h *Handler) imagesByService(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // imagesAll: templates across every provider. ADMIN_SERVICE_READ.
@@ -207,7 +240,7 @@ func (h *Handler) imagesAll(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // osFlavorsByService: the curated flavor catalog in live-flavor shape. ADMIN_SERVICE_READ.
@@ -228,7 +261,7 @@ func (h *Handler) osFlavorsByService(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // flavorsAll: the curated flavor catalog flattened (feeds the flavor-category form).
@@ -253,11 +286,10 @@ func (h *Handler) flavorsAll(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
-// gpuInfo: per-model GPU capacity off the provider's PCI mappings vs tagged VMs.
-// ADMIN_SERVICE_READ.
+// gpuInfo: the provider's GPU capacity per model, and its cards. ADMIN_SERVICE_READ.
 func (h *Handler) gpuInfo(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, "admin:service:read") {
 		return
@@ -269,20 +301,63 @@ func (h *Handler) gpuInfo(w http.ResponseWriter, r *http.Request) {
 	out := []GPURegionCapacity{}
 	if es.IsProxmox() && h.pveFor != nil {
 		if ps, err := h.pveFor(es); err == nil {
-			models := []GPUModelCapacity{}
-			for alias, mappings := range es.PVEGPUAliases() {
-				inv, ierr := ps.GPUInventoryFor(r.Context(), cloud.NormalizeGPUAlias(alias), mappings)
-				if ierr != nil {
-					continue
-				}
-				models = append(models, GPUModelCapacity{
-					Name: inv.Alias, Total: len(inv.All), InUse: len(inv.All) - len(inv.Free),
-				})
-			}
-			out = append(out, GPURegionCapacity{Region: es.PVERegion(), Gpus: models})
+			out = append(out, h.gpuRegion(r.Context(), ps, es))
 		}
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
+}
+
+func (h *Handler) gpuRegion(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) GPURegionCapacity {
+	out := GPURegionCapacity{Region: es.PVERegion(), Gpus: []GPUModelCapacity{}, Cards: []GPUCardView{}, Problems: []string{}}
+	aliases := es.PVEGPUAliases()
+	if len(aliases) == 0 {
+		return out
+	}
+	var holds func(context.Context) ([]pve.GPUHold, error)
+	if h.gpuHolds != nil {
+		holds = func(ctx context.Context) ([]pve.GPUHold, error) { return h.gpuHolds(ctx, es) }
+	}
+	cards, err := ps.GPUCards(ctx, "", es.PVEGPUAliasOf, holds)
+	if err != nil {
+		slog.Warn("gpu info: read the cards", "serviceId", es.ID, "err", err)
+		out.Problems = append(out.Problems, "The GPU cards could not be read from Proxmox: "+err.Error())
+		return out
+	}
+	mapped, found, unchecked := map[string]bool{}, map[string]map[string][]string{}, map[string]bool{}
+	for _, c := range cards {
+		mapped[c.MappingID] = true
+		if c.NodeDown {
+			unchecked[c.Node] = true
+		} else if _, asked := found[c.Node]; !asked {
+			problems, err := ps.C.PCIMappingProblems(ctx, c.Node)
+			if err != nil {
+				unchecked[c.Node] = true
+			}
+			found[c.Node] = problems
+		}
+		v := GPUCardView{Node: c.Node, Address: strings.Join(c.Addrs, " "), Mapping: c.MappingID, Model: c.Alias, Switch: cards.SwitchOf(c),
+			Group: c.Group, Link: c.Link, Free: c.Free(), Holders: []GPUCardHolder{}, Problems: append(c.Problems(), found[c.Node][c.MappingID]...)}
+		if c.Socket >= 0 {
+			v.Socket = &c.Socket
+		}
+		for _, by := range c.Holders {
+			v.Holders = append(v.Holders, GPUCardHolder(by))
+		}
+		out.Cards = append(out.Cards, v)
+	}
+	for _, node := range slices.Sorted(maps.Keys(unchecked)) {
+		out.Problems = append(out.Problems, "Node "+node+" did not check its mappings against its hardware: it does not answer, or the token may not ask it")
+	}
+	for _, alias := range slices.Sorted(maps.Keys(aliases)) {
+		total, free := cards.Count(alias)
+		out.Gpus = append(out.Gpus, GPUModelCapacity{Name: alias, Total: total, InUse: total - free})
+		for _, id := range aliases[alias] {
+			if !mapped[id] {
+				out.Problems = append(out.Problems, "The provider's gpus name the mapping "+id+", which Proxmox does not have or does not show to the token")
+			}
+		}
+	}
+	return out
 }
 
 // volumeTypes: the provider's storage-profile slugs per region. ADMIN_SERVICE_READ.
@@ -302,7 +377,7 @@ func (h *Handler) volumeTypes(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, VolumeTypes{Region: es.PVERegion(), VolumeTypes: names})
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // serviceRegionsList: every provider's configured regions. ADMIN_SERVICE_READ.
@@ -324,7 +399,7 @@ func (h *Handler) serviceRegionsList(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // publicNetworks: the provider's admin-designated public networks (the per-project
@@ -343,5 +418,5 @@ func (h *Handler) publicNetworks(w http.ResponseWriter, r *http.Request) {
 			out = append(out, map[string]any{"id": pn.ID, "name": pn.Name})
 		}
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }

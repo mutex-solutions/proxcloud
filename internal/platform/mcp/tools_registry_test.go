@@ -158,7 +158,9 @@ var writeTools = map[string]writeToolClass{
 	"delete_user":                         {destructive: true},
 	"create_organization":                 {},
 	"create_organization_billing_profile": {},
+	"delete_organization":                 {destructive: true},
 	"create_project":                      {},
+	"delete_project":                      {destructive: true, idempotent: true}, // a repeat is the same 202
 	"provision_project":                   {},
 	"activate_billing_profile":            {},
 	"suspend_billing_profile":             {}, // pauses servers; no stored document replaced
@@ -186,7 +188,7 @@ var writeTools = map[string]writeToolClass{
 	"delete_menu_item":                    {destructive: true},
 	"update_message_template":             {destructive: true, idempotent: true}, // deletes messageTitle/messageBody first
 	"create_tax":                          {},
-	"update_tax":                          {destructive: true, idempotent: true}, // deletes 9 keys first
+	"update_tax":                          {destructive: true, idempotent: true}, // removes an omitted country or accessMode
 	"delete_tax":                          {destructive: true},
 	"create_image_category":               {},
 	"update_image_category":               {destructive: true, idempotent: true}, // Upsert of the body doc
@@ -221,6 +223,7 @@ var writeTools = map[string]writeToolClass{
 	"delete_integration":                  {destructive: true},
 	// client tools
 	"invite_user_to_project":         {},
+	"delete_project_invite":          {destructive: true},
 	"create_server":                  {},
 	"server_action":                  {},
 	"delete_server":                  {destructive: true},
@@ -239,6 +242,7 @@ var writeTools = map[string]writeToolClass{
 	"create_bucket":                  {},
 	"delete_bucket":                  {destructive: true},
 	"create_s3_key":                  {},
+	"delete_s3_key":                  {destructive: true},
 	"create_kubernetes_cluster":      {},
 	"set_kubernetes_node_groups":     {destructive: true, idempotent: true}, // whole set; left-out group deleted
 	"upgrade_kubernetes_cluster":     {destructive: true},
@@ -263,6 +267,9 @@ var writeTools = map[string]writeToolClass{
 	"delete_function":                {destructive: true},
 	"rollback_function":              {},
 	"function_action":                {},
+
+	"enable_kubernetes_block_volumes": {},
+	"enable_kubernetes_ha":            {},
 }
 
 // TestWriteToolsAreClassified holds the destructive-hint rule by handler behaviour: every write

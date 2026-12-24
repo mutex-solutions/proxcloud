@@ -2,8 +2,10 @@ package externalservice
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -432,6 +434,27 @@ func TestPVEVolumeProfileFunc(t *testing.T) {
 // Per-node copies of one template can differ in size (a 5 GiB rebuild next to a 20 GiB copy that
 // --if-missing kept). A server placed on the node with the larger copy gets that size, so the catalog
 // minimum is the largest copy, not the newest one.
+// A pin says the disk of the VM it names, rounded up, unless the operator asks for more; a VM id the cluster lists on
+// another node, or not at all, says nothing.
+func TestPVEImagesSayThePinnedTemplatesDisk(t *testing.T) {
+	pin := func(vmid, min int) map[string]any {
+		return map[string]any{"vmid": float64(vmid), "node": "pve1", "minDiskGb": float64(min)}
+	}
+	es := &ExternalService{Config: map[string]any{"templates": map[string]any{"unsaid": pin(9001, 0), "less": pin(9001, 5), "more": pin(9001, 40),
+		"elsewhere": pin(9002, 5), "unlisted": pin(9003, 5)}}}
+	got := map[string]int{}
+	for _, tpl := range es.PVEImages([]pve.ClusterResource{
+		{Type: "qemu", VMID: 9001, Node: "pve1", Template: 1, MaxDisk: 20<<30 - 1},
+		{Type: "qemu", VMID: 9002, Node: "pve2", Template: 1, MaxDisk: 20 << 30},
+		{Type: "qemu", VMID: 9101, Node: "pve1", Template: 1, Pool: pve.TemplatePool, Tags: "pc-public;pc-img-debian-13", MaxDisk: 3<<30 + 1},
+	}) {
+		got[tpl.Slug] = tpl.MinDiskGb
+	}
+	if want := map[string]int{"unsaid": 20, "less": 20, "more": 40, "elsewhere": 5, "unlisted": 5, "debian-13": 4}; !maps.Equal(got, want) {
+		t.Fatalf("minimum disks %v, want %v", got, want)
+	}
+}
+
 func TestPVEImageCatalogMinDiskIsTheLargestCopy(t *testing.T) {
 	found := []pve.DiscoveredTemplate{{Slug: "ubuntu-2404", Node: "pve1", VMID: 9300, Copies: map[string]pve.TemplateCopy{
 		"pve1": {VMID: 9300, Version: "20261114", DiskGb: 5},
@@ -440,7 +463,9 @@ func TestPVEImageCatalogMinDiskIsTheLargestCopy(t *testing.T) {
 		"pve1": {VMID: 9301, Version: "20261114", DiskGb: 5},
 		"pve2": {VMID: 9302, Version: "20261114", DiskGb: 5},
 	}}}
-	es := &ExternalService{Config: map[string]any{"templates": map[string]any{"debian-13": map[string]any{"minDiskGb": float64(8)}}}}
+	// The operator can ask for more than the largest copy, and not for less than a clone gets.
+	es := &ExternalService{Config: map[string]any{"templates": map[string]any{"debian-13": map[string]any{"minDiskGb": float64(8)},
+		"ubuntu-2404": map[string]any{"minDiskGb": float64(10)}}}}
 	got := map[string]int{}
 	for _, tpl := range es.PVEImageCatalog(found) {
 		got[tpl.Slug] = tpl.MinDiskGb
@@ -495,6 +520,9 @@ func TestValidatePVENetwork(t *testing.T) {
 		{"vlan range as a whole float", `{"zones":{"v":{"kind":"vlan","bridge":"vmbr0","vlanMin":100.0,"vlanMax":1.99e2}}}`, ""},
 		{"a range on another kind is not read", `{"zones":{"s":{"kind":"simple","vlanMin":0,"vlanMax":"x"}}}`, ""},
 		{"blank cidrPool", `{"cidrPool":""}`, ""},
+		{"apply guard off", `{"applyGuard":"off"}`, ""},
+		{"apply guard on", `{"applyGuard":"on"}`, ""},
+		{"apply guard of another kind", `{"applyGuard":false}`, "config.network.applyGuard must be on or off, not false"},
 
 		{"not an object", `["overlay"]`, "config.network must be an object"},
 		{"cidrPool /25", `{"cidrPool":"10.100.0.0/25"}`, "config.network.cidrPool must be an IPv4 range of /24 or larger"},
@@ -668,5 +696,23 @@ func TestValidatePVENetworkAcceptsShippedConfigs(t *testing.T) {
 		if (v.wantErr == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), v.wantErr)) {
 			t.Errorf("installer defaults with kind %s, bridge %q, isolation %s, cidr_pool %s: %v, want %q", v.kind, v.bridge, v.isolation, v.pool, err, v.wantErr)
 		}
+	}
+}
+
+// config.gpus is typed by an operator and the flavor's model by another form: one spelling must find the other.
+func TestPVEGPUAliasSpelling(t *testing.T) {
+	es := &ExternalService{Config: map[string]any{"gpus": map[string]any{
+		"gpu1": map[string]any{"alias": "NVIDIA_P40"}, "gpu2": map[string]any{"alias": " nvidia-p40"}, "nic": map[string]any{"alias": ""}}}}
+	if got := es.PVEGPUMappingsFor("Nvidia-P40"); !slices.Equal(got, []string{"gpu1", "gpu2"}) {
+		t.Errorf("mappings %v", got)
+	}
+	if got := es.PVEGPUMappingsFor(""); got != nil {
+		t.Errorf("no model has %v", got)
+	}
+	if got := es.PVEGPUAliasOf("gpu1"); got != "nvidia-p40" {
+		t.Errorf("alias %q", got)
+	}
+	if got := es.PVEGPUAliases(); len(got) != 1 || len(got["nvidia-p40"]) != 2 {
+		t.Errorf("aliases %v", got)
 	}
 }

@@ -14,7 +14,7 @@
       "from": "0.8.1",
       "to": "0.9.0",
       "class": "record only",
-      "impact": "Nothing is synced for it: the platform's record and the labels of its objects name the new release."
+      "impact": "Nothing is synced for it: the platform's record and the labels of its objects name the new release. The run also restarts the Cluster API providers for Proxmox and for Kamaji once, if their memory limit is still under 512Mi: it raises it (providers that have it are not touched). For some seconds no machine is made or deleted, and a machine that is being cloned then can stay stopped: start when none is being made. No pod of a tenant restarts."
     },
     {
       "name": "tenantCharts.kubernetes",
@@ -49,7 +49,7 @@
       "from": "0.16.2@sha256:b298850f8c54ffaa5902959dade15babc49d730b5431db1067bcab9f53945f77",
       "to": "0.16.3@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
       "class": "refused",
-      "blocking": "not supported by this release: a third-party chart is upgraded only by a later release (this one moves the product's own charts and cert-manager, cilium, cloudnative-pg, kamaji, kamaji-etcd, mariadb-operator, proxmox-csi-plugin)"
+      "blocking": "not supported by this release: a third-party chart is upgraded only by a later release (this one moves the product's own charts and cert-manager, cilium, cloudnative-pg, plugin-barman-cloud, kamaji-crds, kamaji, kamaji-etcd, mariadb-operator, proxmox-csi-plugin)"
     },
     {
       "cluster": "workload",
@@ -73,6 +73,6 @@
     }
   ],
   "blocking": [
-    "workload/metallb: not supported by this release: a third-party chart is upgraded only by a later release (this one moves the product's own charts and cert-manager, cilium, cloudnative-pg, kamaji, kamaji-etcd, mariadb-operator, proxmox-csi-plugin)"
+    "workload/metallb: not supported by this release: a third-party chart is upgraded only by a later release (this one moves the product's own charts and cert-manager, cilium, cloudnative-pg, plugin-barman-cloud, kamaji-crds, kamaji, kamaji-etcd, mariadb-operator, proxmox-csi-plugin)"
   ]
 }

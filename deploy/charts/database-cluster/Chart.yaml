@@ -50,7 +50,8 @@ type: application
 #   * the postgresql read-only LB (<id>-ro-lb) and the shared-proxy read port (3307)
 #     for mysql / mariadb.
 #   * postgresql runs with enableSuperuserAccess (the connection panel serves
-#     <id>-superuser) and mariadb's `app` user is granted ALL PRIVILEGES.
+#     <id>-superuser) and mariadb's `app` user is granted ALL PRIVILEGES
+#     (until 0.6.2).
 #   * scheduling.nodeSelector / tolerations for a dedicated database node pool.
 #   * valkey is 9.x only (valkey-operator v0.4 writes a 9.0+ directive into every
 #     config); valkey and opensearch pod selectors use the labels the operators
@@ -60,4 +61,38 @@ type: application
 # 0.5.3 passes path-style addressing to barman-cloud-restore for base data,
 # not just WAL. Requires an ObjectStore CRD with data.restoreAdditionalCommandArgs.
 # FerretDB recovery reads the source CNPG server <id>-pg inside the <id> folder.
-version: 0.5.3
+#
+# 0.6.0 adds postgresql.osBase: the PostgreSQL images on Debian 13 (18.7, 17.12, 16.16, 15.20, pinned by digest),
+# which the portal sets on a NEW database. Without the key the image is the one 0.5.1 to 0.5.3 render, so an existing
+# database that takes this chart keeps its image and does not restart for it. See
+# docs/managed-postgresql-version-baseline.md.
+#
+# 0.6.1 sets smartShutdownTimeout: 5 on a CloudNativePG Cluster (postgresql, and
+# the backend of ferretdb), so a planned restart does not wait three minutes for
+# pooled connections, and puts ScheduledBackup and Backup in sync wave 1, so the
+# first backup starts once the restart that adds the plugin's sidecar is over.
+# An existing database that takes it does not restart. The portal must end a sync
+# that waits for wave 0 when it writes a newer change (dbaas.PatchDatabaseApp).
+#
+# 0.6.2 annotates the pods of a database that an eviction would stop (one instance)
+# or that no PodDisruptionBudget protects (mysql, opensearch) with
+# cluster-autoscaler.kubernetes.io/safe-to-evict: "false", so an autoscaled node
+# group keeps their node. Not for valkey, whose CRD has no pod annotations. An
+# existing database takes it by a chart bump, which restarts the pods of every
+# engine but the CloudNativePG ones (postgresql, ferretdb). The bump also restarts
+# the HAProxy of every mariadb: its checksum/config follows the chart version.
+# It also sets primaryUpdateMethod: switchover on a CloudNativePG Cluster of several
+# instances (nothing restarts for it), reads scheduling.antiAffinity (required, the
+# default, renders what 0.6.1 did) and takes READ ONLY ADMIN from mariadb's `app`
+# (on 10.6 SUPER too), so that it no longer writes on a read-only server.
+# A CloudNativePG Cluster of three or more instances confirms a write once a replica
+# has it (spec.postgresql.synchronous: any 1, preferred). A running database takes it
+# with a reload; each write then waits for the network and the disk of a replica. Two
+# instances stay as they were: _helpers.tpl, database-cluster.cnpgSynchronous.
+#
+# 0.6.3 turns TCP keepalive on (idle 60 s, three probes 10 s apart): as PostgreSQL parameters on every CloudNativePG
+# Cluster (postgresql, and the backend of ferretdb) and in the HAProxy of mariadb. An existing database takes it by a
+# chart bump: a reload for the first two, no restart; the proxies of a mariadb are replaced, as by every bump. It names
+# the images of 0.6.2. A later chart that changes a PostgreSQL image must find the parameters on the Cluster already
+# (_helpers.tpl, database-cluster.cnpgParameters).
+version: 0.6.3

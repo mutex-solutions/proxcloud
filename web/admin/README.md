@@ -30,7 +30,8 @@ npx playwright install --only-shell chromium
 npm run test:smoke
 ```
 
-`test:smoke` opens the built login surface and checks for runtime errors; it is not
+`test:smoke` is the set CI runs. It opens the built login surface and checks for
+runtime errors, and runs `e2e-smoke/*.mock.spec.ts` against the mock app; it is not
 an authenticated admin acceptance test. `test:e2e`, `test:a11y` and `shots` are
 separate Playwright tasks and may need their configured environment. See
 [Testing](../../docs/testing.md).
@@ -64,5 +65,5 @@ image shows the upper connection fields of a scrollable dialog, not all options.
 Private keys, real customer data, internal endpoints and saved authentication
 state must never be introduced into this fixture or public output.
 
-> **Owner review:** `public/brand/logo.svg` and `public/brand/favicon.svg` are neutral
-> placeholders. Final brand assets remain a release decision.
+The files of `public/brand/` are copies of [`docs/assets/brand/`](../../docs/assets/brand/): change them there and copy them
+(`.github/scripts/tests/test_brand_assets.py` compares them).

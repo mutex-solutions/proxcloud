@@ -3,6 +3,8 @@ package platformlife
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -496,5 +498,97 @@ func TestUpgradeThatInstallsADatabaseOperatorReachesItsWave(t *testing.T) {
 	}
 	if _, in, _ := p.state.snapshot(); version(in, ClusterWorkload, op.Name) != op.Chart.Version {
 		t.Errorf("components %+v", in.Status.Components)
+	}
+}
+
+// An upgrade gives the customers' CloudNativePG databases a short next restart before its first wave: 5 seconds for open
+// connections, and with several instances a switchover, each only where the field has CloudNativePG's default and each by
+// itself (own set its timeout by hand and still gets the switchover). TCP keepalive goes on where the Cluster names
+// none of it. Only a database of the product is written to, and
+// an apply that is no upgrade writes to none.
+func TestUpgradeShortensDatabaseStopsFirst(t *testing.T) {
+	const clusters = "/apis/postgresql.cnpg.io/v1/namespaces/pc-db-1/clusters/"
+	names := []string{"unset", "default", "own", "manual", "foreign"}
+	put := func(p *platform) {
+		for name, spec := range map[string]map[string]any{
+			"unset":   {"instances": 0.0},
+			"default": {"instances": 3.0, "smartShutdownTimeout": 180.0, "primaryUpdateMethod": "restart"},
+			"own":     {"instances": 3.0, "smartShutdownTimeout": 60.0},
+			"manual": {"instances": 1.0, "smartShutdownTimeout": 60.0, "primaryUpdateMethod": "restart",
+				"postgresql": map[string]any{"parameters": map[string]any{"tcp_keepalives_idle": "300", "work_mem": "8MB"}}},
+			"foreign": {"instances": 3.0, "smartShutdownTimeout": 180.0},
+		} {
+			c := meta(name, map[string]any{"app.kubernetes.io/managed-by": "proxcloud"})
+			c["metadata"].(map[string]any)["namespace"], c["spec"] = "pc-db-1", spec
+			if name == "foreign" {
+				delete(c["metadata"].(map[string]any), "labels")
+			}
+			p.wl.put(clusters+name, c)
+		}
+	}
+	stops := func(p *platform) string {
+		var out []string
+		for _, name := range names {
+			c := p.wl.obj(clusters + name)
+			params := dig(c, "spec", "postgresql", "parameters")
+			out = append(out, strings.TrimSuffix(fmt.Sprintf("%v %v %v/%v", dig(c, "spec", "smartShutdownTimeout"), dig(c, "spec", "primaryUpdateMethod"),
+				dig(params, "tcp_keepalives_idle"), dig(params, "tcp_keepalives_count")), " <nil>/<nil>"))
+		}
+		return strings.Join(out, ", ")
+	}
+	waves := func(p *platform) []string {
+		return slices.DeleteFunc(p.appliedRevisions(), func(r string) bool { return !strings.HasPrefix(r, ClusterName+"-") })
+	}
+	const before = "<nil> <nil>, 180 restart, 60 <nil>, 60 restart 300/<nil>, 180 <nil>"
+	const after = "5 <nil> 60/3, 5 switchover 60/3, 60 switchover 60/3, 60 restart 300/3, 180 <nil>"
+
+	p := newPlatform(t, RunApply)
+	put(p)
+	p.upTo(stageSeedPlatform)
+	if end := p.until(30); end != "complete" || stops(p) != before {
+		t.Fatalf("an apply that is no upgrade: %s, %s", end, stops(p))
+	}
+
+	p, _, _ = upgrading(t)
+	put(p)
+	broken := denial{http.StatusInternalServerError, "failed calling webhook"}
+	p.wl.refuse = map[string]denial{"PATCH " + clusters + "unset": broken}
+	if end := p.until(3); end != "defer:retry_workload_platform" || len(waves(p)) != 0 || !strings.Contains(p.stage(stageWorkloadPlatform).Message, "pc-db-1/unset") {
+		t.Fatalf("a patch that fails: %s, applied %v: %+v", end, waves(p), p.stage(stageWorkloadPlatform))
+	}
+	p.wl.refuse = nil
+	if end := p.until(30); end != "complete" || stops(p) != after || len(waves(p)) == 0 {
+		t.Fatalf("the upgrade: %s, %s, applied %v: %+v", end, stops(p), waves(p), p.stage(stageWorkloadPlatform))
+	}
+
+	// The operator admits the patch: one that was down before the upgrade must not keep the run from repairing it. Its
+	// wave brings it back, and the same look then asks again.
+	p, _, _ = upgrading(t)
+	put(p)
+	tenants{p}.cnpg(0)
+	down := map[string]denial{}
+	for _, name := range names {
+		down["PATCH "+clusters+name] = broken
+	}
+	p.wl.refuse = down
+	p.seed.argo = func(app map[string]any) map[string]map[string]any {
+		if str(app, "metadata", "name") == "pc-platform-cnpg" {
+			p.wl.mu.Lock()
+			defer p.wl.mu.Unlock()
+			p.wl.refuse = nil
+		}
+		return nil
+	}
+	if end := p.once(); end != "complete" || stops(p) != after {
+		t.Fatalf("with the operator down before: %s, %s: %+v", end, stops(p), p.stage(stageWorkloadPlatform))
+	}
+
+	// Back, and it still refuses: the run says so and does not count as done.
+	p, _, _ = upgrading(t)
+	put(p)
+	tenants{p}.cnpg(0)
+	p.wl.refuse = down
+	if end := p.until(3); end != "defer:retry_workload_platform" || !slices.Contains(waves(p), "pc-platform-cnpg@0.29.1") || !strings.Contains(p.stage(stageWorkloadPlatform).Message, "database pc-db-1/") {
+		t.Fatalf("with an operator that keeps refusing: %s, applied %v: %+v", end, waves(p), p.stage(stageWorkloadPlatform))
 	}
 }

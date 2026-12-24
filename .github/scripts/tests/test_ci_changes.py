@@ -65,7 +65,8 @@ class ClassifyTests(unittest.TestCase):
     def test_docs_only_runs_nothing(self):
         got = run("docs/install.md", "README.md", "docs/adr/0009-managed-services-platform-lifecycle.md",
                   "docs/architecture/c4/CHANGELOG.md", "docs/changelog.d/fix-a-thing.md",
-                  "docs/architecture/c4/changelog.d/fix-a-thing.md", "CONTRIBUTING.md", "LICENSE")
+                  "docs/architecture/c4/changelog.d/fix-a-thing.md", "CONTRIBUTING.md", "LICENSE",
+                  ".oss-scanner/Dockerfile", ".oss-scanner/threat_model.md")
         self.assertEqual((got["jobs"], got["spa"], got["scan"], got["images"]), (set(), [], [], []))
         self.assertTrue(got["docs_only"])
         self.assertFalse(got["full"])
@@ -343,8 +344,8 @@ class ClassifyTests(unittest.TestCase):
             for path in (ROOT / folder).glob("*.py"):
                 if path.name != "test_ci_changes.py" and re.search(r'ROOT / "(docs|CHANGELOG\.md)', path.read_text(encoding="utf-8")):
                     readers.add(path.name)
-        # test_assemble_changelog.py runs in rebrand-gate, which always runs.
-        self.assertEqual(readers, {"test_release_notes.py", "test_assemble_changelog.py"},
+        # test_assemble_changelog.py and test_brand_assets.py run in rebrand-gate, which always runs.
+        self.assertEqual(readers, {"test_release_notes.py", "test_assemble_changelog.py", "test_brand_assets.py"},
                          "a script test reads docs/ or CHANGELOG.md: add its files to RULES")
 
 

@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -60,6 +61,27 @@ func (h *Handler) lbLock(ctx context.Context, externalID string, wait time.Durat
 	return h.sdnLock.Hold(ctx, "lb-"+externalID, lbLease, wait)
 }
 
+// lbBuildLock is held by whoever builds appliances of a balancer, from the read of its row until the row names the new
+// VM: a second builder would take the first one's hold on the quota (reservePVEServer), and take its VM for one that a
+// stopped build left (lbRemoveLeft). Nobody waits for it, a build takes minutes. work ends when the lock is lost.
+func (h *Handler) lbBuildLock(ctx context.Context, externalID string) (work context.Context, release func(), acquired bool, err error) {
+	return h.sdnLock.HoldWork(ctx, "lb-build-"+externalID, lbLease, 0)
+}
+
+// lbRecover, deferred first in every goroutine that works on a balancer, turns a panic there into one error line, as
+// the scheduler does for its jobs: nothing else recovers it, and it would end the API for everyone (issue #1195). err,
+// when the work answers one, says that it failed.
+func lbRecover(what, id string, err *error) {
+	r := recover()
+	if r == nil {
+		return
+	}
+	slog.Error("load balancer: panic", "in", what, "id", id, "panic", r, "stack", string(debug.Stack()))
+	if err != nil {
+		*err = errors.New("the portal met an internal error; its log has the details")
+	}
+}
+
 // loadBalancer is the row's data.loadbalancer.
 type loadBalancer struct {
 	ID              string `json:"id"`
@@ -87,6 +109,9 @@ type loadBalancer struct {
 	// HeldSince is when a pass first found an appliance that could not take a change, RFC 3339; "" when none waits.
 	// The appliances after it in the push order wait with it for lbHoldWindow from then (lbApplyPair).
 	HeldSince string `json:"heldSince,omitempty"`
+	// Left is the VM of a failed build that could not be removed, until Proxmox lists it, where its tag finds it, or its
+	// id is free (lbLeftUnseen). A delete of the balancer waits for that.
+	Left string `json:"left,omitempty"`
 	// settled is the last pair apply's word that no appliance holds a VIP the row no longer lists.
 	settled bool
 	// waiting is the last apply's word that a change is still to reach an appliance that could not take it now: the
@@ -175,15 +200,35 @@ func (h *Handler) lbSiteWarnings(ctx context.Context, proj *Project, es *externa
 	if err != nil {
 		return out
 	}
-	found, err := ps.C.Templates(ctx)
-	if err != nil {
-		return out
-	}
-	image := es.PVELoadBalancerImage()
-	if !slices.ContainsFunc(es.PVEImageCatalog(found), func(t externalservice.PVETemplate) bool { return t.Slug == image }) {
-		out = append(out, "The image a load balancer runs on, "+image+", is not in this site's image catalog. Ask your operator to add it, or to name another Debian family image in the provider setting lbImage.")
+	if missing, err := lbImageMissing(ctx, ps, es); err == nil && missing != "" {
+		out = append(out, missing)
 	}
 	return out
+}
+
+// lbImageMissing names the image load balancers run on and what to do when the site's catalog does not have it, "" when
+// it does.
+func lbImageMissing(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) (string, error) {
+	found, err := ps.C.Templates(ctx)
+	if err != nil {
+		return "", err
+	}
+	image := es.PVELoadBalancerImage()
+	if slices.ContainsFunc(es.PVEImageCatalog(found), func(t externalservice.PVETemplate) bool { return t.Slug == image }) {
+		return "", nil
+	}
+	return "The image a load balancer runs on, " + image + ", is not in this site's image catalog. Ask your operator to add it, or to name another Debian family image in the provider setting lbImage.", nil
+}
+
+// lbImageErr is the answer to a build of an appliance whose image was not found: a plain sentence for the tenant, also
+// in the Events of a cluster's Services (lbBuildFault), with the image's name and what to do as its cause. The catalog
+// is read again, because one that could not be read looks like one without the image.
+func lbImageErr(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) *httpx.HTTPError {
+	missing, err := lbImageMissing(ctx, ps, es)
+	if err != nil || missing == "" {
+		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "The image load balancers run on could not be read. Try again in a moment.").WithCause(err)
+	}
+	return httpx.BadRequest("The image that load balancers run on is missing on this site, and only your operator can add it").WithCause(errors.New(missing))
 }
 
 func (h *Handler) pveCreateLoadBalancer(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, data map[string]any) {
@@ -256,6 +301,7 @@ func (h *Handler) pveCreateLoadBalancer(w http.ResponseWriter, r *http.Request, 
 			// It may be up with these addresses, so they stay held. The row stays too: it is how the tenant gets rid
 			// of the VM, whose tag hides it from Servers, and the sync brings it in line if it is healthy after all.
 			lb.ServerID = strconv.Itoa(left.VMID)
+			lb.Left = lb.ServerID
 			lb.Status, lb.StatusMessage = lbStatusError, "The load balancer could not be built and its VM could not be removed. Delete this load balancer and create it again."
 			if err := h.lbSave(ctx, row, lb); err != nil {
 				slog.Error("load balancer: save row after a failed build", "project", proj.ID, "err", err)
@@ -297,7 +343,7 @@ func (h *Handler) lbPlugPublic(ctx context.Context, ps *pve.Service, es *externa
 	}
 	id := strconv.Itoa(vmid)
 	lb.ServerID = id
-	ip, err := h.publicIPs.AllocateBeforeRow(ctx, es.ID, proj.ID, id, publicNIC, *pn)
+	ip, err := h.pveTakePublicIP(ctx, proj, es, id, pn, h.publicIPs.AllocateBeforeRow)
 	if err != nil {
 		return err
 	}
@@ -335,6 +381,7 @@ func (h *Handler) lbPlugPublic(ctx context.Context, ps *pve.Service, es *externa
 // lbConverge pushes the first config as soon as the appliance can take it. The sync's reconcile is the
 // backstop if this process dies first.
 func (h *Handler) lbConverge(ctx context.Context, es *externalservice.ExternalService, proj *Project, externalID string) {
+	defer lbRecover("converge", externalID, nil)
 	ctx, cancel := context.WithTimeout(ctx, lbBuildTimeout)
 	defer cancel()
 	for {
@@ -417,6 +464,16 @@ func lbVMUnseen(ctx context.Context, ps *pve.Service, serverID string) bool {
 	}
 	free, err := ps.C.VMIDFree(ctx, id)
 	return err != nil || !free
+}
+
+// lbLeftUnseen says that the VM of a failed build (loadBalancer.Left) is still neither listed nor known to be gone, and
+// forgets it once it is one of the two. Only such a VM is known to have been there a moment ago: any other appliance
+// the token cannot see does not hold up a delete.
+func lbLeftUnseen(ctx context.Context, ps *pve.Service, vms map[string]pve.ClusterResource, lb *loadBalancer) bool {
+	if _, listed := vms[lb.Left]; listed || !lbVMUnseen(ctx, ps, lb.Left) {
+		lb.Left = ""
+	}
+	return lb.Left != ""
 }
 
 // lbMemberAddress returns the address of a member's server if it may serve this balancer, "" if not.
@@ -552,6 +609,7 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 	if err != nil {
 		return err // nothing is known, so nothing changes
 	}
+	lbLeftUnseen(ctx, ps, vms, lb)
 	vm, listed := vms[lb.ServerID]
 	if lb.ServerID != "" && !listed && lbVMUnseen(ctx, ps, lb.ServerID) {
 		lb.Status, lb.StatusMessage = lbStatusDown, "The platform cannot see the load balancer's VM, and changes nothing until it can."
@@ -874,11 +932,25 @@ func (h *Handler) pveDeleteLoadBalancer(ctx context.Context, es *externalservice
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "This load balancer is being changed. Try again in a moment")
 	}
 	defer release()
-	return h.lbDestroy(ctx, ps, es, proj, lb)
+	return h.lbDestroyIdle(ctx, ps, es, proj, cr.ExternalID, lb)
+}
+
+// lbDestroyIdle is lbDestroy for a balancer nothing is being built for. The VM of a build at work, a replace's too, has
+// no tag yet: it would be missed, and the quota it holds given back while it is being made. The caller holds lbLock.
+func (h *Handler) lbDestroyIdle(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, externalID string, lb *loadBalancer) error {
+	work, built, ok, err := h.lbBuildLock(ctx, externalID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, "An appliance of this load balancer is being built. Try again in a few minutes")
+	}
+	defer built()
+	return h.lbDestroy(work, ps, es, proj, lb)
 }
 
 // lbDestroy destroys every VM carrying the balancer's tag in the project's pool, then gives its addresses back and
-// drops their rows. The caller holds the balancer's lock, or is the create that failed.
+// drops their rows. The caller holds lbBuildLock: lbDestroyIdle, or the create that failed.
 func (h *Handler) lbDestroy(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, lb *loadBalancer) error {
 	vms, err := lbVMs(ctx, ps)
 	if err != nil {
@@ -901,6 +973,11 @@ func (h *Handler) lbDestroy(ctx context.Context, ps *pve.Service, es *externalse
 			return err
 		}
 	}
+	if lbLeftUnseen(ctx, ps, vms, lb) { // its address and its quota stay held, and the row stays to delete it by
+		slog.Warn("load balancer: Proxmox does not list the VM of a failed build and does not say that its id is free; the delete waits", "project", proj.ID, "lb", lb.ID, "vm", lb.Left)
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, "The platform cannot see a VM of this load balancer yet, so it cannot remove it. Try again in a moment. If this stays, ask your operator")
+	}
+	h.lbDropHold(ctx, es, proj, lb.ID)
 	if lb.HA {
 		// The VIPs are the balancer's, not a VM's: they go with it.
 		return h.lbGiveBack(ctx, es, proj, LBAddressOwner(lb.ID))

@@ -8,19 +8,17 @@ Proxmox firewall requirements and sandbox placement.
 Use [GitHub Issues](https://github.com/mutex-solutions/proxcloud/issues/new/choose)
 for ordinary bugs and support requests.
 
-**For a suspected security vulnerability, open only a minimal contact-request
-issue**, for example "Security report: requesting a private contact channel".
-Mention the affected component and version/commit only if safe to disclose, and
-ask a maintainer how to share the full report privately. A verified security email
-and GitHub private vulnerability reporting are not configured yet; do not use a
-placeholder address or assume a public issue is confidential.
+**For a suspected security vulnerability, use GitHub's private vulnerability
+reporting**: [Report a vulnerability](https://github.com/mutex-solutions/proxcloud/security/advisories/new)
+on the repository's Security tab. Only you and the maintainers see the report.
+Give the affected component and version/commit, the impact, reproduction steps
+and a suggested remediation if you have one. If you cannot use that form, write to
+the project's security contact, [admin@mutex.solutions](mailto:admin@mutex.solutions).
 
 **Do not post exploit steps, a proof of concept, credentials/tokens, private
-endpoints, customer data, database dumps or unredacted logs in that public issue.**
-Once the maintainer supplies a private channel, send the impact, reproduction
-steps, affected versions and suggested remediation there. If you already exposed
-a credential, revoke/rotate it immediately; deleting an issue does not revoke a
-secret or erase copies.
+endpoints, customer data, database dumps or unredacted logs in a public issue.**
+If you already exposed a credential, revoke/rotate it immediately; deleting an
+issue does not revoke a secret or erase copies.
 
 A weakness in the CI, the workflows or the build runners (for example a way for a pull
 request to reach a self-hosted runner or a secret) is a security report and goes the
@@ -34,7 +32,7 @@ release a fix before any public disclosure.
 
 - Report it as described above, against the current stable release.
 - The fix for the current release is a pull request into its release branch
-  (`release/v0.15`), not into `main`. Someone other than its author reviews and merges
+  (`release/v0.17`), not into `main`. Someone other than its author reviews and merges
   it, with the checks green against that branch.
 - It ships in the next patch release, which is tagged on that branch. The branch is
   merged into `main`, so the next minor holds the fix too.
@@ -47,9 +45,9 @@ The branch rules are in [CONTRIBUTING.md](CONTRIBUTING.md#release-branches).
 
 ## Supported versions
 
-ProxCloud is under active development. `v0.15.3` is the current stable release;
+ProxCloud is under active development. `v0.17.0` is the current stable release;
 its tag publishes the app images and chart. Fixes for it land on its release branch,
-`release/v0.15`, ship in a patch release and reach `main` by a merge of that branch;
+`release/v0.17`, ship in a patch release and reach `main` by a merge of that branch;
 only the newest minor gets fixes. There is no support SLA, and live installer and
 split/managed-service acceptance have not been performed for this release. Evaluate
 the exact tagged commit or a reviewed commit with successful checks, not an assumed
@@ -58,15 +56,17 @@ relying on them.
 
 | Version / source | Status |
 |------------------|--------|
-| `v0.15.3` | Current stable release; report issues against it; fixes land on `release/v0.15` and ship in a patch release; no SLA |
-| `release/v0.15` | The branch of the current release: `v0.15.3` plus the work of the next release; not a release until tagged; no SLA |
+| `v0.17.0` | Current stable release; report issues against it; fixes land on `release/v0.17` and ship in a patch release; no SLA |
+| `release/v0.17` | The branch of the current release: `v0.17.0` plus the work of the next release; not a release until tagged; no SLA |
 | Current `main` | Development of the next minor; a fix of the current release arrives by the merge of its branch; no stable support/SLA promise |
-| `v0.16.0-rc.1` | Release candidate of `v0.16.0`, for a lab; not for production and not supported; use `v0.15.3` |
-| `v0.15.2` | Previous stable release; no stated backport support; upgrade to `v0.15.3` (see the changelog) |
-| `release/v0.14` | The branch of `v0.14`; ended with `v0.15.0`: it takes no more fixes; upgrade to `v0.15.3` |
-| `v0.5.0`, `v0.5.1`, `v0.5.2`, `v0.6.0`, `v0.7.0`, `v0.8.0`, `v0.8.1`, `v0.8.2`, `v0.9.0`, `v0.9.1`, `v0.10.0`, `v0.10.1`, `v0.10.2`, `v0.11.0`, `v0.11.1`, `v0.12.0`, `v0.13.0`, `v0.14.0`, `v0.14.1`, `v0.14.2`, `v0.14.3`, `v0.15.0`, `v0.15.1` | Older stable releases; no stated backport support; upgrade to `v0.15.3` |
-| `v0.4.0` | Older stable release; no stated backport support; upgrade to `v0.15.3` (breaking API changes since `v0.4.0`, see the changelog) |
-| `v0.4.0-rc.1`, `v0.7.0-rc.1`, `v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1`, `v0.14.1-rc.1`, `v0.15.0-rc.1`, `v0.15.0-rc.2`, `v0.15.2-rc.1`, `v0.15.3-rc.1` | Superseded prereleases; upgrade to `v0.15.3` (`v0.15.3-rc.1` has the code of `v0.15.3`; `v0.15.2-rc.1` has the code of `v0.15.2`; `v0.15.0-rc.2` has the code of `v0.15.0`; `v0.15.0-rc.1` lacks the Go 1.27.5 fix of #866) |
+| `v0.17.0-rc.1` | Release candidate of `v0.17.0`, replaced by `v0.17.0`, which has its code; not supported; use `v0.17.0` |
+| `v0.16.1` | Previous stable release; no stated backport support; upgrade to `v0.17.0` (see the changelog) |
+| `release/v0.16` | The branch of `v0.16`; ended with `v0.17.0`: it takes no more fixes; upgrade to `v0.17.0` |
+| `release/v0.15` | The branch of `v0.15`; ended with `v0.15.3`: it takes no more fixes; upgrade to `v0.17.0` |
+| `release/v0.14` | The branch of `v0.14`; ended with `v0.15.0`: it takes no more fixes; upgrade to `v0.17.0` |
+| `v0.5.0`, `v0.5.1`, `v0.5.2`, `v0.6.0`, `v0.7.0`, `v0.8.0`, `v0.8.1`, `v0.8.2`, `v0.9.0`, `v0.9.1`, `v0.10.0`, `v0.10.1`, `v0.10.2`, `v0.11.0`, `v0.11.1`, `v0.12.0`, `v0.13.0`, `v0.14.0`, `v0.14.1`, `v0.14.2`, `v0.14.3`, `v0.15.0`, `v0.15.1`, `v0.15.2`, `v0.15.3`, `v0.16.0` | Older stable releases; no stated backport support; upgrade to `v0.17.0` |
+| `v0.4.0` | Older stable release; no stated backport support; upgrade to `v0.17.0` (breaking API changes since `v0.4.0`, see the changelog) |
+| `v0.4.0-rc.1`, `v0.7.0-rc.1`, `v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1`, `v0.14.1-rc.1`, `v0.15.0-rc.1`, `v0.15.0-rc.2`, `v0.15.2-rc.1`, `v0.15.3-rc.1`, `v0.16.0-rc.1` | Superseded prereleases; upgrade to `v0.17.0` (`v0.16.0-rc.1` has the code of `v0.16.0` before the post-tag pull requests #1076, #1081 and #1084; `v0.15.3-rc.1` has the code of `v0.15.3`; `v0.15.2-rc.1` has the code of `v0.15.2`; `v0.15.0-rc.2` has the code of `v0.15.0`; `v0.15.0-rc.1` lacks the Go 1.27.5 fix of #866) |
 | Older / untagged downstream builds | No stated backport support; report the exact commit |
 
 Every tag from `v0.4.0-rc.1` to `v0.6.0` mounts the unauthenticated job triggers
@@ -115,5 +115,5 @@ See [release readiness](docs/release-readiness.md) for validation limits.
   prefer a separate private operations repository for that trust domain.
 
 If you find a committed secret, treat it as compromised: revoke/rotate it first,
-then request a private maintainer channel as described above without reposting
-the secret in an issue.
+then report it privately as described above without reposting the secret in an
+issue.

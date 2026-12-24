@@ -44,7 +44,7 @@ ISSUE_BRANCHES = "(github.ref == 'refs/heads/main' || startsWith(github.ref, 're
 
 GATES = {
     "test.yml": ("test-gate", {"nightly-issue", "forward-notice"}),
-    "docker.yml": ("docker-gate", {"release-issues"}),
+    "docker.yml": ("docker-gate", {"release-issues", "publish-update"}),
     "security-scan.yml": ("security-gate", {"full-scan-issue", "render-comment", "comment", "scan-release-line"}),
 }
 
@@ -184,7 +184,7 @@ class MergeQueueTests(unittest.TestCase):
         for name in GATES:
             for job_name, job in workflow(name)["jobs"].items():
                 if "write" in str(job.get("permissions", {})):
-                    self.assertIn(job_name, {"nightly-issue", "build", "release", "release-issues",
+                    self.assertIn(job_name, {"nightly-issue", "build", "release", "release-issues", "publish-update",
                                              "full-scan-issue", "comment", "scan-release-line"},
                                   f"{name}: {job_name} writes; show here that a merge queue run cannot reach it")
 
@@ -225,6 +225,21 @@ class ReleaseIssuesTests(unittest.TestCase):
         self.assertIn(".venv/bin/python ../.github/scripts/tests/test_release_issue_comments.py", installer["run"])
 
 
+class PublishUpdateTests(unittest.TestCase):
+    def test_a_stable_release_tells_the_update_service_after_the_gate_and_blocks_nothing(self):
+        jobs = workflow("docker.yml")["jobs"]
+        job = jobs["publish-update"]
+        self.assertEqual(job["if"], "${{ !cancelled() && needs.release.result == 'success' && !contains(github.ref_name, '-') }}")
+        self.assertEqual(set(needs_of(job)), {"release", "docker-gate"})
+        for name, other in jobs.items():
+            self.assertNotIn("publish-update", needs_of(other), name)
+        self.assertEqual(job["permissions"], {"actions": "write"})
+        step, = job["steps"]
+        self.assertNotIn("${{", step["run"])
+        self.assertIn("gh workflow run publish-update.yml ", step["run"])
+        self.assertIn(" --ref main ", step["run"])  # the service takes a version from this file on main only
+
+
 class ReleaseLineTests(unittest.TestCase):
     def test_every_workflow_that_checks_pull_requests_into_main_checks_them_into_a_release_line(self):
         # A workflow whose pull_request filter names main only reports nothing on a pull request into release/vX.Y:
@@ -236,7 +251,7 @@ class ReleaseLineTests(unittest.TestCase):
             if branches and path.name != "release-base.yml":  # it judges pull requests into a line only (below)
                 self.assertEqual(branches, ["main", "release/**"], path.name)
                 checked.append(path.name)
-        self.assertEqual(len(checked), 12, checked)
+        self.assertEqual(len(checked), 13, checked)
         self.assertLessEqual(set(GATES) | {"bom-verify.yml", "helm.yml"}, set(checked))
 
     def test_a_merge_into_a_release_line_is_tested_built_and_scanned_and_writes_no_cache(self):
@@ -505,6 +520,19 @@ class ChartPublishTests(unittest.TestCase):
                     self.assertNotIn("helm push", run)
                     self.assertNotIn("exit 0", run)  # the old skip of any published version, whatever its content
 
+    def test_the_sandbox_chart_is_not_published_without_the_digest_of_its_images(self):
+        steps = workflow("helm.yml")["jobs"]["publish-sandbox-chart"]["steps"]
+        for pin, code in {"pending": 1, "sha256:" + "0a" * 32: 0}.items():
+            with self.subTest(pin=pin), tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, "chart").mkdir()
+                Path(tmp, "chart/values.yaml").write_text(f"images:\n  proxy: ghcr.io/o/p:dev-0a1b2c3@{pin}\n", encoding="utf-8")
+                Path(tmp, ".github/scripts").mkdir(parents=True)
+                Path(tmp, ".github/scripts/publish_chart.sh").write_text("echo published\n", encoding="utf-8")
+                result = run_with_fakes(f"cd '{tmp}'\n" + steps[-1]["run"], {"helm": "print('version: 0.2.7')\n"}, {
+                    "GITHUB_REF_NAME": "proxcloud-sandbox-v0.2.7", "SANDBOX_CHART_NAME": "proxcloud-sandbox",
+                    "SANDBOX_CHART_DIR": "chart", "OCI_REPO": "oci://ghcr.io/o/charts"})
+                self.assertEqual((result.returncode, "published" in result.stdout), (code, not code), result.stderr)
+
     @staticmethod
     def package(folder, name, template):
         chart = Path(folder, "src", name)
@@ -609,6 +637,22 @@ class SecuritySummaryArtifactTests(unittest.TestCase):
         ])
         self.assertEqual(sorted(out["ids"].split(",")), ["5", "7"])
         self.assertEqual(out["count"], "2")
+
+
+class AutoscalerImageTests(unittest.TestCase):
+    """A Kubernetes minor the product has node images for, or whose release the BOM names, has a pinned autoscaler image
+    in the cluster chart. The chart itself renders a guess for a missing one, because a failed render would stop ArgoCD
+    in the middle of a customer's upgrade: this is the place that says no."""
+
+    def test_every_offered_minor_has_an_autoscaler_image(self):
+        images = yaml.safe_load((ROOT / "deploy/charts/proxmox-kamaji-cluster/values.yaml").read_text())["autoscaler"]["images"]
+        offered = re.search(r"^K8S_VERSIONS = \((.+)\)$", (ROOT / "images/vm_publish_stage.py").read_text(), flags=re.M).group(1)
+        versions = re.findall(r'"([0-9.]+)"', offered)
+        versions.append(yaml.safe_load((ROOT / "deploy/platform/platform-bom.yaml").read_text())["kubernetes"]["version"])
+        self.assertGreater(len(versions), 1)
+        missing = {v.rsplit(".", 1)[0] for v in versions} - {k for k, ref in images.items() if "@sha256:" in ref}
+        self.assertEqual(missing, set(), "autoscaler.images of the cluster chart has no image for these minors: add it with "
+                                         "its node image in test/autoscaler and its job in autoscaler.yml")
 
 
 if __name__ == "__main__":

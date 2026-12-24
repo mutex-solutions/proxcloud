@@ -80,6 +80,11 @@ func (p *platform) realCharts(t *testing.T) {
 				if !strings.Contains(str(o, "apiVersion"), "/") {
 					base = "/api/" + str(o, "apiVersion")
 				}
+				if kind := str(o, "kind"); kind == "MachineDeployment" || kind == "KubeadmControlPlane" { // Cluster API, done with it
+					o["metadata"].(map[string]any)["generation"] = 1
+					n := dig(o, "spec", "replicas")
+					o["status"] = map[string]any{"observedGeneration": 1, "replicas": n, "upToDateReplicas": n, "readyReplicas": n, "availableReplicas": n}
+				}
 				out[base+"/namespaces/"+ns+"/"+plural+"/"+str(o, "metadata", "name")] = o
 			}
 			return out
@@ -546,7 +551,7 @@ func TestSandboxOffTakesTheProjectsNamespacesAndTheProvidersIdentity(t *testing.
 				}
 			}
 			for _, w := range p.wl.writes {
-				if strings.HasPrefix(w, "DELETE "+nsPath) && !slices.Contains([]string{"sb-p1", "sb-p2", "fn-p1", "sandbox-system"}, strings.TrimPrefix(w, "DELETE "+nsPath)) {
+				if strings.HasPrefix(w, "DELETE "+nsPath) && !strings.HasSuffix(w, "/"+etcdToolPod) && !slices.Contains([]string{"sb-p1", "sb-p2", "fn-p1", "sandbox-system"}, strings.TrimPrefix(w, "DELETE "+nsPath)) {
 					t.Errorf("the off sent %s", w)
 				}
 			}

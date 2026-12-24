@@ -49,7 +49,9 @@ The provider's ClusterRole on the management cluster lacks this access. On an in
 
 ## Worker firewall
 
-**Not verified on a lab yet.** Protect one cluster at a time and check a workload after each.
+**Protect passed on a one-worker cluster in the v0.9.0 lab rounds.** Two workers, new or replaced workers and the
+provider-wide switch were not verified in those rounds. Protect one cluster at a time and check a workload after
+each. Repeat for newly created clusters while the provider switch is off.
 
 A worker VM is cloned by the Proxmox provider of Cluster API, which cannot switch the Proxmox firewall on for it. Without the firewall every port of a worker, the kubelet included, is open to the project's own networks, and a worker can send with any address of its network. Other tenants are kept out by the isolation rules either way.
 
@@ -89,11 +91,61 @@ From cluster chart 0.1.13 ProxCloud decides how many workers of a group each nod
 
 Things to know:
 
+- **A network in a simple zone keeps a cluster on one node**, because such a zone does not connect Proxmox nodes. More workers, a larger flavor of an autoscaled group and an upgrade are refused when that node has no room or not the image: publish a version on every node that held the one before.
+- **Taking a node out of Kubernetes versions stops changes of the clusters on it.** In a simple zone every node group edit, fewer workers too, and every upgrade of such a cluster is then refused, and ProxCloud does not move a cluster to another node. Before you retire a node, have its clusters made new on another one.
+- **Clusters whose workers cannot all reach each other** are listed above the clusters: workers on several nodes of a simple zone, from before that rule. Pods, DNS and Services fail between them while the cluster reads READY. ProxCloud does not move these workers, and from cluster chart 0.1.13 refuses more of them. With the cluster's owner, create a new cluster and move the workloads. Or bring it to one node: **Bump** it if its chart is before 0.1.13, save the data of the volumes on local storage, give an autoscaled group a fixed size, lower the node groups until one node has all workers, wait until the others are gone, and raise them again. With shared workers the list can miss a cluster, because the portal may not see their VMs.
 - **Existing clusters keep the even split** until you set the provider's chart version to 0.1.13 and **Bump** each cluster. After the bump nothing moves until the cluster's node groups change.
-- **A version published on fewer nodes moves workers.** At a cluster's next upgrade or node group edit, the workers on a node that no longer holds the image are deleted at once and rebuilt on the other nodes. Room for them is checked first.
+- **A version published on fewer nodes moves workers.** At a cluster's next upgrade or node group edit, the workers on a node that no longer holds the image are deleted at once and rebuilt on the other nodes. Room for them is checked first. In a simple zone the request is refused instead.
 - **A template that is gone.** A node whose template was removed gets no new worker even while **Kubernetes versions** still names it; when no node holds the image the request is refused with *no node still holds this version's image*. Correct the versions line.
 - **One storage name per cluster.** A node where the cluster's worker storage is not active gets no worker.
 - **Local volumes are not followed.** A tenant who scales a group below the number of nodes it runs on is warned in the console; ProxCloud does not read PersistentVolumes.
+
+## Block volumes
+
+With block volumes a cluster has one StorageClass per storage profile of the Proxmox provider that holds boot disks, and one of them is its default: a PersistentVolumeClaim becomes a disk on Proxmox. Three things have to be there, and the card **Block volumes of tenant Kubernetes clusters** on the **Connection** tab of the Proxmox provider and of the Kubernetes provider says which one is missing.
+
+1. **The gateway listener** of the portal, at an address the platform's nodes reach. The clusters' storage controllers run on the platform cluster and call the portal through it; the portal calls Proxmox. No Proxmox credential enters a tenant cluster. On the one-host install: `./proxcloud-up.sh install --cluster-gateway <address>` on the portal's host, which restarts the API. With Helm, set three values (cert-manager must be there): `api.csiGateway.enabled` to `true`, `api.csiGateway.service.loadBalancerIP` to a free address of your load balancer that the platform's nodes reach, and `api.csiGateway.allowedCIDRs` to the addresses of those nodes. The row `block-volumes` of the platform's Check lists them.
+2. **The gateway token** on the Proxmox provider. The first managed-services install makes it when the listener is on. On a site that ran before, press **Turn on block volumes** on the Proxmox provider's page.
+3. **Cluster chart 0.1.7 or later** on the Kubernetes provider.
+
+A class has the id of its storage profile as its name, and Kubernetes takes lowercase letters, digits, `-` and `.` in it. A profile like `Fast_NVMe` is left out, and the card names it: add a profile with such an id for the same store. A profile named `shared-file` is left out of a cluster that has a NAS share, whose class has that name.
+
+Nothing turns on by itself after an upgrade of the portal, and a cluster that exists does not change. Only new clusters get block volumes on their own.
+
+### Who can reach the listener
+
+Docker publishes the port to everyone who can reach the address, and a host firewall such as ufw may not cover a published port. What protects the listener is the credential each cluster has. Use a private address, and limit the port to the platform's nodes (`docs/managed-services.md`, section 9, has a rule for Docker). With Helm, `allowedCIDRs` does that.
+
+### The token
+
+- **Check and repair** asks Proxmox whether it accepts the token, adds permissions that are missing, and makes a new token when the old one was deleted or its secret changed.
+- **New token** replaces it. Volumes in use stay attached, and nothing changes in the clusters. A replaced token that the portal made is deleted; one you or the installer made is named with the command that removes it.
+- The token can open **every disk on a store it uses**. When a storage profile of your customers is on the platform's own boot store, that includes the platform's disks: give the profiles a store of their own.
+
+If Proxmox refuses the token, run the root command of step 2 of [Managed services](/docs/platform-admin/managed-services) again on a node, then press the button once more.
+
+### Clusters that exist
+
+The **Storage** column of the clusters list shows what each cluster has: its block StorageClasses, a NAS share, or nothing. **Enable block volumes** on a row reads the cluster first and shows what would change; nothing is written before you confirm.
+
+- **The default class.** A cluster with only a NAS share has the class `shared-file` as its default. With block volumes the default becomes a block class: existing volumes stay as they are, a later claim that names no class gets a block volume, and one that asks for ReadWriteMany without a class then stays Pending. You tick that you want this.
+- **Claims that wait.** A claim without a class that is Pending gets a volume as soon as the class appears, and it is billed from then.
+- **The chart.** A cluster on chart 0.1.7 or later keeps its chart. An older one is refused: **Bump** it first, which can replace its nodes one after another.
+- **A cluster the portal cannot read**, because its API allowlist leaves the portal out: tick **Go on without the check**. If the cluster has a StorageClass or CSI driver of the same name already, the add-on then does not install.
+
+The tenant has the same action, **Turn on block volumes** on the cluster's page, without the last option. Where the site has no block volumes, the tenant's create form and cluster page say so.
+
+### The older controller inside the cluster
+
+**Older controller: move it to the gateway** marks a cluster made by an early release (not one of a provider with shared workers, whose clusters keep the operator's own controller): its storage controller runs in the tenant's cluster and holds a Proxmox token there. Move it with the API, one cluster at a time and while its pods run: `POST /api/v1/admin/service/{id}/k8s-clusters/{clusterId}/csi-gateway`, first with `?dryRun=true`. The old token goes once the new controller has called the portal; when the answer has a `note`, run the same call again. The steps are in `docs/managed-k8s.md`, "Moving a cluster onto the CSI gateway".
+
+### Load balancers are a separate choice
+
+The load balancer controller uses the same listener, but the listener alone gives no cluster a controller. A new cluster gets one only when the Kubernetes provider also has **Load balancer public network** and **Load balancer flavor id** (next section). Where these two are saved already, turning the listener on does give **new** clusters the controller in default mode: their Services then take public addresses, which are billed. Clear the two fields first if you do not want that. Existing clusters do not change.
+
+### If the gateway address changes
+
+Existing clusters keep the old address: until they are changed, no volume of theirs can be attached, detached or deleted. `docs/managed-k8s.md` says how to change it per cluster.
 
 ## Load balancer
 

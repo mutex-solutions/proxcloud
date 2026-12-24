@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -100,7 +101,7 @@ func TestChartZoneSpread(t *testing.T) {
 				t.Fatalf("no %s rendered", podKind[engine])
 				return nil
 			}
-			// instances 3, chart default key.
+			// instances 3, chart default key and strictness.
 			doc := asJSON(t, find(renderChart(t, BuildValues(testConfig(), chartSpec(engine, 3)))))
 			if !strings.Contains(doc, `"topologyKey":"topology.kubernetes.io/zone"`) {
 				t.Errorf("replicas must spread across topology.kubernetes.io/zone: %s", doc)
@@ -395,6 +396,29 @@ func TestChartBarmanRecoverySource(t *testing.T) {
 	}
 }
 
+// CloudNativePG waits 180 seconds for open connections by default, and starts a backup before the restart that adds its
+// sidecar unless the backup is applied after the Cluster is healthy again (chart 0.6.1).
+func TestChartPlannedRestartAndFirstBackup(t *testing.T) {
+	cfg := testConfig()
+	cfg.Backup = BackupConfig{Endpoint: "https://s3.example", Bucket: "b", AccessKey: "a", SecretKey: "s"}
+	for _, engine := range []string{EnginePostgreSQL, EngineFerretDB} {
+		values := BuildValues(cfg, chartSpec(engine, 1))
+		StampBackupRun(values, "20261222-010203")
+		got := map[string]any{}
+		for _, d := range renderChart(t, values) {
+			switch kind := digStr(d, "kind"); kind {
+			case "Cluster":
+				got[kind] = dig(d, "spec", "smartShutdownTimeout")
+			case "ObjectStore", "ScheduledBackup", "Backup":
+				got[kind] = digStr(d, "metadata", "annotations", "argocd.argoproj.io/sync-wave")
+			}
+		}
+		if want := (map[string]any{"Cluster": 5, "ObjectStore": "", "ScheduledBackup": "1", "Backup": "1"}); asJSON(t, got) != asJSON(t, want) {
+			t.Errorf("%s: %v, want %v", engine, got, want)
+		}
+	}
+}
+
 // A CloudNativePG Cluster of one instance carries no disruption budget (chart 0.5.2): its budget allows no eviction,
 // so a drain of its node would wait without limit. With more instances the budget stays (the key is absent).
 func TestChartSingleInstanceHasNoPDB(t *testing.T) {
@@ -415,4 +439,225 @@ func TestChartSingleInstanceHasNoPDB(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A database that an eviction would stop keeps its machine when the node group shrinks (chart 0.6.2): one instance of
+// any engine, and every size of an engine whose operator makes no disruption budget (Percona's makes one only when
+// the CR asks for it, OpenSearch's only with nodePools[].pdb.enable). Each through the field the pinned operator copies
+// onto the database's pods; valkey's CRD has none. With more instances the other operators' budgets do it.
+func TestChartKeepsTheMachineOfAnUnprotectedDatabase(t *testing.T) {
+	const key = "cluster-autoscaler.kubernetes.io/safe-to-evict"
+	at := map[string][]string{ // the way to the pods' annotations in the object of podKind
+		EnginePostgreSQL: {"spec", "inheritedMetadata", "annotations"},
+		EngineFerretDB:   {"spec", "inheritedMetadata", "annotations"},
+		EngineMariaDB:    {"spec", "podMetadata", "annotations"},
+		EngineMySQL:      {"spec", "mysql", "annotations"},
+		EngineKafka:      {"spec", "template", "pod", "metadata", "annotations"},
+		EngineOpenSearch: {"spec", "nodePools", "annotations"},
+	}
+	always := map[string]bool{EngineMySQL: true, EngineOpenSearch: true}
+	for engine, kind := range podKind {
+		for _, instances := range []int{1, 3} {
+			for _, restarted := range []bool{false, true} {
+				values := BuildValues(testConfig(), chartSpec(engine, instances))
+				if restarted {
+					values["restartedAt"] = "2026-12-22T10:00:00Z"
+				}
+				docs := renderChart(t, values)
+				want := 0
+				if path := at[engine]; path != nil && (instances == 1 || always[engine]) {
+					want = 1
+					for _, d := range docs {
+						if d["kind"] != kind {
+							continue
+						}
+						var v any = d
+						for _, k := range path {
+							if l, ok := v.([]any); ok {
+								v = l[0]
+							}
+							m, _ := v.(map[string]any)
+							v = m[k]
+						}
+						annotations, _ := v.(map[string]any)
+						if annotations[key] != "false" { // the string: a boolean is no annotation value
+							t.Errorf("%s with %d instances: %v at %v", engine, instances, annotations, path)
+						}
+						if restarted && engine == EngineMariaDB && annotations["kubectl.kubernetes.io/restartedAt"] != "2026-12-22T10:00:00Z" {
+							t.Errorf("mariadb with %d instances lost its restart annotation: %v", instances, annotations)
+						}
+					}
+				}
+				if got := strings.Count(asJSON(t, docs), key); got != want {
+					t.Errorf("%s with %d instances: %d objects carry the annotation, want %d", engine, instances, got, want)
+				}
+			}
+		}
+	}
+}
+
+// scheduling.antiAffinity preferred (chart 0.6.2) lets the instances of every engine share a domain when there is no
+// other; required and a values document without the key keep them apart; anything else renders nothing.
+func TestChartAntiAffinityPreferred(t *testing.T) {
+	const required, preferred = `"requiredDuringSchedulingIgnoredDuringExecution"`, `"preferredDuringSchedulingIgnoredDuringExecution"`
+	for engine, kind := range podKind {
+		render := func(antiAffinity any) string {
+			values := BuildValues(testConfig(), chartSpec(engine, 3))
+			// Without a node selector: Strimzi's is a required nodeAffinity of its own.
+			values["scheduling"] = map[string]any{"zoneKey": "kubernetes.io/hostname", "antiAffinity": antiAffinity}
+			for _, d := range renderChart(t, values) {
+				if d["kind"] == kind {
+					return asJSON(t, d["spec"])
+				}
+			}
+			t.Fatalf("no %s rendered", kind)
+			return ""
+		}
+		want, never := preferred, required
+		if engine == EnginePostgreSQL || engine == EngineFerretDB {
+			want, never = `"podAntiAffinityType":"preferred"`, `"podAntiAffinityType":"required"`
+		}
+		doc := render("preferred")
+		if !strings.Contains(doc, want) || strings.Contains(doc, never) || !strings.Contains(doc, `"topologyKey":"kubernetes.io/hostname"`) {
+			t.Errorf("%s: preferred is not a soft spread over the machines: %s", engine, doc)
+		}
+		if a, b := render("required"), render(nil); a != b || !strings.Contains(a, never) {
+			t.Errorf("%s: required is not the default:\n%s\n%s", engine, a, b)
+		}
+	}
+	helm, err := exec.LookPath("helm")
+	if err != nil {
+		t.Skip("helm not installed")
+	}
+	out, err := exec.Command(helm, "template", "t", chartDir, "-f", chartDir+"/examples/values-postgresql.yaml",
+		"--set", "instances=3", "--set", "scheduling.antiAffinity=soft").CombinedOutput()
+	if err == nil || !strings.Contains(string(out), `unknown scheduling.antiAffinity "soft"`) {
+		t.Errorf("antiAffinity soft: %v %s", err, out)
+	}
+}
+
+// A planned restart of several CloudNativePG instances goes through a switchover (chart 0.6.2): the operator's default
+// stops the primary where it is. One instance has nothing to switch to and keeps the default.
+func TestChartSeveralInstancesSwitchOver(t *testing.T) {
+	for _, engine := range []string{EnginePostgreSQL, EngineFerretDB} {
+		for instances, want := range map[int]any{1: nil, 3: "switchover"} {
+			for _, d := range renderChart(t, BuildValues(testConfig(), chartSpec(engine, instances))) {
+				if d["kind"] == "Cluster" && dig(d, "spec", "primaryUpdateMethod") != want {
+					t.Errorf("%s with %d instances: primaryUpdateMethod %v, want %v", engine, instances, dig(d, "spec", "primaryUpdateMethod"), want)
+				}
+			}
+		}
+	}
+}
+
+// Three CloudNativePG instances confirm a write once a replica has it too (chart 0.6.2), and go on writing when no replica
+// is there. Not two: a single replica that is Ready and cannot follow would stop every write. The customer's parameters
+// stay next to it.
+func TestChartThreeInstancesConfirmOnAReplica(t *testing.T) {
+	for _, engine := range []string{EnginePostgreSQL, EngineFerretDB} {
+		for instances, want := range map[int]string{
+			1: "null",
+			2: "null",
+			3: `{"dataDurability":"preferred","method":"any","number":1}`,
+		} {
+			for _, params := range []map[string]any{nil, {"work_mem": "8MB"}} {
+				values := BuildValues(testConfig(), chartSpec(engine, instances))
+				values["postgresql"] = map[string]any{"parameters": params}
+				found := false
+				for _, d := range renderChart(t, values) {
+					if d["kind"] != "Cluster" {
+						continue
+					}
+					found = true
+					if got := asJSON(t, dig(d, "spec", "postgresql", "synchronous")); got != want {
+						t.Errorf("%s with %d instances: synchronous %s, want %s", engine, instances, got, want)
+					}
+					if params != nil && dig(d, "spec", "postgresql", "parameters", "work_mem") != "8MB" {
+						t.Errorf("%s with %d instances: the customer's parameters are gone", engine, instances)
+					}
+				}
+				if !found {
+					t.Errorf("%s with %d instances: no Cluster rendered", engine, instances)
+				}
+			}
+		}
+	}
+}
+
+// The global grant of mariadb's `app` holds nothing that writes past read_only (chart 0.6.2): no ALL PRIVILEGES, no READ
+// ONLY ADMIN, and no SUPER on 10.6, where SUPER contains it. The object keeps its name, or ArgoCD's prune of the old
+// one would revoke everything after the new one was granted.
+func TestChartMariaDBAppCannotWriteOnAReadOnlyServer(t *testing.T) {
+	for version, want := range map[string]struct{ super, showCreateRoutine bool }{
+		"10.6": {false, false}, "10.11": {true, false}, "11.4": {true, true}, "11.8": {true, true},
+	} {
+		spec := chartSpec(EngineMariaDB, 3)
+		spec.Version = version
+		var got []string
+		waves := map[string][]string{}
+		for _, d := range renderChart(t, BuildValues(testConfig(), spec)) {
+			if wave := digStr(d, "metadata", "annotations", "argocd.argoproj.io/sync-wave"); wave != "" {
+				waves[wave] = append(waves[wave], digStr(d, "kind"))
+			}
+			if d["kind"] == "Grant" && digStr(d, "metadata", "name") == spec.ID+"-g-app-global" {
+				privileges, _ := dig(d, "spec", "privileges").([]any)
+				for _, p := range privileges {
+					got = append(got, p.(string))
+				}
+			}
+		}
+		// The proxies are replaced after the grant (wave 1), which ends the connections with the old privileges. The last
+		// wave is what makes ArgoCD wait for them before it calls the sync a success (dbaas.mariaDBHeld).
+		if !slices.Contains(waves["1"], "Grant") || !slices.Equal(waves["2"], []string{"Deployment"}) || !slices.Equal(waves["3"], []string{"ConfigMap"}) || len(waves) != 3 {
+			t.Errorf("mariadb %s: sync waves %v", version, waves)
+		}
+		for p, want := range map[string]bool{
+			"ALL PRIVILEGES": false, "ALL": false, "READ ONLY ADMIN": false, "READ_ONLY ADMIN": false,
+			"SUPER": want.super, "SHOW CREATE ROUTINE": want.showCreateRoutine, "CREATE": true, "CREATE USER": true, "INSERT": true,
+		} {
+			if slices.Contains(got, p) != want {
+				t.Errorf("mariadb %s: %s in the grant is %t: %v", version, p, !want, got)
+			}
+		}
+	}
+}
+
+// TCP keepalive (chart 0.6.3): a silent connection of which one side is gone ends after 90 seconds. A value of the
+// database's own stays, and so do its other parameters.
+func TestChartKeepsConnectionsHonest(t *testing.T) {
+	want := map[string]string{"tcp_keepalives_idle": "60", "tcp_keepalives_interval": "10", "tcp_keepalives_count": "3"}
+	for _, engine := range []string{EnginePostgreSQL, EngineFerretDB} {
+		for _, own := range []map[string]any{nil, {"work_mem": "8MB", "tcp_keepalives_idle": "300"}} {
+			values := BuildValues(testConfig(), chartSpec(engine, 1))
+			values["postgresql"] = map[string]any{"parameters": own}
+			for _, d := range renderChart(t, values) {
+				if d["kind"] != "Cluster" {
+					continue
+				}
+				params, _ := dig(d, "spec", "postgresql", "parameters").(map[string]any)
+				for k, v := range want {
+					if o, ok := own[k]; ok {
+						v = o.(string)
+					}
+					if params[k] != v {
+						t.Errorf("%s with %v: %s is %v, want %s", engine, own, k, params[k], v)
+					}
+				}
+				if own != nil && params["work_mem"] != "8MB" {
+					t.Errorf("%s: the database's own parameters are gone: %v", engine, params)
+				}
+			}
+		}
+	}
+	for _, d := range renderChart(t, BuildValues(testConfig(), chartSpec(EngineMariaDB, 1))) {
+		if cfg := digStr(d, "data", "haproxy.cfg"); cfg != "" {
+			for _, line := range []string{"option clitcpka", "option srvtcpka", "clitcpka-idle 60s", "srvtcpka-idle 60s", "clitcpka-cnt 3", "srvtcpka-cnt 3"} {
+				if !strings.Contains(cfg, "\n  "+line+"\n") {
+					t.Errorf("the MariaDB proxy has no %q:\n%s", line, cfg)
+				}
+			}
+			return
+		}
+	}
+	t.Error("no proxy configuration rendered")
 }

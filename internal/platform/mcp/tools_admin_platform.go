@@ -14,7 +14,7 @@ var adminPlatformTools = []toolDef{
 	},
 	{
 		name:        "update_platform_configuration",
-		desc:        "Update the platform configuration. WARNING: the body REPLACES the stored document — call get_platform_configuration first and send the full document back with your edits (fields: name, language, branding{name,color,logo,faviconUrl}, dateConfiguration{dateFormat}, projectProvisioningQuota{enabled,limit}, organizationProvisioningQuota{enabled,limit}, regions[], mailGatewayId, ...).",
+		desc:        "Update the platform configuration. WARNING: the body REPLACES the stored document — call get_platform_configuration first and send the full document back with your edits (fields: name, language, branding{name,color,logo,faviconUrl,showVersion: customers see the portal's version, kept when omitted}, dateConfiguration{dateFormat}, projectProvisioningQuota{enabled,limit}, organizationProvisioningQuota{enabled,limit}, regions[], mailGatewayId, ...).",
 		method:      "PUT",
 		destructive: true,
 		path:        "/api/v1/admin/platform-configuration/{id}",
@@ -106,7 +106,7 @@ var adminPlatformTools = []toolDef{
 	},
 	{
 		name:   "get_gpu_capacity",
-		desc:   "Cluster-wide GPU capacity per model from the provider's PVE resource mappings, per region: [{region, gpus: [{name, total, inUse}]}]. Model names are the shared alias vocabulary (nvidia-a6000, nvidia-pro-6000, ...).",
+		desc:   "Cluster-wide GPU capacity per model from the provider's PVE resource mappings, per region, and every card: [{region, gpus: [{name, total, inUse}], cards: [{node, address, mapping, model, socket (null = unknown), switch, group (IOMMU), link, free, holders: [{vmid, name}], problems}], problems}]. Model names are the shared alias vocabulary (nvidia-a6000, nvidia-pro-6000, ...).",
 		method: "GET",
 		path:   "/api/v1/admin/service/{id}/gpu-info",
 		params: []param{{name: "id", typ: "string", desc: "Cloud provider id.", required: true, in: "path"}},
@@ -309,7 +309,7 @@ var adminPlatformTools = []toolDef{
 	},
 	{
 		name:        "update_tax",
-		desc:        "Update a tax rate. Replaces the stored document: send every field (same as create); an omitted field is removed (state is immutable).",
+		desc:        "Update a tax rate. Send name, level, country and accessMode: an omitted country or accessMode is removed. Omitted rateLevels, dates and date switches keep their stored value; a null date is removed (state is immutable).",
 		method:      "PUT",
 		destructive: true,
 		path:        "/api/v1/admin/tax/{id}",
@@ -328,7 +328,7 @@ var adminPlatformTools = []toolDef{
 	},
 	{
 		name:   "delete_tax",
-		desc:   "Delete a tax rate (400 when a SCOPED rate is still referenced).",
+		desc:   "Delete a tax rate (400 when a billing profile pins it).",
 		method: "DELETE",
 		path:   "/api/v1/admin/tax/{id}",
 		params: []param{{name: "id", typ: "string", desc: "Tax id.", required: true, in: "path"}},

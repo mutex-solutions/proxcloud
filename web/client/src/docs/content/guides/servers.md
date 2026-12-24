@@ -41,6 +41,8 @@ SSH access is by key pair, managed under **Compute → Key pairs**. Either uploa
 
 **Compute → Images** lists the machine images you can boot from — both the templates the operator publishes and any you own. Choose one when launching a server; the image determines the OS and the default login user.
 
+An image with a desktop is used on the **Graphical (VNC)** tab of the server's console. Its sign-in screen asks for a password, not for a key: create the server with a password, or set one afterwards (**More actions → Set password**). As an estimate, plan 2 vCPUs and 4 GiB of memory for a desktop; Xfce is expected to need about 2 GiB.
+
 To save a server as your own image, open the server's **Images** tab and create an image. ProxCloud clones the server into a template that belongs to your project; it appears under **Compute → Images** and can be used to launch new servers. Deleting the image removes the template.
 
 When your operator has set up an import store, **Import image** on the Images page brings in a public cloud image by URL (qcow2 or VMDK, with cloud-init). Downloading and importing can take minutes; the image then appears in the list.
@@ -81,9 +83,10 @@ disks, so nothing is copied.
 
 ## Backups
 
-When the operator has set up a backup store, the **Backups** tab creates full backups of the server and restores one,
-which replaces the disks. **Create backup** asks before it starts: a backup can take minutes, the server keeps
-running, and it takes no other action until the backup is done. Backups survive a disk or node failure, but they
+When the operator has configured a backup store, the **Backups** tab lists the server's backups. If **Create backup**
+is disabled, ask your operator to check backup storage. You can still restore or delete backups listed on the tab.
+Restoring a backup replaces the server's disks. **Create backup** asks before it starts: a backup can take minutes, the server
+keeps running, and it takes no other action until the backup is done. Backups survive a disk or node failure, but they
 are deleted with the server: to keep a server's state beyond that, create an image.
 
 ## Snapshots
@@ -100,6 +103,15 @@ minute, before it answers that the server is busy.
 
 On the server's **Network** tab, attach a public IP from a public network the project may use, then reboot:
 the guest brings the address up at boot, and it becomes the default route. Detach gives the address back.
+
+## Servers with several GPUs
+
+A server gets the free GPUs that sit closest together, in the order of their places in the host. If the free ones are on two CPU sockets, the server is created on both, and its page shows which GPUs share a socket, for example "On 2 CPU sockets: GPUs 0-2 | GPU 3". To refuse that, check **Only create the server if all its GPUs share one CPU socket** in the create wizard (`gpuSameSocket: true` in the API, which then answers `409`).
+
+- Set `CUDA_DEVICE_ORDER=PCI_BUS_ID` in the server, so that CUDA numbers the GPUs as the server's page does.
+- **Resize** keeps the GPUs. It only goes to a flavor with the same GPU model and count.
+- A stopped server keeps its GPUs and is billed for them. Delete it to give them back.
+- A rollback or a restore is refused while another server uses a GPU that this one had then. A server whose restore failed keeps its GPUs for the next one, until you delete it.
 
 ## Spread groups
 

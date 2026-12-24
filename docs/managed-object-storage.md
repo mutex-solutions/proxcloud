@@ -10,7 +10,7 @@ it from a release without it, and what the research read at the pinned RustFS.
 store components: `objectstore` and `objectstore-internal` (the `rustfs` chart 1.0.7, pinned to its upstream
 repository and index digest and listed in `deploy/platform/charts-mirror.yaml`, with the RustFS server image
 `ghcr.io/rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c` pinned by
-`images.rustfs`) and `services-gateway` (`proxcloud-services-gateway` 0.3.1). They belong to the `objectstore`
+`images.rustfs`) and `services-gateway` (`proxcloud-services-gateway` 0.3.3). They belong to the `objectstore`
 feature, so a platform whose settings do not enable `spec.objectStore` renders none of them. Nothing here has run
 on a lab yet; what was verified is unit, render and runner tests only.
 
@@ -25,7 +25,7 @@ below; `adminSources`, `caCert` and `host` exist for the API (`docs/api.md`).
 | `tenantSizeGiB` | Size of the tenant store's data claim, 1 to 65536 GiB. Holds the customers' buckets and objects; not a place for backups. |
 | `internalCapacityGiB` | Size of the internal store's data claim, 1 to 65536 GiB, explicit (no default). Holds the platform's own buckets. |
 | `storageProfile` | `std` only. The claims are on the platform cluster's `std` StorageClass, checked against the boot storage (ext4, WaitForFirstConsumer, Delete, expansion). |
-| `gatewayIP` | The IPv4 address of the gateway, from the platform's MetalLB pool; not ArgoCD's or sandbox-proxy's. The tenant frontend (443) and the admin frontend (9443, 9444) share it. |
+| `gatewayIP` | The IPv4 address of the gateway, from the platform's MetalLB pool, held by nothing else: it cannot be changed once a run built the stores. A save refuses ArgoCD's and sandbox-proxy's address. The Check row `object-store-address` fails while another LoadBalancer Service of the platform cluster has it, and a run stops before it creates the stores. The tenant frontend (443) and the admin frontend (9443, 9444) share it. |
 | `tlsSecretRef` | Optional name of the gateway's TLS Secret; empty uses the fixed `s3-gateway-tls`. Never a store's `-root` Secret. |
 | `host` | `s3.<site domain>`, path-style. DNS must point it at `gatewayIP`, both for tenants and for the portal: the portal calls the admin ports by this name (`https://s3.<site>:9443` and `:9444`), so the resolver of the host that runs the ProxCloud API must answer it too. |
 | `pathStyle` | Must be `true` in this release. |
@@ -38,9 +38,18 @@ also when a save enables a block on an installation that had none. An otherwise 
 fields or only `tls` can retain invalid claim settings from an earlier release. The console may block submission
 when editing TLS on such a block. New applies stop at validation ([Upgrade](#upgrade)).
 
-An enabled block keeps its settings: a save may change only `tls`, and every other diff answers `409
-object_store_preserved`. Sizes cannot be changed or shrunk on an enabled pair. Switching the block off is a
-separate, approved step: the API takes `deleteData: "delete the data"` after the operator's own backup
+**Before a run built the stores** the saved block is only a setting: a save may change every field, switch it off with
+`{"enabled": false}`, or take it back by leaving `spec.objectStore` out, without an approval, and enable it again
+later. It counts as built once anything shows that a run built a store, or may have: a claim journal (even an empty
+one), a store component or volume in the status, `status.storeBootstrapDone`, `status.objectStore`, the object storage
+provider, or the stores' root credentials, which a run seals when it reaches the stage that creates the stores
+(`workload-platform`). The installation then answers what holds the block in `objectStoreHeldBy`. Only a Remove takes
+the root credentials away, so a run that was refused at the claims also keeps the block: repair the cause and apply.
+
+**A built block keeps its settings**: a save may change only `tls`, and every other diff answers `409
+object_store_preserved` with what holds it. So does a save that leaves the block out: send the block as you read it.
+Sizes cannot be changed or shrunk on a built pair. Switching the block off is a
+separate, approved step, and so is a Remove of the installation: the API takes `deleteData: "delete the data"` after the operator's own backup
 ([managed-services.md](managed-services.md#optional-stateful-components-feature-selection-and-the-delete-data-approval)).
 
 ## The gateway certificate
@@ -75,22 +84,52 @@ reason) ([managed-services.md](managed-services.md#optional-stateful-components-
 
 The run registers a `rustfs` object-store provider named `<installation> Object Storage`, with `s3Endpoint`
 `https://s3.<site>` and `adminApiUrl` `https://s3.<site>:9443`, and attaches it to projects per
-`spec.tenants.attach`. On the provider its services are `object-store`, region `us-east-1`.
+`spec.tenants.attach`, also when object storage is enabled on a platform that already runs. The choice is applied to
+this provider once and recorded apart (`status.objectStoreAttach`), so the other providers are not attached again. On the provider its services are `object-store`, region `us-east-1`.
 
 - **Endpoint**: `https://s3.<site>` (or `<gatewayIP>` where DNS is local). **Path-style only** in this release:
-  `https://s3.<site>/<bucket>/<key>`. Virtual-host style (`<bucket>.s3.<site>`) is not offered: it needs a
-  wildcard DNS record and certificate for `*.s3.<site>`, which research left for later.
+  `https://s3.<site>/<bucket>/<key>`. Working settings for the AWS CLI, boto3 and rclone are in the customer guide
+  (`web/client/src/docs/content/guides/object-storage.md`); [Clients](#clients) says what was tested. Virtual-host
+  style (`<bucket>.s3.<site>`) is not offered: it needs a wildcard DNS record and certificate for `*.s3.<site>`, which research left for later.
 - **Buckets**: created and deleted on the console's page or through the API and MCP
   (`list_buckets`, `create_bucket`, `delete_bucket`); each belongs to one project's policy. The project policy
   denies `s3:CreateBucket` and `s3:DeleteBucket`.
 - **Keys**: per project an IAM user with a generated key pair; extra keys are users with no identity policy,
   granted only by a bucket policy; rotation gives a new secret with the access key unchanged (`create_s3_key`
-  makes a key). The tenant store's root key is never given to a tenant.
+  makes a key, `list_s3_keys` lists the extra keys without their secrets, `delete_s3_key` deletes one). The tenant store's root key is never given to a tenant.
 - **Quotas**: a project quota (sum of bucket quotas, enforced by the API) and a per-bucket HARD quota, bytes only
   (objects are not counted). The store enforces a bucket quota fail-open for a few seconds after a bucket is
   created and it is never a billing guarantee; see `docs/cloud-integration.md`.
 - **Usage and billing**: the store's usage scanner is delayed; an unknown usage keeps the last value. A bucket
   bills on `size_gb` (used, rounded up to whole GB) at 0.0000274 per GB-hour (0.02 per GB-month), storage only.
+
+### Clients
+
+From gateway chart 0.3.2 the current AWS CLIs and SDKs upload with their default settings. They send a PUT chunked, with
+a checksum after the data and no `Content-Length`. **Up to chart 0.3.1 (ProxCloud `v0.16.0` and `v0.16.1`) the gateway
+refuses these uploads with an HTML 400**, which the AWS CLI prints as `An error occurred () when calling the PutObject
+operation`. Until the platform has the new chart, customers switch the extra checksum off, which brings the
+length back:
+
+- AWS CLI and SDKs: the environment variable `AWS_REQUEST_CHECKSUM_CALCULATION=when_required`, or
+  `request_checksum_calculation = when_required` in the profile of `~/.aws/config`;
+- boto3 also: `Config(request_checksum_calculation="when_required")`.
+
+The setting does no harm on the new chart, so nobody has to remove it. The chart reaches a site with the platform's BOM:
+upgrading the portal alone changes nothing ([Upgrade](#upgrade)).
+
+Tried by hand on 2026-12-22 against chart 0.3.2 and RustFS 1.0.7, with files of 0 bytes, 6 bytes, 20 MiB and 150 MiB:
+
+| Client | Result |
+|---|---|
+| AWS CLI 2.36.26 and 2.44.6 | Works with default settings: `s3 cp` of files and of a pipe, `s3 sync`, `s3api put-object`, `upload-part`. On chart 0.3.1 `s3api put-object` fails in both, `upload-part` and `s3 cp -` in 2.44.6 (not tried in 2.36.26), and `s3 cp` of a file in 2.36.26 |
+| boto3 1.45.6 | Works with default settings; CI runs it |
+| rclone 1.76.1 | Works with `provider = Other` and `upload_cutoff = 50M`. Without the second, a file between 64 and 200 MiB goes in one request and gets 413; `provider = AWS` uses virtual-host names, which do not resolve |
+| s3cmd 2.4.0 | Works with `host_bucket` set to the plain host name |
+| MinIO client (`mc`, built from source) | `cp` and `put` work; `mc pipe` needs `--part-size 16MiB`, its default part is larger than a request may be |
+
+The store checks each upload: RustFS 1.0.7 compares the checksum a client sends with the data and answers 400
+`BadDigest` when they differ, and `IncompleteBody` when the size is not the declared one. Neither stores an object.
 
 **`aws:SourceIp`.** RustFS reads the client address from the rightmost `X-Forwarded-For` entry, which the gateway
 sets to the TCP peer it saw: the tenant's address when nothing translates it, the Proxmox node's or the site
@@ -206,7 +245,10 @@ prefix) and denies bucket create/delete and bucket-configuration writes. Backups
 `<databaseId>/` in the project's bucket, and the portal writes that pair (never the root key) into the database's
 backup Secret in the project's namespace. The database provider row holds the internal store's admin key, sealed,
 to create those buckets and users ([managed-dbaas.md](managed-dbaas.md#backups-and-restore)); a shared `cnpg-backups`
-bucket created by an earlier platform candidate is left unused. An installer-registered provider (an operator store)
+bucket created by an earlier platform candidate is left unused. Enabling object storage on a running platform
+wires no existing database: new databases of an engine with backups have them from their creation, and the owner of an older one
+turns them on, which can restart it
+([managed-dbaas.md](managed-dbaas.md#backups-and-restore)). An installer-registered provider (an operator store)
 is unchanged and keeps its own `cnpg-backups` bucket and `backups` prefix.
 
 ## Capacity on the system group
@@ -230,8 +272,8 @@ database and cluster controllers, MetalLB and the sandbox proxy when shared sand
 **There is no replica of either store off this platform's storage.** Both stores are kept on the platform's own
 Proxmox storage through proxmox-csi: if that storage is lost, so are they. The Check row `object-store-copy` is
 always a warning that says so. Keep a copy elsewhere (a backup to another S3 endpoint or a mirror job) if the
-data matters; off-host copy is a later decision. Database backups, when they arrive, land on the internal store,
-which is on the same host storage.
+data matters; off-host copy is a later decision. Database backups land on the internal store, which is on the same
+host storage.
 
 ## Limits
 
@@ -242,11 +284,13 @@ which is on the same host storage.
 - **No console, no FTP/FTPS/SFTP/WebDAV.** The console is off; the 1.0.7 build compiles FTPS and WebDAV in, and
   the run switches them off by environment, with the ingress fence denying every port but 9000.
 - **Gateway limits.** One request body of at most 64 MiB (each multipart part included), 100 requests per second
-  per source IPv4 per gateway replica, 60 s client and server timeouts, HTTP/1.1 only, no `Upgrade` or chunked
-  transfer; the admin paths and ambiguous paths (dot segments, encoded slashes, backslashes) are refused. Keys
-  with repeated or leading slashes are normalised by the store.
+  per source IPv4 per gateway replica, 60 s client and server timeouts, HTTP/1.1 only, no `Upgrade`; the admin paths
+  and ambiguous paths (dot segments, encoded slashes, backslashes) are refused. Keys with repeated or leading
+  slashes are normalised by the store. A chunked upload is taken only with a declared size, which the store
+  enforces ([the chart's README](../deploy/charts/proxcloud-services-gateway/README.md#chunked-uploads)). From chart
+  0.3.2 a refusal is an S3 error with a message; before, it was an HTML page.
 - **Quota is fail-open** for a short window after a bucket is created and is not a billing guarantee.
-- **Settings cannot change on an enabled pair** except the certificate source; the two claims cannot be enlarged.
+- **Settings cannot change on a built pair** except the certificate source; the two claims cannot be enlarged.
   Invalid claim settings an earlier release stored stop new applies at validation ([Upgrade](#upgrade)).
 - **Single site.** The provider is the installation's own gateway; no cross-site replication.
 
@@ -259,10 +303,28 @@ none.
 
 - **Enabling on an upgraded site**: upgrade to the BOM that declares the store components, make sure the `system`
   group has room (grow the machines as its own apply **first**; see Capacity), then switch the block on and apply.
-  An enabled block on a BOM without the components is refused, and so is any diff of an enabled block's settings.
+  An enabled block on a BOM without the components is refused, and so is any diff of a built block but `tls`.
+  `v0.16.0` itself refuses this apply on every platform that already runs (`object_store_preserved`, in stage
+  `workload-platform`); a later release does not. Upgrade the portal, then apply again. The plan shows the first
+  enable as the change `object-store`. The apply stops, with nothing created, at a volume that is bound to or was
+  released by a store namespace, or that has no owner and the class `std`; other volumes, NFS and hostPath ones
+  included, do not matter. The Check row `object-store-claims` says so before the apply, by the same rule: it fails and
+  names the claims and volumes in the way, it also fails while the volumes of an installed platform cannot be read, and
+  it is gone once a run sent the claims. Delete a volume it names only when nothing needs its data, or take the setting
+  back.
+- **Enabled too early**: upgrading the portal does not move the platform, and the API saves an enabled pair also while
+  the platform is still on a BOM without the stores (`status.bom` before `0.16.0`). The console no longer offers the
+  switch there; the form of `v0.16.0` did. On such a platform the Check row `object-store` fails ("The BOM declares no
+  object store route"), and with it every apply, Retry and upgrade, because the check reads the installed BOM. A run
+  started through the API then marks the platform failed; what runs on it keeps running. The console switches these
+  buttons off and says why. No store was built, so no data is at stake and the setting can be taken back: switch the stores off in step 1 of the
+  page and save, or save through the API without `spec.objectStore`. Then upgrade the platform, enable the stores again
+  and apply. In `v0.16.0` this could not be undone.
 - **Upgrades with the store on**: the BOM moves the RustFS chart/image and the gateway chart like any other
   pinned chart; the store rolls in place, one deployment per store, its data claim kept (`helm.sh/resource-policy:
-  keep`). An upgrade never moves the certificates or re-creates the claims; a mode change is its own apply. A
+  keep`). A new gateway chart replaces the two gateway pods one after the other, with the address, the
+  certificate and the stores unchanged; a transfer that runs longer than the pod's 30 s to stop is cut, and the client
+  repeats it. An upgrade never moves the certificates or re-creates the claims; a mode change is its own apply. A
   second-major RustFS on-disk change would need a step down path its release notes state; read them before moving
   the pin.
 - **Invalid claim settings from an earlier release**: an enabled block whose `tenantSizeGiB` or
@@ -270,20 +332,47 @@ none.
   it as stored. Otherwise valid API `PUT` requests can still save unrelated changes or edit only `tls`; the console
   may block TLS edits on an invalid block. Apply preflight names each invalid field, and new applies stop at
   validation, including certificate changes and upgrades (including the seed part). A resumed run that already
-  passed validation does not repeat that stage. The settings cannot be corrected on an enabled pair.
-  Before upgrading the portal, read `spec.objectStore` (`GET /api/v1/admin/platform/installations/{id}`); if it
-  holds such settings, contact the maintainers before you upgrade.
-- **Removing or switching off**: refused while the pair is enabled; the API takes `deleteData: "delete the data"`
-  (an operator's own backup first). An apply with the approval deletes the store Applications and the recorded
-  volumes; a Remove with it deletes the volumes with the CSI token.
+  passed validation does not repeat that stage. A save corrects them as long as no run built the stores; on a built
+  pair they cannot be corrected. Before upgrading the portal, read `spec.objectStore`
+  (`GET /api/v1/admin/platform/installations/{id}`); if stores were built with such settings, contact the maintainers
+  before you upgrade.
+- **In the operator console** (**Managed services**), an installation with the pair enabled is installed, applied and
+  upgraded like any other, once the platform is on a BOM with the stores. `v0.16.0` switched off its **Apply this
+  release**, **Retry**, upgrade and **Remove managed services** whatever the server said; a later release follows the
+  server's plan. The server still refuses an apply
+  with `object_store_preserved` when the creation of a store's claim was not confirmed, or when stores are recorded
+  that the settings no longer enable; the page then shows why.
+- **Removing** deletes both stores with their data. The console asks for the typed approval `delete the data` next to
+  the installation's name whenever a store is recorded or the last run failed with `object_store_preserved`, and
+  sends it as `deleteData`; the API takes the same field. Make a copy of your own first. The run
+  deletes the recorded volumes with the CSI token.
+  Without it the server refuses the Remove. **`v0.16.0` does not refuse a Remove of a completed pair**: it deletes both
+  stores' disks without asking. Upgrade the portal before you use Remove on such a site. A Remove that `v0.16.0`
+  started and the new portal resumes stops with `object_store_preserved`; what it already deleted is gone.
+- **Switching off** without a Remove is an API step: a save with `deleteData: "delete the data"` turns the block to
+  `{"enabled": false}`, and an apply with the same approval deletes the store Applications and the recorded volumes.
+  Object storage cannot be enabled again on that platform.
 - **Sites that used the installer's object store** are a different path: the installer pins its own RustFS VM
   (`45-object-store.yml`, 1.0.4); the platform's store is a separate instance and does not adopt it.
 
 ## Advisories at the pin
 
-Research read the upstream RustFS 1.0.7 advisories before pinning it: all 44 GitHub advisories on the project have
-a vulnerable range ending at or before 1.0.1, each fixed by 1.0.2 or earlier, so none affects 1.0.7 (OSV reports
-none). Two things outside the advisories bear on the design: the default build compiles FTPS/WebDAV code in,
+When 1.0.7 was pinned, none of the project's 44 GitHub advisories affected it: each range ended at or before 1.0.1.
+**That changed on 2026-12-21**: upstream published nine more, and all nine cover 1.0.7. The fixes are in RustFS 1.1.0;
+this release still pins 1.0.7, and a later one moves it. Two of the nine bear on what this product uses:
+
+- [GHSA-5w3q-7xwp-p66h](https://github.com/rustfs/rustfs/security/advisories/GHSA-5w3q-7xwp-p66h) (high, versions up to
+  1.0.7): a bucket policy can grant what an identity policy explicitly denies. The product's project and backup users
+  have such denies, for example on creating and deleting buckets, so do not rely on them against a bucket policy.
+- [GHSA-f2x7-m8gh-p9q7](https://github.com/rustfs/rustfs/security/advisories/GHSA-f2x7-m8gh-p9q7) (moderate, 1.0.0 to
+  1.0.7): the staged parts of a multipart upload can take more space than the bucket's quota allows. Watch the free
+  space of the tenants' store.
+
+Both ranges also cover the installer's own RustFS 1.0.4. The other seven are about the second object API next to S3, remote storage tiers,
+legal holds, policy variables, table credentials, the recovery of an interrupted delete and the Console; the product
+configures no storage tier and keeps the Console off, and the effect of the others here was not tested.
+
+Two things outside the advisories bear on the design: the default build compiles FTPS/WebDAV code in,
 switched off by environment and fenced on the network as above (they stay off unless enabled), and the binary
 accepts legacy SigV2 and normalises repeated slashes — the gateway's ACLs refuse ambiguous paths and RustFS simple
 mode reads only the gateway's single forwarded address. Most historical advisories were IAM policy-evaluation

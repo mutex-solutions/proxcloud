@@ -16,6 +16,7 @@ package admin
 // a storageProfiles save is validated against a fresh detection (validatePVEStorageProfiles).
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,6 +31,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
@@ -225,8 +227,12 @@ func pveConnectionTest(ctx context.Context, cfg pve.Config, es *externalservice.
 	if zoneErr == nil {
 		out.SDNZones = zs
 	}
-	if ms, err := cc.ListPCIMappings(ctx); err == nil {
+	ms, mappingErr := cc.ListPCIMappings(ctx)
+	if mappingErr == nil {
 		out.PCIMappings = ms
+	}
+	if es != nil && len(es.PVEGPUAliases()) > 0 {
+		out.Warnings = append(out.Warnings, warn("gpu-mappings", "The token sees PCI mappings of config.gpus.", gpuMappingWarnings(es, ms, mappingErr))...)
 	}
 	if !all {
 		return out, nil
@@ -384,13 +390,18 @@ func importContentProblems(defs []pve.StorageDef, importStorage string) []string
 // managed-services installation instead (pve.EnrollScript): the stores are the installation's, tokenId defaults to
 // its provider's, and the command marks the two platform tokens, stops on one it did not make and whose secret the
 // portal does not hold, and hands the new secrets back in one PC-ENROLL line (PUT …/credentials with enroll); it goes
-// without managedServices and the three storage parameters. The portal holds no root credential and asks for none, so it
+// without managedServices and the three storage parameters. installation=<id>&leg=<address or empty> answers the node leg
+// command of that installation and nothing else (nodeLegScript). The portal holds no root credential and asks for none, so it
 // cannot run this itself. A value that is not a plain id is a 400: the answer is run by a root shell.
 func (h *Handler) proxmoxSetupScript(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, "admin:service:read") {
 		return
 	}
 	q := r.URL.Query()
+	if q.Has("leg") {
+		h.nodeLegScript(w, r)
+		return
+	}
 	tokenID := q.Get("tokenId")
 	if tokenID == "" {
 		tokenID = pve.DefaultPlatformTokenID
@@ -473,9 +484,54 @@ func (h *Handler) proxmoxSetupScript(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest(err.Error()))
 		return
 	}
+	writeScript(w, script)
+}
+
+func writeScript(w http.ResponseWriter, script string) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	fmt.Fprint(w, script)
+}
+
+// nodeLegScript answers the node leg command of an installation (platformlife.Installation.LegScript): the bridge and
+// the network are the installation's, the tenant pool its provider's, and leg is the node's address, empty to keep the
+// one it has. A layout or an address the command is not for is a 400 with the reason, a Proxmox that cannot be read a 502.
+func (h *Handler) nodeLegScript(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	for k := range q {
+		if k != "leg" && k != "installation" {
+			httpx.WriteError(w, httpx.BadRequest("leg goes with installation only: the installation and its provider name everything else"))
+			return
+		}
+	}
+	if h.platform == nil || q.Get("installation") == "" {
+		httpx.WriteError(w, httpx.BadRequest("leg needs installation, the id of a managed-services installation"))
+		return
+	}
+	in, err := h.platform.Get(r.Context(), q.Get("installation"))
+	if platformStoreErr(w, err) {
+		return
+	}
+	portal := h.platformPortal(r.Context(), in)
+	if portal == nil {
+		httpx.WriteError(w, serviceNotFoundErr(in.ServiceID))
+		return
+	}
+	es, err := h.esSvc.Get(r.Context(), in.ServiceID)
+	if err != nil || es == nil {
+		httpx.WriteError(w, serviceNotFoundErr(in.ServiceID))
+		return
+	}
+	script, err := in.LegScript(r.Context(), portal.C, es.PVENetworkConfig(), strings.TrimSpace(q.Get("leg")))
+	var refused *platformlife.LegRefused
+	switch {
+	case errors.As(err, &refused):
+		httpx.WriteError(w, httpx.BadRequest(refused.Message))
+	case err != nil:
+		httpx.WriteError(w, httpx.NewError(http.StatusBadGateway, http.StatusBadGateway, "Could not read the SDN zones and vnets of Proxmox, which say whether a node needs a leg: "+err.Error()))
+	default:
+		writeScript(w, script)
+	}
 }
 
 // tokenOpens reports whether the stored secret still opens its token on the cluster: one read with it. Proxmox
@@ -550,6 +606,23 @@ func importStoreWarnings(ctx context.Context, cc *pve.Client, store string) []st
 		out = append(out, "Token lacks "+m+": image import needs it, or uploaded files stay on the store (see docs/proxmox-permissions.md)")
 	}
 	return out
+}
+
+// gpuMappingWarnings says when the token sees none of the PCI mappings the provider offers as GPUs: every create of a GPU
+// server is refused then.
+func gpuMappingWarnings(es *externalservice.ExternalService, seen []pve.PCIMapping, err error) []string {
+	if err != nil {
+		return []string{"Could not read the PCI mappings to check config.gpus: " + err.Error()}
+	}
+	if slices.ContainsFunc(seen, func(m pve.PCIMapping) bool { return es.PVEGPUAliasOf(m.ID) != "" }) {
+		return nil
+	}
+	var ids []string
+	for _, mappings := range es.PVEGPUAliases() {
+		ids = append(ids, mappings...)
+	}
+	slices.Sort(ids)
+	return []string{pve.PCIMappingsHidden(ids)}
 }
 
 // bootISOWarnings says when the provider's Kubernetes bootstrap ISO store is unfit. A create refuses it, but clusters made
@@ -790,6 +863,42 @@ func (h *Handler) proxmoxMigrateServer(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, map[string]any{"target": req.Target})
 }
 
+// proxmoxSortGPUs gives a stopped server its GPUs in the order of their places (pve.Service.SortGPUs):
+// POST /service/{id}/server/{vmid}/sort-gpus. sorted is false when they were in order already. Operator only: a tenant may
+// have chosen devices by number in the guest.
+func (h *Handler) proxmoxSortGPUs(w http.ResponseWriter, r *http.Request) {
+	if !h.require(w, r, externalServiceManagePerm) {
+		return
+	}
+	es, ok := h.loadServiceOr(w, r, chi.URLParam(r, "id"))
+	if !ok {
+		return
+	}
+	vmid, err := strconv.Atoi(chi.URLParam(r, "vmid"))
+	if err != nil || !es.IsProxmox() || h.pveFor == nil {
+		httpx.WriteError(w, httpx.BadRequest("Sorting GPUs needs a Proxmox VE provider and a numeric vmid"))
+		return
+	}
+	ps, err := h.pveFor(es)
+	if err != nil {
+		httpx.WriteError(w, httpx.BadRequest("Proxmox connection failed: "+err.Error()))
+		return
+	}
+	sorted, err := ps.SortGPUs(r.Context(), vmid, es.PVEGPUAliasOf)
+	var refused *pve.ConflictError
+	var missing *pve.NotFoundError
+	switch {
+	case errors.As(err, &refused):
+		httpx.WriteError(w, httpx.NewError(http.StatusConflict, http.StatusConflict, refused.Msg))
+	case errors.As(err, &missing):
+		httpx.WriteError(w, httpx.NotFound(missing.Msg))
+	case err != nil:
+		httpx.WriteError(w, httpx.NewError(http.StatusBadGateway, http.StatusBadGateway, err.Error()))
+	default:
+		httpx.OK(w, map[string]any{"sorted": sorted})
+	}
+}
+
 // proxmoxDetectStorage is the admin "Re-detect capabilities" action: detect every cluster
 // storage now and persist config.capabilities. The answer is what was stored plus proposedProfiles,
 // the storage profiles pve.ProposeProfiles suggests for those storages under the provider's class overrides; nothing of the proposal is
@@ -904,4 +1013,31 @@ func (h *Handler) validatePVEStorageProfiles(req *http.Request, cfg pgdoc.M, raw
 	}
 	cfg["capabilities"] = externalservice.PVECapabilities{DetectedAt: time.Now().UTC(), Storages: caps}
 	return nil
+}
+
+// meteringWait is one project of a Proxmox provider whose metering waits (cloud.UnprovedProject).
+type meteringWait struct {
+	ProjectID      string    `json:"projectId"`
+	Project        string    `json:"project"`
+	LastOKAt       time.Time `json:"lastOkAt"`
+	Reason         string    `json:"reason"`
+	BillingStopped bool      `json:"billingStopped"`
+}
+
+// meteringWaits lists the projects the last sample could not prove, by name. One the sampler no longer asks for (it
+// was disabled or deleted meanwhile) stays in the state and is not listed: its last failure is older than that sample.
+func meteringWaits(m *cloud.MeterState, now time.Time) []meteringWait {
+	var out []meteringWait
+	if m == nil {
+		return nil
+	}
+	for id, u := range m.Unproved {
+		if m.LastOKAt == nil || !u.At.Before(*m.LastOKAt) {
+			out = append(out, meteringWait{ProjectID: id, Project: u.Name, LastOKAt: u.LastOKAt, Reason: u.Reason, BillingStopped: m.ProjectStale(id, now)})
+		}
+	}
+	slices.SortFunc(out, func(a, b meteringWait) int {
+		return cmp.Or(strings.Compare(a.Project, b.Project), strings.Compare(a.ProjectID, b.ProjectID))
+	})
+	return out
 }

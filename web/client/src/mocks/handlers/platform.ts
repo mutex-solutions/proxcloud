@@ -70,6 +70,8 @@ on("GET /project/:pid/service", ({ params }) => ({
     {
       id: "svc-k8s-1", name: "ProxCloud Kubernetes", type: "CLOUD", status: "ACTIVE",
       kubernetesVersions: ["1.37.2", "1.35.10"], kubernetesPlatformVersion: "0.1.13",
+      kubernetesBlockVolumes: { available: true, existing: true },
+      kubernetesHA: { available: true },
     },
     {
       id: "svc-sandbox-1", name: "ProxCloud Sandboxes", type: "CLOUD", status: "ACTIVE", sandboxE2B: true,
@@ -206,7 +208,8 @@ on("GET /init/:pid", ({ params }) => ({
     features: {
       "svc-proxmox-1": params.pid === "prj-staging"
         ? ["serverSnapshots", "volumeRetype", "serverPassword"]
-        : ["serverSnapshots", "volumeRetype", "volumeSnapshots", "subnets", "serverBackups", "serverRebuild", "serverPassword", "publicIp"],
+        : ["serverSnapshots", "volumeRetype", "volumeSnapshots", "subnets", "serverBackups", "serverRebuild", "serverPassword", "publicIp",
+          ...(globalThis.__mockIneligibleBackupStore ? [] : ["serverBackupCreate"])],
     },
     menu: {
       ...uiMenu.menu,

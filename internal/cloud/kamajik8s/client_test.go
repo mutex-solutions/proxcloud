@@ -519,6 +519,32 @@ func TestPatchService(t *testing.T) {
 	}
 }
 
+// EndSync is `argocd app terminate-op`: one JSON patch that tests which sync it ends. A sync that is over by then (422)
+// is no error; a refusal is.
+func TestEndSync(t *testing.T) {
+	var got string
+	status := http.StatusOK
+	c := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		got = r.Method + " " + r.URL.Path + " " + r.Header.Get("Content-Type") + " " + string(body)
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{}`))
+	})
+	for code, fails := range map[int]bool{http.StatusOK: false, http.StatusUnprocessableEntity: false, http.StatusForbidden: true} {
+		status = code
+		if err := c.EndSync(context.Background(), "argocd", "db-1", "2026-12-22T10:00:00Z"); (err != nil) != fails {
+			t.Errorf("%d: %v", code, err)
+		}
+	}
+	want := `PATCH /apis/argoproj.io/v1alpha1/namespaces/argocd/applications/db-1 application/json-patch+json ` +
+		`[{"op":"test","path":"/status/operationState/startedAt","value":"2026-12-22T10:00:00Z"},` +
+		`{"op":"test","path":"/status/operationState/phase","value":"Running"},` +
+		`{"op":"replace","path":"/status/operationState/phase","value":"Terminating"}]`
+	if got != want {
+		t.Fatalf("request:\n%s", got)
+	}
+}
+
 // The two writes a function needs beyond apply: the scale subresource alone (never the Deployment), and a merge patch
 // of a core object, which needs neither get nor delete on it. A missing object is NotFound for both.
 func TestSetScaleAndMergePatchCore(t *testing.T) {
@@ -574,6 +600,12 @@ func TestSetContainerImage(t *testing.T) {
 	want := `PATCH /apis/apps/v1/namespaces/capmox-system/deployments/capmox-controller-manager application/strategic-merge-patch+json ` +
 		`{"spec":{"template":{"spec":{"containers":[{"image":"example.org/capmox:v1@sha256:abc","name":"manager"}]}}}}`
 	if len(got) != 1 || got[0] != want {
+		t.Fatalf("requests:\n%s", strings.Join(got, "\n"))
+	}
+	if err := c.SetMemoryLimit(context.Background(), "capmox-system", "capmox-controller-manager", "manager", "512Mi"); err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"spec":{"template":{"spec":{"containers":[{"name":"manager","resources":{"limits":{"memory":"512Mi"}}}]}}}}`; len(got) != 2 || !strings.HasSuffix(got[1], "strategic-merge-patch+json "+want) {
 		t.Fatalf("requests:\n%s", strings.Join(got, "\n"))
 	}
 	status = http.StatusNotFound

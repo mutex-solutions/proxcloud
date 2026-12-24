@@ -50,6 +50,7 @@ type CollectService struct {
 	reviewer    billing.ProfileReviewer
 	billLink    billing.BillLinkFunc
 	orderStatus OrderBinder
+	orderTotal  OrderTotal
 }
 
 func NewCollectService(b *billing.Repo, p *pricing.Repo, gatewayFor GatewayFactory) *CollectService {
@@ -67,6 +68,9 @@ func (s *CollectService) SetOrderStatusUpdater(f OrderBinder) {
 	s.orderStatus = f
 }
 
+// SetOrderTotal wires the amounts of an order (see AddFundsService.SetOrderTotal).
+func (s *CollectService) SetOrderTotal(f OrderTotal) { s.orderTotal = f }
+
 // SetNotifier wires the email hook (thank-you, bill paid, payment failed, no card). Nil → no-op.
 func (s *CollectService) SetNotifier(n billing.Notifier) { s.notifier = n }
 
@@ -79,6 +83,13 @@ func (s *CollectService) SetBillLink(fn billing.BillLinkFunc) { s.billLink = fn 
 func (s *CollectService) CollectByCard(ctx context.Context, profile *billing.BillingProfile, req CollectRequest) (*pricing.CollectTransaction, error) {
 	if req.CardID == "" {
 		return nil, httpx.BadRequest("Card id is required.")
+	}
+	order, err := priceOfOrder(ctx, s.orderTotal, req.OrderID, profile.ID)
+	if err != nil {
+		return nil, err
+	}
+	if order != nil {
+		req.Amount = &order.net // the order's price, whatever the client sent
 	}
 	if req.Amount == nil || !req.Amount.IsPositive() {
 		return nil, httpx.BadRequest("Amount is required and must be positive.")
@@ -101,9 +112,12 @@ func (s *CollectService) CollectByCard(ctx context.Context, profile *billing.Bil
 	}
 
 	now := time.Now().UTC()
-	amount, gross, rate, err := s.fxTax(ctx, profile, *req.Amount, now)
+	amount, gross, credit, rate, err := s.fxTax(ctx, profile, *req.Amount, order, now)
 	if err != nil {
 		return nil, err
+	}
+	if !credit.IsPositive() {
+		return nil, ErrCreditAmount
 	}
 	txn := &pricing.CollectTransaction{
 		Currency:         profile.Currency,
@@ -116,7 +130,7 @@ func (s *CollectService) CollectByCard(ctx context.Context, profile *billing.Bil
 		Status:           pricing.CollectTransactionStatusPending,
 		CreditCardID:     card.ID,
 		GrossAmount:      &gross,
-		Metadata:         map[string]any{},
+		Metadata:         orderCreditMetadata(amount, credit),
 	}
 	if txn, err = s.billing.SaveCollectTransaction(ctx, txn); err != nil {
 		return nil, err
@@ -181,6 +195,10 @@ func (s *CollectService) CollectBill(ctx context.Context, profile *billing.Billi
 func (s *CollectService) CollectAll(ctx context.Context) (int, error) {
 	profiles, err := s.billing.AllBillingProfiles(ctx)
 	if err != nil {
+		return 0, err
+	}
+	// Every charge reads the rates and is passed over when it cannot: say once here that none is made.
+	if _, err := billing.LoadTaxTable(ctx, s.pricing); err != nil {
 		return 0, err
 	}
 	paid := 0
@@ -264,12 +282,11 @@ func (s *CollectService) collectBill(ctx context.Context, profile *billing.Billi
 	// unpaid is in product (base) currency; collect amount is in the profile/invoice currency.
 	unpaid := pricing.GetUnpaidAmountBillProductCurrency(bill)
 	amount := rate.Mul(unpaid)
-	var rates []pricing.TaxRate
-	if s.pricing != nil {
-		all, _ := s.pricing.AllTaxRates(ctx)
-		rates = pricing.SelectTaxRates(all, profile.Country, profile.Company, now)
+	taxes, err := billing.LoadTaxTable(ctx, s.pricing)
+	if err != nil {
+		return nil, err
 	}
-	gross := ChargeableAmount(pricing.CalculateGrossAmount(amount, rates), profile.Currency)
+	gross := ChargeableAmount(pricing.CalculateGrossAmount(amount, taxes.ForBill(profile, bill, now)), profile.Currency)
 	txn := &pricing.CollectTransaction{
 		BillID:           bill.ID,
 		Currency:         profile.Currency,
@@ -448,6 +465,7 @@ func (s *CollectService) processCollect(ctx context.Context, txn *pricing.Collec
 				return nil, err
 			}
 			if !bound {
+				txn.Amount = unboundAmount(txn.Amount, txn.Metadata)
 				ac, err := newAccountCredit(ctx, s.billing, txn.BillingProfileID, txn.Currency, txn.Amount)
 				if err != nil {
 					return nil, err
@@ -484,11 +502,14 @@ func (s *CollectService) processCollect(ctx context.Context, txn *pricing.Collec
 			return nil, err
 		}
 		// Post-success side-effects, best-effort: the bill_is_paid mail (with the invoice PDF) when
-		// the charge settled the bill, and the suspension re-review (a settled bill may auto-resume a
-		// suspended profile).
+		// the charge settled the bill, the activation of a profile that waited for a
+		// deposit, and the suspension re-review (a settled bill may auto-resume a suspended profile).
 		if profile, _ := s.billing.FindByID(ctx, txn.BillingProfileID); profile != nil {
 			if paidBill != nil && paidBill.Status == pricing.BillStatusPaid {
 				billing.NotifyBillPaid(ctx, s.notifier, s.billing, s.pricing, s.billLink, profile, paidBill)
+			}
+			if txn.BillID == "" {
+				s.billing.ActivateOnPayment(ctx, profile.ID, billing.SourceDeposit)
 			}
 			if s.reviewer != nil {
 				_ = s.reviewer.ReviewBillingProfile(ctx, profile)
@@ -595,8 +616,8 @@ func isDecline(txn *pricing.CollectTransaction) bool {
 }
 
 // notifyNoCard sends the no-card warning email: fullName + current balance + currency
-// (the template's fields; suspendAt values are also added when suspension is enabled — the seeded
-// template body reads only fullName/balance/currency, so those are included when available).
+// (the template's fields; suspendAt values are also added when the policy that applies to the profile, its own
+// or the platform's, suspends — the seeded template body reads only fullName/balance/currency).
 func (s *CollectService) notifyNoCard(ctx context.Context, profile *billing.BillingProfile) {
 	to := billing.Recipients(profile)
 	if s.notifier == nil || len(to) == 0 {
@@ -609,7 +630,8 @@ func (s *CollectService) notifyNoCard(ctx context.Context, profile *billing.Bill
 	vars := map[string]any{
 		"fullName": fullName(profile), "balance": balance.StringFixed(2), "currency": profile.Currency,
 	}
-	if cfg, _ := s.billing.SuspensionConfiguration(ctx); cfg != nil && cfg.Enabled && cfg.SuspendedAt != nil {
+	global, _ := s.billing.SuspensionConfiguration(ctx)
+	if cfg, _ := billing.SuspensionPolicy(global, profile); cfg != nil && cfg.Enabled && cfg.SuspendedAt != nil {
 		if cfg.SuspendedAt.Balance != nil {
 			vars["suspendAtBalance"] = cfg.SuspendedAt.Balance.StringFixed(2)
 		}
@@ -675,22 +697,31 @@ func billHolds(bill *pricing.Bill, txnID string) bool {
 	return false
 }
 
-// fxTax converts a requested amount to the profile currency (rate) + computes the tax-gross.
-func (s *CollectService) fxTax(ctx context.Context, profile *billing.BillingProfile, requested decimal.Decimal, now time.Time) (amount, gross, rate decimal.Decimal, err error) {
+// fxTax converts a requested amount to the profile currency (rate) + computes the tax-gross; an order is charged at the
+// price it was made with. credit is what the payment is worth as account credit (see orderPrice.charge).
+func (s *CollectService) fxTax(ctx context.Context, profile *billing.BillingProfile, requested decimal.Decimal, order *orderPrice, now time.Time) (amount, gross, credit, rate decimal.Decimal, err error) {
 	baseCcy, _ := s.billing.BaseCurrency(ctx)
 	x := pricing.NewExchanger(nil)
 	rate, err = x.GetExchangeRate(baseCcy, profile.Currency, now)
 	if err != nil {
 		return
 	}
+	taxes, err := billing.LoadTaxTable(ctx, s.pricing)
+	if err != nil {
+		return
+	}
+	rates, err := taxes.ForProfile(profile, now)
+	if err != nil {
+		return
+	}
+	if order != nil {
+		amount, gross, credit = order.charge(rate, profile.Currency, rates)
+		return
+	}
 	// Rounded like AddFunds: the credit minted from this amount must not carry a fraction of a cent
 	// the card was never charged for (rate × requested has the rate's decimals).
 	amount = rate.Mul(requested).Round(2)
-	var rates []pricing.TaxRate
-	if s.pricing != nil {
-		all, _ := s.pricing.AllTaxRates(ctx)
-		rates = pricing.SelectTaxRates(all, profile.Country, profile.Company, now)
-	}
+	credit = amount
 	gross = ChargeableAmount(pricing.CalculateGrossAmount(amount, rates), profile.Currency)
 	return
 }

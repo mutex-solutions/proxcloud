@@ -62,7 +62,10 @@ func (h *Handler) dbaasCreate(w http.ResponseWriter, r *http.Request, u *user.Us
 		return
 	}
 	cfg := ds.Config()
-	if err := spec.Validate(cfg); err != nil {
+	if err := spec.Validate(cfg); errors.Is(err, dbaas.ErrVersionRetired) {
+		h.fail(w, httpx.BadRequest(err.Error()).WithDetails(map[string]any{"reason": "version_retired"}))
+		return
+	} else if err != nil {
 		h.fail(w, httpx.BadRequest(err.Error()))
 		return
 	}
@@ -164,10 +167,13 @@ func (h *Handler) dbaasDelete(ctx context.Context, es *externalservice.ExternalS
 //     fetched on demand (secret + LB Service), never stored
 //   - RESIZE {cpu,memoryGiB}   → per-instance resources; the operator rolls the pods
 //   - RESIZE_STORAGE {storageGiB} → grow-only PVC expansion (validated vs LIVE values)
-//   - SCALE_REPLICAS {replicas}   → engine-semantic instance count, catalog-gated
+//   - SCALE_REPLICAS {replicas}   → engine-semantic instance count, catalog-gated; added instances get
+//     the location's placement (dbaas.Service.SetInstances)
 //   - UPGRADE {version}        → engine version bump (catalog-gated, upward-only vs LIVE
 //     values); the operator rolls the pods, the LB ingress IP never changes
 //   - RESTART {}               → stamps values.restartedAt; the chart maps it per engine
+//   - REBUILD_INSTANCE {instance} → postgresql/ferretdb: builds one instance that cannot follow its primary again
+//     (dbaas.Service.RebuildInstance, which refuses every other instance with 409)
 //   - RESET_PASSWORD {}        → server-generated, applied to the engine secret, returned once
 //   - SET_ALLOWED_CIDRS {allowedCidrs} → LB source ranges (loadBalancerSourceRanges)
 //   - MANAGE_ACCESS {databases,users,roles?} → declarative logical databases / users (new
@@ -180,6 +186,8 @@ func (h *Handler) dbaasDelete(ctx context.Context, es *externalservice.ExternalS
 //     backups (create-with-restore: see dbaasSpecFromData restoreFrom)
 //   - SET_INDEX_POLICIES {policies} → OpenSearch retention (ISM)
 //   - SET_CUSTOM_DOMAIN {domain,certPem,keyPem,caPem?} → opensearch BYO domain + certificate
+//
+// RESIZE, RESTART, SET_PARAMETERS and UPGRADE answer 409 while the database does not take them (dbaas/holds.go).
 func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, action string, data map[string]any) bool {
 	if !es.IsDbaas() || cr.Type != cloud.TypeDatabaseCluster {
 		return false
@@ -218,7 +226,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 	}
 
 	switch action {
-	case "RESIZE", "RESIZE_STORAGE", "SCALE_REPLICAS", "RESTART", "RESET_PASSWORD", "UPGRADE", "SET_SSO", "SET_CUSTOM_DOMAIN", "SET_AUTOSCALE", "MANAGE_ACCESS", "SET_INDEX_POLICIES", "SET_READ_ENDPOINT", "SET_PARAMETERS":
+	case "RESIZE", "RESIZE_STORAGE", "SCALE_REPLICAS", "RESTART", "RESET_PASSWORD", "UPGRADE", "SET_SSO", "SET_CUSTOM_DOMAIN", "SET_AUTOSCALE", "MANAGE_ACCESS", "SET_INDEX_POLICIES", "SET_READ_ENDPOINT", "SET_PARAMETERS", "REBUILD_INSTANCE":
 		if !known[action] {
 			h.fail(w, httpx.BadRequest(fmt.Sprintf("engine %s does not support %s", engine, action)))
 			return true
@@ -230,7 +238,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			h.fail(w, httpx.BadRequest(fmt.Sprintf("engine %s does not support backups", engine)))
 			return true
 		}
-		if !ds.Config().Backup.Enabled() {
+		if !ds.Config().BacksUp(engine) {
 			// Without a store no backup was ever taken: the list is empty, where taking or scheduling one is refused.
 			if action == "LIST_BACKUPS" {
 				httpx.OK(w, map[string]any{"result": []any{}})
@@ -260,7 +268,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			h.fail(w, httpx.BadRequest(dbaas.LimitText("memoryGiB", 1, cfg.Limits.MaxMemoryGiB)))
 			return true
 		}
-		err := ds.PatchDatabaseValues(r.Context(), cr.ExternalID, func(values map[string]any) error {
+		err := ds.PatchDatabaseAction(r.Context(), cr.ExternalID, action, func(values map[string]any) error {
 			values["resources"] = map[string]any{"cpu": cpu, "memoryGi": memory}
 			return nil
 		})
@@ -299,7 +307,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 
 	case "SCALE_REPLICAS":
 		replicas := intAny(data["replicas"])
-		err := ds.PatchDatabaseValues(r.Context(), cr.ExternalID, func(values map[string]any) error {
+		err := ds.SetInstances(r.Context(), cr.ExternalID, replicas, func(values map[string]any) error {
 			// The initial engine read and cache may already be stale. Recheck the
 			// CURRENT callback's engine, offer and reader policy before any mutation.
 			current, _ := values["engine"].(string)
@@ -322,7 +330,6 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 				}
 				return httpx.BadRequest(err.Error())
 			}
-			values["instances"] = replicas
 			return nil
 		})
 		if err != nil {
@@ -344,7 +351,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			return true
 		}
 		backedUp := false
-		err := ds.PatchDatabaseValues(r.Context(), cr.ExternalID, func(values map[string]any) error {
+		err := ds.PatchDatabaseAction(r.Context(), cr.ExternalID, action, func(values map[string]any) error {
 			// Upward-only, validated against the LIVE values, not the cache — a stale sync must
 			// not let a downgrade through (the kamaji UPGRADE rule). The chart resolves the new
 			// engine image from its version map and the operator performs its own rolling
@@ -369,7 +376,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 
 	case "RESTART":
 		stamp := time.Now().UTC().Format(time.RFC3339)
-		err := ds.PatchDatabaseValues(r.Context(), cr.ExternalID, func(values map[string]any) error {
+		err := ds.PatchDatabaseAction(r.Context(), cr.ExternalID, action, func(values map[string]any) error {
 			values["restartedAt"] = stamp
 			return nil
 		})
@@ -378,6 +385,19 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			return true
 		}
 		httpx.OK(w, map[string]any{"result": "RESTARTING"})
+		return true
+
+	case "REBUILD_INSTANCE":
+		instance, _ := data["instance"].(string)
+		if instance == "" {
+			h.fail(w, httpx.BadRequest("instance is required"))
+			return true
+		}
+		if err := ds.RebuildInstance(r.Context(), proj.ID, cr.ExternalID, engine, instance); err != nil {
+			h.fail(w, err)
+			return true
+		}
+		httpx.OK(w, map[string]any{"result": "REBUILDING"})
 		return true
 
 	case "RESET_PASSWORD":
@@ -814,8 +834,10 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 }
 
 func backupActionError(err error) error {
-	if errors.Is(err, dbaas.ErrBackupConflict) {
-		return httpx.NewError(http.StatusConflict, http.StatusConflict, dbaas.ErrBackupConflict.Error())
+	for _, known := range []error{dbaas.ErrBackupConflict, dbaas.ErrBackupOff} {
+		if errors.Is(err, known) {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, known.Error())
+		}
 	}
 	return err
 }

@@ -42,7 +42,7 @@ on("GET /project/:pid/gpu-capacity", ({ opts }) => ({
     // have no limit (region availability tiles), incl. a sold-out model.
     capacity: [
       { model: "nvidia-a10", available: 3, total: 4 },
-      { model: "nvidia-a100-80gb", available: 7, total: 16 },
+      { model: "nvidia-a100-80gb", available: 7, total: 16, maxPerServer: 4, maxOnOneSocket: 3 },
       { model: "nvidia-l40s", available: 0, total: 24 },
     ],
     warnings: [],
@@ -65,6 +65,9 @@ on("POST /project/:pid/resource", ({ query }) => {
 type BillingResource = { resourceId?: string; resourceType?: string; values?: Record<string, any> }
 function mockPrice(r: BillingResource) {
   const v = r.values ?? {}
+  // __mockPriceErrors: a spec's stand-in for a rule that cannot rate a resource (by its resourceId).
+  const error = (globalThis as { __mockPriceErrors?: Record<string, string> }).__mockPriceErrors?.[r.resourceId ?? ""]
+  if (error) return { resourceId: r.resourceId, billingCycles: [], error }
   // __mockPrices: an e2e spec's stand-in for a plan that rates a resource (by its resourceId) at another monthly value.
   const month =
     (globalThis as { __mockPrices?: Record<string, number> }).__mockPrices?.[r.resourceId ?? ""] ??
@@ -81,6 +84,9 @@ on("POST /pricing/:pid/service/:serviceId/types", ({ opts }) => ({
 
 on("GET /project/:pid/cloud/:resourceId", ({ params }) => {
   const r = db.cloud.find((x) => x.id === params.resourceId)
+  // __mockServerGpu: a spec's stand-in for data.server.gpu.
+  const cards = (globalThis as { __mockServerGpu?: unknown }).__mockServerGpu
+  if (cards && r?.type === "SERVER") return { data: { ...r, data: { ...r.data, server: { ...r.data?.server, gpu: cards } } } }
   // A server read carries its monthly price, as the API attaches it.
   const flavor = r?.type === "SERVER" ? r.data?.server?.flavor : undefined
   if (!r || !flavor) return { data: r }
@@ -275,6 +281,9 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
     const d = ((r.data ??= {}).database ??= {}) as Record<string, any>
     switch (action) {
       case "GET_CONNECTION_INFO": {
+        // Override the connection response independently of the database list.
+        const connection = (globalThis as { __mockDatabaseConnection?: unknown }).__mockDatabaseConnection
+        if (connection) return ok(connection)
         const host = d.endpoint || "10.0.0.50"
         const port = d.port ?? 5432
         return ok({
@@ -288,6 +297,9 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
       case "UPGRADE": d.version = data?.version; d.status = "PROGRESSING"; return ok("UPGRADING")
       case "RESIZE_STORAGE": d.storage_gib = data?.storageGiB; return ok()
       case "SCALE_REPLICAS": d.replicas = data?.replicas; return ok()
+      case "REBUILD_INSTANCE":
+        d.stuck_instances = (d.stuck_instances ?? []).filter((i: { name: string }) => i.name !== data?.instance)
+        return ok("REBUILDING")
       case "SET_ALLOWED_CIDRS": d.allowed_cidrs = data?.allowedCidrs ?? []; return ok()
       case "SET_SSO": d.status = "UPDATING"; return ok("UPDATING")
       case "SET_AUTOSCALE":
@@ -299,6 +311,40 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
         return ok("UPDATING")
       case "RESTART": return ok()
     }
+  }
+
+  if (r?.type === "KUBERNETES_CLUSTER" && action === "SET_HA") {
+    const next = { ...r, data: { ...r.data, cluster: { ...r.data?.cluster, cp_replicas: 3, cp_replicas_live: 1 } } }
+    db.cloud = db.cloud.map((x) => (x === r ? next : x))
+    return ok("UPDATING")
+  }
+
+  // Managed Kubernetes: a full replace of the node groups, with the API's refusals of an autoscaled one. A new row object,
+  // as for SET_NETWORK above. Going to autoscale keeps the live nodes, raised to the minimum; a fixed count is applied.
+  if (r?.type === "KUBERNETES_CLUSTER" && action === "SET_NODE_GROUPS") {
+    const c = r.data?.cluster ?? {}
+    const asked = (data?.nodeGroups ?? []) as Record<string, any>[]
+    for (const g of asked.filter((g) => g.autoscale)) {
+      if (!(g.min >= 1)) throw new ApiError(400, 400, `node group "${g.name}": min must be 1 or more`)
+      if (!(g.max >= g.min)) throw new ApiError(400, 400, `node group "${g.name}": max must be min or more`)
+      if (/^0\.[01]\./.test(c.chart_version ?? "")) throw new ApiError(409, 409, "Autoscaling needs a newer platform version of this cluster. Apply the platform update on the cluster page, then turn it on.")
+    }
+    if (asked.reduce((n, g) => n + (g.autoscale ? g.max : g.count), 0) > 15) {
+      throw new ApiError(400, 400, "A cluster holds at most 15 workers, with each autoscaled group counted at its maximum")
+    }
+    const groups = asked.map((g) => {
+      const old = (c.node_groups ?? []).find((o: Record<string, any>) => o.name === g.name) ?? {}
+      const replicas = g.autoscale ? Math.max(old.replicas ?? 0, g.min) : g.count
+      const { autoscale: _a, min: _n, max: _x, ...kept } = old
+      return {
+        ...kept, name: g.name, flavor_id: g.flavorId, root_volume_gib: g.rootVolumeGiB, labels: g.labels, taints: g.taints,
+        count: g.autoscale ? g.min : g.count, replicas, ready_replicas: replicas, phase: "Running",
+        ...(g.autoscale ? { autoscale: true, min: g.min, max: g.max } : {}),
+      }
+    })
+    const next = { ...r, data: { ...r.data, cluster: { ...c, node_groups: groups } } }
+    db.cloud = db.cloud.map((x) => (x === r ? next : x))
+    return ok("UPDATING")
   }
 
   // Managed Kubernetes: the last Ready node of a group is only replaced when confirmed.
@@ -313,6 +359,15 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
   if (r?.type === "KUBERNETES_CLUSTER" && action === "APPLY_PLATFORM_UPDATE") {
     delete r.data?.cluster?.lb_controller_update
     return ok("UPDATING")
+  }
+
+  // Block volumes for a cluster without them: a cluster with a NAS share asks before its default class changes.
+  if (r?.type === "KUBERNETES_CLUSTER" && action === "ENABLE_BLOCK_VOLUMES") {
+    const c = r.data?.cluster ?? {}
+    if (c.storage_classes?.length) throw new ApiError(409, 409, `The cluster has block volumes already (StorageClass ${c.storage_classes[0]}).`)
+    if (c.rwx && !data?.makeDefault) throw new ApiError(409, 409, "The cluster's default StorageClass is shared-file. With block volumes the default becomes std. Existing volumes stay as they are, but a later claim that names no class lands on std, and one that asks for ReadWriteMany then stays Pending. Send makeDefault: true to go on.")
+    c.storage_classes = ["std"]
+    return ok({ storageClasses: ["std"], defaultClass: "std" })
   }
 
   // A cluster's load balancer: the controller's last call and the balancer its Services built (null: no controller).
@@ -354,7 +409,9 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
     // A cloud image: the display is the serial port. A spec restarts the server by setting __mockServerUptime.
     case "GET_CONSOLE_STATE":
       return ok({ status: "running", serialDisplay: true, uptime: (globalThis as { __mockServerUptime?: number }).__mockServerUptime ?? 86_400 })
-    case "LIST_BACKUPS": return ok([])
+    case "LIST_BACKUPS": return ok(globalThis.__mockIneligibleBackupStore
+      ? [{ id: "local:backup/vzdump-qemu-101-mock.vma.zst", createdAt: 1781256600, sizeBytes: 1024 ** 3 }]
+      : [])
     case "CREATE_BACKUP": return ok({ id: "nas-backup:backup/vzdump-qemu-101-mock.vma.zst" })
     case "ATTACH": case "DETACH": return ok()
     case "ATTACH_PORT": case "DETACH_PORT": return ok()

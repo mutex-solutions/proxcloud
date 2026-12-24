@@ -1,11 +1,12 @@
 import { useState, type ReactNode } from "react"
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom"
 import { BarChart3, Plus } from "lucide-react"
+import { InvoiceRoundingNote } from "@/components/invoice-rounding-note"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { fmtMoney, forecastExplanation } from "@/lib/format"
-import { useBillingSummary, useOrgCostInfo, useProjectId } from "@/lib/hooks"
+import { useBillingBills, useBillingSummary, useOrgCostInfo, useProjectId } from "@/lib/hooks"
 import type { BillingSummary, CostInfo } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -27,6 +28,10 @@ export default function BillingLayout() {
   const base = `/p/${pid}/billing`
   const { pathname } = useLocation()
   const onFunds = pathname.startsWith(`${base}/funds`)
+  const { data: summary, isLoading } = useBillingSummary(pid)
+  // Observe History's loaded pages without requesting bills on other tabs.
+  const { rows: bills } = useBillingBills(summary?.id, false)
+  const noteAboveHistory = pathname === `${base}/history` && bills.some((bill) => bill.status === "OPEN")
 
   return (
     <>
@@ -52,7 +57,7 @@ export default function BillingLayout() {
         }
       />
 
-      <SummaryStrip pid={pid} />
+      <SummaryStrip summary={summary} isLoading={isLoading} showRoundingNote={!noteAboveHistory} />
 
       <nav
         aria-label="Billing sections"
@@ -74,6 +79,7 @@ export default function BillingLayout() {
         ))}
       </nav>
 
+      {noteAboveHistory && <div className="mb-3"><InvoiceRoundingNote /></div>}
       <Outlet />
     </>
   )
@@ -102,7 +108,8 @@ export function BillingSection({
 // running now still add until the month ends (UTC)", so the part still to come over the days still
 // to come is today's rate. Without a usable forecast (or in the month's last hours) it falls back to
 // the month-to-date average.
-function dailyBurn(cost: CostInfo | undefined, soFar: number, now: Date): number | undefined {
+function dailyBurn(cost: CostInfo | undefined, soFar: number | undefined, now: Date): number | undefined {
+  if (soFar === undefined) return undefined
   const monthStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)
   const monthEnd = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)
   const daysLeft = (monthEnd - now.getTime()) / DAY_MS
@@ -114,8 +121,12 @@ function dailyBurn(cost: CostInfo | undefined, soFar: number, now: Date): number
   return undefined
 }
 
-function SummaryStrip({ pid }: { pid: string }) {
-  const { data: summary, isLoading } = useBillingSummary(pid)
+// The API leaves out a figure it could not read: unknown, not zero.
+const UNREAD = "Could not be read. Reload the page to try again."
+
+function SummaryStrip({ summary, isLoading, showRoundingNote }: {
+  summary?: BillingSummary; isLoading: boolean; showRoundingNote: boolean
+}) {
   // The balance pays for every project on the profile, so the spend beside it is the profile's too.
   const { data: orgCost, isLoading: costLoading } = useOrgCostInfo(summary?.id)
   const cost = orgCost?.billingProfileCostInfo
@@ -127,47 +138,56 @@ function SummaryStrip({ pid }: { pid: string }) {
   if (isLoading || !summary) return <Skeleton className="h-[5.5rem]" />
 
   const month = now.toLocaleString("en-US", { month: "long", timeZone: "UTC" })
-  const balance = Number(summary.balance ?? 0)
-  const soFar = Number(cost?.currentMonthCosts ?? summary.currentMonthUsage ?? 0)
+  const balance = summary.balance === undefined ? undefined : Number(summary.balance)
+  const usage = cost?.currentMonthCosts ?? summary.currentMonthUsage
+  const soFar = usage === undefined ? undefined : Number(usage)
   const hasForecast = cost?.forecastedMonthEndCosts !== undefined
     && !cost.forecastApproximateReasons?.includes("unavailable")
   const burn = dailyBurn(cost, soFar, now)
 
   return (
-    <dl className="grid grid-cols-2 border border-border-strong bg-card lg:grid-cols-4">
-      <Cell
-        label="Balance"
-        value={fmtMoney(summary.balance, currency)}
-        hint={`${fmtMoney(summary.accountCredit ?? 0, currency)} account credit · ${fmtMoney(summary.promotionalCredit ?? 0, currency)} promotional`}
-        tone={balance < 0 ? "warn" : undefined}
-      />
-      <Cell
-        label={`${month} so far`}
-        value={fmtMoney(soFar, currency)}
-        hint={cost?.lastMonthCosts !== undefined ? `Last month ${fmtMoney(cost.lastMonthCosts, currency)}` : "Open bill, all projects"}
-      />
-      <Cell
-        label="Month-end estimate"
-        loading={costLoading}
-        value={hasForecast ? fmtMoney(cost?.forecastedMonthEndCosts, currency) : "—"}
-        hint={!hasForecast ? "No estimate available" : cost?.forecastApproximate ? "Approximate" : "If nothing changes"}
-        hintTitle={hasForecast ? forecastExplanation(cost) : undefined}
-      />
-      <Cell
-        label="Days of credit left"
-        loading={costLoading}
-        {...creditLeft(summary, balance, burn, currency)}
-      />
-    </dl>
+    <section aria-label="Billing profile totals">
+      <dl className="grid grid-cols-2 border border-border-strong bg-card lg:grid-cols-4">
+        <Cell
+          label="Balance"
+          value={fmtMoney(summary.balance, currency)}
+          hint={balance === undefined
+            ? UNREAD
+            : `${fmtMoney(summary.accountCredit, currency)} account credit · ${fmtMoney(summary.promotionalCredit, currency)} promotional`}
+          tone={balance !== undefined && balance < 0 ? "warn" : undefined}
+        />
+        <Cell
+          label={`${month} so far`}
+          loading={soFar === undefined && costLoading}
+          value={fmtMoney(soFar, currency)}
+          hint={soFar === undefined ? UNREAD : cost?.lastMonthCosts !== undefined ? `Last month ${fmtMoney(cost.lastMonthCosts, currency)}` : "Open bill, all projects"}
+        />
+        <Cell
+          label="Month-end estimate"
+          loading={costLoading}
+          value={hasForecast ? fmtMoney(cost?.forecastedMonthEndCosts, currency) : "—"}
+          hint={!hasForecast ? "No estimate available" : cost?.forecastApproximate ? "Approximate" : "If nothing changes"}
+          hintTitle={hasForecast ? forecastExplanation(cost) : undefined}
+        />
+        <Cell
+          label="Days of credit left"
+          loading={costLoading}
+          {...creditLeft(summary, balance, soFar, burn, currency)}
+        />
+      </dl>
+      {showRoundingNote && <InvoiceRoundingNote />}
+    </section>
   )
 }
 
 function creditLeft(
-  summary: BillingSummary, balance: number, burn: number | undefined, currency: string,
+  summary: BillingSummary, balance: number | undefined, soFar: number | undefined, burn: number | undefined, currency: string,
 ): { value: string; hint: string; tone?: "warn" } {
   // A postpaid profile charges each bill to the card: the balance is not what keeps it running.
   if (summary.paymentMode === "POSTPAID") return { value: "—", hint: "Bills are charged to your card" }
-  if (balance <= 0) return { value: "0", hint: "Add funds to keep resources running", tone: "warn" }
+  if (balance === undefined) return { value: "—", hint: "The balance could not be read" }
+  if (balance <= 0) return { value: "0", hint: "No credit left. Add funds", tone: "warn" }
+  if (soFar === undefined) return { value: "—", hint: "This month's costs could not be read" }
   if (burn === undefined) return { value: "—", hint: "Not enough usage to estimate yet" }
   if (burn < 0.005) return { value: "—", hint: "Nothing is running up cost right now" }
   const days = Math.floor(balance / burn)

@@ -59,6 +59,8 @@ type Config struct {
 	// Same endpoints/TLS policy; never auto-minted or used for writes.
 	SeedInventoryTokenID string
 	SeedInventorySecret  string
+	// ReservedPlatformMemory is Service.ReservedPlatformMemory.
+	ReservedPlatformMemory map[string]int64
 }
 
 // Client is a thin transport over one PVE cluster's API.
@@ -104,6 +106,12 @@ func (e *APIError) Error() string {
 func IsForbidden(err error) bool {
 	ae, ok := err.(*APIError)
 	return ok && ae.Status == http.StatusForbidden
+}
+
+// IsUnauthorized reports whether PVE did not accept the token: it was deleted, or its secret is another one.
+func IsUnauthorized(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.Status == http.StatusUnauthorized
 }
 
 // IsNotFound reports whether err is a PVE 404 (or a "does not exist" 500 — PVE is
@@ -377,6 +385,12 @@ func (c *Client) doOne(ctx context.Context, base, method, path string, form url.
 		return ae
 	}
 	if out == nil {
+		return nil
+	}
+	if whole, ok := out.(*wholeAnswer); ok {
+		if err := json.Unmarshal(raw, whole); err != nil {
+			return fmt.Errorf("pve: decode %s: %w", path, err)
+		}
 		return nil
 	}
 	var env struct {

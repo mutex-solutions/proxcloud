@@ -5,7 +5,8 @@
 Accepted, as amended on 2026-11-15 (owner decisions of 2026-11-14 and 2026-11-15),
 2026-12-18 (the owner decision of 2026-12-04 behind
 [A11](#a11-optional-stateful-platform-components)) and 2026-12-22 (the owner decisions of
-2026-12-21 behind [A12](#a12-database-engines-as-optional-platform-components)).
+2026-12-21 behind [A12](#a12-database-engines-as-optional-platform-components)), with
+[A13](#a13-machine-groups-that-autoscale) for the machine counts.
 The review that merges the amendments is the owner's sign-off. The platform ships since
 v0.8.0 (`docs/managed-services.md`); not every rule in the Decision is implemented yet,
 and [A11](#a11-optional-stateful-platform-components) and
@@ -558,7 +559,8 @@ What `Validate` enforces, per feature rather than per `stateful` flag:
   group. An unselected feature's components count nothing.
 - **Prune off.** A component with `stateful: true` is applied with ArgoCD prune off
   ([Delivery](#delivery-helm-through-argocd) says the same; `render.go` renders
-  `automated.prune` from `!c.Stateful`). `stateful: true` is set today on `pc-platform`,
+  `automated.prune` from `!c.Stateful`, and off for `kamaji-crds` too, which holds no data
+  but the CRDs of every tenant control plane). `stateful: true` is set today on `pc-platform`,
   `proxmox-csi` and `kamaji-etcd`, and required on both stores. An upgrade never removes
   a component, stateful or not: `Classify` refuses every component removal. A Remove
   deletes the platform cluster's Application and Cluster API objects on the seed, the
@@ -572,9 +574,11 @@ What `Validate` enforces, per feature rather than per `stateful` flag:
 **Removing or disabling.** The decision for when object storage ships: removing or
 disabling a stateful feature is refused while its service holds data — a Remove, an apply
 and a save that turns the feature off — unless the operator approves the loss explicitly,
-confirming "delete the data" after a backup of their own. In this build the refusal
-applies to any installation with a store block (`spec.objectStore` enabled, or a recorded
-store component, volume or claim journal): a save or a run start answers
+confirming "delete the data" after a backup of their own. A Remove is refused while
+anything is recorded of a store, also of an enabled pair a run completed
+(`storeRefusal`; `v0.16.0` let that Remove through). Otherwise the refusal
+applies to an installation with store records and no enabled pair, or with an incomplete
+claim journal: a save or a run start answers
 `409 object_store_preserved`, the plan blocks with that code, the preflight returns a
 failing row with it, and a run checkpoint or a running step stops with it. A typed
 Remove confirmation (`remove <name>`) does not override it. The approval is the explicit
@@ -584,7 +588,11 @@ block off to a bare disabled block (and changes nothing else); on a run start it
 Remove, or an apply whose settings no longer enable the store pair, pass the block, and
 that run deletes the recorded store volumes, the store Applications (with ArgoCD's
 resources finalizer) and the store records — its component rows, volumes and claim
-journal (`dropStoreRecords`) — at stage `cluster`. The approval never enables, resizes
+journal (`dropStoreRecords`) — at stage `cluster`. A saved block that no run built holds
+no data and needs no approval: `StoreHeldBy` proves that from the persisted status and
+secrets under the run lock, and a save may then take the block back, change it and enable
+it again. Without that proof a save that leaves the block out is refused, never answered
+with the block kept. The approval never enables, resizes
 or manages a store: an apply whose settings keep the pair enabled is still refused; a Remove with the approval
 deletes the data. This build deletes no
 store volume on a save and provisions no store; it only disposes of records a build with
@@ -792,6 +800,47 @@ rule extension and manifest row, the pin PRs that publish the third-party charts
 planner's upstream-to-mirror move for the pin PR, the backup changes and the admin
 settings land. Until that release the shipped BOM declares none of `db-mariadb`,
 `db-mysql`, `db-valkey` and the installer path is as above.
+
+### A13. Machine groups that autoscale
+
+**Change.** The number of machines of a group is no longer always the settings'. A group may
+carry a minimum and a maximum, and the upstream cluster-autoscaler sizes its
+MachineDeployments between them. The cluster chart renders one autoscaler per cluster beside
+that cluster's Cluster API objects: the platform cluster's on the seed, the separate sandbox
+cluster's on the platform cluster. The BOM pins it through the chart's version; it is no BOM
+component of its own.
+
+**What follows for the lifecycle.**
+
+- **The run owns the bounds, not the count.** An autoscaled MachineDeployment is rendered
+  without a replica count, so no apply and no self-heal undoes a scaling. Wherever a run
+  compared the machines with the settings it compares them with the live size.
+- **A replacement of the machines stops the autoscaler.** The run orders the units; a machine
+  that is added meanwhile takes the room the next step counted on. The pause is a value of
+  the Application, as every other state of the cluster is, so ArgoCD keeps it. It ends with
+  the last unit and not with the run: the components of the next stages may need a machine.
+- **A tenant made during such a run does not hold it.** It may need a machine that only the
+  stopped autoscaler adds.
+- **The autoscaler is never taken away again.** Only a start of it frees a node that an
+  interrupted removal left cordoned.
+- **The plan blocks what a later pass would have to repair.** The platform has no pass
+  between applies, so a maximum below what a node runs is refused and not worked off. So is
+  a maximum the nodes have no memory for: what is accepted is held on the Proxmox provider
+  against every other placement, so a growing group and a customer's server never race for it.
+- **A replacement of the machines covers every machine.** A node that left a group before its
+  machines are gone refuses the roll, which has no step for them.
+- **Settings an older console does not know are kept**, as for `spec.sandbox`: absent means
+  "keep", and off is said.
+- **A release needs the provider build that checks a VM's identity before it deletes it**
+  (`images.capmox` `v0.9.2-pc.2`): `BOM.Validate` refuses a release BOM whose cluster chart
+  autoscales with an older one.
+
+**Why not an autoscaler of our own.** Adding a machine for a waiting pod, and finding a
+machine whose pods fit elsewhere, is the scheduler's own logic run on a model of the
+cluster. The upstream project runs exactly that code for Cluster API.
+
+**Limits.** Control plane machines and groups with a GPU keep a fixed size. The platforms of
+the installer path are fixed templates and are not covered.
 
 ## Open points for the implementation
 

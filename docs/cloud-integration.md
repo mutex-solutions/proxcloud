@@ -156,7 +156,8 @@ The shape is documented in the header of `proxmox.go`:
       "platformBlockedCidrs": [],                        // written by ProxCloud, not by you: the entries of blockedCidrs a save of the managed-services installation added (managed-services.md)
       "sandboxCidrs": ["198.51.100.0/24"],               // sandbox cluster workers: fenced off tenants and the blocked networks, both ways
       "isolation": "shared",                             // or "evpn-per-project"
-      "evpnController": "proxcloud"
+      "evpnController": "proxcloud",
+      "applyGuard": "on"                                 // "off": apply SDN also where it removes a leg added to a node by hand, or activates an edit nobody applied
     },
     "sandbox": {                                         // the sandbox workers' VM firewall, applied by the sync; secret.sandboxKubeconfig
       "pool": "proxcloud-sandbox", "nodes": ["198.51.100.10-198.51.100.29"],
@@ -183,6 +184,7 @@ The shape is documented in the header of `proxmox.go`:
     "templates": {},                                     // optional pins or overlays on the discovered OS templates
     "gpus": {},                                          // {mappingId: {"alias": "nvidia-4090"}}
     "overcommit": {"cpu": 4},
+    "reservedPlatformMemory": {"pve1": 16384},           // MiB per node held for the platform's autoscaled groups; written by a platform run only, a save keeps it
     "metrics": {"source": "none"},
     "metadata": {                                        // server seeds, all optional (see "Server seeds")
       "url": "https://api.example.com",                  // the API as tenant vnets reach it; default its own base URL
@@ -221,7 +223,7 @@ Typed accessors used by the rest of the code:
 | Accessor | Config key | Meaning |
 |---|---|---|
 | `IsProxmox()` | `config.provider == "proxmox"` | provider kind |
-| `PVERegion()` | `config.region` | the cluster's region, else the first `regions` key |
+| `PVERegion()` | `config.region` | the cluster's region, else the first by name with `compute` enabled, or the first by name if `compute` is off everywhere |
 | `PVEConfig()` | `apiUrl`, `tokenId`, `fingerprint`, `insecureTls`, `secret.tokenSecret` | the `pve.Config` for `pve.NewService` |
 | `PVEPoolPrefix()` / `PoolFor(projectID)` | `poolPrefix` (default `pc-`) | the project's pool id |
 | `PVENetworkConfig()` | `network.*` | zones, public networks, `cidrPool`, isolation mode |
@@ -234,7 +236,7 @@ Typed accessors used by the rest of the code:
 | `PVEImportStorage()` | `importStorage` | store with `import` content customer images are streamed to; absent = no image import offered |
 | `PVEImportUnknownSizeMaxGiB()` | `importUnknownSizeMaxGiB` | how large an image whose server states no size may get, spooled on the portal; absent = such a URL is refused |
 | `PVEVolumeProfileFunc()` | `storageProfiles`, `capabilities`, `storageClasses` | resolves each synced disk's own profile and storage class |
-| `PVETemplates()`, `PVEImageCatalog()` | `templates` | OS templates servers are cloned from: discovered from cluster tags ([images/README.md](../images/README.md)); an entry with `vmid` + `node` pins one, any other entry overlays `name`, `osDistro`, `minDiskGb` |
+| `PVETemplates()`, `PVEImageCatalog()`, `PVEImages()` | `templates` | OS templates servers are cloned from: discovered from cluster tags ([images/README.md](../images/README.md)); an entry with `vmid` + `node` pins one, any other entry overlays `name`, `osDistro`, `minDiskGb`. `minDiskGb` can ask for more than the template's own disk, never for less: a clone is at least that large, so the image list states it as the minimum (`PVEImages`) and a create counts it in the quota (a pin's is read again at the create) |
 | `PVEGPUAliases()` / `PVEGPUMappingsFor(alias)` | `gpus` | PCI mapping ids per GPU alias |
 | `PVEOvercommitCPU()` | `overcommit.cpu` (default 4) | scheduler CPU overcommit |
 | `PVEDefaultQuota()` | `provisioning.quota` | quota of every project without its own (applied live) |
@@ -379,10 +381,10 @@ by sync and the charge loop.
   `deny` create replaced any older record with its own and forgets nothing.
   Not covered: a list read in the seconds between the build getting its name
   and the create writing its row can still show `deny`; until that create
-  ends, the answer of an
-  outbound rule of a group the new server uses can count it as enforced, and a
-  VM that takes the vmid without a server create (an image, a worker of a
-  Kubernetes cluster) keeps the record until a pass sees the other uuid.
+  ends, the answer of an outbound rule of a group the new server uses can
+  count it as enforced, and a VM that takes the vmid without a server create
+  (an image, a worker of a Kubernetes cluster) keeps the record until a pass
+  sees the other uuid.
   A project whose inventory is not trusted in that pass (a VM id with an
   unknown seed record, [server-seed-safety.md](server-seed-safety.md)) returns
   from the pass before this check, so its recorded servers are neither read nor
@@ -390,10 +392,12 @@ by sync and the charge loop.
   and `deny` while `firewallEnforced` is not ok.
 - **Scheduler** (`scheduler.go`, `PickNode`) — capacity-ranked node choice with
   CPU overcommit, storage-profile node restriction, free space on the profile's
-  storage (minus headroom) and free GPU slots. Memory taken on a node is the
+  storage (minus headroom) and a free set of GPUs (`gputopology.go`, below). Memory taken on a node is the
   larger of the configured memory of the running VMs the token may audit and the
   node's own used memory, plus the VMs that do not run (`CommittedMem`), so VMs
-  hidden from the token still take room; their vCPUs are not counted.
+  hidden from the token still take room; their vCPUs are not counted. On top come the memory kept for failovers and for
+  the platform's own node groups (`ReserveMem`), and the workers of Kubernetes clusters that have no VM yet, up to the
+  maximum of a group that autoscales ([managed-k8s.md, section 9](managed-k8s.md#9-how-a-cluster-lands-on-proxmox)).
 - **Storage capabilities** (`capability.go`, `volume.go`) — `DetectStorage`,
   `StorageHasRoom`, `TemplateShared`; see
   [Storage capabilities and placement](#storage-capabilities-and-placement).
@@ -662,16 +666,18 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   found (the proxy closes the browser's side when Proxmox closes its side); not tried on a lab.
 - **Backup id**: `CREATE_BACKUP` answers `{id}`, the new archive's volid, from v0.8.2. vzdump reports none, so it is
   the newest archive of this server and project on the store after the task; before, the id was empty.
-- **Backups** (`LIST_/CREATE_/RESTORE_/DELETE_BACKUP {id}`, offered when `config.backupStorage` names a shared store
-  with `backup` content: NFS, CephFS or PBS; where it is absent, `LIST_BACKUPS` answers an empty list and the other
-  three actions `409`): vzdump in snapshot mode, zstd, with the store's retention left out so it
+- **Backups** (`LIST_BACKUPS`, `CREATE_BACKUP`, `RESTORE_BACKUP {id}`, `DELETE_BACKUP {id}`): the console offers
+  creation only when `config.backupStorage` names a store last detected as shared, accepting `backup` content
+  (NFS, CephFS or PBS), and active on at least one node. Backups the console can list still have restore and delete
+  actions when creation is unavailable. With no store, `LIST_BACKUPS` answers an empty list and the other three
+  actions answer `409`. Creation runs vzdump in snapshot mode, zstd, with the store's retention left out so it
   cannot remove a tenant's archive. `notes-template` stamps each archive with the project, and every action lists the
   store and goes on only with an archive carrying this project's stamp, so a volid from elsewhere is 404. At most 7
   per server; 409 when the store lacks room for the server's provisioned disks plus `storageHeadroomPct`. Restore runs
   in place: PVE destroys the VM's disks and rebuilds them and the config from the archive, and a running server comes
   back running. 409 up front, with nothing stopped, on a protected server, when the token lacks the privilege, when a
   volume (a detached one too) is not in the archive, when what the restore would produce breaks the project's quota
-  (vCPUs, RAM, disk, GPUs), or when the NICs changed since the backup. A volume counts as in the archive when the archive
+  (vCPUs, RAM, disk, GPUs), when another server has a GPU of the archive by now, or when the NICs changed since the backup. A volume counts as in the archive when the archive
   names its volid and its VOLUME row is older than the backup: PVE reuses disk names, so a disk added after another left
   can carry that one's name. The boot disk always counts, so a restore can roll back a rebuild. A disk with no row before
   a restore dates from that backup (`dataSince` on the row), so the same archive can restore it again. A retype keeps the
@@ -713,6 +719,27 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
 - **Spread groups** (`spreadGroup`, `spreadStrict` on create): a `grp-<name>` tag on the VM. The scheduler
   prefers the node with the fewest members of the group in the project; strict refuses a node that has one.
   At create time only: nothing moves a member later. PVE 9's own affinity rules are HA-only, and strict.
+- **GPUs** (`gpuSameSocket` on create; `gputopology.go`). One PCI mapping stands for one card on a node. The node and its
+  cards are one decision, under the provider's place lock, and go into the reservation in one write (`pvePlaced`). On a
+  node the cheapest set of free cards wins: fewest CPU sockets, then even shares per socket, then whole PCIe switches,
+  then the other socket left whole, then the lowest addresses. The guest gets them in the order of socket and PCI
+  address, so that the default order of devices crosses between sockets as little as possible. A set on two sockets is
+  created and shown on the server (`data.server.gpu`: `{model, count, sockets, groups}`, where `groups: [[0,1,2],[3]]`
+  lists the guest's device numbers per socket, and is null when it is not known); `gpuSameSocket: true` answers 409
+  instead. A free card is one that no VM the token sees names, by node and PCI address and through any mapping, one outside `gpus` too, that no
+  server being built or restored holds, and whose IOMMU group is free too; a group only goes to one server as a whole. The cards of a node
+  that Proxmox lists as offline, or that does not answer a read of a VM's config within 10 seconds, are not free, and the
+  node is not asked again for that request. Where a card
+  sits is not in the Proxmox API: `installer/playbooks/files/gpu-scan.py`, run as root on each GPU node, writes it into
+  the mapping's description ([Connect a cloud](../web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#gpu-capacity-and-quotas)).
+  Without it the cards are used in the order of their addresses and `gpuSameSocket` is refused for two or more. A server
+  that runs is never changed; `POST /admin/service/{id}/server/{vmid}/sort-gpus` gives a stopped one the same cards in
+  order. A resize to a flavor with another GPU model or count, and a rollback or restore to a card that another server
+  has by now, are refused with 409; a server whose restore failed keeps its cards for the next one. A server made from an image never takes the `hostpciN` and `numaN` of the image.
+  A server's GPUs, for billing, quota, a resize and a restore, are its `hostpciN` entries on a mapping in `gpus`. When
+  they are fewer than its `g-<model>x<n>` tag says, its other passed-through devices count too, up to that number
+  (`gpuDevs`): a mapping can leave `gpus` while a server still uses it. They count as the tag's model, or, when the
+  model was renamed in `gpus` since, as the one of the server's GPUs that are still there.
 - **Subnets** (`ADD_SUBNET {cidr?, snat?}`, `REMOVE_SUBNET {cidr}`, `SET_SNAT {cidr, snat}` on a NETWORK): a vnet
   holds several subnets, from the same `cidrPool` with the same overlap check, and the project's isolation
   ACCEPT covers them all. A server picks one with `networkInterfaces[0].subnet`. A subnet with an allocated
@@ -753,6 +780,12 @@ point (`proxmox.go` header):
   too, with the node and the VM named: Proxmox stops every firewall update on that node. A rule of the product's
   groups that names an IP set that is gone is a warning only (Proxmox skips that rule). Nothing is refused or
   repaired by it ([api.md](api.md)).
+- Every SDN apply of the portal goes through `Service.ApplyAndWait`, which refuses it (`pve.ApplyRefused`,
+  `applyguard.go`) while a node has a leg on the platform bridge that was added by hand (looked for only where a node may
+  need one, `platformlife.Store.LegBridges`), a node or the SDN configuration has an edit that nobody applied, or a node
+  cannot be read; a caller asks `BeforeApply` before it stages anything. The services sync stores the answer as
+  `config.networkChanges` ([api.md](api.md)). After each apply the state sync looks whether the workers of tenant clusters
+  still report to their API servers (`syncjob.checkTenantPath`) and stores `config.tenantPath`.
 - With `config.sandbox`, the sync puts every VM of that pool behind its own VM firewall (both policies DROP, address
   pinned, only its control plane, DNS, the other workers and the internet allowed) and takes the
   `proxcloud.io/unsecured` taint off a worker once that is in place:
@@ -777,6 +810,46 @@ point (`proxmox.go` header):
 
 Getting tenancy wrong over-bills a customer for resources that are not theirs,
 or worse, exposes them.
+
+#### Gateway MAC changes on simple zones
+
+On a tenant network in a `simple` zone, stopping one server can cut the other servers' outbound
+traffic on that vnet for about 45 seconds. In Proxmox VE 9.3.1 (`libpve-network-perl` 1.6.16,
+`ifupdown2` 3.3.0-1+pmx14), the hypervisor's SDN leaves the vnet bridge without a fixed MAC.
+When the port supplying the bridge's MAC leaves, the bridge can take a different MAC. Guests
+keep sending to the old gateway MAC until they refresh their neighbour entry.
+
+This applies to `simple` zones with or without DHCP. From reading the SDN code, EVPN pins the
+gateway MAC, and on VLAN the gateway is the site's router, so neither is expected to have this
+outage. Neither zone kind was tested in the drill.
+
+On install and upgrade, stage 60 tries the workaround on every Proxmox node in the `pve` inventory
+that it can reach with root privileges. `make add-node` does the same for the node it adds. The
+installer tries it when `network.kind` is `simple`, any SDN zone is already `simple` (even if it
+is not the default), or the installer cannot read the zone list. If a node is missing from the
+inventory, excluded by `--limit`, unreachable, or the installer cannot verify the setting, it
+prints a warning naming the node and continues. Proxmox SSH access is optional for this step.
+
+For a manual install, or on each node named in a warning, run the following as root:
+
+```sh
+printf '%s\n' 'net.ipv4.conf.all.arp_notify = 1' > /etc/sysctl.d/90-proxcloud-arp-notify.conf
+sysctl -p /etc/sysctl.d/90-proxcloud-arp-notify.conf
+sysctl -n net.ipv4.conf.all.arp_notify  # must print 1
+```
+
+The file persists the setting; you can load it without a reboot or a network reload. The kernel
+takes the maximum of `conf.all` and the interface value, so this covers existing and future vnets.
+The bridge MAC can still change. The node announces the gateway's new MAC with gratuitous ARP,
+and guests must accept the announcement. This is a node-wide setting: other IPv4 interfaces can
+also announce their addresses when they come up or their MAC changes.
+
+In a one-node drill, stopping the server whose port had been attached longest caused 38.5–46 s
+of lost outbound TCP connectivity without the setting. With it enabled at runtime, no loss was
+measured in two such stops (samples every 0.5 s, Ubuntu 24.04 and 26.04 guests, IP filter on).
+A packet capture showed the gateway announcement from the new MAC. Starts never changed the MAC
+in the drill, so the workaround was not exercised by a start. A reboot, a network reload with the
+setting on, and other guest operating systems were not tested.
 
 ### Project provisioning
 
@@ -1319,10 +1392,26 @@ rows **and** the reservations of the creates still building, and writes its own 
 job ends, after the server's rows are written or the build failed. A create that answered `202` holds it for as long
 as its row may stay pending (24 hours, `pve.PendingRowKeep`, set when the job is queued), so a create that waits in the
 queue, on a busy clone or for the next process keeps its quota and its GPU mappings; a dead job's is released by the
-dead-job pass. A reservation of a create that runs inside its request runs out by itself after 25 minutes. A GPU create also records the PCI mappings it picked, under a lock per provider, and no other create
-picks them meanwhile (`reservePVEGPUSlots`): the free devices are read off the VMs' configs, and a server that is
-still being cloned has none in its config yet. Every other check of the same quota (a volume, a resize, a restore, a
-cluster's node group) counts the reservations too, but is itself still a check followed by an act. The table is
+dead-job pass. A reservation of a create that runs inside its request runs out by itself after 25 minutes. So does
+one of a load balancer's appliance whose build ended with its process; the next attempt for that balancer takes its place
+(`holder`), so attempts do not add up. One build runs at a time per balancer (the lock `lb-build-<external id>`): a
+replace of the appliances answers 409 while the platform builds one, and so does a delete of the balancer; the release
+of a cluster's balancer is run again until the build or the replace has ended. An appliance whose `SERVER` row
+cannot be written is removed and its build fails; the quota would not count it. While it cannot be removed, its
+reservation stands, and goes with it when a later try removes it. A server's disk counts from its own row until its
+`VOLUME` rows are there (`pveUsageOf`): Proxmox lists a new server under its build name for some seconds, and its
+disks are read only after that. A GPU create also records the PCI mappings it picked (`pvePlaced`, under the place lock), and no other create
+picks them meanwhile (`GPUHolds`, read before the VMs): the free devices are read off the VMs' configs, and a server that
+is still being cloned has none in its config yet. A restore or a rollback to a config with GPUs holds them the same way
+(`holdGPUsBack`, one row per request with the server's `vmid`, no quota amounts): while a restore runs, and for good after a failed
+one, the VM's config is cut down to `{memory: 128}` and names no card. The row goes when the action ended and the config
+names the cards again (`settleGPUHold`, which also takes the rows of failed attempts before it), or with the server; after 25 minutes it only counts while the config is cut
+down. A check reads the reservations first, then the rows, then what the project's
+clusters may grow into: a create that ends in between has its row by then. The server create of a project whose clusters
+may grow is checked later than any other: under the place lock, with the one read of the management clusters that its
+placement needs too, and that read is not made while the quota's lock is held. Every other check of the same quota (a volume, a resize, a restore, a
+cluster's node group) counts the reservations too, but is itself still a check followed by an act. A public address is
+checked against `floatingIps` and taken in one step per project (`pveTakePublicIP`). The table is
 created by the first create of each API pod, outside the transaction (a missing table aborts it); a create that could
 not create it (the database away for a moment) answers 503, and the next create tries again.
 
@@ -1347,7 +1436,8 @@ Actions on a server: `GET_PROTECTION`, `ENABLE_PROTECTION`, `DISABLE_PROTECTION`
 
 - **Availability.** The cluster needs quorum and three nodes, or two with a QDevice. Every disk must be on `zfspool`
   storage, or every disk on shared storage (RBD, NFS, shared LVM), not a mix. The VM must have no passthrough device, and
-  another node must have room for its memory, and for its disks on ZFS.
+  another node must have room for its memory, and for its disks on ZFS. Memory held for Kubernetes clusters and for the
+  platform's node groups is not room (`HeldMem`).
 - **Shared storage.** No job, no replica, `mode: shared` on the state, so it takes `Sys.Console` and not `VM.Replicate`. HA is
   added at enable and the state is `active` from there. Measured on RBD: back up on another node about 2.5 minutes after a
   hard power-off. A failover loses what the guest had not flushed, as a power cut does. Not billed: `server_protection` rates a
@@ -1365,9 +1455,15 @@ Actions on a server: `GET_PROTECTION`, `ENABLE_PROTECTION`, `DISABLE_PROTECTION`
   RPO = schedule + sync time. What was written after the last sync is lost.
 - **Node returns.** The VM stays where it is: equal priority in the rule, so no second interruption.
 - **Capacity.** The scheduler keeps each node's replicated VMs' memory free for them (`SchedReq.ReserveMem`).
-- **Billing.** `server_protection` with `size_gb` (replicated disks), from the first successful sync until disabled. The
-  start is when a read first saw that sync done (tag `pc-p-<unix>`), not PVE's `last_sync`, which is when that sync began.
-  A row with no stamp has no line. Any live replication job on a tenant VM counts, including one an operator made by hand.
+- **Billing.** `server_protection` with `size_gb` (replicated disks), from the first successful sync until disabled.
+  The server's row gets its start when a read first sees that sync done, also if the VM has no tag yet, and not from
+  PVE's `last_sync`, which is when that sync began. The portal then puts a start on the VM too (tag `pc-p-<unix>`,
+  which can be a little later); a server's row that has none yet takes it from there if it is less than an hour old.
+  The row keeps its start while the protection runs, whatever happens to the tag, and one seen again after its end
+  starts anew ([billing.md](billing.md#accrual-onto-the-bill-savechargingtobill--updatebillitems)). The full sync puts
+  tag and HA on the VM only for a sync that its row already shows, so HA can come one pass later. The one exception is
+  a job made by hand in the seconds after the pass has read the VM: HA is then on up to one pass before the bill line.
+  Any live replication job on a tenant VM counts, including one an operator made by hand.
 - **Operator migrate.** `POST /admin/service/{id}/server/{vmid}/migrate {target}`. Sends only the delta when a replica
   exists; PVE turns it into an HA request for a managed VM, and the route waits until the VM is on the target.
 - **After a failover**, the node the VM left keeps its cloud-init volume, because PVE regenerates that volume on start
@@ -1876,7 +1972,7 @@ without one), cross-zone replication (single-zone cluster), MFA delete.
 A `LOAD_BALANCER` row (`internal/platform/project/cloud_lb_pve.go`) is what a tenant configured: listeners, pools, members. A new balancer runs on two appliances by default ([High availability](#high-availability-a-pair-of-appliances)); this section first describes a single appliance, the path of every balancer made before v0.11.0. Everything that runs and bills is an ordinary object in the project's pool: a VM tagged `pc-lb-<id>` with a SERVER row, its disk with a VOLUME row, its public address with a FLOATING_IP row. So the charge job, quota, sync, project suspension and teardown need nothing new. A tenant's direct action on those rows answers 409 (`pveApplianceGuard`), and **Servers** hides the VM. So do requests that name the VM as a target: a new volume on it, moving a disk onto it (`refuseAppliance` in `pve/lb.go`), and an image of it. It is not offered as an attach target, or as a member of another balancer.
 
 - **Create.** `POST /project/{id}/cloud`, `type: LOAD_BALANCER`, data `name`, `networkId`, `publicNetworkId`, `flavorId`. The row goes in first, so a crash during the build leaves something to find the VM by. The build is a server create with no security group and no seed: before first boot `net1` is plugged on the public network, pinned by ipfilter, with the default route on it, and `net0` gives up its gateway, so no reboot is needed. A network with DHCP is refused, because a DHCP `net0` keeps its gateway and replies would leave through the overlay. Neither NIC takes DHCP, so the VM's firewall options say `dhcp: 0` (a server's say `dhcp: 1`) and its ip filter sets hold no `0.0.0.0`. A build that fails destroys the VM and gives the addresses back only once PVE says the VM is gone, which holds for an ordinary server too (`pve.VMLeftError`). If it cannot say, the addresses stay held and the row stays in `ERROR`, so the tenant can delete it.
-- **Image.** `config.lbImage` (`PUT /admin/service/{id}/update`), default `debian-13`: a Debian-family image with the guest agent and cloud-init. A stock image gets `haproxy`, `socat` and `iproute2` through apt over the public NIC; a site with no egress bakes them into the image. The appliance is ready for a config when dpkg reports every package `install ok installed` and the units exist (`lbReadyScript`). That the binaries exist is not enough: they do while dpkg still configures the package and starts its service. "Installed" is asked before "a package manager runs": an appliance whose packages are installed takes a config while the image's own `apt` runs, and waits only while dpkg is at work on a package the appliance itself runs ("A change while the package manager runs", under High availability). `sshd` is masked by the install and by every apply (`lbNoSSH`): nobody logs in to an appliance.
+- **Image.** `config.lbImage` (`PUT /admin/service/{id}/update`), default `debian-13`: a Debian-family image with the guest agent and cloud-init. When the catalog does not have it, the tenant reads that the image is missing and only the operator can add it, and the API log names the image and the setting (`lbImageErr`). A stock image gets `haproxy`, `socat` and `iproute2` through apt over the public NIC; a site with no egress bakes them into the image. The appliance is ready for a config when dpkg reports every package `install ok installed` and the units exist (`lbReadyScript`). That the binaries exist is not enough: they do while dpkg still configures the package and starts its service. "Installed" is asked before "a package manager runs": an appliance whose packages are installed takes a config while the image's own `apt` runs, and waits only while dpkg is at work on a package the appliance itself runs ("A change while the package manager runs", under High availability). `sshd` is masked by the install and by every apply (`lbNoSSH`): nobody logs in to an appliance.
 - **Config.** `pveLBApply` renders the row with `pve.RenderHAProxy` and compares the hash with the last one applied. On a difference it opens the listener ports on the VM's firewall, writes the file through the guest agent, and runs `haproxy -c` before moving it in, so a refused config leaves the old one running. The apply then makes HAProxy run that file and proves it before the hash is recorded: HAProxy is started when it does not run, **and reloaded in every case** through its master socket (a start that was already under way, as the package's own at install, has read the file that was there before, and `systemctl start` only joins it); the master must answer `Success=1`; and every TCP `bind` line of the file must be a socket HAProxy listens on (`ss`, tried for 5 seconds). `systemctl reload` reports a reload HAProxy gave up on as done, which is why the master socket is asked; it needs HAProxy 2.7 or newer in the image. If any step fails, as on a port something else holds, the old file goes back and is loaded again, the row says `ERROR` with the reason, **no hash is recorded** and the next pass pushes again. The guest agent creates files with mode 0666, so the apply sets `haproxy.cfg` to root, 0644, and checks it. A change the VM cannot take now (its guest agent does not answer, or dpkg is at work on HAProxy's own package) leaves the last config served: the row keeps its status, `statusMessage` says "A change waits for the load balancer's VM" with the reason, and the platform tries again by itself, 20 s later and for two minutes (`lbRetry`), then at every sync. The log has one INFO line for a push taken and one WARN for a push held or refused, with the class of the reason (`package-manager`, `installing`, `guest-agent`, `refused`). **A recorded hash is checked on every pass**: a balancer in line is asked once whether HAProxy runs and listens on every bind of its config (`HAProxyServing`), whether the file is the one applied and, with a TLS listener, whether the certificate files the config names are in place ("The files are proven on every pass", below); one that does not is `DOWN` with the reason and is pushed again in that pass, which starts a stopped HAProxy. A balancer that is in line is not pushed. A config over `pve.LBMaxConfig` (45 KiB) answers 400, since the guest agent could not write it. HAProxy binds as root and drops to user `haproxy` in a chroot. It runs after each change, every 10 seconds until a new balancer is active, and on every sync, which also starts a stopped appliance. All of it holds the lock `lb-<externalId>`.
 - **Tenant input.** Names never reach the config: it uses generated ids, numbers, parsed addresses and values from fixed lists, and the renderer enforces that again on stored rows.
 - **Members.** `UPDATE_CONFIG` takes servers, never addresses. `lbMemberAddress` wants a VM in this project's pool, not a template, with a platform allocation on the balancer's network and inside its subnet, and answers the same 400 for a vmid of another project and one that does not exist. The identity stamp is kept, so a reused vmid stays out: the member is marked `missing` and leaves the config at the next sync.
@@ -1890,7 +1986,8 @@ Suspension: the VM is paused with the project's other VMs and the sync leaves it
 **Listener protocols and layer 4 options** (v0.11.1, both kinds; `LBSpec` in `pve/lb.go`). The protocol clients are spoken to in sits on the listener: `tcp`, `udp`, `tls` (TLS ends on the balancer, TCP inside), `http`, `https` (TLS ends on the balancer, HTTP inside). The pool keeps the protocol its members are spoken to in (`tcp`, `http`, `udp`), and `lbPoolProtocolOf` is the matrix between them: `tcp` and `tls` need a `tcp` pool, `http` and `https` an `http` pool, `udp` a `udp` pool. It holds one pool protocol per listener protocol, so a pool serves listeners of one family (the table it was cut from is named in the C4 change log, 2026-11-22). A listener's key is (family, port), family being `tcp` or `udp` (`lbFamily`): in the validation ("Port N has two listeners") and in the firewall, where `LBListenerRules` writes one set of rules per family with the family as the rule's protocol.
 
 - **What is served today: `tcp`, `tls`, `http`, `https`, and `udp` (on a pair only)** (next paragraph but one, "UDP listeners"). `tls` and `https` end TLS on the load balancer, on one VM and on a pair, and speak plain to the servers (`internal/cloud/pve/lbtls.go`; a `tls` listener needs a `tcp` pool and an `https` listener an `http` pool, `lbPoolProtocolOf`). HAProxy balances no generic UDP, so `lbFrontendMode` gives a `udp` listener no frontend and `RenderLVS` serves it. A listener's `certificates` (a list of the project's certificates, the first one the default) go with `tls` and `https` alone; the rules and the fixed TLS policy are in [api.md](api.md).
-- **Rows from before.** A stored listener without `protocol` reads its pool's (`lbFrontendMode`), `healthCheck` absent stays the TCP check, `proxyProtocol: true` without a version stays v2, and a field at its default writes no line: the three goldens of before (`lb-legacy.cfg`, `lb-pair.cfg`, `lb-cluster.cfg`) are unchanged, so this change pushes no existing balancer again. `Validate` writes each listener's protocol out when the tenant next saves; the config's bytes stay the same (`TestOldRowsKeepTheirConfig`).
+- **Rows from before.** A stored listener without `protocol` reads its pool's (`lbFrontendMode`), `healthCheck` absent stays the TCP check, `proxyProtocol: true` without a version stays v2, and a field at its default writes no line: the three goldens of before (`lb-legacy.cfg`, `lb-pair.cfg`, `lb-cluster.cfg`) were unchanged by v0.11.1, so it pushed no existing balancer again (v0.18.0 does, once: the keepalive lines below). `Validate` writes each listener's protocol out when the tenant next saves; the config's bytes stay the same (`TestOldRowsKeepTheirConfig`).
+- **TCP keepalive (v0.18.0).** The defaults of every config carry `option clitcpka` and `option srvtcpka` with `-idle 60s`, `-intvl 10s` and `-cnt 3`: a silent connection to a client or a member that is gone is closed after 90 s, and the other side with it. Probes are no traffic to HAProxy, so the idle timeouts hold as before. The config's bytes change, so the first sync after the portal's upgrade reloads HAProxy once on each existing appliance: open connections finish on the old process, a source-address persistence table starts empty. A client whose appliance died, or whose address moved to the other one of a pair, hears nothing: it needs a keepalive of its own. `haproxy -c` of 2.8 and 3.0 takes the config; not measured on a lab.
 - **What each option renders** (HAProxy 3.0 `doc/configuration.txt` at `v3.0.0`, line of each keyword in brackets). In the listener's frontend: `connectionLimit` is `maxconn <n>` [8453], at most 20000, the appliance's global `maxconn`, which a frontend's "should not exceed"; `timeoutClientData` is `timeout client <n>ms` [13551]. In the pool's backend: `timeoutMemberConnect` and `timeoutMemberData` are `timeout connect` [13640] and `timeout server` [13792]; `sessionPersistence {type: source_ip, timeout}` is `stick-table type ip size 100k expire <timeout>s` [12229] with `stick on src` [12099], 10800 s when no time is named (Kubernetes' default for `sessionAffinity: ClientIP`, `k8s.io/api` `core/v1/types.go`); `proxyProtocol` with `proxyVersion: 1` is `send-proxy` [17790] on each member, else `send-proxy-v2` [17810], never `check-send-proxy`. What a member receives on its checks follows from HAProxy's rule for that keyword ("the PROXY protocol is enabled for health checks if it is already enabled for normal traffic and if no `port` nor `addr` directive is present"): with `proxyProtocol` on, a check on the member's own port carries the PROXY header (version 2: a `LOCAL` header; version 1: a line with the appliance's own addresses), so a member that accepts connections only with the header is checked correctly, and a check with `healthCheck.port` (`check port <n>`) carries none, also when `<n>` is the member's own port, so what answers there must take a plain connection. Seen on HAProxy 3.0.11 in a container (the first bytes of an HTTP check: the PROXY signature or `PROXY TCP4` without `port`, the request line with `port`) and, for the checks without a port, on 3.2.25 by drill Q3 of v0.11.1-rc.1. Health: `http` and `https` write `option httpchk GET <path>` [9559], `https` adds `check-ssl verify none` [17011, 18078] to each member (the check alone speaks TLS; no certificate is verified), `tls-hello` writes `option ssl-hello-chk` [10464], `none` leaves `check` off the members and writes `load-server-state-from-file none` in the backend (a member that was down when its check was taken away is read back as down from the saved state, and with no check nothing raises it again, at that reload or any later one: seen on HAProxy 3.0.11 and 3.2.25, so a pool without a check starts every member up); `timeout` is `timeout check <n>s` [13514], the time the answer may take once the check is connected: with the line present a check's connection must come within `min(timeout connect, inter)`, without it connection and answer share `inter` (measured against an address that drops packets, `inter 10s`: 10 s without the line, 2 s with `timeout check 5s`, 7 s with `timeout connect 7000ms` beside it), so on a `tcp` check the figure only shortens the wait; `interval`, `fall` and `rise` are one `default-server inter <n>s fall <n> rise <n>` line in the backend [6412, 17216, 17132, 17702], all three written whenever one is set, the others at the balancer's own 3 s, 2 and 2.
 - **Limits of what was built, said plainly.** The stick table is each HAProxy process's own: it starts empty after a reload (every change of the balancer, and for a cluster every change of its nodes or Services) and on the other appliance after a switch; a `peers` section would carry it and is not written. A TLS hello check takes any TLS answer for healthy, a handshake record or an alert (`src/tcpcheck.c`:4195 at `v3.0.0` expects a first byte of `0x15` or `0x16`): it tells a TLS server from a plain one, not a good certificate from a bad one. `none` means HAProxy never takes a member out; the connect retry on another member (`option redispatch 1`) still applies. A cluster's balancer takes the options from its Services only when the gateway maps them (not in this change): its listeners still carry no protocol and read their pool's.
 - **Layer 7 later.** Nothing here has to move for host and path rules: the protocol is on the listener and `pool` is its default pool; one frontend per listener, named by its port and never by its pool, ends in `default_backend`, so a rule is a line above it; certificates are a list on the listener; persistence and the health check are typed, so a cookie or an expected status code is a new value, not a new shape; no field takes HAProxy text.

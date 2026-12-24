@@ -49,7 +49,9 @@ type CreateServerReq struct {
 	SSHKeys       string   // authorized_keys content (cloud-init)
 	Password      string   // cloud-init user password
 	RootDiskGiB   int      // ≥ template disk; 0 = flavor DiskGb
-	GPUMappingIDs []string // reserved cluster PCI mappings for Spec.GPUModel (nil = no GPU)
+	GPUMappingIDs []string // reserved cluster PCI mappings for Spec.GPUModel, in guest order (nil = no GPU)
+	// GPU is data.server.gpu of the server's row (GPURow), nil = no GPU.
+	GPU map[string]any
 	// SecurityGroups are firewall group ids the VM references (ServerSecurityGroups
 	// resolves them; the platform always passes at least the project default).
 	SecurityGroups []string
@@ -128,20 +130,18 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 		}
 	}
 
-	// vmid: NextID is racy by design — retry a fresh id on "already exists".
+	// vmid: another program can take the id takeVMID got: retry a fresh one on "already exists".
 	// The clone is made under a build name and gets req.Name in the last write before the start (building.go).
 	buildName := cmp.Or(req.BuildName, NewBuildName())
 	var vmid int
 	var upid UPID
 	for attempt := 0; ; attempt++ {
-		id, err := s.C.NextID(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("pve create: next vmid: %w", err)
-		}
-		vmid = id
-		upid, err = s.C.CloneVM(ctx, req.TemplateNode, req.TemplateVMID, CloneOpts{
-			NewID: vmid, Name: buildName, Pool: pool,
-			Target: req.TargetNode, Storage: req.Storage, Full: true,
+		var err error
+		vmid, upid, err = s.takeVMID(ctx, func(id int) (UPID, error) {
+			return s.C.CloneVM(ctx, req.TemplateNode, req.TemplateVMID, CloneOpts{
+				NewID: id, Name: buildName, Pool: pool,
+				Target: req.TargetNode, Storage: req.Storage, Full: true,
+			})
 		})
 		if err == nil {
 			break
@@ -211,6 +211,12 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 	}
 	if req.Bridge != "" {
 		params["net0"] = "virtio,bridge=" + req.Bridge + ",firewall=1"
+	}
+	// An image made from a server with GPUs has them in its config: a server gets the cards placed for it, or none.
+	for _, k := range inheritedDevices(cloned) {
+		if _, set := params[k]; !set {
+			drop = append(drop, k)
+		}
 	}
 	cfgUPID, err := s.C.SetVMConfig(ctx, node, vmid, params, drop...)
 	if err == nil {
@@ -375,7 +381,7 @@ func (s *Service) growRootDisk(ctx context.Context, node string, vmid, gib int) 
 	if err != nil {
 		return err
 	}
-	for _, slot := range []string{"scsi0", "virtio0", "sata0", "ide0"} {
+	for _, slot := range bootDiskSlots {
 		if cfg.Str(slot) == "" {
 			continue
 		}
@@ -405,8 +411,8 @@ func (e *VMLeftError) Error() string {
 func (e *VMLeftError) Unwrap() error { return e.Err }
 
 // undoCreate destroys what a failed create made and answers cause, or a VMLeftError unless PVE confirms the VM is gone:
-// its destroy task ended well, or the cluster no longer lists it. Asking the VM itself cannot tell: a token whose rights
-// come from the pool gets 403 for a VM that left it. It has its own clock: the create's may be what ran out.
+// its destroy task ended well, or the cluster does not list it and its id is free. Asking the VM itself cannot tell: a
+// token whose rights come from the pool gets 403 for a VM that left it. It has its own clock: the create's may be what ran out.
 func (s *Service) undoCreate(ctx context.Context, node string, vmid int, cause error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), opTimeout)
 	defer cancel()
@@ -428,6 +434,9 @@ func (s *Service) undoCreate(ctx context.Context, node string, vmid int, cause e
 		if r.Type == "qemu" && r.VMID == vmid {
 			return &VMLeftError{VMID: vmid, Err: cause}
 		}
+	}
+	if free, err := s.C.VMIDFree(ctx, vmid); err != nil || !free { // the list can lag a clone by seconds
+		return &VMLeftError{VMID: vmid, Err: cause}
 	}
 	return cause
 }
@@ -461,12 +470,16 @@ func (s *Service) readBackServer(ctx context.Context, node string, vmid int, req
 		r.Name = req.Name
 	}
 	now := nowUTC()
+	data := ServerData(r, s.ServerAddresses(ctx, r), nil)
+	if req.GPU != nil {
+		data["server"].(map[string]any)["gpu"] = req.GPU
+	}
 	return &cloud.CloudResource{
 		ExternalID: strconv.Itoa(vmid),
 		ProjectID:  req.ProjectID,
 		Region:     req.Region,
 		Type:       cloud.TypeServer,
-		Data:       ServerData(r, s.ServerAddresses(ctx, r), nil),
+		Data:       data,
 		CreatedAt:  &now, UpdatedAt: &now,
 		Info: &cloud.Info{CreatedAt: &now, UpdatedAt: &now},
 	}, nil
@@ -793,8 +806,9 @@ func CarryServerFault(stored, fresh map[string]any) {
 }
 
 // ResizeServer applies a new flavor: graceful stop when running, set cores/memory + flavor tag, grow the root disk when the
-// new flavor's is larger, start again if it was running.
-func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string, spec ServerSpec, headroomPct float64) error {
+// new flavor's is larger, start again if it was running. A flavor with another GPU model or count is refused before
+// anything changes: a resize moves no cards. aliasOf names a mapping's GPU model (nil: only the server's tag is known).
+func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string, spec ServerSpec, headroomPct float64, aliasOf GPUAliasFunc) error {
 	ctx, cancel := context.WithTimeout(ctx, createTimeout)
 	defer cancel()
 	if s.HolderOperations != nil {
@@ -813,6 +827,17 @@ func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string
 	if vm == nil {
 		return fmt.Errorf("pve: vm %s not found", externalID)
 	}
+	cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+	if err != nil {
+		return err
+	}
+	gpus := GPUSpecsFromConfig(cfg, aliasOf)
+	if gpus == nil {
+		gpus = GPUSpecsFromTags(cfg.Str("tags"))
+	}
+	if model, count := cloud.GPUFromFlavor(gpus); count != spec.GPUCount || model != cloud.NormalizeGPUAlias(spec.GPUModel) {
+		return conflictf("A resize cannot change the GPUs of a server. Choose a flavor with the same GPU model and count, or create a new server")
+	}
 	// Grow first: an unverified/full storage must not stop the VM or change its
 	// flavor. ExtendVolume joins this holder session and preserves R1 intent and
 	// effect checks; failures (including uncertain backend effects) propagate.
@@ -826,7 +851,7 @@ func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string
 			return err
 		}
 		var root VMDisk
-		for _, slot := range []string{"scsi0", "virtio0", "sata0", "ide0"} {
+		for _, slot := range bootDiskSlots {
 			for _, d := range ParseDisks(cfg) {
 				if d.Slot == slot {
 					root = d
@@ -862,7 +887,7 @@ func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string
 		}
 	}
 	// Swap the flavor tag in place; other tags survive.
-	cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+	cfg, err = s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
 	if err != nil {
 		return err
 	}
@@ -962,12 +987,10 @@ func (s *Service) CreateImage(ctx context.Context, projectID, serverExtID, name 
 	if err := refuseAppliance(vm); err != nil {
 		return 0, err
 	}
-	newID, err := s.C.NextID(ctx)
-	if err != nil {
-		return 0, err
-	}
-	upid, err := s.C.CloneVM(ctx, vm.Node, vm.VMID, CloneOpts{
-		NewID: newID, Name: imageBuildPrefix + name, Pool: s.PoolFor(projectID), Full: true,
+	newID, upid, err := s.takeVMID(ctx, func(id int) (UPID, error) {
+		return s.C.CloneVM(ctx, vm.Node, vm.VMID, CloneOpts{
+			NewID: id, Name: imageBuildPrefix + name, Pool: s.PoolFor(projectID), Full: true,
+		})
 	})
 	if err != nil {
 		return 0, err
@@ -1282,15 +1305,56 @@ func nodeIfOther(node, templateNode string) string {
 	return node
 }
 
+const (
+	vmidLockLease = 15 * time.Second
+	vmidLockWait  = time.Minute
+	vmidSeenWait  = 10 * time.Second // how long the task of an accepted create may take to write the VM's config
+)
+
+// takeVMID runs start with the next free VM id, one create of the provider at a time: NextID reserves nothing, and the
+// id is free until the task start began has written the VM's config. Two creates in the same second got one id, and the task of the second
+// ended with "can't lock file '/var/lock/qemu-server/lock-<id>.conf'" and its server in ERROR (#1135).
+//
+// ponytail: only the portal's creates wait for each other. Cluster API's provider and a person in Proxmox can still take
+// the id in between, and a lock that is not to be had is no reason to refuse the create.
+func (s *Service) takeVMID(ctx context.Context, start func(id int) (UPID, error)) (int, UPID, error) {
+	if s.FirewallLock != nil { // any name: it is the provider's lock across API replicas
+		release, acquired, err := s.FirewallLock(ctx, "pve-vmid-"+s.ServiceID, vmidLockLease, vmidLockWait)
+		if err != nil || !acquired {
+			slog.Warn("pve: a create asks for a VM id without the lock", "serviceId", s.ServiceID, "err", err)
+		} else {
+			defer release()
+		}
+	}
+	id, err := s.C.NextID(ctx)
+	if err != nil {
+		return 0, "", err
+	}
+	up, err := start(id)
+	if err != nil || s.FirewallLock == nil {
+		return id, up, err
+	}
+	for end := time.Now().Add(vmidSeenWait); time.Now().Before(end); {
+		if free, err := s.C.VMIDFree(ctx, id); err == nil && !free {
+			break
+		}
+		if st, err := s.C.TaskStatus(ctx, up); err == nil && st.Status == "stopped" {
+			break // the caller reads how it ended
+		}
+		if !sleepCtx(ctx, 200*time.Millisecond) {
+			break
+		}
+	}
+	return id, up, nil
+}
+
 // cloneRetry clones under a fresh vmid, retrying the races NextID and the template's clone lock allow.
 func (s *Service) cloneRetry(ctx context.Context, node string, vmid int, o CloneOpts) (int, error) {
 	for attempt := 0; ; attempt++ {
-		id, err := s.C.NextID(ctx)
-		if err != nil {
-			return 0, err
-		}
-		o.NewID = id
-		up, err := s.C.CloneVM(ctx, node, vmid, o)
+		id, up, err := s.takeVMID(ctx, func(id int) (UPID, error) {
+			o.NewID = id
+			return s.C.CloneVM(ctx, node, vmid, o)
+		})
 		if err == nil {
 			if err := s.C.WaitTask(ctx, up); err != nil {
 				s.dropLostClone(ctx, id, up, o.Name)
@@ -1353,13 +1417,29 @@ func (s *Service) dropLostClone(ctx context.Context, vmid int, up UPID, name str
 	}
 }
 
+// bootDiskSlots are the config keys a boot disk is under, in the order they are looked at.
+var bootDiskSlots = []string{"scsi0", "virtio0", "sata0", "ide0"}
+
+// BootDiskGiB is the size of the boot disk in a VM or template config, rounded up; 0 when the config names none.
+func BootDiskGiB(cfg VMConfig) int {
+	disks := ParseDisks(cfg)
+	for _, slot := range bootDiskSlots {
+		for _, d := range disks {
+			if d.Slot == slot {
+				return d.SizeGiB
+			}
+		}
+	}
+	return 0
+}
+
 // bootDiskSlot finds the VM's boot disk config key (scsi0/virtio0 by convention).
 func (s *Service) bootDiskSlot(ctx context.Context, node string, vmid int) string {
 	cfg, err := s.C.GetVMConfig(ctx, node, vmid)
 	if err != nil {
 		return ""
 	}
-	for _, slot := range []string{"scsi0", "virtio0", "sata0", "ide0"} {
+	for _, slot := range bootDiskSlots {
 		if cfg.Str(slot) != "" {
 			return slot
 		}

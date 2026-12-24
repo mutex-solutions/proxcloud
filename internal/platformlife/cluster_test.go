@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
@@ -33,6 +34,16 @@ func meta(name string, labels map[string]any) map[string]any {
 	return map[string]any{"metadata": map[string]any{"name": name, "labels": labels}}
 }
 
+// settledDeployment is the MachineDeployment of a node group as Cluster API reports it once its one machine is current
+// and Ready.
+func settledDeployment(name string, group any) map[string]any {
+	md := meta(name, map[string]any{"cluster.x-k8s.io/cluster-name": ClusterName, nodeGroupLabel: group})
+	md["metadata"].(map[string]any)["generation"] = 1
+	md["spec"] = map[string]any{"replicas": 1}
+	md["status"] = map[string]any{"observedGeneration": 1, "replicas": 1, "upToDateReplicas": 1, "readyReplicas": 1, "availableReplicas": 1}
+	return md
+}
+
 // platform is an installation whose seed is ready, with the seed's and the workload's API on fakes and everything a
 // controller would have made already there: ArgoCD up, the Cluster initialized, its Machines Running, the nodes Ready.
 // The clusterctl inventories are empty until the run starts the hook's sync.
@@ -50,6 +61,8 @@ type platform struct {
 	sbx     *fakeSeed
 	sites   []*SandboxSite
 	siteErr error
+	// etcd are the controllers around the tenants' etcd and API servers.
+	etcd *etcdWorld
 }
 
 func newPlatform(t *testing.T, kind string) *platform {
@@ -110,6 +123,7 @@ func newPlatform(t *testing.T, kind string) *platform {
 	// The proxmox provider as the clusterctl image of this BOM installs it, on both clusters.
 	p.seed.put(capmoxPath, capmoxDeployment(cur.Images.CAPMOX))
 	p.wl.put(capmoxPath, capmoxDeployment(cur.Images.CAPMOX))
+	tenants{p}.kamaji(1)
 	kc, err := kamajik8s.BuildKubeconfig("wl", p.wl.url, []byte(p.wl.caPEM()), wlAdmin)
 	if err != nil {
 		t.Fatal(err)
@@ -129,7 +143,7 @@ func newPlatform(t *testing.T, kind string) *platform {
 		labels := map[string]any{}
 		if i > 0 {
 			labels[GroupLabel] = strings.Split(name, "-")[2]
-			p.seed.put(capiNS+"machinedeployments/"+name, meta(name, map[string]any{"cluster.x-k8s.io/cluster-name": ClusterName, "proxcloud.io/node-group": labels[GroupLabel]}))
+			p.seed.put(capiNS+"machinedeployments/"+name, settledDeployment(name, labels[GroupLabel]))
 		}
 		n := meta(name, labels)
 		n["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
@@ -142,6 +156,7 @@ func newPlatform(t *testing.T, kind string) *platform {
 	}
 	pv("pvc-etcd", "kamaji-system", csiDriver)
 	pv("pvc-tenant", "pc-db-tenant", csiDriver)
+	newEtcdWorld(t, p)
 	p.wl.put(seedNS+"proxcloud-system/secrets/proxcloud-token", map[string]any{"data": map[string]any{"token": b64(providerToken), "ca.crt": b64(p.wl.caPEM())}})
 	return p
 }
@@ -643,13 +658,428 @@ func TestClusterWaitingNote(t *testing.T) {
 	end, s := p.once(), p.stage(stageCluster)
 	i := slices.IndexFunc(s.Items, func(it StageItem) bool { return it.ID == "pc-platform-kamaji-pve2-x" })
 	if end != "defer:waiting_cluster" || i < 0 || s.Items[i].Message != "VM 132: "+ready || !strings.Contains(s.Message, "pc-platform-kamaji-pve2-x (VM 132): "+ready) ||
-		!strings.Contains(s.Message, "Control plane: NotAvailable: etcd member pc-platform-cp-x is not healthy") || strings.Contains(s.Message, "Application") {
+		!strings.Contains(s.Message, "Control plane: NotAvailable: etcd member pc-platform-cp-x is not healthy") || strings.Contains(s.Message, "Application pc-platform is") {
 		t.Fatalf("end %s, items %+v, message %q", end, s.Items, s.Message)
 	}
 	app("OutOfSync")
 	p.once()
 	if msg := p.stage(stageCluster).Message; !strings.Contains(msg, "Application pc-platform is OutOfSync/Progressing") || strings.Index(msg, "Application") < strings.Index(msg, "Cluster API:") {
 		t.Fatalf("an Application that is not synced: %q", msg)
+	}
+}
+
+// A change of a group's machine size replaces machines that are all Running until then: the stage is done when ArgoCD
+// has synced the new size and every machine has it, and a replacement CAPMOX gave up fails the run (#1198: on a test site the run
+// succeeded three seconds before the templates were written, and the machine without room was never reported).
+func TestResizedGroupIsWaitedFor(t *testing.T) {
+	const dbaas = capiNS + "machinedeployments/pc-platform-dbaas-pve3"
+	start := func(t *testing.T) *platform {
+		p := newPlatform(t, RunApply)
+		p.only(stageCluster)
+		if end := p.once(); end != "complete" {
+			t.Fatalf("the platform as it was: %s: %+v", end, p.stage(stageCluster))
+		}
+		p.again(stageCluster)
+		p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.group("dbaas").Cores += 2 })
+		return p
+	}
+	waits := func(p *platform, want string) {
+		t.Helper()
+		if end, s := p.once(), p.stage(stageCluster); end != "defer:waiting_cluster" || !strings.Contains(s.Message, want) {
+			t.Fatalf("want a wait with %q: %s: %q", want, end, s.Message)
+		}
+	}
+	p := start(t)
+	p.seed.unsynced[ClusterName] = true
+	waits(p, "ArgoCD has not synced Application pc-platform with these settings yet")
+	delete(p.seed.unsynced, ClusterName)
+	md := settledDeployment("pc-platform-dbaas-pve3", "dbaas")
+	md["metadata"].(map[string]any)["generation"] = 2 // Cluster API has not seen the new template yet
+	p.seed.put(dbaas, md)
+	waits(p, "Not settled: dbaas (machines being built or replaced)")
+	md["status"].(map[string]any)["observedGeneration"], md["status"].(map[string]any)["upToDateReplicas"] = 2, 0 // the old machine alone is left
+	p.seed.put(dbaas, md)
+	waits(p, "Not settled: dbaas")
+	md["status"].(map[string]any)["upToDateReplicas"] = 1
+	p.seed.put(dbaas, md)
+	if end := p.once(); end != "complete" {
+		t.Fatalf("every machine has the new size: %s: %+v", end, p.stage(stageCluster))
+	}
+
+	p = start(t)
+	md["status"].(map[string]any)["upToDateReplicas"] = 0
+	p.seed.put(dbaas, md)
+	m := meta("pc-platform-dbaas-pve3-new", map[string]any{"cluster.x-k8s.io/cluster-name": ClusterName})
+	m["spec"], m["status"] = map[string]any{"infrastructureRef": map[string]any{"name": "new-infra"}}, map[string]any{"phase": "Provisioning"}
+	p.seed.put(capiNS+"machines/pc-platform-dbaas-pve3-new", m)
+	pm := meta("new-infra", nil)
+	pm["status"] = map[string]any{"conditions": []any{map[string]any{"type": vmProvisioned, "status": "False", "reason": "VMProvisionFailed", "message": "cannot reserve 4294967296B of memory on node pve3"}}}
+	p.seed.put("/apis/infrastructure.cluster.x-k8s.io/v1alpha2/namespaces/pc-platform/proxmoxmachines/new-infra", pm)
+	if end, s := p.once(), p.stage(stageCluster); end != "fail:"+CodeMachineFailed || !strings.Contains(s.Message, "cannot reserve") {
+		t.Fatalf("a replacement without room: %s: %+v", end, s)
+	}
+}
+
+// customerDatabase puts the Application of a customer's database on the platform cluster, as the portal writes it.
+func (p *platform) customerDatabase(id, shown, project string) {
+	app := meta(id, map[string]any{"app.kubernetes.io/managed-by": "proxcloud", dbaas.LabelProject: project})
+	app["metadata"].(map[string]any)["annotations"] = map[string]any{dbaas.AnnotationDisplayName: shown}
+	app["spec"] = map[string]any{"destination": map[string]any{"namespace": dbaas.NamespaceFor(project)}}
+	app["status"] = map[string]any{"health": map[string]any{"status": "Healthy"}}
+	p.wl.put(appsPath+id, app)
+	p.r.ProjectName = func(_ context.Context, id string) string { return map[string]string{"p1": "Shop"}[id] }
+}
+
+// A machine that cannot be drained because of a database: the message has the name its owner gave it and the project.
+func TestWaitNamesTheDatabaseThatHoldsADrain(t *testing.T) {
+	const old = "pc-platform-dbaas-pve3-old"
+	p := newPlatform(t, RunApply)
+	p.only(stageCluster)
+	p.customerDatabase("pc-d-1a2b3c4d", "orders", "p1")
+	p.customerDatabase("pc-d-5e6f7a8b", "other", "p2")
+	p.madeFrom(old, "pc-platform-dbaas-pve3", "small", "Deleting")
+	m := p.seed.obj(capiNS + "machines/" + old)
+	m["metadata"].(map[string]any)["deletionTimestamp"] = "2026-12-23T00:00:00Z"
+	drain := func(message string) {
+		m["status"].(map[string]any)["conditions"] = []any{map[string]any{"type": "Deleting", "status": "True", "reason": "DrainingNode", "message": message}}
+	}
+	drain("Drain not completed yet (started at 2026-12-23T00:00:00Z):\n* Pod pc-db-p1/pc-d-1a2b3c4d-1: cannot evict pod as it would violate the pod's disruption budget. " +
+		"The disruption budget pc-d-1a2b3c4d-primary needs 1 healthy pods and has 1 currently")
+	end, s := p.once(), p.stage(stageCluster)
+	if end != "defer:waiting_cluster" || !strings.Contains(s.Message, `the disruption budget of database "orders" (pc-d-1a2b3c4d) of project "Shop" (p1).`) || strings.Contains(s.Message, "other") ||
+		!strings.Contains(s.Message, "being removed: DrainingNode: Drain not completed yet") || !strings.Contains(item(s, old).Message, "Pod pc-db-p1/pc-d-1a2b3c4d-1: cannot evict") {
+		t.Fatalf("%s: %q\n%+v", end, s.Message, s.Items)
+	}
+	// A pod that only takes its time to stop is no budget that holds the drain.
+	drain("Drain not completed yet (started at 2026-12-23T00:00:00Z):\n* Pod pc-db-p1/pc-d-1a2b3c4d-1: deletionTimestamp set, but still not removed from the Node")
+	p.once()
+	if s := p.stage(stageCluster); strings.Contains(s.Message, "orders") {
+		t.Fatalf("a drain that goes on: %q", s.Message)
+	}
+	// Such a pod beside one that a budget does hold, each in a line of its own: its database is not named. What has not
+	// settled is said after however many pods.
+	const stops = "Drain not completed yet (started at 2026-12-23T00:00:00Z):\n* Pod pc-db-p2/pc-d-5e6f7a8b-2: deletionTimestamp set, but still not removed from the Node\n"
+	drain(stops + "* Pod kamaji-system/etcd-0: cannot evict pod as it would violate the pod's disruption budget. The disruption budget etcd needs 2 healthy pods and has 2 currently")
+	p.once()
+	if s := p.stage(stageCluster); !strings.Contains(s.Message, "etcd-0: cannot evict") || strings.Contains(s.Message, "database") {
+		t.Fatalf("no database holds the drain: %q", s.Message)
+	}
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.group("dbaas").Cores += 2 })
+	md := settledDeployment("pc-platform-dbaas-pve3", "dbaas")
+	md["status"].(map[string]any)["upToDateReplicas"] = 0
+	p.seed.put(capiNS+"machinedeployments/pc-platform-dbaas-pve3", md)
+	drain(stops + "* Pod pc-db-p1/pc-d-1a2b3c4d-1: cannot evict pod as it would violate the pod's disruption budget. The disruption budget pc-d-1a2b3c4d-primary needs 1 healthy pods and has 1 currently\n" +
+		"After above Pods have been removed from the Node, the following Pods will be evicted: " + strings.Repeat("monitoring/agent, ", 20))
+	p.once()
+	if s := p.stage(stageCluster); !strings.Contains(s.Message, `the disruption budget of database "orders" (pc-d-1a2b3c4d) of project "Shop" (p1).`) || strings.Contains(s.Message, `"other"`) ||
+		!strings.Contains(s.Message, "Not settled: dbaas") {
+		t.Fatalf("one database holds the drain: %q", s.Message)
+	}
+	// The same in a run that replaces every machine.
+	r, _ := rolling(t)
+	r.customerDatabase("pc-d-1a2b3c4d", "orders", "p3") // a project whose name cannot be read
+	r.once()
+	m = r.seed.obj(capiNS + "machines/pc-platform-cp-x")
+	m["metadata"].(map[string]any)["deletionTimestamp"] = "2026-12-23T00:00:00Z"
+	drain("* Pod pc-db-p3/pc-d-1a2b3c4d-1: cannot evict pod as it would violate the pod's disruption budget.")
+	if end, s := r.once(), r.stage(stageCluster); end != "defer:waiting_cluster" || !strings.Contains(s.Message, `the disruption budget of database "orders" (pc-d-1a2b3c4d) of project p3.`) ||
+		!strings.Contains(s.Message, "old machine being removed: DrainingNode: * Pod pc-db-p3/pc-d-1a2b3c4d-1") {
+		t.Fatalf("a roll: %s: %q", end, s.Message)
+	}
+}
+
+const infraNS = "/apis/infrastructure.cluster.x-k8s.io/v1alpha2/namespaces/pc-platform/proxmoxmachines/"
+
+// madeFrom writes a machine of the MachineDeployment (or the control plane) owner, made from template.
+func (p *platform) madeFrom(name, owner, template, phase string) {
+	labels := map[string]any{"cluster.x-k8s.io/cluster-name": ClusterName, "proxcloud.io/machine-deployment": owner}
+	if owner == "pc-platform-cp" {
+		labels = map[string]any{"cluster.x-k8s.io/cluster-name": ClusterName, "cluster.x-k8s.io/control-plane": ""}
+	} else {
+		labels[nodeGroupLabel] = strings.Split(owner, "-")[2]
+	}
+	m := meta(name, labels)
+	m["spec"], m["status"] = map[string]any{"infrastructureRef": map[string]any{"name": name + "-infra"}}, map[string]any{"phase": phase}
+	p.seed.put(capiNS+"machines/"+name, m)
+	pm := meta(name+"-infra", nil)
+	pm["metadata"].(map[string]any)["annotations"] = map[string]any{clonedFrom: template}
+	p.seed.put(infraNS+name+"-infra", pm)
+}
+
+// refuse has CAPMOX give the machine up: its node has no room.
+func (p *platform) refuse(name string) {
+	p.seed.obj(infraNS + name + "-infra")["status"] = map[string]any{"conditions": []any{map[string]any{"type": vmProvisioned, "status": "False",
+		"reason": "VMProvisionFailed", "message": "cannot reserve 4294967296B of memory on node pve3"}}}
+}
+
+func (p *platform) unmachine(name string) {
+	p.seed.drop(capiNS + "machines/" + name)
+	p.seed.drop(infraNS + name + "-infra")
+}
+
+// asks has a MachineDeployment, or the KubeadmControlPlane, name template for its one machine, with every count as it
+// should be: what Cluster API can still report of the machines before.
+func (p *platform) asks(owner, template string) {
+	ref := map[string]any{"spec": map[string]any{"infrastructureRef": map[string]any{"name": template}}}
+	o, path, key := settledDeployment(owner, ""), kcpPath, "machineTemplate"
+	if owner != "pc-platform-cp" {
+		o, path, key = settledDeployment(owner, strings.Split(owner, "-")[2]), capiNS+"machinedeployments/"+owner, "template"
+	}
+	o["spec"].(map[string]any)[key] = ref
+	p.seed.put(path, o)
+}
+
+// On a first install no node is Ready before stage 9 installs Cilium, and an apply that repairs Cilium finds none
+// either: stage 7 asks the groups and the control plane for up-to-date machines, not for ready ones, also a group that
+// autoscales.
+func TestClusterEndsBeforeTheNodesAreReady(t *testing.T) {
+	t.Run("fixed groups", func(t *testing.T) { endsBeforeReady(t, false) })
+	t.Run("an autoscaled group", func(t *testing.T) { endsBeforeReady(t, true) })
+}
+
+func endsBeforeReady(t *testing.T, autoscale bool) {
+	p := newPlatform(t, RunApply)
+	p.only(stageCluster)
+	if autoscale {
+		p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.group(groupKamaji).Autoscale = scale(1, 3) })
+	}
+	owners := []string{"pc-platform-cp", "pc-platform-system-pve1", "pc-platform-kamaji-pve2", "pc-platform-dbaas-pve3"}
+	for _, o := range owners {
+		p.asks(o, "a")
+	}
+	paths := []string{kcpPath, capiNS + "machinedeployments/pc-platform-dbaas-pve3"}
+	for _, path := range append(paths, capiNS+"machinedeployments/pc-platform-system-pve1", capiNS+"machinedeployments/pc-platform-kamaji-pve2") {
+		s := p.seed.obj(path)["status"].(map[string]any)
+		delete(s, "readyReplicas") // Cluster API leaves a zero count out
+		delete(s, "availableReplicas")
+	}
+	for _, path := range paths {
+		s := p.seed.obj(path)["status"].(map[string]any)
+		s["upToDateReplicas"] = 0
+		if end := p.once(); end != "defer:waiting_cluster" || !strings.Contains(p.stage(stageCluster).Message, "(machines being built or replaced)") {
+			t.Fatalf("%s has no machine up to date: %s: %+v", path, end, p.stage(stageCluster))
+		}
+		s["upToDateReplicas"] = 1
+	}
+	if end := p.once(); end != "complete" {
+		t.Fatalf("no node is Ready: %s: %+v", end, p.stage(stageCluster))
+	}
+}
+
+// Cluster API's counts can still be those of the machines before a change of the size. A machine made from another
+// template than its owner names now is not done, whatever they say, and each one replaced starts the deadline again.
+func TestClusterWaitsForMachinesOfTheNewTemplate(t *testing.T) {
+	p := newPlatform(t, RunApply)
+	p.only(stageCluster)
+	for _, o := range []string{"pc-platform-cp", "pc-platform-dbaas-pve3"} {
+		p.asks(o, "new")
+		p.madeFrom(o+"-x", o, "old", "Running")
+	}
+	waits := func(want string) *Stage {
+		t.Helper()
+		end, s := p.once(), p.stage(stageCluster)
+		if end != "defer:waiting_cluster" || !strings.Contains(s.Message, want) {
+			t.Fatalf("want a wait with %q: %s: %q", want, end, s.Message)
+		}
+		return &s
+	}
+	soon := func() (at time.Time) { // the stage is about to run out of time
+		at = time.Now().Add(time.Minute)
+		p.mutate(func(run *Run, _ *Installation, _ *Secrets) {
+			for i := range run.Stages {
+				if run.Stages[i].ID == stageCluster {
+					run.Stages[i].Deadline = &at
+				}
+			}
+		})
+		return at
+	}
+	waits("2 of 4 machines are of an earlier size")
+	at := soon()
+	if s := waits("2 of 4 machines are of an earlier size"); !s.Deadline.Equal(at) {
+		t.Fatalf("nothing was replaced, and the deadline moved to %v", s.Deadline)
+	}
+	p.madeFrom("pc-platform-dbaas-pve3-x", "pc-platform-dbaas-pve3", "new", "Running")
+	if s := waits("1 of 4 machines are of an earlier size"); time.Until(*s.Deadline) < clusterStall-time.Minute || s.Progress != "machines left to replace: 1" {
+		t.Fatalf("one machine was replaced: deadline %v, progress %q", s.Deadline, s.Progress)
+	}
+	p.madeFrom("pc-platform-cp-x", "pc-platform-cp", "new", "Running")
+	if end := p.once(); end != "complete" {
+		t.Fatalf("every machine is of the new template: %s: %+v", end, p.stage(stageCluster))
+	}
+}
+
+// ArgoCD can call settings Synced that it never synced, from a comparison it stored (compareAgain). Stage 7 asks for a
+// new one: it finds the difference and the run waits for the sync, or there is nothing to sync.
+func TestClusterDoesNotTakeUnsyncedSettingsForSynced(t *testing.T) {
+	look := compareLook
+	compareLook = time.Millisecond
+	t.Cleanup(func() { compareLook = look })
+	for _, health := range []string{"Healthy", "Progressing"} {
+		for _, found := range []string{"OutOfSync", "Synced"} {
+			t.Run(health+" "+found, func(t *testing.T) {
+				p := newPlatform(t, RunApply)
+				p.only(stageCluster)
+				if end := p.once(); end != "complete" {
+					t.Fatalf("the platform as it was: %s", end)
+				}
+				was := dig(p.seed.obj(appsPath+ClusterName), "spec", "source")
+				p.again(stageCluster)
+				p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.group("dbaas").Cores += 2 })
+				p.seed.unsynced[ClusterName] = true
+				if end := p.once(); end != "defer:waiting_cluster" {
+					t.Fatalf("not compared yet: %s", end)
+				}
+				status := func(app map[string]any, sync string, synced any) {
+					app["status"] = map[string]any{"health": map[string]any{"status": health}, "reconciledAt": time.Now().Format(time.RFC3339Nano),
+						"sync":           map[string]any{"status": sync, "comparedTo": map[string]any{"source": dig(app, "spec", "source")}},
+						"resources":      []any{map[string]any{"kind": "MachineDeployment", "name": "pc-platform-dbaas-pve3", "status": sync}},
+						"operationState": map[string]any{"phase": "Succeeded", "syncResult": map[string]any{"source": synced}}}
+				}
+				asked := 0
+				p.seed.onRefresh = func(_ string, app map[string]any) {
+					asked++
+					delete(app["metadata"].(map[string]any)["annotations"].(map[string]any), refreshAnnotation)
+					status(app, found, was)
+				}
+				status(p.seed.obj(appsPath+ClusterName), "Synced", was) // the stored result
+				if found == "Synced" {
+					md := p.seed.obj(capiNS + "machinedeployments/pc-platform-dbaas-pve3")["status"].(map[string]any)
+					md["upToDateReplicas"] = 0
+					for range 2 { // every look of a wait takes the one answer
+						if end := p.once(); end != "defer:waiting_cluster" || asked != 1 {
+							t.Fatalf("nothing to sync, and a machine on its way: %s, asked %d times", end, asked)
+						}
+					}
+					md["upToDateReplicas"] = 1
+					if end := p.once(); end != "complete" || asked != 1 {
+						t.Fatalf("nothing to sync: %s, asked %d times: %+v", end, asked, p.stage(stageCluster))
+					}
+					return
+				}
+				for range 2 {
+					if end := p.once(); end != "defer:waiting_cluster" || asked != 1 {
+						t.Fatalf("a difference: %s, asked %d times: %+v", end, asked, p.stage(stageCluster))
+					}
+				}
+				app := p.seed.obj(appsPath + ClusterName)
+				status(app, "Synced", dig(app, "spec", "source"))
+				if end := p.once(); end != "complete" {
+					t.Fatalf("after the sync: %s: %+v", end, p.stage(stageCluster))
+				}
+			})
+		}
+	}
+}
+
+// A replacement that Proxmox refuses ends the run, and setting a size that fits is the way out: the machine given up is
+// of an earlier size then, before the sync and after it, and the run waits until Cluster API has removed it.
+func TestRefusedReplacementAndTheWayBack(t *testing.T) {
+	const md, name = "pc-platform-dbaas-pve3", "pc-platform-dbaas-pve3-new"
+	p := newPlatform(t, RunApply)
+	p.only(stageCluster)
+	p.asks(md, "large")
+	p.madeFrom(md+"-x", md, "small", "Running")
+	p.madeFrom(name, md, "large", "Provisioning")
+	p.refuse(name)
+	if end, s := p.once(), p.stage(stageCluster); end != "fail:"+CodeMachineFailed || !strings.Contains(s.Message, "cannot reserve") {
+		t.Fatalf("the replacement: %s: %+v", end, s)
+	}
+	p.again(stageCluster)
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.group("dbaas").Cores++ })
+	p.seed.unsynced[ClusterName] = true
+	if end, s := p.once(), p.stage(stageCluster); end != "defer:waiting_cluster" || !strings.Contains(s.Message, "It counts once ArgoCD has synced these settings.") || item(s, name).State != "Failed" {
+		t.Fatalf("before the sync: %s: %+v", end, s)
+	}
+	delete(p.seed.unsynced, ClusterName)
+	p.asks(md, "small")
+	if end, s := p.once(), p.stage(stageCluster); end != "defer:waiting_cluster" || !strings.Contains(s.Message, "It is of an earlier size, and Cluster API removes it.") {
+		t.Fatalf("after the sync: %s: %+v", end, s)
+	}
+	p.unmachine(name)
+	if end := p.once(); end != "complete" {
+		t.Fatalf("removed: %s: %+v", end, p.stage(stageCluster))
+	}
+}
+
+// Another way out is another node: the refused machine goes with the MachineDeployment of the node that left, or alone,
+// and the run waits for it like for the machines that drain there.
+func TestRefusedMachineThatIsLeavingIsWaitedFor(t *testing.T) {
+	const md, name = "pc-platform-dbaas-pve3", "pc-platform-dbaas-pve3-new"
+	refused := func() *platform {
+		p := newPlatform(t, RunApply)
+		p.only(stageCluster)
+		p.asks(md, "large")
+		p.madeFrom(name, md, "large", "Provisioning")
+		p.refuse(name)
+		return p
+	}
+	moved := refused()
+	moved.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.group("dbaas").Nodes = []string{"pve1"} })
+	moved.asks("pc-platform-dbaas-pve1", "small")
+	moved.madeFrom("pc-platform-dbaas-pve1-x", "pc-platform-dbaas-pve1", "small", "Running")
+	// Until ArgoCD has these settings nothing takes the place of the old machine: its MachineDeployment stays.
+	moved.seed.unsynced[ClusterName] = true
+	if end, s := moved.once(), moved.stage(stageCluster); end != "defer:waiting_cluster" || moved.seed.obj(capiNS+"machinedeployments/"+md) == nil ||
+		!strings.Contains(s.Message, "It counts once ArgoCD has synced these settings.") {
+		t.Fatalf("before the sync: %s: %+v", end, s)
+	}
+	delete(moved.seed.unsynced, ClusterName)
+	deleted := refused()
+	deleted.seed.obj(capiNS + "machines/" + name)["metadata"].(map[string]any)["deletionTimestamp"] = "2026-12-23T00:00:00Z"
+	for what, p := range map[string]*platform{"its node left the group": moved, "it is in deletion": deleted} {
+		for range 2 { // the second look finds no MachineDeployment of the node that left
+			if end, s := p.once(), p.stage(stageCluster); end != "defer:waiting_cluster" || !strings.Contains(s.Message, "Cluster API is removing it.") || item(s, name).State != "Failed" {
+				t.Fatalf("%s: %s: %+v", what, end, s)
+			}
+		}
+		p.unmachine(name)
+		if p == moved {
+			p.unmachine(md + "-x")
+		}
+		if end := p.once(); end != "complete" {
+			t.Fatalf("%s, removed: %s: %+v", what, end, p.stage(stageCluster))
+		}
+	}
+}
+
+// A comparison that failed is none: ArgoCD then lists every live object as one to prune, under the source of this run,
+// and the machines are still those of the settings before.
+func TestClusterDoesNotTakeAFailedRenderForSynced(t *testing.T) {
+	look := compareLook
+	compareLook = time.Millisecond
+	t.Cleanup(func() { compareLook = look })
+	p := newPlatform(t, RunApply)
+	p.only(stageCluster)
+	if end := p.once(); end != "complete" {
+		t.Fatalf("the platform as it was: %s", end)
+	}
+	was := dig(p.seed.obj(appsPath+ClusterName), "spec", "source")
+	p.again(stageCluster)
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.group("dbaas").Cores += 2 })
+	p.seed.unsynced[ClusterName] = true
+	p.once()
+	failed := func(app map[string]any) {
+		app["status"] = map[string]any{"health": map[string]any{"status": "Healthy"}, "reconciledAt": time.Now().Format(time.RFC3339Nano),
+			"sync":           map[string]any{"status": "Unknown", "comparedTo": map[string]any{"source": dig(app, "spec", "source")}},
+			"conditions":     []any{map[string]any{"type": "ComparisonError", "message": "failed to generate manifest"}},
+			"resources":      []any{map[string]any{"kind": "MachineDeployment", "name": "pc-platform-dbaas-pve3", "status": "OutOfSync", "requiresPruning": true}},
+			"operationState": map[string]any{"phase": "Succeeded", "syncResult": map[string]any{"source": was}}}
+	}
+	p.seed.onRefresh = func(_ string, app map[string]any) {
+		delete(app["metadata"].(map[string]any)["annotations"].(map[string]any), refreshAnnotation)
+		failed(app)
+	}
+	failed(p.seed.obj(appsPath + ClusterName))
+	for range 2 {
+		if end, s := p.once(), p.stage(stageCluster); end != "defer:waiting_cluster" || !strings.Contains(s.Message, "failed to generate manifest") || len(p.receipt(stageCluster).Compared) != 0 {
+			t.Fatalf("a failed comparison: %s: %+v", end, s)
+		}
+	}
+	// The stored answer reads Synced, and the new comparison it is asked for fails.
+	p.seed.obj(appsPath + ClusterName)["status"].(map[string]any)["sync"].(map[string]any)["status"] = "Synced"
+	if end := p.once(); end != "defer:waiting_cluster" || len(p.receipt(stageCluster).Compared) != 0 {
+		t.Fatalf("a failed new comparison: %s: %+v", end, p.stage(stageCluster))
 	}
 }
 
@@ -816,7 +1246,8 @@ func TestGateNeedsTheSyncSucceeded(t *testing.T) {
 		t.Fatalf("a running sync passed the gate: %s %+v", end, p.stage(stageSeedPlatform))
 	}
 	p.seed.mu.Lock()
-	app["status"].(map[string]any)["operationState"] = map[string]any{"phase": "Succeeded"}
+	app = p.seed.objs[appsPath+"capi"]
+	app["status"].(map[string]any)["operationState"] = map[string]any{"phase": "Succeeded", "syncResult": map[string]any{"source": dig(app, "spec", "source")}}
 	p.seed.mu.Unlock()
 	if end := p.once(); end != "complete" {
 		t.Fatalf("end %s: %+v", end, p.stage(stageSeedPlatform))
@@ -910,11 +1341,13 @@ func TestAdoptProvider(t *testing.T) {
 	if row, err := AdoptProvider(nil, body); row != nil || err != nil {
 		t.Fatalf("no rows: %v %v", row, err)
 	}
-	// The replicas offered follow the dbaas group: a row adopted after the group dropped below three PVE nodes offers 1.
-	_, dbBody := ProviderBodies(cur.BOM, RenderInput{ID: inID, Name: "lab", Region: "r1", Cluster: RenderCluster{NodeGroups: []RenderNodeGroup{{Name: "dbaas", Nodes: []string{"pve1", "pve2"}}}}}, "KUBECONFIG")
+	// The placement follows the dbaas group, and the offer of 0.16 on a small site goes. What the operator has beside them stays.
+	_, dbBody := ProviderBodies(cur.BOM, RenderInput{ID: inID, Name: "lab", Region: "r1", Cluster: RenderCluster{NodeGroups: []RenderNodeGroup{{Name: "dbaas", Nodes: []string{"pve1", "pve2"}, Count: 2}}}}, "KUBECONFIG")
 	wide := map[string]any{"_id": "svc-9", "name": "lab Databases", "config": map[string]any{"provider": "dbaas", ProviderMarker: inID,
-		"database": map[string]any{"engines": map[string]any{"postgresql": map[string]any{"replicas": []any{1, 3}, "versions": "the operator's"}}}}}
-	if row, err := AdoptProvider([]map[string]any{wide}, dbBody); err != nil || !reflect.DeepEqual(dig(row, "config", "database", "engines", "postgresql", "replicas"), []any{1}) ||
+		"database": map[string]any{"engines": map[string]any{"postgresql": map[string]any{"replicas": []any{1}, "versions": "the operator's"}},
+			"scheduling": map[string]any{"zoneKey": "topology.kubernetes.io/zone", "nodeSelector": "the operator's"}}}}
+	if row, err := AdoptProvider([]map[string]any{wide}, dbBody); err != nil || !reflect.DeepEqual(dig(row, "config", "database", "engines", "postgresql", "replicas"), []any{1, 3}) ||
+		!reflect.DeepEqual(dig(row, "config", "database", "scheduling"), map[string]any{"zoneKey": "kubernetes.io/hostname", "antiAffinity": "preferred", "machines": 2, "nodeSelector": "the operator's"}) ||
 		dig(row, "config", "database", "engines", "postgresql", "versions") != "the operator's" {
 		t.Fatalf("replicas on an adopted row: %v %v", row, err)
 	}
@@ -975,6 +1408,7 @@ func removal(t *testing.T) *platform {
 func TestRemoveResumesAfterTheSeedIsGone(t *testing.T) {
 	p := removal(t)
 	p.only(StageRemoveCluster)
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Status.Etcd = &EtcdStatus{Members: 3, Existing: true} }) // a new store must not join this one
 	p.seed.mu.Lock()
 	for k := range p.seed.objs {
 		if strings.HasPrefix(k, capiNS+"machines/") {
@@ -985,7 +1419,7 @@ func TestRemoveResumesAfterTheSeedIsGone(t *testing.T) {
 	if end := p.until(8); end != "complete" {
 		t.Fatalf("end %s: %+v", end, p.stage(StageRemoveCluster))
 	}
-	if _, in, _ := p.state.snapshot(); len(in.Status.Clusters)+len(in.Status.Volumes) != 0 {
+	if _, in, _ := p.state.snapshot(); len(in.Status.Clusters)+len(in.Status.Volumes) != 0 || in.Status.Etcd != nil {
 		t.Fatalf("status after the cluster part: %+v", in.Status)
 	}
 	delete(p.pve.vms, 120)
@@ -1008,6 +1442,15 @@ func TestRemoveRefusedWithTenants(t *testing.T) {
 	}
 	if p.disabled != 0 || p.k8sWrites() != 0 || len(p.pve.writes) != 0 || p.seed.obj(capiNS+"clusters/pc-platform") == nil {
 		t.Fatalf("something changed: disabled %d, kubernetes %v %v, proxmox %v", p.disabled, p.seed.writes, p.wl.writes, p.pve.writes)
+	}
+	// One that is being deleted while a stopped upgrade holds it paused is let go: Kamaji would never finish it, nor the Remove.
+	p = removal(t)
+	path := planePath("pc-1234", "pc-1234-prod-kamaji-cp")
+	p.wl.put(path, map[string]any{"metadata": map[string]any{"name": "pc-1234-prod-kamaji-cp", "namespace": "pc-1234", "deletionTimestamp": "2026-12-23T10:00:00Z",
+		"annotations": map[string]any{kamajiPaused: "true", etcdPausedMark: markWaits}}})
+	p.wl.put(appsPath+"pc-1234-prod", meta("pc-1234-prod", map[string]any{"app.kubernetes.io/managed-by": "proxcloud"}))
+	if end := p.once(); end != "fail:"+CodeTenantsExist || annotated(p.wl.obj(path), kamajiPaused) || annotated(p.wl.obj(path), etcdPausedMark) {
+		t.Fatalf("a paused cluster in deletion: %s, %v", end, p.wl.obj(path))
 	}
 	// A workload that does not answer cannot say there are none: retried, and passed only with the confirmation.
 	p = removal(t)

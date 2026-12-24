@@ -1218,8 +1218,8 @@ class ReleaseContractTests(unittest.TestCase):
     def test_chart_images_and_installer_pin_exact_same_stable_release(self):
         chart = read_yaml("deploy/charts/proxcloud/Chart.yaml")
         versions = read_yaml("installer/playbooks/group_vars/all/versions.yml")["pc_versions"]
-        self.assertEqual(chart["version"], "0.15.3")
-        self.assertEqual(chart["appVersion"], "v0.15.3")
+        self.assertEqual(chart["version"], "0.17.0")
+        self.assertEqual(chart["appVersion"], "v0.17.0")
         self.assertEqual(versions["proxcloud"], chart["appVersion"])
         pinned = policy.release_policy(versions["proxcloud"])
         self.assertEqual(pinned["version"], chart["version"])
@@ -1237,10 +1237,10 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertIs(defaults["jobs"]["debug_triggers"], False)
 
     def test_managed_chart_versions_stay_independent(self):
-        self.assertEqual(read_yaml("deploy/charts/database-cluster/Chart.yaml")["version"], "0.5.3")
-        self.assertEqual(read_yaml("deploy/charts/proxmox-kamaji-cluster/Chart.yaml")["version"], "0.1.21")
-        self.assertEqual(read_yaml("deploy/charts/proxcloud-sandbox/Chart.yaml")["version"], "0.2.6")
-        self.assertEqual(read_yaml("deploy/charts/proxcloud-services-gateway/Chart.yaml")["version"], "0.3.1")
+        self.assertEqual(read_yaml("deploy/charts/database-cluster/Chart.yaml")["version"], "0.6.3")
+        self.assertEqual(read_yaml("deploy/charts/proxmox-kamaji-cluster/Chart.yaml")["version"], "0.3.0")
+        self.assertEqual(read_yaml("deploy/charts/proxcloud-sandbox/Chart.yaml")["version"], "0.2.7")
+        self.assertEqual(read_yaml("deploy/charts/proxcloud-services-gateway/Chart.yaml")["version"], "0.3.3")
 
     def test_charts_readme_names_the_source_versions(self):
         # deploy/charts/README.md's "current source versions" sentence is the operator's reading of Chart.yaml.
@@ -1316,6 +1316,45 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertLess(names.index(gate), login)
         self.assertLess(login, push)
         self.assertEqual(steps[push]["run"], 'docker push "$LOCAL_IMAGE"')
+
+    def test_only_the_api_image_is_stamped_and_checked_before_the_push(self):
+        steps = read_yaml(".github/workflows/docker.yml")["jobs"]["build"]["steps"]
+        names = [step.get("name") for step in steps]
+        # The consoles' bundles are public files: a version in them would reach people who are not signed in.
+        self.assertEqual(steps[names.index("Build")]["with"]["build-args"],
+                         "${{ matrix.image == 'proxcloud-api' && format('REVISION={0}', github.ref_type == 'tag' && "
+                         "github.ref_name || github.sha) || matrix.build-args }}")
+        self.assertNotIn("REVISION", (ROOT / "web/Dockerfile").read_text(encoding="utf-8"))
+        check = names.index("The API knows the version it was built as")
+        self.assertEqual(steps[check]["if"], "matrix.image == 'proxcloud-api'")
+        self.assertLess(names.index("Record the built image"), check)  # it sets LOCAL_IMAGE
+        self.assertLess(check, names.index("Push the scanned image"))
+        # The check itself, with a docker that answers `got`.
+        for ref_type, ref, got, ok in (("tag", "v0.17.0", "0.17.0", True), ("tag", "v0.17.0-rc.1", "0.17.0-rc.1", True),
+                                       ("tag", "v0.17.0", "0.17.0-dev", False), ("tag", "v0.17.0", "", False),
+                                       ("branch", "main", "0.17.0-dev+abcdef0", True),
+                                       ("branch", "main", "0.17.0-dev", False), ("branch", "main", "0.17.0", False)):
+            with self.subTest(ref=ref, got=got):
+                run = subprocess.run(["bash", "-c", "docker() { echo '%s'; }\n%s" % (got, steps[check]["run"])],
+                                     capture_output=True, text=True,
+                                     env={"PATH": os.environ["PATH"], "LOCAL_IMAGE": "x", "GITHUB_REF_TYPE": ref_type,
+                                          "GITHUB_REF_NAME": ref, "GITHUB_SHA": "abcdef0123456789"})
+                self.assertEqual(run.returncode == 0, ok, run.stdout + run.stderr)
+
+    def test_only_a_release_of_the_api_carries_the_update_check_key(self):
+        # What the two steps do: test_update_check_key.py.
+        steps = read_yaml(".github/workflows/docker.yml")["jobs"]["build"]["steps"]
+        names = [step.get("name") for step in steps]
+        derive, build = names.index("Derive the update check key of this release"), names.index("Build")
+        check = names.index("Check the update check key of the built image")
+        self.assertEqual((steps[derive]["id"], steps[derive]["if"]),
+                         ("update-check-key", "matrix.image == 'proxcloud-api' && github.ref_type == 'tag'"))
+        self.assertEqual(steps[build]["with"]["secret-files"], "${{ steps.update-check-key.outputs.secret }}")
+        self.assertNotIn("secrets", steps[build]["with"])
+        self.assertEqual(steps[check]["if"], "matrix.image == 'proxcloud-api'")
+        self.assertLess(derive, build)
+        self.assertLess(names.index("Record the built image"), check)  # it sets LOCAL_IMAGE
+        self.assertLess(check, names.index("Push the scanned image"))
 
     def test_images_and_release_wait_for_the_bom_gate(self):
         jobs = read_yaml(".github/workflows/docker.yml")["jobs"]

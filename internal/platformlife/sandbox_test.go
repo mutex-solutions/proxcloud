@@ -107,20 +107,20 @@ func separateSandbox() *SandboxSpec {
 	return sb
 }
 
-// This build's BOM offers sandboxes: it names the sandbox chart, published and marked with the feature, after every
+// This build's BOM offers sandboxes: it names the sandbox chart, marked with the feature, after every
 // other component of the platform cluster, and cluster charts that give a node group a pool and a range of its own.
 // From 0.13.0 the chart was 0.2.2, the one with the function objects, the proxy's drain and the hold of a request
-// while a function's only instance restarts; this build's is 0.2.6, which adds the read of the prepull pods with
+// while a function's only instance restarts; this build's is 0.2.7, which adds the read of the prepull pods with
 // placement shared (0.2.3), the runtime that kills a timed-out exec (0.2.4), a proxy and a runtime built with Go
-// 1.27.5 (0.2.5) and a warming deny-all Cilium accepts (0.2.6). A platform moves to it from 0.1.0
+// 1.27.5 (0.2.5), a warming deny-all Cilium accepts (0.2.6) and a proxy that asks again while the portal restarts (0.2.7). A platform moves to it from 0.1.0
 // (TestSandboxChartMovePlansByPlacement), from 0.2.1, the pin of 0.13.0-rc.1
 // (TestSandboxChartMoveFromTheCandidateChangesOnlyTheProxyImage), from 0.2.2, 0.2.3 and 0.2.4
-// (TestSandboxChartMoveFrom022To024ChangesOnlyTheImages), and from 0.2.5
-// (TestSandboxChartMoveFrom025ChangesOnlyTheWarmingPolicy).
+// (TestSandboxChartMoveFrom022To024ChangesOnlyTheImages), and from 0.2.5 and 0.2.6
+// (TestSandboxChartMoveFrom025And026ReplacesOnlyTheProxy).
 // An installation on it is taken the block in both placements, and so is one on a kept BOM that offers them too
 // (0.12.0-rc.1, the first, 0.12.0-rc.2, 0.12.0-rc.3, 0.12.0, 0.13.0-rc.1, 0.13.0-rc.2, 0.13.0, 0.14.0-rc.1, 0.14.0,
 // 0.14.1-rc.1, 0.14.1, 0.14.2, 0.14.3, 0.15.0-rc.1, 0.15.0-rc.2, 0.15.0, 0.15.1, 0.15.2-rc.1, 0.15.2,
-// 0.15.3-rc.1, 0.15.3 and 0.16.0-rc.1). No BOM of a release before 0.12.0 names the chart, so a platform one of them installed is
+// 0.15.3-rc.1, 0.15.3, 0.16.0-rc.1, 0.16.0, 0.16.1, 0.17.0-rc.1 and 0.17.0). No BOM of a release before 0.12.0 names the chart, so a platform one of them installed is
 // refused the block at the save and in the Check's spec row until an upgrade has moved it to this one, and the sentence
 // names that upgrade. A build whose BOM takes the offer away fails here: its release notes must then say so.
 //
@@ -130,12 +130,13 @@ func separateSandbox() *SandboxSpec {
 // machines and then waited for a cluster that could not come up (drill E4-A). One that 0.12.0-rc.3, 0.12.0,
 // 0.13.0-rc.1, 0.13.0-rc.2, 0.13.0, 0.14.0-rc.1, 0.14.0, 0.14.1-rc.1, 0.14.1, 0.14.2 or 0.14.3 installed (chart 0.1.20)
 // is taken it, and so is one that 0.15.0-rc.1, 0.15.0-rc.2, 0.15.0, 0.15.1, 0.15.2-rc.1, 0.15.2, 0.15.3-rc.1,
-// 0.15.3 or 0.16.0-rc.1 installed (chart 0.1.21).
+// 0.15.3, 0.16.0-rc.1, 0.16.0 or 0.16.1 installed (chart 0.1.21), and one that 0.17.0-rc.1 or 0.17.0 installed
+// (chart 0.2.1).
 func TestSandboxIsOffered(t *testing.T) {
 	cur := separateChart(t)
 	c := cur.Feature(FeatureSandbox)
-	if c.Name != "sandbox" || c.Chart.Name != "proxcloud-sandbox" || c.Chart.Version != "0.2.6" || !strings.HasPrefix(c.Chart.Digest, "sha256:") || c.Namespace != sandboxNamespace ||
-		!slices.Equal(c.UpgradeFrom, []string{"0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5"}) {
+	if c.Name != "sandbox" || c.Chart.Name != "proxcloud-sandbox" || c.Chart.Version != "0.2.7" || c.Namespace != sandboxNamespace ||
+		!slices.Equal(c.UpgradeFrom, []string{"0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6"}) {
 		t.Fatalf("the sandbox component: %+v", c)
 	}
 	for _, o := range cur.Components {
@@ -202,7 +203,7 @@ func TestSandboxIsOffered(t *testing.T) {
 	// 0.12.0-rc.1 and 0.12.0-rc.2 are kept and pin chart 0.1.19: both were refused separate above, and no other kept
 	// BOM was (0.12.0-rc.3, 0.12.0, 0.13.0-rc.1, 0.13.0-rc.2, 0.13.0, 0.14.0-rc.1, 0.14.0, 0.14.1-rc.1, 0.14.1,
 	// 0.14.2 and 0.14.3 pin 0.1.20, and 0.15.0-rc.1, 0.15.0-rc.2, 0.15.0, 0.15.1, 0.15.2-rc.1, 0.15.2,
-	// 0.15.3-rc.1, 0.15.3 and 0.16.0-rc.1 pin 0.1.21).
+	// 0.15.3-rc.1, 0.15.3, 0.16.0-rc.1, 0.16.0 and 0.16.1 pin 0.1.21, and 0.17.0-rc.1 and 0.17.0 pin 0.2.1).
 	if refusedSeparate != 2 {
 		t.Errorf("placement separate was refused on %d kept BOMs, want the two candidates that pin tenant chart 0.1.19", refusedSeparate)
 	}
@@ -283,7 +284,7 @@ func TestValidateSandbox(t *testing.T) {
 		}},
 		{"proxy outside MetalLB", "is outside the cluster's metallbRange", func(in *Installation) { in.Spec.Sandbox.ProxyAddress = "10.200.200.150" }},
 		{"proxy is ArgoCD's", "is spec.access.argocd.address", func(in *Installation) {
-			in.Spec.Access.ArgoCD = &ArgoCDAccess{Address: "10.200.200.210", Sources: []string{"192.168.33.0/24"}}
+			in.Spec.Access.ArgoCD = &ArgoCDAccess{Address: "10.200.200.210", Sources: []string{"192.168.50.0/24"}}
 		}},
 		{"no domain", "is not a DNS name", func(in *Installation) { in.Spec.Sandbox.Domain = "" }},
 		{"a domain with a wildcard", "is not a DNS name", func(in *Installation) { in.Spec.Sandbox.Domain = "*.sbx.example.org" }},
@@ -462,7 +463,7 @@ func TestSandboxGroupThroughOneHelper(t *testing.T) {
 	if u := units[5]; u.Machines != 2 {
 		t.Errorf("sandbox@pve3: %+v", u)
 	}
-	if mds := machineDeployments(in.Spec.platformCluster()); !slices.Contains(mds, "pc-platform-sandbox-pve3") || len(mds) != 5 {
+	if mds := machineDeployments(ClusterName, in.Spec.platformCluster().NodeGroups); !slices.Contains(mds, "pc-platform-sandbox-pve3") || len(mds) != 5 {
 		t.Errorf("machine deployments %v", mds)
 	}
 	need, spare := in.PlannedMemoryMiB()

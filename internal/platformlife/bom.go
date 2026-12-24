@@ -18,12 +18,13 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/mutex-solutions/proxcloud/deploy"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 )
 
 // BOM is the platform bill of materials. The YAML keys and the JSON keys of GET /admin/platform/bom are the same.
 type BOM struct {
 	SchemaVersion int          `yaml:"schemaVersion" json:"schemaVersion"`
-	Release       string       `yaml:"release" json:"release"` // "-dev" on main, the release version at its tag
+	Release       string       `yaml:"release" json:"release"` // ends in "-dev" between releases, the release version at its tag
 	Kubernetes    Kubernetes   `yaml:"kubernetes" json:"kubernetes"`
 	Seed          Seed         `yaml:"seed" json:"seed"`
 	Images        Images       `yaml:"images" json:"images"`
@@ -242,7 +243,8 @@ func ownPackage(ref string) bool {
 //   - every chart and image has a digest;
 //   - only a "-dev" release may hold a 0.0.0+ version or a "pending" digest, and "pending" only for our own packages
 //     (ghcr.io/mutex-solutions/, without the chart mirror) or a chart at a 0.0.0+ version, which has no stable digest;
-//   - component names are unique per cluster and waves ascend in the order components are listed.
+//   - component names are unique per cluster and waves ascend in the order components are listed;
+//   - kamaji and kamaji-crds come together at one version, the CRDs in an earlier wave than the controller.
 func (b *BOM) Validate() error {
 	dev := strings.HasSuffix(b.Release, "-dev")
 	var errs []error
@@ -349,6 +351,11 @@ func (b *BOM) Validate() error {
 			}
 		}
 	}
+	// The autoscaler deletes machines all the time: only from this build on does the provider look whether the VM number of
+	// a machine it deletes is another VM's by now. A -dev BOM may name the build before it, until the next is published.
+	if v := ClusterChartVersion(b); !dev && kamaji.ChartHasAutoscale(v) && capmoxBuild(b) < capmoxChecksIdentity {
+		bad("images.capmox: %q with cluster chart %s: node autoscaling needs build -pc.%d or newer, which deletes no VM that is not the machine's", b.Images.CAPMOX, v, capmoxChecksIdentity)
+	}
 	providers("capi.seed", b.CAPI.Seed)
 	providers("capi.workload", b.CAPI.Workload)
 	chart("tenantCharts.kubernetes", b.TenantCharts.Kubernetes)
@@ -356,7 +363,7 @@ func (b *BOM) Validate() error {
 
 	seen := map[string]bool{}
 	lastWave := map[string]int{}
-	var tenantStore, internalStore, gateway *Component
+	var tenantStore, internalStore, gateway, kamajiCRDs, kamajiController *Component
 	for i, c := range b.Components {
 		field := fmt.Sprintf("components[%d] %s/%s", i, c.Cluster, c.Name)
 		if c.Cluster != ClusterSeed && c.Cluster != ClusterWorkload {
@@ -384,11 +391,16 @@ func (b *BOM) Validate() error {
 		}
 		// Check names as well as feature keys: omitting the key must not make a store unconditional.
 		workloadApp := c.Cluster == ClusterWorkload && c.Install == InstallApplication
+		if c.Cluster == ClusterWorkload && c.Name == "kamaji-crds" {
+			kamajiCRDs = &b.Components[i]
+		} else if c.Cluster == ClusterWorkload && c.Name == "kamaji" {
+			kamajiController = &b.Components[i]
+		}
 		switch {
 		case c.Name == servicesGateway || c.Chart.Name == servicesGatewayChart:
 			gateway = &b.Components[i]
 			if c.Name != servicesGateway || c.Chart.Name != servicesGatewayChart || c.Chart.Repo != ownRepo+"charts" ||
-				movingZero.MatchString(c.Chart.Version) || !sha256Digest.MatchString(c.Chart.Digest) {
+				movingZero.MatchString(c.Chart.Version) {
 				bad("%s: requires the pinned %s chart from our chart repository", field, servicesGatewayChart)
 			}
 			if !workloadApp || c.Group != GroupSystem || c.Stateful || c.Feature != "" || len(c.Values) != 0 {
@@ -428,6 +440,17 @@ func (b *BOM) Validate() error {
 		for _, v := range c.UpgradeFrom {
 			version(field+".upgradeFrom", v)
 		}
+	}
+	// The kamaji Application skips the CRDs its chart ships (componentPart), so only kamaji-crds brings them, and a wave
+	// starts when the one before it is Synced: the new CRDs are in before the new controller starts.
+	switch {
+	case (kamajiCRDs == nil) != (kamajiController == nil):
+		bad("workload components kamaji and kamaji-crds come together: the controller's CRDs are the other component")
+	case kamajiCRDs == nil:
+	case kamajiCRDs.Chart.Version != kamajiController.Chart.Version:
+		bad("workload/kamaji is version %s and workload/kamaji-crds %s: the controller and its CRDs move together", kamajiController.Chart.Version, kamajiCRDs.Chart.Version)
+	case kamajiCRDs.Wave >= kamajiController.Wave:
+		bad("workload/kamaji: wave %d must follow workload/kamaji-crds in a later wave (it is in %d)", kamajiController.Wave, kamajiCRDs.Wave)
 	}
 	if gateway != nil {
 		if tenantStore == nil || internalStore == nil {

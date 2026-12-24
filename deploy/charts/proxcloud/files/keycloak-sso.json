@@ -108,6 +108,18 @@
       "attributes": {
         "pkce.code.challenge.method": "S256"
       },
+      "protocolMappers": [
+        {
+          "name": "proxcloud-mcp audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "proxcloud-mcp",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ],
       "defaultClientScopes": [
         "profile",
         "email",
@@ -165,6 +177,15 @@
       "name": "Update Email",
       "priority": 70,
       "providerId": "UPDATE_EMAIL"
+    },
+    {
+      "alias": "idp_link",
+      "config": {},
+      "defaultAction": false,
+      "enabled": false,
+      "name": "Linking Identity Provider",
+      "priority": 120,
+      "providerId": "idp_link"
     }
   ],
   "authenticationFlows": [
@@ -278,6 +299,66 @@
     },
     {
       "alias": "proxcloud post login - otp",
+      "authenticationExecutions": [
+        {
+          "authenticator": "conditional-user-configured",
+          "authenticatorFlow": false,
+          "priority": 10,
+          "requirement": "REQUIRED",
+          "userSetupAllowed": false
+        },
+        {
+          "authenticator": "auth-otp-form",
+          "authenticatorFlow": false,
+          "priority": 20,
+          "requirement": "REQUIRED",
+          "userSetupAllowed": false
+        }
+      ],
+      "builtIn": false,
+      "description": "OTP when the account has one",
+      "providerId": "basic-flow",
+      "topLevel": false
+    },
+    {
+      "alias": "proxcloud reset password",
+      "authenticationExecutions": [
+        {
+          "authenticator": "reset-credentials-choose-user",
+          "authenticatorFlow": false,
+          "priority": 10,
+          "requirement": "REQUIRED",
+          "userSetupAllowed": false
+        },
+        {
+          "authenticator": "reset-credential-email",
+          "authenticatorFlow": false,
+          "priority": 20,
+          "requirement": "REQUIRED",
+          "userSetupAllowed": false
+        },
+        {
+          "authenticatorFlow": true,
+          "flowAlias": "proxcloud reset password - otp",
+          "priority": 30,
+          "requirement": "CONDITIONAL",
+          "userSetupAllowed": false
+        },
+        {
+          "authenticator": "reset-password",
+          "authenticatorFlow": false,
+          "priority": 40,
+          "requirement": "REQUIRED",
+          "userSetupAllowed": false
+        }
+      ],
+      "builtIn": false,
+      "description": "ProxCloud: password reset by mail, with the account's OTP when it has one. Never sets up a new OTP.",
+      "providerId": "basic-flow",
+      "topLevel": true
+    },
+    {
+      "alias": "proxcloud reset password - otp",
       "authenticationExecutions": [
         {
           "authenticator": "conditional-user-configured",

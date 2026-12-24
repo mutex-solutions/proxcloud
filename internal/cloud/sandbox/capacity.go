@@ -8,13 +8,15 @@ package sandbox
 //   - CPU and memory: a create is refused with 409 when no eligible sandbox node has the
 //     requested requests free. The check is advisory (concurrent creates may all pass; the
 //     scheduler stays the authority) and falls back to the old Pending path when the cluster
-//     cannot be read.
+//     cannot be read. Where the sandbox machines autoscale, a create that a machine more would
+//     take is let through (growable): only a pod that waits makes the autoscaler add one.
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -241,12 +243,16 @@ func (s *Service) checkGPUCapacity(ctx context.Context, g *GPURequest) error {
 // may all pass and their pods then wait Pending; the scheduler stays the authority. A cluster
 // read error lets the create go on: the pod then waits as Pending. The spec is validated on a
 // copy, so its template defaults (size, GPU count) are what is judged.
-func (s *Service) CheckCapacity(ctx context.Context, spec *Spec) error {
-	frozen := CloneCreateSpec(*spec)
+//
+// maxMachines is how many sandbox machines the autoscaler may keep (externalservice.PVESandbox.MaxMachines), 0 when
+// they do not autoscale. A create it lets through only for that (growable) has spec.AwaitsMachine set.
+func (s *Service) CheckCapacity(ctx context.Context, caller *Spec, maxMachines int) error {
+	caller.AwaitsMachine = false
+	frozen := CloneCreateSpec(*caller)
 	if err := frozen.Validate(s.cfg); err != nil {
 		return err
 	}
-	spec = &frozen
+	spec := &frozen
 	// The requested model, configured or not: a paused sandbox may use a model since dropped
 	// from the offer.
 	nodes, pods, err := s.nodesAndPods(ctx)
@@ -258,7 +264,73 @@ func (s *Service) CheckCapacity(ctx context.Context, spec *Spec) error {
 			return err
 		}
 	}
-	return cpuFitErr(spec, nodes, pods, s.cfg.Shared)
+	err = cpuFitErr(spec, nodes, pods, s.cfg.Shared)
+	if errors.Is(err, ErrNoCapacity) && growable(spec, nodes, pods, s.cfg.Shared, maxMachines) {
+		caller.AwaitsMachine = true
+		return nil
+	}
+	return err
+}
+
+// daemonsReserveMilli is the CPU the pods of a node's own DaemonSets take off a sandbox machine where they cannot be
+// read: about one core (docs/managed-services.md, "How many sandboxes a machine holds").
+const daemonsReserveMilli = 1000
+
+// growable reports whether a create that fits no machine now would fit one the autoscaler adds: the sandbox machines
+// are fewer than maxMachines, counted in any state (one that is starting, fenced off or leaving is one of them), and
+// an empty one of the largest size among them holds the request. Never for a GPU: those machines do not autoscale.
+//
+// Empty is not the node's allocatable: the pods of its DaemonSets run on every machine, and the autoscaler adds none for
+// a pod that has no room beside them. They are read off the machine that has the most of them, since one that starts has
+// not got all yet. A shared cluster's identity does not see them: then daemonsReserveMilli stands in, taken off the
+// whole cores of the machine. ponytail: their memory is not known there and counts as none, so a request within some
+// 100 MiB of an empty machine waits for nothing; let the platform run write what they take if that shows.
+func growable(spec *Spec, nodes, pods []map[string]any, shared bool, maxMachines int) bool {
+	if maxMachines <= 0 || spec.GPUs() > 0 {
+		return false
+	}
+	type size struct{ cpu, mem int64 }
+	daemons := map[string]size{} // node → what its DaemonSets' pods request
+	for _, p := range pods {
+		owners, _ := dig(p, "metadata", "ownerReferences").([]any)
+		if !slices.ContainsFunc(owners, func(o any) bool {
+			m, _ := o.(map[string]any)
+			return str(m["kind"]) == "DaemonSet"
+		}) {
+			continue
+		}
+		cpu, mem := podRequests(p)
+		d := daemons[digStr(p, "spec", "nodeName")]
+		daemons[digStr(p, "spec", "nodeName")] = size{d.cpu + cpu, d.mem + mem}
+	}
+	have, read := 0, false
+	var taken size
+	var machines []size
+	for _, n := range nodes {
+		if shared && digStr(n, "metadata", "labels", LabelNodeGroup) != NodeGroupSandbox {
+			continue
+		}
+		// The sandbox cluster's own system group (its kubelet label) runs no sandbox.
+		if !shared && digStr(n, "metadata", "labels", TaintSandbox) == "system" {
+			continue
+		}
+		have++
+		cpu, cpuOK := ParseCPUMilli(dig(n, "status", "allocatable", "cpu"))
+		mem, memOK := ParseMemBytes(dig(n, "status", "allocatable", "memory"))
+		if cpuOK && memOK {
+			machines = append(machines, size{cpu, mem})
+		}
+		d, seen := daemons[digStr(n, "metadata", "name")]
+		read = read || seen
+		taken = size{max(taken.cpu, d.cpu), max(taken.mem, d.mem)}
+	}
+	return have < maxMachines && slices.ContainsFunc(machines, func(m size) bool {
+		free := m.cpu - taken.cpu
+		if !read {
+			free = (m.cpu+999)/1000*1000 - daemonsReserveMilli
+		}
+		return free >= int64(spec.CPU)*1000 && m.mem-taken.mem >= int64(spec.MemoryGiB)<<30
+	})
 }
 
 // cpuFitErr refuses a create whose CPU or memory requests fit no eligible sandbox node right now.
@@ -304,8 +376,8 @@ func cpuFitErr(spec *Spec, nodes, pods []map[string]any, shared bool) error {
 			continue
 		}
 		placeable++
-		cpuAlloc, cpuOK := parseCPUMilli(dig(n, "status", "allocatable", "cpu"))
-		memAlloc, memOK := parseMemBytes(dig(n, "status", "allocatable", "memory"))
+		cpuAlloc, cpuOK := ParseCPUMilli(dig(n, "status", "allocatable", "cpu"))
+		memAlloc, memOK := ParseMemBytes(dig(n, "status", "allocatable", "memory"))
 		if !cpuOK || !memOK {
 			continue
 		}
@@ -365,8 +437,8 @@ func podRequests(p map[string]any) (cpuMilli, memBytes int64) {
 		if mem == nil {
 			mem = dig(c, "resources", "limits", "memory")
 		}
-		reqCPU, _ := parseCPUMilli(cpu)
-		reqMem, _ := parseMemBytes(mem)
+		reqCPU, _ := ParseCPUMilli(cpu)
+		reqMem, _ := ParseMemBytes(mem)
 		return reqCPU, reqMem
 	}
 	var sumCPU, sumMem, initCPU, initMem int64
@@ -385,9 +457,9 @@ func podRequests(p map[string]any) (cpuMilli, memBytes int64) {
 	return max(sumCPU, initCPU), max(sumMem, initMem)
 }
 
-// parseCPUMilli parses a Kubernetes CPU quantity into milli-CPU ("4" → 4000, "500m" → 500,
+// ParseCPUMilli parses a Kubernetes CPU quantity into milli-CPU ("4" → 4000, "500m" → 500,
 // "0.5" → 500). Any suffix it does not know is refused, not guessed.
-func parseCPUMilli(v any) (int64, bool) {
+func ParseCPUMilli(v any) (int64, bool) {
 	var s string
 	switch x := v.(type) {
 	case string:
@@ -413,10 +485,10 @@ func parseCPUMilli(v any) (int64, bool) {
 	return int64(math.Round(f * 1000)), err == nil && f >= 0
 }
 
-// parseMemBytes parses a Kubernetes memory quantity into bytes ("16Gi", "8192Mi", "16384M",
+// ParseMemBytes parses a Kubernetes memory quantity into bytes ("16Gi", "8192Mi", "16384M",
 // "17179869184"). The binary suffixes Ki/Mi/Gi/Ti and the decimal k/M/G/T are read; an unknown
 // suffix is refused, not guessed.
-func parseMemBytes(v any) (int64, bool) {
+func ParseMemBytes(v any) (int64, bool) {
 	var s string
 	switch x := v.(type) {
 	case string:

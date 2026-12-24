@@ -344,7 +344,7 @@ jobs:
           cache: true
       - name: Platform integration tests (testcontainers PostgreSQL)
         run: |
-          go test -json -tags=integration ./internal/platform/project -run '^(TestBuildArchiveSurvivesCleanupAndRestart|TestPVESubnetRefreshFollowsTheLiveZone|TestPricePreviewReadsOnlyTheProjectsOwnServer|TestPVEServerRefreshKeepsTheRowIdentity|TestLBPairApplyOrderAndStatus|TestLBCertificatesReachThePair|TestLBClusterStateConverges|TestLBControllerEnable|TestLBTenantAddressRows|TestPVEQuotaReservationHoldsParallelCreates|TestCreateIdempotencyKey|TestSandboxSetNetworkAction|TestCreateStillWantedReadsTheProjectNow|TestServerEgressRecordAndStamp|TestServerCreateForgetsAStaleEgressRecord|TestServerCreateJobResumesAfterTheProcessStops|TestServerCreateJobFailures|TestServerCreateJobLeaseAndStop|TestServerPowerActionAnswersAtAcceptanceAndJobShowsFailure|TestServerPowerActionWithoutJobsKeepsTheTimeout409|TestServerPowerActionStaleFaultIsIgnored|TestServerPowerActionTaskWriteFailureFallsBackToTheRequest|TestServerPowerActionUnreadableTaskPastLifetimeWritesOutcomeUnknown)$' 2>&1 | python3 .github/scripts/go_test_report.py
+          go test -json -tags=integration ./internal/platform/project -run '^(TestGPUCreateWithoutVisibleMappings|TestLBClusterImageMissing|TestServerCreatePlacesGPUs|TestRestoreKeepsTheServersGPUs|TestBuildArchiveSurvivesCleanupAndRestart|TestPVESubnetRefreshFollowsTheLiveZone|TestPricePreviewReadsOnlyTheProjectsOwnServer|TestPVEServerRefreshKeepsTheRowIdentity|TestPVEServerRefreshEndsAddonsOnlyOnAGoodRead|TestPVEServerLateRowWriteEndsNoSnapshot|TestLBPairApplyOrderAndStatus|TestLBCertificatesReachThePair|TestLBClusterStateConverges|TestLBClusterBuildsItsPair|TestLBClusterBuildThatFails|TestLBClusterQuotaForOneAppliance|TestLBClusterReplaceWaitsForABuild|TestLBClusterReleaseWaitsForAReplace|TestLBClusterBuildAfterAStop|TestLBClusterAddressAfterAStop|TestLBClusterDiskQuota|TestLBClusterPanicStaysInItsWork|TestLBClusterPairGoesToItsWorkers|TestLBClusterApplianceWithoutARow|TestLBClusterApplianceThatIsRemovedLater|TestLBClusterLeftApplianceGoesWithoutAPlace|TestLBClusterBuildBesideAutoscaling|TestLBLeftApplianceGoesWhenItsNodeIsBack|TestLBTwoClustersOneAddress|TestLBPairOfAPersonAtTheLimit|TestLBControllerEnable|TestLBTenantAddressRows|TestPVEQuotaReservationHoldsParallelCreates|TestCreateIdempotencyKey|TestSandboxSetNetworkAction|TestCreateStillWantedReadsTheProjectNow|TestServerEgressRecordAndStamp|TestServerCreateForgetsAStaleEgressRecord|TestServerCreateJobResumesAfterTheProcessStops|TestServerCreateJobFailures|TestServerCreateJobLeaseAndStop|TestServerPowerActionAnswersAtAcceptanceAndJobShowsFailure|TestServerPowerActionWithoutJobsKeepsTheTimeout409|TestServerPowerActionStaleFaultIsIgnored|TestServerPowerActionTaskWriteFailureFallsBackToTheRequest|TestServerPowerActionUnreadableTaskPastLifetimeWritesOutcomeUnknown)$' 2>&1 | python3 .github/scripts/go_test_report.py
           go test -json -race -tags=integration ./internal/platform/project -run '^TestFunction' 2>&1 | python3 .github/scripts/go_test_report.py
           go test -json -tags=integration ./internal/platform/admin -run '^TestProviderSaveHandsOverTheFunctionFloors$' 2>&1 | python3 .github/scripts/go_test_report.py
           go test -json -tags=integration ./internal/cloud/syncjob -run '^TestSweptBuildAddressesFreedRightAfterTheDestroy$' 2>&1 | python3 .github/scripts/go_test_report.py
@@ -426,6 +426,7 @@ jobs:
           .venv/bin/python ../.github/scripts/tests/test_go_test_split.py
           .venv/bin/python ../.github/scripts/tests/test_ci_gates.py
           .venv/bin/python ../.github/scripts/tests/test_ci_outside.py
+          .venv/bin/python ../.github/scripts/tests/test_update_check_key.py
           .venv/bin/python ../deploy/tests/test_clusterctl_image.py
           .venv/bin/python ../deploy/tests/test_capmox_image.py
           .venv/bin/python ../deploy/tests/test_sandbox_node_setup.py
@@ -464,6 +465,7 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           python3 -m unittest discover -s .github/scripts/tests -p test_assemble_changelog.py
+          python3 -m unittest discover -s .github/scripts/tests -p test_brand_assets.py
           python3 .github/scripts/assemble_changelog.py check
       - name: Check for old-brand strings
         run: |
@@ -495,7 +497,8 @@ jobs:
 
   # A pull request into a release line must not bring commits of main that the line lacks (a branch made from main
   # after the cut, or one with main merged in: one squash would carry them all into the line). Every merge base of
-  # its head with origin/main has to be on the line. Any other event passes: the job always runs (seconds).
+  # its head with origin/main has to be on the line. Any other event passes that step, and the push that creates a
+  # release branch runs the second one: the job always runs (seconds).
   # A change of the base (the event `edited`) starts no run of this workflow: release-base.yml runs the check then.
   base-check:
     runs-on: ubuntu-latest

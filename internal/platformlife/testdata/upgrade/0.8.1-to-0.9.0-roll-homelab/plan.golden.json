@@ -21,7 +21,7 @@
       "from": "0.8.1",
       "to": "0.9.0",
       "class": "record only",
-      "impact": "Nothing is synced for it: the platform's record and the labels of its objects name the new release."
+      "impact": "Nothing is synced for it: the platform's record and the labels of its objects name the new release. The run also restarts the Cluster API providers for Proxmox and for Kamaji once, if their memory limit is still under 512Mi: it raises it (providers that have it are not touched). For some seconds no machine is made or deleted, and a machine that is being cloned then can stay stopped: start when none is being made. No pod of a tenant restarts."
     },
     {
       "name": "kubernetes.version",
@@ -65,7 +65,7 @@
       "to": "1.35.11",
       "class": "machines",
       "stage": "cluster",
-      "impact": "The platform's operators (ArgoCD, Cluster API for tenants, CloudNativePG, MetalLB, cert-manager) restart on the new machine. A MetalLB address may move to another node (seconds). Tenant API servers, tenant workloads and databases keep running. Not measured on a lab yet."
+      "impact": "The platform's operators (ArgoCD, Cluster API for tenants, CloudNativePG, MetalLB, cert-manager) restart on the new machine. Its machines answer for the load balancer addresses: they move to another machine, and the new one can disturb every address for some seconds. Tenant API servers, tenant workloads and databases keep running. Not measured on a lab yet."
     },
     {
       "cluster": "pc-platform",

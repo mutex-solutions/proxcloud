@@ -15,6 +15,7 @@ After a change to the chart's realm or seed templates, regenerate the committed 
 import json
 import os
 from pathlib import Path
+import pty
 import re
 import shutil
 import stat
@@ -59,9 +60,10 @@ GENERATED = {
 }
 
 
-def render_templates(values, templates):
+def render_templates(values, templates, included=()):
     """helm template output per template, from a copy of the chart without its subchart dependencies.
 
+    included: templates that are only there for the others to include.
     That copy renders offline: the templates asked for read only the chart's values and files.
     """
     with tempfile.TemporaryDirectory(prefix="pc-compose-chart-") as tmp:
@@ -70,7 +72,7 @@ def render_templates(values, templates):
         (chart / "Chart.yaml").write_text((CHART / "Chart.yaml").read_text().split("\ndependencies:")[0] + "\n")
         shutil.copy(CHART / "values.yaml", chart)
         shutil.copytree(CHART / "files", chart / "files")
-        for template in ["templates/_helpers.tpl", *templates]:
+        for template in ["templates/_helpers.tpl", *included, *templates]:
             (chart / template).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(CHART / template, chart / template)
         values_file = Path(tmp) / "values.json"  # JSON is YAML
@@ -128,19 +130,32 @@ class Install:
         self.log = Path(tmp.name) / "docker.log"
         self.bin = Path(tmp.name) / "bin"
         self.bin.mkdir()
-        for name, body in (("docker", FAKE_DOCKER), ("curl", "#!/bin/sh\nprintf 200\n")):
+        for name, body in (("docker", FAKE_DOCKER), ("curl", "#!/bin/sh\nprintf 200\n"), ("ip", FAKE_IP)):
             (self.bin / name).write_text(body)
             (self.bin / name).chmod(0o755)
 
-    def run(self, *args, env=None):
-        """Run the script without a terminal. PROXCLOUD_* and CF_* of the caller never leak in."""
+    def run(self, *args, env=None, typed=None):
+        """Run the script without a terminal, or on one with typed as the answers. PROXCLOUD_* and CF_* of the caller
+        never leak in, and neither does this machine's own address: `ip` is always the stub (FAKE_IP)."""
         clean = {k: v for k, v in os.environ.items() if not k.startswith(("PROXCLOUD_", "CF_", "COMPOSE_"))}
+        stub = self.bin / "only-ip"
+        stub.mkdir(exist_ok=True)
+        shutil.copy(self.bin / "ip", stub / "ip")
+        clean["PATH"] = "%s:%s" % (stub, clean["PATH"])
         clean.update(env or {})
-        return subprocess.run(["bash", str(self.dir / SCRIPT), *args], env=clean, stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=60)
+        command = ["bash", str(self.dir / SCRIPT), *args]
+        if typed is None:
+            return subprocess.run(command, env=clean, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        master, slave = pty.openpty()
+        try:
+            os.write(master, typed.encode())
+            return subprocess.run(command, env=clean, stdin=slave, capture_output=True, text=True, timeout=60)
+        finally:
+            os.close(master)
+            os.close(slave)
 
-    def install(self, *args, env=None):
-        return self.run("install", "--dry-run", "--project-name", "pc-compose-test", *args, env=env)
+    def install(self, *args, env=None, typed=None):
+        return self.run("install", "--dry-run", "--project-name", "pc-compose-test", *args, env=env, typed=typed)
 
     def adopt(self):
         """Make the last dry run's preview the install's .env, as the real run would have written it."""
@@ -163,10 +178,22 @@ case "$*" in
   "compose version --short") echo 2.32.4 ;;
   "ps -a --filter"*) [ -z "${FAKE_OTHER_DIR-}" ] || echo "$FAKE_OTHER_DIR" ;;
   "volume inspect"*) [ -n "${FAKE_VOLUME-}" ] ;;
+  *" exec -T postgres pg_dumpall "*) echo "fake: dump" >&2 ;;
+  *" exec -T postgres psql "*) [ -n "${FAKE_BUILDS-0}" ] && echo "${FAKE_BUILDS-0}" ;;
   *" ps -q"*|*" ps -aq "*) echo c0ffee ;;
   inspect*Health*) echo healthy ;;
   inspect*) echo exited:0 ;;
   *" exec -T keycloak "*) cat > /dev/null; echo created ;;
+esac
+"""
+
+# This host's addresses are FAKE_ADDRESSES (192.0.2.7 without it), and it sends from FAKE_SOURCE (without it there is no
+# route, and `ip route get` exits 2 as the real one does).
+FAKE_IP = r"""#!/bin/sh
+case "$*" in
+  "-4 route get"*) [ -n "${FAKE_SOURCE-}" ] || { echo "RTNETLINK answers: Network is unreachable" >&2; exit 2; }
+    echo "192.0.2.1 via 192.0.2.254 dev eth0 src $FAKE_SOURCE uid 0" ;;
+  *"addr show"*) for a in ${FAKE_ADDRESSES-192.0.2.7}; do echo "2: eth0    inet $a/24 brd 192.0.2.255 scope global eth0"; done ;;
 esac
 """
 
@@ -271,12 +298,24 @@ class SignInFlowTests(unittest.TestCase):
                 self.assertEqual(otp["requirement"], "CONDITIONAL")
                 self.assertEqual(self.steps(flows, otp["flowAlias"]), ["conditional-user-configured", "auth-otp-form"])
 
+    def test_a_password_reset_asks_the_accounts_otp(self):
+        for name, realm in self.realms.items():
+            with self.subTest(realm=name):
+                flows = self.flows(realm)
+                # Keycloak's own flow has reset-otp here: whoever reads the mail sets up a new code without the old one.
+                self.assertEqual(self.steps(flows, "proxcloud reset password"),
+                                 ["reset-credentials-choose-user", "reset-credential-email", "conditional-user-configured",
+                                  "auth-otp-form", "reset-password"])
+                self.assertTrue(flows["proxcloud reset password"]["topLevel"])
+                # In force in the Keycloak ProxCloud installs only.
+                self.assertEqual(realm.get("resetCredentialsFlow"), "proxcloud reset password" if name == "clients.json" else None)
+
     def test_the_address_stays_fixed_and_names_are_optional(self):
         for name, realm in self.realms.items():
             with self.subTest(realm=name):
                 self.assertIs(realm["editUsernameAllowed"], False)
                 # Never an empty list: keycloak-config-cli would delete the action it imported before.
-                self.assertEqual([(a["alias"], a["enabled"]) for a in realm["requiredActions"]], [("UPDATE_EMAIL", False)])
+                self.assertEqual([(a["alias"], a["enabled"]) for a in realm["requiredActions"]], [("UPDATE_EMAIL", False), ("idp_link", False)])  # idp_link: "Link account" in the account console
                 attributes = {a["name"]: a for a in realm["userProfile"]["attributes"]}
                 self.assertNotIn("required", attributes["firstName"])
                 self.assertNotIn("required", attributes["lastName"])
@@ -287,16 +326,35 @@ class SignInFlowTests(unittest.TestCase):
             with self.subTest(realm=name):
                 service = next(u for u in realm["users"] if u.get("serviceAccountClientId") == "proxcloud-idp-admin")
                 self.assertIn("view-realm", service["clientRoles"]["realm-management"])
-                self.assertNotIn("manage-realm", service["clientRoles"]["realm-management"])
+                # The API sets the mail server of the Keycloak ProxCloud installs; the file an operator applies to a
+                # Keycloak of their own gives no right to change the realm.
+                self.assertEqual("manage-realm" in service["clientRoles"]["realm-management"], name == "clients.json")
                 manage = next(r for r in realm["roles"]["client"]["account"] if r["name"] == "manage-account")
                 self.assertEqual(manage["composites"], {"client": {"account": []}})
                 self.assertNotIn("manage-account-links", json.dumps(realm))
-                # No realm mail (it would turn on mail links in every organization's stock flow) and no provider:
-                # the job neither creates nor removes one.
-                for key in ("smtpServer", "identityProviders", "identityProviderMappers"):
+                # No realm mail, no "Forgot password?" (the API sets both, with the portal's mail settings) and no
+                # provider: the job neither creates nor removes one.
+                for key in ("smtpServer", "resetPasswordAllowed", "identityProviders", "identityProviderMappers"):
                     self.assertNotIn(key, realm)
                 idp_admin = next(c for c in realm["clients"] if c["clientId"] == "proxcloud-idp-admin")
                 self.assertIs(idp_admin["directAccessGrantsEnabled"], False)
+
+    def test_the_api_manages_realm_mail_only_where_the_chart_runs_keycloak(self):
+        self.assertIn('\n      PROXCLOUD_SSO_KC_MANAGE_MAIL: "true"\n', (COMPOSE / "compose.yaml").read_text())
+        need_helm(self)
+        realm_file, api_file = "templates/keycloak/config-cli.yaml", "templates/api/deployment.yaml"
+        values = dict(CHART_VALUES, api=dict(CHART_VALUES["api"], encryptionKey="render-only"),
+                      postgresql={"auth": {"password": "render-only"}})
+        for bundled in (True, False):
+            with self.subTest(bundled=bundled):
+                rendered = render_templates(dict(values, keycloakx={"enabled": bundled}), [realm_file, api_file],
+                                            included=["templates/api/secret.yaml", "templates/api/configmap.yaml"])
+                realm, api = rendered[realm_file], rendered[api_file]
+                self.assertEqual("PROXCLOUD_SSO_KC_MANAGE_MAIL" in api, bundled)
+                self.assertEqual('"manage-realm"' in realm, bundled)
+                self.assertEqual('"resetCredentialsFlow": "proxcloud reset password"' in realm, bundled)
+                # A Keycloak of the operator's own keeps what the job set before.
+                self.assertEqual('"resetPasswordAllowed": true' in realm, not bundled)
 
     def test_every_install_path_keeps_flows_and_providers_made_by_hand(self):
         managed = ("IMPORT_MANAGED_AUTHENTICATION_FLOW", "IMPORT_MANAGED_IDENTITY_PROVIDER")
@@ -334,6 +392,11 @@ class MCPClientTests(unittest.TestCase):
         for uri in client["redirectUris"]:
             self.assertRegex(uri, r"^http://(127\.0\.0\.1|localhost)/")
         self.assertNotIn("webOrigins", client)
+        # Its tokens name /mcp as what they are for (internal/platform/mcp, SetRequireAudience).
+        [mapper] = client["protocolMappers"]
+        self.assertEqual(mapper["protocolMapper"], "oidc-audience-mapper")
+        self.assertEqual(mapper["config"]["included.client.audience"], "proxcloud-mcp")
+        self.assertEqual(mapper["config"]["access.token.claim"], "true")
 
     def test_the_realm_file_and_the_compose_realm_carry_it(self):
         sso = json.loads(SSO_FILE.read_text())
@@ -510,6 +573,18 @@ class ComposeFileTests(unittest.TestCase):
         self.assertIn("`%s@sha256:%s`" % tuple(image.split("@sha256:")), readme)
         self.assertNotRegex(readme, r"`postgres:[\w.-]+`")
 
+    def test_a_new_api_container_is_asked_every_second_and_old_docker_still_reads_the_file(self):
+        # Traefik routes to it only once it is healthy. Docker fills the settings the Compose file leaves out from the
+        # image; in the file itself Compose before v2.20.2 cannot read start_interval, and a later one refuses an
+        # Engine before 25.0.
+        settings = re.sub(r"#.*", "", self.text)
+        self.assertNotIn("start_interval", settings)
+        api = settings.split("\n  api:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertNotIn("start_period", api)  # it would win over the image's, and start_interval counts only within it
+        options, command = re.search(r"(?m)^HEALTHCHECK (.+) \\\n  CMD (.+)$", (ROOT / "deploy/Dockerfile").read_text()).groups()
+        self.assertEqual(options, "--interval=5s --retries=30 --start-period=60s --start-interval=1s")
+        self.assertIn("\n      test: %s\n" % command.replace("[", '["CMD", ', 1), api)
+
     def test_no_default_credentials(self):
         for name in SECRETS:
             with self.subTest(secret=name):
@@ -546,6 +621,13 @@ class ComposeFileTests(unittest.TestCase):
         # written, the last one of the line.
         self.assertIn("-u TEMPLATE_UPDATES_CATALOG -u TEMPLATE_UPDATES_CATALOG_DIGEST -u TEMPLATE_UPDATES_CATALOG_REGISTRY) key",
                       script)
+        # The update check is on unless .env says otherwise. DO_NOT_TRACK stays out of the drop list: exported in the
+        # calling shell it can only turn the check off.
+        for variable, value in (("PROXCLOUD_UPDATE_CHECK", "${UPDATE_CHECK:-on}"), ("DO_NOT_TRACK", "${DO_NOT_TRACK:-}"),
+                                ("PROXCLOUD_INSTALL_METHOD", "compose")):
+            self.assertEqual(re.findall(r"(?m)^      %s: (.+)$" % variable, self.text), [value])
+        self.assertIn(" -u UPDATE_CHECK ", script)
+        self.assertNotIn("-u DO_NOT_TRACK", script)
         # Still not configurable here: they keep the API's own default (off).
         for variable in ("PROXCLOUD_JOBS_DEBUG_TRIGGERS", "PROXCLOUD_TEMPLATE_UPDATES_SANDBOX_ENABLED"):
             self.assertNotIn(variable, self.text)
@@ -760,6 +842,9 @@ class ScriptDryRunTests(unittest.TestCase):
         # The API does not wait for a healthy Keycloak (it asks again by itself): with that wait a
         # plain "up -d" while Keycloak is unhealthy leaves every replaced container not started.
         self.assertEqual(services["api"]["depends_on"]["keycloak"]["condition"], "service_started")
+        # Nor do the consoles wait for a healthy API: an upgrade would keep them away as long as it is.
+        for name in ("web", "admin"):
+            self.assertEqual(services[name]["depends_on"]["api"]["condition"], "service_started", name)
         api = services["api"]["environment"]
         self.assertEqual(api["PROXCLOUD_SELF_UI_BASE_URL"], "https://app.cloud.example.com")
         self.assertEqual(api["AUTH_MAIN_OAUTH2_ISSUER_URI"], "https://id.cloud.example.com/realms/clients")
@@ -770,6 +855,8 @@ class ScriptDryRunTests(unittest.TestCase):
         self.assertEqual(api["PROXCLOUD_TEMPLATE_UPDATES_CATALOG"], "follow")
         self.assertEqual(api["PROXCLOUD_TEMPLATE_UPDATES_CATALOG_DIGEST"], "")
         self.assertEqual(api["PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY"], "")
+        self.assertEqual((api["PROXCLOUD_UPDATE_CHECK"], api["DO_NOT_TRACK"], api["PROXCLOUD_INSTALL_METHOD"]),
+                         ("on", "", "compose"))
         self.assertEqual(services["keycloak"]["environment"]["KC_HOSTNAME"], "https://id.cloud.example.com")
         config = services["keycloak-config"]["environment"]
         self.assertEqual(config["PROXCLOUD_SELF_ADMIN_BASE_URL"], "https://admin.cloud.example.com")
@@ -836,6 +923,81 @@ class ScriptDryRunTests(unittest.TestCase):
             refused = install.run(command, "--cluster-gateway", "192.0.2.7", "--dry-run")
             self.assertNotEqual(refused.returncode, 0)
             self.assertIn("%s does not take --cluster-gateway" % command, refused.stderr)
+
+    MANAGED = (*BASE, "--tls", "internal", *GATEWAY, "--managed-services")
+    COMMAND = "./proxcloud-up.sh install --cluster-gateway <address>"
+
+    def gateway(self, install):
+        return read_env(install.dir).get("CLUSTER_GATEWAY_ADDRESS")
+
+    def test_turning_managed_services_on_takes_a_private_address_without_a_terminal(self):
+        install = Install(self)
+        result = install.install(*self.MANAGED, env={"FAKE_SOURCE": "10.20.0.5"})
+        self.assertEqual((result.returncode, self.gateway(install)), (0, "10.20.0.5"), result.stderr)
+        self.assertIn("goes on 10.20.0.5:8444, this host's own address (--no-cluster-gateway leaves it off", result.stdout)
+        self.assertIn("a host firewall such as ufw may not cover it", result.stdout)
+        # Never a public address, and nothing to guess from: said, with the command, and the install goes on.
+        for source in ("203.0.113.9", "172.32.0.1", "100.64.0.9", ""):
+            with self.subTest(source=source):
+                install = Install(self)
+                result = install.install(*self.MANAGED, env={"FAKE_SOURCE": source})
+                self.assertEqual((result.returncode, self.gateway(install)), (0, None), result.stderr)
+                self.assertIn("(%s) is not a private one" % (source or "not found"), result.stderr)
+                self.assertIn(self.COMMAND, result.stderr)
+        # Said no, named one, or a release that has no gateway: nothing is chosen.
+        for args, want in ((("--no-cluster-gateway",), None), (("--cluster-gateway", "10.20.0.6"), "10.20.0.6"), (("--version", "v0.10.2"), None)):
+            with self.subTest(args=args):
+                install = Install(self)
+                result = install.install(*self.MANAGED, *args, env={"FAKE_SOURCE": "10.20.0.5"})
+                self.assertEqual((result.returncode, self.gateway(install)), (0, want), result.stderr)
+                self.assertNotIn("this host's own address", result.stdout + result.stderr)
+        # Without managed services nobody is asked and nothing is chosen.
+        install = Install(self)
+        self.assertEqual(install.install(*BASE, "--tls", "internal", *GATEWAY, env={"FAKE_SOURCE": "10.20.0.5"}).returncode, 0)
+        self.assertIsNone(self.gateway(install))
+
+    def test_a_managed_site_without_a_gateway_keeps_its_choice(self):
+        install = Install(self)
+        self.assertEqual(install.install(*self.MANAGED, "--no-cluster-gateway").returncode, 0)
+        install.adopt()
+        for args in ((), ("--managed-services",)):
+            again = install.install(*BASE, "--tls", "internal", *GATEWAY, *args, env={"FAKE_SOURCE": "10.20.0.5"})
+            self.assertEqual((again.returncode, self.gateway(install)), (0, None), again.stderr)
+            self.assertEqual(len([line for line in (again.stdout + again.stderr).splitlines() if self.COMMAND in line]), 1)
+        upgrade = install.run("upgrade", "v0.12.0", "--dry-run")
+        self.assertEqual((upgrade.returncode, self.gateway(install)), (0, None), upgrade.stderr)
+        self.assertEqual(len([line for line in upgrade.stdout.splitlines() if self.COMMAND in line]), 1)
+
+    def test_turning_managed_services_on_asks_for_the_gateway_on_a_terminal(self):
+        for typed, source, want in (("\n", "10.20.0.5", "10.20.0.5"), ("10.20.0.6\n", "10.20.0.5", "10.20.0.6"),
+                                    ("none\n", "10.20.0.5", None), ("\n", "203.0.113.9", None), ("gw\n10.20.0.6\n", "", "10.20.0.6")):
+            with self.subTest(typed=typed, source=source):
+                install = Install(self)
+                result = install.install(*self.MANAGED, env={"FAKE_SOURCE": source}, typed=typed)
+                self.assertEqual((result.returncode, self.gateway(install)), (0, want), result.stderr)
+                self.assertIn("Docker publishes the port to everyone who", result.stderr)
+                self.assertNotIn("203.0.113.9", result.stderr)
+                self.assertEqual(self.COMMAND in result.stderr, want is None)
+
+    def test_a_new_gateway_address_must_be_this_hosts(self):
+        args = ("install", "--project-name", "pc-compose-test", *BASE, "--tls", "internal", *GATEWAY)
+        install = Install(self)
+        result = install.real(*args, "--cluster-gateway", "10.20.0.5", env={"FAKE_ADDRESSES": "192.0.2.7 10.20.0.50"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--cluster-gateway 10.20.0.5 is not an address of this host (it has: 192.0.2.7 10.20.0.50)", result.stderr)
+        self.assertFalse((install.dir / ".env").exists())
+        self.assertFalse([call for call in install.calls() if " up " in call])
+
+    def test_moving_or_dropping_the_gateway_warns_about_the_clusters(self):
+        install = Install(self)
+        self.assertEqual(install.install(*BASE, "--tls", "internal", *GATEWAY, "--cluster-gateway", "10.20.0.5").returncode, 0)
+        install.adopt()
+        warning = "the clusters made so far keep calling https://10.20.0.5:8444"
+        for args, warned in ((("--cluster-gateway", "10.20.0.6"), True), (("--no-cluster-gateway",), True), ((), False), (("--cluster-gateway", "10.20.0.5"), False)):
+            with self.subTest(args=args):
+                result = install.install(*BASE, "--tls", "internal", *GATEWAY, *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(warning in result.stderr, warned)
 
     def test_rerun_keeps_secrets_and_applies_changed_settings(self):
         install = Install(self)
@@ -1301,6 +1463,30 @@ class ScriptRealRunTests(unittest.TestCase):
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertEqual(sum(" exec -T keycloak " in call for call in install.calls()), 2)
         self.assertTrue((install.dir / "operator-password").exists())
+
+    def test_an_upgrade_warns_before_it_stops_server_builds(self):
+        install = Install(self)
+        self.assertEqual(install.real("install", "--tls", "internal", *BASE).returncode, 0)
+        # Said whatever the count is: a create can start after it was taken.
+        for builds, count in (("0", "0"), ("2", "2"), ("", "unknown")):
+            with self.subTest(builds=builds):
+                install.log.unlink(missing_ok=True)
+                result = install.real("upgrade", "v9.9.9", env={"FAKE_BUILDS": builds})
+                self.assertEqual(result.returncode, 0, result.stderr)  # a warning, never a stop
+                warning = result.stderr.index("A server that is being created then is interrupted")
+                self.assertIn("holds the stop for up to 16 minutes", result.stderr)
+                self.assertIn("Servers being created at this moment: %s;" % count, result.stderr)
+                # Said before the backup, and so long before the API is replaced.
+                self.assertLess(warning, result.stderr.index("fake: dump"))
+                calls = install.calls()
+                self.assertLess(next(i for i, c in enumerate(calls) if " pg_dumpall " in c),
+                                next(i for i, c in enumerate(calls) if " up -d" in c))
+                # The table, the kind and the state are the ones the API writes for a server create.
+                store = (ROOT / "internal/durablejobs/store.go").read_text()
+                kind = re.search(r'\bServerCreate = "([^"]+)"', store).group(1)
+                self.assertIn("UPDATE durable_job j SET state='running'", store)
+                [asked] = [c for c in calls if " exec -T postgres psql " in c]
+                self.assertTrue(asked.endswith("SELECT count(*) FROM durable_job WHERE kind = '%s' AND state = 'running'" % kind), asked)
 
     def test_the_shell_environment_does_not_reach_compose(self):
         install = self.installed()

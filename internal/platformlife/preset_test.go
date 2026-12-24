@@ -145,7 +145,7 @@ func TestApplyPreset(t *testing.T) {
 			PVEAPIURL: "https://10.200.200.2:8006",
 			Storage:   Storage{Boot: "local-lvm", ISO: "local", Import: "nas-templates"},
 			Network:   Network{Prefix: "10.200.200.0/24", Gateway: "10.200.200.1", DNS: []string{"10.200.200.1"}},
-			Seed:      SeedSpec{Node: "pve1", Address: "10.200.200.10", APISources: []string{"192.168.33.0/24"}},
+			Seed:      SeedSpec{Node: "pve1", Address: "10.200.200.10", APISources: []string{"192.168.50.0/24"}},
 			Clusters:  []ClusterSpec{{Endpoint: "10.200.200.20", NodeRange: "10.200.200.30-10.200.200.49", MetalLBRange: "10.200.200.200-10.200.200.220"}},
 		}}
 		mut(&in.Spec)
@@ -166,7 +166,7 @@ func TestApplyPreset(t *testing.T) {
 	// Homelab on one node: one control plane machine, one small machine per group (dbaas larger), a network the node routes.
 	in := bare(func(*Spec) {})
 	c := apply(PresetHomelab, in)
-	if !reflect.DeepEqual(c.ControlPlane, Machine{Node: "pve1", Replicas: 1, Cores: 2, MemoryMiB: 4096, DiskGiB: 30}) {
+	if !reflect.DeepEqual(c.ControlPlane, Machine{Node: "pve1", Replicas: 1, Cores: 2, MemoryMiB: 6144, DiskGiB: 30}) {
 		t.Errorf("homelab control plane: %+v", c.ControlPlane)
 	}
 	for i, name := range NodeGroupNames {
@@ -209,7 +209,7 @@ func TestApplyPreset(t *testing.T) {
 		s.Clusters[0].NodeGroups = []NodeGroup{{Name: "kamaji", Nodes: []string{"pve1", "pve2", "pve3"}}, {Name: "system", Cores: 8}}
 	})
 	c = apply(PresetStandard, in)
-	if c.ControlPlane.Replicas != 3 || c.ControlPlane.Node != "pve1" || in.Spec.Seed.MemoryMiB != 6144 || in.Spec.Network.Mode != "" {
+	if c.ControlPlane.Replicas != 3 || c.ControlPlane.MemoryMiB != 6144 || c.ControlPlane.Node != "pve1" || in.Spec.Seed.MemoryMiB != 6144 || in.Spec.Network.Mode != "" {
 		t.Errorf("standard: %+v %+v %+v", c.ControlPlane, in.Spec.Seed, in.Spec.Network)
 	}
 	counts := map[string][2]int{}

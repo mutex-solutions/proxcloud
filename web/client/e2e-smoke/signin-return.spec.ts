@@ -87,3 +87,51 @@ test("a failed callback does not become the page to come back to", async ({ page
   await expect(page).toHaveURL("/")
   await expect(page.getByRole("button", { name: "Continue with Google" })).toHaveCount(0)
 })
+
+for (const { version, link } of [{ version: "1.2.3", link: true }, { version: "1.2.4-dev+abc1234", link: false }, { version: undefined, link: false }]) {
+  test(`the sidebar shows the version /init sends: ${version ?? "none"}`, async ({ page }) => {
+    await fakeProviderAndApi(page)
+    await page.route(`${API}/project`, (route) => route.fulfill({ headers: CORS, json: { data: [{ id: "p1", name: "prod" }] } }))
+    await page.route(`${API}/init/p1`, (route) => route.fulfill({ headers: CORS, json: { data: { id: "p1", menu: { items: {} }, features: {}, version } } }))
+    const init = page.waitForResponse((r) => r.url() === `${API}/init/p1` && r.request().method() === "GET")
+    await page.goto("/p/p1/dashboard") // the provider has a session: no button to press
+    await init
+    await expect(page.getByRole("link", { name: "Dashboard" })).toBeVisible()
+    const text = page.getByText(version ? `ProxCloud version v${version}` : "ProxCloud version")
+    const notes = page.getByRole("link", { name: "Release notes" })
+    await expect(text).toHaveCount(version ? 1 : 0)
+    await expect(notes).toHaveCount(link ? 1 : 0)
+    if (link) {
+      await expect(notes).toHaveAttribute("href", `https://github.com/mutex-solutions/proxcloud/releases/tag/v${version}`)
+      await expect(notes).toHaveAttribute("rel", /noopener/)
+      await expect(notes).toHaveAttribute("target", "_blank")
+    }
+    if (version) {
+      // The collapsed rail and the phone's sheet show it too.
+      await page.getByRole("button", { name: "Toggle Sidebar" }).first().click()
+      await expect(text).toBeInViewport({ ratio: 1 })
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.getByRole("button", { name: "Toggle Sidebar" }).first().click()
+      await expect(text).toBeInViewport({ ratio: 1 })
+    }
+  })
+}
+
+test("when the sign-in rules cannot be checked, Try again opens the console once they can", async ({ page }) => {
+  let refuse = true
+  await fakeProviderAndApi(page)
+  await page.addInitScript(([key, user]) => { sessionStorage.setItem(key, user) }, [
+    `oidc.user:${ISSUER}:proxcloud-ui`,
+    JSON.stringify({ access_token: "at", id_token: idToken, token_type: "Bearer", scope: "openid", expires_at: now + 3600, profile: { sub: "u-1", email: "pat@example.com" } }),
+  ])
+  await page.route(`${API}/**`, (route) => refuse && route.request().method() !== "OPTIONS"
+    ? route.fulfill({ status: 403, headers: CORS, json: { errors: { code: 403, message: "sso_unavailable" } } }) : route.fallback())
+  await page.goto("/")
+  const notice = page.getByRole("alert").filter({ hasText: "The sign-in rules could not be checked just now." })
+  await expect(notice.getByRole("button", { name: "Sign out" })).toBeVisible()
+  refuse = false
+  const init = signedIn(page) // the user init that was refused is made again
+  await notice.getByRole("button", { name: "Try again" }).click()
+  await init
+  await expect(notice).toHaveCount(0)
+})

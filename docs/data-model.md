@@ -427,6 +427,7 @@ sub-docs.
 | `projectProvisioningQuota` | object | `{enabled, limit}` project cap |
 | `suspensionConfiguration` | object | auto-suspension policy (balance/due-date) |
 | `pricePlanConfig` | object | `{pricePlanIds[] → pricePlan, includePublicPricePlans}` |
+| `taxConfiguration` | object | `{disableAutomaticTaxCalculation, taxRuleId → taxRate}`; on without a rule = no tax |
 | `activationConstraints` | array | passed activation gates `{source, passedAt}` |
 | `activatedAt` | time | activation time |
 
@@ -447,6 +448,7 @@ Nothing enforces one bill per profile and cycle except that lock.
 | `appliedAccountCredits` | array | `accountCreditId → accountCredit` applications |
 | `appliedPromotionalCredits` | array | `promotionalCreditId → promotionalCredit` |
 | `collectedAmounts` | array | `collectTransactionId → collectTransaction` |
+| `taxRates` | array | the `taxRate`s the bill was issued with, `[]` for no tax; absent on an open bill. A bill issued before 0.17 gets them at the first start of 0.18 |
 | `dueAt`, `sentAt` | time | lifecycle timestamps (older rows may also carry an unread `lockedAt`) |
 
 ### `accountCredit`
@@ -658,7 +660,7 @@ encrypted at rest.
 | `type` | string | `CLOUD` / `CPANEL` / `PAYMENT` |
 | `status` | string | `PUBLIC` / `PRIVATE` / `DISABLED` |
 | `defaultPricePlan` | string | default plan for the service |
-| `config` | object | provider document; `config.provider` ∈ `proxmox` / `ceph-s3` / `rustfs` / `truenas` / `powerdns` / `kamaji` / `dbaas` / `sandbox`. Proxmox: `region`, `regions`, `services{compute,network,volumev3,image}`, `apiUrl`, `tokenId`, `fingerprint`, `insecureTls`, `poolPrefix`, `network{defaultZone, zones, publicNetworks, cidrPool, blockedCidrs, isolation, evpnController}`, `storageProfiles`, `defaultStorageProfile`, `capabilities{detectedAt, storages}`, `storageClasses{<storage>: {class, suggestedClass}}`, `storageHeadroomPct`, `backupStorage`, `importStorage`, `templates`, `gpus`, `overcommit`, `metrics{source}`, `provisioning.quota{…}` (full shape: [cloud-integration.md](cloud-integration.md#the-proxmox-provider-document)) |
+| `config` | object | provider document; `config.provider` ∈ `proxmox` / `ceph-s3` / `rustfs` / `truenas` / `powerdns` / `kamaji` / `dbaas` / `sandbox`. Proxmox: `region`, `regions`, `services{compute,network,volumev3,image}`, `apiUrl`, `tokenId`, `fingerprint`, `insecureTls`, `poolPrefix`, `network{defaultZone, zones, publicNetworks, cidrPool, blockedCidrs, isolation, evpnController, applyGuard}`, `networkChanges{ok, reason, at}`, `networkApplied{since, at}`, `tenantPath{ok, nodes, reason, at}`, `storageProfiles`, `defaultStorageProfile`, `capabilities{detectedAt, storages}`, `storageClasses{<storage>: {class, suggestedClass}}`, `storageHeadroomPct`, `backupStorage`, `importStorage`, `templates`, `gpus`, `overcommit`, `reservedPlatformMemory{<node>: MiB}` (written by a platform run only), `metrics{source}`, `provisioning.quota{…}` (full shape: [cloud-integration.md](cloud-integration.md#the-proxmox-provider-document)) |
 | `secret` | object (encrypted) | Proxmox: `tokenSecret`; ceph-s3: `adminAccessKey`, `adminSecretKey`; Prometheus credentials when configured |
 
 Referenced by `cloudResource.serviceId`, `cloudDownload.serviceId`,
@@ -688,12 +690,16 @@ over this table (not the filter DSL).
 
 ### `cloudResourceHistory`
 A soft-delete archive: when a cached resource is removed, a history row is
-written (idempotent per `cloudResourceID`) so recreation can be detected.
+written (idempotent per `cloudResourceId`) so recreation can be detected and its last interval billed. A row of type
+`SERVER_ADDON` is one ended snapshot or protection of a server that may still be there. It never had a
+`cloudResource` row: its `cloudResourceId` is a made-up dedupe key (server id, kind, name, start), it has no
+`externalId`, and `data.addonOf` is what references the server.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `_id` | string | hex id |
-| `cloudResourceID` | string FK → `cloudResource` | original id (dedupe key) |
+| `cloudResourceId` | string FK → `cloudResource`; on a `SERVER_ADDON` row a key that references nothing | original id (dedupe key) |
+| `data.addonOf` | string FK → `cloudResource` | `SERVER_ADDON` rows only: the server |
 | `projectId`, `serviceId` | string FK | as on the resource |
 | `externalId`, `type`, `region`, `data` | mixed | archived snapshot |
 | `createdAt`, `deletedAt` | time | original create / archive time |
@@ -756,7 +762,7 @@ The single per-deployment config the UI bootstraps from. The active doc has
 |---|---|---|
 | `_id` | string | hex id |
 | `name`, `language` | string | |
-| `branding` | object | logos, colors, favicon, theme, scripts |
+| `branding` | object | logos, colors, favicon, theme, scripts; `showVersion` (boolean, unset = on): `/init` tells customers the portal's version. An update that leaves `showVersion` out keeps it |
 | `regions` | array | `{serviceId → externalService, region, order}` display config |
 | `dateConfiguration` | object | `{dateFormat}` |
 | `projectProvisioningQuota` | object | `{enabled, limit}` platform-default project cap |
@@ -831,18 +837,20 @@ inferred from read/write usage.
 | `builtInInvoice` | runtime | A generated built-in invoice record: `{invoiceGatewayId → thirdPartyIntegration, createdAt, …}`. |
 | `client_api_keys` | runtime | A customer's personal access token: `{_id: "pk…", secretHash (SHA-256 of the secret half), sub → users, description, scope (full/read), expiresAt}` (`pkg/auth/clientkey.go`). Separate from `hmac_keys`. |
 | `userCredential` | runtime | Local password credential of a user (bcrypt), from the admin reset-password path; logins themselves go through Keycloak. |
-| `billingProfileValidation` | runtime | A billing profile's validation request that the admin Validations queue approves or rejects. |
+| `billingProfileValidation` | runtime | A billing profile's validation request that the admin Validations queue approves or rejects: `{billingProfileId, status (PENDING/APPROVED/REJECTED)}`. Made when a customer saves the billing details while the validation constraint is set. |
 | `counters` | runtime | Per-year sequence docs; one atomic upsert mints the next invoice number. |
 | `pdfTemplate` | runtime | Admin-editable PDF (invoice, statement) templates. |
 | `org_identity_provider` | yes | An organization's SSO identity provider (its Keycloak IdP alias and settings) (`internal/platform/sso`). |
 | `org_sso_domain` | yes | A verified email domain bound to an organization for SSO. |
+| `sso_realm_mail` | yes | One document (`_id` = `customer`): the mail server ProxCloud wrote last to the customer realm of the Keycloak it installs, `{server, before}`, the password encrypted. A server in the realm that differs from it was set by hand (`internal/platform/sso/realmmail.go`). |
 | `cephRgwCredential` | yes | A project's RGW user and S3 key on a Ceph object store: `{serviceId → externalService, rgwUid, accessKey, secretKey (encrypted)}` (`internal/cloud/cephcred`). |
+| `kamajiAutoscale` | (no doc struct) | One document per Kubernetes provider on which a node group was ever set to autoscale: `{id → externalService}`. Written before the first such group, never deleted. Placements and quota checks read the management clusters of these providers only ([managed-k8s.md](managed-k8s.md#autoscaling-a-node-group)). |
 | `pveServerSeed` | yes | A server's cloud-init seed (user-data, metadata, network config; secrets encrypted), served at `/api/v1/nocloud/` (`project/nocloud_pve.go`). |
-| `meterState` | yes | One provider's metering heartbeat (`_id` = serviceId) for the staleness alert (`internal/cloud/meter.go`). |
+| `meterState` | yes | One provider's metering heartbeat (`_id` = serviceId) for the staleness alert, and in `unproved` the projects whose VMs the last samples could not prove, each with its own last good sample and the cause, and in `unobserved` the stale times of the last two months that are over (`internal/cloud/meter.go`). |
 | `vmTaskEvent` | yes | One finished Proxmox task on a VM (`_id` = UPID): what `LIST_EVENTS` and the task-poll audit read. |
 | `nicCounter` | yes | One public NIC's byte counters between samples, so a QEMU restart loses little (`internal/cloud/metrics/pve.go`). |
 | `csiVolume` | yes | The CSI gateway's registry: which tenant cluster each disk belongs to (written before the disk) (`internal/cloud/csigw`). |
-| `csiGatewayCredential` | yes | A tenant cluster's CSI gateway credential (`csi@proxcloud!<clusterId>`). |
+| `csiGatewayCredential` | yes | A tenant cluster's CSI gateway credential (`csi@proxcloud!<clusterId>`): project, compute provider, pool, stores, the secret's SHA-256, `createdAt`, `revokedAt`, and `lastSeenAt`, the last authenticated call, written at most once a minute. |
 | `csiTask` | yes | A PVE task the CSI gateway started for a cluster, so only that cluster may read its UPID. |
 | `lb_certificates` | yes | A project's TLS certificate for its load balancers' `tls` and `https` listeners: `{id, projectId → project, name, subject, issuer, dnsNames, notBefore, notAfter, fingerprint, keyType, chainLength, file, createdBy → users, keyId, sealed}`. `sealed` is the PEM chain and private key encrypted with the portal's encryption key and bound to `projectId` and `id`; no API returns it. Deleted with the project. A certificate of a Kubernetes cluster's Service (taken from the `kubernetes.io/tls` Secret the Service names) is a row of the same collection that belongs to no project: `projectId` is `lbc:<clusterId>`, `id` a SHA-256 of the cluster id and `secretHash`, `name` the Secret as `namespace/name`, `secretHash` the SHA-256 of the Secret's certificate and key; a Secret the upload check refused is a row with `refused` (the reason) and no blob. No project route reads or deletes such a row; it is deleted when no state of the cluster names its hash any more, and with the cluster. |
 | `sandbox_api_keys` | yes | A project's E2B sandbox API key: `{id: sha256(key), projectId → project, sub (its creator) → users, name, hint, lastUsedAt}` (the key itself is shown once). |
@@ -852,6 +860,7 @@ inferred from read/write usage.
 | `function_deployments` | yes | One rollout of a function: `{id, functionId → functions, projectId, seq, the snapshot it ran (image, port, size, env, command, args, secretNames, secretsVersion, registryAuth), imageDigest (what its instances ran, for a rollback), rollbackOf, state (DEPLOYING, ACTIVE, SUPERSEDED, FAILED), message, createdAt, finishedAt}`. No value of a secret. Ten are kept per function, and the one that serves. Index on `functionId`. |
 | `function_hosts` | yes | Every function host ever issued: `{id: the host, functionId, projectId, createdAt}`. Never deleted, so a URL is not handed to another function. |
 | `shedLock` | (lock pkg) | Cross-fleet job lock so a scheduled job runs once across pods: `{_id: lock name (the id column), lockUntil, lockedAt, lockedBy}`. Claimed in one statement — `INSERT … ON CONFLICT (id) DO UPDATE … WHERE lockUntil ≤ now` (a live lock fails the WHERE guard → 0 rows → not acquired). |
+| `updateCheck` | (no doc) | A plain table with one row, for the [update check](update-check.md): `{install_id (random UUID), enabled, notice_dismissed, next_at, last_at, last_result, latest_version}`. The defaults of the row are the 24 hours before the first request; the id outlives restarts, moved pods and upgrades; the daily claim is one `UPDATE … WHERE next_at <= clock_timestamp()`. A site that is off from its first start, or a build without a signing key, has no row. |
 
 ---
 

@@ -124,10 +124,17 @@ type Config struct {
 	// services subnet tenants reach over their normal egress. Empty = no annotation, MetalLB
 	// picks from any auto-assign pool.
 	LBAddressPool string
-	// ZoneKey is the topology key the replicas of one database spread across as a hard
-	// anti-affinity (chart scheduling.zoneKey). Empty = the chart default,
-	// topology.kubernetes.io/zone; a site with a single node or zone overrides it.
+	// ZoneKey is the topology key the replicas of one database spread across (chart
+	// scheduling.zoneKey). Empty = the chart default, topology.kubernetes.io/zone; a site with
+	// a single node or zone overrides it.
 	ZoneKey string
+	// AntiAffinity is how strict that spread is (chart scheduling.antiAffinity, from chart 0.6.2):
+	// required (also the chart default for "") or preferred, which lets instances share a
+	// machine when there are fewer machines than instances. An older chart only knows required.
+	AntiAffinity string
+	// Machines is how many database machines the location has for certain; 0 = not known. Read
+	// only with AntiAffinity preferred (placementRefusal).
+	Machines int
 	// Backup is the operator-supplied S3 object store every database's backups land in (RustFS,
 	// RGW, any S3 endpoint). Empty Bucket/Endpoint = the whole backup surface is off (no
 	// capability, no UI, no CRs).
@@ -184,6 +191,9 @@ func (c Config) Validate() error {
 	case c.ChartVersion == "":
 		return fmt.Errorf("dbaas provider: config.argocd.chartVersion is required (never latest)")
 	}
+	if c.AntiAffinity != "" && c.AntiAffinity != AntiAffinityRequired && c.AntiAffinity != AntiAffinityPreferred {
+		return fmt.Errorf("dbaas provider: config.database.scheduling.antiAffinity must be %s or %s", AntiAffinityRequired, AntiAffinityPreferred)
+	}
 	if err := c.NamespacePlacement.Validate(); err != nil {
 		return fmt.Errorf("dbaas provider: config.namespacePlacement: %w", err)
 	}
@@ -191,13 +201,10 @@ func (c Config) Validate() error {
 		return fmt.Errorf("dbaas provider: %s", p)
 	}
 	if c.Backup.PlatformManaged {
-		// Every engine with the BACKUP capability uses the store; the others carry no backup block.
-		offered := false
-		for _, offer := range c.Engines {
-			offered = offered || len(offer.Versions) > 0
-		}
-		if !c.Backup.Enabled() || !offered {
-			return fmt.Errorf("dbaas provider: platform backups require a configured store and an engine catalog")
+		// The engine catalog is no condition: a provider stays usable whatever it offers when a platform run writes this
+		// block. The store takes the databases of every engine with the BACKUP capability; the others get no block (BacksUp).
+		if !c.Backup.Enabled() {
+			return fmt.Errorf("dbaas provider: platform backups require a configured store")
 		}
 		if c.Backup.InternalStoreNamespace == "" {
 			return fmt.Errorf("dbaas provider: platform backups require config.database.backup.storeNamespace")
@@ -271,11 +278,18 @@ func (s DatabaseSpec) Validate(c Config) error {
 	if offer.Beta && !s.BetaAck {
 		return fmt.Errorf("database: engine %q is in beta — pass beta:true to acknowledge", s.Engine)
 	}
-	if s.Version == "" || !slices.Contains(offer.Versions, s.Version) {
+	retired := VersionRetired(s.Engine, s.Version)
+	if retired && s.RestoreFrom == nil {
+		return fmt.Errorf("database: %s %s is %w", s.Engine, s.Version, ErrVersionRetired)
+	}
+	if s.Version == "" || (!retired && !slices.Contains(offer.Versions, s.Version)) {
 		return fmt.Errorf("database: version %q is not offered for engine %s", s.Version, s.Engine)
 	}
 	if replicas := offer.ReplicaChoices(); !slices.Contains(replicas, s.Replicas) {
 		return fmt.Errorf("database: engine %s offers %v replicas, not %d", s.Engine, replicas, s.Replicas)
+	}
+	if err := c.placementRefusal(c.ChartVersion, s.Replicas); err != nil {
+		return fmt.Errorf("database: %w", err)
 	}
 	if s.DashboardsEnabled && s.Engine != EngineOpenSearch {
 		return fmt.Errorf("database: dashboards are an opensearch feature")
@@ -291,7 +305,7 @@ func (s DatabaseSpec) Validate(c Config) error {
 		if !Capabilities[s.Engine]["RESTORE"] {
 			return fmt.Errorf("database: engine %s cannot be restored into a new database", s.Engine)
 		}
-		if !c.Backup.Enabled() {
+		if !c.BacksUp(s.Engine) {
 			return fmt.Errorf("database: this location has no backup object store configured")
 		}
 		if err := s.RestoreFrom.Validate(); err != nil {
@@ -381,6 +395,12 @@ type BackupConfig struct {
 
 // Enabled reports whether the provider can back anything up at all.
 func (b BackupConfig) Enabled() bool { return b.Bucket != "" && b.Endpoint != "" }
+
+// BacksUp reports whether this provider's store takes the backups of an engine: every engine that has a backup
+// mechanism, on the platform's own store and on an operator's.
+func (c Config) BacksUp(engine string) bool {
+	return c.Backup.Enabled() && Capabilities[engine]["BACKUP"]
+}
 
 // BucketFor is the bucket one project's database backups land in. A platform-managed store gives every project its
 // own bucket, client.BackupProjectBucket(baseBucket, projectID), matching the limited IAM user's policy; an operator
@@ -472,6 +492,8 @@ type RestoreSource struct {
 	// mariadb-operator archives binlogs only from a source with spec.pointInTimeRecoveryRef,
 	// which the chart does not render, and a replay without an archive never finishes.
 	PITR bool
+	// OSBase is the source's PostgresOSBase. CreateDatabase reads it off the source; customers never send it.
+	OSBase string
 	// BackupName pins WHICH backup to start from. Optional for CNPG and mariadb, which find
 	// the right base backup themselves; REQUIRED for mysql, whose restore CR names a specific
 	// PerconaServerMySQLBackup object rather than searching the object store.

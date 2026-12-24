@@ -105,7 +105,7 @@ func (h *Handler) projectAdminList(w http.ResponseWriter, r *http.Request) {
 		sd["usedBlockStorage"] = 0
 		out = append(out, sd)
 	}
-	emitAdminList(w, pg, out, total)
+	emitAdminList(w, r, pg, out, total)
 }
 
 // listRawSortedMaybePaged returns one page (+ total) when pg is active, else the full sorted list
@@ -135,12 +135,12 @@ func (h *Handler) listRawFilteredSortedMaybePaged(ctx context.Context, collectio
 
 // emitAdminList writes the offset envelope (data + paging{limit,offset,total}) when paging is
 // active, else the plain list — keeping un-migrated admin pages byte-compatible.
-func emitAdminList(w http.ResponseWriter, pg paging.Params, out []pgdoc.M, total int64) {
+func emitAdminList(w http.ResponseWriter, r *http.Request, pg paging.Params, out []pgdoc.M, total int64) {
 	if pg.Active {
 		httpx.Page(w, out, paging.OffsetPaging(pg, total))
 		return
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // billAdminList returns every bill for the admin table: the bill doc (money as numbers) + the
@@ -168,7 +168,7 @@ func (h *Handler) billAdminList(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, sd)
 	}
-	emitAdminList(w, pg, out, total)
+	emitAdminList(w, r, pg, out, total)
 }
 
 // billingProfileAdminList returns every billing profile for the admin table: the profile doc +
@@ -226,7 +226,7 @@ func (h *Handler) billingProfileAdminList(w http.ResponseWriter, r *http.Request
 		sd["forecastApproximate"] = true
 		out = append(out, sd)
 	}
-	emitAdminList(w, pg, out, total)
+	emitAdminList(w, r, pg, out, total)
 }
 
 // billFinancialOverview builds the bill financial overview: recompute net (product
@@ -251,13 +251,12 @@ func (h *Handler) billFinancialOverview(ctx context.Context, billDoc pgdoc.M) (p
 	}
 	baseCcy, _ := h.billing.BaseCurrency(ctx)
 	now := time.Now().UTC()
-	var rates []pricing.TaxRate
-	if h.pricing != nil {
-		all, _ := h.pricing.AllTaxRates(ctx)
-		rates = pricing.SelectTaxRates(all, bp.Country, bp.Company, now)
+	taxes, err := billing.LoadTaxTable(ctx, h.pricing)
+	if err != nil {
+		return nil, err
 	}
 	x := pricing.NewExchanger(nil)
-	dto, err := billing.ToBillDto(&bp, &bill, rates, baseCcy, x, now)
+	dto, err := billing.ToBillDto(&bp, &bill, taxes.ForBill(&bp, &bill, now), baseCcy, x, now)
 	if err != nil {
 		return nil, err
 	}

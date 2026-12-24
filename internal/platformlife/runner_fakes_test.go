@@ -2,6 +2,7 @@ package platformlife
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -122,6 +123,20 @@ type fakeState struct {
 	mu            sync.Mutex
 	run, in, sec  []byte
 	notFoundAfter bool
+	others        []Installation // of other providers
+	tenantZone    string         // the kind of every provider's default zone t0; "" = simple
+}
+
+func (f *fakeState) LegBridges(ctx context.Context, c *pve.Client) (map[string]string, error) {
+	_, in, _ := f.snapshot()
+	return legBridges(ctx, c, append([]Installation{*in}, f.others...), func(context.Context, string) (*externalservice.ExternalService, error) {
+		return providerWithZone("t0", cmp.Or(f.tenantZone, "simple")), nil
+	})
+}
+
+// providerWithZone is a provider whose only and default tenant zone is of this kind.
+func providerWithZone(zone, kind string) *externalservice.ExternalService {
+	return &externalservice.ExternalService{Config: map[string]any{"network": map[string]any{"zones": map[string]any{zone: map[string]any{"kind": kind}}}}}
 }
 
 func (f *fakeState) put(run *Run, in *Installation, sec *Secrets) {
@@ -173,9 +188,14 @@ type fakeImports struct {
 	markErr    error
 	tries      map[string]int
 	lastCode   map[string]string
+	hang       bool // no answer until the caller gives up
 }
 
-func (f *fakeImports) ByKey(_ context.Context, svc, node, digest string) ([]templateupdates.Receipt, error) {
+func (f *fakeImports) ByKey(ctx context.Context, svc, node, digest string) ([]templateupdates.Receipt, error) {
+	if f.hang {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	var out []templateupdates.Receipt
 	for _, r := range f.recs {
 		if r.Payload.ServiceID == svc && r.Payload.Node == node && r.Payload.Digest == digest {
@@ -275,11 +295,15 @@ type fakePVE struct {
 	deny              map[string]int // "METHOD path" → a permanent status answered every time (a refused or failed delete)
 	refuseACL         bool
 	failed            []string // the requests of the above that Proxmox answered with a 500
+	avail             int64    // the free bytes of local-lvm on every node
 	maxMem            int64    // every node's memory in bytes (0: the nodes report none)
 	// The sandbox fence's generations in the cluster firewall (security groups and IP sets by name, each with the
 	// sandbox comment), and the datacenter firewall's switch.
 	fwGroups, fwSets []string
 	dcOff            bool
+	// What the apply guard reads (pve.Service.BeforeApply): the node with a network edit nobody applied, and the vnet
+	// a leg was added to by hand on every node.
+	editedNode, legOn string
 }
 
 // sdn answers the /cluster/sdn routes and the node's network lists; false when path is not one.
@@ -302,6 +326,20 @@ func (f *fakePVE) sdn(r *http.Request, path string, data func(any)) bool {
 			ifaces = append(ifaces, map[string]any{"iface": "eno1", "type": "eth"})
 		}
 		data(ifaces)
+		return true
+	case strings.HasPrefix(path, "/nodes/") && strings.HasSuffix(path, "/network"): // the other nodes
+		data([]any{})
+		return true
+	case strings.HasPrefix(path, "/nodes/") && strings.HasSuffix(path, "/content") && strings.Contains(path, "/sdn/zones/"):
+		out := []map[string]any{}
+		for _, v := range f.vnets {
+			row := map[string]any{"vnet": v.Vnet, "status": "available"}
+			if v.Vnet == f.legOn {
+				row["status"], row["statusmsg"] = "error", "error "+v.Vnet
+			}
+			out = append(out, row)
+		}
+		data(out)
 		return true
 	case !strings.HasPrefix(path, "/cluster/sdn"):
 		return false
@@ -361,7 +399,7 @@ func (f *fakePVE) sdn(r *http.Request, path string, data func(any)) bool {
 }
 
 func newFakePVE(t *testing.T) *fakePVE {
-	return &fakePVE{t: t, next: 120, vms: map[int]*fakeVM{}, tasks: map[string]string{}, failOnce: map[string]string{}, cloneTags: "pc-template;ubuntu-2604"}
+	return &fakePVE{t: t, next: 120, avail: 500 << 30, vms: map[int]*fakeVM{}, tasks: map[string]string{}, failOnce: map[string]string{}, cloneTags: "pc-template;ubuntu-2604"}
 }
 
 func (f *fakePVE) upid(typ string, id int) string {
@@ -451,7 +489,11 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseMultipartForm(1 << 20)
 	}
 	data := func(v any) {
-		b, _ := json.Marshal(map[string]any{"data": v})
+		whole := map[string]any{"data": v}
+		if f.editedNode != "" && path == "/nodes/"+f.editedNode+"/network" {
+			whole["changes"] = "--- /etc/network/interfaces\n+++ /etc/network/interfaces.new\n"
+		}
+		b, _ := json.Marshal(whole)
 		_, _ = w.Write(b)
 	}
 	vmid := func() (int, *fakeVM) {
@@ -576,7 +618,7 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 	case path == "/cluster/resources":
 		data(f.templates)
 	case strings.HasPrefix(path, "/nodes/pve") && strings.HasSuffix(path, "/storage"):
-		data([]map[string]any{{"storage": "local-lvm", "content": "images", "avail": int64(500) << 30}})
+		data([]map[string]any{{"storage": "local-lvm", "content": "images", "avail": f.avail}})
 	case path == "/nodes":
 		data([]map[string]any{{"node": "pve1", "status": "online", "maxmem": f.maxMem}, {"node": "pve2", "status": "online", "maxmem": f.maxMem}, {"node": "pve3", "status": "online", "maxmem": f.maxMem}})
 	case path == "/nodes/pve1/tasks":
@@ -843,11 +885,13 @@ type fakeSeed struct {
 	pruneOnly map[string]string
 	applied   []string
 	syncs     []string       // Applications a sync operation was started on
+	patched   []string       // the merge patches of a spec, "<name> <spec>"
 	lastOp    map[string]any // the operation of the last one
 	onSync    func(name string)
-	onRead    func(path string) // observes object GETs under mu
-	writes    []string          // every request of the service account that is not a GET or an access review
-	tokens    []string          // TokenRequest tokens, with ttls the seconds each was asked for
+	onRefresh func(name string, app map[string]any) // a refresh was asked for on an Application, under mu
+	onRead    func(path string)                     // observes object GETs under mu
+	writes    []string                              // every request of the service account that is not a GET or an access review
+	tokens    []string                              // TokenRequest tokens, with ttls the seconds each was asked for
 	ttls      []float64
 	grant     time.Duration // when set, the life every TokenRequest token gets instead of the one asked for
 	uids      int
@@ -860,6 +904,13 @@ type fakeSeed struct {
 	// refuse denies matching DELETE and PVC POST requests for as long as they are listed.
 	// A denied PVC POST is recorded in writes; a denied DELETE returns before recording.
 	refuse map[string]denial
+	// The controllers of etcdWorld (etcd_fakes_test.go), all under mu: tick runs before every request, onApply sees an
+	// Application as ArgoCD took it, onDelete an object right before it goes.
+	tick     func()
+	onApply  func(app map[string]any)
+	metrics  func() string         // of the first etcd member
+	agents   func(path string) int // the status the konnectivity server at that path of the pod proxy answers with
+	onDelete func(path string, obj map[string]any)
 }
 
 // argoSync is a sync of Application name without prune: every rendered object is written (the status a controller set
@@ -1000,6 +1051,9 @@ func (f *fakeSeed) serve(w http.ResponseWriter, r *http.Request) {
 		kind = "boot"
 	}
 	f.calls = append(f.calls, r.Method+" "+r.URL.Path+" "+kind)
+	if f.tick != nil {
+		f.tick()
+	}
 	switch {
 	case kind == "":
 		w.WriteHeader(http.StatusUnauthorized)
@@ -1045,6 +1099,9 @@ func (f *fakeSeed) serve(w http.ResponseWriter, r *http.Request) {
 				_ = json.NewEncoder(w).Encode(obj)
 				return
 			}
+		}
+		if f.onDelete != nil {
+			f.onDelete(r.URL.Path, f.objs[r.URL.Path])
 		}
 		delete(f.objs, r.URL.Path)
 		fmt.Fprint(w, `{}`)
@@ -1107,6 +1164,7 @@ func newEnv(t *testing.T, kind string) *env {
 	}
 	in := validInstallation(t)
 	in.ID, in.Status.Phase = "pi-0a1b2c3d", PhaseApplying
+	in.Spec.Clusters[0].ControlPlane.MemoryMiB = upgradeControlPlaneMiB // the start of an upgrade is refused with less
 	run := &Run{ID: "pr-1", InstallationID: in.ID, Kind: kind, State: RunQueued, BOM: BOMRef{Release: cur.Release, SHA256: cur.SHA256}}
 	for _, id := range stageIDs(kind, "") {
 		run.Stages = append(run.Stages, Stage{ID: id, State: StagePending})
@@ -1282,12 +1340,35 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		if add, ok := dig(body, "metadata", "annotations").(map[string]any); ok { // annotations are merged, as the API server does
-			m := cur["metadata"].(map[string]any)
-			if m["annotations"] == nil {
-				m["annotations"] = map[string]any{}
+		if d, ok := f.refuse["PATCH "+path]; ok {
+			w.WriteHeader(d.status)
+			answer(map[string]any{"message": d.message})
+			return
+		}
+		for _, field := range []string{"annotations", "labels"} { // merged, and a null deletes, as the API server does
+			if add, ok := dig(body, "metadata", field).(map[string]any); ok {
+				m := cur["metadata"].(map[string]any)
+				m[field] = mergePatch(m[field], add)
 			}
-			maps.Copy(m["annotations"].(map[string]any), add)
+		}
+		if sd, ok := body["stringData"].(map[string]any); ok {
+			data := map[string]any{}
+			for k, v := range sd {
+				data[k] = base64.StdEncoding.EncodeToString([]byte(v.(string)))
+			}
+			cur["data"] = mergePatch(cur["data"], data)
+		}
+		if name := path[strings.LastIndex(path, "/")+1:]; f.onRefresh != nil && str(body, "metadata", "annotations", refreshAnnotation) != "" {
+			f.onRefresh(name, cur)
+		}
+		if spec, ok := body["spec"].(map[string]any); ok { // an Application's values: ArgoCD then syncs the new source
+			cur["spec"] = mergePatch(cur["spec"], spec)
+			if name := str(cur, "metadata", "name"); strings.HasPrefix(path, appsPath) && !f.unsynced[name] {
+				source := dig(cur, "spec", "source")
+				cur["status"] = map[string]any{"health": map[string]any{"status": "Healthy"}, "sync": map[string]any{"status": "Synced", "comparedTo": map[string]any{"source": source}},
+					"operationState": map[string]any{"phase": "Succeeded", "syncResult": map[string]any{"source": source}}, "resources": dig(cur, "status", "resources")}
+			}
+			f.patched = append(f.patched, path[strings.LastIndex(path, "/")+1:]+" "+jsonOf(spec))
 		}
 		if body["operation"] != nil { // ArgoCD takes the operation off the Application as it starts it
 			name := path[strings.LastIndex(path, "/")+1:]
@@ -1326,6 +1407,9 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 			body["metadata"].(map[string]any)["uid"] = fmt.Sprintf("uid-%d", f.uids)
 		} else {
 			body["metadata"].(map[string]any)["uid"] = dig(cur, "metadata", "uid")
+			if made := dig(cur, "metadata", "creationTimestamp"); made != nil {
+				body["metadata"].(map[string]any)["creationTimestamp"] = made
+			}
 		}
 		for _, keep := range []string{"status", "data"} {
 			if body[keep] == nil && cur[keep] != nil {
@@ -1351,7 +1435,7 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 		}
 		if body["kind"] == "Application" && !f.unsynced[name] {
 			source := dig(body, "spec", "source")
-			status := map[string]any{"health": map[string]any{"status": "Healthy"}, "operationState": map[string]any{"phase": "Succeeded"},
+			status := map[string]any{"health": map[string]any{"status": "Healthy"}, "operationState": map[string]any{"phase": "Succeeded", "syncResult": map[string]any{"source": source}},
 				"sync": map[string]any{"status": "Synced", "comparedTo": map[string]any{"source": source}}}
 			if res, ok := f.resources[name]; ok {
 				status["resources"] = res
@@ -1366,6 +1450,9 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 			body["status"] = status
 		}
 		f.objs[path] = body
+		if body["kind"] == "Application" && f.onApply != nil && !f.unsynced[name] {
+			f.onApply(body)
+		}
 		if body["kind"] == "Application" && f.argo != nil && !f.unsynced[name] {
 			if objs := f.argo(body); objs != nil {
 				f.argoSync(name, objs)
@@ -1374,6 +1461,13 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 		answer(body)
 	case r.Method != http.MethodGet:
 		w.WriteHeader(http.StatusMethodNotAllowed)
+	case strings.HasSuffix(path, "/pods/http:kamaji-etcd-0:2381/proxy/metrics") && f.metrics != nil:
+		fmt.Fprint(w, f.metrics())
+	case strings.HasSuffix(path, ":8134/proxy/readyz") && f.agents != nil:
+		status := f.agents(path)
+		if w.WriteHeader(status); status == http.StatusInternalServerError {
+			fmt.Fprint(w, noAgent)
+		}
 	case f.objs[path] != nil:
 		if sync := f.argoCompare(path[strings.LastIndex(path, "/")+1:]); sync != "" && strings.HasPrefix(path, appsPath) {
 			f.objs[path]["status"].(map[string]any)["sync"].(map[string]any)["status"] = sync
@@ -1406,6 +1500,25 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// mergePatch is RFC 7396: maps merge, null deletes, anything else replaces. A new value: the fakes share maps.
+func mergePatch(to any, patch map[string]any) map[string]any {
+	old, _ := to.(map[string]any)
+	out := maps.Clone(old)
+	if out == nil {
+		out = map[string]any{}
+	}
+	for k, v := range patch {
+		if m, ok := v.(map[string]any); ok {
+			out[k] = mergePatch(out[k], m)
+		} else if v == nil {
+			delete(out, k)
+		} else {
+			out[k] = v
+		}
+	}
+	return out
+}
+
 // isCollection tells /api/v1/nodes and /apis/g/v/namespaces/ns/plural from the path of one object.
 func isCollection(path string) bool {
 	p := strings.Split(strings.Trim(path, "/"), "/")
@@ -1418,9 +1531,10 @@ func isCollection(path string) bool {
 
 // matches is a label selector of "k=v" and "k" terms.
 func matches(obj map[string]any, selector string) bool {
+	labels, _ := dig(obj, "metadata", "labels").(map[string]any)
 	for _, term := range strings.FieldsFunc(selector, func(r rune) bool { return r == ',' }) {
 		k, v, eq := strings.Cut(term, "=")
-		got, has := dig(obj, "metadata", "labels").(map[string]any)[k]
+		got, has := labels[k]
 		if !has || (eq && got != v) {
 			return false
 		}

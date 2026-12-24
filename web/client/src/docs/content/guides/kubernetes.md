@@ -1,15 +1,17 @@
 # Kubernetes clusters
 
-**Platform → Kubernetes** lists your managed clusters. The control plane is hosted for you; the worker nodes are servers in your project, grouped in **node groups** (a flavor and a count each).
+**Platform → Kubernetes** lists your managed clusters. The control plane is hosted for you; the worker nodes are servers in your project, grouped in **node groups** (a flavor and a count each, or a minimum and a maximum with [autoscaling](#autoscaling)).
 
 ## Creating a cluster
 
 The create form starts on the lowest Kubernetes version your operator offers, with **High availability** (three control-plane replicas instead of one) off. Pick a newer version or turn high availability on yourself; ask your operator which versions they have run on this site.
 
+High availability can also come later: **Turn on high availability** on the cluster's page shows the price before and after. It cannot be turned off again, and API requests can fail for some seconds while it is applied. Some locations do not offer it; the page and the create form then say why. [What stops when](/docs/guides/high-availability) says what it protects from.
+
 A first cluster needs two things from you: a **name** and, for its node group, a **flavor** (the size of each worker). The rest has a default:
 
 - **Network.** The worker nodes run on one of your project's networks and get fixed addresses there, 24 of them reserved. When your project has exactly one network that can hold them, the form has it selected. When it has none, **Create a network for this cluster** makes one with the defaults of **Network → Networks** and selects it. A network that hands out addresses by DHCP cannot hold a cluster's nodes: the form marks the ones it knows of, and the create is refused with "Worker nodes need a network without DHCP" for any such network, marked or not. The form cannot tell before it makes a network whether your site gives new networks DHCP: when the one it made turns out to have it, the form says so and names it, so that you can delete it. When every network of your project has DHCP, a new one would be the same, and only your operator can change that.
-- **Node group.** One group named `workers` with one node. Flavors that exceed your quota cannot be picked.
+- **Node group.** One group named `workers` with one node. Flavors that exceed your quota cannot be picked. **Autoscale** is off; see [Autoscaling](#autoscaling).
 - **Add-ons, allowed API CIDRs and OIDC** are optional.
 
 The network needs a way to the internet (the default of a new network), and the nodes must reach the cluster's own API address, which your operator provides.
@@ -57,7 +59,36 @@ The workers of a node group run on the hosts that hold the node image. When you 
 - If the new workers do not all fit, nothing is changed and you get a message such as *Node group "workers": only 2 of 5 new workers fit*. Reduce the count, pick a smaller flavor, or contact the operator.
 - When you lower a count, a worker that never became ready is removed first; otherwise the host with the most workers of the group gives one up.
 - Each worker's node carries the label `topology.kubernetes.io/zone` with its host, so you can spread or pin pods with it.
-- On a site whose storage is local to each host, a volume lives on the host of the worker that created it. If you scale a group below the number of hosts it runs on, every worker on at least one host is removed, and pods that use a volume on that host cannot start elsewhere. The **Edit node groups** dialog warns you before you apply such a change.
+- On a site whose storage is local to each host, a volume lives on the host of the worker that created it. If you scale a group below the number of hosts it runs on, every worker on at least one host is removed, and pods that use a volume on that host cannot start elsewhere. The same holds for the minimum and the maximum of an autoscaled group ([Autoscaling](#autoscaling)). The **Edit node groups** dialog warns you before you apply such a change.
+
+## Autoscaling
+
+Turn on **Autoscale** for a node group and set a minimum and a maximum, in the create form or under **Edit node groups**. A new group starts at the minimum. When pods do not fit, nodes are added, up to the maximum. When a node has been less than half used for about 10 minutes and its pods fit elsewhere, it is removed, down to the minimum. A node with a cluster system pod can stay up to an hour longer.
+
+- Capacity follows what pods *request*, not what they use. A pod without requests never adds a node.
+- Pods on a removed node are stopped and started elsewhere. Protect important workloads with a PodDisruptionBudget. A pod annotated `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` keeps its node.
+- Block volumes are kept. A node stays while a pod on it uses a volume that no other node can reach, so a group can stay above its minimum. Data in `emptyDir` is lost, as in an upgrade.
+- The room for the maximum is held for your cluster on the hosts from the start, so that no other customer can take it. When the hosts do not have that room, you get a message such as *Node group "workers": only 2 of 4 new workers fit for its maximum of 5*, and nothing is changed. Lower the maximum, pick a smaller flavor, or contact the operator.
+- Your project quota must have room for the maximum too. The room the group does not use yet shows as reserved under **Quota & usage**. A cluster holds at most 15 workers, with each autoscaled group counted at its maximum. You pay for each node only while it exists.
+- If you raise the minimum, the group grows at once. If you lower the maximum below the current size, nothing is removed immediately: nodes leave when they are no longer needed, and count against your quota and the 15 workers until then. The room of a lower maximum is yours again once the change is applied, usually within a few minutes. To move workers to another group, lower the first one, wait until its nodes have left, then add the second.
+- On a site with storage local to each host, set both the minimum and the maximum to at least the number of hosts if your pods keep volumes on every host. With a smaller maximum, a stopped workload whose volume is on a host without a node may not start again. **Edit node groups** warns you.
+- A node that stopped answering is not removed, and you pay for it. Replace it on the cluster page.
+- A cluster without a single ready node does not grow.
+- Control plane nodes are not autoscaled.
+- A node that joins can cut connections to Services with a private address ([Which nodes answer](#which-nodes-answer-for-a-private-address)).
+
+**Turning it on for a group that runs** keeps the nodes it has, and adds some only when the minimum is higher. **Turning it off** gives the group the number of nodes you enter: the form starts from the number that runs now, so nothing changes unless you lower it.
+
+The cluster page shows the limits under **Desired**, for example `1–5 (auto)`, and the nodes that are ready next to them. It is read again about once a minute.
+
+A node that could not be created in an autoscaled group needs nothing from you above the minimum: it is taken away within about 25 minutes and tried again later. When it keeps failing, pick a smaller flavor or contact the operator.
+
+| You read | What to do |
+|---|---|
+| Autoscaling needs a newer platform version of this cluster. | Apply the **Platform update** on the cluster page, then turn autoscaling on. |
+| Autoscaling needs a newer platform version than this provider offers. | Contact the operator. |
+| This version's image is not on the Proxmox nodes of 10 of its workers … | The upgrade or edit would move more nodes than the cluster has addresses for. At most 8 can move at once, and every group counts at its maximum. Reduce the groups and their maximum first, wait until a move that runs has ended, or ask the operator to put the image on those hosts. |
+| Autoscaling is not available on this provider. | The workers of this provider are shared between projects. Use a fixed count. |
 
 ## Firewall around the nodes
 
@@ -71,6 +102,25 @@ With it, inbound traffic to a node is dropped unless a rule of that group allows
 - A node that was just added or replaced gets the firewall within about 15 minutes.
 
 A cluster page without that line has no firewall around its nodes: every port of a node is reachable from your project's own networks, and from nowhere else.
+
+## Storage
+
+The cluster page says what a PersistentVolumeClaim can use:
+
+- **Block volumes.** `StorageClass std (ReadWriteOnce)`, for example: a claim gets a disk of its own, which one node uses at a time. There is one class for each kind of block storage your operator offers, and one of them is the default for claims that name no class. Each volume appears in your project and is billed like any other volume until its claim is deleted.
+- **ReadWriteMany from a NAS share.** The class `shared-file`: many nodes can use one volume at the same time.
+
+Where a location has no block volumes, or none for some Kubernetes versions, the create form says so before you create a cluster. A claim then stays Pending unless the cluster has another StorageClass. Only your operator can change that.
+
+### Turn on block volumes
+
+A cluster made before its location had block volumes does not get them by itself. Its page then has **Turn on block volumes**:
+
+- If the cluster has a default StorageClass already, the console asks a second time, because a block class becomes the default. Existing volumes stay as they are. A later claim that names no class gets a block volume, and one that asks for ReadWriteMany then stays Pending: name the class `shared-file` in it.
+- If the cluster has a StorageClass or a CSI driver of the same name, the platform refuses and names it. Remove or rename it first.
+- If you limited the API with **Allowed API CIDRs**, the platform may not be able to read the cluster. Ask your operator, who can turn block volumes on for you.
+- A claim that already waits without a class gets a volume as soon as the class appears, and it is billed from then.
+- A cluster on an old platform version is refused: apply **Platform update available** on its page first. That can replace its nodes one after another, and requests to the cluster's API can fail for some seconds.
 
 ## Load balancer addresses
 
@@ -87,6 +137,18 @@ The cluster page shows the load balancer once it exists: its two VMs and which o
 Your project's dashboard lists every public address in use under **Quota & usage**, with what holds it: each Service by its name and cluster, each address a cluster keeps, each load balancer and each server with a public IP. That is the list to read when a Service is refused with `QuotaExceeded`.
 
 The address shows in `kubectl get service` once it is ready, and `kubectl describe service` lists Events: a Service the platform refuses says why there, for example `QuotaExceeded` (no public address left in your quota), `ProtocolNotSupported` (an SCTP port), `NoNodePort` or `TooManySourceRanges`. Idle connections are closed after an hour unless you set a timeout. A Service deleted gives its address back at once, unless it asks to keep it.
+
+### Which nodes answer for a private address
+
+A private address is answered by one of your nodes. A node that joins answers for all of them for a moment, and connections to addresses that move are cut. With autoscaling that can happen at any time. Public addresses of the platform's load balancer are not affected.
+
+When a node group autoscales, the cluster page has the switch **Only fixed node groups answer for load balancer addresses**. With it on, nodes that the autoscaler adds leave the addresses alone. It is off until you turn it on:
+
+- A Service with `externalTrafficPolicy: Local` is only answered by a node that runs one of its pods. If its pods run only on autoscaled nodes, its address **does not answer** while the switch is on, although `kubectl` still shows it. NGINX Gateway Fabric makes such Services. Put those pods on a fixed node group first, with a `nodeSelector` on the label `proxcloud.io/node-group`.
+- It takes effect once the groups with a fixed size have two ready nodes together. A group with a `NoSchedule` or `NoExecute` taint does not count. Until then all nodes answer, and the page says so. After that one ready node is enough.
+- When **all** nodes of the fixed groups are down, no private address answers, even while autoscaled nodes run. ProxCloud then lets all nodes answer again, but notices it only after up to about 15 minutes, or sooner when somebody opens the cluster page. With the switch off, another node takes the addresses over by itself. So keep two or more fixed nodes, and ask your operator whether your network lets a cluster use several hosts.
+- Turning it on or off can move addresses once. So can a node that joins a fixed group.
+- The switch shows from platform version 0.3.0 of the cluster. Without it, apply the **Platform update** on the cluster page first. If the page offers none, ask your operator.
 
 ### A cluster made before v0.11.1
 

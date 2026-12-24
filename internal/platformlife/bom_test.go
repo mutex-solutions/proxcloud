@@ -273,7 +273,8 @@ func TestValidate(t *testing.T) {
 		{"a comparison", func(t *testing.T, b *BOM) { b.Kubernetes.Version = ">=1.35.10" }, []string{"kubernetes.version", "not an exact version"}},
 		{"a release keeps no pending digest and no 0.0.0+ version", func(t *testing.T, b *BOM) {
 			b.Release = "0.7.0"
-			comp(t, b, "workload", "kamaji").Chart.Version = "0.0.0+latest"               // as before the chart mirror
+			comp(t, b, "workload", "kamaji").Chart.Version = "0.0.0+latest" // as before the chart mirror
+			comp(t, b, "workload", "kamaji-crds").Chart.Version = "0.0.0+latest"
 			b.Images.Clusterctl = strings.Split(b.Images.Clusterctl, "@")[0] + "@pending" // as before its first publication
 			b.TenantCharts.Kubernetes.Digest = "pending"
 		},
@@ -282,7 +283,7 @@ func TestValidate(t *testing.T) {
 		{"a release with everything pinned", func(t *testing.T, b *BOM) {
 			b.Release = "0.7.0"
 			// A pre-release version and a v-prefixed one are exact versions, in a release too.
-			if k, c := comp(t, b, "workload", "kamaji").Chart.Version, comp(t, b, "workload", "cert-manager").Chart.Version; k != "26.11.2-edge" || c != "v1.21.3" {
+			if k, c := comp(t, b, "workload", "kamaji").Chart.Version, comp(t, b, "workload", "cert-manager").Chart.Version; k != "26.12.4-edge" || c != "v1.21.4" {
 				t.Fatalf("kamaji %s, cert-manager %s", k, c)
 			}
 			b.Images.Clusterctl = strings.Replace(b.Images.Clusterctl, "@pending", "@"+sha, 1)
@@ -318,9 +319,23 @@ func TestValidate(t *testing.T) {
 			c.Chart.Repo, c.Chart.Digest = mirrorRepo+"-own", "pending"
 		}, nil},
 		{"a 0.0.0+ version with a pending digest in a -dev release", func(t *testing.T, b *BOM) {
-			c := comp(t, b, "workload", "kamaji")
-			c.Chart.Repo, c.Chart.Version, c.Chart.Digest = "https://clastix.github.io/charts", "0.0.0+latest", "pending"
+			for _, name := range []string{"kamaji-crds", "kamaji"} {
+				c := comp(t, b, "workload", name)
+				c.Chart.Repo, c.Chart.Version, c.Chart.Digest = "https://clastix.github.io/charts", "0.0.0+latest", "pending"
+			}
 		}, nil},
+		// kamaji and its CRDs: one version, together, the CRDs first.
+		{"a kamaji controller ahead of its CRDs", func(t *testing.T, b *BOM) { comp(t, b, "workload", "kamaji").Chart.Version = "99.1.1-edge" },
+			[]string{"workload/kamaji is version 99.1.1-edge and workload/kamaji-crds "}},
+		{"kamaji CRDs ahead of the controller", func(t *testing.T, b *BOM) { comp(t, b, "workload", "kamaji-crds").Chart.Version = "99.1.1-edge" },
+			[]string{"and workload/kamaji-crds 99.1.1-edge"}},
+		{"kamaji and its CRDs in one wave", func(t *testing.T, b *BOM) {
+			comp(t, b, "workload", "kamaji").Wave = comp(t, b, "workload", "kamaji-crds").Wave
+		},
+			[]string{"must follow workload/kamaji-crds in a later wave"}},
+		{"kamaji without its CRDs", func(_ *testing.T, b *BOM) {
+			b.Components = slices.DeleteFunc(b.Components, func(c Component) bool { return c.Name == "kamaji-crds" })
+		}, []string{"kamaji and kamaji-crds come together"}},
 		{"pending on a third-party image", func(_ *testing.T, b *BOM) {
 			b.Images.KubeVip = strings.Split(b.Images.KubeVip, "@")[0] + "@pending"
 		}, []string{"images.kubeVip: digest pending is allowed only for our own packages"}},
@@ -376,6 +391,13 @@ func TestValidate(t *testing.T) {
 			b.TenantCharts.Kubernetes.Digest = "pending"
 		}, []string{"tenantCharts.kubernetes: digest pending is allowed only in a -dev release"}},
 		{"a release candidate with everything pinned", func(_ *testing.T, b *BOM) { b.Release = "0.9.0-rc.1" }, nil},
+		{"a release whose cluster chart autoscales with the provider build that deletes by number", func(_ *testing.T, b *BOM) {
+			b.Release, b.Images.CAPMOX = "0.9.0", "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.1@"+sha
+		}, []string{"node autoscaling needs build -pc.2 or newer"}},
+		{"the same with a cluster chart before autoscaling", func(t *testing.T, b *BOM) {
+			b.Release, b.Images.CAPMOX = "0.9.0", "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.1@"+sha
+			comp(t, b, "seed", ClusterName).Chart.Version = "0.1.21"
+		}, nil},
 		{"a release with v", func(_ *testing.T, b *BOM) { b.Release = "v0.7.0-dev" }, []string{"no v prefix"}},
 	}
 	for _, tc := range cases {
@@ -385,7 +407,15 @@ func TestValidate(t *testing.T) {
 			// (it has no -dev at a release commit). The first case validates the file as it is.
 			if tc.name != "the embedded BOM" {
 				b.Release = "0.9.0-dev"
-				b.Images.CAPMOX = strings.Replace(b.Images.CAPMOX, "@pending", "@"+sha, 1) // each case states its own pending pins
+				// Each case states its own pending pins, and the build of the provider when it is about it.
+				b.Images.CAPMOX = "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.2@" + sha
+				b.Images.Clusterctl = strings.Split(b.Images.Clusterctl, "@")[0] + "@" + sha
+				b.TenantCharts.Kubernetes.Digest, b.TenantCharts.Database.Digest = sha, sha
+				for i := range b.Components {
+					if c := &b.Components[i].Chart; c.Digest == pendingDigest {
+						c.Digest = sha
+					}
+				}
 			}
 			tc.mutate(t, b)
 			err := b.Validate()
@@ -424,9 +454,10 @@ func readYAML(t *testing.T, path string, out any) {
 // API roll the services and sandbox clusters, with none of the upgrade's gates, so the installer path takes a minor
 // step in a release of its own. The kubectl in the clusterctl image follows pc_defaults.services.k8s_version
 // (deploy/tests/test_clusterctl_image.py) and is supported one minor from the API server, which is the bound here.
-// barman_plugin is not compared: backups are not in the BOM until M2.
+// barman_plugin is the plugin's release, and the BOM names the chart that packs it: barmanPluginOf has the pair.
 func TestBOMMatchesInstallerVersions(t *testing.T) {
 	b := embedded(t)
+	barmanPluginOf := map[string]string{"0.8.1": "v0.15.1"} // plugin-barman-cloud's chart version: its appVersion
 	var vf struct {
 		V map[string]any `yaml:"pc_versions"`
 	}
@@ -470,6 +501,7 @@ func TestBOMMatchesInstallerVersions(t *testing.T) {
 		// chart default, TestChartKubeadmControlPlaneMatchesTheInstaller), and the platform's images.kubeVip moves
 		// only with the console's upgrade, whose render passes the BOM's image to the chart (v1.3.2 since the
 		// Kubernetes 1.36.8 BOM move, the installer at v0.8.9).
+		{"barman_plugin", "workload barman-cloud", barmanPluginOf[chart(ClusterWorkload, barmanCloud)]},
 		{"cilium_chart", "workload cilium", chart(ClusterWorkload, "cilium")},
 		{"metallb_chart", "workload metallb", chart(ClusterWorkload, "metallb")},
 		{"proxmox_csi_chart", "workload proxmox-csi", chart(ClusterWorkload, "proxmox-csi")},
@@ -479,6 +511,59 @@ func TestBOMMatchesInstallerVersions(t *testing.T) {
 	} {
 		if got := fmt.Sprint(vf.V[p.key]); got != p.bom {
 			t.Errorf("versions.yml %s = %s, BOM %s = %q", p.key, got, p.field, p.bom)
+		}
+	}
+	// The installer gives the two Kamaji charts the BOM's values, every leaf a --set of services-platform.sh, and an
+	// etcd image in them carries its digest: the chart has no field for one, and bom_verify.py compares what it finds.
+	raw, err := os.ReadFile("../../installer/playbooks/files/services-platform.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage, err := os.ReadFile("../../installer/playbooks/50-services-cluster.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newCPU := regexp.MustCompile(`KAMAJI_ETCD_CPU: "\{\{ '(\w+)' if pc_etcd.stdout == ''`).FindSubmatch(stage) // of a new store; test_tenant_etcd.py has the rest
+	if newCPU == nil {
+		t.Fatal("stage 50 gives a new etcd no CPU request")
+	}
+	script := strings.NewReplacer(`${KAMAJI_ETCD_CPU:+--set "resources.requests.cpu=$KAMAJI_ETCD_CPU"}`, "--set resources.requests.cpu="+string(newCPU[1]), "'", "", `"`, "", "$KAMAJI_ETCD_IMAGE_TAG", fmt.Sprint(vf.V["kamaji_etcd_image_tag"]),
+		"$ETCD_DEFRAG_IMAGE", fmt.Sprint(vf.V["etcd_defrag_image"])).Replace(string(raw))
+	for _, name := range []string{"kamaji-etcd", "kamaji"} {
+		_, flags, ok := strings.Cut(script, "\nup "+name+" "+name+" ")
+		flags, _, _ = strings.Cut(flags, "\nup ")
+		flags, _, _ = strings.Cut(flags, "\nlog ")
+		flags = strings.ReplaceAll(flags, "\n", " ") + " "
+		var walk func(path string, v any)
+		walk = func(path string, v any) {
+			if l, isList := v.([]any); isList { // a --set-json, without its quotes
+				raw, _ := json.Marshal(l)
+				v = strings.ReplaceAll(string(raw), `"`, "")
+			}
+			if m, isMap := v.(map[string]any); isMap {
+				for k, v := range m {
+					walk(path+"."+k, v)
+				}
+				return
+			}
+			set := fmt.Sprintf("%s=%v", strings.TrimPrefix(path, "."), v)
+			if !ok || !strings.Contains(flags, " "+set+" ") {
+				t.Errorf("services-platform.sh does not give the chart %s the BOM's value %s", name, set)
+			}
+		}
+		walk("", comp(t, b, ClusterWorkload, name).Values)
+		if name == kamajiEtcd { // a new store is the one a run makes on a new platform
+			three, err := etcdValues(RenderEtcd{Members: etcdThree, CPU: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			walk("", three)
+		}
+	}
+	etcd := comp(t, b, ClusterWorkload, "kamaji-etcd").Values
+	for _, image := range []any{dig(etcd, "image", "tag"), dig(etcd, "datastore", "defragmentation", "image")} {
+		if !regexp.MustCompile(`^[^@]+@sha256:[0-9a-f]{64}$`).MatchString(fmt.Sprint(image)) {
+			t.Errorf("kamaji-etcd runs image %v, which no digest pins", image)
 		}
 	}
 	if why := installerBehind(fmt.Sprint(vf.V["k3s"]), b.Seed.K3s.Version); why != "" {
@@ -664,6 +749,10 @@ var previousSHA256 = map[string]string{
 	"0.15.3-rc.1": "991d6d62b908a3f98ee62739b7dbbbcfdc12298c41dc8e3880b29c7f20ee77b9",
 	"0.15.3":      "900610710ac97a376d96c0f0d3075d36a27c419daf8718840d2b86cc18a04c91",
 	"0.16.0-rc.1": "44a6b31680d4fe1da038dde09f009e180935c31de23d854720d221242c232062",
+	"0.16.0":      "035d9a234e1e8c66e283a393ad95c4282bd011832bcb8f8255bbcb45adda1fa0",
+	"0.16.1":      "588aa001b698d978330e0c34f400a9b11e5d8f25d363cf659dae8df445b16fd0",
+	"0.17.0-rc.1": "17fd72bdf17a341ffc1ad94b0ef4092d338ef633b31fb987a0898d3cbeea10ad",
+	"0.17.0":      "ed917a3afb03882b815365eef8705d04fc29388060b0b3b1af66afd7155a71c3",
 }
 
 // A previous BOM is the file of its tag, byte for byte: an installed platform names it by this sha256, so a changed

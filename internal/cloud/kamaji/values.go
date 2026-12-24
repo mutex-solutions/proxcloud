@@ -2,9 +2,12 @@ package kamaji
 
 import (
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // values.go is the SINGLE place the kamaji cluster chart values contract lives. Node groups use
@@ -23,7 +26,7 @@ func BuildValues(cfg Config, spec ClusterSpec) map[string]any {
 		"replicas": 1,
 	}
 	if spec.HA {
-		cp["replicas"] = 3
+		cp["replicas"] = haReplicas
 	}
 	if d.DataStoreName != "" {
 		cp["dataStoreName"] = d.DataStoreName
@@ -52,6 +55,9 @@ func BuildValues(cfg Config, spec ClusterSpec) map[string]any {
 		network["serviceAnnotations"] = ann
 	}
 	cp["network"] = network
+	if d.ControlPlaneRequests && ChartHasAutoscale(cfg.ChartVersion) {
+		cp["resources"] = ControlPlaneRequests()
+	}
 
 	values := map[string]any{
 		"kubernetesVersion":  spec.Version,
@@ -69,6 +75,7 @@ func BuildValues(cfg Config, spec ClusterSpec) map[string]any {
 	}
 
 	values["nodeGroups"] = NodeGroupValues(d, spec.Version, spec.NodeGroups)
+	EnableAutoscaler(values)
 	// A worker that never joins is replaced (kubeadm runs once): only on a chart that reads the block.
 	if mhc := d.MachineHealthCheckValues(cfg.ChartVersion); mhc != nil {
 		values["machineHealthCheck"] = mhc
@@ -82,21 +89,37 @@ func BuildValues(cfg Config, spec ClusterSpec) map[string]any {
 	return values
 }
 
+// haReplicas is how many API server pods a hosted control plane with high availability has.
+const haReplicas = 3
+
+// ErrHasHA refuses SET_HA on a cluster that has it.
+var ErrHasHA = httpx.NewError(http.StatusConflict, http.StatusConflict, "This cluster's control plane has three replicas already")
+
+// SetHA gives the control plane of values three replicas. There is no way back: nothing asks for one, and taking
+// replicas away cuts the requests they serve.
+func SetHA(values map[string]any) error {
+	cp, _ := values["kamajiControlPlane"].(map[string]any)
+	if cp == nil {
+		return fmt.Errorf("kamaji: the cluster's values carry no control plane")
+	}
+	if n, _ := intAt(cp, "replicas"); n >= haReplicas {
+		return ErrHasHA
+	}
+	cp["replicas"] = haReplicas
+	return nil
+}
+
 // infraValues renders the chart's proxmox block. Secrets stay out: the two names point at Secrets
 // the create path writes next to the Application.
 func infraValues(d ClusterDefaults, spec ClusterSpec) map[string]any {
 	in := spec.Infra
-	classes := make([]any, 0, len(in.StorageClasses))
-	for _, c := range in.StorageClasses {
-		classes = append(classes, map[string]any{"name": c.Name, "storage": c.Storage})
-	}
 	dns := d.DNSServers
 	if len(dns) == 0 {
 		dns = []string{"1.1.1.1", "8.8.8.8"}
 	}
 	csi := map[string]any{
 		"configSecretName": CSISecretName(spec.ID),
-		"storageClasses":   classes,
+		"storageClasses":   classValues(in.StorageClasses),
 	}
 	if in.CSIGateway {
 		csi["gateway"] = map[string]any{
@@ -121,6 +144,15 @@ func infraValues(d ClusterDefaults, spec ClusterSpec) map[string]any {
 	}
 	if in.RWXServer != "" {
 		out["rwx"] = map[string]any{"server": in.RWXServer, "share": in.RWXShare}
+	}
+	return out
+}
+
+// classValues renders the chart's proxmox.csi.storageClasses; the first is the default class.
+func classValues(classes []StorageClass) []any {
+	out := make([]any, 0, len(classes))
+	for _, c := range classes {
+		out = append(out, map[string]any{"name": c.Name, "storage": c.Storage})
 	}
 	return out
 }
@@ -196,10 +228,111 @@ func OIDCValues(oidc map[string]string) map[string]any {
 	return out
 }
 
+// EnableAutoscaler turns the cluster's autoscaler on once a node group of values autoscales. Nothing turns it off
+// again: an autoscaler that stopped while it drained a node cleans that node up at its next start, and only then.
+func EnableAutoscaler(values map[string]any) {
+	if Autoscales(values) {
+		autoscalerBlock(values)["enabled"] = true
+	}
+}
+
+// Autoscales reports whether a node group of values autoscales.
+func Autoscales(values map[string]any) bool {
+	return slices.ContainsFunc(GroupPlacements(values), func(g GroupPlacement) bool { return g.Autoscale })
+}
+
+// autoscalerBlock is the chart's autoscaler block of values, made when there is none.
+func autoscalerBlock(values map[string]any) map[string]any {
+	b, _ := values["autoscaler"].(map[string]any)
+	if b == nil {
+		b = map[string]any{}
+		values["autoscaler"] = b
+	}
+	return b
+}
+
+// FixedNodesAnnounce reports the choice that only nodes of fixed node groups announce the addresses of the cluster's own
+// MetalLB, so that a node the autoscaler adds does not disturb them (#1206). Off unless the customer turned it on: a
+// Service with externalTrafficPolicy Local whose pods run on autoscaled nodes alone is answered by no node with it. The chart
+// does not read the key; it reads nodeSelectors, which Announcers decides.
+func FixedNodesAnnounce(values map[string]any) bool {
+	return dig(values, "proxmox", "metallb", "fixedNodesAnnounce") == true
+}
+
+// Announcing are the node groups that values' proxmox.metallb.nodeSelectors names; none when every node announces.
+func Announcing(values map[string]any) (groups []string) {
+	selectors, _ := dig(values, "proxmox", "metallb", "nodeSelectors").([]any)
+	for _, raw := range selectors {
+		if sel, ok := raw.(map[string]any); ok {
+			groups = append(groups, digStr(sel, "matchLabels", labelNodeGroup))
+		}
+	}
+	return groups
+}
+
+// Announcers are the node groups that should announce under FixedNodesAnnounce, none for every node: the fixed ones, while
+// another group autoscales and they have two machines or more. With one, no address would answer while it is away.
+//
+// ready is how many nodes of each group are Ready. A group is named once it has one, the first ones once they have two
+// together, and when no node of those named is Ready every node announces again. Without ready (nil, an edit of the node
+// groups) no group is added, so that the addresses never wait for nodes that are still being made.
+//
+// ponytail: from the last named node's end to the next settleAutoscale (the services sync, a read of the cluster) no
+// address answers. A shorter gap needs a watch on the nodes.
+func Announcers(values map[string]any, ready map[string]int) (groups []string) {
+	if !FixedNodesAnnounce(values) || !Autoscales(values) {
+		return nil
+	}
+	named, machines, up := Announcing(values), 0, 0
+	raw, _ := values["nodeGroups"].([]any)
+	for _, item := range raw {
+		ng, _ := item.(map[string]any)
+		g := groupPlacement(ng)
+		if g.Autoscale || !maySpeak(ng) || (!slices.Contains(named, g.Name) && ready[g.Name] == 0) {
+			continue
+		}
+		groups, machines, up = append(groups, g.Name), machines+g.Count, up+ready[g.Name]
+	}
+	if machines < 2 || (ready != nil && (up == 0 || len(named) == 0 && up < 2)) {
+		return nil
+	}
+	return groups
+}
+
+// maySpeak reports whether the nodes of a rendered group can announce and be named by the group's label: no taint keeps
+// MetalLB's speaker off, and none of the group's own labels takes them from it or replaces that label.
+func maySpeak(ng map[string]any) bool {
+	taints, _ := ng["taints"].([]any)
+	return dig(ng, "nodeLabels", labelNodeGroup) == nil && dig(ng, "nodeLabels", "node.kubernetes.io/exclude-from-external-load-balancers") == nil &&
+		!slices.ContainsFunc(taints, func(t any) bool {
+			taint, _ := t.(map[string]any)
+			return digStr(taint, "effect") != "PreferNoSchedule"
+		})
+}
+
+// SettleAnnouncers writes Announcers into values and reports whether that changed them.
+func SettleAnnouncers(values map[string]any, ready map[string]int) bool {
+	groups := Announcers(values, ready)
+	if slices.Equal(groups, Announcing(values)) {
+		return false
+	}
+	metallb, _ := dig(values, "proxmox", "metallb").(map[string]any)
+	if len(groups) == 0 {
+		delete(metallb, "nodeSelectors")
+		return true
+	}
+	selectors := make([]any, 0, len(groups))
+	for _, g := range groups {
+		selectors = append(selectors, map[string]any{"matchLabels": map[string]any{labelNodeGroup: g}})
+	}
+	metallb["nodeSelectors"] = selectors
+	return true
+}
+
 // NodeGroupValues renders the chart's nodeGroups value — shared by BuildValues and the
 // SET_NODE_GROUPS action (which swaps ONLY this key on the live Application values). Field
-// spellings follow the verified chart contract (wrapper shape): machineCount is always set (the
-// autoscaler's initial size for an autoscale group), min==max==count pins a fixed group.
+// spellings follow the verified chart contract (wrapper shape): machineCount is always set, to the
+// minimum for a group that autoscales, which also carries its bounds.
 func NodeGroupValues(d ClusterDefaults, version string, groups []NodeGroup) []any {
 	out := make([]any, 0, len(groups))
 	for _, ng := range groups {
@@ -226,6 +359,13 @@ func NodeGroupValues(d ClusterDefaults, version string, groups []NodeGroup) []an
 			g["imageVariant"] = ng.ImageVariant
 		}
 		g["machineCount"] = ng.Count
+		if ng.Autoscale {
+			g["autoscale"] = true
+			g["machineCount"], g["machineCountMin"], g["machineCountMax"] = ng.Min, ng.Min, ng.Max
+			if len(ng.PlacementMax) > 0 {
+				g["machinePlacementMax"] = placementValue(ng.PlacementMax)
+			}
+		}
 		g["machineCores"] = ng.Cores
 		g["machineMemoryMiB"] = ng.MemoryMiB
 		g["machineTags"] = anySlice(ng.Tags)
@@ -279,6 +419,12 @@ func NodeGroupsFromValues(values map[string]any) []map[string]any {
 		}
 		if v, ok := ng["machineCount"]; ok {
 			g["count"] = v
+		}
+		if ng["autoscale"] == true {
+			g["autoscale"], g["min"], g["max"] = true, ng["machineCountMin"], ng["machineCountMax"]
+			if p := groupPlacement(ng); p.Most() > p.Max {
+				g["most"] = p.Most()
+			}
 		}
 		if p, ok := ng["machinePlacement"].(map[string]any); ok && len(p) > 0 {
 			g["placement"] = p
@@ -347,12 +493,31 @@ var ValidTaintEffects = map[string]bool{"NoSchedule": true, "PreferNoSchedule": 
 type GroupPlacement struct {
 	Name      string
 	Flavor    string
-	Count     int
+	Count     int            // with Autoscale the minimum
 	Image     string         // "<node>=<vmid>,..."
 	Placement map[string]int // stored machinePlacement; nil when the group has none
-	Cores     int
-	MemoryMiB int
-	DiskGiB   int
+	// Autoscale: the cluster autoscaler sizes the group between Count and Max. Placement then holds each node's share of
+	// the minimum and PlacementMax its share of Max; how many machines run on a node is Service.LiveReplicas' to say.
+	Autoscale    bool
+	Max          int
+	PlacementMax map[string]int
+	Cores        int
+	MemoryMiB    int
+	DiskGiB      int
+}
+
+// Most is the most machines the group has or may make: its count, or with Autoscale its maximum, or its shares of the
+// maximum where they sum to more. They do while more run than a lowered maximum allows (LowerMax): those machines leave
+// only when they are no longer needed, and hold their part of the project's quota until then.
+func (g GroupPlacement) Most() int {
+	if !g.Autoscale {
+		return g.Count
+	}
+	sum := 0
+	for _, n := range g.PlacementMax {
+		sum += n
+	}
+	return max(g.Max, sum)
 }
 
 // GroupPlacements reads the node groups of chart values (live Application values, or NodeGroupValues' output under
@@ -361,22 +526,37 @@ func GroupPlacements(values map[string]any) []GroupPlacement {
 	raw, _ := values["nodeGroups"].([]any)
 	out := make([]GroupPlacement, 0, len(raw))
 	for _, item := range raw {
-		ng, ok := item.(map[string]any)
-		if !ok {
-			continue
+		if ng, ok := item.(map[string]any); ok {
+			out = append(out, groupPlacement(ng))
 		}
-		g := GroupPlacement{Name: digStr(ng, "name"), Flavor: digStr(ng, "machineFlavor"), Image: digStr(ng, "machineImageId")}
-		g.Count, _ = intAt(ng, "machineCount")
-		g.Cores, _ = intAt(ng, "machineCores")
-		g.MemoryMiB, _ = intAt(ng, "machineMemoryMiB")
-		g.DiskGiB, _ = intAt(ng, "machineRootVolume", "diskSize")
-		if p, ok := ng["machinePlacement"].(map[string]any); ok && len(p) > 0 {
-			g.Placement = map[string]int{}
-			for node := range p {
-				g.Placement[node], _ = intAt(p, node)
-			}
-		}
-		out = append(out, g)
+	}
+	return out
+}
+
+func groupPlacement(ng map[string]any) GroupPlacement {
+	g := GroupPlacement{Name: digStr(ng, "name"), Flavor: digStr(ng, "machineFlavor"), Image: digStr(ng, "machineImageId")}
+	g.Count, _ = intAt(ng, "machineCount")
+	g.Cores, _ = intAt(ng, "machineCores")
+	g.MemoryMiB, _ = intAt(ng, "machineMemoryMiB")
+	g.DiskGiB, _ = intAt(ng, "machineRootVolume", "diskSize")
+	g.Placement = placementOf(ng, "machinePlacement")
+	if ng["autoscale"] == true {
+		g.Autoscale = true
+		g.Max, _ = intAt(ng, "machineCountMax")
+		g.PlacementMax = placementOf(ng, "machinePlacementMax")
+	}
+	return g
+}
+
+// placementOf reads one placement map of a rendered group, nil when there is none.
+func placementOf(group map[string]any, key string) map[string]int {
+	p, _ := group[key].(map[string]any)
+	if len(p) == 0 {
+		return nil
+	}
+	out := map[string]int{}
+	for node := range p {
+		out[node], _ = intAt(p, node)
 	}
 	return out
 }
@@ -429,24 +609,78 @@ func EvenSplit(count int, nodes []string) map[string]int {
 }
 
 // SetPlacement writes a group's machinePlacement into its rendered values. It refuses what the chart would: an empty
-// map, a node the image string does not name, a sum that is not the count. A bad map must never reach ArgoCD, which
-// prunes: it would delete workers.
+// map, a node the image string does not name, a sum that is not the count. The shares of a group that autoscales may
+// sum to more than its minimum (the temporary count of a group that moves to other nodes), not to less. A bad map must
+// never reach ArgoCD, which prunes: it would delete workers.
 func SetPlacement(group map[string]any, placement map[string]int) error {
-	name := digStr(group, "name")
+	sum, err := placementSum(group, placement)
+	if err != nil {
+		return err
+	}
 	count, _ := intAt(group, "machineCount")
+	if len(placement) == 0 || sum < count || (sum > count && group["autoscale"] != true) {
+		return fmt.Errorf("kamaji: node group %q: placement %v places %d machines, the group has %d", digStr(group, "name"), placement, sum, count)
+	}
+	group["machinePlacement"] = placementValue(placement)
+	return nil
+}
+
+// SetPlacementMax writes the machinePlacementMax of a group that autoscales, after SetPlacement. It refuses what the
+// chart would: shares that sum to less than the maximum, and one below the node's share of the minimum.
+func SetPlacementMax(group map[string]any, placement map[string]int) error {
+	sum, err := placementSum(group, placement)
+	if err != nil {
+		return err
+	}
+	if top, _ := intAt(group, "machineCountMax"); sum < top {
+		return fmt.Errorf("kamaji: node group %q: maximum placement %v places %d machines, the maximum is %d", digStr(group, "name"), placement, sum, top)
+	}
+	for node, n := range placementOf(group, "machinePlacement") {
+		if placement[node] < n {
+			return fmt.Errorf("kamaji: node group %q: maximum placement %v is below the minimum's %d on %q", digStr(group, "name"), placement, n, node)
+		}
+	}
+	group["machinePlacementMax"] = placementValue(placement)
+	return nil
+}
+
+func placementSum(group map[string]any, placement map[string]int) (int, error) {
 	nodes := ImageNodes(digStr(group, "machineImageId"))
 	sum := 0
 	for node, n := range placement {
 		if !slices.Contains(nodes, node) || n < 0 {
-			return fmt.Errorf("kamaji: node group %q: placement on %q (%d) does not fit image nodes %v", name, node, n, nodes)
+			return 0, fmt.Errorf("kamaji: node group %q: placement on %q (%d) does not fit image nodes %v", digStr(group, "name"), node, n, nodes)
 		}
 		sum += n
 	}
-	if len(placement) == 0 || sum != count {
-		return fmt.Errorf("kamaji: node group %q: placement %v places %d machines, the group has %d", name, placement, sum, count)
+	return sum, nil
+}
+
+// LowerMax is where each node's share of the maximum top of a group that autoscales starts: at the share it holds, taken
+// back until the shares sum to top, never one below what its node runs or its share of the minimum. A share that is
+// below that is put up first, so the shares may sum to more than top: one that is less than what runs makes the
+// autoscaler drain a machine it may then not remove, again and again. settleAutoscale lowers them as machines leave.
+// They sum to less than top when more is asked for than was held; the rest is the caller's to place.
+func LowerMax(share, live, minShare map[string]int, top int, nodes []string) map[string]int {
+	out, sum := map[string]int{}, 0
+	spare := func(node string) int { return out[node] - max(live[node], minShare[node]) }
+	for _, node := range nodes {
+		out[node] = max(share[node], live[node], minShare[node])
+		sum += out[node]
 	}
-	group["machinePlacement"] = placementValue(placement)
-	return nil
+	for ; sum > top; sum-- {
+		pick := nodes[0]
+		for _, node := range nodes {
+			if spare(node) > spare(pick) {
+				pick = node
+			}
+		}
+		if spare(pick) == 0 {
+			break
+		}
+		out[pick]--
+	}
+	return out
 }
 
 // placementValue is a placement as chart values. Nodes with no replica are left out: the chart reads an absent node

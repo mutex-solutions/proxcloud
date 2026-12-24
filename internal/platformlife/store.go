@@ -12,7 +12,9 @@ import (
 	"slices"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
@@ -127,7 +129,7 @@ func (s *Store) Ensure(ctx context.Context) error {
 
 // Create stores a new installation in phase draft with a fresh id.
 func (s *Store) Create(ctx context.Context, in *Installation) error {
-	if err := in.Spec.PreserveObjectStore(nil, false); err != nil {
+	if err := in.Spec.PreserveObjectStore(nil, nil, false); err != nil {
 		return err
 	}
 	var b [4]byte
@@ -168,6 +170,16 @@ func (s *Store) List(ctx context.Context) ([]Installation, error) {
 	out := []Installation{}
 	err := s.installations().Find(ctx, pgdoc.M{}, &out, pgdoc.Sort(pgdoc.AscK("createdAt", pgdoc.KTime)))
 	return out, err
+}
+
+// LegBridges is pve.Service.LegBridges over every installation, whichever provider it is on: an SDN apply reloads the
+// whole cluster, and two providers can be the same cluster.
+func (s *Store) LegBridges(ctx context.Context, c *pve.Client) (map[string]string, error) {
+	all, err := s.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return legBridges(ctx, c, all, externalservice.NewRepo(s.DB).FindByID)
 }
 
 // Update replaces an installation with what change makes of it, under the lock a run start takes
@@ -211,7 +223,11 @@ func (s *Store) Update(ctx context.Context, id string, rev int64, approveDelete 
 		if claims != next.storeClaimContext() || !inventory.matches(&next.Status) {
 			return ErrObjectStorePreserved
 		}
-		if err := next.Spec.PreserveObjectStore(&old.Spec, approveDelete); err != nil {
+		sec, err := s.Secrets(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err := next.Spec.PreserveObjectStore(&old.Spec, old.StoreHeldBy(sec), approveDelete); err != nil {
 			return err
 		}
 		next.Rev, next.UpdatedAt = old.Rev+1, time.Now().UTC()

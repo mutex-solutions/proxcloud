@@ -50,7 +50,8 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 		return nil, err
 	}
 	ns := NamespaceFor(p.projectID)
-	var pods []map[string]any // the namespace's, read when the first database is not ready
+	var pods []map[string]any              // the namespace's, read when the first database is not ready
+	var clusters map[string]map[string]any // by name, read when the first database is on CloudNativePG
 	out := make([]cloud.CloudResource, 0, len(apps))
 	for _, app := range apps {
 		id := digStr(app, "metadata", "name")
@@ -92,6 +93,35 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 				d["status_message"] = msg
 			}
 		}
+		// From the live Cluster: how long a planned restart waits for open connections (a platform upgrade sets it without
+		// a new chart; absent, the console says 180), and how many instances are ready beside `replicas`, the ones asked
+		// for. Best effort, once per project: absent means not known.
+		if engine == EnginePostgreSQL || engine == EngineFerretDB {
+			if clusters == nil {
+				clusters = map[string]map[string]any{}
+				list, _ := s.api.ListCRs(ctx, "postgresql.cnpg.io", "v1", "clusters", ns, "")
+				for _, c := range list {
+					clusters[digStr(c, "metadata", "name")] = c
+				}
+			}
+			if c := clusters[cnpgClusterName(engine, id)]; c != nil {
+				d := data["database"].(map[string]any)
+				if v := dig(c, "spec", "smartShutdownTimeout"); v != nil {
+					d["shutdown_wait_seconds"] = v
+				}
+				ready, _ := dig(c, "status", "readyInstances").(float64) // left out while it is 0
+				d["replicas_ready"] = ready
+				if mayNotFollow(c) {
+					if pods == nil {
+						pods, _ = s.api.ListPods(ctx, ns, "")
+						pods = append([]map[string]any{}, pods...)
+					}
+					if stuck := s.notFollowing(ctx, ns, c, pods, time.Now()); len(stuck) > 0 {
+						d["stuck_instances"] = stuck
+					}
+				}
+			}
+		}
 		out = append(out, cloud.CloudResource{
 			Type:       cloud.TypeDatabaseCluster,
 			ExternalID: id,
@@ -107,6 +137,10 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 // the database has a node): "0/4 nodes are available: 1 Insufficient cpu, …", without the preemption part.
 // ponytail: the text is the scheduler's, node counts included, and nothing checks the room before a create; a
 // capacity check at create (as the Kubernetes provider has) is the upgrade path.
+//
+// Whether the group of the database nodes grows for this pod, or has no more room on the one Proxmox node the instance
+// needs, is in the pod's events and on the seed. The provider's token may read neither (deploy/dbaas-cluster/rbac.yaml),
+// so the text holds in both cases.
 func unschedulable(pods []map[string]any, prefix string) string {
 	names, found := []string{}, map[string]string{}
 	for _, pod := range pods {
@@ -130,7 +164,8 @@ func unschedulable(pods []map[string]any, prefix string) string {
 	}
 	slices.Sort(names)
 	return "Waiting for room on the database nodes: pod " + names[0] + " cannot be scheduled (" + strings.TrimSpace(found[names[0]]) + "). " +
-		"It starts by itself when room is free; a smaller size, or deleting a database that is not needed, frees it."
+		"It starts by itself once a node it can run on has room. If this location adds nodes by itself, one may be on its way, which takes some minutes. " +
+		"If it keeps waiting, a smaller size or deleting a database that is not needed can make room; if that does not help, ask your operator."
 }
 
 // databaseSource binds a fresh projection to its caller's provider and project,
@@ -235,6 +270,11 @@ func databaseData(app map[string]any, source *databaseSource) map[string]any {
 			d[key] = n
 		}
 	}
+	if source.svc != nil {
+		if notice := postgresNotice(app, source.svc.cfg.ChartVersion); notice != "" {
+			d["notice"] = notice
+		}
+	}
 	if sc := digStr(values, "storage", "storageClassName"); sc != "" {
 		d["storage_class"] = sc
 	}
@@ -296,6 +336,10 @@ func (src *databaseSource) backupData(app, values map[string]any) map[string]any
 		if strings.TrimSpace(uid) == "" || strings.TrimSpace(rv) == "" || rv == "0" {
 			return block
 		}
+	}
+	if s.platformBackupOff(app, src.projectID, src.dbID) {
+		block["policy"] = platformBackupPolicy // available, and off until the owner turns it on
+		return block
 	}
 	if _, err := s.platformBackupBlock(app, src.projectID, src.dbID); err != nil {
 		return block

@@ -56,6 +56,13 @@ func pinsHold(rep map[string]any) bool {
 	return !pinned || ((rep["trustEmail"] == true) == trust && str(cfgOf(rep)["syncMode"]) == "IMPORT")
 }
 
+// showInAccount says where Keycloak's account console lists a provider. whenLinked leaves out one the account is not
+// linked to: its "Link account" button would lead to an action the realm file turns off (idp_link).
+const (
+	showInAccount = "showInAccountConsole"
+	whenLinked    = "WHEN_LINKED"
+)
+
 // pin sets the pinned fields on rep, an instance of one of the three kinds, and returns what it changed.
 // A flow is named only when the realm has it; a missing one leaves the field as it is. With "Verify
 // email" on, a kind that does not prove the address is turned off: Keycloak would mail its accounts a
@@ -88,6 +95,7 @@ func pin(rep map[string]any, flows map[string]bool, verifyEmail bool) []audit.Pr
 	}
 	set(cfg, "syncMode", "config.syncMode", "IMPORT")
 	set(cfg, "loginHint", "config.loginHint", "true")
+	set(cfg, showInAccount, "config."+showInAccount, whenLinked)
 	if kind == "google" {
 		set(cfg, "filteredByClaim", "config.filteredByClaim", "true")
 		set(cfg, "claimFilterName", "config.claimFilterName", "email_verified")
@@ -257,7 +265,7 @@ func (s *Service) PlatformList(ctx context.Context) (*PlatformView, error) {
 	for _, rep := range reps {
 		alias, kind := str(rep["alias"]), kindOf(rep)
 		if !forEverybody(rep) {
-			if f := str(rep["firstBrokerLoginFlowAlias"]); f == "" || f == stockFirstLogin {
+			if onStockFlow(rep) {
 				stockOrg = true
 			}
 			continue
@@ -310,6 +318,9 @@ func (s *Service) PlatformList(ctx context.Context) (*PlatformView, error) {
 	}
 	if realm["registrationAllowed"] == true && !mail && anyOn {
 		v.Warnings = append(v.Warnings, "Password registration is on and the realm has no mail server: an account registered with a password can never prove its address.")
+	}
+	if w := s.mailWarning(ctx, realm); w != "" {
+		v.Warnings = append(v.Warnings, w)
 	}
 	if mail && stockOrg {
 		v.Warnings = append(v.Warnings, "The realm has a mail server while organization providers use Keycloak's stock first-login flow, which then links an existing account by a mail link.")

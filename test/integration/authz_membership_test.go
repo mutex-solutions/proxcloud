@@ -21,6 +21,8 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
+	"github.com/mutex-solutions/proxcloud/internal/platform/platformconfig"
+	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platform/projectinvite"
 	"github.com/mutex-solutions/proxcloud/internal/platform/promotion"
@@ -60,13 +62,13 @@ func newAuthzFixture(t *testing.T) *authzFixture {
 	as := audit.NewService(audit.NewRepo(db), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	f.orgPolicy = org.NewPolicy(f.orgs)
 	f.orgSvc = org.NewService(f.orgs, f.billing, nil)
-	f.projSvc = project.NewService(f.projects, f.orgs, f.billing, users, nil)
+	f.projSvc = project.NewService(f.projects, f.orgs, f.billing, users, platformconfig.NewRepo(db))
 	f.projPolicy = project.NewPolicy(f.orgPolicy)
 	orgH := org.NewHandler(f.orgSvc, f.orgPolicy, f.orgs, users, as)
 	orgH.SetProjectMemberAdder(f.projSvc)
 	roleH := org.NewRoleHandler(org.NewRoleService(f.orgs), f.orgSvc, f.orgPolicy, users, as)
 	projH := project.NewHandler(f.projSvc, f.projPolicy, f.orgSvc, users, as, f.billing, cloud.NewRepo(db),
-		externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key")), nil, nil, "r1")
+		externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key")), pricing.NewRepo(db), nil, "r1")
 	inviteRepo := projectinvite.NewRepo(db)
 	if err := inviteRepo.EnsureIndexes(ctx); err != nil {
 		t.Fatal(err)

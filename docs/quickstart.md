@@ -1,6 +1,6 @@
 # Quick start
 
-**Release prerequisite:** broker-free deployment targets the stable **v0.15.3**
+**Release prerequisite:** broker-free deployment targets the stable **v0.17.0**
 release, not the older Rabbit-dependent API. Its tag publishes the images and app
 chart; until you have verified them pullable, use the source installer's default
 `images.build: true` or build/load known compatible images for Helm. The image/chart
@@ -185,6 +185,9 @@ The installer creates the management VM on the node itself (`mgmt.placement: pve
    make install INVENTORY=inventory/lab
    ```
 
+   If the `pve` inventory group is empty, stage 60 prints the [gateway MAC workaround](cloud-integration.md#gateway-mac-changes-on-simple-zones)
+   for the node and continues. No SSH access to the Proxmox host is required for this step.
+
 **Success** looks like the last task printing:
 
 ```text
@@ -311,7 +314,7 @@ install can build them (off by default, not verified on a lab), see [managed-ser
    upload/delete rights and internet access from the guest; it does **not** require DHCP or a guest-to-runner HTTP
    seed route. The manual GitHub workflow defaults `network_mode` to `static`, while a direct shell invocation
    defaults to legacy `dhcp` unless `PVE_BUILD_NETWORK_MODE=static` is explicit. For Actions, put all cluster
-   values in **Repository Secrets** using [.github/pve-actions.env.example](../.github/pve-actions.env.example),
+   values in the **secrets of the GitHub environment `pve-build-1`**, limited to `main`, using [.github/pve-actions.env.example](../.github/pve-actions.env.example),
    not workflow YAML/Variables. Do not route public-PR jobs to the privileged runner.
 
    Before publication the builder sanitizes the guest, verifies the exact temporary seed is detached/deleted and
@@ -396,7 +399,7 @@ those in the operator console as in [A2](#a2-connect-an-existing-proxmox-cluster
 release is published, build the images from this checkout and load them into the cluster (kind shown):
 
 ```sh
-docker build -t proxcloud-api:local -f deploy/Dockerfile .
+docker build -t proxcloud-api:local -f deploy/Dockerfile --build-arg REVISION="$(git rev-parse HEAD)" .
 docker build -t proxcloud-web:local --build-arg APP=client web
 docker build -t proxcloud-admin:local --build-arg APP=admin web
 kind load docker-image proxcloud-api:local proxcloud-web:local proxcloud-admin:local
@@ -603,10 +606,10 @@ keeps `object_store.mode: vm` and adds Ceph RGW for tenants in the console: Add 
 
 | Add-on | What to do | Read |
 |---|---|---|
-| GPUs | Create a PCI resource mapping in PVE (Datacenter → Resource Mappings), list it in the provider's `gpus` block (`{"<mapping-id>": {"alias": "nvidia-a6000"}}`), add a GPU flavor (System → Flavors (Proxmox)) and a price rule on `gpu_model`. The installer already grants `/mapping/pci` | Operator manual `/docs` → Connect a cloud → GPU |
+| GPUs | Create one PCI resource mapping per card in PVE (Datacenter → Resource Mappings), run `installer/playbooks/files/gpu-scan.py --apply` as root on each GPU node, list the mappings in the provider's `gpus` block (`{"<mapping-id>": {"alias": "nvidia-a6000"}}`), add a GPU flavor (System → Flavors (Proxmox)) and a price rule on `gpu_model`. The installer already grants `/mapping/pci` | Operator manual `/docs` → Connect a cloud → GPU |
 | DNS zones | A PowerDNS server with `api=yes`, then Add provider → PowerDNS (API URL, server id, name servers, API key) | [cloud-integration.md § PowerDNS](cloud-integration.md#powerdns-zones) |
 | Load balancers | Built into the Proxmox provider: an HAProxy VM per balancer. Needs `network.public` and a Debian-family image (`lbImage`, default `debian-13`) | [cloud-integration.md § Load balancers](cloud-integration.md#load-balancers-haproxy-appliance) |
-| Server backups | With a NAS: `nas.exports.backup`, then `make install` sets `backupStorage`. Otherwise set the provider's `backupStorage` to a shared store with `backup` content (NFS, CephFS, PBS) through `PUT /api/v1/admin/service/{id}/update` | [cloud-integration.md](cloud-integration.md#the-proxmox-provider-document) |
+| Server backups | With a NAS: `nas.exports.backup`, then `make install` sets `backupStorage`. Otherwise, in **Platform setup → Storage**, choose a shared store with `backup` content (NFS, CephFS, PBS) that is active on at least one node. Refresh storage detection after changing the store in Proxmox; setup status warns if the configured store cannot take new server backups. | [cloud-integration.md](cloud-integration.md#the-proxmox-provider-document) |
 | Per-organization SSO | On by default with the installer. Restrict Keycloak's egress before you let tenants use it. Helm: `auth.sso.enabled`, `auth.sso.clientSecret`, `keycloakConfigCli.enabled` | [install.md § Per-organization SSO](install.md#per-organization-sso-restrict-keycloaks-egress), [auth.md](auth.md) |
 | Payments | System → Integrations → Stripe (or bank transfer). Activation rules: System → Billing configuration → Activation. Mail: an SMTP integration (System → Integrations), else the `PROXCLOUD_MAIL_*` settings | Operator manual `/docs` → Account activation, Invoicing |
 
@@ -623,8 +626,8 @@ The installer's stage 60 already did steps 1 and 2. The other paths do them by h
    `GET /api/v1/admin/setup/defaults?serviceId=<id>` shows them and `POST /api/v1/admin/setup/defaults` adds what is
    missing ([docs/api.md](api.md#platform-setup--apiv1adminsetup)).
 3. **First tenant.** Sign up on the customer console (self-registration is on), create an organization and a project,
-   fill the billing details. Activate the billing profile: Client area → Billing profiles → Activate, or turn on
-   auto-activation. The project is then bootstrapped onto the provider (pool, default security group, quota).
+   fill the billing details: with the default settings that activates the billing profile. With an activation constraint
+   set, activate it under Client area → Billing profiles → Activate. The project is then bootstrapped onto the provider (pool, default security group, quota).
 4. **First server.** Create a network, then a server from a template. On split sites, create the network before
    re-running stage 55 (sandbox).
 
@@ -663,7 +666,7 @@ Versions are pinned in `installer/playbooks/group_vars/all/versions.yml`; every 
 | Network create answers 403, or Test connection lists missing `SDN.*` privileges, after an ACL was added by hand | A role on a child path (for example `/sdn/zones`) replaces what the parent grants that user or token | Grant `ProxCloudPlatform` on that same path too, then read the effective rights: `pveum user token permissions proxcloud@pve platform --path /sdn/zones` |
 | Stage 05 fails adding `nas-*`, or a node cannot mount it | The TrueNAS NFS share does not allow the PVE nodes, or squashes root | Allow the nodes' management subnet on each export in `nas.exports` and map root to root (PVE writes as root). Tenant shares are separate: [NAT and exports](cloud-integration.md#truenas-file-shares) |
 | Stage 55 stops on `sandbox.network.snat is required` or on the exit node | The sandbox needs its own egress address, placed on exactly one exit node over root SSH | Set `sandbox.network.snat` (or `node`), give the zone one exit node, put it in the inventory group `pve` |
-| Sandbox stages cannot pull `proxcloud-sandbox-proxy` or `proxcloud-sandbox-runtime` on an `images.build` site | Stage 35 builds only API/web/admin; sandbox stages default to the BOM release tag (`v0.15.3`), which exists only after its tag's image workflow succeeds. Public development images do not create release tags | Pin `sandbox.proxy.image` and `sandbox.runtime_image` to exact compatible images/digests your nodes can pull; verify the BOM tag is pullable before relying on it |
+| Sandbox stages cannot pull `proxcloud-sandbox-proxy` or `proxcloud-sandbox-runtime` on an `images.build` site | Stage 35 builds only API/web/admin; sandbox stages default to the BOM release tag (`v0.17.0`), which exists only after its tag's image workflow succeeds. Public development images do not create release tags | Pin `sandbox.proxy.image` and `sandbox.runtime_image` to exact compatible images/digests your nodes can pull; verify the BOM tag is pullable before relying on it |
 | Template build fails downloading the vendor image | No store with `import` content | Add `import` to a store's content, or set `templates.import_storage` |
 
 Still stuck: review the failed stage and migration gates before a verbose re-run, `make install INVENTORY=inventory/mysite ARGS=-v` (this can reconcile resources, not just read them),

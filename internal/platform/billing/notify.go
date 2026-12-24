@@ -119,12 +119,13 @@ func NotifyBillPaid(ctx context.Context, n Notifier, repo *Repo, pricingRepo *pr
 // invoiceAttachment renders the bill's statement PDF for the BILL mails — the same document as the
 // console download; nil when it cannot be rendered (logged), so the mail still goes out.
 func invoiceAttachment(ctx context.Context, repo *Repo, pricingRepo *pricing.Repo, profile *BillingProfile, bill *pricing.Bill, now time.Time) []Attachment {
-	var allRates []pricing.TaxRate
-	if pricingRepo != nil {
-		allRates, _ = pricingRepo.AllTaxRates(ctx)
+	taxes, err := LoadTaxTable(ctx, pricingRepo)
+	if err != nil {
+		slog.Warn("bill mail: invoice pdf not attached", "bill", bill.ID, "err", err)
+		return nil
 	}
 	issuer, _ := repo.IssuerInfo(ctx)
-	data, filename, err := BillStatementPDF(bill, profile, issuer, InvoiceTaxRates(allRates, profile, bill, now))
+	data, filename, err := BillStatementPDF(bill, profile, issuer, taxes.ForBill(profile, bill, now))
 	if err != nil {
 		slog.Warn("bill mail: invoice pdf not attached", "bill", bill.ID, "err", err)
 		return nil
@@ -138,7 +139,8 @@ func invoiceAttachment(ctx context.Context, repo *Repo, pricingRepo *pricing.Rep
 // <br> line breaks for {{{…}}}) and billUrl (the console deep link, via link).
 func billMailVarsFull(ctx context.Context, repo *Repo, link BillLinkFunc, profile *BillingProfile, bill *pricing.Bill, rates []pricing.TaxRate) map[string]any {
 	vars := billMailVars(profile, bill)
-	vars["amountDue"] = amountDue(bill, rates)
+	currency, _ := vars["currency"].(string)
+	vars["amountDue"] = amountDue(bill, rates, currency)
 	instr := ""
 	if repo != nil {
 		instr, _ = repo.BankTransferInstructions(ctx)
@@ -153,14 +155,13 @@ func billMailVarsFull(ctx context.Context, repo *Repo, link BillLinkFunc, profil
 	return vars
 }
 
-// amountDue is the bill's unpaid GROSS in the invoice currency (2dp) — the same math the
-// settlement and the bill DTO use (unpaid net → CalculateGrossAmount); "0.00" once covered.
-func amountDue(bill *pricing.Bill, rates []pricing.TaxRate) string {
-	unpaid := pricing.GetUnpaidAmountBillProductCurrency(bill)
-	if !unpaid.IsPositive() {
+// amountDue is the bill's unpaid GROSS in the invoice currency, printed at 2dp as on the PDF: the amount the
+// bill page shows, a card is charged and a recorded payment settles (unpaidGross); "0.00" once covered.
+func amountDue(bill *pricing.Bill, rates []pricing.TaxRate, currency string) string {
+	if !pricing.GetUnpaidAmountBillProductCurrency(bill).IsPositive() {
 		return "0.00"
 	}
-	return pricing.CalculateGrossAmount(unpaid, rates).StringFixed(2)
+	return unpaidGross(bill, rates, decimal.NewFromInt(1), currency).StringFixed(2)
 }
 
 func isoDate(t *time.Time) string {

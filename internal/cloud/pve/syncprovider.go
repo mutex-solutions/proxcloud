@@ -12,6 +12,7 @@ package pve
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"maps"
 	"path"
 	"strconv"
@@ -143,6 +144,25 @@ type ServerSyncProvider struct {
 	unread    map[int]bool
 	inventory *vmInventory
 	skipped   []SkippedVM
+	unsynced  map[int]bool // the VMs whose replication job had no completed sync when List read it
+	cards     GPUCards     // the provider's cards, read for the first VM that has one (stampGPU)
+	cardsRead bool
+}
+
+// stampGPU writes which of a server's cards share a socket (GPURow) into its data. The cards are read once per list; one
+// that cannot be read leaves them of unknown place until the next.
+func (p *ServerSyncProvider) stampGPU(ctx context.Context, r ClusterResource, cfg VMConfig, data map[string]any) {
+	if p.gpuAlias == nil || len(GPUCounts(cfg, p.gpuAlias)) == 0 {
+		return
+	}
+	if !p.cardsRead {
+		p.cardsRead = true
+		var err error
+		if p.cards, err = p.svc.gpuCards(ctx, p.gpuAlias); err != nil {
+			slog.Warn("pve sync: read the GPU mappings", "err", err)
+		}
+	}
+	data["server"].(map[string]any)["gpu"] = GPURow(p.cards.OfVM(r.Node, cfg, p.gpuAlias))
 }
 
 // Skipped is what the last List left out of the project's servers, and why.
@@ -172,9 +192,13 @@ func (p *ServerSyncProvider) Superseded(cached, fresh *cloud.CloudResource) bool
 }
 
 // MergeCached carries over what a fresh list of the project's servers does not know: a power task's fault
-// (CarryServerFault), written on the row by the power job runner until a new power action replaces it.
+// (CarryServerFault), written on the row by the power job runner until a new power action replaces it. A sample does not
+// read snapshots and protection either: it leaves those of the row.
 func (p *ServerSyncProvider) MergeCached(cached, fresh map[string]any) {
 	CarryServerFault(cached, fresh)
+	if p.isSampled {
+		cloud.CopyServerAddons(cached, fresh)
+	}
 }
 
 func (p *ServerSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, error) {
@@ -186,6 +210,8 @@ func (p *ServerSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, e
 	vms, _ := splitVMs(p.inventory.page, p.svc.PoolFor(p.projectID))
 	p.unread = map[int]bool{}
 	p.skipped = nil
+	p.unsynced = map[int]bool{}
+	p.cards, p.cardsRead = nil, false
 	var known map[string]bool
 	if p.isSampled && p.cached != nil {
 		known = make(map[string]bool, len(p.cached))
@@ -217,6 +243,9 @@ func (p *ServerSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, e
 		cached := p.cached[itoa0(r.VMID)]
 		if p.isSampled && (cached == nil || vmRowUUID(cached) != "") {
 			data = p.sampledData(r)
+		} else if r.Lock != "" {
+			// The row has no uuid to know the VM by and must learn it from a full read, which a lock can garble.
+			return nil, vmInventoryError(p.Type(), itoa0(r.VMID), "VM is locked ("+r.Lock+") and its row has no uuid yet", nil)
 		} else {
 			st, err := p.svc.C.GetVMStatus(ctx, r.Node, r.VMID)
 			if err != nil || st.QMPStatus == "" {
@@ -231,12 +260,14 @@ func (p *ServerSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, e
 			// that is no reason to distrust the project's inventory for as long as it stays down.
 			p.inventory.addressUnknown[r.VMID] = !agentOK && r.Status == "running"
 			data = ServerData(r, addrs, GPUSpecsFromConfig(cfg, p.gpuAlias))
+			p.stampGPU(ctx, r, cfg, data)
 			protection, err := p.svc.inventoryProtection(ctx, r, cfg)
 			if err != nil {
 				return nil, vmInventoryError(p.Type(), itoa0(r.VMID), "protection read unknown", err)
 			}
 			if protection != nil {
 				data["server"].(map[string]any)["protection"] = protection
+				p.unsynced[r.VMID] = protection["mode"] == nil && protection["lastSync"] == int64(0)
 			}
 			snaps, err := p.inventory.snapshots(ctx, r)
 			if err != nil {
@@ -264,6 +295,29 @@ func (p *ServerSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, e
 	return out, nil
 }
 
+// GoneDisks answers those of the project's VOLUME rows whose VM is gone or has given its number to another VM, proved as
+// the full sync proves it, from the servers' inventory this provider has just verified. The full sync reads no project
+// with a locked VM, and a disk that went with its server would be billed for as long as the lock stays. Of the disks
+// that are there this says nothing: what a locked VM's config lists is never taken for its disks.
+func (p *ServerSyncProvider) GoneDisks(ctx context.Context, volumes []cloud.CloudResource) ([]cloud.CloudResource, error) {
+	var gone []cloud.CloudResource
+	for i := range volumes {
+		cr := &volumes[i]
+		id, err := vmRowID(cr)
+		if err != nil || CSIClusterOf(cr.Data) != "" || moveUnresolved(cr) {
+			continue
+		}
+		if cfg := p.inventory.configs[id]; cfg != nil && (vmRowUUID(cr) == "" || vmRowUUID(cr) == vmConfigUUID(cfg)) {
+			continue
+		}
+		gone = append(gone, *cr)
+	}
+	if len(gone) == 0 {
+		return nil, nil
+	}
+	return gone, p.inventory.verify(ctx, cloud.TypeVolume, gone, nil)
+}
+
 // KeepUnread: a VM on a dead node is still the tenant's. Its row stays, with what it knew; only the status changes,
 // which also stops the server's bill for as long as nobody can use it.
 //
@@ -286,6 +340,9 @@ const PendingRowKeep = 24 * time.Hour
 // the cached row so a sample never undoes what the last full pass learned. /cluster/resources calls
 // a paused VM running; a resume is a task, and the task poller re-syncs on it.
 func (p *ServerSyncProvider) sampledData(r ClusterResource) map[string]any {
+	if startedForBackup(r) {
+		r.Status = "stopped"
+	}
 	var addrs, specs map[string]any
 	carried := map[string]any{} // what only a full pass reads, and billing rates
 	if c := p.cached[itoa0(r.VMID)]; c != nil && vmRowUUID(c) != "" && vmRowUUID(c) == vmConfigUUID(p.inventory.configs[r.VMID]) {
@@ -299,7 +356,7 @@ func (p *ServerSyncProvider) sampledData(r ClusterResource) map[string]any {
 					specs = m
 				}
 			}
-			for _, k := range []string{"protection", "snapshots", "fault"} {
+			for _, k := range []string{"protection", "snapshots", "fault", "gpu"} {
 				if v, ok := srv[k]; ok {
 					carried[k] = v
 				}

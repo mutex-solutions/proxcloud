@@ -12,9 +12,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -55,16 +57,14 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 		h.fail(w, httpx.BadRequest(err.Error()))
 		return
 	}
-	if err := spec.ValidateCreate(ks.Config().Defaults); err != nil {
-		h.fail(w, httpx.BadRequest(err.Error()))
-		return
+	if spec.HA {
+		if err := haRefusal(h.kamajiHA(r.Context(), es)); err != nil {
+			h.fail(w, err)
+			return
+		}
 	}
-	if err := kamaji.ValidateCreateAddons(ks.Config().ChartVersion, spec.Addons); err != nil {
-		h.fail(w, httpx.BadRequest(err.Error()))
-		return
-	}
-	if err := kamaji.ValidateGatewayFabricKubernetes(spec.Version, spec.Addons); err != nil {
-		h.fail(w, httpx.BadRequest(err.Error()))
+	if err := kamajiCreateAllowed(ks, &spec); err != nil {
+		h.fail(w, err)
 		return
 	}
 	// GPU worker quota rides the same platform gate as servers (Phase K re-checks
@@ -84,13 +84,35 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 			return
 		}
 		defer release()
+		ctx = kamajiReadOnce(ctx)
+	}
+	// The provider as it is now that the lock is held. A platform run that turns on the memory requests of control planes
+	// writes them on the provider, takes this lock once and then looks for clusters without them: a cluster made from the
+	// settings read before the lock could come after that look, without them.
+	if es, err = h.esSvc.Get(ctx, es.ID); err == nil {
+		if ks, err = h.kamajiFor(es); err == nil {
+			err = kamajiCreateAllowed(ks, &spec)
+		}
+	}
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	unhold, err := h.kamajiAdmitCluster(ctx, proj, ks, &spec)
+	defer unhold() // once the row is there: the quota finds the cluster by it
+	if err != nil {
+		h.fail(w, err)
+		return
 	}
 	sec, err := h.kamajiProvisionCluster(ctx, proj, ks, &spec)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	data, err := ks.CreateCluster(ctx, spec, sec)
+	var data map[string]any
+	if err = h.kamajiMarkScaled(ctx, es.ID, spec.NodeGroups); err == nil {
+		data, err = ks.CreateCluster(ctx, spec, sec)
+	}
 	if err != nil {
 		if rerr := ks.AbandonCluster(ctx, proj.ID, spec.ID, sec.ComputeServiceID); rerr != nil {
 			slog.Warn("kamaji: release after a failed create, the sweep retries", "cluster", spec.ID, "err", rerr)
@@ -108,13 +130,34 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 		Type: cloud.TypeKubernetesCluster, ExternalID: spec.ID,
 		Data: data, CreatedAt: &now, UpdatedAt: &now,
 	}
-	saved, err := h.cloud.Insert(r.Context(), cr)
+	saved, err := h.cloud.Insert(ctx, cr)
 	if err != nil {
+		// The quota and the placement of others find a cluster by its row. Without one nobody would see the room it holds,
+		// and the answer says that nothing was made: it goes again.
+		if derr := ks.DeleteCluster(ctx, proj.ID, spec.ID); derr != nil {
+			slog.Error("kamaji: a cluster without its row was not deleted, the next sync lists it", "cluster", spec.ID, "err", derr)
+		} else {
+			h.kamajiQueueRelease(ctx, es.ID, proj.ID, spec.ID)
+		}
 		h.fail(w, err)
 		return
 	}
 	h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_CREATE", "", saved)
 	httpx.OK(w, *saved)
+}
+
+// kamajiCreateAllowed is why the provider, as ks has it, does not make this cluster, or nil.
+func kamajiCreateAllowed(ks *kamaji.Service, spec *kamaji.ClusterSpec) error {
+	for _, err := range []error{spec.ValidateCreate(ks.Config().Defaults), kamaji.ValidateCreateAddons(ks.Config().ChartVersion, spec.Addons),
+		kamaji.ValidateGatewayFabricKubernetes(spec.Version, spec.Addons)} {
+		if err != nil {
+			return httpx.BadRequest(err.Error())
+		}
+	}
+	if slices.ContainsFunc(spec.NodeGroups, autoscales) && !kamaji.ChartHasAutoscale(ks.Config().ChartVersion) {
+		return errAutoscaleProviderChart
+	}
+	return nil
 }
 
 // kamajiDelete handles the KUBERNETES_CLUSTER leg of cloudDelete: Application delete (ArgoCD's
@@ -152,6 +195,18 @@ func kamajiPruneMachineDeployments(ctx context.Context, ks *kamaji.Service, proj
 	}
 }
 
+func (h *Handler) failKubeconfig(w http.ResponseWriter, cr *cloud.CloudResource, err error) {
+	if errors.Is(err, kamaji.ErrKubeconfigNotReady) {
+		if kamaji.KubeconfigPending(cr.Data, cr.CreatedAt) {
+			w.Header().Set("Retry-After", "10")
+			err = httpx.NewError(http.StatusConflict, http.StatusConflict, "The control plane is still being created. Try again in a moment.")
+		} else {
+			err = httpx.NewError(http.StatusConflict, http.StatusConflict, "The kubeconfig is unavailable. Contact the operator.").WithCause(err)
+		}
+	}
+	h.fail(w, err)
+}
+
 // kamajiAction serves the per-cluster actions; reports whether it handled the request
 // (bucketSettingsAction precedent). Actions:
 //   - GET_KUBECONFIG          → {result:{kubeconfig}} — fetched on demand, never stored (plan D5)
@@ -159,10 +214,15 @@ func kamajiPruneMachineDeployments(ctx context.Context, ks *kamaji.Service, proj
 //     rolls first (Kamaji blue/green), node groups rotate off the same values change; guarded to
 //     one minor at a time, never backwards
 //   - SET_NODE_GROUPS {nodeGroups} → replaces the nodeGroups value (add/remove/resize/labels/taints)
+//   - SET_HA {ha: true}       → three control plane replicas instead of one, never back (cloud_kamaji_ha.go)
+//   - SET_FIXED_NODES_ANNOUNCE {enabled} → only nodes of fixed node groups announce the addresses of the cluster's own
+//     MetalLB (kamaji.Announcers), or all nodes again
 //   - SET_OIDC {oidc}         → replaces the customer OIDC block; empty issuerUrl disables
 //   - REPLACE_MACHINE {machine, confirm} → deletes one worker Machine; Cluster API makes a new one. confirm is
 //     needed for the last Ready node of a group
 //   - GET_LOAD_BALANCER → the cluster's load balancer (LBClusterView); null when the cluster has no controller
+//   - ENABLE_BLOCK_VOLUMES {makeDefault} → block StorageClasses for a cluster that has none (enableOwnBlockVolumes);
+//     makeDefault is needed when that takes the default from a class the cluster has
 //   - RELEASE_LOAD_BALANCER_ADDRESS {address} → gives back one address the cluster keeps (lbClusterReleaseKept)
 func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, action string, data map[string]any) bool {
 	if !es.IsKamaji() || cr.Type != cloud.TypeKubernetesCluster {
@@ -181,7 +241,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 	case "GET_KUBECONFIG":
 		kc, err := ks.AdminKubeconfig(r.Context(), proj.ID, cr.ExternalID)
 		if err != nil {
-			h.fail(w, err)
+			h.failKubeconfig(w, cr, err)
 			return true
 		}
 		httpx.OK(w, map[string]any{"result": map[string]any{"kubeconfig": string(kc)}})
@@ -202,8 +262,9 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 				return true
 			}
 			defer release()
+			compute, computeErr = h.kamajiCompute(r.Context(), proj, d) // what a platform run holds on it, as of now
 		}
-		placer := h.kamajiPlacer(r.Context(), ks, compute, computeErr, proj, cr.ExternalID)
+		placer := h.kamajiPlacer(r.Context(), ks, compute, computeErr, proj, cr)
 		err := ks.PatchClusterChartValues(r.Context(), cr.ExternalID, func(values map[string]any, chartVersion string) error {
 			return kamajiUpgradeValues(values, chartVersion, version, d, placer)
 		})
@@ -222,7 +283,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			return true
 		}
 		d := ks.Config().Defaults
-		if err := validateNodeGroupShapes(groups, d.RootVolumeGiB); err != nil {
+		if err := validateNodeGroupShapes(groups, d); err != nil {
 			h.fail(w, httpx.BadRequest(err.Error()))
 			return true
 		}
@@ -239,7 +300,15 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			return true
 		}
 		defer release()
-		if err := h.KamajiCheckNodeGroups(r.Context(), proj, compute, d, ks, cr, groups); err != nil {
+		r = r.WithContext(kamajiReadOnce(r.Context()))
+		if compute, err = h.kamajiCompute(r.Context(), proj, d); err != nil { // what a platform run holds on it, as of now
+			h.fail(w, err)
+			return true
+		}
+		// What the edit adds is held until the values are written, or the edit is refused.
+		unhold, err := h.KamajiCheckNodeGroups(r.Context(), proj, compute, d, ks, cr, groups)
+		defer func() { unhold() }()
+		if err != nil {
 			h.fail(w, err)
 			return true
 		}
@@ -251,15 +320,47 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, err)
 			return true
 		}
-		placer := h.kamajiPlacer(r.Context(), ks, compute, nil, proj, cr.ExternalID)
+		placer := h.kamajiPlacer(r.Context(), ks, compute, nil, proj, cr)
+		placer.chartPin = ks.Config().ChartVersion
+		placer.quota = func(groups []kamaji.NodeGroup) (err error) {
+			unhold() // the check would count this edit's own hold as used
+			unhold, err = h.kamajiHoldQuota(r.Context(), proj, compute, d, ks, cr, groups)
+			return err
+		}
 		err = ks.PatchClusterChartValues(r.Context(), cr.ExternalID, func(values map[string]any, chartVersion string) error {
-			return kamajiSetGroupsValues(values, chartVersion, groups, d, placer)
+			if err := kamajiSetGroupsValues(values, chartVersion, groups, d, placer); err != nil {
+				return err
+			}
+			return h.kamajiMarkScaled(r.Context(), es.ID, groups)
 		})
 		if err != nil {
 			h.fail(w, err)
 			return true
 		}
 		kamajiPruneMachineDeployments(r.Context(), ks, proj.ID, cr.ExternalID)
+		// The quota falls back to the cluster's row when the management cluster does not answer (kamajiReserve), so the new
+		// bounds go there now and not with the next sync.
+		if slices.ContainsFunc(groups, autoscales) || slices.ContainsFunc(nodeGroupsWanted(cr), autoscales) {
+			h.refreshKamajiClusters(context.WithoutCancel(r.Context()), proj)
+		}
+		httpx.OK(w, map[string]any{"result": "UPDATING"})
+		return true
+
+	case "SET_HA":
+		h.kamajiSetHA(w, r, es, ks, cr, data)
+		return true
+
+	case "SET_FIXED_NODES_ANNOUNCE":
+		on, sent := data["enabled"].(bool)
+		if !sent {
+			h.fail(w, httpx.BadRequest("enabled must be true or false"))
+			return true
+		}
+		if err := ks.SetFixedNodesAnnounce(r.Context(), proj.ID, cr.ExternalID, on); err != nil {
+			h.fail(w, err)
+			return true
+		}
+		h.refreshKamajiClusters(context.WithoutCancel(r.Context()), proj) // the page says which node groups answer now
 		httpx.OK(w, map[string]any{"result": "UPDATING"})
 		return true
 
@@ -298,7 +399,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 
 	case "ROTATE_KUBECONFIG":
 		if err := ks.RotateKubeconfig(r.Context(), proj.ID, cr.ExternalID); err != nil {
-			h.fail(w, err)
+			h.failKubeconfig(w, cr, err)
 			return true
 		}
 		httpx.OK(w, map[string]any{"result": "ROTATING"})
@@ -362,6 +463,16 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 		httpx.OK(w, map[string]any{"result": "RELEASING"})
 		return true
 
+	case "ENABLE_BLOCK_VOLUMES":
+		makeDefault, _ := data["makeDefault"].(bool)
+		rep, err := h.enableOwnBlockVolumes(r.Context(), es, ks, cr.ExternalID, makeDefault)
+		if err != nil {
+			h.fail(w, err)
+			return true
+		}
+		httpx.OK(w, map[string]any{"result": map[string]any{"storageClasses": rep.StorageClasses, "defaultClass": rep.DefaultClass}})
+		return true
+
 	case "APPLY_PLATFORM_UPDATE":
 		// Re-pins the cluster onto the provider's CURRENT chart version — the customer's opt-in
 		// "platform update". The target is server-side authority (never client-supplied): the
@@ -384,11 +495,12 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 // validateNodeGroupShapes re-runs the create-time node-group SHAPE rules for SET_NODE_GROUPS
 // (name/flavor required, count/min/max sanity) — allowlist enforcement happens inside the
 // values patch where the cluster's current groups are known. Of the provider's defaults only the
-// root disk size is passed: a group without rootVolumeGiB is valid when the provider has one, as
-// at create. The versions stay out, so the image variant is resolved by the values patch.
-func validateNodeGroupShapes(groups []kamaji.NodeGroup, defaultRootVolumeGiB int) error {
+// root disk size and the shared workers are passed: a group without rootVolumeGiB is valid when the
+// provider has one, as at create, and shared workers do not autoscale. The versions stay out, so the
+// image variant is resolved by the values patch.
+func validateNodeGroupShapes(groups []kamaji.NodeGroup, d kamaji.ClusterDefaults) error {
 	spec := kamaji.ClusterSpec{ID: "x", ProjectID: "x", Version: "x", NodeGroups: groups}
-	return spec.Validate(kamaji.ClusterDefaults{RootVolumeGiB: defaultRootVolumeGiB})
+	return spec.Validate(kamaji.ClusterDefaults{RootVolumeGiB: d.RootVolumeGiB, Shared: d.Shared})
 }
 
 // prevGroupIndex indexes the live values' nodeGroups by name → flavor / imageId / imageVariant.
@@ -485,17 +597,18 @@ func digAnyStr(m map[string]any, keys ...string) string {
 // baseline the GPU-quota delta subtracts. It deliberately reports each group at the replica
 // count the sync last saw when it has one (falling back to the declared count / autoscale min).
 // That count is the Machines that existed then, up to 15 minutes ago, not the workers the usage
-// counts now, so kamajiEnforceQuota does not trust it alone:
-// gpuUsage counts actual worker VMs, so subtracting an autoscale group at max would credit
+// counts now, so kamajiEnforceQuota does not trust it alone.
+// Never the max of an autoscale group: gpuUsage counts actual worker VMs, so subtracting it at max would credit
 // headroom the project never held and let an edit slip past the limit.
 func nodeGroupsFromCache(cr *cloud.CloudResource) []kamaji.NodeGroup {
 	return nodeGroupsOnRow(cr, true)
 }
 
 // nodeGroupsWanted is nodeGroupsFromCache with each group at the count its values hold, where the row has one: the
-// workers the group keeps. Its replicas are more than that for a time: the one more of a rolling replacement, the old
-// workers next to the new ones of a group that moves to another Proxmox node, the workers of a scale-down that are
-// not gone yet. kamajiEnforceQuota gives those no room.
+// workers the group keeps. A group that autoscales is at the most it may have (kamaji.GroupPlacement.Most), and is
+// marked Autoscale. Its replicas are more than that for a time: the one more of a rolling replacement, the old workers
+// next to the new ones of a group that moves to another Proxmox node, the workers of a scale-down that are not gone
+// yet. kamajiEnforceQuota gives those no room.
 func nodeGroupsWanted(cr *cloud.CloudResource) []kamaji.NodeGroup {
 	return nodeGroupsOnRow(cr, false)
 }
@@ -503,19 +616,27 @@ func nodeGroupsWanted(cr *cloud.CloudResource) []kamaji.NodeGroup {
 func nodeGroupsOnRow(cr *cloud.CloudResource, live bool) []kamaji.NodeGroup {
 	cl, _ := cr.Data["cluster"].(map[string]any)
 	raw, _ := cl["node_groups"].([]any)
-	out := make([]kamaji.NodeGroup, 0, len(raw))
+	groups := make([]map[string]any, 0, len(raw))
 	for _, r := range raw {
-		g, ok := r.(map[string]any)
-		if !ok {
-			continue
+		if g, ok := r.(map[string]any); ok {
+			groups = append(groups, g)
 		}
+	}
+	return nodeGroupsOf(groups, live)
+}
+
+// nodeGroupsOf reads groups in the row's shape, which is also what kamaji.NodeGroupsFromValues gives.
+func nodeGroupsOf(groups []map[string]any, live bool) []kamaji.NodeGroup {
+	out := make([]kamaji.NodeGroup, 0, len(groups))
+	for _, g := range groups {
 		ng := kamaji.NodeGroup{Name: strAny(g["name"]), FlavorID: strAny(g["flavor_id"]), RootVolumeGiB: intAny(g["root_volume_gib"])}
 		autoscale, _ := g["autoscale"].(bool)
 		switch {
-		case g["replicas"] != nil && (live || autoscale || g["count"] == nil):
+		case autoscale && !live:
+			ng.Autoscale, ng.Min, ng.Max = true, intAny(g["min"]), max(intAny(g["max"]), intAny(g["most"]))
+			ng.Count = ng.Max
+		case g["replicas"] != nil && (live || g["count"] == nil):
 			ng.Count = intAny(g["replicas"])
-		case autoscale:
-			ng.Count = intAny(g["min"])
 		default:
 			ng.Count = intAny(g["count"])
 		}
@@ -639,7 +760,14 @@ func kamajiNodeGroups(v any) ([]kamaji.NodeGroup, error) {
 	// names the PVE nodes and template VMIDs a group is built from, so a tenant could pin its workers to a node of
 	// its choice or boot a template nobody published.
 	for i := range groups {
-		groups[i].ImageID = ""
+		g := &groups[i]
+		g.ImageID = ""
+		// The bounds are read with autoscale and the count without it; the other is ignored.
+		if g.Autoscale {
+			g.Count = g.Min
+		} else {
+			g.Min, g.Max = 0, 0
+		}
 	}
 	return groups, nil
 }

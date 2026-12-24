@@ -1,10 +1,13 @@
 package platformlife
 
 import (
+	"cmp"
 	"errors"
+	"fmt"
 	"net/netip"
 	"reflect"
 	"slices"
+	"strings"
 )
 
 // ObjectStoreSpec holds both stores, never credentials. This build understands
@@ -40,7 +43,7 @@ func (s *ObjectStoreSpec) adminSources(seedSources []string) []string {
 
 func (s *ObjectStoreSpec) enabled() bool { return s != nil && s.Enabled }
 
-var ErrObjectStorePreserved = errors.New("this build cannot enable, manage or remove managed object storage; existing stores must be preserved")
+var ErrObjectStorePreserved = errors.New("managed object storage was left as it is: existing stores must be preserved")
 
 // DeleteDataApproval is the phrase the operator types to confirm that a stateful service's data may be deleted: setting
 // the feature off, an apply or a Remove that would drop it. The operator gives it after a backup of their own
@@ -96,9 +99,25 @@ func (in *Installation) ObjectStoreBlocked() bool {
 	if in.Spec.ObjectStore.enabled() {
 		return !storeComponentsInBOM() || (in.Status.StoreClaims != nil && !storeJournalComplete(in.Status.StoreClaims))
 	}
-	return in.Status.StoreClaims != nil ||
-		slices.ContainsFunc(in.Status.Components, func(c ComponentStatus) bool { return isStoreComponent(c.Name) }) ||
-		slices.ContainsFunc(in.Status.Volumes, func(v Volume) bool { return isStoreComponent(v.Component) })
+	return !in.Status.storeInventory().empty()
+}
+
+// errStoreRemove is ErrObjectStorePreserved for a Remove, with what the operator can do.
+var errStoreRemove = fmt.Errorf("%w. A Remove deletes the disks of both stores: every bucket, object and database backup in them. "+
+	"Copy what you need first, then start the Remove again with the approval (deleteData) %q", ErrObjectStorePreserved, DeleteDataApproval)
+
+// storeRefusal is why a run of kind may not start or go on without the operator's deleteData approval, or nil. StartRun
+// and every acquisition of the runner ask it. A Remove deletes every recorded volume, so any store record at all
+// refuses it, also those of an enabled pair a run completed (which an ordinary apply or upgrade goes on with).
+func (in *Installation) storeRefusal(kind string, approved bool) error {
+	st := &in.Status
+	if kind == RunRemove && !approved && (in.ObjectStoreBlocked() || !st.storeInventory().empty() || st.StoreBootstrapDone || st.ObjectStore != nil) {
+		return errStoreRemove
+	}
+	if in.ObjectStoreBlocked() && !in.storeDeletionApproved(kind, approved) {
+		return ErrObjectStorePreserved
+	}
+	return nil
 }
 
 func (s *ObjectStoreSpec) clone() *ObjectStoreSpec {
@@ -213,37 +232,83 @@ func (r *Run) deleteDataAllowed(in *Installation) bool {
 	return in != nil && in.storeDeletionApproved(r.Kind, r.DeleteData)
 }
 
+// StoreHeldBy names what shows that a run built the store pair, or may have; empty is the proof that none did, and
+// only then a save may take the saved block back or change it freely. Decide on the persisted installation and its
+// secrets, under the run lock. The stores' root credentials stand for a run that reached the claim step: stage
+// workload-platform seals them before it renders anything of the stores (storeMintRoots), and only a Remove drops them.
+func (in *Installation) StoreHeldBy(sec *Secrets) []string {
+	var out []string
+	st := &in.Status
+	if st.StoreClaims != nil {
+		out = append(out, "a run's claim journal (status.storeClaims)")
+	}
+	inv := st.storeInventory()
+	for _, c := range inv.components {
+		out = append(out, "the recorded component "+c.Name)
+	}
+	for _, v := range inv.volumes {
+		out = append(out, "the recorded volume "+cmp.Or(v.PVC, v.Handle, v.Component))
+	}
+	if st.StoreBootstrapDone {
+		out = append(out, "a run reached the internal store (status.storeBootstrapDone)")
+	}
+	if st.ObjectStore != nil {
+		out = append(out, "the store gateway's certificate state (status.objectStore)")
+	}
+	if p := st.Providers; p != nil && p.ObjectStorage != "" {
+		out = append(out, "the object storage provider "+p.ObjectStorage)
+	}
+	if sec != nil && sec.StoreRoots != nil {
+		out = append(out, "a run reached the stage that creates the stores (their root credentials exist)")
+	}
+	return out
+}
+
+// storeHeld is ErrObjectStorePreserved with what holds the stored block, then remedy.
+func storeHeld(heldBy []string, remedy string) error {
+	if len(heldBy) == 0 {
+		return ErrObjectStorePreserved
+	}
+	return fmt.Errorf("%w. A run built the stores, or may have: %s%s", ErrObjectStorePreserved, strings.Join(heldBy, "; "), remedy)
+}
+
 // PreserveObjectStore is called on every draft and installed replacement.
-// Missing and null are legacy PUTs. A disabled form's defaults must not
-// overwrite retained settings; a new disabled block accepts no extra data.
+// heldBy is StoreHeldBy of the stored installation. With nothing in it no store
+// was built: a save without the block (missing or null) takes it back, and an
+// enabled block may be switched off or changed. Otherwise the stored block
+// stays, and a save without it is refused rather than answered with the block kept.
+// A disabled form's defaults must not overwrite retained settings; a new
+// disabled block accepts no extra data.
 // approveDelete (the operator confirmed DeleteDataApproval) lets a save turn an
 // enabled store pair off, to a disabled block without extra data. It never
 // enables a pair or changes one that is enabled.
-func (s *Spec) PreserveObjectStore(stored *Spec, approveDelete bool) error {
+func (s *Spec) PreserveObjectStore(stored *Spec, heldBy []string, approveDelete bool) error {
 	var old *ObjectStoreSpec
 	if stored != nil {
 		old = stored.ObjectStore
 	}
 	request := s.ObjectStore
+	free := old == nil || len(heldBy) == 0
 	switch {
-	case request == nil:
-		s.ObjectStore = old.clone()
-	case old == nil && !request.Enabled:
+	case request == nil && !free:
+		return storeHeld(heldBy, fmt.Sprintf(`. Leaving spec.objectStore out does not remove it: send it as it is stored, or, to give up what the stores hold, {"enabled": false} with deleteData %q`, DeleteDataApproval))
+	case request == nil: // nothing stored, or taken back
+	case free && !request.Enabled && (old == nil || old.Enabled):
 		s.ObjectStore = &ObjectStoreSpec{}
-	case old == nil && request.Enabled && storeComponentsInBOM():
-		// A release whose BOM declares the store components may turn an absent block on: the run provisions it.
+	case free && request.Enabled && storeComponentsInBOM():
+		// A release whose BOM declares the store components may turn the pair on: the run provisions it.
 		s.ObjectStore = request.clone()
 	case old == nil || old.Enabled != request.Enabled:
 		if old.enabled() && !request.Enabled && approveDelete && request.empty() {
 			s.ObjectStore = &ObjectStoreSpec{}
 			return nil
 		}
-		return ErrObjectStorePreserved
+		return storeHeld(heldBy, "")
 	case old.Enabled && !old.equal(request):
 		// The certificate source (the tls sub-object) is the one field an enabled store block may change; every other
 		// field diff stays refused.
 		if !old.equalWithoutTLS(request) {
-			return ErrObjectStorePreserved
+			return storeHeld(heldBy, "")
 		}
 		s.ObjectStore = request.clone()
 	default:

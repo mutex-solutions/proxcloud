@@ -34,7 +34,9 @@ var (
 		"defaultStorageProfile": "std",
 		"capabilities": map[string]any{"detectedAt": "2026-11-01T00:00:00Z", "storages": map[string]any{
 			"local-zfs": map[string]any{"storage": "local-zfs", "type": "zfspool", "content": []any{"images"}},
-			"local":     map[string]any{"storage": "local", "type": "dir", "content": []any{"iso", "import"}},
+			"local":     map[string]any{"storage": "local", "type": "dir", "content": []any{"iso", "import", "backup"}, "nodes": map[string]any{"pve1": map[string]any{"active": true}}},
+			"nas":       map[string]any{"shared": true, "content": []any{"backup"}, "nodes": map[string]any{"pve1": map[string]any{"active": true}}},
+			"nas-off":   map[string]any{"shared": true, "content": []any{"backup"}},
 		}},
 	}
 	setupQuota = map[string]any{"provisioning": map[string]any{"quota": func() map[string]any {
@@ -102,6 +104,12 @@ func TestSetupStatus(t *testing.T) {
 		}(), map[string]string{stepGoLive: stateAttention}, map[string]string{"golive/attachPolicy": stateDone, "golive/scheduler": stateAttention}},
 		{"a template pinned in the configuration counts without live", ready(setupPinned),
 			map[string]string{stepTemplates: stateDone, stepGoLive: stateTodo}, nil},
+		{"non-shared backup store warns and blocks nothing", ready(setupPinned, map[string]any{"backupStorage": "local"}),
+			map[string]string{stepStorage: stateAttention, stepGoLive: stateTodo}, map[string]string{"storage/backupStore": stateAttention}},
+		{"inactive backup store warns and blocks nothing", ready(setupPinned, map[string]any{"backupStorage": "nas-off"}),
+			map[string]string{stepStorage: stateAttention, stepGoLive: stateTodo}, map[string]string{"storage/backupStore": stateAttention}},
+		{"active shared backup store is ready", ready(setupPinned, map[string]any{"backupStorage": "nas"}),
+			map[string]string{stepStorage: stateDone, stepGoLive: stateTodo}, map[string]string{"storage/backupStore": stateDone}},
 		{"live: a step that could not be read holds go live", withLive(ready(), &setupLive{Images: 1, ImportErr: "the cluster's storage could not be read"}),
 			map[string]string{stepStorage: stateUnknown, stepGoLive: stateUnknown}, map[string]string{"golive/attachPolicy": stateTodo}},
 		{"attached while a step could not be read", ready(setupOn),
@@ -186,6 +194,14 @@ func TestSetupStatus(t *testing.T) {
 			map[string]string{stepStorage: stateAttention}, map[string]string{"storage/importStore": stateAttention}},
 		{"live: the storages could not be read", withLive(ready(), &setupLive{Images: 1, ImportErr: "the cluster's storage could not be read"}),
 			map[string]string{stepStorage: stateUnknown}, map[string]string{"storage/importStore": stateUnknown}},
+		{"network changes are paused", ready(setupPinned, map[string]any{"networkChanges": map[string]any{"ok": false, "reason": "a leg", "at": "2026-12-22T10:00:00Z"}}),
+			map[string]string{stepNetwork: stateAttention}, map[string]string{"network/networkChanges": stateAttention}},
+		{"network changes go through", ready(setupPinned, map[string]any{"networkChanges": map[string]any{"ok": true, "at": "2026-12-22T10:00:00Z"}}),
+			map[string]string{stepNetwork: stateDone}, map[string]string{"network/networkChanges": ""}},
+		{"tenants lost the path", ready(setupPinned, map[string]any{"tenantPath": map[string]any{"ok": false, "nodes": []any{"pve1"}, "reason": "a leg", "at": "2026-12-24T10:00:00Z"}}),
+			map[string]string{stepNetwork: stateAttention}, map[string]string{"network/tenantPath": stateAttention}},
+		{"tenants reach the platform", ready(setupPinned, map[string]any{"tenantPath": map[string]any{"ok": true, "at": "2026-12-24T10:00:00Z"}}),
+			map[string]string{stepNetwork: stateDone}, map[string]string{"network/tenantPath": ""}},
 		// No seed choice is a warning in network and holds nothing back.
 		{"no seed choice warns and blocks nothing", withLive(ready(map[string]any{"metadata": map[string]any{"vendorData": "#cloud-config\n"}}), liveOK()),
 			map[string]string{stepNetwork: stateAttention, stepGoLive: stateTodo}, map[string]string{"network/seeds": stateAttention}},

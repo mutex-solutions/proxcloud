@@ -18,6 +18,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/mail"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
@@ -59,6 +60,9 @@ type Options struct {
 	ReservedDomains []string                                                 // never claimable, subdomains and parents included
 	AllowInternal   bool                                                     // development: IdPs on http and private addresses
 	LookupTXT       func(ctx context.Context, name string) ([]string, error) // nil means DNS
+	// Mail returns the portal's own mail settings (mail.Gateway) for the customer realm. Set it only for the
+	// Keycloak ProxCloud installs: nil leaves the realm's mail server and "Forgot password" alone.
+	Mail func(ctx context.Context) (cfg mail.Config, fromName string, ok bool, err error)
 }
 
 // Service holds the SSO business rules.
@@ -225,6 +229,9 @@ type PutRequest struct {
 	BreakGlassSubs    []string          `json:"breakGlassSubs"`
 }
 
+// Every write of an SSO row goes through org.Repo.InOrganization (404 once the organization is deleted): a row left behind a
+// deleted organization would hold its verified domain against every other one, and the delete refuses while there is one (it takes a draft with it).
+
 // Draft returns the org's provider, creating the draft that reserves its alias on first sight.
 func (s *Service) Draft(ctx context.Context, orgID string) (*Provider, error) {
 	p, err := s.repo.ProviderForOrg(ctx, orgID)
@@ -249,7 +256,7 @@ func (s *Service) Draft(ctx context.Context, orgID string) (*Provider, error) {
 		p = &Provider{OrganizationID: orgID, Alias: alias}
 		break
 	}
-	if err := s.repo.InsertProvider(ctx, p); err != nil {
+	if err := s.orgs.InOrganization(ctx, orgID, func(ctx context.Context) error { return s.repo.InsertProvider(ctx, p) }); err != nil {
 		if pgdoc.IsDup(err) { // a concurrent first read won
 			return s.repo.ProviderForOrg(ctx, orgID)
 		}
@@ -358,7 +365,7 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 	if err != nil {
 		return nil, err
 	}
-	if err := s.repo.SaveProvider(ctx, p); err != nil {
+	if err := s.orgs.InOrganization(ctx, orgID, func(ctx context.Context) error { return s.repo.SaveProvider(ctx, p) }); err != nil {
 		if created {
 			if delErr := s.kc.DeleteIdP(ctx, p.Alias); delErr != nil {
 				s.log.Error("sso: could not undo a keycloak instance", "alias", p.Alias, "err", delErr)
@@ -462,7 +469,7 @@ func representation(p *Provider, imported map[string]string, secret, firstLogin 
 	for k, v := range imported {
 		cfg[k] = v
 	}
-	cfg["syncMode"] = "FORCE"
+	cfg["syncMode"], cfg[showInAccount] = "FORCE", whenLinked
 	if p.Protocol == protoSAML {
 		cfg["nameIDPolicyFormat"] = "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress"
 		cfg["principalType"] = "SUBJECT"
@@ -591,7 +598,7 @@ func (s *Service) ClaimDomain(ctx context.Context, actor *user.User, orgID, raw 
 		return nil, httpx.BadRequest("Too many domains")
 	}
 	d := &Domain{Domain: domain, OrganizationID: orgID, Token: newToken()}
-	if err := s.repo.InsertClaim(ctx, d); err != nil {
+	if err := s.orgs.InOrganization(ctx, orgID, func(ctx context.Context) error { return s.repo.InsertClaim(ctx, d) }); err != nil {
 		if pgdoc.IsDup(err) {
 			return s.repo.FindClaim(ctx, orgID, domain)
 		}
@@ -624,7 +631,7 @@ func (s *Service) VerifyDomain(ctx context.Context, actor *user.User, orgID, raw
 	if err != nil || !slices.Contains(records, d.Token) {
 		return nil, httpx.BadRequest("The TXT record was not found at " + challengePrefix + domain)
 	}
-	if err := s.repo.MarkVerified(ctx, d); err != nil {
+	if err := s.orgs.InOrganization(ctx, orgID, func(ctx context.Context) error { return s.repo.MarkVerified(ctx, d) }); err != nil {
 		if pgdoc.IsDup(err) {
 			return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, "This domain is already claimed")
 		}
@@ -930,7 +937,8 @@ func (s *Service) OperatorReleaseDomain(ctx context.Context, actorSub, raw strin
 }
 
 // syncInstance makes the instance's enabled match the database and, with firstLogin the realm job's flow,
-// moves an instance still on another flow (made before the realm had it) onto it. Never back.
+// moves an instance still on another flow (made before the realm had it) onto it. Never back. It also takes the
+// instance off the account console's list of providers to link.
 func (s *Service) syncInstance(ctx context.Context, p *Provider, firstLogin string) error {
 	rep, found, err := s.kc.GetIdP(ctx, p.Alias)
 	if err != nil {
@@ -940,10 +948,15 @@ func (s *Service) syncInstance(ctx context.Context, p *Provider, firstLogin stri
 		return errors.New("instance is missing")
 	}
 	move := firstLogin == flowFirstLogin && rep["firstBrokerLoginFlowAlias"] != flowFirstLogin
-	if rep["enabled"] == p.Active() && !move {
+	cfg := cfgOf(rep)
+	hide := cfg != nil && cfg[showInAccount] != whenLinked
+	if rep["enabled"] == p.Active() && !move && !hide {
 		return nil
 	}
 	rep["enabled"] = p.Active()
+	if hide { // made before the platform set it
+		cfg[showInAccount] = whenLinked
+	}
 	if move {
 		s.log.Info("sso: an organization provider moves to the flow "+flowFirstLogin, "alias", p.Alias, "from", rep["firstBrokerLoginFlowAlias"])
 		rep["firstBrokerLoginFlowAlias"] = flowFirstLogin
@@ -953,8 +966,8 @@ func (s *Service) syncInstance(ctx context.Context, p *Provider, firstLogin stri
 
 // Reconcile pins the safety fields of the providers for everybody, makes Keycloak match the database
 // (instances lost in a Keycloak restore come back from the stored secret, organization providers move to
-// the realm job's first-login flow once the realm has it) and removes the accounts
-// left behind that hold nothing.
+// the realm job's first-login flow once the realm has it), gives the realm the portal's mail server
+// and removes the accounts left behind that hold nothing.
 func (s *Service) Reconcile(ctx context.Context) error {
 	platform, firstErr := s.pinPlatform(ctx)
 	keep := func(err error) {
@@ -992,6 +1005,7 @@ func (s *Service) Reconcile(ctx context.Context) error {
 		}
 		keep(err)
 	}
+	keep(s.SyncMail(ctx)) // after the organization providers moved off the stock flow, which links by mail
 	keep(s.SweepForeignUsers(ctx, platform))
 	return firstErr
 }

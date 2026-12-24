@@ -496,6 +496,23 @@ func (c *Client) GetApplication(ctx context.Context, ns, name string) (map[strin
 	return c.get(ctx, fmt.Sprintf(pathApplications, ns), name)
 }
 
+// EndSync ends the sync of an Application that began at startedAt (status.operationState), as `argocd app
+// terminate-op` does. The patch tests both facts first, so a sync that is over, or a newer one, is left alone: the API
+// server then answers 422, which is no error here.
+func (c *Client) EndSync(ctx context.Context, ns, name, startedAt string) error {
+	const state = "/status/operationState/"
+	_, err := c.do(ctx, http.MethodPatch, fmt.Sprintf(pathApplications, ns)+"/"+url.PathEscape(name), nil, []any{
+		map[string]any{"op": "test", "path": state + "startedAt", "value": startedAt},
+		map[string]any{"op": "test", "path": state + "phase", "value": "Running"},
+		map[string]any{"op": "replace", "path": state + "phase", "value": "Terminating"},
+	}, "application/json-patch+json")
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.Status == http.StatusUnprocessableEntity {
+		return nil
+	}
+	return err
+}
+
 // ListApplications lists Applications in ns filtered by labelSelector.
 func (c *Client) ListApplications(ctx context.Context, ns, labelSelector string) ([]map[string]any, error) {
 	return c.list(ctx, fmt.Sprintf(pathApplications, ns), labelSelector)
@@ -609,6 +626,11 @@ func (c *Client) rawLimit(ctx context.Context, path string, limit int64) ([]byte
 	return body, nil
 }
 
+// PodProxy GETs path from a plain HTTP port of a pod through the API server, as text.
+func (c *Client) PodProxy(ctx context.Context, ns, pod string, port int, path string) ([]byte, error) {
+	return c.raw(ctx, fmt.Sprintf("/api/v1/namespaces/%s/pods/http:%s:%d/proxy/%s", ns, pod, port, path))
+}
+
 // Readyz asks the API server's /readyz (plain text, not JSON): nil when it answers 2xx.
 func (c *Client) Readyz(ctx context.Context) error {
 	_, err := c.rawLimit(ctx, "/readyz", 4<<10)
@@ -667,12 +689,22 @@ func (c *Client) SetScale(ctx context.Context, group, version, plural, ns, name 
 	return err
 }
 
-// SetContainerImage sets the image of one container of an apps/v1 Deployment, as `kubectl set image` does: a
-// strategic merge patch, which merges spec.template.spec.containers by name, so every other container and every other
-// field of this one stay. A Deployment that is not there answers NotFound.
+// SetContainerImage sets the image of one container of an apps/v1 Deployment, as `kubectl set image` does. A
+// Deployment that is not there answers NotFound.
 func (c *Client) SetContainerImage(ctx context.Context, ns, name, container, image string) error {
-	patch := map[string]any{"spec": map[string]any{"template": map[string]any{"spec": map[string]any{
-		"containers": []any{map[string]any{"name": container, "image": image}}}}}}
+	return c.patchContainer(ctx, ns, name, map[string]any{"name": container, "image": image})
+}
+
+// SetMemoryLimit sets the memory limit of one container of an apps/v1 Deployment, as `kubectl set resources` does. A
+// Deployment that is not there answers NotFound.
+func (c *Client) SetMemoryLimit(ctx context.Context, ns, name, container, limit string) error {
+	return c.patchContainer(ctx, ns, name, map[string]any{"name": container, "resources": map[string]any{"limits": map[string]any{"memory": limit}}})
+}
+
+// patchContainer is a strategic merge patch, which merges spec.template.spec.containers by name, so every other
+// container and every other field of this one stay.
+func (c *Client) patchContainer(ctx context.Context, ns, name string, container map[string]any) error {
+	patch := map[string]any{"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": []any{container}}}}}
 	_, err := c.do(ctx, http.MethodPatch, crPath("apps", "v1", "deployments", ns)+"/"+url.PathEscape(name), nil, patch, "application/strategic-merge-patch+json")
 	return err
 }

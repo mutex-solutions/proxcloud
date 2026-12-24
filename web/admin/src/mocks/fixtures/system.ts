@@ -117,6 +117,12 @@ export const gpuInfoByService: Record<string, Doc[]> = {
         { name: "nvidia-a100-80gb", total: 16, inUse: 9 },
         { name: "nvidia-l40s", total: 24, inUse: 6 },
       ],
+      cards: [
+        { node: "pve1", address: "0000:16:00.0", mapping: "gpu1", model: "nvidia-l40s", socket: 0, group: "27", link: "16.0 GT/s x16", free: false, holders: [{ vmid: 131, name: "train-1" }], problems: [] },
+        { node: "pve1", address: "0000:86:00.0", mapping: "gpu2", model: "nvidia-l40s", socket: 1, group: "61", link: "5.0 GT/s x16", free: false, holders: [{ vmid: 131, name: "train-1" }], problems: [] },
+        { node: "pve2", address: "0000:41:00.0", mapping: "gpu3", model: "nvidia-l40s", socket: null, group: "12", free: true, holders: [], problems: ["Not scanned: its place in the machine is unknown. Run gpu-scan.py on the node"] },
+      ],
+      problems: [],
     },
     {
       region: "eu-west-1",
@@ -411,6 +417,25 @@ export const platformConfiguration: Doc = {
     { serviceId: "svc-proxmox-01", region: "eu-west-1", order: 2 },
     { serviceId: "svc-ceph-01", region: "us-east-1", order: 3 },
   ],
+}
+
+// The notice is dismissed and nothing is newer, so no other page shows it.
+export const updateCheck: Doc = {
+  state: "on",
+  endpoint: "https://updates.mutex.solutions/v1/proxcloud/check?method=helm",
+  headers: {
+    Accept: "application/json",
+    "User-Agent": "ProxCloud",
+    "X-Client-Session": "3f2b8c1e-9d47-4a6b-8e21-5c0d7f9a1b34",
+    "X-Client-Version": "0.17.0",
+    "X-Request-Id": "abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234",
+    "X-Request-Time": "1798000000",
+    "X-Request-Token": "f67577e8dba4198b07915a73ebf6a9f6d78e85945795da17477f10d7db34e526",
+  },
+  nextAt: "2026-12-24T09:12:00Z",
+  lastAt: "2026-12-23T09:04:00Z",
+  lastResult: "ok",
+  noticeDismissed: true,
 }
 
 export const billingConfiguration: Doc = {

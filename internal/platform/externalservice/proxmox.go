@@ -34,7 +34,9 @@ package externalservice
 //	                          "exclude": ["203.0.113.53"]}],     // optional
 //	      "cidrPool": "10.100.0.0/16",         // REQUIRED: every tenant CIDR lives inside it, never overlapping
 //	      "isolation": "shared",               // "shared" (default zone + vnet DROP rules) | "evpn-per-project"
-//	      "evpnController": "proxcloud"        // evpn-per-project: the controller every project zone uses
+//	      "evpnController": "proxcloud",       // evpn-per-project: the controller every project zone uses
+//	      "applyGuard": "on"                   // "off": apply SDN also where it removes a leg added to a node by
+//	                                           // hand or activates an edit nobody applied (pve/applyguard.go)
 //	    },
 //	    "sandbox": {                           // the platform's sandbox workers, fenced by the sync (PVESandbox)
 //	      "pool": "proxcloud-sandbox", "nodes": ["192.0.2.10-192.0.2.29"], "loadBalancers": ["192.0.2.200-192.0.2.209"],
@@ -44,7 +46,8 @@ package externalservice
 //	                                                                         // its address on the sandbox vnet)
 //	      "registry": {"address": "198.51.100.226", "port": 443}  // the sandbox registry the workers pull from
 //	      // written by a managed platform's run for its own sandbox machines, which sit on the platform network:
-//	      // "platformInstallationId", "mode": "shared"|"separate", "bridge", "vlan", "deny": [...], "peers": [...]
+//	      // "platformInstallationId", "mode": "shared"|"separate", "bridge", "vlan", "deny": [...], "peers": [...],
+//	      // "maxMachines": 6             (its sandbox group autoscales up to 6 machines; absent or 0: it does not)
 //	    },                                     // + secret.sandboxKubeconfig (nodes get/list/patch)
 //	    "storageProfiles": {                   // Phase 5 — honest capability flags
 //	      "std": {"storages": {"*": "local-zfs"}, "shared": false, "snapshots": true,
@@ -58,6 +61,14 @@ package externalservice
 //	      "ok": false, "reason": "the datacenter firewall is switched off ...", "at": "2026-11-30T10:00:00Z",
 //	      "warning": "rule 2 of the security group ... names the IP set ..., which the cluster does not hold ..."
 //	    },                                     // absent = no sync has read the site yet
+//	    "networkChanges": {                    // written by the services sync too: whether an SDN apply is refused now
+//	      "ok": false, "reason": "Proxmox reports \"error plat140\" on node pve1 ...", "at": "2026-12-22T10:00:00Z"
+//	    },
+//	    "networkApplied": {"since": "2026-12-24T10:00:00Z", "at": "2026-12-24T10:04:00Z"},  // the portal's last SDN
+//	                                           // applies (PVENetworkApplied); written before each
+//	    "tenantPath": {                        // written by the state sync after an apply (PVETenantPath)
+//	      "ok": false, "nodes": ["pve1"], "reason": "after the network change of ...", "at": "2026-12-24T10:06:15Z"
+//	    },
 //	    "storageClasses": {                    // per storage: admin override + installer fio suggestion
 //	      "nas-capacity": {"class": "capacity", "suggestedClass": "standard"}
 //	    },
@@ -71,6 +82,8 @@ package externalservice
 //	    "importUnknownSizeMaxGiB": 20,         // spool limit for a URL that states no size; absent = refuse such a URL
 //	    "gpus": {},                            // Phase 6 — {mappingId: {"alias": "nvidia-4090"}}
 //	    "overcommit": {"cpu": 4},              // scheduler capacity multiplier
+//	    "reservedPlatformMemory": {"pve1": 16384}, // MiB per node the platform's own node groups may still grow into,
+//	                                           // written by a platform run: kept free by every placement
 //	    "metrics": {"source": "none"},         // until prometheus-pve-exporter is wired
 //	    "provisioning": {"quota": {            // default project quota (PVEDefaultQuota), applied live to projects without their own
 //	      "servers": 10, "vcpus": 20, "ramMb": 51200, "diskGb": 500,
@@ -99,22 +112,14 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
 
 // IsProxmox reports whether this is a Proxmox VE provider (config.provider == "proxmox").
 func (e *ExternalService) IsProxmox() bool { return e.Provider() == "proxmox" }
 
-// PVERegion is config.region, falling back to the first configured region (ceph precedent).
-func (e *ExternalService) PVERegion() string {
-	if r := str(e.Config["region"]); r != "" {
-		return r
-	}
-	if rs := e.RegionNames(); len(rs) > 0 {
-		return rs[0]
-	}
-	return ""
-}
+func (e *ExternalService) PVERegion() string { return e.providerRegion() }
 
 // PVEPoolPrefix is the pool-prefix half of the PoolFor derivation (default "pc-").
 func (e *ExternalService) PVEPoolPrefix() string {
@@ -145,7 +150,25 @@ func (e *ExternalService) PVEConfig() pve.Config {
 		TimeoutSeconds:       intOf(e.Config["timeoutSeconds"]),
 		SeedInventoryTokenID: e.PVEMetadataSettings().SeedInventoryTokenID,
 		SeedInventorySecret:  str(e.secretMap()["seedInventoryTokenSecret"]),
+
+		ReservedPlatformMemory: reservedPlatformMemory(e.Config),
 	}
+}
+
+// reservedPlatformMemory reads config.reservedPlatformMemory: node → MiB. A value that is not a number above 0 holds
+// nothing.
+func reservedPlatformMemory(cfg map[string]any) map[string]int64 {
+	raw, _ := cfg["reservedPlatformMemory"].(map[string]any)
+	var out map[string]int64
+	for node, v := range raw {
+		if n := intOf(v); n > 0 {
+			if out == nil {
+				out = map[string]int64{}
+			}
+			out[node] = int64(n)
+		}
+	}
+	return out
 }
 
 // PVECSIGatewayConfig is PVEConfig with the CSI gateway's token (config.csiGatewayTokenId, secret.csiGatewaySecret)
@@ -251,13 +274,25 @@ func (e *ExternalService) PVEImageCatalog(found []pve.DiscoveredTemplate) []PVET
 			if v := str(o["osDistro"]); v != "" {
 				t.OSDistro = v
 			}
-			if v := intOf(o["minDiskGb"]); v > 0 {
-				t.MinDiskGb = v
-			}
+			t.MinDiskGb = max(t.MinDiskGb, intOf(o["minDiskGb"])) // never less than what a clone gets
 		}
 		out = append(out, t)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Slug < out[j].Slug })
+	return out
+}
+
+// PVEImages is PVEImageCatalog over the cluster's VM rows, for whoever shows or checks an image's minimum disk: a pin's
+// minDiskGb may be left out or too low, and a clone is never smaller than the disk of the template it is made from.
+func (e *ExternalService) PVEImages(rows []pve.ClusterResource) []PVETemplate {
+	out := e.PVEImageCatalog(pve.DiscoverTemplates(rows))
+	for i := range out {
+		for _, r := range rows {
+			if out[i].Copies == nil && r.Type == "qemu" && r.VMID == out[i].VMID && r.Node == out[i].Node {
+				out[i].MinDiskGb = max(out[i].MinDiskGb, int((r.MaxDisk+1<<30-1)>>30))
+			}
+		}
+	}
 	return out
 }
 
@@ -307,6 +342,9 @@ type PVENetwork struct {
 	// from DefaultZone, controller EVPNController).
 	Isolation      string
 	EVPNController string
+	// ApplyGuardOff is config.network.applyGuard "off": network changes are applied also where that removes a node's
+	// hand-made leg or activates an edit that nobody applied (pve.Service.BeforeApply).
+	ApplyGuardOff bool
 }
 
 // PVEMetadata is config.metadata: how servers get their NoCloud seed (pve/seed.go).
@@ -364,6 +402,7 @@ func (e *ExternalService) PVENetworkConfig() PVENetwork {
 		Zones:          map[string]pve.ZoneConfig{},
 		Isolation:      pve.IsolationShared,
 		EVPNController: str(n["evpnController"]),
+		ApplyGuardOff:  str(n["applyGuard"]) == "off",
 	}
 	if str(n["isolation"]) == pve.IsolationEVPN {
 		out.Isolation = pve.IsolationEVPN
@@ -460,6 +499,9 @@ func pveNetworkProblems(raw any) (out []string) {
 			add("config.network.%s must be a string", k)
 		}
 	}
+	if g := m["applyGuard"]; g != nil && g != "on" && g != "off" {
+		add("config.network.applyGuard must be on or off, not %v", g)
+	}
 	if pool := str(m["cidrPool"]); pool != "" {
 		if _, err := ParseCIDRPool(pool); err != nil {
 			add("config.network.%v, not %s", err, pool)
@@ -552,6 +594,9 @@ type PVESandbox struct {
 	VLAN   int
 	Peers  []string
 	Deny   []string
+	// MaxMachines is config.sandbox.maxMachines, written by a platform run whose sandbox group autoscales: the most
+	// sandbox machines its autoscaler keeps. 0: they do not autoscale.
+	MaxMachines int
 	// ControlPlane is config.sandbox.controlPlane, "address:port": the API of the cluster the machines belong to, as
 	// a platform run writes it for mode shared before the first machine exists (no kubeconfig names it yet). The
 	// cluster isolation lets the sandbox range reach it and the peers (PVESandboxEndpoints). "" = not named.
@@ -584,7 +629,7 @@ func (e *ExternalService) PVESandboxConfig() (cfg PVESandbox, ok bool) {
 		DNS: strList(s["dns"]), KubeletSources: strList(s["kubeletSources"]), SNAT: str(s["snat"]),
 		UnsecuredMinAge: 20 * time.Minute, Kubeconfig: str(e.secretMap()["sandboxKubeconfig"]),
 		Owner: str(s["platformInstallationId"]), Mode: str(s["mode"]), Bridge: str(s["bridge"]), VLAN: intOf(s["vlan"]),
-		Peers: strList(s["peers"]), Deny: strList(s["deny"]), ControlPlane: str(s["controlPlane"]),
+		Peers: strList(s["peers"]), Deny: strList(s["deny"]), ControlPlane: str(s["controlPlane"]), MaxMachines: intOf(s["maxMachines"]),
 	}
 	if m := intOf(s["unsecuredMinAgeMinutes"]); m > 0 {
 		cfg.UnsecuredMinAge = time.Duration(m) * time.Minute
@@ -971,6 +1016,101 @@ func (s *Service) SetPVEFirewallEnforced(ctx context.Context, id string, state P
 	return err
 }
 
+// PVENetworkChanges is config.networkChanges: whether the services sync last found that a network change would be
+// refused (pve.Service.BeforeApply). OK false: tenants' network changes answer 409, and Reason says why and what to run
+// (operator text, it names nodes). The sync is its only writer.
+type PVENetworkChanges struct {
+	OK     bool      `json:"ok"`
+	Reason string    `json:"reason,omitempty"`
+	At     time.Time `json:"at"`
+}
+
+// PVENetworkChanges reads config.networkChanges; known is false while no sync has read the site yet.
+func (e *ExternalService) PVENetworkChanges() (state PVENetworkChanges, known bool) {
+	b, err := json.Marshal(e.Config["networkChanges"])
+	known = err == nil && json.Unmarshal(b, &state) == nil && !state.At.IsZero()
+	return state, known
+}
+
+// SetPVENetworkChanges stores config.networkChanges (a partial update, as DetectPVECapabilities).
+func (s *Service) SetPVENetworkChanges(ctx context.Context, id string, state PVENetworkChanges) error {
+	_, err := s.repo.col.SetByID(ctx, id, map[string]any{"config.networkChanges": state}, nil)
+	return err
+}
+
+// PVENetworkWindow is how long after the start of a network apply a lost path can still show: the apply itself may take
+// minutes, and a tenant cluster calls a worker's state unknown about 50 seconds after its last word.
+const PVENetworkWindow = 10 * time.Minute
+
+// PVENetworkApplied is config.networkApplied: At is when the portal last asked Proxmox to apply the network, Since the
+// first one of the PVENetworkWindow before it, or the start of that window when applies go on for longer: the looks after
+// those have said what was lost earlier. The zero value: none yet.
+type PVENetworkApplied struct {
+	Since time.Time `json:"since"`
+	At    time.Time `json:"at"`
+}
+
+// PVENetworkApplied reads config.networkApplied.
+func (e *ExternalService) PVENetworkApplied() (applied PVENetworkApplied) {
+	e.leaf("networkApplied", &applied)
+	return applied
+}
+
+// NotePVENetworkApply writes config.networkApplied for an apply that starts at. The caller holds the site's SDN lock.
+func (s *Service) NotePVENetworkApply(ctx context.Context, id string, at time.Time) error {
+	es, err := s.repo.FindByID(ctx, id)
+	if err != nil || es == nil {
+		return err
+	}
+	next := PVENetworkApplied{Since: at, At: at}
+	if prev, from := es.PVENetworkApplied(), at.Add(-PVENetworkWindow); prev.At.After(from) {
+		if next.Since = prev.Since; from.After(prev.Since) {
+			next.Since = from
+		}
+	}
+	_, err = s.repo.col.SetByID(ctx, id, map[string]any{"config.networkApplied": next}, nil)
+	return err
+}
+
+// PVETenantPath is config.tenantPath: whether the workers of tenant clusters still reached their API servers after the
+// portal's last network applies. Nodes are the Proxmox nodes on which none does (operator text, as Reason). The state
+// sync is its only writer; the zero value while no apply was looked at.
+type PVETenantPath struct {
+	OK     bool      `json:"ok"`
+	Nodes  []string  `json:"nodes,omitempty"`
+	Reason string    `json:"reason,omitempty"`
+	At     time.Time `json:"at"`
+}
+
+// PVETenantPath reads config.tenantPath.
+func (e *ExternalService) PVETenantPath() (state PVETenantPath) {
+	e.leaf("tenantPath", &state)
+	return state
+}
+
+// SetPVETenantPath stores config.tenantPath (a partial update, as DetectPVECapabilities).
+func (s *Service) SetPVETenantPath(ctx context.Context, id string, state PVETenantPath) error {
+	_, err := s.repo.col.SetByID(ctx, id, map[string]any{"config.tenantPath": state}, nil)
+	return err
+}
+
+// leaf decodes one key of the config into out, which stays as it is when the key is absent or of another shape.
+func (e *ExternalService) leaf(key string, out any) {
+	if b, err := json.Marshal(e.Config[key]); err == nil {
+		_ = json.Unmarshal(b, out)
+	}
+}
+
+// SetPVECSIGatewayToken stores the CSI gateway's token of a Proxmox provider, the secret sealed: the two leaves alone,
+// so a save of anything else on the row that runs at the same time loses neither.
+func (s *Service) SetPVECSIGatewayToken(ctx context.Context, id, tokenID, secret string) error {
+	ok, err := s.repo.col.SetByID(ctx, id, map[string]any{"config.csiGatewayTokenId": tokenID, "secret.csiGatewaySecret": s.EncryptSecret(secret)}, nil)
+	if err == nil && !ok {
+		return fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	return err
+}
+
 // PVEDefaultStorageProfile is config.defaultStorageProfile (falls back to the
 // single configured profile).
 func (e *ExternalService) PVEDefaultStorageProfile() string {
@@ -986,8 +1126,31 @@ func (e *ExternalService) PVEDefaultStorageProfile() string {
 	return ""
 }
 
-// PVEGPUMappingsFor resolves EVERY cluster PCI mapping carrying a normalized GPU
-// alias (config.gpus = {"<mappingId>": {"alias": "nvidia-p40"}}). Several mappings
+// PVEBlockProfiles are the storage profiles whose stores may hold a VM's boot disk, which are the ones a managed
+// Kubernetes cluster is offered as StorageClasses: the default profile first (it becomes the default class), then by
+// slug, so without a usable default the first slug is it.
+func (e *ExternalService) PVEBlockProfiles() []PVEStorageProfile {
+	def := e.PVEDefaultStorageProfile()
+	var out []PVEStorageProfile
+	for _, p := range e.PVEStorageProfiles() {
+		if p.BootDisk() {
+			out = append(out, p)
+		}
+	}
+	slices.SortFunc(out, func(a, b PVEStorageProfile) int {
+		if (a.Slug == def) != (b.Slug == def) {
+			if a.Slug == def {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Slug, b.Slug)
+	})
+	return out
+}
+
+// PVEGPUMappingsFor resolves EVERY cluster PCI mapping carrying a GPU alias, however it is spelled: this and the two
+// below compare and answer the normalized alias (config.gpus = {"<mappingId>": {"alias": "nvidia-p40"}}). Several mappings
 // may share one alias — the common "one mapping per card" operator shape — so this
 // returns a set, sorted for deterministic scheduling. Empty = the alias is unmapped.
 func (e *ExternalService) PVEGPUMappingsFor(alias string) []string {
@@ -998,7 +1161,7 @@ func (e *ExternalService) PVEGPUMappingsFor(alias string) []string {
 		if !ok {
 			continue
 		}
-		if str(g["alias"]) == alias {
+		if a := cloud.NormalizeGPUAlias(str(g["alias"])); a != "" && a == cloud.NormalizeGPUAlias(alias) {
 			out = append(out, mappingID)
 		}
 	}
@@ -1010,7 +1173,7 @@ func (e *ExternalService) PVEGPUMappingsFor(alias string) []string {
 func (e *ExternalService) PVEGPUAliasOf(mappingID string) string {
 	m, _ := e.Config["gpus"].(map[string]any)
 	g, _ := m[mappingID].(map[string]any)
-	return str(g["alias"])
+	return cloud.NormalizeGPUAlias(str(g["alias"]))
 }
 
 // PVEGPUAliases lists the distinct GPU aliases the provider offers, each with its
@@ -1023,7 +1186,7 @@ func (e *ExternalService) PVEGPUAliases() map[string][]string {
 		if !ok {
 			continue
 		}
-		if alias := str(g["alias"]); alias != "" {
+		if alias := cloud.NormalizeGPUAlias(str(g["alias"])); alias != "" {
 			out[alias] = append(out[alias], mappingID)
 		}
 	}

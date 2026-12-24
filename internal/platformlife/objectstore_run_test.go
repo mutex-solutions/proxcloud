@@ -187,7 +187,7 @@ func TestGatewayChartValues(t *testing.T) {
 	}
 	if v["enabled"] != true || v["image"] != servicesGatewayDefaultImage || v["address"] != "10.200.200.205" || v["tlsSecretName"] != "edge.tls" ||
 		!reflect.DeepEqual(v["tls"], map[string]any{"mode": "internal"}) ||
-		!reflect.DeepEqual(v["s3"], map[string]any{"hostname": "s3.example.invalid", "tenantNamespace": "store-green", "internalNamespace": "store-blue", "adminSources": []string{"192.168.33.0/24"}}) {
+		!reflect.DeepEqual(v["s3"], map[string]any{"hostname": "s3.example.invalid", "tenantNamespace": "store-green", "internalNamespace": "store-blue", "adminSources": []string{"192.168.50.0/24"}}) {
 		t.Fatalf("gateway values %v", v)
 	}
 	// A separate adminSources list wins over the seed's API sources; a malformed one is refused.
@@ -200,7 +200,7 @@ func TestGatewayChartValues(t *testing.T) {
 		t.Fatalf("own admin sources: %v %v", v2, err)
 	}
 	for name, src := range map[string][]string{
-		"open /0": {"0.0.0.0/0"}, "host bits": {"192.168.33.5/24"}, "not a CIDR": {"nope"}, "too many": repeatCIDRs(17),
+		"open /0": {"0.0.0.0/0"}, "host bits": {"192.168.50.5/24"}, "not a CIDR": {"nope"}, "too many": repeatCIDRs(17),
 	} {
 		s3 := *in.Spec.ObjectStore
 		s3.AdminSources = src
@@ -373,7 +373,7 @@ func TestObjectStoreProviderBodyGatewayAdminAndTLS(t *testing.T) {
 }
 
 func TestStoreFencePolicy(t *testing.T) {
-	sources := []string{"192.168.33.0/24"}
+	sources := []string{"192.168.50.0/24"}
 	ports := func(r map[string]any) []any {
 		return r["toPorts"].([]any)[0].(map[string]any)["ports"].([]any)
 	}
@@ -392,7 +392,7 @@ func TestStoreFencePolicy(t *testing.T) {
 			t.Fatalf("port %v", p)
 		}
 		if cs, ok := r["fromCIDRSet"].([]any); ok {
-			if cs[0].(map[string]any)["cidr"] != "192.168.33.0/24" {
+			if cs[0].(map[string]any)["cidr"] != "192.168.50.0/24" {
 				t.Fatalf("cidr %v", cs)
 			}
 			sawCIDR = true
@@ -549,17 +549,17 @@ func TestStoreGateNeedsBOMComponents(t *testing.T) {
 	if !off.ObjectStoreBlocked() {
 		t.Fatal("records without the enabled pair must block")
 	}
-	// PreserveObjectStore: with the components shipped, an absent block may be turned on; changing a pair or turning
+	// PreserveObjectStore: with the components shipped, an absent block may be turned on; changing a built pair or turning
 	// it off still needs the deleteData approval.
 	overrideCurrent(t, Embedded{SHA256: "shipped", BOM: embedded(t)})
 	s := Spec{ObjectStore: storeRunInstallation(t).Spec.ObjectStore.clone()}
-	if err := s.PreserveObjectStore(&Spec{}, false); err != nil {
+	if err := s.PreserveObjectStore(&Spec{}, nil, false); err != nil {
 		t.Fatalf("enabling over an absent block: %v", err)
 	}
 	changed := *storeRunInstallation(t).Spec.ObjectStore
 	changed.TenantSizeGiB = 101
 	req := Spec{ObjectStore: &changed}
-	if err := req.PreserveObjectStore(&Spec{ObjectStore: storeRunInstallation(t).Spec.ObjectStore.clone()}, false); err != ErrObjectStorePreserved {
+	if err := req.PreserveObjectStore(&Spec{ObjectStore: storeRunInstallation(t).Spec.ObjectStore.clone()}, built, false); !errors.Is(err, ErrObjectStorePreserved) {
 		t.Fatalf("enabled pair changed: %v", err)
 	}
 }
@@ -675,17 +675,12 @@ func TestStoreRunStages(t *testing.T) {
 		}
 		return nil
 	}
-	for _, path := range []string{
-		"/api/v1/namespaces/store-green/persistentvolumeclaims",
-		"/api/v1/namespaces/store-blue/persistentvolumeclaims",
-		"/api/v1/persistentvolumes",
-	} {
-		kind := "PersistentVolumeClaimList"
-		if strings.HasSuffix(path, "persistentvolumes") {
-			kind = "PersistentVolumeList"
-		}
-		p.wl.put(path, map[string]any{"apiVersion": "v1", "kind": kind, "metadata": map[string]any{"resourceVersion": "rv-1"}, "items": []any{}})
-	}
+	// The store is enabled on a platform that already runs: Kamaji's etcd and a managed database have their volumes.
+	// A deleted database left a released volume, and somebody made a volume of another class by hand.
+	released, other := storeTestVolume("gone", "pc-db-gone"), storeTestVolume("other", "")
+	released["status"] = map[string]any{"phase": "Released"}
+	other["spec"].(map[string]any)["storageClassName"] = "manual"
+	storeVolumeLists(p, storeTestVolume("etcd", "kamaji-system"), storeTestVolume("tenant", "pc-db-tenant"), released, other)
 	end := ""
 	for range 30 {
 		end = p.once()
@@ -887,6 +882,63 @@ func TestStoreGatewayAddressChecks(t *testing.T) {
 	}
 	if err := storeRunInstallation(t).Validate(); err != nil {
 		t.Fatalf("fixture must be valid: %v", err)
+	}
+}
+
+// storeVolumeLists puts the cluster's volume list and the two empty claim lists of the store namespaces.
+func storeVolumeLists(p *platform, volumes ...any) {
+	list := func(path, kind string, items []any) {
+		p.wl.put(path, map[string]any{"apiVersion": "v1", "kind": kind, "metadata": map[string]any{"resourceVersion": "rv-1"}, "items": items})
+	}
+	list("/api/v1/namespaces/store-green/persistentvolumeclaims", "PersistentVolumeClaimList", []any{})
+	list("/api/v1/namespaces/store-blue/persistentvolumeclaims", "PersistentVolumeClaimList", []any{})
+	list("/api/v1/persistentvolumes", "PersistentVolumeList", append([]any{}, volumes...))
+}
+
+func storeTestVolume(name, ns string) map[string]any {
+	spec := map[string]any{"storageClassName": "std", "csi": map[string]any{"driver": csiDriver, "volumeHandle": "lab/pve1/local-lvm/vm-9999-pvc-" + name}}
+	phase := "Available"
+	if ns != "" {
+		phase = "Bound"
+		spec["claimRef"] = map[string]any{"namespace": ns, "name": "data-" + name, "uid": "claim-" + name}
+	}
+	return map[string]any{"metadata": map[string]any{"name": "pvc-" + name, "uid": "pv-" + name, "resourceVersion": "rv-1"}, "spec": spec,
+		"status": map[string]any{"phase": phase}}
+}
+
+// A store install is refused, with nothing written, beside a volume of a store namespace or one without an owner, which
+// a fresh claim could bind. (TestStoreRunStages installs beside the volumes of Kamaji's etcd and of a database.)
+func TestStoreClaimsRefuseLeftVolumes(t *testing.T) {
+	for name, ns := range map[string]string{"the tenant store": "store-green", "the internal store": "store-blue", "no owner": ""} {
+		t.Run(name, func(t *testing.T) {
+			overrideCurrent(t, Embedded{SHA256: "store-bom", BOM: storeRunFixture(t)})
+			p := newPlatform(t, RunApply)
+			p.mutate(func(r *Run, in *Installation, _ *Secrets) {
+				in.Spec.ObjectStore = storeRunInstallation(t).Spec.ObjectStore
+				r.ID, in.LastRunID = "pr-0123456789abcdef", "pr-0123456789abcdef"
+			})
+			p.wl.put("/apis/storage.k8s.io/v1/storageclasses/std", map[string]any{
+				"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
+				"metadata":    map[string]any{"name": "std", "uid": "33333333-3333-4333-8333-333333333333", "resourceVersion": "rv-1"},
+				"provisioner": csiDriver, "volumeBindingMode": "WaitForFirstConsumer", "reclaimPolicy": "Delete", "allowVolumeExpansion": true,
+				"parameters": map[string]any{"storage": "local-lvm", "csi.storage.k8s.io/fstype": "ext4"}})
+			storeVolumeLists(p, storeTestVolume("x", ns))
+			run, in, sec := p.state.snapshot()
+			x := &acq{r: p.r, run: run, in: in, sec: sec, bom: storeRunFixture(t)}
+			seed, _ := x.seed()
+			wl, err := x.workload(t.Context(), seed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = x.storeClaimsStep(t.Context(), wl)
+			var se *stageErr
+			if !errors.As(err, &se) || se.code != CodeObjectStorePreserved {
+				t.Fatalf("not refused: %v", err)
+			}
+			if _, in, _ := p.state.snapshot(); in.Status.StoreClaims != nil {
+				t.Errorf("a refused install left a journal: %+v", in.Status.StoreClaims)
+			}
+		})
 	}
 }
 

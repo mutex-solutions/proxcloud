@@ -124,8 +124,8 @@ func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installat
 		// installation. Check under the same lock as PUT, before any write.
 		// Only the operator's deleteData approval lets a Remove, or an apply whose
 		// settings turned the store pair off, delete the store's data and records.
-		if in.ObjectStoreBlocked() && !in.storeDeletionApproved(kind, deleteData) {
-			return ErrObjectStorePreserved
+		if err := in.storeRefusal(kind, deleteData); err != nil {
+			return err
 		}
 		if kind == RunRemove && targetBOM != "" {
 			return ErrBadTarget
@@ -196,6 +196,9 @@ type SeedBackup struct{ Seen, Taken bool }
 // delete-first decision with it (Run.DeleteFirst), so the run does what the operator confirmed.
 func startApply(run *Run, in *Installation, targetBOM, confirm, part string, backup SeedBackup, roll RollRead) error {
 	to, up, err := move(in, targetBOM)
+	if err == nil { // before the record says that it has started: from then on no apply gives a machine another size
+		(&Plan{Upgrade: up}).NeedControlPlaneMemory(in, func() int { return roll.ControlPlaneMiB })
+	}
 	allowed, blocking, phrase := up.part(part)
 	begins := part == "" && up.NeedsRollRead(in)
 	switch {
@@ -222,6 +225,7 @@ func startApply(run *Run, in *Installation, targetBOM, confirm, part string, bac
 	}
 	if run.BOM = refOf(to); up != nil {
 		from, target := *in.Status.BOM, run.BOM
+		run.Began = in.Status.TargetBOM == nil
 		run.FromBOM, in.Status.TargetBOM = &from, &target
 	}
 	return nil
@@ -376,9 +380,9 @@ func (s *Store) Mutate(ctx context.Context, runID string, fn func(*Run, *Install
 		if inventory.claims != nil && (run.ID != originalRun || run.InstallationID != originalInstallation) {
 			return ErrObjectStorePreserved
 		}
-		// An enabled pair that the BOM can provision changes its own journal, components and volumes as the run
-		// proceeds; everything else keeps the records frozen against a callback or checkout.
-		provisioning := !deleting && in.Spec.ObjectStore.enabled() && storeComponentsInBOM()
+		// An enabled pair that the BOM can provision changes its own journal, components and volumes as an apply
+		// proceeds; everything else, a Remove without the approval included, keeps the records frozen.
+		provisioning := !deleting && run.Kind == RunApply && in.Spec.ObjectStore.enabled() && storeComponentsInBOM()
 		if !settings.equal(in.Spec.ObjectStore) || (!deleting && !provisioning && (claims != in.storeClaimContext() || !inventory.matches(&in.Status))) {
 			return ErrObjectStorePreserved
 		}

@@ -62,8 +62,14 @@ class APIRuntimeContractTests(unittest.TestCase):
             ("COPY", "deploy/mgmt-cluster/argocd-health.yaml ./deploy/mgmt-cluster/"),
             ("COPY", "deploy/dbaas-cluster/argocd-health.yaml ./deploy/dbaas-cluster/"),
             ("COPY", "deploy/templates/images.yaml ./deploy/templates/"),
+            # The release tag or the commit, for the version the API shows: after the downloads, so their layers stay.
+            ("ARG", "REVISION="),
+            # The key of the update check comes as a build secret, never as an ARG, and is masked before the compile.
+            ("RUN", "--mount=type=secret,id=update_check_key go run ./internal/updatecheck/maskkey "
+             "/run/secrets/update_check_key internal/updatecheck/key_release.go"),
             ("RUN", 'CGO_ENABLED=0 GOOS=linux go build -trimpath '
-             '-ldflags="-s -w" -o /out/proxcloud-api ./cmd/api'),
+             '-ldflags="-s -w -X github.com/mutex-solutions/proxcloud/internal/version.revision=${REVISION}" '
+             '-o /out/proxcloud-api ./cmd/api'),
             # The managed clusters' load balancer controller, the same way: a second binary, no image of its own.
             ("RUN", 'CGO_ENABLED=0 GOOS=linux go build -trimpath '
              '-ldflags="-s -w" -o /out/lb-controller ./cmd/lb-controller'),
@@ -94,6 +100,9 @@ class APIRuntimeContractTests(unittest.TestCase):
             ("COPY", "--from=build /out/lb-controller /usr/local/bin/lb-controller"),
             ("USER", "10001"),
             ("EXPOSE", "8080 8081"),
+            # What the Compose install leaves to the image (deploy/tests/test_compose_production.py). Kubernetes ignores it.
+            ("HEALTHCHECK", '--interval=5s --retries=30 --start-period=60s --start-interval=1s CMD '
+             '["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/actuator/health/readiness"]'),
             ("ENTRYPOINT", '["/usr/local/bin/proxcloud-api"]'),
         ])
         entrypoint = next(value for op, value in self.runtime if op == "ENTRYPOINT")

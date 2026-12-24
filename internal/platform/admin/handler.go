@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/csigw"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
@@ -28,6 +30,8 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 	"github.com/mutex-solutions/proxcloud/internal/providerattach"
 	"github.com/mutex-solutions/proxcloud/internal/templateupdates"
+	"github.com/mutex-solutions/proxcloud/internal/updatecheck"
+	"github.com/mutex-solutions/proxcloud/internal/version"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
@@ -71,6 +75,8 @@ type Handler struct {
 	esSvc         *externalservice.Service                                        // cloud-admin: load+decrypt externalService for live cloud reads
 	defaultRegion string                                                          // fallback region (cfg.DefaultRegion)
 	pveFor        func(es *externalservice.ExternalService) (*pve.Service, error) // SetProxmox; nil in tests → pve reads degrade to empty
+	// gpuHolds answers the GPUs of the servers being built (SetGPUHolds; nil: only those of finished servers show).
+	gpuHolds      func(ctx context.Context, es *externalservice.ExternalService) ([]pve.GPUHold, error)
 	adminIssuer   string
 	adminClientID string
 	activation    *billing.ActivationService // bp activate/suspend/resume orchestration (nil → 501)
@@ -80,17 +86,25 @@ type Handler struct {
 	// keycloak makes and removes logins for operator-created users (SetKeycloak; nil = Create
 	// user refuses, the users of an external IdP appear at their first login).
 	keycloak *sso.KCAdmin
+	// integrationsChanged runs after an integration was saved or deleted (SetIntegrationsChanged; may be nil).
+	integrationsChanged func()
 	// kamajiFor builds the Managed-Kubernetes service for a kamaji provider (nil in tests →
 	// the cluster chart-pin endpoints answer 501).
 	kamajiFor func(es *externalservice.ExternalService) (*kamaji.Service, error)
 	// csiMigrate moves a cluster onto the CSI gateway (nil → 501).
 	csiMigrate CSIMigrator
+	// gatewayTokens sets up the CSI gateway's Proxmox token (nil: the gateway reads as off); blockVolumesEnable gives an
+	// existing cluster its StorageClasses (nil → 501).
+	gatewayTokens      *csigw.Tokens
+	blockVolumesEnable BlockVolumesEnabler
 	// workerFirewall reads and switches a cluster's worker firewall (nil → 501).
 	workerFirewall WorkerFirewall
 	// lbEnable gives a cluster its load balancer controller in class-only mode (nil → 501).
 	lbEnable LBEnabler
 	// lbView reads a cluster's load balancer (nil → 501).
 	lbView LBViewer
+	// spread finds the clusters whose workers cannot all reach each other (nil → the cluster list does not say it).
+	spread SpreadFinder
 	// pveFlavors is the Proxmox flavor catalog (nil in tests → the surface 503s).
 	pveFlavors *pveflavor.Repo
 	pay        *billing.PayService // bill record-payment (nil → 501)
@@ -123,6 +137,8 @@ type Handler struct {
 	durableValidate      func(*durablejobs.Job) error
 	// templateUpdates is the GHCR template update service (SetTemplateUpdates; nil → 503).
 	templateUpdates *templateupdates.Service
+	// updateCheck is the daily update check (SetUpdateCheck; nil → 503).
+	updateCheck *updatecheck.Checker
 	// sandboxClusterFor reads a sandbox provider's prepull DaemonSets (templateupdates_sandbox.go).
 	sandboxClusterFor func(es *externalservice.ExternalService) (SandboxCluster, error)
 	// providerAttach is the bulk attach of a provider to existing projects (SetProviderAttach; nil → 503); canAttach
@@ -167,6 +183,11 @@ func (h *Handler) SetForecaster(f billing.Forecaster) { h.forecaster = f }
 // SetProxmox wires the pve service factory for the cloud-admin live reads.
 func (h *Handler) SetProxmox(f func(es *externalservice.ExternalService) (*pve.Service, error)) {
 	h.pveFor = f
+}
+
+// SetGPUHolds wires the GPUs of the servers being built into gpu-info.
+func (h *Handler) SetGPUHolds(f func(ctx context.Context, es *externalservice.ExternalService) ([]pve.GPUHold, error)) {
+	h.gpuHolds = f
 }
 
 func (h *Handler) SetKamaji(f func(es *externalservice.ExternalService) (*kamaji.Service, error)) {
@@ -225,6 +246,9 @@ func (h *Handler) SetProjectCloudOps(ops *ProjectCloudOps) { h.projectCloud = op
 
 // SetKeycloak wires the login management behind admin user create and delete.
 func (h *Handler) SetKeycloak(k *sso.KCAdmin) { h.keycloak = k }
+
+// SetIntegrationsChanged wires what runs after an integration was saved or deleted. It must not block.
+func (h *Handler) SetIntegrationsChanged(f func()) { h.integrationsChanged = f }
 
 // SetInviteToProject wires inviteToProject for the admin user-create
 // projectIds loop (invites are best-effort there — each is caught and logged). nil → skipped.
@@ -438,6 +462,7 @@ func (h *Handler) Routes(r chi.Router) {
 		// applied by deploy/seed, and the FE never calls it). Removing the routes closes the
 		// unauthenticated setup-tampering surface entirely. The status GET stays (registered above).
 		h.routeHmacKey(r)
+		h.routeUpdateCheck(r)
 		h.routeMCPReach(r) // whether /mcp is usable from outside (mcpreach.go)
 		h.routeInstanceMetadata(r)
 
@@ -461,14 +486,14 @@ func (h *Handler) Routes(r chi.Router) {
 // PUBLIC — the security configuration permits this path (mirrored in pkg/auth publicExact),
 // so there is no admin gate (no token/rc on this request).
 func (h *Handler) adminCountries(w http.ResponseWriter, r *http.Request) {
-	httpx.List(w, billing.Countries())
+	httpx.List(w, r, billing.Countries())
 }
 
 // adminCurrencies returns the currency list
 // (deduped by currencyCode). PUBLIC — whitelisted in pkg/auth (no admin gate). Drives the
 // Base Currency dropdown on the billing-configuration Settings tab.
 func (h *Handler) adminCurrencies(w http.ResponseWriter, r *http.Request) {
-	httpx.List(w, billing.Currencies())
+	httpx.List(w, r, billing.Currencies())
 }
 
 func (h *Handler) accountCreditTxnByBP(w http.ResponseWriter, r *http.Request) {
@@ -479,7 +504,7 @@ func (h *Handler) accountCreditTxnByBP(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
-	httpx.List(w, billing.AccountCreditTransactionsToDtos(txs))
+	httpx.List(w, r, billing.AccountCreditTransactionsToDtos(txs))
 }
 
 func (h *Handler) collectTxnByBP(w http.ResponseWriter, r *http.Request) {
@@ -490,7 +515,7 @@ func (h *Handler) collectTxnByBP(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
-	httpx.List(w, billing.CollectTransactionsToDtos(txs))
+	httpx.List(w, r, billing.CollectTransactionsToDtos(txs))
 }
 
 func (h *Handler) creditCardTxnByBP(w http.ResponseWriter, r *http.Request) {
@@ -501,7 +526,7 @@ func (h *Handler) creditCardTxnByBP(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
-	httpx.List(w, billing.CreditCardTransactionsToDtos(txs))
+	httpx.List(w, r, billing.CreditCardTransactionsToDtos(txs))
 }
 
 // accountCreditTxnByID handles the account-credit transaction by-id read (ADMIN_TRANSACTION_READ).
@@ -600,7 +625,7 @@ func (h *Handler) taxList(w http.ResponseWriter, r *http.Request) {
 	if rates == nil {
 		rates = []pricing.TaxRate{}
 	}
-	httpx.List(w, rates)
+	httpx.List(w, r, rates)
 }
 
 // taxByID returns a single tax rate (gated ADMIN_TAX_READ), or 404.
@@ -627,7 +652,7 @@ func (h *Handler) permissions(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, "admin:role:read") {
 		return
 	}
-	httpx.List(w, rbac.AllPermissionMeta())
+	httpx.List(w, r, rbac.AllPermissionMeta())
 }
 
 // refundTransaction handles
@@ -701,9 +726,10 @@ type AdminProfileDto struct {
 	Role        string   `json:"role,omitempty"`
 	Pending     bool     `json:"pending"` // primitive — always emitted; /me never sets it → false
 	Permissions []string `json:"permissions"`
+	Version     string   `json:"version"` // of the portal, for the console's sidebar
 }
 
-// me returns the caller's admin profile: sub/role + expanded permission keys
+// me returns the caller's admin profile: sub/role + expanded permission keys + the portal's version
 // (+ the User's email/names when a User doc exists; omitted otherwise, e.g. the master admin).
 func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 	role, granted, ok := h.adminContext(r)
@@ -712,7 +738,7 @@ func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rc := httpx.RC(r.Context())
-	dto := AdminProfileDto{Sub: rc.Sub, Role: role, Permissions: ExpandPatterns(granted)}
+	dto := AdminProfileDto{Sub: rc.Sub, Role: role, Permissions: ExpandPatterns(granted), Version: version.String()}
 	if u, err := h.users.FindBySub(r.Context(), rc.Sub); err == nil && u != nil {
 		dto.Email, dto.FirstName, dto.LastName = u.Email, u.FirstName, u.LastName
 	}
@@ -750,7 +776,7 @@ func (h *Handler) listRaw(key, collection string) http.HandlerFunc {
 		for i := range items {
 			shapeDoc(items[i])
 		}
-		httpx.List(w, items)
+		httpx.List(w, r, items)
 	}
 }
 
@@ -786,7 +812,7 @@ func (h *Handler) adminRoles(w http.ResponseWriter, r *http.Request) {
 	for _, doc := range custom {
 		roles = append(roles, adminRoleDtoFromDoc(doc))
 	}
-	httpx.List(w, roles)
+	httpx.List(w, r, roles)
 }
 
 // externalResourceProviders lists the external resource providers
@@ -799,7 +825,7 @@ func (h *Handler) externalResourceProviders(w http.ResponseWriter, r *http.Reque
 	if httpx.WriteError(w, err) {
 		return
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }
 
 // OnboardingStatusResponse is the onboarding-status response (only the 200 branch, never hit
@@ -888,7 +914,7 @@ func (h *Handler) hmacKeysList(w http.ResponseWriter, r *http.Request) {
 		delete(items[i], "secretKey")
 		delete(items[i], "_class")
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }
 
 // integrationsList handles the integrations list: all installed integrations
@@ -904,7 +930,7 @@ func (h *Handler) integrationsList(w http.ResponseWriter, r *http.Request) {
 	for i := range items {
 		shapeIntegration(items[i])
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }
 
 // integrationStats returns the static
@@ -924,7 +950,7 @@ func (h *Handler) integrationStats(w http.ResponseWriter, r *http.Request) {
 		e.Installed = installed[e.Name] // whether an integration with that name exists
 		out[i] = e
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // integrationsByType lists installed integrations of a given type
@@ -940,7 +966,7 @@ func (h *Handler) integrationsByType(w http.ResponseWriter, r *http.Request) {
 	for i := range items {
 		shapeIntegration(items[i])
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }
 
 // integrationsByCategory lists integrations by category: the category → the catalog entries in it
@@ -974,7 +1000,7 @@ func (h *Handler) integrationsByCategory(w http.ResponseWriter, r *http.Request)
 	for i := range items {
 		shapeIntegration(items[i])
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }
 
 // integrationByID handles the integration by-id read → the integration (secret stripped),
@@ -1004,7 +1030,7 @@ func (h *Handler) platformConfigList(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
-	httpx.List(w, cfgs)
+	httpx.List(w, r, cfgs)
 }
 
 // platformConfigCurrent returns the current platform configuration: the seeded default config (the
@@ -1085,7 +1111,7 @@ func (h *Handler) serviceList(w http.ResponseWriter, r *http.Request) {
 	for i := range items {
 		shapeExternalService(items[i])
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }
 
 // shapeExternalService maps the raw externalService doc to the admin DTO shape the FE expects:
@@ -1103,6 +1129,7 @@ func shapeExternalService(d pgdoc.M) {
 	// Computed at each read, never stored: what a kamaji config does not say by itself (a stored value that is not
 	// valid and reads as its default, repair keys on a chart that does not render them).
 	delete(d, "configNotes")
+	delete(d, "meteringWaits") // serviceByID reads it
 	if cfg, _ := d["config"].(map[string]any); cfg["provider"] == "kamaji" {
 		if notes := externalservice.KamajiConfigNotes(cfg); len(notes) > 0 {
 			d["configNotes"] = notes
@@ -1134,6 +1161,15 @@ func (h *Handler) serviceByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	shapeExternalService(doc)
+	if h.cloud != nil { // read here, not stored on the provider: the projects the state sampler cannot prove now
+		state, err := h.cloud.MeterState(r.Context(), chi.URLParam(r, "id"))
+		if httpx.WriteError(w, err) {
+			return
+		}
+		if waits := meteringWaits(state, time.Now().UTC()); len(waits) > 0 {
+			doc["meteringWaits"] = waits
+		}
+	}
 	httpx.OK(w, doc)
 }
 
@@ -1152,7 +1188,7 @@ func (h *Handler) projectServices(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.NotFound(fmt.Sprintf("The project with id %s was not found. ", id)))
 		return
 	}
-	httpx.List(w, []any{})
+	httpx.List(w, r, []any{})
 }
 
 // userServices lists a user's external services:
@@ -1171,7 +1207,7 @@ func (h *Handler) userServices(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.NotFound(fmt.Sprintf("User with id %s not found ", id)))
 		return
 	}
-	httpx.List(w, []any{})
+	httpx.List(w, r, []any{})
 }
 
 // AdminInitializer is the admin-init response: null darkLogo/theme/scripts/
@@ -1213,7 +1249,7 @@ func (h *Handler) orgsByBillingProfile(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }
 
 // orgsByMember lists organizations a user is a member of.
@@ -1225,7 +1261,7 @@ func (h *Handler) orgsByMember(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }
 
 // projectsByUser lists a user's projects (required ?sub).
@@ -1238,7 +1274,7 @@ func (h *Handler) projectsByUser(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }
 
 // projectsByOrganization lists an organization's projects (required ?organizationId).
@@ -1250,7 +1286,7 @@ func (h *Handler) projectsByOrganization(w http.ResponseWriter, r *http.Request)
 	if httpx.WriteError(w, err) {
 		return
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }
 
 // projectsByBillingProfile lists the projects that BILL against a profile. Billing resolves the
@@ -1306,7 +1342,7 @@ func (h *Handler) projectsByBillingProfile(w http.ResponseWriter, r *http.Reques
 			items = append(items, p)
 		}
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }
 
 // projectsByExternalService lists projects for an external service
@@ -1321,7 +1357,7 @@ func (h *Handler) projectsByExternalService(w http.ResponseWriter, r *http.Reque
 	if httpx.WriteError(w, err) {
 		return
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }
 
 // auditList returns the global cursor-paginated audit log
@@ -1364,7 +1400,7 @@ func (h *Handler) billingConfigList(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
-	httpx.List(w, cfgs)
+	httpx.List(w, r, cfgs)
 }
 
 // billingConfigCurrent returns the current billing configuration: the
@@ -1407,7 +1443,7 @@ func (h *Handler) availablePermissions(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, "admin:permission:read") {
 		return
 	}
-	httpx.List(w, AdminPermissionMeta)
+	httpx.List(w, r, AdminPermissionMeta)
 }
 
 // bankTransferList lists bank transfers (ADMIN_TRANSACTION_READ):
@@ -1420,7 +1456,7 @@ func (h *Handler) bankTransferList(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }
 
 // bankTransferByID returns a bank transfer (ADMIN_TRANSACTION_READ):
@@ -1523,7 +1559,7 @@ func (h *Handler) cloudResourcesByUser(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
-	httpx.List(w, res)
+	httpx.List(w, r, res)
 }
 
 // cloudResourcesByProject lists a project's cloud resources.
@@ -1535,7 +1571,7 @@ func (h *Handler) cloudResourcesByProject(w http.ResponseWriter, r *http.Request
 	if httpx.WriteError(w, err) {
 		return
 	}
-	httpx.List(w, res)
+	httpx.List(w, r, res)
 }
 
 // suspensionsByBP lists the suspension processes for a billing profile
@@ -1548,7 +1584,7 @@ func (h *Handler) suspensionsByBP(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
-	httpx.List(w, procs)
+	httpx.List(w, r, procs)
 }
 
 // flavorCategories returns the admin flavor-category list
@@ -1561,5 +1597,5 @@ func (h *Handler) flavorCategories(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }

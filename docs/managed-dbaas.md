@@ -28,6 +28,7 @@ it on the way:
 | SNAT on, EVPN zone (the default zone kind) | the address of the zone's exit node, whatever node the VM runs on (not measured; it follows from where EVPN does its SNAT) | only exit node addresses. The tenant subnet never matches |
 | SNAT off, or a VLAN zone, and the site routes the tenant subnet to the pool without NAT | the VM's address | the tenant's subnet, or single addresses of it |
 | a site router that itself NATs tenants | that router's address | only that address, shared by every tenant behind it |
+| any kind, SNAT on or off, and the node translates tenant traffic on the [platform bridge](managed-services.md#the-path-from-tenants-to-the-platform) (a node leg, or the one SNAT rule) | the platform-bridge address of the node that the traffic passes (not measured with SNAT off) | only these addresses (a `/32` each), for example `192.0.2.2/32`, shared by every tenant. The tenant subnet never matches. Ask the operator for each address your traffic can use |
 
 With SNAT, allowing a node's address is not isolation: **every tenant behind the same NAT address
 arrives with it and passes the filter**. In a `simple` zone that is every tenant whose VM runs on
@@ -49,7 +50,8 @@ What a site must do, one of:
   provider's isolation rules still keep tenants away from each other and from the rest of the
   services network. In a VLAN zone the site's router does the routing, so it must keep tenants
   apart and away from the rest of the services network itself; ProxCloud's firewall rules do not
-  see that traffic (not run on a lab).
+  see that traffic (not run on a lab). It cannot be combined with a node that
+  translates on the platform bridge: all tenant traffic then has that address, also from subnets with SNAT off.
 - **Accept it.** Keep SNAT, give tenants the node addresses to allow, and treat `allowedCidrs` as
   a filter against the outside only: a database is then reachable, at the network level, by every
   tenant of the installation, and its password and TLS are the boundary.
@@ -64,7 +66,9 @@ whenever `instances > 1` (CNPG `podAntiAffinityType: required`, the equivalent r
 `podAntiAffinity` on every other engine). With fewer zones than instances the surplus pod
 stays Pending. A single-node or single-zone site overrides the key with
 `config.database.scheduling.zoneKey` (chart value `scheduling.zoneKey`), for example
-`kubernetes.io/hostname`.
+`kubernetes.io/hostname`. From chart 0.6.2 `config.database.scheduling.antiAffinity: preferred` lets instances
+share a machine where there are fewer machines than instances ([several instances on a small
+site](#several-instances-on-a-small-site)).
 
 Storage classes named `capacity` or `capacity-*` (HDD-backed NFS) are never offered to
 databases: the provider's `storageClasses` list drops them and a create naming one is
@@ -130,6 +134,10 @@ Admin UI → System → Cloud providers → Add provider → **Database (DBaaS)*
 - `config.database.lbAddressPool`, `config.database.scheduling.zoneKey`,
   `config.database.storageClasses` — the MetalLB pool, the replica spread key and the storage
   allowlist (see Networking on Proxmox).
+- `config.database.scheduling.antiAffinity` (`required`, the default, or `preferred`) and
+  `config.database.scheduling.machines` (how many database machines there are for certain) — optional, API
+  only: how strict the spread is ([several instances on a small site](#several-instances-on-a-small-site)).
+  Another value of `antiAffinity` is refused when the provider is built.
 - `config.database.limits` (`maxCpu`, `maxMemoryGiB`, `maxStorageGiB`) — optional, API only (a form
   save keeps it): the largest size of one instance that a create, `RESIZE`, `RESIZE_STORAGE` and the
   `SET_AUTOSCALE` ceilings accept, the most the autoscale tick grows a database to, and the
@@ -169,9 +177,9 @@ Admin UI → System → Cloud providers → Add provider → **Database (DBaaS)*
   `config.database.backup` is refused when it is built: behind the fence every PostgreSQL pod's WAL
   archiving would fail until `pg_wal` fills its volume.
 - Both keys are stamped on a namespace when it is next ensured: a project's first attach to the
-  provider, or a new database create. Nothing in the sync ensures a namespace again, so a project
-  attached before the key was set keeps its namespace as it is until its next database create, and
-  pods already running are not moved.
+  provider, a new database create, or backups turned on for an older database (see Backups and
+  restore). Nothing in the sync ensures a namespace again, so a project attached before the key was
+  set keeps its namespace as it is until then, and pods already running are not moved.
 - `config.services.database.<region> = true` — un-hides the client Databases surface and
   enables the sync.
 
@@ -199,7 +207,8 @@ sequenceDiagram
 
 - **Create** — client `POST /project/{id}/cloud` `{type: DATABASE_CLUSTER, data: {name,
   engine, version, replicas, cpu, memoryGiB, storageGiB, storageClass?, allowedCidrs, beta?,
-  readEndpoint?, dashboards?, sso?, restoreFrom?}}`. Nothing is placed on a tenant network, so
+  readEndpoint?, dashboards?, sso?, restoreFrom?}}`. A version out of support (PostgreSQL 14) answers `400` with
+  `errors.details.reason` = `version_retired`, unless `restoreFrom` is set. Nothing is placed on a tenant network, so
   there is no network id to send. `cpu`, `memoryGiB` and `storageGiB` are whole numbers from 1 up
   to the provider's limit (by default 32, 128 and 2048); outside that the answer is `400`, for
   example `database: cpu must be a whole number from 1 to 32`. `restoreFrom` recovers another database of the project into
@@ -224,9 +233,12 @@ sequenceDiagram
   again (put back by hand, for example) is listed again, under a new id, only at the first
   refresh two minutes after the archive.
 - **Actions** — `GET_CONNECTION_INFO` (secret + LB read on demand, never stored),
-  `RESIZE {cpu,memoryGiB}`, `RESIZE_STORAGE {storageGiB}` (grow-only), `SCALE_REPLICAS`,
+  `RESIZE {cpu,memoryGiB}`, `RESIZE_STORAGE {storageGiB}` (grow-only), `SCALE_REPLICAS {replicas}`
+  ([several instances on a small site](#several-instances-on-a-small-site)),
   `UPGRADE {version}` (catalog-gated, upward-only vs live values; off for valkey),
-  `RESTART`, `RESET_PASSWORD` (returned once), `SET_ALLOWED_CIDRS`, `SET_SSO` (opensearch only:
+  `RESTART`, `REBUILD_INSTANCE {instance}` (postgresql and ferretdb:
+  [an instance that does not follow its primary](#an-instance-that-does-not-follow-its-primary)),
+  `RESET_PASSWORD` (returned once), `SET_ALLOWED_CIDRS`, `SET_SSO` (opensearch only:
   Dashboards OIDC against a **public** IdP client — no client secret is ever stored),
   `SET_AUTOSCALE` (below), and the day-2 set: `MANAGE_ACCESS {databases, users, roles?}`
   (declarative logical databases and users for postgresql / mariadb / valkey (users only) /
@@ -244,7 +256,8 @@ sequenceDiagram
   mysql/mariadb: port 3307 of the existing proxy), `SET_BACKUP`, `CREATE_BACKUP`,
   `LIST_BACKUPS` (below), `SET_INDEX_POLICIES {policies}` (opensearch retention) and
   `SET_CUSTOM_DOMAIN {domain, certPem, keyPem, caPem?}` (opensearch BYO certificate on
-  Dashboards). Engine-gated via `dbaas.Capabilities`.
+  Dashboards). Engine-gated via `dbaas.Capabilities`. Some wait or are refused:
+  [actions a database does not take now](#actions-a-database-does-not-take-now).
 - **Delete** — Application delete only; the ArgoCD resources-finalizer cascades the chart. The
   periodic sweep (`syncjob.sweepDbaasOrphans`) then reaps the marker, auth, backup-credential and customer-user secrets and
   GCs the emptied namespace. Project teardown also removes the namespace of a project that never had a database, once nothing is pending and no Application of the project is left.
@@ -269,7 +282,9 @@ endpoint and bucket the whole backup surface (capability, UI, CRs) is off. The l
 operator's choice; customers only pick a schedule and a retention. A project reads which it is
 on the database service of `GET /api/v1/project/{id}/service`: `databaseBackupConfigured`. Where
 that is `false`, `SET_BACKUP` and `CREATE_BACKUP` answer `400 this location has no backup object
-store configured`, and `LIST_BACKUPS` answers an empty list: a database there has no backups.
+store configured`, and `LIST_BACKUPS` answers an empty list: a database there has no backups. The engine is
+asked first: for one without backups all three answer `400 engine <engine> does not support backups`, with a
+store or without.
 
 Operator-configured stores do not advertise a managed policy. On the platform-managed store every
 backup-capable engine the provider offers (postgresql, ferretdb, mariadb, mysql) gets the policy, the
@@ -278,7 +293,10 @@ lists what does not work for them yet. For this store, the console expects `data
 service and `backup.policy` on the database to agree on `platform-db-v1`. PostgreSQL databases created before
 that value carry `platform-postgresql-v1` on their Application; it means the same policy and nothing has to be
 migrated. An `unavailable` policy makes the settings read-only and excludes that database from the restore
-picker. These fields describe configuration, not a completed backup. A platform run's Databases provider opts
+picker. The policy of the location with `backup.enabled: false` means that backups are available and not turned
+on for that database (below). These fields describe configuration, not a completed backup. The engine catalog
+never disables the provider: a database of an engine without backups gets no backup block and no policy, and a
+provider that offers no backup-capable engine reports `unavailable`. A platform run's Databases provider opts
 in (`config.database.backup.platformManaged` with `config.platformInstallationId`, endpoint the internal
 store's in-cluster Service in the BOM's store namespace, bucket `cnpg-backups` as the **base name** each
 project's own bucket is derived from, `config.database.backup.storeNamespace`, and the internal store's admin
@@ -319,7 +337,40 @@ without a base backup underneath it restores nothing. ProxCloud writes a per-dat
 `<id>-backup-s3` on the DB cluster (the values never carry credentials). `SET_BACKUP
 {enabled?, schedule, retentionDays}` changes the schedule (a 5-field cron, `""` = on demand
 only; the store stays wired so continuous archiving and point-in-time recovery keep working),
-`CREATE_BACKUP` takes one now and `LIST_BACKUPS` reads the engine's backup objects live.
+`CREATE_BACKUP` takes one now and `LIST_BACKUPS` reads the engine's backup objects live, newest first: `name`, `phase`,
+`createdAt`, `startedAt`, `finishedAt` and `error`, the operator's own text on why a run failed (empty when it did
+not fail). For mariadb it is always empty: its operator keeps no object per run. The console shows it under the run.
+
+**A database made before its platform had object storage** (postgresql, ferretdb, mariadb, mysql) is not wired
+by enabling the store, and neither is a ferretdb, mariadb or mysql database made by `v0.16`, whose store took
+PostgreSQL only: its owner turns backups on, in the console (the database's Backups tab, **Turn on backups**) or
+with `SET_BACKUP {"enabled": true, "schedule": "0 2 * * 0", "retentionDays": 7}`. Until then
+`CREATE_BACKUP`, and a `SET_BACKUP` without `enabled: true`, answer `409 backups are not turned on for
+this database; …` and change nothing.
+
+- **It restarts a postgresql or ferretdb database.** The barman-cloud sidecar joins every instance pod, so
+  CloudNativePG replaces the pods: a database of one instance is down while it restarts, usually for about half a
+  minute ([Planned restarts](#planned-restarts)). With replicas, the replicas
+  restart first and then the primary in place, without a switchover: the database accepts no writes until
+  the primary is back. Open connections are closed after 5 seconds with chart 0.6.1, which the next point brings, and after 180
+  where the provider still has an older one. The console says which before the click. For mysql the
+  Percona operator adds its backup sidecar to the pods; for mariadb the chart adds the backup objects and leaves
+  the `MariaDB` object as it is. Neither was tried on a cluster, so the console says that the database can restart.
+- **A postgresql or ferretdb database takes the provider's chart in the same change**, if that is newer than its own:
+  it restarts anyway, and only chart 0.6.1 and later have the short restart and the right first backup. mysql and
+  mariadb keep their chart, because a newer one can restart them. An operator-configured store changes no chart:
+  `bump-chart` first.
+- **Recovery reaches back to the first completed backup**, not further. With a schedule, the first backup of a
+  postgresql or ferretdb database starts by itself once the database is healthy again, and the history is empty until
+  then (chart 0.6.1; the backup objects are in ArgoCD sync wave 1). On an older chart, and for mysql and mariadb, it can start
+  before the restart and fail, and a failed run is not repeated before the next scheduled time, up to a week later:
+  check `LIST_BACKUPS` for a completed run and take one with `CREATE_BACKUP` if there is none. Without a
+  schedule, always take the first one with `CREATE_BACKUP`.
+- The portal applies the project namespace again (its egress fence then admits the store), writes the
+  project's own credentials into `<id>-backup-s3`, then changes the Application in one patch. If a step
+  fails the database is as it was; send the same request again.
+- A database that already has a backup block or another policy marker keeps its store: it is never moved.
+- [What mysql and mariadb still lack](#what-mysql-and-mariadb-still-lack) holds for a database turned on later too.
 
 | Engine | Mechanism |
 |---|---|
@@ -348,7 +399,7 @@ POST /api/v1/project/{projectId}/cloud
 
 | Engine | Restore |
 |---|---|
-| postgresql | The same major version. Recovers to `targetTime`; omitted, replays the archive to its end |
+| postgresql | The same major version, also one that is out of support, on the Debian release of the source. Recovers to `targetTime`; omitted, replays the archive to its end |
 | ferretdb | The same version, because it names a matched pair of frontend and DocumentDB images. Recovers to `targetTime`; omitted, replays the archive to its end |
 | mariadb | The same version. Restores the last physical backup taken at or before `targetTime`; omitted, the newest one. Changes made after that backup are not replayed, also for a replicated database |
 | mysql | The same version and `backupName`: a `PerconaServerMySQLBackup` of the source that succeeded, from `LIST_BACKUPS` (scheduled runs are named `cron-<databaseId>-…`). `targetTime` answers `400`: the chart runs no binlog server, and the operator would leave the new database empty |
@@ -409,8 +460,206 @@ the new write node" happens INSIDE the cluster, behind the LB:
 | opensearch | LB targets all nodes (every node coordinates); cluster re-elects internally |
 | kafka | Strimzi-created LBs: ONE bootstrap address + one per broker (advertised addresses), so N+1 LoadBalancer Services per cluster; partition leadership moves internally |
 
-Clients see a few seconds of connection resets during a failover, reconnect to the SAME
-host:port, and land on the new primary. No DNS TTL.
+Clients reconnect to the SAME host:port and land on the new primary. No DNS TTL. In a planned restart nobody can write
+for some seconds ([Planned restarts](#planned-restarts)). When the machine of a postgresql primary is lost it is longer:
+44 to 75 seconds in the test below and up to 87 in an earlier series, on a cluster that calls a machine lost after 16
+seconds. Kubernetes' own default is 50 seconds, so count on about a minute and a half, sometimes more. This holds while
+the CloudNativePG operator runs. When it is lost with the same node, count on
+[about six minutes or more](#when-the-cloudnativepg-operator-is-lost-too).
+
+### What a failover can lose
+
+A failover happens when the primary fails without a clean stop, for example with its machine. A planned restart, a new
+size or an update of a postgresql or ferretdb database loses nothing that was confirmed: the old primary first hands
+everything to the replicas.
+
+| Engine | Instances | Confirmed writes a failover can lose |
+|---|---|---|
+| postgresql, ferretdb | 1 | none: there is no failover. The database is away until its instance runs again on its volume |
+| postgresql, ferretdb | 2 | the last ones: a write is confirmed before the replica has it |
+| postgresql, ferretdb, chart before 0.6.2 | 3 | the last ones, as with 2 |
+| postgresql, ferretdb, chart 0.6.2 or later | 3 | none when one machine fails while both replicas follow; the exceptions are below |
+| mysql | 3 | none when one machine fails: the group's majority has a write before it is confirmed |
+| mariadb | 2 or more | none while a replica answers. After 10 seconds without an answer the primary confirms alone |
+| valkey | 2 or more | the last ones: a write is confirmed before a replica has it |
+| opensearch | 3 | none for an index with a replica shard, which is OpenSearch's default. An index without one is away with its node |
+| kafka | 3 | none for a producer with `acks=all` on a topic with the chart's defaults (three copies, `min.insync.replicas` 2): two brokers have the record. The last ones with `acks=1`, or on a topic that was made with less |
+
+The table is about the data. A ferretdb database is reached through its frontend, one pod with any number of instances:
+when its machine is lost, clients cannot connect until the pod runs on another one, also when no write is lost.
+
+The postgresql rows with two and three instances are measured (below); ferretdb has the same setting on the same
+kind of `Cluster` and was not tried. The other engines are read in their and their operators' documentation and in the
+chart, not tried.
+
+**Three instances of postgresql or ferretdb** (`spec.postgresql.synchronous` on the CloudNativePG `Cluster`: `any`, `1`,
+`preferred`). A write is confirmed once one of the two replicas has it on disk. What that means:
+
+- **Every write waits for a replica.** With one client that writes without a pause, the median write took 4.2 to 7.8 ms
+  instead of 2.0 to 4.1 ms (three runs each). All instances were on one computer: a real network adds its round trip.
+- **Writes go on without a replica**, after a pause, while the CloudNativePG operator runs
+  ([without it](#when-the-cloudnativepg-operator-is-lost-too) they wait). With the machine of one replica lost there was no pause. With both
+  lost at once nobody could write for 78 seconds (machines called lost after 16 seconds), then the primary confirmed
+  alone. What it confirms alone can be lost, also for some seconds after a replica is back.
+- **"Ready" is not "follows the primary".** CloudNativePG waits for every replica that is Ready, also for one that is up
+  and cannot follow. While the other replica answers, nothing is noticed. If that one goes too, **every write waits until
+  one of them follows again**. In a test nobody could write for 88 seconds, until the machine of the other replica was
+  started again. The database's page names such an instance when its log says why
+  ([below](#an-instance-that-does-not-follow-its-primary)). The operator sees every one: it is missing in
+  `select application_name, state from pg_stat_replication` on the primary.
+- **Two instances that stop together are not covered**: the primary and the replica that had the write on one machine
+  ([small sites](#several-instances-on-a-small-site)), or one failure right after the other. The third takes over with
+  what it has.
+- **A client can opt out**: `SET synchronous_commit = local`, also on its role or database, confirms before a replica has
+  the write. It is no parameter of the console, and CloudNativePG refuses `synchronous_standby_names` as one.
+- **An existing database** takes it with `bump-chart` to 0.6.2, one that is scaled from one or two to three instances
+  with the scaling, when its chart is 0.6.2. CloudNativePG reloads the configuration: nothing restarts, and no write
+  failed in the test (longest wait 0.7 seconds).
+
+**Why not with two instances.** The one replica is then the only one that can confirm. In a test it was up but could not
+follow: every write waited for the 128 seconds until it was repaired by hand, and would have waited longer. With the old
+setting writes went on. An old primary that cannot follow after a failover is that state (#1200), so the failover itself
+could stop the database. Losing the machine of the replica also stopped writes, for 17 seconds, where three instances did
+not notice. Offer three instances where confirmed writes matter.
+
+**Why `failoverQuorum` is off.** With it CloudNativePG fails over only when it can prove that a replica has every confirmed
+write. In the test of a double failure (the replica away for a while, then the primary's machine lost and the stale
+replica back) it held the failover back, and nothing was lost; without it the stale replica took over and all writes of
+the time it was away were gone, 10,332 of 21,975 in the test. That was a cluster of two instances with the setting of
+three; with three the other replica must be gone too. But "held back" has no end when the old primary does not
+come back: somebody must then promote an instance by hand (`kubectl cnpg promote`), and the console neither shows the
+state nor can do that. It also refuses a failover when the primary and one replica stop together. CloudNativePG 1.30
+still calls it experimental in its documentation.
+
+**The measurement** (2026-12-23, CloudNativePG 1.30.2 and PostgreSQL 18.7, a kind cluster in a virtual machine on a busy
+computer). The CloudNativePG operator ran on the control plane node, which no test stopped. Five clusters with several
+clients that write all the time. In each of seven rounds the node with the primaries lost its network and their processes
+were killed; in two of the rounds the whole node was killed. Then every confirmed write was looked for on the new
+primary:
+
+| Instances and setting | Kills that lost writes | Writes lost | Nobody could write, median |
+|---|---|---|---|
+| 3, before chart 0.6.2 | 1 of 7 | 4 | 47 s |
+| 3, chart 0.6.2 | 0 of 7 | 0 | 50 s |
+| 3, chart 0.6.2 with `failoverQuorum` | 0 of 7 | 0 | 51 s |
+| 2 (as the chart has it) | 3 of 7 | 9 | 45 s |
+| 2, with the setting of three | 0 of 6 | 0 | 45 s |
+
+The last row counts six kills: after the one of round 5 the check could not connect, and a later one found nothing lost. Every old
+primary followed again after its node was back. In an earlier series of 35 kills two old primaries, both of a cluster of
+two instances, could not follow again and had to be rebuilt. There two instances lost 1 write in one kill with their own
+setting, and 3 in one kill with the setting of three, because the replica was just back and not waited for yet. Three
+instances lost nothing in that series, with either setting.
+
+### An instance that does not follow its primary
+
+After a hard power loss the history of an instance can have gone another way than the new primary's. It then never
+follows again, and CloudNativePG leaves it as it is. For postgresql and ferretdb databases with several instances the
+database's row names such an instance in `database.stuck_instances`, and the database's page shows it. Each entry has:
+
+- `name`;
+- `since`: when its pod was last Ready. For a pod that is Ready on the timeline of an earlier primary it is the time of
+  the last failover;
+- `reason`, read from the last 200 lines of its log. A line counts when it is less than six minutes old: PostgreSQL
+  repeats it;
+- `rebuild`: whether a rebuild is offered. It is when the log says that the histories differ or that the primary no
+  longer has the changes the instance missed.
+
+An instance is named after five minutes. Without a reason in the log it is named after 15, with no rebuild on offer: it
+may still be replaying. The key is absent when there is nothing to name, and while the primary changes. **Not seen:** an
+instance that is Ready on the primary's timeline and still gets no changes.
+
+`REBUILD_INSTANCE {instance}`, **Rebuild** on the page, deletes the volume and the pod of that one instance, as
+`kubectl cnpg destroy` does. CloudNativePG then makes a new one under a new name, as a copy of the primary. It reads the
+cluster first and answers `409`, with nothing deleted, for the primary, for an instance that nothing says cannot follow,
+while the primary changes, and while the primary is not Ready: the instance could then hold the last good copy. The
+other instances are not touched. If another instance does not report its state either, CloudNativePG can wait with the
+new one until that one is repaired or rebuilt too.
+
+**When a machine has just failed, wait a minute before a rebuild.** Kubernetes takes about 40 seconds to notice that a
+machine is gone, and until then a primary on it still counts as Ready.
+
+The provider's credential needs `delete` on pods and `get` and `delete` on volume claims for it. A managed-services
+platform gets them with platform chart 0.1.6. On a database cluster you run yourself, apply
+[rbac.yaml](../deploy/dbaas-cluster/rbac.yaml) again. Until then the action answers `409` and says so.
+None of this has run on a lab.
+
+### When the CloudNativePG operator is lost too
+
+This is about postgresql and ferretdb. Only the operator picks a new primary, and only the operator takes a lost replica
+off the list the primary waits for. The platform runs it as one pod on a machine of the node group `system`. When that
+machine is lost, Kubernetes by default waits 50 seconds and then another 300 before it starts the pod on another one, so
+about six minutes. With no other `system` machine that has room, it starts when the lost one is back. Until it runs:
+
+- **A primary that was lost at the same time is not replaced.** Nobody can write, with any number of instances.
+- **A primary of three instances (chart 0.6.2 or later) that lost both replicas at the same time confirms no write.**
+  This is the case where three instances share two Proxmox nodes, and the node with both replicas and the operator is
+  the one that fails. With two instances, or with three on an older chart, that primary writes on.
+
+This is read in the source of CloudNativePG 1.30.2 and in what the platform installs; it was not tried.
+
+### Several instances on a small site
+
+Where the instances of a database go is the provider's setting, and which instance counts an engine offers is
+`config.database.engines.<engine>.replicas`. What fits which site:
+
+| Site | `zoneKey` | `antiAffinity` | Three instances |
+|---|---|---|---|
+| 3 or more Proxmox nodes with database machines | `topology.kubernetes.io/zone` | `required` | on any chart |
+| fewer nodes, 3 or more database machines | `kubernetes.io/hostname` | `preferred` | on any chart |
+| fewer of both | `kubernetes.io/hostname` | `preferred` | from database chart 0.6.2 |
+
+The offer is `[1, 3]` in all three. On an older chart the portal holds a new database to the number of machines
+(`databaseMaxNewReplicas` in the service list, and a `400` at create). To offer less, write less into `replicas`.
+
+On a managed-services platform each run writes `replicas` and the three keys of `scheduling` from the `dbaas` group, over
+what is there; `machines` is the group's count, and its minimum when it autoscales. Elsewhere they are yours to write.
+
+- A chart before 0.6.2 does not read `antiAffinity`: it always puts each instance on a machine of its own.
+- `SCALE_REPLICAS` writes the provider's placement when it adds instances, so a database made with one instance, or
+  before the provider had a placement, gets the current one; a setting the provider no longer has goes back to the
+  chart's default. A lower count changes no placement.
+- **A postgresql or ferretdb database on a chart older than 0.6.2 takes the provider's chart in the same change**, when
+  that is 0.6.2 or later: with the older one its primary restarts in place, without a switchover, and its instances cannot share a
+  machine. The new chart by itself restarts neither engine. Three cases keep the chart: a lower count, a database with a
+  backup block on a store the operator configured, and a database on a chart before 0.5.1, which named older PostgreSQL
+  images. For the last two use `bump-chart` first, the last with
+  [parameters set by hand](#silent-connections) if it has several instances. Every other engine keeps its chart.
+- It answers `409` in one case: the location is `preferred`, `machines` is lower than the count asked for (or not
+  set), and the database is still on a chart older than 0.6.2 after that. Move it to the provider's chart first
+  ([bump-chart](#chart-pin--platform-update)).
+- **What happens to the instance that runs.** CloudNativePG first makes the new instances and waits until they are
+  ready. If the placement of the old one then differs, it replaces that pod once, as in a
+  [planned restart](#planned-restarts): new connections are refused for 5 seconds, or for up to 180 on a database that
+  still has the long shutdown (`shutdown_wait_seconds`), and then until an instance takes writes again. The scale dialog
+  names the seconds of the database. `kubernetes.io/hostname` with `preferred` is CloudNativePG's own default, so there nothing
+  is replaced (read in the source of CloudNativePG 1.30.2, not run on a lab).
+- **What it does not survive.** With fewer than three nodes, several instances can run on one node and stop together
+  with it. The project's service list says so in `databasePlacementNote`, and the console shows it at create and in
+  the scale dialog. A postgresql or ferretdb primary that is left alone can also have to
+  [wait for the operator](#when-the-cloudnativepg-operator-is-lost-too).
+
+### Actions a database does not take now
+
+Both answer `409` and change nothing. They are decided on the database's Application as it is at that moment.
+
+- **`UPGRADE` and `SET_PARAMETERS` wait for an earlier change**: `An earlier change of this database is not applied
+  yet. Wait until it is, then try again`. With several instances and chart 0.6.2 or later CloudNativePG refuses a new
+  image and new parameters in one change, and that change would then never be applied. "Applied" means that ArgoCD has
+  put the current settings on the cluster; the database need not be healthy. There is one exception:
+  `SET_PARAMETERS` with exactly the parameters that were applied last is taken whatever else waits, except for the MariaDB
+  databases of the next point. So parameters that the operator refused can be taken back; the refusal names the ones to
+  send. Set the right ones after that.
+- **A MariaDB database with several instances is not restarted before chart 0.6.2 is on the cluster**: `RESTART`,
+  `RESIZE`, `SET_PARAMETERS` and `UPGRADE` are refused, and the autoscale tick leaves its CPU and memory alone. On an
+  older chart the application's user may write on a read-only server, and writes that reach the old primary while the
+  operator moves it are lost. No confirmation overrides this. Move the database to chart 0.6.2 or later. The actions are
+  taken again when a sync with that chart has succeeded. That sync ends only once the database's proxies are replaced,
+  which closes the connections that hold the old right. From then on the actions are taken also while the database is
+  down. If that sync failed, repair the cause and sync the Application again.
+- **What the `app` user of MariaDB may no longer do** from chart 0.6.2 on: write while the server is read-only
+  (`READ ONLY ADMIN`), give that right to others and, on 10.6, anything that needs `SUPER`, such as `SET GLOBAL`. Set
+  parameters in the console instead.
 
 ## Vertical autoscale (opt-in, surcharge-priced)
 
@@ -434,12 +683,107 @@ declared-size totals (the tick raises the declared values), plus a flat surcharg
 cluster: the VPA recommender, and Prometheus metrics config on the provider for the disk leg —
 see `deploy/dbaas-cluster/README.md`.
 
+## Planned restarts
+
+**A planned restart of a postgresql or ferretdb database closes open connections after 5 seconds.** That holds for a
+restart asked for, turning backups on, a new size and a setting that needs a restart. The
+database chart sets it from 0.6.1 on (`smartShutdownTimeout: 5`); it is no setting. PostgreSQL first shuts down in
+*smart* mode, which refuses new connections and waits for the open ones, and a pooled connection never ends by itself.
+After the 5 seconds it shuts down in *fast* mode: open transactions roll back, and nothing that was committed is lost. *Immediate*
+mode is not used here.
+
+How long a database of one instance takes no connection, measured with clients connected (PostgreSQL 18, a one-node test
+cluster with the images on the node; a real volume adds the time it needs to detach and attach):
+
+| What | 5 seconds | CloudNativePG's default, 180 seconds |
+|---|---|---|
+| Backups turned on | 20 to 31 s; 48 s the first time on a node, which pulls the sidecar's image | 209 s |
+| The operator moves to a new version, without in-place updates (before v0.17) | 21 s | 200 s |
+| Restart from the console | 24 s | not measured |
+
+**A move of the operator restarts no database** from v0.17 on: it replaces its instance manager inside the running pods
+([A database operator move](managed-services.md#a-database-operator-move)).
+
+**With several instances** the replicas restart first. From chart 0.6.2 on the old primary then shuts down and an updated
+replica takes over: nobody can write in between, 4 to 9 seconds in a test, and up to 14 with backups. On an older chart the
+primary restarts in place, as with one instance: 19 seconds or more without writes in the test. The platform upgrade to this
+release sets the switchover on a database that has several instances then. One that gets them later has it from its new chart
+([`SCALE_REPLICAS`](#several-instances-on-a-small-site)).
+Turning backups on restarts it in place on every chart.
+
+**When the platform or a machine restarts** ([more](managed-services.md#when-a-machine-or-a-proxmox-node-stops)):
+
+| | One instance | Several instances |
+|---|---|---|
+| Upgrade of a managed-services platform from 0.16.x | No restart. No write on a new connection failed on test sites (PostgreSQL) | The same |
+| An upgrade that replaces the machines | Away: 75 seconds on a one-node site, 4 minutes 8 seconds on a lab | An instance on another machine takes over; not measured |
+| The machine that runs it stops | Away until the machine is back, and up to 90 seconds more, when its volume is on that Proxmox node | An instance on another machine takes over: 66 to 74 seconds without writes on a test site when the primary's machine lost its power |
+| The only Proxmox node, or the only `dbaas` machine, stops | Away until it is back | The same |
+
+To get several instances use `SCALE_REPLICAS`, **Scale replicas** in the console
+([what it does to the instance that runs](#several-instances-on-a-small-site)). The database's page recommends it while the database
+has one instance and the engine offers more.
+
+**An application must reconnect**, and should try again for a minute.
+
+**A database on an older chart has the 180 seconds** until one of these gives it the 5. The first two do not restart it,
+and the third restarts it once with the 5 seconds already in place:
+
+- the upgrade of a managed-services platform to this release, which sets the field on every postgresql and ferretdb
+  database before its first wave ([A database operator move](managed-services.md#a-database-operator-move)); the
+  installer's stage 50 does the same;
+- `bump-chart` onto 0.6.1 or later ([below](#chart-pin--platform-update));
+- turning backups on, on the platform's store, when the provider's chart is 0.6.1 or later.
+
+The database's row carries the live value as `database.shutdown_wait_seconds` (postgresql and ferretdb; absent while it
+cannot be read), and the console's dialogs state it. They say 180 when it is absent. In the same way
+`database.replicas_ready` is how many instances are ready, beside `database.replicas`, the number asked for. While it is
+lower, the database's page shows "1 of 3 ready" and keeps reading.
+
+By hand, for one database: `kubectl -n pc-db-<project> patch clusters.postgresql.cnpg.io <id> --type merge -p
+'{"spec":{"smartShutdownTimeout":5}}'` (`<id>-pg` for ferretdb). ArgoCD leaves it, because the older chart does not name
+the field.
+
+The other engines do not wait for open connections. With an idle session and a running query, a plain container of the
+image stopped in 0.3 s (mariadb), 3.8 s (mysql) and 0.3 s (valkey).
+
+## Silent connections
+
+A connection on which nothing is sent does not notice that the other end is gone. From chart 0.6.3 the database's side
+asks after 60 silent seconds, and closes the connection when three questions, 10 seconds apart, get no answer: 90 seconds
+in all (TCP keepalive).
+
+- **postgresql and ferretdb:** `tcp_keepalives_idle`, `tcp_keepalives_interval` and `tcp_keepalives_count` on the
+  `Cluster`. The kernel's default was over two hours. PostgreSQL reloads them: no restart, and open connections get them
+  too. A running database gets them with `bump-chart`, or from the upgrade of a managed-services platform, which writes
+  them where the `Cluster` names none. For ferretdb this is the connection between the FerretDB front end and its
+  PostgreSQL. An application talks to the front end, where nothing changes.
+- **mariadb:** the HAProxy in front probes the client and the server. When the server's machine is gone, the proxy closes
+  the client's connection too, where a silent one stayed open for up to 8 hours. A running database gets it with
+  `bump-chart`, which replaces the proxies, as every bump does, and so ends the open connections once.
+
+**The client needs a keepalive of its own as well.** When the machine that holds the client's connection loses its power,
+or the address moves to a machine that does not know the connection, nobody is left to tell the client. For libpq that is
+`keepalives_idle=60 keepalives_interval=10 keepalives_count=3` in the connection string; most other drivers and pools have
+the same. Not measured on a lab.
+
+On a database cluster you run yourself, bump the databases to 0.6.3 before a later chart that changes the PostgreSQL
+image: with several instances CloudNativePG refuses a new image and new parameters in one change. A database with several
+instances on a chart before 0.5.1, which named older images, meets that already on the way to 0.6.3: ArgoCD's sync fails
+and nothing changes. Set the parameters on its `Cluster` before the bump, which restarts nothing: `kubectl -n pc-db-<project> patch clusters.postgresql.cnpg.io <id> --type merge -p
+'{"spec":{"postgresql":{"parameters":{"tcp_keepalives_idle":"60","tcp_keepalives_interval":"10","tcp_keepalives_count":"3"}}}}'`
+(`<id>-pg` for ferretdb). ArgoCD leaves them. The upgrade of a managed-services platform does this by itself.
+
 ## Chart pin / platform update
+
+From chart 0.6.0 a new PostgreSQL database runs an image on Debian 13. An existing one keeps its image when it takes the
+chart; [managed-postgresql-version-baseline.md](managed-postgresql-version-baseline.md) says why, and how to move it.
 
 Databases keep their chart pin when the provider's `chartVersion` moves. Operator override:
 `GET /api/v1/admin/service/{id}/db-clusters` lists pins; `POST .../db-clusters/bump-chart`
 (all) or `POST .../db-clusters/{clusterId}/bump-chart` (one) re-pins onto the provider's
-current version.
+current version. Two actions of a customer move a postgresql or ferretdb database too: turning backups on, on the platform's
+store, and [more instances](#several-instances-on-a-small-site).
 
 From chart 0.5.2 a PostgreSQL (or FerretDB) database of one instance has no PodDisruptionBudget
 (`enablePDB: false` on its CloudNativePG Cluster). With the budget, a drain of the database's node
@@ -453,9 +797,17 @@ existing database takes the change with `bump-chart`, once the provider pins
 one instance from 0.5.1 to 0.5.2 removed its budget without restarting it (one production site,
 2026-11-20: the same pod and postmaster start, no failed connection).
 
+From chart 0.6.1 a planned restart of a postgresql or ferretdb database is short
+([Planned restarts](#planned-restarts)) and its first backup waits until the database is healthy. The bump itself
+restarted no PostgreSQL database (test cluster, from 0.5.3). Such a sync waits for the database, and ArgoCD reads no
+newer values while a sync waits: so when a database is changed, the portal ends the sync that still runs, and a size
+that fits reaches a database that is down because its size did not. A delete ends that sync too: ArgoCD deletes nothing
+while a sync runs.
+
 An upgrade of a managed-services platform that replaces the platform cluster's machines checks
 this before it starts: its plan lists every PodDisruptionBudget on the platform cluster that
-allows no disruption (`drain_blocked`, with namespace and name), and the replacement is refused
+allows no disruption (`drain_blocked`, with namespace and name, the customer's name of the database and
+the project), and the replacement is refused
 until none is left. For a database that is the bump above
 ([managed-services.md](managed-services.md#the-platform-clusters-machines)). The database is then
 down while its machine is replaced; take a backup of it first.
@@ -486,16 +838,32 @@ Application CR is readable by anyone with argocd read).
   (requests equal limits, at least 1 CPU). A create is not refused for it; the database's row
   carries the scheduler's sentence in `database.status_message` (the tenant's database page
   shows it under the status), for example `0/4 nodes are available: 1 Insufficient cpu, ...`.
-  The pod starts by itself once room is free: delete or shrink another database, or add a
-  machine to the group. The field is absent while every pod has a node and once the database
-  is READY. Nothing counts the room before a create.
+  The pod starts by itself once a node it can run on has room. A group of a fixed size needs you:
+  delete or shrink another database, or add a machine. A group that
+  [autoscales](managed-services.md#node-autoscaling) may be adding a machine already, or may be unable to: it is at its
+  maximum, or at its share of it on the one Proxmox node this instance needs (the maximum is split evenly over the nodes).
+  The portal's token may not read which, so the text names both. The autoscaler writes it on the pod
+  (`kubectl -n pc-db-<project> describe pod <pod>`): `TriggeredScaleUp` means that a machine is on its way,
+  `NotTriggerScaleUp` that none comes, with the reason; then raise the group's maximum. The field is
+  absent while every pod has a node and once the database is READY. Nothing counts the room before a create.
 - **Replica pod Pending** — the zone anti-affinity is a hard rule; fewer zones than
   `instances` leaves the surplus pod unschedulable. Add a zone, lower the replica count or set
-  `config.database.scheduling.zoneKey` to a key the nodes do vary on.
+  `config.database.scheduling.zoneKey` to a key the nodes do vary on; from chart 0.6.2 `antiAffinity: preferred`
+  makes the rule a soft one.
+- **MariaDB with several instances: the HAProxy pods are missing or keep their old configuration (chart 0.6.2 or later)** —
+  they are applied after the database's users, databases and grants. One of those that is not Ready stops the sync before
+  them: `kubectl -n pc-db-<project> get users.k8s.mariadb.com,databases.k8s.mariadb.com,grants.k8s.mariadb.com`.
 - **Database shows PROGRESSING with sync `OutOfSync` and backups on (postgresql)** — the
   `barmancloud.cnpg.io` `ObjectStore` CRD is missing: install `plugin-barman-cloud`.
 - **Application Degraded on first create (ferretdb)** — frontend crash-loops until the CNPG
   backend accepts connections; the startup probe absorbs the normal window.
+- **A backup was asked for and the history does not show it (postgresql, ferretdb, chart 0.6.1 or later)** — backups
+  are applied once the database is healthy. Look at the database's own status first; the backup follows by itself.
+- **A restart took over three minutes** — the database still has the 180 seconds: `kubectl -n pc-db-<project> get
+  clusters.postgresql.cnpg.io <id> -o jsonpath='{.spec.smartShutdownTimeout}'` ([Planned restarts](#planned-restarts)).
+- **A deleted database's Application stays with a `deletionTimestamp`** — ArgoCD deletes nothing while a sync runs
+  (`status.operationState.phase` is `Running`), and a sync that waits for an unhealthy database does not end by itself. The
+  portal ends it at the delete, and every sweep tries again, from 30 minutes after the database was created.
 - **`not managed by proxcloud — refusing`** — the object lacks the
   `app.kubernetes.io/managed-by: proxcloud` label; pre-existing/hand-made objects are invisible
   and untouchable by design.

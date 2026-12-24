@@ -23,7 +23,10 @@ package externalservice
 //	      "limits":         {"maxCpu": 32, "maxMemoryGiB": 128, "maxStorageGiB": 2048}, // optional: a key absent or 0
 //	                                         // takes the value shown here (dbaasLimits)
 //	      "scheduling": {                    // optional
-//	        "zoneKey":      "topology.kubernetes.io/zone", // replica spread key (hard anti-affinity)
+//	        "zoneKey":      "topology.kubernetes.io/zone", // replica spread key
+//	        "antiAffinity": "required",    // or "preferred": instances may share a machine (database chart 0.6.2)
+//	        "machines":     3,             // read with "preferred" only: how many database machines there are for
+//	                                       // certain; fewer than the instances asked for refuses an older chart
 //	        "nodeSelector": {"node-role": "database"},     // dedicated database node pool
 //	        "tolerations":  [{"key": "dedicated", "operator": "Equal", "value": "database", "effect": "NoSchedule"}]
 //	      },
@@ -44,7 +47,8 @@ package externalservice
 //	      }                                  // ⚠ every version MUST have a key in the chart's
 //	                                         // engineVersion→image map (_helpers.tpl) — an
 //	                                         // unmapped version passes Validate and then hard-
-//	                                         // fails the ArgoCD render
+//	                                         // fails the ArgoCD render. PostgreSQL 14 may stay
+//	                                         // listed: a new database of it is refused (dbaas.VersionRetired)
 //	    },
 //	    "namespacePlacement": {              // optional: pins every pod of pc-db-* to a node group through the
 //	                                         // PodNodeSelector/PodTolerationRestriction namespace annotations
@@ -75,16 +79,7 @@ import (
 // IsDbaas reports whether this is a Managed-Database provider (config.provider == "dbaas").
 func (e *ExternalService) IsDbaas() bool { return e.Provider() == "dbaas" }
 
-// DbaasRegion is config.region, falling back to the first configured region (ceph precedent).
-func (e *ExternalService) DbaasRegion() string {
-	if r := str(e.Config["region"]); r != "" {
-		return r
-	}
-	if rs := e.RegionNames(); len(rs) > 0 {
-		return rs[0]
-	}
-	return ""
-}
+func (e *ExternalService) DbaasRegion() string { return e.providerRegion() }
 
 // dbaasBackupConfig assembles the operator-configured object store. The credentials come from
 // the provider SECRET, never from config: they are as sensitive as the kubeconfig and must be
@@ -119,15 +114,12 @@ func dbaasBackupConfig(db, cfg, secret map[string]any) dbaas.BackupConfig {
 	}
 }
 
-// dbaasScheduling reads config.database.scheduling: the replica spread key plus the optional
+// dbaasScheduling reads config.database.scheduling into cfg: how the replicas spread, plus the optional
 // dedicated-node-pool selector and tolerations (placementOf).
-func dbaasScheduling(db map[string]any) (zoneKey string, nodeSelector map[string]string, tolerations []map[string]any) {
+func dbaasScheduling(db map[string]any, cfg *dbaas.Config) {
 	block, _ := db["scheduling"].(map[string]any)
-	if block == nil {
-		return "", nil, nil
-	}
-	nodeSelector, tolerations = placementOf(block)
-	return str(block["zoneKey"]), nodeSelector, tolerations
+	cfg.ZoneKey, cfg.AntiAffinity, cfg.Machines = str(block["zoneKey"]), str(block["antiAffinity"]), intOf(block["machines"])
+	cfg.NodeSelector, cfg.Tolerations = placementOf(block)
 }
 
 // namespacePlacement reads config.namespacePlacement, the same {nodeSelector, tolerations} block for a kamaji and a
@@ -224,7 +216,6 @@ func (e *ExternalService) DbaasConfig() dbaas.Config {
 		}
 	}
 	limits, _ := db["limits"].(map[string]any)
-	zoneKey, nodeSelector, tolerations := dbaasScheduling(db)
 	cfg := dbaas.Config{
 		Kubeconfig:         str(e.secretMap()["kubeconfig"]),
 		Region:             e.DbaasRegion(),
@@ -234,16 +225,14 @@ func (e *ExternalService) DbaasConfig() dbaas.Config {
 		ChartName:          str(argo["chartName"]),
 		ChartVersion:       str(argo["chartVersion"]),
 		LBAddressPool:      str(db["lbAddressPool"]),
-		ZoneKey:            zoneKey,
 		Backup:             dbaasBackupConfig(db, e.Config, e.secretMap()),
 		StorageClasses:     dbaasStorageClasses(db),
 		Limits:             dbaasLimits(limits),
 		Engines:            engines,
-		NodeSelector:       nodeSelector,
-		Tolerations:        tolerations,
 		NamespacePlacement: namespacePlacement(e.Config),
 		EgressFence:        db["egressFence"] == true, // a JSON bool only
 	}
+	dbaasScheduling(db, &cfg)
 	if cfg.ArgoNamespace == "" {
 		cfg.ArgoNamespace = "argocd"
 	}

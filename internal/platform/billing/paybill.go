@@ -60,16 +60,15 @@ var (
 // the consumed credits + bill, and flip → PAID when nothing is left unpaid. The mail + the
 // suspension review (side-effects) are out of scope for this slice (see TODO).
 func (s *PayService) PayBillWithCredits(ctx context.Context, profile *BillingProfile, billID string, now time.Time) (*pricing.Bill, error) {
-	// Read before the lock's transaction: a failed read would abort it, and these tolerate failure.
+	// Read before the lock's transaction: a failed read would abort it, and the base currency tolerates failure.
 	baseCurrency, _ := s.repo.BaseCurrency(ctx)
-	var rates []pricing.TaxRate
-	if s.pricing != nil {
-		all, _ := s.pricing.AllTaxRates(ctx)
-		rates = pricing.SelectTaxRates(all, profile.Country, profile.Company, now)
+	taxes, err := LoadTaxTable(ctx, s.pricing)
+	if err != nil {
+		return nil, err
 	}
 	var bill *pricing.Bill
 	paid := false
-	err := s.repo.WithProfileLock(ctx, profile.ID, func(ctx context.Context) error {
+	err = s.repo.WithProfileLock(ctx, profile.ID, func(ctx context.Context) error {
 		var err error
 		bill, err = s.repo.BillByID(ctx, billID)
 		if err != nil {
@@ -110,6 +109,7 @@ func (s *PayService) PayBillWithCredits(ctx context.Context, profile *BillingPro
 			return ErrNotEnoughCredit
 		}
 
+		rates := taxes.ForBill(profile, bill, now)
 		appliedPromo, acctSettlements, err := pricing.SettleBillAmount(bill, unpaid, promoCredits, accountCredits, rates, baseCurrency, profile.Currency, x, now)
 		if err != nil {
 			return err
@@ -178,9 +178,12 @@ type ManualPayment struct {
 // the bill flips PAID with the same mail + suspension review as PayBillWithCredits. A partial
 // amount leaves the bill SENT with the collected amount on it.
 //
-// The received gross maps back to the net product-currency amount the bill tracks
-// proportionally: net = unpaidNet × received ÷ unpaidGross — exact for the full-payment
-// default, and an overpayment still settles the bill.
+// The received gross maps back to the net product-currency amount the bill tracks proportionally:
+// net = unpaidNet × received ÷ unpaidGross, exact for the full-payment default. A payment above
+// that settles the bill and the rest becomes credit (splitReceived). unpaidGross is the amount the
+// bill page and the mail ask for, and the received amount is taken at the currency's own decimals
+// (whole yen). A rest that rounds to 0 there is closed by a payment without an amount, recorded as
+// 0 received.
 // ponytail: proportional gross→net; per-rate reverse tax if mixed-rate bills ever need cent-exact partials.
 func (s *PayService) RecordManualPayment(ctx context.Context, billID string, p ManualPayment) (*pricing.Bill, *pricing.CollectTransaction, error) {
 	// This read only finds the lock to take. The decision is made on the bill read under it.
@@ -195,7 +198,7 @@ func (s *PayService) RecordManualPayment(ctx context.Context, billID string, p M
 	if p.PaidAt.IsZero() {
 		p.PaidAt = now
 	}
-	// Read before the lock's transaction: a failed read would abort it, and these tolerate failure.
+	// Read before the lock's transaction: a failed read would abort it, and the base currency tolerates failure.
 	baseCurrency, _ := s.repo.BaseCurrency(ctx)
 	profile, err := s.repo.FindByID(ctx, found.BillingProfileID)
 	if err != nil {
@@ -207,10 +210,9 @@ func (s *PayService) RecordManualPayment(ctx context.Context, billID string, p M
 	if profile.Currency == "" {
 		profile.Currency = baseCurrency
 	}
-	var rates []pricing.TaxRate
-	if s.pricing != nil {
-		all, _ := s.pricing.AllTaxRates(ctx)
-		rates = pricing.SelectTaxRates(all, profile.Country, profile.Company, now)
+	taxes, err := LoadTaxTable(ctx, s.pricing)
+	if err != nil {
+		return nil, nil, err
 	}
 	rate, err := pricing.NewExchanger(nil).GetExchangeRate(baseCurrency, profile.Currency, now)
 	if err != nil {
@@ -238,24 +240,19 @@ func (s *PayService) RecordManualPayment(ctx context.Context, billID string, p M
 			return ErrBillNotIssued
 		}
 		unpaidNet := pricing.GetUnpaidAmountBillProductCurrency(bill)
-		unpaidGross := rate.Mul(pricing.CalculateGrossAmount(unpaidNet, rates))
+		rates := taxes.ForBill(profile, bill, now)
+		due := unpaidGross(bill, rates, rate, profile.Currency)
 
-		received := unpaidGross
+		// No amount: the whole unpaid net, also when it is so small that due rounds to 0.
+		received, netBase, excessBase := due, unpaidNet, decimal.Zero
 		if p.Amount != nil {
-			received = *p.Amount
-		}
-		if !received.IsPositive() {
+			received = p.Amount.Round(pricing.MinorUnitExponent(profile.Currency))
+			if !received.IsPositive() {
+				return ErrInvalidAmount
+			}
+			netBase, excessBase = splitReceived(received, due, rate.Mul(pricing.CalculateGrossAmount(unpaidNet, rates)), unpaidNet)
+		} else if !unpaidNet.IsPositive() {
 			return ErrInvalidAmount
-		}
-		netBase := received
-		if unpaidGross.IsPositive() {
-			netBase = unpaidNet.Mul(received).Div(unpaidGross).Round(2)
-		}
-		// More than the bill owes: the bill takes what it owes and the rest becomes spendable credit.
-		// The whole amount used to be applied to the bill, which closed it and left the excess nowhere.
-		excessBase := decimal.Zero
-		if netBase.GreaterThan(unpaidNet) {
-			excessBase, netBase = netBase.Sub(unpaidNet), unpaidNet
 		}
 		amount := rate.Mul(netBase) // net in the profile currency (ApplyPaidCollectOnBill converts it back)
 
@@ -300,6 +297,26 @@ func (s *PayService) RecordManualPayment(ctx context.Context, billID string, p M
 		s.afterBillPaid(ctx, profile, bill)
 	}
 	return bill, txn, nil
+}
+
+// splitReceived splits a received gross amount into the net the bill takes and the net above what it owes, which
+// becomes spendable credit. Up to due, the amount the bill shows, the share is taken of due, so paying due closes the
+// bill. Above it the share is taken of gross, the amount before due was rounded to whole units: a share of due would
+// multiply that rounding by the size of the payment. A credit has 2 decimals, so a third one received above due is not
+// credited.
+func splitReceived(received, due, gross, unpaidNet decimal.Decimal) (net, excess decimal.Decimal) {
+	of := due
+	if received.GreaterThan(due) {
+		received, of = received.Truncate(2), gross
+	}
+	net = received
+	if of.IsPositive() {
+		net = unpaidNet.Mul(received).Div(of).Round(2)
+	}
+	if net.GreaterThan(unpaidNet) {
+		return unpaidNet, net.Sub(unpaidNet)
+	}
+	return net, decimal.Zero
 }
 
 // billBelongsToProfile is the pay-path owner guard (mirrors the by-id lookup): a bill of another

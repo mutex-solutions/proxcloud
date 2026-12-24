@@ -37,6 +37,7 @@ package admin
 // response are faithful, which is what the admin UI exercises.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -244,7 +245,7 @@ func (h *Handler) billingProfileValidations(w http.ResponseWriter, r *http.Reque
 		}
 		out = append(out, sd)
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // billingProfileSearch filters billing profiles by the non-blank query params (exact match) → shaped
@@ -255,7 +256,7 @@ func (h *Handler) billingProfileSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	filter := pgdoc.M{}
 	for k, vs := range r.URL.Query() {
-		if len(vs) > 0 && vs[0] != "" {
+		if len(vs) > 0 && vs[0] != "" && k != "limit" && k != "offset" { // httpx.List reads those two
 			filter[k] = vs[0]
 		}
 	}
@@ -269,7 +270,7 @@ func (h *Handler) billingProfileSearch(w http.ResponseWriter, r *http.Request) {
 			out = append(out, sd)
 		}
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // billingProfileIDNotFound builds the exact 404
@@ -516,7 +517,21 @@ func (h *Handler) billingProfileTaxConfiguration(w http.ResponseWriter, r *http.
 		return
 	}
 	existing["taxConfiguration"] = req.doc()
-	if _, err := h.repo.SetFields(r.Context(), billingProfileCollection, id, pgdoc.M{"taxConfiguration": req.doc()}); httpx.WriteError(w, err) {
+	err := h.withTaxRates(r.Context(), func(ctx context.Context) error {
+		// A pinned rule that does not exist would be passed over for the automatic rates (billing.TaxTable): refuse it here.
+		if req.DisableAutomaticTaxCalculation && req.TaxRuleID != nil && *req.TaxRuleID != "" {
+			rate, err := h.repo.FindDoc(ctx, taxCollection, *req.TaxRuleID)
+			if err != nil {
+				return err
+			}
+			if rate == nil {
+				return httpx.BadRequest("The tax rule does not exist")
+			}
+		}
+		_, err := h.repo.SetFields(ctx, billingProfileCollection, id, pgdoc.M{"taxConfiguration": req.doc()})
+		return err
+	})
+	if httpx.WriteError(w, err) {
 		return
 	}
 	// TODO(audit): write an admin audit event for the tax-config change (CONFIGURE, ORGANIZATION).
@@ -832,7 +847,8 @@ func (h *Handler) billingProfileValidationStatus(w http.ResponseWriter, r *http.
 		if err := h.validationActivation.Activate(r.Context(), bp, billing.SourceValidation); httpx.WriteError(w, err) {
 			return
 		}
-		if !decision.suppressLegacy {
+		// The mail says the account is active: a profile that still waits for a payment method gets none.
+		if !decision.suppressLegacy && bp.Status != billing.StatusNew {
 			h.validationActivation.NotifyValidation(r.Context(), bp)
 		}
 	}

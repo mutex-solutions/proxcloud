@@ -2,7 +2,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useParams } from "react-router-dom"
 import { ApiError, apiFetch, apiFetchEnvelope, type CloudScope } from "./api"
 import type {
-  BillingSummary, CloudResource, CostInfo, GpuCapacityUsage, Location, Project, ProjectQuotaUsage,
+  Bill, BillingSummary, CloudResource, CostInfo, GpuCapacityUsage, Location, Project, ProjectCostResponse, ProjectQuotaUsage,
   ProjectService,
 } from "./types"
 import { isObjectProvider } from "./types"
@@ -111,7 +111,7 @@ export function useCloudResource(pid: string, resourceId?: string, pollWhile?: (
 export function useCostInfo(pid: string) {
   return useQuery({
     queryKey: ["cost-info", pid],
-    queryFn: () => apiFetch<CostInfo>(`/project/${pid}/cost-info`),
+    queryFn: () => apiFetch<ProjectCostResponse>(`/project/${pid}/cost-info`),
     enabled: !!pid,
   })
 }
@@ -217,6 +217,7 @@ export type CloudFeature =
   | "volumeSnapshots"
   | "serverDiskSnapshots"
   | "serverBackups"
+  | "serverBackupCreate"
   | "imageImport"
   | "spreadGroups"
   | "publicIp"
@@ -225,7 +226,8 @@ export function useUIMenu(pid: string) {
   return useQuery({
     queryKey: ["ui-menu", pid],
     queryFn: () =>
-      apiFetch<{ id: string; menu?: UIMenu; features?: Record<string, CloudFeature[]> }>(`/init/${pid}`),
+      // version: absent when the operator hides it (System -> Platform in the admin console).
+      apiFetch<{ id: string; menu?: UIMenu; features?: Record<string, CloudFeature[]>; version?: string }>(`/init/${pid}`),
     enabled: !!pid,
     staleTime: 60_000,
   })
@@ -286,6 +288,10 @@ export function useCursorList<T = unknown>(
   })
   const rows = q.data?.pages.flatMap((p) => p.data ?? []) ?? []
   return { ...q, rows }
+}
+
+export function useBillingBills(bp?: string, enabled = !!bp) {
+  return useCursorList<Bill>(["bills", bp], `/bill/${bp}`, { enabled })
 }
 
 // Why POST /project/{id}/init left a project down (internal/platform/project/status.go Reason*).

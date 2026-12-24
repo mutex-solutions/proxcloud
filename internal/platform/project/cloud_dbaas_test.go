@@ -1,6 +1,7 @@
 package project
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -9,12 +10,16 @@ import (
 	"encoding/pem"
 	"math/big"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
 func TestDbaasSpecFromData(t *testing.T) {
@@ -138,6 +143,7 @@ func TestDbaasSetParametersData(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h, a, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 1, false)
+			markDatabaseApplied(a.app)
 			w := callReadInvariantAction(t, h, p, es, cr, "SET_PARAMETERS", c.data)
 			if c.stored == nil {
 				if w.Code != http.StatusBadRequest || a.applies != 0 {
@@ -307,5 +313,111 @@ func TestDbaasIndexPoliciesFromData(t *testing.T) {
 	}
 	if _, err := dbaasIndexPoliciesFromData(map[string]any{"policies": "all"}); err == nil {
 		t.Fatal("non-array must be rejected")
+	}
+}
+
+// A new database of a version out of support is refused with a reason a client can act on, before any write; the
+// service lists the version apart, so that its existing databases can still be restored.
+func TestDbaasRetiredVersion(t *testing.T) {
+	h, a, p, es, _ := readInvariantFixture(dbaas.EnginePostgreSQL, 1, false)
+	w := httptest.NewRecorder()
+	h.dbaasCreate(w, httptest.NewRequest(http.MethodPost, "/fixture", nil), nil, p, es, providers.CreateRequest{Type: cloud.TypeDatabaseCluster, Data: map[string]any{
+		"name": "fixture", "engine": "postgresql", "version": "14", "replicas": float64(1), "cpu": float64(2), "memoryGiB": float64(4), "storageGiB": float64(20)}})
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"reason":"version_retired"`) || a.applies != 0 || a.secretWrites != 0 {
+		t.Fatalf("a new PostgreSQL 14 database: %d %s", w.Code, w.Body.String())
+	}
+
+	es.Config["database"] = map[string]any{"engines": map[string]any{"postgresql": map[string]any{"versions": []any{"14", "17"}, "default": "14"}}}
+	got := externalServiceDto(es)["databaseEngines"].(map[string]any)["postgresql"]
+	want := map[string]any{"versions": []string{"17"}, "retiredVersions": []string{"14"}, "replicas": []any{1}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("databaseEngines.postgresql = %v, want %v", got, want)
+	}
+}
+
+// SCALE_REPLICAS writes the location's placement for the instances it adds, takes the provider's chart where that has the
+// switchover (dbaas.SetInstances) and decides on the chart the database then has, and refuses before anything is written. The replica counts of the engine stay a limit of their own.
+func TestDbaasScalePlacement(t *testing.T) {
+	for _, tc := range []struct {
+		chart, provider string
+		offer           []int
+		code            int
+	}{
+		{"0.6.1", "0.6.1", []int{1, 3}, http.StatusConflict}, {"0.5.3", "0.6.2", []int{1, 3}, http.StatusOK},
+		{"0.6.2", "0.6.1", []int{1, 3}, http.StatusOK}, {"0.6.2", "0.6.1", []int{1}, http.StatusBadRequest},
+	} {
+		h, a, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 1, false)
+		old, _ := h.dbaasFor(es)
+		cfg := old.Config()
+		cfg.ChartVersion, cfg.ZoneKey, cfg.AntiAffinity, cfg.Machines = tc.provider, "kubernetes.io/hostname", dbaas.AntiAffinityPreferred, 1
+		cfg.Engines[dbaas.EnginePostgreSQL] = dbaas.EngineOffer{Versions: []string{"fixture"}, Replicas: tc.offer}
+		svc := dbaas.NewWithAPI(a, cfg, "service")
+		h.dbaasFor = func(*externalservice.ExternalService) (*dbaas.Service, error) { return svc, nil }
+		a.app["spec"].(map[string]any)["source"].(map[string]any)["targetRevision"] = tc.chart
+		w := callReadInvariantAction(t, h, p, es, cr, "SCALE_REPLICAS", map[string]any{"replicas": float64(3)})
+		if w.Code != tc.code || (a.applies == 1) != (tc.code == http.StatusOK) {
+			t.Fatalf("chart %s: %d %s, %d applies", tc.chart, w.Code, w.Body, a.applies)
+		}
+		want := map[string]any{"zoneKey": "kubernetes.io/hostname", "antiAffinity": "preferred"}
+		if got := readInvariantValues(a.app)["scheduling"]; tc.code == http.StatusOK && !reflect.DeepEqual(got, want) {
+			t.Errorf("scheduling = %v, want %v", got, want)
+		} else if tc.code == http.StatusConflict && (got != nil || !strings.Contains(w.Body.String(), "ask your platform operator to move the database")) {
+			t.Errorf("refused with %s, scheduling %v", w.Body, got)
+		}
+	}
+}
+
+// The route passes each action's own name to the holds (dbaas/holds.go).
+func TestDbaasActionsAreHeld(t *testing.T) {
+	for action, data := range map[string]map[string]any{
+		"RESTART": {}, "RESIZE": {"cpu": float64(4), "memoryGiB": float64(8)}, "UPGRADE": {"version": "12.0", "backupFirst": true},
+		"SET_PARAMETERS": {"parameters": map[string]any{}},
+	} {
+		h, a, p, es, cr := readInvariantFixture(dbaas.EngineMariaDB, 3, false)
+		svc, _ := h.dbaasFor(es)
+		svc.Config().Engines[dbaas.EngineMariaDB] = dbaas.EngineOffer{Versions: []string{"11.8", "12.0"}, Replicas: []int{1, 3}}
+		readInvariantValues(a.app)["engineVersion"] = "11.8"
+		markDatabaseApplied(a.app)
+		if w := callReadInvariantAction(t, h, p, es, cr, action, data); w.Code != http.StatusConflict || a.applies != 0 || !strings.Contains(w.Body.String(), "can lose writes") {
+			t.Errorf("%s on a replicated MariaDB: %d %s", action, w.Code, w.Body)
+		}
+		a.app["spec"].(map[string]any)["source"].(map[string]any)["targetRevision"] = "0.6.2"
+		if w := callReadInvariantAction(t, h, p, es, cr, action, data); w.Code != http.StatusConflict || a.applies != 0 {
+			t.Errorf("%s while the new chart is not applied: %d %s", action, w.Code, w.Body)
+		}
+		markDatabaseApplied(a.app)
+		if w := callReadInvariantAction(t, h, p, es, cr, action, data); w.Code != http.StatusOK || a.applies != 1 {
+			t.Errorf("%s on chart 0.6.2: %d %s", action, w.Code, w.Body)
+		}
+	}
+}
+
+// noClusters is a database cluster on which the operator has nothing.
+type noClusters struct{ dbaas.K8sAPI }
+
+func (noClusters) ListCRs(context.Context, string, string, string, string, string) ([]map[string]any, error) {
+	return nil, nil
+}
+
+// REBUILD_INSTANCE names the instance, is there for the CloudNativePG engines alone, and passes the refusals of
+// dbaas.RebuildInstance on.
+func TestDbaasRebuildInstance(t *testing.T) {
+	for _, tc := range []struct {
+		engine string
+		data   map[string]any
+		code   int
+		text   string
+	}{
+		{dbaas.EnginePostgreSQL, map[string]any{}, http.StatusBadRequest, "instance is required"},
+		{dbaas.EngineMariaDB, map[string]any{"instance": "x-1"}, http.StatusBadRequest, "does not support REBUILD_INSTANCE"},
+		{dbaas.EnginePostgreSQL, map[string]any{"instance": "x-1"}, http.StatusConflict, "has no instance x-1"},
+	} {
+		h, a, p, es, cr := readInvariantFixture(tc.engine, 3, false)
+		old, _ := h.dbaasFor(es)
+		svc := dbaas.NewWithAPI(noClusters{a}, old.Config(), "service")
+		h.dbaasFor = func(*externalservice.ExternalService) (*dbaas.Service, error) { return svc, nil }
+		if w := callReadInvariantAction(t, h, p, es, cr, "REBUILD_INSTANCE", tc.data); w.Code != tc.code || !strings.Contains(w.Body.String(), tc.text) || a.applies != 0 {
+			t.Errorf("%s %v: %d %s", tc.engine, tc.data, w.Code, w.Body)
+		}
 	}
 }

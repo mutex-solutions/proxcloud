@@ -23,6 +23,11 @@ func (r TaxRate) SortedRateLevels() []TaxLevel {
 // The percentage fraction is at 2 sig figs, HALF_UP; the final gross is
 // scaleHalfUp (2 dp, HALF_UP). Net amount math is otherwise exact.
 func CalculateGrossAmount(amount decimal.Decimal, rates []TaxRate) decimal.Decimal {
+	return scaleHalfUp(amount.Add(exactTax(amount, rates)))
+}
+
+// exactTax is the tax of a net amount before any rounding.
+func exactTax(amount decimal.Decimal, rates []TaxRate) decimal.Decimal {
 	totalTax := dZero
 	for _, rate := range rates {
 		taxable := amount
@@ -32,7 +37,20 @@ func CalculateGrossAmount(amount decimal.Decimal, rates []TaxRate) decimal.Decim
 		}
 		totalTax = totalTax.Add(taxable.Sub(amount))
 	}
-	return scaleHalfUp(amount.Add(totalTax))
+	return totalTax
+}
+
+// ChargeableTax returns the tax of a net amount, rounded to what a charge in the currency can carry. Unlike gross − net
+// it is never below zero for an amount above zero, however small that is.
+func ChargeableTax(amount decimal.Decimal, rates []TaxRate, currency string) decimal.Decimal {
+	return ChargeableAmount(exactTax(amount, rates), currency)
+}
+
+// NetOfGross returns the net, in 2 decimals, that a received gross pays at these rates. It is rounded down: the net with
+// its tax is never more than the gross.
+func NetOfGross(gross decimal.Decimal, rates []TaxRate) decimal.Decimal {
+	one := decimal.NewFromInt(1)
+	return gross.Div(one.Add(exactTax(one, rates))).RoundDown(2)
 }
 
 // CalculateTaxAmount returns gross − net.
@@ -52,22 +70,22 @@ func CalculateTotalPercentage(rates []TaxRate) int {
 	return total
 }
 
-// SelectTaxRates implements the automatic (non-manual) tax-rate selection,
-// operating on an in-memory rate list (the datastore repo + the automaticTaxDisabled
-// manual-rule path are deferred). Prefer rates matching the profile's country (and
-// not SCOPED), filtered by active time window + audience; if none match, fall back
-// to country-less (global) rates. `now` is injected for deterministic tests.
+// SelectTaxRates implements the automatic tax-rate selection on an in-memory rate list. Only
+// billing.TaxTable calls it: it knows the customer's own tax settings and what an issued bill keeps.
+// Prefer rates matching the profile's country (and not SCOPED), filtered by active time window +
+// audience; if none match, fall back to country-less (global) rates. `now` is injected for
+// deterministic tests.
 func SelectTaxRates(rates []TaxRate, country string, isCompany bool, now time.Time) []TaxRate {
 	countryBased := filterTaxRates(rates, func(r TaxRate) bool {
 		return r.Country == country && r.AccessMode != AccessScoped &&
-			taxRateInTimeRange(r, now) && taxRateAppliesTo(r, isCompany)
+			r.InForce(now) && taxRateAppliesTo(r, isCompany)
 	})
 	if len(countryBased) > 0 {
 		return countryBased
 	}
 	return filterTaxRates(rates, func(r TaxRate) bool {
 		return r.Country == "" && r.AccessMode != AccessScoped &&
-			taxRateInTimeRange(r, now) && taxRateAppliesTo(r, isCompany)
+			r.InForce(now) && taxRateAppliesTo(r, isCompany)
 	})
 }
 
@@ -95,8 +113,8 @@ func taxRateAppliesTo(r TaxRate, isCompany bool) bool {
 	}
 }
 
-// taxRateInTimeRange reports whether now is within the rate's active window.
-func taxRateInTimeRange(r TaxRate, now time.Time) bool {
+// InForce reports whether now is within the rate's active window.
+func (r TaxRate) InForce(now time.Time) bool {
 	switch {
 	case r.StartDateEnabled && r.EndDateEnabled:
 		return r.StartDate != nil && r.EndDate != nil && now.After(*r.StartDate) && now.Before(*r.EndDate)

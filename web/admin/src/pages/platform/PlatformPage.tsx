@@ -23,7 +23,8 @@ import { hasPermission } from "@/lib/permissions"
 import { cn } from "@/lib/utils"
 import { CopyBlock, ErrorNote, LINK, errMsg, setupStatusQuery } from "@/pages/setup/common"
 import { CheckStep, IdentitiesStep, ReviewStep, SettingsStep } from "./InstallSteps"
-import { ATTACH_LABEL, GATE_LABEL, PLATFORM_KEY, STAGE_TITLE, STORE_ACTION, codeAction, errCode, hasStoreResources, isConflict, isFunctionGate, isFunctionWarning, rolling, runActive, stageNumbers, storeBlocked, type Installation, type Run, type SandboxGate, type Stage } from "./model"
+import { ATTACH_LABEL, DELETE_DATA, GATE_LABEL, GROUPS, PLATFORM_KEY, STAGE_TITLE, STORE_PRESERVED, codeAction, errCode, hasStoreResources, isConflict, isFunctionGate, isFunctionWarning, rolling, runActive, sizeVaries, stageNumbers, storeReason, type BOM, type Installation, type Plan, type Run, type SandboxGate, type Stage } from "./model"
+import { BlockVolumeProviders, useBlockVolumes } from "@/pages/system/BlockVolumes"
 import { KubernetesVersion } from "./Tenants"
 
 const POLL_MS = 3000
@@ -93,9 +94,14 @@ function Disabled() {
         also turns on template updates, which managed services need to import their two images:
       </p>
       <CopyBlock text={INSTALL_SWITCH} label="install command" />
+      <p className="text-sm">
+        It asks for the <strong>gateway address</strong>: an address of that host which the platform's nodes reach. Tenant Kubernetes
+        clusters get their block volumes through it. The answer <code>none</code> leaves them off, and you can turn them on later.
+      </p>
       <p className="text-sm text-muted-foreground">
         On another kind of install, set <code>PROXCLOUD_PLATFORM_ENABLED=true</code> and{" "}
-        <code>PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true</code> for the API and restart it.
+        <code>PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true</code> for the API and restart it. For block volumes with Helm, also
+        set <code>api.csiGateway</code>: <Link to="/docs/platform-admin/cloud/kubernetes-clusters#block-volumes" className={LINK}>which values it needs</Link>.
       </p>
       <Link to="/docs/platform-admin/managed-services" className={LINK}>What managed services add and what they need</Link>
     </Section>
@@ -223,8 +229,8 @@ function StageRow({ stage, n, kind }: { stage: Stage; n: string; kind: Run["kind
 }
 
 // focus: this session started the run, so keyboard focus (lost with the pressed button) moves to the card's title.
-function RunCard({ run, installation, canManage, dirty, focus, onRetry, retrying, retryError, onRemove }: {
-  run: Run; installation: Installation; canManage: boolean; dirty: boolean; focus: boolean
+function RunCard({ run, installation, blocked, canManage, dirty, focus, onRetry, retrying, retryError, onRemove }: {
+  run: Run; installation: Installation; blocked: boolean; canManage: boolean; dirty: boolean; focus: boolean
   onRetry: () => void; retrying: boolean; retryError: unknown; onRemove: () => void
 }) {
   const qc = useQueryClient()
@@ -243,7 +249,8 @@ function RunCard({ run, installation, canManage, dirty, focus, onRetry, retrying
   const active = runActive(run)
   const remove = run.kind === "remove"
   const ended = run.state === "failed" || run.state === "cancelled"
-  const blocked = storeBlocked(installation)
+  // The first run of an upgrade ended in stage 1, which changes nothing: the API forgot the target.
+  const notStarted = ended && !remove && !!run.fromBom && !installation.status.targetBom
   const seedCD = run.code === "job_dead" && installation.status.seed?.cdVolume
   // The run's own failure repeats its failed stage's; show it only when no stage carries it (job_dead, a cancel).
   const stageFailed = run.stages?.some((s) => s.state === "failed" && s.code === run.code)
@@ -261,9 +268,10 @@ function RunCard({ run, installation, canManage, dirty, focus, onRetry, retrying
           This run upgrades the platform from release <span className="font-mono">{run.fromBom.release}</span> to release <span className="font-mono">{run.bom.release}</span>.
           {run.part === "seed"
             ? " It is the first of two actions: it imports the node image and moves the seed, and replaces no machine. The record names release " + run.fromBom.release + " until the second action, Platform cluster in step 4, has succeeded."
-            : ` The record names release ${run.fromBom.release} until the last stage is done${ended ? `; ${roll ? "Resume" : "Retry"} continues to release ${run.bom.release}` : ""}.`}
+            : ` The record names release ${run.fromBom.release} until the last stage is done${notStarted ? "" : ended ? `; ${roll ? "Resume" : "Retry"} continues to release ${run.bom.release}` : ""}.`}
         </p>
       ) : null}
+      {notStarted ? <p className="text-sm">The upgrade did not start and nothing was changed: start it again in step 4.</p> : null}
       {active ? <p className="text-sm text-muted-foreground">This page reads the run every few seconds. You can leave it: the run goes on.</p> : null}
       <ol aria-label="Stages">
         {(run.stages ?? []).map((s, i, all) => <StageRow key={s.id} stage={s} n={stageNumbers(all)[i]} kind={run.kind} />)}
@@ -279,7 +287,7 @@ function RunCard({ run, installation, canManage, dirty, focus, onRetry, retrying
         />
       ) : null}
       {seedCD ? <p className="text-sm">The seed's start-up disc is still on <span className="font-mono">{seedCD}</span>. Retry or Remove deletes it.</p> : null}
-      {ended && !blocked ? (
+      {ended && !notStarted && (remove || !blocked) ? (
         <p className="text-sm text-muted-foreground">
           {remove
             ? "A removal that stops keeps what it already deleted. Remove again goes on from there."
@@ -293,12 +301,12 @@ function RunCard({ run, installation, canManage, dirty, focus, onRetry, retrying
             <Button variant="outline" disabled={!canManage || cancel.isPending || run.state === "cancelling"} onClick={() => cancel.mutate()}>
               {run.state === "cancelling" ? (roll ? "Pausing…" : "Cancelling…") : roll ? "Pause" : "Cancel the run"}
             </Button>
-            <span className="text-sm text-muted-foreground">{roll ? "Pause stops the run between two looks: the machine being replaced is finished by Cluster API, and no further unit starts until Resume. Nothing goes back to the old version. " : ""}A cancel usually takes effect within about 15 seconds, and up to 5 minutes while a stage pauses after repeated errors; a task Proxmox has started finishes first.</span>
+            <span className="text-sm text-muted-foreground">{roll ? "Pause stops the run between two looks: the machine being replaced is finished by Cluster API, and no further unit starts until Resume. Nothing goes back to the old version. " : ""}A cancel usually takes effect within about 15 seconds, and up to 5 minutes while a stage pauses after repeated errors; a task Proxmox has started finishes first. While the etcd of the tenant clusters gets its third member, or the API servers of a tenant cluster are being replaced, it waits a minute or two for that, and up to 20 minutes when new API servers do not start.</span>
           </>
         ) : null}
-        {ended && !remove ? <Button disabled={!canManage || blocked || retrying || dirty} aria-describedby={blocked ? "stored-s3-blocked" : undefined} onClick={onRetry}>{retrying ? "Starting…" : roll ? "Resume" : "Retry"}</Button> : null}
-        {ended && !blocked && !remove && dirty ? <span className="text-sm text-muted-foreground">Save the settings first: Retry runs with what is saved.</span> : null}
-        {ended && remove ? <Button variant="destructive" disabled={!canManage || blocked} aria-describedby={blocked ? "stored-s3-blocked" : undefined} onClick={onRemove}>Remove again</Button> : null}
+        {ended && !remove && !notStarted ? <Button disabled={!canManage || blocked || retrying || dirty} aria-describedby={blocked ? "stored-s3-blocked" : undefined} onClick={onRetry}>{retrying ? "Starting…" : roll ? "Resume" : "Retry"}</Button> : null}
+        {ended && !blocked && !remove && !notStarted && dirty ? <span className="text-sm text-muted-foreground">Save the settings first: Retry runs with what is saved.</span> : null}
+        {ended && remove ? <Button variant="destructive" disabled={!canManage} onClick={onRemove}>Remove again</Button> : null}
       </div>
     </Section>
   )
@@ -390,7 +398,7 @@ function SandboxProviderItem({ id, label, row, installation, canManage }: { id: 
       {gates.data ? (
         <span role="status">
           {failed.length
-            ? `${failed.length} of ${liveGates.length} gates do not hold. A new sandbox machine passes the VM firewall gate about 20 minutes after it joined, once a provider sync has fenced it.`
+            ? `${failed.length} of ${liveGates.length} gates do not hold. With healthy scheduled syncs, the VM firewall gate normally takes about 20–35 minutes from creation of the Kubernetes Node object. There is no hard deadline.`
             : <>Every gate holds. Set the provider live on <Link to={to} className="underline underline-offset-4">its page</Link>: choose a status other than Disabled and save.</>}
         </span>
       ) : null}
@@ -411,8 +419,8 @@ function SandboxProviderItem({ id, label, row, installation, canManage }: { id: 
 
 // One registered provider with what a tenant still cannot use of it. row is the provider as /admin/service lists it;
 // without one (the list is being read, or the row is gone) only the link is shown.
-function ProviderItem({ id, label, kind, row, installation, canManage }: {
-  id: string; label: string; kind: "kubernetes" | "database"; row?: ProviderRow; installation: Installation; canManage: boolean
+function ProviderItem({ id, label, kind, row, installation, blocked, canManage }: {
+  id: string; label: string; kind: "kubernetes" | "database"; row?: ProviderRow; installation: Installation; blocked: boolean; canManage: boolean
 }) {
   const to = `/system/cloud-providers/${id}`
   const versions = Object.keys(row?.config?.cluster?.versions ?? {})
@@ -433,7 +441,7 @@ function ProviderItem({ id, label, kind, row, installation, canManage }: {
           <span>
             <State state="warn" className="mr-2" />
             New projects do not get this provider{applied === "all" || applied === "new" ? "" : ", and the install attached it to no project"}.{" "}
-            {storeBlocked(installation) ? "To change an individual project, " : "Choose who gets it in step 1 below and press “Apply this release”, or "}
+            {blocked ? "To change an individual project, " : "Choose who gets it in step 1 below and press “Apply this release”, or "}
             <Link to={to} className="underline underline-offset-4">attach it on the provider's Projects tab</Link>.
           </span>
         ) : (
@@ -450,8 +458,8 @@ function ProviderItem({ id, label, kind, row, installation, canManage }: {
 
 // live is the seed's answer of this page load; without one (it is being read, or the read failed) the card falls back
 // to what the last run recorded.
-function Ready({ installation, live, loading, error, canManage, providers }: {
-  installation: Installation; live?: Installation["live"]; loading: boolean; error: unknown; canManage: boolean; providers: ProviderRow[]
+function Ready({ installation, blocked, live, loading, error, canManage, providers }: {
+  installation: Installation; blocked: boolean; live?: Installation["live"]; loading: boolean; error: unknown; canManage: boolean; providers: ProviderRow[]
 }) {
   const recorded = installation.status.components ?? []
   const p = installation.status.providers
@@ -469,6 +477,7 @@ function Ready({ installation, live, loading, error, canManage, providers }: {
   const days = expires ? Math.floor((new Date(expires).getTime() - Date.now()) / 86_400_000) : undefined
   const vmid = installation.status.seed?.vmid
   const choice = installation.spec.tenants?.attach ?? "none"
+  const blockVolumes = useBlockVolumes(p?.kubernetes).data
   return (
     <Section
       title={`Managed services “${installation.name}”`}
@@ -530,11 +539,11 @@ function Ready({ installation, live, loading, error, canManage, providers }: {
         <h3 className="font-semibold">Providers</h3>
         <p className="text-muted-foreground">
           What the install registered for tenants, and what a tenant can use of it now. The settings say who gets them: {ATTACH_LABEL[choice].toLowerCase()}
-          {choice !== (installation.status.tenantsAttach ?? "none") ? (storeBlocked(installation) ? ". This change is saved but cannot be applied by this release." : ". That is not applied yet: press “Apply this release” below.") : "."}
+          {choice !== (installation.status.tenantsAttach ?? "none") ? (blocked ? ". This change is saved but cannot be applied by this release." : ". That is not applied yet: press “Apply this release” below.") : "."}
         </p>
         <ul aria-label="Providers" className="grid list-disc grid-cols-1 gap-3 pl-5">
-          {p?.kubernetes ? <ProviderItem id={p.kubernetes} label={`${installation.name} Kubernetes`} kind="kubernetes" row={providers.find((s) => s.id === p.kubernetes)} installation={installation} canManage={canManage} /> : null}
-          {p?.database ? <ProviderItem id={p.database} label={`${installation.name} Databases`} kind="database" row={providers.find((s) => s.id === p.database)} installation={installation} canManage={canManage} /> : null}
+          {p?.kubernetes ? <ProviderItem id={p.kubernetes} label={`${installation.name} Kubernetes`} kind="kubernetes" row={providers.find((s) => s.id === p.kubernetes)} installation={installation} blocked={blocked} canManage={canManage} /> : null}
+          {p?.database ? <ProviderItem id={p.database} label={`${installation.name} Databases`} kind="database" row={providers.find((s) => s.id === p.database)} installation={installation} blocked={blocked} canManage={canManage} /> : null}
           {p?.sandbox && installation.status.sandbox ? <SandboxProviderItem id={p.sandbox} label={`${installation.name} Sandboxes`} row={providers.find((s) => s.id === p.sandbox)} installation={installation} canManage={canManage} /> : null}
           {!p?.kubernetes && !p?.database ? <li>No provider is recorded for this installation.</li> : null}
         </ul>
@@ -596,7 +605,7 @@ function Ready({ installation, live, loading, error, canManage, providers }: {
         <p className="text-sm">
           <State state={days !== undefined && days < 30 ? "warn" : "ok"} className="mr-2" />
           The seed's access to the platform cluster is valid until {fmtDateTime(expires)}.
-          {storeBlocked(installation) ? " Renewal requires a release that can manage the recorded storage." : days !== undefined && days < 30 ? " Press “Apply this release” below to renew it." : " Every apply renews it when under 90 days are left."}
+          {blocked ? " No apply renews it while the recorded storage blocks one." : days !== undefined && days < 30 ? " Press “Apply this release” below to renew it." : " Every apply renews it when under 90 days are left."}
         </p>
       ) : null}
 
@@ -612,11 +621,19 @@ function Ready({ installation, live, loading, error, canManage, providers }: {
           <li>Add price rules for clusters and databases: usage that matches no rule is billed as zero.</li>
         </ol>
       </div>
+      {blockVolumes && !blockVolumes.available ? (
+        <Alert>
+          <AlertTitle>Tenant Kubernetes clusters get no block volumes</AlertTitle>
+          <AlertDescription>
+            <p>{blockVolumes.message}</p>
+            <BlockVolumeProviders state={blockVolumes} />
+          </AlertDescription>
+        </Alert>
+      ) : null}
       <Alert>
         <AlertTitle>What this release does not do</AlertTitle>
         <AlertDescription>
           <ul className="list-disc pl-5">
-            <li>Tenant Kubernetes clusters get no block volumes on a one-host install.</li>
             <li>Tenant databases are not backed up.</li>
             <li>One shared cluster only: separate clusters for Kubernetes and databases come later.</li>
           </ul>
@@ -628,12 +645,16 @@ function Ready({ installation, live, loading, error, canManage, providers }: {
 
 // ── Seed access and removal ───────────────────────────────────────────────────
 
-function RemoveDialog({ installation, open, onClose, onRemove, pending, error }: {
-  installation: Installation; open: boolean; onClose: () => void; onRemove: (force: boolean) => void; pending: boolean; error: unknown
+function RemoveDialog({ installation, stores: known, open, onClose, onRemove, pending, error }: {
+  installation: Installation; stores: boolean; open: boolean; onClose: () => void; onRemove: (force: boolean, deleteData: boolean) => void; pending: boolean; error: unknown
 }) {
   const [typed, setTyped] = useState("")
   const [force, setForce] = useState(false)
   const want = `remove ${installation.name}`
+  // Recorded stores go with the platform, so the server wants its own approval. It also decides when this page's copy
+  // knows of no store yet: its refusal opens the same field.
+  const stores = known || errCode(error) === STORE_PRESERVED
+  const [approval, setApproval] = useState("")
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
       <DialogContent>
@@ -649,6 +670,16 @@ function RemoveDialog({ installation, open, onClose, onRemove, pending, error }:
             <Label htmlFor="remove-confirm">Type <span className="font-mono">{want}</span> to confirm</Label>
             <Input id="remove-confirm" className="font-mono" autoComplete="off" value={typed} onChange={(e) => setTyped(e.target.value)} />
           </div>
+          {stores ? (
+            <div className="grid grid-cols-1 gap-1.5">
+              <p id="remove-data-hint" className="text-sm">
+                <strong>Both managed S3 stores are deleted with all their data</strong>: the tenants&apos; buckets and objects, and the database
+                backups in the internal store. ProxCloud keeps no copy. Copy what you need to another place first.
+              </p>
+              <Label htmlFor="remove-data">Type <span className="font-mono">{DELETE_DATA}</span> to approve it</Label>
+              <Input id="remove-data" className="font-mono" autoComplete="off" aria-describedby="remove-data-hint" value={approval} onChange={(e) => setApproval(e.target.value)} />
+            </div>
+          ) : null}
           <div className="flex items-start gap-2">
             <Checkbox id="remove-force" checked={force} onCheckedChange={(v) => setForce(v === true)} className="mt-0.5" />
             <Label htmlFor="remove-force" className="leading-snug font-normal">
@@ -660,7 +691,7 @@ function RemoveDialog({ installation, open, onClose, onRemove, pending, error }:
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Keep it</Button>
-          <Button variant="destructive" disabled={typed !== want || pending} onClick={() => onRemove(force)}>{pending ? "Starting…" : "Remove"}</Button>
+          <Button variant="destructive" disabled={typed !== want || (stores && approval !== DELETE_DATA) || pending} onClick={() => onRemove(force, stores)}>{pending ? "Starting…" : "Remove"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -668,8 +699,8 @@ function RemoveDialog({ installation, open, onClose, onRemove, pending, error }:
 }
 
 // active: a run is going on. locked: the API still holds the installation for a run (going on, or ended unsettled).
-function SeedAccess({ installation, canManage, active, locked, onRemove }: {
-  installation: Installation; canManage: boolean; active: boolean; locked: boolean; onRemove: () => void
+function SeedAccess({ installation, stores, canManage, active, locked, onRemove }: {
+  installation: Installation; stores: boolean; canManage: boolean; active: boolean; locked: boolean; onRemove: () => void
 }) {
   const qc = useQueryClient()
   const download = useKubeconfig(installation, "seed")
@@ -703,8 +734,8 @@ function SeedAccess({ installation, canManage, active, locked, onRemove }: {
       ) : <p className="text-sm text-muted-foreground">The seed is not ready yet, so there is nothing to download or replace.</p>}
       {phase !== "draft" && phase !== "removed" ? (
         <div className="grid grid-cols-1 gap-1.5 text-sm">
-          <div><Button variant="destructive" disabled={!canManage || active || storeBlocked(installation)} onClick={onRemove}>Remove managed services</Button></div>
-          <p className="text-muted-foreground">{storeBlocked(installation) ? "Removal is blocked to preserve managed S3 storage." : "Asks you to type the installation's name. Not possible during a run: cancel it first."}</p>
+          <div><Button variant="destructive" disabled={!canManage || active} onClick={onRemove}>Remove managed services</Button></div>
+          <p className="text-muted-foreground">Asks you to type the installation's name{stores ? `, and “${DELETE_DATA}” for the managed S3 stores` : ""}. Not possible during a run: cancel it first.</p>
         </div>
       ) : null}
     </Section>
@@ -715,10 +746,10 @@ function SeedAccess({ installation, canManage, active, locked, onRemove }: {
 
 // Read the installation directly, not the future editor's defaults. An enabled
 // setting is not evidence that a store is running or that a backup exists.
-function StoredS3({ installation }: { installation: Installation }) {
+function StoredS3({ installation, reason }: { installation: Installation; reason: string }) {
   const saved = installation.spec.objectStore
   const recorded = hasStoreResources(installation.status)
-  if (!saved && !recorded) return null
+  if (!saved && !recorded && !reason) return null
   return (
     <section aria-labelledby="stored-s3" className="grid min-w-0 gap-2 border p-4 text-sm">
       <h2 id="stored-s3" className="font-semibold">Managed S3 records</h2>
@@ -734,7 +765,7 @@ function StoredS3({ installation }: { installation: Installation }) {
         </>
       ) : null}
       {recorded ? <p>Recorded storage resources may still hold data.</p> : null}
-      {storeBlocked(installation) ? <p id="stored-s3-blocked">This release blocks Install, Apply and Remove. {STORE_ACTION}</p> : null}
+      {reason ? <p id="stored-s3-blocked">Install, Apply and Retry are blocked. {reason}</p> : null}
     </section>
   )
 }
@@ -754,7 +785,6 @@ export default function PlatformPage() {
     retry: false,
   })
   const stored = list.data?.[0]
-  const storageBlocked = !!stored && storeBlocked(stored)
   const services = useAdminList<{ id: string; name: string; config?: Record<string, any> }>("/admin/service")
   const proxmox = (services.data?.data ?? []).filter((s) => s.config?.provider === "proxmox").sort((a, b) => a.name.localeCompare(b.name))
   const provider = stored ? proxmox.find((s) => s.id === stored.serviceId) : proxmox[0]
@@ -774,6 +804,26 @@ export default function PlatformPage() {
   const held = phase === "applying" || phase === "removing"
   const active = run.data ? runActive(run.data) : held
   const locked = active || held
+  // Keyed on the last run too: a run changes what is installed, and the API leaves `rev` alone then. Not read during a run.
+  const plan = useQuery({
+    queryKey: [...PLATFORM_KEY, "plan", stored?.id, stored?.rev, stored?.lastRunId],
+    queryFn: () => apiFetch<Plan>(`${base(stored!.id)}/plan`),
+    enabled: !!stored && !active,
+    retry: false,
+  })
+  const installedBom = stored?.status.bom?.sha256 ?? ""
+  const bom = useQuery({
+    queryKey: ["platform-bom", installedBom], // as the settings step reads it
+    queryFn: () => apiFetch<BOM>(`/admin/platform/bom?sha256=${installedBom}`),
+    enabled: !!installedBom && !!stored?.spec.objectStore?.enabled,
+    retry: false,
+    staleTime: 300_000,
+  })
+  const storageReason = storeReason(stored, plan.data, bom.data)
+  const blocked = !!storageReason
+  // Whether a Remove needs the approval for the stores' data. A run that failed over them found a disk that no record
+  // names, so its code counts like a record: without the approval every further Remove would fail the same way.
+  const stores = !!stored && (hasStoreResources(stored.status) || run.data?.code === STORE_PRESERVED)
   // The installation and the providers are read again once when its run ends, for the phase and the status the run left.
   const runEnded = !!run.data && !runActive(run.data)
   const runId = run.data?.id
@@ -789,12 +839,14 @@ export default function PlatformPage() {
     queryFn: () => apiFetch<Installation>(`${base(stored!.id)}?live=1`),
     enabled: phase === "ready",
     retry: false,
+    // An autoscaled group changes its size on its own, and the settings start from it when autoscaling is switched off.
+    refetchInterval: stored && [...GROUPS, "sandbox", "sandbox-system"].some((g) => sizeVaries(g, stored)) ? 60_000 : false,
   })
   // A query that is off still holds its last answer: the live state counts only while the installation is ready.
   const liveState = phase === "ready" ? live.data?.live : undefined
 
   const start = useMutation({
-    mutationFn: (body: { kind: "apply" | "remove"; confirm?: string; targetBom?: string; seedBackupTaken?: boolean; part?: "seed" }) => apiFetch<{ runId: string }>(`${base(stored!.id)}/runs`, { method: "POST", body }),
+    mutationFn: (body: { kind: "apply" | "remove"; confirm?: string; deleteData?: string; targetBom?: string; seedBackupTaken?: boolean; part?: "seed" }) => apiFetch<{ runId: string }>(`${base(stored!.id)}/runs`, { method: "POST", body }),
     onSuccess: (r) => {
       setRemoving(false)
       setStarted(r.runId)
@@ -832,8 +884,8 @@ export default function PlatformPage() {
           <Alert><AlertTitle>You can read this page</AlertTitle><AlertDescription>Changing anything needs the permission admin:service:manage.</AlertDescription></Alert>
         ) : null}
         <p className="sr-only" role="status" aria-atomic="true">{announcement(run.data)}</p>
-        {stored ? <StoredS3 installation={stored} /> : null}
-        {ready && stored ? <Ready installation={stored} live={liveState} loading={live.isLoading} error={live.error} canManage={canManage} providers={services.data?.data ?? []} /> : null}
+        {stored ? <StoredS3 installation={stored} reason={storageReason} /> : null}
+        {ready && stored ? <Ready installation={stored} blocked={blocked} live={liveState} loading={live.isLoading} error={live.error} canManage={canManage} providers={services.data?.data ?? []} /> : null}
         {phase === "removed" && stored ? (
           <Section title={`Managed services “${stored.name}” were removed`} state="removed">
             <p className="text-sm">The two platform tokens this installation made were deleted from Proxmox, with the ACL rows the portal token may modify (the remaining rows of those tokens stay as harmless lines in Proxmox's user.cfg until its next write, which the next install's root command makes). A token that was not this installation's, or one the portal token could not check, was left in place and is named under the removal's stages below, with the command that removes it.</p>
@@ -841,35 +893,36 @@ export default function PlatformPage() {
           </Section>
         ) : null}
         {showRun ? (
-          <RunCard run={run.data!} installation={stored!} canManage={canManage} dirty={dirty} focus={run.data!.id === started} onRetry={apply} retrying={start.isPending} retryError={startError} onRemove={() => setRemoving(true)} />
+          <RunCard run={run.data!} installation={stored!} blocked={blocked} canManage={canManage} dirty={dirty} focus={run.data!.id === started} onRetry={apply} retrying={start.isPending} retryError={startError} onRemove={() => setRemoving(true)} />
         ) : null}
         <ErrorNote title="The run could not be read" error={run.error} />
         {!active ? (
           <>
             {!ready ? <Prerequisites serviceId={serviceId} providerName={provider?.name} /> : null}
-            <SettingsStep key={`${stored?.id}:${stored?.rev}`} installation={stored} serviceId={serviceId} canManage={canManage} locked={held}
+            <SettingsStep key={`${stored?.id}:${stored?.rev}`} installation={stored} live={liveState} serviceId={serviceId} canManage={canManage} locked={held}
               conflict={conflict} onConflict={setConflict} onDirty={setDirty} />
             {stored ? (
               <>
                 <IdentitiesStep installation={stored} tokenId={provider?.config?.tokenId} canManage={canManage} />
                 <CheckStep installation={stored} canManage={canManage} dirty={dirty} />
-                <ReviewStep installation={stored} canManage={canManage} dirty={dirty} onInstall={apply} onUpgrade={(targetBom, confirm, seedBackupTaken, part) => start.mutate({ kind: "apply", ...(targetBom ? { targetBom } : {}), ...(confirm ? { confirm } : {}), ...(seedBackupTaken ? { seedBackupTaken } : {}), ...(part ? { part } : {}) })} installing={start.isPending} error={showRun ? null : startError} />
+                <ReviewStep installation={stored} plan={plan} storageReason={storageReason} canManage={canManage} dirty={dirty} onInstall={apply} onUpgrade={(targetBom, confirm, seedBackupTaken, part) => start.mutate({ kind: "apply", ...(targetBom ? { targetBom } : {}), ...(confirm ? { confirm } : {}), ...(seedBackupTaken ? { seedBackupTaken } : {}), ...(part ? { part } : {}) })} installing={start.isPending} error={showRun ? null : startError} />
               </>
             ) : (
               <p className="text-sm text-muted-foreground">Steps 2 to 4 (Proxmox identities, Check, Review and install) open once the settings are saved.</p>
             )}
           </>
         ) : null}
-        {stored ? <SeedAccess installation={stored} canManage={canManage} active={active} locked={locked} onRemove={() => setRemoving(true)} /> : null}
-        {stored && !storageBlocked ? (
+        {stored ? <SeedAccess installation={stored} stores={stores} canManage={canManage} active={active} locked={locked} onRemove={() => setRemoving(true)} /> : null}
+        {stored ? (
           <RemoveDialog
             key={String(removing)}
             installation={stored}
+            stores={stores}
             open={removing}
             onClose={() => setRemoving(false)}
             pending={start.isPending}
             error={start.variables?.kind === "remove" ? start.error : null}
-            onRemove={(force) => start.mutate({ kind: "remove", ...(force ? { confirm: `remove ${stored.name}` } : {}) })}
+            onRemove={(force, deleteData) => start.mutate({ kind: "remove", ...(force ? { confirm: `remove ${stored.name}` } : {}), ...(deleteData ? { deleteData: DELETE_DATA } : {}) })}
           />
         ) : null}
       </div>

@@ -47,6 +47,44 @@ envelope (`pkg/httpx/response.go`):
 - A few endpoints return a bare object/list with no envelope (e.g.
   `account/details`, some affiliate reads) via `Raw`.
 
+### Project cost overview
+
+`GET /api/v1/project/{id}/cost-info` returns the costs of the project and the
+funds of the billing profile that pays for it. The MCP `get_project_cost` tool
+passes through the same response.
+
+**A field that is left out is unknown, not zero.** An amount that was read and is
+zero is `0`; so is every amount of a project with no paying billing profile.
+
+| Fields of `data` | Left out when |
+|---|---|
+| `balance`, `accountCredit`, `promotionalCredits`, `dueAmount` | the caller lacks `billing_profile:read`, the organization lookup for the paying profile fails, or that amount cannot be read (`balance` needs the credits and the bills) |
+| `currentMonthCosts`, `lastMonthCosts`, `forecastedMonthEndCosts`, `proratedMonthEndCosts`, `forecastApproximate`, `forecastApproximateReasons`, `forecastUnratedTypes`, and the breakdowns `projects` and `billingProfileCostInfo` | as above, or the bills cannot be read |
+| `payableAmount` | as above, or the profile or the tax rates cannot be read, or something is payable and there is no exchange rate from `currency` to `payableCurrency` |
+| `payableCurrency` | as above, or the profile cannot be read; it is sent when only the exchange rate or the tax rates are missing |
+| `currency` | the installation has no base currency, or it cannot be read; it needs no permission |
+
+Two amounts say what is owed:
+
+- `payableAmount` is what is left to pay **with tax** on issued (`SENT`) bills,
+  in `payableCurrency`, the currency of the billing profile. It is the sum of the
+  `unpaidGrossAmount` of those bills and what a card is charged for them. A bill
+  paid past its total takes nothing off the others.
+- `dueAmount` is the unpaid **net**, before tax, of issued and open bills. It is
+  the figure that `balance` (credits minus due) uses.
+
+`dueAmount` and every other amount except `payableAmount` are in `currency`, the
+base currency.
+
+### Billing profile summary
+
+`GET /api/v1/project/{id}/billing` (MCP `get_project_billing`), the billing profile reads
+(`GET /api/v1/billing-profile` and `/billing-profile/{billingProfileId}`) and the operator's
+`GET /api/v1/admin/billing-profile/{id}` answer the profile with four figures: `balance`,
+`accountCredit`, `promotionalCredit` and `currentMonthUsage`. Each is left out when it could not
+be read (`balance` needs the credits and the bills). A missing figure is unknown, not zero; an
+amount that was read and is zero is `0`.
+
 ### Creating a resource once: `Idempotency-Key`
 
 `POST /api/v1/project/{id}/cloud` (every resource type) takes an optional request header `Idempotency-Key`: 1 to
@@ -122,7 +160,7 @@ exposed to brute force: prefer a normal user (it gets `sudo`). The console shows
 ### A sandbox create that does not fit answers `409`
 
 `POST /api/v1/project/{id}/cloud` with `"type": "SANDBOX"` checks the free capacity of the sandbox cluster before it
-writes anything: a GPU, CPU or memory request that no eligible sandbox node can take right now is refused at once
+writes anything. A GPU, CPU or memory request that no eligible sandbox node can take right now is refused at once
 with `409` and a message naming the shortfall, for example `not enough free capacity: 8 CPU and 16 GiB requested; the
 most free on one sandbox node is 4 CPU and 8 GiB`, or `not enough free GPUs: …`. The check is advisory (concurrent
 creates may all pass; the scheduler stays the authority) and is skipped when the cluster's Nodes or Pods cannot be
@@ -130,11 +168,20 @@ read, in which case the sandbox waits as `Pending` and the create answers `503` 
 E2B-compatible create (`POST /e2b/sandboxes`) answers the same `409`; the node eligibility rules and details are in
 [managed-sandbox.md](managed-sandbox.md#31-the-native-api).
 
+From v0.17.0 there is one more answer where the operator lets the sandbox machines autoscale. A CPU or memory request
+that would fit one machine more is not refused at once: the platform adds a machine, the create waits up to 120 s, and
+then answers `503 sandbox startup scheduling: no sandbox machine has room yet; one more was asked for and can take up to
+45 minutes to open. Try again later`. Send the create again after 25 to 45 minutes, not at once. At the maximum number
+of machines, and for a GPU, the answer is the `409`.
+
 ### Pagination
 
 Two paging shapes coexist under the `paging` field:
 
-- **Offset list** — `paging: { limit, offset, total }` (`List` / `Page`).
+- **Offset list** — `paging: { limit, offset, total }` (`List` / `Page`). `?limit=` and `?offset=` choose the page
+  and `total` counts every row. Without `limit`, or with `0`, a `List` route answers every row from `offset` on; its
+  `paging.limit` is then 50, or the number of rows when there are more. A value that is not a number, or a negative
+  `offset`, is a `400`.
 - **Cursor list** — `paging: { limit, offset, total, nextMarker?, prevMarker? }`
   (`CursorList`); pass the returned `nextMarker` back to page forward.
 
@@ -158,11 +205,38 @@ Each domain registers its own `Routes()` under `/api/v1` (see `AppRouter` in
 | `streaming` | SSE real-time event stream (`/events/{projectId}`) |
 | `callbacks`, `payments`, `webhooks` | Inbound webhooks (public whitelist) |
 
+The portal's version: `GET /api/v1/admin/me` always answers `version` to an operator.
+`GET /api/v1/init/{projectId}` answers it to the members who read the project's cloud resources, unless the
+operator turned off `branding.showVersion` of the platform configuration (System → Platform); then the key is absent.
+It is `X.Y.Z` or `X.Y.Z-rc.N` in a release image and in an image the installer builds from an unmodified checkout of
+a release tag, `X.Y.Z-dev+<short commit>` in an image built from another commit, and `X.Y.Z-dev` in a build that was
+not told its commit (`go run`, a plain `docker build`). No route that answers without a sign-in names it.
+
 Deleting a project: `DELETE /api/v1/project/{id}/now` (and the operator's
 `DELETE /api/v1/admin/project/{id}/now`) only flags the project; the deletion job
 of the scheduler tears its cloud resources down and removes it. While the scheduler
 is off (`PROXCLOUD_JOBS_SCHEDULER_ENABLED`, and no debug triggers) the call answers
 `409` and changes nothing, instead of leaving the project `DELETE_IN_PROGRESS`.
+A project scheduled for deletion, being deleted or deleted refuses a rename, a change
+of its members, organization, billing profile, quotas or networks, and a new
+invitation (`409` "This project is being deleted"); a scheduled one takes them again
+once its deletion is cancelled. The teardown removes the project's invitations and
+cancels their queued mail. A teardown that ends with resources it could not delete
+leaves the project `DELETED` and on record, logged by the job at each run (`alert`
+`project_deletion_incomplete`): `DELETE /admin-api/v1/projects/{id}` runs it again.
+
+A customer's bills: `GET /api/v1/bill/{billingProfileId}` (list) and `GET /api/v1/bill/{billingProfileId}/{billId}`
+answer `sentAt`, the instant the bill was issued, and `dueAt`, the instant it is due (RFC 3339), on a `SENT` or `PAID`
+bill. A bill keeps its `dueAt` once paid; one that was fully covered when it was issued has none. An `OPEN` bill has
+neither, also when an operator moved it back to `OPEN`. Both can be missing on a bill that an operator set to `SENT` or
+`PAID` by hand: only the send job stores them.
+`createdAt` is when the bill was opened, not its issue date.
+
+For `SENT` and `PAID` bills, `grossAmount` includes tax on the adjusted net rounded to two decimal places before
+tax, as for collection. It covers the full invoice before payments. `netAmount` retains its precision. An `OPEN`
+bill's provisional gross uses the unrounded net.
+An issued bill uses the tax rates it was issued with. One issued before version 0.17 uses the rates that were in effect
+when it was issued, as they were stored when 0.18 first started. An `OPEN` bill uses the customer's current ones.
 
 Price-plan rule usage: `GET /api/v1/admin/price-plan/rule/{id}/usage` (`admin:price_plan:read`; `404` for a rule
 that does not exist) answers `{ruleId, ruleName, openBillsCount, totalAppliedAmount, currency}`. `openBillsCount` is
@@ -199,6 +273,13 @@ followed the zone's configured kind and the subnet alone, so a network in a
 sync corrects such a row. The DHCP range those subnets still carry is left in
 place: it does nothing without a DHCP server in the zone, and removing it would
 take an SDN apply on a running site.
+
+A create, a `DELETE` of a network and the actions `ADD_SUBNET`, `REMOVE_SUBNET` and
+`SET_SNAT` answer one of two `409`s when the site cannot take a network change now:
+`Another network change is being applied — retry in a moment`, and `Network changes
+are paused on this site until its operator finishes a repair. Try again after that.`
+The second has its reason on the provider (`config.networkChanges`, below). A
+`SET_SNAT` to the value the subnet has already answers `200` and applies nothing.
 
 Project public-network policy: `GET /api/v1/project/{id}/public-networks` lists
 the external (public) networks the project is allowed to use, and
@@ -417,6 +498,12 @@ and the node of a server left naming it stops applying firewall changes. The
 check and the delete hold the lock that `ADD_SECURITY_GROUP` and a server's
 create take, so an attach and a delete at the same moment never both succeed.
 
+**Server backup capability.** `GET /api/v1/init/{projectId}` returns project features by provider ID. On a
+Proxmox provider, `serverBackups` means a backup store is configured, so clients can offer archive listing,
+restore and delete. `serverBackupCreate` is present only when the configured store was last detected as shared,
+accepting `backup` content and active on at least one node. `CREATE_BACKUP` checks live storage and may still answer
+`409` if the store is ineligible, unavailable on the server's node, or has insufficient room there.
+
 Deleting a server on a Proxmox provider (`DELETE /project/{id}/cloud/{resourceId}`
 on its row) destroys the VM, its boot disk and its backups, and **keeps its data
 volumes**, attached and detached alike: each stays in the project as a detached
@@ -513,7 +600,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   the first), `appliances` (each `serverId`, `node`, `privateIp`, `role` as keepalived last said it, `holdsVip`,
   `state`: `up`, `down`, `building` or `gone`, and `reason` when not up) and `replacing` (when a replace started,
   absent when none runs). `status` is `BUILD`, `ACTIVE`, `DEGRADED` (one appliance answers, or both hold the
-  address; `statusMessage` says which), `DOWN` or `ERROR`.
+  address; `statusMessage` says which), `DOWN` or `ERROR`. `left` is the VM of a failed build that could not be
+  removed; a delete of the balancer answers `409` until the platform can see that VM or knows that it is gone.
 - **`UPDATE_CONFIG`** takes `listeners` and `pools`, whole: what the body leaves out is removed. Both kinds of
   balancer take every field below; a field left out or `0` is the balancer's own value, and a body from before
   v0.11.1 (the protocol on the pool only) is read as it was.
@@ -737,6 +825,7 @@ several findings puts one on each line of `message`. Rows after `connect` or
 | `store-reach` | Stored provider: tenant networks cannot reach the network stores | `warn` |
 | `boot-iso` | Stored provider: the Kubernetes bootstrap ISO store is usable | `warn` |
 | `csi-vmid` | No guest has VM id 9999, the id proxmox-csi names its volumes after (`vm-9999-pvc-<uuid>`). In use: the message says never to destroy that VM with "Destroy unreferenced disks owned by guest", and it is in `warnings` too. An id that could not be read is a `warn` row only | `warn` |
+| `gpu-mappings` | Stored provider with `config.gpus`: the token sees at least one of the PCI mappings named there. Seeing none, it is in `warnings` too: every create of a GPU server is refused. The message names the mappings and the right to grant | `warn` |
 | `version` | Proxmox VE 9.2 or later | `fail` |
 | `template-pool` | The pool `pc-templates` exists. When it does not, the first template import creates it (`Pool.Allocate` on `/pool`); `pveum pool add pc-templates` is only for a token without that privilege | `warn` |
 | `import-store` | Some storage takes `import` content. Stored provider with `importStorage`: that storage exists, takes it, and the token can delete files there | `warn` |
@@ -788,6 +877,89 @@ stays. Nothing is refused and nothing is repaired: servers and groups can still 
 
 A project's console gets the flag without the reason: each Proxmox entry of `GET /api/v1/project/{id}/service`
 carries `firewallEnforced: {"ok": bool, "at": time}` once a sync has read the site, and no such key before.
+Each Kubernetes entry of the same list carries `kubernetesBlockVolumes: {"available": bool, "existing": bool, "message": string}`
+(from v0.17.0): whether a cluster this project makes there gets StorageClasses for block volumes, as far as the settings say
+(Proxmox is not asked). `available` is true when a cluster of every offered version gets one, by the stores of the node
+the version's image names first, and false when no version is offered. `message` is there when it does not, and tells
+the customer what follows and to ask the operator, with the versions when others do get them; the reason is the
+operator's (`…/block-volumes` below). `existing` is true when any Proxmox provider of the project has them and a storage
+profile that can be a class, whatever chart new clusters get: a cluster without block volumes may then get them with
+`ENABLE_BLOCK_VOLUMES`, which looks at the provider and the chart the cluster runs on. It is always false where the
+Kubernetes provider runs shared workers: that action is refused there.
+It also carries `kubernetesHA: {"available": bool, "message": string}` (from v0.17.0): whether a cluster there may have
+three control plane replicas. `message` says why not: the shared etcd does not have three members in service, or
+all of them are on one machine. Beside `available: true` it says that the portal cannot tell how many members there are, or that they are on fewer than
+three physical nodes. Each database entry carries `databasePlacementNote` (from v0.17.0) where several
+instances of one database can share a physical node: one sentence for the customer. Elsewhere the key is absent.
+`databaseMaxNewReplicas` (from v0.17.0) is the most instances a *new* database can have there, when that is less than its
+engine offers. An existing one is not held to it: `SCALE_REPLICAS` moves a postgresql or ferretdb database to the provider's chart where that is needed.
+
+**Whether network changes are paused.** A network change ends in an SDN apply, which reloads the network of every
+node and commits every staged SDN edit. The portal refuses it, before it stages anything and once more right before
+the apply, while one of these is true (`pve.Service.BeforeApply`):
+
+- A node holds a leg that was added by hand on the bridge of a managed-services installation: Proxmox reports
+  `error <bridge>` for it, and the reload would remove it and cut every tenant cluster and managed database off the
+  platform. Asked only where a node may need a leg, by the same condition as the node leg command: the bridge is a vnet
+  of a VLAN zone, and the default zone of the installation's provider is no VLAN zone (or a tenant's network is left in
+  a zone of another kind). The installation may be another provider's: two providers can be the same cluster, so each of
+  them is paused, and `applyGuard` counts for the provider that makes the change. An IPv6 address that a node took from
+  a router advertisement on that bridge, and a connected address that was added with `ip addr add`, read the same and
+  pause too; [managed-services.md](managed-services.md#the-path-from-tenants-to-the-platform) says how to end each.
+  An installation is one that the console made: for a services cluster that the installer built no leg is looked for.
+- On such a bridge a node has not loaded the running SDN configuration (`pending`, "too old"): Proxmox then does not
+  compare, and a leg would not show. A node with no SDN file yet has no such bridge and pauses nothing.
+- A node has a network edit that was saved and not applied (`changes` in `GET /nodes/{node}/network`): the apply would
+  activate it.
+- The SDN configuration has an edit that is not ProxCloud's: a zone or vnet in state `changed` (ProxCloud makes and
+  deletes them and never changes one), or a vnet in state `deleted` that has no ProxCloud alias. A new zone or vnet
+  pauses nothing. Staged edits of subnets, controllers and fabrics are not seen.
+- A node cannot be read. Every node is asked except one that Proxmox calls `offline`, which no apply reaches; the
+  error is in the log of the API.
+
+If the second check refuses, a network that was being created is taken out again; a delete or a subnet change stays
+staged, and the next change that goes through applies it. A list of nodes or an SDN configuration that cannot be read
+fails the change with a `502`. An apply that is not known to have ended (it takes more than 10 minutes, or Proxmox
+stops answering) is not followed by a second one.
+
+The sync asks the same on every cycle, unless a network change is in progress, and stores the answer as
+`config.networkChanges`, absent until it has read the site:
+
+```json
+{"ok": false, "reason": "Proxmox reports \"error plat140\" on node pve1: ... Run the node leg command on that node (Managed services, step 3) before anything else applies the network", "at": "2026-12-22T10:00:00Z"}
+```
+
+A change of the answer is one `ERROR` log line with `alert=network_changes_paused` and one audit event
+`NETWORK_CHANGES_PAUSED` on the provider (the reason is its error message), then one `NETWORK_CHANGES_RESUMED`. A site
+whose list of nodes or SDN configuration cannot be read keeps its last state. The provider's page shows it, and `GET /admin/setup/status` has it as the
+item `networkChanges` of the step `network` while it is paused. The stored state decides nothing: every change reads
+the site itself, so the first one after the repair goes through. `config.network.applyGuard: "off"` (default `on`,
+anything else is a `400`) switches the refusals off, and `config.networkChanges` then reads `ok`; an installer run
+writes `config.network` anew and so switches them on again. The check sees neither a
+leg that is already gone, nor one that a file of the node adds, nor one made by hand on a bridge that has any other
+`iface` stanza on the node, wherever it is written: Proxmox shows the state of one stanza only, and then not of the one with the fault
+([managed-services.md](managed-services.md#the-path-from-tenants-to-the-platform)), and an apply on Proxmox's own pages
+does not ask it. The installer asks before its own applies (`installer/playbooks/tasks/sdn-apply-check.yml`), for a leg on
+`services.network.bridge` only.
+
+After each apply of its own ProxCloud looks whether tenants still reach the platform. Right before the apply it writes
+`config.networkApplied` (`{"since", "at"}`: the last apply, and the first one of the 10 minutes before it, or
+the start of those minutes when applies go on for longer). The job `pveStateSync` then reads the workers of the tenant clusters every minute, for 12 minutes
+after `at` and for as long as the path is lost, and stores `config.tenantPath`, absent until the first look:
+
+```json
+{"ok": false, "nodes": ["pve1"], "reason": "after the network change of 2026-12-24 10:00 UTC the workers of tenant clusters on node pve1 stopped reporting to their API servers, ...", "at": "2026-12-24T10:02:15Z"}
+```
+
+`nodes` are the Proxmox nodes on which not one worker reports to its API server although its server runs, and at least one
+stopped after the apply. A node stays there until a worker on it reports, or until no worker is left on it: one whose
+server is stopped, or is not found, or whose node is down does not clear it, nor does a Kubernetes provider that cannot be
+read. The machines of the separate sandbox cluster do not count: they do not use this path. A node that is new in `nodes` is one
+`ERROR` log line with `alert=tenant_path_lost` and one audit event `TENANT_PATH_LOST` on the provider; when the last one is
+gone there is one `TENANT_PATH_RESTORED`. A save of the provider keeps both keys as they are stored. The provider's page shows it, and
+`GET /admin/setup/status` has it as the item `tenantPath` of the step `network` while there are any. It refuses and repairs
+nothing. What it does not see:
+[managed-services.md](managed-services.md#after-a-network-change-the-test-of-the-path).
 
 With `?checks=all` a caller with `admin:service:manage` also gets `bridges`,
 the bridges of every node as `{node, iface, type, cidr, management}`
@@ -816,14 +988,23 @@ Proxmox means not held, and a Proxmox that does not answer is a `502` with no
 command), prints no secret, and ends with one line `PC-ENROLL:…` that carries the
 secrets of the tokens it made (see the credentials route). It goes without
 `managedServices` and the three storage parameters (`400`); an unknown id is a
-`404`. A value that is not a plain id is a
+`404`. `installation=<id>&leg=<address or empty>` answers only the node leg command of
+that installation: `leg` is the node's own address on the platform network, empty to
+keep the one the node has. It goes with `installation` alone. It is a `400` with the
+reason where the command does not belong (mode `routed`, a VLAN tag, a platform bridge
+that is no vnet of a VLAN zone, a default zone of kind `vlan` while no tenant network is
+left in a zone of another kind) and for an address
+outside the network or used by the installation, and a `502` when Proxmox cannot be
+read ([managed-services.md](managed-services.md#the-path-from-tenants-to-the-platform)). A value that is not a plain id is a
 `400`. The script and what it does are in
 [proxmox-permissions.md](proxmox-permissions.md#portal-token-script) and
 [Managed services](proxmox-permissions.md#managed-services).
 
 Quota usage: `GET /api/v1/project/{id}/quota-usage` answers the limits that apply to the project (`limits`) and,
 for a Proxmox project, what is in use against them: `compute` (`instances`, `cores`, `ramMb`), `storage`
-(`gigabytes`) and `network`. Each figure is `{used, reserved, limit}`, with a negative `limit` for none.
+(`gigabytes`) and `network`. Each figure is `{used, reserved, limit}`, with a negative `limit` for none. `reserved`
+(from v0.17.0, 0 before) is the room between the workers and the maximum of clusters that autoscale: the quota check
+counts it as in use.
 `network.floatingIps` is the count the quota check itself uses (the project's public address allocations, not the
 `FLOATING_IP` rows, which the metering derives from them a sample later), and `network.addresses` lists those
 addresses, so the list is always as long as `used`: each has `ip`, `networkId`, `since`, a `kind` and what holds
@@ -845,16 +1026,18 @@ Functions: `/api/v1/project/{id}/functions` (list, create), `/functions/{fn}` (g
 `/functions/{fn}/deployments`, `/functions/{fn}/rollback` (`{deploymentId, registryAuth?}`),
 `/functions/{fn}/action` (`{action: suspend|resume}`), `/functions/{fn}/logs?tail=` and `POST
 /functions/{fn}/token` (mints the caller token of a public endpoint, `{token, tokenSetAt}`, shown once); reads need
-`project:cloud_resource:read`, everything else `project:cloud_resource:manage`. **No sandbox provider can have
-functions switched on in this release** (the gate below cannot hold), so a read answers an empty list and every
-other route but `DELETE` answers `403 functions are not offered here` (`503 functions are not configured` in a
-portal without a function service; `503` for whatever starts usage while the job scheduler is off). The bodies, the statuses, what is refused as not offered (`gpu`, `source`, `domains`: `400`; `exposure: public`
+`project:cloud_resource:read`, everything else `project:cloud_resource:manage`. Functions are off by default.
+Operators can [switch them on](managed-functions.md#switching-functions-on) on a managed platform with shared
+sandbox placement and a capable BOM. Where the provider does not offer functions, `GET` and `DELETE` still work
+for existing records; all other routes answer `403 functions are not offered here`. Without a function service,
+every route answers `503 functions are not configured`. Operations that start usage answer `503` if a provider
+release gate fails or the job scheduler is off. The bodies, the statuses, what is refused as not offered (`gpu`, `source`, `domains`: `400`; `exposure: public`
 and `publicRateLimit` where the provider's `config.sandbox.functions.public` block is off or does not name the
-project: `400`; public endpoints are not offered yet, and the block is off by default), the public endpoint (`exposure`,
+project: `400`; the managed sandbox chart pinned by the platform BOM does not deploy a public proxy), the public endpoint (`exposure`,
 `auth`, `publicRateLimit`, the mark on the Deployment), the outbound rules (`network {allowInternet, allowOut,
 denyOut}`: rules that keep anything out are refused with the reason where the cluster cannot take the function's
 policy, `400`, and `allowInternet: false` also unless the cluster's site-wide internet allow for functions reads as
-gone, `400` or `503` (an allow list is not offered yet: no chart lets the portal read that allow); a change of the
+gone, `400` or `503` (the managed sandbox chart pinned by the platform BOM does not grant that read); a change of the
 rules of a function that has its policy is refused, `400`, where the cluster no longer takes it; a rollback that widens them answers a `warning`), a key the route does not take and a number written
 as `0` (`400` both), the
 write-only `secrets` and `registryAuth` (`503` and nothing stored without the portal's encryption key), the quota (`429`) and the off states are in
@@ -961,8 +1144,8 @@ field is left out. Without a provider default a group without it answers `400`, 
 A group that `SET_NODE_GROUPS` leaves out is removed: from v0.14.1 the portal deletes its MachineDeployments after
 the values change. The delete runs before the answer and does not change it: the answer is the same when the delete
 fails. The MachineDeployment of a node that an edit or an `UPGRADE` takes out of a kept group's image is deleted
-later, with no further request: at the next services sync or read of the cluster after the group has its `count` of
-ready workers on its other nodes. Until then the old workers stay and serve, with no time limit. A worker is a server
+once the group has its `count` of ready workers on its other nodes: with the answer when it has them already, else
+at a later services sync or read of the cluster, with no further request. Until then the old workers stay and serve, with no time limit. A worker is a server
 of the project, and billed, until its VM is gone ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)).
 From v0.15.0 a `SET_NODE_GROUPS` under a quota also reads the cluster's MachineDeployments: the workers of a group
 that neither the cluster's row nor the request names count as the project's while the group's object stands, and
@@ -972,15 +1155,90 @@ From v0.17.0 a cluster create and `SET_NODE_GROUPS` count what the sibling clust
 Proxmox provider have asked for and no worker row holds yet (#1043): both read the sibling clusters' live values,
 take the provider's place lock before their check and hold it until their values are written, so the next request
 reads what the previous one asked for. While another change of a cluster of the provider holds that lock, the request
-waits up to 30 s and then answers `409 Another cluster change is being placed on this provider. Try again in a
-moment.` Other writes under the same limits, and `quota-usage`, do not count this gap.
-From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
+waits up to 30 s and then answers `409 Another change is being placed on this provider. Try again in a
+moment.` Other writes under the same limits, and `quota-usage`, do not count this gap; the room an autoscaled cluster
+may still grow into they do count, see below.
+From v0.17.0 a node group autoscales with `{"name", "flavorId", "autoscale": true, "min": 1, "max": 5}`, at create and
+in `SET_NODE_GROUPS`; `count` is then ignored, and `min` and `max` are ignored without `autoscale: true`. A group sent
+without it gets the fixed size `count`. The row's `node_groups[]` answers `autoscale`, `min` and `max` for such a
+group, `count` is its minimum, and `replicas` and `ready_replicas` are the live size: send `replicas` as `count` to
+switch autoscaling off without removing a node. Every check of the group (15 workers per cluster, quota) counts it at
+`max`, and the room between its workers and `max` counts as used for the project's other writes (servers, resizes,
+volumes, images, restores, snapshots, block volumes of clusters) and is `reserved` in `quota-usage`. A `max` lowered
+below the live size removes no node, so both checks count the nodes that still run above it, and the row names that
+number as `most` until they are gone. The room for `max` is also held on the hosts, against every other server and
+cluster: a create or an edit whose `max` does not fit is refused, and so is a server that would need the held room
+(`409 No capacity available for this flavor ...`). Answers
+([managed-k8s.md](managed-k8s.md#autoscaling-a-node-group)):
+
+| HTTP | Text |
+|---|---|
+| 400 | `node group "x": min must be 1 or more` |
+| 400 | `node group "x": max must be min or more` |
+| 400 | `node group "x": autoscaling is not available on this provider` (its workers run on one shared placement) |
+| 400 | `A cluster holds at most 15 workers, with each autoscaled group counted at its maximum` |
+| 400 | `A cluster holds at most 15 workers, and this change would make it up to 29: a lower maximum removes no node at once. Wait until the nodes above it have left, or ask for fewer.` |
+| 409 | `Autoscaling needs a newer platform version of this cluster. Apply the platform update on the cluster page, then turn it on.` |
+| 409 | `Autoscaling needs a newer platform version than this provider offers. Contact the operator.` |
+| 409 | `Node group "x": only 1 of 3 new workers fit for its maximum of 5 (flavor f: 2 vCPU, 4096 MB, 30 GiB disk). The room for the maximum is held from the start. Lower the maximum, choose a smaller flavor, or contact the operator.` |
+| 409 | `Node group "x": this version's image is not on the Proxmox nodes of 10 of its workers. Moving them needs 10 free worker addresses and the cluster has 6. Every group counts at its maximum, and so do the nodes the workers leave. Reduce the groups and their maxima first, wait until a move that is under way has ended, or ask the operator to put the image on those nodes.` (`UPGRADE` too) |
+| 409 | `A node group of this cluster autoscales, which needs platform version 0.2.0 or later. Give the group a fixed size first.` (`APPLY_PLATFORM_UPDATE`, where the operator went back to an older chart) |
+| 503 | `proxmox cluster unavailable` (`max` is raised and the free room cannot be read) |
+| 409 | `Another change is being placed on this provider. Try again in a moment.` (a cluster create or edit, a server create or `ENABLE_PROTECTION`: one placement at a time on a Proxmox provider, and this one waited 30 s) |
+| 503 | `Free capacity cannot be checked right now. Try again in a moment.` (a server create on a site where a node group was ever set to autoscale, while the management cluster does not answer) |
+
+From v0.17.0 `{"action": "SET_HA", "data": {"ha": true}}` gives an existing cluster three control plane replicas. It
+answers `{"result": "UPDATING"}`, with a `warning` when the portal does not know how many members the shared etcd has.
+There is no way back ([managed-k8s.md](managed-k8s.md#high-availability-of-the-control-plane)). Answers:
+
+| HTTP | Text |
+|---|---|
+| 400 | `ha must be true: high availability cannot be turned off again` |
+| 409 | `This cluster's control plane has three replicas already` |
+| 409 | `High availability is not offered at this location yet: the store that its Kubernetes clusters share (etcd) does not have three members, so the API would still stop with one machine. Ask your platform operator.` (a create with `ha: true` too) |
+
+From v0.18.0 `{"action": "SET_FIXED_NODES_ANNOUNCE", "data": {"enabled": true}}` lets only nodes of fixed node groups answer
+for the addresses of the cluster's own MetalLB, `false` all nodes again. It is off until it is set
+([managed-k8s.md](managed-k8s.md#autoscaling-a-node-group)). It answers `{"result": "UPDATING"}`. While it is on the
+row has `fixed_nodes_announce: true` and `announcing_groups`, the groups whose nodes answer, empty while all do. Refusals:
+
+| HTTP | Text |
+|---|---|
+| 400 | `enabled must be true or false` |
+| 409 | `This choice needs a newer platform version of this cluster. Apply the platform update on the cluster page, then turn it on. Without one on offer, contact the operator.` (a cluster chart below 0.3.0) |
+
+From v0.17.0 some actions of a managed database answer `409` and change nothing
+([managed-dbaas.md](managed-dbaas.md#actions-a-database-does-not-take-now)):
+
+| Action | When |
+|---|---|
+| `UPGRADE`, `SET_PARAMETERS` | an earlier change of the database is not applied yet; `SET_PARAMETERS` still takes the parameters that were applied last, which the refusal names (not on the MariaDB databases of the next row) |
+| `RESTART`, `RESIZE`, `SET_PARAMETERS`, `UPGRADE` | a MariaDB database with several instances on which database chart 0.6.2 or later is not fully applied |
+| `SCALE_REPLICAS` | more instances than the location has database machines, on a database that stays on a chart older than 0.6.2 ([managed-dbaas.md](managed-dbaas.md#several-instances-on-a-small-site)) |
+| `REBUILD_INSTANCE` (v0.18.0) | the instance is the primary, is not there, or nothing says that it cannot follow; the primary changes or is not ready; the location's access rules do not allow it yet |
+
+From v0.18.0 `{"action": "REBUILD_INSTANCE", "data": {"instance": "pc-d-1a2b3c4d-1"}}` deletes one instance of a
+postgresql or ferretdb database that cannot follow its primary, with its volume, and the operator makes a new one from the
+primary. It answers `{"result": "REBUILDING"}`. The database's row names such instances:
+`database.stuck_instances: [{"name", "since", "reason", "rebuild"}]`, absent when there is none; the action is for the ones
+with `rebuild: true`
+([managed-dbaas.md](managed-dbaas.md#an-instance-that-does-not-follow-its-primary)).
+
+From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_HA` (v0.17.0), `SET_FIXED_NODES_ANNOUNCE` (v0.18.0), `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
 and the operator's) run one at a time: a change waits up to 30 s for another change of the same cluster, then answers
 `409 Another change of this cluster is running. Try again in a moment.` and changes nothing (the load balancer
-controller enable and the CSI gateway switch below take the lock before their first write).
+controller enable, the CSI gateway switch and the block volumes action below take the lock before their first write).
+
+From v0.17.0 each of them is a `404` for a cluster that is gone or being deleted, also when the delete lands while the
+change runs; before, such a change could make the deleted cluster again. Turning on block
+volumes is an error, not a success, when the management cluster took it and does not answer the read after it: look at
+the cluster, or send it again.
+`APPLY_PLATFORM_UPDATE` and the operator's bump answer a `409` that names the chart version needed when the provider's
+chart lacks a controller the cluster runs: block volumes through the gateway (0.1.7), NGINX Gateway Fabric (0.1.10), the
+load balancer controller (0.1.17).
 
 `/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/worker-firewall` is the Proxmox VM firewall of one cluster's
-workers ([managed-k8s.md](managed-k8s.md#worker-firewall); not verified on a lab). `GET` (`admin:service:read`) reports
+workers ([managed-k8s.md](managed-k8s.md#worker-firewall); Protect verified on one worker only). `GET` (`admin:service:read`) reports
 and writes nothing; `POST` protects the workers and answers after it has watched the nodes, up to a minute, or `409`
 with the reason when it refused or took the firewall off again; `DELETE` removes the firewall and the cluster's
 security group, or answers `409` and changes nothing when a worker is on a node that is down or another server uses
@@ -992,6 +1250,55 @@ nodes; it is false on every `GET` and on a `POST` to a cluster that was already 
 {"clusterId": "pc-c-0a1b2c3d", "protected": true, "group": "g1a2b3c4", "groupName": "k8s-pc-c-0a1b2c3d", "enforced": true,
  "verified": true, "workers": [{"vmid": 141, "name": "pc-c-0a1b2c3d-workers-pve1-abcde-1", "node": "pve1", "status": "running", "secured": true}]}
 ```
+
+`GET /api/v1/admin/service/{id}/block-volumes` (`admin:service:read`, from v0.17.0; not verified on a lab) says whether
+tenant clusters get block volumes and why not, for a Proxmox provider or for a Kubernetes provider (`400` for another
+kind). A Kubernetes provider answers for the Proxmox provider in its `config.cluster.proxmoxServiceId`, or for every
+enabled one, and is `available` when one of them is. It asks Proxmox for the gateway token's rights, at most 10 s per
+provider. It does not look at which PVE nodes the stores are on: `kubernetesBlockVolumes` on the project's list does.
+
+```json
+{"available": true, "code": "", "message": "Block volumes are on: one StorageClass per storage profile that holds boot disks (std). Default: std.",
+ "url": "https://192.0.2.7:8444",
+ "providers": [{"id": "6a5f…", "name": "lab", "tokenId": "csi@pve!gateway-0a1b2c3d", "available": true, "code": "", "message": "…"}]}
+```
+
+`code` is `""`, `gateway_off`, `gateway_certificate`, `no_token`, `token_refused`, `rights_missing`, `unknown`,
+`chart_too_old`, `class_names`, `shared_workers` or `not_called`; the last two are available. What each means:
+[managed-k8s.md](managed-k8s.md#9-how-a-cluster-lands-on-proxmox), "Turning block volumes on".
+
+`POST` on the same path (`admin:service:manage`, a Proxmox provider, else `400`), body none or `{"rotate": true}`, makes the
+gateway's Proxmox token work: a new one when there is none, when Proxmox does not accept it, or with `rotate`; otherwise
+only the rows it lacks are written. It answers the shape above plus `leftToken`: `""`, or the id of a replaced token
+the portal did not make, or whose user's tokens it may not list, and left on Proxmox. The new secret is in no answer. `409` with the text of `gateway_off` or
+`gateway_certificate`, or `Proxmox refused the gateway token: <reason>. Run the managed-services script again as root on
+a node, then try again.`; the provider then keeps the token it had, and none is left behind. `502` when Proxmox or the
+database does not answer; when the save's outcome is not known, the text names the new token and both stay on Proxmox.
+
+`POST /api/v1/admin/service/{id}/k8s-clusters/{clusterId}/block-volumes` (`admin:service:manage`, from v0.17.0; not verified
+on a lab) gives one existing cluster without block volumes its StorageClasses, one per storage profile
+whose id can be the name of one. `?dryRun=true` only reports;
+`?makeDefault=true` accepts that the cluster's default class changes; `?skipClusterCheck=true` goes on when the cluster's
+API does not answer the portal.
+
+```json
+{"clusterId": "pc-c-0a1b2c3d", "dryRun": false, "chartVersion": "0.1.21",
+ "storageClasses": ["std"], "defaultClass": "std", "previousDefault": "shared-file", "clusterChecked": true}
+```
+
+It is a `409` with the reason, in a dry run too, when the cluster has block volumes, runs the older tenant-side
+controller (`…/csi-gateway`), has a StorageClass or CSI driver of the same name, has another default class and
+`makeDefault` is not sent, runs a cluster chart before 0.1.7 (apply the platform update first), or cannot be read; when
+its project is being deleted or its workers are not in the project's pool; and with the text of any `code` above that is
+not available. The customer has it as the cluster action `ENABLE_BLOCK_VOLUMES` with `{"makeDefault": bool}` as `data`
+on `POST /api/v1/project/{pid}/cloud/{id}/action`: `{"result": {"storageClasses": ["std"], "defaultClass": "std"}}`, or
+a `409` that names what the customer can change and otherwise sends them to the operator, or a `404` when the cluster is
+gone or being deleted. The cluster list (`GET /api/v1/admin/service/{id}/k8s-clusters`) says per cluster `blockVolumes`
+(`gateway`, `tenant` for the older controller, `shared` for the operator's own controller where the provider runs shared
+workers, or `""`), `storageClasses` and `rwx`. From v0.18.0 the answer also has `spreadClusters`, `{"<clusterId>": ["pve1",
+"pve3"]}`: the clusters whose workers are on several Proxmox nodes that a `simple` zone does not connect
+([managed-k8s.md](managed-k8s.md#one-proxmox-node-in-a-simple-zone)), and `spreadError`, a text, when not every worker could
+be looked up and a cluster may be missing.
 
 `POST /api/v1/admin/service/{id}/k8s-clusters/{clusterId}/load-balancer` (`admin:service:manage`) is "Enable load
 balancer controller" for one existing cluster ([managed-k8s.md](managed-k8s.md); not verified on a lab): class-only
@@ -1158,6 +1465,31 @@ When an advance has already published a node and then cannot start its next job,
 did is shown and audited; `next` is then `advance`. The states and the rules:
 [template-updates.md](template-updates.md#publish-on-all-nodes).
 
+### Projects whose metering waits — `GET /api/v1/admin/service/{id}`
+
+A Proxmox provider's answer has `meteringWaits` while the per-minute sampler cannot prove the VMs of one or more
+projects. It is read at each request, and absent when no project waits:
+
+```json
+"meteringWaits": [{"projectId": "p1", "project": "Shop", "lastOkAt": "2026-12-22T10:40:00Z", "billingStopped": true,
+  "reason": "VM 101 is locked (migrate)"}]
+```
+
+`lastOkAt` is the last sample that proved the project. `billingStopped` is true once that is more than 30 minutes ago:
+its resources on this provider are not billed until it is proved again, and that time is not billed later
+([billing.md](billing.md#metering-staleness)). `reason` names VMs and nodes, for the operator.
+
+### Provider region — `/api/v1/admin/service`
+
+When `config.regions` names more than one region, set `config.region` to the one the provider should use.
+`POST /api/v1/admin/service` returns `400` if that choice is missing or blank. `PUT /api/v1/admin/service/{id}` checks
+the merged configuration when the request includes `config.region` or `config.regions`. An unrelated edit to an
+older provider still works. To resolve the ambiguity, set `config.region` or reduce `config.regions` to one entry.
+Until then, changing `config.services` can change the effective region. The first region by name with the sync
+service enabled wins: `compute` for Proxmox, `kubernetes` for Kamaji, `database` for managed databases,
+`object-store` for Ceph S3 and RustFS, `shares` for TrueNAS and `dns` for PowerDNS. Sandbox accepts any enabled
+service. If none qualifies, the provider uses the first region by name.
+
 ### Platform setup — `/api/v1/admin/setup`
 
 Operator console surface for bringing a new install to its first tenant.
@@ -1254,6 +1586,10 @@ and is not one of its inputs. An item's `state` is `done`, `attention` (works, b
 `todo`, `blocked` (needs another step first) or `unknown` (could not be read).
 The worst item decides the step's state and its `summary`; a `blocked` item
 makes the step `todo`, and a step is `blocked` only when it cannot start.
+
+The `storage` step includes `backupStore` when `config.backupStorage` is set. It reports `attention` if the last
+detection does not show a shared store that accepts backup content and is active on at least one node. This warning
+does not block go-live.
 
 - **Public prices.** `catalog` includes one `attention` item (`unpriced:<serviceId>`) per Kubernetes, database or
   object storage provider without a price rule for `kubernetes_cluster`, `database_cluster` or `bucket`
@@ -1352,15 +1688,39 @@ are several, `errors.details.problems`.
   `routed`, where `bridge` names a vnet the install makes and every machine is on one node; `vlan`: 1 to 4094, mode
   `bridge` only, and only with a BOM whose cluster chart is 0.1.14 or newer), `seed {mode, pool, node, address,
   cores, memoryMiB, diskGiB, sshKeys[], apiSources[]}`, one cluster `{name,
-  roles, endpoint, nodeRange, metallbRange, controlPlane, nodeGroups[]}` with
-  exactly the groups `system`, `kamaji` and `dbaas`, `nodeImage {mode,
+  roles, endpoint, nodeRange, metallbRange, controlPlane, nodeGroups[], etcdMembers?}` with
+  exactly the groups `system`, `kamaji` and `dbaas` (each `{name, nodes[], count, cores, memoryMiB, diskGiB,
+  autoscale}`), `nodeImage {mode,
   templates}`, and from v0.9.0 the optional `tenants {attach}`: who gets the two providers, `all` (the projects that
   exist and every new one), `new` (new projects only) or `none`. A spec without it means `none`, as before v0.9.0,
   and stays valid. Stage 10 of a run applies a choice once, when it differs from `status.tenantsAttach` (the one
   applied last): the attach policy of both providers, and for `all` one bulk attach of every project per provider.
+  The object storage provider follows the same choice with a record of its own, `status.objectStoreAttach`.
   A create or a PUT whose spec says `all` also needs `admin:project:update` (`403` otherwise), as the bulk attach
   does. `status.kubernetesOffered` lists the Kubernetes versions that were offered on the Kubernetes provider: a run
   offers a version once.
+  From v0.17.0 `autoscale {enabled, min, max}` on a node group, on `spec.sandbox` and on `spec.sandbox.system` lets the
+  group run between two numbers of machines ([managed-services.md](managed-services.md#node-autoscaling)). `count` is
+  not read while `enabled` is true. A PUT that leaves the object out keeps the stored one; off is `{"enabled": false}`.
+  `min` is at least the number of the group's `nodes`, and the address ranges must hold every group at `max` with one
+  spare per group and node. It needs cluster chart 0.2.0 or newer in the installation's BOM. Each is a `400
+  invalid_installation` otherwise. A run records what it built: `status.clusters[].autoscale` and
+  `status.sandbox.autoscale` (separate sandbox cluster) map a group to `{min, max, nodes, memoryMiB, cores, ready}` (a group switched off
+  again stays, with its count as both; `nodes` are the nodes the two were split over, comma-separated; `ready`, on `kamaji` only: every hosted control plane states the memory it needs, so
+  the group may shrink), and `autoscaler: true` beside each once the cluster has had such a group.
+  `status.clusters[].announcers` are the node groups whose machines answer for the load balancer addresses, as the last
+  run named them; absent: every machine. A plan has one row
+  `autoscale/<group>` per change, with `blocking` when the site does not allow it (more machines run on a node than its
+  share of the new maximum, customer clusters on an older chart, a `kamaji` group too small for its control planes).
+  From v0.17.0 `etcdMembers` (`3`, also when it is left out of a new installation, or `1`) is the number of members of the etcd that holds the
+  state of the tenant clusters ([managed-services.md](managed-services.md#three-members-of-etcd)). A PUT that leaves it
+  out keeps the stored value. `1` is a `409 fixed_fields` once the store has more. `status.etcd` is what runs built:
+  `{members, machines, nodes, existing, critical, clusterId, memberIds[], snapshot {takenAt, revision, hash}, paused[], certsEnd}`. `members` is what a run asked for, written before
+  they are there; `machines` and `nodes` are on how many machines and Proxmox nodes three members ran when a run last ended the step, and are absent before that. `critical`: a
+  run stands between two voting members and three. `paused` are the tenant control planes (`<namespace>/<name>`) that a
+  stopped run left unchangeable until a Retry, and the one it was at, whose settings can be corrected. `certsEnd` is when etcd's certificates end.
+  `status.tenantsBaselineAt` is when an upgrade noted the tenants that were down before it: one made later does not
+  hold it.
   The optional `access {argocd {address, sources[]}}` gives the platform cluster's ArgoCD (never the seed's) an
   address: `address` is one IPv4 inside the cluster's `metallbRange`, `sources` 1 to 16 IPv4 CIDRs, none `/0`; both or
   neither (`400 invalid_installation` names the field). It is not a fixed field: a PUT may set, change or leave it
@@ -1391,7 +1751,7 @@ are several, `errors.details.problems`.
   names another domain. On an installed platform a PUT without the block keeps the stored one. `nodeRange` is one aligned IPv4 CIDR inside the
   platform network, apart from every other range, `cidrPool`, the blocked, management and public networks. Once a run
   built sandboxes (`status.sandbox {placement, nodeRange, proxyAddress, count, nodes, systemCount, systemNodes, chartVersion, certificate,
-  builtAt}`), `placement` changes only to `off` and `nodeRange` and `proxyAddress` not at all (`409 fixed_fields`).
+  builtAt}`; the two counts are the maximum of a group that autoscales), `placement` changes only to `off` and `nodeRange` and `proxyAddress` not at all (`409 fixed_fields`).
   `placement: off` (or an emptied placement) on a platform with built sandboxes is refused while the sandbox provider
   a run registered (`status.providers.sandbox`) is not DISABLED: `409 sandbox_provider_live`, problems
   `["spec.sandbox.placement"]`.
@@ -1417,9 +1777,12 @@ are several, `errors.details.problems`.
   `status.providers.sandbox` and the attach choice applied to it in `status.sandboxAttach`; it writes on the
   installation's Proxmox provider `config.network.sandboxCidrs` (`[nodeRange]`), `config.sandbox` (`pool`, `nodes`,
   `dns`, `unsecuredMinAgeMinutes`, and for the platform network `platformInstallationId`, `mode`, `bridge`, `vlan`,
-  `deny`; `shared`: `peers`, `kubeletSources`; `separate`: `loadBalancers`, `proxy`) and `secret.sandboxKubeconfig`,
+  `deny`; `maxMachines` while the sandbox group autoscales; `shared`: `peers`, `kubeletSources`; `separate`:
+  `loadBalancers`, `proxy`) and `secret.sandboxKubeconfig`,
   and takes them away when sandboxes are switched off or the platform is removed
-  ([managed-services.md](managed-services.md#the-sandbox-provider)). A sandbox provider with
+  ([managed-services.md](managed-services.md#the-sandbox-provider)). A run of a platform with a group that autoscales also
+  writes `config.reservedPlatformMemory` there (Proxmox node → MiB, what the groups may add above their minimum): the
+  portal keeps that memory free when it places servers, clusters and failover copies. A sandbox provider with
   `config.platformInstallationId` is refused a status other than DISABLED while the job scheduler is off (`409`), on
   top of its release gates; `config.sandbox.mode: shared` on a sandbox provider tells the portal that its identity
   holds namespaced rights only where it bound them.
@@ -1438,7 +1801,7 @@ are several, `errors.details.problems`.
   ([managed-object-storage.md](managed-object-storage.md#network-and-dns)).
   `tlsSecretRef` is optional: empty uses the fixed gateway Secret name `s3-gateway-tls`; when set it must be a
   separate Secret name (never a store's `-root` Secret). `tls` picks the gateway's certificate source (the only field
-  of an enabled store block a save may change; any other diff is still `409 object_store_preserved`):
+  a save may change once a run built the stores; any other diff is then `409 object_store_preserved`):
   - `{"mode": "internal"}` (default; absent or empty `mode` means internal): the chart mints a self-signed CA and a
     serving certificate for `s3.<site>`; `acmeEmail` must be absent.
   - `{"mode": "upload"}`: the operator's stored certificate for use `s3-gateway` (`PUT …/certificates/s3-gateway`),
@@ -1450,26 +1813,35 @@ are several, `errors.details.problems`.
   - `acme-http` is refused (`400 invalid_installation`): the gateway address is inside the site's private load
     balancer pool, the chart has no port 80 listener and a LAN site has no public route. Other modes and an email
     outside `acme-dns-cloudflare` are refused. No other DNS provider exists yet: a future one adds an
-    `acme-dns-<provider>` mode and one chart branch. This build reads and preserves
-  existing settings, but **does not provision storage**. Leaving the block out of a PUT or sending `null`
-  keeps the stored block, even on a draft. A disabled block keeps the stored settings while disabled; if
-  none exist only `enabled: false` is saved. Enabling a pair or changing an enabled pair is refused with
-  `409 object_store_preserved`. A TLS reference is a Secret name, not its contents. Never send keys here.
-  If either store has a recorded component or volume, the claim journal is present, or the pair is enabled,
-  preflight fails and the plan is blocked. Apply and Remove return `409 object_store_preserved` before
-  enqueue, even with the typed Remove confirmation (`confirm: "remove <name>"`), unless the request carries
+    `acme-dns-<provider>` mode and one chart branch. `gatewayIP` must not be the
+  address of `access.argocd` or `sandbox.proxyAddress` (`400 invalid_installation`, whichever of them the save changes),
+  nor, when it is new, one a run last gave to either. While no run built a store, the
+  saved block is free: leaving it out of a PUT or sending `null` takes it back, `{"enabled": false}` switches it off
+  without `deleteData`, and it can be changed and enabled again. Once anything shows that a run built one, or may have,
+  the answer of `GET /installations/{id}` lists it in `objectStoreHeldBy` (strings; absent otherwise): the claim journal,
+  a store component or volume in the status, `status.storeBootstrapDone`, `status.objectStore`, the object storage
+  provider, or the root credentials a run seals in stage `workload-platform`. From then on a PUT without the block,
+  one that enables or disables it and any diff but `tls` is refused with `409 object_store_preserved`, whose message
+  names what holds the block; it is never a `200` that keeps the block. Send the block as you read it. A disabled block
+  keeps the stored settings while disabled; if none exist only `enabled: false` is saved. A TLS reference is a Secret name, not its contents. Never send keys here.
+  If the pair is not enabled and either store has a recorded component or volume or the claim journal is present, or
+  the journal of an enabled pair is incomplete, preflight fails, the plan is blocked and an apply returns
+  `409 object_store_preserved` before enqueue. A Remove returns it whenever anything is recorded of a store (the claim
+  journal, a component, a volume, `status.storeBootstrapDone` or `status.objectStore`), an enabled and completed pair
+  included, even with the typed Remove confirmation (`confirm: "remove <name>"`). Both go on when the request carries
   the delete-data approval: `deleteData: "delete the data"` (any other value is `400 invalid_delete_data`). On a
   PUT `deleteData` lets an enabled store block be turned off to a bare `{"enabled": false}` block and nothing
   else; on `POST …/runs` it lets a Remove, or an apply whose settings no longer enable the pair, go past the
   refusal, and that run deletes the recorded store volumes, the store Applications (with ArgoCD's resources
   finalizer) and the store records at stage `cluster` ([managed-services.md](managed-services.md#optional-stateful-components-feature-selection-and-the-delete-data-approval)).
-  An apply whose settings keep the pair enabled is refused whatever `deleteData` says; a Remove with the
+  The approval changes nothing for an apply whose settings keep the pair enabled; a Remove with the
   approval deletes the data. `part: "seed"` does not take it. A
   queued run resumed by this build without the approval stops before provisioning or deleting resources. Use a
   build that supports the full lifecycle; do not clear the stored settings or volume inventory to retry.
 - `GET|PUT /installations/{id}`: the PUT replaces `name` and `spec`, names
   the `rev` it read (`409 rev_conflict` otherwise), and may carry `deleteData: "delete the data"`
-  (`400 invalid_delete_data` for any other value) to turn an enabled store block off. It is refused during a run
+  (`400 invalid_delete_data` for any other value) to turn the block of a built store off. A PUT without
+  `spec.objectStore` takes a block no run built back, and is `409 object_store_preserved` for any other. It is refused during a run
   (`409 run_active`) and for a fixed field (`409 fixed_fields`): `serviceId`
   always; once a run succeeded also `provisionedBy` (but a stored `installer`
   may become `portal`), `layout`, `name`,
@@ -1536,11 +1908,18 @@ are several, `errors.details.problems`.
   `404` until a run recorded it.
 - `POST /installations/{id}/preflight`: read-only, not audited; `{ok, checks}`
   with rows `flags`, `scheduler` (a `warn` that says what tenants miss and the command that turns the job scheduler
-  on; `ok` while it runs), `spec`, `network`, `bridge`, `isolation`, `tenant-network`, `tenant-path`, `csi-vmid`, `sandbox` (present while `spec.sandbox` asks for sandboxes: whether the portal token can make pool `proxcloud-sbx` and open it for the sandbox machines, and whether the pool is free; a warning when the ACL row of a built shared group is gone), `functions-portal` (present while `spec.sandbox.functions` is enabled: `fail` while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as sandbox-proxy would verify it, as on a compose portal in TLS mode `internal` that still serves Traefik's default certificate; `warn` when the API got no certificate from there; the route opens that one TLS connection), `credentials`, `machines`, `nodes`, `certificates`, `capacity`,
+  on; `ok` while it runs), `spec`, `network`, `bridge`, `isolation`, `tenant-network`, `tenant-path`, `csi-vmid`, `sandbox` (present while `spec.sandbox` asks for sandboxes: whether the portal token can make pool `proxcloud-sbx` and open it for the sandbox machines, and whether the pool is free; a warning when the ACL row of a built shared group is gone), `functions-portal` (present while `spec.sandbox.functions` is enabled: `fail` while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as sandbox-proxy would verify it, as on a compose portal in TLS mode `internal` that still serves Traefik's default certificate; `warn` when the API got no certificate from there; the route opens that one TLS connection), `credentials`, `machines`, `kamaji-cpu`, `nodes`, `certificates`, `capacity`,
   `privileges:capi`, `privileges:csi`, `privileges:kubemint`, `mint-scope`, `pool-fence`,
   `token-scope`, `iso-store-visibility`, `boot-iso-grant`, `boot-iso`, `placement`, `boot-store`,
-  `pve-api-rule`, `seed-backup`, `argocd-access`, `images`, and while `spec.objectStore` is enabled with the platform
-  cluster readable: `object-store-copy` (always a `warn`: no copy outside the host), `object-store-ready` (both RustFS
+  `pve-api-rule`, `seed-backup`, `argocd-access`, `images`, `block-volumes` (always there, `ok` or `warn`: whether tenant
+  clusters get block volumes, with the text of `GET /api/v1/admin/service/{id}/block-volumes`), and while `spec.objectStore` is enabled with the platform
+  cluster readable: `object-store-copy` (always a `warn`: no copy outside the host), `object-store-address` (`fail`
+  when a LoadBalancer Service other than the store gateway's own has `gatewayIP` or asks for it, `warn` when the
+  Services cannot be read or the next apply takes the address away there), `object-store-claims` (until a run sent the
+  stores' claims, so absent once `status.storeClaims` exists: `fail` with the names when a claim or volume is in a store
+  namespace, a volume was released by one, or a `std` volume has no owner, by the rule the apply refuses by, and when
+  the `std` StorageClass does not match the boot storage. Volumes that cannot be read, also because the platform cluster
+  could not be opened, are `fail` on an installed platform, and `warn` before the first install finished), `object-store-ready` (both RustFS
   stores have a Ready pod), `object-store-admin-sources` (`fail` when an admin source CIDR overlaps the tenant pool,
   a sandbox or a public network), `object-store-admin` (the internal store's root Secret is present and the run
   recorded that the portal reached the internal store's admin frontend with the root credential
@@ -1587,12 +1966,19 @@ are several, `errors.details.problems`.
   On an installed platform it fails in one case: the settings ask for more control plane machines than a run built
   (`status.clusters[].controlPlaneReplicas`, absent means one) and their node has no room for them. The message
   names the node, the memory the settings place there, what can be reserved, and both counts.
+  `control-plane-memory` is a `warn` and is present only while the settings give a control plane machine less than 6144 MiB.
+  `kamaji-cpu` never fails: `warn` when a running machine of the group `kamaji` used more than half of its cores in the last hour, by
+  the record Proxmox keeps of the VM (`rrddata`, with `capmox@pve!capi`), and when that cannot be read; `ok` with the numbers otherwise.
+  It is absent until such a machine has 30 minutes of that hour on record.
   `bridge` fails when a node the settings use has no bridge or vnet of that name, or (mode `routed`) when a vnet of
   that name exists and is not the installation's; on an installed platform the same finding is `warn`.
   `tenant-path` never fails either and is absent in the same case. It reads the layout (the default zone's kind,
   the nodes it translates tenant traffic on, the nodes of the platform machines, and whether such a node holds the
   platform gateway on the platform bridge) and is `warn` when a node that translates also hosts a platform machine
-  without routing the platform network, or when Proxmox could not be read; `ok` for mode `routed`. It opens no
+  without routing the platform network, or when Proxmox could not be read; `ok` for mode `routed`. Where the platform
+  bridge is a vnet of a VLAN zone it names the node leg command (and, for a node with a connected address there and a
+  direct route for tenant traffic, the one SNAT rule), and says so when a node has a leg that was added by hand, which
+  the next network reload removes. It cannot see whether either is in place, so it stays `warn`. It opens no
   connection, so `ok` does not prove that tenants reach the platform; `…/tenant-path-probe` below does, and for a VLAN default
   zone, where that probe is refused, the row names the check from a tenant's server ([managed-services.md](managed-services.md#the-path-from-tenants-to-the-platform)).
   `nodes` never fails: `ok` when every node of the platform cluster is Ready, `warn` with one line per node that
@@ -1647,7 +2033,8 @@ are several, `errors.details.problems`.
   after its start was cut off by an API restart: `GET` answers it as `error` with what it may have left, and a new
   start is taken. Refused with `409` and a code
   before anything is created: `not_installed`, `no_tenant_zone`, `vlan_zone` (the default zone is a VLAN zone: no node translates there),
-  `invalid_node`, `probe_running`, `run_active`,
+  `invalid_node`, `probe_running`, `run_active`, `tenant_leg` (network changes are paused, `config.networkChanges`: the
+  test applies SDN twice and could cut the path it tests, or activate an edit nobody applied; the message has the reason),
   `no_os_template` (no such image on that node; the message names the published templates that are not this portal's), `no_target` (from the ProxCloud host nothing answers on port 6443 or 5432 of
   the first 32 addresses of the load balancer range; when a 6443 answers, 5432 listeners are not targets). The probe: `{id, state, node, image, template, storage, requestedBy,
   startedAt, finishedAt, step, vmid, vnet, source, targets[], message, left[], notes[]}`. `image` is the catalog
@@ -1660,7 +2047,11 @@ are several, `errors.details.problems`.
   open|refused|none}`; `left[]` names what the cleanup could not remove, with the command. One probe tests one node
   ([managed-services.md](managed-services.md#the-path-from-tenants-to-the-platform)). Not verified on a lab.
 - `GET /installations/{id}/plan[?target=<sha256>]`: what an apply does
-  (`installed`, `target`, `newer`, `changes`, `blocking`, `upgrade`). `target` is
+  (`installed`, `target`, `newer`, `changes`, `blocking`, `upgrade`). `upgrade.effects` holds
+  `{service, interrupts, what}` for each service customers use: `what` is what they notice of the upgrade, `interrupts`
+  says to tell them first. It is absent when the upgrade replaces machines: the rows `roll/...` say it then. With the row `announcers` in
+  `upgrade.changes` it has a line for the addresses of clusters and databases. While the row `kamaji-cpu` of the Check warns of busy machines, the line
+  `Kubernetes clusters` of an upgrade that restarts something on the platform cluster says so, with `interrupts` true; that blocks nothing. `target` is
   the BOM an apply without `targetBom` runs with: this release's for a new
   installation (`changes` then lists every component), the installed one for an
   installed platform, and the target of an upgrade that has started. On an
@@ -1670,11 +2061,31 @@ are several, `errors.details.problems`.
   and when the node has no room for them `blocking` holds the message of the
   Check row `capacity`, with the numbers. The route reads the nodes with the CAPI
   token for that case alone; when they cannot be read nothing is added, and stage
-  1 of the apply, which runs the same row, decides (`preflight_failed`). It holds
+  1 of the apply, which runs the same row, decides (`preflight_failed`). `blocking` also holds `record_outdated: ...`
+  when the platform runs newer charts than the record's release has (a restored portal database): an apply without a
+  target ends with that code and writes nothing, and `upgrade` is the way out. `unexpected_rollout: ...` blocks an upgrade
+  whose settings have fewer machines than serve now, as those of a restored record can
+  ([managed-services.md](managed-services.md#when-the-record-is-older-than-the-platform)), or change the size, boot store, node
+  image, sandbox DNS or nodes of a node group without an apply that has done it. `changes`, or `upgrade.changes`
+  when only the upgrade does it, holds `{cluster: "pc-platform", name: "etcd.members", from: "1", to: "3", class: "chart",
+  stage: "workload-platform", impact, blocking}` while the run would give the tenants' etcd more members; what stands against it
+  (no room, a certificate, a volume left over) is in `blocking` beside it as `etcd.members: ...`. `upgrade.changes` holds
+  `{cluster: "pc-platform", name: "etcd.cpu", to: "50m", class: "chart", stage: "workload-platform", impact}` when the move replaces the
+  members for a CPU request alone. `upgrade.changes` holds `{cluster: "pc-platform", name: "controlPlane.memory", from: "4 GiB",
+  to: "6 GiB or more", class: "refused", blocking}` while a control plane machine, in the settings or as it runs, has less than an
+  upgrade needs; the same text is in `upgrade.blocking` as `controlPlane.memory: ...` and is the reason of the
+  `409 upgrade_refused` of a run with `targetBom` ([managed-services.md](managed-services.md#memory-of-the-control-plane)). `changes` holds
   `{cluster: "pc-platform", name: "access.argocd", from, to, class: "chart", stage: "workload-platform", impact}`
   when `spec.access.argocd` differs from what a run built (`status.argocdUrl`, `status.argocdSources`): `from` and
   `to` are the URLs (`to` empty: the address is removed; both equal: only the sources change), and `impact` says
-  whether ArgoCD restarts, the address MetalLB announces and the networks let in. It also holds
+  whether ArgoCD restarts, the address MetalLB announces and the networks let in. It holds
+  `{cluster: "pc-platform", name: "announcers", from, to, class: "chart", stage, impact}` when the
+  next run names other groups to answer for the load balancer addresses (`from` "the machines of every group", `to` "the
+  machines of system"), or changes machines of a group that answers (both the same). `stage` is `cluster` when it changes
+  machines, else `workload-platform`. `from` is what answers on the platform now, which can differ from
+  `status.clusters[].announcers` after a run that was cancelled or on a restored database. The row is in `upgrade.changes` when the upgrade does it; an upgrade alone has none. It holds
+  `{cluster, name: "object-store", to, class: "added", stage: "workload-platform", impact}` while the settings enable
+  the store pair, the BOM has it and no apply has finished with it yet. It also holds
   `{cluster, name: "sandbox", from, to, class: "machines", stage: "cluster", impact}` with
   `{name: "sandbox-pool", class: "site"}` and `{name: "sandbox-access", class: "site"}` while `spec.sandbox` differs
   from what a run built (adding lists the machines per node, the pool and the ACL row or token; `to: "off"` lists what
@@ -1729,9 +2140,9 @@ are several, `errors.details.problems`.
     own charts (`proxcloud-platform` as `capi`, `capi-tenant` and `platform`;
     `proxmox-kamaji-cluster` as `pc-platform`) and an allow-listed third-party
     chart (`thirdPartyMoves`: cert-manager on the seed and the platform cluster;
-    on the platform cluster `cilium`, `cnpg`, `kamaji`, `kamaji-etcd` and
-    `proxmox-csi`), each new version listing the old
-    one in `upgradeFrom`, its values changed only by the pair's sanctioned delta
+    on the platform cluster `cilium`, `cnpg`, `barman-cloud`, `kamaji-crds`,
+    `kamaji`, `kamaji-etcd`, `proxmox-csi` and `mariadb-operator`), each new
+    version listing the old one in `upgradeFrom`, its values changed only by the pair's sanctioned delta
     (`thirdPartyDeltas`), and in `seed.k3s` when the target's version is newer by
     a patch, by a k3s build (`+k3sN`) or by exactly one minor. An allow-listed
     third-party chart moves only in a pair with no `seed.k3s` or machines row;
@@ -1773,14 +2184,16 @@ are several, `errors.details.problems`.
     younger than 24 hours (vzdump <id> makes one), then confirm it (seedBackupTaken).` This one line leaves `allowed` and `confirm` as they are: the run answers it with `seedBackupTaken`.
 
 - `GET /installations/{id}?live=1`: the installation with `live`
-  (`phase`, `components[] {name, cluster, sync, health}`, `error`, `code`),
+  (`phase`, `components[] {name, cluster, sync, health}`, `groups`, `error`, `code`),
   read from the seed's ArgoCD for this request and never stored. `live.phase`
   is `degraded` when the stored phase is `ready` and the seed does not answer,
   lists no Application, or one is not Synced and Healthy. When the seed could
   not be read, `live.code` is `seed_api_unreachable` and `live.error` says
   whether its API does not answer or refuses the stored credential, with the
   seed's address, VMID and node. The stored phase stays `ready`: a seed that
-  went down shows only here.
+  went down shows only here. `live.groups` (from v0.17.0) is how many machines
+  each node group has now, by group, on a platform with an autoscaler; it is
+  absent on any other and when it could not be read.
 - `POST /installations/{id}/runs` `{kind: apply|remove, confirm, targetBom, seedBackupTaken, part, rotateFunctionWakeToken, deleteData}`: `202 {runId}`. A run
   and its durable job (`platform.run/v1`, key `platform-run-<runId>`) are
   written in one transaction; `409 run_active` while another run of the
@@ -1808,8 +2221,9 @@ are several, `errors.details.problems`.
   remove and on `part: "seed"`, which ends before the token is made); it is recorded on the run
   (`rotateFunctionWakeToken`) and as a change line in the audit entry.
   `deleteData: "delete the data"` is the operator's approval to delete the data of a stateful feature this run
-  removes or switches off (`object_store_preserved` is answered without it whenever a store block is recorded);
-  recorded on the run (`deleteData`) and as a change line in the audit entry. It never accepts an apply whose
+  removes or switches off (without it `409 object_store_preserved` answers a Remove while anything is recorded of a
+  store, and an apply whose settings no longer enable a recorded pair);
+  recorded on the run (`deleteData`) and as a change line in the audit entry. It changes nothing for an apply whose
   settings keep the store pair enabled; a Remove with the approval deletes the data.
   `part: "seed"` makes the apply the first of the two actions of an upgrade that replaces machines (the plan's
   `parts`): its run has the stages `validate` to `seed-platform` only, ends succeeded with `status.targetBom` still
@@ -1821,7 +2235,7 @@ are several, `errors.details.problems`.
   part's phrase, whether the apply starts the upgrade (`targetBom`) or continues it (none). The run carries the
   units replaced delete-first as `deleteFirst`. Once the roll has begun an apply takes neither.
   The run's `bom` is the target and `fromBom` the installed BOM; the installation
-  records the target as `status.targetBom`. From then until a run succeeds,
+  records the target as `status.targetBom`. It goes away when that run ends in stage `validate`, which changes nothing. Else, until a run succeeds,
   every apply (Retry) continues to that target without `targetBom` or `confirm`,
   and the installed BOM as `targetBom` is `409 upgrade_refused`: nothing goes
   back. `status.bom` names the BOM the platform left until the last stage of a
@@ -1877,7 +2291,7 @@ are several, `errors.details.problems`.
   refuses the pool, the ACL row or the token of the sandbox machines; nothing of the cluster was changed in either
   case.
   An upgrade run has `fromBom`; its codes `unexpected_rollout`, `capacity_short` and `rollout_stalled` (stage 7) and
-  `tenants_unhealthy` (stage 9, and stage 7 between two units of a replacement of machines) are in
+  `tenants_unhealthy` (stage 9, and stage 7 between two units of a replacement of machines), and `etcd_stopped` of any apply (stage 9), are in
   [managed-services.md](managed-services.md#upgrade-between-boms).
   A Kubernetes `401` or `403` from the seed or the platform cluster is counted
   in `retries` and tried again, because an API server answers so while it
@@ -1885,7 +2299,8 @@ are several, `errors.details.problems`.
   the fifth fails the stage with its code and the server's text.
 - `POST /installations/{id}/runs/{runId}/cancel`: the runner stops at its next
   claim or write; the run ends `cancelled` and the installation `failed`.
-  Nothing is deleted.
+  Nothing is deleted. In stage 9 it waits a minute or two while etcd stands between two voting members and three, and while the API servers
+  of a tenant cluster are being replaced (stage 11 too).
 
 - `GET /installations/{id}/seed-kubeconfig` (`admin:service:manage`, although
   a GET): `{kubeconfig, expiresAt}`, a kubeconfig of the seed with a one-hour
@@ -1949,9 +2364,13 @@ and `done`; a remove runs `remove-cluster`, `remove-seed` and
 run on the platform. Stage 10 (`register`) creates the Kubernetes and Databases
 providers, or adopts the rows that carry `config.platformInstallationId`; on
 an adopted row it rewrites `config.argocd`, `config.namespacePlacement`,
-`config.cluster.pveApiUrl`, `config.database.{egressFence,backup,lbAddressPool,storageClasses}`,
-`config.database.engines.postgresql.replicas` (`[1]` when the dbaas group
-spans fewer than three PVE nodes), the kubeconfig, the object store's
+`config.cluster.pveApiUrl`, `config.cluster.controlPlaneRequests` (true while the `kamaji` group autoscales: new
+control planes state the CPU and memory they need; a `PUT /api/v1/admin/service/{id}` does not change it, nor
+`config.reservedPlatformMemory` and `config.sandbox.maxMachines` of the Proxmox provider),
+`config.database.{egressFence,backup,lbAddressPool,storageClasses}`,
+`config.database.engines.postgresql.replicas` (`[1, 3]`; before v0.17.0 `[1]` when the dbaas group
+spans fewer than three PVE nodes), `config.database.scheduling.{zoneKey,antiAffinity,machines}` (from v0.17.0, by the
+Proxmox nodes and machines of that group; the block's other keys stay), the kubeconfig, the object store's
 `secret.adminAccessKey` and `secret.adminSecretKey` and the database row's
 `secret.backupAccessKey` and `secret.backupSecretKey` when the body carries them
 (sealed; a re-apply after a Remove mints new keys), and leaves the name,
@@ -2015,9 +2434,9 @@ Registered in `Handler.Routes` (`adminapi.go`):
 | Resource | Routes |
 |----------|--------|
 | `users` | list, create, get, delete |
-| `organizations` | list, create, get, update; members list/add/remove/set-role |
+| `organizations` | list, create, get, update, delete; members list/add/remove/set-role |
 | `billing_profiles` | list, create, get, update; activate / suspend / resume |
-| `projects` | list, create, get; provision |
+| `projects` | list, create, get, delete; provision |
 | `bills` | list, get |
 | `account_credits` | list, create, get, delete |
 | `service_providers` | list, get |
@@ -2031,6 +2450,15 @@ retry after a `502` or a failed database part does:
 [reference/users.md](../web/admin/src/docs/content/reference/users.md#delete-admin-apiv1usersid). The console also keeps
 refusing a user still named a project's owner (`400 User is in use for projects`).
 
+A project delete (`DELETE /admin-api/v1/projects/{id}`) answers `202` and flags the project for the deletion job, as the
+console's delete-now does; a repeat is the same `202` with no write and no second audit event, and `GET` answers `404`
+once the job is done. `409 PROJECT_DELETION_UNAVAILABLE` while the scheduler is off. An organization delete (`DELETE
+/admin-api/v1/organizations/{id}`) answers `204` and takes the memberships, pending invitations and custom roles with it;
+it refuses with `409 ORGANIZATION_HAS_PROJECTS` while any project is in it and `409 ORGANIZATION_HAS_SSO` while it has a
+configured identity provider or a domain claim. The operator console and the customer API run the same organization
+delete and keep their `400` for both refusals. Semantics, what is kept and the locks:
+[admin-api-delete-organization-project.md](admin-api-delete-organization-project.md).
+
 ## MCP — `/mcp`
 
 A stateless streamable-HTTP Model Context Protocol endpoint
@@ -2040,8 +2468,9 @@ toolset:
 - **client tools** (`clients` realm, or a client personal access token) — read/act
   on the caller's own projects and billing: resources and costs, servers (create,
   power actions, backups, snapshots, protection, delete), volumes, Kubernetes clusters,
-  databases, DNS records, load balancers (list), floating IPs, sandboxes, invites.
-  See `tools_client.go`.
+  databases, DNS records, S3 keys, load balancers (list), floating IPs, sandboxes, invites.
+  See `tools_client.go`. `list_s3_keys` reads `GET /api/v1/project/{id}/s3-keys?secrets=false`: with that parameter
+  the route leaves `secretKey` out of each key.
 - **admin tools** (`master` realm or an Admin API `pk.sk` key) — the operator
   toolset. See the `tools_admin*.go` files.
 
@@ -2058,13 +2487,23 @@ can hold back as it can an event stream; only `subscriptions/listen` answers
 `text/event-stream`. A client that sends `Accept-Encoding: gzip` gets each
 `application/json` answer to an accepted credential gzip-compressed (the tool list: about 60 KB, about 12 KB
 compressed); the event stream is never compressed, because a compressor would hold
-its events back (`TestMCPToolListIsCompressedNotTheStream`). Every answer of `/mcp`
+its events back (`TestMCPToolListIsCompressedNotTheStream`). Every answer of the MCP handler
+(not the `204` to an `OPTIONS` request, nor the `413` to a body over the limit)
 carries `X-Accel-Buffering: no`, `Cache-Control: no-cache, no-transform` and, once
 the credential is accepted, `Vary: Accept-Encoding`. A client of protocol version 2026-07-28
 may open a `subscriptions/listen` stream: it gets one event at once and then
 stays open and silent, so a proxy that buffered the answer would hold that event
 until the client gives up waiting (`TestMCPAnswersAreNotHeldByAProxy`). No
 keep-alive is sent on the stream, so an edge with an idle timeout ends it.
+
+`GET /api/v1/admin/update-check` (`admin:platform_config:read`) answers the state of the daily
+[update check](update-check.md): `state` (`on`, `off`, or, set by the deployment or the build, `env_off`, `log`, `no_key`),
+`endpoint` and `headers` (the exact request, with a new time, request id and token on each read), `nextAt`, `lastAt`,
+`lastResult` (`ok`, `unreachable`, `http_<status>`, `bad_answer`), `noticeDismissed`, and, when a newer stable release is
+known, `newerVersion` and `newerUrl`. `PUT` on the same path (`admin:platform_config:update`) takes
+`{"enabled": bool, "noticeDismissed": bool}`, each optional but not both missing, and answers the new state. In the states
+`env_off`, `log` and `no_key` it answers `409` with what sets them. The audit event holds the two switches, not the
+installation's id.
 
 `GET /api/v1/admin/mcp/reach` (`admin:hmac_key:manage`; the console's API keys
 page, "MCP endpoint") checks whether `/mcp` is usable from outside. The API asks
@@ -2096,7 +2535,7 @@ resource of one type" under [Route groups](#route-groups)).
 | `401` | Not authenticated — missing/invalid token (empty body, `WWW-Authenticate: Bearer`). On `/mcp` a refused credential gets the reason in `errors.message`, and only a request without one gets the RFC 9728 challenge ([auth.md](auth.md#rfc-9728-discovery-mcp-oauth)). |
 | `403` | Authenticated but not authorized — e.g. wrong realm at the Admin API gate, or an MCP principal whose realm has no toolset. |
 | `404` | Resource not found. Also the answer, with or without a credential, for a path no route serves under any method (`not_found`; `NOT_FOUND` under `/admin-api/v1`); a path a route serves answers `401` without a credential, whatever the method. |
-| `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. An operation on a server of the caller's project that is still being built answers `409` with the message `The server is still being created. Try again in a moment` and `Retry-After: 10`: send the same request again after that many seconds, and again while the answer stays this one (a build can take minutes). A server in another project, and an unknown resource id, answer `404` as before. |
+| `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. An operation on a server still being built answers `The server is still being created. Try again in a moment`. During control plane creation, `GET_KUBECONFIG` and `ROTATE_KUBECONFIG` answer `The control plane is still being created. Try again in a moment.` if the control plane or its Secret is missing. Both answers include `Retry-After: 10`: repeat the request after 10 seconds while that header is present. See [when to stop retrying a kubeconfig download or rotation](managed-k8s.md#downloading-the-kubeconfig). Missing or foreign projects, servers and clusters answer `404`. |
 | `413` | The request body is larger than the route accepts (1 MiB unless the route has its own bound, see [configuration.md](configuration.md#server)). |
 | `422` | An `Idempotency-Key` was sent again with a different request body. |
 | `429` | Too many mutating requests from this principal; `Retry-After` and the message say how many seconds to wait. The resource list (`POST /api/v1/project/{id}/resource`) and a call of `/mcp` itself are not counted; an MCP tool call is counted as the request it runs, and its `429` is the tool's error text ([configuration.md](configuration.md#server)). |

@@ -68,11 +68,6 @@ func TestSpecValidate(t *testing.T) {
 	if err := bad.ValidateCreate(d); err == nil || !strings.Contains(err.Error(), "is not a CIDR") {
 		t.Errorf("not a cidr: %v", err)
 	}
-	bad = testSpec()
-	bad.NodeGroups[1].Autoscale = true
-	if err := bad.Validate(d); err == nil || !strings.Contains(err.Error(), "autoscaling") {
-		t.Errorf("autoscale: want a refusal, got %v", err)
-	}
 	// Flavor allowlist: when configured, only listed flavors pass.
 	allow := d
 	allow.Flavors = []string{"m5.large"}
@@ -453,6 +448,9 @@ type fakeAPI struct {
 	deleted    []string
 	deleteErr  map[string]error             // name → what DeleteCR answers for that object alone
 	annotated  map[string]map[string]string // ns/name → annotations
+
+	beforeApply func() // runs once, when an Application apply arrives
+	getAppErr   error  // an Application cannot be read
 }
 
 func (f *fakeAPI) ListCRs(_ context.Context, _, _, plural, _, _ string) ([]map[string]any, error) {
@@ -461,6 +459,15 @@ func (f *fakeAPI) ListCRs(_ context.Context, _, _, plural, _, _ string) ([]map[s
 		return nil, err
 	}
 	return f.crs[plural], f.crsErr
+}
+
+// ListCRsAllNamespaces answers the MachineDeployments and the Machines, the kinds the package lists that way.
+func (f *fakeAPI) ListCRsAllNamespaces(_ context.Context, _, _, plural, _ string) ([]map[string]any, error) {
+	f.listed = append(f.listed, "all "+plural)
+	if plural == "machines" {
+		return f.crs[plural], f.crsErr
+	}
+	return f.mds, f.crsErr
 }
 
 func (f *fakeAPI) DeleteCR(_ context.Context, _, _, plural, ns, name string) error {
@@ -556,6 +563,9 @@ func (f *fakeAPI) GetSecretData(_ context.Context, ns, name string) (map[string]
 	return out, nil
 }
 func (f *fakeAPI) AnnotateSecret(_ context.Context, ns, name string, annotations map[string]string) error {
+	if _, ok := f.secrets[ns+"/"+name]; !ok {
+		return &kamajik8s.APIError{Status: 404, Message: "secret not found"}
+	}
 	if f.annotated == nil {
 		f.annotated = map[string]map[string]string{}
 	}
@@ -571,6 +581,19 @@ func (f *fakeAPI) DeleteSecret(_ context.Context, ns, name string) error {
 func (f *fakeAPI) ApplyApplication(_ context.Context, app map[string]any) error {
 	meta := app["metadata"].(map[string]any)
 	key := meta["namespace"].(string) + "/" + meta["name"].(string)
+	if then := f.beforeApply; then != nil {
+		f.beforeApply = nil
+		then()
+	}
+	// As the API server: an apply with a uid never creates, and one without it does, giving the object its uid.
+	if f.apps[key] == nil {
+		if meta["uid"] != nil {
+			return &kamajik8s.APIError{Status: 409, Message: "uid mismatch: no existing object was found"}
+		}
+		meta["uid"] = "uid-" + key
+	} else if at := dig(f.apps[key], "metadata", "deletionTimestamp"); at != nil { // an apply does not end a delete
+		meta["deletionTimestamp"] = at
+	}
 	// Same-field-manager SSA: the applied object REPLACES the manager's owned field set — a
 	// field absent from the patch is an ownership retraction and gets REMOVED. The earlier
 	// "merge only spec.source" approximation here hid exactly the prod 422 (a partial
@@ -578,8 +601,11 @@ func (f *fakeAPI) ApplyApplication(_ context.Context, app map[string]any) error 
 	f.apps[key] = app
 	return nil
 }
-func (f *fakeAPI) GetApplication(_ context.Context, ns, name string) (map[string]any, error) {
-	return f.apps[ns+"/"+name], nil
+func (f *fakeAPI) GetApplication(ctx context.Context, ns, name string) (map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return f.apps[ns+"/"+name], f.getAppErr
 }
 
 // matchSelector applies a "k=v[,k2=v2…]" label selector against metadata.labels.
@@ -1092,19 +1118,23 @@ func TestRotateKubeconfig(t *testing.T) {
 	svc := NewWithAPI(api, testCfg(), "svc-1")
 	ctx := context.Background()
 
-	if err := svc.RotateKubeconfig(ctx, "p1", "pc-c-x"); err == nil {
-		t.Error("no control plane yet: want error")
+	if err := svc.RotateKubeconfig(ctx, "p1", "pc-c-x"); !errors.Is(err, ErrKubeconfigNotReady) {
+		t.Errorf("no control plane: got %v, want not ready", err)
 	}
 	api.tcps["pc-p1/"+ControlPlaneName("pc-c-x")] = map[string]any{
 		"metadata": map[string]any{"name": ControlPlaneName("pc-c-x")},
 	}
+	if err := svc.RotateKubeconfig(ctx, "p1", "pc-c-x"); !errors.Is(err, ErrKubeconfigNotReady) {
+		t.Errorf("no secret: got %v, want not ready", err)
+	}
+	api.secrets["pc-p1/"+AdminKubeconfigSecretName("pc-c-x")] = map[string]string{"admin.conf": "KUBECONFIG"}
 	if err := svc.RotateKubeconfig(ctx, "p1", "pc-c-x"); err != nil {
 		t.Fatalf("RotateKubeconfig: %v", err)
 	}
 	// Kamaji watches for this annotation and regenerates the secret; anything else is a no-op that
 	// would look like it worked.
 	ann := api.annotated["pc-p1/"+AdminKubeconfigSecretName("pc-c-x")]
-	if _, ok := ann["certs.kamaji.clastix.io/rotate"]; !ok {
+	if value, ok := ann["certs.kamaji.clastix.io/rotate"]; !ok || value != "" {
 		t.Errorf("rotate annotation = %v", ann)
 	}
 }
@@ -1479,4 +1509,24 @@ func TestFinalizeCluster(t *testing.T) {
 			t.Fatal("the namespace of a cluster being created was removed")
 		}
 	})
+}
+
+// SetHA raises the control plane of a live cluster to what a create with ha gives, touches nothing else of it, and
+// never goes back.
+func TestSetHA(t *testing.T) {
+	for _, from := range []any{1, float64(1), float64(2), nil} {
+		cp := map[string]any{"replicas": from, "dataStoreName": "default"}
+		if err := SetHA(map[string]any{"kamajiControlPlane": cp}); err != nil || cp["replicas"] != 3 || cp["dataStoreName"] != "default" || len(cp) != 2 {
+			t.Errorf("from %v: %v, %v", from, err, cp)
+		}
+	}
+	for _, from := range []any{float64(3), 5} {
+		cp := map[string]any{"replicas": from}
+		if err := SetHA(map[string]any{"kamajiControlPlane": cp}); !errors.Is(err, ErrHasHA) || cp["replicas"] != from {
+			t.Errorf("from %v: %v, %v", from, err, cp)
+		}
+	}
+	if err := SetHA(map[string]any{}); err == nil {
+		t.Error("values without a control plane were taken")
+	}
 }

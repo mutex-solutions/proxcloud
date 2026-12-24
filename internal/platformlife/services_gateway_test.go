@@ -3,6 +3,7 @@ package platformlife
 import (
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,7 +22,7 @@ func TestServicesGatewayNamespaces(t *testing.T) {
 	if out, err := render("default"); err != nil || strings.TrimSpace(string(out)) != "" {
 		t.Fatalf("the disabled gateway rendered resources: %v\n%s", err, out)
 	}
-	args := []string{"--set", "enabled=true", "--set-string", "address=192.0.2.10,tlsSecretName=edge-tls,s3.hostname=s3.example.invalid,s3.adminSources={192.168.33.0/24}",
+	args := []string{"--set", "enabled=true", "--set-string", "address=192.0.2.10,tlsSecretName=edge-tls,s3.hostname=s3.example.invalid,s3.adminSources={192.168.50.0/24}",
 		"--set-string", "image=registry.invalid/library/haproxy@sha256:" + strings.Repeat("a", 64)}
 	// A gateway and the paired stores cannot own one another's namespaces.
 	// Keep the backend service and port fixed and never infer either store
@@ -84,7 +85,7 @@ func TestServicesGatewayPreviewValues(t *testing.T) {
 	}
 	image := "registry.invalid/platform/gateway@sha256:" + strings.Repeat("a", 64)
 	preview := []string{"--set-string", "image=" + image + ",address=192.0.2.10,tlsSecretName=edge.tls," +
-		"s3.hostname=s3.example.invalid,s3.tenantNamespace=store-green,s3.internalNamespace=store-blue,s3.adminSources={192.168.33.0/24}"}
+		"s3.hostname=s3.example.invalid,s3.tenantNamespace=store-green,s3.internalNamespace=store-blue,s3.adminSources={192.168.50.0/24}"}
 	// What the preview returns renders nothing until activation sets enabled.
 	if out, err := exec.Command(helm, append([]string{"template", "platform-edge", chart, "--namespace", "platform-edge"}, preview...)...).CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "" {
 		t.Fatalf("preview values alone rendered resources: %v\n%s", err, out)
@@ -105,8 +106,101 @@ func TestServicesGatewayPreviewValues(t *testing.T) {
 	}
 	// The pinned default image is used when the preview's image is not overridden.
 	out, err = exec.Command(helm, "template", "platform-edge", chart, "--namespace", "platform-edge", "--set", "enabled=true",
-		"--set-string", "address=192.0.2.10,tlsSecretName=edge.tls,s3.hostname=s3.example.invalid,s3.tenantNamespace=store-green,s3.internalNamespace=store-blue,s3.adminSources={192.168.33.0/24}").CombinedOutput()
+		"--set-string", "address=192.0.2.10,tlsSecretName=edge.tls,s3.hostname=s3.example.invalid,s3.tenantNamespace=store-green,s3.internalNamespace=store-blue,s3.adminSources={192.168.50.0/24}").CombinedOutput()
 	if err != nil || !strings.Contains(string(out), values.Image) {
 		t.Fatalf("pinned default image not rendered: %v\n%s", err, out)
+	}
+}
+
+// The check behind upgradeFrom of services-gateway (docs/ci-release.md, "What a release checks about its BOM pairs").
+// From the chart of every previous BOM to the chart in the tree, with the values a run writes, the ConfigMap changes and
+// the Deployment changes in the annotation that rolls its pods and, from 0.3.3, in how a pod stops (a preStop sleep and
+// the grace period), and nothing else: the Services with the site's address,
+// the certificates and the issuers stay as they are. A previous BOM that pins the version in the tree (0.17.0-rc.1
+// and 0.17.0) changes nothing.
+func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
+	helm := helmBin(t)
+	b, in, ri := storeRunFixture(t), storeRunInstallation(t), storeRenderInput()
+	ri.ObjectStore = in.Spec.ObjectStore
+	c := *comp(t, b, ClusterWorkload, servicesGateway)
+	values, err := gatewayChartValues(b, c, ri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const local = "../../deploy/charts/proxcloud-services-gateway"
+	meta, err := os.ReadFile(local + "/Chart.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev, err := Previous()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, old := range prev {
+		for _, o := range old.Components {
+			if o.Name != servicesGateway || seen[o.Chart.Version] {
+				continue
+			}
+			seen[o.Chart.Version] = true
+			was, is := byKindName(t, helm, pinnedChart(t, o.Chart), c.Name, c.Namespace, values), byKindName(t, helm, local, c.Name, c.Namespace, values)
+			if strings.Contains(string(meta), "\nversion: "+o.Chart.Version+"\n") {
+				if diff := differing(was, is); len(diff) != 0 || len(is) != len(was) {
+					t.Errorf("chart %s as published and in the tree differ in %v (%d and %d objects)", o.Chart.Version, diff, len(was), len(is))
+				}
+				continue
+			}
+			config, deployment := "ConfigMap/gateway-"+c.Name, "Deployment/gateway-"+c.Name
+			if diff := differing(was, is); !slices.Equal(diff, []string{config, deployment}) || len(is) != len(was) {
+				t.Fatalf("chart %s to the tree changes %v, want the config and the pods' annotation alone (%d and %d objects)", o.Chart.Version, diff, len(was), len(is))
+			}
+			for _, objs := range []map[string]map[string]any{was, is} {
+				a := dig(objs[deployment], "spec", "template", "metadata", "annotations").(map[string]any)
+				if len(a) != 1 || a["checksum/config"] == nil {
+					t.Fatalf("pod annotations %v", a)
+				}
+			}
+			for _, objs := range []map[string]map[string]any{was, is} {
+				spec := dig(objs[deployment], "spec", "template", "spec").(map[string]any)
+				delete(spec, "terminationGracePeriodSeconds")
+				delete(spec["containers"].([]any)[0].(map[string]any), "lifecycle")
+			}
+			dig(was[deployment], "spec", "template", "metadata").(map[string]any)["annotations"] = dig(is[deployment], "spec", "template", "metadata", "annotations")
+			if !sameJSON(was[deployment], is[deployment]) {
+				t.Errorf("chart %s to the tree changes the Deployment in more than checksum/config and how a pod stops", o.Chart.Version)
+			}
+		}
+	}
+	if !seen["0.3.1"] {
+		t.Fatal("no previous BOM pins gateway chart 0.3.1")
+	}
+}
+
+// A gateway move is a row of the plan only where object storage runs, and the row says what the move cuts.
+func TestServicesGatewayMoveInThePlan(t *testing.T) {
+	old, ok := Lookup(previousSHA256["0.16.1"])
+	if !ok {
+		t.Fatal("this build does not embed the 0.16.1 BOM")
+	}
+	cur := copyBOM(embedded(t))
+	c := comp(t, cur, ClusterWorkload, servicesGateway)
+	c.Chart.Version, c.UpgradeFrom = "9.9.9", []string{comp(t, old.BOM, ClusterWorkload, servicesGateway).Chart.Version}
+	row := func(in *Installation) *PlanChange {
+		for _, r := range in.featureRows(Classify(old.BOM, cur), cur) {
+			if r.Name == servicesGateway {
+				return &r
+			}
+		}
+		return nil
+	}
+	if r := row(validInstallation(t)); r != nil {
+		t.Errorf("a row for a gateway that does not run: %+v", r)
+	}
+	if r := row(storeRunInstallation(t)); r == nil || r.Class != ClassChart || r.Blocking != "" || !strings.Contains(r.Impact, "30 seconds") {
+		t.Errorf("the move with object storage: %+v", r)
+	}
+	c.UpgradeFrom = nil
+	if r := row(validInstallation(t)); r == nil || r.Blocking == "" {
+		t.Errorf("a move the release did not check is not refused: %+v", r)
 	}
 }

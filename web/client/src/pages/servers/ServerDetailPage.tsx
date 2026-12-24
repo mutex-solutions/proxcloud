@@ -42,13 +42,14 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { apiFetch, type CloudScope } from "@/lib/api"
 import { isValidServerName, SERVER_NAME_RULE } from "@/lib/server-name"
 import { fmtBytes, fmtDateTime, fmtGiB, fmtMiB, fmtMoney, fmtRate, timeAgo } from "@/lib/format"
+import { sameGpus } from "@/lib/quota"
 import { useCloudFeatures, useCloudList, useCloudResource, useCloudScope, useFirewallNotEnforcing, useProjectId, usePublicNetworks } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
 import { ServerProtection } from "./ServerProtection"
 import { ServerDeleteVolumes } from "./ServersPage"
 import {
-  HOURS_PER_MONTH, monthlyPrice, projectImages, serverAddresses, serverBuilding, serverFault, serverFlavorParts, serverName,
-  serverStatus, type PricePreview, type ServerAddress,
+  HOURS_PER_MONTH, monthlyPrice, projectImages, serverAddresses, serverBuilding, serverFault, serverFlavorParts, serverGpu,
+  serverName, serverStatus, type PricePreview, type ServerAddress,
 } from "./serverFields"
 
 const ACTION_LABELS: Record<string, string> = {
@@ -61,7 +62,7 @@ type FormDialog = "rename" | "resize" | "rebuild" | "password" | "delete" | null
 
 type Flavor = {
   externalId?: string
-  data?: { id?: string; name?: string; vcpus?: number; ram?: number; disk?: number }
+  data?: { id?: string; name?: string; vcpus?: number; ram?: number; disk?: number; extra_specs?: Record<string, unknown> }
 }
 type TemplateImage = Record<string, any>
 
@@ -196,6 +197,8 @@ export function ServerDetailPage() {
   const ext = server.externalId ?? ""
   const name = serverName(server)
   const flavor = serverFlavorParts(server)
+  const flavorSpecs = (s.flavor as { extra_specs?: Record<string, unknown> } | undefined)?.extra_specs
+  const gpu = serverGpu(server)
   const imageName = ((s.image as { name?: string; id?: string } | undefined)?.name ??
     (s.image as { id?: string } | undefined)?.id ??
     "") as string
@@ -412,6 +415,14 @@ export function ServerDetailPage() {
                   {flavor.name || "—"}
                   {flavor.spec ? <span className="text-muted-foreground"> · {flavor.spec}</span> : null}
                 </DetailItem>
+                {gpu ? (
+                  <DetailItem label="GPUs">
+                    {gpu.label}
+                    <span className="block text-xs text-muted-foreground">
+                      {gpu.place} A stopped server keeps its GPUs and is billed for them.
+                    </span>
+                  </DetailItem>
+                ) : null}
                 {imageName ? <DetailItem label="Image">{imageName}</DetailItem> : null}
                 <DetailItem label={privateAddrs.length > 1 ? "Private IPs" : "Private IP"} mono={privateAddrs.length > 0}>
                   <AddressLines addrs={privateAddrs} />
@@ -478,7 +489,7 @@ export function ServerDetailPage() {
 
         {features.has("serverBackups") && (
           <TabsContent value="backups" className="mt-4">
-            <BackupsTab pid={pid} resourceId={resourceId} scope={scope} />
+            <BackupsTab pid={pid} resourceId={resourceId} scope={scope} canCreate={features.has("serverBackupCreate")} />
           </TabsContent>
         )}
 
@@ -556,7 +567,8 @@ export function ServerDetailPage() {
           <DialogHeader>
             <DialogTitle>Resize server</DialogTitle>
             <DialogDescription>
-              Pick a new flavor. A running server restarts to apply it. A disk can grow but never shrink.
+              Pick a new flavor. A running server restarts to apply it. A disk can grow but never shrink. A resize keeps the
+              server's GPUs, so only flavors with the same GPUs are listed.
             </DialogDescription>
           </DialogHeader>
           {flavors.isLoading ? (
@@ -568,7 +580,7 @@ export function ServerDetailPage() {
               </SelectTrigger>
               <SelectContent>
                 {(flavors.data ?? [])
-                  .filter((f) => !!f.externalId)
+                  .filter((f) => !!f.externalId && sameGpus(f.data?.extra_specs, flavorSpecs))
                   .map((f) => (
                     <SelectItem key={f.externalId} value={f.externalId!}>
                       {f.data?.name ?? f.externalId} · {f.data?.vcpus ?? "?"} vCPU ·{" "}
@@ -1395,8 +1407,9 @@ function PublicIpCard({
 // ── Backups tab: archives on the provider's backup store. They survive a disk or node failure, and go when the
 // server goes. A restore replaces the disks; the API refuses (409 with the reason) what it would lose beyond that. ──
 type ServerBackup = { id: string; createdAt?: number; sizeBytes?: number }
+const backupUnavailable = "Ask your operator to check the backup storage. You can still restore or delete backups listed here."
 
-function BackupsTab({ pid, resourceId, scope }: { pid: string; resourceId: string; scope?: CloudScope }) {
+function BackupsTab({ pid, resourceId, scope, canCreate }: { pid: string; resourceId: string; scope?: CloudScope; canCreate: boolean }) {
   const qc = useQueryClient()
   const key = ["server-action", pid, resourceId, "LIST_BACKUPS"]
   const backups = useQuery({
@@ -1425,13 +1438,21 @@ function BackupsTab({ pid, resourceId, scope }: { pid: string; resourceId: strin
   return (
     <div className="grid gap-4">
       <div className="flex flex-wrap items-center gap-3">
-        <Button size="sm" disabled={run.isPending} onClick={() => setPending({ action: "CREATE_BACKUP", id: "" })}>
+        <Button size="sm" disabled={!canCreate || run.isPending} onClick={() => setPending({ action: "CREATE_BACKUP", id: "" })}>
           <Archive className="size-4" /> {run.isPending && !pending ? "Backing up…" : "Create backup"}
         </Button>
-        <p className="text-sm text-muted-foreground">A backup can take minutes. It is deleted with the server; to keep a server's state longer, create an image.</p>
+        <p className="text-sm text-muted-foreground">
+          {canCreate
+            ? "A backup can take minutes. It is deleted with the server; to keep a server's state longer, create an image."
+            : backupUnavailable}
+        </p>
       </div>
-      {backups.isLoading ? (
+      {backups.isPending ? (
         <Skeleton className="h-40" />
+      ) : backups.isError && !rows.length ? (
+        <p role="alert" className="border bg-card p-6 text-center text-sm text-destructive">
+          Backups could not be loaded.
+        </p>
       ) : !rows.length ? (
         <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">
           No backups of this server yet.
@@ -1483,7 +1504,9 @@ function BackupsTab({ pid, resourceId, scope }: { pid: string; resourceId: strin
             </DialogTitle>
             <DialogDescription>
               {pending?.action === "CREATE_BACKUP"
-                ? "Back up this server now? The server keeps running. A backup can take minutes, and the server takes no other action until it is done."
+                ? (canCreate
+                  ? "Back up this server now? The server keeps running. A backup can take minutes, and the server takes no other action until it is done."
+                  : backupUnavailable)
                 : pending?.action === "RESTORE_BACKUP"
                   ? "The server stops, and its disks and settings are replaced with this backup. Everything written since is lost, and so are its snapshots. A running server restarts."
                   : "Delete this backup? This cannot be undone."}
@@ -1495,7 +1518,7 @@ function BackupsTab({ pid, resourceId, scope }: { pid: string; resourceId: strin
             </Button>
             <Button
               variant={pending?.action === "CREATE_BACKUP" ? "default" : "destructive"}
-              disabled={run.isPending}
+              disabled={run.isPending || (pending?.action === "CREATE_BACKUP" && !canCreate)}
               onClick={() => {
                 if (!pending) return
                 run.mutate(pending)

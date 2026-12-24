@@ -36,6 +36,7 @@ flowchart LR
     prom["Prometheus-compatible metrics"]:::impl
     dns["DNS and ACME"]:::impl
     reg["Container registry<br/>ghcr.io"]:::impl
+    upd["Update receiver<br/>newest version, counts installations"]:::impl
     pubreg["Public image registries<br/>docker.io, ghcr.io, quay.io"]:::planned
   end
 
@@ -47,6 +48,7 @@ flowchart LR
 
   pc -->|"token validation, JWKS"| kc
   kc -->|"identity brokering"| idp
+  kc -->|"password reset mail"| smtp
   pc -->|"REST :8006, API token"| pve
   pve -->|"vzdump / restore through configured storage"| pbs
   pc -->|"deposits, cards, collect"| stripe
@@ -63,6 +65,7 @@ flowchart LR
   pc -->|"PromQL traffic counters"| prom
   dns -->|"hostnames and TLS"| pc
   reg -->|"images and charts"| pc
+  pc -->|"once a day: random id, version, install method"| upd
   pc -.->|"digest of a followed tag, anonymous (functions, not offered yet)"| pubreg
 ```
 
@@ -89,7 +92,7 @@ flowchart LR
 | Tenant IdPs | Per-organization OIDC/SAML IdPs brokered through Keycloak. | Implemented |
 | Stripe | Deposits, saved cards, off-session collect, refunds. | Implemented |
 | Airwallex | Second card gateway, chosen per integration. Deposits and saved cards through the browser Elements SDK, off-session collect, refunds. | Implemented |
-| SMTP relay | Bills, reminders, invites, suspension notices. | Implemented |
+| SMTP relay | Bills, reminders, invites, suspension notices. Keycloak sends its password reset mail through the same relay (with per-org SSO on, the API sets it in the customer realm of the Keycloak ProxCloud installs). | Implemented |
 | S3 store: Ceph RGW | Tenant buckets on sites with Ceph: RGW Admin Ops for per-project users, keys and quotas, S3 for bucket and object operations. | Implemented |
 | S3 store: RustFS | Tenant buckets and internal backups on sites without Ceph. | Implemented |
 | TrueNAS NAS | Capacity storage for Proxmox (NFS, SMB, iSCSI) and tenant file shares created through the TrueNAS WebSocket API. | Implemented (iSCSI not used) |
@@ -98,5 +101,6 @@ flowchart LR
 | PowerDNS Authoritative | Tenant DNS zones and records over its HTTP API, owned through the zone's account field. The sandbox domain's zone: installer stage 56 writes its wildcard record and a TSIG key that may update that zone alone, which cert-manager on the services cluster uses for the DNS-01 challenge (RFC2136). | Implemented |
 | DNS TXT verification | Per-org SSO uses `_proxcloud-challenge.<domain>`. New tenant zones independently require scoped `_proxcloud-ownership.<zone>` proof through fixed public TCP recursors (operator-only literal-IP trust overrides for controlled labs). No tenant-selected resolver or create-first self-vouch; conventional DNS trust, not DNSSEC. | Implemented |
 | Container registry (ghcr.io) | CI has publication paths for five app images, built-in sandbox images and independently tagged Helm charts. Current public dev images do not imply any versioned chart/release or built-in image pin is available. The installer may mirror sandbox artifacts into its private registry; verify exact pins before deployment. | Implemented workflows; first versioned publication pending |
+| Update receiver | A service of the project, `updates.mutex.solutions`, that its apps share. Its code is private and not in this repository. `publish-update.yml` tells it the version of a stable release, with GitHub's identity token. A release asks it once a day for the newest version, with a random installation id, the version and the install method; the project counts installations by it. A copy of the counted requests goes to PostHog (US cloud) under a hash of the id. On by default, not before 24 hours after the first start, and off by a switch. What it gets, does and keeps: [update-check.md](../../update-check.md). | Implemented here (`internal/updatecheck`); the service is a separate project |
 | Public image registries (docker.io, ghcr.io, quay.io) | The job `functionFollow` reads the manifest digest of the tags that functions follow, with an anonymous token, from these three registries' fixed addresses only. | Implemented, not offered yet: no route lets a function follow a tag, and nothing is read until one does |
 | VM template pipelines | OS cloud-image/Packer builds and Kubernetes node image-builder publish templates into PVE, not a public VM-file download service. Debian/Ubuntu build+smoke canaries passed; the new static NoCloud Kubernetes ISO path has only synthetic/config validation so far. | Implemented; Kubernetes runtime acceptance pending |

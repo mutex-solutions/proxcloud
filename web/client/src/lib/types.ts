@@ -21,7 +21,9 @@ export type Project = {
 export type GpuCapacityUsage = {
   visible: boolean
   region?: string
-  capacity: Array<{ model: string; available: number; total: number }>
+  // maxPerServer: the most one new server can get, since free GPUs can be on several hosts. maxOnOneSocket: the same when
+  // they must share a CPU socket (gpuSameSocket).
+  capacity: Array<{ model: string; available: number; total: number; maxPerServer?: number; maxOnOneSocket?: number }>
   warnings: string[]
 }
 
@@ -38,6 +40,7 @@ export type BillingSummary = {
   id?: string
   status?: string
   currency?: string
+  // The four figures below are left out when they could not be read: unknown, not zero.
   balance?: number
   accountCredit?: number
   promotionalCredit?: number
@@ -120,6 +123,12 @@ export type ProjectService = {
   kubernetesImageVariants?: Record<string, string[]>
   // The provider's pinned platform (chart) version — feeds the opt-in "platform update" offer.
   kubernetesPlatformVersion?: string
+  // Whether new clusters of this location get block volumes; message says what that means for a claim when they do not.
+  // existing: a cluster without them may get them, which ENABLE_BLOCK_VOLUMES decides on the cluster's own provider.
+  kubernetesBlockVolumes?: { available: boolean; existing: boolean; message?: string }
+  // Whether a cluster of this location may have three control plane replicas (SET_HA, and ha at create). message says why
+  // not, or, when it is available, that the portal cannot tell what they protect from.
+  kubernetesHA?: { available: boolean; message?: string }
   // Managed-database (dbaas) services only: the curated per-engine catalog the create
   // wizard offers, the provider's pinned platform (chart) version, the size limits the
   // create form validates against (0/absent = unbounded), and the optional StorageClass
@@ -128,6 +137,11 @@ export type ProjectService = {
   databasePlatformVersion?: string
   databaseLimits?: DatabaseLimits
   databaseStorageClasses?: string[]
+  // The most instances a new database can have here, below what databaseEngines offers; absent = no such limit. An
+  // existing one is not held to it: it may be on a newer chart, and the API decides.
+  databaseMaxNewReplicas?: number
+  // What several instances of a database do not survive at this location; absent when each has a zone of its own.
+  databasePlacementNote?: string
   // Whether the location has an S3 backup store (the whole backup surface hides otherwise) and
   // the server-side tunable catalog per engine (the configuration form renders from it).
   databaseBackupConfigured?: boolean
@@ -145,6 +159,8 @@ export type DatabaseLimits = {
 
 export type DatabaseEngineOffer = {
   versions?: string[]
+  // Out of support: no new database, but an existing one still takes backups and restores into a new one.
+  retiredVersions?: string[]
   default?: string
   // Allowed replica counts (e.g. [1, 3]); absent = 1 or 3.
   replicas?: number[]
@@ -238,10 +254,7 @@ export type CostInfo = {
   /** Billing resource types the price plans could not rate (held at their current cost). */
   forecastUnratedTypes?: string[]
   currentMonthCostsByType?: Record<string, number>
-  dueAmount?: number
-  balance?: number
-  accountCredit?: number
-  promotionalCredits?: number
+  lastMonthCostsByType?: Record<string, number>
   topResourcePrices?: Array<{
     // Backend emits currentCost; price is a legacy alias some callers still read.
     currentCost?: number
@@ -250,8 +263,22 @@ export type CostInfo = {
     price?: number
     resource?: { id?: string; type?: string; name?: string; createdAt?: string; data?: Record<string, any> }
   }>
+}
+
+export type ProjectCostResponse = CostInfo & {
   projects?: Record<string, CostInfo>
-  [k: string]: unknown
+  billingProfileCostInfo?: CostInfo
+  proratedMonthEndCosts?: number
+  /** The base currency: the one of every amount here but payableAmount. */
+  currency?: string
+  /** Unpaid net of open and issued bills, before tax. A field left out is unknown, not zero. */
+  dueAmount?: number
+  /** Left to pay on issued bills, with tax, in payableCurrency. */
+  payableAmount?: number
+  payableCurrency?: string
+  balance?: number
+  accountCredit?: number
+  promotionalCredits?: number
 }
 
 export type Bill = {
@@ -263,6 +290,9 @@ export type Bill = {
   unpaidGrossAmount?: number
   invoiceCurrency?: string
   createdAt?: string
+  /** When the bill was issued; absent while it is open. */
+  sentAt?: string
+  /** When an issued bill is due; absent while it is open, and when nothing was left to pay as it was issued. */
   dueAt?: string
   items?: Array<Record<string, any>>
   [k: string]: unknown

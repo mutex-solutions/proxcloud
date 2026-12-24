@@ -205,3 +205,74 @@ func (x *acq) databaseOperators(ctx context.Context, wl *kamajik8s.Client) error
 		in.Status.DatabaseEngines = append(in.Status.DatabaseEngines, added...)
 	})
 }
+
+// databaseKeepalive is what database chart 0.6.3 sets (_helpers.tpl, database-cluster.cnpgParameters): PostgreSQL probes
+// a connection that is silent for 60 seconds and closes it after three probes without an answer.
+var databaseKeepalive = map[string]string{"tcp_keepalives_idle": "60", "tcp_keepalives_interval": "10", "tcp_keepalives_count": "3"}
+
+// shortDatabaseStops makes the next planned restart of every CloudNativePG database the customers have a short one, before
+// an upgrade moves the operator. An existing database keeps its chart, and an older one leaves CloudNativePG's defaults:
+//   - smartShutdownTimeout 180: no new connection for that long while open ones are waited for. It gets the 5 seconds of
+//     database chart 0.6.1.
+//   - primaryUpdateMethod restart: the primary restarts in place although a replica could take over. A database with
+//     several instances gets switchover, whatever its timeout is.
+//
+// The operator reads both when it stops an instance, so the patch restarts nothing, and ArgoCD does not take them back:
+// the older chart names neither field. A value somebody else set stays.
+//
+// The same patch turns on TCP keepalive (databaseKeepalive) where the Cluster names none, which PostgreSQL reloads.
+//
+// The operator admits every write to a Cluster. With operatorDown (databaseOperatorDown) a refused patch does not hold
+// the run, which may be what repairs the operator: the stage asks again after the operator's wave.
+func (x *acq) shortDatabaseStops(ctx context.Context, wl *kamajik8s.Client, operatorDown bool) error {
+	const group, version, plural, chartDefault, seconds = "postgresql.cnpg.io", "v1", "clusters", 180, 5
+	dbs, err := wl.ListCRsAllNamespaces(ctx, group, version, plural, tenantSelector)
+	if kamajik8s.NotFound(err) { // no CRD, no database
+		return nil
+	}
+	if err != nil {
+		return classify(CodeWorkloadUnreachable, err)
+	}
+	for _, d := range dbs {
+		spec := map[string]any{}
+		if v, ok := dig(d, "spec", "smartShutdownTimeout").(float64); !ok || v == chartDefault {
+			spec["smartShutdownTimeout"] = seconds
+		}
+		if n, _ := dig(d, "spec", "instances").(float64); n > 1 && slices.Contains([]string{"", "restart"}, str(d, "spec", "primaryUpdateMethod")) {
+			spec["primaryUpdateMethod"] = "switchover"
+		}
+		keepalive := map[string]any{}
+		for k, v := range databaseKeepalive {
+			if dig(d, "spec", "postgresql", "parameters", k) == nil {
+				keepalive[k] = v
+			}
+		}
+		if len(keepalive) > 0 {
+			spec["postgresql"] = map[string]any{"parameters": keepalive}
+		}
+		if len(spec) == 0 {
+			continue
+		}
+		ns, name := str(d, "metadata", "namespace"), str(d, "metadata", "name")
+		_, err := wl.MergePatchCR(ctx, group, version, plural, ns, name, map[string]any{"spec": spec})
+		if err == nil || kamajik8s.NotFound(err) { // deleted since the list
+			continue
+		}
+		if operatorDown {
+			x.r.Log.Warn("platform run: the database operator was down before the upgrade, so its databases are asked again after its wave", "run", x.runID, "err", err)
+			return nil
+		}
+		return classify(CodeWorkloadUnreachable, fmt.Errorf("set the short restart and TCP keepalive on database %s/%s: %w", ns, name, err))
+	}
+	return nil
+}
+
+// databaseOperatorDown reports whether CloudNativePG's operator was down when the upgrade first reached the platform
+// cluster.
+func (x *acq) databaseOperatorDown() bool {
+	i := slices.IndexFunc(x.bom.Components, func(c Component) bool { return c.Name == "cnpg" })
+	down := x.in.Status.TenantsDownBefore
+	return i >= 0 && down != nil && slices.ContainsFunc(*down, func(s string) bool {
+		return strings.HasPrefix(s, "Operator "+x.bom.Components[i].Namespace+"/")
+	})
+}

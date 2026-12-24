@@ -211,6 +211,9 @@ type installationView struct {
 	} `json:"credentials"`
 	// Certificates is what each stored certificate of the operator's says, by use (platform_cert.go); never its key.
 	Certificates map[string]pve.LBCertificate `json:"certificates,omitempty"`
+	// ObjectStoreHeldBy is what keeps the saved spec.objectStore block from being taken back or changed
+	// (platformlife.StoreHeldBy); absent while no run built a store.
+	ObjectStoreHeldBy []string `json:"objectStoreHeldBy,omitempty"`
 	// StoreACME names whether an ACME solver token is stored (provider only, never the token).
 	StoreACME *storeACMEView `json:"storeAcme,omitempty"`
 	// Live is set with ?live=1 only: read from the seed at request time, never stored.
@@ -239,8 +242,12 @@ func (h *Handler) platformView(r *http.Request, in *platformlife.Installation) (
 		v.SchedulerNote = platformlife.SchedulerOffNote
 	}
 	sec, err := h.platform.Secrets(r.Context(), in.ID)
-	if err != nil || sec == nil {
+	if err != nil {
 		return v, err
+	}
+	v.ObjectStoreHeldBy = in.StoreHeldBy(sec)
+	if sec == nil {
+		return v, nil
 	}
 	if sec.CAPI != nil {
 		v.Credentials.CAPI = &tokenView{TokenID: sec.CAPI.TokenID}
@@ -276,7 +283,7 @@ func (h *Handler) platformList(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, v)
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 func (h *Handler) platformGet(w http.ResponseWriter, r *http.Request) {
@@ -337,10 +344,20 @@ func (h *Handler) siteDefaults(r *http.Request, in *platformlife.Installation, b
 	return ch
 }
 
-// checked fills in from preset, normalizes it and checks it on its own and against its provider's networks. stored is
-// the spec an update replaces (nil on a create): what it already holds is not refused by a rule that came later.
-func (h *Handler) checked(r *http.Request, in *platformlife.Installation, preset string, stored *platformlife.Spec, approveDelete bool) error {
-	if err := in.Spec.PreserveObjectStore(stored, approveDelete); err != nil {
+// checked fills in from preset, normalizes it and checks it on its own and against its provider's networks. old is
+// the installation an update replaces (nil on a create): what its spec already holds is not refused by a rule that came later.
+func (h *Handler) checked(r *http.Request, in *platformlife.Installation, preset string, old *platformlife.Installation, approveDelete bool) error {
+	var stored *platformlife.Spec
+	var heldBy []string
+	var sec *platformlife.Secrets
+	if old != nil {
+		var err error
+		if sec, err = h.platform.Secrets(r.Context(), old.ID); err != nil {
+			return err
+		}
+		stored, heldBy = &old.Spec, old.StoreHeldBy(sec)
+	}
+	if err := in.Spec.PreserveObjectStore(stored, heldBy, approveDelete); err != nil {
 		return err
 	}
 	if err := platformlife.ApplyPreset(preset, &in.Spec, in.BuildsThree()); err != nil {
@@ -364,13 +381,8 @@ func (h *Handler) checked(r *http.Request, in *platformlife.Installation, preset
 	problems = append(problems, in.ControlPlaneCountProblems()...)
 	problems = append(problems, in.SandboxProblems()...)
 	problems = append(problems, in.DatabaseProblems()...)
+	problems = append(problems, in.AutoscaleProblems()...)
 	// tls.mode secret: a certificate stored for this installation that serves the domain (none before its first save).
-	var sec *platformlife.Secrets
-	if in.ID != "" {
-		if sec, err = h.platform.Secrets(r.Context(), in.ID); err != nil {
-			return err
-		}
-	}
 	if sec == nil {
 		sec = &platformlife.Secrets{}
 	}
@@ -469,6 +481,7 @@ func (h *Handler) platformUpdate(w http.ResponseWriter, r *http.Request) {
 			platformlife.KeepMachines(&old.Spec, &next.Spec)
 			platformlife.KeepSandbox(&old.Spec, &next.Spec)
 			platformlife.KeepDatabases(&old.Spec, &next.Spec)
+			platformlife.KeepAutoscale(&old.Spec, &next.Spec)
 		}
 		if why := h.sandboxOffRefused(r.Context(), &old, &next); why != "" {
 			return nil, &invalidInstallation{status: http.StatusConflict, code: "sandbox_provider_live", msg: why, problems: []string{"spec.sandbox.placement"}}
@@ -476,7 +489,7 @@ func (h *Handler) platformUpdate(w http.ResponseWriter, r *http.Request) {
 		if code, why := h.functionsOffRefused(r.Context(), &old, &next); why != "" {
 			return nil, &invalidInstallation{status: http.StatusConflict, code: code, msg: why, problems: []string{"spec.sandbox.functions.enabled"}}
 		}
-		if err := h.checked(r, &next, req.Preset, &old.Spec, approveDelete); err != nil {
+		if err := h.checked(r, &next, req.Preset, &old, approveDelete); err != nil {
 			return nil, err
 		}
 		if why := platformlife.ControlPlaneShrink(&old, &next); why != "" {
@@ -764,7 +777,7 @@ func (h *Handler) PlatformPreflight(ctx context.Context, in *platformlife.Instal
 			checks = append(checks, platformlife.Check{ID: platformlife.CodeObjectStorePreserved, Status: platformlife.CheckFail, Message: platformlife.ErrObjectStorePreserved.Error()})
 		}
 	}
-	return checks, nil
+	return append(checks, h.platformBlockVolumesCheck(ctx, in, es)), nil
 }
 
 func (h *Handler) platformPlan(w http.ResponseWriter, r *http.Request) {
@@ -785,15 +798,16 @@ func (h *Handler) platformPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// An installed platform's change adds machines: the capacity row says whether they fit, as stage 1 of the apply will.
-	if in.Installed() && len(plan.Changes) > 0 && h.esSvc != nil {
-		es, _ := h.esSvc.Get(r.Context(), in.ServiceID)
-		if sec, _ := h.platform.Secrets(r.Context(), in.ID); es != nil && sec != nil {
-			capi, _ := platformlife.TokenClient(es, sec.CAPI)
-			plan.Blocking = append(plan.Blocking, platformlife.Preflight{Installation: in, CAPI: capi}.GrowthBlocking(r.Context())...)
+	if in.Installed() && len(plan.Changes) > 0 {
+		if short, err := h.PlatformCapacity(r.Context(), in); err == nil {
+			plan.Blocking = append(plan.Blocking, short...)
 		}
 	}
 	if in.Installed() {
 		portal := h.platformPortal(r.Context(), in)
+		if sec, _ := h.platform.Secrets(r.Context(), in.ID); sec != nil {
+			plan.NeedRecord(r.Context(), in, sec, h.imageSite(portal))
+		}
 		// What the run writes on the site and no BOM names: the cluster firewall rule, when Proxmox does not hold it.
 		if portal != nil {
 			plan.ListAPIAccess(r.Context(), in, portal)
@@ -804,8 +818,50 @@ func (h *Handler) platformPlan(w http.ResponseWriter, r *http.Request) {
 		// A move that replaces the platform cluster's machines: whether the node image is on every node, where one more
 		// machine has room, what blocks a drain and whether the platform is healthy, as stage 1 of the run reads it again.
 		plan.NeedRoll(in, func(to platformlife.BOMRef) platformlife.RollRead { return h.rollRead(r.Context(), in, portal, to) })
+		// The memory of the platform cluster's control plane, of the settings and of the machines that run.
+		plan.NeedControlPlaneMemory(in, func() int { return h.controlPlaneMiB(r.Context(), in) })
+		// A change of what a group autoscales between: what runs now, and whether the hosted control planes and what runs on
+		// each node let it, as stage 1 of the run reads it again.
+		plan.NeedAutoscale(in, func() platformlife.AutoscaleRead {
+			sec, _ := h.platform.Secrets(r.Context(), in.ID)
+			seed, workload := platformlife.RollClients(r.Context(), in, sec)
+			return platformlife.ReadAutoscale(r.Context(), in, seed, workload)
+		})
+		// Which machines answer for the load balancer addresses, when this apply or move changes it: read from the Applications
+		// on the seed, as stage 7 of the run reads them again.
+		plan.NeedAnnouncers(in, func() (platformlife.AnnouncersRead, error) {
+			sec, _ := h.platform.Secrets(r.Context(), in.ID)
+			return platformlife.ReadAnnouncers(r.Context(), in, sec)
+		})
+		// The members of the tenants' etcd: whether the run adds two, and the room for them, as stage 1 reads it again.
+		plan.NeedEtcd(in, func(b *platformlife.BOM) platformlife.EtcdRead {
+			return platformlife.ReadEtcd(r.Context(), in, b, h.rollSite(r.Context(), in, portal))
+		})
+		// Whether the machines of the customers' control planes have CPU to spare, by what they used in the last hour.
+		plan.NeedKamajiCPU(r.Context(), in, h.rollSite(r.Context(), in, portal).CAPI)
 	}
 	httpx.OK(w, plan)
+}
+
+// PlatformCapacity is the capacity row of the preflight alone, read now: why the settings do not fit the nodes, or nothing.
+// The plan shows it, and a run asks it again right before it holds the memory (platformlife.Runner.Capacity).
+func (h *Handler) PlatformCapacity(ctx context.Context, in *platformlife.Installation) ([]string, error) {
+	if h.esSvc == nil {
+		return nil, nil
+	}
+	es, err := h.esSvc.Get(ctx, in.ServiceID)
+	if err != nil {
+		return nil, err
+	}
+	sec, err := h.platform.Secrets(ctx, in.ID)
+	if err != nil || sec == nil {
+		return nil, err
+	}
+	capi, err := platformlife.TokenClient(es, sec.CAPI)
+	if err != nil {
+		return nil, err
+	}
+	return platformlife.Preflight{Installation: in, CAPI: capi, Portal: h.platformPortal(ctx, in)}.GrowthBlocking(ctx), nil
 }
 
 // platformPortal is the installation's Proxmox with the portal token; nil when the provider or its connection is
@@ -825,6 +881,12 @@ func (h *Handler) platformPortal(ctx context.Context, in *platformlife.Installat
 	return portal
 }
 
+// controlPlaneMiB is the memory of the smallest control plane machine that runs; 0 when the seed does not say.
+func (h *Handler) controlPlaneMiB(ctx context.Context, in *platformlife.Installation) int {
+	sec, _ := h.platform.Secrets(ctx, in.ID)
+	return platformlife.ReadControlPlaneMiB(ctx, in, sec)
+}
+
 // rollRead makes the pre-checks of the platform part of a move to the BOM to that replaces machines, for the plan and
 // the run start. Whatever cannot be opened fails the checks that need it.
 func (h *Handler) rollRead(ctx context.Context, in *platformlife.Installation, portal *pve.Service, to platformlife.BOMRef) platformlife.RollRead {
@@ -832,13 +894,23 @@ func (h *Handler) rollRead(ctx context.Context, in *platformlife.Installation, p
 	if !ok {
 		return platformlife.RollRead{}
 	}
-	var site platformlife.RollSite
+	return platformlife.ReadRoll(ctx, in, bom.BOM, h.rollSite(ctx, in, portal))
+}
+
+// imageSite is the part of rollSite that says which node templates are there.
+func (h *Handler) imageSite(portal *pve.Service) (site platformlife.RollSite) {
 	if portal != nil {
 		site.Portal = portal.C
 	}
 	if h.templateUpdates != nil {
 		site.Imports = platformlife.TemplateUpdates{Service: h.templateUpdates}
 	}
+	return site
+}
+
+// rollSite opens what those checks read; a member that cannot be opened stays nil.
+func (h *Handler) rollSite(ctx context.Context, in *platformlife.Installation, portal *pve.Service) platformlife.RollSite {
+	site := h.imageSite(portal)
 	sec, _ := h.platform.Secrets(ctx, in.ID)
 	if h.esSvc != nil && sec != nil {
 		if es, _ := h.esSvc.Get(ctx, in.ServiceID); es != nil {
@@ -846,7 +918,19 @@ func (h *Handler) rollRead(ctx context.Context, in *platformlife.Installation, p
 		}
 	}
 	site.Seed, site.Workload = platformlife.RollClients(ctx, in, sec)
-	return platformlife.ReadRoll(ctx, in, bom.BOM, site)
+	site.ProjectName = h.PlatformProjectName
+	return site
+}
+
+// PlatformProjectName is a project's name for a message to the operator, "" when it could not be read
+// (platformlife.Runner.ProjectName).
+func (h *Handler) PlatformProjectName(ctx context.Context, id string) string {
+	if h.repo == nil {
+		return ""
+	}
+	doc, _ := h.repo.projectByID(ctx, id)
+	name, _ := doc["name"].(string)
+	return name
 }
 
 // seedBackup is the seed-backup row for the plan and the run start, where a move needs the backup: a warning unless
@@ -927,6 +1011,9 @@ func (h *Handler) platformRunStart(w http.ResponseWriter, r *http.Request) {
 					roll = h.rollRead(r.Context(), in, portal, up.To)
 				}
 			}
+			if req.TargetBOM != "" {
+				roll.ControlPlaneMiB = h.controlPlaneMiB(r.Context(), in)
+			}
 		}
 	}
 	run, err := h.platform.StartRun(r.Context(), h.platformJobs, chi.URLParam(r, "id"), req.Kind, adminActor(r), req.Confirm, req.TargetBOM, req.Part, backup, roll, req.RotateFunctionWakeToken, deleteData)
@@ -962,7 +1049,7 @@ func (h *Handler) platformRuns(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	httpx.List(w, runs)
+	httpx.List(w, r, runs)
 }
 
 func (h *Handler) platformRun(w http.ResponseWriter, r *http.Request) {
