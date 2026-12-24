@@ -5,27 +5,35 @@
   the release stopped at the first volume it could not delete, and now deletes the rest as well. If you want to keep
   data of such a cluster, before the upgrade:
   1. without the job scheduler (the default), press **Sync** on the page of every project that had a Kubernetes cluster.
-     It brings the two lists of step 2 up to date and releases no cluster; a project that is not enabled is skipped. Do
-     not start a full provider sync for this: it tries every stuck release again and can delete volumes on the other
-     stores;
+     It brings the two lists of step 2 up to date and releases no cluster; a project that is not enabled is skipped.
+     "Project synced" does not prove it: if the API log then has `syncjob: provider visibility unverified`,
+     `syncjob: build pve client` or `syncjob: reconcile pve` with the project's id, its volume list may be old. Clear
+     the cause that the line names (a server locked by a running backup, for example) and press **Sync** again. Do not
+     start a full provider sync for this: it tries every stuck release again and can delete volumes on the other stores;
   2. compare `GET /api/v1/admin/cloud-resource?type=VOLUME` with
      `GET /api/v1/admin/cloud-resource?type=KUBERNETES_CLUSTER`. A volume whose `data.volume.k8sCluster` is not the
-     `externalId` of any cluster belongs to a deleted one. Its own `externalId` is the disk,
-     `data.volume.availability_zone` the node. Volumes whose creation was never confirmed, and those of a project that
-     no longer exists, are not listed;
-  3. search the API log too, for those: `syncjob: kamaji orphan sweep` (from a full provider sync) or
-     `kamaji: release of a deleted cluster, will retry` (in the first 24 hours after the deletion), with
-     `csigw: delete <volume>` and `ctime` in the error. It names only the first volume that failed. No line does not
-     mean no such cluster: a full sync that never ran wrote none, and it skips a disabled Kubernetes provider;
-  4. copy what you still need off every one of these volumes, on every store.
+     `externalId` of any cluster belongs to a deleted one. Write down its own `externalId` (`<store>:<disk>`) and
+     `data.volume.availability_zone` (the node). Volumes whose creation was never confirmed, and those of a project that
+     is being deleted or no longer exists, can be missing;
+  3. check the list against the stores: run `pvesm list <store> --vmid 9999` as root, for each store that clusters use,
+     on every node that has it. Every volume of a cluster is there as `vm-9999-pvc-<uuid>`. A disk that the list of step
+     2 does not have was missed there, or is not a customer cluster's: the platform's own volumes have such names too,
+     so do not delete one because of this;
+  4. search the API log for the disks that step 3 leaves open: `syncjob: kamaji orphan sweep` (from a full provider
+     sync), `kamaji: release of a deleted cluster, will retry` (in the first 24 hours after the deletion) or
+     `teardown: kamaji orphan finalize` (from the deletion of a project), with `csigw: delete <volume>` and `ctime` in
+     the error. It names only the first volume that failed: write that one down too. No line does not mean no such
+     cluster: a full sync that never ran wrote none, and it skips a disabled Kubernetes provider;
+  5. copy what you still need off every one of these volumes, on every store. Copy a disk you cannot place, too.
 
   After the upgrade the release job deletes them in the first 24 hours after the cluster's deletion, later the next full
   provider sync does, or the deletion of the project. Without the job scheduler, start that sync with
   `POST /api/v1/admin/job/external-service/sync` and wait for its `202`: a call that is cut off, by a proxy's timeout
   for example, stops the sync. A disabled Kubernetes provider is skipped until you enable it. The `202` does not say
-  that every cluster was released: one that failed is in the log again, as in step 3. It is done when, after one more
-  sync (**Sync** on the project is enough), no volume of the cluster is left in the list of step 2. Read from the code,
-  not run on an installation; the string was seen on LVM-thin, and plain LVM sends it by Proxmox's source.
+  that every cluster was released: one that failed is in the log again, as in step 4. It is done when `pvesm list` as in
+  step 3 no longer shows the disks you wrote down; one you could not place may be the platform's and stay. The list of
+  step 2 does not prove it: for a project that is being deleted it can be empty while the disks still exist. Read from
+  the code, not run on an installation; the string was seen on LVM-thin, and plain LVM sends it by Proxmox's source.
 - **Bills for clusters' block volumes on LVM or LVM-thin can change with the first provider sync after the upgrade**
   (#1268), because the portal can compare them with the store again. The volumes of a cluster whose release was stuck
   were billed until now, except those whose creation or deletion was not finished, and so was a volume whose disk is
