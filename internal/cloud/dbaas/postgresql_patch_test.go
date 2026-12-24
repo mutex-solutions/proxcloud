@@ -1,7 +1,6 @@
 package dbaas
 
 import (
-	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -256,13 +255,6 @@ func TestPostgresRestoreKeepsTheSourceBase(t *testing.T) {
 	}
 }
 
-// unreadableAPI is a database cluster that does not answer the read of an Application.
-type unreadableAPI struct{ *fakeAPI }
-
-func (unreadableAPI) GetApplication(context.Context, string, string) (map[string]any, error) {
-	return nil, errors.New("the API server does not answer")
-}
-
 // CloudNativePG recovers with the larger max_connections of the base backup and the new Cluster, and PostgreSQL pauses
 // for good at a log record that asks for more. So the copy gets the source's value: the last one set, not the highest
 // one the log may hold. The pause itself needs a real PostgreSQL and is not covered here.
@@ -329,11 +321,12 @@ func TestPostgresRestoreCarriesMaxConnections(t *testing.T) {
 	}
 
 	t.Run("source cannot be read", func(t *testing.T) {
-		api := newFakeAPI()
 		target := testSpec(EnginePostgreSQL, "17")
 		target.RestoreFrom = &RestoreSource{SourceID: "pc-d-00000001"}
-		if _, err := NewWithAPI(unreadableAPI{api}, postgresTestConfig("0.6.0"), "svc").CreateDatabase(ctx, target); err == nil || len(api.ops) != 0 {
-			t.Errorf("restore: %v, wrote %v", err, api.ops)
+		// A write would panic.
+		api := &restoreReadAPI{err: errors.New("the API server does not answer")}
+		if _, err := NewWithAPI(api, postgresTestConfig("0.6.0"), "svc").CreateDatabase(ctx, target); !errors.Is(err, api.err) {
+			t.Errorf("restore: %v, want the read error", err)
 		}
 	})
 
