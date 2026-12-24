@@ -2321,7 +2321,7 @@ the upgrade, three control plane machines replaced one by one for more memory, a
 5 machines, once each ([managed-services.md](managed-services.md#machine-changes-after-the-upgrade)). On the published
 images of the candidate twenty-one more upgrades from `0.16.1` ran under load on nine sites, all to the end: six interrupted
 on purpose and four with an older portal database put back. Of about 4,396,000 records none was missing or changed, and no
-database write failed ([figures](releases/v0.17.0.md#on-the-published-images-of-the-candidate)). Before the tag, the push runs of the release commit and the hand-started nightly
+database write on a new connection failed ([figures](releases/v0.17.0.md#on-the-published-images-of-the-candidate)). Before the tag, the push runs of the release commit and the hand-started nightly
 run of `test.yml` on it have to pass; neither had run when its pull request was opened, and the pull request after the
 tag records them.
 

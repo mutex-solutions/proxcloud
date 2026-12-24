@@ -152,7 +152,7 @@ that was the state at that merge: this release's BOM is `0.17.0`.
   and checks the network policies on the cluster
   ([commands](docs/managed-services.md#a-cilium-move)).
   On `kamaji` machines short of processor time new requests to customer APIs with one
-  replica failed or waited for up to 40 seconds, once ([figures](docs/managed-services.md#what-stops-and-for-how-long)).
+  replica failed or waited for up to 79 seconds, once in an upgrade ([figures](docs/managed-services.md#what-stops-and-for-how-long)).
 - **Volumes stay mounted** while the Proxmox CSI driver is replaced. For that moment no volume is created, attached,
   detached, resized or deleted.
 
@@ -344,9 +344,9 @@ that was the state at that merge: this release's BOM is `0.17.0`.
   | Kubernetes API | No interruption expected while the `kamaji` machines have processor time to spare: no request on a new connection failed there. The API servers of each cluster are replaced once, one cluster at a time. An open connection, such as a watch, is closed once and must be made again; a request on it in that moment can get a `503` ([what a client does then](docs/managed-services.md#three-members-of-etcd)) |
   | The same, on a site that keeps one member of etcd | The API of **every** cluster stops for about 10 to 16 seconds, for some clusters for minutes. **Tell their owners first** |
   | Webhooks, `kubectl logs` and `exec` | Can fail for a moment while the konnectivity agents are replaced, one node at a time; webhooks of a cluster with one node for 1 to 3 seconds, twice |
-  | Metrics API (`kubectl top`, HorizontalPodAutoscaler) | Away for up to 30 seconds |
+  | Metrics API (`kubectl top`, HorizontalPodAutoscaler) | Away for up to 30 seconds; on sites short of processor time for up to five and a half minutes with three replicas |
   | Databases | None restarts, with one instance or several. No write on a new connection failed |
-  | Object storage | New requests failed for 1.8 to 4.6 seconds in the runs before the candidate, and for 3 to 13 in those of the candidate. An upload or a download that is still open 30 seconds after its gateway pod began to stop is cut. The next such move lets it finish |
+  | Object storage | New requests failed for 1.8 to 4.6 seconds in the runs before the candidate where the machines had processor time to spare, for 3 to 16 where they had not, and for 3 to 13 in those of the candidate. An upload or a download that is still open 30 seconds after its gateway pod began to stop is cut. The next such move lets it finish |
   | Sandboxes and functions | Running ones stay. A connection that is still open two minutes after its `sandbox-proxy` was replaced is cut. On the platform cluster DNS lookups fail on a machine while Cilium restarts there |
 
 - **Look at the processor use of the `kamaji` machines first.** The upgrade took about 15 minutes. On sites whose `kamaji` machines used about 70
@@ -409,7 +409,7 @@ that was the state at that merge: this release's BOM is `0.17.0`.
   ([how](docs/managed-services.md#how-to-upgrade)). Add the `kamaji` machines you need in the same apply. The Proxmox node needs memory for one
   more machine of the new size.
 - **That apply cuts connections once; choose a quiet hour.** On test sites (4 to 6 GiB, `kamaji` from one to three machines) open connections to customer
-  APIs and databases were cut and new ones refused for about 3 to 12 seconds, once up to 20, and webhooks and the metrics API were away for 20 to 63.
+  APIs and databases were cut and new ones refused for about 3 to 12 seconds, once up to 21, and webhooks and the metrics API were away for 20 to 63.
   With one control plane machine the platform's own API is away for about a minute.
 
 - **Look at the processor use of the `kamaji` machines before the platform upgrade.** When the upgrade gives etcd three
@@ -1439,7 +1439,7 @@ Each site had three Proxmox nodes that were VMs themselves.
   was not needed any more went away 12 minutes after the database was deleted.
 - **On the published images of the candidate:** twenty-one platform upgrades from 0.16.1 under load on nine sites, all to the end. Six
   were interrupted on purpose (the API killed thirty times, the run cancelled twenty-five times), and on four an older
-  portal database was put back. Of about 4,396,000 records none was missing or changed, and no database write failed. On
+  portal database was put back. Of about 4,396,000 records none was missing or changed, and no database write on a new connection failed. On
   two sites short of processor time the API with one replica was away for 27 and 79 seconds while Cilium restarted, and on
   the second about a third of the new requests to the API with three replicas failed for 24 seconds. Object storage was
   away for up to 13 seconds. A running sandbox went on, and no new request to it failed.
@@ -1488,7 +1488,7 @@ meanwhile and the known issues. Not for a production site.
   address moves.
 - **The platform upgrade is refused until each control plane machine has 6 GiB of memory** (#1179; the presets gave
   4 GiB). Upgrade the portal first, then change the machines in one apply on the installed release, at a quiet hour. On
-  test sites that apply cut connections to customer APIs and databases for 3 to 12 seconds, once up to 20, and webhooks and the metrics
+  test sites that apply cut connections to customer APIs and databases for 3 to 12 seconds, once up to 21, and webhooks and the metrics
   API for 20 to 63.
 - **It also makes room for three members of etcd**: 32 GiB on the boot store of each Proxmox node of the group `kamaji`,
   and memory for its control planes, the largest one twice, and 768 MiB. Machines for high availability come before the

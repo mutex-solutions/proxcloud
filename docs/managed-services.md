@@ -3944,7 +3944,7 @@ machines and two `system` machines. Each happened once:
 
 | Service | Away |
 |---|---|
-| Customer APIs and databases: open connections were cut, new ones refused | About 3 to 12 seconds, once up to 20 |
+| Customer APIs and databases: open connections were cut, new ones refused | About 3 to 12 seconds, once up to 21 |
 | Object storage and sandboxes | Object storage up to 10 seconds, sandboxes 2.5 to 18 seconds. Running sandboxes went on |
 | Webhooks and the metrics API of customer clusters | 20 to 63 seconds |
 
@@ -4674,7 +4674,7 @@ A policy somebody added by hand is for its owner to check: the pre-flight check 
 | Services, load balancer addresses, the platform API address | Not touched: kube-proxy, MetalLB and kube-vip do not restart |
 
 On test sites no new request to a customer API failed meanwhile where the machines had processor time to spare. On `kamaji` machines that were
-short of it, new requests to API servers with one replica failed or waited for up to 40 seconds, once ([more](#what-stops-and-for-how-long)).
+short of it, new requests to API servers with one replica failed or waited for up to 79 seconds, once in an upgrade ([more](#what-stops-and-for-how-long)).
 
 Kubernetes stops the old pod before it pulls the new image, so the pull is part of the gap. Upstream therefore asks for a
 **pre-flight check**, which pulls the images on every node and validates the policies on the cluster. The run does not
