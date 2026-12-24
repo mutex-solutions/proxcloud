@@ -26,14 +26,15 @@
      cluster: a full sync that never ran wrote none, and it skips a disabled Kubernetes provider;
   5. copy what you still need off every one of these volumes, on every store. Copy a disk you cannot place, too.
 
-  After the upgrade the release job deletes them in the first 24 hours after the cluster's deletion, later the next full
-  provider sync does, or the deletion of the project. Without the job scheduler, start that sync with
-  `POST /api/v1/admin/job/external-service/sync` and wait for its `202`: a call that is cut off, by a proxy's timeout
-  for example, stops the sync. A disabled Kubernetes provider is skipped until you enable it. The `202` does not say
-  that every cluster was released: one that failed is in the log again, as in step 4. It is done when `pvesm list` as in
-  step 3 no longer shows the disks you wrote down; one you could not place may be the platform's and stay. The list of
-  step 2 does not prove it: for a project that is being deleted it can be empty while the disks still exist. Read from
-  the code, not run on an installation; the string was seen on LVM-thin, and plain LVM sends it by Proxmox's source.
+  After the upgrade the release job deletes them in the first 24 hours after the cluster's deletion, later the next
+  full provider sync does, or the deletion of the project. Without the job scheduler, start that sync with `POST
+  /api/v1/admin/job/external-service/sync` and wait for its `202`: a call that is cut off, by a proxy's timeout for
+  example, stops the sync. That sync skips a disabled Kubernetes provider until you enable it; the release job and the
+  deletion of a project do not, so disabling the provider does not keep the volumes. The `202` does not say that every
+  cluster was released: one that failed is in the log again, as in step 4. It is done when `pvesm list` as in step 3 no
+  longer shows the disks you wrote down; one you could not place may be the platform's and stay. The list of step 2
+  does not prove it: for a project that is being deleted it can be empty while the disks still exist. Read from the
+  code, not run on an installation; the string was seen on LVM-thin, and plain LVM sends it by Proxmox's source.
 - **Bills for clusters' block volumes on LVM or LVM-thin can change with the first provider sync after the upgrade**
   (#1268), because the portal can compare them with the store again. The volumes of a cluster whose release was stuck
   were billed until now, except those whose creation or deletion was not finished, and so was a volume whose disk is
