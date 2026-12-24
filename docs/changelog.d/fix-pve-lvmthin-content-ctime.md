@@ -1,18 +1,31 @@
 ### Upgrade notes
 
 - **On LVM or LVM-thin, the release of a deleted cluster that was stuck on its block volumes goes on after the upgrade
-  and deletes them** (#1268), `Retain` PersistentVolumes included: with the release job in the first 24 hours after the
-  cluster's deletion, later with the next full provider sync, or when its project is deleted. Without the job scheduler,
-  start that sync with `POST /api/v1/admin/job/external-service/sync`; **Sync** on a single project does not release a
-  cluster, and the full sync skips a disabled Kubernetes provider. Before the upgrade, copy what you still need off
-  every block volume of such a cluster, on its other stores (ZFS, NFS, Ceph) too: the release stopped at the first
-  volume it could not delete, and now deletes the rest as well. No page lists such clusters, but the API log names them
-  before the upgrade: look for `syncjob: kamaji orphan sweep` (written by a full provider sync, one line for each
-  Kubernetes provider) or `kamaji: release of a deleted cluster, will retry` (in the first 24 hours), with
-  `csigw: delete <volume>` and `ctime` in the error. The error names only the first volume that failed; the cluster can
-  have more. While the project exists, `GET /api/v1/admin/cloud-resource?type=VOLUME` shows them with the cluster's id
-  in `data.volume.k8sCluster`, except those whose creation was never confirmed. Read from the code, not run on an
-  installation; the string was seen on LVM-thin, and plain LVM sends it by Proxmox's source.
+  and deletes them** (#1268), `Retain` PersistentVolumes included, and its volumes on other stores (ZFS, NFS, Ceph) too:
+  the release stopped at the first volume it could not delete, and now deletes the rest as well. If you want to keep
+  data of such a cluster, before the upgrade:
+  1. without the job scheduler (the default), press **Sync** on the page of every project that had a Kubernetes cluster.
+     It brings the two lists of step 2 up to date and releases no cluster; a project that is not enabled is skipped. Do
+     not start a full provider sync for this: it tries every stuck release again and can delete volumes on the other
+     stores;
+  2. compare `GET /api/v1/admin/cloud-resource?type=VOLUME` with
+     `GET /api/v1/admin/cloud-resource?type=KUBERNETES_CLUSTER`. A volume whose `data.volume.k8sCluster` is not the
+     `externalId` of any cluster belongs to a deleted one. Its own `externalId` is the disk,
+     `data.volume.availability_zone` the node. Volumes whose creation was never confirmed, and those of a project that
+     no longer exists, are not listed;
+  3. search the API log too, for those: `syncjob: kamaji orphan sweep` (from a full provider sync) or
+     `kamaji: release of a deleted cluster, will retry` (in the first 24 hours after the deletion), with
+     `csigw: delete <volume>` and `ctime` in the error. It names only the first volume that failed. No line does not
+     mean no such cluster: a full sync that never ran wrote none, and it skips a disabled Kubernetes provider;
+  4. copy what you still need off every one of these volumes, on every store.
+
+  After the upgrade the release job deletes them in the first 24 hours after the cluster's deletion, later the next full
+  provider sync does, or the deletion of the project. Without the job scheduler, start that sync with
+  `POST /api/v1/admin/job/external-service/sync` and wait for its `202`: a call that is cut off, by a proxy's timeout
+  for example, stops the sync. A disabled Kubernetes provider is skipped until you enable it. The `202` does not say
+  that every cluster was released: one that failed is in the log again, as in step 3. It is done when, after one more
+  sync (**Sync** on the project is enough), no volume of the cluster is left in the list of step 2. Read from the code,
+  not run on an installation; the string was seen on LVM-thin, and plain LVM sends it by Proxmox's source.
 - **Bills for clusters' block volumes on LVM or LVM-thin can change with the first provider sync after the upgrade**
   (#1268), because the portal can compare them with the store again. The volumes of a cluster whose release was stuck
   were billed until now, except those whose creation or deletion was not finished, and so was a volume whose disk is
