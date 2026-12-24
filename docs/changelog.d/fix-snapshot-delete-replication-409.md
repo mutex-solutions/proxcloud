@@ -1,6 +1,6 @@
 ### Fixed
 
-- **Proxmox: deleting a snapshot of a server that waits for its copy answers `409` and says so** (#TBD,
+- **Proxmox: deleting a snapshot of a server that waits for its copy answers `409` and says so** (#1264,
   `internal/cloud/pve/snapshot.go`, `docs/cloud-integration.md`). On a protected server with replication, Proxmox
   refuses to delete a snapshot until the copy to the second node has run, and while the copy runs. The answer was `502`
   "The compute backend is unavailable". Both are now `409` "Snapshot ... cannot be deleted until the server's next copy
