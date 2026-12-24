@@ -40,7 +40,7 @@ const (
 // From and To the counts, with Stage and Impact), or the cluster firewall rule a run writes because Proxmox does not
 // hold it (Name pve-api-rule, class site: Plan.ListAPIAccess), or the address of the platform cluster's ArgoCD (Name
 // access.argocd, class chart: From and To the URLs), or the control plane's memory that an upgrade is refused for (Name
-// controlPlane.memory, class refused: Plan.NeedControlPlaneMemory), or machines the settings give another size (Name
+// controlPlane.memory, class refused: Plan.NeedControlPlaneMemory), or the CPU request the tenants' etcd gets (Name etcd.cpu, class chart), or machines the settings give another size (Name
 // controlPlane.size or size/<group>, class machines: Plan.NeedRecord). From "" is an install, To "" a removal. Class and Wave
 // are set in an upgrade plan only (Class also on the address), Stage and Impact there, on a count, on the rule and on
 // the address.
@@ -1033,8 +1033,9 @@ func Classify(from, to *BOM) []PlanChange {
 	k3s := func(k K3s) string {
 		return k.Version + " (binary " + k.Binary.SHA256 + " " + k.Binary.URL + ", install script " + k.InstallScript.SHA256 + " " + k.InstallScript.URL + ")"
 	}
-	pin("release", from.Release, to.Release, ClassRecordOnly,
-		"Nothing is synced for it: the platform's record and the labels of its objects name the new release.")
+	pin("release", from.Release, to.Release, ClassRecordOnly, "Nothing is synced for it: the platform's record and the labels of its objects name the new release. "+
+		"The run also restarts the Cluster API providers for Proxmox and for Kamaji once, if their memory limit is still under "+providerMemory+": it raises it (providers that have it are not touched). "+
+		"For some seconds no machine is made or deleted, and a machine that is being cloned then can stay stopped: start when none is being made. No pod of a tenant restarts.")
 	// The three pins in every machine's spec. A new node image replaces every machine of the platform cluster, and so
 	// does a new Kubernetes version (which always comes with its image: BOM.Validate ties the image's tag to the
 	// version). The run orders it (roll.go), which needs the cluster chart that can hold a MachineDeployment back.
@@ -1212,6 +1213,15 @@ func Classify(from, to *BOM) []PlanChange {
 			}
 			out = append(out, c)
 		}
+	}
+	// Where the control planes of tenant clusters start to request CPU, etcd does too (etcdValues). It replaces the members,
+	// which no other row says when their chart stays.
+	if f, t := etcdComponent(from), etcdComponent(to); f != nil && t != nil && f.Chart.Version == t.Chart.Version &&
+		!kamaji.ChartHasControlPlaneCPU(from.TenantCharts.Kubernetes.Version) && kamaji.ChartHasControlPlaneCPU(to.TenantCharts.Kubernetes.Version) {
+		out = append(out, PlanChange{Cluster: ClusterName, Name: etcdCPU, To: etcdMemberCPU, Class: ClassChart, Stage: stageWorkloadPlatform,
+			Impact: "The etcd that holds the state of every tenant cluster requests CPU, as the control planes of cluster chart " + kamaji.ControlPlaneCPUChartVersion +
+				" do: without it a busy machine would serve etcd last. Its members are replaced for it: three one at a time, so that the tenant API servers keep serving. A single member restarts, " +
+				"and every tenant API server is away for some seconds; the upgrade is refused while a tenant cluster there has several control planes."})
 	}
 	// A third-party chart moves in a release of its own: the seed's charts sync after its k3s (stage 5a), the platform
 	// cluster's after the roll, so in one run the old chart would meet the new Kubernetes first.
