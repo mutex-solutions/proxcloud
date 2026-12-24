@@ -70,10 +70,10 @@ func (j *Job) checkTenantPath(ctx context.Context, es *externalservice.ExternalS
 	case slices.ContainsFunc(next.Nodes, func(node string) bool { return !slices.Contains(prev.Nodes, node) }):
 		j.log.Error("tenants lost the path to the platform after a network change", "alert", "tenant_path_lost",
 			"serviceId", es.ID, "service", es.Name, "nodes", next.Nodes, "reason", next.Reason)
-		j.providerAudit(es, auditTenantPathLost, audit.OutcomeFailure, next.Reason, now)
+		j.providerAudit(es, auditTenantPathLost, audit.OutcomeFailure, next.Reason, now, nil)
 	case next.OK && len(prev.Nodes) > 0:
 		j.log.Info("no node is left on which tenants lost the path to the platform", "serviceId", es.ID, "service", es.Name, "nodes", prev.Nodes)
-		j.providerAudit(es, auditTenantPathRestored, audit.OutcomeSuccess, "", now)
+		j.providerAudit(es, auditTenantPathRestored, audit.OutcomeSuccess, "", now, nil)
 	}
 }
 
