@@ -34,7 +34,7 @@ func TestDisabledProjectRefusalClaimsNoDebt(t *testing.T) {
 	agent.Routes(router)
 
 	const (
-		held     = `{"errors":{"code":409,"message":"This project is suspended or not active: nothing can be created or started until it is active. Open the project in the console and check Billing for missing billing details, a missing payment method, unpaid bills or a low balance, or contact your platform operator. You can still read, stop and delete its resources."}}` + "\n"
+		held     = `{"errors":{"code":409,"message":"This project is suspended or not active: nothing can be created or started until it is active. Open or reload the project in the console and check Billing for missing billing details, a missing payment method, unpaid bills or a low balance, or contact your platform operator. You can still read, stop and delete its resources."}}` + "\n"
 		operator = `{"errors":{"code":409,"message":"This project was suspended by your platform operator: nothing can be created or started until they enable it again. Contact your operator. You can still read, stop and delete its resources."}}` + "\n"
 	)
 	check := func(t *testing.T, doc pgdoc.M, want string) {

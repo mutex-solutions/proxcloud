@@ -1065,7 +1065,9 @@ the `dns-ownership` routes, which always need a named service, answer
 Opening a project: `POST /api/v1/project/{id}/init` provisions an ENABLED
 project on its services, and enables a DISABLED one nothing holds any more.
 It answers `200 {}` only when the project is up. A project it leaves as it is
-answers `409` with the reason in `errors.details`:
+answers `409` with the reason in `errors.details`. A create or an action in a
+DISABLED project answers `409` without that reason: call this route to enable
+the project if nothing holds it, or to read why it stays down:
 
 ```json
 {"errors": {"code": 409, "message": "This project is not active yet: …",
