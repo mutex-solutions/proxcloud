@@ -404,6 +404,47 @@ func TestDeleteServerSnapshotMissingIsNotFound(t *testing.T) {
 	}
 }
 
+// PVE refuses to delete a snapshot while a replication job of the VM has no replication snapshot yet, before it changed
+// anything: a conflict the tenant can wait out. Any other failed task stays PVE's failure. Neither is asked again.
+func TestDeleteServerSnapshotNeededByReplication(t *testing.T) {
+	const upid = "UPID:pve1:0:0:0:qmdelsnapshot:101:u:"
+	for _, tt := range []struct {
+		name, exit, conflict string
+	}{
+		// PVE 9's own sentence, with this fixture's names.
+		{"not replicated yet", "snapshot 'before-upgrade' needed by replication job '101-0' - run replication first",
+			"Snapshot before-upgrade is still being copied to the second node. Try again after the next copy"},
+		{"another failure", "zfs error: cannot destroy snapshot rpool/data/vm-101-disk-0@before-upgrade: dataset is busy", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var writes []url.Values
+			var stopped []string
+			deletes := 0
+			routes := rebuildRoutes(t, "running", `{"name":"current","parent":"before-upgrade"},{"name":"before-upgrade","snaptime":1}`, false, &writes, &stopped)
+			routes["DELETE /api2/json/nodes/pve1/qemu/101/snapshot/before-upgrade"] = func(w http.ResponseWriter, _ *http.Request) {
+				deletes++
+				fmt.Fprintf(w, `{"data":%q}`, upid)
+			}
+			routes["GET /api2/json/nodes/pve1/tasks/"+upid+"/status"] = func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"data":{"status":"stopped","exitstatus":%q}}`, tt.exit)
+			}
+			_, c := fakePVE(t, routes)
+			err := (&Service{C: c, PoolPrefix: "tp-"}).DeleteServerSnapshot(context.Background(), "p1", "101", "before-upgrade")
+			var ce *ConflictError
+			var tf *TaskFailedError
+			if tt.conflict != "" && (!errors.As(err, &ce) || ce.Msg != tt.conflict) {
+				t.Errorf("want the conflict %q, got %v", tt.conflict, err)
+			}
+			if tt.conflict == "" && (!errors.As(err, &tf) || tf.ExitStatus != tt.exit) {
+				t.Errorf("want the failed task, got %v", err)
+			}
+			if deletes != 1 {
+				t.Errorf("%d deletes at PVE, want 1", deletes)
+			}
+		})
+	}
+}
+
 func TestSubnetHolds(t *testing.T) {
 	for _, c := range []struct {
 		cidr, within string

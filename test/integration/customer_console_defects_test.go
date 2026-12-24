@@ -301,6 +301,30 @@ func TestCustomerConsoleAcceptanceDefects(t *testing.T) {
 				t.Fatalf("delete: %d %v after %d tries, want 404 and none", code, data, deletes)
 			}
 		})
+		// Proxmox refuses the delete until the server's replication has run once: that is a wait, not a failing backend.
+		t.Run("a snapshot that is not replicated yet", func(t *testing.T) {
+			deletes := 0
+			f := &consolePVE{routes: map[string]func(http.ResponseWriter, *http.Request){
+				"GET /nodes/pve1/qemu/101/snapshot": func(w http.ResponseWriter, _ *http.Request) {
+					fmt.Fprint(w, `{"data":[{"name":"before-upgrade","snaptime":1},{"name":"current","parent":"before-upgrade"}]}`)
+				},
+				"DELETE /nodes/pve1/qemu/101/snapshot/before-upgrade": func(w http.ResponseWriter, _ *http.Request) {
+					deletes++
+					fmt.Fprint(w, `{"data":"UPID:pve1:0:0:0:qmdelsnapshot:101:u:1:"}`)
+				},
+				"GET /nodes/pve1/tasks/UPID:pve1:0:0:0:qmdelsnapshot:101:u:1:/status": func(w http.ResponseWriter, _ *http.Request) {
+					fmt.Fprint(w, `{"data":{"status":"stopped","exitstatus":"snapshot 'before-upgrade' needed by replication job '101-0' - run replication first"}}`)
+				},
+			}}
+			_, ids, call := consoleSite(t, f, pgdoc.M{})
+			code, data := call("/cloud/"+ids["101"]+"/action", `{"action":"DELETE_SNAPSHOT","data":{"name":"before-upgrade"}}`)
+			if code != http.StatusConflict || deletes != 1 {
+				t.Fatalf("delete: %d %v after %d tries, want 409 after 1", code, data, deletes)
+			}
+			if msg := fmt.Sprint(data["message"]); msg != "Snapshot before-upgrade is still being copied to the second node. Try again after the next copy" {
+				t.Fatalf("refusal: %v", data)
+			}
+		})
 	})
 
 	// D12: CREATE_BACKUP answered {"id":""}. The answer names the archive vzdump just wrote: the newest of this server

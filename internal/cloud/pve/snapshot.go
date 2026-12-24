@@ -180,6 +180,12 @@ func (s *Service) DeleteServerSnapshot(ctx context.Context, projectID, externalI
 		if err == nil {
 			err = s.C.WaitTask(ctx, up)
 		}
+		// PVE refuses, before it changed anything, until the VM's replication job has run (again, after a rollback that
+		// removed its replication snapshot).
+		var tf *TaskFailedError
+		if errors.As(err, &tf) && strings.Contains(tf.ExitStatus, "run replication first") {
+			return conflictf("Snapshot %s is still being copied to the second node. Try again after the next copy", name)
+		}
 		if err == nil || attempt == snapshotLockAttempts || !strings.Contains(err.Error(), "can't lock file") {
 			return err
 		}
