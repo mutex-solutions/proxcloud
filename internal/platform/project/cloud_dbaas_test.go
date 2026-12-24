@@ -389,6 +389,7 @@ func TestDbaasSizesAreWholeNumbers(t *testing.T) {
 	const maxCPU, maxMemory, maxStorage = "maxCpu must be a whole number from 1 to 32", "maxMemoryGiB must be a whole number from 1 to 128", "maxStorageGiB must be a whole number from 0 to 2048"
 	for _, c := range []struct{ action, data, refusal string }{ // refusal "": accepted
 		{"RESIZE", `{"cpu":1.5,"memoryGiB":4}`, cpu},
+		{"RESIZE", `{"cpu":2.001,"memoryGiB":4}`, cpu},
 		{"RESIZE", `{"cpu":2,"memoryGiB":1.5}`, memory},
 		{"RESIZE", `{"cpu":32.5,"memoryGiB":4}`, cpu},
 		{"RESIZE", `{"cpu":"2","memoryGiB":4}`, cpu},
@@ -402,20 +403,26 @@ func TestDbaasSizesAreWholeNumbers(t *testing.T) {
 		{"SCALE_REPLICAS", `{"replicas":2.5}`, replicas},
 		{"SCALE_REPLICAS", `{"replicas":"2"}`, replicas},
 		{"SCALE_REPLICAS", `{"replicas":-2}`, replicas},
+		{"SCALE_REPLICAS", `{"replicas":0}`, replicas},
 		{"SCALE_REPLICAS", `{"replicas":2.0}`, ""},
 		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4.5,"maxMemoryGiB":8,"maxStorageGiB":40}`, maxCPU},
 		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8.5,"maxStorageGiB":40}`, maxMemory},
 		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8,"maxStorageGiB":40.5}`, maxStorage},
 		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8,"maxStorageGiB":0.5}`, maxStorage}, // not "off"
 		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8,"maxStorageGiB":"40"}`, maxStorage},
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8,"maxStorageGiB":""}`, maxStorage},
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8,"maxStorageGiB":false}`, maxStorage},
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8,"maxStorageGiB":-0.5}`, maxStorage},
 		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8,"maxStorageGiB":-1}`, maxStorage},
 		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4.0,"maxMemoryGiB":8,"maxStorageGiB":0}`, ""},
-		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8}`, ""}, // no disk ceiling: the disk leg is off
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8}`, ""},                         // no disk ceiling: the disk leg is off
+		{"SET_AUTOSCALE", `{"enabled":false,"maxCpu":1.5,"maxMemoryGiB":"8","maxStorageGiB":-1}`, ""}, // turning it off reads no ceiling
 		{"create", `{"replicas":1,"cpu":1.5,"memoryGiB":4,"storageGiB":20}`, "database: " + cpu},
 		{"create", `{"replicas":1,"cpu":2,"memoryGiB":4.5,"storageGiB":20}`, "database: " + memory},
 		{"create", `{"replicas":1,"cpu":2,"memoryGiB":4,"storageGiB":20.5}`, "database: " + storage},
 		{"create", `{"replicas":1,"cpu":-2,"memoryGiB":4,"storageGiB":20}`, "database: " + cpu},
 		{"create", `{"replicas":1.5,"cpu":2,"memoryGiB":4,"storageGiB":20}`, replicas},
+		{"create", `{"replicas":0,"cpu":2,"memoryGiB":4,"storageGiB":20}`, replicas},
 		{"create", `{"replicas":1,"cpu":"2","memoryGiB":4,"storageGiB":20}`, "cpu must be a number"},
 		{"create", `{"replicas":1.0,"cpu":2.0,"memoryGiB":4.0,"storageGiB":20.0}`, ""},
 	} {
@@ -424,6 +431,7 @@ func TestDbaasSizesAreWholeNumbers(t *testing.T) {
 			old, _ := h.dbaasFor(es)
 			cfg := old.Config()
 			cfg.Limits = limits
+			readInvariantValues(a.app)["autoscale"] = map[string]any{"enabled": true, "maxCpu": float64(16)}
 			api := &createStopAPI{readInvariantAPI: a}
 			svc := dbaas.NewWithAPI(api, cfg, es.ID)
 			h.dbaasFor = func(*externalservice.ExternalService) (*dbaas.Service, error) { return svc, nil }
@@ -443,6 +451,24 @@ func TestDbaasSizesAreWholeNumbers(t *testing.T) {
 			if c.refusal == "" {
 				if !accepted {
 					t.Fatalf("%d %s, want it accepted", w.Code, w.Body)
+				}
+				v := readInvariantValues(a.app)
+				var got, want any
+				switch c.action {
+				case "RESIZE":
+					got, want = v["resources"], map[string]any{"cpu": float64(2), "memoryGi": float64(4)}
+				case "RESIZE_STORAGE":
+					got, want = v["storage"].(map[string]any)["sizeGi"], float64(30)
+				case "SCALE_REPLICAS":
+					got, want = v["instances"], float64(2)
+				case "SET_AUTOSCALE":
+					got = v["autoscale"]
+					if req.Data["enabled"] == true {
+						want = map[string]any{"enabled": true, "maxCpu": float64(4), "maxMemoryGi": float64(8), "maxStorageGi": float64(0)}
+					}
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("wrote %v, want %v", got, want)
 				}
 				return
 			}
