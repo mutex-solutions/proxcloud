@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -281,7 +282,13 @@ func (s *Service) restoreSourceSettings(ctx context.Context, sourceID string) (o
 	if base != "" && !chartReadsOSBase(s.cfg.ChartVersion) {
 		return "", "", errChartWithoutOSBase
 	}
-	return base, digStr(app, "spec", "source", "helm", "valuesObject", "postgresql", "parameters", "max_connections"), nil
+	maxConnections = digStr(app, "spec", "source", "helm", "valuesObject", "postgresql", "parameters", "max_connections")
+	// Never below the default: without a value of the copy, recovery runs with the one in the base backup, which can be
+	// lower than what the log asks for.
+	if n, err := strconv.Atoi(maxConnections); err == nil && n < postgresDefaultMaxConnections {
+		maxConnections = strconv.Itoa(postgresDefaultMaxConnections)
+	}
+	return base, maxConnections, nil
 }
 
 // errChartWithoutOSBase refuses to render a database on Debian 13 with a chart that only knows Debian 11 images.

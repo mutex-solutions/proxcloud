@@ -278,6 +278,10 @@ func TestPostgresRestoreCarriesMaxConnections(t *testing.T) {
 		{name: "raised then cleared", chart: "0.6.0", set: []map[string]string{raised, {}}},
 		{name: "the highest value into 1 GiB", chart: "0.6.0", set: []map[string]string{{"max_connections": "5000"}}, want: "5000"},
 		{name: "only settings recovery does not compare", chart: "0.6.0", set: []map[string]string{{"shared_buffers": "1GB", "autovacuum_max_workers": "5"}}},
+		{name: "below the default", chart: "0.6.0", set: []map[string]string{{"max_connections": "50"}}, want: "100"},
+		{name: "below the default cleared and set again", chart: "0.6.0", set: []map[string]string{{"max_connections": "50"}, {}, {"max_connections": "50"}}, want: "100"},
+		{name: "at the default", chart: "0.6.0", set: []map[string]string{{"max_connections": "100"}}, want: "100"},
+		{name: "just above the default", chart: "0.6.0", set: []map[string]string{{"max_connections": "101"}}, want: "101"},
 		{name: "among other settings", chart: "0.6.0", set: []map[string]string{{"max_connections": "110", "shared_buffers": "1GB"}}, want: "110"},
 		{name: "raised on an older chart into three instances", chart: "0.6.0", sourceChart: "0.5.3", replicas: 3, set: []map[string]string{raised}, want: "110"},
 	} {
