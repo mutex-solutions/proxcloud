@@ -400,6 +400,13 @@ POST /api/v1/project/{projectId}/cloud
 | mariadb | The same version. Restores the last physical backup taken at or before `targetTime`; omitted, the newest one. Changes made after that backup are not replayed, also for a replicated database |
 | mysql | The same version and `backupName`: a `PerconaServerMySQLBackup` of the source that succeeded, from `LIST_BACKUPS` (scheduled runs are named `cron-<databaseId>-…`). `targetTime` answers `400`: the chart runs no binlog server, and the operator would leave the new database empty |
 
+A restored postgresql database takes the source's current `max_connections`, whatever its own size; the other settings
+start at their defaults, so set them again with `SET_PARAMETERS`. PostgreSQL needs this one: its recovery pauses for good
+when the archive says that the source allowed more connections than the copy does. **One case still does that**:
+`max_connections` was raised and then lowered or cleared again after the base backup that the restore starts from. The
+new database then stays in progress. Delete it, take a new backup of the source with `CREATE_BACKUP`, wait until it is
+completed and restore the latest state again. If the source no longer runs, restore to a `targetTime` before the raise.
+
 Select the source database's **service and region**, whatever the engine.
 The source ID must identify one database in the project. A duplicate ID across locations is ambiguous.
 Before creating anything, the portal also reads the source Application on that service. Its chart values must

@@ -211,12 +211,12 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 		return nil, err
 	}
 	if spec.Engine == EnginePostgreSQL && spec.RestoreFrom != nil {
-		base, err := s.restoreOSBase(ctx, spec.RestoreFrom.SourceID)
+		base, maxConnections, err := s.restoreSourceSettings(ctx, spec.RestoreFrom.SourceID)
 		if err != nil {
 			return nil, err
 		}
 		from := *spec.RestoreFrom
-		from.OSBase = base
+		from.OSBase, from.MaxConnections = base, maxConnections
 		spec.RestoreFrom = &from
 	}
 	ns := NamespaceFor(spec.ProjectID)
@@ -263,21 +263,25 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 	return databaseData(app, &databaseSource{svc: s, projectID: spec.ProjectID, dbID: spec.ID}), nil
 }
 
-// restoreOSBase reads the OS base a restored database must run on: the source's (PostgresOSBase). Without the answer
-// nothing is created, because a guess could open the copy with another sort order.
-func (s *Service) restoreOSBase(ctx context.Context, sourceID string) (string, error) {
+// restoreSourceSettings reads what a restored database must share with its source: the OS base (PostgresOSBase) and
+// max_connections. Without the answer nothing is created, because a guess could open the copy with another sort order.
+//
+// Of the settings PostgreSQL compares during recovery ("Hot Standby", Administrator's Overview), max_connections is the
+// only one a customer can change (engineParams). It is the value set last: the log may hold a higher one that was
+// lowered again since the base backup, and recovery then still pauses.
+func (s *Service) restoreSourceSettings(ctx context.Context, sourceID string) (osBase, maxConnections string, err error) {
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, sourceID)
 	if err != nil {
-		return "", fmt.Errorf("dbaas: read the source database: %w", err)
+		return "", "", fmt.Errorf("dbaas: read the source database: %w", err)
 	}
 	if app == nil {
-		return "", httpx.NewError(http.StatusConflict, http.StatusConflict, "restore: the source database is gone")
+		return "", "", httpx.NewError(http.StatusConflict, http.StatusConflict, "restore: the source database is gone")
 	}
 	base := postgresOSBase(app)
 	if base != "" && !chartReadsOSBase(s.cfg.ChartVersion) {
-		return "", errChartWithoutOSBase
+		return "", "", errChartWithoutOSBase
 	}
-	return base, nil
+	return base, digStr(app, "spec", "source", "helm", "valuesObject", "postgresql", "parameters", "max_connections"), nil
 }
 
 // errChartWithoutOSBase refuses to render a database on Debian 13 with a chart that only knows Debian 11 images.
