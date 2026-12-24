@@ -180,11 +180,14 @@ func (s *Service) DeleteServerSnapshot(ctx context.Context, projectID, externalI
 		if err == nil {
 			err = s.C.WaitTask(ctx, up)
 		}
-		// PVE refuses, before it changed anything, until the VM's replication job has run (again, after a rollback that
-		// removed its replication snapshot).
 		var tf *TaskFailedError
-		if errors.As(err, &tf) && strings.Contains(tf.ExitStatus, "run replication first") {
-			return conflictf("Snapshot %s is still being copied to the second node. Try again after the next copy", name)
+		if errors.As(err, &tf) && snapshotWaitsForReplication(tf.ExitStatus) {
+			// A job that is being removed makes no next copy, and a migration or a rollback holds the same lock.
+			jobs, jerr := s.C.ListReplicationJobs(ctx)
+			if jerr == nil && slices.ContainsFunc(jobs, func(j ReplicationJob) bool { return j.Guest == vm.VMID && j.RemoveJob == "" }) {
+				return conflictf("Snapshot %s cannot be deleted until the server's next copy to the second node is done. See Protection for its state", name)
+			}
+			return conflictf("The server is busy with another operation. Try again in a moment")
 		}
 		if err == nil || attempt == snapshotLockAttempts || !strings.Contains(err.Error(), "can't lock file") {
 			return err
@@ -194,6 +197,13 @@ func (s *Service) DeleteServerSnapshot(ctx context.Context, projectID, externalI
 
 // snapshotLockAttempts is how often a snapshot delete asks for a VM's config lock before it reports the VM busy.
 const snapshotLockAttempts = 3
+
+// snapshotWaitsForReplication reports PVE's two refusals of a snapshot delete, both before it changed anything: the VM's
+// replication job has not run yet (or not since a rollback that removed its replication snapshot), or it runs now.
+func snapshotWaitsForReplication(exitStatus string) bool {
+	return strings.Contains(exitStatus, "run replication first") ||
+		strings.Contains(exitStatus, "Failed to obtain guest migration lock")
+}
 
 // StampSnapshots adds a VM's tenant snapshots to its row for billing, each with its own start time so a new one
 // is not charged back to when the VM was created. PVE reports no per-snapshot usage on any storage (a volume's

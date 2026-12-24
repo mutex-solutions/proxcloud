@@ -1,9 +1,12 @@
 ### Fixed
 
-- **Proxmox: deleting a snapshot that is not replicated yet answers `409` and says to wait** (#TBD,
-  `internal/cloud/pve/snapshot.go`, `docs/cloud-integration.md`). Right after protection is turned on, Proxmox refuses
-  to delete a snapshot of the server until the first copy to the second node is done. The answer was `502` "The compute
-  backend is unavailable". It is now `409` "Snapshot ... is still being copied to the second node. Try again after the
-  next copy". The snapshot is not changed, before or now. This holds for the API, the customer console and the MCP tool
-  `delete_server_snapshot`. Checked against a fake Proxmox API that answers with the sentence Proxmox writes
+- **Proxmox: deleting a snapshot of a server that waits for its copy answers `409` and says so** (#TBD,
+  `internal/cloud/pve/snapshot.go`, `docs/cloud-integration.md`). On a protected server with replication, Proxmox
+  refuses to delete a snapshot until the copy to the second node has run, and while the copy runs. The answer was `502`
+  "The compute backend is unavailable". Both are now `409` "Snapshot ... cannot be deleted until the server's next copy
+  to the second node is done. See Protection for its state". When no copy is due (protection was just turned off, or
+  the server is being moved), the same refusals answer `409` "The server is busy with another operation. Try again in a
+  moment". The snapshot is not changed by a refused delete. This holds for the API, the customer console and the MCP
+  tool `delete_server_snapshot`. The refusal before the first copy was seen on a site; the one while the copy runs is
+  read from Proxmox's source. Both answers are checked against a fake Proxmox API only
   (`TestDeleteServerSnapshotNeededByReplication`, `TestCustomerConsoleAcceptanceDefects`).
