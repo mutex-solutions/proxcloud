@@ -267,6 +267,7 @@ func TestPostgresRestoreCarriesMaxConnections(t *testing.T) {
 		sourceChart             string // "" is chart
 		replicas                int    // 0 is 1
 		set                     []map[string]string
+		stored                  any // put into the live values, for what SET_PARAMETERS refuses today
 		want                    any
 	}{
 		{name: "never set", chart: "0.6.0"},
@@ -284,6 +285,17 @@ func TestPostgresRestoreCarriesMaxConnections(t *testing.T) {
 		{name: "just above the default", chart: "0.6.0", set: []map[string]string{{"max_connections": "101"}}, want: "101"},
 		{name: "among other settings", chart: "0.6.0", set: []map[string]string{{"max_connections": "110", "shared_buffers": "1GB"}}, want: "110"},
 		{name: "raised on an older chart into three instances", chart: "0.6.0", sourceChart: "0.5.3", replicas: 3, set: []map[string]string{raised}, want: "110"},
+		{name: "stored 200.0", chart: "0.6.0", stored: "200.0", want: "200"},
+		{name: "stored 2e2", chart: "0.6.0", stored: "2e2", want: "200"},
+		{name: "stored 150.5", chart: "0.6.0", stored: "150.5", want: "151"},
+		{name: "stored 50.0", chart: "0.6.0", stored: "50.0", want: "100"},
+		{name: "stored with spaces", chart: "0.6.0", stored: " 200 ", want: "200"},
+		{name: "stored above the limit of the product", chart: "0.6.0", stored: "9000", want: "9000"},
+		{name: "stored abc", chart: "0.6.0", stored: "abc"},
+		{name: "stored empty", chart: "0.6.0", stored: ""},
+		{name: "stored NaN", chart: "0.6.0", stored: "NaN"},
+		{name: "stored above the limit of PostgreSQL", chart: "0.6.0", stored: "262144"},
+		{name: "stored beyond int", chart: "0.6.0", stored: "99999999999999999999"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			api, cfg := newFakeAPI(), postgresTestConfig(tc.chart)
@@ -297,6 +309,9 @@ func TestPostgresRestoreCarriesMaxConnections(t *testing.T) {
 				if err := svc.SetParameters(ctx, source.ID, EnginePostgreSQL, params); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if tc.stored != nil {
+				appValues(api.apps[key(cfg.ArgoNamespace, source.ID)])["postgresql"].(map[string]any)["parameters"] = map[string]any{"max_connections": tc.stored}
 			}
 			target := testSpec(EnginePostgreSQL, "17")
 			target.MemoryGiB, target.Replicas = 1, cmp.Or(tc.replicas, 1)

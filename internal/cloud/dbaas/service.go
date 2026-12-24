@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/big"
 	"net/http"
 	"slices"
@@ -282,11 +283,12 @@ func (s *Service) restoreSourceSettings(ctx context.Context, sourceID string) (o
 	if base != "" && !chartReadsOSBase(s.cfg.ChartVersion) {
 		return "", "", errChartWithoutOSBase
 	}
-	maxConnections = digStr(app, "spec", "source", "helm", "valuesObject", "postgresql", "parameters", "max_connections")
 	// Never below the default: without a value of the copy, recovery runs with the one in the base backup, which can be
-	// lower than what the log asks for.
-	if n, err := strconv.Atoi(maxConnections); err == nil && n < postgresDefaultMaxConnections {
-		maxConnections = strconv.Itoa(postgresDefaultMaxConnections)
+	// lower than what the log asks for. Absent or plain digits, never less than PostgreSQL reads: the portal stored 200.0
+	// and 2e2 before v0.15.0, and CloudNativePG fails a restore on them.
+	stored := digStr(app, "spec", "source", "helm", "valuesObject", "postgresql", "parameters", "max_connections")
+	if n, err := strconv.ParseFloat(strings.TrimSpace(stored), 64); err == nil && n <= postgresMaxConnections {
+		maxConnections = strconv.Itoa(int(max(math.Ceil(n), postgresDefaultMaxConnections)))
 	}
 	return base, maxConnections, nil
 }
