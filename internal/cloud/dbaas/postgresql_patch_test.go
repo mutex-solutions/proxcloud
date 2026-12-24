@@ -1,6 +1,7 @@
 package dbaas
 
 import (
+	"cmp"
 	"errors"
 	"os"
 	"os/exec"
@@ -263,6 +264,8 @@ func TestPostgresRestoreCarriesMaxConnections(t *testing.T) {
 	raised := map[string]string{"max_connections": "110"}
 	for _, tc := range []struct {
 		name, chart, targetTime string
+		sourceChart             string // "" is chart
+		replicas                int    // 0 is 1
 		set                     []map[string]string
 		want                    any
 	}{
@@ -276,13 +279,15 @@ func TestPostgresRestoreCarriesMaxConnections(t *testing.T) {
 		{name: "the highest value into 1 GiB", chart: "0.6.0", set: []map[string]string{{"max_connections": "5000"}}, want: "5000"},
 		{name: "only settings recovery does not compare", chart: "0.6.0", set: []map[string]string{{"shared_buffers": "1GB", "autovacuum_max_workers": "5"}}},
 		{name: "among other settings", chart: "0.6.0", set: []map[string]string{{"max_connections": "110", "shared_buffers": "1GB"}}, want: "110"},
+		{name: "raised on an older chart into three instances", chart: "0.6.0", sourceChart: "0.5.3", replicas: 3, set: []map[string]string{raised}, want: "110"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			api, cfg := newFakeAPI(), postgresTestConfig(tc.chart)
 			svc := NewWithAPI(api, cfg, "svc")
 			source := testSpec(EnginePostgreSQL, "17")
 			source.ID = "pc-d-00000001"
-			applyLive(t, api, BuildApplication(cfg, source, "svc", "", BuildValues(cfg, source)))
+			was := postgresTestConfig(cmp.Or(tc.sourceChart, tc.chart))
+			applyLive(t, api, BuildApplication(was, source, "svc", "", BuildValues(was, source)))
 			for _, params := range tc.set {
 				markApplied(api, source.ID)
 				if err := svc.SetParameters(ctx, source.ID, EnginePostgreSQL, params); err != nil {
@@ -290,7 +295,7 @@ func TestPostgresRestoreCarriesMaxConnections(t *testing.T) {
 				}
 			}
 			target := testSpec(EnginePostgreSQL, "17")
-			target.MemoryGiB = 1
+			target.MemoryGiB, target.Replicas = 1, cmp.Or(tc.replicas, 1)
 			// A caller cannot choose the value.
 			target.RestoreFrom = &RestoreSource{SourceID: source.ID, TargetTime: tc.targetTime, MaxConnections: "9"}
 			if _, err := svc.CreateDatabase(ctx, target); err != nil {
@@ -298,7 +303,7 @@ func TestPostgresRestoreCarriesMaxConnections(t *testing.T) {
 			}
 			values := appValues(api.apps[key(cfg.ArgoNamespace, target.ID)])
 			want := map[string]any{}
-			if tc.chart == "0.6.0" {
+			if was.ChartVersion == "0.6.0" {
 				want["osBase"] = PostgresOSBase
 			}
 			if tc.want != nil {

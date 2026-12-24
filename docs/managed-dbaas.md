@@ -408,10 +408,12 @@ portal checks only that it is from 10 to 5000, whatever the size: give the new d
 PostgreSQL's recovery pauses for good, and the new database stays in progress, when the archive says that the source
 allowed more connections than the new database does. **Two cases still do that**:
 
-- `max_connections` of the source is raised while the restore runs. Do not raise it until the new database is ready.
+- `max_connections` of the source is raised while the restore runs. Do not raise it until the new database is ready. If
+  it was raised and the restore is paused, delete the new database and restore again.
 - It was raised and then lowered or cleared again after the base backup that the restore starts from. Delete the new
-  database, set `max_connections` of the source to the highest value it had since that backup, wait until that is applied
-  (the source restarts) and restore again, with the same `targetTime` if you had one. Or take a new backup of the source
+  database, set `max_connections` of the source to the highest value it had since that backup, sending the source's other
+  settings with it because `SET_PARAMETERS` replaces the whole set. Wait until that is applied (the source restarts) and
+  restore again, with the same `targetTime` if you had one. Or take a new backup of the source
   with `CREATE_BACKUP`, wait until it is completed and restore without a `targetTime`: this recovers only the latest
   state. If the source can do neither, restore to a `targetTime` before the raise.
 
