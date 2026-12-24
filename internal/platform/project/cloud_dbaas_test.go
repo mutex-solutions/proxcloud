@@ -1,12 +1,15 @@
 package project
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -363,6 +366,90 @@ func TestDbaasScalePlacement(t *testing.T) {
 		} else if tc.code == http.StatusConflict && (got != nil || !strings.Contains(w.Body.String(), "ask your platform operator to move the database")) {
 			t.Errorf("refused with %s, scheduling %v", w.Body, got)
 		}
+	}
+}
+
+// createStopAPI ends a create at its first cluster write: a spec that gets there was accepted.
+type createStopAPI struct {
+	*readInvariantAPI
+	writes int
+}
+
+func (a *createStopAPI) EnsureNamespace(context.Context, string, map[string]string, map[string]string) error {
+	a.writes++
+	return errors.New("stop")
+}
+
+// A size or an instance count that is not a whole number is a 400 and nothing is applied: 1.5 was cut to 1 and answered
+// 200. 2.0 is the number 2, as in SET_PARAMETERS.
+func TestDbaasSizesAreWholeNumbers(t *testing.T) {
+	limits := dbaas.Limits{MaxCPU: 32, MaxMemoryGiB: 128, MaxStorageGiB: 2048}
+	const cpu, memory, storage = "cpu must be a whole number from 1 to 32", "memoryGiB must be a whole number from 1 to 128", "storageGiB must be a whole number from 1 to 2048"
+	const replicas = "replicas must be a whole number, at least 1"
+	const maxCPU, maxMemory, maxStorage = "maxCpu must be a whole number from 1 to 32", "maxMemoryGiB must be a whole number from 1 to 128", "maxStorageGiB must be a whole number from 0 to 2048"
+	for _, c := range []struct{ action, data, refusal string }{ // refusal "": accepted
+		{"RESIZE", `{"cpu":1.5,"memoryGiB":4}`, cpu},
+		{"RESIZE", `{"cpu":2,"memoryGiB":1.5}`, memory},
+		{"RESIZE", `{"cpu":32.5,"memoryGiB":4}`, cpu},
+		{"RESIZE", `{"cpu":"2","memoryGiB":4}`, cpu},
+		{"RESIZE", `{"cpu":-2,"memoryGiB":4}`, cpu},
+		{"RESIZE", `{"memoryGiB":4}`, cpu},
+		{"RESIZE", `{"cpu":2.0,"memoryGiB":4.0}`, ""},
+		{"RESIZE_STORAGE", `{"storageGiB":30.5}`, storage},
+		{"RESIZE_STORAGE", `{"storageGiB":"30"}`, storage},
+		{"RESIZE_STORAGE", `{"storageGiB":-30}`, storage},
+		{"RESIZE_STORAGE", `{"storageGiB":30.0}`, ""},
+		{"SCALE_REPLICAS", `{"replicas":2.5}`, replicas},
+		{"SCALE_REPLICAS", `{"replicas":"2"}`, replicas},
+		{"SCALE_REPLICAS", `{"replicas":-2}`, replicas},
+		{"SCALE_REPLICAS", `{"replicas":2.0}`, ""},
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4.5,"maxMemoryGiB":8,"maxStorageGiB":40}`, maxCPU},
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8.5,"maxStorageGiB":40}`, maxMemory},
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8,"maxStorageGiB":40.5}`, maxStorage},
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8,"maxStorageGiB":0.5}`, maxStorage}, // not "off"
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8,"maxStorageGiB":"40"}`, maxStorage},
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8,"maxStorageGiB":-1}`, maxStorage},
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4.0,"maxMemoryGiB":8,"maxStorageGiB":0}`, ""},
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8}`, ""}, // no disk ceiling: the disk leg is off
+		{"create", `{"replicas":1,"cpu":1.5,"memoryGiB":4,"storageGiB":20}`, "database: " + cpu},
+		{"create", `{"replicas":1,"cpu":2,"memoryGiB":4.5,"storageGiB":20}`, "database: " + memory},
+		{"create", `{"replicas":1,"cpu":2,"memoryGiB":4,"storageGiB":20.5}`, "database: " + storage},
+		{"create", `{"replicas":1,"cpu":-2,"memoryGiB":4,"storageGiB":20}`, "database: " + cpu},
+		{"create", `{"replicas":1.5,"cpu":2,"memoryGiB":4,"storageGiB":20}`, replicas},
+		{"create", `{"replicas":1,"cpu":"2","memoryGiB":4,"storageGiB":20}`, "cpu must be a number"},
+		{"create", `{"replicas":1.0,"cpu":2.0,"memoryGiB":4.0,"storageGiB":20.0}`, ""},
+	} {
+		t.Run(c.action+c.data, func(t *testing.T) {
+			h, a, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 1, false)
+			old, _ := h.dbaasFor(es)
+			cfg := old.Config()
+			cfg.Limits = limits
+			api := &createStopAPI{readInvariantAPI: a}
+			svc := dbaas.NewWithAPI(api, cfg, es.ID)
+			h.dbaasFor = func(*externalservice.ExternalService) (*dbaas.Service, error) { return svc, nil }
+			var req cloudActionRequest
+			if err := decodeCloudAction(strings.NewReader(`{"data":`+c.data+`}`), cloud.TypeDatabaseCluster, &req); err != nil {
+				t.Fatal(err)
+			}
+			w, accepted := httptest.NewRecorder(), false
+			if c.action == "create" {
+				maps.Copy(req.Data, map[string]any{"name": "fixture", "engine": "postgresql", "version": "fixture"})
+				h.dbaasCreate(w, httptest.NewRequest(http.MethodPost, "/fixture", nil), nil, p, es, providers.CreateRequest{Type: cloud.TypeDatabaseCluster, Data: req.Data})
+				accepted = api.writes == 1
+			} else {
+				w = callReadInvariantAction(t, h, p, es, cr, c.action, req.Data)
+				accepted = w.Code == http.StatusOK && a.applies == 1
+			}
+			if c.refusal == "" {
+				if !accepted {
+					t.Fatalf("%d %s, want it accepted", w.Code, w.Body)
+				}
+				return
+			}
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"message":"`+c.refusal+`"`) || a.applies+api.writes != 0 {
+				t.Fatalf("%d %s, %d applies, %d create writes, want 400 %q and no write", w.Code, w.Body, a.applies, api.writes, c.refusal)
+			}
+		})
 	}
 }
 
