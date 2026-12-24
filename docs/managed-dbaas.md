@@ -243,6 +243,8 @@ sequenceDiagram
   `RESIZE {cpu,memoryGiB}`, `RESIZE_STORAGE {storageGiB}` (grow-only), `SCALE_REPLICAS {replicas}`
   ([several instances on a small site](#several-instances-on-a-small-site)),
   `UPGRADE {version}` (catalog-gated, upward-only vs live values; off for valkey and mariadb),
+  `UPDATE_SYSTEM_IMAGE` (postgresql only: a database on Debian 11 to the image on Debian 13, same major, after a
+  [look into every logical database](managed-postgresql-version-baseline.md#update-in-place-the-owner)),
   `RESTART`, `REBUILD_INSTANCE {instance}` (postgresql and ferretdb:
   [an instance that does not follow its primary](#an-instance-that-does-not-follow-its-primary)),
   `RESET_PASSWORD` (returned once), `SET_ALLOWED_CIDRS`, `SET_SSO` (opensearch only:
@@ -449,7 +451,7 @@ POST /api/v1/project/{projectId}/cloud
 
 | Engine | Restore |
 |---|---|
-| postgresql | The same major version, also one that is out of support, on the Debian release of the source. Recovers to `targetTime`; omitted, replays the archive to its end |
+| postgresql | The same major version, also one that is out of support, on the Debian release of the source; to a time before the source's system image was updated, on the old one. Recovers to `targetTime`; omitted, replays the archive to its end |
 | ferretdb | The same version, because it names a matched pair of frontend and DocumentDB images. Recovers to `targetTime`; omitted, replays the archive to its end |
 | mariadb | The same version. Restores one file: the one that `backupName` names, else the newest one that started at or before `targetTime`, else the newest one. Not both fields; a field that is not text, or only blanks, is `400`. The new database does not start yet ([below](#what-mysql-and-mariadb-still-lack)). Changes made after that backup are not replayed, also for a replicated database |
 | mysql | The same version and `backupName`: a `PerconaServerMySQLBackup` of the source that succeeded, from `LIST_BACKUPS` (scheduled runs are named `cron-<databaseId>-…`). `targetTime` answers `400`: the chart runs no binlog server, and the operator would leave the new database empty |
@@ -853,12 +855,15 @@ All of these answer `409` and change nothing. They are decided on the database's
   databases of the next point. So parameters that the operator refused can be taken back; the refusal names the ones to
   send. Set the right ones after that.
 - **`RESIZE_STORAGE`, `SCALE_REPLICAS` and turning backups on wait for a new version of a postgresql or ferretdb database**
-  (`A new version of this database is not applied yet`), for the same reason: from chart 0.6.4 the
+  (`A new version of this database is not applied yet`), a new system image or chart included, for the same reason: from chart 0.6.4 the
   [limit of the log](#when-the-disk-is-full) moves with the storage and comes with the second instance and with backups. The autoscale tick leaves the disk alone meanwhile. They wait only
   until the `Cluster` has the version, not until the database is healthy. A database with a full disk is grown also when ArgoCD tried
   the new version and failed: waiting does not help it.
 - **`RESIZE_STORAGE` of a mysql database** is refused on a chart before 0.6.4, where its volumes
   [would not grow](#a-larger-disk-for-mysql).
+- **`UPGRADE` waits until a system image update is over**, that is until no instance runs the old image and the primary runs
+  the new one. So on a database whose image was updated it also waits while the primary is away for another reason.
+  `UPDATE_SYSTEM_IMAGE` itself has [its own list](managed-postgresql-version-baseline.md#update-in-place-the-owner).
 - **A MariaDB database with several instances is not restarted before chart 0.6.2 is on the cluster**: `RESTART`,
   `RESIZE` and `SET_PARAMETERS` are refused (`UPGRADE` always is, with `400`), and the autoscale tick leaves its CPU and
   memory alone. On an older chart the application's user may write on a read-only server, and writes that reach the old primary while the
@@ -1027,7 +1032,7 @@ database got more storage after that, set the limit again before the bump.
 ## Chart pin / platform update
 
 From chart 0.6.0 a new PostgreSQL database runs an image on Debian 13. An existing one keeps its image when it takes the
-chart; [managed-postgresql-version-baseline.md](managed-postgresql-version-baseline.md) says why, and how to move it.
+chart, until its owner updates the system image ([managed-postgresql-version-baseline.md](managed-postgresql-version-baseline.md)).
 
 Databases keep their chart pin when the provider's `chartVersion` moves. Operator override:
 `GET /api/v1/admin/service/{id}/db-clusters` lists pins; `POST .../db-clusters/bump-chart`
@@ -1035,8 +1040,9 @@ Databases keep their chart pin when the provider's `chartVersion` moves. Operato
 current version, which must be one exact version (`0.6.3`, not `0.6.x`). An older chart than the database has is refused
 (`409`; `bump-chart` for all lists it under `errors`). A database whose own pin is a range counts as on the version ArgoCD
 resolved it to, and is refused while ArgoCD names none.
-To stop a new chart, put the provider's pin back, and the databases that have it already keep it. Two actions of a customer move a postgresql or ferretdb database too: turning backups on, on the platform's
-store, and [more instances](#several-instances-on-a-small-site).
+To stop a new chart, put the provider's pin back, and the databases that have it already keep it. Three actions of a customer move a database too: turning backups on, on the platform's
+store, and [more instances](#several-instances-on-a-small-site), both for postgresql and ferretdb, and
+[**Update system image**](managed-postgresql-version-baseline.md#update-in-place-the-owner) for postgresql.
 
 From chart 0.5.2 a PostgreSQL (or FerretDB) database of one instance has no PodDisruptionBudget
 (`enablePDB: false` on its CloudNativePG Cluster). With the budget, a drain of the database's node

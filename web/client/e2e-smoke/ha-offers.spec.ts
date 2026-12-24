@@ -47,7 +47,7 @@ async function serve(page: Page, service: object, row: { type: string; data: obj
     }
     if (path === "/project/p1/cloud/x1/action") {
       const body = request.postDataJSON() as Sent
-      if (!["SET_HA", "SCALE_REPLICAS", "UPGRADE", "REBUILD_INSTANCE", "SET_AUTOSCALE", "RESIZE_STORAGE"].includes(body.action)) return ok({ result: null })
+      if (!["SET_HA", "SCALE_REPLICAS", "UPGRADE", "UPDATE_SYSTEM_IMAGE", "REBUILD_INSTANCE", "SET_AUTOSCALE", "RESIZE_STORAGE"].includes(body.action)) return ok({ result: null })
       sent.push(body)
       const { status, message, warning } = answer(body)
       return status ? refuse(status, message ?? "") : ok({ result: "UPDATING", warning })
@@ -423,6 +423,49 @@ test("a database of an older release: the scale dialog names its long shutdown, 
   await dialog.getByRole("combobox").filter({ hasText: "single node" }).click()
   await expect(page.getByRole("option")).toHaveText(["1 — single node"])
   expect(sent).toEqual([])
+})
+
+test("an old system image: the dialog says what stops, a refusal stays in it, and the page follows the update", async ({ page }) => {
+  await page.clock.install()
+  const OLD = "This database runs an older system image that gets no more fixes. Use Update system image on the database's page to get them; the major version of PostgreSQL stays the same."
+  const UPDATING = "The system image is being updated. Do not create tables or indexes until this message is gone."
+  const why = "Nothing was changed. The new image sorts text by other rules, has other time zone data and rounds some mathematical functions differently. These depend on that, or ProxCloud cannot judge them: index public.i (collation en-x-icu) in app."
+  const [service, row] = grown({ notice: OLD, system_image_update: true })
+  let refuse = true
+  const { sent } = await serve(page, service, row, () => {
+    if (refuse) return { status: 409, message: why }
+    Object.assign(row.data.database, { notice: UPDATING, system_image_update: undefined, system_image_updating: true })
+    return {}
+  })
+  await page.goto("/p/p1/databases/x1")
+  const note = page.getByRole("note"), open = page.getByRole("button", { name: "Update system image" })
+  await expect(note).toHaveText(OLD)
+  await open.click()
+  const dialog = page.getByRole("dialog", { name: "Update system image" })
+  await expect(dialog).toContainText("The database is away while it restarts, and until the new image is downloaded.")
+  await expect(dialog).toContainText("This database has no backups.")
+  await expect(dialog).toContainText("old names of time zones, such as Asia/Saigon")
+  await expect(dialog).toContainText("cannot read values encrypted with bf, des or cast5")
+  await expect(dialog).not.toContainText(/\d seconds/) // nothing measured for one instance
+  expect(sent).toEqual([])
+  await dialog.getByRole("button", { name: "Check and update" }).click()
+  await expect(dialog.getByRole("alert")).toHaveText(why)
+  refuse = false
+  await dialog.getByRole("button", { name: "Check and update" }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(sent).toEqual([{ action: "UPDATE_SYSTEM_IMAGE", data: {} }, { action: "UPDATE_SYSTEM_IMAGE", data: {} }])
+  await expect(note).toHaveText(UPDATING)
+  await expect(open).toHaveCount(0)
+  Object.assign(row.data.database, { notice: undefined, system_image_updating: undefined })
+  await page.clock.runFor(16_000) // READY all the while: the page reads the row again because the update runs
+  await expect(note).toHaveCount(0)
+
+  row.data.database = { ...row.data.database, replicas: 3, notice: OLD, system_image_update: true, backup: { enabled: true } }
+  await page.reload()
+  await open.click()
+  await expect(dialog).toContainText("Where the database then hands over to one of them, nobody could write for 10 and 18 seconds on two test sites")
+  await expect(dialog).toContainText("Where it does not hand over yet, nobody can write until the primary is back")
+  await expect(dialog).toContainText("A restore to a time before the update opens on the old image")
 })
 
 test("the guide both pages link to opens", async ({ page }) => {

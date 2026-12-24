@@ -295,6 +295,7 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
       case "RESET_PASSWORD": return ok({ password: "mock-new-password-2" })
       case "RESIZE": d.cpu = data?.cpu; d.memory_gib = data?.memoryGiB; return ok()
       case "UPGRADE": d.version = data?.version; d.status = "PROGRESSING"; return ok("UPGRADING")
+      case "UPDATE_SYSTEM_IMAGE": delete d.notice; delete d.system_image_update; return ok("UPDATING")
       case "RESIZE_STORAGE":
         d.storage_gib = data?.storageGiB
         if (d.disk_full) { delete d.disk_full; delete d.status_message }

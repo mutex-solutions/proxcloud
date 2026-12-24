@@ -177,6 +177,8 @@ func (h *Handler) dbaasDelete(ctx context.Context, es *externalservice.ExternalS
 //     the location's placement (dbaas.Service.SetInstances)
 //   - UPGRADE {version}        → engine version bump (catalog-gated, upward-only vs LIVE
 //     values); the operator rolls the pods, the LB ingress IP never changes
+//   - UPDATE_SYSTEM_IMAGE {}   → postgresql only: the image on a newer Debian release, same major, after a look into
+//     every logical database (dbaas/systemimage.go)
 //   - RESTART {}               → stamps values.restartedAt; the chart maps it per engine
 //   - REBUILD_INSTANCE {instance} → postgresql/ferretdb: builds one instance that cannot follow its primary again
 //     (dbaas.Service.RebuildInstance, which refuses every other instance with 409)
@@ -193,7 +195,7 @@ func (h *Handler) dbaasDelete(ctx context.Context, es *externalservice.ExternalS
 //   - SET_INDEX_POLICIES {policies} → OpenSearch retention (ISM)
 //   - SET_CUSTOM_DOMAIN {domain,certPem,keyPem,caPem?} → opensearch BYO domain + certificate
 //
-// RESIZE, RESTART, SET_PARAMETERS and UPGRADE answer 409 while the database does not take them (dbaas/holds.go).
+// RESIZE, RESTART, SET_PARAMETERS, UPGRADE and UPDATE_SYSTEM_IMAGE answer 409 while the database does not take them (dbaas/holds.go).
 func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, action string, data map[string]any) bool {
 	if !es.IsDbaas() || cr.Type != cloud.TypeDatabaseCluster {
 		return false
@@ -232,7 +234,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 	}
 
 	switch action {
-	case "RESIZE", "RESIZE_STORAGE", "SCALE_REPLICAS", "RESTART", "RESET_PASSWORD", "UPGRADE", "SET_SSO", "SET_CUSTOM_DOMAIN", "SET_AUTOSCALE", "MANAGE_ACCESS", "SET_INDEX_POLICIES", "SET_READ_ENDPOINT", "SET_PARAMETERS", "REBUILD_INSTANCE":
+	case "RESIZE", "RESIZE_STORAGE", "SCALE_REPLICAS", "RESTART", "RESET_PASSWORD", "UPGRADE", "UPDATE_SYSTEM_IMAGE", "SET_SSO", "SET_CUSTOM_DOMAIN", "SET_AUTOSCALE", "MANAGE_ACCESS", "SET_INDEX_POLICIES", "SET_READ_ENDPOINT", "SET_PARAMETERS", "REBUILD_INSTANCE":
 		if msg := dbaas.ActionRefusal(engine, action); msg != "" {
 			h.fail(w, httpx.BadRequest(msg))
 			return true
@@ -370,6 +372,14 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			return true
 		}
 		httpx.OK(w, map[string]any{"result": "UPGRADING", "backupStarted": backedUp})
+		return true
+
+	case "UPDATE_SYSTEM_IMAGE":
+		if err := ds.UpdateSystemImage(r.Context(), proj.ID, cr.ExternalID); err != nil {
+			h.fail(w, err)
+			return true
+		}
+		httpx.OK(w, map[string]any{"result": "UPDATING"})
 		return true
 
 	case "RESTART":
