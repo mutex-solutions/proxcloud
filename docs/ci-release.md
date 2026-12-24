@@ -1172,7 +1172,7 @@ BOMs; on its commit, before the tag, `--release` prints `all pins match`), and i
 BOMs; on its commit, before the tag, `--release` prints `all pins match`), and its commit also raises the compiled catalog serial floor
 (`internal/templateupdates/catalog_floor.go`) from `20261215154507` to `20261216020216`, the serial of the current published,
 attestation-verified catalog v1 (`python3 images/vm_catalog.py floor` on `main`):
-`release_policy.py line` refuses a tag whose floor is still the placeholder. The release branch `release/v0.16`, cut from `main` at `37d2f5ec`, holds `main`'s `0.16.0-dev`, so it could not be tagged either: the commit of the candidate `v0.16.0-rc.1` sets its release to `0.16.0-rc.1` (`bom-verify.yml` compares it with `--release` on its pull request, and the forty-four previous BOMs). The release pull request of `v0.16.0` sets it to `0.16.0` in the same way (forty-five previous BOMs), and the pull request after that tag (#1100) sets the branch to `0.16.1-dev` and adds `deploy/platform/previous/0.16.0.yaml`. The release pull request of `v0.16.1` sets it to `0.16.1` in the same way (forty-six previous BOMs), and the pull request after that tag (#1165) sets the branch to `0.16.2-dev` and adds `deploy/platform/previous/0.16.1.yaml`, so the branch cannot be tagged until the next release commit drops `-dev`. The release branch `release/v0.17`, cut from `main` at `f664a70b`, held what `main` had at the cut, `0.17.0-dev`, so it could not be tagged either: the commit of the candidate `v0.17.0-rc.1` sets its release to `0.17.0-rc.1` (`bom-verify.yml` compares it with `--release` on its pull request, and the forty-seven previous BOMs), and the pull request after that tag (#1241) sets the branch back to `0.17.0-dev` and adds `deploy/platform/previous/0.17.0-rc.1.yaml`. The release pull request of `v0.17.0` sets it to `0.17.0` in the same way (forty-eight previous BOMs), and the pull request after that tag (#1253) sets the branch to `0.17.1-dev` and adds `deploy/platform/previous/0.17.0.yaml`. The release pull request of `v0.17.1` sets it to `0.17.1` in the same way (forty-nine previous BOMs), and the pull request after that tag (#PRNUMBER) sets the branch to `0.17.2-dev` and adds `deploy/platform/previous/0.17.1.yaml`, so the branch cannot be tagged until the next release commit drops `-dev`. The gate does not compare the BOM's release with the tag
+`release_policy.py line` refuses a tag whose floor is still the placeholder. The release branch `release/v0.16`, cut from `main` at `37d2f5ec`, holds `main`'s `0.16.0-dev`, so it could not be tagged either: the commit of the candidate `v0.16.0-rc.1` sets its release to `0.16.0-rc.1` (`bom-verify.yml` compares it with `--release` on its pull request, and the forty-four previous BOMs). The release pull request of `v0.16.0` sets it to `0.16.0` in the same way (forty-five previous BOMs), and the pull request after that tag (#1100) sets the branch to `0.16.1-dev` and adds `deploy/platform/previous/0.16.0.yaml`. The release pull request of `v0.16.1` sets it to `0.16.1` in the same way (forty-six previous BOMs), and the pull request after that tag (#1165) sets the branch to `0.16.2-dev` and adds `deploy/platform/previous/0.16.1.yaml`, so the branch cannot be tagged until the next release commit drops `-dev`. The release branch `release/v0.17`, cut from `main` at `f664a70b`, held what `main` had at the cut, `0.17.0-dev`, so it could not be tagged either: the commit of the candidate `v0.17.0-rc.1` sets its release to `0.17.0-rc.1` (`bom-verify.yml` compares it with `--release` on its pull request, and the forty-seven previous BOMs), and the pull request after that tag (#1241) sets the branch back to `0.17.0-dev` and adds `deploy/platform/previous/0.17.0-rc.1.yaml`. The release pull request of `v0.17.0` sets it to `0.17.0` in the same way (forty-eight previous BOMs), and the pull request after that tag (#1253) sets the branch to `0.17.1-dev` and adds `deploy/platform/previous/0.17.0.yaml`. The release pull request of `v0.17.1` sets it to `0.17.1` in the same way (forty-nine previous BOMs), and the pull request after that tag (#1321) sets the branch to `0.17.2-dev` and adds `deploy/platform/previous/0.17.1.yaml`, so the branch cannot be tagged until the next release commit drops `-dev`. The gate does not compare the BOM's release with the tag
 (below): a commit whose BOM has no `-dev` passes this part for any tag.
 
 Not verified:
@@ -2380,7 +2380,7 @@ first attempt. Nine platforms on test sites moved from the BOM `0.17.0` to `0.17
 
 The tag `v0.17.1` is on that commit and was pushed on 2026-12-24. Its Docker run (51675109889) and its Helm run
 (51675109869) were both green; the Release was published at 22:19 UTC that day and is Latest. The run of `publish-update`
-after them (51677452680) was green; after `v0.17.0` it had failed. The pull request after the tag (#PRNUMBER) adds
+after them (51677452680) was green; after `v0.17.0` it had failed. The pull request after the tag (#1321) adds
 `deploy/platform/previous/0.17.1.yaml` and sets the branch and `PortalVersion` to `0.17.2-dev`.
 
 Not verified on a lab: anything on the published images of `v0.9.0` or `v0.9.1`, the move
@@ -3064,7 +3064,7 @@ that hash. Its goldens equal the files at the tag (`cmp`) and differ from the 0.
 takes `spec.sandbox` in both placements and `spec.sandbox.functions` with placement `shared`, as on `0.17.0`, bringing the
 number of kept BOMs that take functions to twenty-three. `bom_verify.py --release` printed `all pins match` on it and on
 the forty-nine other previous BOMs on 2026-12-24. A platform installed by `v0.17.1` or moved to its BOM records it, so a
-later build needs this file to go on with that platform (#PRNUMBER).
+later build needs this file to go on with that platform (#1321).
 
 Not verified: an apply on a platform that `v0.8.1` or `v0.8.2`
 installed, an install by `v0.8.1` or `v0.8.2`, and an apply on a platform that
@@ -3251,7 +3251,7 @@ storage and no apply has finished with it yet, the row `object-store` comes on t
 rows of the next paragraphs, with `0.17.2-dev` as the release. A `-dev` BOM is no target of an upgrade, so none of these
 moves can be started; the pairs show what a release with these pins gives. `TestUpgradeRollsNoMachine` compares six pairs,
 from 0.16.0-rc.1, 0.16.0, 0.16.1, 0.17.0-rc.1, 0.17.0 and 0.17.1, and passes, as do
-`TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveWithTheKubernetesBump` (2026-12-25, #PRNUMBER).
+`TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveWithTheKubernetesBump` (2026-12-25, #1321).
 
 The pairs of the BOM of `v0.17.1`, on `release/v0.17` (49 kept BOMs, `0.8.0` to `0.17.0`). It has the pins of `0.17.0`.
 From 0.17.0-rc.1 and 0.17.0 `Classify` gives one change, the release, record only. From 0.16.0-rc.1, 0.16.0 and 0.16.1 it gives the

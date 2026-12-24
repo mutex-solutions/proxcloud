@@ -1,6 +1,6 @@
 ### Changed
 
-- **The build carries the BOM of `0.17.1`** (#PRNUMBER, `deploy/platform/previous/0.17.1.yaml`, sha256
+- **The build carries the BOM of `0.17.1`** (#1321, `deploy/platform/previous/0.17.1.yaml`, sha256
   `2ba5c1745d4a7d2fa993987d8a83cc1f158b6d0de19987fd62edafd87bb12421`, the file of the tag byte for byte): a platform
   that `v0.17.1` installed, or one moved to its BOM, is not refused (`bom_unsupported`) by a later build while the file
   is carried. Its pins are those of the branch, so from it the plan to a BOM with those pins has one change, the
