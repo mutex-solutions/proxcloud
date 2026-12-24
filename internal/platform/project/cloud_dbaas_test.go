@@ -395,7 +395,7 @@ func TestDbaasSizesAreWholeNumbers(t *testing.T) {
 		{"RESIZE", `{"cpu":"2","memoryGiB":4}`, cpu},
 		{"RESIZE", `{"cpu":-2,"memoryGiB":4}`, cpu},
 		{"RESIZE", `{"memoryGiB":4}`, cpu},
-		{"RESIZE", `{"cpu":2.0,"memoryGiB":4.0}`, ""},
+		{"RESIZE", `{"cpu":3.0,"memoryGiB":5.0}`, ""},
 		{"RESIZE_STORAGE", `{"storageGiB":30.5}`, storage},
 		{"RESIZE_STORAGE", `{"storageGiB":"30"}`, storage},
 		{"RESIZE_STORAGE", `{"storageGiB":-30}`, storage},
@@ -414,6 +414,7 @@ func TestDbaasSizesAreWholeNumbers(t *testing.T) {
 		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8,"maxStorageGiB":false}`, maxStorage},
 		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8,"maxStorageGiB":-0.5}`, maxStorage},
 		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8,"maxStorageGiB":-1}`, maxStorage},
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8,"maxStorageGiB":40}`, ""},
 		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4.0,"maxMemoryGiB":8,"maxStorageGiB":0}`, ""},
 		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8}`, ""},                         // no disk ceiling: the disk leg is off
 		{"SET_AUTOSCALE", `{"enabled":false,"maxCpu":1.5,"maxMemoryGiB":"8","maxStorageGiB":-1}`, ""}, // turning it off reads no ceiling
@@ -456,7 +457,7 @@ func TestDbaasSizesAreWholeNumbers(t *testing.T) {
 				var got, want any
 				switch c.action {
 				case "RESIZE":
-					got, want = v["resources"], map[string]any{"cpu": float64(2), "memoryGi": float64(4)}
+					got, want = v["resources"], map[string]any{"cpu": float64(3), "memoryGi": float64(5)}
 				case "RESIZE_STORAGE":
 					got, want = v["storage"].(map[string]any)["sizeGi"], float64(30)
 				case "SCALE_REPLICAS":
@@ -464,7 +465,8 @@ func TestDbaasSizesAreWholeNumbers(t *testing.T) {
 				case "SET_AUTOSCALE":
 					got = v["autoscale"]
 					if req.Data["enabled"] == true {
-						want = map[string]any{"enabled": true, "maxCpu": float64(4), "maxMemoryGi": float64(8), "maxStorageGi": float64(0)}
+						disk, _ := req.Data["maxStorageGiB"].(float64) // absent: 0
+						want = map[string]any{"enabled": true, "maxCpu": float64(4), "maxMemoryGi": float64(8), "maxStorageGi": disk}
 					}
 				}
 				if !reflect.DeepEqual(got, want) {
