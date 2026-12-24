@@ -151,13 +151,13 @@ type GPURegionCapacity struct {
 // pveTemplateImages renders a proxmox provider's template catalog image-like.
 func (h *Handler) pveTemplateImages(ctx context.Context, es *externalservice.ExternalService) []map[string]any {
 	out := []map[string]any{}
-	var found []pve.DiscoveredTemplate
+	var rows []pve.ClusterResource
 	if h.pveFor != nil {
 		if ps, err := h.pveFor(es); err == nil {
-			found, _ = ps.C.Templates(ctx) // an unreachable cluster leaves the configured pins
+			rows, _ = ps.C.ClusterResources(ctx, "vm") // an unreachable cluster leaves the configured pins
 		}
 	}
-	for _, t := range es.PVEImageCatalog(found) {
+	for _, t := range es.PVEImages(rows) {
 		out = append(out, map[string]any{
 			"id": t.Slug, "name": t.Name, "status": "active", "visibility": "public",
 			"os_distro": t.OSDistro, "min_disk": t.MinDiskGb,
