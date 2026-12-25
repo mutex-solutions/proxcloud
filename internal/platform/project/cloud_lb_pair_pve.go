@@ -1034,7 +1034,8 @@ func lbRetrySays() string {
 // lbRetry queues the platform's own retries of a balancer's apply, by key one loop at a time: pass runs the apply
 // and says whether a change still waits. It ends with the first pass that leaves nothing waiting, after lbRetryTries
 // of them, or with the process; the services sync stays the backstop, as for everything else a pass leaves. An end
-// with the change still waiting is one WARN line: from there nothing tries again before that sync or the next change.
+// with the change still waiting is one WARN line: from there nothing tries again before that sync or the next change, but
+// for a project's certificate that is missing (DeliverCertificates, about every five minutes).
 //
 // A pass gets a context with no deadline, as the passes of the sync and of the controller's sends have: a cluster's
 // pass may build an appliance (lbClusterBuild, up to lbBuildTimeout), and a build a deadline cuts off cannot remove
@@ -1052,7 +1053,7 @@ func (h *Handler) lbRetry(key string, pass func(ctx context.Context) (waiting bo
 				return
 			}
 		}
-		slog.Warn("load balancer: the platform's own retries ended and the change still waits; the next services sync or the next change tries again",
+		slog.Warn("load balancer: the platform's own retries ended and the change still waits; the next services sync or the next change tries again, and the check of the certificates where one is missing",
 			"key", key, "tries", lbRetryTries)
 	}()
 }
