@@ -1,6 +1,7 @@
 // Field readers for a SERVER cloud resource, shared by the server pages and the pages that list
 // servers (Kubernetes nodes, server detail). Kept out of the page modules: a module that exports
 // both components and plain functions cannot be React Fast Refreshed in place.
+import { useCallback, useEffect } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { apiFetch, type CloudScope } from "@/lib/api"
 import { fmtMiB } from "@/lib/format"
@@ -19,6 +20,31 @@ export function serverBuilding(r: CloudResource): boolean {
 }
 export function serverFault(r: CloudResource): string | undefined {
   return (r.data?.server?.fault as { message?: string } | undefined)?.message
+}
+// The Kubernetes cluster a server is a machine of: data.server.k8sCluster is its external id, and the project's list of
+// clusters has its page and its name. The list is read only when a server names a cluster: anew for each set of clusters they
+// name, and again whenever the servers were read (readAt, their dataUpdatedAt). So a cluster that is not in it is gone, and
+// what is left of it is a server like any other. Until it answers the cluster stays, by its id and with no page to link.
+export type ServerCluster = { name: string; page?: string }
+const clusterIdOf = (r: CloudResource) => r.data?.server?.k8sCluster as string | undefined
+export function useServerCluster(pid: string, servers: CloudResource[], readAt: number): (r: CloudResource) => ServerCluster | undefined {
+  const ids = [...new Set(servers.map(clusterIdOf).filter(Boolean))].sort().join()
+  const { data: clusters, refetch } = useQuery({
+    queryKey: ["cloud", pid, "KUBERNETES_CLUSTER", "of servers", ids],
+    queryFn: () => apiFetch<CloudResource[]>(`/project/${pid}/resource?type=KUBERNETES_CLUSTER`, { method: "POST" }),
+    enabled: !!pid && !!ids,
+    gcTime: 0, // an older answer for the same clusters says nothing about now
+  })
+  useEffect(() => {
+    if (ids) void refetch()
+  }, [ids, readAt, refetch])
+  return useCallback((r) => {
+    const id = clusterIdOf(r)
+    if (!id) return undefined
+    if (!clusters) return { name: id }
+    const c = clusters.find((x) => x.externalId === id)
+    return c && { name: c.data?.cluster?.name || id, page: `/p/${pid}/kubernetes/${c.id}` }
+  }, [pid, clusters])
 }
 export function serverIPs(r: CloudResource): string[] {
   return serverAddresses(r).map((a) => a.addr)

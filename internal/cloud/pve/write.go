@@ -574,9 +574,58 @@ func (s *Service) attachNewServer(ctx context.Context, req CreateServerReq, node
 	return nil
 }
 
+// vmBinding is what BindVM puts in a ctx.
+type vmBinding struct {
+	vmid  int
+	check func(ctx context.Context, tags string) error
+	uuid  string // the VM's, once it was read
+	gone  bool   // a look found no VM
+}
+
+type vmBindingKey struct{}
+
+// BindVM holds an operation that ends a server, or gives it another disk, to one VM. The operation finds its server by
+// number at every step, with waits in between (a lock, the project's lease, a stop), and PVE gives the number of a VM that
+// is gone to the next one, which can be a worker of a Kubernetes cluster. So under the ctx it answers each look at the
+// server also reads the VM's config: one that cannot be read is an error, another VM than the one seen before, or any VM
+// after a look that found none, is a ConflictError, and check is asked about the VM's tags (sameVM).
+func BindVM(ctx context.Context, externalID string, check func(ctx context.Context, tags string) error) context.Context {
+	vmid, err := strconv.Atoi(externalID)
+	if err != nil {
+		return ctx // no VM has this id: ResolveVM refuses it
+	}
+	return context.WithValue(ctx, vmBindingKey{}, &vmBinding{vmid: vmid, check: check})
+}
+
+func boundTo(ctx context.Context, vmid int) *vmBinding {
+	if b, _ := ctx.Value(vmBindingKey{}).(*vmBinding); b != nil && b.vmid == vmid {
+		return b
+	}
+	return nil
+}
+
+// sameVM refuses vm, whose config was just read as cfg, when ctx is bound to its number (BindVM) and it is not the VM the
+// operation began with, or is one the binding's check refuses. A VM that a failed restore cut down has no uuid and no tags.
+func sameVM(ctx context.Context, vm *ClusterResource, cfg VMConfig) error {
+	b := boundTo(ctx, vm.VMID)
+	if b == nil {
+		return nil
+	}
+	if len(cfg) == 0 {
+		return fmt.Errorf("pve: vm %d answered no config", vm.VMID)
+	}
+	uuid := vmConfigUUID(cfg)
+	if b.gone || b.uuid != "" && uuid != "" && uuid != b.uuid {
+		return conflictf("The VM of this server was replaced by another one, which was not changed. Reload the page and try again")
+	}
+	b.uuid = cmp.Or(b.uuid, uuid)
+	return b.check(ctx, cmp.Or(cfg.Str("tags"), vm.Tags))
+}
+
 // ResolveVM finds a pool VM by vmid string, verifying pool membership — the
 // per-op ownership re-check (platform-is-the-PDP): a cached row names the vmid,
 // but the pool is re-verified against the live cluster before any mutation.
+// Under a ctx of BindVM the VM is also held to be the one the operation began with.
 func (s *Service) ResolveVM(ctx context.Context, projectID, externalID string) (*ClusterResource, error) {
 	vmid, err := strconv.Atoi(externalID)
 	if err != nil {
@@ -585,6 +634,9 @@ func (s *Service) ResolveVM(ctx context.Context, projectID, externalID string) (
 	rows, err := s.C.ClusterResources(ctx, "vm")
 	if err != nil {
 		return nil, err
+	}
+	if rows == nil { // an answer without a list: a cluster with no VM answers an empty one
+		return nil, errors.New("pve: the VM list came back without data")
 	}
 	pool := s.PoolFor(projectID)
 	for i := range rows {
@@ -598,6 +650,8 @@ func (s *Service) ResolveVM(ctx context.Context, projectID, externalID string) (
 			if !r.NodeDown {
 				if st, err := s.C.GetVMStatus(ctx, r.Node, vmid); err != nil {
 					r.StatusErr = err
+				} else if st.Status == "" { // nothing in it: what the list says of the VM, its tags too, must stay
+					r.StatusErr = fmt.Errorf("pve: vm %d answered no status", vmid)
 				} else {
 					r.Status, r.Lock = st.Status, st.Lock
 					r.Tags, r.MaxCPU, r.MaxMem, r.MaxDisk = st.Tags, st.CPUs, st.MaxMem, st.MaxDisk
@@ -614,8 +668,20 @@ func (s *Service) ResolveVM(ctx context.Context, projectID, externalID string) (
 			if IsBuildName(r.Name) {
 				return nil, fmt.Errorf("%w (vm %d)", ErrBuilding, vmid)
 			}
+			if boundTo(ctx, vmid) != nil {
+				cfg, err := s.C.GetVMConfig(ctx, r.Node, vmid)
+				if err == nil {
+					err = sameVM(ctx, r, cfg)
+				}
+				if err != nil {
+					return nil, err
+				}
+			}
 			return r, nil
 		}
+	}
+	if b := boundTo(ctx, vmid); b != nil {
+		b.gone = true
 	}
 	return nil, nil // vanished — caller archives the row
 }
@@ -1222,6 +1288,9 @@ func (s *Service) RebuildServer(ctx context.Context, req RebuildReq) (string, er
 		}
 	}
 	cfg, err := s.C.GetVMConfig(ctx, node, vm.VMID)
+	if err == nil {
+		err = sameVM(ctx, vm, cfg) // unchanged below holds the rest to this config
+	}
 	if err != nil {
 		return "", err
 	}
