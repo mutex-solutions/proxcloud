@@ -668,8 +668,10 @@ of certificates in the project's own zones, `owner` `cert/<id>`, each there for 
   CNAME are put back together, at the record that has `replaced`.
 - `POST /api/v1/project/{id}/dns-lookup` with `{"name": "shop.example.org"}` (`project:cloud_resource:read`) says who serves a
   name in public: `{name, zone, nameServers, provider, signed, alias, addresses, pointer, here}`. `provider` is `cloudflare` or
-  absent, `signed` says that the registry has a DS record, `here` is the zone of this project that holds the name. `502` when no
-  resolver answers, `429` past 20 a minute for a project, over all API replicas.
+  absent, `signed` says that the registry has a DS record, `here` is the zone of this project that holds the name. The answer is
+  what the public DNS says: the public resolvers are asked (`1.1.1.1`, `8.8.8.8`), whatever the `ownershipResolvers` of the DNS
+  provider are. A name that only the operator's network knows has no `addresses`, and `zone` is the public domain above it, when
+  there is one. `502` when no resolver answers, `429` past 20 a minute for a project, over all API replicas.
 
 **Deleting a resource of one type (`?type=`).**
 `DELETE /api/v1/project/{id}/cloud/{resourceId}` deletes whatever resource the id
@@ -862,7 +864,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     - A certificate that is known to be revoked goes into service nowhere any more, as one that has ended: a load balancer whose
       listener names it takes no change until the new one is there.
     - `POST .../certificates/check` with `{names, authority, keyType}`: a list of items, one for each domain that has to be proved
-      and one for a limit that would hold the order back now. It changes nothing.
+      and one for a limit that would hold the order back now. It changes nothing. `429` past 20 a minute for a project, over all API replicas
+      and beside the count of `dns-lookup`. The console asks every ten seconds while a form is open and something is left to do.
     - An **item** is `id`, `kind` (`dns`, `cname`, `dns-credential`, `dns-token`, `certificate`), `title`, `message`, `values` (`{label, value}`, a
       record to copy), `state` (`READY`, `WAITING` for something, or `CONFLICT`: no waiting helps, take the name out) and `required` (`false`:
       nothing waits for it). `dns-token`: a DNS token of the project proves the name, and `values`, where the site has a site zone, is the
@@ -888,7 +891,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
       `items` that are still to be done, and `status`: `ISSUING`; `WAITING` for a limit or for somebody; `ACTIVE`; `RENEW_FAILED`: the
       content of before is in service; `ACTION_NEEDED`: a first try failed, or the site no longer offers the authority.
       A failed try is repeated after 1, 2, 4, 8, 16 and then every 24 hours; one that waits for its DNS looks every five
-      minutes, and at once when a token is stored or checked, at a `renew`, and when a `GET` finds that what it waited for is done. A way
+      minutes, and at once when a token is stored or checked, at a `renew`, and when a `GET` finds that what it waited for is done. For that a
+      `GET` uses what the public DNS said within the last 20 seconds, and asks again after them. A way
       that was closed before a renewal, such as a zone that was deleted, makes the renewal `WAITING` with the reason: nothing is ordered,
       and the certificate of before stays in service.
     - `public`, of a certificate with content the portal got: `false` when that content is of an authority no client trusts. `acme` may
@@ -1379,7 +1383,8 @@ Container registry tokens: `GET` and `POST {name, push, expiresAt?}` on `/api/v1
 `DELETE /api/v1/project/{id}/registry/tokens/{tokenId}`, all with `project:cloud_resource:api_access`. A token is the
 password of `docker login`; the user name can be anything. `POST` answers `{id, token, projectId, kind, name, hint, push,
 sub, createdAt, expiresAt}` and is the only answer with the token in it: a `pcr_` token is stored as its SHA-256 (`id`,
-which `DELETE` takes, never the token). `sub` is the member who made it. `expiresAt` is absent when the token has no end.
+which `DELETE` takes, never the token). `sub` is the member who made it. Where his organization [requires SSO](auth.md#container-registry-logins)
+of him the token is refused, as an API token of his is. `expiresAt` is absent when the token has no end.
 It needs a `name` of 1 to 100 characters, refuses a key it does not know and an `expiresAt` that is over (`400`), a
 suspended project, one that is being deleted and a registry the operator disabled (`409`), and a project without a
 container registry (`404`). `GET` lists the same fields without `token`, and `lastUsedAt`; it works without a registry
@@ -2020,8 +2025,8 @@ service enabled wins: `compute` for Proxmox, `kubernetes` for Kamaji, `database`
 service. If none qualifies, the provider uses the first region by name.
 
 **A PowerDNS provider** is tested with `POST /api/v1/admin/service/{id}/test-dns` (`admin:service:manage`, from v0.18.0), with
-its stored key. It changes nothing and is not in the audit log. The answer is `version` and `checks`, a list of `id`,
-`status` (`ok`, `warn`, `fail`) and `message` ([the rows](cloud-integration.md#powerdns-zones)). `400` with the reason when
+its stored key, and so are the resolvers it names. It changes nothing and is not in the audit log. The answer is `version` and
+`checks`, a list of `id`, `status` (`ok`, `warn`, `fail`) and `message` ([the rows](cloud-integration.md#powerdns-zones)). `400` with the reason when
 the API does not answer, refuses the key or has no server of that id, and for a provider of another kind.
 
 **A `dns-hosted` provider** (from v0.18.0) lets the projects it is attached to connect domains at Cloudflare. `config.siteZone` and

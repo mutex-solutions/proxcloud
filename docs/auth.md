@@ -200,8 +200,11 @@ third one below yet:
 | User `fn.<function id>`, a password derived from the provider's pull key (`secret.pullKey`) | The machines that start a function of an image of its project's registry (a pull Secret of that function, [managed-functions.md](managed-functions.md#images-of-the-projects-own-registry)) | Pull in its project, as long as the function's record exists |
 
 A member's token acts as that member: for every pass the member must still have `project:cloud_resource:api_access` in
-the project, as when the token was made. Nothing counts the attempts. The logins hold at least 160 bits, one of the wrong
-shape is refused before anything is read, and one address often stands for many innocent clients.
+the project, as when the token was made. The [guard of organization SSO](#per-organization-sso-guard) judges it as an API token of that
+member (`GuardToken`): where the organization requires SSO of him the pass is refused with `sso_required`, and the token is deleted with his API
+tokens, in the transaction that turns the rule on. The other three logins act as nobody and go on. Nothing counts the attempts. The logins
+hold at least 160 bits, one of the wrong shape is refused before anything is read, and one address often stands for many innocent
+clients.
 
 The pass is a JWT signed with the provider's Ed25519 key (`secret.signingKey`, `alg: EdDSA`). It names `proxcloud` as its
 issuer and the registry's host as its audience, and holds for 5 minutes from the moment the login is read, or until its
@@ -412,7 +415,7 @@ email is in one of the organization's verified domains (`covered` in `guard.go`)
 a member is not enough: members were added by email without consent before invitations, and
 an operator still adds directly, so enforcement by
 membership would let any organization lock a stranger out of every organization they
-belong to. The same test decides whose API tokens are deleted when enforcement turns on
+belong to. The same test decides whose API and registry tokens are deleted when enforcement turns on
 and when a member is removed from an enforcing organization. A member with an outside
 address who never signed in through the IdP therefore keeps password sign-in and their
 tokens; an organization that wants every member behind its IdP gives them addresses in

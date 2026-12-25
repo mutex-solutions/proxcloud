@@ -243,6 +243,23 @@ test("the form looks again by itself while a record is missing", async ({ page }
   expect(await calls(page, "/certificates/check")).toHaveLength(asked) // and stops when nothing is left to do
 })
 
+test("a look past the limit of the API leaves what was said, and the certificate can be asked for", async ({ page }) => {
+  await issuing(page)
+  await page.goto(PATH)
+  await page.getByRole("button", { name: "New certificate", exact: true }).click()
+  await names(page).fill("shop.example.com")
+  await names(page).blur()
+  const check = page.getByTestId("certificate-check")
+  await expect(check).toContainText("Add one CNAME record")
+  await page.evaluate(() => { (globalThis as Hooks).__mockFail = (c) => (c.endsWith("/certificates/check") ? 429 : undefined) })
+  const asked = (await calls(page, "/certificates/check")).length
+  await expect.poll(async () => (await calls(page, "/certificates/check")).length, { timeout: 15_000 }).toBeGreaterThan(asked)
+  await page.waitForTimeout(500)
+  await expect(check).toContainText("Add one CNAME record")
+  await expect(check.getByRole("alert")).toHaveCount(0)
+  await expect(page.getByRole("dialog").getByRole("button", { name: "Get certificate" })).toBeEnabled()
+})
+
 test("the weekly limit is said before the click", async ({ page }) => {
   await issuing(page)
   await page.goto(PATH)

@@ -122,6 +122,7 @@ func TestLookup(t *testing.T) {
 		"shop.example.net":       {Name: "shop.example.net", Zone: "example.net", NameServers: []string{"ns1.example.net"}, Addresses: []string{"192.0.2.7"}},
 		"5.2.0.192.in-addr.arpa": {Name: "5.2.0.192.in-addr.arpa", Zone: "2.0.192.in-addr.arpa", NameServers: []string{"ns.provider.example"}, Pointer: []string{"mail.example.org."}},
 		"nobody.example":         {Name: "nobody.example", NameServers: []string{}},
+		"db.lan.example.net":     {Name: "db.lan.example.net", Zone: "example.net", NameServers: []string{"ns1.example.net"}}, // only the operator's network has it
 		"bad.example":            {Name: "bad.example", Zone: "bad.example", NameServers: []string{"ok.bad.example"}},
 	} {
 		// The first resolver does not answer: the second counts.

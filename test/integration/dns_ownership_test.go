@@ -51,21 +51,7 @@ func newDNSFixture(t *testing.T) *dnsFixture {
 	if err := f.db.C("dns_ownership").Ensure(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.resolver = l.Addr().String()
-	t.Cleanup(func() { _ = l.Close() })
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			go f.answerDNS(c)
-		}
-	}()
+	f.resolver = f.listen(t)
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.apiCalls.Add(1)
 		f.mu.Lock()
@@ -122,11 +108,30 @@ func newDNSFixture(t *testing.T) *dnsFixture {
 	}
 	// Both providers intentionally alias one authoritative server: global create
 	// serialization must not be keyed only by provider ID or exact zone name.
-	_, err = f.db.C("project").SetFields(context.Background(), pgdoc.M{"_id": "p1"}, pgdoc.M{"services": []any{pgdoc.M{"serviceId": "dns", "provider": "powerdns", "region": "r1"}, pgdoc.M{"serviceId": "dns2", "provider": "powerdns", "region": "r1"}}}, nil)
+	_, err := f.db.C("project").SetFields(context.Background(), pgdoc.M{"_id": "p1"}, pgdoc.M{"services": []any{pgdoc.M{"serviceId": "dns", "provider": "powerdns", "region": "r1"}, pgdoc.M{"serviceId": "dns2", "provider": "powerdns", "region": "r1"}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return f
+}
+
+// listen starts a resolver that answers what f says.
+func (f *dnsFixture) listen(t *testing.T) string {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go f.answerDNS(c)
+		}
+	}()
+	return l.Addr().String()
 }
 
 func (f *dnsFixture) answerDNS(c net.Conn) {
