@@ -95,6 +95,12 @@ func NotFound(err error) bool {
 	return errors.As(err, &ae) && ae.Status == http.StatusNotFound
 }
 
+// Forbidden reports whether err is a Kubernetes 403: a missing right, or an admission rule.
+func Forbidden(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.Status == http.StatusForbidden
+}
+
 // APIError is a non-2xx Kubernetes API response.
 type APIError struct {
 	Status  int

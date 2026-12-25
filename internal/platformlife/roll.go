@@ -499,7 +499,7 @@ func ReadRoll(ctx context.Context, in *Installation, to *BOM, s RollSite) RollRe
 			continue
 		}
 		ns, name := str(p, "metadata", "namespace"), str(p, "metadata", "name")
-		whose, fix := "", "give its workload a second replica or delete the budget"
+		whose, fix := "", "wait until all its pods are ready, or give its workload a second replica, or delete the budget"
 		if names := databasesIn(ctx, apps, s.ProjectName, name+"-"); len(names) > 0 {
 			whose = " (" + strings.Join(names, ", ") + ")"
 		}

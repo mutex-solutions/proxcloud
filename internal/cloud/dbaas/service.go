@@ -260,9 +260,7 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 			return nil, err
 		}
 		if err := s.api.ApplySecret(ctx, ns, AuthSecretName(spec.ID),
-			map[string]string{"password": password},
-			map[string]string{LabelProject: spec.ProjectID, LabelService: s.serviceID, LabelManagedBy: ManagedByValue},
-			nil); err != nil {
+			map[string]string{"password": password}, s.passwordLabels(spec.ProjectID, spec.Engine), nil); err != nil {
 			return nil, fmt.Errorf("dbaas: apply auth secret: %w", err)
 		}
 	}
@@ -346,6 +344,16 @@ func (s *Service) restoreOSBase(ctx context.Context, source map[string]any, from
 	return base, nil
 }
 
+// passwordLabels are the labels of a Secret with a password that can change later. mariadb-operator follows a change only
+// of a Secret with its own label; without it, it looks again after 10 hours or more.
+func (s *Service) passwordLabels(projectID, engine string) map[string]string {
+	labels := map[string]string{LabelProject: projectID, LabelService: s.serviceID, LabelManagedBy: ManagedByValue}
+	if engine == EngineMariaDB {
+		labels[labelMariaDBWatch] = ""
+	}
+	return labels
+}
+
 // errChartWithoutOSBase refuses to render a database on Debian 13 with a chart that only knows Debian 11 images.
 var errChartWithoutOSBase = httpx.NewError(http.StatusConflict, http.StatusConflict,
 	"the provider's database chart is older than this database's system image; pin database-cluster 0.6.0 or later first")
@@ -401,7 +409,7 @@ func (s *Service) FinalizeOrphans(ctx context.Context, projectID string) (int, e
 // managed marker of this provider across all namespaces — so leftovers of projects whose
 // proxcloud doc is already gone are still reaped — deletes finished-cascade markers (and auth
 // secrets) and GCs emptied project namespaces. Returns the number of markers still awaiting
-// their cascade.
+// their cascade. The same list carries the password resets nobody finished (settleResets).
 func (s *Service) FinalizeAllOrphans(ctx context.Context) (int, error) {
 	sel := LabelService + "=" + s.serviceID + "," + LabelManagedBy + "=" + ManagedByValue
 	secrets, err := s.api.ListSecretsAllNamespaces(ctx, sel)
@@ -421,6 +429,9 @@ func (s *Service) FinalizeAllOrphans(ctx context.Context) (int, error) {
 		p, err := s.finalizeNamespace(ctx, ns, projectID, secs)
 		pending += p
 		if err != nil {
+			errs = append(errs, err)
+		}
+		if err := s.settleResets(ctx, ns, projectID, secs); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -598,6 +609,9 @@ func (s *Service) ConnectionInfo(ctx context.Context, projectID, dbID string) (C
 	if data == nil {
 		return ConnInfo{}, fmt.Errorf("dbaas: database %s: credentials not ready yet", dbID)
 	}
+	if data[previousPassword] != nil { // a reset of a MariaDB password that is not over
+		return ConnInfo{}, conflict("The password of this database is being changed, and it was not checked yet which one works. Try again in a few minutes")
+	}
 	info := ConnInfo{
 		Engine:   engine,
 		Port:     Port(engine),
@@ -636,10 +650,15 @@ func (s *Service) ConnectionInfo(ctx context.Context, projectID, dbID string) (C
 // would retract the ownership labels proxcloud stamped on its own auth secrets. The patch also
 // 404s when the operator has not minted the secret yet — surfaced as "not ready" rather than
 // SSA-creating a conflicting secret under the operator. Returned ONCE, never stored.
+//
+// For MariaDB it comes back only once the server takes it (resetMariaDBPassword).
 func (s *Service) ResetPassword(ctx context.Context, projectID, dbID, engine string) (string, error) {
 	secretName, _, passKey, _ := ConnectionSecret(engine, dbID)
 	if secretName == "" || passKey == "" {
 		return "", fmt.Errorf("dbaas: engine %q does not support password reset", engine)
+	}
+	if engine == EngineMariaDB {
+		return s.resetMariaDBPassword(ctx, projectID, dbID, DefaultUser(engine, dbID), secretName)
 	}
 	password, err := generatePassword()
 	if err != nil {
@@ -679,7 +698,7 @@ func (s *Service) SetAccess(ctx context.Context, projectID, dbID, engine string,
 	if err := ValidateAccess(engine, dbs, users, roles); err != nil {
 		return nil, err
 	}
-	existing, err := s.accessUsernames(ctx, dbID)
+	_, existing, err := s.accessUsernames(ctx, dbID)
 	if err != nil {
 		return nil, err
 	}
@@ -696,9 +715,7 @@ func (s *Service) SetAccess(ctx context.Context, projectID, dbID, engine string,
 			return nil, err
 		}
 		if err := s.api.ApplySecret(ctx, ns, UserSecretName(dbID, u.Name),
-			map[string]string{"username": u.Name, "password": password},
-			map[string]string{LabelProject: projectID, LabelService: s.serviceID, LabelManagedBy: ManagedByValue},
-			nil); err != nil {
+			map[string]string{"username": u.Name, "password": password}, s.passwordLabels(projectID, engine), nil); err != nil {
 			return nil, fmt.Errorf("dbaas: apply user secret: %w", err)
 		}
 		created[u.Name] = password
@@ -750,12 +767,15 @@ func (s *Service) SetIndexPolicies(ctx context.Context, dbID string, policies []
 // this is a plain re-apply — unlike the engine's own account (ResetPassword), whose Secret the
 // operator mints and must be merge-patched.
 func (s *Service) ResetUserPassword(ctx context.Context, projectID, dbID, username string) (string, error) {
-	existing, err := s.accessUsernames(ctx, dbID)
+	engine, existing, err := s.accessUsernames(ctx, dbID)
 	if err != nil {
 		return "", err
 	}
 	if !existing[username] {
 		return "", fmt.Errorf("user %q does not exist on this database", username)
+	}
+	if engine == EngineMariaDB {
+		return s.resetMariaDBPassword(ctx, projectID, dbID, username, UserSecretName(dbID, username))
 	}
 	password, err := generatePassword()
 	if err != nil {
@@ -770,15 +790,15 @@ func (s *Service) ResetUserPassword(ctx context.Context, projectID, dbID, userna
 	return password, nil
 }
 
-// accessUsernames reads the users currently declared in the LIVE values — the same source the
+// accessUsernames reads the engine and the users currently declared in the LIVE values — the same source the
 // operator reconciles from, so "does this user exist" can never disagree with what is deployed.
-func (s *Service) accessUsernames(ctx context.Context, dbID string) (map[string]bool, error) {
+func (s *Service) accessUsernames(ctx context.Context, dbID string) (engine string, names map[string]bool, err error) {
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, dbID)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	if app == nil {
-		return nil, fmt.Errorf("dbaas: database %s not found", dbID)
+		return "", nil, fmt.Errorf("dbaas: database %s not found", dbID)
 	}
 	out := map[string]bool{}
 	list, _ := dig(app, "spec", "source", "helm", "valuesObject", "users").([]any)
@@ -789,7 +809,7 @@ func (s *Service) accessUsernames(ctx context.Context, dbID string) (map[string]
 			}
 		}
 	}
-	return out, nil
+	return digStr(appValues(app), "engine"), out, nil
 }
 
 // Logs returns the tail of the database's own log, newest pod last. Every pinned engine writes

@@ -2520,8 +2520,8 @@ The first engine is MariaDB. PostgreSQL's operator (CloudNativePG) is part of ev
 
 `spec.databases.engines` names the engines the platform runs an operator for, today `mariadb`. A spec without the
 block, or with an empty list, renders what it rendered before. The settings page has the tick **Sell MariaDB** for it, which stays
-off, with the reason, while the release's BOM cannot sell the engine: that needs its operator and a database chart of 0.7.0 or
-newer.
+off, with the reason, while the release's BOM cannot sell the engine: that needs its operator, a database chart of 0.7.0 or
+newer, and a platform chart of 0.1.8 or newer, without which every new password of a MariaDB database is refused.
 
 | Engine | Component, chart and feature | Namespace |
 |---|---|---|
@@ -2531,6 +2531,14 @@ newer.
   NetworkPolicy lets in. MariaDB's is two Deployments, the controller and its admission webhook, and the CRDs; the
   webhook's certificate comes from the platform's cert-manager. The Check row `capacity` counts 256 MiB for each
   operator on every `dbaas` node.
+- **Twice, with two machines or more.** When `dbaas` has more than one machine (its count, or its minimum when it
+  autoscales), the controller and the webhook each run as two pods on different machines, with a PodDisruptionBudget. One
+  controller works, the other takes over within about 15 seconds of its loss. With one machine, or a minimum of one, each runs
+  once, also while the group has grown, and nothing waits for a second one. This keeps the operator there when a machine is lost;
+  it does not make sure that another instance of a database takes over. The next run changes it when the number of machines does
+  ([what a lost machine means](managed-dbaas.md#when-a-database-machine-is-lost-mariadb)). It is a setting of the run and
+  not of the BOM entry, so an upgrade does not list it in its plan: a platform that has the operator gets it with its next
+  upgrade or apply, and an upgrade goes on while one of the two pods works. The operators of the other engines are waited for in full.
 - **Order and health.** It is in the last wave of stage `workload-platform`, so an operator that does not come up
   stops the run after every other Application of the platform cluster is applied. What the run does after the waves
   waits with it: the separate sandbox cluster, the object store's certificate and the later stages. Once a run has

@@ -99,6 +99,8 @@ const (
 	LabelManagedBy        = "app.kubernetes.io/managed-by"
 	ManagedByValue        = "proxcloud"
 	AnnotationDisplayName = "proxcloud.io/display-name"
+	// labelMariaDBWatch makes mariadb-operator follow a change of a Secret (passwordLabels).
+	labelMariaDBWatch = "k8s.mariadb.com/watch"
 )
 
 // managedBy reports whether obj carries the proxcloud ownership marker.

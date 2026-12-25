@@ -623,11 +623,11 @@ func renderApplication(b *BOM, in RenderInput, c Component, p part, ownsMetadata
 	return app, nil
 }
 
-// evictable are the components that may leave a lost machine early (Component.EvictAfterSeconds): one pod each, without a
-// volume, which the recovery of a customer's service waits for. No database fails over without its operator, nor, with
+// evictable are the components that may leave a lost machine early (Component.EvictAfterSeconds): without a volume,
+// one pod each but the MariaDB operator's two (operatorPair), which the recovery of a customer's service waits for. No database fails over without its operator, nor, with
 // backups on, without the backup plugin (CloudNativePG stops its reconcile when it cannot reach it), and no volume follows
 // a pod without the CSI controller. The old pod can still run beside the new one for a while, as in every update of
-// these Deployments; all but the MariaDB operator elect a leader. Never one with a volume: Kubernetes leaves the volume on
+// these Deployments; each elects a leader where there can be two. Never one with a volume: Kubernetes leaves the volume on
 // the lost machine until the pod has ended there, so the pod would leave and could start nowhere (lostmachine.go).
 var evictable = []string{"cnpg", barmanCloud, "mariadb-operator", "proxmox-csi"}
 
@@ -768,10 +768,13 @@ func componentPart(b *BOM, c Component, in RenderInput) (part, error) {
 	case "workload/mariadb-operator":
 		// The controller and its webhook; the webhook's certificate is cert-manager's, which leaves out a third Deployment
 		// (the chart's own cert-controller). The chart renders its CRDs itself, so a later version moves them too.
-		v := placementValues(group)
-		v["crds"] = map[string]any{"enabled": true}
-		v["webhook"] = placementValues(group)
-		v["webhook"].(map[string]any)["cert"] = map[string]any{"certManager": map[string]any{"enabled": true}}
+		v, webhook := placementValues(group), placementValues(group)
+		if slices.ContainsFunc(in.Cluster.NodeGroups, func(g RenderNodeGroup) bool { return g.Name == group && g.Count > 1 }) {
+			operatorPair(v, c.Name)
+			operatorPair(webhook, c.Name+"-webhook")
+		}
+		v["crds"], v["webhook"] = map[string]any{"enabled": true}, webhook
+		webhook["cert"] = map[string]any{"certManager": map[string]any{"enabled": true}}
 		return part{values: v, pin: group}, nil
 	case "workload/proxmox-csi":
 		node := map[string]any{"tolerations": []any{map[string]any{"operator": "Exists"}}}
