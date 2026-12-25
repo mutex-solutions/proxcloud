@@ -28,11 +28,12 @@ function Field({ id, label, hint, problems, value, onChange, readOnly, inputMode
   )
 }
 
-export function ManagedS3Settings({ value, onChange, site, free = false, heldBy, tooEarly, problems = [], readOnly = false, storedCert, caSum, tokenStored, onToken, onCert, onDownloadCA }: {
+export function ManagedS3Settings({ value, onChange, site, free = false, heldBy, tooEarly, pagesOffered, problems = [], readOnly = false, storedCert, caSum, tokenStored, onToken, onCert, onDownloadCA }: {
   value: ManagedS3Form; onChange: (v: ManagedS3Form) => void; site: string; problems?: S3Problem[]; readOnly?: boolean
   // free: no run built the stored pair, so it can be switched off and changed; else heldBy is what the server says holds it.
   free?: boolean; heldBy?: string[]
   tooEarly?: string // why the stores cannot be switched on yet: the installed release has none
+  pagesOffered?: boolean // whether the release can serve pages from buckets without cookies; undefined: not read
   // The stored certificate for s3-gateway (what it says, never its key), the recorded internal CA sum and whether a
   // Cloudflare token is stored. None of them are form state: token and certificate upload are separate write-only
   // actions the parent supplies (onToken, onCert, onDownloadCA), never part of the settings save.
@@ -46,6 +47,8 @@ export function ManagedS3Settings({ value, onChange, site, free = false, heldBy,
   const locked = value.stored?.enabled === true && !free
   const hint = locked ? [SWITCH_OFF_LOCKED, heldBy?.length ? `Recorded: ${heldBy.join("; ")}.` : ""].filter(Boolean).join(" ") : value.enabled ? undefined : tooEarly
   const enabledProblem = problems.find((p) => p.field === "s3-enabled")
+  const pagesProblem = problems.find((p) => p.field === "s3-pages")
+  const pagesOff = pagesOffered === false && !value.stored?.pagesWithoutCookies // a stored one can be switched off on any release
   const siteProblem = problems.find((p) => p.field === "s3-site")
   const describedBy = [hint ? "s3-enabled-hint" : "", enabledProblem ? "s3-enabled-error" : ""].filter(Boolean).join(" ") || undefined
   return (
@@ -96,6 +99,23 @@ export function ManagedS3Settings({ value, onChange, site, free = false, heldBy,
           <Field id="s3-tls" label="TLS Secret" placeholder="s3-gateway-tls" value={value.tlsSecret} onChange={(v) => set({ tlsSecret: v })} readOnly={readOnly} problems={problems}
             hint="The gateway's TLS Secret name. Leave it empty for the platform's fixed s3-gateway-tls. Certificates and keys are never entered here." />
         </div>
+      </fieldset>
+
+      <fieldset className="grid min-w-0 gap-3" disabled={readOnly || !value.enabled}>
+        <legend className="border-b pb-1 text-sm font-semibold">Pages in buckets</legend>
+        <span className="flex items-center gap-2">
+          <Checkbox id="s3-pages" checked={value.pagesWithoutCookies && !pagesOff} disabled={readOnly || !value.enabled || pagesOff} aria-invalid={pagesProblem ? true : undefined}
+            aria-describedby={pagesProblem ? "s3-pages-hint s3-pages-error" : "s3-pages-hint"} onCheckedChange={(on) => set({ pagesWithoutCookies: on === true })} />
+          <Label htmlFor="s3-pages" className="font-normal">Pages from buckets run without cookies</Label>
+        </span>
+        <p id="s3-pages-hint" className="text-xs wrap-anywhere text-muted-foreground">
+          {pagesOff ? "Needs a release whose gateway chart is 0.4.0 or newer. "
+            : pagesOffered === undefined && !readOnly ? "The contents of the release were not read, so whether it can do this is not known: the save checks it. " : ""}
+          On: a web page that somebody opens from a bucket cannot plant cookies for the domain of this site, which could disturb sign-ins to the
+          consoles. Uploads, downloads, images and PDFs do not change. A customer&apos;s website served from a bucket does: it has no cookies and no
+          local storage, and its own files count as another site&apos;s.
+        </p>
+        {pagesProblem ? <p id="s3-pages-error" role="alert" className="text-xs text-destructive">{pagesProblem.message}</p> : null}
       </fieldset>
 
       <fieldset className="grid min-w-0 gap-3" disabled={!value.enabled}>

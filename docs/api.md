@@ -2082,8 +2082,9 @@ are several, `errors.details.problems`.
   `component_unhealthy` and `object-store-admin` stays a warning
   ([managed-object-storage.md](managed-object-storage.md#network-and-dns)).
   `tlsSecretRef` is optional: empty uses the fixed gateway Secret name `s3-gateway-tls`; when set it must be a
-  separate Secret name (never a store's `-root` Secret). `tls` picks the gateway's certificate source (the only field
-  a save may change once a run built the stores; any other diff is then `409 object_store_preserved`):
+  separate Secret name (never a store's `-root` Secret). `tls` picks the gateway's certificate source (with
+  `pagesWithoutCookies` the only field a save may change once a run built the stores; any other diff is then `409
+  object_store_preserved`):
   - `{"mode": "internal"}` (default; absent or empty `mode` means internal): the chart mints a self-signed CA and a
     serving certificate for `s3.<site>`; `acmeEmail` must be absent.
   - `{"mode": "upload"}`: the operator's stored certificate for use `s3-gateway` (`PUT …/certificates/s3-gateway`),
@@ -2095,7 +2096,12 @@ are several, `errors.details.problems`.
   - `acme-http` is refused (`400 invalid_installation`): the gateway address is inside the site's private load
     balancer pool, the chart has no port 80 listener and a LAN site has no public route. Other modes and an email
     outside `acme-dns-cloudflare` are refused. No other DNS provider exists yet: a future one adds an
-    `acme-dns-<provider>` mode and one chart branch. `gatewayIP` must not be the
+    `acme-dns-<provider>` mode and one chart branch.
+
+  `pagesWithoutCookies` (boolean, absent is `false`) makes a web page that is opened from a bucket run without cookies
+  and local storage ([managed-object-storage.md](managed-object-storage.md#pages-from-buckets)). `true` is `400
+  invalid_installation` while the platform's BOM names a gateway chart before 0.4.0 or none. A block without the field switches it
+  off, so send the block as you read it. `gatewayIP` must not be the
   address of `access.argocd` or `sandbox.proxyAddress` (`400 invalid_installation`, whichever of them the save changes),
   nor, when it is new, one a run last gave to either. While no run built a store, the
   saved block is free: leaving it out of a PUT or sending `null` takes it back, `{"enabled": false}` switches it off
@@ -2103,7 +2109,7 @@ are several, `errors.details.problems`.
   the answer of `GET /installations/{id}` lists it in `objectStoreHeldBy` (strings; absent otherwise): the claim journal,
   a store component or volume in the status, `status.storeBootstrapDone`, `status.objectStore`, the object storage
   provider, or the root credentials a run seals in stage `workload-platform`. From then on a PUT without the block,
-  one that enables or disables it and any diff but `tls` is refused with `409 object_store_preserved`, whose message
+  one that enables or disables it and any diff but `tls` and `pagesWithoutCookies` is refused with `409 object_store_preserved`, whose message
   names what holds the block; it is never a `200` that keeps the block. Send the block as you read it. A disabled block
   keeps the stored settings while disabled; if none exist only `enabled: false` is saved. A TLS reference is a Secret name, not its contents. Never send keys here.
   If the pair is not enabled and either store has a recorded component or volume or the claim journal is present, or

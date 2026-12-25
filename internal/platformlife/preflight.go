@@ -223,6 +223,7 @@ func (p Preflight) Run(ctx context.Context) []Check {
 	spec = append(spec, in.DatabaseProblems()...)
 	spec = append(spec, in.RegistryProblems()...)
 	spec = append(spec, in.AutoscaleProblems()...)
+	spec = append(spec, in.StorePagesProblems()...)
 	spec = append(spec, in.SandboxTLSProblems(p.Certificates, time.Now())...)
 	stored := &Secrets{Certificates: p.Certificates, StoreACME: p.StoreACME, Registry: p.Registry}
 	spec = append(spec, in.ObjectStoreTLSProblems(stored, time.Now())...)

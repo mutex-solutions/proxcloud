@@ -433,7 +433,7 @@ flowchart LR
 
 | Container | Technology | Runs where | Status |
 |---|---|---|---|
-| Helm chart `proxcloud-services-gateway` | HAProxy (image pinned by digest, `docker.io/library/haproxy` 3.2.29) on one HTTPS LoadBalancer, two replicas; `deploy/charts/proxcloud-services-gateway`, tag `proxcloud-services-gateway-v<version>` | Platform system nodes | Implemented (a platform run installs it with the object store; publishes on its own tag, pinned in the platform BOM) |
+| Helm chart `proxcloud-services-gateway` | HAProxy (image pinned by digest, `docker.io/library/haproxy` 3.2.29) on one HTTPS LoadBalancer, two replicas; with `spec.objectStore.pagesWithoutCookies` its answers to customers make a page from a bucket run without cookies; `deploy/charts/proxcloud-services-gateway`, tag `proxcloud-services-gateway-v<version>` | Platform system nodes | Implemented (a platform run installs it with the object store; publishes on its own tag, pinned in the platform BOM) |
 | Helm chart `proxcloud-registry` | Zot 2.1.24 (minimal build, by digest) behind the front of the `proxcloud-sandbox-proxy` image, one pod on one HTTPS LoadBalancer address, a volume of its own; `deploy/charts/proxcloud-registry` 0.1.0, tag `proxcloud-registry-v*` | Platform system nodes, namespace `registry` | Implemented (the platform run builds it; disabled, not published; the front's image has no pin yet; in no BOM, and not run on a lab) |
 | `web/client` | React, Vite, TypeScript, OIDC PKCE; served by nginx (`web/Dockerfile`) | Management cluster | Implemented |
 | `web/admin` | React, Vite, TypeScript; served by nginx | Management cluster | Implemented |
