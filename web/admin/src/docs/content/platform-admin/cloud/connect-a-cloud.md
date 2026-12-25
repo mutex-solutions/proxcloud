@@ -2,7 +2,7 @@
 
 ProxCloud provisions and meters against one or more Proxmox VE clusters. You register each cluster as a *cloud provider* in the admin portal. One provider is one cluster, and one cluster is one region. ProxCloud drives the cluster through its REST API on port 8006 with a single API token. Tenancy is enforced on the platform side: every project gets its own resource pool, and ProxCloud checks ownership of every VM, network, firewall group and GPU mapping against its own database before it changes anything.
 
-The **Add provider** dialog also offers other provider kinds: `ceph-s3` (S3 object storage on Ceph RGW), `rustfs` (S3 object storage on RustFS), `truenas` (NFS and SMB file shares), `powerdns` (tenant DNS zones), `kamaji` (managed Kubernetes), `dbaas` (managed databases) and `sandbox` (gVisor sandboxes on the platform's sandbox cluster). This page covers the `proxmox` kind.
+The **Add provider** dialog also offers other provider kinds: `ceph-s3` (S3 object storage on Ceph RGW), `rustfs` (S3 object storage on RustFS), `truenas` (NFS and SMB file shares), `powerdns` (tenant DNS zones), `kamaji` (managed Kubernetes), `dbaas` (managed databases) and `sandbox` (gVisor sandboxes on the platform's sandbox cluster). This page covers the `proxmox` kind, and at the end the connection test of [`powerdns`](#powerdns-test-connection).
 
 ## Before you start
 
@@ -205,3 +205,13 @@ Servers that exist keep their cards in the order they have. **Sort GPUs** in tha
 ### Per-project GPU quota
 
 On a project's **Quota** tab, set per-model device limits (`nvidia-a6000 → 4`, or `*` as a catch-all). ProxCloud enforces them when servers are created or resized through the client portal or API. A request that would exceed the limit is rejected with a clear error. No entry means unlimited.
+
+## PowerDNS: Test connection
+
+A PowerDNS provider has **Test connection** on its **Connection** tab. It uses the stored API key, changes nothing and shows a row for each check:
+
+- **api**: the server answers, accepts the key, and its version. If this fails, the reason is shown and nothing else is tested.
+- **soa-default**: a warning while the server's `default-soa-content` is still the placeholder PowerDNS comes with. Zones that customers create get a correct SOA record anyway. Zones you make by hand do not until you set it in `pdns.conf`, and zones made before v0.18.0 keep a wrong one until you repair them. A failure means that the server does not answer for its settings, and then no zone can be created.
+- **name-server**: each name server of the provider is asked, over TCP port 53, for the customer zone with the highest serial number. A warning means that it has another serial or that the portal cannot reach it. A failure means that it answers but does not serve the zone: customers' domains that point at it do not work there. PowerDNS copies nothing by itself for these zones (kind `Native`), so set up database replication.
+
+A project can have at most 50 zones. A project with more keeps them and gets no new one.

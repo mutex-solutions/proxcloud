@@ -563,6 +563,14 @@ a database that is gone from its cluster is archived by that read and answers `4
 (`Resource not found`), once its row is two minutes old. Every other type answers the cached
 row. A resource of another project answers `404` before any provider is asked.
 
+**Records of a DNS zone.** `GET /api/v1/project/{id}/cloud/{resourceId}/records` (from v0.18.0, the MCP tool
+`list_dns_records`) reads them from the DNS server: a list of `name`, `type`, `ttl` and `records`, each with `content`
+and `disabled`. The SOA is left out. It needs `project:cloud_resource:read` or `project:cloud_resource:manage`. The
+action `LIST_RECORDS` answers the same below `result`, as the MCP tool does, and needs the second, like every action.
+`404` for a resource that is no DNS zone, `409` when the server does not hold the zone for this project, `502` when it
+does not answer. A project has at most 50 zones: past that `POST /api/v1/project/{id}/dns-ownership` and the create of a
+`DNS_ZONE` answer `409`.
+
 **Deleting a resource of one type (`?type=`).**
 `DELETE /api/v1/project/{id}/cloud/{resourceId}` deletes whatever resource the id
 names. With the optional query parameter `type` (a resource type, such as `SERVER`
@@ -1709,6 +1717,11 @@ Until then, changing `config.services` can change the effective region. The firs
 service enabled wins: `compute` for Proxmox, `kubernetes` for Kamaji, `database` for managed databases,
 `object-store` for Ceph S3 and RustFS, `shares` for TrueNAS and `dns` for PowerDNS. Sandbox accepts any enabled
 service. If none qualifies, the provider uses the first region by name.
+
+**A PowerDNS provider** is tested with `POST /api/v1/admin/service/{id}/test-dns` (`admin:service:manage`, from v0.18.0), with
+its stored key. It changes nothing and is not in the audit log. The answer is `version` and `checks`, a list of `id`,
+`status` (`ok`, `warn`, `fail`) and `message` ([the rows](cloud-integration.md#powerdns-zones)). `400` with the reason when
+the API does not answer, refuses the key or has no server of that id, and for a provider of another kind.
 
 **A Proxmox provider** has one region, set once, and is compared with the other Proxmox providers at a save
 ([the rules](cloud-integration.md#several-proxmox-clusters)). `POST /api/v1/admin/service` and

@@ -407,6 +407,10 @@ export function seedCloudResources(): CloudResource[] {
         created_at: "2026-07-20T09:00:00Z", endpoint: "10.0.0.50", port: 5432,
       },
     }, { status: "READY", externalId: "pc-d-1a2b3c4d", serviceId: "svc-dbaas-1", region: "RegionOne" }),
+
+    res("DNS_ZONE", "shop.example.org.", {
+      zone: { name: "shop.example.org.", status: "ACTIVE", serial: 2026122501, nameservers: ["ns1.example.net.", "ns2.example.net."] },
+    }, { externalId: "shop.example.org.", serviceId: "svc-dns-1", region: "RegionOne" }),
   ]
 }
 

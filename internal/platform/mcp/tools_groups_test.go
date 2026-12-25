@@ -156,7 +156,7 @@ func TestClientManagedTools(t *testing.T) {
 		{"verify_dns_ownership", map[string]any{"id": "p1", "serviceId": "dns", "ownershipId": "d1"}, sent{"POST", "/api/v1/project/p1/dns-ownership/d1/verify", map[string]any{"serviceId": "dns"}}},
 		{"cancel_dns_ownership", map[string]any{"id": "p1", "serviceId": "dns", "ownershipId": "d1"}, sent{"DELETE", "/api/v1/project/p1/dns-ownership/d1?serviceId=dns", nil}},
 		{"create_dns_zone", map[string]any{"id": "p1", "serviceId": "dns", "data": map[string]any{"name": "example.org", "ownershipId": "d1"}}, sent{"POST", "/api/v1/project/p1/cloud?serviceId=dns", map[string]any{"type": "DNS_ZONE", "data": map[string]any{"name": "example.org", "ownershipId": "d1"}}}},
-		{"list_dns_records", pr, sent{"POST", actionURI, map[string]any{"action": "LIST_RECORDS"}}},
+		{"list_dns_records", pr, sent{"GET", resourceURI + "/records", nil}},
 		{"set_dns_record", with(pr, "data", record), sent{"POST", actionURI, map[string]any{"action": "SET_RECORD", "data": record}}},
 		{"delete_dns_record", with(pr, "data", map[string]any{"name": "www", "type": "A"}), sent{"POST", actionURI, map[string]any{"action": "DELETE_RECORD", "data": map[string]any{"name": "www", "type": "A"}}}},
 		{"delete_dns_zone", pr, sent{"DELETE", resourceURI + "?type=DNS_ZONE", nil}},

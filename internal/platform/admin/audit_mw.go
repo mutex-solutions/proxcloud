@@ -64,12 +64,13 @@ func isMutation(m string) bool {
 	return m == http.MethodPost || m == http.MethodPut || m == http.MethodDelete
 }
 
-// auditSkip drops read-via-POST admin endpoints (the Proxmox and object store connection tests, the bulk attach
+// auditSkip drops read-via-POST admin endpoints (the Proxmox, object store and PowerDNS connection tests, the bulk attach
 // preview, the managed-services preflight — no state change → not an auditable mutation). A Proxmox test that sends
 // the stored token secret to another address writes its own event (pveAuthAuditEvent), and so does the seed credential
 // rotation (seedRotateEvent) and the check of a DNS token (dnsCheckEvent): the generic row would call them CREATE.
 func auditSkip(path string) bool {
 	return strings.HasSuffix(path, "/service/proxmox/auth") || strings.HasSuffix(path, "/object-store/test") ||
+		strings.HasSuffix(path, "/test-dns") ||
 		strings.HasSuffix(path, "/bulk-attach/preview") ||
 		(strings.Contains(path, "/admin/dns-credentials/") && strings.HasSuffix(path, "/check")) ||
 		(strings.Contains(path, "/admin/platform/installations/") && (strings.HasSuffix(path, "/preflight") || strings.HasSuffix(path, "/seed-credential/rotate")))

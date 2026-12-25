@@ -77,47 +77,56 @@ func LookupProofTXT(ctx context.Context, resolvers []string, name string) ([]str
 }
 
 func queryProofTXT(ctx context.Context, endpoint, name string) ([]string, error) {
-	n, err := dnsmessage.NewName(name)
+	answer, id, err := exchange(ctx, endpoint, name, dnsmessage.TypeTXT)
 	if err != nil {
 		return nil, err
+	}
+	return parseProofTXT(answer, id, name)
+}
+
+// exchange sends one question over TCP and returns the raw answer with the id it must carry. ctx needs a deadline.
+func exchange(ctx context.Context, endpoint, name string, typ dnsmessage.Type) ([]byte, uint16, error) {
+	n, err := dnsmessage.NewName(name)
+	if err != nil {
+		return nil, 0, err
 	}
 	var id [2]byte
 	if _, err := rand.Read(id[:]); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	q := dnsmessage.Message{Header: dnsmessage.Header{ID: binary.BigEndian.Uint16(id[:]), RecursionDesired: true},
-		Questions: []dnsmessage.Question{{Name: n, Type: dnsmessage.TypeTXT, Class: dnsmessage.ClassINET}}}
+		Questions: []dnsmessage.Question{{Name: n, Type: typ, Class: dnsmessage.ClassINET}}}
 	wire, err := q.Pack()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	c, err := (&net.Dialer{}).DialContext(ctx, "tcp", endpoint)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer c.Close()
 	deadline, _ := ctx.Deadline()
 	if err := c.SetDeadline(deadline); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	frame := make([]byte, 2+len(wire))
 	binary.BigEndian.PutUint16(frame, uint16(len(wire)))
 	copy(frame[2:], wire)
 	if _, err := io.Copy(c, strings.NewReader(string(frame))); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if _, err := io.ReadFull(c, frame[:2]); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	size := binary.BigEndian.Uint16(frame[:2])
 	if size < 12 || size > 8192 {
-		return nil, errors.New("invalid DNS response length")
+		return nil, 0, errors.New("invalid DNS response length")
 	}
 	answer := make([]byte, size)
 	if _, err := io.ReadFull(c, answer); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return parseProofTXT(answer, q.Header.ID, name)
+	return answer, q.Header.ID, nil
 }
 
 func parseProofTXT(wire []byte, id uint16, name string) ([]string, error) {
