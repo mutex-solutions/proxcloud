@@ -114,8 +114,8 @@ test("deletes a tag after a warning; one a function needs is refused with its na
 
 for (const [what, answer, title, text] of [
   ["the image stays", { imageDeleted: false }, "Tag deleted", "The image stays: another tag, another image or a function needs it."],
-  ["the image is still to be deleted", { imageDeleted: false, cleanupPending: true }, "Tag deleted, its image is not yet", /goes on by itself.*Until then the image can still be pulled/],
-  ["one inside it is still to be deleted", { cleanupPending: true }, "Tag and image deleted, one inside it is not yet", /goes on by itself.*Until then the image that was inside can still be pulled/],
+  ["the image is still to be deleted", { imageDeleted: false, cleanupPending: true }, "Tag deleted, its image is not yet", /tries again within minutes where.*7 days ago.*Until then the image can still be pulled/],
+  ["one inside it is still to be deleted", { cleanupPending: true }, "Tag and image deleted, one inside it is not yet", /tries again within minutes where.*7 days ago.*Until then the image that was inside can still be pulled/],
 ] as const) {
   test(`deletes a tag and says what became of the image: ${what}`, async ({ page }) => {
     await page.addInitScript((a) => { (globalThis as Hooks).__mockTagDeleted = a }, answer)

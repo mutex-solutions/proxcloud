@@ -49,6 +49,16 @@ export function timeAgo(v: string | number | Date | undefined): string {
   return fmtDate(v)
 }
 
+export function fmtBytes(n: number): string {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"]
+  let i = 0
+  while (n >= 1024 && i < units.length - 1) {
+    n /= 1024
+    i++
+  }
+  return `${i === 0 ? n : n.toFixed(1).replace(/\.0$/, "")} ${units[i]}`
+}
+
 // status → dot flavor used across resource tables
 export function statusKind(status?: string): "ok" | "warn" | "error" | "muted" {
   const s = (status ?? "").toUpperCase()

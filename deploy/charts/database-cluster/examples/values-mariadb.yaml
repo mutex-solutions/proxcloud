@@ -33,9 +33,9 @@ users:
 mariadb:
   parameters:
     max_connections: "300"
+  stagingGi: 80
   haproxy:
     replicas: 2
-    image: docker.io/library/haproxy:3.0-alpine
     cpu: "250m"
     memoryGi: 1
 restartedAt: "2026-08-03T00:00:00Z"

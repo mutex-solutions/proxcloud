@@ -104,6 +104,9 @@ export const dbaasFormValid = (f: DbaasFormState, requireKubeconfig = true) => {
 // The database.* keys the form edits directly — everything else stored under config.database
 // (limits, future keys) passes through dbaasConfigBlocks untouched.
 const FORM_OWNED_DATABASE_KEYS = ["lbAddressPool", "storageClasses", "engines", "backup", "scheduling"]
+// Nor does it send these: a platform run writes them, perhaps while this page is open, and the server keeps what it has
+// when they are left out (keepStaging in internal/platform/admin/externalservicemut.go).
+const RUN_DATABASE_KEYS = ["mariadbStagingGi", "mariadbStagingGiByRun"]
 
 // dbaasConfigBlocks are the two config sub-objects proxcloud reads. The admin update route
 // replaces top-level config keys wholesale, so each block must always be sent complete —
@@ -129,7 +132,7 @@ export function dbaasConfigBlocks(f: DbaasFormState) {
     }
   }
   const passthrough = { ...stored }
-  for (const k of FORM_OWNED_DATABASE_KEYS) delete passthrough[k]
+  for (const k of [...FORM_OWNED_DATABASE_KEYS, ...RUN_DATABASE_KEYS]) delete passthrough[k]
   return {
     argocd: {
       namespace: f.argoNamespace.trim() || "argocd",
@@ -141,7 +144,10 @@ export function dbaasConfigBlocks(f: DbaasFormState) {
     database: {
       ...passthrough,
       lbAddressPool: f.lbAddressPool.trim(),
+      // A platform run writes more here (platformManaged, storeNamespace, adminApiUrl, caCert); without it the API
+      // refuses the platform's own store.
       backup: {
+        ...((stored.backup as Record<string, any>) ?? {}),
         endpoint: f.backupEndpoint.trim(),
         bucket: f.backupBucket.trim(),
         region: f.backupRegion.trim(),

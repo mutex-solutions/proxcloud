@@ -7,11 +7,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -211,7 +213,7 @@ func TestAProofGoesInAndOut(t *testing.T) {
 			}
 			// The two values of a name and the wildcard below it, and another certificate for the same name.
 			for _, v := range [][2]string{{"cert/1", "one"}, {"cert/1", "two"}, {"cert/2", "three"}, {"cert/1", "one"}} {
-				if err := w.Prove(ctx, d, v[0], v[1]); err != nil {
+				if err := w.Prove(ctx, "p1", d, v[0], v[1]); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -236,7 +238,7 @@ func TestAProofGoesInAndOut(t *testing.T) {
 	}
 	t.Run("none", func(t *testing.T) {
 		w := newSiteWorld(t)
-		if err := w.Prove(t.Context(), w.door("p2", hers, AtPublic), "cert/1", "v"); err == nil || len(w.rows()) != 2 {
+		if err := w.Prove(t.Context(), "p2", w.door("p2", hers, AtPublic), "cert/1", "v"); err == nil || len(w.rows()) != 2 {
 			t.Errorf("written without a door: %v, %d rows", err, len(w.rows()))
 		}
 	})
@@ -268,7 +270,7 @@ func TestADoorThatOpensOnNothing(t *testing.T) {
 // The site's zone does not take a value back now. That is the site's to mend, so the order is done with it, and the sweep goes on.
 func TestAProofTheSiteCannotTakeOutYet(t *testing.T) {
 	w := newSiteWorld(t)
-	if err := w.Prove(t.Context(), w.door("p1", challenge+server, AtRows), "cert/1", "v"); err != nil {
+	if err := w.Prove(t.Context(), "p1", w.door("p1", challenge+server, AtRows), "cert/1", "v"); err != nil {
 		t.Fatal(err)
 	}
 	w.site.down = errors.New("connection refused")
@@ -281,7 +283,7 @@ func TestAProofTheSiteCannotTakeOutYet(t *testing.T) {
 		t.Errorf("left: %q", got)
 	}
 	// The control: a zone of the project is named to it, so there it is an error.
-	if err := w.Prove(t.Context(), w.door("p1", "_acme-challenge.example.org", AtRows), "cert/1", "v"); err != nil {
+	if err := w.Prove(t.Context(), "p1", w.door("p1", "_acme-challenge.example.org", AtRows), "cert/1", "v"); err != nil {
 		t.Fatal(err)
 	}
 	w.zone.down = errors.New("connection refused")
@@ -301,11 +303,11 @@ func TestAProofWaitsForABusyZone(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancel()
-	if err := w.Prove(ctx, d, "cert/1", "v"); err == nil {
+	if err := w.Prove(ctx, "p1", d, "cert/1", "v"); err == nil {
 		t.Fatal("written while somebody else had the zone")
 	}
 	time.AfterFunc(700*time.Millisecond, free)
-	if err := w.Prove(t.Context(), d, "cert/1", "v"); err != nil || len(w.texts()) != 1 {
+	if err := w.Prove(t.Context(), "p1", d, "cert/1", "v"); err != nil || len(w.texts()) != 1 {
 		t.Errorf("%v, %q", err, w.texts())
 	}
 }
@@ -432,7 +434,7 @@ func TestKilledAtEveryStepOfAProof(t *testing.T) {
 			steps++
 			value := fmt.Sprintf("%s-%d", c.what, steps)
 			if c.out {
-				if err := w.Prove(ctx, w.door("p1", c.name, AtRows), "cert/1", value); err != nil {
+				if err := w.Prove(ctx, "p1", w.door("p1", c.name, AtRows), "cert/1", value); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -443,7 +445,7 @@ func TestKilledAtEveryStepOfAProof(t *testing.T) {
 				if c.out {
 					_ = e.Unprove(ctx, "p1", "cert/1", c.name, value)
 				} else if doors, err := e.Doors(ctx, "p1", []string{c.name}, AtRows); err == nil {
-					_ = e.Prove(ctx, doors[c.name], "cert/1", value)
+					_ = e.Prove(ctx, "p1", doors[c.name], "cert/1", value)
 				}
 			}()
 			select {
@@ -691,7 +693,7 @@ func TestAWholeSetThatArrivesLate(t *testing.T) {
 func TestAProofIsGivenUpWhenItsZoneCannotBeLookedUp(t *testing.T) {
 	w := newSiteWorld(t)
 	ctx, name := t.Context(), challenge+server
-	if err := w.Prove(ctx, w.door("p1", name, AtRows), "cert/1", "v"); err != nil {
+	if err := w.Prove(ctx, "p1", w.door("p1", name, AtRows), "cert/1", "v"); err != nil {
 		t.Fatal(err)
 	}
 	places := w.Places
@@ -715,7 +717,7 @@ func TestAProofIsGivenUpWhenItsZoneCannotBeLookedUp(t *testing.T) {
 	}
 
 	// Not even that can be stored: the order is told so, and that is no try of it.
-	if err := w.Prove(ctx, w.door("p1", name, AtRows), "cert/1", "v"); err != nil {
+	if err := w.Prove(ctx, "p1", w.door("p1", name, AtRows), "cert/1", "v"); err != nil {
 		t.Fatal(err)
 	}
 	w.wait = 100 * time.Millisecond
@@ -766,5 +768,175 @@ func TestAZoneThatNobodyAsks(t *testing.T) {
 	resolvers = []string{"127.0.0.1:1"}
 	if d := w.door("p1", name, AtPublic); d.Way != ByZone {
 		t.Errorf("nothing is known: %+v", d)
+	}
+}
+
+// counted counts how often a zone was read.
+type counted struct {
+	*memory
+	reads *atomic.Int32
+}
+
+func (c counted) Records(ctx context.Context) ([]powerdns.RRSet, error) {
+	c.reads.Add(1)
+	time.Sleep(20 * time.Millisecond)
+	return c.memory.Records(ctx)
+}
+
+// A page that is read again and again asks the public DNS, and the server of a zone, once in a while. An order always asks.
+func TestAPageAsksThePublicDNSOnceInAWhile(t *testing.T) {
+	w := newSiteWorld(t)
+	var asked, reads atomic.Int32
+	fail := false
+	w.places[0].Servers, w.places[0].Backend = []string{"ns1.example.net"}, counted{w.zone, &reads}
+	w.public["example.org NS"] = []string{"ns.example.com."}
+	resolver := dnsServer(t, w.public, func(_ dnsmessage.Question, m *dnsmessage.Message) {
+		asked.Add(1)
+		time.Sleep(20 * time.Millisecond)
+		if fail {
+			m.RCode = dnsmessage.RCodeRefused
+		}
+	})
+	w.Resolvers = func(context.Context, string) ([]string, error) { return []string{resolver}, nil }
+	w.Lately = time.Hour
+	names := []string{"_acme-challenge.www.example.org"}
+	for i := range 19 {
+		names = append(names, fmt.Sprintf("_acme-challenge.n%d.example.com", i))
+	}
+	const questions = 21 // the CNAME of each, and the NS of the zone
+	look := func(what, project string, look Look, atLeast, atMost, zone int32) map[string]Door {
+		t.Helper()
+		asked.Store(0)
+		reads.Store(0)
+		doors, err := w.Doors(t.Context(), project, names, look)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, r := asked.Load(), reads.Load(); n < atLeast || n > atMost || r != zone {
+			t.Errorf("%s: %d questions and %d reads of the zone, want %d to %d and %d", what, n, r, atLeast, atMost, zone)
+		}
+		return doors
+	}
+
+	var wg sync.WaitGroup
+	for range 30 {
+		wg.Go(func() {
+			if doors, err := w.Doors(t.Context(), "p1", names, AtLately); err != nil || doors[names[0]].Unserved != "example.org" {
+				t.Errorf("%+v %v", doors[names[0]], err)
+			}
+		})
+	}
+	wg.Wait()
+	if n := asked.Load(); n < questions || n > 2*questions { // who comes just when the first is done asks once more
+		t.Errorf("30 pages at once: %d questions", n)
+	}
+	if n := reads.Load(); n != 1 {
+		t.Errorf("30 pages at once read the zone %d times", n)
+	}
+	if doors := look("one more page", "p1", AtLately, 0, 0, 0); doors[names[0]].Unserved != "example.org" || doors[names[1]].Way != "" {
+		t.Errorf("a page: %+v", doors)
+	}
+	look("another project", "p2", AtLately, 20, 20, 0) // it has no zone
+
+	// The customer adds the record. An order sees it at once, and a page after it.
+	w.public[names[1]+" CNAME"] = []string{w.door("p1", names[1], AtRows).Target + "."}
+	if doors := look("a page, before anybody looked", "p1", AtLately, 0, 0, 0); doors[names[1]].Way != "" {
+		t.Errorf("%+v", doors[names[1]])
+	}
+	if doors := look("an order", "p1", AtPublic, questions, questions, 1); doors[names[1]].Way != ByAlias {
+		t.Errorf("%+v", doors[names[1]])
+	}
+	if doors := look("a page after an order", "p1", AtLately, 0, 0, 0); doors[names[1]].Way != ByAlias {
+		t.Errorf("%+v", doors[names[1]])
+	}
+
+	// That none answered is an answer to a page too.
+	fail = true
+	look("an order without a resolver", "p1", AtPublic, questions, questions, 0)
+	if doors := look("a page", "p1", AtLately, 0, 0, 0); doors[names[1]].Looked || doors[names[1]].Way != "" {
+		t.Errorf("%+v", doors[names[1]])
+	}
+	// But not that who asked went away.
+	fail = false
+	look("an order", "p1", AtPublic, questions, questions, 1)
+	gone, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(10*time.Millisecond, cancel)
+	_, _ = w.Doors(gone, "p1", names, AtPublic)
+	if doors := look("a page", "p1", AtLately, 0, 0, 0); doors[names[1]].Way != ByAlias {
+		t.Errorf("%+v", doors[names[1]])
+	}
+	w.Lately = 0
+	look("later", "p1", AtLately, questions, questions, 1)
+}
+
+// A proof that stands in the zone of the site counts for the project that wants it: with its other changes it leaves the last turn to others.
+func TestAProofInTheSitesZoneIsTheProjects(t *testing.T) {
+	w := newSiteWorld(t)
+	w.wait = 500 * time.Millisecond
+	site := stuck{w.site, make(chan string, 100), make(chan struct{})}
+	zones := func(project string) (out []Place) {
+		for i := range maxAtOnce - 1 {
+			out = append(out, Place{Key: fmt.Sprint("cloudflare/", project, i), Name: fmt.Sprint(project, i, ".example.com."), Backend: byValue{&memory{}}})
+		}
+		return out
+	}
+	w.Places = func(_ context.Context, project string) ([]Place, error) {
+		if project == Site {
+			return []Place{{Key: "cloudflare/site", Name: "example.net.", Backend: site, Ending: "apps.example.net"}}, nil
+		}
+		return zones(project), nil
+	}
+	if _, err := w.Store.SetFields(t.Context(), pgdoc.M{"projectId": Site}, pgdoc.M{"zone": "cloudflare/site"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	name := challenge + server
+	d := w.door("p1", name, AtRows)
+	if d.Way != ByName || d.As != Site {
+		t.Fatalf("%+v", d)
+	}
+	for _, take := range []bool{false, true} { // the proof goes in, and out again
+		var wg sync.WaitGroup
+		inside, free := make(chan struct{}, maxAtOnce), make(chan struct{})
+		for _, z := range zones("p1") {
+			wg.Go(func() {
+				if _, err := w.Edit(t.Context(), z, "p1", func(context.Context, Backend, powerdns.Merge) error { inside <- struct{}{}; <-free; return nil }); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		comes(t, inside, maxAtOnce-1)
+		proof := make(chan error, 1)
+		go func() {
+			if !take {
+				proof <- w.Prove(t.Context(), "p1", d, "cert/1", "v")
+				return
+			}
+			for { // the order asks again
+				if err := w.Unprove(t.Context(), "p1", "cert/1", name, "v"); !errors.Is(err, ErrStillWanted) {
+					proof <- err
+					return
+				}
+			}
+		}()
+		time.Sleep(200 * time.Millisecond)
+		if n := len(site.reads); n != 0 {
+			t.Errorf("out %t: the proof has the last turn", take)
+		}
+		if _, err := w.Edit(t.Context(), zones("p2")[0], "p2", func(context.Context, Backend, powerdns.Merge) error { return nil }); err != nil {
+			t.Errorf("out %t: the edit of another project: %v", take, err)
+		}
+		close(free)
+		wg.Wait()
+		comes(t, site.reads, 1)
+		select {
+		case site.free <- struct{}{}:
+		case <-time.After(readLimit):
+		}
+		if err := <-proof; err != nil {
+			t.Errorf("out %t: %v", take, err)
+		}
+		if stands := len(w.texts()) == 1; stands == take {
+			t.Errorf("out %t: %q", take, w.texts())
+		}
 	}
 }

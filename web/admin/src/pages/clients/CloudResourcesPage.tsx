@@ -14,7 +14,7 @@ import {
 import { useAdminList } from "@/lib/hooks"
 import { timeAgo } from "@/lib/format"
 import {
-  type CloudResourceRow, resourceDiskUse, resourceMessage, resourceName, resourceStatus, resourceCreatedAt, useResourceCluster,
+  type CloudResourceRow, resourceDiskUse, resourceMessage, resourceName, resourceStatus, resourceStored, resourceCreatedAt, useResourceCluster,
 } from "./resourceFields"
 
 const PAGE_SIZE = 25
@@ -24,7 +24,7 @@ const PAGE_SIZE = 25
 const RESOURCE_TYPES = [
   "SERVER", "VOLUME", "VOLUME_SNAPSHOT", "IMAGE", "NETWORK", "PORT", "ROUTER", "FLOATING_IP",
   "SECURITY_GROUP", "KEYPAIR", "SERVER_GROUP", "LOAD_BALANCER", "DNS_ZONE",
-  "STACK", "BUCKET", "SHARE", "DATABASE_CLUSTER",
+  "STACK", "BUCKET", "SHARE", "DATABASE_CLUSTER", "KUBERNETES_CLUSTER", "SANDBOX", "SANDBOX_SNAPSHOT", "FUNCTION", "REGISTRY",
 ]
 
 export default function CloudResourcesPage() {
@@ -113,7 +113,7 @@ export default function CloudResourcesPage() {
         header: sortableHeader("Status"),
         cell: ({ row, getValue }) => (
           <div>
-            <StatusBadge status={getValue() || undefined} />
+            {resourceStored(row.original) ? <span className="text-sm">{resourceStored(row.original)} stored</span> : <StatusBadge status={getValue() || undefined} />}
             {resourceMessage(row.original) && <p className="mt-1 line-clamp-2 text-xs text-warning-text" title={resourceMessage(row.original)}>{resourceMessage(row.original)}</p>}
             {resourceDiskUse(row.original) && <p className="mt-1 text-xs text-muted-foreground">Disk in use: {resourceDiskUse(row.original)}</p>}
           </div>

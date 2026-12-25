@@ -39,8 +39,8 @@ type suspendedFixture struct {
 	svc    *project.Service
 	h      *project.Handler
 	router chi.Router
-	// replica answers the same routes from a handler of its own, as another API pod does.
-	replica func() chi.Router
+	// replica is a handler of its own with its routes, as another API pod has.
+	replica func() (*project.Handler, chi.Router)
 }
 
 // newSuspendedFixture is the real client handler on Postgres: an owner, org o1 on ACTIVE bp-cur, org o2 on NEW bp-new, and one
@@ -84,7 +84,7 @@ func newSuspendedFixture(t *testing.T) *suspendedFixture {
 	if _, err := db.C("billingConfiguration").InsertOne(ctx, pgdoc.M{"_id": "default", "baseCurrency": "USD"}); err != nil {
 		t.Fatal(err)
 	}
-	return &suspendedFixture{db: db, repo: repo, svc: svc, h: h, router: router, replica: func() chi.Router { _, r := build(); return r }}
+	return &suspendedFixture{db: db, repo: repo, svc: svc, h: h, router: router, replica: build}
 }
 
 func (f *suspendedFixture) seed(t *testing.T, doc pgdoc.M) {

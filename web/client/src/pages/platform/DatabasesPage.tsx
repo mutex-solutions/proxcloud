@@ -1719,6 +1719,7 @@ function DatabaseDetail({
         <ResizeStorageDialog
           current={Number(d.storage_gib) || 1}
           diskFull={diskFull}
+          restarts={growthRestarts(engine, d.storage_restarts === true)}
           backupNote={backupCeiling(offer)}
           onClose={() => setStorageOpen(false)}
           onSubmit={async (storageGiB) => {
@@ -2134,11 +2135,21 @@ function ResizeDialog({
   )
 }
 
+// What a larger disk does to the instances that run; "" for nothing. For a MariaDB the server says it (growthRestarts in
+// internal/cloud/dbaas/diskfull.go).
+function growthRestarts(engine: string, restarts: boolean): string {
+  if (engine === "mysql") return " The instances of this database can restart one after another for it. With one instance the database is away while that one restarts."
+  if (engine === "mariadb" && restarts)
+    return " The instances of this database restart one after another for it, the one that takes the writes last. Open connections close, and nobody can write for a short time."
+  return ""
+}
+
 function ResizeStorageDialog({
-  current, diskFull, backupNote, onClose, onSubmit,
+  current, diskFull, restarts, backupNote, onClose, onSubmit,
 }: {
   current: number
   diskFull: boolean
+  restarts: string
   backupNote?: string
   onClose: () => void
   onSubmit: (storageGiB: number) => Promise<void>
@@ -2156,7 +2167,7 @@ function ResizeStorageDialog({
         <DialogHeader>
           <DialogTitle>Resize storage</DialogTitle>
           <DialogDescription>
-            Grows the database volume online. Storage can only grow — shrinking is not possible.
+            Grows the database volume online. Storage can only grow — shrinking is not possible.{restarts}
             {diskFull && ` The disk is full: enter a larger size. If you grew it to ${current} GiB just now, wait a few minutes first. If nothing happened since, send ${current} again.`}
           </DialogDescription>
         </DialogHeader>

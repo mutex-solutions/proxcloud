@@ -13,7 +13,7 @@ docker tag my-app:1.0 <host>/<project id>/my-app:1.0
 docker push <host>/<project id>/my-app:1.0
 ```
 
-A token acts for the member who made it and stops when that member leaves the project. In CI, renew it then. Docker keeps one login per host: if you work in two projects, log in again when you change.
+A token acts for the member who made it and stops when that member leaves the project. In CI, renew it then. When your organization requires single sign-on of you, your tokens stop as your API tokens do, and `docker login` with a new one says `sso_required`. A token of an owner that the organization named as break-glass goes on, and so does one of a member that the rule does not cover. CI needs one of these. Docker keeps one login per host: if you work in two projects, log in again when you change.
 
 ## Pull in a cluster
 
@@ -21,7 +21,7 @@ A Kubernetes cluster of your project gets a login of its own with **Use in clust
 
 ## Space
 
-- **The quota** is one number for the project, and everything counts: images, layers and uploads that did not finish. When it is reached a push is refused with the reason. Pulls go on.
+- **The quota** is one number for the project, and everything counts: images, layers and uploads that did not finish. When it is reached a push is refused with the reason. Pulls go on. **Not measured yet** on the page means that the portal has no count of what is there; the quota holds all the same. The first count comes about ten minutes after the first push: refresh the page then, and ask your operator if there is still none.
 - **Delete images** on the page, tag by tag. The image goes with its last tag, unless another image still needs it: a part of a multi-platform image that you keep stays, without a tag too. An image that a function needs cannot be deleted.
 - **What comes back is the space that no other image uses**, within about an hour and not at once. Layers that images share stay until the last of these images is gone.
 - **An image without a tag is deleted once its push is more than 7 days ago**, but for the parts of a multi-platform image that stays. When you push a new image under the same tag, the older one has no tag any more. It can go minutes later if it was pushed a week ago, so give an image you still need a tag of its own.

@@ -338,6 +338,26 @@ func TestDNSNameRoutes(t *testing.T) {
 		pgdoc.M{"sub": suspendedSub, "role": project.RoleOwner}, pgdoc.M{"sub": "viewer", "role": "MEMBER"}}}, nil); err != nil {
 		t.Fatal(err)
 	}
+	// The resolver of the provider is one of the operator's own network. A lookup asks the public ones, and he would hear nothing of that
+	// network by it. A certificate for a domain that only that network knows still goes by the provider's.
+	public := &dnsFixture{}
+	outside := public.listen(t)
+	useOutside := func(h *project.Handler) {
+		names, inside := h.DNSNames(), h.DNSNames().Resolvers
+		if got, err := inside(t.Context(), "p1"); err != nil || !slices.Equal(got, []string{f.resolver}) {
+			t.Fatalf("the resolvers of the project: %q %v", got, err)
+		}
+		if got, err := inside(t.Context(), dnsnames.Site); err != nil || !slices.Equal(got, []string{"1.1.1.1:53", "8.8.8.8:53"}) {
+			t.Fatalf("the public resolvers: %q %v", got, err)
+		}
+		names.Resolvers = func(ctx context.Context, id string) ([]string, error) {
+			if id == dnsnames.Site {
+				return []string{outside}, nil
+			}
+			return inside(ctx, id)
+		}
+	}
+	useOutside(f.h)
 	for _, tc := range []struct {
 		sub, method, path string
 		body              any
@@ -349,6 +369,7 @@ func TestDNSNameRoutes(t *testing.T) {
 		{"stranger", "GET", "/project/p1/dns-names", nil, 404},
 		{"viewer", "POST", "/project/p1/dns-lookup", map[string]string{"name": "http://example.org/"}, 400},
 		{"viewer", "POST", "/project/p1/dns-lookup", map[string]string{"name": "example.org"}, 200},
+		{"viewer", "POST", "/project/p1/dns-lookup", map[string]string{"name": "intranet.example.org"}, 200},
 	} {
 		if tc.sub == "stranger" {
 			mustInsert(t, f.db, "users", pgdoc.M{"sub": "stranger", "email": "stranger@example.org"})
@@ -357,17 +378,22 @@ func TestDNSNameRoutes(t *testing.T) {
 			t.Errorf("%s %s %s: %d %s, want %d", tc.sub, tc.method, tc.path, code, body, tc.want)
 		}
 	}
-	f.mu.Lock()
-	f.failDNS = true
-	f.mu.Unlock()
-	if code, body := f.request("viewer", "POST", "/project/p1/dns-lookup", map[string]string{"name": "example.org"}); code != 502 || strings.Contains(body, f.resolver) {
+	if inside, asked := f.dnsCalls.Load(), public.dnsCalls.Load(); inside != 0 || asked == 0 {
+		t.Errorf("a lookup asked the resolver of the operator's network %d times and the public one %d times", inside, asked)
+	}
+	public.mu.Lock()
+	public.failDNS = true
+	public.mu.Unlock()
+	if code, body := f.request("viewer", "POST", "/project/p1/dns-lookup", map[string]string{"name": "example.org"}); code != 502 || strings.Contains(body, outside) {
 		t.Errorf("no resolver answers: %d %s", code, body)
 	}
 	// Twenty in a minute, whichever replica answers. Those above count, unless a new minute began.
-	f.mu.Lock()
-	f.failDNS = false
-	f.mu.Unlock()
-	routers := []chi.Router{f.router, f.replica()}
+	public.mu.Lock()
+	public.failDNS = false
+	public.mu.Unlock()
+	h2, second := f.replica()
+	useOutside(h2)
+	routers := []chi.Router{f.router, second}
 	for {
 		allowed, minute := 0, time.Now().Unix()/60
 		for i := range 50 {

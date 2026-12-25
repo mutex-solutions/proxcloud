@@ -2993,9 +2993,10 @@ func DisableProvider(row map[string]any) bool {
 }
 
 // providerOwned are the config keys stage 10 rewrites on a row it adopts. Everything else is written when the row is
-// created and is the operator's from then on: its name, its status, the node image versions, the attach policy. Two
-// things a run still does there: it adds a Kubernetes version the row does not name (OfferVersion), and it applies a
-// changed spec.tenants.attach (Runner.Attach).
+// created and is the operator's from then on: its name, its status, the node image versions, the attach policy. Three
+// things a run still does there: it adds a Kubernetes version the row does not name (OfferVersion), it applies a
+// changed spec.tenants.attach (Runner.Attach), and it keeps config.database.mariadbStagingGi at half of the disk of the
+// dbaas machines unless somebody set another figure (adoptStaging).
 //
 // Of a sandbox provider the run owns the mode and the domain: both say what the cluster is, not what the operator
 // chose on the row. A row adopted after sandboxes were switched off and built again with the other placement would
@@ -3073,6 +3074,7 @@ func AdoptProvider(rows []map[string]any, body map[string]any) (map[string]any, 
 		}
 		at[path[len(path)-1]] = v
 	}
+	adoptStaging(found, body)
 	// Sandboxes are built again: the row has a placement, and the caller stores its kubeconfig (SandboxProviderOff).
 	if sb, ok := dig(found, "config", "sandbox").(map[string]any); ok {
 		delete(sb, externalservice.SandboxOffSinceKey)

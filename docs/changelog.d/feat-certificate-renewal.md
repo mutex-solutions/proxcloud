@@ -20,9 +20,10 @@
 ### Added
 
 - **The portal gets certificates from Let's Encrypt and renews them** (*Network, Certificates*), wildcards too, where the operator
-  turned it on. Today that is for domains at Cloudflare whose API token the project stored. It works with the job scheduler
-  off, and charges nothing. A certificate is renewed at one third of its lifetime before its end, or when the
-  authority asks for it, always with a new key; every load balancer that uses it follows, and no listener is edited
+  turned it on. A domain is proved by a DNS zone of the project, by a DNS token of Cloudflare, or, where the operator set a site
+  zone, by one CNAME record at any DNS host. It works with the job scheduler off, and charges nothing. A certificate is renewed at
+  one third of its lifetime before its end, or when the authority asks for it, always with a new key; every load balancer that uses it
+  follows, and no listener is edited
   (`internal/platform/project/cloud_cert_issue.go`, [docs/api.md](docs/api.md)).
 - **Let the portal renew** takes over an uploaded certificate under the same id. What is in service stays until the new
   certificate is there, and a try that fails changes nothing. **Replace**, with files of one's own, ends it again.

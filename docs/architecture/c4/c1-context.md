@@ -39,7 +39,7 @@ flowchart LR
     acmeca["Certificate authority (ACME)"]:::impl
     reg["Container registry<br/>ghcr.io"]:::impl
     upd["Update receiver<br/>newest version, counts installations"]:::impl
-    pubreg["Public image registries<br/>docker.io, ghcr.io, quay.io"]:::planned
+    pubreg["Public image registries<br/>docker.io, ghcr.io, quay.io"]:::impl
   end
 
   tenant -->|"HTTPS, OIDC"| pc
@@ -70,7 +70,7 @@ flowchart LR
   dns -->|"hostnames and TLS"| pc
   reg -->|"images and charts"| pc
   pc -->|"once a day: random id, version, install method"| upd
-  pc -.->|"digest of a followed tag, anonymous (functions)"| pubreg
+  pc -->|"digest of a followed tag, anonymous (functions)"| pubreg
 ```
 
 ## Actors

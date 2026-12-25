@@ -223,6 +223,11 @@ func (s *Service) setPlatformBackup(ctx context.Context, projectID, dbID string,
 				if err := mariaDBBackupLimits("", on.Schedule, on.RetentionDays); err != nil {
 					return err
 				}
+				if chartAtLeast(chartOf(app), mariaDBSettingsChart) {
+					if err := s.mariaDBNotWhole(ctx, app); err != nil {
+						return err
+					}
+				}
 			}
 			// What CREATE writes, in one patch: the marker and the block.
 			meta := app["metadata"].(map[string]any)

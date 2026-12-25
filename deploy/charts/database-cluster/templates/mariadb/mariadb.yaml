@@ -29,11 +29,11 @@ spec:
   bootstrapFrom:
     {{- if and .Values.restore.targetTime .Values.restore.pitr }}
     {{/*
-    TRUE point-in-time recovery: replay the source's archived binlogs up to the
-    instant asked for. Only available when the SOURCE ran replication, because
-    that is the only topology 26.6.0 archives binlogs on — otherwise the s3
-    branch below lands on the nearest physical backup instead, which is a
-    coarser answer but never a wrong one.
+    Portals up to v0.16 asked for a replay of the source's binary logs, which
+    nothing archives. No new database gets here, and one that did has to stay: the
+    operator wrote the source's store into s3 below, and its webhook refuses
+    another one. It also reads the PointInTimeRecovery of the source (pitr.yaml)
+    for as long as this names it.
     */}}
     pointInTimeRecoveryRef:
       name: {{ printf "%s-pitr" .Values.restore.sourceId }}
@@ -64,12 +64,37 @@ spec:
           key: ca.crt
         {{- end }}
     {{- end }}
+    {{/*
+    The limit of the staging copy is the job's: stagingStorage cannot be added
+    to a database that was restored before this chart, restoreJob can. The job
+    asks for the CPU and memory of the database, so that the volume is made on a
+    machine that has room for it (mariadbRestoreResources in _backup.tpl).
+    */}}
+    restoreJob:
+      resources:
+        {{- include "database-cluster.mariadbRestoreResources" . | nindent 8 }}
   {{- end }}
   replicas: {{ int .Values.instances }}
   {{- if gt (int .Values.instances) 1 }}
   replication:
     enabled: true
+    {{- if include "database-cluster.backupEnabled" . }}
+    # A replica that cannot follow the primary any more (the log it needs is gone, or an error stays for five minutes) is
+    # emptied and made again from a backup that is taken for it. The primary is never touched.
+    replica:
+      bootstrapFrom:
+        physicalBackupTemplateRef:
+          name: {{ include "database-cluster.mariadbReplicaTemplateName" . }}
+        restoreJob:
+          resources:
+            {{- include "database-cluster.mariadbJobResources" . | nindent 12 }}
+      recovery:
+        enabled: true
+    {{- end }}
   {{- end }}
+  # A server of a newer series brings the system tables up to date when it starts; with nothing to do it only starts.
+  updateStrategy:
+    mariadbAutoUpgradeEnabled: true
   rootPasswordSecretKeyRef:
     name: {{ $name }}-root
     key: password
@@ -113,13 +138,30 @@ spec:
     {{- with .Values.storage.storageClassName }}
     storageClassName: {{ . }}
     {{- end }}
-  {{- with .Values.mariadb.parameters }}
+  {{- /*
+  What the database gets unless its owner sets it. The server's own buffer pool
+  is 128 MiB at every size. The binary log, which only several instances write,
+  never expires by itself. With backups it is kept for three days and up to a
+  fifth of the disk: a replica that was away for longer is made again from a
+  backup (replication.replica above). Without backups nothing could make it
+  again, so the log stays. A file goes only once the next one has begun, so the
+  files are small. The limit in size came with 11.4; with loose_ an older server
+  ignores the line, where it would not start with one it does not know.
+  */}}
+  {{- $parameters := dict "innodb_buffer_pool_size" (printf "%dM" (int (mulf .Values.resources.memoryGi 512))) }}
+  {{- if and (gt (int .Values.instances) 1) (include "database-cluster.backupEnabled" .) }}
+  {{- $_ := set $parameters "binlog_expire_logs_seconds" "259200" }}
+  {{- $_ := set $parameters "max_binlog_size" "128M" }}
+  {{- $_ := set $parameters "loose_max_binlog_total_size" (printf "%dM" (div (mul (int .Values.storage.sizeGi) 1024) 5)) }}
+  {{- end }}
+  {{- range $k, $v := .Values.mariadb.parameters }}
+  {{- $_ := set $parameters $k $v }}
+  {{- end }}
   myCnf: |
     [mariadb]
-    {{- range $k, $v := . }}
+    {{- range $k, $v := $parameters }}
     {{ $k }}={{ $v }}
     {{- end }}
-  {{- end }}
   resources:
     {{- include "database-cluster.resources" . | nindent 4 }}
 {{- end }}

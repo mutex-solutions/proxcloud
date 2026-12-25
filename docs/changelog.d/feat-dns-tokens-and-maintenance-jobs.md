@@ -1,6 +1,6 @@
 ### Upgrade notes
 
-- **A site that updates and does nothing keeps its bills, its load balancers and its DNS as they are.** One new kind of
+- **This change alters no bill, load balancer or DNS record of a site that updates and does nothing.** One new kind of
   timed job runs, also where the job scheduler is off: the portal's own upkeep, which charges nothing. It removes test
   records that a check of a DNS token left behind, and brings a certificate that was added or replaced since the update
   to the load balancers that miss it. With neither, it does nothing.

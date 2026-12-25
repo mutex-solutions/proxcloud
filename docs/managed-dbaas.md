@@ -224,7 +224,8 @@ is degraded.
 
 Admin UI → System → Cloud providers → Add provider → **Database (DBaaS)**, or `POST
 /api/v1/admin/service` with the doc shape documented in
-`internal/platform/externalservice/dbaas.go` (`config.provider = "dbaas"`). Fields that matter:
+`internal/platform/externalservice/dbaas.go` (`config.provider = "dbaas"`). For a key of `config.database` that is *API only* the console has no field:
+[send the whole block back with that key changed](#one-key-of-the-database-block). Fields that matter:
 
 - `secret.kubeconfig` — the DB cluster kubeconfig from `deploy/dbaas-cluster/rbac.yaml`'s
   recipe (token or client-cert only; encrypted at rest, stripped from admin reads).
@@ -233,13 +234,20 @@ Admin UI → System → Cloud providers → Add provider → **Database (DBaaS)*
   takes an engine off sale: a new empty database of it answers `400`, and the console's create form leaves it out.
   Everything an existing database takes goes on, its backups and a restore into a new database included. Close an engine
   instead of removing its entry: without the entry its databases cannot be scaled, upgraded or restored.
-- `config.database.mariadbStagingGi` — optional, API only (a form save keeps it), in GiB: how much of a database
-  machine's system disk one backup or restore of a MariaDB database may use for its copies. Set it to half of that
-  disk. The portal writes it as `mariadb.stagingGi` at create, with `SET_BACKUP`, `CREATE_BACKUP` and a chart bump.
-  Absent: the chart's default. A chart that does not know the value ignores it. The customer's console says beside the
-  size of a MariaDB database how much data its backups work for: a fifth of this value, or 4 GiB when it is absent. So
-  set it when the machines have another disk than 40 GiB. Nothing is refused for it: a backup that does not fit
-  shows as failed.
+- `config.database.mariadbStagingGi` — optional, API only, in GiB: how much of a database
+  machine's system disk one backup or restore of a MariaDB database may use for its copies: half of that disk. The portal writes
+  it as `mariadb.stagingGi` at create, with `SET_BACKUP`, `CREATE_BACKUP` and a chart bump.
+  Absent: the chart's default, 20, which fits a disk of 40 GiB. `0` or `null` takes it away, and the same actions then bring a
+  database back to that default. A save in the console does not change it. A chart before 0.7.0 ignores it; from 0.7.0 on it is
+  [a limit](#a-mariadb-database-from-chart-070), and a machine with less free disk than this runs no backup. The customer's console says beside
+  the size of a MariaDB database how much data its backups work for: a fifth of this value, or 4 GiB when it is absent. Nothing is
+  refused for it: a backup that does not fit shows as failed.
+  - **On a managed-services platform that runs MariaDB** each run (install, apply, upgrade) writes half of the disk that the
+    settings give the `dbaas` machines, and beside it, as `mariadbStagingGiByRun`, the figure it wrote. So the figure follows a
+    later change of the disk. **One that you set by hand stays**: a run changes only a figure that is the one of the run before.
+    To have the platform's again, [set `mariadbStagingGi` to `0`](#one-key-of-the-database-block) and apply. A run and a save at the same moment do not take each
+    other's figure back: a save that sends the two keys as an earlier run wrote them leaves the ones that are stored now.
+  - **On a database cluster you run yourself** nothing reads the size of the disk: [set it](#one-key-of-the-database-block).
 - `config.database.lbAddressPool`, `config.database.scheduling.zoneKey`,
   `config.database.storageClasses` — the MetalLB pool, the replica spread key and the storage
   allowlist (see Networking on Proxmox).
@@ -292,15 +300,25 @@ Admin UI → System → Cloud providers → Add provider → **Database (DBaaS)*
 - `config.services.database.<region> = true` — un-hides the client Databases surface and
   enables the sync.
 
-**Do not save this form for the databases provider of a managed-services platform with object storage.** The form does not send
-back what the platform wrote into `config.database.backup` (`platformManaged`, `storeNamespace`, `adminApiUrl`, `caCert`).
-With `egressFence` on, the portal then refuses every action on that provider's databases, PostgreSQL's too, until the next
-apply of the platform writes the block again. The databases keep running meanwhile. To change the engines, read the provider
-with `GET /api/v1/admin/service/{id}`, change `config.database.engines` in the answer, and send the whole `database` block back:
-`PUT /api/v1/admin/service/{id}` with `{"config": {"database": {…}}}`. The block replaces the stored one, so leave nothing out.
-
 Seed example: `deploy/seed/external-service-dev.json` (`svc-dbaas-dev`). It is for development and lists every engine: take
 the offers from [the table above](#what-was-tried-of-the-other-engines), not from there.
+
+### One key of the database block
+
+An update of the provider replaces the whole `config.database` block. **A body with one key in it deletes the others**: the
+engines on offer, the backup store, the storage classes, the address pool, the limits and the egress fence. The answer is `200` all the
+same. After that no database can be made, backups cannot be turned on or changed, and on a managed-services platform an apply does not bring
+back all of it. So read the block, change the one key and send everything back:
+
+```sh
+# AUTH='Authorization: Bearer <operator token>', API=<api url>/api/v1, ID=<id of the databases provider>
+curl -fsS -H "$AUTH" "$API/admin/service/$ID" \
+  | jq '{config: {database: (.data.config.database | .mariadbStagingGi = 20)}}' \
+  | curl -fsS -X PUT -H "$AUTH" -H 'Content-Type: application/json' -d @- "$API/admin/service/$ID"
+```
+
+A key further down goes the same way, for example `.scheduling.antiAffinity = "preferred"`. Only `mariadbStagingGi`, and
+`mariadbStagingGiByRun` beside it, stay when an update leaves them out. The provider's form in the console sends the whole block by itself.
 
 ## Lifecycle
 
@@ -525,8 +543,10 @@ this database; …` and change nothing.
   restart first and then the primary in place, without a switchover: the database accepts no writes until
   the primary is back. Open connections are closed after 5 seconds with chart 0.6.1, which the next point brings, and usually after 180
   where the provider still has an older one or the database keeps its own. The console says which before the click. For mysql the
-  Percona operator adds its backup sidecar to the pods; for mariadb the chart adds the backup objects and leaves
-  the `MariaDB` object as it is. Neither was tried on a cluster, so the console says that the database can restart.
+  Percona operator adds its backup sidecar to the pods; for mariadb the chart adds the backup objects and,
+  with one instance, leaves the `MariaDB` object as it is. With several instances on chart 0.7.0 or later the database also gets
+  [the limits of its binary logs and the repair of its replicas](#a-mariadb-database-from-chart-070), and restarts for it: the
+  replicas first, the primary last. The console says for both engines that the database can restart.
 - **A postgresql or ferretdb database takes the provider's chart in the same change**, if that is newer than its own:
   it restarts anyway, and only chart 0.6.1 and later have the short restart and the right first backup. From 0.6.4 it also
   gets the [limit of the log](#when-the-disk-is-full), with several instances. One with several instances on a chart before 0.5.1 keeps its chart: the newer one
@@ -548,7 +568,7 @@ this database; …` and change nothing.
 | Engine | Mechanism |
 |---|---|
 | postgresql, ferretdb | CloudNativePG through the **barman-cloud plugin**: an `ObjectStore` CR per database, `isWALArchiver` on the Cluster, `ScheduledBackup` (6-field cron, converted by the chart) and `Backup` CRs. Needs CNPG plus `plugin-barman-cloud` (and cert-manager) on the DB cluster |
-| mariadb | `PhysicalBackup` `<id>-b-<hash of schedule and store>` (`onDemand` stamp; `<id>-backup` up to chart 0.6.3). With `instances > 1` the chart also renders a `PointInTimeRecovery`, but no binlogs are archived yet (below) |
+| mariadb | `PhysicalBackup` `<id>-b-<hash of schedule and store, from chart 0.7.0 also of the room for the copy>` (`onDemand` stamp; `<id>-backup` up to chart 0.6.3). With several instances, from chart 0.7.0, also `<id>-r-<hash>`: suspended, a template for [the copy of a replica](#a-mariadb-database-from-chart-070) |
 | mysql | Percona `backup.storages` (xbcloud) with a weekly full and daily incrementals, plus `PerconaServerMySQLBackup` for on-demand. [None of it works yet](#what-mysql-and-mariadb-still-lack) |
 
 Retention is a recovery window only for postgresql and ferretdb: barman keeps the older base backup the window still
@@ -685,8 +705,10 @@ provider was given another store, a database that still has the first one is lis
   is not over is stopped. The files stay: same folder, same retention.
 - **A database on which such a change was refused already** gets free either way: `SET_BACKUP` with the schedule that the
   `409` names, or `bump-chart` to 0.6.4 ([chart pin](#chart-pin--platform-update)), which then applies the new schedule.
-- **`bump-chart` to 0.6.4 takes one full backup of each MariaDB database it moves**, and stops a backup that runs. With many
-  databases move them one by one, not all at once.
+- **`bump-chart` to 0.6.4 or to 0.7.0 takes one full backup of each MariaDB database it moves**, and stops a backup that
+  runs. With many databases move them one by one, not all at once. From 0.7.0 the room for the copy
+  (`mariadbStagingGi`) is in the name too: after a change of it the next change of the backups, or the next chart, makes a
+  new object, which takes one full backup.
 
 **Restore always produces a NEW database** (the physical backups only lay down on a fresh data
 directory, the source keeps running):
@@ -827,9 +849,9 @@ was found in the operator's source and the chart, and matters only for a recover
 - **mysql restores once these two are open:** the operator looks in the new database's own empty folder, so the new database
   is `READY` and empty, and nothing in the portal says that the restore failed. With the right folder it never becomes
   ready, because the backup has the passwords of its source.
-- **mariadb binlogs:** mariadb-operator archives them only from a database with `spec.pointInTimeRecoveryRef`, which the
-  chart does not set, so ProxCloud never asks for a replay. A replay also makes the operator read the archive's index
-  from its own namespace, which the same fence blocks.
+- **mariadb binlogs:** nothing archives them, so a restore lands on a backup. mariadb-operator does it only from a database
+  with `spec.pointInTimeRecoveryRef`, which no chart sets; the `PointInTimeRecovery` that the chart renders for several
+  instances with backups archives nothing. A replay also makes the operator read the archive's index from its own namespace, which the same fence blocks.
 
 ## Pricing (DigitalOcean parity)
 
@@ -867,8 +889,9 @@ Clients reconnect to the SAME host:port and land on the new primary. No DNS TTL.
 for some seconds ([Planned restarts](#planned-restarts)). When the machine of a postgresql primary is lost it is longer:
 44 to 75 seconds in the test below and up to 87 in an earlier series, on a cluster that calls a machine lost after 16
 seconds. Kubernetes' own default is 50 seconds, so count on about a minute and a half, sometimes more. This holds while
-the CloudNativePG operator runs. When it is lost with the same node, count on
-[about six minutes or more](#when-the-cloudnativepg-operator-is-lost-too).
+the CloudNativePG operator runs. When it is lost with the same node it takes
+[longer](#when-the-cloudnativepg-operator-is-lost-too): about half a minute more on a platform of release 0.18.0 or newer, and six
+minutes or more in all on an older one. This is added up from Kubernetes' waits, not measured.
 
 ### What a failover can lose
 
@@ -1134,8 +1157,9 @@ restart; the storage driver was not a real one. [Do not offer mysql yet](#what-w
 
 This is about postgresql and ferretdb. Only the operator picks a new primary, and only the operator takes a lost replica
 off the list the primary waits for. The platform runs it as one pod on a machine of the node group `system`. When that
-machine is lost, Kubernetes by default waits 50 seconds and then another 300 before it starts the pod on another one, so
-about six minutes. With no other `system` machine that has room, it starts when the lost one is back. Until it runs:
+machine is lost, Kubernetes by default waits 50 seconds until it calls the machine lost, and then before it starts the pod on another one: 30
+seconds on a platform of release 0.18.0 or newer ([why](managed-services.md#a-system-machine-that-is-off)), so about 80 seconds in all, and 300 on an
+older one or a database cluster you run yourself, so about six minutes. With no other `system` machine that has room, it starts when the lost one is back. Until it runs:
 
 - **A primary that was lost at the same time is not replaced.** Nobody can write, with any number of instances.
 - **A primary of three instances (chart 0.6.2 or later) that lost both replicas at the same time confirms no write.**
@@ -1181,8 +1205,10 @@ a minute, and requests to the lost webhook pod. These are single measurements, n
   until the machine is back. This happened in one of two such tries, and two pods of the operator do not change it.
 - **A machine that hangs but still answers on the network.** The operator waits for the server on it without a limit. In one try nobody took over within
   three minutes; the database went on when the machine did.
-- **The third instance after a takeover.** It can fail to follow the new primary (error 1236), and is then not ready. Until it is
-  repaired, one more loss can stop the database, and it takes no new password.
+- **The third instance after a takeover.** It can fail to follow the new primary (error 1236), and is then not ready. From chart
+  0.7.0 on the operator [makes it again](#a-mariadb-database-from-chart-070) when the database has backups; before, somebody has to
+  [repair it](#a-mariadb-replica-that-cannot-follow-on-an-older-chart). Until then one more loss can stop the database
+  ([what to do](#a-primary-that-goes-away-while-a-replica-is-broken)), and it takes no new password.
 
 ### Several instances on a small site
 
@@ -1199,7 +1225,8 @@ The offer is `[1, 3]` in all three. On an older chart the portal holds a new dat
 (`databaseMaxNewReplicas` in the service list, and a `400` at create). To offer less, write less into `replicas`.
 
 On a managed-services platform each run writes `replicas` and the three keys of `scheduling` from the `dbaas` group, over
-what is there; `machines` is the group's count, and its minimum when it autoscales. Elsewhere they are yours to write.
+what is there; `machines` is the group's count, and its minimum when it autoscales. Elsewhere they are yours to write
+([how](#one-key-of-the-database-block)).
 
 - A chart before 0.6.2 does not read `antiAffinity`: it always puts each instance on a machine of its own.
 - `SCALE_REPLICAS` writes the provider's placement when it adds instances, so a database made with one instance, or
@@ -1254,9 +1281,213 @@ All of these answer `409` and change nothing. They are decided on the database's
   taken again when a sync with that chart has succeeded. That sync ends only once the database's proxies are replaced,
   which closes the connections that hold the old right. From then on the actions are taken also while the database is
   down. If that sync failed, repair the cause and sync the Application again.
+- **Such a database does not move to chart 0.7.0 or later either** (`bump-chart` for one answers `409`, for all it lists the
+  database under `errors`): that move restarts it before it changes the right. Go in two steps: put 0.6.2, 0.6.3 or 0.6.4 on
+  the provider, `bump-chart`, wait until the Application's sync has succeeded, then the same with 0.7.0. A database that has
+  one of the three fully applied goes straight to 0.7.0.
+- **A MariaDB database with several instances of which one is not ready or cannot follow the primary** does not move to chart
+  0.7.0 or later, and on such a chart its backups cannot be turned on. Right after an error a replica still counts as ready, so
+  the portal looks at the errors too (`lastSQLErrno`, and `lastIOErrno` below 2000: one of the connection goes by itself). Both
+  changes bring the repair of a replica together with settings that restart the instances. The restart waits until every instance
+  is ready, and the repair needs a backup, which the operator does not take while a restart is pending: now and then neither ends. Wait until all instances are ready and follow, or
+  [repair the replica first](#a-mariadb-replica-that-cannot-follow-on-an-older-chart). A database without backups has no such
+  repair, on any chart: copy its data with a dump into a new database.
+- **A MariaDB database whose replica has an error is not restarted before the repair of that replica has begun** (from chart
+  0.7.0, with several instances and backups). mariadb-operator begins it about five minutes after the error. Until then
+  `RESTART`, `RESIZE`, `SET_PARAMETERS`, `RESIZE_STORAGE` and `bump-chart` are refused, and the autoscale tick leaves the
+  database alone. A change made before would [stop the repair for good](#a-repair-that-a-restart-stopped). Try again after a few
+  minutes: once the repair has begun every change is taken, and applied when the repair is over. When a second replica has an
+  error meanwhile, changes are refused again until that error is five minutes old, because the repair that runs does not take it
+  along before. Three states hold nothing, because the change can be what helps: the replica only cannot reach the primary, an
+  instance does not start, or an earlier change is still on its way to the instances, such as a wrong parameter that has to go
+  back.
 - **What the `app` user of MariaDB may no longer do** from chart 0.6.2 on: write while the server is read-only
   (`READ ONLY ADMIN`), give that right to others and, on 10.6, anything that needs `SUPER`, such as `SET GLOBAL`. Set
   parameters in the console instead.
+
+### A MariaDB database from chart 0.7.0
+
+The console sells MariaDB from this chart on. What it changes:
+
+- **Connections.** `max_connections` is the only limit. Before, `app` had 20 connections at most and a customer's own user 10,
+  and the proxy stopped at 1,024. It now takes 5,000, the most that `max_connections` can be set to; each of the two proxies
+  of a database with several instances does. A setting that high needs memory for it.
+- **The buffer pool** (`innodb_buffer_pool_size`) is half of the database's memory, not 128 MiB, unless its owner sets it.
+- **Binary logs**, which a database with several instances writes, go after three days, and on 11.4 and 11.8 from a fifth of
+  the disk on, **when the database has backups**. Before, they stayed until the disk was full. The server keeps them while no
+  replica is connected, so with both replicas away they can still fill the disk: repair the replicas first. On 10.6 and 10.11
+  only the three days hold, so a database that writes a lot can fill its disk before.
+- **A larger disk restarts the instances** of a database with several instances and backups, one after the other, because the
+  limit of the logs follows the size of the disk. On older charts, with one instance or without backups, it restarts nothing.
+  Read from the chart and the source of mariadb-operator, not run: the volumes grow first. The row says
+  `database.storage_restarts: true` for such a database, and the storage dialog tells its owner.
+- **Grow the disk before it is full**, or turn [autoscale](#vertical-autoscale-opt-in-surcharge-priced) on with a largest storage
+  size where it is offered. A replica without room stops with an error like any other. With backups the portal then refuses the larger disk for the
+  about five minutes [until the repair has begun](#actions-a-database-does-not-take-now), the growth waits for that repair, and
+  the primary fills meanwhile. Read from the code, not run. On older charts the volumes grew at once.
+- **Without backups the logs stay for good**, as on older charts. A replica that was away needs them to follow again, and
+  without a backup store nothing can make it again. The price is the disk: every change stays in the logs of each instance
+  until the disk is full. Turn backups on, or watch the disk.
+- **A replica that cannot follow is made again** by the operator, when the database has backups: at once when the primary no
+  longer has the log it needs, and after five minutes of any other replication error. In these minutes the portal
+  [refuses changes that restart the database](#actions-a-database-does-not-take-now). The operator takes a backup from another
+  replica, or from the primary when there is none, then stops the replica, empties it and restores the newest backup. The
+  primary is not touched. The backup stays in the store like any other, and counts as one of the three of 24 hours. The repair
+  needs room for its copies as a restore does. For a database that is too large for it **the repair does not end**: the
+  replica stays away, the database reads as not ready, and the operator applies no restart, new size or new parameters until
+  the replica is back. The primary goes on serving. A platform operator gives the machines a larger disk and raises
+  `mariadbStagingGi`, which an apply does on a managed-services platform. The repair that failed keeps the old figure, in the objects that mariadb-operator made for it
+  (`PhysicalBackup` `<id>-pb-recovery` and the job `<id>-<n>-pb-init`): by its source it starts again only once they are gone.
+  That was not tried. A backup that such a repair took can be in the list although a restore needs more room than this
+  location has.
+- **Backups and restores have a limit on the machine's disk.** Both are copied to the system disk of a database machine
+  first. A job asks for all of `config.database.mariadbStagingGi`, which a managed-services platform sets to half of the disk, and
+  for 20 GiB, **whatever size the disk has**, where the provider has no such key. With half of the disk two never run on one
+  machine: the second waits, and shows as `pending`. A backup may use 45 % of the figure, so that it can be restored in the whole.
+- **A backup needs no memory to give away** (chart 0.7.1). Its job runs beside the instance it reads and nowhere else. On 0.7.0 it asked
+  for 128 MiB, so on a machine whose memory databases had taken it waited for ever, and so did the replica that was to be made from
+  it: after the loss of one machine a database of three had one instance left. The job now asks for next to nothing and may take
+  1 GiB. When the machine really runs short, Linux ends the job before a database, and the job is tried again, five times. The
+  replica it reads goes on meanwhile. The restore into a new database still asks for the size of the database.
+- **A job that fills a replica and is killed while it unpacks the backup does not recover**: each new try fails with
+  `Can't open backup-my.cnf`, and the operator waits for it for ever. Delete the job, `kubectl -n pc-db-<project> delete job <id>-<n>-pb-init`:
+  by its source the operator then makes a new one. That job runs in the room that the replica's own pod holds, so a machine
+  that is short of memory is not a likely cause.
+- **How much data can be backed up** is an estimate, for data that does not compress, from a run without other writes: about a
+  tenth of the disk when the figure is half of it, 4 GiB with 40 GiB and 16 GiB with 160 GiB. With the default of 20 it is about
+  **4 GiB on any disk**. A run that needs more is stopped,
+  tried again up to five times, and shows as failed. The kubelet measures only every now and then, so a copy that is over the
+  limit for a short time can pass; do not plan with it. A backup job, also the one for a replica, may take 12 hours, waiting
+  included; before, it was stopped after one. A restore has no such deadline.
+- **A restore goes to a machine that has room for the database.** The job that lays the backup on the volume is the first pod
+  there, and a volume on a machine's own storage cannot move. That job now asks for the CPU and memory of the database, so it waits
+  until a machine has both, and the page says `Waiting for room on the database nodes`. A database that starts in the seconds
+  between the end of the job and the start of the new database can still take that room.
+  **On older charts the job asked for nothing**, and the volume could be made on a machine without room: the new database then
+  waits for ever and is billed. Such a copy does not move. Make room on that machine, or delete the copy and restore again.
+- **System tables** are upgraded when a server of a newer series starts. A restored database, and a replica that was made
+  again, are checked at their first start too: that takes about 20 seconds more, and the row can say ready some seconds before
+  the database takes connections.
+- **Images:** 11.8.10 and 11.4.14, pinned by digest like the proxy. 10.6 and 10.11 keep theirs.
+
+**Moving a database to it** (`bump-chart`) restarts it. One instance is away while it starts. With several the replicas restart
+first and the primary last, after a handover. The proxies are replaced, which closes open connections. A database with backups
+takes one full backup. Nothing moves by itself: a database keeps its chart until an operator moves it. Tried on a local
+cluster ([the drill](ci-release.md#the-mariadb-drill)) from 0.6.2 and 0.6.4, for a database whose schedule change had been
+refused, a restored one, one on 10.11 with three instances, and one whose restore had asked for a replay (portals up to
+v0.16).
+
+A database with several instances must have chart 0.6.2, 0.6.3 or 0.6.4 fully applied before, and all its instances ready and without a
+replication error ([why](#actions-a-database-does-not-take-now)).
+
+**On a database cluster you run yourself look at the system disks of the database machines before you move databases**: until
+`config.database.mariadbStagingGi` is set, each job asks for 20 GiB. Send [the whole block](#one-key-of-the-database-block) for it: a body with this key
+alone takes the databases of the location off sale.
+
+| System disk of a machine | Without the key | Set it to |
+|---|---|---|
+| About 22 GiB or less | No backup, restore or repair ever finds a machine with room. A backup waits 12 hours and fails. On older charts they ran | Half of the disk, for example 10 |
+| Between that and 40 GiB | They run, and may take more than half of the disk | Half of the disk |
+| 40 GiB | As it should be: about 4 GiB of data | Nothing |
+| 160 GiB | Backups are stopped from about 4 GiB of data on, not from 16 | 80 |
+
+### A new figure for the databases that exist
+
+The databases that are there do not follow the provider's `mariadbStagingGi` by themselves. On a managed-services platform the run
+that brings chart 0.7.0 writes the figure, and each apply after a change of the disk of the `dbaas` machines writes another one.
+A database takes it with its next `SET_BACKUP` or `CREATE_BACKUP`, which its owner does, or when you ask for it:
+
+```
+POST /api/v1/admin/service/{id}/db-clusters/{clusterId}/bump-chart
+```
+
+This works for a database that has the provider's chart already: only the figure changes then, no instance restarts, and one full
+backup is taken. `POST .../db-clusters/bump-chart` for all does not do it, because it leaves out the databases that have that chart.
+
+- **After you made the disk smaller, do it for each MariaDB database.** Until then its jobs ask for the room of the larger disk, no
+  machine has it, and the backups fail after 12 hours.
+- **After you made it larger, do it too.** Until then a database keeps the smaller room, and a backup of more data is stopped.
+- **A figure that you set by hand comes first.** An apply leaves it, whatever the disk is. Where it is more than half of the new disk,
+  set it lower, or to `0` and apply, before you do the databases: they would only get the same figure again. Send
+  [the whole block](#one-key-of-the-database-block) for it. The operator console warns beside **Sell MariaDB**.
+
+### A repair that a restart stopped
+
+The portal knows of a replica's error from mariadb-operator, about half a minute after it happened. A restart in that half
+minute, or one made past the portal, can meet the repair. The restart then waits for the replica, the repair for a backup, and
+the operator takes no backup while a restart waits, the scheduled ones neither. None of it ends by itself. See what the
+operator says:
+
+```
+kubectl -n pc-db-<project> get mariadb <id> -o jsonpath='{.status.currentPrimary}{"\n"}{range .status.conditions[*]}{.type}: {.status} {.reason}{"\n"}{end}{.status.replication.replicas}{"\n"}'
+```
+
+It is this case when `Updated: False PendingUpdate` or `Updating` stays for more than ten minutes, and the last line has a
+`lastIOErrno` or `lastSQLErrno` that is not 0. (Without such an error an instance does not start: set the last parameter back in the
+console.) The way out is to take the restart back until the repair is over; the operator makes it again afterwards. Only this
+database is without its operator meanwhile, and it goes on serving:
+
+```
+# 1. The operator leaves this database alone.
+kubectl -n pc-db-<project> patch mariadb <id> --type merge -p '{"spec":{"suspend":true}}'
+# 2. Which revision each instance runs, and the number of the one that the primary (currentPrimary above) runs.
+kubectl -n pc-db-<project> get pods -l app.kubernetes.io/name=mariadb,app.kubernetes.io/instance=<id> -L controller-revision-hash
+kubectl -n pc-db-<project> get controllerrevision <the value of the primary> -o jsonpath='{.revision}{"\n"}'
+# 3. The settings go back to that number.
+kubectl -n pc-db-<project> rollout undo statefulset/<id> --to-revision=<number>
+# 4. Each replica whose value is not the primary's was restarted already. Delete its pod, and never the primary's.
+kubectl -n pc-db-<project> delete pod <id>-<n>
+# 5. The operator goes on: first the repair, then the restart.
+kubectl -n pc-db-<project> patch mariadb <id> --type merge -p '{"spec":{"suspend":false}}'
+```
+
+- **Name the number.** `rollout undo` without `--to-revision` goes back one change. After two changes, such as a restart and a new
+  parameter, that is the first of them and not what the primary runs, and the database stays as it is.
+- **Without steps 1 and 4** it did not help where a replica was restarted already: the operator wrote the restart again.
+- **Tried** on a local cluster in nine databases that were stuck in the three states (nothing restarted yet, a replica restarted,
+  and a second change after that): each was whole within three minutes, with its rows and with the restart done. ArgoCD was not
+  there; it leaves a field that the chart does not set, such as `suspend`. Look that it is off again at the end.
+
+### A primary that goes away while a replica is broken
+
+**With all replicas healthy** the writes move to another instance by themselves: when the pod of the primary was deleted, the first
+write went through after 4 to 12 seconds (six tries on a local cluster). Count on half a minute, and on
+[longer when its machine is lost](#when-a-database-machine-is-lost-mariadb).
+
+**While a replica has an error or is being made again, mariadb-operator 26.10.2 does not cope with the loss of the primary as well, and the
+database can stay read-only until you act.** That holds on every chart, and ProxCloud does not repair it. So do not delete the pod of
+the primary then, and do not drain or restart its machine: look first that `MariaDB` objects are `READY`
+(`kubectl get mariadbs.k8s.mariadb.com -A`). Of ten tries on a local cluster one came back whole by itself.
+
+- In six of them nobody could write: the operator began to move the writes, waited for every replica, the broken one too, and
+  kept the old primary read-only once it was back (`PrimarySwitched: False` for more than a few minutes). Name the old primary
+  again, with the number at the end of `currentPrimary`. Writes came back within four minutes in four of five:
+
+  ```
+  kubectl -n pc-db-<project> patch mariadb <id> --type merge -p '{"spec":{"replication":{"primary":{"podIndex":<number>}}}}'
+  ```
+- In three the writes moved to another instance, and the replicas did not come back. Copy the data with a dump into a new
+  database.
+
+### A MariaDB replica that cannot follow, on an older chart
+
+Before chart 0.7.0 nothing repairs a replica whose place in the logs is gone (`Got fatal error 1236`): it restarts for ever, the
+database is not ready, and it does not move to 0.7.0. Nor does anything repair one that stopped at another error, such as a row
+that is there already (1062), though it can count as ready for a while. When the database has backups, an operator of the platform can have
+mariadb-operator make the replica again:
+
+```
+kubectl -n pc-db-<project> get physicalbackups          # the object of this database: <id>-backup or <id>-b-<hash>
+kubectl -n pc-db-<project> patch mariadb <id> --type merge -p '{"spec":{"replication":{"replica":{
+  "bootstrapFrom":{"physicalBackupTemplateRef":{"name":"<that object>"}},"recovery":{"enabled":true}}}}}'
+```
+
+The operator takes one full backup for it, empties the replica and restores it there. The primary and the other replica do not
+restart. The copies have no limit on the machine's disk on these charts: look first that there is room for about three and a
+half times the data. When all instances are ready, `bump-chart` to 0.7.0 replaces the two settings by its own. Without
+backups there is no such way: copy the data with a dump into a new database. The primary goes on serving meanwhile; do not
+[delete its pod](#a-primary-that-goes-away-while-a-replica-is-broken) before the replica is back. Run in
+[the drill](ci-release.md#the-mariadb-drill) on 0.6.2 and 0.6.4.
 
 ### What a MariaDB database does not take
 
@@ -1465,7 +1696,8 @@ Databases keep their chart pin when the provider's `chartVersion` moves. Operato
 (all) or `POST .../db-clusters/{clusterId}/bump-chart` (one) re-pins onto the provider's
 current version, which must be one exact version (`0.6.3`, not `0.6.x`). An older chart than the database has is refused
 (`409`; `bump-chart` for all lists it under `errors`). A database whose own pin is a range counts as on the version ArgoCD
-resolved it to, and is refused while ArgoCD names none.
+resolved it to, and is refused while ArgoCD names none. A MariaDB database with several instances goes to 0.7.0 or later only
+from 0.6.2, 0.6.3 or 0.6.4, once that one is fully applied and all its instances are ready and without a replication error ([why](#actions-a-database-does-not-take-now)).
 To stop a new chart, put the provider's pin back, and the databases that have it already keep it. Three actions of a customer move a database too: turning backups on, on the platform's
 store, and [more instances](#several-instances-on-a-small-site), both for postgresql and ferretdb, and
 [**Update system image**](managed-postgresql-version-baseline.md#update-in-place-the-owner) for postgresql.

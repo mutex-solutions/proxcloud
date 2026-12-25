@@ -147,8 +147,8 @@ of a database that never boots.
       "mariadb" (dict
         "10.6" "docker.io/library/mariadb:10.6.27"
         "10.11" "docker.io/library/mariadb:10.11.18"
-        "11.4" "docker.io/library/mariadb:11.4.12"
-        "11.8" "docker.io/library/mariadb:11.8.8")
+        "11.4" "docker.io/library/mariadb:11.4.14@sha256:a106fece95d9c406df814614fb6c7922df0687a04b38810c794223e12758eca0"
+        "11.8" "docker.io/library/mariadb:11.8.10@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8")
       "valkey" (dict
         "9.0" "docker.io/valkey/valkey:9.0.5"
         "9.1" "docker.io/valkey/valkey:9.1.1")

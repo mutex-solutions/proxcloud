@@ -446,7 +446,7 @@ func TestSiteZoneInsideALargerDomain(t *testing.T) {
 		t.Errorf("the project changed the site's names:\n%s", got)
 	}
 	// The sweep serves the site too, and a project that ends takes nothing of it along.
-	names.Sweep(ctx)
+	names.Sweep(ctx, dnsnames.InInternet)
 	if err := f.h.TeardownProject(ctx, "pa"); err != nil {
 		t.Fatal(err)
 	}

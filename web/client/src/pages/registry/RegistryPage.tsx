@@ -34,6 +34,18 @@ function Loading({ subject }: { subject: string }) {
 function Usage({ registry }: { registry: Registry }) {
   const { usedBytes, measuredAt } = registry
   const quotaBytes = registry.quotaGiB * 1024 ** 3
+  // The portal has no count: 0 is no figure then, and the API does not say why (docs/api.md names the reasons).
+  if (!measuredAt) {
+    return (
+      <div className="space-y-2">
+        <p>Not measured yet. The quota is {fmtBytes(quotaBytes)}.</p>
+        <p className="text-muted-foreground">
+          The portal has no count of what is stored. The first one comes about ten minutes after the first push: refresh this page
+          then. If there is still none, ask your operator.
+        </p>
+      </div>
+    )
+  }
   const full = usedBytes >= quotaBytes
   const valueText = `${fmtBytes(usedBytes)} used of ${fmtBytes(quotaBytes)}`
   return (
@@ -59,7 +71,7 @@ function Usage({ registry }: { registry: Registry }) {
         {full
           ? "Quota reached: a push is refused until there is space. Delete images; the space of broken uploads comes back by itself within about an hour. The quota does not stop pulls."
           : `${fmtBytes(quotaBytes - usedBytes)} remaining`}
-        {measuredAt ? ` · counted ${timeAgo(measuredAt)}` : ""}
+        {` · counted ${timeAgo(measuredAt)}`}
       </p>
     </div>
   )
@@ -122,7 +134,8 @@ function TagList({ pid, repository, onDelete }: { pid: string; repository: strin
 function deletedToast({ imageDeleted, cleanupPending }: RegistryTagDeleted) {
   if (cleanupPending) {
     toast.warning(imageDeleted ? "Tag and image deleted, one inside it is not yet" : "Tag deleted, its image is not yet", {
-      description: `The registry failed on the way. The portal goes on by itself every few minutes. Until then the image${
+      // Only the job scheduler's jobs try again, and the page cannot tell whether they run.
+      description: `The registry failed on the way. The portal tries again within minutes where your operator runs its scheduled jobs. In any case the registry removes an image without a tag once its push is more than 7 days ago. Until then the image${
         imageDeleted ? " that was inside" : ""} can still be pulled by its digest and takes space.`,
       duration: 30_000,
     })

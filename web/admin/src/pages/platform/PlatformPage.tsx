@@ -378,7 +378,7 @@ function SandboxProviderItem({ id, label, row, installation, canManage }: { id: 
   }
   return (
     <li className="grid grid-cols-1 gap-1" aria-label="Sandbox provider">
-      <Link to={to} className="underline underline-offset-4">{label}</Link>
+      <Link to={to} className="underline underline-offset-4">{row?.name ?? label}</Link>
       {row ? (
         <span>
           <State state={live ? "ok" : "warn"} className="mr-2" />
@@ -422,14 +422,19 @@ function SandboxProviderItem({ id, label, row, installation, canManage }: { id: 
 // One registered provider with what a tenant still cannot use of it. row is the provider as /admin/service lists it;
 // without one (the list is being read, or the row is gone) only the link is shown.
 function ProviderItem({ id, label, kind, row, installation, blocked, canManage }: {
-  id: string; label: string; kind: "kubernetes" | "database"; row?: ProviderRow; installation: Installation; blocked: boolean; canManage: boolean
+  id: string; label: string; kind: "kubernetes" | "database" | "registry"; row?: ProviderRow; installation: Installation; blocked: boolean; canManage: boolean
 }) {
   const to = `/system/cloud-providers/${id}`
   const versions = Object.keys(row?.config?.cluster?.versions ?? {})
-  const applied = installation.status.tenantsAttach
+  const choice = installation.spec.tenants?.attach ?? "none"
+  const { tenantsAttach = "none", registryAttach = "none" } = installation.status
+  const applied = kind === "registry" ? registryAttach : tenantsAttach
+  // The line above the list is about the choice the two others took. The registry has a record of its own, and a run can
+  // end without having applied the choice to it.
+  const missed = kind === "registry" && choice !== registryAttach && choice === tenantsAttach
   return (
     <li className="grid grid-cols-1 gap-1">
-      <Link to={to} className="underline underline-offset-4">{label}</Link>
+      <Link to={to} className="underline underline-offset-4">{row?.name ?? label}</Link>
       {row && kind === "kubernetes" ? (
         versions.length ? <span><State state="ok" className="mr-2" />Offers Kubernetes {versions.join(", ")}.</span> : (
           <>
@@ -439,20 +444,32 @@ function ProviderItem({ id, label, kind, row, installation, blocked, canManage }
         )
       ) : null}
       {row ? (
-        row.config?.attachToNewProjects === false ? (
+        row.status === "DISABLED" ? (
           <span>
             <State state="warn" className="mr-2" />
-            New projects do not get this provider{applied === "all" || applied === "new" ? "" : ", and the install attached it to no project"}.{" "}
+            Disabled: new projects do not get this provider, whatever the settings say, and an apply does not enable it.{" "}
+            <Link to={`${to}?tab=configuration`} className="underline underline-offset-4">Its status is on the Configuration tab</Link>.
+          </span>
+        ) : row.config?.attachToNewProjects === false ? (
+          <span>
+            <State state="warn" className="mr-2" />
+            New projects do not get this provider. A project that has it keeps it.{" "}
             {blocked ? "To change an individual project, " : "Choose who gets it in step 1 below and press “Apply this release”, or "}
             <Link to={to} className="underline underline-offset-4">attach it on the provider's Projects tab</Link>.
           </span>
         ) : (
           <span>
             <State state="ok" className="mr-2" />New projects get this provider.{" "}
-            {applied === "all" ? "The last run that applied the settings also started attaching every project that existed; its progress is on the provider's Projects tab."
-              : "Projects that existed before are attached on its Projects tab."}
+            {applied === "all" ? "“All projects” was applied last. The attach runs, if any were needed, are on the provider's Projects tab."
+              : "A project that was opened before and lacks it is attached on the provider's Projects tab."}
           </span>
         )
+      ) : null}
+      {row && missed ? (
+        <span>
+          <State state="warn" className="mr-2" />
+          “{ATTACH_LABEL[choice].split(":")[0]}” is not applied to this provider yet. The step “{STAGE_TITLE.register}” of the last run says why{blocked ? "" : ", and “Apply this release” tries again"}.
+        </span>
       ) : null}
     </li>
   )
@@ -549,6 +566,7 @@ function Ready({ installation, blocked, live, loading, error, canManage, provide
         <ul aria-label="Providers" className="grid list-disc grid-cols-1 gap-3 pl-5">
           {p?.kubernetes ? <ProviderItem id={p.kubernetes} label={`${installation.name} Kubernetes`} kind="kubernetes" row={providers.find((s) => s.id === p.kubernetes)} installation={installation} blocked={blocked} canManage={canManage} /> : null}
           {p?.database ? <ProviderItem id={p.database} label={`${installation.name} Databases`} kind="database" row={providers.find((s) => s.id === p.database)} installation={installation} blocked={blocked} canManage={canManage} /> : null}
+          {p?.registry ? <ProviderItem id={p.registry} label={`${installation.name} Registry`} kind="registry" row={providers.find((s) => s.id === p.registry)} installation={installation} blocked={blocked} canManage={canManage} /> : null}
           {p?.sandbox && installation.status.sandbox ? <SandboxProviderItem id={p.sandbox} label={`${installation.name} Sandboxes`} row={providers.find((s) => s.id === p.sandbox)} installation={installation} canManage={canManage} /> : null}
           {!p?.kubernetes && !p?.database ? <li>No provider is recorded for this installation.</li> : null}
         </ul>
