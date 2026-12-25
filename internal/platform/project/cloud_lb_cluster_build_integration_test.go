@@ -47,8 +47,10 @@ type lbBuildWire struct {
 	refuse  string // while set, every clone is refused with it
 	booting bool   // while set, a VM that is made has no guest agent yet
 	clones  int
-	lags    bool // while set, the list does not show a VM that was made
-	imageGb int  // the disk of the template
+	lags    bool   // while set, the list does not show a VM that was made
+	late    string // a VM the list still calls stopped, whatever its node says
+	mute    string // a VM whose status its node does not answer
+	imageGb int    // the disk of the template
 	// listsImage: the list states the template's disk too, and not only its config.
 	listsImage bool
 	// cloning, while set, runs as a clone is asked for, before the VM is there.
@@ -144,7 +146,7 @@ func (f *lbBuildWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					break
 				}
 				f.mu.Lock()
-				status := map[bool]string{true: "stopped", false: "running"}[f.guests[id].stopped]
+				status := map[bool]string{true: "stopped", false: "running"}[f.guests[id].stopped || f.late == id]
 				f.mu.Unlock()
 				n, _ := strconv.Atoi(id)
 				rows = append(rows, map[string]any{"id": "qemu/" + id, "type": "qemu", "vmid": n, "node": vm.node, "pool": vm.pool, "name": vm.cfg["name"],
@@ -286,6 +288,8 @@ func (f *lbBuildWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.vm.Lock()
 		}
 		say(upid("qmdestroy"))
+	case rest == "status/current" && f.mute == id:
+		fail("got no worker process")
 	case rest == "firewall/options":
 		say(map[string]any{})
 	case rest == "snapshot" || rest == "firewall/aliases":
@@ -1046,9 +1050,15 @@ func TestLBClusterPairGoesToItsWorkers(t *testing.T) {
 // onInsert makes the database refuse, or delay, the inserts into table that when matches, until the test undoes it.
 func (s *lbBuildSite) onInsert(table, when, do string) (undo func()) {
 	s.t.Helper()
+	return s.onWrite("INSERT", table, when, do)
+}
+
+// onWrite is onInsert for either kind of write, INSERT or UPDATE.
+func (s *lbBuildSite) onWrite(kind, table, when, do string) (undo func()) {
+	s.t.Helper()
 	for _, sql := range []string{
 		`CREATE FUNCTION on_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ` + do + `; RETURN NEW; END $$`,
-		`CREATE TRIGGER on_insert BEFORE INSERT ON "` + table + `" FOR EACH ROW WHEN (` + when + `) EXECUTE FUNCTION on_insert()`,
+		`CREATE TRIGGER on_insert BEFORE ` + kind + ` ON "` + table + `" FOR EACH ROW WHEN (` + when + `) EXECUTE FUNCTION on_insert()`,
 	} {
 		if _, err := s.db.Pool.Exec(context.Background(), sql); err != nil {
 			s.t.Fatal(err)

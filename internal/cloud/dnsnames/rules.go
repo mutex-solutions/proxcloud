@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -74,6 +75,9 @@ type Name struct {
 	TTL     int      `json:"ttl"`
 	Replace []string `json:"replace,omitempty"` // Want.Replace, until it was used or something else stood there
 	Values  []Value  `json:"values,omitempty"`
+	// IDs are the records of the values that the portal wrote, by their text, on a server where each value is a record with an id. The
+	// same text in another record is not the portal's (know).
+	IDs map[string]string `json:"ids,omitempty"`
 	// Writing are values that were sent, or were about to be: a crash or a lost answer leaves them. They count as written until the
 	// customer puts them there himself (disown). For a record with one owner it is the whole set.
 	Writing []string `json:"writing,omitempty"`
@@ -184,6 +188,75 @@ func (n *Name) confirm(have []string) {
 	if len(open) < len(n.Writing) {
 		n.Values, n.Writing = written, open
 	}
+}
+
+// know brings rows up to date with what stands in a zone: what was sent without an answer, and which records the portal made. A value that
+// stands there in another record than the portal's was taken out and put there again by somebody, and is his from now on. changed are
+// the rows of which IDs changed: they have to be stored before the row goes that knows the record too.
+func know(rows []*Name, live []powerdns.RRSet) (changed []*Name) {
+	before := make([]map[string]string, len(rows))
+	for i, n := range rows {
+		before[i] = n.IDs
+		have, _, set := n.in(live)
+		n.confirm(have)
+		n.learn(set)
+	}
+	for at, n := range rows {
+		have, _, set := n.in(live)
+		// Of a merged SPF line the text may change by hand, and the portal's terms in it stay the portal's; not those of a new line.
+		if len(n.IDs) > 0 && len(have) > 0 && !slices.ContainsFunc(set.Records, func(r powerdns.Record) bool { return slices.Contains(n.ids(), r.ID) }) {
+			n.Added = nil
+		}
+		for i, v := range n.Values {
+			there := idsOf(set, v.Text)
+			if v.Found || len(there) == 0 || slices.Contains(there, n.IDs[v.Text]) {
+				continue
+			}
+			// Written again by the portal for another owner of the value?
+			if j := slices.IndexFunc(there, func(id string) bool {
+				return slices.ContainsFunc(rows, func(o *Name) bool { return o.IDs[v.Text] == id })
+			}); j >= 0 {
+				n.IDs[v.Text] = there[j]
+				continue
+			}
+			n.Values = slices.Clone(n.Values)
+			n.Values[i].Found = true
+			delete(n.IDs, v.Text)
+		}
+		if !maps.Equal(n.IDs, before[at]) {
+			changed = append(changed, n)
+		}
+	}
+	return changed
+}
+
+// learn notes the records of values of which none is known yet, and forgets those of values that are not the portal's.
+func (n *Name) learn(set powerdns.RRSet) {
+	ids := map[string]string{}
+	for _, v := range n.Values {
+		if v.Found {
+			continue
+		}
+		if id := n.IDs[v.Text]; id != "" {
+			ids[v.Text] = id
+		} else if there := idsOf(set, v.Text); len(there) > 0 {
+			ids[v.Text] = there[0]
+		}
+	}
+	n.IDs = ids
+}
+
+func (n *Name) ids() []string { return slices.Collect(maps.Values(n.IDs)) }
+
+// idsOf are the ids of the records that hold a value: none on a server without ids, more than one when it is spelled in two ways.
+func idsOf(set powerdns.RRSet, text string) []string {
+	var out []string
+	for _, r := range set.Records {
+		if r.ID != "" && !r.Disabled && powerdns.Canonical(set.Type, r.Content) == text {
+			out = append(out, r.ID)
+		}
+	}
+	return out
 }
 
 // disown gives up what the row claims of a set that the customer changes himself: a value that does not stand there now is his when he
@@ -390,13 +463,13 @@ func judge(zone string, live []powerdns.RRSet, n *Name, rows []*Name) verdict {
 	case n.Kind == spf:
 		return judgeSPF(n, have, way, set.TTL)
 	case n.single():
-		return judgeOne(n, have, way, agree, set.TTL, len(have) == len(set.Records))
+		return judgeOne(n, have, way, agree, set)
 	}
 	if len(way) > 0 {
 		return inTheWay(way, false)
 	}
 	v := verdict{state: Ready, replaced: n.Replaced}
-	c := powerdns.Change{Name: name, Type: n.Type, TTL: n.TTL, Remove: dropped(n, have, others)}
+	c := powerdns.Change{Name: name, Type: n.Type, TTL: n.TTL, Remove: dropped(n, have, others), Only: n.ids()}
 	for _, w := range n.Want {
 		if !slices.Contains(have, w) {
 			c.Add = append(c.Add, w)
@@ -412,8 +485,8 @@ func judge(zone string, live []powerdns.RRSet, n *Name, rows []*Name) verdict {
 	return v
 }
 
-// judgeOne: a record with one owner. ttl is that of the set; alone says that nothing else is in it.
-func judgeOne(n *Name, have []string, way []powerdns.RRSet, agree bool, ttl int, alone bool) verdict {
+// judgeOne: a record with one owner. set is what stands at its name and type.
+func judgeOne(n *Name, have []string, way []powerdns.RRSet, agree bool, set powerdns.RRSet) verdict {
 	c := powerdns.Change{Name: n.FQDN + ".", Type: n.Type, TTL: n.TTL, Remove: have, Add: n.Want}
 	ours := n.stands(have)
 	v := verdict{state: Ready, replaced: n.Replaced}
@@ -426,13 +499,17 @@ func judgeOne(n *Name, have []string, way []powerdns.RRSet, agree bool, ttl int,
 			for i := range v.values {
 				v.values[i].Found = true
 			}
-		} else if alone && ttl != n.TTL {
+		} else if len(have) == len(set.Records) && set.TTL != n.TTL { // nothing else is in it
 			v.changes = []powerdns.Change{c}
 		}
 		return v
 	}
 	if len(have) > 0 && !ours {
-		way = append(way, powerdns.RRSet{Name: c.Name, Type: n.Type, TTL: ttl, Records: contents(n.Type, have)})
+		was := powerdns.RRSet{Name: c.Name, Type: n.Type, TTL: set.TTL, Records: contents(n.Type, have)}
+		for i := range was.Records {
+			was.Records[i].Proxied = proxied(set)
+		}
+		way = append(way, was)
 	}
 	if len(way) > 0 {
 		if !agree || !agreed(way, n.Replace) {
@@ -511,7 +588,7 @@ func judgeSPF(n *Name, have []string, way []powerdns.RRSet, ttl int) verdict {
 
 // release takes out what the portal put there for n, and only that. What was changed since stays.
 func release(n *Name, have []string, others []*Name, ttl int) verdict {
-	c := powerdns.Change{Name: n.FQDN + ".", Type: n.Type, TTL: ttl}
+	c := powerdns.Change{Name: n.FQDN + ".", Type: n.Type, TTL: ttl, Only: n.ids()}
 	switch {
 	case n.Kind == spf && len(n.Added) > 0:
 		for _, line := range have {
@@ -568,6 +645,11 @@ func values(s powerdns.RRSet) []string {
 		out[i] = powerdns.Canonical(s.Type, r.Content)
 	}
 	return out
+}
+
+// proxied: Cloudflare takes all addresses of a name for proxied when one of them is.
+func proxied(s powerdns.RRSet) bool {
+	return slices.ContainsFunc(s.Records, func(r powerdns.Record) bool { return r.Proxied })
 }
 
 func contents(typ string, values []string) []powerdns.Record {

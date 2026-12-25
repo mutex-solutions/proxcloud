@@ -1,0 +1,508 @@
+Finish the deletion of a machine whose VM is gone and whose VM ID went to a VM outside its pool (ProxCloud patch on v0.9.2,
+not from upstream; applied after delete-identity and clone-retry).
+
+The token of a customer's cluster has rights on its project's pool only. When a machine's VM was destroyed by somebody else than
+Cluster API and Proxmox gave the ID to a VM outside that pool, the ID is taken and the VM may not be read (403). The delete ended
+with that error for ever: the Machine stayed, its MachineSet made no new one, and the deletion of the cluster waited for it.
+
+Now a refused read (403) is followed by a look at the machine's own pool, with the same token: spec.pool, which the clone was made
+with. The pool answers and does not list the ID: the machine's VM is not there any more, the finalizer goes and the VM that has
+the ID is not touched. In every other case the error of the read stays, and the log says why: the machine has no pool, the pool
+cannot be read, the ID is listed, how the clone ended is not known, or the answer is no proof. It is none when it is about another
+pool, has no member list, or has a guest whose id and number do not agree or are missing.
+
+Why the list decides (PVE/API2/Pool.pm of pve-manager 8.1 to 9.3, PVE/API2/Qemu.pm, PVE/AccessControl.pm):
+- It is not filtered by the rights on the VMs. A token that lost only the right to read VMs gets a list with the ID in it, and
+  the error stays. The list needs Pool.Audit on the pool; before pve-manager 9.2.23 Proxmox gave the same whole list without it.
+- A clone joins the pool as its last step, before its task ends, so the machine's own VM looks like another one until then. The
+  delete waits for a clone that runs (clone-retry). A machine with a provider ID is past that: it got the ID from a look at its
+  VM after the clone. So is one whose clone failed. When the clone worked and no look at its VM is on record, because the machine
+  was deleted first, the pool is asked a minute after the delete found the clone ended: the nodes of a Proxmox cluster show a
+  write one after the other. An annotation keeps that time.
+- A destroy that runs takes the VM out of the pool when its disks are freed, and removes the config after that. In between
+  the machine's VM counts as gone, a moment early.
+- A migration does not change the pool. A move to another pool is one write of one file.
+- Two reads: when the ID changes hands between the refused read and the list, a VM that is in the pool by then is listed. The error
+  stays, and the next look can read that VM and compares its UUID.
+- Nested pools: the list has the VMs of this pool alone, but rights on a pool reach the pools inside it, so a VM there is
+  read and compared. Proxmox cannot rename a pool: the old one is removed, which is an error (403 or "does not exist") and
+  not a VM that is gone.
+- The platform's own machines: their token has rights on other pools, and what it can read is compared by UUID as before. For a VM
+  that it cannot read, the same look at the machine's pool decides.
+
+A VM that somebody took out of the pool by hand: only when the token cannot read it any more, and the pool does not list it, is it
+left alone, running if it ran, and its machine finished. A VM is the project's by its pool, servers are listed and billed by it.
+The machine's address is free for the next machine then. While the token can still read it, in a pool inside the machine's or
+with a token that has rights on several pools, nothing changes: its UUID is the machine's, and the delete destroys it.
+
+Not covered: a machine without a provider ID whose clone task is not known or cannot be read: the error stays. Somebody who has
+looked in Proxmox whose VM has the ID can end it with the annotation of an accepted destroy (delete-identity). And a clone that
+failed at its very last step can leave a VM without disks and without a pool. It stays in Proxmox.
+
+diff --git a/internal/service/vmservice/clone_retry_test.go b/internal/service/vmservice/clone_retry_test.go
+index 36b9923..aaea862 100644
+--- a/internal/service/vmservice/clone_retry_test.go
++++ b/internal/service/vmservice/clone_retry_test.go
+@@ -21,6 +21,7 @@ import (
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"net/http"
+ 	"testing"
+ 	"time"
+ 
+@@ -60,15 +61,17 @@ type cloneSite struct {
+ 	exits   []string // how the clones end, "" is a success; a clone after the last entry succeeds
+ 	clones  int
+ 	configs int
++	asked   int // how often the pool was read
+ 	vms     map[int64]*lutherproxmox.VirtualMachine
+ 	tasks   map[string]*lutherproxmox.Task
++	outside map[int64]bool // the VMs outside the machine's pool, which the token may not read
+ 	deleted []int64
+ 	lose    map[string]bool // the writes that fail now
+ }
+ 
+ func newCloneSite(t *testing.T, exits ...string) *cloneSite {
+ 	base, pve, store := setupReconcilerTest(t)
+-	s := &cloneSite{t: t, base: base, store: store, exits: exits, vms: map[int64]*lutherproxmox.VirtualMachine{}, tasks: map[string]*lutherproxmox.Task{}, lose: map[string]bool{}}
++	s := &cloneSite{t: t, base: base, store: store, exits: exits, vms: map[int64]*lutherproxmox.VirtualMachine{}, tasks: map[string]*lutherproxmox.Task{}, lose: map[string]bool{}, outside: map[int64]bool{}}
+ 	s.update(func(m *infrav1.ProxmoxMachine) { m.Spec.Description = new("test vm") })
+ 
+ 	pve.EXPECT().CloneVM(mock.Anything, 123, mock.Anything).RunAndReturn(func(_ context.Context, _ int, req proxmox.VMCloneRequest) (proxmox.VMCloneResponse, error) {
+@@ -95,8 +98,15 @@ func newCloneSite(t *testing.T, exits ...string) *cloneSite {
+ 		if s.vms[id] == nil {
+ 			return nil, errors.New("does not exist")
+ 		}
++		if s.outside[id] {
++			return nil, &lutherproxmox.APIError{StatusCode: http.StatusForbidden}
++		}
+ 		return s.vms[id], nil
+ 	}).Maybe()
++	pve.EXPECT().PoolHasVM(mock.Anything, "pc-demo", mock.Anything).RunAndReturn(func(_ context.Context, _ string, id int64) (bool, error) {
++		s.asked++
++		return s.vms[id] != nil && !s.outside[id], nil
++	}).Maybe()
+ 	pve.EXPECT().FindVMResource(mock.Anything, mock.Anything).Return(nil, errors.New("unable to find VM")).Maybe()
+ 	pve.EXPECT().CheckID(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, id int64) (bool, error) { return s.vms[id] == nil, nil }).Maybe()
+ 	pve.EXPECT().HasActiveTask(mock.Anything, mock.Anything).Return(false, nil).Maybe()
+diff --git a/internal/service/vmservice/delete.go b/internal/service/vmservice/delete.go
+index 77d5e4a..ee9f630 100644
+--- a/internal/service/vmservice/delete.go
++++ b/internal/service/vmservice/delete.go
+@@ -18,12 +18,13 @@ package vmservice
+ 
+ import (
+ 	"context"
+-	"net/http"
+ 	"strings"
++	"time"
+ 
+ 	"github.com/luthermonson/go-proxmox"
+ 	"github.com/pkg/errors"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/utils/ptr"
+ 	"sigs.k8s.io/cluster-api/util"
+ 	"sigs.k8s.io/cluster-api/util/conditions"
+ 	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+@@ -41,6 +42,12 @@ const (
+ 
+ 	// deleteAcceptedAnnotation is set once Proxmox has accepted the destroy of this machine's own VM.
+ 	deleteAcceptedAnnotation = "vm.capmox.cluster.x-k8s.io/delete-accepted"
++
++	// cloneEndSeenAnnotation is when a delete first found the machine's clone ended and could not read its VM.
++	cloneEndSeenAnnotation = "vm.capmox.cluster.x-k8s.io/clone-end-seen"
++
++	// cloneSettleTime is how long every node of the Proxmox cluster has to show what a clone wrote last.
++	cloneSettleTime = time.Minute
+ )
+ 
+ // DeleteVM implements the logic of destroying a VM.
+@@ -109,12 +116,15 @@ func vmIsGone(ctx context.Context, machineScope *scope.MachineScope, node string
+ 
+ 	vm, err := machineScope.InfraCluster.ProxmoxClient.GetVM(ctx, node, vmID)
+ 	if err != nil {
+-		// This VM was readable when its destroy was accepted: what has the ID now is a VM outside the token's pool.
+-		apiErr := new(proxmox.APIError)
+-		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden &&
+-			machineScope.ProxmoxMachine.Annotations[deleteAcceptedAnnotation] == "true" {
+-			machineScope.Info("vm id was taken by a vm this token cannot read, the machine's own vm is gone", "vmID", vmID)
+-			return true, false, nil
++		if proxmox.IsForbidden(err) {
++			// This VM was readable when its destroy was accepted: what has the ID now is a VM outside the token's pool.
++			if machineScope.ProxmoxMachine.Annotations[deleteAcceptedAnnotation] == "true" {
++				machineScope.Info("vm id was taken by a vm this token cannot read, the machine's own vm is gone", "vmID", vmID)
++				return true, false, nil
++			}
++			if gone, busy = outsidePool(ctx, machineScope, task, vmID); gone || busy {
++				return gone, busy, nil
++			}
+ 		}
+ 		return false, false, err // "does not exist" counts as gone in DeleteVM
+ 	}
+@@ -131,6 +141,53 @@ func vmIsGone(ctx context.Context, machineScope *scope.MachineScope, node string
+ 	return false, busy, err
+ }
+ 
++// outsidePool reports whether the machine's VM is gone, when the token may not read the VM that has its ID: the machine's own
++// pool answers and does not list the ID. The machine's VM is a member of that pool from the end of its clone on, so what has
++// the ID is another VM, or one that somebody took out of the pool. Neither is touched. Whatever leaves this open is not
++// gone, and the log says what it was.
++//
++// busy: the clone has worked, and no look at its VM is on record. Proxmox writes the pool before the clone's task ends, but
++// its nodes show a write one after the other: the pool is asked once cloneSettleTime has passed.
++func outsidePool(ctx context.Context, machineScope *scope.MachineScope, task *proxmox.Task, vmID int64) (gone, busy bool) {
++	poolID := ptr.Deref(machineScope.ProxmoxMachine.Spec.Pool, "")
++	unseen := machineScope.GetProviderID() == "" // set by the first look at the VM after its clone
++	switch {
++	case poolID == "":
++		machineScope.Info("the vm cannot be read, and the machine names no pool to ask", "vmID", vmID)
++		return false, false
++	case unseen && task == nil:
++		machineScope.Info("the vm cannot be read, and how its clone ended is not known", "vmID", vmID)
++		return false, false
++	case unseen && task.IsSuccessful && !cloneSettled(machineScope):
++		machineScope.Info("the vm cannot be read, its pool is asked a minute after the end of its clone", "vmID", vmID, "pool", poolID)
++		return false, true
++	}
++
++	// The caller returns the error of the read of the VM, not this one: "pool does not exist" would count as gone in DeleteVM.
++	listed, err := machineScope.InfraCluster.ProxmoxClient.PoolHasVM(ctx, poolID, vmID)
++	switch {
++	case err != nil:
++		machineScope.Info("the vm cannot be read, and its pool does not say whether it is a member", "vmID", vmID, "pool", poolID, "reason", err.Error())
++		return false, false
++	case listed:
++		machineScope.Info("the vm cannot be read, but it is in the machine's pool: the token lacks rights on it", "vmID", vmID, "pool", poolID)
++		return false, false
++	}
++	machineScope.Info("vm id belongs to a vm outside the machine's pool, the machine's own vm is gone", "vmID", vmID, "pool", poolID)
++	return true, false
++}
++
++// cloneSettled reports whether cloneSettleTime has passed since a delete first found the machine's clone ended. Proxmox does
++// not say when a task ended, so the machine keeps the time of that look.
++func cloneSettled(machineScope *scope.MachineScope) bool {
++	seen, err := time.Parse(time.RFC3339, machineScope.ProxmoxMachine.Annotations[cloneEndSeenAnnotation])
++	if err != nil {
++		machineScope.SetAnnotation(cloneEndSeenAnnotation, time.Now().Format(time.RFC3339))
++		return false
++	}
++	return time.Since(seen) >= cloneSettleTime
++}
++
+ // unnamed reports whether vm has no name of its own. The VM of a clone is so until Proxmox writes its config, and holds the
+ // clone's lock then.
+ func unnamed(vm *proxmox.VirtualMachine) bool {
+diff --git a/internal/service/vmservice/delete_test.go b/internal/service/vmservice/delete_test.go
+index 4fb7ccb..ebe2395 100644
+--- a/internal/service/vmservice/delete_test.go
++++ b/internal/service/vmservice/delete_test.go
+@@ -23,6 +23,7 @@ import (
+ 	"fmt"
+ 	"net/http"
+ 	"testing"
++	"time"
+ 
+ 	"github.com/luthermonson/go-proxmox"
+ 	"github.com/stretchr/testify/mock"
+@@ -39,14 +40,19 @@ const testBiosUUID = "5a1c7c2e-0b52-4d3f-9d1b-2f6c1d1e7a10"
+ func TestDeleteVM(t *testing.T) {
+ 	const otherUUID = "0e8f5d44-7a4e-4b8e-8f0f-3a3f0c0b9c55"
+ 	storageBusy := &proxmox.Task{Type: "qmclone", IsCompleted: true, IsFailed: true, ExitStatus: "clone failed: cfs-lock 'storage-nas-vms' error: got lock request timeout"}
++	cloned := &proxmox.Task{Type: "qmclone", IsCompleted: true, IsSuccessful: true}
+ 	forbidden := fmt.Errorf("cannot find vm with id 123: %w", &proxmox.APIError{StatusCode: http.StatusForbidden})
+ 	for _, tc := range []struct {
+ 		name        string
+ 		vmID        int64
+ 		providerID  string
+ 		annotations map[string]string
+-		free        bool   // the ID is not taken
+-		readErr     error  // of GetVM
++		free        bool  // the ID is not taken
++		readErr     error // of GetVM
++		inPool      bool  // the machine names a pool
++		asked       bool  // that pool is asked, once
++		listed      bool  // and lists the ID
++		poolErr     error
+ 		vmName      string // the VM that has the ID
+ 		vmUUID      string
+ 		vmLock      string
+@@ -96,6 +102,26 @@ func TestDeleteVM(t *testing.T) {
+ 		{name: "not readable before a delete", vmID: 123, providerID: "proxmox://" + testBiosUUID, readErr: forbidden, err: "403"},
+ 		{name: "not readable after an accepted delete", vmID: 123, providerID: "proxmox://" + testBiosUUID, readErr: forbidden,
+ 			annotations: map[string]string{deleteAcceptedAnnotation: "true"}, gone: true},
++		{name: "not readable, its pool does not list it", vmID: 123, providerID: "proxmox://" + testBiosUUID, readErr: forbidden,
++			inPool: true, asked: true, gone: true},
++		{name: "not readable, its pool lists it", vmID: 123, providerID: "proxmox://" + testBiosUUID, readErr: forbidden,
++			inPool: true, asked: true, listed: true, err: "vm with id 123: not authorized"},
++		{name: "not readable, nor is its pool", vmID: 123, providerID: "proxmox://" + testBiosUUID, readErr: forbidden,
++			inPool: true, asked: true, poolErr: &proxmox.APIError{StatusCode: http.StatusForbidden}, err: "vm with id 123: not authorized"},
++		{name: "not readable, its pool was removed", vmID: 123, providerID: "proxmox://" + testBiosUUID, readErr: forbidden,
++			inPool: true, asked: true, poolErr: errors.New("500 pool 'pc-demo' does not exist"), err: "vm with id 123: not authorized"},
++		{name: "not readable, clone failed, its pool does not list it", vmID: 123, task: storageBusy, readErr: forbidden,
++			inPool: true, asked: true, gone: true},
++		{name: "not readable, clone just ended", vmID: 123, task: cloned, readErr: forbidden, inPool: true, cloning: true},
++		{name: "not readable, clone ended before, its pool does not list it", vmID: 123, task: cloned, readErr: forbidden,
++			annotations: map[string]string{cloneEndSeenAnnotation: time.Now().Add(-cloneSettleTime).Format(time.RFC3339)}, inPool: true, asked: true, gone: true},
++		{name: "not readable, clone ended before, its pool lists it", vmID: 123, task: cloned, readErr: forbidden,
++			annotations: map[string]string{cloneEndSeenAnnotation: time.Now().Add(-cloneSettleTime).Format(time.RFC3339)}, inPool: true, asked: true, listed: true,
++			err: "vm with id 123: not authorized"},
++		{name: "not readable, clone task not readable", vmID: 123, noTask: true, readErr: forbidden, inPool: true, err: "vm with id 123: not authorized"},
++		{name: "not readable, clone not known", vmID: 123, readErr: forbidden, inPool: true, err: "vm with id 123: not authorized"},
++		{name: "token refused", vmID: 123, providerID: "proxmox://" + testBiosUUID, readErr: &proxmox.APIError{StatusCode: http.StatusUnauthorized},
++			inPool: true, err: "401"},
+ 		{name: "token refused after an accepted delete", vmID: 123, readErr: &proxmox.APIError{StatusCode: http.StatusUnauthorized},
+ 			annotations: map[string]string{deleteAcceptedAnnotation: "true"}, err: "401"},
+ 	} {
+@@ -108,6 +134,10 @@ func TestDeleteVM(t *testing.T) {
+ 				Node:    "node1",
+ 			}, false)
+ 
++			if tc.inPool {
++				machine.Spec.Pool = new("pc-demo")
++			}
++
+ 			// The mock fails the test on every call that is not expected here.
+ 			task := cmp.Or(tc.task, tc.cloneTask)
+ 			if tc.cloneTask != nil {
+@@ -131,6 +161,9 @@ func TestDeleteVM(t *testing.T) {
+ 					}
+ 				}
+ 			}
++			if tc.asked {
++				proxmoxClient.EXPECT().PoolHasVM(context.TODO(), "pc-demo", tc.vmID).Return(tc.listed, tc.poolErr).Once()
++			}
+ 			if tc.deleted || tc.lastUUID != "" {
+ 				proxmoxClient.EXPECT().DeleteVM(context.TODO(), "node1", tc.vmID, mock.Anything).RunAndReturn(
+ 					func(_ context.Context, _ string, _ int64, own func(*proxmox.VirtualMachine) bool) (*proxmox.Task, error) {
+@@ -161,3 +194,37 @@ func TestDeleteVM(t *testing.T) {
+ 		})
+ 	}
+ }
++
++// The clone worked, and its VM was destroyed and the ID given to a VM outside the pool before the controller looked at it
++// once. Only the delete runs from then on: it keeps the time of its first look from one to the next, and ends by itself.
++func TestDeleteVM_CloneNeverSeen(t *testing.T) {
++	s := newCloneSite(t)
++	require.NoError(t, s.reconcile())
++	s.update(func(m *infrav1.ProxmoxMachine) { m.Spec.Pool = new("pc-demo") })
++	s.outside[124] = true
++	seenAt := func(ago time.Duration) string {
++		at := time.Now().Add(-ago).Format(time.RFC3339)
++		s.update(func(m *infrav1.ProxmoxMachine) { m.Annotations[cloneEndSeenAnnotation] = at })
++		return at
++	}
++	look := func() string {
++		machineScope := s.load()
++		require.NoError(t, DeleteVM(context.Background(), machineScope))
++		require.NoError(t, machineScope.Close())
++		require.NotEmpty(t, s.machine().Finalizers)
++		return s.machine().Annotations[cloneEndSeenAnnotation]
++	}
++
++	require.NotEmpty(t, look())
++	first := seenAt(cloneSettleTime / 2)
++	for range 3 {
++		require.Equal(t, first, look())
++	}
++	require.Zero(t, s.asked)
++
++	seenAt(cloneSettleTime)
++	s.remove()
++	require.Equal(t, 1, s.asked)
++	require.Empty(t, s.deleted)
++	require.NotNil(t, s.vms[124])
++}
+diff --git a/pkg/proxmox/client.go b/pkg/proxmox/client.go
+index d24a22a..bfc2915 100644
+--- a/pkg/proxmox/client.go
++++ b/pkg/proxmox/client.go
+@@ -42,6 +42,9 @@ type Client interface {
+ 
+ 	HasActiveTask(ctx context.Context, vm *proxmox.VirtualMachine) (bool, error)
+ 
++	// PoolHasVM reports whether the pool lists the VM ID. An answer that does not prove it is an error.
++	PoolHasVM(ctx context.Context, poolID string, vmID int64) (bool, error)
++
+ 	GetReservableMemoryBytes(ctx context.Context, nodeName string, nodeMemoryAdjustment int64) (uint64, error)
+ 
+ 	ResizeDisk(ctx context.Context, vm *proxmox.VirtualMachine, disk, size string) (*proxmox.Task, error)
+diff --git a/pkg/proxmox/goproxmox/api_client.go b/pkg/proxmox/goproxmox/api_client.go
+index c651403..d01c946 100644
+--- a/pkg/proxmox/goproxmox/api_client.go
++++ b/pkg/proxmox/goproxmox/api_client.go
+@@ -23,6 +23,7 @@ import (
+ 	"maps"
+ 	"net/url"
+ 	"slices"
++	"strconv"
+ 	"strings"
+ 
+ 	"github.com/go-logr/logr"
+@@ -301,6 +302,31 @@ func (c *APIClient) HasActiveTask(ctx context.Context, vm *proxmox.VirtualMachin
+ 	return len(tasks) > 0, nil
+ }
+ 
++// PoolHasVM reports whether the pool lists the VM ID. A caller takes "no" for a VM that is gone, so the answer has to be
++// about this pool, with a member list, and each row has to say what it is: the id of a guest is TYPE/VMID, and its VM ID is
++// the same, which the client library reads as 0 when it is missing. A storage or a network has none.
++func (c *APIClient) PoolHasVM(ctx context.Context, poolID string, vmID int64) (bool, error) {
++	pool, err := c.Pool(ctx, poolID)
++	if err != nil {
++		return false, fmt.Errorf("cannot read pool %q: %w", poolID, err)
++	}
++	if pool.PoolID != poolID || pool.Members == nil {
++		return false, fmt.Errorf("asked for pool %q, got pool %q, with a member list: %t", poolID, pool.PoolID, pool.Members != nil)
++	}
++
++	listed := false
++	for _, member := range pool.Members {
++		kind, name, _ := strings.Cut(member.ID, "/")
++		guest := kind == "qemu" || kind == "lxc"
++		if kind != member.Type || name == "" || guest != (member.VMID != 0) || guest && name != strconv.FormatUint(member.VMID, 10) {
++			return false, fmt.Errorf("pool %q has a member that cannot be told: id %q, type %q, vmid %d", poolID, member.ID, member.Type, member.VMID)
++		}
++		listed = listed || member.VMID == uint64(vmID)
++	}
++
++	return listed, nil
++}
++
+ // GetReservableMemoryBytes returns the memory that can be reserved by a new VM, in bytes.
+ func (c *APIClient) GetReservableMemoryBytes(ctx context.Context, nodeName string, nodeMemoryAdjustment int64) (uint64, error) {
+ 	node := c.Client.NodeRef(nodeName)
+diff --git a/pkg/proxmox/goproxmox/api_client_test.go b/pkg/proxmox/goproxmox/api_client_test.go
+index 771800f..df65619 100644
+--- a/pkg/proxmox/goproxmox/api_client_test.go
++++ b/pkg/proxmox/goproxmox/api_client_test.go
+@@ -627,6 +627,60 @@ func TestProxmoxAPIClient_DeleteVM(t *testing.T) {
+ 	}
+ }
+ 
++// The answers are Proxmox's own (PVE/API2/Pool.pm). Only a whole answer about the pool that was asked for says that it does not
++// have the VM.
++func TestProxmoxAPIClient_PoolHasVM(t *testing.T) {
++	const (
++		vm      = `{"id":"qemu/123","vmid":123,"node":"test","type":"qemu","status":"running","name":"w1","uptime":5,"cpu":0.01,"maxcpu":2,"mem":1,"maxmem":2,"template":0}`
++		others  = `{"id":"lxc/102","vmid":102,"node":"test","type":"lxc","status":"unknown"},{"id":"qemu/1230","vmid":1230,"node":"test","type":"qemu","status":"unknown"}`
++		storage = `{"id":"storage/test/nas-vms","storage":"nas-vms","node":"test","type":"storage","plugintype":"nfs","status":"available","shared":1,"content":"images"}`
++		network = `{"id":"network/vnet/zone1/vnet123/123","type":"network","network-type":"vnet","network":"vnet/zone1/vnet123/123","text":"vnet123.123 (zone1)"}`
++	)
++	whole := func(members string) string { return `[{"poolid":"pc-demo/workers","members":[` + members + `]}]` }
++	for _, tc := range []struct {
++		name   string
++		data   string
++		listed bool
++		err    string
++	}{
++		{name: "listed", data: whole(storage + "," + others + "," + vm), listed: true},
++		{name: "not listed", data: whole(others + "," + storage + "," + network)},
++		{name: "empty", data: whole("")},
++		{name: "another pool", data: `[{"poolid":"pc-other","members":[]}]`, err: `got pool "pc-other"`},
++		{name: "a pool without its name", data: `[{"members":[]}]`, err: `got pool ""`},
++		{name: "no member list", data: `[{"poolid":"pc-demo/workers"}]`, err: "with a member list: false"},
++		{name: "a member list of null", data: `[{"poolid":"pc-demo/workers","members":null}]`, err: "with a member list: false"},
++		{name: "a row of a new kind", data: whole(`{"id":"mapping/123","type":"mapping"}`)},
++		{name: "no pool", data: `[]`, err: "pool not found"},
++		{name: "null", data: `null`, err: "pool not found"},
++		{name: "a guest without its vmid", data: whole(`{"id":"qemu/123","node":"test","type":"qemu"}`), err: "cannot be told"},
++		{name: "a guest without its id", data: whole(`{"vmid":124,"node":"test","type":"qemu"}`), err: "cannot be told"},
++		{name: "a guest without its type", data: whole(`{"id":"qemu/124","vmid":124,"node":"test"}`), err: "cannot be told"},
++		{name: "a guest with two numbers", data: whole(`{"id":"qemu/123","vmid":124,"node":"test","type":"qemu"}`), err: "cannot be told"},
++		{name: "a guest that says it is a storage", data: whole(`{"id":"qemu/123","node":"test","type":"storage"}`), err: "cannot be told"},
++		{name: "an empty row", data: whole(vm + ",{}"), err: "cannot be told"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			client := newTestClient(t)
++			httpmock.RegisterResponderWithQuery(http.MethodGet, testBaseURL+"api2/json/pools/", "poolid=pc-demo/workers",
++				httpmock.NewStringResponder(200, `{"data":`+tc.data+`}`))
++
++			listed, err := client.PoolHasVM(context.Background(), "pc-demo/workers", 123)
++			if tc.err != "" {
++				require.ErrorContains(t, err, tc.err)
++			} else {
++				require.NoError(t, err)
++			}
++			require.Equal(t, tc.listed, listed)
++		})
++	}
++
++	client := newTestClient(t)
++	httpmock.RegisterResponder(http.MethodGet, testBaseURL+"api2/json/pools/", httpmock.NewStringResponder(403, `{"data":null}`))
++	_, err := client.PoolHasVM(context.Background(), "pc-demo", 123)
++	require.True(t, proxmox.IsForbidden(err))
++}
++
+ func TestProxmoxAPIClient_GetTask(t *testing.T) {
+ 	// "UPID:$node:$pid:$pstart:$startime:$dtype:$id:$user"
+ 	upid := "UPID:test:000D6BDA:041E0A54:654A5A1D:qmdestroy:101:root@pam:"
+diff --git a/pkg/proxmox/proxmoxtest/mock_client.go b/pkg/proxmox/proxmoxtest/mock_client.go
+index 75488c2..92cacff 100644
+--- a/pkg/proxmox/proxmoxtest/mock_client.go
++++ b/pkg/proxmox/proxmoxtest/mock_client.go
+@@ -689,6 +689,64 @@ func (_c *MockClient_HasActiveTask_Call) RunAndReturn(run func(context.Context,
+ 	return _c
+ }
+ 
++// PoolHasVM provides a mock function with given fields: ctx, poolID, vmID
++func (_m *MockClient) PoolHasVM(ctx context.Context, poolID string, vmID int64) (bool, error) {
++	ret := _m.Called(ctx, poolID, vmID)
++
++	if len(ret) == 0 {
++		panic("no return value specified for PoolHasVM")
++	}
++
++	var r0 bool
++	var r1 error
++	if rf, ok := ret.Get(0).(func(context.Context, string, int64) (bool, error)); ok {
++		return rf(ctx, poolID, vmID)
++	}
++	if rf, ok := ret.Get(0).(func(context.Context, string, int64) bool); ok {
++		r0 = rf(ctx, poolID, vmID)
++	} else {
++		r0 = ret.Get(0).(bool)
++	}
++
++	if rf, ok := ret.Get(1).(func(context.Context, string, int64) error); ok {
++		r1 = rf(ctx, poolID, vmID)
++	} else {
++		r1 = ret.Error(1)
++	}
++
++	return r0, r1
++}
++
++// MockClient_PoolHasVM_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'PoolHasVM'
++type MockClient_PoolHasVM_Call struct {
++	*mock.Call
++}
++
++// PoolHasVM is a helper method to define mock.On call
++//   - ctx context.Context
++//   - poolID string
++//   - vmID int64
++func (_e *MockClient_Expecter) PoolHasVM(ctx interface{}, poolID interface{}, vmID interface{}) *MockClient_PoolHasVM_Call {
++	return &MockClient_PoolHasVM_Call{Call: _e.mock.On("PoolHasVM", ctx, poolID, vmID)}
++}
++
++func (_c *MockClient_PoolHasVM_Call) Run(run func(ctx context.Context, poolID string, vmID int64)) *MockClient_PoolHasVM_Call {
++	_c.Call.Run(func(args mock.Arguments) {
++		run(args[0].(context.Context), args[1].(string), args[2].(int64))
++	})
++	return _c
++}
++
++func (_c *MockClient_PoolHasVM_Call) Return(_a0 bool, _a1 error) *MockClient_PoolHasVM_Call {
++	_c.Call.Return(_a0, _a1)
++	return _c
++}
++
++func (_c *MockClient_PoolHasVM_Call) RunAndReturn(run func(context.Context, string, int64) (bool, error)) *MockClient_PoolHasVM_Call {
++	_c.Call.Return(run)
++	return _c
++}
++
+ // QemuAgentStatus provides a mock function with given fields: ctx, vm
+ func (_m *MockClient) QemuAgentStatus(ctx context.Context, vm *go_proxmox.VirtualMachine) error {
+ 	ret := _m.Called(ctx, vm)

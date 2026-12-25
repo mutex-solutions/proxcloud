@@ -538,6 +538,34 @@ volume is under way, or the project's disks cannot be listed after the delete.
 `?deleteVolumes=true` destroys the data volumes with the server. If a volume
 cannot be kept the server is not deleted.
 
+**A machine of a Kubernetes cluster is not deleted as a server (from v0.18.0).** The workers of a project's clusters are
+servers of the project. Deleting one there would take the node away without the cluster's knowledge, and nothing would
+replace it. The delete answers `409` and changes nothing, and so do the three actions that give the VM another disk,
+`REBUILD`, `ROLLBACK_SNAPSHOT` and `RESTORE_BACKUP`:
+
+```json
+{"errors": {"code": 409, "message": "This server is a machine of Kubernetes cluster prod. On the cluster's page, replace the machine or lower the count of its node group instead. If the group was removed, …",
+  "details": {"reason": "cluster_machine", "clusterId": "6a5f…", "clusterName": "prod"}}}
+```
+
+- `clusterId` is the `id` of the cluster's cloud resource. What to do instead is its action `REPLACE_MACHINE` or
+  `SET_NODE_GROUPS` with a lower count. `machine` is the name of the Cluster API Machine: the server's name, unless the server
+  was renamed (then `kubectl get nodes` or the operator's Machines view has it). A suspended project may do neither: stop the
+  machine, or delete the cluster.
+- A machine of a node group that was removed can be neither: it goes with the next `SET_NODE_GROUPS` or `UPGRADE` of the
+  cluster. If it stays after that, only the operator can remove it
+  ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)).
+- The VM's own tags decide, read from Proxmox at the request and again at each step of the operation. While Proxmox does not
+  answer, or answers without the VM's data, the request is a `502`; a `409` while the server's host does not answer; a `503`
+  while the project's clusters cannot be read. Nothing is deleted then.
+- Proxmox gives the number of a deleted VM to the next one. When that happens while the request waits, it ends with a `409` and
+  the other VM is not touched.
+- A machine whose cluster the project no longer has is deleted like every other server. Deleting the cluster, the project or
+  the organization takes the machines with it, as before.
+- Every other action stays: power, console, resize, rename, making and deleting backups and snapshots.
+- The row of such a server has `server.k8sCluster`, the `externalId` of its cluster (`pc-c-...`), absent on every other server.
+  After an upgrade the next sync writes it. It can name a cluster that is gone.
+
 **Naming a server, with one Proxmox location or several.** Every Proxmox cluster numbers its VMs from 100, so
 one project can have a server 101 in each of its locations. Where a request names a server in `serverId` (a volume
 or image create, `ATTACH`, `DETACH`), send the `id` of its row:
@@ -570,7 +598,42 @@ action `LIST_RECORDS` answers the same below `result`, as the MCP tool does, and
 `404` for a resource that is no DNS zone, `409` when the server does not hold the zone for this project, `502` when it
 does not answer. A project has at most 50 zones: past that `POST /api/v1/project/{id}/dns-ownership` and the create of a
 `DNS_ZONE` answer `409`. A set with values that the portal wrote, or relies on, for something else in the project also has
-`managed`: a list of `{nameId, owner, values}`, where `owner` is for example `app/<id>`.
+`managed`: a list of `{nameId, owner, values}`, where `owner` is for example `app/<id>`, or `another project` without a
+`nameId` for one of another project or of this cloud itself (only in a domain at Cloudflare that several opened). In such a zone a record also has
+`proxied: true` when Cloudflare answers for it with addresses of its own, and a `ttl` of `1` is Cloudflare's *Auto*.
+
+**Connecting a domain at Cloudflare** (from v0.18.0). `POST /api/v1/project/{id}/cloud` with
+`{"type": "DNS_ZONE", "data": {"name": "example.org", "credentialId": "<id>"}}`, where `credentialId` is a
+[DNS token](#dns-tokens-of-a-project) of the project. The domain stays where it is and becomes a zone of the project, with the
+same actions as any other. It goes to the project's provider of the kind `dns-hosted` when the request names no service. It needs
+`project:cloud_resource:api_access`; editing records afterwards needs `manage`, as always.
+
+- The token proves that the domain is yours: a TXT value is written at `_acme-challenge.<domain>` and removed again. There is no
+  ownership challenge. `409` with the reason when the token cannot do that, `400` when `name` is only a part of a domain there,
+  `404` for a token of another project, `502` when Cloudflare does not answer, `409` past 50 zones.
+- `data.zone` has `backend: "cloudflare"`, `zoneId`, `credentialId`, `nameservers` (Cloudflare's for this domain) and `status`:
+  `ACTIVE`, `PENDING` (the domain's name servers are elsewhere, so nobody sees the records yet) or `NO_ACCESS` (the token expired, was
+  withdrawn, or does not see the domain any more). The services sync refreshes it, and so does a new token in the place of the old
+  one. No answer of Cloudflare removes the zone here.
+- The same request with another `credentialId` changes the token of a zone that is connected. A token that a zone is opened with
+  cannot be deleted (`409`).
+- A project has one connection for each domain: `409` when another provider of this kind has it already.
+- Two projects may connect the same domain. A name that one of them holds is a conflict for the other, which is not told whose it is.
+- `DELETE /api/v1/project/{id}/cloud/{resourceId}` **disconnects** the zone and needs `api_access` too. The records the portal wrote
+  for this project are taken out; the domain and all other records stay. It does not need `manage`, and connecting does not either.
+  - `502` while Cloudflare does not answer or gives another error, `503` while the portal cannot read the token, `409` when somebody
+    changed one of the portal's records there while the request ran. The zone stays connected. Records that were taken out before the error are written again within the hour, unless you disconnect again first.
+  - With a token that Cloudflare refuses, or that does not see the domain, the zone goes from the project and the portal's records stay at
+    Cloudflare. The API's log names them.
+  - `404` when the zone was disconnected already, also when the domain was connected again since.
+- `SET_RECORD` and `DELETE_RECORD` are about everything at the name and type but the portal's own values. A value that somebody added at
+  Cloudflare since you read the records, and that is not in your list, is deleted without a message: read them again right before.
+- A change of a record is refused (`409`) when somebody changed that name at Cloudflare while the request ran. Nothing was written: try
+  again.
+- With the service `dns` switched off for the region no domain can be connected (`404`). Those that are connected keep working and can be
+  disconnected.
+- Names at the site's own zone (`config.siteZone`, [below](cloud-integration.md#domains-at-cloudflare)) are refused (`409`), and so is
+  an NS record above it.
 
 **Changing a record of a DNS zone.** The actions `SET_RECORD` and `DELETE_RECORD` replace or delete what the caller has at one
 name and type. From v0.18.0 they keep what the portal wrote there, and what it found there and relies on:
@@ -785,7 +848,7 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   - The chain and the key are stored as one blob encrypted with the portal's encryption key (AES-256-GCM, bound to
     the project and the certificate id). `POST` answers `503` on a portal whose encryption key is missing or
     shorter than 32 characters, and nothing is stored. A project's certificates are deleted with the project.
-- **DNS tokens** of a project: a token with which the portal may write records of a domain at Cloudflare.
+- <a id="dns-tokens-of-a-project"></a>**DNS tokens** of a project: a token with which the portal may write records of a domain at Cloudflare.
   Reading needs `project:cloud_resource:read`. Storing, changing, checking and deleting one needs
   `project:cloud_resource:api_access`, not `manage`: the project then acts with somebody's credential at another
   company. **No route returns the token.**
@@ -793,7 +856,7 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     Today `cloudflare` alone.
   - `GET /api/v1/project/{id}/dns-credentials`: a list of `id`, `name`, `provider`, `createdAt`, `checkedAt`, `problem`
     (why Cloudflare refused the token at the last check), `pending` and `leftover` (below) and `zones`: every domain the token
-    **sees**, with `name`, `zoneId`, `active` (Cloudflare serves the domain) and `editable` with `checkedAt`: a record
+    **sees**, with `name`, `zoneId`, `nameServers`, `active` (Cloudflare serves the domain) and `editable` with `checkedAt`: a record
     was **written there and removed again** with this token. Seeing a domain proves no right to change it.
   - `POST .../dns-credentials` with `name` (lowercase letters, digits, dashes, at most 32), `provider` and `token`. The
     token is checked at Cloudflare before it is stored. `400` when Cloudflare refuses it or it sees no domain, and for a
@@ -808,7 +871,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     was written and is not removed yet (then it is in `pending`, and an outage leaves `editable` as it was). `409` while
     another check or change of the same token runs. `502` when Cloudflare does not answer; when that was the write itself,
     the message says that it is not known whether the value was written, and it is in `pending`.
-  - `DELETE .../dns-credentials/{credId}` tries to remove what is pending and answers as `leftover` what may be left.
+  - `DELETE .../dns-credentials/{credId}` answers `409` while a connected zone is opened with the token (for the site: while a
+    provider's `siteZone` is). Otherwise it tries to remove what is pending and answers as `leftover` what may be left.
   - `pending` names test records (`name`, `value`) the portal wrote, or may have written, and still tries to remove: a
     [maintenance job](jobs-scheduling.md#maintenance-jobs) does so every minute. A write whose answer was lost is looked
     for during five minutes. After five refusals, for example of a withdrawn token, the record moves to `leftover`. Such a
@@ -1237,9 +1301,9 @@ which `DELETE` takes, never the token). `sub` is the member who made it. `expire
 It needs a `name` of 1 to 100 characters, refuses a key it does not know and an `expiresAt` that is over (`400`), a
 suspended project, one that is being deleted and a registry the operator disabled (`409`), and a project without a
 container registry (`404`). `GET` lists the same fields without `token`, and `lastUsedAt`; it works without a registry
-too, and leaves out the logins of the platform's own builds. `DELETE` of an unknown id is a `404`. **No release can
-build the registry yet**: until a provider of the kind `registry` exists and the project is attached to it, no token can
-be made and the token service refuses every login.
+too, and leaves out the logins of the platform's own builds. `DELETE` of an unknown id is a `404`. Until the
+operator has switched the registry on ([managed-services.md](managed-services.md#container-registry)) and the project is attached
+to its provider, no token can be made and the token service refuses every login.
 
 Use in cluster: `POST /api/v1/project/{id}/registry/cluster-access` `{clusterId, namespace}`, with
 `project:cloud_resource:manage`, gives one namespace of the project's Kubernetes cluster a pull login. `clusterId` is the `id`
@@ -1490,6 +1554,8 @@ From v0.17.0 some actions of a managed database answer `409` and change nothing
 | `RESIZE_STORAGE` (v0.18.0) | the disk of a postgresql or ferretdb database is full, and its volumes cannot grow (the storage class, or the location's access rules), cannot all be read, or are at the size asked for already |
 | `RESIZE_STORAGE` (v0.18.0) | a mysql database on a database chart older than 0.6.4, whose volumes would not grow ([managed-dbaas.md](managed-dbaas.md#a-larger-disk-for-mysql)) |
 | `RESIZE_STORAGE`, `SCALE_REPLICAS`, `SET_BACKUP` that turns backups on (v0.18.0) | a new version, chart or system image of a postgresql or ferretdb database with several instances is not applied yet (`errors.details.reason` = `version_waits`) |
+| `RESET_PASSWORD`, `RESET_USER_PASSWORD` (v0.18.0) | an instance of a MariaDB database is not ready, another request is resetting the same password, or the location's access rules do not let the portal check a new password yet |
+| `GET_CONNECTION_INFO` (v0.18.0) | a reset of the password of a MariaDB database is not over, so it is not known which one works. Ask again in a few minutes |
 | `REBUILD_INSTANCE` (v0.18.0) | the instance is the primary, is not there, or nothing says that it cannot follow; the primary changes or is not ready; the location's access rules do not allow it yet |
 
 From v0.18.0 `{"action": "UPDATE_SYSTEM_IMAGE"}` moves a PostgreSQL database made on Debian 11 to the image on Debian 13, same
@@ -1516,6 +1582,13 @@ with `closed: true` takes no new empty database (`400`), and `retiredVersions` l
 and an existing one is still backed up and restored on. The entry of `mariadb` has `backupDataGiB` where the location has a backup
 store: about how much data one database can have for its backups to work
 ([managed-dbaas.md](managed-dbaas.md#provider-registration)).
+
+From v0.18.0 `RESET_PASSWORD` and `RESET_USER_PASSWORD` of a MariaDB database answer only when the server takes the new
+password. That is after some seconds as a rule; the portal waits for it up to 35 seconds and answers within 55, whatever happens.
+`503` hands out no password, and its message says which of three it is: nothing was changed; the old password is back, was checked and works; or
+the old one is being put back and could not be checked yet. After the last one the server may refuse the old password for as long as
+the database operator is away or an instance is not ready: try it, and reset again if it is refused
+([managed-dbaas.md](managed-dbaas.md#a-new-password-of-a-mariadb-database)).
 
 From v0.18.0 `{"action": "REBUILD_INSTANCE", "data": {"instance": "pc-d-1a2b3c4d-1"}}` deletes one instance of a
 postgresql or ferretdb database that cannot follow its primary, with its volume, and the operator makes a new one from the
@@ -1579,7 +1652,8 @@ controller enable and the CSI gateway switch answer
 It ends when Kamaji has gone through the other control plane's new settings and reports it `Ready`, or after 15 minutes. A change
 that keeps the cluster's chart waits for nobody, nor does the clean-up after a CSI gateway switch. The operator's bump of all
 clusters (`POST /api/v1/admin/service/{id}/k8s-clusters/bump-chart`) answers `{"chartVersion", "bumped", "waiting", "errors"}`: `waiting` counts
-the clusters whose turn has not come. Send it again, every 15 seconds for example, until it is 0. Send the version with it,
+the clusters whose turn has not come. Send it again, every 15 seconds for example, until it is 0. `errors` has a text for each cluster that was not moved. A cluster with one
+API server that could not be moved to such a chart holds back those with several: they are in `errors` too, and nothing was changed on them. Send the version with it,
 `{"chartVersion": "0.3.2"}`: when the provider's is another one by then the answer is a `409` and no cluster is moved. Without a
 body it moves them to whatever the provider pins at that moment
 ([managed-k8s.md](managed-k8s.md#cpu-of-a-hosted-control-plane)).
@@ -1733,10 +1807,12 @@ its node group and `confirm` is not true; `409` when it is already being removed
 worker of this cluster; `502` when the service account may not delete Machines, with what to apply
 (`deploy/mgmt-cluster/rbac.yaml`, or platform chart 0.1.3). A tenant has the same as the
 cluster action `REPLACE_MACHINE` with `{"machine": "<name>", "confirm": false}` on
-`POST /api/v1/project/{pid}/cloud/{id}/action`, with the same answers (`{"result": "REPLACING"}`; the `502` there says to contact the operator); the machine's
-name is the name of its server in the project, and `node_groups[].progress.machineNames` has the names of the
-machines that need attention. [managed-k8s.md](managed-k8s.md#a-worker-that-does-not-join) has the
-limits.
+`POST /api/v1/project/{pid}/cloud/{id}/action`, with the same answers (`{"result": "REPLACING"}`; the `502` there says to contact the operator). The
+machine's name is the name of its Cluster API Machine. Its server is made with the same name, so it is normally the
+server's name in the project. `RENAME` changes the server's only, and the new name then answers `404`: the Kubernetes
+node keeps the machine's name (`kubectl get nodes`), `node_groups[].progress.machineNames` has the names of the
+machines that need attention, and the operator's Machines view has them all.
+[managed-k8s.md](managed-k8s.md#a-worker-that-does-not-join) has the limits.
 
 Uploading a catalog on an air-gapped site: `POST /api/v1/admin/template-updates/catalog/upload`
 (`admin:service:manage`, audited `template_catalog.uploaded` with the actor and the before/after marks)
@@ -1841,13 +1917,20 @@ the merged configuration when the request includes `config.region` or `config.re
 older provider still works. To resolve the ambiguity, set `config.region` or reduce `config.regions` to one entry.
 Until then, changing `config.services` can change the effective region. The first region by name with the sync
 service enabled wins: `compute` for Proxmox, `kubernetes` for Kamaji, `database` for managed databases,
-`object-store` for Ceph S3 and RustFS, `shares` for TrueNAS and `dns` for PowerDNS. Sandbox accepts any enabled
+`object-store` for Ceph S3 and RustFS, `shares` for TrueNAS and `dns` for PowerDNS and `dns-hosted`. Sandbox accepts any enabled
 service. If none qualifies, the provider uses the first region by name.
 
 **A PowerDNS provider** is tested with `POST /api/v1/admin/service/{id}/test-dns` (`admin:service:manage`, from v0.18.0), with
 its stored key. It changes nothing and is not in the audit log. The answer is `version` and `checks`, a list of `id`,
 `status` (`ok`, `warn`, `fail`) and `message` ([the rows](cloud-integration.md#powerdns-zones)). `400` with the reason when
 the API does not answer, refuses the key or has no server of that id, and for a provider of another kind.
+
+**A `dns-hosted` provider** (from v0.18.0) lets the projects it is attached to connect domains at Cloudflare. `config.siteZone` and
+`config.credentialId` are optional and go together: the ending of the site's own names and a DNS token of the site. A save that sets
+or changes them asks Cloudflare, with a test record at that name, and answers `400` with the reason when the token may not write there,
+`404` or `409` when the token was deleted or changed during the save. It waits for the DNS changes that run at that moment;
+`config.siteDomain` (`{zoneId, name}`) then says which domain holds it and is not taken from a request. `config.provider` cannot
+change from or to this kind.
 
 **A Proxmox provider** has one region, set once, and is compared with the other Proxmox providers at a save
 ([the rules](cloud-integration.md#several-proxmox-clusters)). `POST /api/v1/admin/service` and
@@ -2182,7 +2265,7 @@ are several, `errors.details.problems`.
   ([managed-services.md](managed-services.md#database-engines-beyond-postgresql)).
 - `spec.registry {enabled, host, address, sizeGiB, defaultQuotaGiB, portalURL, portalCA, tls {mode, acmeEmail}}` asks for the
   platform's container registry ([managed-services.md](managed-services.md#container-registry)). It is `400
-  invalid_installation` while the installed release's BOM has no registry, which is every release so far. `tls.mode` is
+  invalid_installation` while the installed release's BOM has no registry: every release before 0.18.0. `tls.mode` is
   `acme-dns-cloudflare` (also when absent) or `upload`; an empty `portalURL` is filled in with `PROXCLOUD_SELF_API_BASE_URL`.
   A PUT of an installed platform without the block keeps the stored one. `status.registry {host, address, sizeGiB, storage,
   diskMBps, diskIOPS, tlsMode, defaultQuotaGiB, portalURL, portalCA, applied, sandboxes}` is what a run built or began to
@@ -2470,7 +2553,8 @@ are several, `errors.details.problems`.
   (`installed`, `target`, `newer`, `changes`, `blocking`, `upgrade`). `upgrade.effects` holds
   `{service, interrupts, what}` for each service customers use: `what` is what they notice of the upgrade, `interrupts`
   says to tell them first. It is absent when the upgrade replaces machines: the rows `roll/...` say it then. With the row `announcers` in
-  `upgrade.changes` it has a line for the addresses of clusters and databases. While the row `kamaji-cpu` of the Check warns of busy machines, the line
+  `upgrade.changes` it has a line for the addresses of clusters and databases. When new clusters start to request CPU it has the line
+  `Kubernetes clusters, afterwards`, which asks the operator for a bump of all clusters ([managed-k8s.md](managed-k8s.md#cpu-of-a-hosted-control-plane)). While the row `kamaji-cpu` of the Check warns of busy machines, the line
   `Kubernetes clusters` of an upgrade that restarts something on the platform cluster says so, with `interrupts` true; that blocks nothing. `target` is
   the BOM an apply without `targetBom` runs with: this release's for a new
   installation (`changes` then lists every component), the installed one for an
@@ -2489,9 +2573,10 @@ are several, `errors.details.problems`.
   image, sandbox DNS or nodes of a node group without an apply that has done it. `changes`, or `upgrade.changes`
   when only the upgrade does it, holds `{cluster: "pc-platform", name: "etcd.members", from: "1", to: "3", class: "chart",
   stage: "workload-platform", impact, blocking}` while the run would give the tenants' etcd more members; what stands against it
-  (no room, a certificate, a volume left over) is in `blocking` beside it as `etcd.members: ...`. `upgrade.changes` holds
+  (no room, a certificate, a volume left over) is in `blocking` beside it as `etcd.members: ...`, which also says, without that row, that a member finds no
+  machine with room for its CPU request ([managed-services.md](managed-services.md#three-members-of-etcd)). A row without `to` says that the platform cluster could not be read. `upgrade.changes` holds
   `{cluster: "pc-platform", name: "etcd.cpu", to: "50m", class: "chart", stage: "workload-platform", impact}` when the move replaces the
-  members for a CPU request alone, which no BOM of a release does. It holds `{cluster: "pc-platform", name: "evictAfterSeconds",
+  members for a CPU request alone, as the one from 0.17.x to 0.18.0 does. It holds `{cluster: "pc-platform", name: "evictAfterSeconds",
   to: "<components>", class: "chart", stage: "workload-platform", impact}` when the move replaces the pods of these components once because
   they leave a lost machine sooner ([managed-services.md](managed-services.md#a-system-machine-that-is-off)). `upgrade.changes` holds `{cluster: "pc-platform", name: "controlPlane.memory", from: "4 GiB",
   to: "6 GiB or more", class: "refused", blocking}` while a control plane machine, in the settings or as it runs, has less than an

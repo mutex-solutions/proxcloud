@@ -14,5 +14,4 @@
 - A pod with a CPU request gets many times the CPU of one without. API servers that started with one took it from those that served
   without: on three of seven test sites customer APIs were away for 10 to 56 seconds.
 
-**Diagrams updated:** none, as no container and no edge changes. `c2-containers.md`: the row of the chart `proxmox-kamaji-cluster` (0.3.0 is published, 0.3.1
-is the source). `c3-components.md`: the row "Managed Kubernetes".
+**Diagrams updated:** none, as no container and no edge changes. `c2-containers.md`: the row of the chart `proxmox-kamaji-cluster` (0.3.0 to 0.3.2). `c3-components.md`: the row "Managed Kubernetes".

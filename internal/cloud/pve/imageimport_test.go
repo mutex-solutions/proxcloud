@@ -2,6 +2,7 @@ package pve
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -36,10 +37,14 @@ type importCluster struct {
 	deletedAfterTask bool
 	onCreate         func()
 	onRootCheck      func()
+	left             bool       // the lowest free number is 299, whose cloud-init drive is on the storage already
+	held299          bool       // VM 299 is there
+	deleted299       url.Values // the parameters it was destroyed with
+	name             string     // the name of the VM that was made
 }
 
 func newImportCluster(t *testing.T) *importCluster {
-	ok, bad := "UPID:pve1:0:0:0:x:ok:u:", "UPID:pve1:0:0:0:x:bad:u:"
+	ok, bad, left := "UPID:pve1:0:0:0:x:ok:u:", "UPID:pve1:0:0:0:x:bad:u:", "UPID:pve1:0:0:0:x:left:u:"
 	b := &importCluster{size: 2 << 30, rootAvail: 90 << 30}
 	task := func(w http.ResponseWriter, name string) {
 		u := ok
@@ -48,6 +53,7 @@ func newImportCluster(t *testing.T) *importCluster {
 		}
 		fmt.Fprintf(w, `{"data":%q}`, u)
 	}
+	t.Cleanup(leftNumbers.Clear)
 	importSuffix = func() string { return "abc" }
 	t.Cleanup(func() { importSuffix = func() string { return randBase36(8) } })
 	_, c := fakePVE(t, map[string]func(http.ResponseWriter, *http.Request){
@@ -101,10 +107,44 @@ func newImportCluster(t *testing.T) *importCluster {
 			}
 			fmt.Fprintf(w, `{"data":{"rootfs":{"total":%d,"avail":%d}}}`, int64(100)<<30, b.rootAvail)
 		},
-		"GET /api2/json/cluster/nextid": func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"data":"300"}`) },
+		"GET /api2/json/cluster/nextid": func(w http.ResponseWriter, r *http.Request) {
+			next := "300"
+			if b.left {
+				next = cmp.Or(r.URL.Query().Get("vmid"), "299")
+			}
+			if b.held299 && r.URL.Query().Get("vmid") == "299" {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"errors":{"vmid":"VM 299 already exists"}}`)
+				return
+			}
+			fmt.Fprintf(w, `{"data":%q}`, next)
+		},
+		"POST /api2/json/nodes/pve1/qemu/299/config": func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintf(w, `{"data":%q}`, left) },
+		"GET /api2/json/nodes/pve1/tasks/" + left + "/status": func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprintf(w, `{"data":{"status":"stopped","exitstatus":%q}}`, fmt.Sprintf(leftOn["zfs"], 299))
+		},
+		"DELETE /api2/json/nodes/pve1/qemu/299": func(w http.ResponseWriter, r *http.Request) {
+			b.deleted299 = r.URL.Query()
+			if b.failTask == "refuse" {
+				http.Error(w, "can't lock file", http.StatusInternalServerError)
+				return
+			}
+			b.held299 = b.failTask == "delete"
+			task(w, "delete")
+		},
+		"GET /api2/json/nodes/pve1/qemu/299/config": func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintf(w, `{"data":{"name":%q}}`, b.name) },
+		"GET /api2/json/nodes/pve1/qemu/300/config": func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintf(w, `{"data":{"name":%q}}`, b.name) },
+		"GET /api2/json/cluster/resources": func(w http.ResponseWriter, _ *http.Request) {
+			if b.held299 {
+				fmt.Fprint(w, `{"data":[{"type":"qemu","vmid":299,"node":"pve1"}]}`)
+				return
+			}
+			fmt.Fprint(w, `{"data":[]}`)
+		},
 		"POST /api2/json/nodes/pve1/qemu": func(w http.ResponseWriter, r *http.Request) {
 			_ = r.ParseForm()
-			b.created = r.PostForm
+			b.created, b.name = r.PostForm, r.PostForm.Get("name")
+			b.held299 = r.PostForm.Get("vmid") == "299"
 			if b.onCreate != nil {
 				b.onCreate()
 			}
@@ -245,6 +285,30 @@ func TestImportImageFailures(t *testing.T) {
 	wantConflict(t, err, "could not be imported")
 	if !b.deletedVM || b.deletedVol == "" || b.template {
 		t.Fatalf("no VM and no file left: %+v", b)
+	}
+
+	// A cloud-init drive without a VM is no fault of the image: the import goes on under the next number, and that drive stays.
+	b = newImportCluster(t)
+	b.left = true
+	if vmid, _, err := b.s.ImportImage(ctx, "p1", goodImport()); err != nil || vmid != 300 || !b.template || b.deletedVM {
+		t.Fatalf("beside a left volume: VM %d, %v %+v", vmid, err, b)
+	}
+	if b.deleted299 == nil || b.deleted299.Has("destroy-unreferenced-disks") {
+		t.Fatalf("the empty VM 299 was destroyed with %v, want it gone without the volume", b.deleted299)
+	}
+	// While VM 299 cannot be removed, nothing is made beside it, and its number is in the log: no sync shows it. The answer
+	// does not blame the file.
+	wait := LeftVolumeWait
+	LeftVolumeWait = 0
+	t.Cleanup(func() { LeftVolumeWait = wait })
+	for _, fails := range []string{"refuse", "delete"} {
+		logged := captureLog(t)
+		b = newImportCluster(t)
+		b.left, b.failTask = true, fails
+		wantConflict(t, firstErr(b.s.ImportImage(ctx, "p1", goodImport())), "Your file is not the cause")
+		if b.created.Get("vmid") != "299" || b.template || !strings.Contains(logged.String(), "vm 299 not confirmed destroyed") {
+			t.Fatalf("%s: made %v, the log says:\n%s", fails, b.created, logged)
+		}
 	}
 
 	b = newImportCluster(t)

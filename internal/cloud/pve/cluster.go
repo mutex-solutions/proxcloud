@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -107,13 +109,86 @@ func (c *Client) Nodes(ctx context.Context) ([]Node, error) {
 
 // NextID reserves nothing — it just returns the lowest free VMID. Racy by nature;
 // a server's create and a rebuild ask again when another create took the id (cloneRefused, vmidTaken).
+// A number whose volumes are still on a storage (PassOver) is free to Proxmox and of no use: the answer is then a free one
+// after it, below the end of the datacenter's next-id range.
 func (c *Client) NextID(ctx context.Context) (int, error) {
 	// PVE returns the id as a JSON string.
 	var s string
 	if err := c.get(ctx, "/cluster/nextid", nil, &s); err != nil {
 		return 0, err
 	}
-	return strconv.Atoi(s)
+	first, err := strconv.Atoi(s)
+	if err != nil || !c.passedOver(first) {
+		return first, err
+	}
+	end := nextIDEnd
+	var options map[string]json.RawMessage
+	if err := c.get(ctx, "/cluster/options", nil, &options); err != nil {
+		slog.Warn("pve: the datacenter's next-id range could not be read; Proxmox's own default holds", "err", err)
+	} else if m := nextIDUpper.FindSubmatch(options["next-id"]); m != nil {
+		end, _ = strconv.Atoi(string(m[1]))
+	}
+	return c.freeVMID(ctx, first+1, end)
+}
+
+// nextIDEnd is where Proxmox's own search for a free id ends when the datacenter's options set no other upper end; the end
+// itself is not given out.
+const nextIDEnd = 1000 * 1000
+
+var nextIDUpper = regexp.MustCompile(`upper\W+(\d{1,9})`)
+
+// FreeVMID is an id from `from` on that no guest of the cluster has and that is not passed over (PassOver): Proxmox was
+// asked for this very id.
+func (c *Client) FreeVMID(ctx context.Context, from int) (int, error) {
+	return c.freeVMID(ctx, from, max(nextIDEnd, from+1))
+}
+
+// freeVMID asks for the first ids one by one. After those it looks ahead in steps that double until an id is free, and then
+// between the last taken id and that one: a thousand taken ids in a row cost some fifty questions, not a thousand for each
+// create. When every step meets a taken id, in a range that is nearly full, the first maxAsked are asked one by one.
+func (c *Client) freeVMID(ctx context.Context, from, end int) (int, error) {
+	const oneByOne, maxAsked = 32, 500
+	free := func(id int) (bool, error) {
+		if c.passedOver(id) {
+			return false, nil
+		}
+		return c.VMIDFree(ctx, id)
+	}
+	taken, found := from-1, 0
+	for step := 1; found == 0 && taken < end-1; {
+		if taken >= from+oneByOne {
+			step *= 2
+		}
+		id := min(taken+step, end-1)
+		if ok, err := free(id); err != nil {
+			return 0, err
+		} else if ok {
+			found = id
+		} else {
+			taken = id
+		}
+	}
+	for found-taken > 1 {
+		id := (found + taken) / 2
+		if ok, err := free(id); err != nil {
+			return 0, err
+		} else if ok {
+			found = id
+		} else {
+			taken = id
+		}
+	}
+	for id := from; found == 0 && id < min(end, from+maxAsked); id++ {
+		if ok, err := free(id); err != nil {
+			return 0, err
+		} else if ok {
+			found = id
+		}
+	}
+	if found == 0 {
+		return 0, fmt.Errorf("pve: no free VM id found from %d to %d, without those that a volume without a VM is in the way of", from, end-1)
+	}
+	return found, nil
 }
 
 // VMIDFree reports whether no guest in the cluster holds vmid. /cluster/nextid?vmid= reads the cluster's

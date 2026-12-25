@@ -102,6 +102,10 @@ type RRSet struct {
 type Record struct {
 	Content  string `json:"content"`
 	Disabled bool   `json:"disabled"`
+	// Proxied: Cloudflare answers for the record with addresses of its own. Never set for a record on PowerDNS.
+	Proxied bool `json:"proxied,omitempty"`
+	// ID names the record on a server where each value is one of its own (Cloudflare). "" on PowerDNS. It is in no answer.
+	ID string `json:"-"`
 }
 
 type apiError struct {
@@ -345,6 +349,8 @@ func recordName(zone, name string) (string, error) {
 	name = strings.ToLower(strings.TrimSpace(name))
 	bare := strings.TrimSuffix(zone, ".")
 	switch {
+	case strings.Contains(name, `\`): // a server reads \097 as an a: the rules about names (Merge) would not know the name
+		return "", zonef("a name cannot have a backslash. Type the characters themselves")
 	case name == "" || name == "@":
 		return zone, nil
 	case strings.HasSuffix(name, "."):
@@ -359,12 +365,16 @@ func recordName(zone, name string) (string, error) {
 	return name, nil
 }
 
-func checkWritable(zone, name, typ string) error {
+// CheckWritable refuses what nobody may write into zone, and a name outside it. Names end in a dot.
+func CheckWritable(zone, name, typ string) error {
 	if !slices.Contains(recordTypes, typ) {
 		return zonef("record type %s is not available (use one of %s)", typ, strings.Join(recordTypes, ", "))
 	}
+	if name != zone && !strings.HasSuffix(name, "."+zone) {
+		return zonef("%s is outside zone %s", name, zone)
+	}
 	if typ == "NS" && name == zone {
-		return zonef("the zone's own NS records are set by the operator")
+		return zonef("the zone's own NS records cannot be changed here")
 	}
 	return nil
 }
@@ -376,55 +386,82 @@ type Merge func(was, set RRSet) (RRSet, error)
 // SetRecord replaces all records of one name and type. TXT content is quoted when the user did not. A record that is switched
 // off on the server stays off: who saves a list cannot see that it was. merge may be nil.
 func (s *Service) SetRecord(ctx context.Context, projectID, zone, name, typ string, ttl int, contents []string, merge Merge) error {
-	return s.edit(ctx, projectID, zone, name, typ, func(was, set RRSet) (RRSet, error) {
-		if len(contents) == 0 {
-			return set, zonef("a record needs content")
-		}
-		set.TTL = ttl
-		if ttl <= 0 {
-			set.TTL = 3600
-		}
-		for _, c := range contents {
-			c = strings.TrimSpace(c)
-			if set.Type == "TXT" && !strings.HasPrefix(c, `"`) {
-				c = `"` + strings.ReplaceAll(c, `"`, `\"`) + `"`
-			}
-			off := slices.ContainsFunc(was.Records, func(r Record) bool {
-				return r.Disabled && Canonical(set.Type, r.Content) == Canonical(set.Type, c)
-			})
-			set.Records = append(set.Records, Record{Content: c, Disabled: off})
-		}
-		return set, nil
-	}, merge)
+	return s.edit(ctx, projectID, zone, func(sets []RRSet) (RRSet, error) {
+		return SetOf(NormalizeZone(zone), sets, name, typ, cmp.Or(max(ttl, 0), 3600), contents, merge)
+	})
 }
 
 // DeleteRecord removes all records of one name and type. merge may be nil.
 func (s *Service) DeleteRecord(ctx context.Context, projectID, zone, name, typ string, merge Merge) error {
-	return s.edit(ctx, projectID, zone, name, typ, func(_, set RRSet) (RRSet, error) { return set, nil }, merge)
+	return s.edit(ctx, projectID, zone, func(sets []RRSet) (RRSet, error) {
+		return NoneOf(NormalizeZone(zone), sets, name, typ, merge)
+	})
 }
 
-func (s *Service) edit(ctx context.Context, projectID, zone, name, typ string, build, merge Merge) error {
+func (s *Service) edit(ctx context.Context, projectID, zone string, build func([]RRSet) (RRSet, error)) error {
 	z, err := s.get(ctx, projectID, zone)
 	if err != nil {
 		return err
 	}
-	set := RRSet{Type: strings.ToUpper(typ), Records: []Record{}}
-	if set.Name, err = recordName(z.Name, name); err != nil {
+	set, err := build(z.RRSets)
+	if err != nil {
 		return err
-	}
-	if err := checkWritable(z.Name, set.Name, set.Type); err != nil {
-		return err
-	}
-	was, _ := Find(z.RRSets, set.Name, set.Type)
-	if set, err = build(was, set); err != nil {
-		return err
-	}
-	if merge != nil {
-		if set, err = merge(was, set); err != nil {
-			return err
-		}
 	}
 	return s.patch(ctx, z.Name, set)
+}
+
+// SetOf is the set that SetRecord writes into zone (its name, with the final dot), which holds the sets live. Whoever stores
+// zones elsewhere takes it from here too, so that an edit follows the same rules on every server.
+func SetOf(zone string, live []RRSet, name, typ string, ttl int, contents []string, merge Merge) (RRSet, error) {
+	was, set, err := editable(zone, live, name, typ)
+	if err != nil {
+		return set, err
+	}
+	if len(contents) == 0 {
+		return set, zonef("a record needs content")
+	}
+	set.TTL = ttl
+	proxied := slices.ContainsFunc(was.Records, func(r Record) bool { return r.Proxied })
+	for _, c := range contents {
+		c = strings.TrimSpace(c)
+		if set.Type == "TXT" && !strings.HasPrefix(c, `"`) {
+			c = `"` + strings.ReplaceAll(c, `"`, `\"`) + `"`
+		}
+		off := slices.ContainsFunc(was.Records, func(r Record) bool {
+			return r.Disabled && Canonical(set.Type, r.Content) == Canonical(set.Type, c)
+		})
+		set.Records = append(set.Records, Record{Content: c, Disabled: off, Proxied: proxied})
+	}
+	return merge.apply(was, set)
+}
+
+// NoneOf is SetOf for DeleteRecord: the set without the caller's records.
+func NoneOf(zone string, live []RRSet, name, typ string, merge Merge) (RRSet, error) {
+	was, set, err := editable(zone, live, name, typ)
+	if err != nil {
+		return set, err
+	}
+	return merge.apply(was, set)
+}
+
+func (m Merge) apply(was, set RRSet) (RRSet, error) {
+	if m == nil {
+		return set, nil
+	}
+	return m(was, set)
+}
+
+// editable finds the set of a name that a user typed, and an empty one to take its place.
+func editable(zone string, live []RRSet, name, typ string) (was, set RRSet, err error) {
+	set = RRSet{Type: strings.ToUpper(typ), Records: []Record{}}
+	if set.Name, err = recordName(zone, name); err != nil {
+		return was, set, err
+	}
+	if err := CheckWritable(zone, set.Name, set.Type); err != nil {
+		return was, set, err
+	}
+	was, _ = Find(live, set.Name, set.Type)
+	return was, set, nil
 }
 
 // Change writes several changes of a project's zone in one request: all of them, or none.
@@ -435,10 +472,7 @@ func (s *Service) Change(ctx context.Context, projectID, zone string, changes []
 	}
 	sets := Apply(z.RRSets, changes)
 	for _, r := range sets {
-		if r.Name != z.Name && !strings.HasSuffix(r.Name, "."+z.Name) {
-			return zonef("%s is outside zone %s", r.Name, z.Name)
-		}
-		if err := checkWritable(z.Name, r.Name, r.Type); err != nil {
+		if err := CheckWritable(z.Name, r.Name, r.Type); err != nil {
 			return err
 		}
 	}

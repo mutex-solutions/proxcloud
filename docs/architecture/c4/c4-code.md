@@ -928,6 +928,10 @@ sequenceDiagram
     PS->>J: Cloned: Checkpoint the vmid, no uuid yet
     PS->>PVE: wait for the clone's task (lost polls retried, another create has the vmid: again)
     Note over PS,PVE: again = NextID and the clone once more, after a jittered wait doubling to 15 s
+    opt the task ended on a volume that is there already under the vmid (PassOver, ten times at most)
+      PS->>PVE: is the vmid free, or its VM one of another name (asked for 30 s; not proven: the create ends as below)
+      Note over PS,PVE: again at once: NextID passes that vmid over for an hour in this process, the volume stays, one WARN
+    end
   end
   alt clone failed for another reason or its wait was lost
     PS->>PVE: stop the task, wait for it, destroy the VM only if it has this build name

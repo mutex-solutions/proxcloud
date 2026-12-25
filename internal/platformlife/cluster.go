@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -84,11 +85,16 @@ func storageLocked(msg string) bool {
 		strings.Contains(msg, "clone failed: can't lock file '/var/lock/pve-manager/pve-storage-") && strings.Contains(msg, "got timeout")
 }
 
-// gaveUpCause is what to do about msg, the text of a machine CAPMOX gave up, before its Machine is deleted.
-func gaveUpCause(msg string) string {
+// gaveUpCause is what to do about msg, the text of a machine CAPMOX gave up with VM vmid, before its Machine is deleted.
+func gaveUpCause(msg string, vmid int) string {
 	if storageLocked(msg) {
 		return "nothing is wrong with the machine: Proxmox makes the disks on a storage one after the other, and this clone waited too long for its turn " +
 			"(docs/managed-services.md, \"Machines on a shared storage\"). When no other clone runs on that storage"
+	}
+	_, exit, _ := strings.Cut(msg, "qmclone: ")
+	if volume := pve.LeftVolume(&pve.TaskFailedError{ExitStatus: exit}, vmid); volume != "" {
+		return fmt.Sprintf("the volume %s was on the storage already, without a VM, and every machine that gets the ID %d ends the same way "+
+			"(docs/cloud-integration.md, \"A volume left under a free VM ID\"). Look whose it is, free it", volume, vmid)
 	}
 	return "correct the cause"
 }
@@ -156,7 +162,7 @@ func (x *acq) workload(ctx context.Context, seed *kamajik8s.Client) (*kamajik8s.
 	if err != nil || len(data["value"]) == 0 {
 		return nil, classify(CodeSeedAPIUnreachable, err)
 	}
-	c, err := kamajik8s.New(string(data["value"]))
+	c, err := kamajik8s.NewPlatform(string(data["value"]))
 	if err != nil { // the parse error could quote the kubeconfig
 		return nil, permanent(CodeWorkloadUnreachable, "The kubeconfig Cluster API wrote for %s is not usable.", ClusterName)
 	}
@@ -954,9 +960,13 @@ func tenantsDown(ctx context.Context, wl *kamajik8s.Client, operators []string, 
 	for _, d := range list {
 		key := str(d, "metadata", "namespace") + "/" + str(d, "metadata", "name")
 		deployments[key] = d
-		if slices.Contains(operators, str(d, "metadata", "namespace")) {
+		if ns := str(d, "metadata", "namespace"); slices.Contains(operators, ns) {
 			total++
-			if why := unavailable(d); why != "" {
+			enough := math.Inf(1)
+			if slices.ContainsFunc(databaseEngines, func(e databaseEngine) bool { return e.namespace == ns }) {
+				enough = 1 // one that runs twice (operatorPair) works with one pod
+			}
+			if why := unavailableOf(d, enough); why != "" {
 				down = append(down, "Operator "+key+" ("+why+")")
 			}
 		}
@@ -1008,7 +1018,10 @@ func tenantsDown(ctx context.Context, wl *kamajik8s.Client, operators []string, 
 
 // unavailable says why a Deployment does not serve ("" when it does): it is absent, the controller manager has not
 // seen its last change, or fewer of its replicas are available than it asks for.
-func unavailable(d map[string]any) string {
+func unavailable(d map[string]any) string { return unavailableOf(d, math.Inf(1)) }
+
+// unavailableOf is unavailable for a Deployment that serves with enough of its replicas.
+func unavailableOf(d map[string]any, enough float64) string {
 	if d == nil {
 		return "no Deployment"
 	}
@@ -1016,6 +1029,7 @@ func unavailable(d map[string]any) string {
 	if n, ok := dig(d, "spec", "replicas").(float64); ok {
 		want = n
 	}
+	want = min(want, enough)
 	gen, _ := dig(d, "metadata", "generation").(float64)
 	seen, _ := dig(d, "status", "observedGeneration").(float64)
 	have, _ := dig(d, "status", "availableReplicas").(float64)

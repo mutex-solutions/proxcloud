@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -32,6 +33,11 @@ const (
 
 	elsewhere = "elsewhere/" // the "zone" of a project's names that lie in no zone the portal can write
 
+	// SiteNames is the lock of the names that belong to the site (Place.Reserved). All work under a zone's lock shares it, and reads the
+	// names under it. Who changes them takes it alone, in the transaction that stores the change: then no work goes by the old ones
+	// once that is done.
+	SiteNames = "dns-site-names"
+
 	busyZone    = "Another change of this zone is running. Try again in a moment"
 	busyPortal  = "The portal is busy with other DNS changes. Try again in a moment"
 	downMessage = "The DNS server does not answer, or not as expected. The portal tries again every minute"
@@ -40,14 +46,18 @@ const (
 // ErrNoProject is Places' answer for a project that is gone. Its rows go too.
 var ErrNoProject = errors.New("the project does not exist any more")
 
+// ErrNoZone: the project does not have the zone any more, or connected it again since it was looked up.
+var ErrNoZone = httpx.NotFound("DNS zone not found")
+
 var errRowGone = conflict("This record was removed meanwhile")
 
 // Backend is the server that holds a zone.
 type Backend interface {
 	// Records are all sets of the zone. The SOA may be left out.
 	Records(ctx context.Context) ([]powerdns.RRSet, error)
-	// Change takes single values out and adds others; what else stands at the names stays. All changes, or none.
-	Change(ctx context.Context, changes []powerdns.Change) error
+	// Change takes single values out and adds others; what else stands at the names stays. All changes, or none. live is the zone as
+	// Records gave it when the changes were decided, and the answer is the zone after them.
+	Change(ctx context.Context, live []powerdns.RRSet, changes []powerdns.Change) ([]powerdns.RRSet, error)
 }
 
 // PowerDNS is a project's zone on a PowerDNS server.
@@ -60,17 +70,49 @@ func (p PowerDNS) Records(ctx context.Context) ([]powerdns.RRSet, error) {
 	return p.Service.Records(ctx, p.ProjectID, p.Zone)
 }
 
-func (p PowerDNS) Change(ctx context.Context, changes []powerdns.Change) error {
-	return p.Service.Change(ctx, p.ProjectID, p.Zone, changes)
+func (p PowerDNS) Change(ctx context.Context, live []powerdns.RRSet, changes []powerdns.Change) ([]powerdns.RRSet, error) {
+	return after(live, changes), p.Service.Change(ctx, p.ProjectID, p.Zone, changes)
+}
+
+func (p PowerDNS) SetRecord(ctx context.Context, name, typ string, ttl int, contents []string, merge powerdns.Merge) error {
+	return p.Service.SetRecord(ctx, p.ProjectID, p.Zone, name, typ, ttl, contents, merge)
+}
+
+func (p PowerDNS) DeleteRecord(ctx context.Context, name, typ string, merge powerdns.Merge) error {
+	return p.Service.DeleteRecord(ctx, p.ProjectID, p.Zone, name, typ, merge)
 }
 
 // Place is a zone the portal can write.
 type Place struct {
 	// Key names the physical zone: whoever comes to it, by whichever provider, finds the same key, and so the same lock and rows.
-	Key     string
+	Key string
+	// Row is the project's connection of a zone at Cloudflare. Connected again after a disconnect it is another one, and work that
+	// waited with the old one does nothing.
+	Row     string
 	Name    string // with the final dot
 	Backend Backend
 	Err     error // the zone exists, but its server cannot be used now
+	// Reserved are names that belong to the site although the zone is a project's: a domain that both opened with a token of their
+	// own. At them and below them the project writes nothing.
+	Reserved []string
+}
+
+// Editor is a Backend that a customer edits too.
+type Editor interface {
+	Backend
+	SetRecord(ctx context.Context, name, typ string, ttl int, contents []string, merge powerdns.Merge) error
+	DeleteRecord(ctx context.Context, name, typ string, merge powerdns.Merge) error
+}
+
+// reserved is the refusal of a record that is the site's to write; nil when the project may write it. With an NS record above a
+// reserved name the project would answer for it on servers of its own.
+func (p Place) reserved(fqdn, typ string) error {
+	for _, end := range p.Reserved {
+		if fqdn == end || strings.HasSuffix(fqdn, "."+end) || typ == "NS" && strings.HasSuffix(end, "."+fqdn) {
+			return conflict("Names at " + end + " belong to this cloud and are given out by it. Use another name")
+		}
+	}
+	return nil
 }
 
 // Engine is the names engine.
@@ -226,7 +268,7 @@ func (e *Engine) try(ctx context.Context, keys []string, fn func() error) (got b
 	}
 	defer func() { <-e.slots }()
 	_, err = e.locks.WithAdvisoryLockSession(ctx, keys[0], true, func(s pgdoc.LockSession) error {
-		return withLocks(ctx, s, keys[1:], func() error {
+		return withLocks(ctx, s, append(slices.Clone(keys[1:]), SiteNames), func() error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -237,19 +279,23 @@ func (e *Engine) try(ctx context.Context, keys []string, fn func() error) (got b
 	return got, err
 }
 
-// withLocks takes more locks on the session of one. Without all of them fn does not run.
+// withLocks takes more locks on the session of one, that of SiteNames together with others. Without all of them fn does not run.
 func withLocks(ctx context.Context, s pgdoc.LockSession, keys []string, fn func() error) error {
 	if len(keys) == 0 {
 		return fn()
 	}
 	var ok bool
-	if err := s.QueryRow(ctx, "SELECT pg_try_advisory_lock(hashtext($1))", keys[0]).Scan(&ok); err != nil || !ok {
+	shared := ""
+	if keys[0] == SiteNames {
+		shared = "_shared"
+	}
+	if err := s.QueryRow(ctx, "SELECT pg_try_advisory_lock"+shared+"(hashtext($1))", keys[0]).Scan(&ok); err != nil || !ok {
 		return err
 	}
 	defer func() { // when this fails the connection is broken, and the lock went with it
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_, _ = s.Exec(ctx, "SELECT pg_advisory_unlock(hashtext($1))", keys[0])
+		_, _ = s.Exec(ctx, "SELECT pg_advisory_unlock"+shared+"(hashtext($1))", keys[0])
 	}()
 	return withLocks(ctx, s, keys[1:], fn)
 }
@@ -260,37 +306,63 @@ func (e *Engine) rowsOf(ctx context.Context, projectID, owner string) (rows []*N
 	return rows, err
 }
 
-// owned runs fn with the rows of an owner while nothing else changes them: under the lock of the owner, of the zones they are in, and
-// of the zones he gets rows in.
-func (e *Engine) owned(ctx context.Context, projectID, owner string, zones []string, fn func(context.Context, []*Name) error) error {
-	for range 5 {
-		keys := []string{"dns-owner:" + projectID + "/" + owner}
-		for _, z := range zones {
-			keys = append(keys, zoneLock(z))
+// owned runs fn with the zones of a project and the rows of an owner while nothing else changes them: under the lock of the owner, of
+// the zones his rows are in, and of those that hold names.
+func (e *Engine) owned(ctx context.Context, projectID, owner string, names []string, fn func(context.Context, []Place, []*Name) error) error {
+	look := func(ctx context.Context) (keys []string, places []Place, rows []*Name, err error) {
+		if places, err = e.Places(ctx, projectID); err != nil {
+			return nil, nil, nil, err
 		}
-		rows, err := e.rowsOf(ctx, projectID, owner)
-		if err != nil {
-			return err
+		if rows, err = e.rowsOf(ctx, projectID, owner); err != nil {
+			return nil, nil, nil, err
+		}
+		keys = []string{"dns-owner:" + projectID + "/" + owner}
+		for _, name := range names {
+			keys = append(keys, zoneLock(placeOf(places, projectID, name).Key))
 		}
 		for _, n := range rows {
 			keys = append(keys, zoneLock(n.Zone))
 		}
+		return keys, places, rows, nil
+	}
+	for range 5 {
+		held, _, _, err := look(ctx)
+		if err != nil {
+			return err
+		}
 		moved := false
-		if err := e.lock(ctx, keys, func(ctx context.Context) error {
-			rows, err := e.rowsOf(ctx, projectID, owner)
+		if err := e.lock(ctx, held, func(ctx context.Context) error {
+			keys, places, rows, err := look(ctx)
 			if err != nil {
 				return err
 			}
-			// He got a row in another zone while this waited: that zone has to be locked too.
-			if moved = slices.ContainsFunc(rows, func(n *Name) bool { return !slices.Contains(keys, zoneLock(n.Zone)) }); moved {
+			// A zone came or went, or he got a row in another one, while this waited: that zone has to be locked too.
+			if moved = slices.ContainsFunc(keys, func(k string) bool { return !slices.Contains(held, k) }); moved {
 				return nil
 			}
-			return fn(ctx, rows)
+			return fn(ctx, places, rows)
 		}); err != nil || !moved {
 			return err
 		}
 	}
 	return conflict(busyZone)
+}
+
+// now is a place as it is for who has its lock: while he waited the project may have given the zone up or opened it with another token,
+// and the site may have taken names in it.
+func (e *Engine) now(ctx context.Context, p Place, projectID string) (Place, error) {
+	if strings.HasPrefix(p.Key, elsewhere) {
+		return p, nil
+	}
+	places, err := e.Places(ctx, projectID)
+	if err != nil {
+		return p, err
+	}
+	i := slices.IndexFunc(places, func(o Place) bool { return o.Key == p.Key && o.Row == p.Row })
+	if i < 0 {
+		return p, ErrNoZone
+	}
+	return places[i], nil
 }
 
 // open reads a zone. The caller has its lock, or writes nothing (dry).
@@ -304,22 +376,27 @@ func (e *Engine) open(ctx context.Context, p Place, projectID string, dry bool) 
 		read, cancel := context.WithTimeout(ctx, readLimit)
 		defer cancel()
 		if a.live, a.err = p.Backend.Records(read); a.err == nil {
-			for _, n := range a.rows {
-				have, _, _ := n.in(a.live)
-				n.confirm(have)
+			for _, n := range know(a.rows, a.live) {
+				if err := e.save(ctx, a, n); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
 	return a, nil
 }
 
-// at runs fn on a zone, read under its lock. more are other zones to lock.
+// at runs fn on a zone of the project, looked up again and read under its lock. more are other zones to lock.
 func (e *Engine) at(ctx context.Context, p Place, projectID string, fn func(context.Context, *area) error, more ...string) error {
 	keys := []string{zoneLock(p.Key)}
 	for _, z := range more {
 		keys = append(keys, zoneLock(z))
 	}
 	return e.lock(ctx, keys, func(ctx context.Context) error {
+		p, err := e.now(ctx, p, projectID)
+		if err != nil {
+			return err
+		}
 		a, err := e.open(ctx, p, projectID, false)
 		if err != nil {
 			return err
@@ -367,7 +444,7 @@ func (e *Engine) put(ctx context.Context, a *area, owner string, rec *Name) (*Na
 	now := time.Now().UTC()
 	n := &Name{Zone: a.Key, ProjectID: a.project, Owner: owner, FQDN: rec.FQDN, Type: rec.Type, Kind: rec.Kind,
 		Want: rec.Want, TTL: rec.TTL, Replace: rec.Replace, State: Waiting, CreatedAt: &now}
-	if n.ID = n.key(""); !n.single() || a.byID(n.ID) != nil {
+	if n.ID = n.key(""); !n.single() || a.byID(n.ID) != nil { // claim has the last word
 		n.ID = n.key(a.project + "/" + owner)
 	}
 	if !a.dry {
@@ -381,15 +458,23 @@ func (e *Engine) put(ctx context.Context, a *area, owner string, rec *Name) (*Na
 	return n, nil
 }
 
-// claim gives a row that waited for a record with one owner the id of the record, once that is free.
+// claim gives a row of a record with one owner the id it should have: one that waited gets that of the record, once it is free. At a name
+// which belongs to the site no project gets it, and one that has it from before gives it up when nothing of his stands there: it would
+// keep the site from the name.
 func (e *Engine) claim(ctx context.Context, a *area, n *Name) error {
-	free := n.key("")
-	if !n.single() || len(n.Want) == 0 || n.ID == free || a.byID(free) != nil {
-		return nil
+	old, record := n.ID, n.key("")
+	switch {
+	case !n.single():
+	case a.reserved(n.FQDN, n.Type) != nil:
+		have, _, _ := n.in(a.live)
+		if n.ID == record && (len(n.Values)+len(n.Writing) == 0 || a.err == nil && len(n.standing(have)) == 0) {
+			n.ID = n.key(n.ProjectID + "/" + n.Owner)
+			n.Values, n.IDs, n.Added, n.Writing = nil, nil, nil, nil // else the site's record with the same value would count as his
+		}
+	case !n.Old && len(n.Want) > 0 && a.byID(record) == nil:
+		n.ID = record
 	}
-	old := n.ID
-	n.ID = free
-	if a.dry {
+	if n.ID == old || a.dry {
 		return nil
 	}
 	return e.Store.DB().WithTx(ctx, func(tc context.Context) error {
@@ -465,11 +550,11 @@ func beside(x, y string) bool { return x == y || x != "CNAME" && y != "CNAME" }
 func (e *Engine) step(ctx context.Context, a *area, n *Name, ready bool) error {
 	now := time.Now().UTC()
 	n.CheckedAt = &now
-	if n.Old && len(n.Want) > 0 { // nobody wants it any more: it is never written, only left where it stands
-		return e.save(ctx, a, n)
-	}
 	if err := e.claim(ctx, a, n); err != nil {
 		return err
+	}
+	if n.Old && len(n.Want) > 0 { // nobody wants it any more: it is never written, only left where it stands
+		return e.save(ctx, a, n)
 	}
 	end := func(v verdict) error {
 		n.end(v)
@@ -493,7 +578,11 @@ func (e *Engine) step(ctx context.Context, a *area, n *Name, ready bool) error {
 		if len(n.Want) == 0 && errors.Is(a.err, powerdns.ErrZone) { // the zone is gone, and everything in it
 			return e.drop(ctx, a, n)
 		}
-		return end(verdict{state: Failed, message: downMessage})
+		return end(failed(a.err))
+	}
+	if err := a.reserved(n.FQDN, n.Type); err != nil && len(n.Want) > 0 {
+		n.Replace = nil
+		return end(refuse("%s", err))
 	}
 
 	v, out := a.judge(n)
@@ -514,10 +603,13 @@ func (e *Engine) step(ctx context.Context, a *area, n *Name, ready bool) error {
 			}
 			slog.Warn("dns names: a record is not written", "zone", a.Key, "record", n.FQDN, "type", n.Type, "owner", n.Owner, "err", err)
 			if errors.Is(err, powerdns.ErrZone) { // a clear no
-				n.Writing, n.Added, n.Replaced = before.Writing, before.Added, before.Replaced
+				n.Writing, n.IDs, n.Added, n.Replaced = before.Writing, before.IDs, before.Added, before.Replaced
+				if errors.Is(err, errChanged) { // the sweep decides again, by what stands there then
+					return end(verdict{state: Failed, message: "Somebody changed this name at the same moment. The portal looks again in a minute"})
+				}
 				return end(refuse("The DNS server refuses this record: %s", strings.TrimPrefix(err.Error(), powerdns.ErrZone.Error()+": ")))
 			}
-			return end(verdict{state: Failed, message: downMessage})
+			return end(failed(err))
 		}
 	}
 	if len(n.Want) == 0 {
@@ -534,6 +626,8 @@ func (e *Engine) step(ctx context.Context, a *area, n *Name, ready bool) error {
 		return e.drop(ctx, a, n)
 	}
 	n.Values, n.Added, n.Replaced, n.Writing, n.Replace = v.values, v.added, v.replaced, nil, nil
+	_, _, set := n.in(a.live)
+	n.learn(set)
 	if err := end(v); err != nil {
 		return err
 	}
@@ -543,6 +637,14 @@ func (e *Engine) step(ctx context.Context, a *area, n *Name, ready bool) error {
 		}
 	}
 	return nil
+}
+
+// failed is the verdict on a server that did not do it.
+func failed(err error) verdict {
+	if he := (*httpx.HTTPError)(nil); errors.As(err, &he) { // it is worded for a person: what is wrong with the token
+		return verdict{state: Failed, message: he.Error()}
+	}
+	return verdict{state: Failed, message: downMessage}
 }
 
 // write sends the changes of a verdict. What is about to be written is stored first, so that a crash or a lost answer leaves
@@ -561,17 +663,26 @@ func (e *Engine) write(ctx context.Context, a *area, n *Name, v verdict) error {
 		}
 		if len(n.Want) > 0 {
 			sent.Added, sent.Replaced = v.added, v.replaced
+			// In which record a value will stand that does not stand now is not known before the answer.
+			have, _, _ := n.in(a.live)
+			sent.IDs = maps.Clone(n.IDs)
+			for _, c := range v.changes {
+				maps.DeleteFunc(sent.IDs, func(text, _ string) bool { return slices.Contains(c.Add, text) && !slices.Contains(have, text) })
+			}
 		}
 		if err := e.save(ctx, a, &sent); err != nil {
 			return err
 		}
-		n.Writing, n.Added, n.Replaced = sent.Writing, sent.Added, sent.Replaced
-		if err := a.Backend.Change(ctx, v.changes); err != nil {
+		n.Writing, n.IDs, n.Added, n.Replaced = sent.Writing, sent.IDs, sent.Added, sent.Replaced
+		live, err := a.Backend.Change(ctx, a.live, v.changes)
+		if err != nil {
 			return err
 		}
+		a.live = live
 		for _, c := range v.changes {
 			slog.Info("dns names: changed", "zone", a.Key, "name", c.Name, "type", c.Type, "owner", n.Owner, "removed", len(c.Remove), "added", len(c.Add))
 		}
+		return nil
 	}
 	a.live = after(a.live, v.changes)
 	return nil
@@ -579,7 +690,12 @@ func (e *Engine) write(ctx context.Context, a *area, n *Name, v verdict) error {
 
 // after is what a zone holds after changes.
 func after(live []powerdns.RRSet, changes []powerdns.Change) []powerdns.RRSet {
-	for _, s := range powerdns.Apply(live, changes) {
+	return with(live, powerdns.Apply(live, changes))
+}
+
+// with is live with sets in the place of those of the same name and type.
+func with(live, sets []powerdns.RRSet) []powerdns.RRSet {
+	for _, s := range sets {
 		live = slices.DeleteFunc(slices.Clone(live), func(o powerdns.RRSet) bool { return o.Type == s.Type && strings.EqualFold(o.Name, s.Name) })
 		if len(s.Records) > 0 {
 			live = append(live, s)
@@ -689,28 +805,30 @@ func (e *Engine) settle(ctx context.Context, projectID, owner string, wants []Wa
 	if err != nil {
 		return nil, err
 	}
-	places, err := e.Places(ctx, projectID)
-	if err != nil {
-		return nil, err
-	}
-	var zones []string
+	var names []string
 	for _, r := range recs {
-		r.Zone = placeOf(places, projectID, r.FQDN).Key
-		zones = append(zones, r.Zone)
+		names = append(names, r.FQDN)
 	}
-	run := func(ctx context.Context, old []*Name) error {
+	run := func(ctx context.Context, places []Place, old []*Name) error {
+		for _, r := range recs {
+			r.Zone = placeOf(places, projectID, r.FQDN).Key
+		}
 		items, err = e.list(ctx, projectID, owner, places, recs, old, dry)
 		return err
 	}
 	if !dry {
-		err = e.owned(ctx, projectID, owner, zones, run)
+		err = e.owned(ctx, projectID, owner, names, run)
 		return items, err
+	}
+	places, err := e.Places(ctx, projectID)
+	if err != nil {
+		return nil, err
 	}
 	old, err := e.rowsOf(ctx, projectID, owner)
 	if err != nil {
 		return nil, err
 	}
-	err = run(ctx, old)
+	err = run(ctx, places, old)
 	return items, err
 }
 
@@ -863,13 +981,8 @@ func (e *Engine) AddTXT(ctx context.Context, projectID, owner, fqdn, value strin
 	if rec.Kind != "" {
 		return Item{}, httpx.BadRequest("There can be only one such value at a name. Ask for it with Ensure")
 	}
-	places, err := e.Places(ctx, projectID)
-	if err != nil {
-		return Item{}, err
-	}
-	p := placeOf(places, projectID, rec.FQDN)
 	var item Item
-	err = e.owned(ctx, projectID, owner, []string{p.Key}, func(ctx context.Context, rows []*Name) error {
+	err = e.owned(ctx, projectID, owner, []string{rec.FQDN}, func(ctx context.Context, places []Place, rows []*Name) error {
 		// His other values, also those in a zone that held the name before: the sweep takes them out there when they stand here.
 		var want []string
 		for _, n := range rows {
@@ -880,7 +993,7 @@ func (e *Engine) AddTXT(ctx context.Context, projectID, owner, fqdn, value strin
 			}
 		}
 		rec.Want = append(want, rec.Want[0])
-		a, err := e.open(ctx, p, projectID, false)
+		a, err := e.open(ctx, placeOf(places, projectID, rec.FQDN), projectID, false)
 		if err != nil {
 			return err
 		}
@@ -908,11 +1021,7 @@ func (e *Engine) RemoveTXT(ctx context.Context, projectID, owner, fqdn, value st
 	if err != nil {
 		return err
 	}
-	places, err := e.Places(ctx, projectID)
-	if err != nil {
-		return err
-	}
-	return e.owned(ctx, projectID, owner, nil, func(ctx context.Context, rows []*Name) error {
+	return e.owned(ctx, projectID, owner, nil, func(ctx context.Context, places []Place, rows []*Name) error {
 		for _, r := range rows {
 			if r.FQDN != name || r.Type != "TXT" {
 				continue
@@ -974,7 +1083,7 @@ func (e *Engine) PutBack(ctx context.Context, projectID, id string) ([]NameView,
 	var views []NameView
 	err = e.at(ctx, p, projectID, func(ctx context.Context, a *area) error {
 		n := a.byID(id)
-		if n == nil {
+		if n == nil || !n.same(&row) {
 			return httpx.NotFound("DNS name not found")
 		}
 		if len(n.Replaced) == 0 {
@@ -984,6 +1093,9 @@ func (e *Engine) PutBack(ctx context.Context, projectID, id string) ([]NameView,
 				}
 			}
 			return conflict("The portal replaced nothing with this record")
+		}
+		if err := a.reserved(n.FQDN, n.Type); err != nil {
+			return err
 		}
 		if a.err != nil {
 			return a.err
@@ -1013,13 +1125,13 @@ func (e *Engine) PutBack(ctx context.Context, projectID, id string) ([]NameView,
 			}
 		}
 		for _, s := range back {
-			changes = append(changes, powerdns.Change{Name: s.Name, Type: s.Type, TTL: s.TTL, Add: values(s)})
+			changes = append(changes, powerdns.Change{Name: s.Name, Type: s.Type, TTL: s.TTL, Add: values(s), Proxied: proxied(s)})
 		}
-		if err := a.Backend.Change(ctx, changes); err != nil {
+		if _, err := a.Backend.Change(ctx, a.live, changes); err != nil {
 			return err
 		}
 		for _, o := range taken {
-			o.Values, o.Added, o.Writing, o.Replaced, o.Replace = nil, nil, nil, nil, nil
+			o.Values, o.IDs, o.Added, o.Writing, o.Replaced, o.Replace = nil, nil, nil, nil, nil, nil
 			o.end(refuse("What stood here before was put back"))
 			views = append(views, o.view())
 			if err := e.save(ctx, a, o); err != nil {
@@ -1029,6 +1141,12 @@ func (e *Engine) PutBack(ctx context.Context, projectID, id string) ([]NameView,
 		return nil
 	})
 	return views, err
+}
+
+// same: the row that stands under the id of o now is still that one. The id of a record with one owner goes on to the next owner, of any
+// project.
+func (n *Name) same(o *Name) bool {
+	return n.ProjectID == o.ProjectID && n.Owner == o.Owner && n.Zone == o.Zone
 }
 
 // neighbour: another record of the same owner at the same name.
@@ -1041,11 +1159,18 @@ func (n *Name) blocks(typ string) bool {
 	return !beside(n.Type, typ) || n.Type == typ && slices.Contains(swappable, typ)
 }
 
-// Edit runs a customer's own change of one name and type of a zone under the zone's lock. write gets the rule that keeps what
+// Edit runs a customer's own change of one name and type of a zone under the zone's lock. write gets the zone and the rule that keeps what
 // the portal wrote there: a shared record keeps the portal's values beside his, one with an owner is refused. kept are the
 // values that stayed although he did not send them.
-func (e *Engine) Edit(ctx context.Context, p Place, projectID string, write func(context.Context, powerdns.Merge) error) (kept []string, err error) {
+func (e *Engine) Edit(ctx context.Context, p Place, projectID string, write func(context.Context, Backend, powerdns.Merge) error) (kept []string, err error) {
 	err = e.lock(ctx, []string{zoneLock(p.Key)}, func(ctx context.Context) error {
+		p, err := e.now(ctx, p, projectID)
+		if err == nil {
+			err = p.Err
+		}
+		if err != nil {
+			return err
+		}
 		var rows, changed []*Name
 		if err := e.Store.Find(ctx, pgdoc.M{"zone": p.Key}, &rows); err != nil {
 			return err
@@ -1059,14 +1184,18 @@ func (e *Engine) Edit(ctx context.Context, p Place, projectID string, write func
 			}
 			return nil
 		}
-		if err := write(ctx, func(was, set powerdns.RRSet) (out powerdns.RRSet, err error) {
+		if err := write(ctx, p.Backend, func(was, set powerdns.RRSet) (out powerdns.RRSet, err error) {
+			if err := p.reserved(nameOf(set), set.Type); err != nil {
+				return set, err
+			}
+			know(rows, []powerdns.RRSet{was})
 			for _, n := range rows {
 				old := *n
 				if n.FQDN == nameOf(set) && n.Type == set.Type && n.disown(was, set) {
 					his, before = append(his, n), append(before, &old)
 				}
 			}
-			if out, kept, changed, err = merge(was, set, rows); err != nil {
+			if out, kept, changed, err = merge(projectID, was, set, rows); err != nil {
 				return set, err
 			}
 			// What becomes his is stored as his before it is written: no crash may leave it as the portal's.
@@ -1086,8 +1215,8 @@ func (e *Engine) Edit(ctx context.Context, p Place, projectID string, write func
 
 func nameOf(s powerdns.RRSet) string { return strings.TrimSuffix(strings.ToLower(s.Name), ".") }
 
-// merge is the rule of Edit. changed are the rows as they are after the write.
-func merge(was, set powerdns.RRSet, rows []*Name) (out powerdns.RRSet, kept []string, changed []*Name, err error) {
+// merge is the rule of Edit for a customer of a project. changed are the rows as they are after the write.
+func merge(projectID string, was, set powerdns.RRSet, rows []*Name) (out powerdns.RRSet, kept []string, changed []*Name, err error) {
 	name, remove := nameOf(set), len(set.Records) == 0
 	have := map[string]powerdns.Record{}
 	for _, r := range was.Records {
@@ -1099,6 +1228,9 @@ func merge(was, set powerdns.RRSet, rows []*Name) (out powerdns.RRSet, kept []st
 		return slices.ContainsFunc(set.Records, func(r powerdns.Record) bool { return powerdns.Canonical(set.Type, r.Content) == v })
 	}
 	held := func(n *Name) error {
+		if n.ProjectID != projectID { // of whom, or for what, is not for this one to know
+			return conflict(fmt.Sprintf("Another project here looks after the %s record of %s", n.Type, name))
+		}
 		return conflict(fmt.Sprintf("The %s record of %s belongs to %s. Change it there", n.Type, name, n.Owner)).(*httpx.HTTPError).
 			WithDetails(map[string]string{"owner": n.Owner, "nameId": n.ID})
 	}
@@ -1168,33 +1300,46 @@ func merge(was, set powerdns.RRSet, rows []*Name) (out powerdns.RRSet, kept []st
 
 // Disconnect ends the portal's work in a zone of a project. With remove, which deletes the zone, everything in it goes;
 // without it the portal takes out its own values one by one and leaves the zone alone. The names that are still wanted become
-// to-dos for wherever the domain is served then.
-func (e *Engine) Disconnect(ctx context.Context, p Place, projectID string, remove func(context.Context) error) error {
+// to-dos for wherever the domain is served then. gone, when there is one, comes last and under the same lock: it takes the zone from
+// the project. A zone that the project's token does not open any more is given up as it stands; the values left there are in the log.
+// After any other error the project still has the zone, and the sweep writes again what was taken out before it.
+func (e *Engine) Disconnect(ctx context.Context, p Place, projectID string, remove, gone func(context.Context) error) error {
 	return e.at(ctx, p, projectID, func(ctx context.Context, a *area) error {
 		if remove != nil {
 			if err := remove(ctx); err != nil {
 				return err
 			}
+		} else if a.err != nil && !errors.Is(a.err, powerdns.ErrZone) && !errors.Is(a.err, ErrToken) {
+			return a.err
 		}
 		for _, n := range slices.Clone(a.rows) {
 			if n.ProjectID != projectID {
 				continue
 			}
 			if remove == nil {
-				if a.err != nil && !errors.Is(a.err, powerdns.ErrZone) {
-					return a.err
-				}
 				if changes := a.without(n); a.err == nil && len(changes) > 0 {
-					if err := a.Backend.Change(ctx, changes); err != nil {
+					if live, err := a.Backend.Change(ctx, a.live, changes); errors.Is(err, ErrToken) {
+						a.err = err
+					} else if errors.Is(err, errChanged) { // others may be taken out already
+						return conflict("Somebody changed a record of this domain at Cloudflare at the same moment. The domain is still connected. Try again")
+					} else if err != nil {
 						return err
+					} else {
+						a.live = live
 					}
-					a.live = after(a.live, changes)
+				}
+				if errors.Is(a.err, ErrToken) && len(n.Values)+len(n.Writing) > 0 {
+					slog.Warn("dns names: a record stays in a zone that is disconnected, its token does not work", "project", projectID, "zone", a.Key,
+						"record", n.FQDN, "type", n.Type, "values", n.Values)
 				}
 			}
 			if err := e.rehome(ctx, n, projectID); err != nil {
 				return err
 			}
 			a.rows = slices.DeleteFunc(a.rows, func(o *Name) bool { return o == n })
+		}
+		if gone != nil {
+			return gone(ctx)
 		}
 		return nil
 	}, elsewhere+projectID)
@@ -1271,21 +1416,30 @@ func (e *Engine) Sweep(ctx context.Context) {
 			}
 			places[w.project] = list
 		}
-		if err := e.sweepZone(ctx, w.project, list, rows[w]); err != nil {
+		if err := e.sweepZone(ctx, w.project, list, rows[w]); err != nil && !errors.Is(err, ErrNoZone) { // next time without it
 			slog.Warn("dns names: sweep", "project", w.project, "zone", w.zone, "err", err)
 		}
 	}
 }
 
+// sweepZone goes on with due, rows of a project in one zone. They and places were read before the lock: a name may have another owner by
+// then, also in another project that has the same zone.
 func (e *Engine) sweepZone(ctx context.Context, projectID string, places []Place, due []*Name) error {
 	from, ok := placeOfRow(places, due[0])
 	if !ok { // the project has the zone no more
 		return e.lock(ctx, []string{zoneLock(due[0].Zone), zoneLock(elsewhere + projectID)}, func(ctx context.Context) error {
+			places, err := e.Places(ctx, projectID)
+			if err != nil {
+				return err
+			}
+			if _, ok := placeOfRow(places, due[0]); ok {
+				return nil // it has it again
+			}
 			for _, d := range due {
 				var n Name
 				if found, err := e.Store.Get(ctx, d.ID, &n); err != nil {
 					return err
-				} else if found {
+				} else if found && n.same(d) {
 					if err := e.rehome(ctx, &n, projectID); err != nil {
 						return err
 					}
@@ -1306,7 +1460,7 @@ func (e *Engine) sweepZone(ctx context.Context, projectID string, places []Place
 	return e.at(ctx, from, projectID, func(ctx context.Context, a *area) error {
 		var rows []*Name
 		for _, d := range due {
-			if n := a.byID(d.ID); n != nil {
+			if n := a.byID(d.ID); n != nil && n.same(d) {
 				rows = append(rows, n)
 			}
 		}
@@ -1339,7 +1493,7 @@ func (e *Engine) sweepZone(ctx context.Context, projectID string, places []Place
 func (e *Engine) move(ctx context.Context, projectID string, to Place, d *Name) error {
 	return e.at(ctx, to, projectID, func(ctx context.Context, a *area) error {
 		var row Name
-		if found, err := e.Store.Get(ctx, d.ID, &row); err != nil || !found || row.Old || len(row.Want) == 0 {
+		if found, err := e.Store.Get(ctx, d.ID, &row); err != nil || !found || !row.same(d) || row.Old || len(row.Want) == 0 {
 			return err
 		}
 		var n *Name
@@ -1405,7 +1559,7 @@ func (e *Engine) List(ctx context.Context, projectID string) ([]NameView, error)
 
 // Managed says which values of a set the portal wrote or relies on, and for whom.
 type Managed struct {
-	NameID string   `json:"nameId"`
+	NameID string   `json:"nameId,omitempty"`
 	Owner  string   `json:"owner"`
 	Values []string `json:"values"`
 }
@@ -1416,8 +1570,11 @@ type Set struct {
 	Managed []Managed `json:"managed,omitempty"`
 }
 
-// Mark says which values of a zone's sets the portal looks after.
-func (e *Engine) Mark(ctx context.Context, p Place, sets []powerdns.RRSet) ([]Set, error) {
+// otherProject is the Managed.Owner that a project sees of what the portal does in the same zone for another one, or for the site.
+const otherProject = "another project"
+
+// Mark says to a project which values of a zone's sets the portal looks after.
+func (e *Engine) Mark(ctx context.Context, p Place, projectID string, sets []powerdns.RRSet) ([]Set, error) {
 	var rows []*Name
 	if err := e.Store.Find(ctx, pgdoc.M{"zone": p.Key}, &rows, pgdoc.Sort(pgdoc.Asc("owner"))); err != nil {
 		return nil, err
@@ -1430,6 +1587,9 @@ func (e *Engine) Mark(ctx context.Context, p Place, sets []powerdns.RRSet) ([]Se
 				continue
 			}
 			m := Managed{NameID: n.ID, Owner: n.Owner}
+			if n.ProjectID != projectID {
+				m = Managed{Owner: otherProject}
+			}
 			have, _, _ := n.in([]powerdns.RRSet{s})
 			m.Values = n.standing(have)
 			if len(m.Values) > 0 {

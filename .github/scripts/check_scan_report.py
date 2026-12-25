@@ -93,8 +93,11 @@ def validate_db(metadata, now=None):
     return metadata
 
 
-def validate_report(report, expected_image_id=None, now=None):
-    """Validate evidence before deciding severity; return a classified GateResult."""
+def validate_report(report, expected_image_id=None, now=None, os_required=True):
+    """Validate evidence before deciding severity; return a classified GateResult.
+
+    os_required=False (bom_upstream.py, third-party images) also takes an image built from nothing, which has no OS:
+    the program's own package list must then be there as the evidence that the scanner read it."""
     today = utc_today(now)
     report = _object(report, "report")
     if type(report.get("SchemaVersion")) is not int or report["SchemaVersion"] != 2:
@@ -109,16 +112,20 @@ def validate_report(report, expected_image_id=None, now=None):
             raise InvalidReport("expected a container_image report")
         if metadata.get("ImageID") != expected_image_id:
             raise InvalidReport("report ImageID does not match the locally built image")
-        os_info = _object(metadata.get("OS"), "image OS")
-        _text(os_info.get("Family"), "image OS Family")
-        _text(os_info.get("Name"), "image OS Name/version")
-        if os_info["Family"].lower() == "unknown" or os_info["Name"].lower() == "unknown":
-            raise InvalidReport("image OS coverage is unknown")
-        if "Eosl" in os_info and type(os_info["Eosl"]) is not bool:
-            raise InvalidReport("image OS Eosl must be boolean")
-        # Trivy omits false Eosl in JSON; absence is not an unknown OS when
-        # Family and Name are present. The scanner also uses --exit-on-eol 1.
-        eol = os_info.get("Eosl", False)
+        bare = not os_required and metadata.get("OS") is None
+        os_info = {} if bare else _object(metadata.get("OS"), "image OS")
+        if not bare:
+            _text(os_info.get("Family"), "image OS Family")
+            _text(os_info.get("Name"), "image OS Name/version")
+            if os_info["Family"].lower() == "unknown" or os_info["Name"].lower() == "unknown":
+                raise InvalidReport("image OS coverage is unknown")
+        # Trivy 0.76.2 writes the key as EOSL (seen in its report of a Debian 11 image); the older spelling stays read.
+        # It omits a false one; absence is not an unknown OS when Family and Name are present. The scanner also
+        # uses --exit-on-eol 1.
+        ended = [os_info[name] for name in ("EOSL", "Eosl") if name in os_info]
+        if any(type(value) is not bool for value in ended):
+            raise InvalidReport("image OS EOSL must be boolean")
+        eol = any(ended)
     elif artifact_type not in {"filesystem", "repository"}:
         # Trivy identifies a git checkout scanned with `fs` as a repository.
         raise InvalidReport("expected a filesystem or repository report")
@@ -128,7 +135,10 @@ def validate_report(report, expected_image_id=None, now=None):
     if expected_image_id is not None:
         # OS identity alone is not evidence that the package scanner ran.
         os_results = [r for r in results if isinstance(r, dict) and r.get("Class") == "os-pkgs"]
-        if not os_results or not any(r.get("Type") == metadata["OS"]["Family"] for r in os_results):
+        if bare:
+            if not any(isinstance(r, dict) and r.get("Class") == "lang-pkgs" and r.get("Packages") for r in results):
+                raise InvalidReport("neither an image OS nor a package list")
+        elif not os_results or not any(r.get("Type") == metadata["OS"]["Family"] for r in os_results):
             raise InvalidReport("missing OS-package result for the identified image OS")
     review_due = today >= UNFIXED_REVIEW_BY
     classified = {"blocking": [], "tracked": []}

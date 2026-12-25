@@ -69,7 +69,7 @@ for (const width of [1280, 390]) {
     test("fonts that arrive after a click do not move the heading away", async ({ page }) => {
       const release = await holdAssets(page)
       await page.goto("/docs/guides/kubernetes", { waitUntil: "commit" })
-      await page.getByRole("link", { name: "Replace a node" }).click()
+      await page.getByRole("link", { name: "Replace a node" }).first().click()
       await expect(page.getByRole("heading", { name: "Replace a node" })).toBeInViewport()
       await release()
       await expectLandedOn(page, "Replace a node")
@@ -140,7 +140,7 @@ test("Back returns to where the reader was", async ({ page }) => {
   await page.goto("/docs/guides/kubernetes")
   await page.waitForLoadState("networkidle")
   await page.evaluate(async () => { await document.fonts.ready })
-  const link = page.getByRole("link", { name: "Replace a node" })
+  const link = page.getByRole("link", { name: "Replace a node" }).first()
   await link.scrollIntoViewIfNeeded()
   const before = await page.evaluate(() => window.scrollY)
   await link.click()
@@ -151,7 +151,7 @@ test("Back returns to where the reader was", async ({ page }) => {
 
 test("a link inside a guide goes to its heading on the same page and on another", async ({ page }) => {
   await page.goto("/docs/guides/kubernetes")
-  await page.getByRole("link", { name: "Replace a node" }).click()
+  await page.getByRole("link", { name: "Replace a node" }).first().click()
   await expect(page).toHaveURL(/\/docs\/guides\/kubernetes#replace-a-node$/)
   await expectLandedOn(page, "Replace a node")
 

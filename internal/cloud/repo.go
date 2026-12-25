@@ -55,6 +55,9 @@ func (r *Repo) ensure(ctx context.Context) error {
 	return nil
 }
 
+// Ensure is ensure for a caller that reads the rows in a transaction of its own: there a missing table is an error, not an empty one.
+func (r *Repo) Ensure(ctx context.Context) error { return r.ensure(ctx) }
+
 // toDbRecord is the set-patch used by both Insert and Update — EXACTLY the persisted
 // fields (NOT pricePlan, NOT availabilityZone, NOT _id, NOT createdAt).
 //
@@ -346,6 +349,12 @@ func (r *Repo) SetPowerTask(ctx context.Context, id, task string) error {
 		return ErrRowGone
 	}
 	return err
+}
+
+// SetHostedZoneState writes what Cloudflare says of a connected DNS zone, while the row is still opened with this credential.
+func (r *Repo) SetHostedZoneState(ctx context.Context, id, credentialID, status string, nameservers any) (bool, error) {
+	return r.resources.SetFieldsOne(ctx, pgdoc.M{"_id": id, "data.zone.credentialId": credentialID},
+		pgdoc.M{"data.zone.status": status, "data.zone.nameservers": nameservers}, nil)
 }
 
 // SetDatabaseDisk writes what a reading says about the disk of a database on its row (CloudResource.DatabaseDisk), by its

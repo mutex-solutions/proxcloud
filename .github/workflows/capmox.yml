@@ -1,9 +1,10 @@
 name: capmox
 
 # Builds the proxcloud-capmox image (deploy/capmox: cluster-api-provider-proxmox v0.9.2 from the upstream source of its
-# release tag with go-proxmox v0.12.0, upstream pull request 978, the VM identity check before a delete and another try
-# for a clone that found its storage locked) that the platform runs as its Cluster API provider for Proxmox, and publishes
-# it to ghcr.io/mutex-solutions/proxcloud-capmox.
+# release tag with go-proxmox v0.12.0, upstream pull request 978, the VM identity check before a delete, another try for a
+# clone that found its storage locked, a left disk in its way or its VM number taken, and an end for a deletion whose VM number
+# went to a VM outside the machine's pool) that the platform runs as its Cluster API provider for Proxmox, and publishes it to
+# ghcr.io/mutex-solutions/proxcloud-capmox.
 #   pull request                -> build (the upstream unit tests of the patched packages run in it) and scan with a
 #                                  read-only token: no login, nothing is pushed
 #   tag proxcloud-capmox-v<x>   -> the same, then push as tag v<x> once (replacing a tag is refused), record the

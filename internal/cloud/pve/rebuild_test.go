@@ -97,7 +97,12 @@ func rebuildRoutes(t *testing.T, qmp, snapshots string, moveFails bool, writes *
 			*stopped = append(*stopped, "200")
 			task(w, r)
 		},
-		"DELETE /api2/json/nodes/pve1/qemu/200": task,
+		"DELETE /api2/json/nodes/pve1/qemu/200": func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Has("destroy-unreferenced-disks") {
+				t.Error("the donor went with volumes that are not its own")
+			}
+			task(w, r)
+		},
 		"GET /api2/json/nodes/pve1/tasks/" + upid + "/status": func(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, `{"data":{"status":"stopped","exitstatus":"OK"}}`)
 		},
@@ -205,7 +210,9 @@ func TestRebuildTakesAFreshVMIDWhenItsCloneTaskLostIt(t *testing.T) {
 		gone, err = (&Service{C: c, PoolPrefix: "tp-"}).RebuildServer(context.Background(), rebuildReq)
 		return gone, err, clones.list(), stopped, writes
 	}
-	for name, exit := range takenVMID(199) {
+	lost := takenVMID(199)
+	lost["a cloud-init drive that a failed clone left"] = "clone failed: " + fmt.Sprintf(leftOn["lvm"], 199)
+	for name, exit := range lost {
 		t.Run(name, func(t *testing.T) {
 			gone, err, asked, stopped, _ := run(t, exit)
 			if err != nil || gone != "local-zfs:vm-101-disk-0" || !slices.Equal(asked, []string{"199", "200"}) {

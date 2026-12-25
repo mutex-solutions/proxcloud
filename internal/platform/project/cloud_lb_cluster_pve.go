@@ -637,7 +637,7 @@ func lbBuildFault(err error) string {
 // no address waits to be given back, and no appliance waits for a change. waiting is the pair apply's word that one
 // does (loadBalancer.waiting).
 func (h *Handler) lbClusterApply(ctx context.Context, es *externalservice.ExternalService, proj *Project, ext string, st *lbgw.State) (settled, waiting bool, err error) {
-	release, ok, err := h.lbLock(ctx, ext, lbLockWait)
+	ctx, release, ok, err := h.lbLock(ctx, ext, lbLockWait)
 	if err != nil || !ok {
 		return false, false, err // another apply is on it
 	}
@@ -1012,7 +1012,7 @@ func (h *Handler) lbClusterReleaseKept(ctx context.Context, proj *Project, clust
 		return notKept
 	}
 	ext := lbClusterExternalID(clusterID)
-	release, ok, err := h.lbLock(ctx, ext, lbLockWait)
+	ctx, release, ok, err := h.lbLock(ctx, ext, lbLockWait)
 	if err != nil {
 		return err
 	}
@@ -1131,7 +1131,7 @@ func (h *Handler) LBReleaseCluster(ctx context.Context, computeID, projectID, cl
 		if perr != nil { // a project already torn down: its pool and addresses are gone, the row is all that is left
 			proj = &Project{ID: projectID}
 		}
-		unlock, ok, err := h.lbLock(ctx, ext, lbLockWait)
+		ctx, unlock, ok, err := h.lbLock(ctx, ext, lbLockWait)
 		if err != nil {
 			return err
 		}

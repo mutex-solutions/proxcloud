@@ -96,13 +96,14 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	}
 	// Rows of functions that could not be removed are none of the legs' below: no leg can delete a function, the
 	// sweep would wait on them between its passes, and one archived there would hide instances that still run.
-	// Nor are the container registry's: they are archived with its images (teardownRegistry).
+	// Nor are the container registry's: they are archived with its images (teardownRegistry). Nor zones
+	// at Cloudflare, which are only disconnected.
 	var registryRows []cloud.CloudResource
 	resources = slices.DeleteFunc(resources, func(res cloud.CloudResource) bool {
 		if res.Type == cloud.TypeRegistry {
 			registryRows = append(registryRows, res)
 		}
-		return res.Type == cloud.TypeFunction || res.Type == cloud.TypeRegistry
+		return res.Type == cloud.TypeFunction || res.Type == cloud.TypeRegistry || isHostedZone(&res)
 	})
 	SortCloudResourcesForDeletion(resources)
 
@@ -329,6 +330,12 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 		}
 	}
 
+	hostedErr := h.teardownHostedZones(ctx, p.ID)
+	if hostedErr != nil {
+		slog.Error("teardown: disconnect DNS zones", "project", p.ID, "err", hostedErr)
+		zonesLeft = true
+	}
+
 	// Delete the per-service anchor the project is bootstrapped on (admin-scoped client, not
 	// project-scoped — a project user cannot delete itself). Best-effort per provider kind.
 	for _, svcID := range p.ServiceIDs() {
@@ -517,7 +524,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 
 	// DNS tokens, after the test records they may have left at a provider: the row is all that names those.
 	dnsTokensLeft := false
-	if h.dnsCreds != nil {
+	if h.dnsCreds != nil && hostedErr == nil { // a zone that is still connected needs its token
 		if err := h.dnsCreds.DeleteOwner(ctx, p.ID); err != nil {
 			slog.Error("teardown: DNS tokens", "project", p.ID, "err", err)
 			dnsTokensLeft = true

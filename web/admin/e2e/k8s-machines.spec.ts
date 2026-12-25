@@ -223,7 +223,8 @@ test("Bump all goes to the chart version that was just saved", async ({ page }) 
   await all.click()
   await expect.poll(async () => (await calls(page, "POST", "/admin/service/svc-k8s-01/k8s-clusters/bump-chart")).map((c) => c.body)).toEqual([{ chartVersion: "0.3.2" }])
   // A cluster that is refused says why.
-  await expect(page.getByText(`0 re-pinned, 1 failed: ${refused}`)).toBeVisible()
+  await expect(page.getByText("0 re-pinned, 1 not moved")).toBeVisible()
+  await expect(page.getByText(`shop: ${refused}`)).toBeVisible()
 })
 
 test("while Proxmox cannot be read the list says that spread clusters are not known", async ({ page }) => {

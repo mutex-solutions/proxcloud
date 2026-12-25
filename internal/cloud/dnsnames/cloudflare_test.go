@@ -63,7 +63,7 @@ func TestRefusalAndOutage(t *testing.T) {
 		_, err := cloudflare{srv.URL, "tok"}.addTXT(context.Background(), "z", "a.example.org", "v")
 		srv.Close()
 		var no *refusal
-		if got := errors.As(err, &no); err == nil || got != tc.refused || got == errors.Is(err, errUnavailable) || got && no.token() != tc.token {
+		if got := errors.As(err, &no); err == nil || got != tc.refused || got == errors.Is(err, ErrUnavailable) || got && no.token() != tc.token {
 			t.Errorf("%d %s: %v", tc.status, tc.body, err)
 		}
 	}

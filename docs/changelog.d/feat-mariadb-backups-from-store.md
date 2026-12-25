@@ -13,7 +13,6 @@
   and had its backup settings saved once more. Before that a database cannot follow, and its backup settings answer `409`.
   After it the portal lists only the new store: the older backups leave the list and cannot be restored from the portal.
 - A site that does nothing keeps its schedules, backups and files. This changes nothing for the other engines.
-- This change publishes no chart. The platform BOM keeps `database-cluster` 0.6.2 until the new one is published.
 
 ### Added
 

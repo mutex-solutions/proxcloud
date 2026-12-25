@@ -181,6 +181,7 @@ class ReportTests(unittest.TestCase):
                      lambda d: d["Metadata"]["OS"].update(Family="unknown"),
                      lambda d: d["Metadata"]["OS"].pop("Name"),
                      lambda d: d["Metadata"]["OS"].update(Eosl="false"),
+                     lambda d: d["Metadata"]["OS"].update(EOSL="false"),
                      lambda d: d.update(ArtifactType="filesystem")]
         for mutate in mutations:
             data = report(True)
@@ -189,9 +190,21 @@ class ReportTests(unittest.TestCase):
                 GATE.validate_report(data, IMAGE_ID)
 
     def test_end_of_life_image_fails_gate(self):
+        for name in ("EOSL", "Eosl"):  # EOSL is what Trivy 0.76.2 writes
+            data = report(True)
+            data["Metadata"]["OS"][name] = True
+            self.assertEqual(GATE.validate_report(data, IMAGE_ID, NOW), GATE.GateResult([], [], True))
+
+    def test_an_image_without_an_os_needs_the_flag_and_a_package_list(self):
         data = report(True)
-        data["Metadata"]["OS"]["Eosl"] = True
-        self.assertEqual(GATE.validate_report(data, IMAGE_ID, NOW), GATE.GateResult([], [], True))
+        del data["Metadata"]["OS"]
+        data["Results"] = [{"Target": "manager", "Class": "lang-pkgs", "Type": "gobinary", "Packages": [{"Name": "stdlib"}]}]
+        self.assertEqual(GATE.validate_report(data, IMAGE_ID, NOW, os_required=False), CLEAN)
+        with self.assertRaises(GATE.InvalidReport):  # our own images always have one
+            GATE.validate_report(data, IMAGE_ID, NOW)
+        del data["Results"][0]["Packages"]
+        with self.assertRaises(GATE.InvalidReport):
+            GATE.validate_report(data, IMAGE_ID, NOW, os_required=False)
 
 
 class NoExceptionTests(unittest.TestCase):

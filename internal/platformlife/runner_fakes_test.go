@@ -269,6 +269,8 @@ type fakePVE struct {
 	onRead       func(path string) // called with every GET, under mu
 	cloneTags    string
 	uploads      [][]byte
+	nodesFirst   []map[string]any       // rows of GET /nodes before pve1 to pve3
+	contentErr   map[string]string      // node -> why it cannot list local-lvm
 	disks        []string               // volumes on local-lvm (the names after "local-lvm:")
 	writers      []string               // the token id of each recorded request, parallel to writes
 	templates    []pve.ClusterResource  // /cluster/resources?type=vm
@@ -283,6 +285,11 @@ type fakePVE struct {
 	subnets map[string][]pve.SDNSubnet
 	probe   *probeEnv // the tenant path test's routes (tenantprobe_test.go)
 	keepVM  bool      // a VM delete is refused
+	// left are the numbers whose cloud-init drive is on the storage without a VM: a clone under one fails in its task and
+	// leaves nothing, and the number stays the next free one. noDrive: the image has no such drive, so its clone is made and
+	// the write that gives it one fails. leftVM: the VM of a clone that fails stays.
+	left            map[int]bool
+	noDrive, leftVM bool
 	// Pools made, ACL writes ("<path> <role> <token> delete=<0|1>") and tokens ("<user>!<name>") that exist, as the
 	// sandbox code writes them; refuseACL answers the next ACL write with 403. tokenComments holds each token's
 	// comment (my comment is the mark the root command of step 2 puts on the platform tokens), and refuseTokenList /
@@ -520,6 +527,15 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if id, _ := strconv.Atoi(r.Form.Get("newid")); f.left[id] && !f.noDrive && strings.HasSuffix(path, "/clone") {
+		if f.leftVM {
+			f.vms[id] = &fakeVM{pooled: r.Form.Get("pool") == pve.SeedPool, cfg: map[string]any{"name": r.Form.Get("name")}}
+		}
+		up := f.upid("qmclone", 1)
+		f.tasks[up] = fmt.Sprintf(`clone failed: lvcreate 'pve/vm-%[1]d-cloudinit' error:   Logical Volume "vm-%[1]d-cloudinit" already exists in volume group "pve"`, id)
+		data(up)
+		return
+	}
 	if f.probeRoutes(w, r, path, data) || f.sdn(r, path, data) {
 		return
 	}
@@ -541,6 +557,11 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		data(map[string]any{"poolid": pve.SystemPool, "members": members})
+	case f.contentErr[strings.TrimSuffix(strings.TrimPrefix(path, "/nodes/"), "/storage/local-lvm/content")] != "":
+		w.WriteHeader(http.StatusInternalServerError)
+		fmt.Fprintf(w, `{"errors":{"storage":%q}}`, f.contentErr[strings.TrimSuffix(strings.TrimPrefix(path, "/nodes/"), "/storage/local-lvm/content")])
+	case path != "/nodes/pve1/storage/local-lvm/content" && strings.HasPrefix(path, "/nodes/pve") && strings.HasSuffix(path, "/storage/local-lvm/content"): // the volume group is not active there
+		data([]any{})
 	case path == "/nodes/pve1/storage/local-lvm/content":
 		var out []map[string]any
 		for _, d := range f.disks {
@@ -603,7 +624,11 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 			f.next++
 		}
 		data(strconv.Itoa(f.next))
-		f.next++
+		if !f.left[f.next] {
+			f.next++
+		}
+	case path == "/cluster/options":
+		data(map[string]any{"keyboard": "de"})
 	case path == "/storage":
 		data([]map[string]any{{"storage": "local", "type": "dir", "content": "iso,import"}, {"storage": "local-lvm", "type": "lvmthin", "content": "images"},
 			{"storage": "nas-templates", "type": "nfs", "content": "import", "shared": 1}})
@@ -623,7 +648,7 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/nodes/pve") && strings.HasSuffix(path, "/storage"):
 		data([]map[string]any{{"storage": "local-lvm", "content": "images", "avail": f.avail}})
 	case path == "/nodes":
-		data([]map[string]any{{"node": "pve1", "status": "online", "maxmem": f.maxMem}, {"node": "pve2", "status": "online", "maxmem": f.maxMem}, {"node": "pve3", "status": "online", "maxmem": f.maxMem}})
+		data(append(slices.Clone(f.nodesFirst), []map[string]any{{"node": "pve1", "status": "online", "maxmem": f.maxMem}, {"node": "pve2", "status": "online", "maxmem": f.maxMem}, {"node": "pve3", "status": "online", "maxmem": f.maxMem}}...))
 	case path == "/nodes/pve1/tasks":
 		if f.cloneBusy {
 			data([]map[string]any{{"upid": "UPID:pve1:1:1:1:qmclone:9100:x:", "type": "qmclone"}})
@@ -663,6 +688,12 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			data(cfg)
 		case "POST config":
+			if f.left[id] && strings.HasSuffix(r.PostForm.Get("ide2"), ":cloudinit") {
+				up := f.upid("qmconfig", id)
+				f.tasks[up] = fmt.Sprintf("disk image '/mnt/pve/nas/images/%[1]d/vm-%[1]d-cloudinit.raw' already exists", id)
+				data(up)
+				return
+			}
 			// As Proxmox: deletes are checked against the stored config (a protected VM keeps its drives), then the
 			// values are set, and a NIC sent without a MAC address gets one.
 			for _, d := range strings.Split(r.PostForm.Get("delete"), ",") {
@@ -712,6 +743,9 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusInternalServerError)
 				fmt.Fprint(w, `{"errors":{"protection":"VM is protected"}}`)
 				return
+			}
+			if f.left[id] && r.Form.Has("destroy-unreferenced-disks") {
+				f.t.Errorf("the destroy of VM %d took the volume along that was there before it", id)
 			}
 			delete(f.vms, id)
 			data(f.upid("qmdestroy", id))
@@ -1494,12 +1528,16 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		slices.Sort(keys)
-		items := []any{}
-		for _, k := range keys {
-			items = append(items, f.objs[k])
-		}
 		page := map[string]any{}
 		maps.Copy(page, f.listEnvelopes[path])
+		from, _ := strconv.Atoi(r.URL.Query().Get("continue"))
+		if limit, _ := strconv.Atoi(r.URL.Query().Get("limit")); limit > 0 && from+limit < len(keys) {
+			keys, page["metadata"] = keys[:from+limit], map[string]any{"continue": strconv.Itoa(from + limit)}
+		}
+		items := []any{}
+		for _, k := range keys[min(from, len(keys)):] {
+			items = append(items, f.objs[k])
+		}
 		page["items"] = items
 		answer(page)
 	default:

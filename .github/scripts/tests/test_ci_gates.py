@@ -502,6 +502,132 @@ class BomVerifyReleaseTests(unittest.TestCase):
         self.assertNotIn("if", step)
 
 
+class BomUpstreamTests(unittest.TestCase):
+    """The daily check of the upstream versions: main and the newest line, one issue, one job that may write."""
+
+    def setUp(self):
+        self.flow = workflow("bom-upstream.yml")
+        self.jobs = self.flow["jobs"]
+        self.action = yaml.safe_load((ROOT / ".github/actions/bom-upstream/action.yml").read_text(encoding="utf-8"))
+
+    def test_only_the_issue_job_writes_and_only_for_main(self):
+        self.assertEqual(self.flow["permissions"], {"contents": "read"})
+        self.assertEqual({name for name, job in self.jobs.items() if "permissions" in job}, {"issue"})
+        issue = self.jobs["issue"]
+        self.assertEqual(issue["permissions"], {"issues": "write"})
+        self.assertTrue(issue["if"].startswith("always() && github.ref == 'refs/heads/main' && "))
+        self.assertEqual([step["uses"].split("@")[0] for step in issue["steps"] if "uses" in step], ["actions/download-artifact"])
+        self.assertEqual(self.flow["on"]["push"]["branches"], ["release/**"])
+        self.assertEqual(set(self.flow["on"]), {"schedule", "workflow_dispatch", "push"})
+        for steps in (*(job["steps"] for job in self.jobs.values()), self.action["runs"]["steps"]):
+            for step in steps:
+                if step.get("uses", "").startswith("./"):
+                    self.assertEqual(step["uses"], "./.github/actions/bom-upstream")
+                    continue
+                self.assertNotIn("${{", step.get("run", ""), "event values go through env, never into the script")
+                self.assertRegex(step.get("uses", "x@" + "a" * 40), r"@[0-9a-f]{40}$")
+                if step.get("uses", "").startswith("actions/checkout@"):
+                    self.assertIs(step["with"]["persist-credentials"], False)
+
+    def test_what_makes_the_release_line_run_is_what_a_release_changes(self):
+        # The push run at the release commit is what the tag's gate reads: that commit always changes the BOM.
+        paths = {"deploy/platform/platform-bom.yaml", "deploy/platform/upstream-holds.json"}
+        self.assertEqual(set(self.flow["on"]["push"]["paths"]), paths)
+
+    def test_two_runs_of_main_never_overlap_however_they_were_started(self):
+        # The daily run and one started by hand would both find no issue and both open one.
+        self.assertEqual(self.flow["concurrency"], {
+            "group": "bom-upstream-${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}", "cancel-in-progress": False})
+        self.assertIn("github.ref == 'refs/heads/main'", self.jobs["issue"]["if"])  # no other run writes it
+
+    def test_a_release_pull_request_runs_the_check_inside_the_required_check(self):
+        test = workflow("test.yml")["jobs"]
+        self.assertEqual(test["bom-upstream"]["if"], "needs.changes.outputs.bom_upstream == 'true'")
+        self.assertEqual(test["changes"]["outputs"]["bom_upstream"], "${{ steps.classify.outputs.bom_upstream }}")
+        self.assertIn("bom-upstream", needs_of(test["test-gate"]))
+        for job in (test["bom-upstream"], self.jobs["check"]):
+            self.assertEqual(job["steps"][-1]["uses"], "./.github/actions/bom-upstream")
+            self.assertNotIn("continue-on-error", str(job))
+        for name in ("changes", "bom-upstream"):  # the tree that would land: the default ref, not the head
+            self.assertNotIn("ref", test[name]["steps"][0]["with"])
+        needs = {"changes": {"result": "success", "outputs": {"reason": "r", "bom_upstream": "true"}}}
+        for result, passes in (("success", True), ("failure", False), ("skipped", False), ("cancelled", False)):
+            self.assertIs(ci.gate({**needs, "bom-upstream": {"result": result}})[0], passes, result)
+
+    def compare(self, script):
+        """(exit code, arguments) of the comparing step on a tree with or without its own script."""
+        step = next(s for s in self.action["runs"]["steps"] if "bom_upstream.py" in s.get("run", ""))
+        self.assertNotIn("if", step)
+        with tempfile.TemporaryDirectory() as tmp:
+            trivy = Path(tmp, "bom-upstream/trivy")
+            trivy.parent.mkdir()
+            trivy.write_text("#!/bin/sh\nexit 0\n")
+            trivy.chmod(0o755)
+            for folder in [".github/scripts"] + (["tree/.github/scripts"] if script else []):
+                Path(tmp, folder).mkdir(parents=True)
+                Path(tmp, folder, "bom_upstream.py").write_text("import sys\nprint(*sys.argv)\nsys.exit(1)\n")
+            result = subprocess.run(["bash", "-c", step["run"]], cwd=tmp, capture_output=True, text=True,
+                                    env={"PATH": "/usr/bin:/bin", "RUNNER_TEMP": tmp, "TREE": "tree", "NAME": "release/v0.17", "OUT": "line"})
+            return result.returncode, result.stdout.split()
+
+    def test_a_line_without_the_script_is_checked_with_mains_and_no_verdict_is_lost(self):
+        code, args = self.compare(script=True)
+        self.assertEqual((code, args[:3]), (1, ["tree/.github/scripts/bom_upstream.py", "--root", "tree"]))
+        code, args = self.compare(script=False)
+        self.assertEqual((code, args[:4]), (1, [".github/scripts/bom_upstream.py", "--older", "--root", "tree"]))
+        self.assertIn("--trivy", args)
+
+    def trees(self, ref, branches):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = run_with_fakes(self.jobs["trees"]["steps"][0]["run"], {"gh": FAKE_GH}, {
+                "FAKE_BRANCHES": "\n".join(branches), "GH_REPO": "o/r", "GITHUB_SHA": "a" * 40, "GITHUB_REF": ref,
+                "GITHUB_REF_NAME": ref.split("/", 2)[2], "GITHUB_OUTPUT": tmp + "/out"})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            (line,) = Path(tmp, "out").read_text().splitlines()
+        self.assertTrue(line.startswith("trees="))
+        return [(t["tree"], t["ref"], t["name"]) for t in json.loads(line[len("trees="):])]
+
+    @unittest.skipUnless(shutil.which("jq"), "jq required")
+    def test_main_checks_itself_and_the_newest_line_and_any_other_branch_itself_alone(self):
+        head, lines = "a" * 40, ["release/v0.9", "release/v0.18", "release/v0.18-try", "release/next"]
+        self.assertEqual(self.trees("refs/heads/main", lines), [("main", head, "main"), ("line", "release/v0.18", "release/v0.18")])
+        self.assertEqual(self.trees("refs/heads/main", []), [("main", head, "main")])
+        self.assertEqual(self.trees("refs/heads/release/v0.17", lines), [("this", head, "release/v0.17")])
+
+    def issue(self, reports, open_issue="", check="success"):
+        step = self.jobs["issue"]["steps"][-1]
+        with tempfile.TemporaryDirectory() as tmp:
+            for tree, files in reports.items():
+                Path(tmp, "reports", tree).mkdir(parents=True)
+                for name, text in files.items():
+                    Path(tmp, "reports", tree, name).write_text(text)
+            gh = ("import os, sys\nargs = sys.argv[1:]\nif args[:2] == ['issue', 'list']:\n    print(os.environ['OPEN'])\n"
+                  "else:\n    open('calls', 'a').write(' '.join(args) + '\\n')\n")
+            result = run_with_fakes("cd %s\n%s" % (tmp, step["run"]), {"gh": gh}, {
+                "OPEN": open_issue, "GH_REPO": "o/r", "TITLE": step["env"]["TITLE"], "CHECK": check, "RUN_URL": "https://run.test/1",
+                "TREES": '[{"tree": "main"}, {"tree": "line"}]'})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            calls = Path(tmp, "calls")
+            return calls.read_text().splitlines() if calls.exists() else [], Path(tmp, "issue.md").read_text()
+
+    @unittest.skipUnless(shutil.which("jq"), "jq required")
+    def test_one_issue_is_opened_or_kept_up_to_date_and_never_closed(self):
+        step = self.jobs["issue"]["steps"][-1]
+        self.assertEqual(step["env"]["TITLE"], "bom-upstream: newer versions and fixes for what the platform installs")
+        self.assertNotIn("close", re.sub(r'echo "[^\n]*', "", step["run"]))
+        calm = {"main": {"issue.md": "## main fine"}, "line": {"issue.md": "## line fine"}}
+        self.assertEqual(self.issue(calm)[0], [])  # nothing behind: no issue is opened
+        calls, body = self.issue(calm, open_issue="12")  # an open one gets the good news too, and stays open
+        self.assertEqual(calls, ["api --method PATCH repos/o/r/issues/12 --field body=@issue.md --silent"])
+        self.assertLess(body.index("## main fine"), body.index("## line fine"))
+        behind = {**calm, "line": {"issue.md": "## line behind", "attention": "1 behind"}}
+        self.assertEqual(self.issue(behind)[0], ["issue create --title %s --body-file issue.md" % step["env"]["TITLE"]])
+        calls, body = self.issue({"main": calm["main"]})  # a check that died without a report is no good news
+        self.assertTrue(calls[0].startswith("issue create"))
+        self.assertIn("line: the check wrote no report", body)
+        self.assertTrue(self.issue(calm, check="failure")[0][0].startswith("issue create"))
+
+
 def run_with_fakes(script, fakes, env, *args):
     """Run a bash script with fake commands (name -> Python source) first on PATH."""
     with tempfile.TemporaryDirectory() as bindir:

@@ -205,3 +205,15 @@ test("a PowerDNS provider is tested with its stored key, name servers included",
   await expect(page.getByRole("alert").filter({ hasText: "refuses the API key" })).toBeVisible()
   await expect(rows).toHaveCount(0)
 })
+
+// A provider of zones at Cloudflare shows the site zone and the domain that holds it.
+test("a provider of zones at Cloudflare shows its site zone", async ({ page }) => {
+  const config = { provider: "dns-hosted", region: "az1", siteZone: "apps.example.net", credentialId: "cred-1", siteDomain: { zoneId: "z1", name: "example.net" } }
+  await page.goto("/system/cloud-providers")
+  await expect(page.getByRole("button", { name: "Add provider" })).toBeVisible()
+  await recordCalls(page, { "GET /admin/service/svc-hosted": { id: "svc-hosted", name: "Cloudflare", type: "CLOUD", status: "PUBLIC", config } })
+  await navigate(page, "/system/cloud-providers/svc-hosted")
+  await expect(page.getByText("apps.example.net", { exact: true })).toBeVisible()
+  await expect(page.getByText("example.net", { exact: true })).toBeVisible()
+  await expect(page.getByText(/Unknown provider type/)).toHaveCount(0)
+})

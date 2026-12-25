@@ -225,7 +225,7 @@ func TestACustomersEditKeepsThePortalsValues(t *testing.T) {
 		{"an address of which half was taken out", rrset(apex, "A", "192.0.2.1"), rrset(apex, "A", "192.0.2.7"), []*Name{row("app/1", "example.org", "A", "192.0.2.1", "192.0.2.2").with(wrote("192.0.2.1", "192.0.2.2"))}, "example.org A 600 192.0.2.7", 0, nil},
 		{"two SPF lines", rrset(apex, "TXT", `"v=spf1 mx ip4:192.0.2.1 -all"`), rrset(apex, "TXT", `"v=spf1 mx -all"`, `"v=spf1 a -all"`), []*Name{spfRow("ip4:192.0.2.1")}, "409", 0, nil},
 	} {
-		set, kept, changed, err := merge(tt.was, tt.set, tt.rows)
+		set, kept, changed, err := merge("p1", tt.was, tt.set, tt.rows)
 		got := dump([]powerdns.RRSet{set})
 		if err != nil {
 			got = "409"

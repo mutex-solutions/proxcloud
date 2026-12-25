@@ -217,6 +217,8 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
         </div>
         <p className="text-xs text-muted-foreground">{engine === "mariadb"
           ? "Restore creates a new database from that backup, without the changes made after it, and leaves this one running. It works only while this database exists."
+          : engine === "mysql"
+          ? "Restore creates a new database and leaves this one running. READY does not prove that your data is in it: look before you rely on it."
           : "Restore creates a new database and leaves this one running."}</p>
         {editing && policy && (
           <BackupDialog policy={policy} turnOn={turnOn} engine={engine} instances={instances} firstWaits={turnOnWaits} shutdownWait={turnOnWaits ? 5 : db?.shutdown_wait_seconds} pending={pending} onClose={() => { closed.current = true; setEditing(false) }} onSubmit={request} />

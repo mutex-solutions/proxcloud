@@ -50,7 +50,7 @@ const (
 )
 
 // lbLease is how long a balancer's lock (lb-<externalId>) lasts without its holder, who extends it while it works
-// (lock.ShedLock.Hold). It was taken for three minutes whatever happened to the holder: a change the API was applying
+// (lock.ShedLock.HoldWork). It was taken for three minutes whatever happened to the holder: a change the API was applying
 // when it stopped went live 190 to 209 s later (v0.11.0-rc.2 drill, N3-9). With the cluster's converge lease
 // (lbcLease) the same minute, both are free a minute after the stop.
 var lbLease = time.Minute
@@ -58,9 +58,10 @@ var lbLease = time.Minute
 // lbLockWait is how long an apply and a change wait for the lock.
 var lbLockWait = 30 * time.Second
 
-// lbLock takes a balancer's lock, waiting up to wait for it.
-func (h *Handler) lbLock(ctx context.Context, externalID string, wait time.Duration) (release func(), acquired bool, err error) {
-	return h.sdnLock.Hold(ctx, "lb-"+externalID, lbLease, wait)
+// lbLock takes a balancer's lock, waiting up to wait for it. Its holder reads, applies and saves the row with work, which
+// ends when the lock is lost: the row is another writer's from then on, and what was read before is not written over it.
+func (h *Handler) lbLock(ctx context.Context, externalID string, wait time.Duration) (work context.Context, release func(), acquired bool, err error) {
+	return h.sdnLock.HoldWork(ctx, "lb-"+externalID, lbLease, wait)
 }
 
 // lbBuildLock is held by whoever builds appliances of a balancer, from the read of its row until the row names the new
@@ -172,12 +173,17 @@ func setLBRow(cr *cloud.CloudResource, lb *loadBalancer) error {
 		return err
 	}
 	now := time.Now().UTC()
+	if cr.UpdatedAt != nil && now.Before(*cr.UpdatedAt) {
+		now = *cr.UpdatedAt // of a replica whose clock is ahead: Update drops an older write, without an error
+	}
 	cr.Data = map[string]any{lbDataKey: m}
 	cr.UpdatedAt = &now
 	return nil
 }
 
-// lbSave writes a row that must still exist: a delete that won the race stays deleted.
+// lbSave writes a row that must still exist: a delete that won the race stays deleted. It writes the whole row, so its
+// caller has held lbLock since it read cr, and ctx is that lock's: a write of anyone else in between would be undone. A
+// create takes lbEditRow: the sync's pass works on the row from the insert on.
 func (h *Handler) lbSave(ctx context.Context, cr *cloud.CloudResource, lb *loadBalancer) error {
 	if err := setLBRow(cr, lb); err != nil {
 		return err
@@ -279,6 +285,13 @@ func (h *Handler) pveCreateLoadBalancer(w http.ResponseWriter, r *http.Request, 
 		h.fail(w, err)
 		return
 	}
+	// Held until the row names the VM: a VM that no row names is a stopped create's otherwise (lbTakeBack).
+	work, built, ok, err := h.lbBuildLock(ctx, "lb-"+id)
+	if err != nil || !ok {
+		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Load balancers cannot be changed right now")
+		return
+	}
+	defer built()
 	// The row comes first: it is what a crash during the build leaves to find and delete the VM by.
 	now := time.Now().UTC()
 	row := &cloud.CloudResource{
@@ -300,7 +313,7 @@ func (h *Handler) pveCreateLoadBalancer(w http.ResponseWriter, r *http.Request, 
 			return h.lbPlugPublic(ctx, ps, es, proj, pn, lb, node, vmid)
 		},
 	}
-	saved, berr := h.pveBuildServer(ctx, u, proj, es, map[string]any{
+	saved, berr := h.pveBuildServer(work, u, proj, es, map[string]any{
 		"name":       "lb-" + name,
 		"flavorId":   strAny(data["flavorId"]),
 		"imageId":    es.PVELoadBalancerImage(),
@@ -313,7 +326,7 @@ func (h *Handler) pveCreateLoadBalancer(w http.ResponseWriter, r *http.Request, 
 			lb.ServerID = strconv.Itoa(left.VMID)
 			lb.Left = lb.ServerID
 			lb.Status, lb.StatusMessage = lbStatusError, "The load balancer could not be built and its VM could not be removed. Delete this load balancer and create it again."
-			if err := h.lbSave(ctx, row, lb); err != nil {
+			if _, err := h.lbEditRow(ctx, es, row, func(cur *loadBalancer) { *cur = *lb }); err != nil {
 				slog.Error("load balancer: save row after a failed build", "project", proj.ID, "err", err)
 			}
 			h.fail(w, berr)
@@ -333,7 +346,9 @@ func (h *Handler) pveCreateLoadBalancer(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	lb.ServerID = saved.ExternalID
-	if err := h.lbSave(ctx, row, lb); err != nil {
+	// Nobody adds to the row before it names the VM, so what the build knows is all of it. A save that fails leaves the VM
+	// to a later pass (lbTakeBack).
+	if _, err := h.lbEditRow(work, es, row, func(cur *loadBalancer) { *cur = *lb }); err != nil {
 		h.fail(w, err)
 		return
 	}
@@ -603,7 +618,7 @@ func (h *Handler) WaitForLoadBalancers(ctx context.Context, p *Project) error {
 	}
 	var errs []error
 	for i := range rows {
-		release, ok, err := h.lbLock(ctx, rows[i].ExternalID, lbLockMaxFor)
+		_, release, ok, err := h.lbLock(ctx, rows[i].ExternalID, lbLockMaxFor)
 		switch {
 		case err != nil:
 			errs = append(errs, err)
@@ -625,7 +640,7 @@ func (h *Handler) lbApplyOnce(ctx context.Context, es *externalservice.ExternalS
 // lbApplyWhen is lbApplyOnce for a caller that decided on it before it had the lock: due, when there is one, is asked again
 // of the row as it is under the lock, and without its yes nothing is done.
 func (h *Handler) lbApplyWhen(ctx context.Context, es *externalservice.ExternalService, proj *Project, externalID string, due func(*loadBalancer) (bool, error)) (status string, waiting bool, err error) {
-	release, ok, err := h.lbLock(ctx, externalID, lbLockWait)
+	ctx, release, ok, err := h.lbLock(ctx, externalID, lbLockWait)
 	if err != nil {
 		return lbStatusBuild, false, err
 	}
@@ -687,15 +702,21 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 		return err // nothing is known, so nothing changes
 	}
 	lbLeftUnseen(ctx, ps, vms, lb)
+	if lb.ServerID == "" {
+		if !lbStuck(cr) { // a create can be on it, also one of a replica of an earlier release, which takes no build lock
+			return nil
+		}
+		if building, err := h.lbTakeBack(ctx, es, proj, ps, cr.ExternalID, lb); err != nil || building {
+			return err
+		}
+	}
 	vm, listed := vms[lb.ServerID]
 	if lb.ServerID != "" && !listed && lbVMUnseen(ctx, ps, lb.ServerID) {
 		lb.Status, lb.StatusMessage = lbStatusDown, "The platform cannot see the load balancer's VM, and changes nothing until it can."
 		return nil
 	}
 	if lb.ServerID == "" || !listed || vm.Pool != ps.PoolFor(proj.ID) || (!vm.NodeDown && pve.LBOfTags(vm.Tags) != lb.ID) {
-		if lb.ServerID != "" || lbStuck(cr) { // no server yet: the create is still on it
-			lb.Status, lb.StatusMessage = lbStatusError, "The load balancer's VM is gone. Delete this load balancer and create it again."
-		}
+		lb.Status, lb.StatusMessage = lbStatusError, "The load balancer's VM is gone. Delete this load balancer and create it again."
 		return nil
 	}
 	if vm.NodeDown {
@@ -932,7 +953,7 @@ func (h *Handler) pveLBUpdateConfig(ctx context.Context, es *externalservice.Ext
 	if err != nil {
 		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox client not ready")
 	}
-	release, ok, err := h.lbLock(ctx, cr.ExternalID, lbLockWait)
+	ctx, release, ok, err := h.lbLock(ctx, cr.ExternalID, lbLockWait)
 	if err != nil {
 		return err
 	}
@@ -1027,7 +1048,7 @@ func (h *Handler) pveDeleteLoadBalancer(ctx context.Context, es *externalservice
 	if err != nil {
 		return err
 	}
-	release, ok, err := h.lbLock(ctx, cr.ExternalID, lbLockWait)
+	ctx, release, ok, err := h.lbLock(ctx, cr.ExternalID, lbLockWait)
 	if err != nil {
 		return err
 	}

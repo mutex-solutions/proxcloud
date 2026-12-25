@@ -357,12 +357,13 @@ class WorkflowFilesTests(unittest.TestCase):
         for (name, job), reads in FROM_OUR_OWN_RUNNERS.items():
             self.assertEqual({read for read in reads if read not in str(load(real(name))[1]["jobs"][job])}, set())
         # Every job that a pull request or the queue waits for may move, so none of them waits for a free hosted machine,
-        # but for the scan of the bases, which few pull requests run and which needs GitHub's addresses (Docker Hub).
+        # but for the scans of the bases and, in a release pull request, of what the platform installs: few pull requests
+        # run them, and they need GitHub's addresses (Docker Hub).
         for name, gate in (("test.yml", "test-gate"), ("docker.yml", "docker-gate"), ("security-scan.yml", "security-gate")):
             jobs = load(real(name))[1]["jobs"]
             self.assertEqual({job for job in [gate, *jobs[gate]["needs"]] if (name, job) not in choosing},
-                             {"docker.yml": {"build", "attest", "tag-images", "release"}, "security-scan.yml": {"base-images"}}
-                             .get(name, set()), name)
+                             {"docker.yml": {"build", "attest", "tag-images", "release"}, "security-scan.yml": {"base-images"},
+                              "test.yml": {"bom-upstream"}}.get(name, set()), name)
         self.assertLessEqual(set(SELF_HOSTED_PUSH), SELF_HOSTED)
 
     def test_one_job_pushes_with_git_and_every_hash_names_its_version(self):

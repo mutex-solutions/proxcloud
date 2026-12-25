@@ -121,9 +121,10 @@ func postgresNotice(app map[string]any, providerChart string) string {
 	return ""
 }
 
-// Capabilities gates day-2 actions per engine. An action lands here only after its mechanism is
-// verified against the live operator (RESET_PASSWORD semantics differ per operator; RESTART maps
-// to different knobs). GET_CONNECTION_INFO and SET_ALLOWED_CIDRS are engine-agnostic (secret +
+// Capabilities gates day-2 actions per engine: the chart has a mechanism for each (RESET_PASSWORD
+// semantics differ per operator; RESTART maps to different knobs). That does not say that it works:
+// what was tried of each engine is in docs/managed-dbaas.md, "What was tried of the other engines".
+// GET_CONNECTION_INFO and SET_ALLOWED_CIDRS are engine-agnostic (secret +
 // Service reads / LB annotation) and not gated.
 // ponytail: SWITCHOVER/PROMOTE deliberately absent — CNPG promotion is a CR-subresource
 // operation, not values-shaped; add a pinned CNPG path + status patch when a customer asks.
