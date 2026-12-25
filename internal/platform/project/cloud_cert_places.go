@@ -662,7 +662,8 @@ func (h *Handler) certsNow(ctx context.Context) (map[string]certNow, error) {
 }
 
 // DeliverCertificates is one pass of the loop, a maintenance job: every place that was not seen with the version its
-// certificate has now is asked again. It returns when all it began has ended, so that a stop of the portal waits for that.
+// certificate has now is asked again. It returns when all it began has ended, so that a stop of the portal waits for that; only
+// the retries after the start of a balancer's VM go on by themselves, as every lbRetry does.
 func (h *Handler) DeliverCertificates(ctx context.Context) {
 	if h.lbCerts == nil || h.sdnLock == nil {
 		return
@@ -788,7 +789,9 @@ func (h *Handler) certDeliverBalancers(ctx context.Context, certs map[string]cer
 }
 
 // certDeliverBalancer is one apply of a balancer that is still behind once its lock is held: whoever held it before may have
-// brought the certificates, and a balancer that has them gets no call.
+// brought the certificates, and a balancer that has them gets no call. A push that is held waits for the next one of these
+// (certBalancerEvery). A VM that it started is looked at again soon: the row reads DEGRADED until then, and with every
+// certificate in place by now no other pass of this loop comes.
 func (h *Handler) certDeliverBalancer(ctx context.Context, row *cloud.CloudResource) error {
 	ctx, cancel := context.WithTimeout(ctx, lbLockMaxFor)
 	defer cancel()
@@ -796,10 +799,16 @@ func (h *Handler) certDeliverBalancer(ctx context.Context, row *cloud.CloudResou
 	if err != nil {
 		return err
 	}
-	_, _, err = h.lbApplyWhen(ctx, es, &Project{ID: row.ProjectID}, row.ExternalID, func(lb *loadBalancer) (bool, error) {
+	proj := &Project{ID: row.ProjectID}
+	var applied *loadBalancer
+	_, _, err = h.lbApplyWhen(ctx, es, proj, row.ExternalID, func(lb *loadBalancer) (bool, error) {
+		applied = lb
 		certs, err := h.certsNow(ctx)
 		return err == nil && certBehind(lb, row.ProjectID, certs), err
 	})
+	if applied != nil && applied.started {
+		h.lbApplyAgain(es, proj, row.ExternalID)
+	}
 	return err
 }
 

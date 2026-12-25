@@ -973,7 +973,8 @@ waits (`Not enough disk space`), fails over to no other instance, and enlarges n
   halfway, for example at a quota: that answers `409` and says that the size is stored. Once the database runs,
   CloudNativePG enlarges such claims itself. When there are none the answer is `409`: choose a larger size, or wait.
 - **[Autoscale](#vertical-autoscale-opt-in-surcharge-priced)** does the same when its disk leg is on. It stores no size that the
-  cluster refuses, and no larger one before the volumes have the one before.
+  cluster refuses, and no larger one before the volumes have the one before. When the size or the ceiling changes while it
+  works, it stores nothing, and the next run looks again.
 - **The right it needs:** `patch` on volume claims. A managed-services platform gets it with platform chart 0.1.7. On a
   database cluster you run yourself, apply [rbac.yaml](../deploy/dbaas-cluster/rbac.yaml) again.
 

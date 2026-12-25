@@ -173,7 +173,8 @@ type Handler struct {
 	// every login).
 	regTokens *pgdoc.Store
 	regImages registryImages
-	regHTTP   *http.Client // SetRegistryHTTPForTest; nil outside tests
+	regHTTP   *http.Client     // SetRegistryHTTPForTest; nil outside tests
+	regNow    func() time.Time // SetRegistryClockForTest; nil outside tests
 	// sbTemplates holds the projects' custom templates and their builds (SetSandboxTemplates; nil = off).
 	sbTemplates   *pgdoc.Store
 	sbBuildPinsDB *pgdoc.DB

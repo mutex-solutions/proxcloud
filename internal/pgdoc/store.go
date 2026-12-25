@@ -460,6 +460,9 @@ func (s *Store) query(ctx context.Context, filter M, o findOpts) (pgx.Rows, erro
 			if k.Desc {
 				dir = " DESC"
 			}
+			if k.NullsFirst {
+				dir += " NULLS FIRST"
+			}
 			terms = append(terms, expr+dir)
 		}
 		sql += " ORDER BY " + strings.Join(terms, ", ")
@@ -616,9 +619,10 @@ func (s *Store) MergeIntoArray(ctx context.Context, filter M, field string, matc
 // SortKey orders results by a document field (Kind picks the cast; "_id"
 // sorts on the id column).
 type SortKey struct {
-	Field string
-	Desc  bool
-	Kind  Kind
+	Field      string
+	Desc       bool
+	Kind       Kind
+	NullsFirst bool // documents without the field come first (PostgreSQL puts them last, or first with Desc)
 }
 
 type findOpts struct {

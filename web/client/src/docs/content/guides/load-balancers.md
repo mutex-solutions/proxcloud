@@ -21,7 +21,7 @@ With high availability the load balancer runs on two VMs, called appliances. One
 The page lists both appliances, the node each runs on, and which one holds the address. The status reads:
 
 - `active`: both answer and one holds the address.
-- `degraded`: only one answers, or both hold the address because they cannot hear each other. The page says which. The load balancer keeps serving.
+- `degraded`: only one answers, or both hold the address because they cannot hear each other. The page says which. The load balancer keeps serving. A VM that was stopped is started again at the platform's next check, every 15 minutes where the site runs it, and the status usually goes back to `active` a minute or two after that.
 - `down`: neither answers.
 
 Where both appliances run on the same node, which happens on a site with one node and on some networks, the page says so: the load balancer then survives the failure of an appliance, not the loss of the node.

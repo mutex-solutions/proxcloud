@@ -145,6 +145,46 @@ func TestLBPairApplyOrderAndStatus(t *testing.T) {
 			t.Fatal("the retries went on after the change was loaded")
 		}
 	}
+	// The standby's VM is stopped. The pass starts it and writes DEGRADED, and nobody calls again: the platform looks again by
+	// itself, also past a guest that does not answer yet, until the pair is whole. Until v0.18 it read DEGRADED until the
+	// services sync after the one that started it.
+	f.set("301", func(g *lbGuest) { g.stopped, g.agentDown = true, true })
+	if status, err := h.pveLBApply(ctx, es, proj, "lb-abc"); err != nil || status != lbStatusDegraded {
+		t.Fatalf("the pass that meets a stopped standby: %s %v", status, err)
+	}
+	reads := func(what string, ok func(*loadBalancer) bool) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			row, _ := h.cloud.FindByServiceIDAndExternalID(ctx, "svc", "lb-abc")
+			if got, _ = lbOfRow(row); ok(got) {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: %s %q", what, got.Status, got.StatusMessage)
+			}
+		}
+	}
+	reads("while the guest boots", func(lb *loadBalancer) bool { return lb.Appliances[0].Reason == lbReasonNoAnswer })
+	// The guest agent answers before the services run: a push fails, then keepalived is up and in FAULT until its checks pass.
+	// Neither is the end of it.
+	f.set("301", func(g *lbGuest) {
+		g.agentDown, g.keepalived, g.haproxy, g.role, g.vrrpFails = false, false, false, "FAULT", "keepalived does not run after the change"
+	})
+	reads("a push that fails in a guest that boots", func(lb *loadBalancer) bool { return lb.Status == lbStatusError })
+	f.set("301", func(g *lbGuest) { g.vrrpFails = "" })
+	reads("while keepalived is in FAULT", func(lb *loadBalancer) bool {
+		return lb.Status == lbStatusDegraded && strings.HasPrefix(lb.Appliances[0].Reason, "keepalived is fault")
+	})
+	f.set("301", func(g *lbGuest) { g.role = "BACKUP" })
+	reads("once the standby is whole", func(lb *loadBalancer) bool { return lb.Status == lbStatusActive && lb.StatusMessage == "" })
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, running := h.lbRetries.Load("lb-abc"); !running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the platform goes on looking at a pair that is whole")
+		}
+	}
 	lbRetryEvery, lbRetryTries = every, tries
 	f.mu.Lock()
 	writes = len(f.log)

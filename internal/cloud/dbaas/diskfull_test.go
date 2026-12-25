@@ -267,6 +267,34 @@ func TestAutoscaleReachesAFullDisk(t *testing.T) {
 	api.vpas[key("pc-db-p1", AutoscaleVPAName("pc-d-abc12345"))] = map[string]any{"status": map[string]any{"recommendation": map[string]any{
 		"containerRecommendations": []any{map[string]any{"target": map[string]any{"cpu": "4", "memory": "8Gi"}}}}}}
 	expect("refused, more CPU", tick(), "1 changed, failed true, 20Gi 20Gi 20Gi, stored 20, 4 CPU")
+
+	// Between the question to the cluster and the store, a resize ends or somebody changes the ceiling. The next size is then one
+	// the cluster was not asked about, or, at the ceiling, the same one from a size that the volumes do not have yet. Neither is
+	// stored: the tick after this one looks again.
+	for what, c := range map[string]struct {
+		ceiling   int
+		meanwhile func(values map[string]any)
+		first     string
+		second    string
+	}{
+		"a resize meanwhile": {100, func(v map[string]any) { v["storage"].(map[string]any)["sizeGi"] = 30.0 },
+			"0 changed, failed false, 30Gi 30Gi 30Gi, stored 30, 2 CPU", "1 changed, failed false, 36Gi 36Gi 36Gi, stored 36, 2 CPU"},
+		"another ceiling meanwhile": {100, func(v map[string]any) { v["autoscale"].(map[string]any)["maxStorageGi"] = 22 },
+			"0 changed, failed false, 20Gi 20Gi 20Gi, stored 20, 2 CPU", "1 changed, failed false, 22Gi 22Gi 22Gi, stored 22, 2 CPU"},
+		"a resize meanwhile, under the ceiling": {24, func(v map[string]any) { v["storage"].(map[string]any)["sizeGi"] = 22.0 },
+			"0 changed, failed false, 22Gi 22Gi 22Gi, stored 22, 2 CPU", "1 changed, failed false, 24Gi 24Gi 24Gi, stored 24, 2 CPU"},
+	} {
+		api, tick, _ := setup(c.ceiling)
+		api.onPatch = func(claim string, dryRun bool) error {
+			if dryRun && strings.HasSuffix(claim, "-3") {
+				api.onPatch = nil
+				c.meanwhile(storedValues(api, "pc-d-abc12345"))
+			}
+			return nil
+		}
+		expect(what, tick(), c.first)
+		expect(what+", the next tick", tick(), c.second)
+	}
 }
 
 // onStore is the backup block of a database on a store.

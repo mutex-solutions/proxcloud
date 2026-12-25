@@ -862,3 +862,38 @@ func TestFunctionFinishAfterACrash(t *testing.T) {
 		t.Fatalf("after the time of a dead one: %+v", fn)
 	}
 }
+
+// Whether a mark is over is asked of the database, and so is when it ends: the clocks of two replicas may differ by more than the
+// margin. This one's is an hour ahead.
+func TestFunctionFinishMarkUsesDatabaseTime(t *testing.T) {
+	e := newFnEnv(t)
+	id := e.ready(`{"name":"api","image":"nginx:1"}`)
+	if code, _ := e.call("owner-p", "PATCH", "/project/p/functions/"+id, `{"image":"bad:2"}`); code != 200 {
+		t.Fatalf("patch: %d", code)
+	}
+	down := &kamajik8s.APIError{Status: http.StatusInternalServerError, Message: "etcd is down"}
+	e.cluster.fail = map[string]error{"ApplyCR": down}
+	e.settle(id, true) // the deployment has failed, and going back is still to be done
+	e.cluster.fail = nil
+	if _, err := e.db.Pool.Exec(e.ctx, `CREATE FUNCTION public.clock_timestamp() RETURNS timestamptz LANGUAGE sql AS $f$ SELECT pg_catalog.clock_timestamp() - interval '1 hour' $f$;
+		DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET search_path = public, pg_catalog', current_database()); END $$`); err != nil {
+		t.Fatal(err)
+	}
+	e.db.Pool.Reset() // new connections take the search path
+	applies := e.cluster.calls["ApplyCR"]
+	e.seenAgo(id, "finishingUntil", time.Hour-time.Minute) // another replica's, for one more minute
+	e.backstop(id)
+	if fn := e.fn(id); fn.DeployingID == "" || e.cluster.calls["ApplyCR"] != applies {
+		t.Fatal("two callers bring the function in line at once")
+	}
+	e.seenAgo(id, "finishingUntil", time.Hour+time.Second)
+	var mark *time.Time
+	e.cluster.onApply = func() { mark = e.fn(id).FinishingUntil }
+	e.backstop(id)
+	if fn := e.fn(id); fn.DeployingID != "" || fn.FinishingUntil != nil || fn.Image != "nginx:1" {
+		t.Fatalf("after the time of a dead one: %+v", fn)
+	}
+	if want := time.Now().Add(functionFinishBound + functionFinishMargin - time.Hour); mark == nil || mark.Sub(want).Abs() > 20*time.Second {
+		t.Fatalf("the mark ends at %v, want about %v", mark, want)
+	}
+}
