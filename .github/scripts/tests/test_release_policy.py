@@ -63,8 +63,8 @@ def judge(runs=(), comments=(), total=None):
     return policy.check_nightly("o/r", answers(runs, comments, total), LINE, SHA)
 
 
-def comment(body, association="MEMBER", user_type="User"):
-    return {"body": body, "author_association": association, "user": {"type": user_type}}
+def comment(body, login="hiento09"):
+    return {"body": body, "author_association": "MEMBER", "user": {"login": login, "type": "User"}}
 
 
 class NightlyGateTests(unittest.TestCase):
@@ -132,15 +132,21 @@ class NightlyGateTests(unittest.TestCase):
                 self.assertIn("no triage verdict names it", judge([run]))
                 self.assertIsNone(policy.nightly_verdict(run, [comment("Looked at it.\n" + verdict)]))
         run = nightly_run()
-        for refused in (comment(verdict, association="CONTRIBUTOR"), comment(verdict, association="NONE"),
-                        comment(verdict, user_type="Bot"),
+        for refused in (comment(verdict, login="a-member-who-may-only-read"), comment(verdict, login="github-actions[bot]"),
+                        {**comment(verdict), "user": None},                  # the account is deleted
                         comment("triage-verdict: 4712 another run"),         # names another run
                         comment("triage-verdict: 4711"),                     # no verdict after the id
                         comment("> " + verdict),                             # a quote of someone's verdict
                         comment("see `triage-verdict: 4711 x` in the issue"),  # not at the start of a line
                         comment("triage-verdict: 47110 a longer id")):
-            with self.subTest(body=refused["body"], who=refused["author_association"]):
+            with self.subTest(body=refused["body"], who=refused["user"]):
                 self.assertIsNotNone(policy.nightly_verdict(run, [refused]))
+
+    def test_a_verdict_counts_from_the_owners_of_github_in_codeowners(self):
+        owners = re.findall(r"(?m)^/\.github/ (.+)$", (ROOT / ".github/CODEOWNERS").read_text(encoding="utf-8"))
+        self.assertEqual([line.split() for line in owners], [["@" + login for login in policy.MAINTAINERS]])
+        for login in policy.MAINTAINERS:
+            self.assertIsNone(policy.nightly_verdict(nightly_run(), [comment("triage-verdict: 4711 a mirror", login)]))
 
     def test_comments_are_read_since_the_run_on_every_page(self):
         pages = {1: [comment("x")] * 100, 2: [comment("triage-verdict: 4711 test defect, fixed in #700")]}

@@ -73,7 +73,7 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(got["out"]["not_run"], ",".join([*ALL_SCANS, "template-images", "base-images"]))
 
     def test_docs_that_tests_read_run_those_tests_and_no_image(self):
-        for path, jobs in (("CHANGELOG.md", {"installer"}),
+        for path, jobs in (("CHANGELOG.md", {"installer"}), ("SECURITY.md", {"installer"}),
                            ("docs/releases/v0.9.0.md", {"installer", "go_guest"}),  # a release pull request
                            ("docs/proxmox-permissions.md", {"go_test", "go_guest"}),
                            ("docs/vm-artifact-publishing.md", {"go_test", "go_guest"}),
@@ -263,8 +263,8 @@ class ClassifyTests(unittest.TestCase):
 
     def test_only_main_writes_the_build_cache(self):
         # A type=gha entry counts against the repository's 10 GB and is read by the ref that wrote it and, when
-        # that ref is main, by everyone (#516): cache-to is empty off main (a release line gets pushes too, and
-        # reads main's entries), and every image has its own scope.
+        # that ref is main, by everyone (#516): cache-to is empty off main (a release line gets pushes too), and
+        # every image has its own scope. Who reads: test_ci_outside.py.
         seen = 0
         for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
             for line in path.read_text(encoding="utf-8").splitlines():
@@ -342,14 +342,14 @@ class ClassifyTests(unittest.TestCase):
         readers = set()
         for folder in (".github/scripts/tests", "installer/tests", "images/tests", "deploy/tests", "web/tests"):
             for path in (ROOT / folder).glob("*.py"):
-                if path.name != "test_ci_changes.py" and re.search(r'ROOT / "(docs|CHANGELOG\.md)', path.read_text(encoding="utf-8")):
+                if path.name != "test_ci_changes.py" and re.search(r'(ROOT|parents\[1\]\)?) / "(docs|[A-Z]+\.md)', path.read_text(encoding="utf-8")):
                     readers.add(path.name)
         # test_assemble_changelog.py and test_brand_assets.py run in rebrand-gate, which always runs.
         # test_compose_production.py runs in go-test and reads one page.
         self.assertIn("go_test", run("docs/update-check.md")["jobs"])
         self.assertEqual(readers, {"test_release_notes.py", "test_assemble_changelog.py", "test_brand_assets.py",
-                                   "test_compose_production.py"},
-                         "a script test reads docs/ or CHANGELOG.md: add its files to RULES")
+                                   "test_compose_production.py", "test_ci_outside.py"},
+                         "a script test reads docs/ or Markdown at the root: add its files to RULES")
 
 
 @unittest.skipUnless(shutil.which("git"), "local Git required")

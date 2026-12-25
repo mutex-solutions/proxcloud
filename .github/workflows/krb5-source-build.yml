@@ -25,7 +25,7 @@ jobs:
       DEBIAN_BASE: debian:trixie-slim@sha256:7378260c0a098d27ac206225db5e7d92b8c7c84ea7afccc86eeb513756bbd392
       MIT_KEYRING_SHA256: 967d7d0f24d9ca3bbb61d4bee737ead5bfa9f9a3debe317bf28ae9360d2e50c2
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
@@ -39,7 +39,7 @@ jobs:
           printf '%s  %s\n' "$MIT_KEYRING_SHA256" deploy/security/krb5/trust/mit-krb5-release.gpg | sha256sum --check --strict -
           sh -n deploy/security/krb5/build-krb5.sh
           python3 -m unittest discover -s images/tests -p test_krb5_source.py -v
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Verify signature then compile and test full upstream prefix
         shell: bash
         run: |
