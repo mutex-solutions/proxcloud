@@ -793,7 +793,9 @@ func run() error {
 			return &csigw.VolumeRows{Reg: csiStore, ServiceID: es.ID, Project: projectID, Region: region, GW: gwPVE,
 				ProfileOf: es.PVEVolumeProfileFunc()}
 		}).
-		WithSandboxFactory(sandboxServiceFor)
+		WithSandboxFactory(sandboxServiceFor).
+		// Also with the platform switched off: what it installed still runs.
+		WithPlatformVolumes(platformlife.NewStore(pg, enc).DatabaseVolumes)
 	// Sandbox release gates (docs/managed-sandbox.md §3): read through the Proxmox provider that fences the workers.
 	projectH.SetSandboxGates(syncJob.SandboxReleaseGates)
 	adminH.SetSandboxGates(syncJob.SandboxReleaseGates)
@@ -2009,6 +2011,12 @@ func registerJobs(sched *scheduler.Scheduler, billingProvider string, chargeDisp
 				log.Error("services sync job", "err", err)
 			} else if n > 0 {
 				log.Info("cloud resources synced", "count", n)
+			}
+		}},
+		// How full the disk of each managed database is (no database: one query per provider).
+		{Name: "databaseDisks", Spec: scheduler.DatabaseDiskSpec, AtMostFor: 4 * time.Minute, AtLeastFor: 30 * time.Second, Fn: func(ctx context.Context) {
+			if err := sync.RunDatabaseDisks(ctx); err != nil {
+				log.Error("database disks job", "err", err)
 			}
 		}},
 		{Name: "pveStateSync", Spec: scheduler.PVEStateSyncSpec, AtMostFor: 2 * time.Minute, AtLeastFor: 30 * time.Second, Fn: func(ctx context.Context) {

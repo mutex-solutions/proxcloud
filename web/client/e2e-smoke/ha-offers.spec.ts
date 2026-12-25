@@ -376,6 +376,81 @@ test("a database whose disk is not full has no such button, and takes only more 
   await expect(send).toBeEnabled()
 })
 
+test("a disk that is almost full is said before writes fail, with the growth beside it, and a use that is not known is said as that", async ({ page }) => {
+  const warning = "The disk of instance pc-x-1-2 is 91 % full. Grow the storage before writes fail."
+  const [service, row] = grown({ storage_gib: 20, replicas: 3, disk: { state: "almost_full", used_percent: 91, message: warning,
+    instances: [{ name: "pc-x-1-1", used_percent: 60 }, { name: "pc-x-1-2", used_percent: 91 }] } })
+  const { sent } = await serve(page, service, row, () => { row.data.database.disk = { state: "unknown" }; return {} })
+  await page.goto("/p/p1/databases/x1")
+  await expect(page.locator("dd", { hasText: "pc-x-1-1 60 %, pc-x-1-2 91 %, the others are not known" })).toHaveCount(1)
+  await page.getByRole("status").filter({ hasText: warning }).getByRole("button", { name: "Grow storage" }).click()
+  const dialog = page.getByRole("dialog", { name: "Resize storage" })
+  await expect(dialog.getByRole("spinbutton")).toHaveValue("20") // the database runs: only more storage is taken
+  await expect(dialog.getByRole("button", { name: "Resize storage" })).toBeDisabled()
+  await dialog.getByRole("spinbutton").fill("40")
+  await dialog.getByRole("button", { name: "Resize storage" }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(sent).toEqual([{ action: "RESIZE_STORAGE", data: { storageGiB: 40 } }])
+  await expect(page.getByText(warning)).toHaveCount(0)
+  await expect(page.locator("dd", { hasText: "Not known" })).toHaveCount(1)
+})
+
+test("a page that stays open shows a disk that fills, while the database stays READY", async ({ page }) => {
+  await page.clock.install()
+  const [service, row] = grown({ storage_gib: 20, disk: { state: "ok", used_percent: 40, instances: [{ name: "pc-x-1-1", used_percent: 40 }] } })
+  await serve(page, service, row)
+  await page.goto("/p/p1/databases/x1")
+  await expect(page.locator("dd", { hasText: "40 %" })).toHaveCount(1)
+  const said = "The disk is full: writes that need more room fail, reads still work. Grow the storage."
+  row.data.database.disk = { state: "full", used_percent: 100, message: said, instances: [{ name: "pc-x-1-1", used_percent: 100 }] }
+  await page.clock.runFor(61_000)
+  await expect(page.getByText(said)).toHaveCount(0) // not faster than the disk is read
+  await page.clock.runFor(250_000)
+  await expect(page.getByRole("status").filter({ hasText: said }).getByRole("button", { name: "Grow storage" })).toBeVisible()
+})
+
+test("a page that is open before the first reading of a new database's disk shows it, and one of an engine without a reading is not read again", async ({ page }) => {
+  await page.clock.install()
+  const [service, row] = grown({ storage_gib: 20, status: "PROGRESSING" })
+  let lists = 0
+  await serve(page, service, row)
+  await page.route(`${API}/project/p1/resource?type=DATABASE_CLUSTER`, (route) => { if (route.request().method() === "POST") lists++; return route.fallback() })
+  await page.goto("/p/p1/databases/x1")
+  await expect(page.getByText("Working on it")).toBeVisible()
+  row.data.database.status = "READY"
+  await page.clock.runFor(16_000)
+  await expect(page.getByText("Working on it")).toHaveCount(0)
+  const said = "The disk is full: writes that need more room fail, reads still work. Grow the storage."
+  row.data.database.disk = { state: "full", used_percent: 100, message: said, instances: [{ name: "pc-x-1-1", used_percent: 100 }] }
+  await page.clock.runFor(301_000)
+  await expect(page.getByRole("status").filter({ hasText: said })).toBeVisible()
+
+  delete row.data.database.disk
+  row.data.database.engine = "valkey"
+  await page.reload()
+  await expect(instances(page)).toHaveText("1")
+  const before = lists
+  expect(before).toBeGreaterThan(0)
+  await page.clock.runFor(301_000)
+  expect(lists).toBe(before)
+})
+
+test("a database that has stopped with a full disk shows one message, and one whose row says nothing of the disk shows no use", async ({ page }) => {
+  const said = "The disk is full: writes that need more room fail, reads still work. Grow the storage."
+  const [service, row] = grown({ storage_gib: 20, status: "PROGRESSING", disk_full: true, status_message: "The disk is full. Grow the storage.", disk: { state: "full", message: said } })
+  await serve(page, service, row)
+  await page.goto("/p/p1/databases/x1")
+  await expect(page.getByRole("button", { name: "Grow storage" })).toHaveCount(1)
+  await expect(page.getByText(said)).toHaveCount(0)
+  Object.assign(row.data.database, { status: "READY", disk_full: undefined, status_message: undefined })
+  await page.reload()
+  await expect(page.getByRole("status").filter({ hasText: said }).getByRole("button", { name: "Grow storage" })).toBeVisible()
+  delete row.data.database.disk
+  await page.reload()
+  await expect(instances(page)).toHaveText("1")
+  await expect(page.getByText("Disk in use")).toHaveCount(0)
+})
+
 test("a choice that the scale dialog stops offering while it is open is not sent", async ({ page }) => {
   await page.clock.install()
   const [service, row] = grown({ replicas: 3, status: "PROGRESSING" }) // no ready count yet

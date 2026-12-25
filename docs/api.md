@@ -1456,6 +1456,14 @@ its instances, and also takes the size the database has already, when an earlier
 40 GiB is stored, and not every volume of this database was enlarged to it yet. If the disk is still full in a few
 minutes, send 40 GiB again".
 
+From v0.18.0 the row of a postgresql, ferretdb or mariadb database has `database.disk`, read every five minutes: `{state, message, used_percent,
+instances: [{name, used_percent}], read_at, grown_at}`. `state` is `ok`, `almost_full` (an instance is at 85 % or more), `full` (writes that need
+room fail, also while the database is `READY`; `message`, or `disk_full`, says from what that is known) or `unknown`. `message` is the sentence the consoles show, absent when there is
+nothing to do, and with `disk_full`, whose `status_message` says it. `used_percent` is the fullest instance, absent while the state is `unknown` or nothing measures the disk. `instances` lists
+the ones that were measured. `grown_at` is there for 25 minutes after the storage grew; in the first 10 the state is `ok` or `unknown` only. A reading that is older than
+20 minutes, or of another storage size or number of instances than the row has now, is answered as `unknown`. A row that was not read yet has no `disk`: take that as `unknown`
+([managed-dbaas.md](managed-dbaas.md#how-full-the-disk-is)).
+
 From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_HA` (v0.17.0), `SET_FIXED_NODES_ANNOUNCE` (v0.18.0), `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
 and the operator's) run one at a time: a change waits up to 30 s for another change of the same cluster, then answers
 `409 Another change of this cluster is running. Try again in a moment.` and changes nothing (the load balancer

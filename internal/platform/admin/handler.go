@@ -1567,6 +1567,9 @@ func (h *Handler) cloudResourcesAll(w http.ResponseWriter, r *http.Request) {
 			continue // drop the unmatched
 		}
 		sd, _ := shapeDeep(cr).(pgdoc.M)
+		data, _ := sd["data"].(map[string]any)
+		disk, _ := sd["databaseDisk"].(map[string]any)
+		cloud.ShowDatabaseDisk(data, disk, time.Now())
 		keep := pgdoc.M{}
 		for _, k := range []string{"id", "data", "createdAt", "externalId", "info", "region", "type", "serviceId"} {
 			if v, ok := sd[k]; ok {
@@ -1599,6 +1602,7 @@ func (h *Handler) cloudResourceByID(w http.ResponseWriter, r *http.Request) {
 		httpx.Empty(w)
 		return
 	}
+	res.ShowDatabaseDisk(time.Now())
 	httpx.OK(w, res)
 }
 
@@ -1611,6 +1615,9 @@ func (h *Handler) cloudResourcesByUser(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
+	for i := range res {
+		res[i].ShowDatabaseDisk(time.Now())
+	}
 	httpx.List(w, r, res)
 }
 
@@ -1622,6 +1629,9 @@ func (h *Handler) cloudResourcesByProject(w http.ResponseWriter, r *http.Request
 	res, err := h.cloud.FindAllByProjectID(r.Context(), chi.URLParam(r, "projectId"))
 	if httpx.WriteError(w, err) {
 		return
+	}
+	for i := range res {
+		res[i].ShowDatabaseDisk(time.Now())
 	}
 	httpx.List(w, r, res)
 }

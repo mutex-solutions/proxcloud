@@ -545,7 +545,7 @@ dispatch across the fleet, rather than dispatching independently per pod. Lease
 expiry does not prove an old process stopped; durable identities/receipts supply
 separate mutation safety. The catalog is registered in
 `main.registerJobs` — the minutely/hourly/monthly charge crons, Prometheus traffic metrics (`usageMetricsFetch`),
-services sync, the minutely Proxmox state sample (`pveStateSync`), task poll
+services sync, the disks of the managed databases (`databaseDisks`), the minutely Proxmox state sample (`pveStateSync`), task poll
 (`pveTaskPoll`) and public-NIC traffic sample (`pveTrafficSample`), the sandbox
 jobs (`sandboxStateSync`, `sandboxTemplateAdopt`, `sandboxBuildSync`,
 `sandboxRegistryPrune`, `sandboxAutoPause`), the function jobs (`functionReaper`,

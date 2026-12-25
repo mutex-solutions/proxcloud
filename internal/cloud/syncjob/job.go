@@ -79,6 +79,8 @@ type Job struct {
 	// projectTimeout bounds one project's pass in Run (0 = none); runs counts Run calls, for the rotating start.
 	projectTimeout time.Duration
 	runs           atomic.Int64
+	// platformVolumes reads the volumes of an installation's platform cluster (databasedisks.go).
+	platformVolumes func(ctx context.Context, installationID string) (dbaas.Volumes, error)
 }
 
 func New(projects *project.Repo, services *externalservice.Service, cloudRepo *cloud.Repo, log *slog.Logger) *Job {

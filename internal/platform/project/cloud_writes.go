@@ -220,6 +220,7 @@ func (h *Handler) cloudResourceList(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.stampServerEgress(r.Context(), proj.ID, stampRows(out))
+		showDatabaseDisks(out)
 		httpx.CursorList(w, out, pg.Limit, next, prev)
 		return
 	}
@@ -236,6 +237,7 @@ func (h *Handler) cloudResourceList(w http.ResponseWriter, r *http.Request) {
 		out = append(out, cr)
 	}
 	h.stampServerEgress(r.Context(), proj.ID, stampRows(out))
+	showDatabaseDisks(out)
 	httpx.List(w, r, out)
 }
 
@@ -342,7 +344,14 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 	// AFTER the refresh/persist so the computed preview isn't written to the cache.
 	h.attachPricePlan(r.Context(), proj, cr)
 	h.stampServerEgress(r.Context(), proj.ID, []*cloud.CloudResource{cr})
+	cr.ShowDatabaseDisk(time.Now())
 	httpx.OK(w, *cr)
+}
+
+func showDatabaseDisks(rows []cloud.CloudResource) {
+	for i := range rows {
+		rows[i].ShowDatabaseDisk(time.Now())
+	}
 }
 
 // tryTenantClient builds a tenant-scoped cloud client, returning ok=false (no error written) on any
