@@ -757,23 +757,31 @@ In the console the button is **Turn on high availability** on the cluster's page
 
 ### CPU of a hosted control plane
 
-On a managed platform a hosted control plane requests no CPU, unless the `kamaji` machines of the platform [autoscale](managed-services.md#node-autoscaling)
-(then 135m for each replica). A pod without a request gets what the others leave when its machine is busy, so the control planes
+From cluster chart 0.2.2 a hosted control plane requests a little CPU: 50m for each replica, or 140m where the `kamaji` machines of the platform
+[autoscale](managed-services.md#node-autoscaling), and there 135m on charts 0.2.0 and 0.2.1. The platform BOM pins 0.3.2 from 0.18.0 on, so new
+clusters have the request, and existing ones get it with their platform update. A pod without a request gets what the others leave when its machine is busy, so those control planes
 get slow first. On test sites with two cores of 2.0 GHz for each `kamaji` machine, a cluster with one API server was away for up
 to 79 seconds while the platform's network agent was replaced beside it.
 
 - **What to do.** Give the group `kamaji` more machines or more cores when the Check row `kamaji-cpu` warns
   ([before an upgrade](managed-services.md#how-to-upgrade)).
-- **Cluster chart 0.2.2 is published, but no release pins it.** It gives each container a small CPU request. When a running cluster
-  moved to it from 0.2.1, the starting pods had a request and the serving ones had none, and on three of seven test sites its API
-  failed for 10 to 56 seconds, with three replicas too. Do not set it as a provider's `chartVersion`.
-- **Charts 0.3.0 and 0.3.1 (published) and 0.3.2 (the source) have the request too**, and no platform BOM pins them: the API server requests 30m,
-  the controller manager 10m, the scheduler and the konnectivity server 5m each, 50m for one replica. A site of the installer registers
-  the chart of its checkout for a new provider, and `make install` moves its own sandbox cluster to that chart, outside of the order
-  below. Give an etcd that runs there [a request of its own](install.md#a-cpu-request-for-an-etcd-that-runs) first, and run it at a quiet
-  hour: the same failure is possible. On a site with customers do not set 0.3.0 or 0.3.1 as a provider's `chartVersion`. 0.3.2 also stops
-  [the storage driver from formatting a disk that holds data](#a-storage-driver-that-can-format-a-disk), which is worse than an API that is
-  away for a minute: a site whose clusters have block volumes moves to it, one cluster after the other and at a quiet hour.
+- **After an upgrade of the platform to 0.18.0 or later from an older one press Bump all soon**, on the page of the Kubernetes provider, at a quiet hour.
+  The plan of the upgrade says so, and the page counts the clusters that are still pinned to a chart before 0.2.2. Why: see "Do not stay half way" below.
+  - **Tell the owners first.** **Bump all** is each cluster's platform update, with everything between its chart and the pin. Look at clusters far behind it: from a
+    chart before 0.1.19 some Services of the owner lose or get a public address (his guide *Kubernetes*, "A cluster made before v0.11.1").
+  - **The page counts pins, not what runs.** A cluster with an older pin can request CPU already, where the machines autoscale or did, and one with the new pin may not yet when
+    its sync failed. So look afterwards, on the platform cluster. Every line must have a CPU and say `Ready`, but for `pc-sandbox` (below):
+
+    ```bash
+    kubectl get tenantcontrolplanes -A -o custom-columns='NAME:.metadata.name,CPU:.spec.controlPlane.deployment.resources.apiServer.requests.cpu,STATUS:.status.kubernetesResources.version.status'
+    ```
+- **The request:** the API server 30m, the controller manager 10m, the scheduler and the konnectivity server 5m each. Charts 0.2.2, 0.3.0, 0.3.1
+  and 0.3.2 have it. No release pins the first three. Do not set 0.2.2 or 0.3.0 as a provider's `chartVersion`: they do not tell the portal that Kamaji has got
+  it. 0.3.1 does, but only 0.3.2 also stops
+  [the storage driver from formatting a disk that holds data](#a-storage-driver-that-can-format-a-disk), which is worse than an API that is away for a minute.
+- **A site of the installer** registers the chart of its checkout for a new provider, and `make install` moves its own sandbox cluster to
+  that chart, outside of the order below. Give an etcd that runs there [a request of its own](install.md#a-cpu-request-for-an-etcd-that-runs) first,
+  and run it at a quiet hour: its API can fail for a minute or more, as measured below.
 - **Why so little.** A pod whose request does not fit does not start, which is worse than a slow one. A control plane uses about
   0.6 GiB of memory, so on a machine with up to about 11 GiB for each core the memory runs out first. For one machine that also holds
   Kamaji and three members of etcd:
@@ -790,7 +798,7 @@ to 79 seconds while the platform's network agent was replaced beside it.
   not fit the old ones go on serving, and the cluster stays in progress until the group has more cores or machines.
 - **An existing cluster gets the request with its platform update** (*Apply platform update*, or the operator's **Bump**) to such a chart,
   and not before: the update replaces the pods of its control plane once
-  ([what is noticed](managed-services.md#what-stops-and-for-how-long)). An upgrade of the platform to a BOM that pins one changes no
+  ([what is noticed](managed-services.md#what-stops-and-for-how-long)). An upgrade of the platform to a BOM that pins one replaces no
   control plane for it. It gives the etcd that the clusters share [a request of its own](managed-services.md#three-members-of-etcd) first.
 - **The move itself can cut APIs, so clusters move one after the other.** The kernel gives pods with a request many times the CPU of those without. While a
   new API server starts, for about 6 seconds of processor time, those without a request on the same machine wait. On three of seven test sites the
@@ -798,16 +806,31 @@ to 79 seconds while the platform's network agent was replaced beside it.
   - **One cluster after the other** (from v0.18.0). The portal moves the next cluster of the provider to another chart only when every API server of
     the one before is a new one and Ready, or after 15 minutes. Until then a platform update is refused with 409, and **Bump all** waits.
     **Bump all** moves the clusters of one API server first: three that start at once cut the API of a cluster that has only one and no request yet. That holds for a cluster
-    that has a request too: its new API servers take the CPU of those without one just the same. An update that keeps the chart waits for nobody.
+    that has a request too: its new API servers take the CPU of those without one just the same. When a cluster of one cannot be moved, because another change of it
+    runs for example, **Bump all** moves none with several, says why, and you press it again. An update that keeps the chart waits for nobody.
   - **The new pod of a single replica** (from chart 0.3.1): the scheduler prefers another machine than the one that serves. It is a preference, not a
     rule: with one machine, or when the others are full, the new pod starts beside the old one. The measurement below shows no effect of it, only
     of the order.
   - **What is left.** API servers without a request beside one that starts answer some requests late. On a site with one `kamaji` machine, or whose
-    machines are full, do it at a quiet hour.
+    machines are full, do it at a quiet hour. The control plane of a separate sandbox cluster (`pc-sandbox`) that was built on an older chart
+    keeps that chart, and no **Bump all** moves it: unless the `kamaji` machines autoscale it goes on without a request, and starting or stopping a
+    sandbox can fail while an API server starts beside it.
   - **Do not stay half way.** Once some clusters have a request, every start of one of their pods takes the CPU from those without: a Kubernetes upgrade,
     a new cluster, or the drain of a `kamaji` machine, which starts several at once. Where such a chart is pinned, move all clusters with **Bump all** soon.
 
-  Measured with the real programs (Kubernetes 1.36.8, etcd 3.6.18) in the cgroups a kubelet makes, on three "machines" of two threads at
+  **Measured on test sites** on the way to 0.18.0, each with a cluster of one and a cluster of three API servers, under constant reads and writes. The
+  number is the longest time without an answer. No confirmed write was lost in any of them.
+
+  | Move | Cluster of one | Cluster of three |
+  |---|---|---|
+  | Both at once, on two sites | 45 seconds on each | 11 and 18 seconds |
+  | One after the other, the cluster of three first: four rounds on two sites | 10 to 79 seconds | 2 seconds, and none (measured in two of them) |
+  | One after the other, the cluster of one first, as **Bump all** does now: six rounds on two sites | none in five, 5.8 seconds once | 0 to 14.5 seconds |
+
+  Two other sites noticed nothing when both moved at once. These moves went to chart 0.3.1. The BOM pins 0.3.2, which renders the control plane as 0.3.1 does,
+  but for the version on its Deployment, and brings [another storage driver](#a-storage-driver-that-can-format-a-disk).
+
+  Measured before that with the real programs (Kubernetes 1.36.8, etcd 3.6.18) in the cgroups a kubelet makes, on three "machines" of two threads at
   2.0 GHz held to 1.2 cores and 55 to 75 percent busy. This is no test site: no network agent, no Kamaji, no nested virtualization.
 
   | Move | Requests that failed (5 s limit) | Longest stretch of failures | Requests over 1 s |
@@ -820,10 +843,6 @@ to 79 seconds while the platform's network agent was replaced beside it.
   The three API servers of a cluster still start together, beside the old ones. One at a time (`maxSurge: 0`) failed no request less, 0 of 662. It would also
   stop serving API servers in [a platform run that replaces them](managed-services.md#what-stops-and-for-how-long) when the new ones take more than 5 minutes: the run holds the
   Deployment paused with all old and all new pods, and Kubernetes takes from a paused one what its strategy does not allow. So the chart sets no strategy.
-
-  **Before a platform BOM pins 0.3.1 or later** a test site with three `kamaji` machines of 2 cores has to show the same: one cluster with three replicas, one with
-  one, and on the same machines a control plane that stays without a request, which must not be a cluster of the provider, or **Bump all** moves it too. A new
-  connection to each every 0.2 seconds, first with 0.3.0 for all at once (the gap has to show), then with 0.3.1 through **Bump all**.
 
 ### Autoscaling a node group
 
@@ -2485,8 +2504,8 @@ then lost; only a backup or a snapshot brings it back.
    the same, and to have a backup of the data.
 3. **Get the provider's chart version to 0.3.2 or later, before any bump.** The provider's page says it as **Provider pin**. A bump moves a cluster to that version,
    whatever it is.
-   - **On a managed-services platform the version is the BOM's.** Upgrade to a release whose BOM pins 0.3.2 or later. Every platform run, also one for a changed setting, writes the
-     version of its BOM to the provider, so an older BOM sets back what you typed there. If you cannot wait for such a release, set 0.3.2 on the page, look at it
+   - **On a managed-services platform the version is the BOM's.** Upgrade the platform to 0.18.0 or later, whose BOM pins 0.3.2. Every platform run, also one for a changed setting, writes the
+     version of its BOM to the provider, so an older BOM sets back what you typed there. If you cannot upgrade the platform yet, set 0.3.2 on the page, look at it
      again after each run, and know that the etcd of the control planes then has [no CPU request beside theirs](#cpu-of-a-hosted-control-plane): only a BOM that pins such a chart gives it one.
    - **On a site that the installer built** the version stays what it is until you change it on the page. Give the etcd that runs
      [its CPU request](install.md#a-cpu-request-for-an-etcd-that-runs) first.
@@ -2518,7 +2537,8 @@ provider's version. A new cluster gets the provider's version, so with an older 
 
 **A mounted volume stays mounted.** It is a mount of the node's own kernel, made in the kubelet's directory on the node, and the driver's pod only
 asks for it: nothing in the pod unmounts it when it stops, and reads and writes do not pass the pod. The upstream charts 0.5.15 and 0.5.16 differ in the
-version alone. This is read from the code and the charts; the move was not run on a test site yet.
+version alone. On a test site volumes were written to while their cluster moved to 0.3.2. There and on a second site they then went back and forth
+between two workers 24 times: nothing was formatted, and every checksum was right.
 
 **Did it happen already?** The driver's node pod logs what it formats. A cluster's move replaces these pods and their logs, so save them first:
 

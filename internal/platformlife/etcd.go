@@ -53,6 +53,8 @@ const (
 	// (kamaji.ControlPlaneCPUChartVersion), so a busy machine shares its time between them as it did when none requested any.
 	etcdMemberCPU = "50m"
 	etcdCPU       = "etcd.cpu" // the plan row of the move that brings it
+	// etcdMembersRow is the plan row of the growth. Without a To it only says that the site could not be read.
+	etcdMembersRow = "etcd.members"
 
 	etcdCertsSecret = kamajiEtcd + "-certs"             // CA with its key, server and peer certificate (the chart's Job)
 	etcdRootSecret  = kamajiEtcd + "-root-client-certs" // the client certificate of etcd's user root
@@ -255,7 +257,21 @@ func (x *acq) etcdStep(ctx context.Context, name, what string) error {
 // applies and waits for. Everything it does is in place when it returns, so that apply changes nothing (but for a store
 // that stays at one member, whose member the wave then replaces).
 func (x *acq) etcd(ctx context.Context, seed, wl *kamajik8s.Client, c Component) (appOf, error) {
-	if !slices.Contains(x.receipt().EtcdSteps, etcdDone) {
+	done := slices.Contains(x.receipt().EtcdSteps, etcdDone)
+	if done && x.in.Spec.etcdMembers() == 1 {
+		// The wave's write comes after the receipt, and it is what replaces the one member. A run that stopped between the two
+		// looks at all of it again: the machine may have filled up since (fits).
+		app, err := seed.GetApplication(ctx, argoNamespace, applicationName(c))
+		if err != nil {
+			return appOf{}, classify(CodeSeedAPIUnreachable, err)
+		}
+		a, err := x.etcdApp(x.in.renderEtcd())
+		if err != nil {
+			return appOf{}, err
+		}
+		done = sameJSON(dig(app, "spec", "source"), dig(a.obj, "spec", "source"))
+	}
+	if !done {
 		if err := x.etcdKeepsMembers(ctx, wl, c.Namespace); err != nil {
 			return appOf{}, err
 		}
@@ -493,6 +509,9 @@ func (x *acq) etcdLook(ctx context.Context, s *etcdStore) error {
 			return err
 		}
 		if !s.current(0) || !sameJSON(dig(s.app, "spec", "source"), dig(a.obj, "spec", "source")) {
+			if err := s.fits(ctx, 0); err != nil {
+				return err
+			}
 			if err := x.singlePlanes(ctx, s.wl); err != nil {
 				return err
 			}
@@ -1520,6 +1539,9 @@ func (s *etcdStore) roll(ctx context.Context) error {
 		if why := s.unhealthy(ctx, etcdThree); why != "" {
 			return etcdWait("%s is replaced when every member is healthy: %s.", etcdPod(i), why)
 		}
+		if err := s.fits(ctx, i); err != nil {
+			return err
+		}
 		if i == 0 {
 			names, err := s.oneEndpoint(ctx)
 			if err != nil {
@@ -1568,6 +1590,19 @@ func (s *etcdStore) roll(ctx context.Context) error {
 		return etcdWait("Every member runs the new version; waiting until all are healthy: %s.", why)
 	}
 	return s.partition(ctx, etcdThree)
+}
+
+// fits waits, with member i left as it runs, until a machine takes its next pod: stage 1 looked long before (ReadEtcd), and
+// what the machines hold has changed since.
+func (s *etcdStore) fits(ctx context.Context, i int) error {
+	why, err := etcdRoom(ctx, s.wl, s.x.bom, s.c.Namespace, s.x.in.Spec.etcdMembers(), nil, []int{i})
+	if err != nil {
+		return classify(CodeWorkloadUnreachable, err)
+	}
+	if why != "" {
+		return etcdWait("%s was not replaced and goes on running: %s", etcdPod(i), why)
+	}
+	return nil
 }
 
 // EtcdRead is what the site says about the members of the tenants' etcd before a run of a BOM that manages them: read for
@@ -1630,10 +1665,44 @@ func ReadEtcd(ctx context.Context, in *Installation, b *BOM, s RollSite) EtcdRea
 	if in.Status.Etcd != nil {
 		recorded = in.Status.Etcd.Members
 	}
+	grown := max(r.Members, recorded) // more than one: a growth that began, and the store does not go back
+	or := " Or keep one member (etcdMembers: 1): every tenant API server then stops for each restart of etcd."
+	switch {
+	case grown > 1:
+		or = ""
+	case len(ha) > 0:
+		or = fmt.Sprintf(" %d tenant clusters have several control planes, so etcdMembers cannot stay at 1.", len(ha))
+	}
+	var joins, running []int
+	for i := max(r.Members, 1); i < want; i++ { // the growth comes first
+		joins = append(joins, i)
+	}
+	for i := min(r.Members, etcdThree) - 1; i >= 0; i-- { // the order of the roll
+		running = append(running, i)
+	}
+	why, err = etcdRoom(ctx, s.Workload, b, c.Namespace, want, joins, running)
+	if err != nil {
+		return fail(err)
+	}
+	if why != "" {
+		// Machines that the settings add come in stage 7, before the members are replaced: the run looks again there (fits).
+		adds, err := in.addsKamaji(ctx, s.Workload)
+		if err != nil {
+			return fail(err)
+		}
+		switch {
+		case adds:
+			r.Warnings = append(r.Warnings, why+" The settings add machines: the run makes them first and then looks again.")
+		case len(joins) > 0:
+			block("%s%s", why, or)
+		default:
+			block("%s", why)
+		}
+	}
 	if want == 1 {
 		switch {
-		case max(r.Members, recorded) > 1:
-			block("The store of the tenant clusters has %d members and does not go back to one: set etcdMembers to 3.", max(r.Members, recorded))
+		case grown > 1:
+			block("The store of the tenant clusters has %d members and does not go back to one: set etcdMembers to 3.", grown)
 		case len(ha) > 0 && moves:
 			block("%s", oneMemberStops(ha))
 		case len(ha) > 0: // this run does not restart it, and may be what repairs the platform
@@ -1662,10 +1731,6 @@ func ReadEtcd(ctx context.Context, in *Installation, b *BOM, s RollSite) EtcdRea
 	}
 	if !owned[etcdSnapshotPVC] {
 		need += etcdSnapshotGiB
-	}
-	or := " Or keep one member (etcdMembers: 1): every tenant API server then stops for each restart of etcd."
-	if len(ha) > 0 {
-		or = fmt.Sprintf(" %d tenant clusters have several control planes, so etcdMembers cannot stay at 1.", len(ha))
 	}
 	for _, g := range in.Spec.platformCluster().NodeGroups {
 		if g.Name != groupKamaji {
@@ -1765,38 +1830,49 @@ func histogramP99(text, name string) float64 {
 // manages them alone. The reasons against an upgrade that has begun stand in p.Blocking, like those against an apply.
 func (p *Plan) NeedEtcd(in *Installation, read func(b *BOM) EtcdRead) {
 	moves := slices.DeleteFunc([]*Upgrade{p.Upgrade, p.Replacement}, func(u *Upgrade) bool { return u == nil })
-	at := func(ref BOMRef, blocking *[]string, changes *[]PlanChange) bool {
+	// at returns the row etcd.members of a run toward ref (none: nothing grows), with reasons against it in blocking.
+	at := func(ref BOMRef, blocking *[]string) (rows []PlanChange) {
 		b, ok := Lookup(ref.SHA256)
 		if !ok || etcdComponent(b.BOM) == nil {
-			return false
+			return nil
 		}
 		r := read(b.BOM)
 		if r.err != nil && slices.ContainsFunc(moves, func(u *Upgrade) bool { return u.To == ref }) { // no reason to refuse here: stage 1 of an upgrade needs the answer
-			*changes = append(*changes, PlanChange{Cluster: ClusterName, Name: "etcd.members", Class: ClassChart, Stage: stageWorkloadPlatform,
+			rows = append(rows, PlanChange{Cluster: ClusterName, Name: etcdMembersRow, Class: ClassChart, Stage: stageWorkloadPlatform,
 				Impact: "Whether the etcd of the tenant clusters grows, and whether there is room, could not be read (" + clip(r.err.Error()) + "). Read the plan again; the run reads it in its first stage."})
 		}
 		if r.Members > 0 && r.Members < in.Spec.etcdMembers() {
-			c := PlanChange{Cluster: ClusterName, Name: "etcd.members", From: strconv.Itoa(r.Members), To: strconv.Itoa(etcdThree), Class: ClassChart, Stage: stageWorkloadPlatform,
+			c := PlanChange{Cluster: ClusterName, Name: etcdMembersRow, From: strconv.Itoa(r.Members), To: strconv.Itoa(etcdThree), Class: ClassChart, Stage: stageWorkloadPlatform,
 				Impact: etcdGrowthImpact, Blocking: strings.Join(r.Blocking, " ")}
 			if len(r.Warnings) > 0 {
 				c.Impact += " " + strings.Join(r.Warnings, " ")
 			}
-			*changes = append(*changes, c)
+			rows = append(rows, c)
 		}
 		for _, why := range r.Blocking {
-			*blocking = append(*blocking, "etcd.members: "+why)
+			*blocking = append(*blocking, etcdMembersRow+": "+why)
 		}
-		return len(r.Blocking) > 0
+		return rows
 	}
-	at(p.Target, &p.Blocking, &p.Changes)
+	own := at(p.Target, &p.Blocking)
+	p.Changes = append(p.Changes, own...)
 	for _, u := range moves {
-		if u.To.SHA256 == p.Target.SHA256 {
+		if u.To.SHA256 != p.Target.SHA256 {
+			reasons := len(u.Blocking)
+			u.Changes = append(u.Changes, at(u.To, &u.Blocking)...)
+			if len(u.Blocking) > reasons {
+				u.Allowed, u.Confirm = false, ""
+			}
+			u.Effects = in.effects(u.Changes) // the growth replaces API servers, also when the release moves no chart for it
 			continue
 		}
-		if at(u.To, &u.Blocking, &u.Changes) {
-			u.Allowed, u.Confirm = false, ""
+		// The upgrade in progress, which an apply goes on with: its row stands in p.Changes.
+		rows := append(slices.Clone(u.Changes), own...)
+		if e := in.Status.Etcd; len(own) == 0 && in.Spec.etcdMembers() == etcdThree && e != nil && e.Members == etcdThree && e.Machines == 0 {
+			// Three members are there, and the last of the growth (etcdPlaces) is not: API servers may still be replaced.
+			rows = append(rows, PlanChange{Cluster: ClusterName, Name: etcdMembersRow, To: strconv.Itoa(etcdThree), Class: ClassChart})
 		}
-		u.Effects = in.effects(u.Changes) // the growth replaces API servers, also when the release moves no chart for it
+		u.Effects = in.effects(rows)
 	}
 }
 

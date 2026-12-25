@@ -358,6 +358,49 @@ func (x *acq) deleteVolumes(ctx context.Context) error {
 	return x.deleteRecordedVolumes(ctx, x.in.Status.Volumes)
 }
 
+// findVolume says on which node vol can be deleted, "" when the store no longer has it. The CSI driver leaves the node out
+// of the handle of a volume on a shared store (region//store/volume): then every node that is online is asked until one
+// lists the volume. One empty answer proves nothing: Proxmox gives it, without an error, on a node where the volume group
+// of a shared LVM store is not active or a shared directory is not mounted.
+func findVolume(ctx context.Context, csi *pve.Client, node, storage, vol string) (string, error) {
+	has := func(node string) (bool, error) {
+		listed, err := csi.StorageContents(ctx, node, storage, "images", 0)
+		return slices.ContainsFunc(listed, func(c pve.StorageContent) bool { return c.VolID == storage+":"+vol }), err
+	}
+	if node != "" {
+		if ok, err := has(node); !ok {
+			return "", err
+		}
+		return node, nil
+	}
+	nodes, err := csi.Nodes(ctx)
+	if err != nil {
+		return "", err
+	}
+	answered, missing := false, fmt.Errorf("no Proxmox node reports online, so the shared storage %s cannot be read", storage)
+	var failed error
+	for _, n := range nodes {
+		if n.Status != "online" {
+			continue
+		}
+		ok, err := has(n.Node)
+		switch {
+		case ok:
+			return n.Node, nil
+		case err == nil:
+			answered = true
+		case strings.Contains(err.Error(), "is not available on node"): // the store is not for this node
+			missing = fmt.Errorf("node %s: %w", n.Node, err)
+		default:
+			failed = fmt.Errorf("node %s: %w", n.Node, err)
+		}
+	}
+	if failed == nil && !answered {
+		failed = missing
+	}
+	return "", failed
+}
+
 // deleteRecordedVolumes deletes the given recorded volumes with the CSI token, by their exact handles, and waits
 // until the store no longer lists one. The volumes are those of the store components switched off with the
 // operator's deleteData approval (objectstore_off.go), or every recorded volume at Remove.
@@ -380,12 +423,15 @@ func (x *acq) deleteRecordedVolumes(ctx context.Context, vols []Volume) error {
 			return permanent(CodeVolumeDeleteFailed, "The recorded volume handle %q is not region/node/storage/volume.", v.Handle)
 		}
 		node, storage, vol := p[1], p[2], p[3]
-		listed, err := csi.StorageContents(ctx, node, storage, "images", 0)
+		node, err := findVolume(ctx, csi, node, storage, vol)
+		if err != nil && slices.ContainsFunc(x.run.Stages[x.si].Items, func(it StageItem) bool { return it.ID == "volume-"+vol && it.State == "deleted" }) {
+			continue // this run deleted it and Proxmox finished the task: a node that cannot answer now does not matter
+		}
 		if err != nil {
 			return classify(CodeVolumeDeleteFailed, err)
 		}
 		item := StageItem{ID: "volume-" + vol, State: "not found", Message: fmt.Sprintf("%s (%s, claim %s): the store no longer lists it.", v.Handle, v.Component, v.PVC)}
-		if !slices.ContainsFunc(listed, func(c pve.StorageContent) bool { return c.VolID == storage+":"+vol }) {
+		if node == "" {
 			if !noted(item.ID) {
 				if err := x.note(ctx, item); err != nil {
 					return err

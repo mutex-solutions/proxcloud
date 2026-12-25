@@ -4,8 +4,8 @@
   format a volume that holds data: rarely, when Proxmox attached the disk to a node a moment ago and the node cannot read it yet. A
   Kubernetes upgrade, another flavor, a smaller node group and a drained node all attach volumes anew. The fault is in every release since `v0.4.0` (and its release candidate), the first with
   managed Kubernetes, and in every cluster chart from 0.1.10 to 0.3.1.
-  - **What to do:** first get the Kubernetes provider's chart version to 0.3.2 or later. On a managed-services platform the BOM of the release sets it, and every platform run
-    sets it again, also back to an older one, so look at the provider's page. On a site that the installer built you set it there, after the etcd has
+  - **What to do:** first get the Kubernetes provider's chart version to 0.3.2 or later. On a managed-services platform the upgrade to 0.18.0 sets it, and every platform run
+    sets it again, on an older platform release back to the older one, so look at the provider's page. On a site that the installer built you set it there, after the etcd has
     [its CPU request](docs/install.md#a-cpu-request-for-an-etcd-that-runs). Then press **Bump all** on that page at a quiet hour; it names the clusters it concerns. A bump only asks for the
     update: replace nodes when the new driver runs on every node of the cluster. The steps, and how to look for traces of the fault:
     [managed-k8s.md](docs/managed-k8s.md#a-storage-driver-that-can-format-a-disk).
@@ -17,8 +17,8 @@
 ### Fixed
 
 - **The storage driver of customer clusters no longer formats a disk it cannot read** (cluster chart `proxmox-kamaji-cluster` 0.3.2: proxmox-csi chart 0.5.16,
-  driver v0.22.1). It waits up to 10 seconds for a disk that was just attached, and otherwise mounts nothing and tries again. Not run on a test site yet, and no
-  platform BOM pins the chart.
+  driver v0.22.1). It waits up to 10 seconds for a disk that was just attached, and otherwise mounts nothing and tries again. The platform BOM pins
+  the chart. On two test sites volumes went from worker to worker 24 times each with this driver: none was formatted, and every checksum was right.
 - **A chart that a cluster cannot move to is refused before anything is written.** A new load balancer credential replaced the old one first, and the controller could then not sign in.
 - After a new chart version is saved on the provider's page, **Bump all** offers that version without a reload, and says why a cluster was refused.
 
