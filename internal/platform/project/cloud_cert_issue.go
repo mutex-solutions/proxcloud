@@ -747,7 +747,8 @@ func (h *Handler) certFill(ctx context.Context, p *Project, certs []lbCertificat
 	if err != nil {
 		return err
 	}
-	var waits []string // the names whose DNS an order waits for: all are looked at together, since the page asks often
+	// The names whose DNS an order waits for. All are looked at together, and at what was looked up lately, since the page asks often.
+	var waits []string
 	for i := range certs {
 		if o := open[certs[i].ID]; certs[i].ACME != nil && (o.Reason == acme.ReasonDoor || o.Reason == acme.ReasonWrite) {
 			waits = append(waits, certs[i].ACME.Names...)
@@ -755,7 +756,7 @@ func (h *Handler) certFill(ctx context.Context, p *Project, certs []lbCertificat
 	}
 	var doors map[string]dnsnames.Door
 	if h.dnsCreds != nil && len(waits) > 0 {
-		if doors, err = h.certLook(ctx, p.ID, waits, dnsnames.AtPublic); err != nil {
+		if doors, err = h.certLook(ctx, p.ID, waits, dnsnames.AtLately); err != nil {
 			return err
 		}
 	}
@@ -1059,6 +1060,10 @@ func (h *Handler) certCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	ask, err := h.certAskOf(&req)
 	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	if err := h.allowDNSLookup(r.Context(), p.ID, "certificates"); err != nil { // it asks resolvers, and Cloudflare with the site's token too
 		h.fail(w, err)
 		return
 	}

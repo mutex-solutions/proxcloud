@@ -393,7 +393,7 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
         <div>
           <h2 className="font-medium">Enforcement</h2>
           <p className="text-sm text-muted-foreground">
-            Require SSO for everyone with a verified domain address and everyone your provider signed up. Passwords and API tokens stop working for them. Members with an outside address who never used your provider are not affected.
+            Require SSO for everyone with a verified domain address and everyone your provider signed up. Passwords, API tokens and registry tokens stop working for them. Members with an outside address who never used your provider are not affected.
           </p>
         </div>
         <ToggleRow

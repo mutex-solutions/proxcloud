@@ -1252,6 +1252,15 @@ The console sells MariaDB from this chart on. What it changes:
   first. A job asks for all of `config.database.mariadbStagingGi`, which a managed-services platform sets to half of the disk, and
   for 20 GiB, **whatever size the disk has**, where the provider has no such key. With half of the disk two never run on one
   machine: the second waits, and shows as `pending`. A backup may use 45 % of the figure, so that it can be restored in the whole.
+- **A backup needs no memory to give away** (chart 0.7.1). Its job runs beside the instance it reads and nowhere else. On 0.7.0 it asked
+  for 128 MiB, so on a machine whose memory databases had taken it waited for ever, and so did the replica that was to be made from
+  it: after the loss of one machine a database of three had one instance left. The job now asks for next to nothing and may take
+  1 GiB. When the machine really runs short, Linux ends the job before a database, and the job is tried again, five times. The
+  replica it reads goes on meanwhile. The restore into a new database still asks for the size of the database.
+- **A job that fills a replica and is killed while it unpacks the backup does not recover**: each new try fails with
+  `Can't open backup-my.cnf`, and the operator waits for it for ever. Delete the job, `kubectl -n pc-db-<project> delete job <id>-<n>-pb-init`:
+  by its source the operator then makes a new one. That job runs in the room that the replica's own pod holds, so a machine
+  that is short of memory is not a likely cause.
 - **How much data can be backed up** is an estimate, for data that does not compress, from a run without other writes: about a
   tenth of the disk when the figure is half of it, 4 GiB with 40 GiB and 16 GiB with 160 GiB. With the default of 20 it is about
   **4 GiB on any disk**. A run that needs more is stopped,

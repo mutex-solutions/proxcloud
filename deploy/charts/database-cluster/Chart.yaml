@@ -120,4 +120,9 @@ type: application
 # older chart that restart comes before the grant of 0.6.2 and can lose writes. And every instance has to be ready: that
 # restart and the repair of a replica can wait for each other. The portal holds both (dbaas.SetChartVersion). The
 # consoles offer mariadb from this version on. test/mariadb/drill.py runs all of it, from 0.6.2 and 0.6.4 too.
-version: 0.7.0
+#
+# 0.7.1 changes the jobs that back a mariadb up and that make a replica again. They ask for no CPU and memory worth speaking
+# of: with 0.7.0 they asked for 128 MiB on the machine of the instance they read, on a machine that databases had filled they
+# waited for ever, and after the loss of the primary's machine both replicas stayed away with them. And a backup no longer
+# stops the replica that it reads, which stayed stopped when the job was killed. No release pins 0.7.0.
+version: 0.7.1

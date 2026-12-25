@@ -143,6 +143,10 @@ func TestChartMariaDBStaging(t *testing.T) {
 				if o["spec"].(map[string]any)["timeout"] != "12h" {
 					t.Errorf("%s: timeout %v", job, dig(o, "spec", "timeout"))
 				}
+				// A job that is killed must not leave the replica that it reads stopped, and must fit on a machine that is full.
+				if args, _ := dig(o, "spec", "args").([]any); !slices.Contains(args, any("--skip-safe-slave-backup")) || dig(o, "spec", "resources", "requests", "memory") != "1Mi" {
+					t.Errorf("%s: args %v, asks for %v", job, args, dig(o, "spec", "resources", "requests"))
+				}
 			}
 		}
 		if replica, _ := dig(objects["MariaDB "], "spec", "replication", "replica").(map[string]any); replica != nil {
@@ -152,7 +156,7 @@ func TestChartMariaDBStaging(t *testing.T) {
 			asks, _ := dig(replica, "bootstrapFrom", "restoreJob", "resources").(map[string]any)
 			read("repair's restore", asks, "")
 			// The replica's pod stays on the machine, with its room, while the job runs beside it.
-			if digStr(asks, "requests", "memory") != "128Mi" {
+			if digStr(asks, "requests", "memory") != "1Mi" {
 				t.Errorf("a repair needs the room of the database twice: %v", asks)
 			}
 		}

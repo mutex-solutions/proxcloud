@@ -759,6 +759,10 @@ func TestAdminTestsAPowerDNSProvider(t *testing.T) {
 	if code != 200 || !strings.Contains(body, `"version":"4.9.18"`) || !strings.Contains(body, `"id":"name-servers","status":"warn"`) {
 		t.Errorf("%d %s", code, body)
 	}
+	// Its resolver has no answer for a public name, which breaks no other check.
+	if !strings.Contains(body, `"id":"resolver:`+f.resolver+`","status":"warn"`) {
+		t.Errorf("the resolver: %s", body)
+	}
 	if code, body := post(operator, "nas"); code != 400 {
 		t.Errorf("another kind of provider: %d %s", code, body)
 	}

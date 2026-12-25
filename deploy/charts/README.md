@@ -404,7 +404,11 @@ Published charts:
   and backups its binary logs expire, and a replica that cannot follow is made again. The chart update restarts a MariaDB,
   replaces its proxies, and takes one full backup where it has backups. One with several instances needs 0.6.2, 0.6.3 or 0.6.4 fully applied
   and every instance ready before. See
-  [a MariaDB database from chart 0.7.0](../../docs/managed-dbaas.md#a-mariadb-database-from-chart-070).
+  [a MariaDB database from chart 0.7.0](../../docs/managed-dbaas.md#a-mariadb-database-from-chart-070). No release pins 0.7.0.
+
+  0.7.1 of `database-cluster` lets the backup jobs of a MariaDB, and with them the repair of a replica, run on a machine whose memory
+  databases have taken. They asked for 128 MiB there and waited for ever. A backup no longer stops the replica that it reads. From 0.7.0 the update restarts no instance; the proxies are replaced, as by
+  every chart update.
 
 ## Publishing
 
@@ -430,7 +434,7 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.7.0`, Kubernetes `0.3.2`, platform
+the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.7.1`, Kubernetes `0.3.2`, platform
 `0.1.8`, sandbox `0.2.8`, services gateway `0.4.1` and registry `0.1.0`. Services gateway `0.4.1` takes a newer build of the
 HAProxy image, the same HAProxy 3.2.29; `0.4.0` can serve
 pages from buckets without cookies, off by default; `0.3.3` finishes the uploads and
@@ -440,7 +444,7 @@ password of a MariaDB database; `0.1.7` lets the Database provider enlarge a vol
 needs; `0.1.6` lets the Database provider delete a pod and a volume claim, which the rebuild of a database
 instance needs; `0.1.5` names the machines that answer for the load balancer addresses
 (`platform.metallb.nodeSelectors`; empty renders what `0.1.4` rendered).
-Database `0.7.0` makes MariaDB ready to be sold and changes no other engine.
+Database `0.7.1` lets the backup jobs of a MariaDB run on a machine whose memory databases have taken. Database `0.7.0` makes MariaDB ready to be sold and changes no other engine; no release pins it.
 Database `0.6.4` lets the backup schedule of a MariaDB change, limits the log that a PostgreSQL or
 FerretDB database keeps for an instance that does not read it, and lets the volumes of a MySQL database grow. Database `0.6.3` turns TCP keepalive on. Database `0.6.2` keeps the machine of a database that an eviction would stop, and restarts a PostgreSQL or
 FerretDB database of several instances through a switchover, and with three instances confirms its writes once a replica

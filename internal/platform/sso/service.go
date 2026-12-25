@@ -363,11 +363,25 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 		p.ClientSecretEnc = s.crypt.Encrypt(secret)
 	}
 
+	begins := p.Active() && p.EnforceSSO && !wasEnforcing
+	if begins { // a table that is missing would end the transaction below
+		for _, t := range s.tokens() {
+			if err := t.Ensure(ctx); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	created, err := s.push(ctx, p, secret)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.orgs.InOrganization(ctx, orgID, func(ctx context.Context) error { return s.repo.SaveProvider(ctx, p) }); err != nil {
+	if err := s.orgs.InOrganization(ctx, orgID, func(ctx context.Context) error {
+		if err := s.repo.SaveProvider(ctx, p); err != nil || !begins {
+			return err
+		}
+		return s.revokeMemberTokens(ctx, p)
+	}); err != nil {
 		if created {
 			if delErr := s.kc.DeleteIdP(ctx, p.Alias); delErr != nil {
 				s.log.Error("sso: could not undo a keycloak instance", "alias", p.Alias, "err", delErr)
@@ -376,11 +390,6 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 		return nil, err
 	}
 	s.invalidate()
-	if p.Active() && p.EnforceSSO && !wasEnforcing {
-		if err := s.revokeMemberPATs(ctx, p); err != nil {
-			s.log.Error("sso: revoking member API tokens", "org", orgID, "err", err)
-		}
-	}
 	s.auditOrg(actor, orgID, actionUpdated, map[string]any{
 		"alias": p.Alias, "protocol": p.Protocol, "enabled": p.Enabled, "enforceSso": p.EnforceSSO,
 		"autoProvision": p.AutoProvision, "defaultRole": p.DefaultRole, "defaultProjectIds": p.DefaultProjectIDs,
@@ -768,7 +777,7 @@ func (s *Service) Provision(ctx context.Context, rc *httpx.RequestContext, u *us
 	return nil
 }
 
-// OnMemberRemoved revokes the API tokens of someone removed from an enforcing org, when that
+// OnMemberRemoved revokes the API and registry tokens of someone removed from an enforcing org, when that
 // org's enforcement applied to them (covered). The tokens of a person the org merely added, whose
 // account and address are their own, are not the org's to delete: they work in other organizations.
 func (s *Service) OnMemberRemoved(ctx context.Context, orgID, sub string) {
@@ -784,9 +793,24 @@ func (s *Service) OnMemberRemoved(ctx context.Context, orgID, sub string) {
 	if len(subs) == 0 {
 		return
 	}
-	if _, err := s.pat.DeleteMany(ctx, pgdoc.M{"sub": sub}); err != nil {
+	if err := s.revokeTokens(ctx, subs); err != nil {
 		s.log.Error("sso: revoking API tokens", "sub", sub, "err", err)
 	}
+}
+
+// tokens are the tables of what people made that acts as them: API tokens and registry tokens.
+func (s *Service) tokens() []*pgdoc.Store {
+	return []*pgdoc.Store{s.pat, s.pat.DB().C("registry_tokens")}
+}
+
+// revokeTokens deletes the tokens of these people. The registry's other ones, of a cluster and of a build, are nobody's and have no sub.
+// One table that fails keeps no token in the other, unless the caller has a transaction.
+func (s *Service) revokeTokens(ctx context.Context, subs []string) (err error) {
+	for _, t := range s.tokens() {
+		_, e := t.DeleteMany(ctx, pgdoc.M{"sub": pgdoc.M{"$in": subs}})
+		err = errors.Join(err, e)
+	}
+	return err
 }
 
 // coveredSubs keeps the subs the provider's enforcement applies to (covered). Someone with no
@@ -814,10 +838,10 @@ func (s *Service) coveredSubs(ctx context.Context, p *Provider, subs []string) (
 	return out, nil
 }
 
-// revokeMemberPATs runs when enforcement turns on. The guard already refuses these tokens; deleting
-// them means they do not come back to life if enforcement is ever turned off. Only the members the
+// revokeMemberTokens runs in the transaction that turns enforcement on, so that it is not on with a token left. The guard refuses
+// these tokens anyway; deleting them means they do not come back to life if enforcement is ever turned off. Only the members the
 // enforcement applies to (covered) lose theirs: the guard refuses nobody else.
-func (s *Service) revokeMemberPATs(ctx context.Context, p *Provider) error {
+func (s *Service) revokeMemberTokens(ctx context.Context, p *Provider) error {
 	members, err := s.orgs.Members(ctx, p.OrganizationID)
 	if err != nil {
 		return err
@@ -831,8 +855,7 @@ func (s *Service) revokeMemberPATs(ctx context.Context, p *Provider) error {
 	if subs, err = s.coveredSubs(ctx, p, subs); err != nil || len(subs) == 0 {
 		return err
 	}
-	_, err = s.pat.DeleteMany(ctx, pgdoc.M{"sub": pgdoc.M{"$in": subs}})
-	return err
+	return s.revokeTokens(ctx, subs)
 }
 
 // OperatorView is one row of the operator's list.

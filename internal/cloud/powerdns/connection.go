@@ -118,6 +118,39 @@ func (s *Service) testNameServer(ctx context.Context, ns string, z *Zone) Check 
 	return c
 }
 
+// publicName is a name of the public DNS that stays: IANA keeps it for examples (RFC 2606).
+const publicName = "example.com"
+
+// TestResolvers asks each resolver of OwnershipResolvers for a public name. One that has none for it may be right for a domain of the
+// operator's own network, so it is a warn, never a fail.
+func TestResolvers(ctx context.Context, resolvers []string) []Check {
+	rows := make([]Check, len(resolvers))
+	var wg sync.WaitGroup
+	for i, r := range resolvers {
+		wg.Go(func() {
+			rows[i] = Check{"resolver:" + r, "ok", r + " answers for public names."}
+			found, err := Query(ctx, r, publicName+".", dnsmessage.TypeSOA)
+			why := ""
+			var code rcodeError
+			switch {
+			case errors.As(err, &code) && dnsmessage.RCode(code) == dnsmessage.RCodeRefused:
+				why = "refuses the question for " + publicName + ". A name server that knows only its own domains does that, and so does a resolver that does not serve the address of the portal"
+			case errors.As(err, &code):
+				why = "answers the question for " + publicName + " with an error (" + strings.TrimPrefix(dnsmessage.RCode(code).String(), "RCode") + ")"
+			case err != nil:
+				why = "does not answer the portal over TCP"
+			case len(found) == 0:
+				why = "has no answer for " + publicName + ", so it does not know the public DNS"
+			default:
+				return
+			}
+			rows[i].Status, rows[i].Message = "warn", r+" "+why+". When no resolver knows a domain, nobody can prove it here, and pages say that no DNS resolver answered. Unless only domains of your own network are used, name a resolver in ownershipResolvers that knows the public DNS."
+		})
+	}
+	wg.Wait()
+	return rows
+}
+
 var errNotServed = errors.New("the name server does not serve the zone")
 
 // soaSerial asks one address for a zone's SOA. Only an authoritative answer counts: a resolver would repeat another

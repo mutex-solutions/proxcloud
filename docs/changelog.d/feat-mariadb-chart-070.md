@@ -27,7 +27,8 @@
 
 ### Added
 
-- **Database chart `database-cluster` 0.7.0 makes MariaDB ready to be sold.** Every other engine renders what 0.6.4 did.
+- **Database chart `database-cluster` 0.7.0 makes MariaDB ready to be sold.** Every other engine renders what 0.6.4 did. The release has it as
+  0.7.1, whose backup jobs also run on a machine that databases have filled, and leave the replica that they read running.
   - A replica that can no longer follow the primary is made again from a backup, in a database with several instances and backups.
     Turning backups on later brings this too, and restarts the instances one after the other.
   - The copy that a backup or a restore makes on a machine's system disk has a limit, and with half of the disk as the limit the
