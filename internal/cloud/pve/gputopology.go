@@ -14,7 +14,9 @@ package pve
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"math/bits"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -53,9 +55,12 @@ type GPUSlot struct {
 }
 
 // GPUHolder is a VM that holds a card; VMID 0 is a server that is being built.
+// UntilStop is true when the card was removed from the VM's configuration while it runs: Proxmox keeps it with the
+// running VM until it stops.
 type GPUHolder struct {
-	VMID int
-	Name string
+	VMID      int
+	Name      string
+	UntilStop bool
 }
 
 // GPUHold is the cards of a server whose VM's config may not show them: one that is being built, or one that a restore
@@ -93,6 +98,15 @@ func (g GPUSlot) Problems() []string {
 	}
 	if g.SameAs != "" {
 		out = append(out, "Mapping "+g.SameAs+" names the same card. Keep one of the two in the provider's gpus")
+	}
+	for _, h := range g.Holders {
+		if h.UntilStop {
+			who := fmt.Sprintf("VM %d", h.VMID)
+			if h.Name != "" {
+				who = fmt.Sprintf("server %s (VM %d)", h.Name, h.VMID)
+			}
+			out = append(out, "Held by "+who+" until it stops: a GPU was removed from it in Proxmox while it runs. To end this, stop the server or revert the pending change in Proxmox")
+		}
 	}
 	if g.Refused != "" {
 		out = append(out, cmp.Or(gpuRefusals[g.Refused], "The scan refused it: "+g.Refused))
@@ -247,7 +261,7 @@ func anyOf(a, b []string) bool {
 // build or a restore that ends in between shows in its VM's config, and read the other way round it would be in neither,
 // and its card given away twice.
 //
-// ponytail: one config read per VM on the nodes with cards. Cache it per request if a GPU node ever has hundreds.
+// ponytail: two config reads per VM on the nodes with cards. Cache it per request if a GPU node ever has hundreds.
 func (s *Service) GPUCards(ctx context.Context, alias string, aliasOf GPUAliasFunc, holds func(context.Context) ([]GPUHold, error)) (GPUCards, error) {
 	cards, err := s.gpuCards(ctx, aliasOf)
 	if err != nil {
@@ -298,10 +312,27 @@ func (s *Service) GPUCards(ctx context.Context, alias string, aliasOf GPUAliasFu
 		}
 		read, cancel := context.WithTimeout(ctx, gpuReadTimeout)
 		cfg, err := s.C.GetVMConfig(read, r.Node, r.VMID)
+		var cur VMConfig
+		if err == nil {
+			cur, err = s.C.GetVMConfigCurrent(read, r.Node, r.VMID)
+		}
+		if err == nil && (cfg == nil || cur == nil) { // null: it says nothing of the cards
+			err = fmt.Errorf("pve: node %s answered no configuration for VM %d", r.Node, r.VMID)
+		}
+		// Only a VM that runs keeps a card its config no longer has. One that went down by itself (a power-off in the
+		// guest, a crash) still has the change pending, and its next start applies it before it takes a card. The list's
+		// status lags by seconds, so the node is asked, after the config: no start since then takes the card back.
+		if err == nil && !reflect.DeepEqual(hostPCI(cur), hostPCI(cfg)) {
+			var st *VMStatus
+			if st, err = s.C.GetVMStatus(read, r.Node, r.VMID); err == nil && st.Status == "stopped" {
+				cur = nil
+			}
+		}
 		late := read.Err() != nil && ctx.Err() == nil
 		cancel()
 		switch {
-		case IsNotFound(err): // gone since the list
+		case IsNotFound(err): // gone since the list, or since the first read: what that one named stays held in this answer
+			cards.hold(r.Node, hostPCI(cfg), GPUHolder{VMID: r.VMID, Name: r.Name})
 		case IsNodeUnreachable(err), err != nil && late:
 			silent[r.Node] = true
 		case err != nil: // counting its card as free would give it away
@@ -310,6 +341,10 @@ func (s *Service) GPUCards(ctx context.Context, alias string, aliasOf GPUAliasFu
 			if restoreCutDown(cfg) {
 				cards.hold(r.Node, cutDown[r.VMID], GPUHolder{VMID: r.VMID, Name: beingRestored})
 			}
+			// Hold what the running VM currently has first (UntilStop: true), then what its pending-applied config
+			// keeps (UntilStop: false): a card in both stays normal, a card removed while running stays UntilStop,
+			// and a card added in pending is held too.
+			cards.hold(r.Node, hostPCI(cur), GPUHolder{VMID: r.VMID, Name: r.Name, UntilStop: true})
 			cards.hold(r.Node, hostPCI(cfg), GPUHolder{VMID: r.VMID, Name: r.Name})
 		}
 	}
