@@ -73,7 +73,7 @@ func (d CertificateDNS) AddTXT(ctx context.Context, projectID, owner, by, fqdn, 
 	if err != nil {
 		return err
 	}
-	return d.Names.Prove(ctx, doors[fqdn], owner, value)
+	return d.Names.Prove(ctx, projectID, doors[fqdn], owner, value)
 }
 
 // RemoveTXT leaves alone what by did not write: the same text may stand there as somebody's own record.

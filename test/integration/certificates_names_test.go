@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -53,6 +54,8 @@ type certNamesFixture struct {
 	public map[string]string // name → where its CNAME record leads
 	ns     map[string]string // domain → its name server; one that is not here has none
 	asked  func(name string) // a TXT question of the authority or the portal
+
+	questions atomic.Int32
 }
 
 const (
@@ -97,6 +100,7 @@ func (f *certNamesFixture) answer(c net.Conn) {
 	if _, err := io.ReadFull(c, wire); err != nil || m.Unpack(wire) != nil {
 		return
 	}
+	f.questions.Add(1)
 	q := m.Questions[0]
 	at := strings.ToLower(strings.TrimSuffix(q.Name.String(), "."))
 	f.mu.Lock()
@@ -171,6 +175,7 @@ func newCertNamesFixture(t *testing.T) *certNamesFixture {
 	}
 	names := f.h.DNSNames()
 	names.Resolvers = func(context.Context, string) ([]string, error) { return resolvers, nil }
+	names.Lately = 0 // the tests change the public DNS and look at once
 	for owner, name := range map[string]string{"server/s1": certGiven, "server/s2": certOther} {
 		if items, err := names.Ensure(ctx, dnsnames.Site, owner, []dnsnames.Want{{FQDN: name, Type: "A", Values: []string{"192.0.2.5"}, TTL: 60}}); err != nil || items[0].State != dnsnames.Ready {
 			t.Fatalf("%+v %v", items, err)
@@ -227,6 +232,9 @@ func (f *certNamesFixture) drain() {
 
 func (f *certNamesFixture) check(sub, proj string, names ...string) []dnsnames.Item {
 	f.t.Helper()
+	if _, err := f.db.C("dns_lookup").DeleteMany(f.t.Context(), pgdoc.M{}); err != nil { // no test asks as slowly as a person
+		f.t.Fatal(err)
+	}
 	code, out := f.call(sub, http.MethodPost, "/project/"+proj+"/certificates/check", map[string]any{"names": names})
 	return hostedData[[]dnsnames.Item](f.t, code, out)
 }
@@ -871,6 +879,73 @@ func TestAZoneThatIsNotServed(t *testing.T) {
 	f.set(func() { f.ns["example.org"] = "bob.ns.example.com" })
 	if it := f.check(sbxA, "pa", certHosted)[0]; it.State != dnsnames.Ready {
 		t.Errorf("the name servers are changed, and Cloudflare has not looked yet: %+v", it)
+	}
+}
+
+// Neither the check of a certificate's names nor its page lets a project have the public resolvers, and Cloudflare with the site's token, asked
+// as often as it likes.
+func TestAProjectAsksThePublicDNSWithinLimits(t *testing.T) {
+	f := newCertNamesFixture(t)
+	path := func(proj string) string { return "/project/" + proj + "/certificates/check" }
+	ask := map[string]any{"names": []string{certAway}}
+	for {
+		if _, err := f.db.C("dns_lookup").DeleteMany(t.Context(), pgdoc.M{}); err != nil {
+			t.Fatal(err)
+		}
+		minute, allowed := time.Now().Unix()/60, 0
+		f.questions.Store(0)
+		f.cf.Set(func(s *cftest.Server) { s.Calls = nil })
+		for range 30 {
+			switch code, out := f.call(sbxA, http.MethodPost, path("pa"), ask); code {
+			case http.StatusOK:
+				allowed++
+			case http.StatusTooManyRequests:
+			default:
+				t.Fatalf("%d %s", code, out)
+			}
+		}
+		asked, calls := f.questions.Load(), 0
+		f.cf.Set(func(s *cftest.Server) { calls = len(s.Calls); s.Calls = nil })
+		other, out := f.call(sbxB, http.MethodPost, path("pb"), ask)
+		lookup, body := f.call(sbxA, http.MethodPost, "/project/pa/dns-lookup", map[string]string{"name": certAway})
+		if time.Now().Unix()/60 != minute { // a new minute, and a new count
+			continue
+		}
+		if allowed != 20 || asked != 20 {
+			t.Errorf("%d checks and %d questions in a minute, with %d calls of Cloudflare", allowed, asked, calls)
+		}
+		if other != http.StatusOK || lookup == http.StatusTooManyRequests {
+			t.Errorf("another project: %d %s; a lookup of the same one: %d %s", other, out, lookup, body)
+		}
+		break
+	}
+
+	// The page of three certificates of twenty names each that wait for a record.
+	ids := []string{}
+	for i := range 3 {
+		var names []string
+		for n := range 20 {
+			names = append(names, fmt.Sprintf("n%d.c%d.example.edu", n, i))
+		}
+		made := f.order(fmt.Sprint("many-", i), names...)
+		if made.Status != "WAITING" || len(made.Items) != 20 {
+			t.Fatalf("%s with %d items", made.Status, len(made.Items))
+		}
+		ids = append(ids, made.ID)
+	}
+	f.h.DNSNames().Lately = time.Hour
+	f.questions.Store(0)
+	for range 30 {
+		code, out := f.call(sbxA, http.MethodGet, "/project/pa/certificates", nil)
+		for _, c := range hostedData[[]certIssueView](t, code, out) {
+			if len(c.Items) != 20 || strings.Contains(c.Items[0].Message, "no DNS resolver answered") {
+				t.Fatalf("%s: %+v", c.Name, c.Items)
+			}
+		}
+	}
+	f.view(ids[0])
+	if n := f.questions.Load(); n > 60 {
+		t.Errorf("30 reads of the page made %d questions", n)
 	}
 }
 

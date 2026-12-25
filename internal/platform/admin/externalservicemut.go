@@ -9,7 +9,7 @@ package admin
 //
 //	POST /object-store/test   = check an object-store endpoint and admin key, storing nothing
 //	POST /{id}/object-store/test = the same check on a stored row, with its stored key
-//	POST /{id}/test-dns       = ask a stored PowerDNS provider and its name servers
+//	POST /{id}/test-dns       = ask a stored PowerDNS provider, its name servers and its resolvers
 //	create(es)                = persist the operator-supplied doc (secret encrypted). Live validation only for a
 //	                            PUBLIC ceph-s3 row and for a further Proxmox provider (proxmoxproviders.go); for others
 //	                            the Connection tab's Test button probes the provider
@@ -473,7 +473,7 @@ func (h *Handler) objectStoreTestStored(w http.ResponseWriter, r *http.Request) 
 	httpx.OK(w, map[string]any{"ok": true})
 }
 
-// dnsTestStored asks a stored PowerDNS provider and its name servers (POST /service/{id}/test-dns) and changes nothing. An
+// dnsTestStored asks a stored PowerDNS provider, its name servers and its resolvers (POST /service/{id}/test-dns) and changes nothing. An
 // API that cannot be used is a 400 with the reason, like the other connection tests; the rest is a row for each check.
 func (h *Handler) dnsTestStored(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, externalServiceManagePerm) {
@@ -502,6 +502,11 @@ func (h *Handler) dnsTestStored(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		httpx.WriteError(w, httpx.BadRequest("PowerDNS check failed: "+err.Error()).WithCause(err))
 		return
+	}
+	if resolvers, err := powerdns.OwnershipResolvers(es.Config["ownershipResolvers"]); err != nil {
+		checks = append(checks, powerdns.Check{ID: "resolvers", Status: "fail", Message: err.Error()})
+	} else {
+		checks = append(checks, powerdns.TestResolvers(ctx, resolvers)...)
 	}
 	httpx.OK(w, map[string]any{"version": version, "checks": checks})
 }

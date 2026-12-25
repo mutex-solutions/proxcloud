@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -58,7 +61,8 @@ type Look int
 
 const (
 	AtRows   Look = iota // at the rows alone
-	AtPublic             // also into the public DNS: at the CNAME records, and at who serves the domains
+	AtLately             // also at what the public DNS said within Engine.Lately: for a page, never for an order
+	AtPublic             // into the public DNS itself: at the CNAME records, and at who serves the domains
 	AtZones              // and into the zones, for what stands in the way
 )
 
@@ -111,8 +115,8 @@ func (e *Engine) Doors(ctx context.Context, projectID string, names []string, lo
 		}
 		doors[name] = d
 	}
-	if look >= AtPublic {
-		if err := e.lookPublic(ctx, projectID, site, places, asked, doors); err != nil {
+	if look >= AtLately {
+		if err := e.lookPublic(ctx, projectID, site, places, asked, doors, look == AtLately); err != nil {
 			return nil, err
 		}
 	}
@@ -132,7 +136,7 @@ func (d *Door) open(way, at, as string, p Place) {
 }
 
 // lookPublic opens the doors of the CNAME records that lead to the project's labels, and closes those to zones that nobody asks.
-func (e *Engine) lookPublic(ctx context.Context, projectID string, site, places []Place, asked []string, doors map[string]Door) error {
+func (e *Engine) lookPublic(ctx context.Context, projectID string, site, places []Place, asked []string, doors map[string]Door, lately bool) error {
 	var asks []question
 	for _, name := range asked {
 		asks = append(asks, question{name, "CNAME"})
@@ -145,7 +149,7 @@ func (e *Engine) lookPublic(ctx context.Context, projectID string, site, places 
 	if len(asks) == 0 {
 		return nil
 	}
-	answers, err := e.public(ctx, projectID, asks)
+	answers, err := e.public(ctx, projectID, asks, lately)
 	if err != nil {
 		return err
 	}
@@ -156,7 +160,7 @@ func (e *Engine) lookPublic(ctx context.Context, projectID string, site, places 
 		}
 		p, shows := placeOf(places, projectID, name), slices.Concat(answers[question{d.Zone, "NS"}]...)
 		if _, known := served[p.Key]; !known {
-			served[p.Key] = len(p.Servers) == 0 || answers[question{d.Zone, "NS"}] == nil || serves(ctx, p, shows)
+			served[p.Key] = len(p.Servers) == 0 || answers[question{d.Zone, "NS"}] == nil || e.serves(ctx, projectID, p, shows, lately)
 		}
 		if !served[p.Key] {
 			slices.Sort(shows)
@@ -187,21 +191,43 @@ func (e *Engine) lookPublic(ctx context.Context, projectID string, site, places 
 
 // serves says whether one of the name servers that the public DNS shows for a zone is one of its own: by the settings here, or, since those
 // may have changed after the zone was made, by the NS records at its top. When the zone cannot be read it is taken for served.
-func serves(ctx context.Context, p Place, shows []string) bool {
+func (e *Engine) serves(ctx context.Context, projectID string, p Place, shows []string, lately bool) bool {
 	own := slices.Clone(p.Servers)
 	if p.Backend != nil && !slices.ContainsFunc(shows, func(s string) bool { return slices.Contains(own, s) }) {
-		ctx, cancel := context.WithTimeout(ctx, readLimit)
-		defer cancel()
-		sets, err := p.Backend.Records(ctx)
-		if err != nil {
+		top := e.topOf(ctx, projectID, p, lately)
+		if top == nil {
 			return true
 		}
-		top, _ := powerdns.Find(sets, p.Name, "NS")
-		for _, v := range values(top) {
+		for _, v := range top[0] {
 			own = append(own, strings.TrimSuffix(v, "."))
 		}
 	}
 	return slices.ContainsFunc(shows, func(s string) bool { return slices.Contains(own, s) })
+}
+
+// topOf are the NS records at the top of a zone, as the one answer of its server, or nil when the zone cannot be read. lately as for public.
+func (e *Engine) topOf(ctx context.Context, projectID string, p Place, lately bool) [][]string {
+	q := question{p.Key, "the NS records in the zone"}
+	read := func(ctx context.Context) (top [][]string) {
+		limited, cancel := context.WithTimeout(ctx, readLimit)
+		defer cancel()
+		if sets, err := p.Backend.Records(limited); err == nil {
+			set, _ := powerdns.Find(sets, p.Name, "NS")
+			top = [][]string{values(set)}
+		}
+		e.said.keep(ctx, projectID, map[question][][]string{q: top}, e.Lately)
+		return top
+	}
+	if !lately {
+		return read(ctx)
+	}
+	said, _, _ := e.said.once.Do(fmt.Sprint(projectID, q), func() (any, error) {
+		if top, known := e.said.get(projectID, q, e.Lately); known {
+			return top, nil
+		}
+		return read(context.WithoutCancel(ctx)), nil
+	})
+	return said.([][]string)
 }
 
 // given says whether name is one that the site gave to a server or a load balancer which the project has now: the site's own address
@@ -227,14 +253,79 @@ func (e *Engine) given(ctx context.Context, projectID string, site []Place, name
 
 type question struct{ name, typ string }
 
+// said keeps for a while what the public DNS said to a project, for each question the answers of public, and nil when none came. It is of
+// this replica alone.
+type said struct {
+	mu   sync.Mutex
+	last map[string]answer // by project and question
+	once singleflight.Group
+}
+
+type answer struct {
+	at   time.Time
+	said [][]string
+}
+
+func (s *said) get(projectID string, q question, lately time.Duration) (said [][]string, known bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, known := s.last[projectID+" "+q.typ+" "+q.name]
+	return a.said, known && time.Since(a.at) < lately
+}
+
+func (s *said) keep(ctx context.Context, projectID string, answers map[question][][]string, lately time.Duration) {
+	if ctx.Err() != nil { // who asked is gone, and so an answer that is missing says nothing
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.last == nil {
+		s.last = map[string]answer{}
+	}
+	maps.DeleteFunc(s.last, func(_ string, a answer) bool { return time.Since(a.at) >= lately })
+	for q, a := range answers {
+		s.last[projectID+" "+q.typ+" "+q.name] = answer{time.Now(), a}
+	}
+}
+
 // public asks each resolver each question: one answer for each that gave one, empty for no record. A question that none of them answered
-// is left out. That a wildcard further up leads elsewhere shows at a CNAME question too, and is in nobody's way.
-func (e *Engine) public(ctx context.Context, projectID string, asks []question) (map[question][][]string, error) {
+// is left out. That a wildcard further up leads elsewhere shows at a CNAME question too, and is in nobody's way. lately: only what was
+// not asked within Engine.Lately, by whoever, is asked now, and many who want that at once wait for one.
+//
+// ponytail: a page can still ask about all names of a project every Engine.Lately, at a hundred certificates of twenty names 2000 of
+// them. Look at a part each time if resolvers ever refuse the portal for it.
+func (e *Engine) public(ctx context.Context, projectID string, asks []question, lately bool) (map[question][][]string, error) {
+	if !lately {
+		return e.askPublic(ctx, projectID, asks)
+	}
+	out, left := map[question][][]string{}, []question{}
+	for _, q := range asks {
+		if said, known := e.said.get(projectID, q, e.Lately); !known {
+			left = append(left, q)
+		} else if said != nil {
+			out[q] = said
+		}
+	}
+	if len(left) == 0 {
+		return out, nil
+	}
+	slices.SortFunc(left, func(a, b question) int { return strings.Compare(a.typ+" "+a.name, b.typ+" "+b.name) })
+	asked, err, _ := e.said.once.Do(fmt.Sprint(projectID, left), func() (any, error) { // who asked first may go before the answer is there
+		return e.askPublic(context.WithoutCancel(ctx), projectID, left)
+	})
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(out, asked.(map[question][][]string))
+	return out, nil
+}
+
+func (e *Engine) askPublic(ctx context.Context, projectID string, asks []question) (map[question][][]string, error) {
 	resolvers, err := e.Resolvers(ctx, projectID)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, lookLimit)
+	limited, cancel := context.WithTimeout(ctx, lookLimit)
 	defer cancel()
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -244,7 +335,7 @@ func (e *Engine) public(ctx context.Context, projectID string, asks []question) 
 			wg.Go(func() {
 				turn <- struct{}{}
 				defer func() { <-turn }()
-				found, _, err := ask(ctx, r, q.name, q.typ)
+				found, _, err := ask(limited, r, q.name, q.typ)
 				if err != nil {
 					return
 				}
@@ -255,6 +346,11 @@ func (e *Engine) public(ctx context.Context, projectID string, asks []question) 
 		}
 	}
 	wg.Wait()
+	kept := map[question][][]string{}
+	for _, q := range asks {
+		kept[q] = out[q]
+	}
+	e.said.keep(ctx, projectID, kept, e.Lately)
 	return out, nil
 }
 
@@ -282,14 +378,15 @@ func (e *Engine) obstacles(ctx context.Context, doors map[string]Door) error {
 	return nil
 }
 
-// Prove writes one value of a proof through a door that Doors just answered. An error says that it is not known to stand there. Work of
-// others in the same zone is waited for as long as ctx lasts: the zone of the site is everybody's.
-func (e *Engine) Prove(ctx context.Context, d Door, owner, value string) error {
+// Prove writes one value of a proof of a project through a door that Doors just answered it. An error says that it is not known to stand
+// there. Work of others in the same zone is waited for as long as ctx lasts: the zone of the site is everybody's. What is written there
+// counts for the project all the same, so its proofs take no more turns than its other changes.
+func (e *Engine) Prove(ctx context.Context, projectID string, d Door, owner, value string) error {
 	if d.Way == "" {
 		return errors.New("no way is open to write this value")
 	}
 	for {
-		item, err := e.AddTXT(ctx, d.As, owner, d.At, value)
+		item, err := e.addTXT(ctx, projectID, d.As, owner, d.At, value)
 		if says(err, busyZone, busyPortal) && ctx.Err() == nil {
 			continue
 		}
@@ -314,7 +411,7 @@ func (e *Engine) Unprove(ctx context.Context, projectID, owner, name, value stri
 			if n.Type != "TXT" || n.FQDN != name && (as != Site || !strings.HasPrefix(n.FQDN, label(projectID, name))) {
 				continue
 			}
-			err := e.RemoveTXT(ctx, as, owner, n.FQDN, value)
+			err := e.removeTXT(ctx, projectID, as, owner, n.FQDN, value)
 			switch {
 			case errors.Is(err, ErrNoProject): // its rows go too
 			case err != nil && as != projectID && !errors.Is(err, ErrStillWanted):

@@ -31,6 +31,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
+	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
 	"github.com/mutex-solutions/proxcloud/internal/sandboxproxy"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
@@ -398,6 +399,81 @@ func TestRegistryTokenRights(t *testing.T) {
 	check("the role is back", http.StatusOK, http.StatusOK)
 	set("project", "pa", pgdoc.M{"memberships": []pgdoc.M{owner}})
 	check("out of the project, still in the organization", http.StatusNotFound, http.StatusForbidden)
+}
+
+// An organization that requires SSO ends the registry tokens of its people as it ends their API tokens. Nobody else's end with them, and what
+// belongs to a cluster or a function goes on: else its enforcement would stop running workloads.
+func TestRegistryTokensUnderRequiredSSO(t *testing.T) {
+	f := newRegFixture(t)
+	e := newSSOEnvOn(t, f.db)
+	f.h.SetTokenGuard(e.svc.GuardToken)
+	ctx := t.Context()
+	const staff, guest, fn = "sub-staff", "sub-guest", "fn-0123456789abcdef"
+	members := []pgdoc.M{{"sub": sbxA, "role": project.RoleOwner}}
+	for sub, email := range map[string]string{staff: "s@acme.test", guest: "g@plain.test"} {
+		mustInsert(t, f.db, "users", pgdoc.M{"sub": sub, "email": email})
+		mustInsert(t, f.db, "organization_members", pgdoc.M{"organizationId": "oa", "sub": sub, "roles": []string{"MEMBER"}})
+		members = append(members, pgdoc.M{"sub": sub, "role": "MEMBER"})
+	}
+	if _, err := f.db.C("project").SetByID(ctx, "pa", pgdoc.M{"memberships": members}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for sub, email := range map[string]string{sbxA: "boss@acme.test", sbxB: "b@plain.test"} {
+		if _, err := f.db.C("users").SetFields(ctx, pgdoc.M{"sub": sub}, pgdoc.M{"email": email}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The logins of nobody: a cluster of pa, a build of it, and a function.
+	cluster := "pcr_" + strings.Repeat("c", 40)
+	mustInsert(t, f.db, "cloudResource", pgdoc.M{"_id": "k", "projectId": "pa", "type": cloud.TypeKubernetesCluster, "serviceId": "k8s", "externalId": "pa-c"})
+	mustInsert(t, f.db, "registry_tokens", pgdoc.M{"_id": hashOf(cluster), "projectId": "pa", "kind": registry.KindCluster, "serviceId": "k8s", "refId": "pa-c"})
+	mustInsert(t, f.db, "functions", pgdoc.M{"_id": fn, "projectId": "pa"})
+	build, err := f.h.IssueRegistryToken(ctx, "pa", "pa/functions/"+fn, "b-1", time.Now().Add(time.Hour), "att-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, boss := f.mint(sbxA, "pa", `{"name":"boss"}`)
+	_, guests := f.mint(guest, "pa", `{"name":"guest"}`)
+	_, other := f.mint(sbxB, "pb", `{"name":"other"}`)
+	_, token := f.mint(staff, "pa", `{"name":"staff"}`)
+
+	check := func(what, password string, code int, sentence string) {
+		t.Helper()
+		got, _, msg, _ := f.pass("x", password, regHost, "")
+		f.want(what+", the member's token", got, code, msg, sentence)
+		for who, login := range map[string][2]string{"a break-glass owner": {"x", boss}, "a member with an outside address": {"x", guests}, "another organization": {"x", other},
+			"a cluster": {"x", cluster}, "a build": {"x", build}, "a function": {"fn." + fn, sandboxproxy.RegistryPassword(f.pullKey, "fn."+fn)}} {
+			if code, _, msg, _ := f.pass(login[0], login[1], regHost, ""); code != http.StatusOK {
+				t.Errorf("%s, %s: %d %s", what, who, code, msg)
+			}
+		}
+	}
+	e.verified(t, "oa", "acme.test")
+	e.configure(t, "oa", nil)
+	check("SSO is on and not required", token, http.StatusOK, "")
+
+	require := func(r *sso.PutRequest) { r.EnforceSSO, r.BreakGlassSubs = true, []string{sbxA} }
+	e.configure(t, "oa", require)
+	check("SSO is required", token, http.StatusUnauthorized, "unknown, revoked or expired")
+	// Signed in through the provider he can make another one, as with API tokens. It opens nothing.
+	_, again := f.mint(staff, "pa", `{"name":"again"}`)
+	check("a token made after it", again, http.StatusForbidden, "sso_required")
+
+	if err := e.svc.OperatorSetDisabled(ctx, "op", "oa", true); err != nil {
+		t.Fatal(err)
+	}
+	check("the operator lifted it", again, http.StatusOK, "")
+	if err := e.svc.OperatorSetDisabled(ctx, "op", "oa", false); err != nil {
+		t.Fatal(err)
+	}
+	e.svc.OnMemberRemoved(ctx, "oa", staff)
+	check("he is taken out of the organization", again, http.StatusUnauthorized, "unknown, revoked or expired")
+
+	// Rules that cannot be read say nothing about the token.
+	f.h.SetTokenGuard(func(context.Context, string) string { return sso.RefusedUnavailable })
+	if code, _, msg, _ := f.pass("x", guests, regHost, ""); code != http.StatusServiceUnavailable {
+		t.Errorf("the rules cannot be read: %d %s", code, msg)
+	}
 }
 
 // A project suspended or deleted after the request has read it gets no token: the insert reads it again under its lock.

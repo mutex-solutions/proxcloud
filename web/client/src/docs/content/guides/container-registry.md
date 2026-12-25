@@ -13,7 +13,7 @@ docker tag my-app:1.0 <host>/<project id>/my-app:1.0
 docker push <host>/<project id>/my-app:1.0
 ```
 
-A token acts for the member who made it and stops when that member leaves the project. In CI, renew it then. Docker keeps one login per host: if you work in two projects, log in again when you change.
+A token acts for the member who made it and stops when that member leaves the project. In CI, renew it then. When your organization requires single sign-on of you, your tokens stop as your API tokens do, and `docker login` with a new one says `sso_required`. A token of an owner that the organization named as break-glass goes on, and so does one of a member that the rule does not cover. CI needs one of these. Docker keeps one login per host: if you work in two projects, log in again when you change.
 
 ## Pull in a cluster
 

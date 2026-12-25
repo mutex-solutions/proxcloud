@@ -1940,6 +1940,7 @@ first name server and apply, then run `pdnsutil increase-serial example.org`: th
 | `soa-default` | `warn` while `default-soa-content` is the placeholder: zones you make by hand still get it. `warn` also when the server does not give out its settings; `fail` when it does not answer for them, which refuses creates too |
 | `name-server:<host>` | The portal asks each configured name server over TCP port 53 for the serial of the customers' zone with the highest serial. `ok`: the same serial as the server has. `warn`: another serial, no address, or no answer from where the portal runs. `fail`: the name server answers but does not serve the zone |
 | `name-servers` | `warn`: no customer has a zone yet, so there is nothing to ask for |
+| `resolver:<IP:port>` | Each resolver of [`ownershipResolvers`](#resolver-trust-caches-and-controlled-lab-overrides), or the public ones when it names none, is asked over TCP for `example.com`. `warn` when it has no answer: it refuses, as a name server does that knows only its own domains, or cannot be reached. It is about this one resolver: one of two that answers is enough for the proof of a domain. When none does, customers read that no DNS resolver answered. Right for a site where only domains of its own network are used |
 
 A zone belongs to the project in its `account` field (`proxcloud:<projectId>`). Every read and write checks it first,
 and another project's zone looks absent. Names are global on the server: a taken name answers `409`. So does a name above
@@ -1963,9 +1964,17 @@ what the portal writes for certificates, and for apps later. A write of one name
 do not know of each other lose values. The rules (`rules.go`):
 
 - **One lock per zone**, over all API replicas and over two providers of the same server. A change of an owner's list also locks the
-  owner. It takes all its locks or none: whoever waits holds no database connection, and gets `409` after 10 seconds. The locks have
-  up to four database connections per replica of their own, so a long command in a sandbox does not hold up an edit. Somebody who
+  owner, and every zone that a name on the list is in, until all of them are done. A proof locks the zone of its own name alone, so a DNS
+  server that hangs keeps nobody from the other zones of its certificate. Work takes all its locks or none: whoever waits holds no database
+  connection, and gets `409` after 10 seconds. The locks have
+  up to eight database connections per replica of their own, so a long command in a sandbox does not hold up an edit. Somebody who
   edits on the server itself is not covered by the lock.
+- **Each project gets its share.** A replica does up to four changes at a time in the zones on PowerDNS servers, and four more at
+  Cloudflare and for names that are served elsewhere. The last free place of the four is for a project that has none, so one with many
+  changes at a time takes three at most, and somebody else is next. A proof in the zone of the site counts for the project that asked for
+  it. A change takes a place where it calls a server, not where it only moves rows. One list of records with names on both sides takes a
+  place on each, and at most three such lists run at a time, so a DNS server that hangs always leaves a place on the other side. What
+  gets no place within the 10 seconds is a `409`.
 - **A zone keeps its lock and its rows** when a second provider of the same server is added or its zones are found first, and when the
   address in the provider changes (table `dns_server`).
 - **The table `dns_name` says what the portal wrote**, stored before it is written. Only that is ever changed or taken out, and
@@ -1990,7 +1999,8 @@ do not know of each other lose values. The rules (`rules.go`):
   (`sent`), and until it stands there, or five minutes have passed, nothing else is written at that name: an edit of it is a `409` that says
   until when, and the portal's own changes wait. An answer that the server failed (5xx) counts as none. Other names of the zone go on. A
   change that never reached the server, or that it refused (4xx), holds up nothing.
-- The [maintenance job](jobs-scheduling.md#maintenance-jobs) `dnsNames` goes on with what does not stand yet.
+- The [maintenance jobs](jobs-scheduling.md#maintenance-jobs) `dnsNamesPowerDNS`, for the zones on PowerDNS servers, and `dnsNames`, for
+  all other names, go on with what does not stand yet. Neither waits for the other.
 
 **The proof of a certificate** is a TXT value at `_acme-challenge.<name>`, there for the minutes of an order. Which way it goes is
 decided anew before each order and each value (`dnsnames/door.go`), and what the caller says has no part in it:
@@ -2152,7 +2162,10 @@ zero ports, unspecified/multicast addresses and tenant resolver input are reject
 an empty list is invalid. This is a trust override, never a per-tenant choice. Private authoritative endpoints are useful
 only for a **controlled drill**, with an isolated proof publisher separate from the actual zone-creation backend and no
 production domain/delegation. Such a drill proves the gate and packet flow, not public domain ownership. The operator
-connection page shows the effective policy. Do not ship a lab override into production.
+connection page shows the effective policy, and **Test connection** warns of a resolver that does not know the public DNS. Do not ship a lab
+override into production. A customer's lookup of a domain (`dns-lookup`) never goes to these resolvers, only to the public ones: else every
+reader of a project could read names and addresses of the operator's network. Proofs and certificates go to them, also for a domain that only
+your network knows.
 
 A same-project, already-managed parent can legitimately publish the TXT for its child; control of that parent delegates
 child control. A foreign-project/operator parent on the same PowerDNS server is still refused by the live overlap rule,
