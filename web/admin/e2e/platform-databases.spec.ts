@@ -26,14 +26,14 @@ test("the form's rules: which release sells MariaDB, what is sent, the ceiling a
   await open(page)
   const got = await page.evaluate(async (path) => {
     const m = await import(/* @vite-ignore */ path)
-    const bom = (chart?: string, operator = true) => ({ components: operator ? [{ name: "mariadb-operator", feature: "db-mariadb" }] : [], ...(chart ? { tenantCharts: { database: { version: chart } } } : {}) })
+    const bom = (chart?: string, operator = true, platform = "0.1.8") => ({ components: [{ name: "platform", chart: { version: platform } }, ...(operator ? [{ name: "mariadb-operator", feature: "db-mariadb" }] : [])], ...(chart ? { tenantCharts: { database: { version: chart } } } : {}) })
     const sent = (mariadb: boolean, databases?: unknown) => m.formToSpec({ ...m.emptyForm, mariadb }, databases ? { databases } : undefined).databases
     const site = { nodes: [{ node: "pve1", maxMiB: 0, freeMiB: 0 }], three: true }
     const size = (f: { groups: { dbaas: { diskGiB: string } } }) => f.groups.dbaas.diskGiB
     const preset = (name: string, mariadb: boolean) => m.applyPreset(name, { ...m.emptyForm, mariadb }, site).form
     return {
       sells: ["0.6.3", "0.7.0", "0.10.0", "0.7.0-rc.1", ""].map((v) => m.bomSellsMariaDB(bom(v || undefined))),
-      noOperator: m.bomSellsMariaDB(bom("0.7.0", false)),
+      noOperator: m.bomSellsMariaDB(bom("0.7.0", false)), noPasswordCheck: m.bomSellsMariaDB(bom("0.7.0", true, "0.1.7")),
       nothing: "databases" in m.formToSpec(m.emptyForm),
       on: sent(true), off: sent(false, { engines: ["mariadb"], offer: ["mariadb"] }),
       kept: [sent(false, { engines: ["mariadb"] }), sent(true, { engines: ["mariadb"], offer: ["mariadb"] })],
@@ -49,7 +49,7 @@ test("the form's rules: which release sells MariaDB, what is sent, the ceiling a
     }
   }, MODEL)
   expect(got).toEqual({
-    sells: [false, true, true, true, false], noOperator: false, nothing: false,
+    sells: [false, true, true, true, false], noOperator: false, noPasswordCheck: false, nothing: false,
     on: { engines: ["mariadb"], offer: ["mariadb"] }, off: { engines: ["mariadb"], offer: [] },
     kept: [{ engines: ["mariadb"] }, { engines: ["mariadb"], offer: ["mariadb"] }],
     onAgain: { engines: ["later", "mariadb"], offer: ["later", "mariadb"] },

@@ -1,6 +1,10 @@
 // GET /admin/cloud-resource (handler.go cloudResourcesAll) — single(list), NO paging:
 // [{id, data, createdAt, externalId, info, region, type, serviceId, project:{id,name}}].
 // The live object sits under data.<typeKey> (data.server / data.network / …).
+import { useCallback, useEffect } from "react"
+import { useQuery } from "@tanstack/react-query"
+import { apiFetchEnvelope } from "@/lib/api"
+
 export type CloudResourceRow = Record<string, any>
 
 // The display name lives on the type-keyed object inside `data` (data.server.name, …);
@@ -51,4 +55,33 @@ export function resourceDiskUse(cr: CloudResourceRow): string | undefined {
 
 export function resourceCreatedAt(cr: CloudResourceRow): string | undefined {
   return (cr.info?.createdAt as string) ?? (cr.createdAt as string)
+}
+
+// The Kubernetes cluster a server is a machine of: data.server.k8sCluster is its external id, and the row of that cluster in
+// the server's project gives the rest. The clusters are read only when a row names one: anew for each set of clusters the rows
+// name, and again whenever the rows were read (readAt, their dataUpdatedAt). So a cluster without a row is gone, and what is
+// left of it is a server like any other. Until there is an answer the name is the id, and there is no page to link.
+export type ResourceCluster = { name: string; id?: string; serviceId?: string }
+const clusterIdOf = (r: CloudResourceRow) => r.data?.server?.k8sCluster as string | undefined
+const projectOf = (r: CloudResourceRow) => r.project?.id ?? r.projectId
+export function useResourceCluster(rows: CloudResourceRow[], readAt: number): (r: CloudResourceRow) => ResourceCluster | undefined {
+  const ids = [...new Set(rows.map(clusterIdOf).filter(Boolean))].sort().join()
+  const path = "/admin/cloud-resource?type=KUBERNETES_CLUSTER"
+  const { data, refetch } = useQuery({
+    queryKey: ["admin-list", path, ids],
+    queryFn: () => apiFetchEnvelope<CloudResourceRow[]>(path),
+    enabled: !!ids,
+    gcTime: 0, // an older answer for the same clusters says nothing about now
+  })
+  useEffect(() => {
+    if (ids) void refetch()
+  }, [ids, readAt, refetch])
+  const clusters = data?.data
+  return useCallback((r) => {
+    const id = clusterIdOf(r)
+    if (!id) return undefined
+    if (!clusters) return { name: id }
+    const c = clusters.find((x) => x.externalId === id && projectOf(x) === projectOf(r))
+    return c && { name: resourceName(c), id: c.id, serviceId: c.serviceId }
+  }, [clusters])
 }

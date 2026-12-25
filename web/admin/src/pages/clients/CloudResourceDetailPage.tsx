@@ -24,7 +24,7 @@ import { apiFetch } from "@/lib/api"
 import { useAdminGet } from "@/lib/hooks"
 import { fmtDateTime } from "@/lib/format"
 import {
-  resourceCreatedAt, resourceDiskUse, resourceMessage, resourceName, resourceStatus, type CloudResourceRow,
+  resourceCreatedAt, resourceDiskUse, resourceMessage, resourceName, resourceStatus, useResourceCluster, type CloudResourceRow,
 } from "./resourceFields"
 
 // GET /admin/cloud-resource/{id} — the typed CloudResource doc, or {} when absent (httpx.Empty).
@@ -36,7 +36,8 @@ export default function CloudResourceDetailPage() {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const path = `/admin/cloud-resource/${id}`
-  const { data: res, isLoading, isError, error } = useAdminGet<CloudResourceRow>(path)
+  const { data: res, isLoading, isError, error, dataUpdatedAt } = useAdminGet<CloudResourceRow>(path)
+  const clusterOf = useResourceCluster(res ? [res] : [], dataUpdatedAt)
   const [confirmDelete, setConfirmDelete] = useState(false)
 
   const sync = useMutation({
@@ -118,6 +119,7 @@ export default function CloudResourceDetailPage() {
 
   const name = resourceName(res)
   const status = resourceStatus(res)
+  const cluster = clusterOf(res)
   const type = (res.type as string | undefined)?.toLowerCase().replace(/_/g, " ") ?? "resource"
 
   return (
@@ -132,14 +134,25 @@ export default function CloudResourceDetailPage() {
             <Button variant="outline" size="sm" onClick={() => sync.mutate()} disabled={sync.isPending}>
               <RefreshCw className={sync.isPending ? "size-4 animate-spin" : "size-4"} /> Sync
             </Button>
-            <Button variant="destructive" size="sm" onClick={() => setConfirmDelete(true)} disabled={del.isPending}>
-              <Trash2 className="size-4" /> Delete
-            </Button>
+            {!cluster && (
+              <Button variant="destructive" size="sm" onClick={() => setConfirmDelete(true)} disabled={del.isPending}>
+                <Trash2 className="size-4" /> Delete
+              </Button>
+            )}
           </>
         }
       />
 
       <div className="grid gap-4">
+        {cluster && (
+          <p className="border bg-muted/40 p-3 text-sm">
+            Machine of Kubernetes cluster{" "}
+            {cluster.id ? <Link className="underline underline-offset-4" to={`/clients/cloud-resources/${cluster.id}`}>{cluster.name}</Link> : cluster.name}
+            . To renew it, replace it under <strong>Machines</strong> on the{" "}
+            {cluster.serviceId ? <Link className="underline underline-offset-4" to={`/system/cloud-providers/${cluster.serviceId}`}>provider's page</Link> : "provider's page"}
+            . To remove it, the project lowers the count of its node group.
+          </p>
+        )}
         {resourceMessage(res) && (
           <div className="border border-warning/40 bg-warning/10 p-3 text-sm" role="status">{resourceMessage(res)}</div>
         )}

@@ -538,6 +538,34 @@ volume is under way, or the project's disks cannot be listed after the delete.
 `?deleteVolumes=true` destroys the data volumes with the server. If a volume
 cannot be kept the server is not deleted.
 
+**A machine of a Kubernetes cluster is not deleted as a server (from v0.18.0).** The workers of a project's clusters are
+servers of the project. Deleting one there would take the node away without the cluster's knowledge, and nothing would
+replace it. The delete answers `409` and changes nothing, and so do the three actions that give the VM another disk,
+`REBUILD`, `ROLLBACK_SNAPSHOT` and `RESTORE_BACKUP`:
+
+```json
+{"errors": {"code": 409, "message": "This server is a machine of Kubernetes cluster prod. On the cluster's page, replace the machine or lower the count of its node group instead. If the group was removed, …",
+  "details": {"reason": "cluster_machine", "clusterId": "6a5f…", "clusterName": "prod"}}}
+```
+
+- `clusterId` is the `id` of the cluster's cloud resource. What to do instead is its action `REPLACE_MACHINE` or
+  `SET_NODE_GROUPS` with a lower count. `machine` is the name of the Cluster API Machine: the server's name, unless the server
+  was renamed (then `kubectl get nodes` or the operator's Machines view has it). A suspended project may do neither: stop the
+  machine, or delete the cluster.
+- A machine of a node group that was removed can be neither: it goes with the next `SET_NODE_GROUPS` or `UPGRADE` of the
+  cluster. If it stays after that, only the operator can remove it
+  ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)).
+- The VM's own tags decide, read from Proxmox at the request and again at each step of the operation. While Proxmox does not
+  answer, or answers without the VM's data, the request is a `502`; a `409` while the server's host does not answer; a `503`
+  while the project's clusters cannot be read. Nothing is deleted then.
+- Proxmox gives the number of a deleted VM to the next one. When that happens while the request waits, it ends with a `409` and
+  the other VM is not touched.
+- A machine whose cluster the project no longer has is deleted like every other server. Deleting the cluster, the project or
+  the organization takes the machines with it, as before.
+- Every other action stays: power, console, resize, rename, making and deleting backups and snapshots.
+- The row of such a server has `server.k8sCluster`, the `externalId` of its cluster (`pc-c-...`), absent on every other server.
+  After an upgrade the next sync writes it. It can name a cluster that is gone.
+
 **Naming a server, with one Proxmox location or several.** Every Proxmox cluster numbers its VMs from 100, so
 one project can have a server 101 in each of its locations. Where a request names a server in `serverId` (a volume
 or image create, `ATTACH`, `DETACH`), send the `id` of its row:
@@ -1237,9 +1265,9 @@ which `DELETE` takes, never the token). `sub` is the member who made it. `expire
 It needs a `name` of 1 to 100 characters, refuses a key it does not know and an `expiresAt` that is over (`400`), a
 suspended project, one that is being deleted and a registry the operator disabled (`409`), and a project without a
 container registry (`404`). `GET` lists the same fields without `token`, and `lastUsedAt`; it works without a registry
-too, and leaves out the logins of the platform's own builds. `DELETE` of an unknown id is a `404`. **No release can
-build the registry yet**: until a provider of the kind `registry` exists and the project is attached to it, no token can
-be made and the token service refuses every login.
+too, and leaves out the logins of the platform's own builds. `DELETE` of an unknown id is a `404`. Until the
+operator has switched the registry on ([managed-services.md](managed-services.md#container-registry)) and the project is attached
+to its provider, no token can be made and the token service refuses every login.
 
 Use in cluster: `POST /api/v1/project/{id}/registry/cluster-access` `{clusterId, namespace}`, with
 `project:cloud_resource:manage`, gives one namespace of the project's Kubernetes cluster a pull login. `clusterId` is the `id`
@@ -1489,6 +1517,8 @@ From v0.17.0 some actions of a managed database answer `409` and change nothing
 | `RESIZE_STORAGE` (v0.18.0) | the disk of a postgresql or ferretdb database is full, and its volumes cannot grow (the storage class, or the location's access rules), cannot all be read, or are at the size asked for already |
 | `RESIZE_STORAGE` (v0.18.0) | a mysql database on a database chart older than 0.6.4, whose volumes would not grow ([managed-dbaas.md](managed-dbaas.md#a-larger-disk-for-mysql)) |
 | `RESIZE_STORAGE`, `SCALE_REPLICAS`, `SET_BACKUP` that turns backups on (v0.18.0) | a new version, chart or system image of a postgresql or ferretdb database with several instances is not applied yet (`errors.details.reason` = `version_waits`) |
+| `RESET_PASSWORD`, `RESET_USER_PASSWORD` (v0.18.0) | an instance of a MariaDB database is not ready, another request is resetting the same password, or the location's access rules do not let the portal check a new password yet |
+| `GET_CONNECTION_INFO` (v0.18.0) | a reset of the password of a MariaDB database is not over, so it is not known which one works. Ask again in a few minutes |
 | `REBUILD_INSTANCE` (v0.18.0) | the instance is the primary, is not there, or nothing says that it cannot follow; the primary changes or is not ready; the location's access rules do not allow it yet |
 
 From v0.18.0 `{"action": "UPDATE_SYSTEM_IMAGE"}` moves a PostgreSQL database made on Debian 11 to the image on Debian 13, same
@@ -1513,6 +1543,13 @@ platform's store to a schedule that can run more than once a day and a retention
 does not answer or has no bucket for the project. A refused backup request has `errors.details.reason` = `mariadb_backup`. In the service list an entry of `databaseEngines`
 with `closed: true` takes no new empty database (`400`), and `retiredVersions` lists every version that a new database cannot have
 and an existing one is still backed up and restored on.
+
+From v0.18.0 `RESET_PASSWORD` and `RESET_USER_PASSWORD` of a MariaDB database answer only when the server takes the new
+password. That is after some seconds as a rule; the portal waits for it up to 35 seconds and answers within 55, whatever happens.
+`503` hands out no password, and its message says which of three it is: nothing was changed; the old password is back, was checked and works; or
+the old one is being put back and could not be checked yet. After the last one the server may refuse the old password for as long as
+the database operator is away or an instance is not ready: try it, and reset again if it is refused
+([managed-dbaas.md](managed-dbaas.md#a-new-password-of-a-mariadb-database)).
 
 From v0.18.0 `{"action": "REBUILD_INSTANCE", "data": {"instance": "pc-d-1a2b3c4d-1"}}` deletes one instance of a
 postgresql or ferretdb database that cannot follow its primary, with its volume, and the operator makes a new one from the
@@ -1567,7 +1604,8 @@ controller enable and the CSI gateway switch answer
 It ends when Kamaji has gone through the other control plane's new settings and reports it `Ready`, or after 15 minutes. A change
 that keeps the cluster's chart waits for nobody, nor does the clean-up after a CSI gateway switch. The operator's bump of all
 clusters (`POST /api/v1/admin/service/{id}/k8s-clusters/bump-chart`) answers `{"chartVersion", "bumped", "waiting", "errors"}`: `waiting` counts
-the clusters whose turn has not come. Send it again, every 15 seconds for example, until it is 0. Send the version with it,
+the clusters whose turn has not come. Send it again, every 15 seconds for example, until it is 0. `errors` has a text for each cluster that was not moved. A cluster with one
+API server that could not be moved to such a chart holds back those with several: they are in `errors` too, and nothing was changed on them. Send the version with it,
 `{"chartVersion": "0.3.2"}`: when the provider's is another one by then the answer is a `409` and no cluster is moved. Without a
 body it moves them to whatever the provider pins at that moment
 ([managed-k8s.md](managed-k8s.md#cpu-of-a-hosted-control-plane)).
@@ -1721,10 +1759,12 @@ its node group and `confirm` is not true; `409` when it is already being removed
 worker of this cluster; `502` when the service account may not delete Machines, with what to apply
 (`deploy/mgmt-cluster/rbac.yaml`, or platform chart 0.1.3). A tenant has the same as the
 cluster action `REPLACE_MACHINE` with `{"machine": "<name>", "confirm": false}` on
-`POST /api/v1/project/{pid}/cloud/{id}/action`, with the same answers (`{"result": "REPLACING"}`; the `502` there says to contact the operator); the machine's
-name is the name of its server in the project, and `node_groups[].progress.machineNames` has the names of the
-machines that need attention. [managed-k8s.md](managed-k8s.md#a-worker-that-does-not-join) has the
-limits.
+`POST /api/v1/project/{pid}/cloud/{id}/action`, with the same answers (`{"result": "REPLACING"}`; the `502` there says to contact the operator). The
+machine's name is the name of its Cluster API Machine. Its server is made with the same name, so it is normally the
+server's name in the project. `RENAME` changes the server's only, and the new name then answers `404`: the Kubernetes
+node keeps the machine's name (`kubectl get nodes`), `node_groups[].progress.machineNames` has the names of the
+machines that need attention, and the operator's Machines view has them all.
+[managed-k8s.md](managed-k8s.md#a-worker-that-does-not-join) has the limits.
 
 Uploading a catalog on an air-gapped site: `POST /api/v1/admin/template-updates/catalog/upload`
 (`admin:service:manage`, audited `template_catalog.uploaded` with the actor and the before/after marks)
@@ -2170,7 +2210,7 @@ are several, `errors.details.problems`.
   ([managed-services.md](managed-services.md#database-engines-beyond-postgresql)).
 - `spec.registry {enabled, host, address, sizeGiB, defaultQuotaGiB, portalURL, portalCA, tls {mode, acmeEmail}}` asks for the
   platform's container registry ([managed-services.md](managed-services.md#container-registry)). It is `400
-  invalid_installation` while the installed release's BOM has no registry, which is every release so far. `tls.mode` is
+  invalid_installation` while the installed release's BOM has no registry: every release before 0.18.0. `tls.mode` is
   `acme-dns-cloudflare` (also when absent) or `upload`; an empty `portalURL` is filled in with `PROXCLOUD_SELF_API_BASE_URL`.
   A PUT of an installed platform without the block keeps the stored one. `status.registry {host, address, sizeGiB, storage,
   diskMBps, diskIOPS, tlsMode, defaultQuotaGiB, portalURL, portalCA, applied, sandboxes}` is what a run built or began to
@@ -2458,7 +2498,8 @@ are several, `errors.details.problems`.
   (`installed`, `target`, `newer`, `changes`, `blocking`, `upgrade`). `upgrade.effects` holds
   `{service, interrupts, what}` for each service customers use: `what` is what they notice of the upgrade, `interrupts`
   says to tell them first. It is absent when the upgrade replaces machines: the rows `roll/...` say it then. With the row `announcers` in
-  `upgrade.changes` it has a line for the addresses of clusters and databases. While the row `kamaji-cpu` of the Check warns of busy machines, the line
+  `upgrade.changes` it has a line for the addresses of clusters and databases. When new clusters start to request CPU it has the line
+  `Kubernetes clusters, afterwards`, which asks the operator for a bump of all clusters ([managed-k8s.md](managed-k8s.md#cpu-of-a-hosted-control-plane)). While the row `kamaji-cpu` of the Check warns of busy machines, the line
   `Kubernetes clusters` of an upgrade that restarts something on the platform cluster says so, with `interrupts` true; that blocks nothing. `target` is
   the BOM an apply without `targetBom` runs with: this release's for a new
   installation (`changes` then lists every component), the installed one for an
@@ -2477,9 +2518,10 @@ are several, `errors.details.problems`.
   image, sandbox DNS or nodes of a node group without an apply that has done it. `changes`, or `upgrade.changes`
   when only the upgrade does it, holds `{cluster: "pc-platform", name: "etcd.members", from: "1", to: "3", class: "chart",
   stage: "workload-platform", impact, blocking}` while the run would give the tenants' etcd more members; what stands against it
-  (no room, a certificate, a volume left over) is in `blocking` beside it as `etcd.members: ...`. `upgrade.changes` holds
+  (no room, a certificate, a volume left over) is in `blocking` beside it as `etcd.members: ...`, which also says, without that row, that a member finds no
+  machine with room for its CPU request ([managed-services.md](managed-services.md#three-members-of-etcd)). A row without `to` says that the platform cluster could not be read. `upgrade.changes` holds
   `{cluster: "pc-platform", name: "etcd.cpu", to: "50m", class: "chart", stage: "workload-platform", impact}` when the move replaces the
-  members for a CPU request alone, which no BOM of a release does. It holds `{cluster: "pc-platform", name: "evictAfterSeconds",
+  members for a CPU request alone, as the one from 0.17.x to 0.18.0 does. It holds `{cluster: "pc-platform", name: "evictAfterSeconds",
   to: "<components>", class: "chart", stage: "workload-platform", impact}` when the move replaces the pods of these components once because
   they leave a lost machine sooner ([managed-services.md](managed-services.md#a-system-machine-that-is-off)). `upgrade.changes` holds `{cluster: "pc-platform", name: "controlPlane.memory", from: "4 GiB",
   to: "6 GiB or more", class: "refused", blocking}` while a control plane machine, in the settings or as it runs, has less than an

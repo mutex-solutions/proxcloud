@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -364,6 +365,7 @@ type bvRig struct {
 	gateway *project.CSIGateway
 	tenant  struct { // the storage API of every tenant cluster
 		classes []map[string]any
+		endless func(http.ResponseWriter) // answers the list of classes instead
 		driver  bool
 		secret  bool        // the older controller's config Secret is there
 		onCall  func() bool // runs once, when its API is called; false: that call fails
@@ -421,6 +423,8 @@ func newBVRig(t *testing.T, endpoint csigw.Endpoint) *bvRig {
 			}
 		}
 		switch {
+		case strings.HasSuffix(r.URL.Path, "/storageclasses") && b.tenant.endless != nil:
+			b.tenant.endless(w)
 		case strings.HasSuffix(r.URL.Path, "/storageclasses"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": b.tenant.classes})
 		case strings.HasSuffix(r.URL.Path, "/persistentvolumes"):
@@ -864,6 +868,21 @@ func TestBlockVolumesForExistingClusters(t *testing.T) {
 	code, msg, _ = own("pc-c-none", `{}`)
 	refused("own driver", code, msg, "named csi.proxmox.sinextra.dev: remove or rename it first.")
 	b.tenant.driver = false
+	// Its owner decides how long the list is, and the portal holds no more of it than one answer.
+	asked := 0
+	b.tenant.endless = func(w http.ResponseWriter) {
+		asked++
+		object := `{"mountOptions":["` + strings.Repeat("x", 1300<<10) + `"]}`
+		_, err := io.WriteString(w, `{"metadata":{"continue":"more"},"items":[`+object)
+		for i := 0; i < 700 && err == nil; i++ {
+			_, err = io.WriteString(w, ","+object)
+		}
+	}
+	code, msg, _ = own("pc-c-none", `{}`)
+	refused("a list without an end", code, msg, "The portal cannot read this cluster")
+	if b.tenant.endless = nil; asked != 1 || b.kube.appliedNow() != "" {
+		t.Errorf("a list without an end: asked %d times", asked)
+	}
 
 	// The older annotation counts as well, and so does the NFS class a cluster is given and does not have yet. One it has
 	// that is no default, by its owner's choice, does not.

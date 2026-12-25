@@ -5,7 +5,9 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -37,6 +39,7 @@ type offerKube struct {
 	mu      sync.Mutex
 	apps    map[string]map[string]any
 	applied []string
+	refuse  string // the cluster whose apply fails
 	// onList runs once, when the next list has taken its answer and before it gives it: what happens while a refresh
 	// is under way.
 	onList func()
@@ -71,6 +74,9 @@ func (k *offerKube) ApplyApplication(_ context.Context, app map[string]any) erro
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	name := app["metadata"].(map[string]any)["name"].(string)
+	if name == k.refuse {
+		return errors.New("the apply was refused")
+	}
 	k.apps[name] = app
 	k.applied = append(k.applied, name)
 	return nil
@@ -318,6 +324,25 @@ func TestClusterUpdateOfferedForTheControllerImage(t *testing.T) {
 	// The first in the list has three API servers: a cluster of one goes before it.
 	kube.mu.Lock()
 	kube.apps["pc-c-behind"]["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)["valuesObject"].(map[string]any)["kamajiControlPlane"] = map[string]any{"replicas": float64(3)}
+	kube.mu.Unlock()
+	// A cluster of one that cannot be moved holds back the one of three: its API servers would take the CPU from it.
+	kube.mu.Lock()
+	kept := maps.Clone(kube.apps)
+	kube.refuse = "pc-c-current"
+	for name := range kube.apps {
+		if name != "pc-c-current" && name != "pc-c-behind" {
+			delete(kube.apps, name)
+		}
+	}
+	kube.mu.Unlock()
+	code, body = call("admin-sub", http.MethodPost, "/admin/service/k8s/k8s-clusters/bump-chart", "")
+	if code != http.StatusOK || !strings.Contains(body, `"bumped":0`) || !strings.Contains(body, `"waiting":0`) || !strings.Contains(body, `"pc-c-behind":"Not moved, because pc-c-current has one API server`) ||
+		!strings.Contains(body, `"pc-c-current":"`) || kube.appliedNow() != "" {
+		t.Errorf("bump all with a cluster of one that cannot be moved: %d %s", code, body)
+	}
+	kube.mu.Lock()
+	kube.apps, kube.refuse = kept, ""
+	kube.apps["pc-c-current"] = app("pc-c-current", "0.1.19", "portal:v2") // the refused change was made in the fake's own map
 	kube.mu.Unlock()
 	for i, want := range []struct{ answer, applied string }{{`"bumped":1`, "pc-c-current"}, {`"bumped":0`, ""}, {`"bumped":1`, "pc-c-z"}} {
 		if i == 2 { // on the chart already, its controller's image behind: that needs no turn, also behind the ones that wait

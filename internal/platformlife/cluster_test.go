@@ -146,7 +146,7 @@ func newPlatform(t *testing.T, kind string) *platform {
 			p.seed.put(capiNS+"machinedeployments/"+name, settledDeployment(name, labels[GroupLabel]))
 		}
 		n := meta(name, labels)
-		n["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
+		n["status"] = map[string]any{"allocatable": map[string]any{"cpu": "2", "memory": "8Gi"}, "conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
 		p.wl.put("/api/v1/nodes/"+name, n)
 	}
 	pv := func(name, ns, driver string) {

@@ -274,6 +274,9 @@ func (s *Service) holderProofFor(ctx context.Context, project, kind string, vm *
 		return p, nil
 	}
 	cfg, err := s.holderCurrentConfig(ctx, vm.Node, vm.VMID)
+	if err == nil {
+		err = sameVM(ctx, vm, cfg)
+	}
 	if err != nil {
 		return p, err
 	}

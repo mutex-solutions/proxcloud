@@ -171,7 +171,8 @@ const PROGRESS_TEXT: Record<string, string> = {
   creating_vm: "Creating the virtual machine.",
   starting_vm: "Starting the virtual machine.",
   not_joined: "The machine runs but has not joined the cluster yet.",
-  node_not_ready: "The node joined but is not Ready. Check it with kubectl.",
+  node_not_ready:
+    "The node joined but is not Ready. Check it with kubectl. If its server was deleted, use Replace in the table of node groups: it is offered there once the group needs attention, 20 minutes after the node stopped.",
   provisioning: "Preparing the machine.",
   control_plane_stalled: "The control plane is taking longer than expected. Wait, delete and recreate, or contact the operator.",
 }

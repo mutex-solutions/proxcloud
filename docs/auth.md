@@ -188,9 +188,9 @@ member stops their keys.
 
 The registry asks for a pass on every pull and push. The portal is its token service
 (`internal/platform/project/registry_tokens.go`, `GET /api/v1/internal/registry/token`, a public path): the client sends
-its login in the Basic header, and the login is the only proof, whoever passes it on. No release offers the registry yet
-([managed-services.md](managed-services.md#container-registry)); nothing makes the third login below, and the others can be
-made only once a registry exists. There are four logins:
+its login in the Basic header, and the login is the only proof, whoever passes it on. A registry exists where the operator
+has switched it on ([managed-services.md](managed-services.md#container-registry)). There are four logins; nothing makes the
+third one below yet:
 
 | Login | Who | May |
 |---|---|---|

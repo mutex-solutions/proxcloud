@@ -1,6 +1,11 @@
 package platformlife
 
-import "slices"
+import (
+	"slices"
+	"strings"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
+)
 
 // Effect is what the customers of one service notice of an upgrade.
 type Effect struct {
@@ -11,8 +16,8 @@ type Effect struct {
 }
 
 // effects says what customers notice of a move with these rows. The clusters, the databases, load balancers and servers are
-// always named; object storage and sandboxes when the move touches what this installation runs of them. None for a move
-// that replaces machines.
+// always named; object storage and sandboxes when the move touches what this installation runs of them, and what is left to
+// do when new clusters start to request CPU. None for a move that replaces machines.
 // Its sentences are for the moves the releases make now: TestEffectsKnowEveryMove fails when a release moves another
 // component, so that somebody reads them again.
 func (in *Installation) effects(changes []PlanChange) []Effect {
@@ -26,7 +31,13 @@ func (in *Installation) effects(changes []PlanChange) []Effect {
 	}
 	clusters := Effect{Service: "Kubernetes clusters", What: "No interruption expected: no API server is replaced. Nodes and workloads are not touched."}
 	oneMember := false // etcd restarts and nothing takes over
-	switch etcd := moves("kamaji-etcd") || moves("etcd.members"); {
+	grows, unread := false, false
+	for _, c := range changes {
+		if c.Name == etcdMembersRow {
+			grows, unread = grows || c.To != "", unread || c.To == ""
+		}
+	}
+	switch etcd := moves("kamaji-etcd") || grows; {
 	case (etcd || moves(etcdCPU)) && in.Spec.etcdMembers() == 1:
 		oneMember = true
 		clusters.Interrupts = true
@@ -36,6 +47,9 @@ func (in *Installation) effects(changes []PlanChange) []Effect {
 		clusters.What = "No interruption expected, with one control plane replica or three. The API servers are replaced once, and the new ones answer before the old ones stop: on a test " +
 			"cluster no request on a new connection failed. A connection that stays open, such as a watch, is closed once and must be made again. In a cluster with one node, webhooks, " +
 			"kubectl logs and kubectl exec fail for some seconds. Nodes and workloads keep running."
+	case unread && in.Spec.etcdMembers() == etcdThree:
+		clusters.What = "No interruption expected. Whether the API servers are replaced is not known, because the platform cluster could not be read: they are, once each, when etcd still has to grow to three members. " +
+			"Then a connection that stays open is closed once and must be made again. Read the plan again. Nodes and workloads keep running."
 	case moves("kamaji"):
 		clusters.What = "No interruption of the API expected. In a cluster with one node, webhooks, kubectl logs and kubectl exec fail for some seconds. Nodes and workloads keep running."
 	}
@@ -76,5 +90,19 @@ func (in *Installation) effects(changes []PlanChange) []Effect {
 			out = append(out, e)
 		}
 	}
+	if slices.ContainsFunc(changes, startsControlPlaneCPU) {
+		out = append(out, Effect{Service: "Kubernetes clusters, afterwards", What: "Press Bump all on the Kubernetes provider's page soon after the upgrade, at a quiet hour, and tell the owners first: it is each cluster's platform update. " +
+			"New clusters request CPU. A cluster that requests none yet can lose its API whenever an API server that requests CPU starts beside it, on test sites for up to 79 seconds. Its platform update gives it the request. " +
+			"In a cluster with block volumes it also replaces a storage driver that can format a disk with data."})
+	}
 	return out
+}
+
+// startsControlPlaneCPU reports the row of a tenant chart whose control planes request CPU, from one whose do not.
+func startsControlPlaneCPU(c PlanChange) bool {
+	version := func(chart string) string { // "<repo>/<name>:<version>@<digest>", as Classify writes it
+		chart, _, _ = strings.Cut(chart, "@")
+		return chart[strings.LastIndex(chart, ":")+1:]
+	}
+	return c.Name == "tenantCharts.kubernetes" && !kamaji.ChartHasControlPlaneCPU(version(c.From)) && kamaji.ChartHasControlPlaneCPU(version(c.To))
 }
