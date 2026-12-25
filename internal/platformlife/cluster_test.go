@@ -1569,6 +1569,51 @@ func TestRemoveOfAClusterWithoutTenants(t *testing.T) {
 	}
 }
 
+// The CSI driver writes no node into the handle of a volume on a shared store: every node that is online is asked until
+// one lists the volume, and it is called gone only when no node that has the store failed to answer.
+func TestRemoveDeletesVolumesOfASharedStore(t *testing.T) {
+	const away = "storage 'local-lvm' is not available on node 'pve8'"
+	for name, tc := range map[string]struct {
+		errs map[string]string
+		disk bool // the volume is still there
+		end  string
+		left bool // the volume stays, and so does its record
+	}{
+		"the first nodes are off, without the store, and empty": {map[string]string{"pve8": away}, true, "complete", false},
+		"a mount that fails on a node without the volume":       {map[string]string{"pve9": "mount error"}, true, "complete", false},
+		"deleted before":                       {map[string]string{"pve8": away}, false, "complete", false},
+		"the node that has it does not answer": {map[string]string{"pve8": away, "pve1": "mount error"}, true, "defer:retry_remove_cluster", true},
+		"no node has the store":                {map[string]string{"pve8": away, "pve9": away, "pve1": away, "pve2": away, "pve3": away}, true, "defer:retry_remove_cluster", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := removal(t)
+			p.wl.objs["/api/v1/persistentvolumes/pvc-etcd"]["spec"].(map[string]any)["csi"].(map[string]any)["volumeHandle"] = "lab//local-lvm/vm-9999-pvc-etcd"
+			p.pve.nodesFirst = []map[string]any{{"node": "pve7", "status": "offline"}, {"node": "pve8", "status": "online"}, {"node": "pve9", "status": "online"}}
+			p.pve.contentErr = tc.errs
+			if !tc.disk {
+				p.pve.disks = []string{"vm-9999-pvc-tenant"}
+			}
+			var end string
+			for range 8 {
+				if end = p.once(); end == "complete" || end == "defer:retry_remove_cluster" {
+					break
+				}
+				p.seed.mu.Lock()
+				for k := range p.seed.objs {
+					if strings.HasPrefix(k, capiNS+"machines/") {
+						delete(p.seed.objs, k)
+					}
+				}
+				p.seed.mu.Unlock()
+			}
+			_, in, _ := p.state.snapshot()
+			if left := slices.Contains(p.pve.disks, "vm-9999-pvc-etcd"); end != tc.end || left != tc.left || (len(in.Status.Volumes) != 0) != tc.left || !slices.Contains(p.pve.disks, "vm-9999-pvc-tenant") {
+				t.Fatalf("end %s, volumes left %v, recorded %v: %+v", end, p.pve.disks, in.Status.Volumes, p.stage(StageRemoveCluster))
+			}
+		})
+	}
+}
+
 // The Cluster is read before the Application is deleted, and a sync that was running may create it in between: after
 // deleting the Application of a seed that showed no Cluster, the stage looks once more before it calls the cluster gone.
 func TestRemoveReadsTheClusterAgain(t *testing.T) {

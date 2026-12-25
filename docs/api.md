@@ -1529,6 +1529,13 @@ error}`) and, on a restored one, `database.restored_from` (`{id, backup_at}`, wi
 `503` when the store does not answer, and then nothing was created
 ([managed-dbaas.md](managed-dbaas.md#the-backups-of-a-mariadb-database)).
 
+A MariaDB database is restored with the `root` password of its source. A create with `restoreFrom` of a database that is not in the project any more
+answers `400`; for a MariaDB database it works until the periodic sweep has removed that password, some minutes after the delete, and answers `409` from then on.
+A backup that was taken while the database had one instance, or of which that is not known, goes into one instance only: its entry in
+`LIST_BACKUPS` has `restoreMaxReplicas: 1`, and a create with `restoreFrom` and more `replicas` answers `400` with the reason.
+`database.restore_max_replicas` says the same of the newest backup, which a restore without a choice takes. Both are absent where there is no limit
+([managed-dbaas.md](managed-dbaas.md#what-a-mariadb-restore-needs-of-its-source)).
+
 From v0.18.0 the row of a postgresql or ferretdb database whose disk is full has `database.disk_full: true`, absent
 otherwise, and `database.status_message` says what to do. `RESIZE_STORAGE {"storageGiB"}` then enlarges the volumes of all
 its instances, and also takes the size the database has already, when an earlier growth did not reach them; at any other time that is a `400`

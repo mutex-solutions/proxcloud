@@ -37,7 +37,8 @@ name: docker
 # `0.0.0+` version, or pins a digest the registry no longer serves. The previous BOMs the images embed
 # (deploy/platform/previous/) are compared the same way. The same job refuses the tag unless a nightly run of
 # test.yml was started by hand on the release line at the tagged commit, and while one of them is red and no triage
-# verdict names it (release_policy.py nightly).
+# verdict names it (release_policy.py nightly), and unless bom-upstream.yml compared everything third-party with
+# upstream at that commit within the last 48 hours and found nothing behind without a reason (release_policy.py upstream).
 #
 # The required check is docker-gate: every job of this file but `release-issues` and `publish-update`, judged by
 # ci_changes.py gate.
@@ -133,7 +134,8 @@ jobs:
   bom-verify:
     runs-on: *runner
     timeout-minutes: 15
-    # The reads are for the nightly gate below (runs, issue and pull request comments); nothing is written.
+    # The reads are for the nightly and the upstream gate below (runs, issue and pull request comments); nothing is
+    # written.
     permissions:
       contents: read
       actions: read
@@ -167,6 +169,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/release_policy.py nightly
+      - name: Release gate - the upstream versions and fixes were checked at the tagged commit within 48 hours
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/release_policy.py upstream
 
   # Builds, scans and pushes. The steps with an anchor (&name) are those of `build-check` too, so a pull request builds
   # and scans as this job does. It writes packages, so it always runs on GitHub's machines.

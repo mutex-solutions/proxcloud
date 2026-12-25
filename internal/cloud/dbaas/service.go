@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"math/big"
 	"net/http"
@@ -42,6 +43,7 @@ type K8sAPI interface {
 	EndSync(ctx context.Context, ns, name, startedAt string) error
 	ListApplications(ctx context.Context, ns, labelSelector string) ([]map[string]any, error)
 	DeleteApplication(ctx context.Context, ns, name string) error
+	MergePatchCR(ctx context.Context, group, version, plural, ns, name string, patch map[string]any) (map[string]any, error)
 	GetService(ctx context.Context, ns, name string) (map[string]any, error)
 	GetVPA(ctx context.Context, ns, name string) (map[string]any, error)
 	ListCRs(ctx context.Context, group, version, plural, ns, labelSelector string) ([]map[string]any, error)
@@ -228,6 +230,13 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 		from.OSBase, from.MaxConnections = base, maxConnections
 		spec.RestoreFrom = &from
 	}
+	var rootPassword string
+	if spec.Engine == EngineMariaDB {
+		var err error
+		if rootPassword, err = s.mariaDBRootPassword(ctx, spec); err != nil {
+			return nil, err
+		}
+	}
 	// The platform's store is asked to make the project's backup user here, before anything is written: a store that is
 	// away then leaves nothing behind.
 	var backupAccess, backupSecret string
@@ -248,7 +257,7 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 	// keys on it (kamaji cloud-credentials precedent).
 	if err := s.api.ApplySecret(ctx, ns, MarkerSecretName(spec.ID), nil,
 		map[string]string{LabelProject: spec.ProjectID, LabelService: s.serviceID, LabelManagedBy: ManagedByValue},
-		nil); err != nil {
+		map[string]string{AnnotationEngine: spec.Engine}); err != nil {
 		return nil, fmt.Errorf("dbaas: apply marker: %w", err)
 	}
 	// App-credential secret for engines whose operator does not mint one (mariadb, valkey).
@@ -260,10 +269,17 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 			return nil, err
 		}
 		if err := s.api.ApplySecret(ctx, ns, AuthSecretName(spec.ID),
-			map[string]string{"password": password},
+			map[string]string{"password": password}, s.passwordLabels(spec.ProjectID, spec.Engine), nil); err != nil {
+			return nil, fmt.Errorf("dbaas: apply auth secret: %w", err)
+		}
+	}
+	// The operator takes the password that is there and makes one only when there is none (generate: true in the chart).
+	if rootPassword != "" {
+		if err := s.api.ApplySecret(ctx, ns, RootSecretName(spec.ID),
+			map[string]string{"password": rootPassword},
 			map[string]string{LabelProject: spec.ProjectID, LabelService: s.serviceID, LabelManagedBy: ManagedByValue},
 			nil); err != nil {
-			return nil, fmt.Errorf("dbaas: apply auth secret: %w", err)
+			return nil, fmt.Errorf("dbaas: apply root secret: %w", err)
 		}
 	}
 	// Object-store credentials. The condition MUST mirror BuildValues' backup block: whenever
@@ -346,6 +362,120 @@ func (s *Service) restoreOSBase(ctx context.Context, source map[string]any, from
 	return base, nil
 }
 
+// mariaDBRootPassword is what a new MariaDB database gets as root password: its own, or for a restore the one of its
+// source. The backup is a copy of the source's data directory and brings the accounts along, and the server restarts for
+// ever when the operator signs in with another password. Refused before anything is written: without that password, and
+// into more instances than the source's backups can start.
+func (s *Service) mariaDBRootPassword(ctx context.Context, spec DatabaseSpec) (string, error) {
+	if spec.RestoreFrom == nil {
+		return generatePassword()
+	}
+	source := spec.RestoreFrom.SourceID
+	data, err := s.api.GetSecretData(ctx, NamespaceFor(spec.ProjectID), RootSecretName(source))
+	if err != nil {
+		return "", fmt.Errorf("dbaas: read the source database: %w", err)
+	}
+	password := string(data["password"])
+	if password == "" {
+		return "", conflict("restore: the root password of the source database is not there, and its backups work only with it, so nothing was created. A backup can be restored only while the database it was taken from exists")
+	}
+	if spec.Replicas > 1 {
+		app, err := s.restoreSource(ctx, spec.Engine, spec.ProjectID, source)
+		if err != nil {
+			return "", fmt.Errorf("dbaas: read the source database: %w", err)
+		}
+		if app == nil {
+			return "", conflict("restore: the source database is gone")
+		}
+		at, ok := mariaDBFileTime(spec.RestoreFrom.BackupName)
+		if !ok {
+			at = time.Now()
+		}
+		if limit := mariaDBRestoreLimit(app, at); limit > 0 {
+			return "", httpx.BadRequest(fmt.Sprintf("restore: this backup can be restored into %d instance only, not into %d. It was taken while the database had one instance, or it is not known that it had more. A database with one instance keeps no binary log, so its backup has no position from which more instances could follow", limit, spec.Replicas))
+		}
+	}
+	return password, nil
+}
+
+// scaleSettles is how long after a change of the number of instances a backup may still be one of the time before.
+const scaleSettles = time.Hour
+
+// mariaDBRestoreLimit is the most instances that a backup of a MariaDB database whose run started at can be restored
+// into, 0 without a limit. The file does not say how many instances there were. A database made since v0.18.0 keeps the
+// number it was made with. An older one may have been scaled, so what ArgoCD applied around that time decides, and a time
+// from before its history (ten syncs) counts as one instance: such a restore would be billed and never be ready.
+//
+// The history has only syncs that succeeded, and one that failed may have scaled the database before it did. So the sync
+// after that time, or without one what is asked for now, must have several instances too. A database that was scaled to
+// one and back in between, without a sync that succeeded, leaves no trace.
+func mariaDBRestoreLimit(app map[string]any, at time.Time) int {
+	instances := func(source any) int {
+		m, _ := source.(map[string]any)
+		n, _ := positiveWholeNumber(dig(m, "helm", "valuesObject", "instances"))
+		return n
+	}
+	if made, _ := strconv.Atoi(digStr(app, "metadata", "annotations", AnnotationInstances)); made > 0 && made == instances(dig(app, "spec", "source")) {
+		if made > 1 {
+			return 0
+		}
+		return 1
+	}
+	several, next := false, dig(app, "spec", "source")
+	history, _ := dig(app, "status", "history").([]any) // the oldest first
+	for _, raw := range history {
+		sync, _ := raw.(map[string]any)
+		done, err := time.Parse(time.RFC3339, digStr(sync, "deployedAt"))
+		if err != nil {
+			return 1
+		}
+		if done.After(at.Add(scaleSettles)) {
+			next = sync["source"]
+			break
+		}
+		more := instances(sync["source"]) > 1
+		if done.After(at.Add(-scaleSettles)) && !more {
+			return 1
+		}
+		if first, _ := sync["id"].(float64); !done.After(at.Add(-scaleSettles)) || sync["id"] != nil && first == 0 {
+			several = more // the state at that time; the very first sync has none before it
+		}
+	}
+	if several && instances(next) > 1 {
+		return 0
+	}
+	return 1
+}
+
+// restoreSource is the Application of a restore's source, nil without one. A MariaDB database that was deleted is still a
+// source until the sweep has taken its secrets: its backups are in the store, its root password is there, and its marker
+// has the Application as it was when the delete was asked for.
+func (s *Service) restoreSource(ctx context.Context, engine, projectID, id string) (map[string]any, error) {
+	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, id)
+	if err != nil || engine != EngineMariaDB || app != nil && dig(app, "metadata", "deletionTimestamp") == nil {
+		return app, err
+	}
+	marker, err := s.api.GetSecretData(ctx, NamespaceFor(projectID), MarkerSecretName(id))
+	if err != nil || len(marker[markerApplication]) == 0 {
+		return nil, err
+	}
+	var kept map[string]any
+	if err := json.Unmarshal(marker[markerApplication], &kept); err != nil {
+		return nil, fmt.Errorf("the Application kept on marker %s: %w", MarkerSecretName(id), err)
+	}
+	return kept, nil
+}
+
+// passwordLabels are the labels of a Secret with a password that can change later. mariadb-operator follows a change only
+// of a Secret with its own label; without it, it looks again after 10 hours or more.
+func (s *Service) passwordLabels(projectID, engine string) map[string]string {
+	labels := map[string]string{LabelProject: projectID, LabelService: s.serviceID, LabelManagedBy: ManagedByValue}
+	if engine == EngineMariaDB {
+		labels[labelMariaDBWatch] = ""
+	}
+	return labels
+}
+
 // errChartWithoutOSBase refuses to render a database on Debian 13 with a chart that only knows Debian 11 images.
 var errChartWithoutOSBase = httpx.NewError(http.StatusConflict, http.StatusConflict,
 	"the provider's database chart is older than this database's system image; pin database-cluster 0.6.0 or later first")
@@ -357,14 +487,24 @@ var errChartWithoutOSBase = httpx.NewError(http.StatusConflict, http.StatusConfl
 //
 // ArgoCD starts the cascade only once no sync runs, and the first sync of a database that never gets healthy does not
 // end by itself (backups wait in a later sync wave), so a running one is ended.
+//
+// The wish is noted on the marker first: the sweep deletes the volumes of a MariaDB database for that note alone. A delete
+// that answers an error may have arrived all the same, and another one may be under way, so the note stays; when the
+// database goes on, the sweep takes it back (dropStaleNote).
 func (s *Service) DeleteDatabase(ctx context.Context, projectID, dbID string) error {
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, dbID)
 	if err != nil {
 		return err
 	}
+	if app != nil && !managedBy(app) {
+		return fmt.Errorf("dbaas: database %s is not managed by proxcloud — refusing to delete", dbID)
+	}
+	if err := s.noteDelete(ctx, projectID, dbID, app); err != nil {
+		return fmt.Errorf("dbaas: note the delete: %w", err)
+	}
 	if app != nil {
-		if !managedBy(app) {
-			return fmt.Errorf("dbaas: database %s is not managed by proxcloud — refusing to delete", dbID)
+		if err := s.cascadeInBackground(ctx, app, dbID); err != nil {
+			return err
 		}
 		if err := s.api.DeleteApplication(ctx, s.cfg.ArgoNamespace, dbID); err != nil {
 			return fmt.Errorf("dbaas: delete application: %w", err)
@@ -372,6 +512,74 @@ func (s *Service) DeleteDatabase(ctx context.Context, projectID, dbID string) er
 		s.endSync(ctx, app, dbID)
 	}
 	return nil
+}
+
+// cascadeInBackground makes ArgoCD delete a MariaDB database without waiting for what its objects own. For several
+// instances mariadb-operator makes a ClusterRoleBinding that names the MariaDB object as its owner. Kubernetes never
+// collects a cluster-wide object of an owner in a namespace, so the delete in the foreground, ArgoCD's default, never ends:
+// the Application stays, and with it the marker, the volumes and the teardown of the project. An Application that is being
+// deleted takes no other finalizer any more.
+func (s *Service) cascadeInBackground(ctx context.Context, app map[string]any, dbID string) error {
+	const foreground = "resources-finalizer.argocd.argoproj.io"
+	finalizers, _ := dig(app, "metadata", "finalizers").([]any)
+	at := slices.Index(finalizers, any(foreground))
+	if digStr(appValues(app), "engine") != EngineMariaDB || dig(app, "metadata", "deletionTimestamp") != nil || at < 0 {
+		return nil
+	}
+	finalizers = slices.Clone(finalizers)
+	finalizers[at] = foreground + "/background"
+	_, err := s.api.MergePatchCR(ctx, "argoproj.io", "v1alpha1", "applications", s.cfg.ArgoNamespace, dbID,
+		map[string]any{"metadata": map[string]any{"finalizers": finalizers}})
+	if err != nil && !kamajik8s.NotFound(err) {
+		return fmt.Errorf("dbaas: prepare the delete: %w", err)
+	}
+	return nil
+}
+
+// noteDelete writes on the database's marker when a delete was asked for, its engine, and for a MariaDB database the
+// Application, which a restore of its backups still needs (restoreSource). A database without a marker has nothing the
+// sweep would find.
+func (s *Service) noteDelete(ctx context.Context, projectID, dbID string, app map[string]any) error {
+	note := map[string]any{AnnotationDeleteRequested: time.Now().UTC().Format(time.RFC3339)}
+	patch := map[string]any{"metadata": map[string]any{"annotations": note}}
+	if engine := digStr(appValues(app), "engine"); engine != "" {
+		note[AnnotationEngine] = engine
+		if engine == EngineMariaDB && dig(app, "metadata", "deletionTimestamp") == nil {
+			meta := maps.Clone(app["metadata"].(map[string]any))
+			delete(meta, "managedFields")
+			raw, err := json.Marshal(map[string]any{"apiVersion": app["apiVersion"], "kind": app["kind"], "metadata": meta,
+				"spec": app["spec"], "status": map[string]any{"history": dig(app, "status", "history")}})
+			if err != nil {
+				return err
+			}
+			patch["stringData"] = map[string]any{markerApplication: string(raw)}
+		}
+	}
+	err := s.api.MergePatchCore(ctx, "secrets", NamespaceFor(projectID), MarkerSecretName(dbID), patch)
+	if kamajik8s.NotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// noteHolds is how long a delete that was asked for may still be on its way to a database that is there.
+const noteHolds = 10 * time.Minute
+
+// dropStaleNote takes the note of a delete back from the marker of a database that is there and not being deleted: the
+// delete failed, and the note must not wait for the day the Application is lost by accident. Only over the revision that
+// was read, so the note of a delete that comes now stays.
+func (s *Service) dropStaleNote(ctx context.Context, ns string, marker map[string]any) {
+	noted := digStr(marker, "metadata", "annotations", AnnotationDeleteRequested)
+	if at, err := time.Parse(time.RFC3339, noted); noted == "" || err == nil && time.Since(at) < noteHolds {
+		return
+	}
+	name := digStr(marker, "metadata", "name")
+	err := s.api.MergePatchCore(ctx, "secrets", ns, name, map[string]any{
+		"metadata": map[string]any{"resourceVersion": digStr(marker, "metadata", "resourceVersion"), "annotations": map[string]any{AnnotationDeleteRequested: nil}},
+		"data":     map[string]any{markerApplication: nil}})
+	if err != nil {
+		slog.WarnContext(ctx, "dbaas: the note of a delete that failed stays on the marker until the next sweep", "marker", name, "namespace", ns, "error", err)
+	}
 }
 
 // endSync ends the sync that app, as it was read, still runs. The caller's own write is stored by then, so a failure is
@@ -430,14 +638,16 @@ func (s *Service) FinalizeAllOrphans(ctx context.Context) (int, error) {
 // finalizeNamespace reaps finished-cascade database markers in one namespace. A marker is an
 // orphan only when ALL of: it is older than the finalize grace window (create-race guard), a
 // point-in-time GetApplication finds no Application, and the LB Service is gone (the cascade's
-// last tenant-facing object). The marker is then reaped, and the auth secret with it.
+// last tenant-facing object). The marker is then reaped, and the auth secret with it. A MariaDB database has volumes to
+// go first (sweepMariaDBVolumes); while they stay, so do its marker, its secrets and the namespace. It is not counted as
+// pending, because the teardown of the project may go on: RemoveProjectNamespace takes them along.
 func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, secrets []map[string]any) (int, error) {
 	var errs []error
 	pending, reaped := 0, 0
 	for _, sec := range secrets {
 		name := digStr(sec, "metadata", "name")
 		dbID, isMarker := strings.CutSuffix(name, markerSuffix)
-		if !isMarker {
+		if !isMarker || !restoreDatabaseID.MatchString(dbID) { // the Secret of a customer's user can end like a marker too
 			continue
 		}
 		if created, err := time.Parse(time.RFC3339, digStr(sec, "metadata", "creationTimestamp")); err == nil {
@@ -454,6 +664,8 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 			if dig(app, "metadata", "deletionTimestamp") != nil {
 				pending++                 // delete cascade in flight
 				s.endSync(ctx, app, dbID) // or held by a sync that DeleteDatabase did not see or could not end
+			} else {
+				s.dropStaleNote(ctx, ns, sec)
 			}
 			continue // database alive (or deleting) — its marker is in use
 		}
@@ -471,6 +683,13 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 		}
 		if !lbGone {
 			pending++ // LB Service still winding down
+			continue
+		}
+		if gone, err := s.sweepMariaDBVolumes(ctx, ns, dbID, sec); err != nil {
+			errs = append(errs, fmt.Errorf("database %s: %w", dbID, err))
+			pending++
+			continue
+		} else if !gone {
 			continue
 		}
 		// Auth secret FIRST, marker LAST: the marker is the only name the sweep keys on, so it
@@ -499,19 +718,80 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 		reaped++
 	}
 	if reaped > 0 && pending == 0 {
-		// Fresh look (never the caller's snapshot): any Application for this project means the
-		// namespace is still in use.
-		apps, err := s.api.ListApplications(ctx, s.cfg.ArgoNamespace,
-			LabelProject+"="+projectID+","+LabelManagedBy+"="+ManagedByValue)
-		if err != nil {
+		if err := s.gcEmptyNamespace(ctx, ns, projectID); err != nil {
 			errs = append(errs, err)
-		} else if len(apps) == 0 {
-			if err := s.gcNamespace(ctx, ns); err != nil {
-				errs = append(errs, err)
-			}
 		}
 	}
 	return pending, errors.Join(errs...)
+}
+
+// gcEmptyNamespace deletes the namespace of a project without a database. A fresh look, never the caller's snapshot: an
+// Application means that it is in use, and so does a marker, of a database that keeps its data or that is being made.
+func (s *Service) gcEmptyNamespace(ctx context.Context, ns, projectID string) error {
+	sel := LabelProject + "=" + projectID + "," + LabelManagedBy + "=" + ManagedByValue
+	apps, err := s.api.ListApplications(ctx, s.cfg.ArgoNamespace, sel)
+	if err != nil || len(apps) > 0 {
+		return err
+	}
+	secrets, err := s.api.ListSecrets(ctx, ns, sel)
+	if err != nil || slices.ContainsFunc(secrets, func(sec map[string]any) bool { return strings.HasSuffix(digStr(sec, "metadata", "name"), markerSuffix) }) {
+		return err
+	}
+	return s.gcNamespace(ctx, ns)
+}
+
+// mariaDBClaims is how many volume claims of a database are looked for whatever is missing among them. More than the
+// instances that anybody sells.
+const mariaDBClaims = 9
+
+// sweepMariaDBVolumes deletes the volumes of a MariaDB database whose Application is gone, and reports whether nothing of
+// it has to stay. Its operator keeps the volumes for good. They go only when the delete was asked for: an Application that
+// was lost or removed by hand must not take the data along, and the root password without which it cannot be read stays
+// with it. A marker that does not name the engine may be of one, so the claims are looked for by their names then too.
+func (s *Service) sweepMariaDBVolumes(ctx context.Context, ns, dbID string, marker map[string]any) (gone bool, err error) {
+	if engine := digStr(marker, "metadata", "annotations", AnnotationEngine); engine != "" && engine != EngineMariaDB {
+		return true, nil
+	}
+	asked := digStr(marker, "metadata", "annotations", AnnotationDeleteRequested) != ""
+	forbidden := func() (bool, error) {
+		slog.WarnContext(ctx, "dbaas: a database is gone, and its volumes, if it was a MariaDB, and its secrets stay: this cluster's access rules do not let the portal read and delete volume claims. Update the platform, or apply deploy/dbaas-cluster/rbac.yaml again on a cluster of your own",
+			"database", dbID, "namespace", ns, "deleteAskedFor", asked)
+		return false, nil
+	}
+	var claims []map[string]any
+	for i, found := 0, false; i < mariaDBClaims || found; i++ {
+		claim, err := s.api.GetCore(ctx, "persistentvolumeclaims", ns, fmt.Sprintf("storage-%s-%d", dbID, i))
+		if kamajik8s.Forbidden(err) {
+			return forbidden()
+		}
+		if err != nil {
+			return false, fmt.Errorf("read its volumes: %w", err)
+		}
+		if found = claim != nil; found {
+			claims = append(claims, claim)
+		}
+	}
+	if !asked && len(claims) > 0 {
+		slog.WarnContext(ctx, "dbaas: a MariaDB database is gone without a delete, its volumes and secrets are kept", "database", dbID, "namespace", ns)
+		return false, nil
+	}
+	for _, claim := range claims {
+		err := s.api.DeleteCoreUID(ctx, "persistentvolumeclaims", ns, digStr(claim, "metadata", "name"), digStr(claim, "metadata", "uid"))
+		if kamajik8s.Forbidden(err) {
+			return forbidden()
+		}
+		if err != nil {
+			return false, fmt.Errorf("delete a volume: %w", err)
+		}
+	}
+	// The first is the operator's, of a database with several instances. It has none of our labels, and on a database from
+	// before v0.18.0 the second has none either.
+	for _, name := range []string{dbID + "-repl-password", RootSecretName(dbID)} {
+		if err := s.api.DeleteSecret(ctx, ns, name); err != nil {
+			return false, fmt.Errorf("delete secret %s: %w", name, err)
+		}
+	}
+	return true, nil
 }
 
 // deleteSiblingSecrets removes every listed secret named `<dbID>-…` except the marker itself.
@@ -645,8 +925,13 @@ func (s *Service) ResetPassword(ctx context.Context, projectID, dbID, engine str
 	if err != nil {
 		return "", err
 	}
-	if err := s.api.PatchSecretData(ctx, NamespaceFor(projectID), secretName,
-		map[string]string{passKey: password}); err != nil {
+	if engine == EngineMariaDB { // with the label, which a database from before v0.18.0 does not have
+		err = s.api.MergePatchCore(ctx, "secrets", NamespaceFor(projectID), secretName, map[string]any{
+			"metadata": map[string]any{"labels": map[string]any{labelMariaDBWatch: ""}}, "stringData": map[string]any{passKey: password}})
+	} else {
+		err = s.api.PatchSecretData(ctx, NamespaceFor(projectID), secretName, map[string]string{passKey: password})
+	}
+	if err != nil {
 		if !kamajik8s.NotFound(err) {
 			return "", fmt.Errorf("dbaas: rotate password: %w", err)
 		}
@@ -679,7 +964,7 @@ func (s *Service) SetAccess(ctx context.Context, projectID, dbID, engine string,
 	if err := ValidateAccess(engine, dbs, users, roles); err != nil {
 		return nil, err
 	}
-	existing, err := s.accessUsernames(ctx, dbID)
+	_, existing, err := s.accessUsernames(ctx, dbID)
 	if err != nil {
 		return nil, err
 	}
@@ -696,9 +981,7 @@ func (s *Service) SetAccess(ctx context.Context, projectID, dbID, engine string,
 			return nil, err
 		}
 		if err := s.api.ApplySecret(ctx, ns, UserSecretName(dbID, u.Name),
-			map[string]string{"username": u.Name, "password": password},
-			map[string]string{LabelProject: projectID, LabelService: s.serviceID, LabelManagedBy: ManagedByValue},
-			nil); err != nil {
+			map[string]string{"username": u.Name, "password": password}, s.passwordLabels(projectID, engine), nil); err != nil {
 			return nil, fmt.Errorf("dbaas: apply user secret: %w", err)
 		}
 		created[u.Name] = password
@@ -750,7 +1033,7 @@ func (s *Service) SetIndexPolicies(ctx context.Context, dbID string, policies []
 // this is a plain re-apply — unlike the engine's own account (ResetPassword), whose Secret the
 // operator mints and must be merge-patched.
 func (s *Service) ResetUserPassword(ctx context.Context, projectID, dbID, username string) (string, error) {
-	existing, err := s.accessUsernames(ctx, dbID)
+	engine, existing, err := s.accessUsernames(ctx, dbID)
 	if err != nil {
 		return "", err
 	}
@@ -762,23 +1045,21 @@ func (s *Service) ResetUserPassword(ctx context.Context, projectID, dbID, userna
 		return "", err
 	}
 	if err := s.api.ApplySecret(ctx, NamespaceFor(projectID), UserSecretName(dbID, username),
-		map[string]string{"username": username, "password": password},
-		map[string]string{LabelProject: projectID, LabelService: s.serviceID, LabelManagedBy: ManagedByValue},
-		nil); err != nil {
+		map[string]string{"username": username, "password": password}, s.passwordLabels(projectID, engine), nil); err != nil {
 		return "", fmt.Errorf("dbaas: rotate user password: %w", err)
 	}
 	return password, nil
 }
 
-// accessUsernames reads the users currently declared in the LIVE values — the same source the
+// accessUsernames reads the engine and the users currently declared in the LIVE values — the same source the
 // operator reconciles from, so "does this user exist" can never disagree with what is deployed.
-func (s *Service) accessUsernames(ctx context.Context, dbID string) (map[string]bool, error) {
+func (s *Service) accessUsernames(ctx context.Context, dbID string) (engine string, names map[string]bool, err error) {
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, dbID)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	if app == nil {
-		return nil, fmt.Errorf("dbaas: database %s not found", dbID)
+		return "", nil, fmt.Errorf("dbaas: database %s not found", dbID)
 	}
 	out := map[string]bool{}
 	list, _ := dig(app, "spec", "source", "helm", "valuesObject", "users").([]any)
@@ -789,7 +1070,7 @@ func (s *Service) accessUsernames(ctx context.Context, dbID string) (map[string]
 			}
 		}
 	}
-	return out, nil
+	return digStr(appValues(app), "engine"), out, nil
 }
 
 // Logs returns the tail of the database's own log, newest pod last. Every pinned engine writes

@@ -23,10 +23,11 @@ branch](#the-release-procedure-on-a-release-branch).
 |---|---|---|
 | `test.yml` | PRs targeting `main` (only the jobs the changed files can affect: [What runs when](#what-runs-when)); the merge queue (`merge_group`); pushes to `main`; nightly schedule, or the same nightly run started by hand (`workflow_dispatch`) | Hosted Go unit/integration tests, both SPA build/smoke tests, installer syntax/tests, credential-free Packer validation and offline image-pipeline tests, naming gates; required check `test-gate`. The nightly run loops every real-guest test 20 times ([The nightly run](#the-nightly-run)). Not triggered by release tags. |
 | `security-scan.yml` | PRs targeting `main` (only the scans the changed files can affect: [What runs when](#what-runs-when)); the merge queue (the same, for the group's changes); pushes to `main`; daily schedule, which then starts a manual run on the newest release branch; manual dispatch | Exact-head Trivy 0.76.2 scans of lockfiles, six local product images, eleven non-GPU template outputs, thirteen raw upstream bases (report-only) and a nondefault controlled-base prototype; required `security-gate` job and a PR summary comment. Nothing is pushed. Not triggered by release tags. |
-| `docker.yml` | PRs to `main`, the merge queue, `main` pushes, `v*` tags, manual dispatch | Job `bom-verify` runs first; on a tag it is the [platform BOM release gate](#platform-bom-verification-and-release-gate) and [the nightly gate](#the-nightly-run), and the builds wait for it. Required check `docker-gate`; a merge queue run builds like a PR and pushes nothing. PRs build, without pushing, those of the five images whose sources they change ([What runs when](#what-runs-when)). Image-relevant `main` pushes publish `dev-<7-char-sha>`; docs/chart-only changes can skip. On a tag each image goes up under a tag of the run, the job `attest` signs the digests, the job `tag-images` then sets the release's tag on them, and the Release follows ([The images of a release](#the-images-of-a-release)); after the Release the job `release-issues` comments on the issues it fixes ([What a release does to issues](#what-a-release-does-to-issues)); manual dispatch pushes `dev-<sha>` or `dev-<suffix>`, and refuses a suffix that reads like a commit (7 to 40 hexadecimal digits, in either case). Every image is scanned with the gate of `security-scan.yml` before it is pushed ([the build cache](#the-build-cache-of-the-product-images)). Hosted runner. |
+| `docker.yml` | PRs to `main`, the merge queue, `main` pushes, `v*` tags, manual dispatch | Job `bom-verify` runs first; on a tag it is the [platform BOM release gate](#platform-bom-verification-and-release-gate), [the nightly gate](#the-nightly-run) and [the upstream gate](#upstream-versions-and-fixes), and the builds wait for it. Required check `docker-gate`; a merge queue run builds like a PR and pushes nothing. PRs build, without pushing, those of the five images whose sources they change ([What runs when](#what-runs-when)). Image-relevant `main` pushes publish `dev-<7-char-sha>`; docs/chart-only changes can skip. On a tag each image goes up under a tag of the run, the job `attest` signs the digests, the job `tag-images` then sets the release's tag on them, and the Release follows ([The images of a release](#the-images-of-a-release)); after the Release the job `release-issues` comments on the issues it fixes ([What a release does to issues](#what-a-release-does-to-issues)); manual dispatch pushes `dev-<sha>` or `dev-<suffix>`, and refuses a suffix that reads like a commit (7 to 40 hexadecimal digits, in either case). Every image is scanned with the gate of `security-scan.yml` before it is pushed ([the build cache](#the-build-cache-of-the-product-images)). Hosted runner. |
 | `helm.yml` | PRs that change a chart, the platform BOM or this workflow; app or managed-chart tags | PR lint/render, and the services gateway on its pinned HAProxy image in front of the BOM's RustFS image, with a browser for the pages in buckets (`test_runtime.py`, about 105 s and the pull of the browser's image) and the container registry's Zot with the Docker client (its `test_runtime.py`, about four minutes); no publication. App `v*` publishes `proxcloud`; `database-cluster-v*`, `proxmox-kamaji-cluster-v*`, `proxcloud-platform-v*`, `proxcloud-sandbox-v*`, `proxcloud-services-gateway-v*` and `proxcloud-registry-v*` publish their independent charts. A chart version already published is skipped when its content is the same and fails the job when it differs. Before the registry login a job checks the tagged commit, the Helm binary and, for the app chart, the bundled charts ([What goes into a chart](#what-goes-into-a-chart)); the job `attest-chart` signs the digest of the app chart. Hosted runner; no publication on ordinary merge. |
 | `charts-mirror.yml` | PRs to `main` that touch the mirror manifest, the BOM, the script or its tests; `charts-mirror-v*` tags | PR runs the script's tests and a dry run with a read-only token: every third-party chart of the BOM is fetched, verified against its pin and packaged, nothing is pushed. A tag on a commit of `main` pushes each chart version that [the chart mirror](#chart-mirror) definitely does not serve yet to `ghcr.io/mutex-solutions/charts-mirror`, does not push over a served version, and records the digests. That is a rule of the script, not of the registry; see [limits of the gate](#limits-of-the-gate). Hosted runner. |
 | `bom-verify.yml` | PRs to `main` that touch `deploy/platform/**` or the script; weekly schedule; manual dispatch | Compares every pin of the platform BOM, and of each [previous BOM](#previous-boms), with its registry by anonymous pull; on a release PR (the BOM's `release` is not `-dev`) with `--release`, the tag's gate before the tag. Never a required check (it has a `paths` filter). Read-only token, no secret, nothing is pushed. Hosted runner. |
+| `bom-upstream.yml` | Daily schedule or manual dispatch on `main` (`main` and the newest release branch); a push to a release branch that changes the BOM or `upstream-holds.json`, or a manual dispatch there | Asks upstream for newer versions of everything third-party the platform installs and scans its images ([Upstream versions and fixes](#upstream-versions-and-fixes)). A `-dev` BOM is reported in one issue and turns nothing red; [the tag](#before-every-tag-candidate-final-or-patch) is refused while something is behind without a dated reason. A release pull request runs the same steps (`.github/actions/bom-upstream`) as the job `bom-upstream` of `test.yml`, inside the required check `test-gate`. No secret; one job, on `main` only, may write issues. Hosted runner. |
 | `release-base.yml` | PRs targeting a release branch (`release/**`) only: opened, a new head, reopened, and `edited` (a change of the base, of the title or of the body) | Check `release-base-check`: `release_policy.py base`, with the full history, fails when the head holds commits of `main` that the release branch lacks. It is the check of job `base-check` of `test.yml`, under a name of its own and started by a change of the base too ([The base of a pull request into a release branch](#the-base-of-a-pull-request-into-a-release-branch)). Read-only token, no secret, nothing is pushed. Hosted runner. |
 | `disarm.yml` | `pull_request` on `synchronize` (a new head of any PR) | When the PR's merge is armed (auto-merge on, or in the merge queue), disables auto-merge, takes it out of the queue and leaves one comment ([The merge flow](#the-merge-flow)). No checkout, no file of the PR runs, token `pull-requests: write` only (read-only on a fork's PR). Hosted runner. |
 | `sandbox-templates.yml` | Selected source pushes/PRs, schedule, manual dispatch | PR read-only build. The job `build` pushes the built-in images, from `main` or a release branch only (a manual run on another branch is skipped), and has no write right on the repository. On `main` the job `pin` then opens a digest-pin PR: it builds nothing and accepts only lines of a name and a digest. Not cluster deployment. Hosted runner. |
@@ -432,7 +433,7 @@ starts the API (whose reconcile pins them) and signs in with a scripted browser 
 `python3 test/mariadb/drill.py` runs the chart `database-cluster` against the real mariadb-operator with its webhook, the
 Cilium and the operator that the platform BOM pins, and a RustFS store, in kind with three machines whose volumes cannot
 move. No workflow runs it: run it by hand when the chart's MariaDB part or the operator's version changes, and before a lab
-run. It needs Docker, kind, kubectl, helm and curl, about 12 GiB of memory and half an hour. It works in a directory
+run. It needs Docker, kind, kubectl, helm, Go and curl, about 12 GiB of memory and half an hour. It works in a directory
 of its own below `DRILL_DIR` (or the temporary directory) with a cluster whose name it makes up, and removes only these.
 `test/mariadb/test_drill.py` checks that without a cluster, in the `installer` job.
 
@@ -443,6 +444,11 @@ of its own below `DRILL_DIR` (or the temporary directory) with a cluster whose n
   rows of each.
 - **The update**: databases made on 0.6.2 take the chart of the tree. One had a schedule change that was refused, one is a
   restored one, one runs 10.11 with three instances.
+- **The portal's part**, which a chart alone cannot do: `drill.py portal` runs the portal's own code
+  (`TestMariaDBDrillPortal`) as the service account of `deploy/dbaas-cluster/rbac.yaml`. It makes databases with one and with
+  three instances, and one as v0.17 left it, and restores them, also after they were deleted. It resets passwords, and deletes databases with and
+  without the right on volume claims. When `app` cannot sign in, it prints the operator's users and grants; `drill.py up portal` leaves the
+  cluster up to look at.
 - `drill.py big` measures the staging space of a backup and a restore of data that does not compress, in about 25 minutes,
   and fails when it is more than half of a 40 GiB system disk; the other half is for the system, its images and logs.
   5 GiB took 10.9 GiB at most in the backup and 16.7 GiB in the restore.
@@ -925,9 +931,9 @@ the workflow of the tagged commit.
 
 Normal test/container/chart CI does not need a manually created GHCR PAT, PVE
 credential or kubeconfig. GitHub supplies `GITHUB_TOKEN`; publish jobs request
-`packages: write`, and release creation requests `contents: write`. Three jobs request
+`packages: write`, and release creation requests `contents: write`. Four jobs request
 `issues: write` and nothing else to write: `nightly-issue` of `test.yml`, `full-scan-issue`
-of `security-scan.yml`, and `release-issues` of `docker.yml`, which runs after the Release
+of `security-scan.yml`, `issue` of `bom-upstream.yml`, and `release-issues` of `docker.yml`, which runs after the Release
 of a tag ([What a release does to issues](#what-a-release-does-to-issues)). Three jobs request
 `actions: write` and nothing else to write: `scan-release-line` of `security-scan.yml`, which
 starts the daily scan of the newest release branch, `publish-update` of `docker.yml`, which
@@ -1506,6 +1512,88 @@ Not verified:
 - Whether a pinned version is still the wanted one. The check proves a pin is
   still served, not that it is current.
 
+## Upstream versions and fixes
+
+`bom_verify.py` proves that a pin is still served. It does not say that upstream has something newer,
+and Dependabot does not read the platform BOM. [`bom_upstream.py`](../.github/scripts/bom_upstream.py)
+(standard library only) does both halves of that question, every day, for `main` and for the newest
+release branch:
+
+- **Versions.** The table `ROWS` in the script has one row per third-party component: of the BOM, of the
+  installer's `versions.yml`, of what our charts install (databases, disk drivers, the add-ons of a
+  customer's cluster, the registry, the sandbox stack) and of the portal's own Compose file, its
+  PostgreSQL included. A row says where the version is pinned, where upstream publishes it (GitHub
+  releases, a Helm index, an OCI tag list) and the **line we follow**: the newest patch of the pinned
+  minor for a project that maintains several minors (Kubernetes, k3s, Cilium, cert-manager, etcd), the
+  newest of the major for one that repairs only its newest. The report gives the newest version on that
+  line and since when the pinned one is behind; what is newer outside the line is named too ("newest of
+  all") and makes nothing behind. An image pinned by digest is behind too when upstream built its tag again.
+- **Fixes.** The images of each pinned version (a chart is rendered with `helm template` to name them)
+  are scanned by digest with the Trivy release and the gate rules of `security-scan.yml`. HIGH and
+  CRITICAL findings with a fix are named with the version that fixes them. Such findings in the newest
+  version of the line are listed apart, and so is what has no fix: no newer pin on the line solves
+  either, and neither blocks. A version outside the line is not scanned, so the report does not say
+  whether it has the fix. An image we build ourselves (`proxcloud-clusterctl`, `proxcloud-capmox`) is
+  behind as soon as a fix is out, because building it again is ours to do.
+- **Our charts as a site gets them.** They are read in `deploy/charts` and once more as published, at the
+  version and digest the BOM pins: an image that is newer in the source does not hide the older one that the
+  BOM still installs.
+
+What it does not see:
+
+- What the platform's programs pull on their own: only what a chart, the BOM or our files name is read.
+- That upstream stopped maintaining the line itself. The last patch of an old minor reads as current; the
+  report names the newest version of all beside it. An image on an OS without support is listed, and blocks nothing.
+- The security releases of what has no scanned image: gVisor, the Gateway API, Helm, Packer, `busybox` and
+  `pause`. Their rows compare versions only, so a hold there may last 90 days: read upstream's notes first.
+- A new pin of a shape the test does not know. It knows a chart, a download or a `version:` of the BOM, a key of
+  `versions.yml`, an image written in one string, and a `tag:` that starts with a number. gVisor's package in
+  `node-setup`, the Gateway API's folder and the lists of Kubernetes versions are none of these: give such a pin
+  its row by hand.
+- The Bitnami subcharts, which are off by default and for development only: they have no row.
+
+**The report.** The daily run of `bom-upstream.yml` replaces the text of one issue, `bom-upstream: newer
+versions and fixes for what the platform installs`, with a section for `main` and one for the release
+branch. A release branch cut before the check existed is read with `main`'s copy of the script. The run
+opens the issue when something is behind and never closes it; two runs of `main` never overlap. The
+artifacts of the run hold the whole report. A `-dev` BOM turns nothing red. What could not be read does,
+whatever the BOM: an unread version list, image or pin is never reported as current.
+
+**A new component** needs its row in the same pull request: `test_bom_upstream.py` (job `installer`) fails
+on a third-party version or image that no row reads.
+
+**The gate.** It asks twice:
+
+- **The release pull request.** When the BOM of the tree that would land is a release's (`release` without
+  `-dev`), the job `bom-upstream` of `test.yml` runs the whole check, and the required check `test-gate` is
+  red while a row is behind or could not be read. It does not matter which files the pull request changes. In
+  a merge queue it runs again on the queued tree. The release branches have no queue, and GitHub does not
+  let a green check expire: when the run is older than 48 hours, start it again before the merge
+  (`gh run rerun <run> --job <job>`). A merge on an older one publishes nothing, because the tag asks again.
+- **The tag.** `release_policy.py upstream`, in `docker.yml` and `helm.yml`, refuses a `v*` tag unless the
+  newest run of `bom-upstream.yml` on the release branch at the tagged commit is green, started within the
+  last 48 hours, and no hold of that commit has ended since. The push of the release commit starts that run
+  by itself. The daily run does not count: it belongs to a commit of `main`.
+
+**A row that stays behind on purpose** is a line in
+[`deploy/platform/upstream-holds.json`](../deploy/platform/upstream-holds.json), reviewed like any other
+change:
+
+```json
+{"component": "cilium", "pinned": "1.18.16", "since": "2026-12-20", "until": "2027-01-10",
+ "why": "1.18.18 waits for the drill of the live cluster upgrade"}
+```
+
+`component` and `pinned` are the first two columns of the report. `since` is the day of the decision, not the
+day the version fell behind, and `until` is the last day it holds. `why` is printed in the public issue. A hold
+may last 90 days, and 30 when an image of the pinned version has a HIGH or CRITICAL with a fix. After `until`
+the row is behind again; a longer wait is a new decision with new dates. When the pin moves, its hold goes in
+the same pull request: the check reports a hold of a version that is not pinned, and is red until it is gone.
+
+To ask by hand: `python3 .github/scripts/bom_upstream.py` compares the versions alone and prints the table.
+Without `GH_TOKEN` GitHub answers 60 requests an hour, which is enough for one run. With Trivy and Helm
+installed, `--trivy <program> --db-metadata <cache>/db/metadata.json --out <folder>` scans too.
+
 ## The release procedure on a release branch
 
 From `v0.14` on, every app tag of a minor (`vX.Y.0-rc.N`, `vX.Y.0`, `vX.Y.1`, ...) is on its release
@@ -1568,11 +1656,19 @@ is cut. A patch without a candidate goes straight to its release pull request.
    candidates](#release-candidates); a final or a patch joins the fragments
    ([The release step](#the-release-step)), moves the stable pins and writes
    `docs/releases/vX.Y.Z.md` ([Release notes](#release-notes)). Its head gets the `--release` run of
-   `bom-verify.yml`. An independent reviewer reviews it and someone other than its author merges it,
+   `bom-verify.yml`, which is no required check: whoever merges reads it and does not merge on a red one. Its
+   `test-gate` holds the comparison with upstream ([Upstream versions and
+   fixes](#upstream-versions-and-fixes)). Move the pins that are behind in pull requests of their own before this
+   one, under the rules of the BOM; the release pull request adds only the dated reasons for what stays.
+   An independent reviewer reviews it and someone other than its author merges it,
    with `security-gate`, `test-gate`, `docker-gate` and `release-base-check` green against the
    branch: the release commit `C`.
 3. **The push runs of `C`** on the branch (`test.yml`, `docker.yml`, `security-scan.yml`) are green:
-   `gh run list --branch release/vX.Y --commit C`.
+   `gh run list --branch release/vX.Y --commit C`. So is the push run of `bom-upstream.yml`, which the tag's
+   gate reads. It counts for 48 hours: if the tag comes later, start the same run again with `gh run rerun <run>`,
+   which asks upstream anew at `C`. (A new run by `gh workflow run` is at the head of the branch, which is `C` only
+   until the next merge.) If upstream has released something since, that run is red and needs a pin or a reason,
+   which is a new release commit: tag soon after the push run.
 4. **The 20-times run.** `gh workflow run test.yml --ref release/vX.Y` while `C` is the branch's head;
    nothing merges into the branch before it has started. It must be green on its first attempt or
    named by a triage verdict ([The nightly run](#the-nightly-run)); the tag's runs refuse otherwise.
@@ -1589,12 +1685,14 @@ is cut. A patch without a candidate goes straight to its release pull request.
    python3 .github/scripts/bom_verify.py --release
    for bom in deploy/platform/previous/*.yaml; do python3 .github/scripts/bom_verify.py --release --bom "$bom"; done
    GITHUB_REPOSITORY=mutex-solutions/proxcloud GH_TOKEN="$(gh auth token)" python3 .github/scripts/release_policy.py nightly
+   GITHUB_REPOSITORY=mutex-solutions/proxcloud GH_TOKEN="$(gh auth token)" python3 .github/scripts/release_policy.py upstream
    ```
 
 7. **The tag**: `git tag vX.Y.Z C && git push origin vX.Y.Z`. The tag's runs gate again, then publish
    the five images, the app chart and the GitHub Release; read the `docker` and `helm` runs and the
    Release before telling anyone to install. A red run is finished with **Re-run failed jobs**
-   ([A release run that stopped half way](#a-release-run-that-stopped-half-way)). After a stable tag read the
+   ([A release run that stopped half way](#a-release-run-that-stopped-half-way)), within the 48 hours of the upstream check: in
+   `helm.yml` the gate and the chart push are one job, so a later start asks for a newer check of `C` too. After a stable tag read the
    `publish-update` run too, and start it again if it is red: `docker` stays green without it. A tag is never moved or deleted.
 8. **After the tag**, one pull request into the branch keeps the tag's BOM under `previous/` and sets
    the next `-dev` ([Previous BOMs](#previous-boms)), in the BOM and in `PortalVersion`
@@ -1607,8 +1705,9 @@ is cut. A patch without a candidate goes straight to its release pull request.
 The details and the checks: [Older release branches and the forward
 merge](#older-release-branches-and-the-forward-merge). When: the same day a fix lands on the branch,
 before every release pull request (except when `main` is red or the forward conflicts: step 1
-above), and after the pull request that follows each tag. Run `main`'s copy
-of `.github/scripts/forward_merge.sh`, from a clean checkout of `origin/main`:
+above), and after the pull request that follows each tag. Take out the lines of `upstream-holds.json` whose
+version `main` does not pin: they are reasons of the release branch, and the daily check of `main` is red
+while one is left. Run `main`'s copy of `.github/scripts/forward_merge.sh`, from a clean checkout of `origin/main`:
 
 | Command | What it does |
 |---|---|
@@ -5111,7 +5210,8 @@ The workflows currently **do not** provide a single atomic release gate:
 
 - Docker publication, `test.yml` and `security-scan.yml` are independent. Tag
   pushes run no tests and not `security-scan.yml`; the checks they run are the
-  platform BOM gate above and [the nightly gate](#the-nightly-run), before the
+  platform BOM gate above, [the nightly gate](#the-nightly-run) and [the upstream
+  gate](#upstream-versions-and-fixes), before the
   image builds and the chart, and the image scan of `docker.yml`, before each
   push. Choose an exact commit of the release branch whose push runs of the tests
   and the security gate completed successfully there

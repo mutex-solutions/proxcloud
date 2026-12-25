@@ -55,6 +55,7 @@ jobs:
       sso_drill: ${{ steps.classify.outputs.sso_drill }}
       rebrand_gate: 'true'
       base_check: 'true'
+      bom_upstream: ${{ steps.classify.outputs.bom_upstream }}
       reason: ${{ steps.classify.outputs.reason }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -464,6 +465,7 @@ jobs:
           .venv/bin/python ../.github/scripts/tests/test_ci_gates.py
           .venv/bin/python ../.github/scripts/tests/test_ci_outside.py
           .venv/bin/python ../.github/scripts/tests/test_update_check_key.py
+          .venv/bin/python ../.github/scripts/tests/test_bom_upstream.py
           .venv/bin/python ../deploy/tests/test_clusterctl_image.py
           .venv/bin/python ../deploy/tests/test_capmox_image.py
           .venv/bin/python ../deploy/tests/test_sandbox_node_setup.py
@@ -564,6 +566,23 @@ jobs:
         if: github.event_name == 'push' && github.event.created && startsWith(github.ref, 'refs/heads/release/')
         run: python3 .github/scripts/release_policy.py older
 
+  # A release pull request (the BOM's `release` in the tree that would land is not `-dev`): everything third-party it pins
+  # is compared with upstream and its images are scanned, and something behind without a dated reason blocks the merge
+  # (docs/ci-release.md, "Upstream versions and fixes"). Every other pull request skips the job. The push of the release
+  # commit runs bom-upstream.yml, whose run the tag's gate reads.
+  bom-upstream:
+    needs: changes
+    if: needs.changes.outputs.bom_upstream == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/bom-upstream
+        with:
+          name: the release pull request
+
   # The required check. `needs` is every other job of this file but nightly-issue, which reports on this one, and
   # forward-notice, which judges nothing (test_ci_gates.py fails when a job is missing): a failed or cancelled job
   # blocks; a skipped job passes only as "not applicable", when `changes` succeeded and did not ask for it
@@ -571,7 +590,7 @@ jobs:
   test-gate:
     name: test-gate
     if: always()
-    needs: [changes, go-test, go-integration, go-guest, go-platform, sso-drill, spa-smoke, installer, rebrand-gate, base-check]
+    needs: [changes, go-test, go-integration, go-guest, go-platform, sso-drill, spa-smoke, installer, rebrand-gate, base-check, bom-upstream]
     runs-on: *runner
     timeout-minutes: 5
     steps:

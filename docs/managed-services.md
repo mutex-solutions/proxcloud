@@ -3299,7 +3299,7 @@ stage is still trying.
 | `sandbox_refused` | 1, 7 | The settings ask for another sandbox placement than the one a run built, the run's BOM has no sandbox chart (a platform an earlier release installed, before its upgrade), or they switch sandboxes off while the sandbox provider is live. Refused at stage 1, before anything is written: nothing was changed, and the installation keeps the phase it had. At stage 7 only when the provider was set live while the run was on its way, or its Proxmox provider fences another sandbox pool; the installation then reads `failed` | Set `placement: off`, apply, then the other placement; or leave `spec.sandbox` out; or disable the provider first |
 | `sandbox_access_failed` | 7 | Proxmox refused pool `proxcloud-sbx`, the ACL row of the sandbox group or the token of the sandbox cluster. The portal token writes them with the rights the setup scripts gave it. Nothing of the cluster was changed | The Check's `sandbox` row names what is missing: run the managed-services script again as root on a node, then **Retry** |
 | `machine_delete_stuck` | Remove | Cluster API is still deleting machines after 45 minutes, or (missing seed) a tagged VM could not be stopped or deleted | Delete the VM the message names in Proxmox, **Remove again** |
-| `volume_delete_failed` | Remove | A recorded volume could not be deleted with the CSI token | Check `csi@pve!csi` and the storage the message names, **Remove again** |
+| `volume_delete_failed` | Remove | A recorded volume could not be deleted with the CSI token | Check `csi@pve!csi` and the storage the message names. When it names a node, repair the storage there, or limit the storage to the nodes that have it. Then **Remove again** |
 | `platform_token_delete_failed` | Remove | A platform token (`capmox@pve!capi` or `csi@pve!csi`) could not be listed or deleted through the portal token (Proxmox did not answer, or answered an error other than a refusal). What was deleted is noted; a refusal (403) is `not checked`, not this code | Check that the portal token holds `User.Modify` on `/access/groups/proxcloud-kube` (the Check's `privileges:kubemint` row, and `mint-scope` for a user outside the group) and that Proxmox answers, then **Remove again** |
 | `<stage>_timeout` | any | A stage's time limit passed while it had stored no code, for example `validate_timeout` | **Retry** |
 
@@ -3862,6 +3862,60 @@ have no volume. The old pod of one can run beside the new one for a moment when 
 the MariaDB operator elect a leader.
 A machine that is silent for about 80 seconds and comes back has lost these pods to another one. etcd, the object stores, the API servers of
 customer clusters and the other controllers wait 300 seconds as before.
+
+#### A machine with broken images after a power loss
+
+A machine that loses its power soon after it pulled an image can keep files of that image that are cut short. containerd counts the image as
+complete, so nothing pulls it again, and its pods fail on this machine for ever.
+
+**How to see it.** After a power loss, pods on a machine restart again and again. `kubectl describe pod` shows `Exit Code: 139` (or 135), or the log says
+`exec format error`. That alone is no proof: a program can end like this by a fault of its own. Look whether the same image, with the same digest, runs on
+another machine: `kubectl get pods -A -o wide` shows where, `kubectl get pod <pod> -o yaml` the digest (`imageID`). Without another machine to compare with, try the repair:
+it restarts only the pod that fails. When the controller of the volume driver (`proxmox-csi`) is hit, no volume can be attached in that cluster meanwhile.
+
+**Repair the machine in place.** It fits every machine made from a node image, also a control plane machine and a customer's worker, and moves no
+volume. As root on the Proxmox node of the VM, with the name of the pod that fails, or of all that fail there as `<pod>|<pod>`:
+
+```
+qm guest exec <vmid> --timeout 120 -- sh -euc '
+export CONTAINER_RUNTIME_ENDPOINT=unix:///run/containerd/containerd.sock
+trap "systemctl start kubelet" EXIT
+systemctl stop kubelet
+pods=$(crictl pods -q --name "<pod>")
+[ -n "$pods" ]
+crictl rmp -f $pods
+crictl rmi --prune'
+```
+
+It takes the pod off the machine, then removes every image that no container uses. Both are needed: a container, also one that ended, keeps the broken files, and
+the next pull takes them over. The other pods go on. The kubelet is stopped meanwhile, for some seconds; from 40 seconds on Kubernetes can call the
+machine lost. The kubelet then starts the pod again and pulls the images, so the registries must answer.
+Tried on a test cluster with a program cut short by hand; on a machine of a platform the same two removals were done by hand, not yet through `qm guest exec`.
+
+- The answer must say `"exitcode" : 0`. With another number a step failed, or the machine has no pod of that name: look at `err-data` and repeat it. The kubelet was started again.
+  With only a `pid` it still runs: `qm guest exec-status <vmid> <pid>`.
+- **It is repaired when the pod is Ready and stays so**, which can take some minutes. The number alone does not say it: `crictl` passes over an image that it
+  could not remove.
+- **When the pod still ends the same way**, another container on the machine holds the same broken files: images share layers, and a layer is pulled again only when no
+  container there uses it. Repeat the command for every pod, with `.` as the name, and with `crictl ps -q | xargs -r -P 0 -n 1 crictl stop -t 30` on a line before `pods=`. Everything on the
+  machine stops, like in a restart, and every image is pulled again. On the only control plane machine the platform's API is away until then, and does not come back while the
+  registry does not answer: try a `crictl pull` of one of its images there first.
+
+**Or replace the machine**, a worker or a machine of a node group, never a control plane machine. The pods are moved away first, and what is on the machine's own disk is
+lost: save it before. Two cases where you repair in place instead:
+
+- **Pods with volumes, and the older volume driver**: on a platform release before 0.17.0, and in a customer's cluster whose chart is older than 0.3.2. When a volume moves to the new
+  machine, that driver can take a slow disk for an empty one and format it ([A proxmox-csi move](#a-proxmox-csi-move)).
+- **The controller of the volume driver is what fails**: no volume can leave the old machine or reach the new one.
+
+On the platform, with the [seed's kubeconfig](#after-the-install): `kubectl -n pc-platform get machines -o wide`, then `kubectl -n pc-platform delete machine <name>`, one at
+a time. The only machine of a group takes its services away until the new one is Ready. For a customer's worker: in the operator console **Machines** on the cluster's row (the
+Kubernetes provider's page, **Connection**), then **Replace**. The customer has the same button on the cluster's page, except for workers on a shared network, which are not in their list.
+
+**What prevents it.** A machine whose containerd has `image_pull_with_sync_fs` writes a pulled image to the disk before it counts as complete ([how, and what it
+costs](../images/README.md)). `qm guest exec <vmid> -- sh -c 'containerd config dump | grep image_pull_with_sync_fs'` shows `true` or `false`. The node images that were published before the
+setting do not have it, and a machine gets it only when it is replaced from a newer image. A seed gets it when it is built, one of the installer also at its next k3s
+upgrade; the portal's seed that runs keeps what it has. The command above does not fit a seed, which runs k3s: [restore it from its backup](#when-the-seed-does-not-answer).
 
 ### After a Proxmox node reboots
 

@@ -28,6 +28,12 @@ A release is tagged on its release line: vX.Y.Z and vX.Y.Z-rc.N on the branch re
                              there is none. No other run clears a red one, and a run of another branch (main
                              included) or of another commit never counts. Reads the GitHub API with GH_TOKEN
                              (actions, issues and pull requests: read).
+  release_policy.py upstream exit 1 unless the newest completed run of bom-upstream.yml on the release line of the tag
+                             GITHUB_REF_NAME, at the checked-out commit, is green and started within the last 48
+                             hours, and no reason in its upstream-holds.json has ended since: everything third-party
+                             the BOM pins was then current, or held back with a dated reason. The push run of the
+                             release commit counts, and one started by hand; the daily run of main does not (its
+                             commit is another). Reads the GitHub API with GH_TOKEN.
   release_policy.py chart    exit 1 unless the checked-out commit is on origin/main or on a release branch
                              origin/release/vX.Y: a managed chart (helm.yml) is tagged on reviewed commits only.
                              Needs the full history and origin's branches.
@@ -35,6 +41,7 @@ A release is tagged on its release line: vX.Y.Z and vX.Y.Z-rc.N on the branch re
                              HEAD_SHA) holds commits of main the line lacks: every merge base of its head with
                              origin/main must be on the line. Any other event passes.
 """
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -271,6 +278,44 @@ def check_nightly(repo, get, line, sha):
     return "; ".join(why for why in (nightly_verdict(run, comments) for run in red) if why) or None
 
 
+UPSTREAM_RUNS = "/repos/{repo}/actions/workflows/bom-upstream.yml/runs?branch={line}&status=completed&head_sha={sha}&per_page=100"
+UPSTREAM_HOURS = 48
+
+
+def check_upstream(repo, get, line, sha, holds, now=None):
+    """None when a tag on the commit `sha` of the release line `line` may go on, else why not. The newest run decides: a
+    green one of yesterday says nothing once a later one found a fix that is out. A run started again counts from its
+    new start, because the check reads upstream again. `holds` (bom_upstream.load_holds) are those of the tagged commit:
+    a run that was green because of one says nothing once that one has ended."""
+    if not _SHA.fullmatch(sha):
+        raise ValueError("the tagged commit could not be read")
+    now = now or datetime.now(timezone.utc)
+    answer = get(UPSTREAM_RUNS.format(repo=repo, line=urllib.parse.quote(line, safe=""), sha=sha))
+    if answer["total_count"] > len(answer["workflow_runs"]):
+        return "more than one page (100) of bom-upstream.yml runs at the tagged commit: judge them by hand"
+    runs = [run for run in answer["workflow_runs"]  # the query's filters again
+            if run.get("event") in ("push", "workflow_dispatch") and run.get("head_branch") == line and run.get("head_sha") == sha]
+    if not runs:
+        return ("no run of bom-upstream.yml on %s has completed at the tagged commit %s: start one with 'gh workflow run "
+                "bom-upstream.yml --ref %s' while that commit is the head of the line" % (line, sha, line))
+    started = {run["id"]: datetime.fromisoformat(run["run_started_at"].replace("Z", "+00:00")) for run in runs}
+    newest = max(runs, key=lambda run: started[run["id"]])
+    start, url = started[newest["id"]], newest.get("html_url")
+    # Not a new run: the line may have moved on, and a run is started at its head.
+    again = "start it again with 'gh run rerun %s', which asks upstream anew at this commit" % newest["id"]
+    if newest.get("conclusion") != "success":
+        return ("the newest check of the upstream versions, %s, is %s: move the pin, or say in deploy/platform/upstream-holds.json "
+                "why it stays and until when; if it only could not read something, %s" % (url, newest.get("conclusion"), again))
+    if now - start > timedelta(hours=UPSTREAM_HOURS):
+        return "the newest check of the upstream versions, %s, is older than %d hours: %s" % (url, UPSTREAM_HOURS, again)
+    today = now.astimezone(timezone.utc).date()
+    ended = ["%s %s (%s)" % (*name, hold["until"]) for name, hold in sorted(holds.items())
+             if start.astimezone(timezone.utc).date() <= hold["until"] < today]
+    if ended:
+        return "the reason to stay behind has ended since the check %s: %s. %s" % (url, ", ".join(ended), again[0].upper() + again[1:])
+    return None
+
+
 def github_get(path):
     request = urllib.request.Request(os.environ.get("GITHUB_API_URL", "https://api.github.com") + path, headers={
         "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
@@ -289,6 +334,11 @@ def _check(mode, env):
     if mode == "base":
         return (check_base(env.get("BASE_REF", ""), env.get("BASE_SHA", ""), env.get("HEAD_SHA", "")),
                 "not a pull request into a release line, or its head holds no commit of main the line lacks")
+    if mode == "upstream":
+        import bom_upstream  # here alone: the other checks do not need the table and what it imports
+        return (check_upstream(env["GITHUB_REPOSITORY"], github_get, release_line(tag), head_commit(),
+                               bom_upstream.holds_of(ROOT)),
+                "the upstream versions were checked at this commit within the last %d hours" % UPSTREAM_HOURS)
     if mode == "chart":
         return check_chart(), "the tagged commit is on main or on a release branch"
     return (check_nightly(env["GITHUB_REPOSITORY"], github_get, release_line(tag), head_commit()),
@@ -298,7 +348,7 @@ def _check(mode, env):
 def main():
     if sys.argv[1:] == ["notice"]:
         return notice(os.environ)
-    if sys.argv[1:] in (["line"], ["nightly"], ["base"], ["older"], ["chart"]):
+    if sys.argv[1:] in (["line"], ["nightly"], ["base"], ["older"], ["upstream"], ["chart"]):
         try:
             why, passed = _check(sys.argv[1], os.environ)
         except Exception as error:  # fail closed: a tag never goes on because the check could not run
