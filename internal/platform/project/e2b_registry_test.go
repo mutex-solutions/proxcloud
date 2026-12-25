@@ -344,3 +344,12 @@ func TestConsoleView(t *testing.T) {
 		t.Fatalf("view %+v", v)
 	}
 }
+
+// A request that read a template before the job wrote its sandbox provider does not take that away again when it saves.
+func TestMergeConcurrentKeepsTheProvider(t *testing.T) {
+	doc := &sandboxTemplateDoc{ID: "t"}
+	mergeConcurrent(doc, &sandboxTemplateDoc{ID: "t", ServiceID: "sbx"})
+	if doc.ServiceID != "sbx" {
+		t.Fatalf("on %q", doc.ServiceID)
+	}
+}

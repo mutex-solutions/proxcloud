@@ -17,11 +17,13 @@ A parent zone you already manage in the same project may hold the TXT record for
 
 Wait 60 seconds between zone-creation attempts in this project, across all its DNS providers, also after a failed attempt; an answer that the service is busy does not count as an attempt. Creation is bounded to 10 seconds; a timeout can still mean the zone was created, so refresh the list first.
 
+A project can have at most 50 zones. At the limit no new challenge starts and no zone is created; the zones you have keep working, also when there are more than 50. A zone whose creation ended without a clear answer counts too, until it shows in the list or the DNS server says that it does not exist. Delete one you no longer need, or use another project.
+
 At most 10 live challenges and 20 new challenges an hour are allowed per project. Cancel unused challenges to free live capacity (the hourly budget still applies). **Close** only hides the dialog; the value stays in the page until you leave or reload it. **Cancel challenge / start over** invalidates that proof, not an existing zone.
 
 ## Records
 
-Choose **Records** on a zone.
+Choose **Records** on a zone. Seeing them needs the permission to read the project's cloud resources, changing them the permission to manage these.
 
 - **Name**: `www` for `www.example.org`, or `@` for the zone itself. The full name works too, with or without the final dot.
 - **Type**: A, AAAA, CAA, CNAME, MX, NS, PTR, SRV or TXT.

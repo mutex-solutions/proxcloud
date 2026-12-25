@@ -37,7 +37,7 @@ test("the pair is off by default, the tenant store remembers 100 GiB and the int
   const box = ui(page).getByRole("checkbox", { name: switchName })
   await expect(box).toBeVisible()
   await expect(box).not.toBeChecked()
-  await expect(ui(page).getByRole("checkbox")).toHaveCount(1) // one switch for the pair, none per store
+  await expect(ui(page).getByRole("checkbox")).toHaveCount(2) // one switch for the pair, none per store, and the one for pages
   await expect(ui(page).getByLabel("Size (GiB)", { exact: true })).toHaveValue("100")
   await expect(ui(page).getByLabel("Capacity (GiB)", { exact: true })).toHaveValue("")
   await expect(ui(page).getByLabel("Storage profile (both stores)", { exact: true })).toHaveValue("std")
@@ -176,7 +176,7 @@ test("a pair that is stored on cannot be switched off here, by click or by anyth
   await expect(box).toBeChecked()
   await expect(box).toBeDisabled()
   await expect(ui(page).getByText("cannot be done here")).toBeVisible()
-  await expect(ui(page).getByRole("checkbox")).toHaveCount(1) // no confirmation box stands in for the approval it needs
+  await expect(ui(page).getByRole("checkbox")).toHaveCount(2) // no confirmation box stands in for the approval it needs
   await box.click({ force: true }) // even a forced click must leave the stored pair on
   await expect.poll(() => state(page)).toMatchObject({ form: { enabled: true }, spec: { enabled: true, host: "s3.example.org" } })
   await expect(box).toBeChecked()
@@ -248,7 +248,7 @@ test("a read-only disabled pair cannot be enabled with the label or keyboard", a
 
 test("read-only shows the settings whole and takes nothing, not even a forced keystroke", async ({ page }) => {
   await mount(page, { readOnly: true, stored: { enabled: true, tenantSizeGiB: 100, internalCapacityGiB: 40, gatewayIP: "192.0.2.40", tlsSecretRef: "s3-tls" } })
-  await expect(ui(page).locator("fieldset[disabled]")).toHaveCount(4)
+  await expect(ui(page).locator("fieldset[disabled]")).toHaveCount(5)
   await expect(ui(page).locator("input[aria-readonly='true']")).toHaveCount(5) // tenant size, internal capacity, storage profile, gateway, TLS Secret
   await expect(ui(page).getByRole("combobox", { name: "Certificate source" })).toBeDisabled()
   await expect(ui(page).getByRole("checkbox", { name: switchName })).toBeDisabled()
@@ -303,6 +303,29 @@ test("the site domain comes from the site's public URL and server problems map o
     { field: "s3-tenant-size", message: "spec.objectStore.tenantSizeGiB: too small" },
     { field: "s3-enabled", message: "spec.objectStore.enabled: no" },
   ])
+})
+
+test("pages without cookies: on for a new pair, off for a stored one that does not say it, and sent only where the release has it", () => {
+  const complete = { gatewayIP: "192.0.2.40", internalCapacityGiB: "50" }
+  const fresh = { ...emptyManagedS3Form(), ...complete, enabled: true }
+  expect(managedS3FormToSpec(fresh, "example.org", true, true)?.pagesWithoutCookies).toBe(true)
+  expect(managedS3FormToSpec(fresh, "example.org", true, false)?.pagesWithoutCookies).toBeUndefined()
+  // The release's contents were not read: what the form shows is sent, and the API decides.
+  expect(managedS3FormToSpec(fresh, "example.org", true)?.pagesWithoutCookies).toBe(true)
+  expect(managedS3FormToSpec({ ...fresh, pagesWithoutCookies: false }, "example.org", true)?.pagesWithoutCookies).toBeUndefined()
+  const stored = { enabled: true, tenantSizeGiB: 100, internalCapacityGiB: 50, gatewayIP: "192.0.2.40", host: "s3.example.org" }
+  const old = specToManagedS3Form(stored)
+  expect(old.pagesWithoutCookies).toBe(false)
+  expect(managedS3FormToSpec({ ...old, tlsSecret: "other" }, "example.org")?.pagesWithoutCookies).toBeUndefined()
+  expect(managedS3FormToSpec({ ...old, tlsSecret: "other" }, "example.org", false, true)?.pagesWithoutCookies).toBeUndefined()
+  expect(managedS3FormToSpec({ ...old, pagesWithoutCookies: true }, "example.org", false, true)?.pagesWithoutCookies).toBe(true)
+  // Stored as on: another change keeps it, also while the release's contents were not read, and it can be switched off.
+  const on = specToManagedS3Form({ ...stored, pagesWithoutCookies: true })
+  expect(managedS3FormToSpec(on, "example.org")?.pagesWithoutCookies).toBe(true)
+  expect(managedS3FormToSpec({ ...on, pagesWithoutCookies: false }, "example.org")?.pagesWithoutCookies).toBeUndefined()
+  // A pair that is switched off here is a new one when it is switched on.
+  expect(specToManagedS3Form({ enabled: false }).pagesWithoutCookies).toBe(true)
+  expect(serverS3Problems(["spec.objectStore.pagesWithoutCookies: the platform's BOM"])[0].field).toBe("s3-pages")
 })
 
 test("the certificate source selects per-mode fields and validates like the server", async ({ page }) => {

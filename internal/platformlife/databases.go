@@ -207,9 +207,8 @@ func (x *acq) databaseOperators(ctx context.Context, wl *kamajik8s.Client) error
 	})
 }
 
-// databaseKeepalive is what database chart 0.6.3 sets (_helpers.tpl, database-cluster.cnpgParameters): PostgreSQL probes
-// a connection that is silent for 60 seconds and closes it after three probes without an answer.
-var databaseKeepalive = map[string]string{"tcp_keepalives_idle": "60", "tcp_keepalives_interval": "10", "tcp_keepalives_count": "3"}
+// databaseKeepalive is what database chart 0.6.3 sets.
+var databaseKeepalive = dbaas.Keepalive
 
 // shortDatabaseStops makes the next planned restart of every CloudNativePG database the customers have a short one, before
 // an upgrade moves the operator. An existing database keeps its chart, and an older one leaves CloudNativePG's defaults:

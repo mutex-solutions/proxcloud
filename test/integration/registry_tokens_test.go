@@ -547,22 +547,27 @@ func TestNewProjectGetsTheRegistry(t *testing.T) {
 // zotImage is the registry the passes are made for.
 const zotImage = "ghcr.io/project-zot/zot-minimal-linux-amd64:v2.1.24@sha256:d471b023e81a1654d0c8bc85034d6424a50186af06aeb4f3ea75b69cb75d6568"
 
+// pullImage pulls by itself, with more than one try: testcontainers waits two minutes for it and then finds no image.
+func pullImage(t *testing.T, image string) {
+	t.Helper()
+	for try := 1; ; try++ {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+		out, err := exec.CommandContext(ctx, "docker", "pull", "-q", image).CombinedOutput()
+		cancel()
+		if err == nil {
+			return
+		}
+		if try == 3 {
+			t.Fatalf("docker pull %s: %v\n%s", image, err, out)
+		}
+	}
+}
+
 // startZot runs the real registry, which takes the passes of the fixture's registry provider, and answers its address.
 func (f *regFixture) startZot(ctx context.Context) (base string) {
 	t := f.t
 	t.Helper()
-	// The pull by itself, with more than one try: testcontainers waits two minutes for it and then finds no image.
-	for try := 1; ; try++ {
-		pullCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-		out, err := exec.CommandContext(pullCtx, "docker", "pull", "-q", zotImage).CombinedOutput()
-		cancel()
-		if err == nil {
-			break
-		}
-		if try == 3 {
-			t.Fatalf("docker pull %s: %v\n%s", zotImage, err, out)
-		}
-	}
+	pullImage(t, zotImage)
 	der, err := x509.MarshalPKIXPublicKey(f.pub)
 	if err != nil {
 		t.Fatal(err)

@@ -2,6 +2,7 @@ package project
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -47,6 +48,28 @@ import (
 // is there and empty is a 400 too. ("", nil) = the project has no cloud service (the callers'
 // no-service guard).
 func (h *Handler) resolveServiceID(r *http.Request, p *Project) (string, error) {
+	if named, err := namedService(r, p); err != nil || named != "" {
+		return named, err
+	}
+	ids := p.ServiceIDs()
+	if len(ids) == 0 {
+		return "", nil
+	}
+	// No explicit service → prefer a Proxmox one. A ceph-s3 provider serves ONLY object-store
+	// (a kamaji provider ONLY kubernetes clusters, a dbaas provider ONLY databases), so the
+	// generic cloud reads that fall through here (images, flavors, servers, networks) belong to
+	// the compute provider. Object-store/k8s/database callers either send x-service-id (from the
+	// Location picker) or resolve the service from the resource itself.
+	for _, id := range ids {
+		if es, err := h.esSvc.Get(r.Context(), id); err == nil && es != nil && es.IsProxmox() {
+			return id, nil
+		}
+	}
+	return ids[0], nil // ceph/kamaji/dbaas-only project
+}
+
+// namedService is the explicit choice of resolveServiceID, "" when the request makes none.
+func namedService(r *http.Request, p *Project) (string, error) {
 	// `?serviceId=` with no value is a choice that went missing on the caller's side, not a request for the default:
 	// defaulting would run the call on Proxmox and answer for a provider the caller never meant.
 	if q := r.URL.Query(); q.Has("serviceId") && q.Get("serviceId") == "" {
@@ -64,24 +87,7 @@ func (h *Handler) resolveServiceID(r *http.Request, p *Project) (string, error) 
 			explicit = id
 		}
 	}
-	if explicit != "" {
-		return explicit, nil
-	}
-	ids := p.ServiceIDs()
-	if len(ids) == 0 {
-		return "", nil
-	}
-	// No explicit service → prefer a Proxmox one. A ceph-s3 provider serves ONLY object-store
-	// (a kamaji provider ONLY kubernetes clusters, a dbaas provider ONLY databases), so the
-	// generic cloud reads that fall through here (images, flavors, servers, networks) belong to
-	// the compute provider. Object-store/k8s/database callers either send x-service-id (from the
-	// Location picker) or resolve the service from the resource itself.
-	for _, id := range ids {
-		if es, err := h.esSvc.Get(r.Context(), id); err == nil && es != nil && es.IsProxmox() {
-			return id, nil
-		}
-	}
-	return ids[0], nil // ceph/kamaji/dbaas-only project
+	return explicit, nil
 }
 
 // echoableServiceID is what errNotAttached repeats back: a service id's own alphabet (externalservice's
@@ -522,15 +528,19 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A SANDBOX create that names no service goes to the project's sandbox service (the default
-	// resolution prefers Proxmox, which cannot create sandboxes). Peeks the type only, in the head read above.
+	// resolution prefers Proxmox, which cannot create sandboxes); with several it has to name one (sandboxPlace). Peeks
+	// the type only, in the head read above.
 	if r.Header.Get("x-service-id") == "" && r.URL.Query().Get("serviceId") == "" {
 		var peek struct {
 			Type string `json:"type"`
 		}
 		if json.Unmarshal(head, &peek) == nil && peek.Type == cloud.TypeSandbox {
-			if id := h.sandboxServiceOf(r.Context(), proj); id != "" {
-				svcID = id
+			id, err := h.sandboxPlace(r, proj, "sandboxes", nil)
+			if err != nil {
+				h.fail(w, err)
+				return
 			}
+			svcID = cmp.Or(id, svcID)
 		}
 	}
 	// A volume or an image of a server is made on that server's provider, whatever service the request names: its quota

@@ -179,7 +179,8 @@ The E2B-compatible API under `/e2b/` (see [e2b-compat.md](e2b-compat.md)) is out
 `Enforce` (public prefix) and authenticates with a project's sandbox API key: `e2b_` +
 random, minted in the customer console (Sandboxes → API keys) and sent as `X-API-Key`
 or `Authorization: Bearer <key>` (`internal/platform/project/e2b.go`, `e2bAuth`). The
-`sandbox_api_keys` table keeps only its SHA-256. The key acts in its project only, and
+`sandbox_api_keys` table keeps only its SHA-256. The key acts in its project only, on one
+sandbox provider of it ([managed-sandbox.md](managed-sandbox.md#51-keys)), and
 its creator must still hold cloud-resource rights there on every call: removing the
 member stops their keys.
 

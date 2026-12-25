@@ -30,26 +30,31 @@ import (
 )
 
 // SyncSandboxBuilds folds finished build pods into their templates and drops fork snapshots past their reuse window
-// (scheduled every minute).
+// (scheduled every minute). It says first whose the records are that an API of an older release wrote since the last run
+// (StampSandboxRecords).
 func (h *Handler) SyncSandboxBuilds(ctx context.Context) {
 	if h.sbTemplates == nil || h.sandboxFor == nil {
 		return
+	}
+	if err := h.StampSandboxRecords(ctx); err != nil {
+		slog.Warn("build sync: write the sandbox provider into keys and templates", "err", err)
 	}
 	var all []sandboxTemplateDoc
 	if err := h.sbTemplates.Find(ctx, pgdoc.M{}, &all); err != nil {
 		slog.Warn("build sync: list templates", "err", err)
 		return
 	}
-	callers := map[string]*e2bCaller{}
-	callerOf := func(projectID string) *e2bCaller {
-		if c, ok := callers[projectID]; ok {
+	callers := map[[2]string]*e2bCaller{}
+	callerOf := func(t *sandboxTemplateDoc) *e2bCaller {
+		k := [2]string{t.ProjectID, t.ServiceID}
+		if c, ok := callers[k]; ok {
 			return c
 		}
 		var c *e2bCaller
-		if proj, err := h.svc.repo.FindByID(ctx, projectID); err == nil && proj != nil {
-			c, _, _ = h.e2bCallerFor(ctx, nil, proj)
+		if proj, err := h.svc.repo.FindByID(ctx, t.ProjectID); err == nil && proj != nil {
+			c, _, _ = h.e2bCallerFor(ctx, nil, proj, t.ServiceID)
 		}
-		callers[projectID] = c
+		callers[k] = c
 		return c
 	}
 	for i := range all {
@@ -60,7 +65,7 @@ func (h *Handler) SyncSandboxBuilds(ctx context.Context) {
 			continue
 		}
 		if len(t.RetiredBuilds) > 0 {
-			if c := callerOf(t.ProjectID); c != nil {
+			if c := callerOf(t); c != nil {
 				if err := h.cleanupRetiredPins(ctx, c.ss, t); err != nil {
 					slog.Warn("build sync: retired reference hold", "template", t.ID)
 				}
@@ -68,12 +73,12 @@ func (h *Handler) SyncSandboxBuilds(ctx context.Context) {
 		}
 		if t.ForkUntil != nil && time.Now().After(*t.ForkUntil) { // a fork's snapshot no retry took
 			if t.Internal && t.Kind == "snapshot" {
-				c := callerOf(t.ProjectID)
+				c := callerOf(t)
 				if c == nil || !sandbox.SavedLifecycleAvailable(c.ss.Config()) {
 					continue
 				}
 			}
-			if c := callerOf(t.ProjectID); c != nil {
+			if c := callerOf(t); c != nil {
 				if err := h.deleteTemplate(ctx, c.ss, t); err != nil {
 					slog.Warn("build sync: drop fork snapshot", "template", t.ID, "err", err)
 				}
@@ -83,7 +88,7 @@ func (h *Handler) SyncSandboxBuilds(ctx context.Context) {
 		for j := range t.Builds {
 			bl := &t.Builds[j]
 			if bl.Registry != nil {
-				if c := callerOf(t.ProjectID); c != nil {
+				if c := callerOf(t); c != nil {
 					h.syncBuildPod(ctx, c, t, bl, false)
 				}
 				continue
@@ -91,7 +96,7 @@ func (h *Handler) SyncSandboxBuilds(ctx context.Context) {
 			if !buildNeedsSync(bl) {
 				continue
 			}
-			c := callerOf(t.ProjectID)
+			c := callerOf(t)
 			if c == nil {
 				continue
 			}

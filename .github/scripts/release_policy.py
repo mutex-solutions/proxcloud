@@ -21,8 +21,8 @@ A release is tagged on its release line: vX.Y.Z and vX.Y.Z-rc.N on the branch re
                              that holds commits the checked-out commit lacks ("release/vX.Y holds N commits main
                              does not"). For pull requests into main and pushes of main.
   release_policy.py nightly  exit 1 unless every nightly run of test.yml it judges is green on its first attempt,
-                             or a triage verdict names it: a comment on an issue or a pull request by an owner,
-                             member or collaborator with a line `triage-verdict: <run id> <why the tag may go on>`.
+                             or a triage verdict names it: a comment on an issue or a pull request by one of
+                             MAINTAINERS with a line `triage-verdict: <run id> <why the tag may go on>`.
                              It judges the completed runs started by hand (workflow_dispatch) on the release line
                              of the tag GITHUB_REF_NAME whose head is the checked-out commit, and exits 1 when
                              there is none. No other run clears a red one, and a run of another branch (main
@@ -202,7 +202,9 @@ def check_base(base_ref, base, head, root=ROOT):
 LINE_RUNS = ("/repos/{repo}/actions/workflows/test.yml/runs?branch={line}&event=workflow_dispatch&status=completed"
              "&head_sha={sha}&per_page=100")
 _VERDICT = re.compile(r"(?m)^[ \t]*triage-verdict:[ \t]*([0-9]+)[ \t]+\S")
-_TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
+# Whose verdict counts: the owners of /.github/ in CODEOWNERS (test_release_policy.py keeps the two equal). An
+# association ("MEMBER", "COLLABORATOR") says nothing about rights: a member who may only read has it too.
+MAINTAINERS = ("hiento09", "dinhlongviolin1", "Minh141120")
 
 
 def _green(run):
@@ -216,12 +218,13 @@ def nightly_verdict(run, comments):
         return None
     for comment in comments:
         user = comment.get("user") or {}
-        if (user.get("type") != "Bot" and comment.get("author_association") in _TRUSTED
+        if (user.get("login") in MAINTAINERS
                 and str(run.get("id")) in _VERDICT.findall(comment.get("body") or "")):
             return None
     return ("the nightly run %s is %s (attempt %s) and no triage verdict names it (a newer run started by hand never "
-            "clears it): write a comment with the line 'triage-verdict: %s <what it was and why the tag may go on>'"
-            % (run.get("html_url"), run.get("conclusion"), run.get("run_attempt"), run.get("id")))
+            "clears it): one of %s writes a comment with the line 'triage-verdict: %s <what it was and why the tag may "
+            "go on>'" % (run.get("html_url"), run.get("conclusion"), run.get("run_attempt"),
+                         ", ".join(MAINTAINERS), run.get("id")))
 
 
 def check_nightly(repo, get, line, sha):

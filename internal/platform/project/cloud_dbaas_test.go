@@ -535,6 +535,26 @@ func TestDbaasSizesAreWholeNumbers(t *testing.T) {
 	}
 }
 
+// UPDATE_SYSTEM_IMAGE is for postgresql, and reaches dbaas.UpdateSystemImage: this database has a change that waits.
+func TestDbaasUpdateSystemImageRoute(t *testing.T) {
+	for engine := range dbaas.Capabilities {
+		h, a, p, es, cr := readInvariantFixture(engine, 1, false)
+		old, _ := h.dbaasFor(es)
+		cfg := old.Config()
+		cfg.ChartVersion = "0.6.2"
+		svc := dbaas.NewWithAPI(&createStopAPI{readInvariantAPI: a}, cfg, "service") // no Cluster to read
+		h.dbaasFor = func(*externalservice.ExternalService) (*dbaas.Service, error) { return svc, nil }
+		a.app["spec"].(map[string]any)["source"].(map[string]any)["targetRevision"] = "0.5.3"
+		code, text := http.StatusBadRequest, "does not support UPDATE_SYSTEM_IMAGE"
+		if engine == dbaas.EnginePostgreSQL {
+			code, text = http.StatusConflict, "is not applied yet"
+		}
+		if w := callReadInvariantAction(t, h, p, es, cr, "UPDATE_SYSTEM_IMAGE", nil); w.Code != code || a.applies != 0 || !strings.Contains(w.Body.String(), text) {
+			t.Errorf("%s: %d %s", engine, w.Code, w.Body)
+		}
+	}
+}
+
 // The route passes each action's own name to the holds (dbaas/holds.go).
 func TestDbaasActionsAreHeld(t *testing.T) {
 	for action, data := range map[string]map[string]any{

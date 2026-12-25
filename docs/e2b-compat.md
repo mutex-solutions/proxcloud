@@ -79,6 +79,12 @@ project. Only the key's SHA-256 is stored. The key goes in `X-API-Key`, as the S
 e2b_…` works too. A personal API token (`pk.sk`) is refused: it is not tied to one project. Deleting the project deletes
 its keys.
 
+A key belongs to one sandbox location too. In a project with several, the create of a key names the sandbox service
+(`x-service-id` or `?serviceId=`; without it `400`), and `serviceId` in the answer and in the list says where the key
+is. `E2B_API_URL` is the same for all of them: the key decides where its sandboxes, templates and snapshots are, and the
+`domain` in the answer to a create is that location's. While the location is switched off, what adds usage answers `503`;
+it never starts anywhere else ([managed-sandbox.md](managed-sandbox.md#51-keys)).
+
 Revoking a key (or removing its creator) does not touch sandboxes already started: each keeps its envd access token,
 so a client that holds a sandbox's envd token keeps reaching it (commands, files) until the sandbox ends at its
 timeout, as on E2B. Kill those sandboxes to cut that access at once.
@@ -110,9 +116,9 @@ served, answers 404 with E2B's error body (or 400 for a refused field).
 | Endpoint | Status | Notes |
 |---|---|---|
 | `GET /templates`, `GET /templates/{id}`, `GET /templates/aliases/{alias}` | yes | The project's own templates (`public: false`), then the location's built-in ones (`public: true`) |
-| `POST /v3/templates` | yes | `name` (or `alias`, `name:tag`), `tags`, `cpuCount`, `memoryMB` (whole GiB), independent `buildCpu`, `buildMemoryGiB`, `buildDiskGiB`; at most 20 templates per project; a built-in name → 409. 503 where the location has no template registry or build bucket |
+| `POST /v3/templates` | yes | `name` (or `alias`, `name:tag`), `tags`, `cpuCount`, `memoryMB` (whole GiB), independent `buildCpu`, `buildMemoryGiB`, `buildDiskGiB`; at most 20 templates per project in one sandbox location; a built-in name → 409. 503 where the location has no template registry or build bucket |
 | `GET /templates/{id}/files/{hash}` | yes | The upload URL points at this API (`PUT …/upload?token=…`), not at a bucket; up to 2 GiB per context, 10 GiB per project (507 above) |
-| `POST /v2/templates/{id}/builds/{buildID}` | partial | Steps `RUN`, `COPY`, `ENV`, `WORKDIR`, `USER`; `fromImage`, `fromTemplate`, `fromImageRegistry` types `registry`, `gcp` and `aws` (explicit caller keys exchanged for a region-matching ECR token); `startCmd`, `readyCmd`. No layer cache between builds, 30 minutes per build, provider-configured concurrency (default 2) per project; billed using the independent builder size while it runs; passes the sandbox create's checks (409, 403, 503) |
+| `POST /v2/templates/{id}/builds/{buildID}` | partial | Steps `RUN`, `COPY`, `ENV`, `WORKDIR`, `USER`; `fromImage`, `fromTemplate`, `fromImageRegistry` types `registry`, `gcp` and `aws` (explicit caller keys exchanged for a region-matching ECR token); `startCmd`, `readyCmd`. No layer cache between builds, 30 minutes per build, provider-configured concurrency (default 2) per project in one sandbox location; billed using the independent builder size while it runs; passes the sandbox create's checks (409, 403, 503) |
 | `GET /templates/{id}/builds/{buildID}/status` | yes | `logsOffset`; stable append-only paginated stage-prefix logs, `nextLogsOffset`, phase/exit/OOM/resource diagnostics; explicit bounded truncation and unavailable-output markers survive worker cleanup |
 | `DELETE /templates/{id}`, `GET /templates/{id}/tags`, `POST /templates/tags`, `DELETE /templates/tags` | yes | Alias-path deletion removes only that alias. Canonical/id deletion removes a record only when its operations permit safe teardown. Both physical registry deletion paths remain HOLD; no image pruning is enabled by this port |
 | `POST /templates/import` | extension | Immutable digest verification or trusted remote copy; idempotent source/runtime settings, project aliases, sanitized provenance and independent runtime size. See policy below |
@@ -325,7 +331,7 @@ remain disabled if this trusted worker, valid policy or durable registry protect
 unavailable. Warming also requires the trusted pull-only runtime capability and eligible
 nodes; completed pull pods alone do not establish current cache coverage.
 
-The session console uses `/api/v1/project/{id}/sandbox-templates`: list, capabilities,
+The session console uses `/api/v1/project/{id}/sandbox-templates` (locations: [api.md](api.md)): list, capabilities,
 import, alias add/remove, prepare, build logs/status and delete. `POST /{templateId}/builds`
 is **new-template only** and accepts 1–100 bounded RUN steps on that existing project
 base, runtime size and independent builder budgets. It does not accept COPY uploads,

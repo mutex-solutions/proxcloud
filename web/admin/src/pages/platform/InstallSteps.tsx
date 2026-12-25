@@ -21,7 +21,7 @@ import { cn } from "@/lib/utils"
 import { CheckRows, CopyBlock, ErrorNote, LINK, StepCard } from "@/pages/setup/common"
 import { errMsg, fetchText, readProvider, setupStatusQuery, useClusterInfo } from "@/pages/setup/shared"
 import {
-  AUTOSCALE_HINT, CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomAutoscales, bomBuildsThree, bomOffersFunctions, bomOffersSandboxes, bomSellsMariaDB, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, mariadbCeiling, mariadbNow, plannedMemory, sandboxRoom, sellMariaDB, sizeVaries, specToForm, switchAutoscale, validate,
+  AUTOSCALE_HINT, CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomAutoscales, bomBuildsThree, bomServesPages, bomOffersFunctions, bomOffersSandboxes, bomSellsMariaDB, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, mariadbCeiling, mariadbNow, plannedMemory, sandboxRoom, sellMariaDB, sizeVaries, specToForm, switchAutoscale, validate,
   STORE_PRESERVED, bomOffersStore, type BOM, type Check, type Form, type GroupForm, type Installation, type MachineForm, type OperatorCertificate, type Plan, type Preset, type Problem, type SandboxForm, type SiteNode, type TenantProbe, type Upgrade, type UpgradePart,
 } from "./model"
 import { AttachChoice } from "./Tenants"
@@ -508,7 +508,7 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
   const projectList = useAdminList("/admin/project", !installation)
   const projects = projectList.data?.data?.length
   const attach = form.attach || attachDefault(projects)
-  const spec = (prev?: Installation["spec"]) => formToSpec({ ...form, attach }, prev, siteDomain, !heldBy)
+  const spec = (prev?: Installation["spec"]) => formToSpec({ ...form, attach }, prev, siteDomain, !heldBy, bomServesPages(bom.data))
 
   const save = useMutation({
     mutationFn: () => installation
@@ -716,7 +716,7 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
       </div>
 
       <H3>Managed S3</H3>
-      <ManagedS3Settings value={form.s3} free={!heldBy} heldBy={heldBy} tooEarly={s3TooEarly} onChange={(s3) => setForm({ ...form, s3 })} site={siteDomain} problems={shown || s3Dirty ? [...s3Problems, ...refusedS3] : []} readOnly={!canManage}
+      <ManagedS3Settings value={form.s3} free={!heldBy} heldBy={heldBy} tooEarly={s3TooEarly} pagesOffered={bomServesPages(bom.data)} onChange={(s3) => setForm({ ...form, s3 })} site={siteDomain} problems={shown || s3Dirty ? [...s3Problems, ...refusedS3] : []} readOnly={!canManage}
         storedCert={installation?.certificates?.["s3-gateway"]} caSum={installation?.status.objectStore?.tlsCaSum} tokenStored={installation?.storeAcme?.stored}
         onToken={installation ? storeAcmeToken : undefined}
         onCert={installation ? uploadGatewayCert : undefined}

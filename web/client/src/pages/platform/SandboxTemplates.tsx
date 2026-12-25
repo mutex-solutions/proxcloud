@@ -12,7 +12,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
-import { ApiError, apiFetch } from "@/lib/api"
+import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import { fmtBytes, timeAgo } from "@/lib/format"
 import type { ProjectSandboxTemplate, SandboxTemplateCapabilities } from "@/lib/types"
 import { SandboxTemplateImport } from "./SandboxTemplateImport"
@@ -32,9 +32,11 @@ const templateBusy = (template: ProjectSandboxTemplate) => activeBuild(template.
 
 // Key all local state by project too: no open dialogs, pending form state or credentials
 // may carry across a project switch, even when this tab is used outside SandboxesPage.
-export function TemplatesTab({ pid }: { pid: string }) { return <ProjectTemplates key={pid} pid={pid} /> }
+// scope is the location an import goes to; what is done with a template runs on the template's own.
+type Props = { pid: string; scope?: CloudScope }
+export function TemplatesTab(props: Props) { return <ProjectTemplates key={props.pid} {...props} /> }
 
-function ProjectTemplates({ pid }: { pid: string }) {
+function ProjectTemplates({ pid, scope }: Props) {
   const qc = useQueryClient()
   const mounted = useRef(true)
   const deniedRef = useRef(false)
@@ -49,7 +51,7 @@ function ProjectTemplates({ pid }: { pid: string }) {
   })
   const capabilities = useQuery({
     queryKey: ["sandbox-template-capabilities", pid],
-    queryFn: () => apiFetch<SandboxTemplateCapabilities>(sandboxTemplatePath(pid, "capabilities")),
+    queryFn: () => apiFetch<SandboxTemplateCapabilities>(sandboxTemplatePath(pid, "capabilities"), { cloud: scope }),
     enabled: !!pid && !accessRevoked,
     retry: (attempt, error) => !templateAccessDenied(error) && attempt < 1,
   })
@@ -160,7 +162,7 @@ function ProjectTemplates({ pid }: { pid: string }) {
       {list.data?.some((template) => templateBusy(template)) && <p className="text-xs text-muted-foreground">Templates with active builds are busy. Alias changes and new builds are disabled until the active operation finishes.</p>}
       {list.data && list.data.length === 0 ? <EmptyState icon={Layers} title="No templates yet" hint="Import an immutable image digest here, or build a template with the E2B SDK or CLI." action={importButton} />
         : <DataTable columns={columns} data={list.data ?? []} isLoading={list.isLoading} error={list.error as Error | null} />}
-      {importOpen && caps && <SandboxTemplateImport pid={pid} capabilities={caps} onClose={closeImport} onCloseAutoFocus={restoreFocus} onImported={invalidate} />}
+      {importOpen && caps && <SandboxTemplateImport pid={pid} scope={scope} capabilities={caps} onClose={closeImport} onCloseAutoFocus={restoreFocus} onImported={invalidate} />}
       {selected && action?.type === "builds" && <SandboxTemplateBuildsDialog key={selected.id} pid={pid} template={selected} onClose={closeAction} onCloseAutoFocus={restoreFocus} onAccessDenied={revokeAccess} />}
       {selected && action?.type === "aliases" && <SandboxTemplateAliases key={selected.id} pid={pid} template={selected} onClose={closeAction} onCloseAutoFocus={restoreFocus} onAccessDenied={revokeAccess} />}
       {selected && action?.type === "prepare" && <SandboxTemplatePrepare key={selected.id} pid={pid} template={selected} capabilities={caps} onClose={closeAction} onCloseAutoFocus={restoreFocus} onAccessDenied={revokeAccess} />}

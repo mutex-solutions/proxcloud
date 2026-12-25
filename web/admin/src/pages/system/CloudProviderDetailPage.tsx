@@ -30,6 +30,8 @@ import { timeAgo } from "@/lib/format"
 import { useAdminGet } from "@/lib/hooks"
 import { SNAT_SOURCES_HELP, type CloudProvider } from "./CloudProvidersPage"
 import { parseSNATSources } from "./parseSNATSources"
+import { CheckRows } from "@/pages/setup/common"
+import { type PVECheck } from "@/pages/setup/shared"
 import { ProviderProjectsTab } from "./ProviderProjectsTab"
 import { BlockVolumesCard, ClusterStorageCell, EnableBlockVolumesDialog, type ClusterStorage } from "./BlockVolumes"
 import { KamajiProviderForm } from "./kamajiProvider"
@@ -1108,6 +1110,7 @@ function ConnectionTab({ id, provider }: TabProps) {
           <Row label="Ownership verification resolvers (TCP)" value={Array.isArray(c.ownershipResolvers) ? c.ownershipResolvers.join(", ") : "1.1.1.1:53, 8.8.8.8:53 (public defaults)"} />
           <Row label="Region" value={str(c.region)} />
           <p className="mt-4 text-sm text-muted-foreground">New tenant zones require a short-lived TXT ownership proof before creation. Existing zones remain manageable. Verification never uses the tenant's server or the API host's system DNS. Advanced config ownershipResolvers is an operator trust override: only use independent trusted recursive resolvers in production; a private authoritative lab resolver proves controlled drill data, not public ownership.</p>
+          <PowerDNSTest id={id} />
         </CardContent>
       </Card>
     )
@@ -1148,6 +1151,25 @@ function ObjectStoreTest({ id }: { id: string }) {
       </Button>
       {test.isSuccess ? <span className="text-xs text-success-text">Connection OK</span> : null}
       {test.isError ? <span className="text-xs text-destructive">{test.error.message}</span> : null}
+    </div>
+  )
+}
+
+// Test connection for a stored PowerDNS row: the API with the stored key, then every name server. The API answers one row
+// for each check; an API that cannot be used is an error.
+function PowerDNSTest({ id }: { id: string }) {
+  const test = useMutation({
+    mutationFn: () => apiFetch<{ version: string; checks: PVECheck[] }>(`/admin/service/${id}/test-dns`, { method: "POST" }),
+  })
+  return (
+    <div className="mt-4 grid gap-3">
+      <div className="flex flex-wrap items-center gap-3">
+        <Button variant="outline" size="sm" onClick={() => test.mutate()} disabled={test.isPending}>
+          {test.isPending ? "Testing…" : "Test connection"}
+        </Button>
+        {test.isError ? <span role="alert" className="text-xs text-destructive">{test.error.message}</span> : null}
+      </div>
+      {test.isSuccess ? <CheckRows checks={test.data.checks} /> : null}
     </div>
   )
 }
