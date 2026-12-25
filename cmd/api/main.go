@@ -799,6 +799,7 @@ func run() error {
 		WithProxmoxFactory(pveWithHolderLock).
 		WithSDNLock(lock.New(pg)).
 		WithShareAccess(projectH.ReconcileShareAccess).
+		WithHostedZones(projectH.RefreshHostedZones).
 		WithStaleSeeds(projectH.DropStaleSeeds).
 		WithLoadBalancers(projectH.ReconcileLoadBalancers).
 		WithWorkerFirewalls(projectH.ReconcileWorkerFirewalls).

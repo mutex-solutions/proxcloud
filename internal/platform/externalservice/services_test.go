@@ -25,6 +25,7 @@ func TestProviderRegion(t *testing.T) {
 		{"rustfs", provider("rustfs", "object-store"), "west"},
 		{"truenas", provider("truenas", "shares"), "west"},
 		{"powerdns", provider("powerdns", "dns"), "west"},
+		{"dns-hosted", provider("dns-hosted", "dns"), "west"},
 		{"sandbox has no service gate", provider("sandbox", "sandbox"), "east"},
 		{"none", nil, ""},
 		{"one", map[string]any{"regions": map[string]any{"west": nil}}, "west"},

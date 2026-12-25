@@ -75,7 +75,7 @@ func (m *memory) Records(context.Context) ([]powerdns.RRSet, error) {
 	return slices.Clone(m.sets), m.down
 }
 
-func (m *memory) Change(_ context.Context, changes []powerdns.Change) error {
+func (m *memory) Change(_ context.Context, _ []powerdns.RRSet, changes []powerdns.Change) ([]powerdns.RRSet, error) {
 	if m.before != nil {
 		m.before()
 	}
@@ -83,7 +83,7 @@ func (m *memory) Change(_ context.Context, changes []powerdns.Change) error {
 	was, fail := slices.Clone(m.sets), m.fail
 	m.mu.Unlock()
 	if fail != nil {
-		return fail
+		return nil, fail
 	}
 	time.Sleep(m.slow)
 	m.mu.Lock()
@@ -92,7 +92,7 @@ func (m *memory) Change(_ context.Context, changes []powerdns.Change) error {
 		m.changes = append(m.changes, s.Type+" "+s.Name)
 		m.put(s)
 	}
-	return m.lost
+	return slices.Clone(m.sets), m.lost
 }
 
 // silent never answers.
@@ -102,7 +102,10 @@ func (silent) Records(ctx context.Context) ([]powerdns.RRSet, error) {
 	<-ctx.Done()
 	return nil, ctx.Err()
 }
-func (silent) Change(ctx context.Context, _ []powerdns.Change) error { <-ctx.Done(); return ctx.Err() }
+func (silent) Change(ctx context.Context, _ []powerdns.RRSet, _ []powerdns.Change) ([]powerdns.RRSet, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
 
 // put replaces a whole set.
 func (m *memory) put(s powerdns.RRSet) {
@@ -196,7 +199,7 @@ func (w *world) sweep(d time.Duration) {
 
 // edit is a customer who saves the records of one name and type; none deletes them.
 func (w *world) edit(name, typ string, contents ...string) ([]string, error) {
-	return w.Edit(w.t.Context(), w.places[0], "p1", func(_ context.Context, m powerdns.Merge) error {
+	return w.Edit(w.t.Context(), w.places[0], "p1", func(_ context.Context, _ Backend, m powerdns.Merge) error {
 		sets, _ := w.zone.Records(w.t.Context())
 		was, _ := powerdns.Find(sets, name+".", typ)
 		set, err := m(was, rrset(name+".", typ, contents...))
@@ -633,7 +636,7 @@ func TestADomainElsewhere(t *testing.T) {
 	}
 	// Deleted with its zone.
 	removed := 0
-	if err := w.Disconnect(t.Context(), here[0], "p1", func(context.Context) error { removed++; w.places = nil; return nil }); err != nil || removed != 1 {
+	if err := w.Disconnect(t.Context(), here[0], "p1", func(context.Context) error { removed++; w.places = nil; return nil }, nil); err != nil || removed != 1 {
 		t.Fatal(err)
 	}
 	w.zoneless(t)
@@ -642,7 +645,7 @@ func TestADomainElsewhere(t *testing.T) {
 	w.zone.set(rrset("example.org.", "TXT", `"his"`))
 	w.ensure("app/2", Want{FQDN: "example.org", Type: "TXT", Values: []string{"ours", "his"}})
 	// Disconnected: the zone lives on, without the portal's values.
-	if err := w.Disconnect(t.Context(), here[0], "p1", nil); err != nil {
+	if err := w.Disconnect(t.Context(), here[0], "p1", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	w.is("disconnected", "example.org TXT 600 his")
@@ -1026,6 +1029,24 @@ func TestAnOldRecordIsNeverWritten(t *testing.T) {
 		sweeps(w)
 		w.is("it moved before it was written", "a.shop.example.org A 600 192.0.2.9")
 	})
+}
+
+// A record that its owner does not want any more and that was never written takes the name from nobody.
+func TestAnOldRecordKeepsNobodyFromTheName(t *testing.T) {
+	w := newWorld(t, rrset("x.example.org.", "TXT", `"by hand"`))
+	a := func(v string) Want { return Want{FQDN: "x.example.org", Type: "A", Values: []string{v}} }
+	one, two := w.ensure("app/1", a("192.0.2.1")), w.ensure("app/2", a("192.0.2.2"))
+	// Now app/2 wants an alias, which cannot stand beside the text. So its address stays an old record.
+	if three := w.ensure("app/2", Want{FQDN: "x.example.org", Type: "CNAME", Values: []string{"host.example.net."}}); one+" "+two+" "+three != "READY CONFLICT CONFLICT" {
+		t.Fatal(one, two, three)
+	}
+	if err := w.Release(t.Context(), "p1", "app/1"); err != nil {
+		t.Fatal(err)
+	}
+	w.sweep(time.Hour)
+	if got := w.ensure("app/3", a("192.0.2.3")); got != Ready {
+		t.Errorf("a name that nobody has: %s", got)
+	}
 }
 
 // What stood at a name comes back whole, also when the owner has more there than the record it was replaced by.
