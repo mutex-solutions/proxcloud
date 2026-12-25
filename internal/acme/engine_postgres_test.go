@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"net/http"
@@ -438,7 +439,7 @@ type writerFunc struct {
 	add func(context.Context) error
 }
 
-func (w writerFunc) AddTXT(ctx context.Context, _, _, _, _ string) error { return w.add(ctx) }
+func (w writerFunc) AddTXT(ctx context.Context, _, _, _, _, _ string) error { return w.add(ctx) }
 
 // A run whose lease ran out does nothing that counts any more, also when nobody has taken the job yet.
 func TestLeaseLost(t *testing.T) {
@@ -1077,6 +1078,25 @@ func TestValueThatStays(t *testing.T) {
 	s.pass(24 * time.Hour)
 	s.drain()
 	if o := s.last("c2"); len(o.TXT) != 0 || len(s.dns.values("_acme-challenge.example.net")) != 0 {
+		t.Fatalf("%+v", o)
+	}
+}
+
+// A removal that could not even begin is no try: it is asked for until it can, and nobody else is told to do it.
+func TestARemovalThatHasNotBegun(t *testing.T) {
+	s := newSite(t, 0)
+	s.dns.set(func() { s.dns.stuck = fmt.Errorf("%w: other work holds the zone", ErrNotBegun) })
+	s.ask("p1", "c1", false, "example.org")
+	for range 2 * cleanTries {
+		s.drain()
+		s.pass(time.Hour)
+	}
+	if o := s.last("c1"); len(o.TXT) != 1 || o.TXT[0].Tries != 0 || len(o.Left()) != 0 {
+		t.Fatalf("%+v", o)
+	}
+	s.dns.set(func() { s.dns.stuck = nil })
+	s.drain()
+	if o := s.last("c1"); len(o.TXT) != 0 || len(s.dns.values("_acme-challenge.example.org")) != 0 {
 		t.Fatalf("%+v", o)
 	}
 }

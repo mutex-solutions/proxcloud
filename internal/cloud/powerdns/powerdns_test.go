@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -154,6 +156,51 @@ func TestRecords(t *testing.T) {
 	}
 	if err := s.DeleteRecord(ctx, "p1", "example.org.", "@", "NS", nil); !errors.Is(err, ErrZone) {
 		t.Fatalf("deleting the apex NS: %v", err)
+	}
+}
+
+type transport func(*http.Request) (*http.Response, error)
+
+func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// status stands for an answer with this code.
+type status int
+
+func (s status) Error() string { return http.StatusText(int(s)) }
+
+// A change that never reached the server, or that it refused, is told from one that had no answer: only that one can arrive later.
+func TestAChangeThatWasNotSent(t *testing.T) {
+	s := fake(t)
+	if _, err := s.Create(t.Context(), "p1", "example.org"); err != nil {
+		t.Fatal(err)
+	}
+	real := s.HTTP.Transport
+	if real == nil {
+		real = http.DefaultTransport
+	}
+	for _, c := range []struct {
+		what, method string
+		err          error
+		unsent       bool
+	}{
+		{"the zone could not be read", http.MethodGet, io.ErrUnexpectedEOF, true},
+		{"no connection for the change", http.MethodPatch, &net.OpError{Op: "dial", Err: errors.New("connection refused")}, true},
+		{"no answer to the change", http.MethodPatch, io.ErrUnexpectedEOF, false},
+		{"it refused the change", http.MethodPatch, status(http.StatusForbidden), true},
+		{"it failed at the change", http.MethodPatch, status(http.StatusBadGateway), false},
+	} {
+		s.HTTP.Transport = transport(func(r *http.Request) (*http.Response, error) {
+			if code := status(0); r.Method == c.method && errors.As(c.err, &code) {
+				return &http.Response{StatusCode: int(code), Body: http.NoBody, Request: r}, nil
+			} else if r.Method == c.method {
+				return nil, c.err
+			}
+			return real.RoundTrip(r)
+		})
+		err := s.Change(t.Context(), "p1", "example.org", []Change{{Name: "www.example.org.", Type: "A", TTL: 60, Add: []string{"192.0.2.1"}}})
+		if err == nil || errors.Is(err, ErrNotSent) != c.unsent || errors.Is(err, ErrZone) {
+			t.Errorf("%s: %v", c.what, err)
+		}
 	}
 }
 

@@ -20,7 +20,7 @@ export type Spec = {
   seed: { mode?: string; pool?: string; node: string; address: string; cores: number; memoryMiB: number; diskGiB: number; sshKeys?: string[]; apiSources: string[] }
   clusters: { name?: string; roles?: string[]; endpoint: string; nodeRange: string; metallbRange: string; controlPlane: Machine; nodeGroups: NodeGroup[]; etcdMembers?: number }[]
   nodeImage?: { mode?: string; templates?: Record<string, number> }
-  // Who gets the two providers; a spec without it means "none". Applied by a run when it differs from status.tenantsAttach.
+  // Who gets the providers; a spec without it means "none". Applied by a run when it differs from status.tenantsAttach (the registry: registryAttach).
   tenants?: { attach?: Attach }
   // Optional: the address the platform cluster's ArgoCD answers at over HTTPS, and the networks let in. May be set,
   // changed and cleared on an installed platform; the next apply makes it so.
@@ -83,6 +83,7 @@ export type Installation = {
       autoscale?: BuiltAutoscale // the same for the separate sandbox cluster; count is then the maximum
       functions?: { portalURL: string; portalCA?: string; tokenVersion: string } }
     tenantsAttach?: Attach // the choice the last run applied
+    registryAttach?: Attach // the same for the registry's provider, which can come with a later run
     argocdUrl?: string // where the platform cluster's ArgoCD answers, once a run saw its Service hold the address
     argocdSources?: string[] // the networks let in there, as the last run applied them (not the saved settings)
     // What a run built for spec.objectStore.tls (platformlife.ObjectStoreStatus): the mode it applied and, for
@@ -189,7 +190,7 @@ export const bomOffersFunctions = (bom?: BOM) => chartAtLeast(bom?.components.fi
 const MARIADB_CHART = [0, 7, 0], MARIADB_PLATFORM_CHART = [0, 1, 8]
 export const bomSellsMariaDB = (bom?: BOM) => !!bom?.components.some((c) => c.feature === "db-mariadb") && chartAtLeast(bom.tenantCharts?.database?.version ?? "", MARIADB_CHART) &&
   chartAtLeast(bom.components.find((c) => c.name === "platform")?.chart.version ?? "", MARIADB_PLATFORM_CHART)
-// Whether a release can build the container registry: its BOM has the chart. None has so far.
+// Whether a release can build the container registry: its BOM has the chart, from 0.18.0 on.
 export const bomOffersRegistry = (bom?: BOM) => !!bom?.components.some((c) => c.feature === "registry")
 // One gate of POST /admin/service/{id}/sandbox/release-check.
 export type SandboxGate = { name: string; ok: boolean; detail: string }

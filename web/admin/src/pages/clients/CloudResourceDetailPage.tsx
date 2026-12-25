@@ -24,7 +24,7 @@ import { apiFetch } from "@/lib/api"
 import { useAdminGet } from "@/lib/hooks"
 import { fmtDateTime } from "@/lib/format"
 import {
-  resourceCreatedAt, resourceDiskUse, resourceMessage, resourceName, resourceStatus, useResourceCluster, type CloudResourceRow,
+  resourceCreatedAt, resourceDiskUse, resourceMessage, resourceName, resourceStatus, resourceStored, useResourceCluster, type CloudResourceRow,
 } from "./resourceFields"
 
 // GET /admin/cloud-resource/{id} — the typed CloudResource doc, or {} when absent (httpx.Empty).
@@ -162,9 +162,10 @@ export default function CloudResourceDetailPage() {
           </CardHeader>
           <CardContent>
             <dl className="grid gap-x-8 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
+              {/* What is stored in the container registry has a size and no status. */}
               <div>
-                <dt className="text-eyebrow mb-1">Status</dt>
-                <dd><StatusBadge status={status} /></dd>
+                <dt className="text-eyebrow mb-1">{resourceStored(res) ? "Stored" : "Status"}</dt>
+                <dd>{resourceStored(res) ?? <StatusBadge status={status} />}</dd>
               </div>
               {resourceDiskUse(res) && (
                 <div>

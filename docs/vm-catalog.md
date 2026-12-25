@@ -2,7 +2,7 @@
 
 The VM catalog tells a portal which VM image packages exist and which of their published images it may offer, so a new image of a family the portal already supports needs no portal release. It is data only: no script, command, cloud-init, URL to fetch or hardware string. What a template is (slug grammar, os-release check, default user, hardware shape, smoke test) stays code in the portal, per family.
 
-This page covers the producer side: the package, the document, the workflow that builds and signs it, and how to check it by hand. The portal's reader (verification, serial rules, approval) ships in a later release and is described in [template updates](template-updates.md) when it lands.
+This page covers the producer side: the package, the document, the workflow that builds and signs it, and how to check it by hand. The portal's reader (verification, serial rules, approval) is part of ProxCloud since v0.15.2: [template updates](template-updates.md#2a-the-signed-vm-catalog-and-operator-approval-v0152-v0153).
 
 ## Where it is
 

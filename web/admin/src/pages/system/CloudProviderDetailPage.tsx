@@ -27,7 +27,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ApiError, apiFetch } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
-import { useAdminGet } from "@/lib/hooks"
+import { useAdminGet, useTabParam } from "@/lib/hooks"
 import { chartAtLeast } from "@/pages/platform/model"
 import { SNAT_SOURCES_HELP, type CloudProvider } from "./CloudProvidersPage"
 import { parseSNATSources } from "./parseSNATSources"
@@ -1177,7 +1177,29 @@ function ConnectionTab({ id, provider }: TabProps) {
           <Row label="Domain at Cloudflare that holds it" value={str(asObj(c.siteDomain).name)} />
           <p className="mt-4 text-sm text-muted-foreground">
             Customers connect a domain they have at Cloudflare with a token of their own. The site zone is optional: it is
-            opened with a token of the site, and no project writes a name in it. Both are set with the Admin API.
+            opened with a token of the site, and no project writes a name in it. With it, customers prove a domain at any DNS
+            host with one CNAME record that leads there, and get certificates for it. Both are set with the Admin API.
+          </p>
+        </CardContent>
+      </Card>
+    )
+  }
+  if (provider.config?.provider === "registry") {
+    const c = asObj(provider.config), reg = asObj(c.registry)
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-eyebrow">Container registry</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <Row label="Registry name" value={str(reg.host)} />
+          <Row label="Quota of a project (GiB)" value={reg.defaultQuotaGiB != null ? String(reg.defaultQuotaGiB) : ""} />
+          <Row label="Functions can run its images" value={reg.functions === true ? "Yes" : "No"} />
+          <Row label="Region" value={str(c.region)} />
+          <p className="mt-4 text-sm text-muted-foreground">
+            <Link to="/platform" className="underline underline-offset-4">Managed services</Link> built it. The quota is
+            changed there, and applied; the registry's name stays. A project can use the registry once it is attached, on the tab
+            Projects.
           </p>
         </CardContent>
       </Card>
@@ -2097,6 +2119,7 @@ const crumbs = (label: string) => (
 export default function CloudProviderDetailPage() {
   const { id = "" } = useParams()
   const { data, isLoading, error } = useAdminGet<CloudProvider>(`/admin/service/${id}`)
+  const [tab, setTab] = useTabParam("connection")
 
   if (isLoading) {
     return (
@@ -2188,7 +2211,7 @@ export default function CloudProviderDetailPage() {
           {p.configNotes.map((n) => <li key={n} className="break-words">{n}</li>)}
         </ul>
       ) : null}
-      <Tabs defaultValue="connection">
+      <Tabs value={tabs.some((t) => t.v === tab) ? tab : "connection"} onValueChange={setTab}>
         <div className="-mx-1 overflow-x-auto px-1 pb-1">
           <TabsList className="w-max">
             {tabs.map((t) => (

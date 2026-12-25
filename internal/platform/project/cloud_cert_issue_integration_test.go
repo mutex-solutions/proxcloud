@@ -179,7 +179,7 @@ func (x *certFixture) authority() *certAuthorityFake {
 	if err := creds.Store.Ensure(ctx); err != nil {
 		x.t.Fatal(err)
 	}
-	a.e = &acme.Engine{DB: x.db, Jobs: jobs, Keys: x.h.lbCertKeys, TXT: CertificateDNS{creds}, Lease: 30 * time.Second,
+	a.e = &acme.Engine{DB: x.db, Jobs: jobs, Keys: x.h.lbCertKeys, TXT: CertificateDNS{Tokens: creds}, Lease: 30 * time.Second,
 		Site:        func(context.Context) (acme.Site, error) { return acme.Site{}, nil },
 		Authorities: []acme.Authority{{ID: "test", Name: "Test authority", Directory: srv.URL + wfe.DirectoryPath, Roots: trust}}}
 	if err := a.e.Ensure(ctx); err != nil {
@@ -409,7 +409,7 @@ func TestCertificateIssuedAndRenewed(t *testing.T) {
 	if p := x.place(made.ID); p.State != lbPlaceCurrent || !x.serves("301", c) || !x.serves("302", c) {
 		t.Fatalf("the listener that waited: %+v", p)
 	}
-	if err := x.h.certTokenInUse(ctx, "p1", token); statusOf(err) != http.StatusConflict || !strings.Contains(err.Error(), "shop") {
+	if err := x.h.certTokenInUse("p1")(ctx, token); statusOf(err) != http.StatusConflict || !strings.Contains(err.Error(), "shop") {
 		t.Errorf("the token of a certificate can go: %v", err)
 	}
 
@@ -903,7 +903,7 @@ func TestCertificateOfAProjectThatStops(t *testing.T) {
 	// The next renewal is due when the deletion begins, and its last try left a record.
 	x.later(61 * 24 * time.Hour)
 	x.h.RenewCertificates(ctx)
-	x.exec(`UPDATE "certificateOrder" SET doc=doc || jsonb_build_object('txt', jsonb_build_array(jsonb_build_object('fqdn','_acme-challenge.example.org','value','v','landsUntil',clock_timestamp()))) WHERE NOT doc ? 'result'`)
+	x.exec(`UPDATE "certificateOrder" SET doc=doc || jsonb_build_object('txt', jsonb_build_array(jsonb_build_object('fqdn','_acme-challenge.example.org','value','v','by',(SELECT id FROM "dnsCredential"),'landsUntil',clock_timestamp()))) WHERE NOT doc ? 'result'`)
 	a.set(func() { a.records["left"] = [2]string{"_acme-challenge.example.org", `"v"`} })
 	if _, err := x.db.C("cloudResource").DeleteMany(ctx, pgdoc.M{}); err != nil {
 		t.Fatal(err)
@@ -1067,7 +1067,7 @@ func TestCertificateOrderEndsWithIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			x.h.certOrderSoon(ctx, made.ID)
-			x.exec(`UPDATE "certificateOrder" SET doc=doc || jsonb_build_object('txt', jsonb_build_array(jsonb_build_object('fqdn','_acme-challenge.example.org','value','v','landsUntil',clock_timestamp())))`)
+			x.exec(`UPDATE "certificateOrder" SET doc=doc || jsonb_build_object('txt', jsonb_build_array(jsonb_build_object('fqdn','_acme-challenge.example.org','value','v','by',(SELECT id FROM "dnsCredential"),'landsUntil',clock_timestamp())))`)
 			a.set(func() { a.records["left"], a.wrote = [2]string{"_acme-challenge.example.org", `"v"`}, 0 })
 			if err := end(t, x, made.ID); err != nil {
 				t.Fatal(err)
@@ -1184,9 +1184,9 @@ func TestCertificateLastTwoTokens(t *testing.T) {
 	errs := make([]error, 2)
 	for i, id := range []string{first, second.ID} {
 		both.Go(func() {
-			calls := 0
+			calls, inUse := 0, x.h.certTokenInUse("p1")
 			_, _, errs[i] = x.h.dnsCreds.Delete(ctx, "p1", id, func(ctx context.Context, id string) error {
-				err := x.h.certTokenInUse(ctx, "p1", id)
+				err := inUse(ctx, id)
 				if calls++; calls == 1 { // both are told that the other one is there
 					looked.Done()
 					looked.Wait()

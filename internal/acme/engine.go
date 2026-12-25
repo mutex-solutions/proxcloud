@@ -80,9 +80,15 @@ var LetsEncrypt = Authority{ID: "letsencrypt", Name: "Let's Encrypt", Directory:
 // Both calls may come again with the same value. Removing a value that is not there is no error. Neither sends anything any
 // more once ctx has ended; what was sent before may still take effect for a moment (landsFor, removesFor).
 type TXTWriter interface {
-	AddTXT(ctx context.Context, projectID, owner, fqdn, value string) error
-	RemoveTXT(ctx context.Context, projectID, owner, fqdn, value string) error
+	// Writer is asked once for each value who is to write it at fqdn. The answer is stored with the value before it is written, and both
+	// calls get it as by: only who wrote a value takes it out.
+	Writer(ctx context.Context, projectID, fqdn string) (by string, err error)
+	AddTXT(ctx context.Context, projectID, owner, by, fqdn, value string) error
+	RemoveTXT(ctx context.Context, projectID, owner, by, fqdn, value string) error
 }
+
+// ErrNotBegun is RemoveTXT's answer when it was kept from even beginning, by other work or by the database. It counts for no try.
+var ErrNotBegun = errors.New("the removal of the TXT value has not begun")
 
 // Engine runs the orders.
 type Engine struct {
@@ -170,6 +176,7 @@ type Order struct {
 type TXTValue struct {
 	FQDN  string `json:"fqdn"`
 	Value string `json:"value"`
+	By    string `json:"by,omitempty"`    // TXTWriter.Writer
 	Tries int    `json:"tries,omitempty"` // failed tries to remove it; after cleanTries it is left to its owner
 	// LandsUntil is when a write that was cut off can no longer take effect. Until then the value is not known to be gone,
 	// also when it was removed.

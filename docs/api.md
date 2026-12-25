@@ -649,9 +649,11 @@ name and type. From v0.18.0 they keep what the portal wrote there, and what it f
 - `409` too when the change cannot start within 10 seconds, because another change of the same zone runs or the portal is busy with
   other DNS changes. Nothing was written then. Who changes many records of a zone sends them one after another, or tries again on
   `409`.
+- `409` for at most five minutes at a name where the portal has a record and whose last change the site's DNS server did not confirm:
+  that change may still arrive and would take the new one back. The message says until when.
 
-**DNS names.** The records the portal writes for the things of a project (from v0.18.0). Nothing writes any yet, so the list
-is empty; certificates and apps will.
+**DNS names.** The records the portal writes for the things of a project (from v0.18.0). So far these are the proofs
+of certificates in the project's own zones, `owner` `cert/<id>`, each there for the minutes of an order.
 
 - `GET /api/v1/project/{id}/dns-names` (`project:cloud_resource:read`): a list of `id`, `name`, `type`, `owner`, `wanted` (the
   values), `ttl`, `state`, `message`, `checkedAt`, and `title` and `values` (`[{label, value}]`) to show to a person: what to add,
@@ -840,7 +842,7 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
       try that fails changes nothing. A name that would be lost is the `409` described below, before anything is ordered. A
       chain and a key on such a certificate make it an upload again. A certificate that was made for an app is changed there: `409`.
     - `POST .../certificates/{certId}/renew` with `{}`: now, with a new key, or another try at once of an order that failed.
-      Three times in 7 days, then `429`. One that waits for a DNS token or a limit only looks again, which does not count.
+      Three times in 7 days, then `429`. One that waits for its DNS or a limit only looks again, which does not count.
     - `POST .../certificates/{certId}/renew` with `{revokeOld: true}` or `{revokeNow: true}`, for a key that somebody else may have: a
       new certificate with a new key, and the authority revokes the old one ([how that goes](certificates.md#revoke)). With `revokeOld` it
       waits until the new one was seen in every place, 24 hours at most; after that the old one is revoked whatever still serves it.
@@ -861,14 +863,34 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
       listener names it takes no change until the new one is there.
     - `POST .../certificates/check` with `{names, authority, keyType}`: a list of items, one for each domain that has to be proved
       and one for a limit that would hold the order back now. It changes nothing.
-    - An **item** is `id`, `kind` (`dns`, `dns-credential`, `certificate`), `title`, `message`, `values` (`{label, value}`, a record to
-      copy), `state` (`READY`, or `WAITING` for something) and `required` (`false`: nothing waits for it). `dns-credential` asks for a
-      DNS token of the project (below) that reaches the domain, the one way to prove a name today.
+    - An **item** is `id`, `kind` (`dns`, `cname`, `dns-credential`, `dns-token`, `certificate`), `title`, `message`, `values` (`{label, value}`, a
+      record to copy), `state` (`READY`, `WAITING` for something, or `CONFLICT`: no waiting helps, take the name out) and `required` (`false`:
+      nothing waits for it). `dns-token`: a DNS token of the project proves the name, and `values`, where the site has a site zone, is the
+      CNAME record that would do it without the token. It is optional, also while `state` is `READY`.
+    - **A name is proved** in the first of these ways that is open. All of them are looked at again before each order, renewals too:
+      1. A CNAME record at `_acme-challenge.<name>` that leads to the target in `values`. The target is the same at every call, and only for
+         this project and this name. A record that leads anywhere else is named in `message` and not followed.
+      2. A DNS zone of the project that holds the name, on the site's DNS server or connected at Cloudflare. Other TXT values at the name stay.
+         The domain has to use the name servers of that zone. When the public DNS shows others, the zone is no way: the item is `WAITING` with
+         the name servers to set, and no order begins. When no resolver answers, the zone counts as used. A connected zone whose token may
+         only read is `WAITING` too: before an order starts the portal proves again that the token may write, unless it did within the last five
+         minutes. A right that goes in those minutes shows at the write that is refused: that try fails, and none starts after it. Another
+         token of the project that reaches the domain takes its place.
+      3. The name that the site gave to a server or a load balancer of the project (`config.siteZone`): for exactly this name, and for no
+         wildcard below it. Any other name below that ending is a `400` in an order, in the same words whether somebody has it or not.
+      4. A DNS token of the project (below) that reaches the domain, also where a zone on the site's DNS server holds the name while
+         Cloudflare says that it serves the domain itself.
+
+      With none of them the item is `cname`, with the record to add, or `dns-credential`: it asks for a token. That is so on a site without a
+      site zone, and where Cloudflare refused the token that reached the domain; in the second case `values` has the CNAME record too.
+      A zone or a name of another project is answered as one that nobody has.
     - `GET` then also has `acme` (what was asked for), `reason`, `nextTryAt` (an estimate where a limit is the reason), `renewAt`,
       `items` that are still to be done, and `status`: `ISSUING`; `WAITING` for a limit or for somebody; `ACTIVE`; `RENEW_FAILED`: the
       content of before is in service; `ACTION_NEEDED`: a first try failed, or the site no longer offers the authority.
-      A failed try is repeated after 1, 2, 4, 8, 16 and then every 24 hours; one that waits for a token looks every five
-      minutes, and at once when a token is stored or checked.
+      A failed try is repeated after 1, 2, 4, 8, 16 and then every 24 hours; one that waits for its DNS looks every five
+      minutes, and at once when a token is stored or checked, at a `renew`, and when a `GET` finds that what it waited for is done. A way
+      that was closed before a renewal, such as a zone that was deleted, makes the renewal `WAITING` with the reason: nothing is ordered,
+      and the certificate of before stays in service.
     - `public`, of a certificate with content the portal got: `false` when that content is of an authority no client trusts. `acme` may
       ask for another authority by then; `public` changes when the new content is there.
     - `alarms` (`{message, mail}`), of an upload too: it is about to end (30, 14, 7 and 1 days before, one the portal renews 7, 3 and
@@ -914,7 +936,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     (why Cloudflare refused the token at the last check, or at a write for a certificate; such a token is not used until it is
     replaced or checked again), `pending` and `leftover` (below) and `zones`: every domain the token
     **sees**, with `name`, `zoneId`, `nameServers`, `active` (Cloudflare serves the domain) and `editable` with `checkedAt`: a record
-    was **written there and removed again** with this token. Seeing a domain proves no right to change it.
+    was **written there and removed again** with this token. Seeing a domain proves no right to change it. A write in a
+    connected zone, or in the site's, that Cloudflare refuses for want of the right ends it.
   - `POST .../dns-credentials` with `name` (lowercase letters, digits, dashes, at most 32), `provider` and `token`. The
     token is checked at Cloudflare before it is stored. `400` when Cloudflare refuses it or it sees no domain, and for a
     Global API Key, which is never taken; `409` for a name the project has, past 10 tokens, and in a suspended project;
@@ -930,7 +953,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     the message says that it is not known whether the value was written, and it is in `pending`.
   - `DELETE .../dns-credentials/{credId}` answers `409` while a connected zone is opened with the token (for the site: while a
     provider's `siteZone` is). Otherwise it tries to remove what is pending and answers as `leftover` what may be left. `409` while a
-    certificate is renewed with the token and no other token reaches its domain.
+    certificate is renewed with the token and neither another token nor another way proves its domain. The message names the CNAME record
+    that would, where the site has a site zone.
   - `pending` names test records (`name`, `value`) the portal wrote, or may have written, and still tries to remove: a
     [maintenance job](jobs-scheduling.md#maintenance-jobs) does so every minute. A write whose answer was lost is looked
     for during five minutes. After five refusals, for example of a withdrawn token, the record moves to `leftover`. Such a
@@ -1391,7 +1415,7 @@ is attached to none, and answers `503` while the registry does not answer (`GET 
 
 | Route on `/api/v1/project/{id}` | Right | Answer |
 |---|---|---|
-| `GET /registry` | `project:cloud_resource:read` | `{host, prefix, state, usedBytes, measuredAt?, quotaGiB, functions}`. `functions`: the project's functions can run its images. An image is `<host>/<prefix>/<repository>:<tag>`. `state` is `READY` or `UNAVAILABLE`, asked at each call. `usedBytes` is the last measurement, at most about 10 minutes old while the registry answers; a project that has stored nothing yet has `0` and no `measuredAt` |
+| `GET /registry` | `project:cloud_resource:read` | `{host, prefix, state, usedBytes, measuredAt?, quotaGiB, functions}`. `functions`: the project's functions can run its images. An image is `<host>/<prefix>/<repository>:<tag>`. `state` is `READY` or `UNAVAILABLE`, asked at each call. `usedBytes` is the last measurement, at most about 10 minutes old while the registry answers and the job scheduler runs. Without `measuredAt` the portal has no count yet and `0` is no figure: the project has stored nothing, the first count after its first push is still to come, the job could not read the registry, or the scheduler is off. The quota holds all the same, as the registry counts for itself |
 | `GET /registry/repositories?after=&limit=` | the same | The names without the prefix, sorted; `limit` 50, 200 at most. `paging.nextMarker` is the `after` of the next page and `paging.total` counts all |
 | `GET /registry/tags?repository=` | the same | Every tag of one repository: `{name, digest, sizeBytes, createdAt, usedBy?}`. `sizeBytes` adds up the configuration and layers of every platform, a shared layer once; `createdAt` is the date in the image, not that of the push. Either is `null` when the image does not say. `usedBy` names the project's functions that need the image |
 | `DELETE /registry/tags?repository=&tag=` | `project:cloud_resource:manage` | `{imageDeleted, cleanupPending}`, below. Deletes the tag, and the image with everything inside it when no other tag names it. `409` with the name of a function that needs the image (`usedBy`), also when another tag names it too. `403` for what the platform writes: `functions/` and tags that begin with `proxcloud-`. `404` for a repository or a tag that is not there |
@@ -1402,8 +1426,8 @@ What the answer of the `DELETE` says, once the tag is gone:
 |---|---|---|
 | `true` | `false` | The image is deleted |
 | `false` | `false` | The image stays: another tag names it, it is a part of another multi-platform image, or a function came to need it meanwhile |
-| `false` | `true` | The registry failed after the tag was deleted. The image can still be pulled by its digest. The portal goes on every 5 minutes until it is deleted, unless it has a tag again or a function needs it by then |
-| `true` | `true` | The image is deleted, and the registry failed on one that was inside it. The portal goes on with it in the same way |
+| `false` | `true` | The registry failed after the tag was deleted. The image can still be pulled by its digest. A job of the job scheduler tries again every 5 minutes until it is deleted, unless it has a tag again or a function needs it by then. While the scheduler is off nothing tries again, and the image goes with the registry's own clean-up: an image without a tag goes once its push is more than 7 days ago |
+| `true` | `true` | The image is deleted, and the registry failed on one that was inside it. It goes in the same two ways |
 
 - A function needs the image of every deployment it keeps, the last 10: what it runs, and what it can be rolled back to. A
   tag of such an image can be deleted once the function was deployed until the image left the last 10, or once the function
@@ -1413,7 +1437,7 @@ What the answer of the `DELETE` says, once the tag is gone:
 - The space comes back with the registry's clean-up, within about an hour.
 - A push to the repository during a delete may have to be repeated. A multi-platform push that shares an image with the
   deleted one can also succeed and lack that image: `docker` does not send what it found in the registry a moment before.
-  With `cleanupPending` this holds until the portal has ended the delete. Pushing again brings the image back.
+  With `cleanupPending` this holds until the image is gone. Pushing again brings the image back.
 - The portal does not know which clusters or servers use an image. The list of access tokens names the clusters that got a
   login from the portal, not what they pull with it.
 
@@ -2005,9 +2029,12 @@ its stored key. It changes nothing and is not in the audit log. The answer is `v
 the API does not answer, refuses the key or has no server of that id, and for a provider of another kind.
 
 **A `dns-hosted` provider** (from v0.18.0) lets the projects it is attached to connect domains at Cloudflare. `config.siteZone` and
-`config.credentialId` are optional and go together: the ending of the site's own names and a DNS token of the site. A save that sets
+`config.credentialId` are optional and go together: the ending of the site's own names and a DNS token of the site. With them every
+project can also prove a domain at any DNS host with one CNAME record. A save that sets
 or changes them asks Cloudflare, with a test record at that name, and answers `400` with the reason when the token may not write there,
-`404` or `409` when the token was deleted or changed during the save. It waits for the DNS changes that run at that moment;
+`404` or `409` when the token was deleted or changed during the save. A save that gives up the zone of before, by clearing it or by
+naming one in another domain, and the deletion of the provider are a `409` while the proof of a certificate stands there: try again in a
+few minutes. It waits for the DNS changes that run at that moment;
 `config.siteDomain` (`{zoneId, name}`) then says which domain holds it and is not taken from a request. `config.provider` cannot
 change from or to this kind.
 

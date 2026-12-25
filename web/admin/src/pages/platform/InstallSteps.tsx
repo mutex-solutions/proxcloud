@@ -29,7 +29,7 @@ import { ManagedS3Settings } from "./ManagedS3Settings"
 import { RegistrySettings } from "./RegistrySettings"
 import { UpgradeEffects } from "./UpgradeEffects"
 import { specToManagedS3Form, validateManagedS3, serverS3Problems, siteDomainFromUrl } from "./managedS3Form"
-import { priceOK, priceShown, readRegistryPrice, registryPriceRule, serverRegistryProblems } from "./registryForm"
+import { TOKEN_ORDER, priceOK, priceShown, readRegistryPrice, registryPriceRule, serverRegistryProblems } from "./registryForm"
 
 const base = (id: string) => `/admin/platform/installations/${id}`
 const SITE_KEY = ["platform-site-changes"]
@@ -513,7 +513,7 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
     // Whether a stored certificate serves the name is the API's to say (a wildcard does).
     if (reg.tlsMode === "upload" ? !installation?.certificates?.registry : !installation?.registryAcme?.stored && !installation?.storeAcme?.stored) {
       regProblems.push({ field: "registry-tls", message: reg.tlsMode === "upload" ? "Registry certificate: none is stored. Save the name with the registry off, upload the certificate, then switch the registry on."
-        : "Registry certificate: no Cloudflare token is stored. Store one below first, or upload a certificate." })
+        : `Registry certificate: no Cloudflare token is stored. ${installation ? "Store one below first, or upload a certificate." : TOKEN_ORDER}` })
     }
     if (needsPrice && !priceInfo) regProblems.push({ field: "registry-price", message: "Registry price: the price plans were not read, so what customers pay is not known. Read them again, then save." })
     if (newPrice !== undefined && (newPrice === "" ? turnsOn : !priceOK(newPrice))) regProblems.push({ field: "registry-price", message: "Registry price: an amount per GB-month with at most four decimals. 0 gives the storage away." })

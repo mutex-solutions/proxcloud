@@ -1,11 +1,11 @@
 ### Upgrade notes
 
-- **A services cluster that the installer built:** `make install` moves the installer's sandbox cluster to chart 0.3.2, whose control
-  plane requests CPU, and leaves an etcd that runs as it is, without a request. Give it one by hand before you run it
-  ([how](docs/install.md#a-cpu-request-for-an-etcd-that-runs)). When a running cluster takes that chart its API can fail for a
-  minute or more: chart 0.2.2 brought the same request, and on test sites it was 10 to 79 seconds. The APIs of customer clusters
-  on the same machine can answer late meanwhile, because `make install` does not wait for the order in which the portal moves clusters.
-  Run it at a quiet hour.
+- **A services cluster that the installer built, with a sandbox cluster on it:** `make upgrade` moves the sandbox cluster to chart 0.3.2, whose
+  control plane requests CPU, as `make install` does. Both leave an etcd that runs as it is, without a request. Keep this order: give etcd its
+  request by hand ([how](docs/install.md#a-cpu-request-for-an-etcd-that-runs)), then `make services`, then `make upgrade`. When a running
+  cluster takes that chart its API can fail for a minute or more: chart 0.2.2 brought the same request, and on test sites it was 10 to 79
+  seconds. The APIs of customer clusters on the same machine can answer late meanwhile, because the installer does not keep the order in which
+  the portal moves clusters. Run it at a quiet hour.
 
 ### Changed
 

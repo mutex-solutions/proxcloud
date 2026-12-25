@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { apiFetch } from "@/lib/api"
 import { useProjectId } from "@/lib/hooks"
-import { type DnsProvider, type DnsRecord, type DnsToken, type DnsTokenCheck, dnsTokensKey, nameFor, useDnsTokens } from "./certificates"
+import { type DnsProvider, type DnsRecord, type DnsToken, type DnsTokenCheck, type TodoItem, dnsTokensKey, nameFor, useDnsTokens } from "./certificates"
 
 const covers = (zone: string, host: string) => host === zone || host.endsWith(`.${zone}`)
 
@@ -73,11 +73,24 @@ export function TokenField({ provider, hosts = [], target, onDone }: { provider:
   )
 }
 
+// The token field of a to-do. Where one CNAME record does it as well, the token is the other way and stays folded.
+export function TokenWay({ item, provider, hosts, onDone }: { item: TodoItem; provider?: DnsProvider; hosts: string[]; onDone: () => void }) {
+  if (!provider || (item.kind !== "dns-credential" && item.kind !== "cname")) return null
+  const field = <TokenField provider={provider} hosts={hosts} onDone={onDone} />
+  return item.kind === "dns-credential" ? field : (
+    <details>
+      <summary className="w-fit cursor-pointer text-muted-foreground">The domain is at {provider.name}? A token does it too</summary>
+      <div className="mt-2">{field}</div>
+    </details>
+  )
+}
+
 const recordText = (r: DnsRecord) => `${r.name} TXT ${r.value}`
 const MAX_ZONES = 10
 
-// used: the site gets certificates itself. Where it does not, nothing uses a token, and the page asks for none; the ones that
-// were stored over the API can still be looked at and deleted. undefined: that, or which tokens there are, is not known now.
+// used: the site gets certificates itself. Where it does not, the page asks for no token; one that was stored over the API can
+// open a domain under DNS, so it can still be looked at, replaced and deleted. undefined: that, or which tokens there are, is
+// not known now.
 export function DnsTokens({ tokens, providers, used }: { tokens?: DnsToken[]; providers: DnsProvider[]; used?: boolean }) {
   const pid = useProjectId()
   const qc = useQueryClient()
@@ -130,7 +143,7 @@ export function DnsTokens({ tokens, providers, used }: { tokens?: DnsToken[]; pr
           <h2 id="dns-tokens" className="text-base font-medium">DNS tokens</h2>
           <p className="text-sm text-muted-foreground">
             {used ? "With a token the portal proves a domain by itself, at each renewal too. A domain that is only seen may still refuse a change."
-              : used === false ? "This site does not get certificates by itself, so nothing uses these tokens now."
+              : used === false ? "This site gets no certificates by itself. A token can still open a domain under DNS."
                 : "Whether this site uses these tokens is not known right now."}
           </p>
         </div>
@@ -146,7 +159,7 @@ export function DnsTokens({ tokens, providers, used }: { tokens?: DnsToken[]; pr
                 <Button variant="ghost" size="sm" disabled={check.isPending} onClick={() => check.mutate({ token: t })} aria-label={`Read the domains of ${t.name} again`}>
                   <RefreshCw aria-hidden="true" /> Read again
                 </Button>
-                {used && providerOf(t) && (
+                {providerOf(t) && (
                   <Button variant="ghost" size="sm" onClick={() => setEdit(t)} aria-label={`Replace token ${t.name}`}><Replace aria-hidden="true" /> Replace</Button>
                 )}
                 <Button variant="ghost" size="sm" onClick={() => setToDelete(t)} aria-label={`Delete token ${t.name}`}><Trash2 aria-hidden="true" /> Delete</Button>

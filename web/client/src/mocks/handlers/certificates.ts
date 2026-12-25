@@ -5,8 +5,8 @@
 //   __mockCertificates  laid over the certificates in the list, by name
 //   __mockDnsTokens     the tokens that are stored already
 //   __mockRenewed       what the page sent with each renewal
-// Names below example.org need nothing (of quiet.example.org nothing is said), except busy.example.org, whose weekly limit at Let's Encrypt is used; example.net is at Cloudflare;
-// any other domain needs a CNAME. A token with "refused" in it is not taken, one with "readonly" may not write,
+// idle.example.info is in a zone of this project that the domain does not use. Names below example.org need nothing (of quiet.example.org nothing is said), except busy.example.org, whose weekly limit at Let's Encrypt is used; example.net is at Cloudflare;
+// shop-3f9a1c.az1.apps.example.com is the automatic name of a server of the project, and no other name below apps.example.com is; any other domain needs a CNAME. A token with "refused" in it is not taken, one with "readonly" may not write,
 // "wide" sees example.edu as well and "elsewhere" that one alone.
 import { ApiError } from "@/lib/api"
 import { type CertificatePlace, type DnsToken, type LBCertificate, type TodoItem, certificateHosts } from "@/pages/network/certificates"
@@ -16,7 +16,7 @@ import { db } from "../db"
 const hooks = () => globalThis as { __mockIssuing?: boolean; __mockRecordsRight?: boolean; __mockCertificates?: Record<string, Partial<LBCertificate>>; __mockDnsTokens?: DnsToken[]; __mockRenewed?: object[] }
 
 // What each certificate says, and never its key. prj-aurora holds one with months left and one that expires in days.
-type MockCert = Omit<LBCertificate, "usedBy" | "places" | "items" | "generation"> & { reads?: number }
+type MockCert = Omit<LBCertificate, "usedBy" | "places" | "items" | "generation"> & { reads?: number; woken?: boolean }
 const inDays = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString()
 const certificates: Record<string, MockCert[]> = {
   "prj-aurora": [
@@ -48,11 +48,13 @@ const certAnswer = (pid: string, c: MockCert) => {
   const revoked = (c.revocation?.state === "REVOKED" && c.revocation.generation >= generation) || undefined
   return { ...c, generation, revoked, usedBy, places: usedBy.map((name) => ({ kind: "load-balancer", ref: name, name, state })), items, ...hooks().__mockCertificates?.[c.name] }
 }
-// An order goes on at each read of the list: it waits for the customer's records, is with the authority, and is there.
+// An order goes on at each read of the list: it waits for the customer's records, is with the authority, and is there. The read that finds
+// the records right still says the old reason: it is what wakes the order.
 const advance = (pid: string, c: MockCert) => {
   if (!c.acme || (c.status !== "ISSUING" && c.status !== "WAITING")) return
-  const open = certItems(pid, c.acme.names).filter((i) => i.state !== "READY")
-  Object.assign(c, { status: open.length ? "WAITING" : "ISSUING", reason: open.length ? open[0].message : "The authority looks at the DNS record" })
+  const open = certItems(pid, c.acme.names).filter((i) => i.state !== "READY" && i.required !== false)
+  if (!open.length && c.status === "WAITING" && !c.woken) return void (c.woken = true)
+  Object.assign(c, { woken: false, status: open.length ? "WAITING" : "ISSUING", reason: open.length ? open[0].title : "The authority looks at the DNS record" })
   if (open.length || (c.reads = (c.reads ?? 0) + 1) < 3) return
   certGeneration[c.id] = (certGeneration[c.id] ?? 1) + 1
   certLoading[c.id] = 1
@@ -99,6 +101,8 @@ on("GET /project/:pid/certificates", ({ params }) => ({
 on("POST /project/:pid/certificates", ({ params, opts }) => {
   const body = (opts.body ?? {}) as { name?: string; certificate?: string; privateKey?: string; acme?: MockCert["acme"] }
   if (!/^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/.test(body.name ?? "")) throw new ApiError(400, 400, "Certificate names use lowercase letters, digits and dashes, at most 32 characters")
+  const refused = certificateHosts(body.acme?.names ?? []).map(notGiven).find(Boolean)
+  if (refused) throw new ApiError(400, 400, refused)
   if (body.acme && !(certificates[params.pid] ?? []).some((c) => c.name === body.name)) {
     const never = "0001-01-01T00:00:00Z" // what the API says of a certificate without content
     const asked: MockCert = { id: db.nextId("cert"), name: body.name!, createdAt: inDays(0), source: "acme", status: "ISSUING", acme: body.acme,
@@ -151,19 +155,30 @@ on("GET /project/:pid/certificate-options", () => ({
     } : {}),
   },
 }))
+const GIVEN = "shop-3f9a1c.az1.apps.example.com"
+const notGiven = (host: string) => (host.endsWith("apps.example.com") && host !== GIVEN
+  ? `${host} is not the name of a server or load balancer of this project. Names below apps.example.com are given out by this cloud, and a certificate is for exactly the name that one of yours has` : undefined)
+const alias = (host: string) => [{ label: "Name", value: `_acme-challenge.${host}` }, { label: "Type", value: "CNAME" }, { label: "Target", value: "k3v9q1.acme.apps.example.com" }]
 function certItems(pid: string, names: string[], authority = "letsencrypt"): TodoItem[] {
   return certificateHosts(names).filter((h) => h !== "quiet.example.org").map((host): TodoItem => {
     const item = { id: `_acme-challenge.${host}`, required: true, checkedAt: inDays(0) }
     if (host === "busy.example.org" && authority === "letsencrypt") return { ...item, kind: "certificate", state: "WAITING", title: "The weekly limit of example.org is used", message: "Expected 27 December, about 14:00" }
-    if (host.endsWith("example.org")) return { ...item, kind: "dns", state: "READY", title: `${host}: nothing to do`, message: "Its domain is a zone of this project" }
-    if (host.endsWith("example.net")) {
+    if (host.endsWith("example.org")) return { ...item, kind: "dns", state: "READY", title: `${host}: nothing to do`, message: "example.org is a DNS zone of this project. The portal writes the record there and removes it again" }
+    if (notGiven(host)) return { ...item, kind: "dns", state: "CONFLICT", title: notGiven(host)! }
+    if (host === GIVEN) return names.includes(`*.${host}`) ? { ...item, kind: "dns", state: "CONFLICT", title: `A name this cloud gives is good for itself alone, so there is no certificate for *.${host}. Take that one out` }
+      : { ...item, kind: "dns", state: "READY", title: `${host}: nothing to do`, message: "This cloud gave the name to this project, and writes the record itself" }
+    if (host.endsWith("example.net") && !hooks().__mockRecordsRight) {
       return tokensOf(pid).some((t) => t.zones.some((z) => z.name === "example.net" && z.editable))
-        ? { ...item, kind: "dns", state: "READY", title: `${host}: nothing to do`, message: "The portal writes the record at Cloudflare" }
+        ? { ...item, kind: "dns-token", state: "READY", title: `${host}: nothing to do`, values: alias(host),
+          message: "The portal writes the record with a DNS token. To do without the token, add the CNAME record shown here once. From then on the portal uses the record, and the token can be deleted" }
         : { ...item, kind: "dns-credential", state: "WAITING", title: `DNS of ${host} is at Cloudflare`, message: "Paste a token once, and the portal proves the name itself" }
     }
-    return hooks().__mockRecordsRight ? { ...item, kind: "cname", state: "READY", title: `${host}: the record is right` } : {
-      ...item, kind: "cname", state: "WAITING", title: `Add one record for ${host}, once`, message: "Your DNS host does not show it yet",
-      values: [{ label: "Name", value: `_acme-challenge.${host}` }, { label: "Type", value: "CNAME" }, { label: "Target", value: "k3v9q1.acme.apps.example.com" }],
+    if (host === "idle.example.info" && !hooks().__mockRecordsRight) return { ...item, kind: "cname", state: "WAITING", title: "example.info is a DNS zone of this project, but the domain does not use its name servers", values: alias(host),
+      message: "Where the domain is registered, set the name servers ns1.example.com in place of ns.example.net. The portal then goes on by itself. Or leave them, and add the record shown here once, where the DNS of the domain is now" }
+    return hooks().__mockRecordsRight ? { ...item, kind: "dns", state: "READY", title: `${host}: nothing to do`, message: "The CNAME record is right. Leave it there: the portal proves the name with it at each renewal too" } : {
+      ...item, kind: "cname", state: "WAITING", title: `Add one CNAME record for ${host}, once`,
+      message: "Add it where the DNS of the domain is. It is for the certificate alone: website and mail stay where they are, and the portal then proves the name itself, at each renewal too",
+      values: alias(host),
     }
   })
 }

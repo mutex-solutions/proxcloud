@@ -422,9 +422,14 @@ class ImageTests(unittest.TestCase):
                 "Results": results if results is not None else [
                     {"Target": "bin", "Class": "lang-pkgs", "Type": "gobinary", "Packages": [{"Name": "stdlib"}], "Vulnerabilities": list(vulnerabilities)}]}
 
-    def scan(self, report, code=0, now=NOW, stderr=""):
+    def scan(self, report, code=0, now=NOW, stderr="", broken=0):
+        """broken: how many downloads break off before the one that gives the report."""
+        self.runs = 0
+
         def runner(argv, **options):
-            self.argv, self.env = argv, options["env"]
+            self.argv, self.env, self.runs = argv, options["env"], self.runs + 1
+            if self.runs <= broken:
+                return subprocess.CompletedProcess(argv, 1, "", "unexpected EOF")
             if report is not None:
                 Path(argv[argv.index("--output") + 1]).write_text(json.dumps(report))
             return subprocess.CompletedProcess(argv, code, "", stderr)
@@ -455,6 +460,14 @@ class ImageTests(unittest.TestCase):
         for report in (self.report(results=[]), self.report(config=A)):  # nothing was read; another image was
             with self.assertRaises(bu.gate.InvalidReport):
                 self.scan(report)
+
+    def test_a_download_that_breaks_off_is_tried_three_times(self):
+        self.assertEqual((self.scan(self.report(), broken=2)["fixable"], self.runs), ([], 3))
+        with self.assertRaisesRegex(bu.Unreadable, "unexpected EOF"):
+            self.scan(self.report(), broken=3)
+        self.assertEqual(self.runs, 3)
+        self.scan(self.report())  # a report ends it
+        self.assertEqual(self.runs, 1)
 
 
 RENDERED = """

@@ -270,31 +270,69 @@ func listZones(ctx context.Context, cf cloudflare, known []Zone) ([]Zone, error)
 
 // open reads a row of the owner and opens its token. ErrToken: there is no such row. One that this portal cannot read, for want of its
 // key, is another error: the token is as good as before.
-func (s *Credentials) open(ctx context.Context, owner, id string) (cloudflare, error) {
-	var c Credential
+func (s *Credentials) open(ctx context.Context, owner, id string) (c Credential, cf cloudflare, err error) {
 	found, err := s.Store.Get(ctx, id, &c)
 	if err != nil {
-		return cloudflare{}, err
+		return c, cf, err
 	}
 	if !found || c.ProjectID != owner {
-		return cloudflare{}, fmt.Errorf("%w (no such token)", ErrToken)
+		return c, cf, fmt.Errorf("%w (no such token)", ErrToken)
 	}
-	return s.client(&c)
+	cf, err = s.client(&c)
+	return c, cf, err
 }
 
-// Zone is the zone at Cloudflare that a token of the owner opens. ErrToken: the token is gone.
-func (s *Credentials) Zone(ctx context.Context, owner, id, zoneID, name string) (Editor, error) {
-	cf, err := s.open(ctx, owner, id)
+// HostedKey is the Place.Key of a zone at Cloudflare.
+func HostedKey(zoneID string) string { return "cloudflare/" + zoneID }
+
+// Zone is the zone at Cloudflare that a token of the owner opens. What is wrong with the token is an HTTPError, ErrToken
+// when it is gone.
+func (s *Credentials) Zone(ctx context.Context, owner, id, zoneID, name string) (Place, error) {
+	p := Place{Key: HostedKey(zoneID), Name: powerdns.NormalizeZone(name), Token: id}
+	c, cf, err := s.open(ctx, owner, id)
 	if err != nil {
-		return nil, err
+		return p, err
 	}
-	return CloudflareZone{api: cf, id: zoneID, name: powerdns.NormalizeZone(name)}, nil
+	p.Backend = CloudflareZone{api: cf, id: zoneID, name: p.Name, refused: func(ctx context.Context) { s.mayNotWrite(ctx, c, zoneID) }}
+	checked := c.CheckedAt
+	if i := slices.IndexFunc(c.Zones, func(z Zone) bool { return z.ZoneID == zoneID }); c.Problem != "" {
+		p.NoWrite = "DNS token " + c.Name + ": " + c.Problem
+	} else if i >= 0 {
+		if checked = c.Zones[i].CheckedAt; checked != nil && !c.Zones[i].Editable {
+			p.NoWrite = "DNS token " + c.Name + " may not change its records. " + rightsMsg + ". When it has them, choose Prove writing beside the token"
+		}
+	}
+	if checked != nil {
+		p.CheckedAt = *checked
+	}
+	return p, nil
+}
+
+// mayNotWrite notes on the row of a token that Cloudflare just refused a write of it in a zone, as a check that finds it does: whoever needs
+// the zone next knows it before he tries. Not after somebody entered another token meanwhile.
+func (s *Credentials) mayNotWrite(ctx context.Context, c Credential, zoneID string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeLimit)
+	defer cancel()
+	if err := s.Store.DB().WithTx(ctx, func(tc context.Context) error {
+		var row Credential
+		found, err := s.Store.GetForUpdate(tc, c.ID, &row)
+		i := slices.IndexFunc(row.Zones, func(z Zone) bool { return z.ZoneID == zoneID })
+		if err != nil || !found || row.Sealed != c.Sealed || i < 0 {
+			return err
+		}
+		now := time.Now().UTC()
+		row.Zones[i].Editable, row.Zones[i].CheckedAt = false, &now
+		_, err = s.Store.Replace(tc, row.ID, &row)
+		return err
+	}); err != nil {
+		slog.Warn("DNS token: that it may not write is not stored", "credential", c.ID, "zone", zoneID, "err", err)
+	}
 }
 
 // Domains asks Cloudflare which domains a token of the owner sees now, and stores nothing. ErrToken: Cloudflare refuses it, or it is
 // gone. After any other error nothing is known.
 func (s *Credentials) Domains(ctx context.Context, owner, id string) ([]Zone, error) {
-	cf, err := s.open(ctx, owner, id)
+	_, cf, err := s.open(ctx, owner, id)
 	if err != nil {
 		return nil, err
 	}
@@ -706,8 +744,8 @@ func (s *Credentials) check(ctx context.Context, c *Credential, bare, record str
 	var no *refusal
 	if errors.As(err, &no) {
 		c.Probes = c.Probes[:len(c.Probes)-1] // a clear no: nothing was written
-		z.Editable, z.CheckedAt = false, &now
 		if res.Message = "Cloudflare did not take a record at " + record + ". A CNAME or NS record at that name can be the reason"; no.token() {
+			z.Editable, z.CheckedAt = false, &now // else it says nothing of the zone's other names
 			res.Message = "This token may not change records of " + z.Name + ". " + rightsMsg
 		}
 		return res, nil

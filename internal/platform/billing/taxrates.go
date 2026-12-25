@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -98,23 +100,27 @@ func (r *Repo) KeepIssuedTaxRates(ctx context.Context, pricingRepo *pricing.Repo
 		more["taxRates"] = pgdoc.M{"$exists": false}
 		return more
 	}
-	// One read for all, without the items: the API answers no probe until this is done, and a read of the bills of one
-	// profile goes through the whole table.
-	var old []struct {
-		ID               string             `json:"id"`
-		BillingProfileID string             `json:"billingProfileId"`
-		Status           pricing.BillStatus `json:"status"`
-		SentAt           *time.Time         `json:"sentAt"`
+	for _, s := range []*pgdoc.Store{r.bills, r.profiles} { // cannot be done in the transactions below
+		if err := s.Ensure(ctx); err != nil {
+			return 0, err
+		}
 	}
-	if err := r.bills.Find(ctx, bare(pgdoc.M{}), &old); err != nil {
-		return 0, err
-	}
-	if err := r.profiles.Ensure(ctx); err != nil { // cannot be done in the transactions below
+	// One read for all, in SQL because the store reads whole documents: the API answers no probe until this is done, the items
+	// of the bills can be gigabytes, and a read of the bills of one profile goes through the whole table. The inner SELECT makes
+	// PostgreSQL unpack each bill once and not for every field (five times as fast).
+	rows, err := r.bills.DB().Pool.Query(ctx, `SELECT id, coalesce(doc->>'billingProfileId', ''), doc->>'status', (doc->>'sentAt')::timestamptz
+		FROM (SELECT id, doc || '{}' AS doc FROM "`+r.bills.Name()+`" OFFSET 0) b WHERE doc->>'status' IN ($1, $2) AND NOT doc ? 'taxRates'`, pricing.BillStatusSent, pricing.BillStatusPaid)
+	if err != nil {
 		return 0, err
 	}
 	byProfile := map[string][]pricing.Bill{}
-	for _, b := range old {
-		byProfile[b.BillingProfileID] = append(byProfile[b.BillingProfileID], pricing.Bill{ID: b.ID, Status: b.Status, SentAt: b.SentAt})
+	var b pricing.Bill
+	var profile string
+	if _, err := pgx.ForEachRow(rows, []any{&b.ID, &profile, &b.Status, &b.SentAt}, func() error {
+		byProfile[profile] = append(byProfile[profile], b)
+		return nil
+	}); err != nil {
+		return 0, err
 	}
 	kept := 0
 	var failed error

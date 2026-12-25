@@ -48,6 +48,7 @@ const MANAGED_SERVICES = [
   { slug: "kubernetes", label: "Kubernetes" },
   { slug: "database", label: "Databases" },
   { slug: "object-store", label: "Object storage" },
+  { slug: "registry", label: "Container registry" },
 ]
 const BILLING_PATH = "/admin/billing/configuration/current"
 

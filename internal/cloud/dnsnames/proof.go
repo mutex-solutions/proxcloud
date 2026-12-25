@@ -21,13 +21,19 @@ func (s *Credentials) rows(ctx context.Context, owner string) (rows []Credential
 }
 
 // For is the owner's token that reaches the domain of name, and that domain: the longest that holds name, and of several tokens
-// for it one whose domain is served there and where writing was proved. One the provider refused is passed over, and so is the
-// one with the id without. nil: there is none.
-func (s *Credentials) For(ctx context.Context, owner, name, without string) (*Credential, *Zone, error) {
+// for it one whose domain is served there and where writing was proved. One the provider refused is passed over, and so are those
+// with the ids without. nil: there is none.
+func (s *Credentials) For(ctx context.Context, owner, name string, without ...string) (*Credential, *Zone, error) {
 	rows, err := s.rows(ctx, owner)
 	if err != nil {
 		return nil, nil, err
 	}
+	c, z := reaching(slices.DeleteFunc(rows, func(c Credential) bool { return slices.Contains(without, c.ID) }), name)
+	return c, z, nil
+}
+
+// reaching is the choice of For among rows.
+func reaching(rows []Credential, name string) (*Credential, *Zone) {
 	var c *Credential
 	var best *Zone
 	rank := func(z *Zone) int {
@@ -41,14 +47,14 @@ func (s *Credentials) For(ctx context.Context, owner, name, without string) (*Cr
 		return n
 	}
 	for i := range rows {
-		if rows[i].Problem != "" || rows[i].ID == without {
+		if rows[i].Problem != "" {
 			continue
 		}
 		if z := zoneOf(rows[i].Zones, name); z != nil && (best == nil || rank(z) > rank(best)) {
 			c, best = &rows[i], z
 		}
 	}
-	return c, best, nil
+	return c, best
 }
 
 // Refused is a token of the owner that sees the domain of name and that the provider refused, nil without one.
@@ -61,13 +67,14 @@ func (s *Credentials) Refused(ctx context.Context, owner, name string) (*Credent
 	return &rows[i], nil
 }
 
-// AddTXT writes one value at a name beside those that stand there; one that stands there already is not written again. A token
-// that the provider refuses is marked, so that nothing is tried with it until somebody replaces it or checks it again.
-func (s *Credentials) AddTXT(ctx context.Context, owner, fqdn, value string) error {
-	c, z, err := s.For(ctx, owner, fqdn, "")
+// AddTXT writes one value with a token of the owner, beside those that stand at the name; one that stands there already is not written
+// again. A token that the provider refuses is marked, so that nothing is tried with it until somebody replaces it or checks it again.
+func (s *Credentials) AddTXT(ctx context.Context, owner, id, fqdn, value string) error {
+	rows, err := s.rows(ctx, owner)
 	if err != nil {
 		return err
 	}
+	c, z := reaching(slices.DeleteFunc(rows, func(c Credential) bool { return c.ID != id }), fqdn)
 	if c == nil {
 		return errors.New("no DNS token reaches the domain of " + fqdn)
 	}

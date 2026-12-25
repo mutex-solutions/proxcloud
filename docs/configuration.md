@@ -274,7 +274,7 @@ the portal get a certificate and renew it ([what the customer sees](../web/clien
 | Concern | env | Helm value | Default | Meaning |
 |---------|-----|-----------|---------|---------|
 | Let's Encrypt | `PROXCLOUD_CERTIFICATES_LETSENCRYPT` | `api.certificates.letsencrypt` | `false` | `true` offers Let's Encrypt to every project. It accepts, for each project's account there, the [subscriber agreement](https://letsencrypt.org/repository/). Any word but `true` and `false` refuses startup. Compose: `CERTIFICATES_LETSENCRYPT` in `.env`; the installer: `certificates.letsencrypt` |
-| Test authority | `PROXCLOUD_CERTIFICATES_TEST_DIRECTORY` | through `api.extraEnv` | — | The `https://` address of an ACME directory, for trying it out: for example `https://acme-staging-v02.api.letsencrypt.org/directory`, or a Pebble of your own. It is offered as *Test authority, not publicly trusted*. Compose: `CERTIFICATES_TEST_DIRECTORY` in `.env` |
+| Test authority | `PROXCLOUD_CERTIFICATES_TEST_DIRECTORY` | through `api.extraEnv` | — | The `https://` address of an ACME directory, for trying it out: for example `https://acme-staging-v02.api.letsencrypt.org/directory`, or a Pebble of your own. It is offered as *Test authority, not publicly trusted*. To get certificates from it for a domain that only your own network knows, name resolvers that know the domain in [`ownershipResolvers`](cloud-integration.md#resolver-trust-caches-and-controlled-lab-overrides): the public ones do not show its name servers, and then its zone here is no way to prove it. Compose: `CERTIFICATES_TEST_DIRECTORY` in `.env` |
 | Its CA | `PROXCLOUD_CERTIFICATES_TEST_CA_FILE` | through `api.extraEnv` and `api.extraVolumes` | — | A PEM file with the certificate the server of that directory is trusted by. Not needed for Let's Encrypt's staging. A file without a certificate refuses startup |
 
 What it needs:
@@ -283,8 +283,12 @@ What it needs:
   on. With either missing no authority is offered.
 - Outgoing HTTPS from the API to the authority (`acme-v02.api.letsencrypt.org`) and to `api.cloudflare.com`, and DNS over
   TCP port 53 to `1.1.1.1` and `8.8.8.8`, where it looks whether a proof is visible and what the domain's CAA records allow. Without that
-  DNS it goes on and lets the authority look.
-- A domain that a project can prove. Today that is one at Cloudflare whose API token the project stored. No port has to be opened.
+  DNS it goes on and lets the authority look, with one exception: **an order over a CNAME record needs an answer**. The portal then asks the
+  `ownershipResolvers` of the project's [DNS provider](cloud-integration.md), or these two when it names none. While none of them answers, such
+  orders wait, renewals too, and the page says that no DNS resolver answered.
+- A domain that a project can prove: in one of its DNS zones here or at Cloudflare, or at Cloudflare with an API token that it stored. For
+  a domain at any other DNS host the site needs a [site zone](cloud-integration.md#domains-at-cloudflare): then one CNAME record does it,
+  and without one such a certificate has to be uploaded. No port has to be opened.
 - A [mail server](#mail--smtp), when the owners of a project are to be told about a renewal that fails, a certificate that is about
   to end and a place that does not take one. Without one, only the console says it. The text is the template `certificate_alarm`.
 

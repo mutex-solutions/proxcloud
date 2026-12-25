@@ -210,7 +210,7 @@ func (e *Engine) claim(ctx context.Context, j *durablejobs.Job, o *Order, v *TXT
 			return err
 		}
 		v.RemovingUntil = now.Add(removesFor)
-		o.TXT[i].RemovingUntil, ok = v.RemovingUntil, true
+		o.TXT[i].RemovingUntil, v.By, ok = v.RemovingUntil, o.TXT[i].By, true
 		return nil
 	})
 	return ok && err == nil, err
@@ -237,7 +237,7 @@ func (e *Engine) tidy(ctx context.Context, j *durablejobs.Job, o *Order) error {
 				return err
 			}
 			if ok {
-				err = e.TXT.RemoveTXT(rctx, o.Owner, dnsOwner(o), v.FQDN, v.Value)
+				err = e.TXT.RemoveTXT(rctx, o.Owner, dnsOwner(o), v.By, v.FQDN, v.Value)
 			}
 			cancel()
 			if ctx.Err() != nil {
@@ -251,6 +251,8 @@ func (e *Engine) tidy(ctx context.Context, j *durablejobs.Job, o *Order) error {
 				continue
 			case err == nil:
 				v.RemovingUntil = time.Time{}
+			case errors.Is(err, ErrNotBegun):
+				pause = max(pause, time.Minute)
 			default:
 				v.Tries++
 				slog.Warn("certificate order: a TXT value is not removed yet", "order", o.ID, "record", v.FQDN, "tries", v.Tries)
@@ -480,6 +482,12 @@ func retryAfter(h http.Header) time.Duration {
 func (t *attempt) Present(ctx context.Context, c proto.Challenge) error {
 	t.asked = true
 	v := TXTValue{FQDN: c.DNS01TXTRecordName(), Value: c.DNS01KeyAuthorization()}
+	ask, cancel := context.WithTimeout(ctx, addLimit)
+	defer cancel()
+	var err error
+	if v.By, err = t.e.TXT.Writer(ask, t.o.Owner, v.FQDN); err != nil {
+		return writeError{err}
+	}
 	for {
 		err := t.write(ctx, v)
 		if !errors.Is(err, errRemoving) {
@@ -514,7 +522,7 @@ func (t *attempt) write(ctx context.Context, v TXTValue) error {
 	}); err != nil {
 		return portalError{"database", err}
 	}
-	if err := t.e.TXT.AddTXT(ctx, t.o.Owner, dnsOwner(t.o), v.FQDN, v.Value); err != nil {
+	if err := t.e.TXT.AddTXT(ctx, t.o.Owner, dnsOwner(t.o), v.By, v.FQDN, v.Value); err != nil {
 		return writeError{err}
 	}
 	t.landed = append(t.landed, v.Value)
@@ -557,7 +565,7 @@ func (t *attempt) CleanUp(ctx context.Context, c proto.Challenge) error {
 	if ok, err := t.e.claim(ctx, t.j, t.o, &v); err != nil || !ok {
 		return err
 	}
-	if err := t.e.TXT.RemoveTXT(ctx, t.o.Owner, dnsOwner(t.o), v.FQDN, v.Value); err != nil || !slices.Contains(t.landed, v.Value) {
+	if err := t.e.TXT.RemoveTXT(ctx, t.o.Owner, dnsOwner(t.o), v.By, v.FQDN, v.Value); err != nil || !slices.Contains(t.landed, v.Value) {
 		return err
 	}
 	return t.e.save(ctx, t.j, t.o, func(context.Context, time.Time) error {
@@ -774,7 +782,7 @@ func (t *attempt) explain(err error) (h hold, failed bool) {
 	case errors.As(err, &bad):
 		return fail("bad_certificate", "The authority answered with a certificate that does not fit. It was not used")
 	case errors.As(err, &write):
-		return fail(ReasonWrite, "The proof could not be written into the DNS of the domain")
+		return fail(ReasonWrite, "The proof could not be written into the DNS")
 	case errors.As(err, &store):
 		return fail("not_stored", "The new certificate could not be stored")
 	case errors.Is(err, textcrypt.ErrBlobKey) || errors.Is(err, textcrypt.ErrBlob):
