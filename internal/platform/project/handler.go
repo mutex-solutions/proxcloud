@@ -171,9 +171,10 @@ type Handler struct {
 	sbKeys *pgdoc.Store
 	// regTokens holds the container registry's tokens, SHA-256 only (SetRegistryTokens; nil = the token service refuses
 	// every login).
-	regTokens *pgdoc.Store
-	regImages registryImages
-	regHTTP   *http.Client // SetRegistryHTTPForTest; nil outside tests
+	regTokens  *pgdoc.Store
+	tokenGuard func(ctx context.Context, sub string) string // SetTokenGuard
+	regImages  registryImages
+	regHTTP    *http.Client // SetRegistryHTTPForTest; nil outside tests
 	// sbTemplates holds the projects' custom templates and their builds (SetSandboxTemplates; nil = off).
 	sbTemplates   *pgdoc.Store
 	sbBuildPinsDB *pgdoc.DB

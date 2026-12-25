@@ -17,14 +17,14 @@ func TestMaintenanceJobs(t *testing.T) {
 		}
 		return out
 	}
-	if got := names(maintenanceJobs(nil, nil, nil, nil)); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames", "certificates", "certificatePlaces"}) {
+	if got := names(maintenanceJobs(nil, nil, nil, nil)); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames", "dnsNamesPowerDNS", "certificates", "certificatePlaces"}) {
 		t.Errorf("without managed services: %v", got)
 	}
 	jobs := maintenanceJobs(nil, nil, nil, &platformlife.LostMachines{})
-	if got := names(jobs); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames", "certificates", "certificatePlaces", "platformLostMachines"}) {
+	if got := names(jobs); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames", "dnsNamesPowerDNS", "certificates", "certificatePlaces", "platformLostMachines"}) {
 		t.Fatalf("with managed services: %v", got)
 	}
-	if j := jobs[4]; j.Spec != scheduler.LostMachinesSpec || j.AtMostFor != time.Minute || j.AtLeastFor != 10*time.Second || j.Fn == nil {
+	if j := jobs[5]; j.Spec != scheduler.LostMachinesSpec || j.AtMostFor != time.Minute || j.AtLeastFor != 10*time.Second || j.Fn == nil {
 		t.Errorf("%+v", j)
 	}
 }

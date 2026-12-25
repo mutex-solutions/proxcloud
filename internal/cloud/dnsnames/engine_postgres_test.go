@@ -223,7 +223,8 @@ func (w *world) sweep(d time.Duration) {
 			}
 		}
 	}
-	w.Sweep(w.t.Context())
+	w.Sweep(w.t.Context(), InInternet)
+	w.Sweep(w.t.Context(), InPowerDNS)
 }
 
 // edit is a customer who saves the records of one name and type; none deletes them.
@@ -745,7 +746,7 @@ func TestABusyZone(t *testing.T) {
 	held, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = w.lock(ctx, []string{"z"}, func(ctx context.Context) error { close(held); <-ctx.Done(); return nil })
+		_ = w.lock(ctx, "p1", nil, []string{"z"}, func(ctx context.Context) error { close(held); <-ctx.Done(); return nil })
 	}()
 	<-held
 	var wg sync.WaitGroup
@@ -753,7 +754,7 @@ func TestABusyZone(t *testing.T) {
 		wg.Go(func() {
 			short, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
-			err := w.lock(short, []string{"z"}, func(context.Context) error { return nil })
+			err := w.lock(short, "p1", nil, []string{"z"}, func(context.Context) error { return nil })
 			var he *httpx.HTTPError
 			if !errors.As(err, &he) || he.Status != 409 {
 				t.Errorf("busy: %v", err)
@@ -1340,8 +1341,9 @@ func TestAnEditNeedsNoSharedLockConnection(t *testing.T) {
 	}
 	// With the engine's own used up the answer comes in time, says so, and nothing is written later.
 	w.wait = 300 * time.Millisecond
-	for range maxAtOnce {
-		w.slots <- struct{}{}
+	here := groupsOf([]string{w.places[0].Key})
+	for i := range maxAtOnce {
+		w.turns.take(fmt.Sprint("another ", i), here)
 	}
 	start = time.Now()
 	_, err := w.edit("www.example.org", "A", "192.0.2.2")
@@ -1351,7 +1353,7 @@ func TestAnEditNeedsNoSharedLockConnection(t *testing.T) {
 	}
 	w.is("not written", "www.example.org A 600 192.0.2.1")
 	// The same when a connection is what is missing.
-	<-w.slots
+	w.turns.give("another 0", here)
 	var free []func()
 	for i := range 8 {
 		f, ok, err := w.locks.TryAdvisoryLock(t.Context(), fmt.Sprintf("own %d", i))
@@ -1457,5 +1459,261 @@ func TestAZoneThatGoes(t *testing.T) {
 	rows := w.rows()
 	if len(rows) != 1 || !slices.Equal(rows[0].Want, []string{"first", "second"}) {
 		t.Errorf("%d rows, %+v", len(rows), rows[0])
+	}
+}
+
+// A project that changes many zones at a time leaves room for the others, and a DNS server that hangs keeps nobody from a zone elsewhere.
+func TestNobodyKeepsTheOthersFromTheirZones(t *testing.T) {
+	place := func(kind string, n any) Place {
+		return Place{Key: fmt.Sprint(kind, "/", n), Name: fmt.Sprint("z", n, ".example.org."), Backend: &memory{}}
+	}
+	for _, c := range []struct {
+		what            string
+		projects, zones int
+		busy, other     string // the kind of the zones
+		inside          int    // how many of them run at a time
+		wanted, delete  bool
+	}{
+		{"one project with ten zones", 1, 10, "cloudflare", "cloudflare", maxAtOnce - 1, true, false},
+		{"one project with ten zones here", 1, 10, "powerdns/a", "powerdns/a", maxAtOnce - 1, true, false},
+		{"four projects, whose server hangs", 4, 1, "powerdns/a", "cloudflare", maxAtOnce, true, false},
+		{"four projects, while Cloudflare hangs", 4, 1, "cloudflare", "powerdns/a", maxAtOnce, true, false},
+		{"four projects on the server of the fifth", 4, 1, "powerdns/a", "powerdns/a", maxAtOnce, false, false},
+		{"four projects delete a zone, and the server hangs", 4, 1, "powerdns/a", "cloudflare", maxAtOnce, true, true},
+		{"four projects disconnect one, and Cloudflare hangs", 4, 1, "cloudflare", "powerdns/a", maxAtOnce, true, true},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			w := newWorld(t)
+			w.wait = 10 * time.Second
+			zones := map[string][]Place{"other": {place(c.other, "other")}}
+			for p := range c.projects {
+				for z := range c.zones {
+					id := fmt.Sprint("p", p)
+					zones[id] = append(zones[id], place(c.busy, fmt.Sprint(p, "-", z)))
+				}
+			}
+			w.Places = func(_ context.Context, id string) ([]Place, error) { return zones[id], nil }
+			started, free := make(chan string, 100), make(chan struct{})
+			var wg sync.WaitGroup
+			for id, list := range zones {
+				if id == "other" {
+					continue
+				}
+				for _, z := range list {
+					wg.Go(func() {
+						hang := func() error { started <- id; <-free; return nil }
+						var err error
+						if c.delete {
+							err = w.Disconnect(t.Context(), z, id, func(context.Context) error { return hang() }, nil)
+						} else {
+							_, err = w.Edit(t.Context(), z, id, func(context.Context, Backend, powerdns.Merge) error { return hang() })
+						}
+						if err != nil {
+							t.Errorf("%s: %v", z.Key, err)
+						}
+					})
+				}
+			}
+			comes(t, started, c.inside)
+			time.Sleep(200 * time.Millisecond) // the rest tries on
+			if n := len(started); n != 0 {
+				t.Errorf("%d more run at the same time", n)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			ran := false
+			_, err := w.Edit(ctx, zones["other"][0], "other", func(context.Context, Backend, powerdns.Merge) error { ran = true; return nil })
+			if ran != c.wanted || (err == nil) != c.wanted {
+				t.Errorf("the other project: ran %t, %v", ran, err)
+			}
+			close(free)
+			wg.Wait()
+			if len(w.turns.n) != 0 {
+				t.Errorf("turns are left: %v", w.turns.n)
+			}
+		})
+	}
+
+	// Work in both groups gets its turn in both, or in none.
+	var all turns
+	both := groupsOf([]string{"powerdns/a/z.", "cloudflare/z1", elsewhere + "p1"})
+	if !slices.Equal(both, []string{InPowerDNS, InInternet, inBoth}) {
+		t.Fatalf("groups: %q", both)
+	}
+	for i := range maxAtOnce {
+		all.take(fmt.Sprint(i), both[1:2])
+	}
+	if all.take("p1", both) || len(all.n) != maxAtOnce {
+		t.Errorf("half a turn was taken: %v", all.n)
+	}
+}
+
+// comes waits for n signs, and not for ever.
+func comes[T any](t *testing.T, signs <-chan T, n int) {
+	t.Helper()
+	for i := range n {
+		select {
+		case <-signs:
+		case <-time.After(readLimit / 2):
+			t.Errorf("%d came, want %d", i, n)
+			return
+		}
+	}
+}
+
+// stuck is a zone whose server hangs until it is freed. reads says when somebody waits for it.
+type stuck struct {
+	*memory
+	reads chan string
+	free  chan struct{}
+}
+
+func (s stuck) Records(ctx context.Context) ([]powerdns.RRSet, error) {
+	s.reads <- "read"
+	select {
+	case <-s.free:
+	case <-ctx.Done():
+	}
+	return s.memory.Records(ctx)
+}
+
+// Work that calls servers of both groups leaves room in each: a server that hangs keeps nobody from the other group by it. A proof calls one
+// server alone and locks the zone of its name alone, whatever other zones its certificate has names in: these may be other projects' too.
+func TestWorkInBothGroupsLeavesRoom(t *testing.T) {
+	const here, there = "_acme-challenge.example.org", "_acme-challenge.example.com"
+	for _, c := range []struct{ work, hangs, other string }{
+		{"lists", "powerdns/a/", "cloudflare/"},
+		{"proofs go in", "powerdns/a/", "cloudflare/"},
+		{"proofs go in", "cloudflare/", "powerdns/a/"},
+		{"proofs go out", "powerdns/a/", "cloudflare/"},
+		{"proofs go out", "cloudflare/", "powerdns/a/"},
+	} {
+		t.Run(c.work+", and "+c.hangs+" hangs", func(t *testing.T) {
+			w := newWorld(t)
+			w.wait = time.Second
+			hangs := stuck{&memory{}, make(chan string, 100), make(chan struct{})}
+			var server Backend = hangs.memory // it answers at first
+			w.Places = func(_ context.Context, id string) ([]Place, error) {
+				return []Place{{Key: c.hangs + id, Name: "example.org.", Backend: server}, {Key: c.other + id, Name: "example.com.", Backend: &memory{}}}, nil
+			}
+			add := func(id, name string) {
+				t.Helper()
+				if _, err := w.AddTXT(t.Context(), id, "cert/1", name, "v"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			proofs := c.work != "lists"
+			for p := range maxAtOnce {
+				if proofs { // each has a value on the other side already
+					add(fmt.Sprint("p", p), there)
+				}
+				if c.work == "proofs go out" {
+					add(fmt.Sprint("p", p), here)
+				}
+			}
+			server = hangs
+			var wg sync.WaitGroup
+			for p := range maxAtOnce {
+				wg.Go(func() {
+					id := fmt.Sprint("p", p)
+					switch c.work {
+					case "proofs go in":
+						_, _ = w.AddTXT(t.Context(), id, "cert/1", here, "v")
+					case "proofs go out":
+						_ = w.RemoveTXT(t.Context(), id, "cert/1", here, "v")
+					default:
+						_, _ = w.Ensure(t.Context(), id, "app/1", []Want{{FQDN: "www.example.org", Type: "A", Values: []string{"192.0.2.1"}},
+							{FQDN: "www.example.com", Type: "A", Values: []string{"192.0.2.1"}}})
+					}
+				})
+			}
+			inside := maxAtOnce - 1
+			if proofs {
+				inside = maxAtOnce
+			}
+			comes(t, hangs.reads, inside)
+			free, _ := w.Places(t.Context(), "other") // a place is free in each
+			if proofs {
+				his, _ := w.Places(t.Context(), "p0")
+				free = []Place{free[1], his[1]}
+			}
+			for _, z := range free {
+				id := z.Key[strings.LastIndex(z.Key, "/")+1:]
+				if _, err := w.Edit(t.Context(), z, id, func(context.Context, Backend, powerdns.Merge) error { return nil }); err != nil {
+					t.Errorf("an edit of %s: %v", z.Key, err)
+				}
+			}
+			close(hangs.free)
+			wg.Wait()
+			if len(w.turns.n) != 0 {
+				t.Errorf("turns are left: %v", w.turns.n)
+			}
+		})
+	}
+	// One project with much of it leaves a turn to the next one, here too.
+	var all turns
+	both := groupsOf([]string{"powerdns/a", "cloudflare/z"})
+	for all.take("p1", both) {
+	}
+	if !all.take("p2", both) || all.take("p3", both) || !all.take("p3", both[:1]) || !all.take("p3", both[1:2]) {
+		t.Errorf("%v", all.n)
+	}
+}
+
+// Each group of zones has a sweep of its own, which neither the number of due names in the other nor a server that hangs there holds up.
+func TestASweepPassesAServerThatHangs(t *testing.T) {
+	w := newWorld(t)
+	good := &memory{}
+	hangs := stuck{&memory{}, make(chan string, 100), make(chan struct{})}
+	zones := map[string][]Place{
+		"p1": {{Key: "powerdns/a/example.org.", Name: "example.org.", Backend: hangs}},
+		"p2": {{Key: "cloudflare/z2", Name: "example.com.", Backend: byValue{good}}},
+		"p3": {{Key: "powerdns/a/example.net.", Name: "example.net.", Backend: hangs}},
+	}
+	w.Places = func(_ context.Context, id string) ([]Place, error) { return zones[id], nil }
+	due := func(project, zone, name string, looked *time.Time) {
+		t.Helper()
+		n := &Name{ProjectID: project, Zone: zone, Owner: "app/" + name, FQDN: name, Type: "A", Want: []string{"192.0.2.1"}, TTL: 60, State: Waiting, CheckedAt: looked}
+		n.ID = n.key(project + "/" + n.Owner)
+		if _, err := w.Store.InsertOne(t.Context(), n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass := func(what, name string) { // a run of the sweep at Cloudflare
+		t.Helper()
+		start := time.Now()
+		w.Sweep(t.Context(), InInternet)
+		if sets, _ := good.Records(t.Context()); time.Since(start) > readLimit/2 || !slices.ContainsFunc(sets, func(s powerdns.RRSet) bool { return s.Name == name+"." }) {
+			t.Errorf("%s: after %s the zone has %q", what, time.Since(start), dump(sets))
+		}
+	}
+	long, short := time.Now().Add(-3*time.Hour), time.Now().Add(-2*time.Hour)
+	for i := range sweepRows + 10 { // more than one run takes, and due for longer than the others
+		due("p1", zones["p1"][0].Key, fmt.Sprintf("n%d.example.org", i), &long)
+	}
+	due("p2", "cloudflare/z2", "www.example.com", &short)
+	done := make(chan struct{})
+	go func() { defer close(done); w.Sweep(t.Context(), InPowerDNS) }()
+	comes(t, hangs.reads, 1)
+	pass("beside a full run that hangs", "www.example.com")
+
+	// Names that become due meanwhile, one of them in a zone that the project got on the server that hangs.
+	due("p3", elsewhere+"p3", "www.example.net", nil)
+	due("p2", "cloudflare/z2", "new.example.com", nil)
+	pass("in the next minute", "new.example.com")
+	if rows, _ := w.rowsOf(t.Context(), "p3", "app/www.example.net"); len(rows) != 1 || rows[0].Zone != "powerdns/a/example.net." || rows[0].CheckedAt != nil {
+		t.Errorf("the name that moved is not left to the other sweep: %+v", rows)
+	}
+	select {
+	case <-done:
+		t.Error("the server does not hang")
+	default:
+	}
+	close(hangs.free)
+	<-done
+	w.Sweep(t.Context(), InPowerDNS)
+	w.Sweep(t.Context(), InPowerDNS)
+	if sets, _ := hangs.memory.Records(t.Context()); len(sets) != sweepRows+11 {
+		t.Errorf("%d names stand", len(sets))
 	}
 }

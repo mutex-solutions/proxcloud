@@ -209,6 +209,12 @@ func (s *Service) Guard(ctx context.Context, rc *httpx.RequestContext) string {
 	return ""
 }
 
+// GuardToken is Guard for a request that carries no session or API token, but a token which acts as sub: a member's registry
+// token. It is judged as an API token of his.
+func (s *Service) GuardToken(ctx context.Context, sub string) string {
+	return s.Guard(ctx, &httpx.RequestContext{Sub: sub, Issuer: s.opt.MainIssuer, PAT: true})
+}
+
 // What the customer realm holds under an alias that is not an organization's.
 const (
 	realmUnknown = iota // a name in the product's own namespace: the realm is not asked
