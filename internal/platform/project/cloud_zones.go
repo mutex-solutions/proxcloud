@@ -10,16 +10,112 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
+
+// maxZones is how many DNS zones one project may have, over all its providers. A project that has more keeps them.
+const maxZones = 50
+
+// refuseZoneOverLimit refuses a zone more for a project that is at the limit. It counts the project's rows, and the creates
+// that a DNS server did not confirm (dnsOwnership.UnconfirmedAt): such a zone may exist before a sync finds it. A zone that
+// two providers of one server show counts once. With ask it first asks the servers whether the unconfirmed zones exist,
+// when that decides; the create asks before it takes the global lock, and counts without a question under it.
+func (h *Handler) refuseZoneOverLimit(ctx context.Context, p *Project, ask bool) error {
+	rows, err := h.cloud.FindByProjectAndType(ctx, p.ID, cloud.TypeDNSZone)
+	if err != nil {
+		return err
+	}
+	var open []dnsOwnership
+	if err := h.dnsOwnership.Find(ctx, pgdoc.M{"projectId": p.ID, "unconfirmedAt": pgdoc.M{"$exists": true}}, &open); err != nil {
+		return err
+	}
+	if len(rows)+len(open) < maxZones {
+		return nil
+	}
+	servers := map[string]string{}
+	zone := func(serviceID, name string) (string, error) {
+		if servers[serviceID] == "" {
+			servers[serviceID] = serviceID // a provider that is gone or incomplete is a server of its own
+			es, err := h.esSvc.Get(ctx, serviceID)
+			if err != nil && !errors.Is(err, externalservice.ErrNotFound) {
+				return "", err
+			}
+			if err == nil {
+				if ds, err := es.PowerDNSService(); err == nil {
+					servers[serviceID] = ds.Server()
+				}
+			}
+		}
+		return servers[serviceID] + " " + powerdns.NormalizeZone(name), nil
+	}
+	held, unconfirmed := map[string]bool{}, 0
+	for i := range rows {
+		key, err := zone(rows[i].ServiceID, rows[i].ExternalID)
+		if err != nil {
+			return err
+		}
+		held[key] = true
+	}
+	for i := range open {
+		key, err := zone(open[i].ServiceID, open[i].Name)
+		if err != nil {
+			return err
+		}
+		if held[key] || ask && h.zoneNotMade(ctx, p, &open[i]) {
+			continue
+		}
+		held[key] = true
+		unconfirmed++
+	}
+	if len(held) < maxZones {
+		return nil
+	}
+	msg := fmt.Sprintf("This project has %d DNS zones, and %d is the most a project can have. Delete one that you no longer need, or use another project.", len(held), maxZones)
+	if unconfirmed > 0 {
+		msg += fmt.Sprintf(" %d of them came from a create that the DNS server has not confirmed: try again in a minute.", unconfirmed)
+	}
+	return dnsConflict(msg)
+}
+
+// zoneNotMade reports that an unconfirmed create left no zone, and stops counting it. A young one may still
+// arrive. A server that does not say leaves the zone counted.
+func (h *Handler) zoneNotMade(ctx context.Context, p *Project, d *dnsOwnership) bool {
+	if time.Since(*d.UnconfirmedAt) < dnsCreateSettle {
+		return false
+	}
+	es, err := h.esSvc.Get(ctx, d.ServiceID)
+	if err == nil {
+		ds, err := es.PowerDNSService()
+		if err != nil {
+			return false
+		}
+		if _, err := ds.Records(ctx, p.ID, d.Name); !errors.Is(err, powerdns.ErrZone) {
+			return false
+		}
+	} else if !errors.Is(err, externalservice.ErrNotFound) {
+		return false
+	}
+	return h.zoneSettled(ctx, p, d.ServiceID, d.ID) == nil
+}
+
+// zoneSettled ends the reservation of a create whose outcome is known: the zone has its row, or there is none.
+func (h *Handler) zoneSettled(ctx context.Context, p *Project, serviceID, ownershipID string) error {
+	return h.dnsUpdate(ctx, p, serviceID, ownershipID, func(_ context.Context, d *dnsOwnership) error {
+		d.UnconfirmedAt = nil
+		return nil
+	})
+}
 
 // zoneErr maps a refusal the user can act on to 409; anything else is the DNS server failing.
 func zoneErr(err error) error {
@@ -87,6 +183,10 @@ func (h *Handler) zoneCreate(w http.ResponseWriter, r *http.Request, u *user.Use
 		h.fail(w, dnsConflict("A fresh verified ownership challenge for this exact domain is required."))
 		return
 	}
+	if err := h.refuseZoneOverLimit(ctx, proj, true); err != nil {
+		h.fail(w, err)
+		return
+	}
 	var saved *cloud.CloudResource
 	acquired, err := h.dnsOwnership.DB().WithAdvisoryLock(ctx, dnsCreateLock, true, func() error {
 		// Refresh binding/availability under the create lock. The explicit
@@ -122,6 +222,9 @@ func (h *Handler) zoneCreate(w http.ResponseWriter, r *http.Request, u *user.Use
 		if freshProof.Name != name || freshProof.Binding != binding || freshProof.state(time.Now().UTC()) != "VERIFIED" {
 			return dnsConflict("Ownership proof expired or DNS provider settings changed. Start a new challenge.")
 		}
+		if err := h.refuseZoneOverLimit(ctx, proj, false); err != nil {
+			return err
+		}
 		// One project's valid proofs must not repeatedly monopolize the global
 		// namespace lock on a slow backend. Commit cooldown before upstream I/O;
 		// a busy lock or invalidated proof above never burns this attempt budget.
@@ -131,14 +234,38 @@ func (h *Handler) zoneCreate(w http.ResponseWriter, r *http.Request, u *user.Use
 		z, err := ds.CreateWithGate(ctx, proj.ID, name, func() error {
 			return h.consumeDNSProof(ctx, u, proj, current, name, id, binding)
 		})
+		// The create counts against the limit from the moment it was sent. A failure to say that it is settled leaves it
+		// counted once: by its row, or until a server is asked.
+		settle := func() {
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_ = h.zoneSettled(sctx, proj, current.ID, id)
+		}
 		if err != nil {
+			if errors.Is(err, powerdns.ErrZone) { // the server refused it, or it was taken back
+				settle()
+			}
 			return zoneErr(err)
 		}
+		// The server had no such zone, so a row under its name is of one that is gone. The new zone gets a row of its own:
+		// with the age of the old one, a sync that listed the server before this create would take it for vanished.
 		now := time.Now().UTC()
+		old, err := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, z.Name)
+		if err != nil {
+			return err
+		}
+		if old != nil {
+			if err := h.cloud.DeleteAndArchive(ctx, old, now); err != nil {
+				return err
+			}
+		}
 		saved, err = h.cloud.Insert(ctx, &cloud.CloudResource{
 			ServiceID: es.ID, ProjectID: proj.ID, Region: es.CephRegion(), Type: cloud.TypeDNSZone,
 			ExternalID: z.Name, Data: ds.ZoneData(z), CreatedAt: &now, UpdatedAt: &now,
 		})
+		if err == nil {
+			settle()
+		}
 		return err
 	})
 	if err == nil && !acquired {
@@ -161,6 +288,49 @@ func (h *Handler) zoneDelete(ctx context.Context, es *externalservice.ExternalSe
 		return zoneErr(err)
 	}
 	return nil
+}
+
+// zoneRecords is GET /project/{id}/cloud/{resourceId}/records: the records of a DNS zone, for everybody who may read the
+// project's cloud resources. Who may change them may read them too: a role can hold the one permission without the other, and
+// the action LIST_RECORDS, which needs the manage permission like every action, answers the same.
+func (h *Handler) zoneRecords(w http.ResponseWriter, r *http.Request) {
+	u, ok := h.principal(w, r)
+	if !ok {
+		return
+	}
+	proj, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id"))
+	if err == nil && !h.policy.HasProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectCloudResourceManage) {
+		err = h.policy.RequireProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectCloudResourceRead)
+	}
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	cr, ok := h.ownedResource(r.Context(), chi.URLParam(r, "resourceId"), proj)
+	if !ok || cr.Type != cloud.TypeDNSZone {
+		h.fail(w, httpx.NotFound("DNS zone not found"))
+		return
+	}
+	es, err := h.esSvc.Get(r.Context(), cr.ServiceID)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	if !es.IsPowerDNS() {
+		h.fail(w, httpx.NotFound("DNS zone not found"))
+		return
+	}
+	ds, err := es.PowerDNSService()
+	if err != nil {
+		h.fail(w, upstreamErr("DNS server", err))
+		return
+	}
+	rows, err := ds.Records(r.Context(), proj.ID, cr.ExternalID)
+	if err != nil {
+		h.fail(w, zoneErr(err))
+		return
+	}
+	httpx.OK(w, rows)
 }
 
 // zoneAction: LIST_RECORDS, SET_RECORD {name, type, ttl?, records[]} replaces one name and type, DELETE_RECORD {name, type}.

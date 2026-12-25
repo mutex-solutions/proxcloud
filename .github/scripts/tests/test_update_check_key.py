@@ -36,10 +36,10 @@ class UpdateCheckKeyTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.dir = Path(directory.name)
 
-    def script(self, *arguments, master=MASTER, tag="v0.17.0"):
+    def script(self, *arguments, master=MASTER, tag="v0.17.0", repository="mutex-solutions/proxcloud"):
         return subprocess.run([sys.executable, str(SCRIPT), *arguments], capture_output=True, text=True, env={
             "PATH": f"{self.dir}:{os.environ['PATH']}", "UPDATE_CHECK_MASTER": master, "GITHUB_REF_NAME": tag,
-            "GITHUB_OUTPUT": str(self.dir / "output")})
+            "GITHUB_REPOSITORY": repository, "GITHUB_OUTPUT": str(self.dir / "output")})
 
     def check(self, said, binary=BINARY, config=CONFIG, compress=False, **kwargs):
         layer = io.BytesIO()
@@ -71,11 +71,15 @@ class UpdateCheckKeyTests(unittest.TestCase):
             self.assertEqual((self.dir / "output").read_text(), f"secret=update_check_key={self.dir}/key\n")
             (self.dir / "output").unlink()
 
-    def test_without_the_master_key_a_release_builds_with_a_warning(self):
-        run = self.script("derive", str(self.dir / "key"), master="")
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn("::warning::", run.stdout)
-        self.assertFalse((self.dir / "key").exists() or (self.dir / "output").exists())
+    def test_without_the_master_key_our_release_fails_and_a_fork_builds_with_a_warning(self):
+        for repository, master, code, said in (("mutex-solutions/proxcloud", "", 1, "::error::"),
+                                               ("mutex-solutions/proxcloud", " \n", 1, "::error::"),
+                                               ("someone/proxcloud", "", 0, "::warning::")):
+            with self.subTest(repository=repository, master=master):
+                run = self.script("derive", str(self.dir / "key"), master=master, repository=repository)
+                self.assertEqual(run.returncode, code, run.stderr)
+                self.assertTrue(run.stdout.startswith(said), run.stdout)
+                self.assertFalse((self.dir / "key").exists() or (self.dir / "output").exists())
 
     def test_the_image_signs_as_its_release(self):
         for said, kwargs, problem in (

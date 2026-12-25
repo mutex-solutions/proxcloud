@@ -1,10 +1,13 @@
-// The components around the sign-in: the provider of its state, and the bridge that hands its token to the API client.
+// The components around the sign-in: the provider of its state, the question about another
+// account, and the bridge that hands its token to the API client.
 // The user manager and the hooks are in lib/auth.tsx.
 import { AuthProvider } from "react-oidc-context"
 import { ErrorResponse, type User } from "oidc-client-ts"
-import { useEffect } from "react"
-import { setReturnPath } from "./signin"
+import { useEffect, useState } from "react"
+import { cookiePlaces, lastAccount, rememberAccount, setReturnPath } from "./signin"
 import { setTokenProvider } from "./api"
+import { config } from "./config"
+import { Button } from "@/components/ui/button"
 import { MOCK_ENABLED } from "@/mocks/enabled"
 import { userManager, useAuth } from "./auth"
 
@@ -53,6 +56,38 @@ function useEndSessionOnRefusedRenewal() {
       if (error instanceof ErrorResponse) void userManager?.removeUser()
     })
   }, [])
+}
+
+// The account is not the one that signed in last in this browser: ask before anything of the console runs. On the first
+// sign-in in a browser there is no last time, and nothing is asked.
+export function AccountCheck({ children }: { children: React.ReactNode }) {
+  const auth = useAuth()
+  const [last, setLast] = useState(lastAccount)
+  const profile = auth.isAuthenticated ? auth.user?.profile : undefined
+  const sub = profile?.sub
+  const name = profile?.email ?? profile?.preferred_username ?? sub ?? ""
+  const changed = !!sub && !!last && last.sub !== sub
+
+  useEffect(() => {
+    if (sub && !changed) rememberAccount({ sub, name })
+  }, [sub, name, changed])
+
+  if (!changed) return <>{children}</>
+  return (
+    <main className="flex min-h-screen items-center justify-center bg-background p-6 text-foreground">
+      <div className="flex max-w-md min-w-0 flex-col items-center gap-5 text-center" role="alert">
+        <h1 className="max-w-full font-display text-2xl font-medium wrap-anywhere">You are now signed in as {name}</h1>
+        <p className="max-w-full text-muted-foreground wrap-anywhere">
+          Last time it was {last.name === name ? "another account with this name" : last.name}. If this is not your account, sign out
+          and delete the cookies of {cookiePlaces(config.authIssuer)} in this browser.
+        </p>
+        <div className="flex flex-wrap justify-center gap-3">
+          <Button onClick={() => setLast({ sub, name })}>Continue</Button>
+          <Button variant="outline" onClick={() => void auth.signoutRedirect()}>Sign out</Button>
+        </div>
+      </div>
+    </main>
+  )
 }
 
 export function AuthBridge({ children }: { children: React.ReactNode }) {

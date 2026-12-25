@@ -23,7 +23,8 @@ const rows: Record<string, object[]> = {
     pools: [{ name: "web", protocol: "tcp", algorithm: "roundrobin", members: [] }] } })],
 }
 
-async function open(page: Page, path: string) {
+// answers: what a test wants instead of, or on top of, the answers below, by path.
+async function open(page: Page, path: string, answers: Record<string, unknown> = {}) {
   const sent: Sent[] = []
   await page.addInitScript(([key, user]) => { sessionStorage.setItem(key, user) }, [
     `oidc.user:${ISSUER}:proxcloud-ui`,
@@ -36,6 +37,11 @@ async function open(page: Page, path: string) {
     const services = ["a", "b"].map((at) => ({ serviceId: at, region: `r-${at}` }))
     const project = { id: "p1", name: "p1", status: "ENABLED", services }
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: CORS })
+    if (request.method() === "POST" && /^\/project\/p1\/(sandbox-|functions)/.test(url)) {
+      sent.push({ path: url, service, body: {} })
+      return ok({ id: "new", key: "e2b_new" })
+    }
+    if (url in answers) return ok(answers[url])
     if (url === "/user") return ok({ id: "u-1", sub: "u-1", email: "pat@example.com" })
     if (url === "/project") return ok([project])
     if (url === "/project/p1") return ok(project)
@@ -109,4 +115,31 @@ test("a new server is offered the project's images of the chosen location", asyn
   await page.getByRole("button", { name: /City b/ }).click()
   await expect(page.getByRole("button", { name: /image-of-b/ })).toBeVisible()
   await expect(page.getByRole("button", { name: /image-of-a/ })).toHaveCount(0)
+})
+
+test("an API key, an import and a function are made on the sandbox service that the page shows", async ({ page }) => {
+  const functions = { domain: "sbx.example.com" }
+  const answers = {
+    "/project/p1/service": ["pve", "sbx-a", "sbx-b"].map((id) => id === "pve" ? { id, provider: "proxmox" } : { id, provider: "sandbox", sandboxE2B: true, functions }),
+    "/project/p1/resource-types": ["pve", "sbx-a", "sbx-b"].map((id) => ({ serviceId: id, region: `r-${id}`, provider: id === "pve" ? "proxmox" : "sandbox", displayName: id, resourceTypes: [] })),
+    "/project/p1/sandbox-templates": [], "/project/p1/sandbox-api-keys": [], "/project/p1/functions": [],
+    "/project/p1/sandbox-templates/capabilities": { importEnabled: true, runtime: { cpu: 2, memoryGiB: 2, maxCpu: 4, maxMemoryGiB: 8 }, build: {} },
+  }
+  const sent = await open(page, "/p/p1/sandboxes", answers)
+  await page.getByRole("tab", { name: "API keys" }).click()
+  await page.getByRole("button", { name: "New API key" }).first().click()
+  await page.getByRole("button", { name: "Create key" }).click()
+  await page.getByRole("button", { name: "Done" }).click()
+  await page.getByRole("tab", { name: "Templates" }).click()
+  await page.getByRole("button", { name: /Import/ }).first().click()
+  await page.getByRole("textbox", { name: "Image digest" }).fill(`ghcr.io/acme/app@sha256:${"a".repeat(64)}`)
+  await page.getByLabel("Template name").fill("app")
+  await page.getByRole("dialog").getByRole("button", { name: "Import image" }).click()
+  await expect.poll(() => sent.length).toBe(2)
+  await page.goto("/p/p1/functions")
+  await page.getByRole("button", { name: "New function" }).first().click()
+  await page.getByRole("dialog").getByLabel("Name", { exact: true }).fill("api")
+  await page.getByRole("dialog").getByLabel("Image", { exact: true }).fill("ghcr.io/acme/api:1")
+  await page.getByRole("dialog").getByRole("button", { name: "Create function" }).click()
+  await expect.poll(() => sent).toEqual(["sandbox-api-keys", "sandbox-templates/import", "functions"].map((p) => ({ path: `/project/p1/${p}`, service: "sbx-a", body: {} })))
 })

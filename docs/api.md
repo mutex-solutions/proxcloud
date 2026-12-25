@@ -563,6 +563,14 @@ a database that is gone from its cluster is archived by that read and answers `4
 (`Resource not found`), once its row is two minutes old. Every other type answers the cached
 row. A resource of another project answers `404` before any provider is asked.
 
+**Records of a DNS zone.** `GET /api/v1/project/{id}/cloud/{resourceId}/records` (from v0.18.0, the MCP tool
+`list_dns_records`) reads them from the DNS server: a list of `name`, `type`, `ttl` and `records`, each with `content`
+and `disabled`. The SOA is left out. It needs `project:cloud_resource:read` or `project:cloud_resource:manage`. The
+action `LIST_RECORDS` answers the same below `result`, as the MCP tool does, and needs the second, like every action.
+`404` for a resource that is no DNS zone, `409` when the server does not hold the zone for this project, `502` when it
+does not answer. A project has at most 50 zones: past that `POST /api/v1/project/{id}/dns-ownership` and the create of a
+`DNS_ZONE` answer `409`.
+
 **Deleting a resource of one type (`?type=`).**
 `DELETE /api/v1/project/{id}/cloud/{resourceId}` deletes whatever resource the id
 names. With the optional query parameter `type` (a resource type, such as `SERVER`
@@ -1117,6 +1125,20 @@ vcpus, ramMb}}`: the project's function quota in force there and what its functi
 reserved, not measured: `cpuMillis` and `memoryMi` times `maxInstances` of every function, running or not
 ([managed-functions.md](managed-functions.md#quota)). Absent where the service offers no functions and holds none
 of the project.
+
+**Several sandbox locations** (from v0.18.0). A project can be on more than one sandbox service. What makes something new,
+`POST /project/{id}/cloud` with type `SANDBOX`, `POST /project/{id}/sandbox-api-keys`, `POST /project/{id}/functions`,
+`GET /project/{id}/sandbox-templates/capabilities` and `POST .../sandbox-templates/import`, then has to name the service with
+`x-service-id` or `?serviceId=`; without it the answer is `400` with the ids. A service that is switched off counts. For
+functions only the services with functions on count. With one service nothing has to be named, as before. The other
+template routes run where the template in the path is; a name or alias that two locations have is a `400` unless the
+request names the service. A template request that names a sandbox service, `GET /project/{id}/sandbox-templates` too,
+lists and finds the templates of that one only; any other template is a `404`, and a service the project is not attached
+to a `400`. Keys, templates and functions carry `serviceId` in the answers. The lists `GET /project/{id}/functions` and
+`GET /project/{id}/sandbox-templates` answer all locations, or with `?location=<id of a Proxmox service of the project>`
+leave out what is known to be in another one (`400` for any other id). What is on a sandbox service that is switched off,
+or that names no Proxmox service, stays in both. The lists of keys and of functions ignore a named service: go by the
+`serviceId` of each entry ([managed-sandbox.md](managed-sandbox.md#51-keys)).
 
 Functions: `/api/v1/project/{id}/functions` (list, create), `/functions/{fn}` (get, `PATCH`, `DELETE`),
 `/functions/{fn}/deployments`, `/functions/{fn}/rollback` (`{deploymentId, registryAuth?}`),
@@ -1755,6 +1777,11 @@ service enabled wins: `compute` for Proxmox, `kubernetes` for Kamaji, `database`
 `object-store` for Ceph S3 and RustFS, `shares` for TrueNAS and `dns` for PowerDNS. Sandbox accepts any enabled
 service. If none qualifies, the provider uses the first region by name.
 
+**A PowerDNS provider** is tested with `POST /api/v1/admin/service/{id}/test-dns` (`admin:service:manage`, from v0.18.0), with
+its stored key. It changes nothing and is not in the audit log. The answer is `version` and `checks`, a list of `id`,
+`status` (`ok`, `warn`, `fail`) and `message` ([the rows](cloud-integration.md#powerdns-zones)). `400` with the reason when
+the API does not answer, refuses the key or has no server of that id, and for a provider of another kind.
+
 **A Proxmox provider** has one region, set once, and is compared with the other Proxmox providers at a save
 ([the rules](cloud-integration.md#several-proxmox-clusters)). `POST /api/v1/admin/service` and
 `PUT /api/v1/admin/service/{id}` (also `/{id}/update`) answer:
@@ -2104,8 +2131,9 @@ are several, `errors.details.problems`.
   `component_unhealthy` and `object-store-admin` stays a warning
   ([managed-object-storage.md](managed-object-storage.md#network-and-dns)).
   `tlsSecretRef` is optional: empty uses the fixed gateway Secret name `s3-gateway-tls`; when set it must be a
-  separate Secret name (never a store's `-root` Secret). `tls` picks the gateway's certificate source (the only field
-  a save may change once a run built the stores; any other diff is then `409 object_store_preserved`):
+  separate Secret name (never a store's `-root` Secret). `tls` picks the gateway's certificate source (with
+  `pagesWithoutCookies` the only field a save may change once a run built the stores; any other diff is then `409
+  object_store_preserved`):
   - `{"mode": "internal"}` (default; absent or empty `mode` means internal): the chart mints a self-signed CA and a
     serving certificate for `s3.<site>`; `acmeEmail` must be absent.
   - `{"mode": "upload"}`: the operator's stored certificate for use `s3-gateway` (`PUT …/certificates/s3-gateway`),
@@ -2117,7 +2145,12 @@ are several, `errors.details.problems`.
   - `acme-http` is refused (`400 invalid_installation`): the gateway address is inside the site's private load
     balancer pool, the chart has no port 80 listener and a LAN site has no public route. Other modes and an email
     outside `acme-dns-cloudflare` are refused. No other DNS provider exists yet: a future one adds an
-    `acme-dns-<provider>` mode and one chart branch. `gatewayIP` must not be the
+    `acme-dns-<provider>` mode and one chart branch.
+
+  `pagesWithoutCookies` (boolean, absent is `false`) makes a web page that is opened from a bucket run without cookies
+  and local storage ([managed-object-storage.md](managed-object-storage.md#pages-from-buckets)). `true` is `400
+  invalid_installation` while the platform's BOM names a gateway chart before 0.4.0 or none. A block without the field switches it
+  off, so send the block as you read it. `gatewayIP` must not be the
   address of `access.argocd` or `sandbox.proxyAddress` (`400 invalid_installation`, whichever of them the save changes),
   nor, when it is new, one a run last gave to either. While no run built a store, the
   saved block is free: leaving it out of a PUT or sending `null` takes it back, `{"enabled": false}` switches it off
@@ -2125,7 +2158,7 @@ are several, `errors.details.problems`.
   the answer of `GET /installations/{id}` lists it in `objectStoreHeldBy` (strings; absent otherwise): the claim journal,
   a store component or volume in the status, `status.storeBootstrapDone`, `status.objectStore`, the object storage
   provider, or the root credentials a run seals in stage `workload-platform`. From then on a PUT without the block,
-  one that enables or disables it and any diff but `tls` is refused with `409 object_store_preserved`, whose message
+  one that enables or disables it and any diff but `tls` and `pagesWithoutCookies` is refused with `409 object_store_preserved`, whose message
   names what holds the block; it is never a `200` that keeps the block. Send the block as you read it. A disabled block
   keeps the stored settings while disabled; if none exist only `enabled: false` is saved. A TLS reference is a Secret name, not its contents. Never send keys here.
   If the pair is not enabled and either store has a recorded component or volume or the claim journal is present, or
@@ -2385,7 +2418,9 @@ are several, `errors.details.problems`.
   stage: "workload-platform", impact, blocking}` while the run would give the tenants' etcd more members; what stands against it
   (no room, a certificate, a volume left over) is in `blocking` beside it as `etcd.members: ...`. `upgrade.changes` holds
   `{cluster: "pc-platform", name: "etcd.cpu", to: "50m", class: "chart", stage: "workload-platform", impact}` when the move replaces the
-  members for a CPU request alone, which no BOM of a release does. `upgrade.changes` holds `{cluster: "pc-platform", name: "controlPlane.memory", from: "4 GiB",
+  members for a CPU request alone, which no BOM of a release does. It holds `{cluster: "pc-platform", name: "evictAfterSeconds",
+  to: "<components>", class: "chart", stage: "workload-platform", impact}` when the move replaces the pods of these components once because
+  they leave a lost machine sooner ([managed-services.md](managed-services.md#a-system-machine-that-is-off)). `upgrade.changes` holds `{cluster: "pc-platform", name: "controlPlane.memory", from: "4 GiB",
   to: "6 GiB or more", class: "refused", blocking}` while a control plane machine, in the settings or as it runs, has less than an
   upgrade needs; the same text is in `upgrade.blocking` as `controlPlane.memory: ...` and is the reason of the
   `409 upgrade_refused` of a run with `targetBom` ([managed-services.md](managed-services.md#memory-of-the-control-plane)). `changes` holds

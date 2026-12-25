@@ -465,7 +465,8 @@ type registryAuthView struct {
 // functionView is a function as the API answers it. It is a type of its own with no field for a sealed value: what
 // the record holds of secrets and passwords cannot be rendered by mistake.
 type functionView struct {
-	ID string `json:"id"`
+	ID        string `json:"id"`
+	ServiceID string `json:"serviceId"` // the sandbox provider it runs on
 	function.Spec
 	Host      string `json:"host"`
 	URL       string `json:"url"`
@@ -493,8 +494,8 @@ type functionView struct {
 	Warning string `json:"warning,omitempty"`
 }
 
-// fnCaller is an authenticated function request: who, which project, and the location the request is about (the
-// project's functions location, or the one the function named in the URL lives on).
+// fnCaller is an authenticated function request: who, which project, and the location the request is about (the one a new
+// function is for, or the one the function named in the URL lives on).
 type fnCaller struct {
 	u    *user.User
 	proj *Project
@@ -530,7 +531,7 @@ func (c *fnCaller) view(fn *functionDoc, ready int) functionView {
 		ready = 0
 	}
 	v := functionView{
-		ID: fn.ID, Spec: fn.Spec, Host: fn.Host, URL: "https://" + fn.Host,
+		ID: fn.ID, ServiceID: fn.ServiceID, Spec: fn.Spec, Host: fn.Host, URL: "https://" + fn.Host,
 		Status: functionStatus(fn, ready), Instances: ready, Suspended: fn.Suspended, LastError: fn.LastError,
 		ImageFollow: fn.ImageFollow.view(), LastActiveAt: fn.LastActiveAt, CreatedAt: fn.CreatedAt, UpdatedAt: fn.UpdatedAt,
 	}
@@ -590,9 +591,8 @@ func (h *Handler) functionsOffered(es *externalservice.ExternalService, fs *func
 // errFunctionsOff is the off rule's answer to everything but a read and a DELETE.
 var errFunctionsOff = httpx.NewError(http.StatusForbidden, http.StatusForbidden, "functions are not offered here")
 
-// functionCaller authenticates the request, checks the project permission and resolves the project's functions
-// location: its first sandbox provider that offers functions (none: c.on stays false and c.fs nil). 503 where the
-// portal has no function service at all.
+// functionCaller authenticates the request and checks the project permission. The location comes later: a function's own
+// (functionOf), or the one a create is for (functionPlace). 503 where the portal has no function service at all.
 func (h *Handler) functionCaller(w http.ResponseWriter, r *http.Request, perm string) (*fnCaller, bool) {
 	u, ok := h.principal(w, r)
 	if !ok {
@@ -609,17 +609,27 @@ func (h *Handler) functionCaller(w http.ResponseWriter, r *http.Request, perm st
 	c := &fnCaller{u: u, proj: proj}
 	c.manage = perm == rbac.ProjectCloudResourceManage ||
 		h.policy.RequireProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectCloudResourceManage) == nil
-	for _, id := range proj.ServiceIDs() {
-		es, fs, err := h.functionSvc(r.Context(), id)
-		if err == nil && h.functionsOffered(es, fs) {
-			c.es, c.fs, c.on = es, fs, true
-			break
-		}
-		if err != nil && !errors.Is(err, function.ErrDisabled) {
-			slog.Error("function: build service", "service", id, "err", err)
-		}
-	}
 	return c, true
+}
+
+// functionPlace switches the caller to the location a new function is for: the one the request names, else the only one of
+// the project's sandbox providers with functions on (sandboxPlace; with several, 400). c.on stays false where functions
+// are not offered.
+func (h *Handler) functionPlace(w http.ResponseWriter, r *http.Request, c *fnCaller) bool {
+	id, err := h.sandboxPlace(r, c.proj, "functions", func(es *externalservice.ExternalService) bool { return es.SandboxConfig().Functions.Enabled })
+	if err != nil {
+		h.fail(w, err)
+		return false
+	}
+	if id == "" {
+		return true
+	}
+	es, fs, err := h.functionSvc(r.Context(), id)
+	if err != nil && !errors.Is(err, function.ErrDisabled) {
+		slog.Error("function: build service", "service", id, "err", err)
+	}
+	c.es, c.fs, c.on = es, fs, err == nil && h.functionsOffered(es, fs)
+	return true
 }
 
 // offered answers 403 unless the caller's location offers functions.
@@ -902,13 +912,19 @@ func checkKeys(body []byte, given map[string]json.RawMessage, known []string) er
 	return nil
 }
 
+// functionList is every location's functions, or one's (?location=, listLocation).
 func (h *Handler) functionList(w http.ResponseWriter, r *http.Request) {
 	c, ok := h.functionCaller(w, r, rbac.ProjectCloudResourceRead)
 	if !ok {
 		return
 	}
+	of, _, err := h.listLocation(r, c.proj)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
 	fns := []functionDoc{}
-	if err := h.fns.Find(r.Context(), pgdoc.M{"projectId": c.proj.ID}, &fns, pgdoc.Sort(pgdoc.Asc("name"))); err != nil {
+	if err := h.fns.Find(r.Context(), of, &fns, pgdoc.Sort(pgdoc.Asc("name"))); err != nil {
 		h.fail(w, err)
 		return
 	}
@@ -974,7 +990,7 @@ func (h *Handler) functionGet(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) functionCreate(w http.ResponseWriter, r *http.Request) {
 	c, ok := h.functionCaller(w, r, rbac.ProjectCloudResourceManage)
-	if !ok || !c.offered(w) {
+	if !ok || !h.functionPlace(w, r, c) || !c.offered(w) {
 		return
 	}
 	ctx := r.Context()

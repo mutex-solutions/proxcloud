@@ -16,7 +16,7 @@ import re
 import stat
 from urllib.parse import urlsplit
 
-from check_scan_report import OWNER_VEX, UNFIXED_REVIEW_BY, VEX_EXPIRES, utc_today, validate_db, validate_report
+from check_scan_report import UNFIXED_REVIEW_BY, utc_today, validate_db, validate_report
 
 PRODUCTS = ("filesystem", "api", "web-client", "web-admin", "sandbox-proxy", "sandbox-runtime", "sandbox-import", "controlled-base-prototype")
 TEMPLATES = ("base", "mcp-gateway", "code-interpreter", "node", "browser", "desktop", "codex", "opencode", "claude", "amp", "gemini")
@@ -24,7 +24,7 @@ BASES = ("go-builder", "web-builder", "web-runtime", "alpine-runtime-donor", "pr
 STATES = ("success", "failure", "cancelled", "skipped")
 LIMIT = 55000
 # Display order: what blocks the required gate first. Raw bases are report-only.
-CLASS_ORDER = {"blocking": 0, "tracked": 1, "report-only": 2, "vex": 3}
+CLASS_ORDER = {"blocking": 0, "tracked": 1, "report-only": 2}
 
 
 def safe(value):
@@ -116,7 +116,7 @@ def render(reports_dir, source_sha, run_url, scan_result, template_result, gate_
         raise ValueError("invalid job result")
     now = now or datetime.now(timezone.utc)
     today = utc_today(now)
-    review, vex_expiry = UNFIXED_REVIEW_BY.isoformat(), VEX_EXPIRES
+    review = UNFIXED_REVIEW_BY.isoformat()
     labels = {"blocking": "⛔ blocks (fix available)" if today < UNFIXED_REVIEW_BY else "⛔ blocks",
               "tracked": f"⏳ tracked, no fix (until {review})",
               "report-only": "📄 report-only (raw base)"}
@@ -140,9 +140,9 @@ def render(reports_dir, source_sha, run_url, scan_result, template_result, gate_
             gate = validate_report(report, image_id, now)
             raw_base = target.startswith("base/")
             local = {}
-            for finding in (*gate.blocking, *gate.tracked, *gate.vex):
+            for finding in (*gate.blocking, *gate.tracked):
                 # Raw bases are report-only: their findings never block the gate.
-                kind = "report-only" if raw_base and finding["class"] != "vex" else finding["class"]
+                kind = "report-only" if raw_base else finding["class"]
                 key = (target, finding["id"], finding["package"], finding["installed"])
                 # Collapse repeated binary occurrences within an output, conservatively:
                 # the most gate-relevant class wins, then Critical, then no-fix.
@@ -159,28 +159,21 @@ def render(reports_dir, source_sha, run_url, scan_result, template_result, gate_
                 state = "🟡 Tracked (no fix) only"
             elif "report-only" in kinds:
                 state = "📄 Report-only findings"
-            elif kinds:
-                state = "✅ Owner-approved VEX only"
             else:
                 state = "⚪ Scanned; gate separate"
             if gate.eol:
                 state += "; OS EOL (report-only)" if raw_base else "; OS EOL"
-            rows.append(f"| {target} | {critical} | {high} | {fixed} / {len(local) - fixed} | {kinds.count('vex')} | {state} |")
+            rows.append(f"| {target} | {critical} | {high} | {fixed} / {len(local) - fixed} | {state} |")
         except FileNotFoundError:
             if artifact in not_run:
-                rows.append(f"| {target} | N/A | N/A | N/A | N/A | ➖ Not scanned in this run: inputs unchanged in this pull request |")
+                rows.append(f"| {target} | N/A | N/A | N/A | ➖ Not scanned in this run: inputs unchanged in this pull request |")
                 continue
-            rows.append(f"| {target} | N/A | N/A | N/A | N/A | ⚠️ Missing / incomplete |")
+            rows.append(f"| {target} | N/A | N/A | N/A | ⚠️ Missing / incomplete |")
         except (OSError, ValueError, TypeError, OverflowError, RecursionError):
-            rows.append(f"| {target} | N/A | N/A | N/A | N/A | ⚠️ INVALID evidence |")
+            rows.append(f"| {target} | N/A | N/A | N/A | ⚠️ INVALID evidence |")
     ordered = sorted(findings.items(), key=lambda kv: (CLASS_ORDER[kv[1]["kind"]], kv[1]["severity"] != "CRITICAL", *kv[0]))
     critical = sum(v["severity"] == "CRITICAL" for v in findings.values())
     counts = {kind: sum(v["kind"] == kind for v in findings.values()) for kind in CLASS_ORDER}
-    # VEX matches get their own section so the bounded table can never truncate
-    # them away; dedup keys allow at most one match per target (<= 32 rows).
-    vex_rows = [f"| {key[0]} | {vuln['severity']} | {code(vuln['package'])} | {advisory(vuln)} | {code(vuln['installed'])} | {code(vuln['fixed'] or 'NO FIX AVAILABLE')} |"
-                for key, vuln in ordered if vuln["kind"] == "vex"]
-    ordered = [kv for kv in ordered if kv[1]["kind"] != "vex"]
     valid = sum("N/A" not in row for row in rows)
     unchanged = sum("➖ Not scanned" in row for row in rows)
     partial = (f" · {unchanged} not scanned in this run (inputs unchanged; the daily run and every push to main scan all 32)"
@@ -190,25 +183,18 @@ def render(reports_dir, source_sha, run_url, scan_result, template_result, gate_
     unfixed = (f"HIGH/CRITICAL without any fixed version are **tracked** (shown and counted here, not blocking) until {review} (UTC); from that date they block again until re-reviewed."
                if today < UNFIXED_REVIEW_BY else
                f"The {review} (UTC) re-review deadline has passed: HIGH/CRITICAL without a fixed version **block again** until re-reviewed.")
-    (pip,) = OWNER_VEX
-    vex = (f"Exactly one owner-approved VEX: {pip.vulnerability} for {pip.package} {pip.installed} present only as a component of pip {pip.carrier_version}'s vendored SBOM (expires {vex_expiry}); every match is listed below, never hidden."
-           if today < pip.expires else
-           f"The owner-approved VEX for {pip.vulnerability} expired on {vex_expiry} and is no longer applied.")
     lines = ["<!-- proxcloud-security-scan-v1 -->", "## 🛡️ Security scan · " + status, "",
              f"**🔴 Critical: {critical} · 🟠 High: {len(findings) - critical} · Coverage: {valid}/32 targets{partial}**",
-             f"⛔ Blocking: {counts['blocking']} · ⏳ Tracked (no fix): {counts['tracked']} · 📄 Raw-base report-only: {counts['report-only']} · ✅ Owner-approved VEX (expires {vex_expiry}): {counts['vex']}", "",
+             f"⛔ Blocking: {counts['blocking']} · ⏳ Tracked (no fix): {counts['tracked']} · 📄 Raw-base report-only: {counts['report-only']}", "",
              f"Source: [`{source_sha[:12]}`]({repo_url}/commit/{source_sha}) · [Workflow run & full JSON reports]({run_url})",
              f"Jobs: scan **{scan_result}** · templates **{template_result}** · upstream bases **{base_result}** · required gate **{gate_result}**", "",
              "**Policy (owner-approved):** final shipped targets (lockfiles, product images, controlled prototype, template outputs) block on any HIGH/CRITICAL with a fixed version and on an EOL OS. "
              + unfixed + " The thirteen raw upstream/builder/donor bases are report-only: their findings and EOL never block, but a missing, stale or incomplete base scan does. "
-             + vex + " No other ignore, allowlist or severity change. Missing/invalid reports, stale DB and scanner failures block the required gate.",
-             "Counts are deduplicated package findings (advisory + package + installed version per target), not unique CVEs or repeated binary occurrences. The same dependency inherited by multiple targets is counted in each target. Critical/High and fix counts include tracked, report-only and VEX findings. Totals cover only valid evidence below; N/A never means zero.", "",
-             "| Source / target | 🔴 Critical | 🟠 High | Fix available / no fix | ✅ Owner VEX | Evidence status |", "|---|---:|---:|---:|---:|---|", *rows, "",
+             + "There is no exception for any finding: no ignore, allowlist, VEX or severity change. Missing/invalid reports, stale DB and scanner failures block the required gate.",
+             "Counts are deduplicated package findings (advisory + package + installed version per target), not unique CVEs or repeated binary occurrences. The same dependency inherited by multiple targets is counted in each target. Critical/High and fix counts include tracked and report-only findings. Totals cover only valid evidence below; N/A never means zero.", "",
+             "| Source / target | 🔴 Critical | 🟠 High | Fix available / no fix | Evidence status |", "|---|---:|---:|---:|---|", *rows, "",
              "Evidence parsing is not gate validation: no per-report scanner exit status is inferred, and no scope/engine/DB-policy completeness is asserted by this comment. The required security-gate result above is authoritative.", "",
-             f"### ✅ Owner-approved VEX matches (expires {vex_expiry}; listed, not blocking)",
-             *(["| Target | Severity | Package | CVE / advisory | Installed | Fixed |", "|---|---|---|---|---|---|", *vex_rows]
-               if vex_rows else ["No finding matched the owner-approved VEX."]), "",
-             "### Package findings (blocking first, then Critical; VEX listed above)"]
+             "### Package findings (blocking first, then Critical)"]
     heading = ["| Target | Severity | Gate class | Package | CVE / advisory | Installed | Fixed |", "|---|---|---|---|---|---|---|"]
     lines += heading
     shown = 0
@@ -221,7 +207,7 @@ def render(reports_dir, source_sha, run_url, scan_result, template_result, gate_
         shown += 1
     if shown > 80:
         lines += ["", "</details>"]
-    lines += ["", f"Showing {shown}/{len(ordered)} package findings; {len(ordered) - shown} omitted; {len(vex_rows)} owner-approved VEX matches listed separately above. Full JSON reports remain available from the workflow run.", "",
+    lines += ["", f"Showing {shown}/{len(ordered)} package findings; {len(ordered) - shown} omitted. Full JSON reports remain available from the workflow run.", "",
               "Coverage: source lockfiles + six product final images + one NONDEFAULT controlled-base prototype + eleven non-GPU template outputs + thirteen upstream/builder/donor/external-Python registry targets. The controlled prototype is evaluation only and does not change the selected SDK base. Raw base findings are not automatically shipped-final vulnerabilities; keep their role/target separate. GPU/CUDA image remains deferred, and this is not an all-clear for the whole supply chain."]
     return "\n".join(lines) + "\n"
 

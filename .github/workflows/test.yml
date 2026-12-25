@@ -57,7 +57,7 @@ jobs:
       base_check: 'true'
       reason: ${{ steps.classify.outputs.reason }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -97,10 +97,12 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # The cache key hashes both modules' go.sum: the job also builds test/policy (its own module, k8s.io/apiserver),
       # and a key of its own keeps this job's module and build cache from being the one another Go job saved first.
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.5'
           cache: true
@@ -108,7 +110,7 @@ jobs:
             go.sum
             test/policy/go.sum
       # The Helm the chart goldens are made with (goldenHelm in internal/cloud/kamaji/chart_golden_test.go).
-      - uses: azure/setup-helm@v5
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v3.21.4
       - name: gofmt
@@ -120,7 +122,7 @@ jobs:
       # The published charts the platform tests render (internal/platformlife/chartcache_test.go): files named by
       # their sha256, hashed against the BOM's digest at every use, so a restored file is trusted no more than a
       # pulled one. The key is the BOMs; a changed BOM restores the newest cache and pulls only what it added.
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/proxcloud-test-charts
           key: proxcloud-test-charts-${{ hashFiles('deploy/platform/**/*.yaml') }}
@@ -158,9 +160,11 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # The cache of go-platform and go-guest: go.sum alone.
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.5'
           cache: true
@@ -231,8 +235,10 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.5'
           cache: true
@@ -255,13 +261,13 @@ jobs:
       # before main moved, a pull request that changes the Dockerfiles) installs from the mirror, about 70 seconds for
       # the two appliance images. The package step tries three times; its failure says "mirror", and then no test has
       # run.
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Week of the appliance test images
         id: lb-images
         run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
       - name: Appliance test image (Debian 13)
         id: lb-image-debian
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           DOCKER_BUILD_SUMMARY: "false"
           DOCKER_BUILD_RECORD_UPLOAD: "false"
@@ -277,7 +283,7 @@ jobs:
           cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'other-b' && 'type=gha,mode=max,scope=lb-test-debian-trixie' || '' }}
       - name: Appliance test image (Ubuntu 26.04)
         id: lb-image-ubuntu
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           DOCKER_BUILD_SUMMARY: "false"
           DOCKER_BUILD_RECORD_UPLOAD: "false"
@@ -293,7 +299,7 @@ jobs:
           cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'other-b' && 'type=gha,mode=max,scope=lb-test-ubuntu-26.04' || '' }}
       - name: Install test image (Debian 13)
         id: lb-install-image-debian
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           DOCKER_BUILD_SUMMARY: "false"
           DOCKER_BUILD_RECORD_UPLOAD: "false"
@@ -310,7 +316,7 @@ jobs:
           cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'other-b' && 'type=gha,mode=max,scope=lb-test-install-debian-trixie' || '' }}
       - name: Install test image (Ubuntu 26.04)
         id: lb-install-image-ubuntu
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           DOCKER_BUILD_SUMMARY: "false"
           DOCKER_BUILD_RECORD_UPLOAD: "false"
@@ -357,8 +363,10 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.5'
           cache: true
@@ -382,10 +390,10 @@ jobs:
     runs-on: *runner
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.5'
           cache: true
@@ -406,8 +414,10 @@ jobs:
       run:
         working-directory: web/${{ matrix.app }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.22.2"
           cache: npm
@@ -427,8 +437,10 @@ jobs:
     runs-on: *runner
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-      - uses: hashicorp/setup-packer@ce93c3c08a6c2ff2275bf4b54ff0d9a75f6c9789 # v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-packer@ce93c3c08a6c2ff2275bf4b54ff0d9a75f6c9789 # v3.4.0
         with:
           version: "1.16.2"
       - name: Validate Packer expressions and plugin configuration (no VM build)
@@ -480,7 +492,7 @@ jobs:
     env:
       REBRAND_PATTERN: 's[t]ratos|m[e]nlo|o[s]ie|a[c]vile|kamaji-s[y]sadmin'
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -533,7 +545,7 @@ jobs:
     runs-on: *runner
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -561,7 +573,7 @@ jobs:
     runs-on: *runner
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Require every job that had to run, and say what was not applicable
@@ -582,7 +594,7 @@ jobs:
     runs-on: *runner
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -615,8 +627,10 @@ jobs:
           set -euo pipefail
           body="The nightly run ${RUN_ID} of \`${GITHUB_REF_NAME}\` failed: ${RUN_URL} (commit ${GITHUB_SHA}). The job summary of \`test-gate\` names the failed job.
 
-          A maintainer triages this run and writes, here or on the pull request of the fix, a comment with a line \`triage-verdict: ${RUN_ID} <what it was and why the tag may go on>\`. On a release line a \`v*\` tag on this commit is refused until that comment exists. A run started by hand never clears a red one: a failed test is a finding, never a rerun (docs/ci-release.md, \"The nightly run\")."
-          number="$(gh issue list --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // empty')"
+          A maintainer (an owner of \`/.github/\` in CODEOWNERS) triages this run and writes, here or on the pull request of the fix, a comment with a line \`triage-verdict: ${RUN_ID} <what it was and why the tag may go on>\`. On a release line a \`v*\` tag on this commit is refused until that comment exists. A run started by hand never clears a red one: a failed test is a finding, never a rerun (docs/ci-release.md, \"The nightly run\")."
+          # The bot's own issue with exactly this title: anybody can open one with the same words in it.
+          number="$(gh issue list --state open --app github-actions --search "in:title \"${TITLE}\"" --json number,title \
+            | jq -r --arg title "$TITLE" 'map(select(.title == $title))[0].number // empty')"
           if [ -n "$number" ]; then
             gh issue comment "$number" --body "$body"
           else

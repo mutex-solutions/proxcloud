@@ -1,5 +1,5 @@
 // API keys for the E2B-compatible sandbox API (/e2b), plus the "Use with the E2B SDK" setup panel. A key belongs to this
-// project and acts as its creator; only a hint of it is kept after it is shown once (backend: e2b_keys.go).
+// project and to one sandbox location (scope), and acts as its creator; only a hint of it is kept after it is shown once (backend: e2b_keys.go).
 import { useId, useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
@@ -14,7 +14,7 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { apiFetch } from "@/lib/api"
+import { apiFetch, type CloudScope } from "@/lib/api"
 import { config } from "@/lib/config"
 import { copy } from "@/lib/copy"
 import { timeAgo } from "@/lib/format"
@@ -37,7 +37,7 @@ function e2bApiUrl(apiUrl = config.apiUrl): string {
   return apiUrl.replace(/\/api\/v1\/?$/, "") + "/e2b"
 }
 
-export function ApiKeysTab({ pid, e2b }: { pid: string; e2b: boolean }) {
+export function ApiKeysTab({ pid, scope, e2b }: { pid: string; scope?: CloudScope; e2b: boolean }) {
   const qc = useQueryClient()
   const nameId = useId()
   const keyId = useId()
@@ -55,7 +55,7 @@ export function ApiKeysTab({ pid, e2b }: { pid: string; e2b: boolean }) {
 
   const closeCreate = () => { setCreateOpen(false); setName(""); setCreated(null) }
   const create = useMutation({
-    mutationFn: () => apiFetch<{ key: string }>(`/project/${pid}/sandbox-api-keys`, { method: "POST", body: name.trim() ? { name: name.trim() } : {} }),
+    mutationFn: () => apiFetch<{ key: string }>(`/project/${pid}/sandbox-api-keys`, { method: "POST", body: name.trim() ? { name: name.trim() } : {}, cloud: scope }),
     onSuccess: (r) => { setCreated(r.key); invalidate() },
     onError: (e: Error) => toast.error(e.message),
   })
