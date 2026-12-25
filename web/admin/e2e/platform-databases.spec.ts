@@ -75,13 +75,16 @@ test("what is said about MariaDB now comes from what a run recorded and the prov
       m.mariadbNow(built, undefined, false),
       m.mariadbNow(built, provider(), false), m.mariadbNow(built, closed, false), m.mariadbNow(built, closed, true),
       m.mariadbNow(built, sold, true), m.mariadbNow(built, sold, false), m.mariadbNow(built, provider({ versions: ["10.6"] }), true, true),
+      // No run installed the operator: the provider's own line sells it. One that began to is past that.
+      m.mariadbNow({ components: [] }, sold, false), m.mariadbNow({ databaseEngines: ["mariadb"] }, sold, false),
     ]
   }, MODEL)
   const off = "Installed, not on sale: customers cannot create an empty MariaDB database.", on = "On sale now: customers can create MariaDB databases."
   const later = ' The tick changes that once the settings are saved and an apply is past its step "Create the two providers", also when a later step fails.'
   const old = " The databases provider lists only versions that are out of support (10.6), which are there for restores, and the tick does not change that. Add 11.8 to Engines on its page under Cloud providers."
+  const line = " The MariaDB line on the databases provider's page sells them, not the tick: an apply leaves it while the settings do not ask for MariaDB's operator, and taking the line out there ends the sale."
   expect(got).toEqual(["", "", "Not installed yet: an apply began to install MariaDB's operator, and none has finished.",
-    "MariaDB's operator is installed. Whether customers can create MariaDB databases was not read.", off, off, off + later, on, on + later, off + old])
+    "MariaDB's operator is installed. Whether customers can create MariaDB databases was not read.", off, off, off + later, on, on + later, off + old, on + line, on + later])
 })
 
 test("the price rule stands beside the tick before the save: missing, there, not checked", async ({ page }) => {
@@ -109,7 +112,7 @@ test("the price rule stands beside the tick before the save: missing, there, not
 test("a new installation sells MariaDB: what it needs stands beside the tick, and Standard takes the larger disk", async ({ page }) => {
   await open(page, "engines")
   await expect(page.getByRole("checkbox", { name: "PostgreSQL, always there" })).toBeDisabled()
-  await expect(page.getByText("Without the tick nobody can create an empty one.")).toBeVisible()
+  await expect(page.getByText("Without the tick nobody can create an empty one, unless a MariaDB line of your own on the databases provider's page sells it.")).toBeVisible()
   await expect(page.getByText("Customers restore a backup into a new database themselves, also without the tick")).toBeVisible()
   await expect(needs(page)).toHaveCount(0)
   await page.getByRole("radio", { name: /^Standard/ }).check()

@@ -436,6 +436,10 @@ export function mariadbNow(status: Installation["status"] | undefined, provider:
   if (!provider) return "MariaDB's operator is installed. Whether customers can create MariaDB databases was not read."
   const now = onSale ? "On sale now: customers can create MariaDB databases." : "Installed, not on sale: customers cannot create an empty MariaDB database."
   if (restoreOnly) return `${now} The databases provider lists only versions that are out of support (${entry?.versions?.join(", ")}), which are there for restores, and the tick does not change that. Add 11.8 to Engines on its page under Cloud providers.`
+  // Only an apply that installs the operator writes the entry (catalogEntries in internal/platformlife/databases.go).
+  if (onSale && !ticked && !status?.databaseEngines?.includes("mariadb")) {
+    return `${now} The MariaDB line on the databases provider's page sells them, not the tick: an apply leaves it while the settings do not ask for MariaDB's operator, and taking the line out there ends the sale.`
+  }
   // Stage register writes the provider, and nothing takes it back when a later one fails (Plan.NeedSale).
   return ticked === onSale ? now : `${now} The tick changes that once the settings are saved and an apply is past its step "Create the two providers", also when a later step fails.`
 }

@@ -33,7 +33,9 @@ test("the form of a platform's own provider says what an apply writes over and w
   await navigate(page, "/system/cloud-providers/svc-platform")
   await page.getByRole("tab", { name: "Connection" }).click()
   await expect(page.getByLabel(/^Engines/)).toHaveValue("postgresql=18@1,3")
-  await expect(warning).toContainText("the tick Sell MariaDB on the page Managed services decides it")
+  // TestSellMariaDBFromTheConsoleToTheCustomer (test/integration) holds the server to both halves.
+  await expect(warning).toContainText("Where an apply has installed MariaDB's operator and written its entry here, the tick Sell MariaDB on the page Managed services decides")
+  await expect(warning).toContainText("Where none has, a new MariaDB line here puts it on sale with this save, and taking the line out ends the sale.")
   const removing = page.getByText("Removing an engine or version stops it being offered")
   await expect(removing).toContainText("(for MariaDB read the box above)") // its entry stays when an apply wrote it
   await navigate(page, "/system/cloud-providers/svc-own")

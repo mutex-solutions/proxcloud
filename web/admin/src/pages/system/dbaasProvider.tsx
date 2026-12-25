@@ -33,9 +33,11 @@ export function DbaasProviderForm({
         <p role="note" className="border border-warning/40 bg-warning/10 p-3 text-sm">
           A managed-services platform wrote this provider. Each of its applies writes the chart, the address pool, the spread key,
           the storage classes, the backup store and the instances of PostgreSQL again. The versions of the engines and the instances
-          of MariaDB stay as you set them. Whether customers can create MariaDB databases is not shown here: the tick Sell MariaDB
-          on the page <Link to="/platform" className="underline underline-offset-4">Managed services</Link> decides
-          it, and a save here does not change it. An entry of MariaDB that an apply wrote stays when you take its line out.
+          of MariaDB stay as you set them. Where an apply has installed MariaDB&apos;s operator and written its entry here, the tick Sell
+          MariaDB on the page <Link to="/platform" className="underline underline-offset-4">Managed services</Link> decides
+          whether customers can create MariaDB databases: a save here does not change it, and the entry stays when you take its line out.
+          Where none has, a new MariaDB line here puts it on sale with this save, and taking the line out ends the sale. An apply leaves
+          it while the settings do not ask for MariaDB&apos;s operator. Without an operator these databases never start: use the tick.
         </p>
       )}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

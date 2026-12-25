@@ -652,6 +652,12 @@ func TestSellMariaDBFromTheConsoleToTheCustomer(t *testing.T) {
 		t.Errorf("after the line of an engine that no run installed was taken out: %v", got)
 	}
 	create("without the line", http.StatusBadRequest, "is not offered by this provider")
+	// A new line on the provider's page sells by itself where no run installed the operator, and an apply leaves it. The console says
+	// so on that page and beside the tick (dbaasProvider.tsx, mariadbNow in model.ts).
+	versions(`["11.8"]`)
+	create("by the line", http.StatusOK, "")
+	apply(now)
+	create("by the line after an apply", http.StatusOK, "")
 }
 
 type readFunc func([]byte) (int, error)
