@@ -88,7 +88,9 @@ Published charts:
   and with `default: true` MetalLB serves only class `proxcloud.io/internal`. NGINX Gateway Fabric's
   Service class is never set. Without the block the render is what 0.1.16 gave, so an existing
   cluster bumped to it changes nothing ([managed-k8s.md](../../docs/managed-k8s.md)). Published from
-  its tag.
+  its tag. 0.3.3 reads a node group's `machineGPUs`: NVIDIA cards for its machines, the labels and the taint of their nodes, and
+  for the cluster the device plugin. Without the key the render is what 0.3.2 gave but for the version note on the control plane's
+  Deployment ([managed-k8s.md](../../docs/managed-k8s.md#gpu-node-groups-in-the-cluster-chart)).
 
 - **`proxcloud-services-gateway`**: the opt-in S3 gateway of the managed platform, off by default; the
   platform BOM pins it for `spec.objectStore`. See [its README](proxcloud-services-gateway/README.md).
@@ -421,7 +423,7 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.6.4`, Kubernetes `0.3.2`, platform
+the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.6.4`, Kubernetes `0.3.3`, platform
 `0.1.8`, sandbox `0.2.7`, services gateway `0.4.0` and registry `0.1.0`. Services gateway `0.4.0` can serve
 pages from buckets without cookies, off by default; `0.3.3` finishes the uploads and
 downloads it holds when a pod is replaced, for up to 295 seconds; `0.3.2` takes the chunked uploads of current AWS
