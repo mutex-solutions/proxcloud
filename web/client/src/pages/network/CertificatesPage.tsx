@@ -24,7 +24,7 @@ import { RevocationNote, RevocationPanel, RevokeDialog } from "./CertificateRevo
 import {
   type CertificateAlarm, type CertificateOptions, type CertificatePlace, type LBCertificate, type RevokeTarget, askedNames, certificateHosts, certificateNames, certificatesKey, fetchCertificates, hasContent, neededItems, openItems, revocable, revokeTarget, useCertificateOptions, useDnsTokens,
 } from "./certificates"
-import { DnsTokens, TokenField } from "./DnsTokens"
+import { DnsTokens, TokenWay } from "./DnsTokens"
 import { TodoItems } from "./TodoItems"
 
 // Nothing is said of a load balancer that serves the certificate as it is now. A place says what was confirmed, not more:
@@ -92,7 +92,8 @@ export default function CertificatesPage() {
   const qc = useQueryClient()
   const certs = useQuery({ queryKey: certificatesKey(pid), queryFn: () => fetchCertificates(pid), enabled: !!pid,
     refetchInterval: (q) => { // often while something is on its way, seldom for what may stay as it is for long
-      const states = q.state.data?.flatMap((c) => [c.status ?? "ACTIVE", ...(c.places?.map((p) => p.state) ?? []), ...(c.revocation && c.revocation.state !== "REVOKED" ? [c.revocation.state] : [])]) ?? []
+      // Waiting for nothing any more: what it waited for was just done, and it goes on in a moment.
+      const states = q.state.data?.flatMap((c) => [c.status === "WAITING" && !neededItems(c.items).length ? "ISSUING" : c.status ?? "ACTIVE", ...(c.places?.map((p) => p.state) ?? []), ...(c.revocation && c.revocation.state !== "REVOKED" ? [c.revocation.state] : [])]) ?? []
       return states.some((s) => s === "UPDATING" || s === "ISSUING" || s === "DELETING") ? 5000 : states.some((s) => s !== "CURRENT" && s !== "ACTIVE") ? 30_000 : false
     } })
   const invalidate = () => void qc.invalidateQueries({ queryKey: certificatesKey(pid) })
@@ -231,8 +232,8 @@ export default function CertificatesPage() {
             {!neededItems(c.items).length ? `Certificate ${c.name} needs nothing. This is only an option.`
               : `${hasContent(c) ? `The certificate in use of ${c.name} still serves. The next one waits for this.` : `Certificate ${c.name} is not ready.`} The portal looks again by itself, also when this page is closed.`}
           </p>
-          <TodoItems items={openItems(c.items)} extra={(item) => issues && item.kind === "dns-credential" && options?.providers?.[0] && (
-            <TokenField provider={options.providers[0]} hosts={certificateHosts(askedNames(c) ?? [])} onDone={invalidate} />
+          <TodoItems items={openItems(c.items)} extra={(item) => issues && (
+            <TokenWay item={item} provider={options?.providers?.[0]} hosts={certificateHosts(askedNames(c) ?? [])} onDone={invalidate} />
           )} />
         </section>
       ))}

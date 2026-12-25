@@ -64,21 +64,23 @@ func (h *Handler) hostedPlace(ctx context.Context, cr *cloud.CloudResource) (dns
 	z := zoneData(cr)
 	place, err := h.cloudflarePlace(ctx, cr.ProjectID, strAny(z["credentialId"]), strAny(z["zoneId"]), strAny(z["name"]))
 	place.Row = cr.ID
+	if list, _ := z["nameservers"].([]any); z["status"] == zonePending { // of an active one Cloudflare has looked itself
+		for _, ns := range list {
+			place.Servers = append(place.Servers, strings.TrimSuffix(strings.ToLower(strAny(ns)), "."))
+		}
+	}
 	return place, err
 }
 
 // cloudflarePlace is a zone with the token that opens it. What is wrong with the token is Place.Err: other zones work without it.
 func (h *Handler) cloudflarePlace(ctx context.Context, owner, credentialID, zoneID, name string) (dnsnames.Place, error) {
-	place := dnsnames.Place{Key: hostedBackend + "/" + zoneID, Name: powerdns.NormalizeZone(name), Err: errNoDNSTokens}
 	if h.dnsCreds == nil {
-		return place, nil
+		return dnsnames.Place{Key: dnsnames.HostedKey(zoneID), Name: powerdns.NormalizeZone(name), Err: errNoDNSTokens}, nil
 	}
-	zone, err := h.dnsCreds.Zone(ctx, owner, credentialID, zoneID, name)
-	if he := (*httpx.HTTPError)(nil); errors.As(err, &he) {
-		place.Err = err
-		return place, nil
+	place, err := h.dnsCreds.Zone(ctx, owner, credentialID, zoneID, name)
+	if errors.As(err, new(*httpx.HTTPError)) {
+		place.Err, err = err, nil
 	}
-	place.Backend, place.Err = zone, nil
 	return place, err
 }
 
@@ -99,6 +101,7 @@ func (h *Handler) siteZones(ctx context.Context) (places []dnsnames.Place, endin
 		if err != nil {
 			return nil, nil, err
 		}
+		place.Ending = name
 		places = append(places, place)
 	}
 	return places, endings, nil

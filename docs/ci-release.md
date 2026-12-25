@@ -1550,6 +1550,8 @@ What it does not see:
   `versions.yml`, an image written in one string, and a `tag:` that starts with a number. gVisor's package in
   `node-setup`, the Gateway API's folder and the lists of Kubernetes versions are none of these: give such a pin
   its row by hand.
+- An image that a subchart names by its own default. Write it into our values, as `keycloakx.dbchecker.image` is, and
+  give it a row. Every image of `cloudnative-pg` is read from its rendered chart.
 - The Bitnami subcharts, which are off by default and for development only: they have no row.
 
 **The report.** The daily run of `bom-upstream.yml` replaces the text of one issue, `bom-upstream: newer
@@ -3569,11 +3571,11 @@ image. `go test
   cluster chart then only in the add-on's HelmChartProxy. List a version in
   `upgradeFrom` of `sandbox` only for a pair this test compared: a new sandbox
   chart version needs the comparison from every version it lists.
-- **A services gateway move changes the config alone
+- **A services gateway move changes the image alone, and from an older chart the config
   (`TestServicesGatewayMoveChangesOnlyTheConfig`, `services_gateway_test.go`).** The test renders the gateway chart of
-  every previous BOM, as published, and the chart in the tree with the values a run writes. Only the ConfigMap and the
-  pods' `checksum/config` annotation may differ: the Services with the site's address, the certificates and the issuers
-  stay. List a version in `upgradeFrom` of `services-gateway` only while this holds for it. Without the entry every
+  every previous BOM and of this one, as published, and the chart in the tree with the values a run writes. Only the pods' image may
+  differ and, from a chart before 0.3.3, the ConfigMap with its `checksum/config` annotation and how a pod stops: the Services with the
+  site's address, the certificates and the issuers stay. List a version in `upgradeFrom` of `services-gateway` only while this holds for it. Without the entry every
   platform of a release with that version is refused the move, also one without object storage.
 - **A third-party chart move was read (`TestThirdPartyMoveRenders`).** Every
   row a pair allows for a third-party chart on the move allow-list
@@ -4784,6 +4786,11 @@ cert-manager v1.21.4, cilium 1.19.12, proxmox-csi-plugin 0.5.17, cloudnative-pg
 0.29.2, plugin-barman-cloud 0.9.0, kamaji-etcd 0.19.0, and kamaji and
 kamaji-crds 26.12.4-edge. The BOM pins all of them but plugin-barman-cloud, which
 stays at 0.8.1, so the manifest is ahead of the BOM for that chart; `bom_verify.py` printed `all pins match`, anonymously, on 2026-12-22.
+
+The manifest names two versions that no mirror tag has published yet: argo-cd 10.20.14 (Argo CD v3.6.7) and
+proxmox-csi-plugin 0.5.19 (the driver of 0.5.17 with newer helper images). The BOM stays at 10.14.0 and 0.5.17 until the next tag has
+published them, and Argo CD also until an upgrade can move it (`thirdPartyMoves`). Both have a dated reason in
+`upstream-holds.json`.
 
 The old version stays published. The script only pulls and pushes, the
 workflow has no step that deletes a package version, and a version that

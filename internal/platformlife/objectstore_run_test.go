@@ -185,7 +185,7 @@ func TestGatewayChartValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v["enabled"] != true || v["image"] != servicesGatewayDefaultImage || v["address"] != "10.200.200.205" || v["tlsSecretName"] != "edge.tls" ||
+	if v["enabled"] != true || v["image"] != nil || v["address"] != "10.200.200.205" || v["tlsSecretName"] != "edge.tls" ||
 		!reflect.DeepEqual(v["tls"], map[string]any{"mode": "internal"}) ||
 		!reflect.DeepEqual(v["s3"], map[string]any{"hostname": "s3.example.invalid", "tenantNamespace": "store-green", "internalNamespace": "store-blue", "adminSources": []string{"192.168.50.0/24"}}) {
 		t.Fatalf("gateway values %v", v)

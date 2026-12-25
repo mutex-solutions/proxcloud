@@ -127,12 +127,12 @@ spec:
         volumeMounts: [{name: sandbox-runtime, mountPath: /host/opt/proxcloud-sandbox}]
       containers:
       - name: setup
-        image: busybox:1.37
+        image: busybox:1.38
         env:
         - name: NODE_NAME
           valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
-        - {name: RUNSC_VERSION, value: "20261116.0"}
-        - {name: RUNSC_SHA256, value: "495796a56d811a43ea218bd0af3d89ea471df1cbd684edcb21c4a00356caeb1e"}
+        - {name: RUNSC_VERSION, value: "20261225.0"}
+        - {name: RUNSC_SHA256, value: "7a423538180d3a41165843920829b9b6bfa22429d93652d5f8cb54b84242b2f9"}
         - {name: RUNSC_PLATFORM, value: systrap}
         - {name: RUNSC_ALLOW_SUID, value: "true"}   # sudo in sandboxes; see setup.sh. Installer: sandbox.allow_suid
         command: [sh, -c]

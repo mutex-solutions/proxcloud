@@ -23,6 +23,7 @@ type readInvariantAPI struct {
 	dbaas.K8sAPI
 	app              map[string]any
 	beforeSecondRead func(map[string]any)
+	beforeRead       func(n int, app map[string]any)
 	reads, applies   int
 	secretWrites     int
 	lastApplied      map[string]any
@@ -43,6 +44,9 @@ func (a *readInvariantAPI) GetApplication(context.Context, string, string) (map[
 	a.reads++
 	if a.reads == 2 && a.beforeSecondRead != nil {
 		a.beforeSecondRead(a.app)
+	}
+	if a.beforeRead != nil {
+		a.beforeRead(a.reads, a.app)
 	}
 	return copyReadInvariantApp(a.app), nil
 }

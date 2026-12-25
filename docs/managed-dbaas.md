@@ -236,7 +236,10 @@ Admin UI → System → Cloud providers → Add provider → **Database (DBaaS)*
 - `config.database.mariadbStagingGi` — optional, API only (a form save keeps it), in GiB: how much of a database
   machine's system disk one backup or restore of a MariaDB database may use for its copies. Set it to half of that
   disk. The portal writes it as `mariadb.stagingGi` at create, with `SET_BACKUP`, `CREATE_BACKUP` and a chart bump.
-  Absent: the chart's default. A chart that does not know the value ignores it.
+  Absent: the chart's default. A chart that does not know the value ignores it. The customer's console says beside the
+  size of a MariaDB database how much data its backups work for: a fifth of this value, or 4 GiB when it is absent. So
+  set it when the machines have another disk than 40 GiB. Nothing is refused for it: a backup that does not fit
+  shows as failed.
 - `config.database.lbAddressPool`, `config.database.scheduling.zoneKey`,
   `config.database.storageClasses` — the MetalLB pool, the replica spread key and the storage
   allowlist (see Networking on Proxmox).
@@ -356,9 +359,10 @@ sequenceDiagram
   [an instance that does not follow its primary](#an-instance-that-does-not-follow-its-primary)),
   `RESET_PASSWORD` (returned once), `SET_ALLOWED_CIDRS`, `SET_SSO` (opensearch only:
   Dashboards OIDC against a **public** IdP client — no client secret is ever stored),
-  `SET_AUTOSCALE` (below), and the day-2 set: `MANAGE_ACCESS {databases, users, roles?}`
+  `SET_AUTOSCALE` (below), and the day-2 set: `MANAGE_ACCESS {databases, users, roles?, expected?}`
   (declarative logical databases and users for postgresql / mariadb / valkey (users only) /
-  opensearch; new passwords are returned once), `RESET_USER_PASSWORD {username}`,
+  opensearch; new passwords are returned once; with `expected: {databases, users}`, the lists as they were read, a change over other
+  lists is a `409`), `RESET_USER_PASSWORD {username}`,
   `GET_LOGS {lines?}` (tail of every pod's engine log), `SET_PARAMETERS {parameters}` (the
   whole desired runtime-settings set, allowlisted per engine in `parameters.go`; a request
   without `parameters` answers `400`, `{}` clears every setting; a value is a string, and an
@@ -564,11 +568,16 @@ provider was given another store, a database that still has the first one is lis
   `createdAt` and `startedAt` (when the run started, from the name), `finishedAt` (when the file was complete) and
   `sizeBytes`. While the last run left no file it comes first, with the phase `running`, `pending` (its pod waits for a
   machine with room, `error` says for what) or `failed` (`error` is what the pod said, empty once the pod is gone).
+  A file has `restorable: false` when no create here would take it: the provider's store or folder is not the one the
+  database has any more, or the source's `root` password is gone. `CREATE_BACKUP` answers `requestedAt`; the run it asks for
+  has a `createdAt` that is not before that, a run that was on its way has an earlier one.
   `Failed` on the `PhysicalBackup` object does not mean the last run: it stays while one of the last five failed jobs is
   kept. A run is tried up to six times, and between two tries it can show as `failed`.
 - **The row of the database** has `last_backup`: `{phase, started_at, completed_at, error}`. `phase` is `completed`,
   `running`, `pending`, `failed`, `none` (nothing ran and there is no file) or `unknown` (the store or the cluster does not
-  answer); `completed_at` is when the run of the newest file started. A restored database has
+  answer); `completed_at` is when the run of the newest file started. The customer's console shows from it the last good
+  backup and its age, in red when the last run failed, and as overdue when it is older than two days with a schedule for
+  every day. A restored database has
   `restored_from: {id, backup_at}`; `backup_at` is missing on one made before v0.18.0, where only the time that was asked
   for is known.
 - **A store that does not answer** is `503` for the list and for a restore, never an empty list. The list and the restore
@@ -657,8 +666,10 @@ to expire, set a longer retention on its source, where the store takes one ([lim
 
 ### What a MariaDB restore needs of its source
 
-A backup is a copy of the source's data directory, so the new database has the accounts of the source. The restore goes through the
-API for now: the customer's console does not offer it for MariaDB yet.
+A backup is a copy of the source's data directory, so the new database has the accounts of the source. The customer's console offers
+the restore next to each backup, and in the form for a new database where MariaDB is on sale. There a file has to be chosen, and
+`backupName` names it; a `targetTime` goes through the API only. The form offers no more instances than the file can start and the
+location has machines for, says why, and reads the file's limit again right before the create. A source that was just deleted is not in the form.
 
 - **The source's `root` password.** The operator signs in with it, and the server restarts for ever with another one. The
   portal copies it from the source's `<id>-root` secret into the new database's before it creates anything. That secret goes with its
@@ -667,7 +678,8 @@ API for now: the customer's console does not offer it for MariaDB yet.
   From then on the answer is `409`, and nothing is created. A source that is deleted once the create has answered is not in the way.
 - **As many instances as its backups can start.** A database with one instance writes no binary log, so its backup has no
   position from which the operator could start replicas: such a copy got the rows and never became ready. A restore of it into more
-  than one instance is `400`, and `LIST_BACKUPS` says `restoreMaxReplicas: 1` at the file. A file does not say how many instances there
+  than one instance is `400`, and `LIST_BACKUPS` says `restoreMaxReplicas: 1` at the file. **So a restore makes no copy with three
+  instances of a database with one**, and the console offers none. A file does not say how many instances there
   were. A database made since v0.18.0 keeps the number it was made with, which its Application notes (`proxcloud.io/instances-at-create`).
 - **A database from before v0.18.0 may have been scaled**, so the portal goes by the syncs that ArgoCD remembers, the last ten that
   succeeded. A file goes into several instances only when the last sync before it and the next one after it both had several; without a next
@@ -1165,10 +1177,14 @@ These answer `400` and change nothing:
   is no way from one instance to more ([why](#what-a-mariadb-restore-needs-of-its-source)); from several to one it is.
 - **`UPGRADE`.** A database stays on its version. The backups of the old version stay in its folder, and nothing would keep
   a restore from reading them as the new one's. Copy the data with a dump into a new database of the version you want.
-  Both ways need an engine that the location still sells: where the catalog says `closed`, no new database can be made.
+  Both ways need an engine that the location still sells: where the catalog says `closed`, no new, empty database can be made.
 - **`MANAGE_ACCESS` with `backupFirst: true`.** The backup would run after the change, and removing a logical database
   deletes its data. Make a dump first, or take a backup and wait until it is completed, then make the change without
-  `backupFirst`. To get the data back, restore that backup into a new database.
+  `backupFirst`. The customer's console does the second with one button, **Back up, then remove**: it waits for a file
+  whose run began after the request, and sends the change only when that file can be restored at this location. Nothing on the
+  server waits, so closing the window ends it and removes nothing. The change goes with `expected`, the lists the window was
+  opened with, so a database that somebody else added meanwhile is not dropped: the API answers `409` instead.
+  To get the data back, restore that backup into a new database, while the source exists.
 
 New databases get the versions of the provider's catalog; MariaDB is offered in 11.8. Databases on 10.6, 10.11 and 11.4
 keep running and keep their backups, also where the catalog does not list their version. The row of a

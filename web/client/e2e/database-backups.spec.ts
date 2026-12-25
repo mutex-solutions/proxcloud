@@ -19,6 +19,9 @@ type Fixture = {
   wait?: number
   configured?: boolean
   databases?: { name: string }[]
+  row?: Record<string, unknown> // more of the row of database-a
+  elsewhere?: boolean // another window changed its databases or users meanwhile
+  requestedAt?: string | null // when the API says a backup was asked for; null = it does not say
   refuse?: number
   because?: { message: string; reason: string } // the text and the reason of that refusal
   history?: { name: string; phase: string; error?: string; sizeBytes?: number; createdAt?: string }[][] // what each read of the history answers; the last one stays
@@ -69,6 +72,7 @@ async function open(page: Page, fixture: Fixture) {
       } },
     }))
     if (fixture.change === "out-of-support") Object.assign(rows[0].data.database, { version: "14", notice: "PostgreSQL 14 is out of support" })
+    Object.assign(rows[0].data.database, fixture.row)
     let services = 0
     if (fixture.change === "no-scope") rows[0].region = "absent-location"
     if (fixture.change === "missing-project") rows[0].projectId = ""
@@ -130,8 +134,16 @@ async function open(page: Page, fixture: Fixture) {
         if (fixture.change === "server-update" && row.data.database.backup) row.data.database.backup.retentionDays = 21
         row.data.database.backup = { ...row.data.database.backup, ...opts.body.data, enabled: true }
       }
+      if (opts.body?.action === "MANAGE_ACCESS") {
+        if (fixture.elsewhere) {
+          row.data.database.databases = [...fixture.databases!, { name: "new" }]
+          throw new ApiError(409, 409, "The databases or users of this database changed in the meantime, so nothing was removed or changed.")
+        }
+        return { data: { result: "UPDATING" } }
+      }
       trace.completed = true
-      return { data: { result: opts.body?.action === "SET_BACKUP" ? "UPDATING" : "BACKING_UP" } }
+      if (opts.body?.action === "SET_BACKUP") return { data: { result: "UPDATING" } }
+      return { data: { result: "BACKING_UP", ...(fixture.requestedAt === null ? {} : { requestedAt: fixture.requestedAt ?? "2026-12-24T12:00:00Z" }) } }
     })
   }, { fixture, scope })
   await navigate(page, `${base}/a`)
@@ -272,25 +284,253 @@ for (const [why, fixture] of Object.entries<Partial<Fixture>>({
 
 for (const [engine, version] of [["mariadb", "11.8"], ["postgresql", "17"]]) {
   test(`removing a logical ${engine} database and its safety backup`, async ({ page }) => {
-    await open(page, { ...platform, engine, version, databases: [{ name: "orders" }] })
+    const read = { databases: [{ name: "orders" }], users: [{ name: "alice", databases: ["orders"] }] }
+    await open(page, { ...platform, engine, version, row: read })
     await page.getByRole("tab", { name: "Databases & users" }).click()
     await page.getByRole("button", { name: "Manage", exact: true }).click()
     const dialog = page.getByRole("dialog")
     await expect(dialog.getByRole("note")).toHaveCount(0)
-    await dialog.getByText("orders", { exact: true }).locator("..").getByRole("button").click()
+    await dialog.getByText("orders", { exact: true }).first().locator("..").getByRole("button").click()
     const together = dialog.getByRole("switch", { name: "Take a backup first" })
     if (engine === "mariadb") {
       await expect(together).toHaveCount(0)
-      await expect(dialog.getByRole("note")).toContainText("wait until the backup is completed")
+      await expect(dialog.getByRole("note")).toContainText("This deletes the data of orders.")
+      await expect(dialog.getByRole("note")).toContainText("To get the data back, restore that backup into a new database")
+      await dialog.getByRole("button", { name: "Remove without a backup" }).click()
     } else {
       await expect(together).toBeChecked()
+      await expect(dialog.getByRole("button", { name: "Remove without a backup" })).toHaveCount(0)
+      await dialog.getByRole("button", { name: "Apply" }).click()
     }
-    await dialog.getByRole("button", { name: "Apply" }).click()
     await expect.poll(() => writes(page)).toHaveLength(1)
-    expect(await writes(page)).toMatchObject([{ body: { action: "MANAGE_ACCESS", data: { databases: [] } } }])
+    expect(await writes(page)).toMatchObject([{ body: { action: "MANAGE_ACCESS", data: { databases: [], users: [{ name: "alice", databases: [] }], expected: read } } }])
     expect(JSON.stringify(await writes(page)).includes("backupFirst")).toBe(engine !== "mariadb")
   })
 }
+
+const mariadb = { ...platform, engine: "mariadb", version: "11.8", backup: { ...platform.backup, schedule: "0 2 * * *", retentionDays: 7 } }
+const file = (at: string) => ({ name: `physicalbackup-${at.replace(/\D/g, "")}.xb.gz`, phase: "completed", createdAt: at })
+const old = file("2026-12-23T02:00:00Z"), other = file("2026-12-24T02:00:00Z"), mine = file("2026-12-24T12:00:00Z")
+const mineAs = (phase: string, error = "") => ({ name: "pc-d-a-b-0a1b2c3d-20261224120000", phase, error, createdAt: mine.createdAt })
+
+async function removeOrders(page: Page, fixture: Partial<Fixture>) {
+  await page.clock.install()
+  await open(page, { ...mariadb, databases: [{ name: "orders" }, { name: "kept" }], ...fixture })
+  await page.getByRole("tab", { name: "Databases & users" }).click()
+  await page.getByRole("button", { name: "Manage", exact: true }).click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog.getByRole("button", { name: "Back up, then remove" })).toHaveCount(0)
+  await dialog.getByText("orders", { exact: true }).first().locator("..").getByRole("button").click() // the grants have the name too
+  const actions = async () => ((await writes(page)) as { body: { action: string } }[]).map((w) => w.body.action)
+  return { dialog, actions, start: () => dialog.getByRole("button", { name: "Back up, then remove" }).click(), next: () => page.clock.runFor(16_000) }
+}
+
+// The API says when it was asked. The run of 02:00 is on its way then, and its file comes while the new run still copies.
+test("Back up, then remove: nothing is removed before a backup that began after the request is completed", async ({ page }) => {
+  const late = { ...other, name: "on-its-way", phase: "running" }
+  const { dialog, actions, start, next } = await removeOrders(page, { history: [[late, old], [late, old], [other, old],
+    [mineAs("pending", "no machine has room"), old], [mineAs("failed", "no space left"), old], [mineAs("running"), other, old], [mine, other]] })
+  await start()
+  const status = dialog.getByRole("status")
+  await expect(status).toContainText("It has not started yet. Keep this window open.")
+  for (const says of ["It has not started yet.", "It has not started yet.", "waits for a machine with room: no machine has room", "The backup failed: no space left. Waiting for another try.", "The backup is running."]) {
+    await next()
+    await expect(status).toContainText(says)
+    expect(await actions()).toEqual(["CREATE_BACKUP"])
+  }
+  await expect(dialog.getByPlaceholder("orders")).toBeDisabled()
+  await expect(dialog.getByRole("button", { name: "Remove without a backup" })).toBeDisabled()
+  await next()
+  await expect(dialog).toHaveCount(0)
+  expect(await actions()).toEqual(["CREATE_BACKUP", "MANAGE_ACCESS"])
+  expect((await writes(page))[1]).toMatchObject({ body: { data: { databases: [{ name: "kept" }], expected: { databases: [{ name: "orders" }, { name: "kept" }], users: [] } } } })
+  expect(JSON.stringify(await writes(page))).not.toContain("backupFirst")
+})
+
+test("Back up, then remove: a scheduled backup that began after the request will do when the asked one failed", async ({ page }) => {
+  const { dialog, actions, start, next } = await removeOrders(page, { history: [[old], [mineAs("failed"), old], [file("2026-12-25T02:00:00Z"), old]] })
+  await start()
+  await expect(dialog.getByRole("status")).toContainText("It has not started yet.")
+  await next()
+  await expect(dialog.getByRole("status")).toContainText("The backup failed.")
+  await next()
+  await expect(dialog).toHaveCount(0)
+  expect(await actions()).toEqual(["CREATE_BACKUP", "MANAGE_ACCESS"])
+})
+
+test("Back up, then remove: without the time of the request no backup counts", async ({ page }) => {
+  const { dialog, actions, start, next } = await removeOrders(page, { requestedAt: null, history: [[old], [mine, old]] })
+  await start()
+  await expect(dialog.getByRole("alert")).toContainText("It is not known whether the backup was started, so nothing was removed.")
+  await next()
+  expect(await actions()).toEqual(["CREATE_BACKUP"])
+})
+
+for (const [why, fixture] of [
+  ["a backup of one instance where every database has three", { mariadb: { replicas: [3] }, history: [[old], [{ ...mine, restoreMaxReplicas: 1 }]] }],
+  ["three instances where one machine is there", { mariadb: { replicas: [3] }, maxNew: 1, history: [[old], [mine]] }],
+  ["a store that the location has left", { history: [[old], [{ ...mine, restorable: false }]] }],
+  ["a location that has no backups any more", { change: "service", history: [[old], [mine]] }],
+] as [string, Partial<Fixture>][]) {
+  test(`Back up, then remove: nothing is removed when the backup cannot be restored: ${why}`, async ({ page }) => {
+    const { dialog, actions, start, next } = await removeOrders(page, fixture)
+    await start()
+    await expect(dialog.getByRole("status")).toContainText("It has not started yet.")
+    await next()
+    await expect(dialog.getByRole("alert")).toContainText("it cannot be restored at this location, so nothing was removed. Make a dump of the data first")
+    await expect(dialog.getByRole("button", { name: "Remove without a backup" })).toBeEnabled()
+    expect(await actions()).toEqual(["CREATE_BACKUP"])
+  })
+}
+
+// The API refuses a grant on a database that is not in the list, and an owner who is not.
+for (const [button, sent] of [["Back up, then remove", 2], ["Remove without a backup", 1]] as const) {
+  test(`${button}: the grants on the database go with it, and the others stay`, async ({ page }) => {
+    const alice = { name: "alice", databases: ["orders", "kept"] }, bob = { name: "bob", databases: ["kept"] }
+    const before = [{ name: "orders", owner: "alice" }, { name: "kept", owner: "bob" }]
+    const { dialog, next } = await removeOrders(page, { databases: before, row: { users: [alice, bob] }, history: [[old], [mine]] })
+    await dialog.getByText("bob", { exact: true }).locator("../../..").getByRole("button").nth(1).click()
+    await dialog.getByRole("button", { name: button }).click()
+    await expect.poll(() => writes(page)).toHaveLength(1)
+    if (sent === 2) await next()
+    await expect(dialog).toHaveCount(0)
+    const last = (await writes(page)).at(-1) as { body: { data: unknown } }
+    expect(last.body.data).toEqual({ databases: [{ name: "kept" }], users: [{ name: "alice", databases: ["kept"] }], roles: [], expected: { databases: before, users: [alice, bob] } })
+  })
+}
+
+test("Back up, then remove: closing the window removes nothing", async ({ page }) => {
+  const { dialog, actions, start, next } = await removeOrders(page, { history: [[old], [mine, old]] })
+  await start()
+  await expect(dialog.getByRole("status")).toContainText("It has not started yet.")
+  await page.mouse.click(5, 5) // beside the window: not a wish to stop
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  await expect(dialog).toHaveCount(0)
+  for (let i = 0; i < 3; i++) await next()
+  expect(await actions()).toEqual(["CREATE_BACKUP"])
+})
+
+// The API compares the lists right before it writes (TestDbaasAccessExpected). The window says so and reads them again.
+test("Back up, then remove: what another window added meanwhile is not lost", async ({ page }) => {
+  const { dialog, actions, start, next } = await removeOrders(page, { history: [[old], [mine, old]], elsewhere: true })
+  await start()
+  await expect(dialog.getByRole("status")).toContainText("It has not started yet.")
+  const reads = () => page.evaluate(() => (window as unknown as { dbTest: Trace }).dbTest.reads)
+  await next()
+  await expect(dialog.getByRole("alert")).toContainText("changed in the meantime, so nothing was removed or changed.")
+  await expect(dialog.getByRole("button", { name: "Back up, then remove" })).toBeEnabled()
+  expect(await actions()).toEqual(["CREATE_BACKUP", "MANAGE_ACCESS"])
+  await expect.poll(reads).toBe(3) // the page's, the check of the restore, and the one after the refusal
+  await expect(dialog.getByRole("note")).toContainText("This deletes the data of orders.")
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  await page.getByRole("button", { name: "Manage", exact: true }).click()
+  await expect(dialog.getByText("new", { exact: true })).toBeVisible()
+})
+
+test("Back up, then remove: a refused backup removes nothing and says why", async ({ page }) => {
+  const message = "This database has 3 backups of the last 24 hours, and each is a full copy."
+  const { dialog, actions, start } = await removeOrders(page, { refuse: 409, because: { message, reason: "mariadb_backup" } })
+  await start()
+  await expect(page.getByText(message)).toBeVisible()
+  await expect(dialog.getByRole("button", { name: "Back up, then remove" })).toBeEnabled()
+  expect(await actions()).toEqual(["CREATE_BACKUP"])
+})
+
+test("a MariaDB database without backups offers none before a removal", async ({ page }) => {
+  await open(page, { ...mariadb, backup: { policy: managed, enabled: false }, databases: [{ name: "orders" }] })
+  await page.getByRole("tab", { name: "Databases & users" }).click()
+  await page.getByRole("button", { name: "Manage", exact: true }).click()
+  const dialog = page.getByRole("dialog")
+  await dialog.getByText("orders", { exact: true }).locator("..").getByRole("button").click()
+  await expect(dialog.getByRole("note")).toContainText("This database has no backups.")
+  await expect(dialog.getByRole("button", { name: "Back up, then remove" })).toHaveCount(0)
+  await expect(dialog.getByRole("button", { name: "Apply" })).toBeEnabled()
+})
+
+for (const [state, last, text, schedule = "0 2 * * *"] of [
+  ["good", { phase: "completed", completed_at: "2026-12-24T02:00:00Z" }, "10h ago"],
+  ["good", { phase: "running", completed_at: "2026-12-24T02:00:00Z" }, "10h ago"],
+  ["overdue", { phase: "completed", completed_at: "2026-12-22T02:00:00Z" }, "2d ago, overdue"],
+  ["overdue", { phase: "pending" }, "None yet, overdue"],
+  ["good", { phase: "completed", completed_at: "2026-12-20T02:00:00Z" }, "4d ago", weekly],
+  ["failed", { phase: "failed", completed_at: "2026-12-23T02:00:00Z" }, "1d ago, the last run failed"],
+  ["unknown", { phase: "unknown" }, "Not known at the moment"],
+] as const) {
+  test(`the last good backup in the list and on the page after a run that is ${last.phase}: ${text}`, async ({ page }) => {
+    await page.clock.install({ time: new Date("2026-12-24T12:00:00Z") })
+    await open(page, { ...mariadb, backup: { ...mariadb.backup, schedule }, row: { last_backup: last, created_at: "2026-12-01T00:00:00Z" } })
+    await page.getByRole("tab", { name: "Overview" }).click()
+    await expect(page.locator(`[data-state=${state}]`, { hasText: text })).toHaveText(text)
+    await navigate(page, base)
+    await expect(page.getByRole("columnheader", { name: "Last good backup" })).toBeVisible()
+    await expect(page.getByRole("row", { name: /database-a/ }).locator(`[data-state=${state}]`, { hasText: text })).toHaveText(text)
+    await expect(page.getByRole("row", { name: /database-b/ }).locator("[data-state=good]")).toHaveCount(0)
+  })
+}
+
+test("the Backups tab counts the last good backup from the list it reads, not from an older row", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-12-24T12:00:30Z") })
+  await open(page, { ...mariadb, row: { last_backup: { phase: "completed", completed_at: old.createdAt } }, history: [[mineAs("failed", "no space left"), other, old]] })
+  await expect(page.locator("[data-state=failed]")).toHaveText("10h ago, the last run failed")
+})
+
+test("without a MariaDB database the console says nothing of all this", async ({ page }) => {
+  await open(page, { ...platform, mariadb: { backupDataGiB: 4 } })
+  await expect(page.getByText("Last good backup")).toHaveCount(0)
+  await expect(page.getByText("GiB of data in one database")).toHaveCount(0)
+  await page.getByRole("tab", { name: "Overview" }).click()
+  await expect(page.getByText("Last good backup")).toHaveCount(0)
+  await expect(page.getByText("Backups already taken are kept until their retention expires.")).toBeVisible()
+  await navigate(page, base)
+  await expect(page.getByRole("columnheader", { name: "Created" })).toBeVisible()
+  await expect(page.getByRole("columnheader", { name: "Last good backup" })).toHaveCount(0)
+})
+
+test("how much data the backups work for is said at create, at a larger storage and under Backups", async ({ page }) => {
+  await open(page, { ...mariadb, mariadb: { backupDataGiB: 16 } })
+  const said = "Backups work up to about 16 GiB of data in one database at this location."
+  await expect(page.getByText(said)).toBeVisible()
+  await page.getByRole("tab", { name: "Overview" }).click()
+  await page.getByRole("button", { name: "Resize storage" }).click()
+  await expect(page.getByRole("dialog").getByText(said)).toBeVisible()
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click()
+  await navigate(page, base)
+  await page.getByRole("button", { name: "Create database" }).click()
+  const dialog = page.getByRole("dialog")
+  await dialog.getByRole("combobox", { name: "Location" }).click()
+  await page.getByRole("option", { name: scope.region }).click()
+  await expect(dialog.getByRole("button", { name: "PostgreSQL" })).toHaveAttribute("aria-pressed", "true")
+  await expect(dialog.getByText("GiB of data in one database")).toHaveCount(0)
+  await dialog.getByRole("button", { name: "MariaDB" }).click()
+  await expect(dialog.getByText(said)).toBeVisible()
+})
+
+test("a restored MariaDB database names the backup it was made from, and deleting one says what becomes of its backups", async ({ page }) => {
+  await open(page, { ...mariadb, row: { restored_from: { id: "pc-d-00000009", backup_at: "2026-12-20T12:00:00Z" } } })
+  await page.getByRole("tab", { name: "Overview" }).click()
+  await expect(page.getByText(/^pc-d-00000009, 20 Dec 2026/)).toBeVisible()
+  const gone = "Its backups cannot be restored from this console after that. If you may need the data, restore one into a new database first"
+  await page.getByRole("button", { name: "Delete database" }).click()
+  await expect(page.getByRole("dialog")).toContainText(gone)
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click()
+  await navigate(page, base)
+  await page.getByRole("row", { name: /database-a/ }).getByRole("button", { name: "Database actions" }).click()
+  await page.getByRole("menuitem", { name: "Delete" }).click()
+  await expect(page.getByRole("dialog")).toContainText(gone)
+})
+
+test("every backup of a week is listed for MariaDB", async ({ page }) => {
+  const week = Array.from({ length: 24 }, (_, i) => file(`2026-12-${String(24 - Math.floor(i / 3)).padStart(2, "0")}T0${2 - i % 3}:00:00Z`))
+  await open(page, { ...mariadb, history: [week] })
+  await expect(page.getByText(/^physicalbackup-/)).toHaveCount(24)
+})
+
+test("a store that does not answer is not an empty list, and not the end of the backups", async ({ page }) => {
+  await open(page, { ...mariadb, change: "no-history" })
+  await expect(page.getByRole("alert")).toContainText("That does not mean that they are gone.")
+  await expect(page.locator("[data-state=unknown]")).toHaveText("Not known at the moment")
+})
 
 test("a PostgreSQL database cached under the first policy name stays managed", async ({ page }) => {
   await open(page, { servicePolicy: managed, backup: { ...platform.backup, policy: first } })
@@ -414,7 +654,7 @@ test("the history waits for the first backup and follows it to its end without a
   expect(await lists()).toBe(read)
 })
 
-test("a MariaDB run is followed to its file, which cannot be restored here yet", async ({ page }) => {
+test("a MariaDB run is followed to its file, which can be restored", async ({ page }) => {
   await page.clock.install()
   const file = "physicalbackup-20261224020000.xb.gz"
   await open(page, { ...platform, engine: "mariadb", version: "11.8", history: [[], [{ name: "pc-d-a-b-0a1b2c3d-20261224020000", phase: "running" }], [{ name: file, phase: "completed", sizeBytes: 5 * 1024 ** 3 }]] })
@@ -423,8 +663,8 @@ test("a MariaDB run is followed to its file, which cannot be restored here yet",
   await expect(page.getByText("running", { exact: true })).toBeVisible()
   await page.clock.runFor(16_000)
   await expect(page.getByText(file, { exact: true }).locator("..")).toContainText("5 GiB")
-  await expect(page.getByRole("button", { name: "Restore", exact: true })).toBeDisabled()
-  await expect(page.getByText("Restoring a MariaDB backup here is not possible yet.")).toBeVisible()
+  await expect(page.getByRole("button", { name: "Restore", exact: true })).toBeEnabled()
+  await expect(page.getByText("Restore creates a new database from that backup, without the changes made after it")).toBeVisible()
 })
 
 for (const comes of [true, false]) {

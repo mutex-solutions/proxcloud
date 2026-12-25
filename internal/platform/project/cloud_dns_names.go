@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -204,6 +205,9 @@ func (h *Handler) dnsPlacesByRow(ctx context.Context, projectID string) ([]dnsna
 			place.Err = err
 		} else {
 			address = ds.Server()
+			for _, ns := range ds.Nameservers {
+				place.Servers = append(place.Servers, strings.TrimSuffix(strings.ToLower(ns), "."))
+			}
 			place.Backend = dnsnames.PowerDNS{Service: ds, ProjectID: projectID, Zone: place.Name}
 		}
 		server, err := servers.of(ctx, id, address)

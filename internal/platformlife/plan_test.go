@@ -181,10 +181,10 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	} {
 		switch {
 		case strings.HasPrefix(release, "0.17."):
-			// Of the images only the Cluster API provider for Proxmox moves. The third-party charts, the platform cluster's own chart and the sandbox chart stay. The gateway's chart moves and
+			// Of the images only the Cluster API provider for Proxmox moves, and with it the clusterctl image that carries its manifest. The third-party charts, the platform cluster's own chart and the sandbox chart stay. The gateway's chart moves and
 			// renders the same (TestServicesGatewayMoveThatRendersTheSame), and the registry is added. etcd takes its CPU request in a row of its own, because no row of kamaji-etcd says that its members are replaced. The controllers that
 			// leave a lost machine early are a row of every kept BOM (evictAfterSeconds).
-			rows[release] = slices.Concat([]string{"/release", "/images.capmox", platform, "/tenantCharts.database"}, own, []string{gateway, registry, "pc-platform/etcd.cpu", evict})
+			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform, "/tenantCharts.database"}, own, []string{gateway, registry, "pc-platform/etcd.cpu", evict})
 		case strings.HasPrefix(release, "0.16."):
 			// The Kubernetes pins are this build's: the release line, the two images of the machine provider, the tenant
 			// charts, the third-party charts, the product's own charts, the component this BOM adds and the sandbox chart.
@@ -699,6 +699,11 @@ func TestClassifyProviderImages(t *testing.T) {
 	pc3.Images.CAPMOX = "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.3@sha256:3"
 	if got := capmoxSwapImpact(pc2, pc3); !strings.Contains(got, "clones a machine again") || strings.Contains(capmoxSwapImpact(pc1, pc2), "clones a machine again") {
 		t.Errorf("only build 3 clones a machine again: %s", got)
+	}
+	pc4 := copyBOM(cur.BOM)
+	pc4.Images.CAPMOX = "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.4@sha256:4"
+	if got := capmoxSwapImpact(pc2, pc4); !strings.Contains(got, "ends the deletion of a machine") || strings.Contains(capmoxSwapImpact(pc2, pc3), "ends the deletion") {
+		t.Errorf("only build 4 ends such a deletion: %s", got)
 	}
 	upstream := copyBOM(cur.BOM)
 	upstream.Images.CAPMOX = ""

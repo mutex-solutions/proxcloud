@@ -184,7 +184,7 @@ func (h *Handler) dbaasDelete(ctx context.Context, es *externalservice.ExternalS
 //     (dbaas.Service.RebuildInstance, which refuses every other instance with 409)
 //   - RESET_PASSWORD {}        → server-generated, applied to the engine secret, returned once
 //   - SET_ALLOWED_CIDRS {allowedCidrs} → LB source ranges (loadBalancerSourceRanges)
-//   - MANAGE_ACCESS {databases,users,roles?} → declarative logical databases / users (new
+//   - MANAGE_ACCESS {databases,users,roles?,expected?} → declarative logical databases / users (new
 //     passwords returned once)
 //   - RESET_USER_PASSWORD {username} → rotates a customer-created user's password, returned once
 //   - GET_LOGS {lines?}        → tail of every pod's engine log
@@ -369,7 +369,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			values["engineVersion"] = version
 			// One patch, so the safety backup cannot be lost to a failed second call.
 			if dbaasWantsBackupFirst(data) {
-				backedUp = dbaas.StampBackupRun(values, dbaasBackupStamp())
+				backedUp = dbaas.StampBackupRun(values, dbaasBackupStamp(time.Now()))
 			}
 			return nil
 		})
@@ -558,17 +558,34 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			h.fail(w, httpx.BadRequest("a backup of a MariaDB database that is asked for together with a change runs after it. Make a dump first, or take a backup and wait until it is completed, then make the change without backupFirst"))
 			return true
 		}
+		// The lists the caller had read, when it says so: with others in place by now the change would drop more than it names.
+		var was *dbaas.AccessList
+		if raw, asked := data["expected"]; asked {
+			list, ok := raw.(map[string]any)
+			if !ok {
+				h.fail(w, httpx.BadRequest("expected must be an object with the databases and users as they were read"))
+				return true
+			}
+			was = &dbaas.AccessList{}
+			if was.Databases, was.Users, _, err = dbaasAccessFromData(list); err != nil {
+				h.fail(w, httpx.BadRequest("expected: "+err.Error()))
+				return true
+			}
+		}
 		backedUp := false
 		if dbaasWantsBackupFirst(data) {
 			if err := ds.PatchDatabaseValues(r.Context(), cr.ExternalID, func(values map[string]any) error {
-				backedUp = dbaas.StampBackupRun(values, dbaasBackupStamp())
+				if err := was.Unchanged(values); err != nil {
+					return err
+				}
+				backedUp = dbaas.StampBackupRun(values, dbaasBackupStamp(time.Now()))
 				return nil
 			}); err != nil {
 				h.fail(w, err)
 				return true
 			}
 		}
-		created, err := ds.SetAccess(r.Context(), proj.ID, cr.ExternalID, engine, dbs, users, roles)
+		created, err := ds.SetAccess(r.Context(), proj.ID, cr.ExternalID, engine, dbs, users, roles, was)
 		if err != nil {
 			h.fail(w, err)
 			return true
@@ -732,12 +749,14 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 
 	case "CREATE_BACKUP":
 		// Declarative "back up now": stamp a timestamp the chart turns into one extra run. Same
-		// path as every other change, so it survives a restart mid-flight.
-		if err := ds.TriggerProjectBackup(r.Context(), proj.ID, cr.ExternalID, dbaasBackupStamp()); err != nil {
+		// path as every other change, so it survives a restart mid-flight. The run starts later, and an older one may still
+		// be on its way: requestedAt tells them apart in LIST_BACKUPS.
+		at := time.Now().UTC()
+		if err := ds.TriggerProjectBackup(r.Context(), proj.ID, cr.ExternalID, dbaasBackupStamp(at)); err != nil {
 			h.fail(w, err)
 			return true
 		}
-		httpx.OK(w, map[string]any{"result": "BACKING_UP"})
+		httpx.OK(w, map[string]any{"result": "BACKING_UP", "requestedAt": at.Format(time.RFC3339)})
 		return true
 
 	case "LIST_BACKUPS":
@@ -1012,7 +1031,7 @@ func dbaasWantsBackupFirst(d map[string]any) bool {
 
 // dbaasBackupStamp is the value CREATE_BACKUP and the safety backups share — a changed stamp is
 // what produces exactly one extra backup.
-func dbaasBackupStamp() string { return time.Now().UTC().Format("20060102-150405") }
+func dbaasBackupStamp(at time.Time) string { return at.UTC().Format("20060102-150405") }
 
 // dbaasAccessFromData decodes a MANAGE_ACCESS body:
 //

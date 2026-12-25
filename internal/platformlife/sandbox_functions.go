@@ -599,7 +599,7 @@ func (in *Installation) featureRows(changes []PlanChange, to *BOM) []PlanChange 
 		if row.Cluster == ClusterWorkload && row.Name == servicesGateway && row.Class == ClassChart {
 			if in.Spec.ObjectStore.enabled() {
 				row.Impact = "The object storage gateway moves to the new chart version. Its two pods are replaced one after the other: new requests go to the pod " +
-					"that serves, and a transfer still open when its pod stops after 30 seconds is cut and must be repeated by the client. The address, the certificate " +
+					"that serves, and a transfer still open when its pod stops after " + gatewayDrain(row.From) + " is cut and must be repeated by the client. The address, the certificate " +
 					"and the stores do not change unless the release notes say so."
 				if !rollsGateway(row) {
 					row.Impact = "The object storage gateway moves to the new chart version, which renders the same objects: no pod is replaced and no transfer is cut."
@@ -620,7 +620,7 @@ func (in *Installation) featureRows(changes []PlanChange, to *BOM) []PlanChange 
 		const proxyOnly = " This move changes only the image of sandbox-proxy: its replicas are replaced one at a time, and a connection through a replaced replica, to a " +
 			"sandbox or to a function, that is still open two minutes later is cut once. Running sandboxes stay, and no machine is replaced."
 		after := proxy
-		if row.From == "0.2.6" {
+		if row.From == "0.2.6" && row.To == "0.2.7" {
 			after = proxyOnly
 		}
 		switch mode {

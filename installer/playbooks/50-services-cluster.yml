@@ -16,13 +16,18 @@
     - name: Skip outside split mode
       ansible.builtin.meta: end_play
       when: pc.mode != 'split'
-    - name: Install clusterctl and helm
-      ansible.builtin.shell: |
-        set -eu
-        curl -fsSL -o /usr/local/bin/clusterctl https://github.com/kubernetes-sigs/cluster-api/releases/download/{{ pc_ver.capi }}/clusterctl-linux-amd64
-        chmod +x /usr/local/bin/clusterctl
-        [ -x /usr/local/bin/helm ] || curl -fsSL https://get.helm.sh/helm-{{ pc_ver.helm }}-linux-amd64.tar.gz | tar -xz -C /usr/local/bin --strip-components=1 linux-amd64/helm
-      args: {creates: /usr/local/bin/clusterctl}
+    - name: Install clusterctl
+      ansible.builtin.include_tasks: tasks/program.yml
+      vars:
+        program: clusterctl
+        program_url: "https://github.com/kubernetes-sigs/cluster-api/releases/download/{{ pc_ver.capi }}/clusterctl-linux-amd64"
+        program_unpack: mv download clusterctl
+    - name: Install helm
+      ansible.builtin.include_tasks: tasks/program.yml
+      vars:
+        program: helm
+        program_url: "https://get.helm.sh/helm-{{ pc_ver.helm }}-linux-amd64.tar.gz"
+        program_unpack: tar -xzf download --strip-components=1 linux-amd64/helm
     - name: Is Cluster API on the mgmt cluster
       ansible.builtin.command: k3s kubectl get deploy -n capi-system capi-controller-manager
       register: pc_capi

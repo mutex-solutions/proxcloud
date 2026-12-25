@@ -24,11 +24,14 @@ func (in *Installation) effects(changes []PlanChange) []Effect {
 	if hasMachines(changes) || len(in.Spec.Clusters) == 0 {
 		return nil
 	}
-	moves := func(name string) bool {
-		return slices.ContainsFunc(changes, func(c PlanChange) bool {
-			return c.Cluster != ClusterSeed && c.Name == name && c.Class == ClassChart
-		})
+	row := func(name string) (PlanChange, bool) {
+		i := slices.IndexFunc(changes, func(c PlanChange) bool { return c.Cluster != ClusterSeed && c.Name == name && c.Class == ClassChart })
+		if i < 0 {
+			return PlanChange{}, false
+		}
+		return changes[i], true
 	}
+	moves := func(name string) bool { _, ok := row(name); return ok }
 	clusters := Effect{Service: "Kubernetes clusters", What: "No interruption expected: no API server is replaced. Nodes and workloads are not touched."}
 	oneMember := false // etcd restarts and nothing takes over
 	grows, unread := false, false
@@ -66,15 +69,13 @@ func (in *Installation) effects(changes []PlanChange) []Effect {
 		out = append(out, Effect{Service: "Addresses of clusters and databases", Interrupts: true, What: "A platform machine that joins during this run, because the settings change or a group autoscales, can answer for " +
 			"these addresses: all of them can then fail for some seconds, and an open connection can be cut, with several replicas too."})
 	}
-	if slices.ContainsFunc(changes, func(c PlanChange) bool {
-		return c.Cluster != ClusterSeed && c.Name == servicesGateway && c.Class == ClassChart && rollsGateway(c)
-	}) {
+	if gateway, ok := row(servicesGateway); ok && rollsGateway(gateway) {
 		out = append(out, Effect{Service: "Object storage", Interrupts: true, What: "The stores keep running. The two pods of the gateway are replaced one after the other: an upload or a " +
-			"download that is still open 30 seconds later is cut and must be repeated, and new requests can fail for some seconds: 1.8 to 17 seconds in upgrades on test sites."})
+			"download that is still open " + gatewayDrain(gateway.From) + " later is cut and must be repeated, and new requests can fail for some seconds: 1.8 to 17 seconds in upgrades on test sites."})
 	}
 	if st := in.Status.Sandbox; st != nil && in.Spec.sandboxMode() == st.Placement {
 		e := Effect{Service: "Sandboxes and functions", What: "Running sandboxes stay."}
-		if moves("sandbox") {
+		if c, ok := row("sandbox"); ok && !(c.From == "0.2.7" && c.To == "0.2.8") { // 0.2.8 has the proxy of 0.2.7
 			e.Interrupts = true
 			e.What += " A connection to a sandbox or a function that is still open two minutes after its proxy was replaced is cut once."
 		}
@@ -96,6 +97,15 @@ func (in *Installation) effects(changes []PlanChange) []Effect {
 			"In a cluster with block volumes it also replaces a storage driver that can format a disk with data."})
 	}
 	return out
+}
+
+// gatewayDrain is how long a pod of the services gateway finishes what it holds when it is replaced. The chart that is
+// left decides it: its pods are the ones that stop.
+func gatewayDrain(from string) string {
+	if versionAtLeast(from, "0.3.3") {
+		return "295 seconds"
+	}
+	return "30 seconds"
 }
 
 // startsControlPlaneCPU reports the row of a tenant chart whose control planes request CPU, from one whose do not.

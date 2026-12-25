@@ -1,4 +1,4 @@
-import type { CloudResource, Location, ProjectService } from "@/lib/types"
+import type { CloudResource, DatabaseEngineOffer, Location, ProjectService } from "@/lib/types"
 import type { CloudScope } from "@/lib/api"
 
 // A policy version describes the wire contract, not whether a backup finished.
@@ -17,6 +17,10 @@ export type BackupEdit = { enabled: true; schedule: string; retentionDays?: numb
 // Whether a schedule is one the location takes: with a full copy per run, one fixed minute and hour.
 export const scheduleAllowed = (engine: string | undefined, managed: boolean, cron: string) =>
   !managed || engine !== "mariadb" || /^\d+ \d+ /.test(cron)
+
+// What the size of the data has to do with its backups, where the location says so (MariaDB).
+export const backupCeiling = (offer?: DatabaseEngineOffer) => offer?.backupDataGiB
+  ? `Backups work up to about ${offer.backupDataGiB} GiB of data in one database at this location. With more, a backup can fail; the database itself goes on.` : undefined
 
 const chartAtLeast = (chart: string | undefined, release: string) => (chart ?? "").localeCompare(release, undefined, { numeric: true }) >= 0
 // From database chart 0.6.1 on, the first backup of an engine on CloudNativePG waits for the restart that adds the backup

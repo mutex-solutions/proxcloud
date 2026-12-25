@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
@@ -300,7 +301,14 @@ func TestPlatformBackupTurnOnActions(t *testing.T) {
 	if block := readInvariantValues(a.app)["backup"].(map[string]any); block["enabled"] != true || block["retentionDays"] != float64(9) || block["schedule"] != "0 2 * * 0" {
 		t.Fatalf("wrong block %v", block)
 	}
-	if w := call("CREATE_BACKUP", nil); w.Code != 200 || a.secretWrites != 1 {
+	w := call("CREATE_BACKUP", nil)
+	if w.Code != 200 || a.secretWrites != 1 {
 		t.Fatalf("a manual backup after turning backups on: status=%d", w.Code)
+	}
+	// The answer says when it was asked for: a run in the list that began before is another one.
+	stamp, _ := readInvariantValues(a.app)["backup"].(map[string]any)["runAt"].(string)
+	asked, err := time.Parse("20060102-150405", stamp)
+	if want := `"requestedAt":"` + asked.Format(time.RFC3339) + `"`; err != nil || !strings.Contains(w.Body.String(), want) {
+		t.Fatalf("CREATE_BACKUP answers %s, want %s", w.Body, want)
 	}
 }

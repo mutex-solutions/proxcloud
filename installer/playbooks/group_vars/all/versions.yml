@@ -1,11 +1,13 @@
 # Release BOM: `make upgrade` moves the platform to whatever is pinned here.
 # Every key the platform BOM also pins must equal deploy/platform/platform-bom.yaml (internal/platformlife/bom_test.go),
 # but k3s here and services.k8s_version in defaults.yml: they may stay one minor behind the BOM and are never ahead of
-# it. Both stay at 1.35.10 while the BOM names 1.36.8: `make upgrade` reinstalls k3s in place on every server of the
+# it. Both stay on 1.35 while the BOM names 1.36.8: `make upgrade` reinstalls k3s in place on every server of the
 # management cluster (which runs Traefik) and lets Cluster API roll the services and sandbox clusters, with none of the
-# gates of the console's upgrade, so this path moves a minor in a release of its own.
+# gates of the console's upgrade, so this path moves a minor in a release of its own. k3s takes the patches of 1.35.
+# services.k8s_version stays at 1.35.10: `make upgrade` would order it for the sandbox cluster's machines, whose node
+# templates (services.templates) the operator builds for one version and has to build again first.
 pc_versions:
-  k3s: v1.35.10+k3s1
+  k3s: v1.35.12+k3s1
   argocd_chart: 10.14.0        # argo-cd; stage 40 from oci://ghcr.io/mutex-solutions/charts-mirror, stage 50 from upstream
   cnpg_chart: 0.29.2           # https://cloudnative-pg.github.io/charts
   rabbitmq_operator: v2.23.2   # historical pin only; stage 40 never installs/upgrades/removes it
@@ -19,8 +21,8 @@ pc_versions:
   rustfs: 1.0.4
   # The sandbox registry (stage 55, docs/managed-sandbox.md §6): Zot, minimal build (no extensions), and the pause
   # image the template prepull DaemonSet idles in.
-  zot_image: ghcr.io/project-zot/zot-minimal-linux-amd64:v2.1.22@sha256:27729292c45f1dc0a323b69292d15cc13a5ca4b8bf05f81106e7f89a2b1abd08
-  pause_image: registry.k8s.io/pause:3.10@sha256:ee6521f290b2168b6e0935a181d4cff9be1ac3f505666ef0e3c98fae8199917a
+  zot_image: ghcr.io/project-zot/zot-minimal-linux-amd64:v2.1.24@sha256:d471b023e81a1654d0c8bc85034d6424a50186af06aeb4f3ea75b69cb75d6568
+  pause_image: registry.k8s.io/pause:3.10.2@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4
   # mode=split: Cluster API on the mgmt cluster, and the services cluster's platform.
   capi: v1.14.4
   capmox: v0.9.2
@@ -40,9 +42,10 @@ pc_versions:
   etcd_defrag_image: ghcr.io/ahrtr/etcd-defrag:v0.48.0@sha256:7b579eff06a7e2feeb16360f67a7540dfa1b8365456df417b80df94b3f9b44b5
   kamaji_image: 26.12.4-edge   # clastix/kamaji; stage 50 installs chart 0.0.0+latest with this image, the BOM the mirrored chart of this version
   barman_plugin: v0.15.1       # github.com/cloudnative-pg/plugin-barman-cloud; the BOM's chart 0.8.1. A new version restarts every database with backups
-  packer: 1.16.2
+  # A machine that has packer or helm keeps its own: these two are for one that has none (docs/install.md).
+  packer: 1.16.3
   packer_plugin_proxmox: 1.2.4
-  helm: v3.20.2                # mgmt host, only with images.build
+  helm: v3.22.2                # mgmt host, with images.build (stage 35) or mode=split (stage 50)
   # Digests of rustfs-linux-x86_64-musl-v<version>.zip from the GitHub release.
   rustfs_sha256:
     "1.0.4": 4924ad4b699b9f59943051efedae2d1eb6d4cac503a1b0384c4b25f7c2c31b5c

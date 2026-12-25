@@ -107,17 +107,28 @@ func (h *Handler) siteZoneErr(ctx context.Context, cfg, stored map[string]any) *
 }
 
 // holdSiteZone runs in the transaction that stores a dns-hosted provider, over a row that has the config stored (nil: a new one). For
-// another site zone than that it waits for the work in all zones, which goes by the old one (dnsnames.SiteNames), and keeps the token in
-// place that siteZoneErr checked: a delete of it waits, and then finds the provider.
+// another site zone than that, or none, it waits for the work in all zones, which goes by the old one (dnsnames.SiteNames). It refuses to
+// give up a zone while proofs of certificates stand there, since nobody could take them out any more, and keeps the token in place that
+// siteZoneErr checked: a delete of it waits, and then finds the provider.
 func (h *Handler) holdSiteZone(ctx context.Context, cfg, stored map[string]any) error {
 	es, was := &externalservice.ExternalService{Config: cfg}, &externalservice.ExternalService{Config: stored}
 	name, credentialID, zoneID, domain := es.SiteZone()
 	wasName, wasCredentialID, wasZoneID, wasDomain := was.SiteZone()
-	if !es.IsHostedDNS() || name == "" || name == wasName && credentialID == wasCredentialID && zoneID == wasZoneID && domain == wasDomain {
+	if !es.IsHostedDNS() || name == wasName && credentialID == wasCredentialID && zoneID == wasZoneID && domain == wasDomain {
 		return nil
 	}
 	if err := h.repo.db.LockXact(ctx, dnsnames.SiteNames); err != nil {
 		return err
+	}
+	if wasZoneID != "" && wasZoneID != zoneID {
+		if proving, err := dnsnames.Proving(ctx, h.repo.c("dns_name"), dnsnames.HostedKey(wasZoneID)); err != nil {
+			return err
+		} else if proving {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, "Certificates are being proved in the zone "+wasDomain+" at this moment, and their records there have to go first. Nothing was changed. Try again in a few minutes")
+		}
+	}
+	if name == "" {
+		return nil
 	}
 	if h.dnsCreds == nil {
 		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "DNS tokens are not available on this portal")

@@ -3,11 +3,10 @@
 - **An installed managed platform needs nothing.** Its next upgrade sets the provider build that this release's platform BOM
   names; no machine is replaced for it and no VM is touched. A machine that hangs in `Deleting` because its VM's number went to
   a VM outside the project is finished at the provider's next try after that, and its node group gets the node it lacks: one new VM.
-- **On a site of the installer, run `make install` of this release.** `make upgrade` leaves the provider as it is: only stage 50 sets
+- **On a site of the installer, run `make services` of this release** (`make install` does it too). `make upgrade` leaves the provider as it is: only stage 50 sets
   its build. Until then such a machine keeps hanging, one that meets a left disk is given up as before, and nothing else changes.
-- **A disk that a failed clone left stays on the storage: free it.** The provider steps over it and never deletes it. A customer's
-  new server on that storage does not step over it: each one gets the number again and fails with "The server could not be created",
-  until the disk is freed. [How to find, check and free it](docs/managed-services.md#a-disk-that-a-failed-clone-left). A machine that
+- **A disk that a failed clone left stays on the storage: free it.** The provider steps over it and never deletes it, and so do the portal's own
+  creates from this release on. [How to find, check and free it](docs/managed-services.md#a-disk-that-a-failed-clone-left). A machine that
   was given up for it before the update stays so: replace it.
 - **Do not take a worker's VM out of its project's pool to keep it.** While the cluster's token can still read the VM, the delete of
   its machine destroys it, as before. When it cannot, the machine now counts as gone: the VM is left as it is, and its address can go

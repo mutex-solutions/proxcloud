@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { apiFetch } from "@/lib/api"
 import { useProjectId } from "@/lib/hooks"
-import { type DnsProvider, type DnsRecord, type DnsToken, type DnsTokenCheck, dnsTokensKey, nameFor, useDnsTokens } from "./certificates"
+import { type DnsProvider, type DnsRecord, type DnsToken, type DnsTokenCheck, type TodoItem, dnsTokensKey, nameFor, useDnsTokens } from "./certificates"
 
 const covers = (zone: string, host: string) => host === zone || host.endsWith(`.${zone}`)
 
@@ -70,6 +70,18 @@ export function TokenField({ provider, hosts = [], target, onDone }: { provider:
         project can change the records of its domains here.
       </p>
     </div>
+  )
+}
+
+// The token field of a to-do. Where one CNAME record does it as well, the token is the other way and stays folded.
+export function TokenWay({ item, provider, hosts, onDone }: { item: TodoItem; provider?: DnsProvider; hosts: string[]; onDone: () => void }) {
+  if (!provider || (item.kind !== "dns-credential" && item.kind !== "cname")) return null
+  const field = <TokenField provider={provider} hosts={hosts} onDone={onDone} />
+  return item.kind === "dns-credential" ? field : (
+    <details>
+      <summary className="w-fit cursor-pointer text-muted-foreground">The domain is at {provider.name}? A token does it too</summary>
+      <div className="mt-2">{field}</div>
+    </details>
   )
 }
 

@@ -151,18 +151,7 @@ func (h *Handler) certClock(ctx context.Context) (now time.Time, err error) {
 	return now.UTC(), err
 }
 
-// --- The way into the DNS of a name -------------------------------------------
-
-// CertificateDNS writes the proofs of the orders (acme.TXTWriter).
-type CertificateDNS struct{ Tokens *dnsnames.Credentials }
-
-func (d CertificateDNS) AddTXT(ctx context.Context, projectID, _, fqdn, value string) error {
-	return d.Tokens.AddTXT(ctx, projectID, fqdn, value)
-}
-
-func (d CertificateDNS) RemoveTXT(ctx context.Context, projectID, _, fqdn, value string) error {
-	return d.Tokens.RemoveTXT(ctx, projectID, fqdn, value)
-}
+// --- The way into the DNS of a name: see cloud_cert_door.go -------------------
 
 // certHosts are what has to be proved for names: a name and the wildcard below it are proved at one place.
 func certHosts(names []string) (hosts []string) {
@@ -176,51 +165,16 @@ func certHosts(names []string) (hosts []string) {
 
 func certChallenge(host string) string { return "_acme-challenge." + host }
 
-// certDoor is how the portal proves host for a project, or what somebody has to do before it can. Today there is one way, a DNS
-// token of the project that reaches the domain.
-func (h *Handler) certDoor(ctx context.Context, projectID, host string) (dnsnames.Item, error) {
-	record := certChallenge(host)
-	item := dnsnames.Item{ID: record, Kind: "dns", Required: true, State: dnsnames.Ready, Title: host + ": nothing to do", Values: []dnsnames.LabelValue{}}
-	token, zone, err := h.dnsCreds.For(ctx, projectID, record, "")
-	if err != nil {
-		return item, err
-	}
-	switch {
-	case token == nil:
-		item.Kind, item.State = "dns-credential", dnsnames.Waiting
-		item.Title = "No DNS token of this project reaches the domain of " + host
-		item.Message = "If the domain is at Cloudflare, connect it once with an API token, and the portal proves the name itself, at each renewal too. A certificate for a domain at another DNS host has to be uploaded"
-		if refused, err := h.dnsCreds.Refused(ctx, projectID, record); err != nil {
-			return item, err
-		} else if refused != nil {
-			item.Title = "Cloudflare refused DNS token " + refused.Name + ", and no other reaches the domain of " + host
-			item.Message = "Replace that token, or connect the domain with another one. The portal then goes on by itself"
-		}
-	case !zone.Editable:
-		item.State, item.Required = dnsnames.Waiting, false
-		item.Title = "Whether DNS token " + token.Name + " may write for " + host + " was not proved"
-		item.Message = "It sees " + zone.Name + ". Choose Prove writing beside the token to know it now. The order tries it as well"
-	default:
-		item.Message = "The portal writes the record with DNS token " + token.Name
-	}
-	return item, nil
-}
-
 // certDoors are the items of certDoor for names. all: also the ones where nothing is to be done.
 func (h *Handler) certDoors(ctx context.Context, projectID string, names []string, all bool) (items []dnsnames.Item, err error) {
 	if h.dnsCreds == nil {
 		return nil, nil
 	}
-	for _, host := range certHosts(names) {
-		item, err := h.certDoor(ctx, projectID, host)
-		if err != nil {
-			return nil, err
-		}
-		if all || item.State != dnsnames.Ready && item.Required {
-			items = append(items, item)
-		}
+	doors, err := h.certLook(ctx, projectID, names, dnsnames.AtZones)
+	if err != nil {
+		return nil, err
 	}
-	return items, nil
+	return h.certDoorItems(ctx, projectID, names, doors, all)
 }
 
 // CertificateDoor is acme.Engine.Door: what has to be done before a try of o can start. The row is asked first: no work begins
@@ -239,13 +193,19 @@ func (h *Handler) CertificateDoor(ctx context.Context, o *acme.Order) (string, e
 	} else if !wanted {
 		return "", acme.ErrSuperseded
 	}
-	items, err := h.certDoors(ctx, o.Owner, o.Names, false)
+	if h.dnsCreds == nil {
+		return "", nil
+	}
+	items, err := h.certInTheWay(ctx, o.Owner, o.Names)
 	titles := make([]string, len(items))
 	for i := range items {
 		titles[i] = items[i].Title
 	}
 	return strings.Join(titles, ". "), err
 }
+
+// certLookEvery is how often a page that is open may have an order look again at a DNS that seems to be ready.
+const certLookEvery = 30 * time.Second
 
 // certHurry has the orders of a project that waited for its DNS look again: a token came or was mended.
 func (h *Handler) certHurry(ctx context.Context, projectID string) {
@@ -257,40 +217,6 @@ func (h *Handler) certHurry(ctx context.Context, projectID string) {
 	if err := h.certOrders.Hurry(ctx, pgdoc.M{"projectId": projectID, "reason": pgdoc.M{"$in": []string{acme.ReasonDoor, acme.ReasonWrite}}}); err != nil {
 		slog.Warn("certificates: the orders that wait for a DNS token look again in some minutes only", "project", projectID, "err", err)
 	}
-}
-
-// certTokenInUse refuses the deletion of a DNS token that a certificate is renewed with and that no other token stands in for
-// (dnsnames.Access.InUse). It looks under the lock of the project's certificates, which the transaction of a deletion keeps to
-// its end: the deletion of the other token, and a certificate that begins to need this one, come before it or after it.
-func (h *Handler) certTokenInUse(ctx context.Context, projectID, tokenID string) error {
-	if h.lbCerts == nil {
-		return nil
-	}
-	return h.lbCertsLocked(ctx, projectID, func(ctx context.Context) error { return h.certTokenNeeded(ctx, projectID, tokenID) })
-}
-
-func (h *Handler) certTokenNeeded(ctx context.Context, projectID, tokenID string) error {
-	var rows []lbCertificate
-	if err := h.lbCerts.Find(ctx, pgdoc.M{"projectId": projectID, "acme": pgdoc.M{"$exists": true}}, &rows); err != nil {
-		return err
-	}
-	for _, c := range rows {
-		for _, host := range certHosts(c.ACME.Names) {
-			token, _, err := h.dnsCreds.For(ctx, projectID, certChallenge(host), "")
-			if err != nil {
-				return err
-			}
-			if token == nil || token.ID != tokenID {
-				continue
-			}
-			if other, _, err := h.dnsCreds.For(ctx, projectID, certChallenge(host), tokenID); err != nil {
-				return err
-			} else if other == nil {
-				return httpx.NewError(http.StatusConflict, http.StatusConflict, "Certificate "+c.Name+" is renewed with this token, and no other reaches the domain of "+host+". Replace the token, or delete the certificate first")
-			}
-		}
-	}
-	return nil
 }
 
 // --- Orders -------------------------------------------------------------------
@@ -816,6 +742,19 @@ func (h *Handler) certFill(ctx context.Context, p *Project, certs []lbCertificat
 	if err != nil {
 		return err
 	}
+	var waits []string // the names whose DNS an order waits for: all are looked at together, since the page asks often
+	for i := range certs {
+		if o := open[certs[i].ID]; certs[i].ACME != nil && (o.Reason == acme.ReasonDoor || o.Reason == acme.ReasonWrite) {
+			waits = append(waits, certs[i].ACME.Names...)
+		}
+	}
+	var doors map[string]dnsnames.Door
+	if h.dnsCreds != nil && len(waits) > 0 {
+		if doors, err = h.certLook(ctx, p.ID, waits, dnsnames.AtPublic); err != nil {
+			return err
+		}
+	}
+	hurry := false
 	for i := range certs {
 		c, v := &certs[i], &views[i]
 		if c.ACME == nil {
@@ -834,10 +773,11 @@ func (h *Handler) certFill(ctx context.Context, p *Project, certs []lbCertificat
 			v.RenewAt = &at
 		}
 		if o != nil {
-			if o.Reason == acme.ReasonDoor || o.Reason == acme.ReasonWrite {
-				if v.Items, err = h.certDoors(ctx, p.ID, c.ACME.Names, false); err != nil {
+			if h.dnsCreds != nil && (o.Reason == acme.ReasonDoor || o.Reason == acme.ReasonWrite) {
+				if v.Items, err = h.certDoorItems(ctx, p.ID, c.ACME.Names, doors, false); err != nil {
 					return err
 				}
+				hurry = hurry || o.Reason == acme.ReasonDoor && len(v.Items) == 0 && (o.TriedAt == nil || now.Sub(*o.TriedAt) > certLookEvery)
 			}
 			if item, waits := certOrderItem(o, c.ACME.Names); waits {
 				v.Items = append(v.Items, item)
@@ -845,12 +785,23 @@ func (h *Handler) certFill(ctx context.Context, p *Project, certs []lbCertificat
 		}
 		for _, row := range written {
 			for _, t := range row.Left() {
-				if row.CertificateID == c.ID {
-					v.Items = append(v.Items, dnsnames.Item{ID: "left/" + t.Value, Kind: "dns", State: dnsnames.Waiting, Title: "A record of the portal is left at " + t.FQDN,
-						Message: "The portal could not remove it. It does no harm; delete it at your DNS host", Values: []dnsnames.LabelValue{{Label: "TXT record", Value: t.Value}}})
+				if row.CertificateID != c.ID {
+					continue
 				}
+				if t.By == "" { // the names engine goes on by itself, and in the site's zone it is nobody else's to do
+					if there, err := h.dnsNames.Store.Exists(ctx, pgdoc.M{"projectId": p.ID, "owner": "cert/" + c.ID, "fqdn": t.FQDN}); err != nil {
+						return err
+					} else if !there {
+						continue
+					}
+				}
+				v.Items = append(v.Items, dnsnames.Item{ID: "left/" + t.Value, Kind: "dns", State: dnsnames.Waiting, Title: "A record of the portal is left at " + t.FQDN,
+					Message: "The portal could not remove it. It does no harm; delete it at your DNS host", Values: []dnsnames.LabelValue{{Label: "TXT record", Value: t.Value}}})
 			}
 		}
+	}
+	if hurry { // else the order says for minutes what is not true any more
+		h.certHurry(ctx, p.ID)
 	}
 	return nil
 }
@@ -897,6 +848,9 @@ func (h *Handler) certCreate(ctx context.Context, projectID, sub, name string, r
 	if c.CreatedBy = sub; !pve.LBNameOK(c.Name) {
 		return nil, httpx.BadRequest("Certificate names " + pve.LBNameRule)
 	}
+	if err := h.certRefused(ctx, projectID, ask.Names); err != nil {
+		return nil, err
+	}
 	return c, h.lbCertsLocked(ctx, projectID, func(ctx context.Context) error {
 		var have []lbCertificate
 		if err := h.lbCerts.Find(ctx, pgdoc.M{"projectId": projectID}, &have); err != nil {
@@ -921,7 +875,20 @@ func (h *Handler) certCreate(ctx context.Context, projectID, sub, name string, r
 // certManage has the portal get the content of an existing certificate from now on: other names of one it gets already, or an
 // upload that it takes over. What is in service stays until the new content is there.
 func (h *Handler) certManage(ctx context.Context, projectID, id string, req *lbCertACME, lossAcceptedOf int) (*lbCertificate, error) {
-	c := &lbCertificate{}
+	c, was := &lbCertificate{}, lbCertificate{}
+	// Before the transaction, since it reads what is no part of it. Names the certificate is ordered with already are not refused here.
+	if _, err := h.lbCerts.FindOne(ctx, pgdoc.M{"_id": id, "projectId": projectID}, &was); err != nil {
+		return nil, err
+	}
+	asked := req.Names
+	if len(asked) == 0 {
+		asked = certNamesOf(&was)
+	}
+	if names, _, err := acme.CleanNames(asked); err == nil && (was.ACME == nil || !slices.Equal(names, was.ACME.Names)) {
+		if err := h.certRefused(ctx, projectID, names); err != nil {
+			return nil, err
+		}
+	}
 	return c, h.certLocked(ctx, projectID, id, func(ctx context.Context) error {
 		found, err := h.lbCerts.FindOne(ctx, pgdoc.M{"_id": id, "projectId": projectID}, c)
 		if err != nil {

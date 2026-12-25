@@ -422,7 +422,8 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
 the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.6.4`, Kubernetes `0.3.2`, platform
-`0.1.8`, sandbox `0.2.7`, services gateway `0.4.0` and registry `0.1.0`. Services gateway `0.4.0` can serve
+`0.1.8`, sandbox `0.2.8`, services gateway `0.4.1` and registry `0.1.0`. Services gateway `0.4.1` takes a newer build of the
+HAProxy image, the same HAProxy 3.2.29; `0.4.0` can serve
 pages from buckets without cookies, off by default; `0.3.3` finishes the uploads and
 downloads it holds when a pod is replaced, for up to 295 seconds; `0.3.2` takes the chunked uploads of current AWS
 clients. Platform `0.1.8` lets the Database provider make a Connection of mariadb-operator, with which it checks a new
@@ -436,7 +437,8 @@ FerretDB database of several instances through a switchover, and with three inst
 has them. Database `0.6.1` closes open connections 5 seconds into a planned restart of a PostgreSQL or FerretDB
 database, and starts the first backup after the restart that turning backups on makes. Database `0.6.0` runs a
 new PostgreSQL database on the Debian 13 images and keeps an existing one on its image
-([baseline](../../docs/managed-postgresql-version-baseline.md)). Sandbox `0.2.7`
+([baseline](../../docs/managed-postgresql-version-baseline.md)). Sandbox `0.2.8` takes gVisor 20261225.0, busybox 1.38 and
+pause 3.10.2; no BOM pins it or services gateway `0.4.1` yet. Sandbox `0.2.7`
 takes a newer sandbox-proxy; `0.2.6` gives the warming deny-all policy a rule Cilium accepts.
 Database `0.5.3` passes the path-style flag to the Barman base restore command. Before adopting `0.5.3` or later on a backup-enabled site, verify the plugin and its ObjectStore CRD support
 `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`, absent in `v0.7.0`).

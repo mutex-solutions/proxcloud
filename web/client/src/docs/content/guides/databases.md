@@ -66,11 +66,23 @@ To grow before that happens, turn on **Autoscale** with a largest storage size, 
 Some things work differently for a MariaDB database:
 
 - **Backups are full copies, and nothing between two of them is saved.** What you write after the last backup is not in any. A new database is backed up every day at 02:00 and keeps backups for 7 days. On most locations a schedule runs once a day at most and backups are kept for 7 days at most. There, **Back up now** takes one backup at a time, and none while three backups from the last 24 hours are there, scheduled ones included. When a request is refused, the page says why and from when on you can try again.
-- **You cannot restore a backup yourself for now.** **Restore** is switched off next to a backup and in the form for a new database, because the new database would not start. Your backups are kept as usual. Ask your operator if you need one back, and keep a dump of your own of data you cannot lose.
-- **The number of instances cannot be changed.** Choose it when you create the database. To get more later, create a new database with more instances and copy your data into it with a dump, for example with `mariadb-dump`. It has a new address, and it lacks what is written after the dump. Move your application, then delete the old database: until then you pay for both.
+- **Backups work up to a certain size of the data.** The page says about how many GiB when you create the database, when you enlarge its storage and under **Backups**. With more data a backup can fail. The database itself goes on, but then it has no new backup, so look at **Last good backup** and make a dump yourself.
+- **A restore makes a new database from one backup.** [Below](#restore-a-mariadb-backup) is what comes along and what does not.
+- **The number of instances cannot be changed.** Choose it when you create the database. To get from one instance to more later, create a new, empty database with more instances and copy your data into it with a dump, for example with `mariadb-dump`. **A restore does not get you there**: a backup of one instance starts one instance only. The new database has a new address, and it lacks what is written after the dump. Move your application, then delete the old database: until then you pay for both.
 - **A new password is shown once the database takes it**, usually after a few seconds and within a minute. It needs all instances of the database ready. If none is shown, the page says what holds: nothing was changed, or your old password is back and was checked, or it is being put back and could not be checked yet. In the last case, try the old one after a few minutes, and set a new password again if it is refused. Until it is checked, the page shows no connection details.
 - **The version cannot be changed.** To move to another one, copy your data into a new database the same way.
-- **Make a copy before you remove a logical database**: a dump, or a backup that is completed before you remove it. Removing deletes the data. For other engines the page can start the backup together with the change; for MariaDB such a backup would run too late.
+- **Take a backup before you remove a logical database.** Removing deletes the data. **Back up, then remove** takes a new backup, waits until it is completed and removes only then. Keep the window open: when you close it before that, nothing is removed. Nothing is removed either when somebody else changed the databases or users in the meantime, or when the new backup could not be restored at this location. The window says which of the two it was. **Remove without a backup** removes at once. To get the data back, restore that backup into a new database while it is still kept.
+- **Deleting the whole database ends the use of its backups.** They cannot be restored from the console once the database is gone. If you may need the data, restore one into a new database first, or make a dump. If you deleted a database by mistake, act at once: through the API a restore from it still works for some minutes, until the platform has cleaned up after it.
+
+**Last good backup** stands in the list of databases, on the database's page and under **Backups**. It is the start of the newest backup that is in the store:
+
+| It says | Meaning |
+|---|---|
+| Only a time, such as "5h ago" | The last run went well, or one is going on |
+| "overdue" | The database is backed up every day, but the newest backup is older than two days |
+| "the last run failed", in red | The reason stands under **Backups**. A run is tried several times, so look again some minutes later. If it stays, ask your operator |
+| "None yet" | There is no backup yet |
+| "Not known at the moment" | The store does not answer. That does not mean that your backups are gone |
 
 The **Backups** tab lists the backups that are in the store. The name of each has the time (UTC) at which the copy started. A run that is still going, or that failed, stands above them.
 
@@ -78,7 +90,21 @@ The **Backups** tab lists the backups that are in the store. The name of each ha
 - If the console says that the schedule cannot change yet, your operator has to update the database's platform version first. You can still take backups and change how long they are kept.
 - If the list cannot be loaded, the store does not answer at the moment. That does not mean that your backups are gone.
 
-If your operator no longer offers MariaDB, you cannot create a new database of it. The ones you have go on, with their backups.
+If your operator no longer offers MariaDB, you cannot create a new, empty database of it. The ones you have go on, with their backups. **Restore** under **Backups** still makes a new database from one.
+
+### Restore a MariaDB backup
+
+Press **Restore** next to a backup under **Backups**. Or, where MariaDB is still offered, choose the database under **Restore from a backup** in the form for a new database, then the backup. Both create a new database with an address of its own. The old one keeps running, and you pay for both until you delete one.
+
+- **You get the data of that backup, and nothing newer.** No change made after it is included, also not with several instances.
+- **A backup of one instance starts one instance only.** The form then offers no more and says so. A backup of several instances can be restored into one or into several. For a database from before your platform's version 0.18 it is not always known how many instances it had; such a backup starts one.
+- **The other database users come along with the passwords they had when the backup was taken**, also users you have removed since. **Databases & users** of the new database starts empty, although they are all there. Remove the ones you do not want, or give them a new password, with SQL as `app`. `app` gets a new password, which is under **Connection**. Leave the account `root` alone: the platform signs in with it.
+- **The version stays the same.** Give the new database at least the storage of the old one. Database settings that you changed start at their defaults.
+- **The old database must still exist**, because the new one starts with its internal password.
+- **When the console refuses to create it**, because the backup has left the store or the store does not answer, nothing is created and you pay nothing. Choose another backup, or try again.
+- **Once it is created you pay for it, also when the restore does not finish.** The backup must stay in the store until the new database is ready. If it expires before that, the database may never start or may have older data, and its page says so. So choose a backup that is kept for some days more.
+
+Check the data in the new database before you move your application or delete the old one. Delete a new database that does not become ready or has the wrong data: until then you pay for it.
 
 ## Other engines
 

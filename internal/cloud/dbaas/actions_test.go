@@ -171,7 +171,7 @@ func TestSetAccess(t *testing.T) {
 
 	created, err := svc.SetAccess(context.Background(), spec.ProjectID, spec.ID, EnginePostgreSQL,
 		[]DBDatabase{{Name: "orders", Owner: "alice"}},
-		[]DBUser{{Name: "alice", Databases: []string{"orders"}}, {Name: "bob", Databases: []string{"orders"}}}, nil)
+		[]DBUser{{Name: "alice", Databases: []string{"orders"}}, {Name: "bob", Databases: []string{"orders"}}}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestSetAccess(t *testing.T) {
 	// becomes the owner, otherwise postgres hands it to the app role and the grant is a no-op.
 	if _, err := svc.SetAccess(context.Background(), spec.ProjectID, spec.ID, EnginePostgreSQL,
 		[]DBDatabase{{Name: "logs"}},
-		[]DBUser{{Name: "alice", Databases: []string{"logs"}}, {Name: "bob", Databases: []string{"logs"}}}, nil); err != nil {
+		[]DBUser{{Name: "alice", Databases: []string{"logs"}}, {Name: "bob", Databases: []string{"logs"}}}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	app, _ = api.GetApplication(context.Background(), cfg.ArgoNamespace, spec.ID)
@@ -221,7 +221,7 @@ func TestSetAccess(t *testing.T) {
 	// Re-declaring without bob removes bob's Secret and keeps alice's password stable.
 	alicePassword := created["alice"]
 	created2, err := svc.SetAccess(context.Background(), spec.ProjectID, spec.ID, EnginePostgreSQL,
-		[]DBDatabase{{Name: "orders", Owner: "alice"}}, []DBUser{{Name: "alice", Databases: []string{"orders"}}}, nil)
+		[]DBDatabase{{Name: "orders", Owner: "alice"}}, []DBUser{{Name: "alice", Databases: []string{"orders"}}}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +248,7 @@ func TestSetAccess(t *testing.T) {
 	}
 	// A rejected list must not write anything: bob stays gone.
 	if _, err := svc.SetAccess(context.Background(), spec.ProjectID, spec.ID, EnginePostgreSQL, nil,
-		[]DBUser{{Name: "bob"}, {Name: "DROP TABLE"}}, nil); err == nil {
+		[]DBUser{{Name: "bob"}, {Name: "DROP TABLE"}}, nil, nil); err == nil {
 		t.Fatal("an invalid list must be rejected")
 	}
 	if data, _ := api.GetSecretData(context.Background(), ns, UserSecretName(spec.ID, "bob")); data != nil {
@@ -259,7 +259,7 @@ func TestSetAccess(t *testing.T) {
 	// name while the values keep the real identifier (issue #168's exact shape).
 	created3, err := svc.SetAccess(context.Background(), spec.ProjectID, spec.ID, EnginePostgreSQL,
 		[]DBDatabase{{Name: "keycloak_stag", Owner: "keycloak_stag"}},
-		[]DBUser{{Name: "keycloak_stag", Databases: []string{"keycloak_stag"}}}, nil)
+		[]DBUser{{Name: "keycloak_stag", Databases: []string{"keycloak_stag"}}}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +289,7 @@ func TestSetAccessValkey(t *testing.T) {
 		t.Fatal(err)
 	}
 	created, err := svc.SetAccess(context.Background(), spec.ProjectID, spec.ID, EngineValkey,
-		nil, []DBUser{{Name: "cache_writer"}}, nil)
+		nil, []DBUser{{Name: "cache_writer"}}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +307,7 @@ func TestSetAccessValkey(t *testing.T) {
 		t.Fatalf("values users = %v", values["users"])
 	}
 	if _, err := svc.SetAccess(context.Background(), spec.ProjectID, spec.ID, EngineValkey,
-		[]DBDatabase{{Name: "orders"}}, nil, nil); err == nil {
+		[]DBDatabase{{Name: "orders"}}, nil, nil, nil); err == nil {
 		t.Fatal("valkey must reject logical databases")
 	}
 }

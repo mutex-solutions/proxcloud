@@ -28,6 +28,8 @@ const (
 	storeLimit  = 10 * time.Second
 	sweepLimit  = 4 * time.Minute // shorter than the lock of the job
 	sweepRows   = 500
+	// arrives is how long a write without an answer may still reach the zone, with some room: who sent it may be gone, and its lock too.
+	arrives = settleFor
 	// maxAtOnce is how many pieces of work a replica does at the same time: each holds a connection of the engine's own.
 	maxAtOnce = 4
 
@@ -59,6 +61,12 @@ type Backend interface {
 	// Records gave it when the changes were decided, and the answer is the zone after them.
 	Change(ctx context.Context, live []powerdns.RRSet, changes []powerdns.Change) ([]powerdns.RRSet, error)
 }
+
+// WholeSets is a Backend whose server takes a record set only whole. A change without an answer may still arrive there, and then takes
+// back what was written since. So nothing else is written at that name before it is known what became of it (Name.Sent).
+type WholeSets interface{ WholeSets() }
+
+func (PowerDNS) WholeSets() {}
 
 // PowerDNS is a project's zone on a PowerDNS server.
 type PowerDNS struct {
@@ -95,6 +103,14 @@ type Place struct {
 	// Reserved are names that belong to the site although the zone is a project's: a domain that both opened with a token of their
 	// own. At them and below them the project writes nothing.
 	Reserved []string
+	// Ending, of a zone of the site, is what the names it gives out end with, without the final dot. The zone may be a larger domain.
+	Ending string
+	// Servers are the name servers a domain has to name for this zone to be asked. None: it is asked, or that is not known here.
+	Servers []string
+	// Token is the stored DNS token that opens a zone at Cloudflare. NoWrite is why it may not change the zone, found out at CheckedAt,
+	// when writing was last tried. Who only reads the zone is not kept from it.
+	Token, NoWrite string
+	CheckedAt      time.Time
 }
 
 // Editor is a Backend that a customer edits too.
@@ -122,6 +138,9 @@ type Engine struct {
 	Places func(ctx context.Context, projectID string) ([]Place, error)
 	// Resolvers are asked about names that lie elsewhere (powerdns.OwnershipResolvers).
 	Resolvers func(ctx context.Context, projectID string) ([]string, error)
+	// Holder is the project that has the server or the load balancer which a row of the site is for (Name.Owner), "" when nobody has
+	// it now. That project may prove the name. nil: the site gives no names.
+	Holder func(ctx context.Context, owner string) (projectID string, err error)
 
 	slots chan struct{}
 	// locks is the same database with lock connections of the engine's own. A command in a sandbox holds one of the shared eight
@@ -196,6 +215,8 @@ func (a *area) byID(id string) *Name {
 	}
 	return nil
 }
+
+func (a *area) wholeSets() bool { _, ok := a.Backend.(WholeSets); return ok }
 
 func placeOf(places []Place, projectID, fqdn string) Place {
 	best := Place{Key: elsewhere + projectID}
@@ -307,11 +328,13 @@ func (e *Engine) rowsOf(ctx context.Context, projectID, owner string) (rows []*N
 }
 
 // owned runs fn with the zones of a project and the rows of an owner while nothing else changes them: under the lock of the owner, of
-// the zones his rows are in, and of those that hold names.
-func (e *Engine) owned(ctx context.Context, projectID, owner string, names []string, fn func(context.Context, []Place, []*Name) error) error {
+// the zones his rows are in, and of those that hold names. Without names the zones are not looked up before fn asks for them.
+func (e *Engine) owned(ctx context.Context, projectID, owner string, names []string, fn func(ctx context.Context, places func() ([]Place, error), rows []*Name) error) error {
 	look := func(ctx context.Context) (keys []string, places []Place, rows []*Name, err error) {
-		if places, err = e.Places(ctx, projectID); err != nil {
-			return nil, nil, nil, err
+		if len(names) > 0 {
+			if places, err = e.Places(ctx, projectID); err != nil {
+				return nil, nil, nil, err
+			}
 		}
 		if rows, err = e.rowsOf(ctx, projectID, owner); err != nil {
 			return nil, nil, nil, err
@@ -340,7 +363,12 @@ func (e *Engine) owned(ctx context.Context, projectID, owner string, names []str
 			if moved = slices.ContainsFunc(keys, func(k string) bool { return !slices.Contains(held, k) }); moved {
 				return nil
 			}
-			return fn(ctx, places, rows)
+			return fn(ctx, func() ([]Place, error) {
+				if len(names) > 0 {
+					return places, nil
+				}
+				return e.Places(ctx, projectID)
+			}, rows)
 		}); err != nil || !moved {
 			return err
 		}
@@ -376,7 +404,7 @@ func (e *Engine) open(ctx context.Context, p Place, projectID string, dry bool) 
 		read, cancel := context.WithTimeout(ctx, readLimit)
 		defer cancel()
 		if a.live, a.err = p.Backend.Records(read); a.err == nil {
-			for _, n := range know(a.rows, a.live) {
+			for _, n := range slices.Concat(landed(a.rows, a.live), know(a.rows, a.live)) {
 				if err := e.save(ctx, a, n); err != nil {
 					return nil, err
 				}
@@ -596,6 +624,9 @@ func (e *Engine) step(ctx context.Context, a *area, n *Name, ready bool) error {
 		if n.Type == "MX" && len(n.Want) > 0 && !ready {
 			return end(verdict{state: Waiting, message: "Mail moves last: the portal writes this record when every other one stands"})
 		}
+		if held := unsettled(a.rows, n.FQDN); held != "" {
+			return end(verdict{state: Waiting, message: held})
+		}
 		before := *n
 		if err := e.write(ctx, a, n, v); err != nil {
 			if errors.Is(err, errRowGone) {
@@ -612,6 +643,22 @@ func (e *Engine) step(ctx context.Context, a *area, n *Name, ready bool) error {
 			return end(failed(err))
 		}
 	}
+	// Values of a write that nobody saw the end of and that do not stand there yet: they may arrive after this look.
+	late := n.Writing
+	if !n.single() {
+		late = slices.DeleteFunc(slices.Clone(late), func(w string) bool {
+			return slices.ContainsFunc(v.values, func(s Value) bool { return s.Text == w })
+		})
+	}
+	if len(n.Sent) == 0 && (n.single() || a.wholeSets() || n.SentAt == nil || now.Sub(*n.SentAt) >= arrives) {
+		late = nil
+	}
+	if len(n.Want) == 0 && len(n.Sent)+len(late) > 0 {
+		if len(n.Sent) == 0 {
+			n.Values, n.Added = nil, nil
+		}
+		return end(verdict{state: Waiting, message: "A write to the DNS server had no answer. The portal looks for some minutes whether it arrives, and takes it out"})
+	}
 	if len(n.Want) == 0 {
 		// What n replaced is still kept out by another record of its owner there: that one can put it back from now on.
 		for _, o := range a.rows {
@@ -625,7 +672,7 @@ func (e *Engine) step(ctx context.Context, a *area, n *Name, ready bool) error {
 		}
 		return e.drop(ctx, a, n)
 	}
-	n.Values, n.Added, n.Replaced, n.Writing, n.Replace = v.values, v.added, v.replaced, nil, nil
+	n.Values, n.Added, n.Replaced, n.Writing, n.Replace = v.values, v.added, v.replaced, late, nil
 	_, _, set := n.in(a.live)
 	n.learn(set)
 	if err := end(v); err != nil {
@@ -661,8 +708,12 @@ func (e *Engine) write(ctx context.Context, a *area, n *Name, v verdict) error {
 				sent.Writing = append(sent.Writing, w.Text)
 			}
 		}
+		now := time.Now().UTC()
+		if a.wholeSets() {
+			sent.Sent, sent.SentAt = powerdns.Apply(a.live, v.changes), &now
+		}
 		if len(n.Want) > 0 {
-			sent.Added, sent.Replaced = v.added, v.replaced
+			sent.SentAt, sent.Added, sent.Replaced = &now, v.added, v.replaced
 			// In which record a value will stand that does not stand now is not known before the answer.
 			have, _, _ := n.in(a.live)
 			sent.IDs = maps.Clone(n.IDs)
@@ -673,8 +724,11 @@ func (e *Engine) write(ctx context.Context, a *area, n *Name, v verdict) error {
 		if err := e.save(ctx, a, &sent); err != nil {
 			return err
 		}
-		n.Writing, n.IDs, n.Added, n.Replaced = sent.Writing, sent.IDs, sent.Added, sent.Replaced
+		n.Writing, n.Sent, n.SentAt, n.IDs, n.Added, n.Replaced = sent.Writing, sent.Sent, sent.SentAt, sent.IDs, sent.Added, sent.Replaced
 		live, err := a.Backend.Change(ctx, a.live, v.changes)
+		if answered(err) {
+			n.Sent = nil
+		}
 		if err != nil {
 			return err
 		}
@@ -686,6 +740,11 @@ func (e *Engine) write(ctx context.Context, a *area, n *Name, v verdict) error {
 	}
 	a.live = after(a.live, v.changes)
 	return nil
+}
+
+// answered says whether nothing of a write is on its way any more, by the error of the write.
+func answered(err error) bool {
+	return err == nil || errors.Is(err, powerdns.ErrZone) || errors.Is(err, powerdns.ErrNotSent)
 }
 
 // after is what a zone holds after changes.
@@ -817,7 +876,13 @@ func (e *Engine) settle(ctx context.Context, projectID, owner string, wants []Wa
 		return err
 	}
 	if !dry {
-		err = e.owned(ctx, projectID, owner, names, run)
+		err = e.owned(ctx, projectID, owner, names, func(ctx context.Context, places func() ([]Place, error), old []*Name) error {
+			list, err := places()
+			if err != nil {
+				return err
+			}
+			return run(ctx, list, old)
+		})
 		return items, err
 	}
 	places, err := e.Places(ctx, projectID)
@@ -982,7 +1047,7 @@ func (e *Engine) AddTXT(ctx context.Context, projectID, owner, fqdn, value strin
 		return Item{}, httpx.BadRequest("There can be only one such value at a name. Ask for it with Ensure")
 	}
 	var item Item
-	err = e.owned(ctx, projectID, owner, []string{rec.FQDN}, func(ctx context.Context, places []Place, rows []*Name) error {
+	err = e.owned(ctx, projectID, owner, []string{rec.FQDN}, func(ctx context.Context, places func() ([]Place, error), rows []*Name) error {
 		// His other values, also those in a zone that held the name before: the sweep takes them out there when they stand here.
 		var want []string
 		for _, n := range rows {
@@ -993,7 +1058,11 @@ func (e *Engine) AddTXT(ctx context.Context, projectID, owner, fqdn, value strin
 			}
 		}
 		rec.Want = append(want, rec.Want[0])
-		a, err := e.open(ctx, placeOf(places, projectID, rec.FQDN), projectID, false)
+		list, err := places()
+		if err != nil {
+			return err
+		}
+		a, err := e.open(ctx, placeOf(list, projectID, rec.FQDN), projectID, false)
 		if err != nil {
 			return err
 		}
@@ -1014,20 +1083,43 @@ func (e *Engine) AddTXT(ctx context.Context, projectID, owner, fqdn, value strin
 	return item, err
 }
 
+// ErrStillWanted: the value is on the list of its owner as before, so nobody takes it out before RemoveTXT is asked again.
+var ErrStillWanted = errors.New("the DNS value is not given up yet")
+
 // RemoveTXT takes out one value of AddTXT, unless another owner has it too or it stood there before. An error says that it may
-// still stand there. A value that is not there is no error.
+// still stand there. A value that is not there is no error. That nobody wants the value is stored before anything else is asked: after
+// that the sweep takes it out, whatever becomes of this call. ErrStillWanted: it did not get so far.
 func (e *Engine) RemoveTXT(ctx context.Context, projectID, owner, fqdn, value string) error {
 	name, err := cleanName(fqdn)
 	if err != nil {
 		return err
 	}
-	return e.owned(ctx, projectID, owner, nil, func(ctx context.Context, places []Place, rows []*Name) error {
+	given := false
+	err = e.owned(ctx, projectID, owner, nil, func(ctx context.Context, places func() ([]Place, error), rows []*Name) error {
+		rows = slices.DeleteFunc(rows, func(r *Name) bool { return r.FQDN != name || r.Type != "TXT" })
 		for _, r := range rows {
-			if r.FQDN != name || r.Type != "TXT" {
-				continue
+			if i := slices.Index(r.Want, value); i >= 0 {
+				r.Want = slices.Delete(r.Want, i, i+1)
+				r.end(verdict{state: Waiting})
+				if err := e.save(ctx, &area{}, r); err != nil && !errors.Is(err, errRowGone) {
+					return err
+				}
 			}
-			p, ok := placeOfRow(places, r)
+		}
+		given = true
+		if len(rows) == 0 {
+			return nil
+		}
+		list, err := places()
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			p, ok := placeOfRow(list, r)
 			if !ok {
+				if len(r.Values)+len(r.Writing) > 0 {
+					slog.Warn("dns names: a record stays in a zone that is not here any more", "project", projectID, "zone", r.Zone, "record", r.FQDN, "values", r.Values)
+				}
 				if _, err := e.Store.DeleteByID(ctx, r.ID); err != nil {
 					return err
 				}
@@ -1041,24 +1133,23 @@ func (e *Engine) RemoveTXT(ctx context.Context, projectID, owner, fqdn, value st
 			if n == nil {
 				continue
 			}
-			if n.Want = slices.DeleteFunc(n.Want, func(v string) bool { return v == value }); len(n.Want) > 0 && !n.holds(value) {
-				if err := e.save(ctx, a, n); err != nil {
-					return err
-				}
-				continue
-			}
 			if err := e.look(ctx, a, []*Name{n}); err != nil {
 				return err
 			}
 			if err := e.step(ctx, a, n, true); err != nil && !errors.Is(err, errRowGone) {
 				return err
 			}
-			if n.State == Failed && (len(n.Want) == 0 || n.holds(value)) && a.byID(n.ID) != nil {
-				return httpx.NewError(http.StatusBadGateway, http.StatusBadGateway, downMessage)
+			have, _, _ := n.in(a.live)
+			if a.byID(n.ID) != nil && (n.State == Failed && (len(n.Want) == 0 || n.holds(value)) || slices.Contains(have, value) && n.wrote(value)) {
+				return httpx.NewError(http.StatusBadGateway, http.StatusBadGateway, n.Message)
 			}
 		}
 		return nil
 	})
+	if err != nil && !given {
+		err = fmt.Errorf("%w: %w", ErrStillWanted, err)
+	}
+	return err
 }
 
 // PutBack writes what stood at a name before the portal replaced it, if the portal's own record is still there. What else the owner has
@@ -1100,6 +1191,9 @@ func (e *Engine) PutBack(ctx context.Context, projectID, id string) ([]NameView,
 		if a.err != nil {
 			return a.err
 		}
+		if held := unsettled(a.rows, n.FQDN); held != "" {
+			return conflict(held)
+		}
 		changes := a.without(n)
 		if len(changes) == 0 {
 			return conflict("The record was changed since. Nothing was put back")
@@ -1127,7 +1221,20 @@ func (e *Engine) PutBack(ctx context.Context, projectID, id string) ([]NameView,
 		for _, s := range back {
 			changes = append(changes, powerdns.Change{Name: s.Name, Type: s.Type, TTL: s.TTL, Add: values(s), Proxied: proxied(s)})
 		}
-		if _, err := a.Backend.Change(ctx, a.live, changes); err != nil {
+		if a.wholeSets() {
+			now := time.Now().UTC()
+			n.Sent, n.SentAt = powerdns.Apply(a.live, changes), &now
+			if err := e.save(ctx, a, n); err != nil {
+				return err
+			}
+		}
+		_, err := a.Backend.Change(ctx, a.live, changes)
+		if answered(err) && n.Sent != nil {
+			if n.Sent = nil; err != nil {
+				return errors.Join(err, e.save(ctx, a, n))
+			}
+		}
+		if err != nil {
 			return err
 		}
 		for _, o := range taken {
@@ -1175,6 +1282,8 @@ func (e *Engine) Edit(ctx context.Context, p Place, projectID string, write func
 		if err := e.Store.Find(ctx, pgdoc.M{"zone": p.Key}, &rows); err != nil {
 			return err
 		}
+		_, whole := p.Backend.(WholeSets)
+		var mark *Name // it says what he sent, while that may still arrive
 		var his, before []*Name
 		save := func(rows []*Name) error {
 			for _, n := range rows {
@@ -1184,9 +1293,21 @@ func (e *Engine) Edit(ctx context.Context, p Place, projectID string, write func
 			}
 			return nil
 		}
+		if slices.ContainsFunc(rows, func(n *Name) bool { return len(n.Sent) > 0 }) {
+			live, err := p.Backend.Records(ctx)
+			if err == nil {
+				err = save(landed(rows, live))
+			}
+			if err != nil {
+				return err
+			}
+		}
 		if err := write(ctx, p.Backend, func(was, set powerdns.RRSet) (out powerdns.RRSet, err error) {
 			if err := p.reserved(nameOf(set), set.Type); err != nil {
 				return set, err
+			}
+			if held := unsettled(rows, nameOf(set)); held != "" {
+				return set, conflict(held)
 			}
 			know(rows, []powerdns.RRSet{was})
 			for _, n := range rows {
@@ -1198,15 +1319,32 @@ func (e *Engine) Edit(ctx context.Context, p Place, projectID string, write func
 			if out, kept, changed, err = merge(projectID, was, set, rows); err != nil {
 				return set, err
 			}
+			// The set he sends holds what the portal keeps there: when it arrives late, that would be back with nobody to take it out.
+			if i := slices.IndexFunc(rows, func(n *Name) bool { return n.FQDN == nameOf(set) && n.Type == set.Type }); whole && i >= 0 {
+				now, sent := time.Now().UTC(), out
+				if out.TTL == was.TTL && sameSet(values(out), values(was)) {
+					sent.TTL = -1
+				}
+				old := *rows[i]
+				mark = rows[i]
+				if mark.Sent, mark.SentAt = []powerdns.RRSet{sent}, &now; !slices.Contains(his, mark) {
+					his, before = append(his, mark), append(before, &old)
+				}
+			}
 			// What becomes his is stored as his before it is written: no crash may leave it as the portal's.
 			return out, save(his)
 		}); err != nil {
-			if errors.Is(err, powerdns.ErrZone) { // a clear no: nothing became his
+			if answered(err) { // a clear no: nothing became his
 				if err := save(before); err != nil {
 					slog.Warn("dns names: a refused edit", "zone", p.Key, "err", err)
 				}
 			}
 			return err
+		}
+		if mark != nil {
+			if mark.Sent = nil; !slices.ContainsFunc(changed, func(n *Name) bool { return n.ID == mark.ID }) {
+				changed = append(changed, mark)
+			}
 		}
 		return save(changed)
 	})
@@ -1382,6 +1520,7 @@ func (e *Engine) Sweep(ctx context.Context) {
 		{"state": pgdoc.M{"$ne": Ready}, "createdAt": pgdoc.M{"$gt": now.Add(-24 * time.Hour)}, "checkedAt": ago(50 * time.Second)},
 		{"state": Failed, "checkedAt": ago(50 * time.Second)},
 		{"old": true, "checkedAt": ago(50 * time.Second)},
+		{"sent": pgdoc.M{"$exists": true}, "checkedAt": ago(50 * time.Second)},
 	}}, &due, pgdoc.Sort(pgdoc.AscK("checkedAt", pgdoc.KTime)), pgdoc.Limit(sweepRows)); err != nil {
 		slog.Error("dns names: sweep", "err", err)
 		return

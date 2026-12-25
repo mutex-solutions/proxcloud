@@ -113,11 +113,12 @@ func TestServicesGatewayPreviewValues(t *testing.T) {
 }
 
 // The check behind upgradeFrom of services-gateway (docs/ci-release.md, "What a release checks about its BOM pairs").
-// From the chart of every previous BOM to the chart in the tree, with the values a run writes, the ConfigMap changes and
-// the Deployment changes in the annotation that rolls its pods and, from 0.3.3, in how a pod stops (a preStop sleep and
-// the grace period), and nothing else: the Services with the site's address,
-// the certificates and the issuers stay as they are. From 0.3.3 on nothing changes at all while pagesWithoutCookies is
-// off: the config stays byte for byte, so an update restarts no pod.
+// From the chart of every previous BOM and of this one to the chart in the tree, with the values a run writes, the
+// Deployment changes in its image and, from a chart before 0.3.3, with the ConfigMap in the annotation that rolls its pods
+// and in how a pod stops (a preStop sleep and the grace period), and nothing else: the Services with the site's address,
+// the certificates and the issuers stay as they are. A BOM that pins the version in the tree changes nothing.
+// The run gives the chart no image: each version brings its own, so the pods are replaced by a row of the plan and never
+// because the portal was updated.
 func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 	helm := helmBin(t)
 	b, in, ri := storeRunFixture(t), storeRunInstallation(t), storeRenderInput()
@@ -128,42 +129,72 @@ func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	const local = "../../deploy/charts/proxcloud-services-gateway"
-	prev, err := Previous()
+	tree, err := os.ReadFile(local + "/Chart.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	seen := map[string]bool{}
-	for _, old := range prev {
+	boms, err := Previous()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, err := Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen, published := map[string]bool{}, map[string]string{} // published: chart version to the image it brings
+	for _, old := range append(boms, cur) {
 		for _, o := range old.Components {
 			if o.Name != servicesGateway || seen[o.Chart.Version] {
 				continue
 			}
 			seen[o.Chart.Version] = true
 			was, is := byKindName(t, helm, pinnedChart(t, o.Chart), c.Name, c.Namespace, values), byKindName(t, helm, local, c.Name, c.Namespace, values)
-			if versionAtLeast(o.Chart.Version, "0.3.3") {
-				if diff := differing(was, is); len(diff) != 0 || len(is) != len(was) {
-					t.Errorf("chart %s as published and in the tree differ in %v (%d and %d objects)", o.Chart.Version, diff, len(was), len(is))
-				}
+			config, deployment := "ConfigMap/gateway-"+c.Name, "Deployment/gateway-"+c.Name
+			want := []string{deployment}
+			if strings.Contains(string(tree), "\nversion: "+o.Chart.Version+"\n") {
+				want = nil
+			} else if !versionAtLeast(o.Chart.Version, "0.3.3") {
+				want = []string{config, deployment}
+			}
+			if diff := differing(was, is); !slices.Equal(diff, want) || len(is) != len(was) {
+				t.Fatalf("chart %s to the tree changes %v, want %v (%d and %d objects)", o.Chart.Version, diff, want, len(was), len(is))
+			}
+			if want == nil {
 				continue
 			}
-			config, deployment := "ConfigMap/gateway-"+c.Name, "Deployment/gateway-"+c.Name
-			if diff := differing(was, is); !slices.Equal(diff, []string{config, deployment}) || len(is) != len(was) {
-				t.Fatalf("chart %s to the tree changes %v, want the config and the pods' annotation alone (%d and %d objects)", o.Chart.Version, diff, len(was), len(is))
-			}
+			var images []string // of the old chart's containers, then of the tree's
 			for _, objs := range []map[string]map[string]any{was, is} {
 				a := dig(objs[deployment], "spec", "template", "metadata", "annotations").(map[string]any)
 				if len(a) != 1 || a["checksum/config"] == nil {
 					t.Fatalf("pod annotations %v", a)
 				}
-			}
-			for _, objs := range []map[string]map[string]any{was, is} {
 				spec := dig(objs[deployment], "spec", "template", "spec").(map[string]any)
-				delete(spec, "terminationGracePeriodSeconds")
-				delete(spec["containers"].([]any)[0].(map[string]any), "lifecycle")
+				if len(want) == 2 {
+					a["checksum/config"] = ""
+					delete(spec, "terminationGracePeriodSeconds")
+					delete(spec["containers"].([]any)[0].(map[string]any), "lifecycle")
+				}
+				for _, list := range []string{"initContainers", "containers"} {
+					containers, _ := spec[list].([]any)
+					for _, c := range containers {
+						images = append(images, str(c.(map[string]any), "image"))
+						delete(c.(map[string]any), "image")
+					}
+				}
 			}
-			dig(was[deployment], "spec", "template", "metadata").(map[string]any)["annotations"] = dig(is[deployment], "spec", "template", "metadata", "annotations")
+			if images = slices.Compact(images); len(images) != 2 || !gatewayImagePinned(images[0]) || !gatewayImagePinned(images[1]) {
+				t.Fatalf("chart %s to the tree: images %v, want one pinned image in each chart, and another one", o.Chart.Version, images)
+			}
+			published[o.Chart.Version] = images[0]
 			if !sameJSON(was[deployment], is[deployment]) {
-				t.Errorf("chart %s to the tree changes the Deployment in more than checksum/config and how a pod stops", o.Chart.Version)
+				t.Errorf("chart %s to the tree changes the Deployment in more than its image and, before 0.3.3, checksum/config and how a pod stops", o.Chart.Version)
+			}
+		}
+	}
+	for from, image := range published {
+		for to, other := range published {
+			if from != to && !rollsGateway(PlanChange{From: from, To: to}) && image != other {
+				t.Errorf("chart %s to %s: the plan says that no pod is replaced, and the image changes from %s to %s", from, to, image, other)
 			}
 		}
 	}
