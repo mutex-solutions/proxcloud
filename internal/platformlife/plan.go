@@ -746,6 +746,10 @@ func capmoxSwapImpact(from, to *BOM) string {
 	if capmoxBuild(to) >= capmoxClonesAgain {
 		identity += " And it clones a machine again when Proxmox ended the clone because other clones held the storage's lock; a machine given up before stays so."
 	}
+	if capmoxBuild(to) >= capmoxEndsDeletions {
+		identity += " It ends the deletion of a machine whose VM number went to a VM outside the machine's pool, which hung before; the node group then makes a new machine in its place. " +
+			"And it goes past a disk that a failed clone left under a free VM number."
+	}
 	if from.Images.CAPMOX != "" {
 		back = from.Images.CAPMOX
 	}

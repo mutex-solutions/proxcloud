@@ -4524,7 +4524,7 @@ lists every difference. The upgrade is allowed when every difference is one of t
 | `kubernetes.version` (the same, a newer patch or exactly one minor up), `kubernetes.nodeImage`, and `images.kubeVip` together with a new node image, when the target's cluster chart is 0.1.15 or newer and the installation uses the BOM's node image | machines | Cluster API replaces every machine of the platform cluster, ordered by the run ([The platform cluster's machines](#the-platform-clusters-machines)). The plan then begins with the line that there is no way back and has one row `roll/<unit>` per unit with what stops meanwhile, and one row `roll-vm/<unit>` of kind `site` with what is made and deleted on Proxmox |
 | seed and platform cluster `cert-manager` (chart `cert-manager` of the chart mirror), in an upgrade with no `seed.k3s` and no `machines` row | chart | The Application moves to the new chart version in the component's wave (1 on both clusters). ArgoCD applies the CRDs in place (the chart renders them with `crds.enabled: true`; `v1` stays the only version) and removes what the new chart no longer renders. The controller, cainjector and webhook Deployments roll together, each keeping its old pod until the new one is Ready. The wave waits for the Application to be Synced and Healthy and for its sync to have Succeeded, which includes the chart's `startupapicheck` Job (a dry-run Certificate against the webhook). Certificates and their Secrets stay. No machine is replaced, nothing is written on Proxmox and no seed backup is asked for. See [A cert-manager move](#a-cert-manager-move) |
 | platform cluster allow-listed third-party charts (`cilium`, `cnpg`, `barman-cloud`, `kamaji-crds`, `kamaji`, `kamaji-etcd`, `proxmox-csi`, `mariadb-operator`), in an upgrade with no `seed.k3s` and no `machines` row | chart | The Application moves to the new chart version in the component's wave (see `thirdPartyMoves` in `internal/platformlife/plan.go`). The chart's own rollout replaces the pods it changed; values change only by the pair's sanctioned delta (`thirdPartyDeltas`), and the installed version must be in the target entry's `upgradeFrom`. A move of `cnpg` restarts no tenant database, one of `barman-cloud` would restart those with backups (no release makes it), and one of `kamaji-etcd` replaces its three members one at a time (with one member the API of every tenant cluster stops until it is back). No machine is replaced, nothing is written on Proxmox and no seed backup is asked for. See [Third-party chart moves](#third-party-chart-moves) |
-| `images.capmox`, new in the 0.16.0 BOM | provider image | The image the Cluster API provider for Proxmox (CAPMOX) runs at the version `capi.*.infrastructure` names, v0.9.2: that version built with go-proxmox v0.12.0 ([The provider image](#the-provider-image)). The run sets it on the Deployment `capmox-system/capmox-controller-manager` of the seed at the start of stage 7 and of the platform cluster in stage 9, and goes on when the new pod is available. No pod of a tenant restarts, no machine is replaced and no VM is touched. The row is in the plan from every BOM before 0.16.0-rc.1, none of which names one, next to whatever else the move has |
+| `images.capmox`, new in the 0.16.0 BOM | provider image | The image the Cluster API provider for Proxmox (CAPMOX) runs at the version `capi.*.infrastructure` names, v0.9.2: that version built with go-proxmox v0.12.0 ([The provider image](#the-provider-image)). The run sets it on the Deployment `capmox-system/capmox-controller-manager` of the seed at the start of stage 7 and of the platform cluster in stage 9, and goes on when the new pod is available. No pod of a tenant restarts, no machine is replaced and no VM is touched. The row is in the plan from every BOM that names another build: those before 0.16.0-rc.1 (the upstream image), 0.16.x (`-pc.1`) and 0.17.x (`-pc.2`), none of which names one, next to whatever else the move has |
 | `images.clusterctl` | provider image | The clusterctl hook Job of the chart `proxcloud-platform` runs with the new image the next time ArgoCD runs it. The image carries the provider manifests at the versions of `capi.*`, which an upgrade never changes, so the hook finds every provider at its version and installs nothing. No provider pod restarts for it |
 | `seed.k3s`, to a version that is newer by a patch, by a k3s build (`+k3s2` after `+k3s1`) or by exactly one minor | seed | Stage 5a replaces the k3s binary on the running seed VM and restarts k3s ([The seed's k3s](#the-seeds-k3s)). With it the plan lists four rows of kind `site`, what the stage writes on the seed: the Job, the etcd snapshot, the k3s config drop-in without leader election and the binary (its row gives the way back by hand) |
 
@@ -5052,7 +5052,7 @@ The BOM of 0.18.0 moves the two tenant charts and two of ProxCloud's own charts:
 component `registry` (chart `proxcloud-registry` 0.1.0, only with [`spec.registry`](#container-registry)). The platform cluster's own chart
 (`pc-platform`) stays at 0.2.1, so no machine is replaced. From 0.17.0-rc.1, 0.17.0 and 0.17.1 the plan has eleven rows: `images.clusterctl` and `images.capmox`, of kind provider image, the release and the two tenant charts, record
 only, the three of the platform chart, `etcd.cpu` and `evictAfterSeconds`, all of kind chart, and `registry`, added. With object storage the row of `services-gateway` comes on top. [What stops](#what-stops-and-for-how-long) lists them in the order of the run. From
-0.16.0-rc.1, 0.16.0 and 0.16.1 it is the plan described for 0.17.0-rc.1 above with these versions, and without `etcd.cpu`: `kamaji-etcd` moves there and takes the request with
+0.16.0-rc.1, 0.16.0 and 0.16.1 it is the plan described for 0.17.0-rc.1 above with these versions, with `registry` and `evictAfterSeconds`, and without `etcd.cpu`: `kamaji-etcd` moves there and takes the request with
 it. The other 44 kept BOMs are refused and move to 0.16.1 first.
 
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
@@ -6650,17 +6650,17 @@ the way past [a disk that a failed clone left](#a-disk-that-a-failed-clone-left)
 
 **What still applies.**
 
-- **A platform on an earlier release keeps the upstream image** until it is upgraded. On pve-manager 9.2.30 and
-  later, upgrade it to this release (the run sets the image before it replaces a machine), or remove each stuck
-  machine by hand as below.
-- **Remove of a platform that never ran this release's image** still needs the steps below for each machine:
+- **A platform on a release before 0.16.0 keeps the upstream image** until it is upgraded. On pve-manager 9.2.30 and
+  later, upgrade it to 0.16.1 first (the run sets the image before it replaces a machine), or remove each stuck
+  machine by hand as below. A platform on 0.16 has build `-pc.1` and one on 0.17 has `-pc.2`, which delete machines there.
+- **Remove of a platform that never ran one of our builds** still needs the steps below for each machine:
   a Remove sets no image.
 - **A machine that was already stuck** before the upgrade is deleted by the new provider on its next try; nothing
   has to be done by hand for it.
 - **The fix is this build of v0.9.2 only.** It goes away when a CAPMOX release carries go-proxmox v0.12.0 or newer
   and this product can move the provider version of an installed platform.
-- The upgrade with the row ran on test sites, from 0.16.1 to builds of 0.17. **Not drilled on a lab yet with the
-  published image**: a machine replaced and a tenant cluster deleted on pve-manager 9.3.1, and a provider image that
+- The upgrade with the row ran on test sites, from 0.16.1 to builds of 0.17, and from 0.17 to `-pc.4` on pve-manager 9.3.1, where
+  machines that hung in `Deleting` were finished and new ones took their place. **Not drilled on a lab yet**: a provider image that
   cannot be pulled.
 
 **By hand, where the upstream image still runs.** For each old machine that stays `Deleting`: check in Proxmox that

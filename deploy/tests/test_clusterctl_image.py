@@ -289,6 +289,10 @@ class PinTests(unittest.TestCase):
         bom = yaml.safe_load((ROOT / "deploy/platform/platform-bom.yaml").read_text())
         self.assertEqual(image, bom["images"]["capmox"])
         self.assertEqual(image, VERSIONS["capmox_image"])
+        # Between the two pull requests of a new build the BOM still names the image before it. A release may not.
+        if not bom["release"].endswith("-dev"):
+            label = re.search(r'org\.opencontainers\.image\.version="([^"]+)"', DOCKERFILE)[1]
+            self.assertIn("/proxcloud-clusterctl:%s@sha256:" % label, bom["images"]["clusterctl"])
         self.assertRegex(image, r"^ghcr\.io/mutex-solutions/proxcloud-capmox:%s-pc\.[0-9]+@(pending|sha256:[0-9a-f]{64})$"
                          % re.escape(VERSIONS["capmox"]))
         # In the stage that holds the downloads, after the manifest arrived and before the tree is copied out.
