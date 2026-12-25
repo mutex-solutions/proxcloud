@@ -172,7 +172,12 @@ func parseAnswer(wire []byte, id uint16, name string, typ dnsmessage.Type) (m dn
 		return m, errors.New("DNS proof question mismatch")
 	}
 	if m.RCode != dnsmessage.RCodeSuccess && m.RCode != dnsmessage.RCodeNameError {
-		return m, errors.New("DNS proof resolver refused")
+		return m, rcodeError(m.RCode)
 	}
 	return m, nil
 }
+
+// rcodeError is an answer that is none: the code says why.
+type rcodeError dnsmessage.RCode
+
+func (rcodeError) Error() string { return "DNS proof resolver refused" }

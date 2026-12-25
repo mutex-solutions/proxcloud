@@ -219,8 +219,12 @@ func (e *ssoEnv) AddMemberToOrgProjects(_ context.Context, _, sub string, ids []
 
 func newSSOEnv(t *testing.T) *ssoEnv {
 	t.Helper()
+	return newSSOEnvOn(t, freshPG(t))
+}
+
+func newSSOEnvOn(t *testing.T, db *pgdoc.DB) *ssoEnv {
+	t.Helper()
 	ctx := context.Background()
-	db := freshPG(t)
 	e := &ssoEnv{db: db, orgs: org.NewRepo(db), users: user.NewRepo(db), repo: sso.NewRepo(db), kc: newFakeKeycloak(t), txt: map[string][]string{}, added: map[string][]string{}}
 	for _, ensure := range []func(context.Context) error{e.orgs.EnsureIndexes, e.users.EnsureIndexes, e.repo.EnsureIndexes} {
 		if err := ensure(ctx); err != nil {
@@ -707,6 +711,62 @@ func TestSSOEnforcementDoesNotReachPeopleAnOrganizationMerelyAdded(t *testing.T)
 	}
 	if m, _ := e.orgs.FindMember(ctx, home, "victim"); m == nil {
 		t.Fatal("the victim's own organization membership changed")
+	}
+}
+
+// When a table of tokens cannot be emptied, enforcement is not on with tokens left that would live again once it is lifted: the owner is told,
+// and saves it again.
+func TestSSOEnforcementBeginsWithTheTokensGone(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx := t.Context()
+	id := e.org(t, "Acme", "owner")
+	e.verified(t, id, "acme.test")
+	if _, err := e.users.FromClaims(ctx, user.Claims{Sub: "staff", Email: "s@acme.test", EmailVerified: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.orgs.AddMember(ctx, id, "staff", rbac.RoleMember); err != nil {
+		t.Fatal(err)
+	}
+	e.configure(t, id, nil)
+	left := func() (n int64) {
+		for _, table := range []string{"client_api_keys", "registry_tokens"} {
+			c, err := e.db.C(table).Count(ctx, pgdoc.M{"sub": "staff"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			n += c
+		}
+		return n
+	}
+	req := sso.PutRequest{Protocol: "oidc", DiscoveryURL: e.kc.URL + "/realms/x/.well-known/openid-configuration", ClientID: "c", ProviderName: "IdP", Enabled: true,
+		DefaultRole: rbac.RoleMember, EnforceSSO: true, BreakGlassSubs: []string{"owner"}}
+	pat := &httpx.RequestContext{Sub: "staff", Issuer: ssoIssuer, PAT: true}
+	for _, table := range []string{"registry_tokens", "client_api_keys"} {
+		for _, into := range []string{"client_api_keys", "registry_tokens"} {
+			if _, err := e.db.C(into).InsertOne(ctx, pgdoc.M{"_id": into + " " + table, "sub": "staff"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := e.db.Pool.Exec(ctx, `CREATE OR REPLACE FUNCTION no_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'out of order'; END $$;
+			CREATE TRIGGER no_delete BEFORE DELETE ON "`+table+`" FOR EACH ROW EXECUTE FUNCTION no_delete()`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.svc.Put(ctx, &user.User{Sub: "actor"}, id, req); err == nil {
+			t.Errorf("%s keeps its tokens, and the owner is not told", table)
+		}
+		if p, err := e.repo.ProviderForOrg(ctx, id); err != nil || p.EnforceSSO || left() != 2 || e.svc.Guard(ctx, pat) != "" {
+			t.Errorf("%s: half of it was done: required %t, %d tokens, %v", table, p != nil && p.EnforceSSO, left(), err)
+		}
+		if _, err := e.db.Pool.Exec(ctx, `DROP TRIGGER no_delete ON "`+table+`"`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.svc.Put(ctx, &user.User{Sub: "actor"}, id, req); err != nil {
+			t.Fatal(err)
+		}
+		if left() != 0 || e.svc.Guard(ctx, pat) != sso.RefusedRequired {
+			t.Errorf("%s: saved again, %d tokens are left", table, left())
+		}
+		e.configure(t, id, nil)
 	}
 }
 

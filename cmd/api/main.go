@@ -737,6 +737,7 @@ func run() error {
 		})
 		ssoH = sso.NewHandler(ssoSvc, orgPolicy, users, cfg.Auth.Main.IssuerURI, adminH.Require)
 		authn.SetGuard(ssoSvc.Guard)
+		projectH.SetTokenGuard(ssoSvc.GuardToken)
 		inviteH.SetSSORule(ssoSvc.OutsideRequiredSSO)
 		acct.SetProvisioner(ssoSvc)
 		orgH.SetMemberRemovedHook(ssoSvc.OnMemberRemoved)
@@ -1996,9 +1997,14 @@ func registerMaintenance(s *scheduler.Scheduler, jobs []scheduler.Job, log *slog
 // maintenanceJobs are the portal's own upkeep, which every site needs. A job belongs here only when it charges nothing and
 // starts no charge. lostMachines is nil on a portal without managed services.
 func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, projectH *project.Handler, lostMachines *platformlife.LostMachines) []scheduler.Job {
+	// A job for each group of zones: one that hangs on a DNS server skips no run of the other.
+	sweep := func(group string) func(context.Context) {
+		return func(ctx context.Context) { dnsNames.Sweep(ctx, group) }
+	}
 	jobs := []scheduler.Job{
 		{Name: "dnsTokenCleanup", Spec: scheduler.DNSTokenCleanupSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: dnsCreds.Sweep},
-		{Name: "dnsNames", Spec: scheduler.DNSNamesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: dnsNames.Sweep},
+		{Name: "dnsNames", Spec: scheduler.DNSNamesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: sweep(dnsnames.InInternet)},
+		{Name: "dnsNamesPowerDNS", Spec: scheduler.DNSNamesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: sweep(dnsnames.InPowerDNS)},
 		{Name: "certificates", Spec: scheduler.CertificatesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.RenewCertificates},
 		{Name: "certificatePlaces", Spec: scheduler.CertificatePlacesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.DeliverCertificates},
 	}

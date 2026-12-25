@@ -27,10 +27,11 @@ const (
 	readLimit   = 10 * time.Second // of reading a zone
 	storeLimit  = 10 * time.Second
 	sweepLimit  = 4 * time.Minute // shorter than the lock of the job
-	sweepRows   = 500
+	sweepRows   = 500             // of each group
 	// arrives is how long a write without an answer may still reach the zone, with some room: who sent it may be gone, and its lock too.
 	arrives = settleFor
-	// maxAtOnce is how many pieces of work a replica does at the same time: each holds a connection of the engine's own.
+	// maxAtOnce is how many pieces of work a replica does at the same time with the servers of each group (groupOf). Each holds a connection
+	// of the engine's own, and there are eight of those.
 	maxAtOnce = 4
 
 	elsewhere = "elsewhere/" // the "zone" of a project's names that lie in no zone the portal can write
@@ -142,7 +143,11 @@ type Engine struct {
 	// it now. That project may prove the name. nil: the site gives no names.
 	Holder func(ctx context.Context, owner string) (projectID string, err error)
 
-	slots chan struct{}
+	// Lately is how old an answer of the public DNS may be for who only shows it (AtLately).
+	Lately time.Duration
+	said   said
+
+	turns turns
 	// locks is the same database with lock connections of the engine's own. A command in a sandbox holds one of the shared eight
 	// for as long as it runs, and a customer's edit must not wait for that.
 	locks *pgdoc.DB
@@ -151,11 +156,13 @@ type Engine struct {
 	unlocked bool
 }
 
-// ponytail: a replica does four pieces of work at a time and gives up after waitForZone; raise maxAtOnce if people see busyPortal.
+// ponytail: a replica does four pieces of work at a time in a group and gives up after waitForZone; raise maxAtOnce, and the engine's own
+// connections with it, if people see busyPortal. All PowerDNS servers are one group, and resolvers count with Cloudflare: a site with several
+// servers gets a group for each when one that hangs keeps the others waiting.
 
 // NewEngine keeps its rows in s.
 func NewEngine(s *pgdoc.Store, places func(context.Context, string) ([]Place, error), resolvers func(context.Context, string) ([]string, error)) *Engine {
-	e := &Engine{Store: s, Places: places, Resolvers: resolvers, slots: make(chan struct{}, maxAtOnce), wait: waitForZone}
+	e := &Engine{Store: s, Places: places, Resolvers: resolvers, Lately: 20 * time.Second, wait: waitForZone}
 	if db := s.DB(); db != nil {
 		e.locks = &pgdoc.DB{Pool: db.Pool}
 	}
@@ -247,9 +254,91 @@ func placeOfRow(places []Place, n *Name) (Place, bool) {
 
 func zoneLock(key string) string { return "dns-zone:" + key }
 
-// lock runs fn while this process alone may change what keys name, among all replicas. It gets all of them or none: who waits holds
-// no database connection, and no two wait for each other.
-func (e *Engine) lock(ctx context.Context, keys []string, fn func(context.Context) error) error {
+// The groups of zones: those on the PowerDNS servers of the site, and what is in the internet, which is Cloudflare and names that lie
+// elsewhere. Work with the servers of one never waits for work with those of the other, so one that hangs holds up only its own group.
+const (
+	InPowerDNS = "powerdns"
+	InInternet = "internet"
+
+	inBoth = "both" // work that calls servers of the two
+)
+
+// zonesOf is how the keys of a group's zones read, for a query of the rows.
+var zonesOf = map[string]string{InInternet: "^(cloudflare|elsewhere)/", InPowerDNS: "^(?!cloudflare/|elsewhere/)"}
+
+func groupOf(zone string) string {
+	if strings.HasPrefix(zone, HostedKey("")) || strings.HasPrefix(zone, elsewhere) {
+		return InInternet
+	}
+	return InPowerDNS
+}
+
+// groupsOf are the groups of zones whose servers a piece of work calls. What it only locks, to change rows, is no part of that.
+func groupsOf(zones []string) (groups []string) {
+	for _, z := range zones {
+		if g := groupOf(z); !slices.Contains(groups, g) {
+			groups = append(groups, g)
+		}
+	}
+	if len(groups) > 1 {
+		groups = append(groups, inBoth)
+	}
+	return groups
+}
+
+// turns counts the pieces of work that a replica does now.
+type turns struct {
+	mu sync.Mutex
+	n  map[turn]int
+}
+
+type turn struct{ group, project string }
+
+// take gives a project a turn in each of groups, or in none. The last free turn of a group is for a project that has none there, so
+// that who asks for many at a time never has them all, and somebody else is next. Work in both groups has one turn less than there are in
+// each: when it waits for a server of one group, it leaves room in the other.
+func (t *turns) take(projectID string, groups []string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, g := range groups {
+		free := maxAtOnce
+		if g == inBoth {
+			free--
+		}
+		for k, n := range t.n {
+			if k.group == g {
+				free -= n
+			}
+		}
+		if free < 1 || free == 1 && t.n[turn{g, projectID}] > 0 {
+			return false
+		}
+	}
+	if t.n == nil {
+		t.n = map[turn]int{}
+	}
+	for _, g := range groups {
+		t.n[turn{g, projectID}]++
+	}
+	return true
+}
+
+func (t *turns) give(projectID string, groups []string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, g := range groups {
+		k := turn{g, projectID}
+		if t.n[k]--; t.n[k] == 0 {
+			delete(t.n, k)
+		}
+	}
+}
+
+var errNoTurn = errors.New("the replica does as much DNS work as it may")
+
+// lock runs fn, work that a project asked for and that calls servers of groups, while this process alone may change what keys name, among
+// all replicas. It gets all of them or none: who waits holds no database connection, and no two wait for each other.
+func (e *Engine) lock(ctx context.Context, projectID string, groups, keys []string, fn func(context.Context) error) error {
 	if e.unlocked {
 		return fn(ctx)
 	}
@@ -258,7 +347,7 @@ func (e *Engine) lock(ctx context.Context, keys []string, fn func(context.Contex
 	defer cancel()
 	busy := busyPortal
 	for {
-		got, err := e.try(wait, keys, func() error {
+		got, err := e.try(wait, projectID, groups, keys, func() error {
 			work, cancel := context.WithTimeout(ctx, workLimit+readLimit*time.Duration(len(keys)))
 			defer cancel()
 			return fn(work)
@@ -268,10 +357,11 @@ func (e *Engine) lock(ctx context.Context, keys []string, fn func(context.Contex
 			return err
 		case wait.Err() != nil:
 			return conflict(busy)
-		case err != nil:
+		case err == nil:
+			busy = busyZone
+		case !errors.Is(err, errNoTurn):
 			return err
 		}
-		busy = busyZone
 		select {
 		case <-time.After(50 * time.Millisecond):
 		case <-wait.Done():
@@ -281,13 +371,11 @@ func (e *Engine) lock(ctx context.Context, keys []string, fn func(context.Contex
 }
 
 // try is one try of lock. got: fn ran. ctx is only for getting there.
-func (e *Engine) try(ctx context.Context, keys []string, fn func() error) (got bool, err error) {
-	select {
-	case e.slots <- struct{}{}:
-	case <-ctx.Done():
-		return false, ctx.Err()
+func (e *Engine) try(ctx context.Context, projectID string, groups, keys []string, fn func() error) (got bool, err error) {
+	if !e.turns.take(projectID, groups) {
+		return false, errNoTurn
 	}
-	defer func() { <-e.slots }()
+	defer e.turns.give(projectID, groups)
 	_, err = e.locks.WithAdvisoryLockSession(ctx, keys[0], true, func(s pgdoc.LockSession) error {
 		return withLocks(ctx, s, append(slices.Clone(keys[1:]), SiteNames), func() error {
 			if err := ctx.Err(); err != nil {
@@ -327,10 +415,12 @@ func (e *Engine) rowsOf(ctx context.Context, projectID, owner string) (rows []*N
 	return rows, err
 }
 
-// owned runs fn with the zones of a project and the rows of an owner while nothing else changes them: under the lock of the owner, of
-// the zones his rows are in, and of those that hold names. Without names the zones are not looked up before fn asks for them.
-func (e *Engine) owned(ctx context.Context, projectID, owner string, names []string, fn func(ctx context.Context, places func() ([]Place, error), rows []*Name) error) error {
-	look := func(ctx context.Context) (keys []string, places []Place, rows []*Name, err error) {
+// owned runs fn with the zones of a project and the rows of an owner while nothing else changes them: under the lock of the owner, of the
+// zones his rows are in, and of those that hold names. Without names the zones are not looked up before fn asks for them. by is the project
+// that asked for it. only is the one name that fn changes, "" for all of his: the zones of his other names stay free then, since a server
+// that hangs would keep everybody from them.
+func (e *Engine) owned(ctx context.Context, by, projectID, owner string, names []string, only string, fn func(ctx context.Context, places func() ([]Place, error), rows []*Name) error) error {
+	look := func(ctx context.Context) (zones []string, places []Place, rows []*Name, err error) {
 		if len(names) > 0 {
 			if places, err = e.Places(ctx, projectID); err != nil {
 				return nil, nil, nil, err
@@ -339,28 +429,33 @@ func (e *Engine) owned(ctx context.Context, projectID, owner string, names []str
 		if rows, err = e.rowsOf(ctx, projectID, owner); err != nil {
 			return nil, nil, nil, err
 		}
-		keys = []string{"dns-owner:" + projectID + "/" + owner}
 		for _, name := range names {
-			keys = append(keys, zoneLock(placeOf(places, projectID, name).Key))
+			zones = append(zones, placeOf(places, projectID, name).Key)
 		}
 		for _, n := range rows {
-			keys = append(keys, zoneLock(n.Zone))
+			if only == "" || n.FQDN == only {
+				zones = append(zones, n.Zone)
+			}
 		}
-		return keys, places, rows, nil
+		return zones, places, rows, nil
 	}
 	for range 5 {
 		held, _, _, err := look(ctx)
 		if err != nil {
 			return err
 		}
+		keys := []string{"dns-owner:" + projectID + "/" + owner}
+		for _, z := range held {
+			keys = append(keys, zoneLock(z))
+		}
 		moved := false
-		if err := e.lock(ctx, held, func(ctx context.Context) error {
-			keys, places, rows, err := look(ctx)
+		if err := e.lock(ctx, by, groupsOf(held), keys, func(ctx context.Context) error {
+			zones, places, rows, err := look(ctx)
 			if err != nil {
 				return err
 			}
 			// A zone came or went, or he got a row in another one, while this waited: that zone has to be locked too.
-			if moved = slices.ContainsFunc(keys, func(k string) bool { return !slices.Contains(held, k) }); moved {
+			if moved = slices.ContainsFunc(zones, func(z string) bool { return !slices.Contains(held, z) }); moved {
 				return nil
 			}
 			return fn(ctx, func() ([]Place, error) {
@@ -414,13 +509,13 @@ func (e *Engine) open(ctx context.Context, p Place, projectID string, dry bool) 
 	return a, nil
 }
 
-// at runs fn on a zone of the project, looked up again and read under its lock. more are other zones to lock.
+// at runs fn on a zone of the project, looked up again and read under its lock. more are other zones to lock, whose rows alone fn changes.
 func (e *Engine) at(ctx context.Context, p Place, projectID string, fn func(context.Context, *area) error, more ...string) error {
 	keys := []string{zoneLock(p.Key)}
 	for _, z := range more {
 		keys = append(keys, zoneLock(z))
 	}
-	return e.lock(ctx, keys, func(ctx context.Context) error {
+	return e.lock(ctx, projectID, groupsOf([]string{p.Key}), keys, func(ctx context.Context) error {
 		p, err := e.now(ctx, p, projectID)
 		if err != nil {
 			return err
@@ -876,7 +971,7 @@ func (e *Engine) settle(ctx context.Context, projectID, owner string, wants []Wa
 		return err
 	}
 	if !dry {
-		err = e.owned(ctx, projectID, owner, names, func(ctx context.Context, places func() ([]Place, error), old []*Name) error {
+		err = e.owned(ctx, projectID, projectID, owner, names, "", func(ctx context.Context, places func() ([]Place, error), old []*Name) error {
 			list, err := places()
 			if err != nil {
 				return err
@@ -1038,6 +1133,11 @@ func rank(n *Name) int {
 // AddTXT puts one value beside the others at a name. An error says that it is not known to stand there; a value that cannot be
 // written, because the domain is elsewhere or an alias stands at the name, is an item. Not for an owner that uses Ensure.
 func (e *Engine) AddTXT(ctx context.Context, projectID, owner, fqdn, value string) (Item, error) {
+	return e.addTXT(ctx, projectID, projectID, owner, fqdn, value)
+}
+
+// addTXT is AddTXT that the project by asked for: a proof of its own can stand in the zone of the site.
+func (e *Engine) addTXT(ctx context.Context, by, projectID, owner, fqdn, value string) (Item, error) {
 	recs, err := records([]Want{{FQDN: fqdn, Type: "TXT", Values: []string{powerdns.Content("TXT", value)}, TTL: 60}})
 	if err != nil {
 		return Item{}, err
@@ -1047,7 +1147,7 @@ func (e *Engine) AddTXT(ctx context.Context, projectID, owner, fqdn, value strin
 		return Item{}, httpx.BadRequest("There can be only one such value at a name. Ask for it with Ensure")
 	}
 	var item Item
-	err = e.owned(ctx, projectID, owner, []string{rec.FQDN}, func(ctx context.Context, places func() ([]Place, error), rows []*Name) error {
+	err = e.owned(ctx, by, projectID, owner, []string{rec.FQDN}, rec.FQDN, func(ctx context.Context, places func() ([]Place, error), rows []*Name) error {
 		// His other values, also those in a zone that held the name before: the sweep takes them out there when they stand here.
 		var want []string
 		for _, n := range rows {
@@ -1090,12 +1190,17 @@ var ErrStillWanted = errors.New("the DNS value is not given up yet")
 // still stand there. A value that is not there is no error. That nobody wants the value is stored before anything else is asked: after
 // that the sweep takes it out, whatever becomes of this call. ErrStillWanted: it did not get so far.
 func (e *Engine) RemoveTXT(ctx context.Context, projectID, owner, fqdn, value string) error {
+	return e.removeTXT(ctx, projectID, projectID, owner, fqdn, value)
+}
+
+// removeTXT is RemoveTXT that the project by asked for.
+func (e *Engine) removeTXT(ctx context.Context, by, projectID, owner, fqdn, value string) error {
 	name, err := cleanName(fqdn)
 	if err != nil {
 		return err
 	}
 	given := false
-	err = e.owned(ctx, projectID, owner, nil, func(ctx context.Context, places func() ([]Place, error), rows []*Name) error {
+	err = e.owned(ctx, by, projectID, owner, nil, name, func(ctx context.Context, places func() ([]Place, error), rows []*Name) error {
 		rows = slices.DeleteFunc(rows, func(r *Name) bool { return r.FQDN != name || r.Type != "TXT" })
 		for _, r := range rows {
 			if i := slices.Index(r.Want, value); i >= 0 {
@@ -1270,7 +1375,7 @@ func (n *Name) blocks(typ string) bool {
 // the portal wrote there: a shared record keeps the portal's values beside his, one with an owner is refused. kept are the
 // values that stayed although he did not send them.
 func (e *Engine) Edit(ctx context.Context, p Place, projectID string, write func(context.Context, Backend, powerdns.Merge) error) (kept []string, err error) {
-	err = e.lock(ctx, []string{zoneLock(p.Key)}, func(ctx context.Context) error {
+	err = e.lock(ctx, projectID, groupsOf([]string{p.Key}), []string{zoneLock(p.Key)}, func(ctx context.Context) error {
 		p, err := e.now(ctx, p, projectID)
 		if err == nil {
 			err = p.Err
@@ -1505,14 +1610,15 @@ func (e *Engine) rehome(ctx context.Context, n *Name, projectID string) error {
 	})
 }
 
-// Sweep goes on with what does not stand yet, and looks once an hour whether the rest still does.
-func (e *Engine) Sweep(ctx context.Context) {
+// Sweep goes on with what does not stand yet in the zones of a group, and looks once an hour whether the rest still does. Each group is a
+// job of its own with its own rows, so that a server that hangs keeps no name in the other waiting.
+func (e *Engine) Sweep(ctx context.Context, group string) {
 	ctx, cancel := context.WithTimeout(ctx, sweepLimit)
 	defer cancel()
 	now := time.Now().UTC()
 	ago := func(d time.Duration) pgdoc.M { return pgdoc.M{"$lt": now.Add(-d)} }
 	var due []*Name
-	if err := e.Store.Find(ctx, pgdoc.M{"$or": []pgdoc.M{
+	if err := e.Store.Find(ctx, pgdoc.M{"zone": pgdoc.M{"$regex": zonesOf[group]}, "$or": []pgdoc.M{
 		{"checkedAt": nil},
 		{"checkedAt": ago(time.Hour)},
 		// Every minute at first; a to-do that nobody does for a day only every ten.
@@ -1526,8 +1632,7 @@ func (e *Engine) Sweep(ctx context.Context) {
 		return
 	}
 	type work struct{ project, zone string }
-	var order []work
-	rows := map[work][]*Name{}
+	rows, order := map[work][]*Name{}, []work{}
 	for _, n := range due {
 		w := work{n.ProjectID, n.Zone}
 		if rows[w] == nil {
@@ -1566,7 +1671,7 @@ func (e *Engine) Sweep(ctx context.Context) {
 func (e *Engine) sweepZone(ctx context.Context, projectID string, places []Place, due []*Name) error {
 	from, ok := placeOfRow(places, due[0])
 	if !ok { // the project has the zone no more
-		return e.lock(ctx, []string{zoneLock(due[0].Zone), zoneLock(elsewhere + projectID)}, func(ctx context.Context) error {
+		return e.lock(ctx, projectID, groupsOf([]string{due[0].Zone}), []string{zoneLock(due[0].Zone), zoneLock(elsewhere + projectID)}, func(ctx context.Context) error {
 			places, err := e.Places(ctx, projectID)
 			if err != nil {
 				return err
@@ -1628,9 +1733,22 @@ func (e *Engine) sweepZone(ctx context.Context, projectID string, places []Place
 	})
 }
 
-// move gives a name to another zone of the project. Where it was it stays as an old one, until the new one stands (over).
+// move gives a name to another zone of the project. Where it was it stays as an old one, until the new one stands (over). When that zone is
+// of the other group only the rows change here, and the sweep of that group calls the server.
 func (e *Engine) move(ctx context.Context, projectID string, to Place, d *Name) error {
-	return e.at(ctx, to, projectID, func(ctx context.Context, a *area) error {
+	other := groupOf(to.Key) != groupOf(d.Zone)
+	return e.lock(ctx, projectID, groupsOf([]string{d.Zone}), []string{zoneLock(to.Key), zoneLock(d.Zone)}, func(ctx context.Context) error {
+		to, err := e.now(ctx, to, projectID)
+		if err != nil {
+			return err
+		}
+		if other {
+			to.Backend = nil
+		}
+		a, err := e.open(ctx, to, projectID, false)
+		if err != nil {
+			return err
+		}
 		var row Name
 		if found, err := e.Store.Get(ctx, d.ID, &row); err != nil || !found || !row.same(d) || row.Old || len(row.Want) == 0 {
 			return err
@@ -1651,7 +1769,7 @@ func (e *Engine) move(ctx context.Context, projectID string, to Place, d *Name) 
 			row.retire()
 			_, err = e.Store.Replace(ctx, row.ID, &row)
 			return err
-		}); err != nil {
+		}); err != nil || other {
 			return err
 		}
 		if err := e.look(ctx, a, []*Name{n}); err != nil {
@@ -1662,7 +1780,7 @@ func (e *Engine) move(ctx context.Context, projectID string, to Place, d *Name) 
 			return err
 		}
 		return e.step(ctx, a, n, othersReady(n, wanted))
-	}, d.Zone)
+	})
 }
 
 // NameView is a row as the API answers it: the to-do, and what it is about.

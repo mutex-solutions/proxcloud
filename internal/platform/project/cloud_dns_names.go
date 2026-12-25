@@ -25,7 +25,8 @@ import (
 // cloud_dns_names.go: the records the portal writes for the things of a project (internal/cloud/dnsnames). Here is which
 // zones a project has, and the routes.
 
-// dnsLookupsPerMinute is how many domains one project may look up in a minute, over all replicas.
+// dnsLookupsPerMinute is how many domains one project may look up in a minute, over all replicas, and how often it may have the names of
+// a certificate checked. The form of a certificate asks again every ten seconds, which is six for each that is open.
 const dnsLookupsPerMinute = 20
 
 // DNSNames is the names engine. Every write to a customer's zone goes through it.
@@ -38,15 +39,17 @@ func (h *Handler) dnsNamesStore() *pgdoc.Store {
 	return h.dnsNames.Store
 }
 
-// allowDNSLookup counts a lookup of a project, over all replicas.
-func (h *Handler) allowDNSLookup(ctx context.Context, projectID string) (ok bool, err error) {
+// allowDNSLookup counts one more lookup of a project, over all replicas, and refuses it past the limit. what has a count of its own: "" for
+// a domain, "certificates" for a check.
+func (h *Handler) allowDNSLookup(ctx context.Context, projectID, what string) error {
+	id, ok := strings.TrimSuffix(projectID+"/"+what, "/"), false
 	minute := time.Now().Unix() / 60
 	store := h.dnsLookups
 	if err := store.Ensure(ctx); err != nil {
-		return false, err
+		return err
 	}
-	err = store.DB().WithTx(ctx, func(ctx context.Context) error {
-		if err := store.DB().LockXact(ctx, "dns-lookup:"+projectID); err != nil {
+	err := store.DB().WithTx(ctx, func(ctx context.Context) error {
+		if err := store.DB().LockXact(ctx, "dns-lookup:"+id); err != nil {
 			return err
 		}
 		var n struct {
@@ -54,7 +57,7 @@ func (h *Handler) allowDNSLookup(ctx context.Context, projectID string) (ok bool
 			Minute    int64  `json:"minute"`
 			Count     int    `json:"count"`
 		}
-		if _, err := store.Get(ctx, projectID, &n); err != nil {
+		if _, err := store.Get(ctx, id, &n); err != nil {
 			return err
 		}
 		if n.Minute < minute { // a clock that is behind goes on counting in the minute of the others
@@ -64,9 +67,12 @@ func (h *Handler) allowDNSLookup(ctx context.Context, projectID string) (ok bool
 			return nil
 		}
 		ok, n.ProjectID, n.Count = true, projectID, n.Count+1
-		return store.Upsert(ctx, projectID, &n)
+		return store.Upsert(ctx, id, &n)
 	})
-	return ok && err == nil, err
+	if err == nil && !ok {
+		err = httpx.NewError(http.StatusTooManyRequests, http.StatusTooManyRequests, "Too many lookups. Wait a minute and try again")
+	}
+	return err
 }
 
 // dnsServerNames gives every PowerDNS server one name that stays, whichever provider shows it, in whatever order they come, and when an
@@ -352,14 +358,13 @@ func (h *Handler) dnsLookup(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.BadRequest("Send the name of a domain"))
 		return
 	}
-	if ok, err := h.allowDNSLookup(r.Context(), p.ID); err != nil {
+	if err := h.allowDNSLookup(r.Context(), p.ID, ""); err != nil {
 		h.fail(w, err)
 		return
-	} else if !ok {
-		h.fail(w, httpx.NewError(http.StatusTooManyRequests, http.StatusTooManyRequests, "Too many lookups. Wait a minute and try again"))
-		return
 	}
-	resolvers, err := h.dnsResolvers(r.Context(), p.ID)
+	// The public ones, also where the project's DNS provider names others: a resolver of the operator's own network would tell every reader of
+	// a project the names and addresses in it.
+	resolvers, err := h.dnsNames.Resolvers(r.Context(), dnsnames.Site)
 	if err != nil {
 		h.fail(w, err)
 		return

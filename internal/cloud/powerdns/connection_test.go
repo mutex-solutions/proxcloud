@@ -285,3 +285,53 @@ func TestConnectionTest(t *testing.T) {
 		t.Fatalf("a wrong server id: %v", err)
 	}
 }
+
+// A resolver that has no answer for a public name is a warn for the operator, who else hears of it from a customer whose domain nobody can prove.
+func TestResolversOfTheConnectionTest(t *testing.T) {
+	answer := func(change func(*dnsmessage.Message)) string {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+		go func() {
+			for {
+				c, err := l.Accept()
+				if err != nil {
+					return
+				}
+				var size [2]byte
+				_, _ = io.ReadFull(c, size[:])
+				wire := make([]byte, binary.BigEndian.Uint16(size[:]))
+				_, _ = io.ReadFull(c, wire)
+				var m dnsmessage.Message
+				if m.Unpack(wire) == nil {
+					m.Response = true
+					change(&m)
+					wire, _ = m.Pack()
+					_, _ = c.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(wire))), wire...))
+				}
+				_ = c.Close()
+			}
+		}()
+		return l.Addr().String()
+	}
+	soa := func(m *dnsmessage.Message) {
+		q, ns := m.Questions[0], dnsmessage.MustNewName("ns.example.com.")
+		m.Answers = append(m.Answers, dnsmessage.Resource{Header: dnsmessage.ResourceHeader{Name: q.Name, Type: q.Type, Class: q.Class, TTL: 60}, Body: &dnsmessage.SOAResource{NS: ns, MBox: ns}})
+	}
+	code := func(c dnsmessage.RCode) func(*dnsmessage.Message) { return func(m *dnsmessage.Message) { m.RCode = c } }
+	for _, c := range []struct{ what, resolver, status, says string }{
+		{"a resolver", answer(soa), "ok", "answers for public names"},
+		{"a name server for its own domains", answer(code(dnsmessage.RCodeRefused)), "warn", "refuses the question for example.com"},
+		{"one that fails", answer(code(dnsmessage.RCodeServerFailure)), "warn", "with an error (ServerFailure)"},
+		{"a network of its own", answer(code(dnsmessage.RCodeNameError)), "warn", "has no answer for example.com"},
+		{"nothing there", "127.0.0.1:1", "warn", "does not answer the portal over TCP"},
+	} {
+		got := TestResolvers(t.Context(), []string{c.resolver, answer(soa)})
+		if len(got) != 2 || got[0].ID != "resolver:"+c.resolver || got[0].Status != c.status || !strings.Contains(got[0].Message, c.says) || got[1].Status != "ok" ||
+			(c.status == "warn") != strings.Contains(got[0].Message, "no DNS resolver answered") {
+			t.Errorf("%s: %+v", c.what, got)
+		}
+	}
+}
