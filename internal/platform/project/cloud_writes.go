@@ -1439,7 +1439,7 @@ func (h *Handler) cloudConsoleProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := es.PVEConfig()
 	backendAuth := pve.AuthHeaderFor(cfg)
-	transport := &http.Transport{TLSClientConfig: pve.TLSConfigFor(cfg)}
+	transport := &http.Transport{TLSClientConfig: pve.TLSConfigFor(cfg), IdleConnTimeout: 90 * time.Second}
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
 		Director: func(req *http.Request) {

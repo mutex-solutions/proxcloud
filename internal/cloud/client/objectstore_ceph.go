@@ -122,7 +122,7 @@ func newCephBackend(cfg ObjectStoreConfig) (*cephBackend, error) {
 		if !pool.AppendCertsFromPEM([]byte(cfg.CABundle)) {
 			return nil, fmt.Errorf("cloud: object store caCert is not a PEM certificate bundle")
 		}
-		httpClient.Transport = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}
+		httpClient.Transport = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}, IdleConnTimeout: 90 * time.Second}
 	}
 	b := &cephBackend{
 		s3Endpoint:      strings.TrimRight(cfg.S3Endpoint, "/"),
