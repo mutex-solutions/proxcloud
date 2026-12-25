@@ -1,0 +1,923 @@
+Make a clone again that did not get the lock of its storage (ProxCloud patch on v0.9.2, not from upstream).
+
+Proxmox takes one lock per storage while it allocates a disk: cluster-wide for a shared storage, per node for another. A
+clone that waits for it for 10 seconds ends with "clone failed: cfs-lock 'storage-NAME' error: got lock request timeout"
+("can't lock file '/var/lock/pve-manager/pve-storage-NAME' - got timeout" on a storage of one node). With nine clones at
+once on an NFS storage two ended so. v0.9.2 records TaskFailed for every failed clone and never tries the machine again.
+
+The clone:
+- Only these two messages, whole, and only of a qmclone task. Every other failure stays TaskFailed with its text.
+- Nothing is deleted. Proxmox's clone asks for this lock before it moves the new VM's config to the target node, and on an
+  error it frees the disks it made and removes the config itself, as the last step before the task ends (clone_vm in
+  PVE/API2/Qemu.pm). So the VM ID is free, and a VM that has it afterwards is another one. The machine gives the ID up at
+  once, after the last clone too, with the function v0.9.2 has for an ID that another VM took.
+- The next clone is made a minute later, under the next free ID (often the same number), at most ten times. Until then the
+  condition has the reason CloningFailed with Proxmox's text. After the last one: TaskFailed.
+- The conditions, the spec with the metadata, and the rest of the status are stored in three requests, and each can fail
+  alone. The clone's task is recorded in an annotation with the VM ID, and the count of the timeouts with the release of the
+  ID; the task leaves the status only after that. Each look finishes what the one before could not store.
+
+What v0.9.2 did wrong around it, and what a clone that is made again would meet:
+- TaskFailed was no end: a minute later the controller looked at the VM ID again, and when another VM had it, cloned the
+  machine once more, whatever the failure was. MachineScope.HasFailed now has TaskFailed beside VMProvisionFailed. That also
+  keeps a machine given up that v0.9.2-pc.2 or older gave up.
+- Every step runs only at its own reason, and after a failed clone the reason stayed CloningFailed: the VM was reported ready
+  without its configuration and was never started. A clone that starts and one that has worked set Cloning, and a stopped VM
+  is not ready before the last step. A start that Proxmox refused (PoweringOnFailed) was skipped the same way: it is asked
+  for again.
+- The delete took a VM without a name for the machine's while the machine had no provider ID. The ID of a failed clone goes to
+  the next VM, which may have no name. Such a VM is now never deleted. While the clone's task runs, or the VM has no name and
+  holds the lock of a clone whose task is not known, the delete waits.
+
+Not covered: Proxmox takes the same lock to free the disks a failed clone made before. When that times out as well, it
+logs a warning and an unused disk with the old ID in its name stays on the storage. A template with one disk has none.
+And v0.9.2 knows a clone only by the write of its VM ID: when that is lost, the machine is cloned a second time.
+
+diff --git a/internal/service/taskservice/task.go b/internal/service/taskservice/task.go
+index 4fea307..0ca732f 100644
+--- a/internal/service/taskservice/task.go
++++ b/internal/service/taskservice/task.go
+@@ -20,6 +20,8 @@ package taskservice
+ import (
+ 	"context"
+ 	"fmt"
++	"regexp"
++	"strings"
+ 	"time"
+ 
+ 	"github.com/luthermonson/go-proxmox"
+@@ -47,6 +49,15 @@ const (
+ var (
+ 	// ErrTaskNotFound task is not found.
+ 	ErrTaskNotFound = errors.New("task not found")
++
++	// ErrStorageBusy is returned for a clone that did not get the lock of its storage in time.
++	ErrStorageBusy = errors.New("the storage was busy with other disks")
++
++	// storageLockTimeout is how Proxmox ends a clone that waited 10 seconds for the lock of its storage: one lock for the
++	// whole cluster on a shared storage, one for each node on another. Only that message: the clone asks for this lock
++	// before it moves the new VM's config to the target node, and its own cleanup then frees the disks it made and
++	// removes the config. A clone that fails later, such as on the lock of user.cfg for the pool, leaves a VM.
++	storageLockTimeout = regexp.MustCompile(`^clone failed: (cfs-lock 'storage-[^']+' error: got lock request timeout|can't lock file '/var/lock/pve-manager/pve-storage-[^']+' - got timeout)\s*$`)
+ )
+ 
+ // GetTask returns the task relative to the current action.
+@@ -106,7 +117,18 @@ func checkAndRetryTask(scope *scope.MachineScope, task *proxmox.Task) (bool, err
+ 	case task.IsSuccessful && task.IsCompleted:
+ 		logger.Info("task is a success", "description", task.Type)
+ 		scope.ProxmoxMachine.Status.TaskRef = nil
++		// The VM is configured only at Cloning. A clone that was made again sets that when it starts, and the condition is
++		// written apart from the rest: when that write was lost, the condition is still the one of the clone before.
++		if task.Type == "qmclone" && conditions.GetReason(scope.ProxmoxMachine, infrav1.ProxmoxMachineVirtualMachineProvisionedCondition) == infrav1.ProxmoxMachineVirtualMachineProvisionedCloningFailedReason {
++			conditions.Set(scope.ProxmoxMachine, metav1.Condition{
++				Type:   infrav1.ProxmoxMachineVirtualMachineProvisionedCondition,
++				Status: metav1.ConditionFalse,
++				Reason: infrav1.ProxmoxMachineVirtualMachineProvisionedCloningReason,
++			})
++		}
+ 		return false, nil
++	case task.IsFailed && task.Type == "qmclone" && storageLockTimeout.MatchString(task.ExitStatus):
++		return false, errors.Wrapf(ErrStorageBusy, "%s: %s", task.Type, strings.TrimSpace(task.ExitStatus))
+ 	case task.IsFailed:
+ 		// Failing tasks are actually red herrings. Some tasks fail, other
+ 		// tasks can fail successfully (like qmstart).
+diff --git a/internal/service/taskservice/task_test.go b/internal/service/taskservice/task_test.go
+index 5eecae7..138f418 100644
+--- a/internal/service/taskservice/task_test.go
++++ b/internal/service/taskservice/task_test.go
+@@ -329,3 +329,43 @@ func TestReconcileInFlightTask_UnknownState(t *testing.T) {
+ 	var requeueErr *RequeueError
+ 	require.ErrorAs(t, err, &requeueErr)
+ }
++
++// Only a clone that waited too long for the lock of its storage may be made again. Every other end is final and keeps
++// its text, the lock of user.cfg among them: Proxmox takes that one for the pool, when the VM is on its node already.
++func TestReconcileInFlightTask_CloneStorageBusy(t *testing.T) {
++	const shared = "clone failed: cfs-lock 'storage-nas-vms' error: got lock request timeout"
++	for _, tc := range []struct {
++		name, taskType, exit string
++		busy                 bool
++	}{
++		{name: "shared storage", taskType: "qmclone", exit: shared, busy: true},
++		{name: "storage of one node", taskType: "qmclone", exit: "clone failed: can't lock file '/var/lock/pve-manager/pve-storage-local' - got timeout", busy: true},
++		{name: "lock of user.cfg", taskType: "qmclone", exit: "clone failed: cfs-lock 'file-user_cfg' error: got lock request timeout"},
++		{name: "no quorum", taskType: "qmclone", exit: "clone failed: cfs-lock 'storage-nas-vms' error: no quorum!"},
++		{name: "an allocation that takes too long", taskType: "qmclone", exit: "clone failed: 'storage-nas-vms'-locked command timed out - aborting"},
++		{name: "config lock", taskType: "qmclone", exit: "can't lock file '/var/lock/qemu-server/lock-123.conf' - got timeout"},
++		{name: "storage full", taskType: "qmclone", exit: "clone failed: unable to create image: No space left on device"},
++		{name: "another task", taskType: "qmconfig", exit: shared},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			machineScope, mockClient := setupTaskTest(t)
++			machineScope.ProxmoxMachine.Status.TaskRef = new("UPID:node1:001")
++			task := &proxmox.Task{UPID: "UPID:node1:001", IsFailed: true, IsCompleted: true, Status: "stopped", ExitStatus: tc.exit, Type: tc.taskType}
++			mockClient.EXPECT().GetTask(context.Background(), "UPID:node1:001").Return(task, nil).Once()
++
++			requeue, err := ReconcileInFlightTask(context.Background(), machineScope)
++			cond := conditions.Get(machineScope.ProxmoxMachine, infrav1.ProxmoxMachineVirtualMachineProvisionedCondition)
++			if tc.busy {
++				require.ErrorIs(t, err, ErrStorageBusy)
++				require.ErrorContains(t, err, tc.exit)
++				require.Nil(t, cond)
++				return
++			}
++			require.NoError(t, err)
++			require.True(t, requeue)
++			require.Equal(t, infrav1.ProxmoxMachineVirtualMachineProvisionedTaskFailedReason, cond.Reason)
++			require.Equal(t, tc.taskType+": "+tc.exit, cond.Message)
++			require.True(t, machineScope.HasFailed())
++		})
++	}
++}
+diff --git a/internal/service/vmservice/clone_retry_test.go b/internal/service/vmservice/clone_retry_test.go
+new file mode 100644
+index 0000000..36b9923
+--- /dev/null
++++ b/internal/service/vmservice/clone_retry_test.go
+@@ -0,0 +1,404 @@
++/*
++Copyright 2023-2026 IONOS Cloud.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package vmservice
++
++import (
++	"bytes"
++	"context"
++	"errors"
++	"fmt"
++	"testing"
++	"time"
++
++	lutherproxmox "github.com/luthermonson/go-proxmox"
++	"github.com/stretchr/testify/mock"
++	"github.com/stretchr/testify/require"
++	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"sigs.k8s.io/cluster-api/util/conditions"
++	"sigs.k8s.io/controller-runtime/pkg/client"
++	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
++
++	infrav1 "github.com/ionos-cloud/cluster-api-provider-proxmox/api/v1alpha2"
++	"github.com/ionos-cloud/cluster-api-provider-proxmox/internal/service/taskservice"
++	"github.com/ionos-cloud/cluster-api-provider-proxmox/pkg/proxmox"
++	"github.com/ionos-cloud/cluster-api-provider-proxmox/pkg/proxmox/goproxmox"
++	"github.com/ionos-cloud/cluster-api-provider-proxmox/pkg/scope"
++)
++
++const (
++	storageBusyExit = "clone failed: cfs-lock 'storage-nas-vms' error: got lock request timeout"
++	storageFullExit = "clone failed: unable to create image: No space left on device"
++)
++
++// The three requests a machine is stored with.
++const (
++	writeConditions = "conditions"
++	writeSpec       = "spec and metadata"
++	writeStatus     = "status"
++)
++
++// cloneSite is a machine in the API server and a Proxmox that ends its clones as told. Like the real one it hands out the
++// lowest free VM ID, and a clone that fails leaves nothing.
++type cloneSite struct {
++	t       *testing.T
++	base    *scope.MachineScope
++	store   client.Client
++	exits   []string // how the clones end, "" is a success; a clone after the last entry succeeds
++	clones  int
++	configs int
++	vms     map[int64]*lutherproxmox.VirtualMachine
++	tasks   map[string]*lutherproxmox.Task
++	deleted []int64
++	lose    map[string]bool // the writes that fail now
++}
++
++func newCloneSite(t *testing.T, exits ...string) *cloneSite {
++	base, pve, store := setupReconcilerTest(t)
++	s := &cloneSite{t: t, base: base, store: store, exits: exits, vms: map[int64]*lutherproxmox.VirtualMachine{}, tasks: map[string]*lutherproxmox.Task{}, lose: map[string]bool{}}
++	s.update(func(m *infrav1.ProxmoxMachine) { m.Spec.Description = new("test vm") })
++
++	pve.EXPECT().CloneVM(mock.Anything, 123, mock.Anything).RunAndReturn(func(_ context.Context, _ int, req proxmox.VMCloneRequest) (proxmox.VMCloneResponse, error) {
++		exit := ""
++		if s.clones < len(s.exits) {
++			exit = s.exits[s.clones]
++		}
++		s.clones++
++		id := int64(124)
++		for s.vms[id] != nil {
++			id++
++		}
++		task := &lutherproxmox.Task{UPID: lutherproxmox.UPID(fmt.Sprintf("clone-%d", s.clones)), Type: "qmclone", IsCompleted: true, IsSuccessful: exit == "", IsFailed: exit != "", ExitStatus: exit}
++		s.tasks[string(task.UPID)] = task
++		if exit == "" {
++			s.addVM(id, req.Name)
++		}
++		return proxmox.VMCloneResponse{NewID: id, Task: task}, nil
++	}).Maybe()
++	pve.EXPECT().GetTask(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, upid string) (*lutherproxmox.Task, error) {
++		return s.tasks[upid], nil
++	}).Maybe()
++	pve.EXPECT().GetVM(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, _ string, id int64) (*lutherproxmox.VirtualMachine, error) {
++		if s.vms[id] == nil {
++			return nil, errors.New("does not exist")
++		}
++		return s.vms[id], nil
++	}).Maybe()
++	pve.EXPECT().FindVMResource(mock.Anything, mock.Anything).Return(nil, errors.New("unable to find VM")).Maybe()
++	pve.EXPECT().CheckID(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, id int64) (bool, error) { return s.vms[id] == nil, nil }).Maybe()
++	pve.EXPECT().HasActiveTask(mock.Anything, mock.Anything).Return(false, nil).Maybe()
++	pve.EXPECT().ConfigureVM(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, vm *lutherproxmox.VirtualMachine, _ ...proxmox.VirtualMachineOption) (*lutherproxmox.Task, error) {
++		s.configs++
++		vm.VirtualMachineConfig.Description = "test vm"
++		s.tasks["config"] = &lutherproxmox.Task{UPID: "config", Type: "qmconfig", IsCompleted: true, IsSuccessful: true}
++		return s.tasks["config"], nil
++	}).Maybe()
++	pve.EXPECT().DeleteVM(mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, _ string, id int64, own func(*lutherproxmox.VirtualMachine) bool) (*lutherproxmox.Task, error) {
++		switch vm := s.vms[id]; {
++		case id < 100:
++			return nil, fmt.Errorf("vm with id %d does not exist", id)
++		case vm == nil:
++			return nil, goproxmox.ErrVMIDFree
++		case !own(vm):
++			return nil, goproxmox.ErrVMNotOwn
++		}
++		s.deleted = append(s.deleted, id)
++		delete(s.vms, id)
++		return newTask(), nil
++	}).Maybe()
++	return s
++}
++
++// addVM puts a stopped VM without a task there. An empty name is shown as Proxmox does.
++func (s *cloneSite) addVM(id int64, name string) {
++	vm := newStoppedVM()
++	vm.VMID, vm.Name = lutherproxmox.StringOrUint64(id), name
++	if name == "" {
++		vm.Name = placeholderVMName(id)
++	}
++	vm.VirtualMachineConfig.Name, vm.VirtualMachineConfig.SMBios1 = name, "uuid="+testBiosUUID
++	s.vms[id] = vm
++}
++
++func (s *cloneSite) machine() *infrav1.ProxmoxMachine {
++	m := &infrav1.ProxmoxMachine{}
++	require.NoError(s.t, s.store.Get(context.Background(), client.ObjectKeyFromObject(s.base.ProxmoxMachine), m))
++	return m
++}
++
++// update stores a change of the machine, spec and status.
++func (s *cloneSite) update(change func(*infrav1.ProxmoxMachine)) {
++	m := s.machine()
++	change(m)
++	status := m.Status.DeepCopy()
++	require.NoError(s.t, s.store.Update(context.Background(), m))
++	m.Status = *status
++	require.NoError(s.t, s.store.Status().Update(context.Background(), m))
++}
++
++func (s *cloneSite) reason() string {
++	return conditions.GetReason(s.machine(), infrav1.ProxmoxMachineVirtualMachineProvisionedCondition)
++}
++
++func (s *cloneSite) message() string {
++	return conditions.GetMessage(s.machine(), infrav1.ProxmoxMachineVirtualMachineProvisionedCondition)
++}
++
++// load reads the machine as a reconcile does, with an API server that refuses the writes in lose.
++func (s *cloneSite) load() *scope.MachineScope {
++	kind := func(obj client.Object, patch client.Patch, sub string) string {
++		data, err := patch.Data(obj)
++		require.NoError(s.t, err)
++		switch _, ok := obj.(*infrav1.ProxmoxMachine); {
++		case !ok && obj.GetObjectKind().GroupVersionKind().Kind != infrav1.ProxmoxMachineKind:
++			return "" // the cluster
++		case sub == "":
++			return writeSpec
++		case bytes.Contains(data, []byte(`"conditions"`)):
++			return writeConditions
++		}
++		return writeStatus
++	}
++	api := interceptor.NewClient(s.store.(client.WithWatch), interceptor.Funcs{
++		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
++			if s.lose[kind(obj, patch, "")] {
++				return errors.New("write lost")
++			}
++			return c.Patch(ctx, obj, patch, opts...)
++		},
++		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
++			if s.lose[kind(obj, patch, sub)] {
++				return errors.New("write lost")
++			}
++			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
++		},
++	})
++	cluster := &infrav1.ProxmoxCluster{}
++	require.NoError(s.t, s.store.Get(context.Background(), client.ObjectKeyFromObject(s.base.InfraCluster.ProxmoxCluster), cluster))
++	clusterScope, err := scope.NewClusterScope(scope.ClusterScopeParams{
++		Client: api, Cluster: s.base.Cluster, ProxmoxCluster: cluster, ProxmoxClient: s.base.InfraCluster.ProxmoxClient, IPAMHelper: s.base.IPAMHelper,
++	})
++	require.NoError(s.t, err)
++	machineScope, err := scope.NewMachineScope(scope.MachineScopeParams{
++		Client: api, Cluster: s.base.Cluster, Machine: s.base.Machine, InfraCluster: clusterScope, ProxmoxMachine: s.machine(), IPAMHelper: s.base.IPAMHelper,
++	})
++	require.NoError(s.t, err)
++	return machineScope
++}
++
++// reconcile is one look of the controller at the machine: load, stop when it has failed, ReconcileVM, store. The wait for
++// the next clone is over at once.
++func (s *cloneSite) reconcile() error {
++	if after := s.machine().Status.RetryAfter; !after.IsZero() {
++		s.update(func(m *infrav1.ProxmoxMachine) {
++			m.Status.RetryAfter = &metav1.Time{Time: time.Now().Add(-time.Second)}
++		})
++	}
++	machineScope := s.load()
++	if machineScope.HasFailed() {
++		return nil
++	}
++	vm, err := ReconcileVM(context.Background(), machineScope)
++	require.NotEqual(s.t, infrav1.VirtualMachineStateReady, vm.State, "a VM that was never started")
++	_ = machineScope.Close()
++	return err
++}
++
++// remove is what the controller does with a deleted machine, until its finalizer is gone.
++func (s *cloneSite) remove() {
++	for range 3 {
++		machineScope := s.load()
++		require.NoError(s.t, DeleteVM(context.Background(), machineScope))
++		if len(machineScope.ProxmoxMachine.Finalizers) == 0 {
++			return
++		}
++		require.NoError(s.t, machineScope.Close())
++	}
++	s.t.Error("the machine is still there")
++}
++
++func repeat(exit string, n int) (out []string) {
++	for range n {
++		out = append(out, exit)
++	}
++	return out
++}
++
++func TestCloneStorageBusy_MadeAgain(t *testing.T) {
++	s := newCloneSite(t, storageBusyExit)
++	require.NoError(t, s.reconcile())
++	require.Equal(t, int64(124), s.machine().GetVirtualMachineID())
++
++	err := s.reconcile()
++	requeue := new(taskservice.RequeueError)
++	require.ErrorAs(t, err, &requeue)
++	require.InDelta(t, cloneRetryDelay.Seconds(), requeue.RequeueAfter().Seconds(), 5)
++	m := s.machine()
++	require.Equal(t, int64(-1), m.GetVirtualMachineID())
++	require.Nil(t, m.Status.TaskRef)
++	require.Nil(t, m.Status.ProxmoxNode)
++	require.Equal(t, infrav1.ProxmoxMachineVirtualMachineProvisionedCloningFailedReason, s.reason())
++	require.Contains(t, s.message(), storageBusyExit)
++
++	// The next look comes before the wait is over.
++	machineScope := s.load()
++	_, err = ReconcileVM(context.Background(), machineScope)
++	require.ErrorAs(t, err, &requeue)
++	require.Equal(t, 1, s.clones)
++
++	s.addVM(124, "") // another VM has the ID now
++	require.NoError(t, s.reconcile())
++	require.Equal(t, int64(125), s.machine().GetVirtualMachineID())
++	require.Nil(t, s.machine().Status.RetryAfter)
++	require.Equal(t, infrav1.ProxmoxMachineVirtualMachineProvisionedCloningReason, s.reason())
++	require.NoError(t, s.reconcile())
++	require.Equal(t, 1, s.configs)
++	require.Equal(t, 2, s.clones)
++	require.Empty(t, s.deleted)
++}
++
++// The last clone gives its ID up like the others, and the machine is final: no later look clones it again, and its
++// deletion leaves the VM that has the ID by then alone.
++func TestCloneStorageBusy_GivenUp(t *testing.T) {
++	s := newCloneSite(t, repeat(storageBusyExit, 30)...)
++	for range 40 {
++		_ = s.reconcile()
++	}
++	require.Equal(t, 1+maxCloneRetries, s.clones)
++	require.Equal(t, infrav1.ProxmoxMachineVirtualMachineProvisionedTaskFailedReason, s.reason())
++	require.Contains(t, s.message(), "qmclone: "+storageBusyExit)
++	require.Contains(t, s.message(), "(clone 11 of this machine)")
++	require.Equal(t, int64(-1), s.machine().GetVirtualMachineID())
++
++	s.addVM(124, "")
++	for range 3 {
++		require.NoError(t, s.reconcile())
++	}
++	require.Equal(t, 1+maxCloneRetries, s.clones)
++	s.remove()
++	require.Empty(t, s.deleted)
++}
++
++// The machine is deleted before the controller has looked at the clone that failed.
++func TestCloneStorageBusy_DeletedBeforeTheNextLook(t *testing.T) {
++	for _, exit := range []string{storageBusyExit, storageFullExit} {
++		s := newCloneSite(t, exit)
++		require.NoError(t, s.reconcile())
++		s.addVM(124, "")
++		s.remove()
++		require.Empty(t, s.deleted, exit)
++		require.NotNil(t, s.vms[124])
++	}
++	// Its own VM goes.
++	s := newCloneSite(t)
++	require.NoError(t, s.reconcile())
++	s.remove()
++	require.Equal(t, []int64{124}, s.deleted)
++}
++
++// Every other failure is final, also when another VM has the ID later.
++func TestCloneFailed_StaysFailed(t *testing.T) {
++	for _, name := range []string{"", "another-vm"} {
++		s := newCloneSite(t, storageFullExit)
++		require.NoError(t, s.reconcile())
++		require.NoError(t, s.reconcile())
++		s.addVM(124, name)
++		for range 5 {
++			require.NoError(t, s.reconcile())
++		}
++		require.Equal(t, 1, s.clones)
++		require.Equal(t, infrav1.ProxmoxMachineVirtualMachineProvisionedTaskFailedReason, s.reason())
++		require.Equal(t, "qmclone: "+storageFullExit, s.message())
++		s.remove()
++		require.Empty(t, s.deleted)
++	}
++}
++
++// A machine that build 2 gave up for the storage's lock stays given up, with its task still recorded or not.
++func TestCloneStorageBusy_GivenUpByBuild2(t *testing.T) {
++	for _, task := range []*string{new("clone-old"), nil} {
++		s := newCloneSite(t)
++		s.tasks["clone-old"] = &lutherproxmox.Task{UPID: "clone-old", Type: "qmclone", IsCompleted: true, IsFailed: true, ExitStatus: storageBusyExit}
++		s.update(func(m *infrav1.ProxmoxMachine) {
++			m.Spec.VirtualMachineID = new(int64(124))
++			m.Annotations = map[string]string{vmIDAllocatedByControllerAnnotation: "true"}
++			m.Status.TaskRef, m.Status.RetryAfter = task, &metav1.Time{Time: time.Now()}
++			conditions.Set(m, metav1.Condition{Type: infrav1.ProxmoxMachineVirtualMachineProvisionedCondition, Status: metav1.ConditionFalse,
++				Reason: infrav1.ProxmoxMachineVirtualMachineProvisionedTaskFailedReason, Message: "qmclone: " + storageBusyExit})
++		})
++		s.addVM(124, "another-vm")
++		for range 3 {
++			require.NoError(t, s.reconcile())
++		}
++		require.Zero(t, s.clones)
++		require.Equal(t, infrav1.ProxmoxMachineVirtualMachineProvisionedTaskFailedReason, s.reason())
++		s.remove()
++		require.Empty(t, s.deleted)
++	}
++}
++
++// The three writes of a look fail one at a time, in every look of a machine whose first clone, or every clone, fails. The
++// next looks read what was stored and end at the same place: no clone is counted twice or left out, none is waited for that
++// is gone, and the VM of the last one is configured.
++func TestCloneStorageBusy_WriteLost(t *testing.T) {
++	for _, write := range []string{writeConditions, writeSpec, writeStatus} {
++		for look := range 4 {
++			if write == writeSpec && look == 2 {
++				continue // v0.9.2 knows a clone only by the write of its VM ID: when that is lost, a clone that worked is made twice
++			}
++			t.Run(fmt.Sprintf("made again, %s in look %d", write, look), func(t *testing.T) {
++				s := newCloneSite(t, storageBusyExit)
++				for i := range 12 {
++					s.lose = map[string]bool{write: i == look}
++					_ = s.reconcile()
++				}
++				require.Equal(t, 2, s.clones)
++				require.Equal(t, 1, s.configs)
++				require.Equal(t, infrav1.ProxmoxMachineVirtualMachineProvisionedWaitingForBootstrapDataReconciliationReason, s.reason())
++				require.Empty(t, s.deleted)
++			})
++		}
++		for look := 19; look < 23; look++ { // the looks at clones 10 and 11
++			t.Run(fmt.Sprintf("given up, %s in look %d", write, look), func(t *testing.T) {
++				s := newCloneSite(t, repeat(storageBusyExit, 30)...)
++				for i := range 60 {
++					s.lose = map[string]bool{write: i == look}
++					_ = s.reconcile()
++				}
++				want := 1 + maxCloneRetries
++				if write == writeSpec && look == 20 { // the ID of clone 11 was never stored: it is not counted
++					want++
++				}
++				require.Equal(t, want, s.clones)
++				require.Equal(t, infrav1.ProxmoxMachineVirtualMachineProvisionedTaskFailedReason, s.reason())
++				require.Contains(t, s.message(), "(clone 11 of this machine)")
++				require.Equal(t, int64(-1), s.machine().GetVirtualMachineID())
++			})
++		}
++	}
++}
++
++// Every step runs only at its own reason. A VM that was never started is not ready, whatever the reason says.
++func TestReconcileVM_StoppedVMIsNotReady(t *testing.T) {
++	s := newCloneSite(t)
++	s.addVM(124, "test")
++	s.update(func(m *infrav1.ProxmoxMachine) {
++		m.Spec.VirtualMachineID = new(int64(124))
++		conditions.Set(m, metav1.Condition{Type: infrav1.ProxmoxMachineVirtualMachineProvisionedCondition, Status: metav1.ConditionFalse,
++			Reason: infrav1.ProxmoxMachineVirtualMachineProvisionedCloningFailedReason})
++	})
++	require.ErrorContains(t, s.reconcile(), "vm 124 is stopped and its provisioning is at \"CloningFailed\"")
++}
+diff --git a/internal/service/vmservice/delete.go b/internal/service/vmservice/delete.go
+index f51a54a..77d5e4a 100644
+--- a/internal/service/vmservice/delete.go
++++ b/internal/service/vmservice/delete.go
+@@ -29,6 +29,7 @@ import (
+ 	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+ 
+ 	infrav1 "github.com/ionos-cloud/cluster-api-provider-proxmox/api/v1alpha2"
++	"github.com/ionos-cloud/cluster-api-provider-proxmox/internal/service/taskservice"
+ 	"github.com/ionos-cloud/cluster-api-provider-proxmox/pkg/proxmox/goproxmox"
+ 	"github.com/ionos-cloud/cluster-api-provider-proxmox/pkg/scope"
+ )
+@@ -91,6 +92,15 @@ func vmIsGone(ctx context.Context, machineScope *scope.MachineScope, node string
+ 		return false, false, nil
+ 	}
+ 
++	// Proxmox makes the VM's config only after the clone's task has started: until that task ends, a free ID says nothing. A
++	// task that cannot be read (its node is down) decides nothing: no VM is deleted below that is not the machine's.
++	restoreCloneTask(machineScope)
++	task, taskErr := taskservice.GetTask(ctx, machineScope)
++	if taskErr == nil && task != nil && task.IsRunning {
++		machineScope.Info("waiting for a task of the vm to end before it is deleted", "vmID", vmID, "task", task.UPID)
++		return false, true, nil
++	}
++
+ 	// First the ID: a token with rights on a pool only gets a 403, not "does not exist", for a VM that is gone.
+ 	free, err := machineScope.InfraCluster.ProxmoxClient.CheckID(ctx, vmID)
+ 	if err != nil || free {
+@@ -109,6 +119,11 @@ func vmIsGone(ctx context.Context, machineScope *scope.MachineScope, node string
+ 		return false, false, err // "does not exist" counts as gone in DeleteVM
+ 	}
+ 
++	// The machine's clone may still run when its task is not known.
++	if task == nil && machineScope.GetProviderID() == "" && vm.Lock == "clone" && unnamed(vm) {
++		machineScope.Info("waiting for the clone of the vm to end before it is deleted", "vmID", vmID)
++		return false, true, nil
++	}
+ 	if !ownVM(machineScope, vm) {
+ 		return true, false, nil
+ 	}
+@@ -116,10 +131,17 @@ func vmIsGone(ctx context.Context, machineScope *scope.MachineScope, node string
+ 	return false, busy, err
+ }
+ 
++// unnamed reports whether vm has no name of its own. The VM of a clone is so until Proxmox writes its config, and holds the
++// clone's lock then.
++func unnamed(vm *proxmox.VirtualMachine) bool {
++	return vm.Name == "" || vm.Name == placeholderVMName(int64(vm.VMID))
++}
++
+ // ownVM reports whether vm, which has the machine's VM ID, is the machine's: by its SMBIOS UUID, or by its name for a
+-// machine that has no provider ID yet.
++// machine that has no provider ID yet. A VM without a name is never the machine's: the controller names every clone, and a
++// clone that failed leaves its ID to the next VM, which may have no name.
+ func ownVM(machineScope *scope.MachineScope, vm *proxmox.VirtualMachine) bool {
+-	own := vm.Name == "" || vm.Name == placeholderVMName(int64(vm.VMID)) || vm.Name == machineScope.Name()
++	own := vm.Name == machineScope.Name()
+ 	if machineUUID := strings.TrimPrefix(machineScope.GetProviderID(), "proxmox://"); machineUUID != "" {
+ 		own = vm.VirtualMachineConfig != nil && extractUUID(vm.VirtualMachineConfig.SMBios1) == machineUUID
+ 	}
+diff --git a/internal/service/vmservice/delete_test.go b/internal/service/vmservice/delete_test.go
+index 62c32c6..4fb7ccb 100644
+--- a/internal/service/vmservice/delete_test.go
++++ b/internal/service/vmservice/delete_test.go
+@@ -38,6 +38,7 @@ const testBiosUUID = "5a1c7c2e-0b52-4d3f-9d1b-2f6c1d1e7a10"
+ // Which VM has the machine's VM ID decides: only the machine's own is destroyed, another one is left alone.
+ func TestDeleteVM(t *testing.T) {
+ 	const otherUUID = "0e8f5d44-7a4e-4b8e-8f0f-3a3f0c0b9c55"
++	storageBusy := &proxmox.Task{Type: "qmclone", IsCompleted: true, IsFailed: true, ExitStatus: "clone failed: cfs-lock 'storage-nas-vms' error: got lock request timeout"}
+ 	forbidden := fmt.Errorf("cannot find vm with id 123: %w", &proxmox.APIError{StatusCode: http.StatusForbidden})
+ 	for _, tc := range []struct {
+ 		name        string
+@@ -48,12 +49,17 @@ func TestDeleteVM(t *testing.T) {
+ 		readErr     error  // of GetVM
+ 		vmName      string // the VM that has the ID
+ 		vmUUID      string
+-		busy        bool   // Proxmox runs a task on the machine's own VM
+-		lastUUID    string // the VM has this UUID when the client reads it last, right before the delete
++		vmLock      string
++		task        *proxmox.Task // of status.taskRef, "clone-1"
++		cloneTask   *proxmox.Task // of the annotation alone: the write of the status was lost
++		noTask      bool          // the task cannot be read
++		busy        bool          // Proxmox runs a task on the machine's own VM
++		lastUUID    string        // the VM has this UUID when the client reads it last, right before the delete
+ 		taskErr     error
+ 		deleted     bool // Proxmox gets the delete
+ 		deleteErr   error
+ 		gone        bool // the finalizer is removed
++		cloning     bool // no delete before the clone has ended
+ 		err         string
+ 	}{
+ 		{name: "vm 9999 is never deleted", vmID: 9999, err: "refusing to delete vm 9999"},
+@@ -67,8 +73,18 @@ func TestDeleteVM(t *testing.T) {
+ 		{name: "empty provider id, another name", vmID: 123, providerID: "proxmox://", vmName: "customer-vm", gone: true},
+ 		{name: "own vm, renamed by hand", vmID: 123, providerID: "proxmox://" + testBiosUUID, vmName: "renamed", vmUUID: testBiosUUID, deleted: true},
+ 		{name: "no provider id, own name", vmID: 123, vmName: "test", vmUUID: otherUUID, deleted: true},
+-		{name: "no provider id, still cloning", vmID: 123, vmName: "VM 123", deleted: true},
+-		{name: "no provider id, no name yet", vmID: 123, deleted: true},
++		{name: "no provider id, still cloning", vmID: 123, vmName: "VM 123", vmLock: "clone", cloning: true},
++		{name: "no provider id, no name yet", vmID: 123, vmLock: "clone", cloning: true},
++		{name: "a vm without a name", vmID: 123, vmName: "VM 123", gone: true},
++		{name: "clone runs, its id still free", vmID: 123, free: true, task: &proxmox.Task{IsRunning: true}, cloning: true},
++		{name: "clone runs, its task only in the annotation", vmID: 123, free: true, cloneTask: &proxmox.Task{IsRunning: true}, cloning: true},
++		{name: "clone failed, id free", vmID: 123, free: true, task: storageBusy, gone: true},
++		{name: "clone failed, a vm without a name has the id", vmID: 123, vmName: "VM 123", task: storageBusy, gone: true},
++		{name: "clone failed, another clone has the id", vmID: 123, vmName: "VM 123", vmLock: "clone", task: storageBusy, gone: true},
++		{name: "clone failed, its vm is left", vmID: 123, vmName: "test", task: &proxmox.Task{IsCompleted: true, IsFailed: true}, deleted: true},
++		{name: "task not readable, id free", vmID: 123, free: true, noTask: true, gone: true},
++		{name: "task not readable, still cloning", vmID: 123, vmName: "VM 123", vmLock: "clone", noTask: true, cloning: true},
++		{name: "task not readable, a vm without a name", vmID: 123, vmName: "VM 123", noTask: true, gone: true},
+ 		{name: "own vm, destroy still running", vmID: 123, providerID: "proxmox://" + testBiosUUID, vmUUID: testBiosUUID, busy: true,
+ 			annotations: map[string]string{deleteAcceptedAnnotation: "true"}},
+ 		{name: "own vm, destroy failed, no task", vmID: 123, providerID: "proxmox://" + testBiosUUID, vmUUID: testBiosUUID, deleted: true,
+@@ -93,13 +109,24 @@ func TestDeleteVM(t *testing.T) {
+ 			}, false)
+ 
+ 			// The mock fails the test on every call that is not expected here.
+-			if tc.vmID == 123 {
++			task := cmp.Or(tc.task, tc.cloneTask)
++			if tc.cloneTask != nil {
++				machineScope.SetAnnotation(cloneTaskAnnotation, "clone-1")
++			} else if tc.task != nil || tc.noTask {
++				machine.Status.TaskRef = new("clone-1")
++			}
++			if tc.noTask {
++				proxmoxClient.EXPECT().GetTask(context.TODO(), "clone-1").Return(nil, errors.New("node is offline")).Once()
++			} else if task != nil {
++				proxmoxClient.EXPECT().GetTask(context.TODO(), "clone-1").Return(task, nil).Once()
++			}
++			if tc.vmID == 123 && (task == nil || !task.IsRunning) {
+ 				proxmoxClient.EXPECT().CheckID(context.TODO(), tc.vmID).Return(tc.free, nil).Once()
+ 				if !tc.free {
+ 					vm := newRunningVM()
+-					vm.Name, vm.VirtualMachineConfig.SMBios1 = tc.vmName, "uuid="+tc.vmUUID
++					vm.Name, vm.Lock, vm.VirtualMachineConfig.SMBios1 = tc.vmName, tc.vmLock, "uuid="+tc.vmUUID
+ 					proxmoxClient.EXPECT().GetVM(context.TODO(), "node1", tc.vmID).Return(vm, tc.readErr).Once()
+-					if tc.readErr == nil && !tc.gone || errors.Is(tc.deleteErr, goproxmox.ErrVMIDFree) || tc.lastUUID != "" { // the machine's own
++					if tc.readErr == nil && !tc.gone && !tc.cloning || errors.Is(tc.deleteErr, goproxmox.ErrVMIDFree) || tc.lastUUID != "" { // the machine's own
+ 						proxmoxClient.EXPECT().HasActiveTask(context.TODO(), vm).Return(tc.busy, tc.taskErr).Once()
+ 					}
+ 				}
+@@ -129,7 +156,7 @@ func TestDeleteVM(t *testing.T) {
+ 				require.Equal(t, []string{infrav1.MachineFinalizer}, machine.Finalizers)
+ 				require.Equal(t, "node1", machineScope.InfraCluster.ProxmoxCluster.GetNode(machineScope.Name(), false))
+ 			}
+-			accepted := tc.annotations != nil || (tc.deleted && tc.deleteErr == nil)
++			accepted := tc.annotations[deleteAcceptedAnnotation] == "true" || (tc.deleted && tc.deleteErr == nil)
+ 			require.Equal(t, accepted, machine.Annotations[deleteAcceptedAnnotation] == "true")
+ 		})
+ 	}
+diff --git a/internal/service/vmservice/power.go b/internal/service/vmservice/power.go
+index 152f106..d17dda0 100644
+--- a/internal/service/vmservice/power.go
++++ b/internal/service/vmservice/power.go
+@@ -30,7 +30,8 @@ import (
+ )
+ 
+ func reconcilePowerState(ctx context.Context, machineScope *scope.MachineScope) (requeue bool, err error) {
+-	if conditions.GetReason(machineScope.ProxmoxMachine, infrav1.ProxmoxMachineVirtualMachineProvisionedCondition) != infrav1.ProxmoxMachineVirtualMachineProvisionedWaitingForVMPowerUpReason {
++	reason := conditions.GetReason(machineScope.ProxmoxMachine, infrav1.ProxmoxMachineVirtualMachineProvisionedCondition)
++	if reason != infrav1.ProxmoxMachineVirtualMachineProvisionedWaitingForVMPowerUpReason && reason != infrav1.ProxmoxMachineVirtualMachineProvisionedPoweringOnFailedReason {
+ 		// Machine is in the wrong state to reconcile, we only reconcile machines waiting to power on
+ 		return false, nil
+ 	}
+diff --git a/internal/service/vmservice/power_test.go b/internal/service/vmservice/power_test.go
+index db40d55..99732f8 100644
+--- a/internal/service/vmservice/power_test.go
++++ b/internal/service/vmservice/power_test.go
+@@ -47,6 +47,18 @@ func TestReconcilePowerState_SetTaskRef(t *testing.T) {
+ 	require.NotEmpty(t, *machineScope.ProxmoxMachine.Status.TaskRef)
+ }
+ 
++// A start that Proxmox refused is asked for again: no later step starts the VM.
++func TestReconcilePowerState_AfterPoweringOnFailed(t *testing.T) {
++	machineScope, proxmoxClient, _ := setupReconcilerTestWithCondition(t, infrav1.ProxmoxMachineVirtualMachineProvisionedPoweringOnFailedReason)
++	vm := newStoppedVM()
++	machineScope.SetVirtualMachine(vm)
++	proxmoxClient.EXPECT().StartVM(context.TODO(), vm).Return(newTask(), nil).Once()
++
++	requeue, err := reconcilePowerState(context.TODO(), machineScope)
++	require.NoError(t, err)
++	require.True(t, requeue)
++}
++
+ func TestStartVirtualMachine_Paused(t *testing.T) {
+ 	ctx := context.TODO()
+ 	_, proxmoxClient, _ := setupReconcilerTestWithCondition(t, infrav1.ProxmoxMachineVirtualMachineProvisionedWaitingForVMPowerUpReason)
+diff --git a/internal/service/vmservice/vm.go b/internal/service/vmservice/vm.go
+index 4eec61f..f91b7fa 100644
+--- a/internal/service/vmservice/vm.go
++++ b/internal/service/vmservice/vm.go
+@@ -19,8 +19,11 @@ package vmservice
+ 
+ import (
+ 	"context"
++	"fmt"
+ 	"slices"
++	"strconv"
+ 	"strings"
++	"time"
+ 
+ 	"github.com/pkg/errors"
+ 	corev1 "k8s.io/api/core/v1"
+@@ -65,9 +68,14 @@ func ReconcileVM(ctx context.Context, scope *scope.MachineScope) (infrav1.Virtua
+ 		State: infrav1.VirtualMachineStatePending,
+ 	}
+ 
++	restoreCloneTask(scope)
++
+ 	// If there is an in-flight task associated with this VM then do not
+ 	// reconcile the VM until the task is completed.
+ 	if inFlight, err := taskservice.ReconcileInFlightTask(ctx, scope); err != nil || inFlight {
++		if errors.Is(err, taskservice.ErrStorageBusy) {
++			err = cloneAgainLater(scope, err)
++		}
+ 		return vm, err
+ 	}
+ 	scope.Logger.V(4).Info("proxmox machine state", "state", conditions.GetReason(scope.ProxmoxMachine, infrav1.ProxmoxMachineVirtualMachineProvisionedCondition))
+@@ -133,6 +141,12 @@ func ReconcileVM(ctx context.Context, scope *scope.MachineScope) (infrav1.Virtua
+ 		return vm, errors.New("invalid state (failed and no error)")
+ 	}
+ 
++	// Every step above runs only at its own reason, so a wrong one skips them all: a VM that was never started is not ready.
++	if reason := conditions.GetReason(scope.ProxmoxMachine, infrav1.ProxmoxMachineVirtualMachineProvisionedCondition); scope.VirtualMachine.IsStopped() &&
++		!ptr.Deref(scope.ProxmoxMachine.Status.Initialization.Provisioned, false) && reason != infrav1.ProxmoxMachineVirtualMachineProvisionedWaitingForBootstrapReadyReason {
++		return vm, errors.Errorf("vm %d is stopped and its provisioning is at %q", scope.VirtualMachine.VMID, reason)
++	}
++
+ 	// if the root machine is ready, we can assume that the VM is ready as well.
+ 	// unmount the cloud-init iso if it is still mounted.
+ 	if conditions.IsTrue(scope.Machine, clusterv1.AvailableCondition) && scope.Machine.Status.NodeRef.IsDefined() {
+@@ -234,6 +248,11 @@ func ensureVirtualMachine(ctx context.Context, machineScope *scope.MachineScope)
+ 			return false, err
+ 		}
+ 
++		// The last clone did not get the lock of its storage: the next one waits (cloneAgainLater).
++		if after := machineScope.ProxmoxMachine.Status.RetryAfter; !after.IsZero() && time.Now().Before(after.Time) {
++			return false, taskservice.NewRequeueError("storage was busy", time.Until(after.Time))
++		}
++
+ 		// Cloning from a stale copy would leave a second VM behind.
+ 		started, err := machineScope.VirtualMachineCloneStarted(ctx)
+ 		if err != nil {
+@@ -264,6 +283,15 @@ func ensureVirtualMachine(ctx context.Context, machineScope *scope.MachineScope)
+ 		machineScope.ProxmoxMachine.Status.TaskRef = new(string(resp.Task.UPID))
+ 		machineScope.SetVirtualMachineID(resp.NewID)
+ 		machineScope.SetAnnotation(vmIDAllocatedByControllerAnnotation, "true")
++		machineScope.SetAnnotation(cloneTaskAnnotation, string(resp.Task.UPID))
++
++		// A clone that failed before left CloningFailed, and the VM is configured only at Cloning.
++		machineScope.ProxmoxMachine.Status.RetryAfter = nil
++		conditions.Set(machineScope.ProxmoxMachine, metav1.Condition{
++			Type:   infrav1.ProxmoxMachineVirtualMachineProvisionedCondition,
++			Status: metav1.ConditionFalse,
++			Reason: infrav1.ProxmoxMachineVirtualMachineProvisionedCloningReason,
++		})
+ 
+ 		// requeue until cloning is finished
+ 		return true, nil
+@@ -280,6 +308,73 @@ func ensureVirtualMachine(ctx context.Context, machineScope *scope.MachineScope)
+ 	return false, nil
+ }
+ 
++const (
++	// cloneTaskAnnotation is the task that clones the VM of spec.virtualMachineID. It is written with the ID in one request;
++	// status.taskRef is written in another one, which can fail alone.
++	cloneTaskAnnotation = "vm.capmox.cluster.x-k8s.io/clone-task"
++
++	// cloneTimeoutsAnnotation counts the clones of this machine that did not get the lock of their storage. It is written
++	// with the release of the clone's VM ID in one request, so a clone is counted once.
++	cloneTimeoutsAnnotation = "vm.capmox.cluster.x-k8s.io/clone-timeouts"
++
++	// maxCloneRetries is how many clones are made after the first. A storage that is locked for longer has a problem of
++	// its own, and the machine fails with Proxmox's text.
++	maxCloneRetries = 10
++
++	// cloneRetryDelay is how long a machine waits before its next clone: the clones that held the storage's lock are over
++	// the allocation of their disks by then.
++	cloneRetryDelay = time.Minute
++)
++
++// restoreCloneTask puts the clone's task back into the status when the write of the status was lost: without it a clone that
++// failed would look like a VM that is gone, and never be made again. A machine with a provider ID has its VM.
++func restoreCloneTask(machineScope *scope.MachineScope) {
++	machine := machineScope.ProxmoxMachine
++	if upid := machine.Annotations[cloneTaskAnnotation]; upid != "" && machine.Status.TaskRef == nil && machine.Spec.ProviderID == "" && machine.GetVirtualMachineID() > 0 {
++		machine.Status.TaskRef = &upid
++	}
++}
++
++// cloneAgainLater gives up the VM ID of a clone that did not get the lock of its storage, and has a new clone made after
++// cloneRetryDelay, or fails the machine after the last one. Nothing is deleted: Proxmox removed the config itself, so the
++// ID is free, and what has it from now on is another VM. That is why the machine lets it go at once, also after the last.
++//
++// The API server takes conditions, spec with metadata, and the rest of the status in three requests, and each can fail alone.
++// The task stays in the status until the release of the ID is stored, so every step that was lost is done at the next
++// look at the same task. An ID that is gone already means that this clone was counted.
++func cloneAgainLater(machineScope *scope.MachineScope, cause error) error {
++	machine := machineScope.ProxmoxMachine
++	timeouts, _ := strconv.Atoi(machine.Annotations[cloneTimeoutsAnnotation])
++	if machineScope.GetVirtualMachineID() > 0 {
++		if err := recoverFromVMIDCollision(machineScope, cause); !errors.Is(err, taskservice.ErrStorageBusy) {
++			return err
++		}
++		timeouts++
++		machineScope.SetAnnotation(cloneTimeoutsAnnotation, strconv.Itoa(timeouts))
++		if err := machineScope.PatchObject(); err != nil {
++			return errors.Wrap(err, "failed to release the vm id of a clone that failed")
++		}
++	}
++
++	condition := metav1.Condition{
++		Type:    infrav1.ProxmoxMachineVirtualMachineProvisionedCondition,
++		Status:  metav1.ConditionFalse,
++		Reason:  infrav1.ProxmoxMachineVirtualMachineProvisionedCloningFailedReason,
++		Message: fmt.Sprintf("clone %d: %v; the next one is made in %s", timeouts, cause, cloneRetryDelay),
++	}
++	if timeouts > maxCloneRetries {
++		// The task stays: when the write of this condition is lost, the next look at the task sets it again.
++		condition.Reason = infrav1.ProxmoxMachineVirtualMachineProvisionedTaskFailedReason
++		condition.Message = fmt.Sprintf("%v (clone %d of this machine)", cause, timeouts)
++		conditions.Set(machine, condition)
++		return nil
++	}
++	conditions.Set(machine, condition)
++	machine.Status.TaskRef = nil
++	machine.Status.RetryAfter = &metav1.Time{Time: time.Now().Add(cloneRetryDelay)}
++	return taskservice.NewRequeueError(cause.Error(), cloneRetryDelay)
++}
++
+ // hasActiveTask checks whether a task is still running for the VM before it is started.
+ // Such a task holds the VM's config lock, and a change made meanwhile waits on the lock
+ // and can time out. TaskRef alone does not catch this: a reconcile that read the
+diff --git a/pkg/scope/machine.go b/pkg/scope/machine.go
+index 8c9e76b..323bff8 100644
+--- a/pkg/scope/machine.go
++++ b/pkg/scope/machine.go
+@@ -201,11 +201,14 @@ func (m *MachineScope) SetAnnotation(key, value string) {
+ 	m.ProxmoxMachine.Annotations[key] = value
+ }
+ 
+-// HasFailed returns the failure state of the machine scope.
++// HasFailed returns the failure state of the machine scope. TaskFailed is final like VMProvisionFailed: nothing sets the
++// machine back to a step that runs, but a look at a failed clone's VM ID, which can be another VM's by then, had it cloned
++// again.
+ func (m *MachineScope) HasFailed() bool {
+ 	cond := conditions.Get(m.ProxmoxMachine, infrav1.ProxmoxMachineVirtualMachineProvisionedCondition)
+ 	return cond != nil && cond.Status == metav1.ConditionFalse &&
+-		cond.Reason == infrav1.ProxmoxMachineVirtualMachineProvisionedVMProvisionFailedReason
++		(cond.Reason == infrav1.ProxmoxMachineVirtualMachineProvisionedVMProvisionFailedReason ||
++			cond.Reason == infrav1.ProxmoxMachineVirtualMachineProvisionedTaskFailedReason)
+ }
+ 
+ // SetVirtualMachine sets the Proxmox VirtualMachine object to the machinescope.
+diff --git a/pkg/scope/machine_test.go b/pkg/scope/machine_test.go
+index beb04e4..8f07633 100644
+--- a/pkg/scope/machine_test.go
++++ b/pkg/scope/machine_test.go
+@@ -26,6 +26,7 @@ import (
+ 
+ 	"github.com/stretchr/testify/require"
+ 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
++	"sigs.k8s.io/cluster-api/util/conditions"
+ 	"sigs.k8s.io/controller-runtime/pkg/client"
+ 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+ 
+@@ -175,6 +176,15 @@ func TestMachineScope_HasFailed(t *testing.T) {
+ 	}
+ 
+ 	require.False(t, scope.HasFailed())
++
++	for reason, failed := range map[string]bool{
++		infrav1.ProxmoxMachineVirtualMachineProvisionedVMProvisionFailedReason: true,
++		infrav1.ProxmoxMachineVirtualMachineProvisionedTaskFailedReason:        true,
++		infrav1.ProxmoxMachineVirtualMachineProvisionedCloningFailedReason:     false,
++	} {
++		conditions.Set(&p, metav1.Condition{Type: infrav1.ProxmoxMachineVirtualMachineProvisionedCondition, Status: metav1.ConditionFalse, Reason: reason})
++		require.Equal(t, failed, scope.HasFailed(), reason)
++	}
+ }
+ 
+ func TestMachineScope_SkipQemuCheckEnabled(t *testing.T) {

@@ -317,7 +317,8 @@ version the platform BOM names (v0.9.2), from the upstream source of its release
 commits of upstream pull request 978 (go-proxmox v0.12.0) as a patch pinned by sha256, because the
 upstream v0.9.2 image deletes no machine on pve-manager 9.2.30 and later. From `v0.9.2-pc.2` a patch of
 our own compares the VM's SMBIOS UUID (or its name) with the machine's before a delete, because Proxmox
-reuses VM numbers. On a `proxcloud-capmox-v*`
+reuses VM numbers. From `v0.9.2-pc.3` a second one makes a clone again that Proxmox ended because other clones held the
+storage's lock; it gives up the VM number and deletes nothing. On a `proxcloud-capmox-v*`
 tag that matches the image's version label and is on `main`, it scans the image with the Trivy gate,
 pushes it once and attests its build provenance. The BOM pins the digest as `images.capmox`; the
 provider manifest inside `proxcloud-clusterctl` names it for a new platform, and a platform run sets

@@ -76,6 +76,23 @@ func capmoxGaveUp(c map[string]any) bool {
 	return str(c, "status") == "False" && (str(c, "reason") == "VMProvisionFailed" || str(c, "reason") == "TaskFailed")
 }
 
+// storageLocked tells how Proxmox ends a clone that waited 10 seconds for the lock of its storage (cfs_lock in
+// PVE/Cluster.pm for a shared one, lock_file in PVE/Tools.pm for one of a node). It is over when the other clones have
+// their disks. CAPMOX builds from -pc.3 on clone such a machine again (deploy/capmox), and give it up after eleven clones.
+func storageLocked(msg string) bool {
+	return strings.Contains(msg, "clone failed: cfs-lock 'storage-") && strings.Contains(msg, "got lock request timeout") ||
+		strings.Contains(msg, "clone failed: can't lock file '/var/lock/pve-manager/pve-storage-") && strings.Contains(msg, "got timeout")
+}
+
+// gaveUpCause is what to do about msg, the text of a machine CAPMOX gave up, before its Machine is deleted.
+func gaveUpCause(msg string) string {
+	if storageLocked(msg) {
+		return "nothing is wrong with the machine: Proxmox makes the disks on a storage one after the other, and this clone waited too long for its turn " +
+			"(docs/managed-services.md, \"Machines on a shared storage\"). When no other clone runs on that storage"
+	}
+	return "correct the cause"
+}
+
 // clusterStall is the deadline of stage cluster. It starts again whenever a change of the machines' size has replaced one
 // more (machinesLeft), so a site with many machines does not run out of it.
 const clusterStall = 60 * time.Minute
@@ -1662,7 +1679,7 @@ func (x *acq) cluster(ctx context.Context) error {
 		return classify(CodeSeedAPIUnreachable, err)
 	}
 	look := machineLook{cluster: ClusterName, on: "the seed", groups: c.NodeGroups, rendered: rendered, mds: mds, kcps: kcps,
-		machines: machines, infra: infra, vmids: vmids, synced: synced}.read()
+		machines: machines, infra: infra, vmids: vmids, synced: synced, upgrade: x.from != nil}.read()
 	total, items, left := look.total+c.ControlPlane.Count(), append(append(slices.Clone(templates), keptItems(x.run.Stages[x.si].Items)...), look.items...), look.left
 	before := 0
 	known, _ := fmt.Sscanf(x.run.Stages[x.si].Progress, machinesLeft, &before)
