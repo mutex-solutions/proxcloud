@@ -339,7 +339,6 @@ func SmokeVMName(jobID string) string { return SmokeOwnerTag(jobID) }
 
 // SmokePVE is the subset of *pve.Client the smoke executor uses.
 type SmokePVE interface {
-	ClusterResources(ctx context.Context, kind string) ([]pve.ClusterResource, error)
 	GetPool(ctx context.Context, poolID string) (*pve.PoolInfo, error)
 	GetVMConfig(ctx context.Context, node string, vmid int) (pve.VMConfig, error)
 	CloneVM(ctx context.Context, node string, vmid int, o pve.CloneOpts) (pve.UPID, error)
@@ -347,7 +346,9 @@ type SmokePVE interface {
 	ResizeDisk(ctx context.Context, node string, vmid int, disk, size string) (pve.UPID, error)
 	StartVM(ctx context.Context, node string, vmid int) (pve.UPID, error)
 	StopVM(ctx context.Context, node string, vmid int) (pve.UPID, error)
-	DeleteVM(ctx context.Context, node string, vmid int) (pve.UPID, error)
+	DeleteVMConfigDisks(ctx context.Context, node string, vmid int) (pve.UPID, error)
+	FreeVMID(ctx context.Context, from int) (int, error)
+	PassOver(ctx context.Context, node string, src int, o pve.CloneOpts, err error) error
 	GetVMStatus(ctx context.Context, node string, vmid int) (*pve.VMStatus, error)
 	WaitTask(ctx context.Context, upid pve.UPID) error
 	StorageContents(ctx context.Context, node, storage, content string, vmid int) ([]pve.StorageContent, error)
@@ -611,44 +612,45 @@ func (x *SmokeExecutor) test(ctx context.Context, f Fence, jobID string, p Smoke
 	if err != nil {
 		return checks, err
 	}
-	started := x.now()
-	for attempt := 0; ; attempt++ {
-		id, err := x.nextID(ctx, p.TemplateVMID)
-		if err != nil {
-			return checks, err
-		}
-		if err := x.checkpoint(ctx, f, r, SmokeCloning, func(n *SmokeReceipt) {
-			n.VMID, n.KeyFingerprint, n.StartedAt, n.TemplateConfigDigest = id, fp, &started, tcfg.Str("digest")
-		}); err != nil {
-			return checks, err
-		}
-		if err := x.guard(ctx, f); err != nil {
-			return checks, err
-		}
-		up, err := x.PVE.CloneVM(ctx, p.Node, p.TemplateVMID, pve.CloneOpts{NewID: id, Name: SmokeVMName(jobID), Pool: pve.TemplatePool, Storage: p.DiskStorage, Full: true})
-		if err == nil {
-			err = x.wait(ctx, up)
-		}
-		if err != nil && attempt < 2 && (strings.Contains(err.Error(), "already exist") || strings.Contains(err.Error(), "can't lock")) {
-			continue
-		}
-		if err != nil {
-			if pve.IsForbidden(err) {
-				return checks, permanent(SmokePVEForbidden, "the provider token cannot clone into pool pc-templates (VM.Clone, VM.Allocate)")
+	started, attempt := x.now(), 0
+	if err := pve.PastLeftVolumes(ctx, x.PVE, p.Node, p.TemplateVMID, func() (pve.CloneOpts, error) {
+		o := pve.CloneOpts{Name: SmokeVMName(jobID), Pool: pve.TemplatePool, Storage: p.DiskStorage, Full: true}
+		for ; ; attempt++ {
+			id, err := x.PVE.FreeVMID(ctx, templateVMIDStart)
+			if err != nil {
+				return o, err
 			}
-			if refused(err) {
-				return checks, failed(SmokeCloneFailed, "Proxmox refused or failed to clone the template")
+			o.NewID = id
+			if err := x.checkpoint(ctx, f, r, SmokeCloning, func(n *SmokeReceipt) {
+				n.VMID, n.KeyFingerprint, n.StartedAt, n.TemplateConfigDigest = id, fp, &started, tcfg.Str("digest")
+			}); err != nil {
+				return o, err
 			}
-			return checks, err
+			if err := x.guard(ctx, f); err != nil {
+				return o, err
+			}
+			up, err := x.PVE.CloneVM(ctx, p.Node, p.TemplateVMID, o)
+			if err == nil {
+				err = x.wait(ctx, up)
+			}
+			if err == nil {
+				if err = x.addCloudInit(ctx, f, jobID, p, r); err != nil {
+					err = fmt.Errorf("test VM %d: %w", id, err)
+				}
+				return o, err
+			}
+			if pve.IsForbidden(err) { // of the clone alone: the reads and the write in addCloudInit take other privileges
+				return o, permanent(SmokePVEForbidden, "the provider token cannot clone into pool pc-templates (VM.Clone, VM.Allocate)")
+			}
+			if pve.LeftVolume(err, id) != "" || attempt >= 2 || !strings.Contains(err.Error(), "already exist") && !strings.Contains(err.Error(), "can't lock") {
+				return o, err
+			}
 		}
-		break
-	}
-	exists, own, ccfg, err := x.owned(ctx, jobID, p, r.VMID)
-	if err != nil {
+	}); err != nil {
+		if refused(err) {
+			return checks, failed(SmokeCloneFailed, "Proxmox refused or failed to clone the template")
+		}
 		return checks, err
-	}
-	if !exists || !own {
-		return checks, permanent("ownership_lost", "the test VM is not this job's clone")
 	}
 	// 2. Fresh cloud-init: ephemeral key, no password, the smoke network; the template's copied
 	// tags are replaced by the owner tag at once.
@@ -666,13 +668,6 @@ func (x *SmokeExecutor) test(ctx context.Context, f Fence, jobID string, p Smoke
 	}
 	if p.Network.Nameserver != "" {
 		params["nameserver"] = p.Network.Nameserver
-	}
-	// A template without a Proxmox cloud-init drive is a valid node template (CAPMOX brings its own ISO, and stage 7
-	// of the platform and the check above tell an operator to delete a drive on another slot than ide0), but the settings above reach the
-	// guest only through that drive: without it cloud-init finds no datasource and ends "disabled". The clone is this
-	// job's own VM, so it gets the drive an import of this variant would have.
-	if !hasCloudInitDrive(ccfg) {
-		params[CloudInitSlot(p.importPayload())] = p.DiskStorage + ":cloudinit"
 	}
 	if err := x.guard(ctx, f); err != nil {
 		return checks, err
@@ -991,20 +986,42 @@ func (x *SmokeExecutor) wait(ctx context.Context, up pve.UPID) error {
 	return x.PVE.WaitTask(wctx, up)
 }
 
-func (x *SmokeExecutor) nextID(ctx context.Context, avoid int) (int, error) {
-	rows, err := x.PVE.ClusterResources(ctx, "vm")
+// addCloudInit gives the test VM of a template without a Proxmox cloud-init drive the one an import of this variant would
+// have. Such a template is a valid node template (CAPMOX brings its own ISO, and stage 7 of the platform and the check in
+// test tell an operator to delete a drive on another slot than ide0), but the settings of a test reach the guest only
+// through that drive: without it cloud-init finds no datasource and ends "disabled". When a volume is in the drive's way
+// (pve.LeftVolume) the VM is removed, for the next one under another number.
+func (x *SmokeExecutor) addCloudInit(ctx context.Context, f Fence, jobID string, p SmokePayload, r *SmokeReceipt) error {
+	exists, own, cfg, err := x.owned(ctx, jobID, p, r.VMID)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	used := map[int]bool{avoid: true}
-	for _, r := range rows {
-		used[r.VMID] = true
+	if !exists || !own {
+		return permanent("ownership_lost", "the test VM is not this job's clone")
 	}
-	id := templateVMIDStart
-	for used[id] {
-		id++
+	if hasCloudInitDrive(cfg) {
+		return nil
 	}
-	return id, nil
+	if err := x.guard(ctx, f); err != nil {
+		return err
+	}
+	up, err := x.PVE.SetVMConfig(ctx, p.Node, r.VMID, map[string]string{
+		CloudInitSlot(p.importPayload()): p.DiskStorage + ":cloudinit",
+		"tags":                           pve.TagManaged + ";pc-tu-smoke;" + SmokeOwnerTag(jobID), // with the first write, always
+	})
+	if err == nil {
+		err = x.wait(ctx, up)
+	}
+	if pve.LeftVolume(err, r.VMID) != "" {
+		if derr := x.destroyOwned(ctx, f, jobID, p, r.VMID, r); derr != nil && !noteLeft(r, derr) {
+			return fmt.Errorf("remove it: %w", derr)
+		}
+		return err
+	}
+	if err != nil && refused(err) {
+		return failed(SmokeConfigureFailed, "Proxmox refused the smoke VM's cloud-init drive (check config.templateSmoke)")
+	}
+	return err
 }
 
 // ephemeralKey makes an ed25519 key pair in memory; only the public key (for cloud-init) and its
@@ -1142,7 +1159,8 @@ func (x *SmokeExecutor) destroyOwned(ctx context.Context, f Fence, jobID string,
 	if err := x.guard(ctx, f); err != nil {
 		return err
 	}
-	up, err := x.PVE.DeleteVM(ctx, p.Node, vmid)
+	// Its own disks only: a volume that stood under its VMID before it can be somebody's (pve.PassOver).
+	up, err := x.PVE.DeleteVMConfigDisks(ctx, p.Node, vmid)
 	if err == nil {
 		err = x.wait(ctx, up)
 	}

@@ -583,7 +583,8 @@ func (s *Service) holderElsewhere(ctx context.Context, vm ClusterResource, notFo
 	return "", nil, notFound
 }
 
-// DataK8sCluster marks a VOLUME row as a tenant cluster's disk (data.volume.k8sCluster = cluster id).
+// DataK8sCluster marks a VOLUME row as a tenant cluster's disk (data.volume.k8sCluster = cluster id) and a SERVER row as
+// its worker (data.server.k8sCluster).
 const DataK8sCluster = "k8sCluster"
 
 // CSIClusterOf is the tenant cluster a VOLUME row's disk belongs to, "" for any other row.

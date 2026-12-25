@@ -1557,7 +1557,8 @@ server behind (`internal/cloud/pve/building.go`):
   0.5 s up to 15 s, drawn between half and all of it so a burst of creates does not ask in step. The row stays in
   `BUILD`. When the create's 15 minutes run out first, the row shows `ERROR`, with "The server is busy with another
   operation. Try again in a moment" when a lock was the last answer. A clone's task that ends for any other reason
-  (`clone failed: ...`, the template's lock) is not tried again. The API logs one warning for each attempt that is made
+  (`clone failed: ...`, the template's lock) is not tried again, but for one: a volume that is there already
+  ([below](#a-volume-left-under-a-free-vm-id)). The API logs one warning for each attempt that is made
   again, with the lost vmid and what Proxmox said (`cloneAgain`): that is why a create can stay in `BUILD`.
 - **A create that failed gives back what it held before its VM was destroyed.** Its address, seed and egress record are
   found by vmid, and from the destroy on another create may have that vmid. What was made after the failed create's own
@@ -1588,8 +1589,8 @@ renewal that held, or as soon as one finds the lease lost: before another proces
 process cancels its builds and waits for them to undo what they made, within the shutdown grace. A build that lost its
 lease destroys nothing, it only stops its own clone task if that still runs: its VM and what that holds are the next
 run's to remove, and the vmid can be a third create's by then. Every other undo destroys only the VM of the build's own
-uuid, and asks for lease and uuid again after the VM's stop, which can take minutes, right before the destroy
-(`undoBuild`). A lease that is lost after the build had stopped for another reason, such as the process's stop, counts
+uuid, with the disks its config names and no others, and asks for lease and uuid again after the VM's stop, which can take
+minutes, right before the destroy (`undoBuild`). A lease that is lost after the build had stopped for another reason, such as the process's stop, counts
 the same (`durablejobs.LeaseLost`): the next run may have taken the server by then. A VM the undo cannot read is left,
 and a load balancer's build removes such a VM only when it has that balancer's tag. Once the lease has run out (`PROXCLOUD_JOBS_LEASE_DURATION`, a minute), another process takes the job and looks at what the stopped run
 left:
@@ -1622,6 +1623,78 @@ project that no longer exists fails the create at once. Tested against a fake cl
 (`TestServerCreateJobResumesAfterTheProcessStops`, a process stopped in the clone and one stopped after the rename;
 `TestServerCreateJobFailures`, a source that is no longer the template, the quota held past 25 minutes, a project
 gone, a dead job, a key settled after the build failed); not run on a lab.
+
+### A volume left under a free VM ID
+
+A clone that fails frees the disks it made. Each of these needs the lock of the storage again, and on a busy shared storage
+that can time out as the clone did: Proxmox writes a warning into the task's log, and a volume such as
+`vm-118-cloudinit.qcow2` stays. No VM has the ID 118, so Proxmox gives it to the next create, whose clone then ends with
+`already exists`. The next create gets 118 again. Before, nobody could create a server on that Proxmox cluster until
+somebody freed the volume, and nothing named it. A VM that was destroyed while a storage was away leaves the same, and so does a
+protected server on local storage: the node it left by a failover keeps its cloud-init drive.
+
+It is the cloud-init drive that is in the way: its name is fixed. Every other disk gets the first `vm-<id>-disk-<n>` its
+storage does not list. How the clone's task ends, by storage (read in Proxmox's source; seen on a storage of files only):
+
+| Storage | Text after `clone failed: ` |
+|---|---|
+| Files (directory, NFS, CIFS) and BTRFS | `disk image '/…/images/118/vm-118-cloudinit.qcow2' already exists` |
+| LVM, LVM-thin | `lvcreate '<vg>/vm-118-cloudinit' error:   Logical Volume "vm-118-cloudinit" already exists in volume group "<vg>"` |
+| ZFS | `zfs error: cannot create '<pool>/vm-118-cloudinit': dataset already exists` |
+| RBD | `rbd create 'vm-118-cloudinit' error: … rbd image vm-118-cloudinit already exists`, or `… rbd: create error: (17) File exists` |
+| ZFS over iSCSI | only that the command failed, so it cannot be told from another failure: such a clone stays failed |
+
+**What the portal does** (`internal/cloud/pve/leftvolume.go`). It makes the VM again under the next free ID, past ten such
+volumes at most in one create, and the server stays in `BUILD`. The ID it takes is one that Proxmox says is free, inside the
+datacenter's `next-id` range. The API process does not take the first ID again for an hour (another replica may); then one
+create tries it, so the log speaks of it again. This holds for servers, the appliances of load balancers, rebuilds, images
+made from a server or imported, the seed of the managed platform and its tenant path test, and the import and the smoke test
+of a template, which count their IDs from 9200. An import goes on with the next attempt of its job.
+
+- **The volume is not freed when a clone meets it**: it can be a disk that somebody wants. The VMs that the portal makes for
+  itself go with the disks their config names, and with no other volume of their ID: one that did not become a server or an
+  image, a test's VM, and the [holder VM](#standalone-volumes-holder-vm) of detached volumes.
+- **But it does not stay for good.** After the hour, or a restart of the API, a VM can get the ID after all: a server whose
+  disks go to another storage, for one. When the portal deletes a server, it deletes every volume of the server's ID on every
+  enabled storage (`destroy-unreferenced-disks`), the left one too. The removal of the managed platform does the same with
+  the platform's machines. So look at the volume soon: free it, or keep it under a VM of your own (below).
+- **First it is proven that nothing of the failed try is under the ID**: Proxmox says that the ID is free, or the VM there has
+  another name. It asks for 30 seconds, because another create can have the ID for a moment. While that is not proven, nothing is made
+  under another ID: the create ends in `ERROR`, and the log says so (below).
+- An image of a server is made only of the server it was asked for: right before each clone the portal looks whether it is still
+  the same VM, and answers 409 when it is not.
+
+**What it does not cover**: the machines that Cluster API makes, which are the platform's own and the nodes of customers'
+clusters. Up to build `-pc.3` its Proxmox provider gives the machine up; from `-pc.4` on it goes past the volume by itself
+([more](managed-services.md#a-disk-that-a-failed-clone-left)). With an older build a platform run ends with
+[`machine_failed`](managed-services.md#6-failure-codes) and its message names the volume; a customer's node shows
+`vm_create_failed`. Free the volume first, then replace the machine. `images/build.py` takes the lowest free ID from 9200 and
+does not go past such a volume either; when it then removes the VM of the failed build, every volume of that ID goes, the left one too.
+
+**Where you see it.** The API log has one warning for each clone that met such a volume, `a volume without a VM is in the way`,
+with `vmid`, `volume`, `storage`, `node` and Proxmox's text. An error, `its VM is not proven gone`, comes instead when the portal
+stopped: look at the VM with that `vmid`, and destroy it only when it has the `name` of the log line. The row `boot-store` of the managed services Check lists the volumes of
+the platform's boot store whose ID no VM has ("a leftover volume").
+
+**How to free it**, as root on the node of the log line (118 and `nas` are the ID and the storage there):
+
+```
+# 1. Nothing has the ID, and no guest names the volume. Both must print nothing.
+ls /etc/pve/nodes/*/qemu-server/118.conf /etc/pve/nodes/*/lxc/118.conf 2>/dev/null
+grep -rE 'vm-118-' /etc/pve/nodes/*/qemu-server /etc/pve/nodes/*/lxc
+# 2. What stands under the ID.
+pvesm list nas --vmid 118
+# 3. The cloud-init drive holds nothing that is not made again. Use the name step 2 printed.
+pvesm free nas:118/vm-118-cloudinit.qcow2
+```
+
+- **Step 1 prints something**: leave the volume. A task may be at work on it, or it is that guest's disk.
+- **The storage is used by another Proxmox cluster too**: do step 1 there as well. Two clusters number their VMs alike, so the
+  volume can belong to a running VM of the other one. Give each cluster a path, pool or volume group of its own.
+- **Step 2 also lists a `vm-118-disk-…`**: that is a data disk, perhaps of a VM that was destroyed without it. Keep it until you
+  know whose it was, but do not leave it under an ID that no VM has: it goes with the next server that gets 118 and is deleted.
+  A VM of your own under the ID keeps it: `qm create 118` before step 3, so that no create gets the ID meanwhile, and after step 3
+  `qm disk rescan --vmid 118`, which lists the disk as that VM's unused disk. Put that VM into none of the portal's pools.
 
 ### The quota while a server is built
 

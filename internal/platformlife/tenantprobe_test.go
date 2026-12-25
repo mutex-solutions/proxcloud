@@ -135,6 +135,42 @@ func TestTenantProbePasses(t *testing.T) {
 	e.nothingLeft("pass")
 }
 
+// A volume that a failed clone left has the number Proxmox gives the test VM: the test takes the next one. For an image
+// without a cloud-init drive it is the write after the clone that meets the volume; that clone goes, the volume stays. The
+// next test does not try the numbers.
+func TestTenantProbeGoesPastALeftVolume(t *testing.T) {
+	for name, noDrive := range map[string]bool{"in the clone": false, "in the drive's own write": true} {
+		t.Run(name, func(t *testing.T) {
+			e := newProbeEnv(t)
+			e.pve.left, e.pve.noDrive = map[int]bool{120: true, 121: true}, noDrive
+			for n := range 2 {
+				p, err := e.run("")
+				if err != nil || p.State != ProbePassed || p.VMID != 122 {
+					t.Fatalf("test %d: %+v, %v; writes %v", n+1, p, err, e.pve.writes)
+				}
+			}
+			clones, deletes := e.pve.writeCount("POST /nodes/pve1/qemu/9200/clone"), e.pve.writeCount("DELETE /nodes/pve1/qemu/12")
+			if clones != 4 || deletes != map[bool]int{false: 2, true: 4}[noDrive] {
+				t.Errorf("%d clones, %d deletes: %v", clones, deletes, e.pve.writes)
+			}
+			e.nothingLeft("past a left volume")
+		})
+	}
+}
+
+// The clone that met the volume and cannot be removed ends the test: nothing is cloned beside it. The end of the test tries
+// once more, and leaves the volume too.
+func TestTenantProbeStopsWhenItsVMStays(t *testing.T) {
+	e := newProbeEnv(t)
+	e.pve.left, e.pve.noDrive = map[int]bool{120: true}, true
+	e.pve.failOnce["DELETE /nodes/pve1/qemu/120"] = `{"errors":{"vmid":"can't lock file"}}`
+	p, err := e.run("")
+	if err != nil || p.State != ProbeError || !strings.Contains(p.Message, "VM 120 could not be removed") || e.pve.writeCount("POST /nodes/pve1/qemu/9200/clone") != 1 {
+		t.Fatalf("%+v, %v; writes %v", p, err, e.pve.writes)
+	}
+	e.nothingLeft("the second destroy")
+}
+
 // In a zone with a DHCP server the test network gets a range, as a tenant's does, but the VM does not ask for its
 // address: it gets the fixed one over cloud-init, so the test does not depend on a DHCP answer (lab round of
 // 2026-11-19: no address in a DHCP zone, no verdict). What Proxmox may keep of the NIC's DHCP mapping is listed.

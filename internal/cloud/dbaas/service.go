@@ -609,7 +609,7 @@ func (s *Service) FinalizeOrphans(ctx context.Context, projectID string) (int, e
 // managed marker of this provider across all namespaces — so leftovers of projects whose
 // proxcloud doc is already gone are still reaped — deletes finished-cascade markers (and auth
 // secrets) and GCs emptied project namespaces. Returns the number of markers still awaiting
-// their cascade.
+// their cascade. The same list carries the password resets nobody finished (settleResets).
 func (s *Service) FinalizeAllOrphans(ctx context.Context) (int, error) {
 	sel := LabelService + "=" + s.serviceID + "," + LabelManagedBy + "=" + ManagedByValue
 	secrets, err := s.api.ListSecretsAllNamespaces(ctx, sel)
@@ -629,6 +629,9 @@ func (s *Service) FinalizeAllOrphans(ctx context.Context) (int, error) {
 		p, err := s.finalizeNamespace(ctx, ns, projectID, secs)
 		pending += p
 		if err != nil {
+			errs = append(errs, err)
+		}
+		if err := s.settleResets(ctx, ns, projectID, secs); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -878,6 +881,9 @@ func (s *Service) ConnectionInfo(ctx context.Context, projectID, dbID string) (C
 	if data == nil {
 		return ConnInfo{}, fmt.Errorf("dbaas: database %s: credentials not ready yet", dbID)
 	}
+	if data[previousPassword] != nil { // a reset of a MariaDB password that is not over
+		return ConnInfo{}, conflict("The password of this database is being changed, and it was not checked yet which one works. Try again in a few minutes")
+	}
 	info := ConnInfo{
 		Engine:   engine,
 		Port:     Port(engine),
@@ -916,10 +922,15 @@ func (s *Service) ConnectionInfo(ctx context.Context, projectID, dbID string) (C
 // would retract the ownership labels proxcloud stamped on its own auth secrets. The patch also
 // 404s when the operator has not minted the secret yet — surfaced as "not ready" rather than
 // SSA-creating a conflicting secret under the operator. Returned ONCE, never stored.
+//
+// For MariaDB it comes back only once the server takes it (resetMariaDBPassword).
 func (s *Service) ResetPassword(ctx context.Context, projectID, dbID, engine string) (string, error) {
 	secretName, _, passKey, _ := ConnectionSecret(engine, dbID)
 	if secretName == "" || passKey == "" {
 		return "", fmt.Errorf("dbaas: engine %q does not support password reset", engine)
+	}
+	if engine == EngineMariaDB {
+		return s.resetMariaDBPassword(ctx, projectID, dbID, DefaultUser(engine, dbID), secretName)
 	}
 	password, err := generatePassword()
 	if err != nil {
@@ -1039,6 +1050,9 @@ func (s *Service) ResetUserPassword(ctx context.Context, projectID, dbID, userna
 	}
 	if !existing[username] {
 		return "", fmt.Errorf("user %q does not exist on this database", username)
+	}
+	if engine == EngineMariaDB {
+		return s.resetMariaDBPassword(ctx, projectID, dbID, username, UserSecretName(dbID, username))
 	}
 	password, err := generatePassword()
 	if err != nil {

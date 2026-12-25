@@ -538,9 +538,9 @@ type renewalGatedPVE struct {
 	beforeDelete func(context.Context)
 }
 
-func (s *renewalGatedPVE) DeleteVM(ctx context.Context, node string, vmid int) (pve.UPID, error) {
+func (s *renewalGatedPVE) DeleteVMConfigDisks(ctx context.Context, node string, vmid int) (pve.UPID, error) {
 	s.beforeDelete(ctx)
-	return s.fakePVE.DeleteVM(ctx, node, vmid)
+	return s.fakePVE.DeleteVMConfigDisks(ctx, node, vmid)
 }
 
 // Item b (PostgreSQL): a job that died after its final write (receipt Templated) blocks a re-import.

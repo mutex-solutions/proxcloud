@@ -182,6 +182,13 @@ func (f *buildFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	say := func(v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
 	p := r.URL.Path
 	switch {
+	case p == "/api2/json/cluster/nextid" && r.Form.Get("vmid") != "":
+		if id, _ := strconv.Atoi(r.Form.Get("vmid")); f.vms[id] != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"errors": map[string]string{"vmid": "VM " + r.Form.Get("vmid") + " already exists"}})
+			return
+		}
+		say(r.Form.Get("vmid"))
 	case p == "/api2/json/cluster/nextid":
 		id := 500
 		for f.vms[id] != nil {
@@ -1168,6 +1175,81 @@ func serverJobLosesItsVMID(t *testing.T, exit string) {
 	}
 	if evs := createEvents(ctx, t, db, row.ExternalID, 0); len(evs) != 0 {
 		t.Fatalf("create events under the build name: %q, want none", evs)
+	}
+}
+
+// A volume that a failed clone left has the lowest free vmid. The create goes on under the next one: its job's record
+// follows, its address, seed and egress record are made under the server's own vmid only, and the volume is not touched.
+func TestServerCreateJobGoesPastALeftVolume(t *testing.T) {
+	ctx := context.Background()
+	db, jobs := serverJobDB(ctx, t, map[string]int{"p1": 2})
+	fake := &buildFake{vms: map[int]*buildFakeVM{9000: {name: "debian", status: "stopped", template: true, cores: 1, memMiB: 512}}, tasks: map[string]int{}}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	h := serverJobHandler(ctx, t, db, jobs, srv.URL)
+	h.SetSeeds(NewSeedRepo(db, textcrypt.New("k")))
+	h.apiBaseURL = "https://portal.example.test"
+	runner := &ServerJobRunner{Jobs: jobs, Handler: h, Workers: 1, Poll: 50 * time.Millisecond, Lease: 5 * time.Second, Log: slog.Default()}
+	var asked []int
+	fake.lose = func(newid int) string {
+		if asked = append(asked, newid); newid == 500 {
+			return "clone failed: disk image '/mnt/pve/nas/images/500/vm-500-cloudinit.qcow2' already exists"
+		}
+		return ""
+	}
+	var recorded []int // the vmid on the job's record each time Proxmox is asked whether a number is free, and at the last write
+	record := func() {
+		var b []pveServerBuild
+		if err := h.serverBuilds.Find(ctx, pgdoc.M{}, &b); err != nil || len(b) != 1 {
+			t.Errorf("the job's record: %+v %v", b, err)
+			return
+		}
+		if len(recorded) == 0 || recorded[len(recorded)-1] != b[0].VMID {
+			recorded = append(recorded, b[0].VMID)
+		}
+	}
+	fake.gate = func(r *http.Request) bool {
+		if r.URL.Path == "/api2/json/cluster/nextid" && r.Form.Get("vmid") != "" || r.PostForm.Get("name") == "web-1" {
+			record()
+		}
+		return true
+	}
+	row, reservation := queueServerJob(ctx, t, h, "p1", "web-1", func(p *pveServerPlan) {
+		p.Pool = &externalservice.PVEPublicNetwork{ID: "vnet1", CIDR: "10.9.0.0/24", Gateway: "10.9.0.1", Ranges: []string{"10.9.0.10-10.9.0.20"}}
+		p.Seed, p.Req.EgressDeny = &pveSeedInput{Name: "web-1"}, true
+	})
+	if did, err := runner.RunOnce(ctx); !did || err != nil {
+		t.Fatalf("run: %v %v", did, err)
+	}
+	got, err := h.cloud.FindByID(ctx, row.ID)
+	if err != nil || got == nil || got.ExternalID != "501" || got.Data["server"].(map[string]any)["status"] != "ACTIVE" {
+		t.Fatalf("row %+v %v after clones under %v, want the server ACTIVE under 501", got, err, asked)
+	}
+	if !slices.Equal(asked, []int{500, 501}) || !slices.Equal(recorded, []int{500, 501}) {
+		t.Errorf("clones under %v, recorded %v, want 500 and then 501", asked, recorded)
+	}
+	for _, coll := range []string{"pvePublicIp", "pveServerSeed", egressStore(db).Name()} {
+		under := func(id string) int64 {
+			n, err := db.C(coll).Count(ctx, pgdoc.M{"serverId": id})
+			if err != nil {
+				t.Fatal(coll, err)
+			}
+			return n
+		}
+		if under("500") != 0 || under("501") != 1 {
+			t.Errorf("%s: %d under 500 and %d under 501, want the server's alone", coll, under("500"), under("501"))
+		}
+	}
+	if n, _ := db.C("pveQuotaReservation").Count(ctx, pgdoc.M{"_id": reservation}); n != 0 {
+		t.Error("the reservation was not released")
+	}
+	// The next create does not try 500 first.
+	queueServerJob(ctx, t, h, "p1", "web-2")
+	if did, err := runner.RunOnce(ctx); !did || err != nil || !slices.Equal(asked, []int{500, 501, 502}) {
+		t.Errorf("the next create: %v %v, clones under %v", did, err, asked)
+	}
+	if _, deletes := fake.counts(); deletes != 0 {
+		t.Errorf("%d destroys", deletes)
 	}
 }
 

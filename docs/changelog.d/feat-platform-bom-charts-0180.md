@@ -14,7 +14,7 @@
   look at clusters far behind the pin, where it changes more than the API servers. New clusters request CPU for their API servers
   and the ones that run do not yet. Until they are moved, each new cluster, update or drained `kamaji` machine can take their API away, on test sites for up to 79 seconds
   ([why](docs/managed-k8s.md#cpu-of-a-hosted-control-plane)). The plan and the provider's page say it too.
-- **From 0.17.0 directly**, two Cluster API providers also restart once, as in the upgrade to 0.17.1: start when no cluster is being made or gets more nodes
+- **The Cluster API provider for Proxmox restarts once, and from 0.17.0 directly a second provider too**: start when no cluster is being made or gets more nodes
   ([details](docs/managed-services.md#two-controllers-that-restart-once)).
 - **A separate sandbox cluster that was built before keeps its chart.** Unless the `kamaji` machines autoscale its API server goes on without a CPU request, and
   **Bump all** does not move it: starting or stopping a sandbox can fail while an API server starts beside it.
@@ -31,8 +31,11 @@
 
 ### Changed
 
+- **The platform BOM and the installer name build `v0.9.2-pc.4` of the Cluster API provider for Proxmox** (was `-pc.2`), and the clusterctl image `v1.14.4-4` that carries it
+  is built from this release's source. A platform gets the build with its upgrade: the provider restarts once and no machine is replaced. On a test site two machines that had hung
+  in `Deleting` for five hours were gone 27 seconds after it started, and new nodes took their place. A site of the installer gets it with `make install`; `make upgrade` does not run stage 50.
 - **The platform BOM names the charts of this release**: `proxmox-kamaji-cluster` 0.3.2 for customer clusters (was 0.2.1), `database-cluster` 0.6.4 (was
-  0.6.2), `proxcloud-platform` 0.1.7 (was 0.1.5), `proxcloud-services-gateway` 0.4.0 (was 0.3.3) and, new, `proxcloud-registry` 0.1.0. The platform cluster itself stays on `proxmox-kamaji-cluster` 0.2.1. The upgrade itself moves no existing cluster or
+  0.6.2), `proxcloud-platform` 0.1.8 (was 0.1.5), `proxcloud-services-gateway` 0.4.0 (was 0.3.3) and, new, `proxcloud-registry` 0.1.0. The platform cluster itself stays on `proxmox-kamaji-cluster` 0.2.1. The upgrade itself moves no existing cluster or
   database to its chart. A platform update does, and for a PostgreSQL or FerretDB database also more instances or backups turned on.
 - **The plan of an upgrade names what is left to do**: the line **Kubernetes clusters, afterwards**. The page of the Kubernetes provider counts the clusters that are still
   pinned to a chart before 0.2.2, the first one whose API servers request CPU.

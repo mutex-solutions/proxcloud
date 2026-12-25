@@ -181,12 +181,13 @@ type PVE interface {
 	WaitTask(ctx context.Context, upid pve.UPID) error
 	StorageContents(ctx context.Context, node, storage, content string, vmid int) ([]pve.StorageContent, error)
 	DeleteStorageVolume(ctx context.Context, node, storage, vol string) error
-	ClusterResources(ctx context.Context, kind string) ([]pve.ClusterResource, error)
 	CreateVM(ctx context.Context, node string, params map[string]string) (pve.UPID, error)
 	SetVMConfig(ctx context.Context, node string, vmid int, params map[string]string, del ...string) (pve.UPID, error)
 	GetVMConfig(ctx context.Context, node string, vmid int) (pve.VMConfig, error)
 	ToTemplate(ctx context.Context, node string, vmid int) (pve.UPID, error)
-	DeleteVM(ctx context.Context, node string, vmid int) (pve.UPID, error)
+	DeleteVMConfigDisks(ctx context.Context, node string, vmid int) (pve.UPID, error)
+	FreeVMID(ctx context.Context, from int) (int, error)
+	PassOver(ctx context.Context, node string, src int, o pve.CloneOpts, err error) error
 	GetPool(ctx context.Context, poolID string) (*pve.PoolInfo, error)
 	CreatePool(ctx context.Context, poolID, comment string) error
 }
@@ -604,22 +605,6 @@ func sameTags(a, b string) bool {
 	return true
 }
 
-func (x *Executor) nextTemplateID(ctx context.Context, avoid int) (int, error) {
-	rows, err := x.PVE.ClusterResources(ctx, "vm")
-	if err != nil {
-		return 0, err
-	}
-	used := map[int]bool{avoid: true}
-	for _, r := range rows {
-		used[r.VMID] = true
-	}
-	id := templateVMIDStart
-	for used[id] {
-		id++
-	}
-	return id, nil
-}
-
 func (x *Executor) createAndImport(ctx context.Context, jobID string, p VMPayload, r *Receipt, f Fence) error {
 	if r.Step == StepCreating && r.VMID > 0 {
 		exists, own, cfg, err := x.owned(ctx, jobID, p, r.VMID)
@@ -655,7 +640,7 @@ func (x *Executor) createAndImport(ctx context.Context, jobID string, p VMPayloa
 	}
 	var vmid int
 	for attempt := 0; ; attempt++ {
-		id, err := x.nextTemplateID(ctx, r.VMID)
+		id, err := x.PVE.FreeVMID(ctx, templateVMIDStart)
 		if err != nil {
 			return err
 		}
@@ -733,6 +718,17 @@ func (x *Executor) createAndImport(ctx context.Context, jobID string, p VMPayloa
 	if err != nil {
 		return err
 	}
+	ended := &pve.TaskFailedError{UPID: up, ExitStatus: st.ExitStatus}
+	if pve.LeftVolume(ended, vmid) != "" {
+		// Nothing is wrong with the image: the next attempt takes another VMID.
+		if err := x.destroyOwned(ctx, f, jobID, p, vmid); err != nil {
+			return err
+		}
+		if err := x.PVE.PassOver(ctx, p.Node, 0, pve.CloneOpts{NewID: vmid, Name: buildName(jobID), Storage: p.DiskStorage}, ended); err != nil {
+			return err
+		}
+		return fmt.Errorf("a volume without a VM is in the way of VMID %d; the import goes on under another one: %w", vmid, ended)
+	}
 	if st.ExitStatus != "OK" {
 		return permanent("pve_import_refused", "Proxmox could not import the disk (invalid qcow2, or the disk storage refused it)")
 	}
@@ -790,7 +786,8 @@ func isTemplate(cfg pve.VMConfig) bool {
 }
 
 // destroyOwned deletes vmid only after re-reading it carries this job's ownership tag, and only
-// right after a successful fence check.
+// right after a successful fence check. The VM goes with the disks its config names: a volume that stood under its VMID
+// before it can be somebody's (pve.PassOver).
 func (x *Executor) destroyOwned(ctx context.Context, f Fence, jobID string, p VMPayload, vmid int) error {
 	exists, own, _, err := x.owned(ctx, jobID, p, vmid)
 	if err != nil || !exists {
@@ -802,7 +799,7 @@ func (x *Executor) destroyOwned(ctx context.Context, f Fence, jobID string, p VM
 	if err := x.guard(ctx, f); err != nil {
 		return err
 	}
-	up, err := x.PVE.DeleteVM(ctx, p.Node, vmid)
+	up, err := x.PVE.DeleteVMConfigDisks(ctx, p.Node, vmid)
 	if err == nil {
 		err = x.PVE.WaitTask(ctx, up)
 	}

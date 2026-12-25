@@ -67,6 +67,28 @@ type smokePVE struct {
 	destroySlow      bool              // the destroy removes the VM and keeps its volumes; its task outlasts the wait
 	osRelease        string            // /etc/os-release of the guest
 	osReleaseReads   int
+	forbids          string // the call that answers 403: "number", "clone" or "config"
+	passedOver
+}
+
+func (f *smokePVE) FreeVMID(_ context.Context, id int) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.read()
+	if f.forbids == "number" {
+		return 0, &pve.APIError{Status: 403, Message: "Permission check failed"}
+	}
+	for f.vms[id] != nil || f.passed[id] {
+		id++
+	}
+	return id, nil
+}
+
+func (f *smokePVE) PassOver(_ context.Context, _ string, _ int, o pve.CloneOpts, err error) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.read()
+	return f.passOver(f.vms[o.NewID] != nil, o.NewID, err)
 }
 
 func (f *smokePVE) StorageContents(_ context.Context, node, storage, content string, vmid int) ([]pve.StorageContent, error) {
@@ -172,7 +194,15 @@ func (f *smokePVE) CloneVM(_ context.Context, node string, vmid int, o pve.Clone
 		f.mu.Unlock()
 		return "", errors.New("pve: POST /clone: connection reset")
 	}
+	if f.forbids == "clone" {
+		f.mu.Unlock()
+		return "", &pve.APIError{Status: 403, Message: "Permission check failed (/pool/pc-templates, VM.Allocate)"}
+	}
 	src := f.vms[vmid]
+	if f.exits[o.NewID] != "" && hasCloudInitDrive(src.cfg) { // Proxmox removes such a clone before its task ends
+		f.mu.Unlock()
+		return leftUPID(o.NewID), nil
+	}
 	cfg := pve.VMConfig{}
 	for k, v := range src.cfg {
 		cfg[k] = v // tags are copied, like PVE
@@ -194,12 +224,20 @@ func (f *smokePVE) SetVMConfig(_ context.Context, node string, vmid int, params 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.mut(fmt.Sprintf("config %d", vmid))
+	if f.forbids == "config" {
+		return "", &pve.APIError{Status: 403, Message: fmt.Sprintf("Permission check failed (/vms/%d, VM.Config.CDROM)", vmid)}
+	}
 	vm, ok := f.vms[vmid]
 	if !ok {
 		return "", &pve.APIError{Status: 500, Message: "does not exist"}
 	}
 	if _, has := params["ciupgrade"]; has && f.noCiupgrade {
 		return "", &pve.APIError{Status: 400, Message: "Parameter verification failed. ciupgrade: property is not defined in schema and the schema does not allow additional properties"}
+	}
+	for _, v := range params {
+		if f.exits[vmid] != "" && strings.HasSuffix(v, ":cloudinit") {
+			return leftUPID(vmid), nil
+		}
 	}
 	f.lastConfig = maps.Clone(params)
 	for k, v := range params {
@@ -248,7 +286,7 @@ func (f *smokePVE) StopVM(_ context.Context, node string, vmid int) (pve.UPID, e
 	return "UPID:stop", nil
 }
 
-func (f *smokePVE) DeleteVM(_ context.Context, node string, vmid int) (pve.UPID, error) {
+func (f *smokePVE) DeleteVMConfigDisks(_ context.Context, node string, vmid int) (pve.UPID, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.mut(fmt.Sprintf("destroy %d", vmid))
@@ -310,6 +348,9 @@ func (f *smokePVE) WaitTask(_ context.Context, up pve.UPID) error {
 	f.mu.Unlock()
 	if up == "UPID:fail" {
 		return errors.New("pve: task UPID:fail failed: boom")
+	}
+	if exit := f.exit(up); exit != "" {
+		return &pve.TaskFailedError{UPID: up, ExitStatus: exit}
 	}
 	if up == "UPID:slow" {
 		return context.DeadlineExceeded
@@ -533,6 +574,84 @@ func TestSmokePassRecordsAndCleansUp(t *testing.T) {
 			b, _ := json.Marshal(r)
 			if strings.Contains(string(b), "PRIVATE KEY") || strings.Contains(string(b), "ssh-ed25519") {
 				t.Fatal("key material in the receipt")
+			}
+		})
+	}
+}
+
+// A volume that a failed clone left has the number of the test VM: the test takes the next one, or no template of the site
+// could be published until somebody frees it. It is in the way of the clone, or, for a template without a cloud-init
+// drive, of the write that gives the test VM one; that VM goes before the next clone. The next test does not try the number.
+func TestSmokeGoesPastALeftVolume(t *testing.T) {
+	const files, rbd = "disk image '/mnt/pve/nas/images/%[1]d/vm-%[1]d-cloudinit.qcow2' already exists", "rbd create 'vm-%[1]d-cloudinit' error: rbd: create error: (17) File exists"
+	for name, c := range map[string]struct {
+		variant, exit string
+		drive         bool
+	}{
+		"in the clone":               {"os", "clone failed: " + files, true},
+		"in the clone, on RBD":       {"os", "clone failed: " + rbd, true},
+		"in the drive's own write":   {"kubernetes", files, false},
+		"in its own write, on a RBD": {"os", rbd, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x, pv, rec, p := smokeSetup(t, c.variant)
+			pv.exits = map[int]string{}
+			for id := 9201; id < 9205; id++ { // more than the tries a taken number has
+				pv.exits[id] = fmt.Sprintf(c.exit, id)
+			}
+			if c.drive {
+				pv.vms[9300].cfg["ide2"] = "local-zfs:vm-9300-cloudinit,media=cdrom"
+			}
+			queued := rec.m[smokeJob]
+			for run, want := range [][]int{{9201, 9202, 9203, 9204, 9205}, {9205}} {
+				pv.calls, rec.m[smokeJob] = nil, queued
+				if err := x.Run(context.Background(), smokeJob, p, &testFence{epoch: int64(run + 1), budget: -1}); err != nil {
+					t.Fatal(err)
+				}
+				var clones, destroyed []int
+				for _, c := range pv.calls {
+					var id int
+					if n, _ := fmt.Sscanf(c, "clone 9300->%d", &id); n == 1 {
+						clones = append(clones, id)
+					} else if n, _ := fmt.Sscanf(c, "destroy %d", &id); n == 1 {
+						destroyed = append(destroyed, id)
+					}
+				}
+				gone := want
+				if c.drive {
+					gone = want[len(want)-1:] // of the others Proxmox left nothing
+				}
+				if r, _ := rec.LoadSmoke(context.Background(), smokeJob); r.Result != SmokePass || r.VMID != 9205 || !slices.Equal(clones, want) || !slices.Equal(destroyed, gone) {
+					t.Fatalf("test %d: receipt %+v, clones %v, destroyed %v, calls %v", run+1, r, clones, destroyed, pv.calls)
+				}
+				protectedIntact(t, pv)
+			}
+		})
+	}
+}
+
+// The test VM that met the volume and cannot be removed ends the attempt: nothing is cloned beside it.
+func TestSmokeStopsWhenItsVMStays(t *testing.T) {
+	x, pv, rec, p := smokeSetup(t, "os")
+	pv.exits, pv.deleteFails = map[int]string{9201: "zfs error: cannot create 'rpool/data/vm-9201-cloudinit': dataset already exists"}, true
+	err := x.Run(context.Background(), smokeJob, p, &testFence{epoch: 1, budget: -1})
+	if r, _ := rec.LoadSmoke(context.Background(), smokeJob); err == nil || isPermanent(err) || r.Result != "" || r.VMID != 9201 || pv.vms[9202] != nil {
+		t.Fatalf("%v, receipt %+v, calls %v; want the receipt to keep VM 9201 for the next attempt", err, r, pv.calls)
+	}
+}
+
+// The missing right to clone is said of a refused clone alone, and it is final. A refusal of what stands around the clone,
+// such as the write that gives the test VM its cloud-init drive, is tried again, with Proxmox's own text.
+func TestSmokeForbiddenNamesTheClone(t *testing.T) {
+	for call, final := range map[string]bool{"number": false, "clone": true, "config": false} {
+		t.Run(call, func(t *testing.T) {
+			x, pv, _, p := smokeSetup(t, "os")
+			pv.forbids = call
+			err := x.Run(context.Background(), smokeJob, p, &testFence{epoch: 1, budget: -1})
+			var perm *Permanent
+			var refusal *pve.APIError
+			if errors.As(err, &perm) != final || final && perm.Code != SmokePVEForbidden || !final && !errors.As(err, &refusal) {
+				t.Fatalf("%v, want it final: %v", err, final)
 			}
 		})
 	}

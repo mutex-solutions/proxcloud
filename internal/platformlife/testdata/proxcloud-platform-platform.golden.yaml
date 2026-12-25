@@ -148,6 +148,14 @@ rules:
       - get
       - list
   - apiGroups:
+      - k8s.mariadb.com
+    resources:
+      - connections
+    verbs:
+      - list
+      - create
+      - patch
+  - apiGroups:
       - postgresql.cnpg.io
     resources:
       - backups
