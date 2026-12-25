@@ -248,6 +248,8 @@ class BuildTests(unittest.TestCase):
                 pve.rows[9300] = dict(row, name="pc-%s-202612010000" % longer, tags=building_tags(longer, "202612010000"))
                 pve.rows[9301] = dict(row, name="pc-%s-202612010000" % os_slug, tags=building_tags(os_slug, "202612010000"))
                 pve.rows[9302] = dict(row, name="pc-%s-202611010000" % os_slug, tags="proxcloud;pc-img-%s;pc-v-202611010000" % os_slug)
+                # Packer clones first and writes its tags after: a clone it lost has those of the base.
+                pve.rows[9303] = {"node": "test-node", "pool": build.POOL, "name": "pc-%s-202612020000" % os_slug, "tags": "proxcloud;pc-base"}
 
                 def packer_stub(args, base, vmid, name, version):
                     pve.rows[vmid] = dict(pve.rows[base], name=name, tags=building_tags(args.os, version), template=1)
@@ -263,6 +265,7 @@ class BuildTests(unittest.TestCase):
                 self.assertIn(9300, pve.rows, "the unpublished template of the longer slug was destroyed")
                 self.assertNotIn(9301, pve.rows, "this slug's own half-built template was left behind")
                 self.assertIn(9302, pve.rows, "a template that an operator withdrew was destroyed")
+                self.assertNotIn(9303, pve.rows, "a clone that Packer lost was left behind")
 
     def run_iso_build(self, pve, fail_packer=False, keep=2):
         a = arguments()
