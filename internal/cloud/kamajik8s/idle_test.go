@@ -10,8 +10,8 @@ import (
 	"testing"
 )
 
-// A client that is made for one job and dropped leaves its connection behind: Go keeps it for ever, and so do k3s and a
-// Kubernetes API server. A maintenance job that made one every 15 seconds had more than a thousand open after four hours. So every
+// A client that is made for one job and dropped leaves its connection behind: Go keeps it for ever, and so does k3s up to
+// 1.36.8. A maintenance job that made one every 15 seconds had more than a thousand open after four hours. So every
 // transport of the portal says when an idle connection ends, or keeps none.
 func TestNoTransportKeepsIdleConnectionsForEver(t *testing.T) {
 	seen := 0
