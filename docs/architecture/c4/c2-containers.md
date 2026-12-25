@@ -318,7 +318,11 @@ commits of upstream pull request 978 (go-proxmox v0.12.0) as a patch pinned by s
 upstream v0.9.2 image deletes no machine on pve-manager 9.2.30 and later. From `v0.9.2-pc.2` a patch of
 our own compares the VM's SMBIOS UUID (or its name) with the machine's before a delete, because Proxmox
 reuses VM numbers. From `v0.9.2-pc.3` a second one makes a clone again that Proxmox ended because other clones held the
-storage's lock; it gives up the VM number and deletes nothing. On a `proxcloud-capmox-v*`
+storage's lock; it gives up the VM number and deletes nothing. From `v0.9.2-pc.4` a third one asks the machine's own pool when
+the cluster's token may not read the VM that has the number, and ends the machine's deletion when the pool does not list
+it, and a fourth one makes a clone again that found the cloud-init drive of an earlier, failed clone under its VM number, or
+whose number another VM got at the same moment; from then on no clone of a machine goes back to a number it has failed with, and
+the provider stores the number before it asks Proxmox for the clone. On a `proxcloud-capmox-v*`
 tag that matches the image's version label and is on `main`, it scans the image with the Trivy gate,
 pushes it once and attests its build provenance. The BOM pins the digest as `images.capmox`; the
 provider manifest inside `proxcloud-clusterctl` names it for a new platform, and a platform run sets
@@ -439,7 +443,7 @@ flowchart LR
 | `web/client` | React, Vite, TypeScript, OIDC PKCE; served by nginx (`web/Dockerfile`) | Management cluster | Implemented |
 | `web/admin` | React, Vite, TypeScript; served by nginx | Management cluster | Implemented |
 | `proxcloud-api` | Go, chi router, one binary (`cmd/api`) | Management cluster | Implemented |
-| Scheduler and durable workers | Cron producers require `PROXCLOUD_JOBS_SCHEDULER_ENABLED`; a second scheduler runs the maintenance jobs, which charge nothing (records of DNS checks left behind, platform machines that are off), unless `PROXCLOUD_JOBS_MAINTENANCE_ENABLED` is `false`; bounded durable workers always start, including with scheduler/debug off. Owner+epoch and DB-time CAS fence native per-profile billing attempts | Inside every API pod | Implemented (engine/billing; mail outbox follow-up) |
+| Scheduler and durable workers | Cron producers require `PROXCLOUD_JOBS_SCHEDULER_ENABLED`; a second scheduler runs the maintenance jobs, which charge nothing (records of DNS checks left behind, platform machines that are off, renewal and delivery of certificates), unless `PROXCLOUD_JOBS_MAINTENANCE_ENABLED` is `false`; bounded durable workers always start, including with scheduler/debug off. Owner+epoch and DB-time CAS fence native per-profile billing attempts | Inside every API pod | Implemented (engine/billing; mail outbox follow-up) |
 | PostgreSQL | JSONB document store via `internal/pgdoc`; CloudNativePG cluster (default), bundled subchart, or external. A chart hook Job (`seed`) writes the platform and billing configuration into empty tables on install and upgrade | Management cluster | Implemented |
 | Legacy RabbitMQ | Not connected to the API or readiness. Default absent; explicit migration-only retain with Helm keep + Argo prune/delete protection. Drain/reconcile and snapshots required **before** omission; no PVC cleanup | Historical management-cluster resource only | Deprecated, retained for recovery |
 | Keycloak | codecentric keycloakx subchart + keycloak-config-cli realm import, or an external issuer. The API manages per-org identity providers through the Admin API with the `proxcloud-idp-admin` service account (identity providers and users; the rest of the realm, flows included, read only; in the Keycloak ProxCloud installs also the realm settings, to set the portal's mail server and "Forgot password" in the customer realm). The realm import creates the public client `proxcloud-mcp` of MCP agents in the customer realm (PKCE required, loopback redirects only, no password grant). With per-org SSO the realm import adds the customer realm's sign-in flows `proxcloud first login` and `proxcloud post login` and the flow `proxcloud reset password` (a reset by mail asks for the account's one-time code; in force in the bundled Keycloak) and never deletes a flow or a provider | Management cluster | Implemented |

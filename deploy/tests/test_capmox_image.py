@@ -24,7 +24,8 @@ VERSIONS = yaml.safe_load((ROOT / "installer/playbooks/group_vars/all/versions.y
 BOM = yaml.safe_load((ROOT / "deploy/platform/platform-bom.yaml").read_text())
 UPSTREAM = "https://github.com/ionos-cloud/cluster-api-provider-proxmox"
 PATCHES = ["capmox-%s-go-proxmox-v0.12.0.patch" % VERSIONS["capmox"], "capmox-%s-modules.patch" % VERSIONS["capmox"],
-           "capmox-%s-delete-identity.patch" % VERSIONS["capmox"], "capmox-%s-clone-retry.patch" % VERSIONS["capmox"]]
+           "capmox-%s-delete-identity.patch" % VERSIONS["capmox"], "capmox-%s-clone-retry.patch" % VERSIONS["capmox"],
+           "capmox-%s-delete-outside-pool.patch" % VERSIONS["capmox"], "capmox-%s-clone-left-disk.patch" % VERSIONS["capmox"]]
 VERSION = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+-pc\.[0-9]+$")
 
 
@@ -121,14 +122,64 @@ class PinTests(unittest.TestCase):
         self.assertTrue(exits[0].search("clone failed: cfs-lock 'storage-nas-vms' error: got lock request timeout"))
         for other in ("clone failed: cfs-lock 'file-user_cfg' error: got lock request timeout", "clone failed: unable to create image"):
             self.assertIsNone(exits[0].search(other))
-        # Its tests run in the build: every other failure stays final, a lost write is made good, and a VM that took the ID of a
-        # failed clone is never deleted.
+        # Its tests run in the build: every other failure stays final, and a VM that took the ID of a failed clone is never deleted.
+        # The one about lost writes is in the left disk patch.
         for case in ("shared storage", "lock of user.cfg", "storage full", "another task", "clone runs, its id still free",
                      "clone failed, a vm without a name has the id"):
             self.assertIn('{name: "%s"' % case, text)
         for test in ("CloneStorageBusy_MadeAgain", "CloneStorageBusy_GivenUp", "CloneStorageBusy_DeletedBeforeTheNextLook", "CloneFailed_StaysFailed",
-                     "CloneStorageBusy_GivenUpByBuild2", "CloneStorageBusy_WriteLost", "ReconcileVM_StoppedVMIsNotReady"):
+                     "CloneStorageBusy_GivenUpByBuild2", "ReconcileVM_StoppedVMIsNotReady"):
             self.assertIn("\n+func Test%s(" % test, text)
+
+    def test_the_pool_patch_only_reads_and_ends_a_deletion_when_the_pool_does_not_list_the_vm(self):
+        text = (IMAGE / "patches" / PATCHES[4]).read_text()
+        self.assertEqual(re.findall(r"^\+\+\+ b/(\S+)$", text, flags=re.M),
+                         ["internal/service/vmservice/clone_retry_test.go", "internal/service/vmservice/delete.go",
+                          "internal/service/vmservice/delete_test.go", "pkg/proxmox/client.go", "pkg/proxmox/goproxmox/api_client.go",
+                          "pkg/proxmox/goproxmox/api_client_test.go", "pkg/proxmox/proxmoxtest/mock_client.go"])
+        code = "".join(part for part in text.split("diff --git ")[1:] if "_test.go" not in part.split("\n", 1)[0])
+        self.assertNotRegex(code, r"(?m)^\+.*(DeleteVM\(|\.Delete\(|\.Stop\(|\.Update\()")
+        # Its tests run in the build: one case for each answer of the pool, and those in which it is not asked.
+        for case in ("its pool does not list it", "its pool lists it", "nor is its pool", "its pool was removed",
+                     "clone failed, its pool does not list it", "clone just ended", "clone ended before, its pool does not list it",
+                     "clone ended before, its pool lists it", "clone task not readable", "clone not known"):
+            self.assertIn('{name: "not readable, %s"' % case, text)
+        # And one for each answer of Proxmox that is no proof.
+        for case in ("another pool", "no member list", "a guest without its vmid", "a guest with two numbers"):
+            self.assertIn('{name: "%s", data: ' % case, text)
+        for test in ("DeleteVM_CloneNeverSeen", "ProxmoxAPIClient_PoolHasVM"):
+            self.assertIn("\n+func Test%s(" % test, text)
+
+    def test_the_left_disk_patch_clones_again_under_another_vm_id_and_deletes_nothing(self):
+        text = (IMAGE / "patches" / PATCHES[5]).read_text()
+        self.assertEqual(re.findall(r"^\+\+\+ b/(\S+)$", text, flags=re.M),
+                         ["internal/controller/proxmoxmachine_controller.go", "internal/controller/proxmoxmachine_pace_test.go",
+                          "internal/service/taskservice/task.go", "internal/service/taskservice/task_test.go",
+                          "internal/service/vmservice/clone_retry_test.go", "internal/service/vmservice/delete.go",
+                          "internal/service/vmservice/vm.go", "internal/service/vmservice/vm_test.go",
+                          "pkg/proxmox/goproxmox/api_client.go", "pkg/proxmox/goproxmox/api_client_test.go", "pkg/proxmox/types.go",
+                          "pkg/scope/machine.go", "pkg/scope/machine_test.go"])
+        code = "".join(part for part in text.split("diff --git ")[1:] if "_test.go" not in part.split("\n", 1)[0])
+        # Neither the disk that was left nor a VM: whose they are is not known.
+        self.assertNotRegex(code, r"(?mi)^\+.*(DeleteVM\(|\.Delete\(|\.Stop\(|UnlinkDisk|/storage/)")
+        # The head of the clone patch, which says that a disk can stay, names this one.
+        self.assertIn("clone-left-disk is about that", (IMAGE / "patches" / PATCHES[3]).read_text().split("\ndiff --git ")[0])
+        # Its tests run in the build: a drive that was left on each kind of storage, a VM ID that another VM got, what else can
+        # exist already, and which VM ID the next clone gets.
+        for case in ("files", "BTRFS", "LVM and LVM-thin", "ZFS", "RBD", "RBD, line of librbd", "vm id not known",
+                     "config of the vm id", "another vm has the id", "drive of another vm id, files", "drive of another vm id, RBD",
+                     "two vm ids, files", "no format of a drive, files", "another disk", "another task",
+                     "lowest free id", "number of the CSI disks", "end of an enforced range", "another 400", "id given"):
+            self.assertIn('{name: "%s"' % case, text)
+        for test in ("ReconcileInFlightTask_CloneID", "CloneDiskLeft_ByTheMachineItself", "CloneDiskLeft_ByAnother", "CloneDiskLeft_GivenUp",
+                     "CloneDiskLeft_VMIDRange", "CloneIDTaken_MadeAgain", "Clone_NotUnderTheNumberOfTheCSIDisks", "Clone_Refused",
+                     "Clone_WritesLost", "Clone_DeletedWithoutItsID", "Clone_StaleCopy", "ProxmoxAPIClient_CloneVM_NotIDs"):
+            self.assertIn("\n+func Test%s(" % test, text)
+        # The controller's own tests need an API server. The build runs the two that do not, by name: how often it asks for a clone
+        # that Proxmox refuses.
+        ours = re.findall(r"^\+func (Test\w+)\(", text.split("diff --git a/internal/controller/proxmoxmachine_pace_test.go")[1].split("diff --git ")[0], flags=re.M)
+        self.assertEqual(ours, ["TestRefusedClone_IsAskedForLessAndLess", "TestMoreThanClonesChanged"])
+        self.assertIn("go test -run '^(%s)$' ./internal/controller; \\\n" % "|".join(ours), DOCKERFILE)
 
     def test_the_binary_is_built_from_the_patched_source_and_says_which_modules_it_links(self):
         env = DOCKERFILE.split("\nENV CGO_ENABLED=0 ", 1)[1].split("\n\n", 1)[0].replace("\\\n", " ").split()

@@ -140,7 +140,7 @@ func (h *Handler) provisionAll(ctx context.Context, p *Project) error {
 			pveES = append(pveES, &services[i])
 		case services[i].IsTrueNAS():
 			truenasES = append(truenasES, &services[i])
-		case services[i].IsPowerDNS():
+		case services[i].ServesDNS():
 			dnsES = append(dnsES, &services[i])
 		case services[i].IsSandbox():
 			sandboxES = append(sandboxES, &services[i])
@@ -454,8 +454,8 @@ func (h *Handler) BootstrapOnto(ctx context.Context, p *Project, es *externalser
 	if es.IsTrueNAS() {
 		return h.bootstrapTrueNASOnto(ctx, p, es)
 	}
-	if es.IsPowerDNS() {
-		return h.bootstrapBindingOnto(ctx, p, es, "powerdns")
+	if es.ServesDNS() {
+		return h.bootstrapBindingOnto(ctx, p, es, es.Provider())
 	}
 	if es.IsSandbox() {
 		return h.BootstrapSandboxOnto(ctx, p, es)

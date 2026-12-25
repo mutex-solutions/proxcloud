@@ -629,6 +629,10 @@ class ComposeFileTests(unittest.TestCase):
             self.assertEqual(re.findall(r"(?m)^      %s: (.+)$" % variable, self.text), [value])
         self.assertIn(" -u UPDATE_CHECK ", script)
         self.assertNotIn("-u DO_NOT_TRACK", script)
+        # Certificates the portal gets: off unless .env says so, whatever the calling shell has exported.
+        for key, default in (("LETSENCRYPT", "false"), ("TEST_DIRECTORY", "")):
+            self.assertEqual(re.findall(r"(?m)^      PROXCLOUD_CERTIFICATES_%s: (.+)$" % key, self.text), ["${CERTIFICATES_%s:-%s}" % (key, default)])
+            self.assertIn(" -u CERTIFICATES_%s " % key, script)
         # Still not configurable here: they keep the API's own default (off).
         for variable in ("PROXCLOUD_JOBS_DEBUG_TRIGGERS", "PROXCLOUD_TEMPLATE_UPDATES_SANDBOX_ENABLED"):
             self.assertNotIn(variable, self.text)

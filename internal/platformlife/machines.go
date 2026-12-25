@@ -148,7 +148,7 @@ func (l machineLook) read() (out machineState) {
 				continue
 			}
 			// CodeCAPMOXAuthFailed tells the operator to paste the token of the settings again: no help for another one.
-			code, cause := CodeMachineFailed, gaveUpCause(msg)
+			code, cause := CodeMachineFailed, gaveUpCause(msg, l.vmids[name])
 			if pveAuthFailure(msg) && l.token == "" {
 				code = CodeCAPMOXAuthFailed
 			} else if pveAuthFailure(msg) {

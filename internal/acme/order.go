@@ -26,8 +26,9 @@ import (
 const (
 	callLimit   = 15 * time.Minute // of one try
 	dbLimit     = 30 * time.Second
-	caaAgain    = 5 * time.Minute
-	limitedFor  = time.Hour // when the authority names no time
+	caaAgain    = 5 * time.Minute  // also for a door
+	limitedFor  = time.Hour        // when the authority names no time
+	elsewhere   = 15 * time.Second // until a replica that offers the order's authority may take it
 	cleanTries  = 5
 	addLimit    = time.Minute  // of one AddTXT
 	landsFor    = 2 * addLimit // after that a DNS server has done or dropped what it was sent in time
@@ -141,6 +142,14 @@ func (o *Order) hold(h hold, failed bool, now time.Time) {
 	if failed {
 		o.Failures++
 	}
+	if h.reason != "" {
+		if o.Since == nil {
+			o.Since = &now
+		}
+		if !ownLimit(h.reason) {
+			o.TriedAt = &now
+		}
+	}
 }
 
 // again ends a try that started, and queues the next one in the same transaction.
@@ -152,7 +161,8 @@ func (e *Engine) again(ctx context.Context, j *durablejobs.Job, o *Order, result
 			return nil
 		}
 		next := &Order{ID: pgdoc.NewID(), CertificateID: o.CertificateID, Owner: o.Owner, Authority: o.Authority, Names: o.Names, Domains: o.Domains,
-			KeyType: o.KeyType, BaseGeneration: o.BaseGeneration, Replaces: o.Replaces, Try: o.Try + 1, Failures: o.Failures, CreatedAt: now}
+			KeyType: o.KeyType, BaseGeneration: o.BaseGeneration, Replaces: o.Replaces, Try: o.Try + 1, Failures: o.Failures, CreatedAt: now,
+			Since: o.Since, TriedAt: o.TriedAt}
 		next.hold(h, failed, now)
 		if h.unlinked {
 			next.Replaces = ""
@@ -272,16 +282,29 @@ func dnsOwner(o *Order) string { return "cert/" + o.CertificateID }
 func (e *Engine) try(ctx context.Context, j *durablejobs.Job, o *Order) error {
 	auth, ok := e.authority(o.Authority)
 	if !ok {
-		return e.wait(ctx, j, o, failure(o, "authority_unknown", "This certificate authority is not set up on this portal any more"), true)
+		// Another replica may offer it: one that does not, while a change of the setting is rolled out, says nothing about the
+		// order. Where none does, whoever keeps the certificate knows the authority is gone (Engine.Authorities).
+		return e.sleep(ctx, j, elsewhere, "authority_not_here")
 	}
-	t := &attempt{e: e, j: j, o: o, next: http.DefaultTransport}
-	if auth.Roots != nil {
-		own := http.DefaultTransport.(*http.Transport).Clone()
-		own.TLSClientConfig = &tls.Config{RootCAs: auth.Roots, MinVersion: tls.VersionTLS12}
-		defer own.CloseIdleConnections()
-		t.next = own
+	if e.Door != nil {
+		message, err := e.Door(ctx, o)
+		if ctx.Err() != nil {
+			return e.sleep(ctx, j, 0, "stopped")
+		}
+		if errors.Is(err, ErrSuperseded) {
+			return e.drop(ctx, j, o)
+		}
+		if err != nil {
+			return err
+		}
+		if message != "" {
+			return e.wait(ctx, j, o, hold{reason: ReasonDoor, message: message, delay: caaAgain}, false)
+		}
 	}
-	client := &proto.Client{Directory: auth.Directory, UserAgent: "ProxCloud", HTTPClient: &http.Client{Transport: t, Timeout: 30 * time.Second}}
+	next, done := auth.transport()
+	defer done()
+	t := &attempt{e: e, j: j, o: o, next: next}
+	client := auth.client(t)
 
 	// Nothing counts yet, so whatever goes wrong here leaves the order as it is.
 	prepare, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -326,6 +349,35 @@ func (e *Engine) try(ctx context.Context, j *durablejobs.Job, o *Order) error {
 		return err
 	}
 	return e.tidy(ctx, j, o)
+}
+
+// drop ends an order that nobody wants any more before anything was done for it.
+func (e *Engine) drop(ctx context.Context, j *durablejobs.Job, o *Order) error {
+	dctx, cancel := detached(ctx)
+	defer cancel()
+	if err := e.save(dctx, j, o, func(_ context.Context, now time.Time) error {
+		if o.Result == "" {
+			o.Result, o.EndedAt = Superseded, &now
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return e.tidy(ctx, j, o)
+}
+
+// transport is how the authority is reached. done ends its connections.
+func (a *Authority) transport() (rt http.RoundTripper, done func()) {
+	if a.Roots == nil {
+		return http.DefaultTransport, func() {}
+	}
+	own := http.DefaultTransport.(*http.Transport).Clone()
+	own.TLSClientConfig = &tls.Config{RootCAs: a.Roots, MinVersion: tls.VersionTLS12}
+	return own, own.CloseIdleConnections
+}
+
+func (a *Authority) client(rt http.RoundTripper) *proto.Client {
+	return &proto.Client{Directory: a.Directory, UserAgent: "ProxCloud", HTTPClient: &http.Client{Transport: rt, Timeout: 30 * time.Second}}
 }
 
 // begin starts the order, or answers what holds it. Both are decided and stored under the locks of the limits. old is the
@@ -408,16 +460,21 @@ func (t *attempt) RoundTrip(r *http.Request) (*http.Response, error) {
 	case http.StatusConflict: // of the order only alreadyReplaced (RFC 9773, 5); the library then orders without it, silently
 		t.replaced = true
 	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
-		t.retryAfter = 0
-		if s := resp.Header.Get("Retry-After"); s != "" {
-			if n, err := strconv.Atoi(s); err == nil {
-				t.retryAfter = time.Duration(n) * time.Second
-			} else if at, err := http.ParseTime(s); err == nil {
-				t.retryAfter = time.Until(at)
-			}
-		}
+		t.retryAfter = retryAfter(resp.Header)
 	}
 	return resp, nil
+}
+
+// retryAfter is how long an answer asks to wait, 0 when it does not say.
+func retryAfter(h http.Header) time.Duration {
+	s := h.Get("Retry-After")
+	if n, err := strconv.Atoi(s); err == nil {
+		return time.Duration(n) * time.Second
+	}
+	if at, err := http.ParseTime(s); err == nil {
+		return time.Until(at)
+	}
+	return 0
 }
 
 func (t *attempt) Present(ctx context.Context, c proto.Challenge) error {
@@ -717,13 +774,13 @@ func (t *attempt) explain(err error) (h hold, failed bool) {
 	case errors.As(err, &bad):
 		return fail("bad_certificate", "The authority answered with a certificate that does not fit. It was not used")
 	case errors.As(err, &write):
-		return fail("dns_write", "The proof could not be written into the DNS of the domain")
+		return fail(ReasonWrite, "The proof could not be written into the DNS of the domain")
 	case errors.As(err, &store):
 		return fail("not_stored", "The new certificate could not be stored")
 	case errors.Is(err, textcrypt.ErrBlobKey) || errors.Is(err, textcrypt.ErrBlob):
 		return fail("no_portal_key", "The portal cannot open its key for the certificate authority: its encryption key is missing or was changed")
 	case p == nil:
-		return fail("unreachable", "The certificate authority could not be asked, or its answer did not come")
+		return fail(ReasonUnreachable, "The certificate authority could not be asked, or its answer did not come")
 	}
 	switch p.Type {
 	case proto.ProblemTypeRateLimited:

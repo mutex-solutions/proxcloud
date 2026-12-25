@@ -23,6 +23,7 @@ The toggles live in the provider document under `config.services[<slug>][<region
 | `ceph-s3`, `rustfs` | `object-store` | Object storage buckets and S3 access keys |
 | `truenas` | `shares` | NFS and SMB file shares |
 | `powerdns` | `dns` | DNS zones |
+| `dns-hosted` | `dns` | DNS zones that stay at Cloudflare |
 | `kamaji` | `kubernetes` | Managed Kubernetes clusters |
 | `dbaas` | `database` | Managed database clusters |
 | `sandbox` | `sandbox` | Sandboxes and their E2B API keys |

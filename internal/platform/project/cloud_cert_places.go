@@ -17,9 +17,10 @@ package project
 //
 // The Certificate… methods are for the portal's other parts, in this process. They do not know the user: who calls them
 // has checked his rights, and that is project:cloud_resource:api_access, since a key leaves the platform.
-// Nothing orders a certificate yet: one that CertificateEnsure makes stays ISSUING.
+// What orders them is cloud_cert_issue.go.
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -84,10 +85,16 @@ type CertificatePlace struct {
 	Revision int `json:"revision"`
 	// Applied is the version the place was last seen to run, at LastSeenAt.
 	Applied    CertificateVersion `json:"applied,omitzero"`
+	Since      int                `json:"since,omitempty"` // certWatch.since of then
 	LastSeenAt *time.Time         `json:"lastSeenAt,omitempty"`
 	TriedAt    *time.Time         `json:"triedAt,omitempty"`
 	Error      string             `json:"error,omitempty"` // for the customer: why it does not run the version of now
 	DeletingAt *time.Time         `json:"deletingAt,omitempty"`
+}
+
+// runs says that the place was seen to run want, and not only before the portal was away (certWatch.since).
+func (p *CertificatePlace) runs(want CertificateVersion, since int) bool {
+	return p.Applied == want && p.Since >= since
 }
 
 // CertificateWriter brings certificates to the places of one kind.
@@ -182,6 +189,9 @@ func (h *Handler) certFor(ctx context.Context, projectID, owner string, ask Cert
 		return p, c, err
 	}
 	if !own {
+		if h.certOrders != nil && len(h.certAuthorities()) == 0 {
+			return p, c, certConflict(certNoAuthority)
+		}
 		return p, c, h.lbCertRoom(ctx, projectID)
 	}
 	// Others may use what was made for this owner: it asks for no fewer names than they need.
@@ -239,6 +249,7 @@ func (h *Handler) CertificateEnsure(ctx context.Context, projectID, owner string
 		return "", nil, err
 	}
 	var c *lbCertificate
+	before := "" // the certificate the owner had, when this is another
 	err = h.lbCertsLocked(ctx, projectID, func(ctx context.Context) error {
 		// Under the lock: a teardown takes it after the project's state is stored, and finds what was bound before.
 		p, has, err := h.certFor(ctx, projectID, owner, ask)
@@ -261,15 +272,20 @@ func (h *Handler) CertificateEnsure(ctx context.Context, projectID, owner string
 			return err
 		}
 		// What was seen there was of the other certificate, and nobody knows what comes of a call that is at work.
-		if _, err := h.certPlaces().SetByID(ctx, p.ID, pgdoc.M{"certificateId": c.ID, "hosts": ask.Names, "createdAt": now, "revision": p.Revision + 1},
-			[]string{"applied", "lastSeenAt", "triedAt", "error"}); err != nil {
-			return err
-		}
-		return h.certDropUnused(ctx, projectID, p.CertificateID)
+		before = p.CertificateID
+		_, err = h.certPlaces().SetByID(ctx, p.ID, pgdoc.M{"certificateId": c.ID, "hosts": ask.Names, "createdAt": now, "revision": p.Revision + 1},
+			[]string{"applied", "since", "lastSeenAt", "triedAt", "error"})
+		return err
 	})
 	if err != nil {
 		return "", nil, err
 	}
+	if before != "" {
+		if err := h.certDrop(ctx, projectID, before); err != nil {
+			slog.Warn("certificates: one that its owner needs no more is deleted by the next pass", "project", projectID, "certificate", before, "err", err)
+		}
+	}
+	h.certOrderSoon(ctx, c.ID)
 	items, err = h.certItems(ctx, projectID, c, ask)
 	return c.ID, items, err
 }
@@ -277,25 +293,37 @@ func (h *Handler) CertificateEnsure(ctx context.Context, projectID, owner string
 // certOwn makes c the certificate the portal gets for owner alone, as ask wants it: the one there is, or, when c has no ID, a
 // new one without content.
 func (h *Handler) certOwn(ctx context.Context, projectID, owner string, c *lbCertificate, ask CertificateAsk) error {
-	want := &lbCertACME{Names: ask.Names, Authority: acme.LetsEncrypt.ID, KeyType: ask.KeyType}
+	want := &lbCertACME{Names: ask.Names, Authority: h.certDefaultAuthority(), KeyType: ask.KeyType}
 	if c.ID != "" {
-		if have := c.ACME; have != nil && slices.Equal(have.Names, want.Names) && have.KeyType == want.KeyType {
+		if c.ACME != nil {
+			want.Authority = c.ACME.Authority
+		}
+		if c.ACME.same(want) {
 			return nil
 		}
 		c.ACME = want
 		_, err := h.lbCerts.SetByID(ctx, c.ID, pgdoc.M{"acme": want}, nil)
 		return err
 	}
+	made, err := newACMECertificate(projectID, "", want)
+	if err != nil {
+		return err
+	}
+	*c, c.MadeFor = *made, owner
+	_, err = h.lbCerts.InsertOne(ctx, c)
+	return err
+}
+
+// newACMECertificate is a certificate without content that the portal is to get. Without a name it gets one from its names.
+func newACMECertificate(projectID, name string, ask *lbCertACME) (*lbCertificate, error) {
 	raw := make([]byte, 16)
 	if _, err := rand.Read(raw); err != nil {
-		return err
+		return nil, err
 	}
 	now := time.Now().UTC()
 	id := hex.EncodeToString(raw)
-	*c = lbCertificate{ID: id, ProjectID: projectID, Name: certNameFor(ask.Names[0], id), CreatedAt: &now, Status: lbCertIssuing,
-		Source: certSourceACME, ACME: want, MadeFor: owner}
-	_, err := h.lbCerts.InsertOne(ctx, c)
-	return err
+	return &lbCertificate{ID: id, ProjectID: projectID, Name: cmp.Or(name, certNameFor(ask.Names[0], id)), CreatedAt: &now, Status: lbCertIssuing,
+		Source: certSourceACME, ACME: ask}, nil
 }
 
 // certNameFor names a certificate the portal makes: the host name as far as a certificate's name may hold it (pve.LBNameOK),
@@ -305,29 +333,30 @@ func certNameFor(host, id string) string {
 	return strings.TrimRight(host[:min(len(host), 23)], "-") + "-" + id[:8]
 }
 
-// certItems is what stands between c and its next content, as far as the engine knows: what its open order waits for, or,
-// for one that is not valid for the names yet and has no order, what the authority's limits say now.
+// certItems is what stands between c and its next content: what its open order waits for, or, for one that is not valid for the
+// names yet and has no order, what the authority's limits say now and what has to be done to prove the names.
 func (h *Handler) certItems(ctx context.Context, projectID string, c *lbCertificate, ask CertificateAsk) ([]dnsnames.Item, error) {
 	if h.certOrders == nil {
 		return nil, nil
 	}
-	look := acme.Ask{CertificateID: c.ID, Owner: projectID, Authority: acme.LetsEncrypt.ID, KeyType: ask.KeyType}
+	look := acme.Ask{CertificateID: c.ID, Owner: projectID, Authority: h.certDefaultAuthority(), KeyType: ask.KeyType}
 	if len(c.Lacks(ask.Names)) > 0 {
 		look.Names = ask.Names
 	}
 	o, err := h.certOrders.Look(ctx, look)
-	if err != nil || o.Message == "" {
+	if err != nil {
 		return nil, err
 	}
-	item := dnsnames.Item{ID: "certificate/" + o.Reason, Kind: "certificate", Title: "Certificate for " + strings.Join(ask.Names, ", "),
-		State: dnsnames.Waiting, Message: o.Message, Required: true}
-	if o.NextTryAt != nil && len(o.Records) == 0 {
-		item.Message += ". The next try is expected on " + o.NextTryAt.UTC().Format("2 January 2006, 15:04") + " UTC"
+	var items []dnsnames.Item
+	if len(look.Names) > 0 || o.Reason == acme.ReasonDoor || o.Reason == acme.ReasonWrite {
+		if items, err = h.certDoors(ctx, projectID, ask.Names, false); err != nil {
+			return nil, err
+		}
 	}
-	for _, line := range o.Records {
-		item.Values = append(item.Values, dnsnames.LabelValue{Label: "DNS record", Value: line})
+	if item, waits := certOrderItem(o, ask.Names); waits {
+		items = append(items, item)
 	}
-	return []dnsnames.Item{item}, nil
+	return items, nil
 }
 
 // CertificateMaterial is the content of a certificate, for a place that ends TLS outside a load balancer.
@@ -364,7 +393,11 @@ func (h *Handler) CertificateMaterial(ctx context.Context, projectID, owner stri
 	case c.waits() || len(c.Lacks(p.Hosts)) > 0:
 		return m, ErrCertificateWaits
 	}
-	f, err := h.lbCertOpen(&c)
+	f, err := h.certContent(ctx, &c)
+	var later certNotNow
+	if errors.As(err, &later) {
+		return m, certConflict(string(later))
+	}
 	if err != nil {
 		return m, err
 	}
@@ -459,8 +492,18 @@ func (h *Handler) certPlacePass(ctx context.Context, id string, wait time.Durati
 		return err // without content for its names there is nothing to bring
 	}
 	want := c.version()
-	if p.Applied == want {
+	if _, err := h.certMark(work, &c); err != nil {
+		return err
+	}
+	if p.runs(want, c.since) {
 		return nil
+	}
+	var later certNotNow
+	if _, err := h.certContent(work, &c); errors.As(err, &later) {
+		_, err = h.certPlaces().SetFieldsOne(work, pgdoc.M{"_id": id, "revision": p.Revision}, pgdoc.M{"error": string(later)}, nil)
+		return err
+	} else if err != nil {
+		return err
 	}
 	has, why, err := w.Deliver(call, p, want)
 	if err != nil {
@@ -469,7 +512,7 @@ func (h *Handler) certPlacePass(ctx context.Context, id string, wait time.Durati
 	}
 	set := pgdoc.M{"error": why}
 	if has != (CertificateVersion{}) {
-		set["applied"], set["lastSeenAt"] = has, time.Now().UTC()
+		set["applied"], set["since"], set["lastSeenAt"] = has, c.since, time.Now().UTC()
 	}
 	// Only for the certificate this began with: after a change to another one, and back, the place may run either.
 	_, err = h.certPlaces().SetFieldsOne(work, pgdoc.M{"_id": id, "revision": p.Revision}, set, nil)
@@ -492,7 +535,7 @@ func certFault(err error) string {
 
 // certPlaceDrop deletes the row of a place that was cleared, and a certificate that was made for an owner and has no other use.
 func (h *Handler) certPlaceDrop(ctx context.Context, p *CertificatePlace) error {
-	return h.lbCertsLocked(ctx, p.ProjectID, func(ctx context.Context) error {
+	return h.certLocked(ctx, p.ProjectID, p.CertificateID, func(ctx context.Context) error {
 		if _, err := h.certPlaces().DeleteByID(ctx, p.ID); err != nil {
 			return err
 		}
@@ -500,7 +543,12 @@ func (h *Handler) certPlaceDrop(ctx context.Context, p *CertificatePlace) error 
 	})
 }
 
-// certDropUnused deletes a certificate that CertificateEnsure made once nothing uses it. It runs under lbCertsLocked.
+// certDrop is certDropUnused in a transaction of its own.
+func (h *Handler) certDrop(ctx context.Context, projectID, id string) error {
+	return h.certLocked(ctx, projectID, id, func(ctx context.Context) error { return h.certDropUnused(ctx, projectID, id) })
+}
+
+// certDropUnused deletes a certificate that CertificateEnsure made once nothing uses it. It runs under certLocked.
 func (h *Handler) certDropUnused(ctx context.Context, projectID, id string) error {
 	used, err := h.lbCertsUsed(ctx, projectID)
 	if err != nil || len(used[id]) > 0 {
@@ -509,8 +557,10 @@ func (h *Handler) certDropUnused(ctx context.Context, projectID, id string) erro
 	if places, err := h.certPlacesOf(ctx, projectID, id); err != nil || len(places) > 0 {
 		return err
 	}
-	_, err = h.lbCerts.DeleteOne(ctx, pgdoc.M{"_id": id, "projectId": projectID, "madeFor": pgdoc.M{"$exists": true}})
-	return err
+	if gone, err := h.lbCerts.DeleteOne(ctx, pgdoc.M{"_id": id, "projectId": projectID, "madeFor": pgdoc.M{"$exists": true}}); err != nil || !gone {
+		return err
+	}
+	return h.certEnd(ctx, id)
 }
 
 // certSweep deletes the certificates that were made for an owner and outlived their last use elsewhere: a listener named them
@@ -529,14 +579,14 @@ func (h *Handler) certSweep(ctx context.Context) error {
 		return err
 	}
 	for _, c := range left {
-		if err := h.lbCertsLocked(ctx, c.ProjectID, func(ctx context.Context) error { return h.certDropUnused(ctx, c.ProjectID, c.ID) }); err != nil {
+		if err := h.certDrop(ctx, c.ProjectID, c.ID); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// certPlaceView is what the API says of a place that is not a load balancer.
+// certPlaceView is what the API says of a place that is not a load balancer. c is marked (certMark).
 func certPlaceView(p *CertificatePlace, c *lbCertificate, enabled bool) lbCertPlace {
 	_, ref, _ := strings.Cut(p.Owner, "/")
 	v := lbCertPlace{Kind: p.Kind, Ref: ref, Name: p.Kind + " " + ref, State: lbPlaceBehind}
@@ -550,7 +600,7 @@ func certPlaceView(p *CertificatePlace, c *lbCertificate, enabled bool) lbCertPl
 		v.State, v.Reason = lbPlaceWaiting, "The certificate is not valid for "+strings.Join(lacks, ", ")+" yet. What was in place before stays until it is"
 	case !enabled:
 		v.Reason = "The project is not active: it gets no new certificate until it is"
-	case p.Applied == c.version():
+	case p.runs(c.version(), c.since):
 		v.State = lbPlaceCurrent
 	case p.Error != "":
 		v.Reason = p.Error
@@ -568,6 +618,7 @@ type certNow struct {
 	CertificateVersion
 	projectID string
 	counted   bool
+	since     int // certWatch.since
 }
 
 // certsNow reads the versions of all projects' certificates with content, and leaves the content out: it runs every minute.
@@ -575,22 +626,39 @@ func (h *Handler) certsNow(ctx context.Context) (map[string]certNow, error) {
 	if err := h.lbCerts.Ensure(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := h.lbCerts.DB().Pool.Query(ctx, `SELECT id, coalesce(doc->>'projectId',''), coalesce((doc->>'generation')::int, 0), coalesce(doc->>'file','')
+	rows, err := h.lbCerts.DB().Pool.Query(ctx, `SELECT id, coalesce(doc->>'projectId',''), coalesce((doc->>'generation')::int, 0), coalesce(doc->>'file',''), doc ? 'issued'
 	 FROM "`+h.lbCerts.Name()+`" WHERE coalesce(doc->>'sealed','')<>'' AND NOT doc ? 'secretHash'`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := map[string]certNow{}
+	var got []string // by the portal
 	for rows.Next() {
 		var c certNow
-		if err := rows.Scan(&c.CertificateID, &c.projectID, &c.Generation, &c.File); err != nil {
+		issued := false
+		if err := rows.Scan(&c.CertificateID, &c.projectID, &c.Generation, &c.File, &issued); err != nil {
 			return nil, err
+		}
+		if issued {
+			got = append(got, c.CertificateID)
 		}
 		c.counted, c.Generation = c.Generation > 0, max(c.Generation, 1)
 		out[c.CertificateID] = c
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil || len(got) == 0 {
+		return out, err
+	}
+	marked := lbCertificate{Issued: &lbCertACME{}}
+	if _, err := h.certMark(ctx, &marked); err != nil {
+		return nil, err
+	}
+	for _, id := range got {
+		c := out[id]
+		c.since = marked.since
+		out[id] = c
+	}
+	return out, nil
 }
 
 // DeliverCertificates is one pass of the loop, a maintenance job: every place that was not seen with the version its
@@ -622,7 +690,7 @@ func (h *Handler) DeliverCertificates(ctx context.Context) {
 	}
 	places = slices.DeleteFunc(places, func(p CertificatePlace) bool {
 		c, serves := certs[p.CertificateID]
-		return p.DeletingAt == nil && (!serves || p.Applied == c.CertificateVersion)
+		return p.DeletingAt == nil && (!serves || p.runs(c.CertificateVersion, c.since))
 	})
 	// Those that were not tried for longest come first: when time is short, what hangs waits.
 	slices.SortStableFunc(places, func(a, b CertificatePlace) int { return lbLatest(a.TriedAt).Compare(lbLatest(b.TriedAt)) })
@@ -657,13 +725,19 @@ func certTries(ctx context.Context, n int, try func(i int)) {
 // certBehind says that an appliance of lb, of project projectID, was not seen with the content of now of a certificate its
 // listeners name. Only the certificates are looked at: an appliance that is down, or has another change to take, is no
 // matter of this loop, and a content from before generations was the only one, so its balancer is left alone. So is one of a
-// Kubernetes cluster: its certificates are no project's.
+// Kubernetes cluster: its certificates are no project's. One whose apply was held up by a certificate is asked again: a change
+// of another kind may wait with it.
 func certBehind(lb *loadBalancer, projectID string, certs map[string]certNow) bool {
+	if lb.CertsHeld {
+		return true
+	}
 	gens := map[string]int{}
 	for _, l := range lb.Listeners {
 		for _, id := range l.Certificates {
 			if c := certs[id]; c.counted && c.projectID == projectID {
-				gens[id] = c.Generation
+				if gens[id] = c.Generation; c.since > 0 {
+					gens[certSinceKey] = c.since
+				}
 			}
 		}
 	}

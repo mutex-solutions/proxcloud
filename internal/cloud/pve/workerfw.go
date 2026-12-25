@@ -46,6 +46,18 @@ func IsWorkerVM(tags string) bool {
 	return slices.ContainsFunc(strings.Split(tags, ";"), func(t string) bool { return strings.HasPrefix(t, WorkerTagPrefix) })
 }
 
+// WorkerCluster is the id of the cluster a VM is a worker of ("" = none), by its pc-k8s-<cluster id> tag. The clone keeps
+// the tags of its node image too, pc-k8s-<version> and pc-k8s-os-<os>: a cluster's id starts with neither a digit nor os-.
+func WorkerCluster(tags string) string {
+	for _, t := range strings.Split(tags, ";") {
+		id, ok := strings.CutPrefix(t, WorkerTagPrefix)
+		if ok && id != "" && (id[0] < '0' || id[0] > '9') && !strings.HasPrefix(id, "os-") {
+			return id
+		}
+	}
+	return ""
+}
+
 // errWorkerGroups refuses a security group change on a worker row: its one group is the cluster's.
 func errWorkerGroups() error {
 	return &ConflictError{Msg: "This server is a worker node of a Kubernetes cluster. Its firewall is the cluster's security group: change the rules of that group instead"}

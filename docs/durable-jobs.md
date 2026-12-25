@@ -157,8 +157,9 @@ the real state. A provider that no longer exists fails the job at once (`provide
 tenant runs the power action again. No dead-job pass: waiting spends none (`Defer`), a crash spends one of 10 attempts.
 
 `certificate.issue/v1` is one try to get a certificate from an ACME authority such as Let's Encrypt (`internal/acme`).
-**Nothing queues one yet, and the API does not start its runner.** Key = the id of the try's row in `certificateOrder`
-([data-model.md](data-model.md)). `Engine.Start` writes row and job in the caller's transaction, `Engine.Run` works on
+Requests and the maintenance job `certificates` queue them, and the API runs them in a runner of its own (four at a time), unless
+the [maintenance jobs](jobs-scheduling.md#maintenance-jobs) are off: an open order then waits. Key = the id of the try's row in
+`certificateOrder` ([data-model.md](data-model.md)). `Engine.Start` writes row and job in the caller's transaction, `Engine.Run` works on
 them with a lease that is renewed while the try runs.
 
 What a try does outside is in its row before it is done: `startedAt`, each TXT value, and `finalizingAt` directly before the
@@ -173,6 +174,14 @@ transaction that ends the try.
 - Whatever has to wait (the next try after a failure, a limit, a CAA record the customer has to add) goes back through
   `Defer`, an hour at most each time; `nextTryAt` in the row says until when. Failures wait 1, 2, 4, 8, 16, then 24 hours.
   A time the authority names is waited for and is no failure.
+- Before each try `Engine.Door` says whether the project can prove the names: today, whether a DNS token of it reaches each domain.
+  When not, no order reaches the authority. The try waits for five minutes with the reason `dns_access`, and somebody who stores
+  or checks a token sets it going at once (`Engine.Hurry`; not one that the authority asked to wait). An order for a certificate that is
+  gone, asks for something else or has newer content by then ends there (`SUPERSEDED`).
+- Whoever deletes a certificate, or changes what it asks for, ends its order in the same transaction (`Engine.Locked`, `Cancel`): no
+  record is written and no certificate made for it any more, and what a try had written is still removed.
+- A replica that does not offer the order's authority, while a change of the setting rolls out, gives the job back for 15 seconds
+  and notes nothing in the row.
 - Writing a TXT value may take a minute. When a run stopped in the middle of it, or it failed, the value may still get into
   the DNS a moment later: it is removed at once, stays named in the row (`landsUntil`, two minutes) and is removed once more
   after that.
@@ -187,7 +196,7 @@ transaction that ends the try.
 - CAA records are read before a try starts. When they shut the authority out the order waits, and the row has the lines to
   add, at the name where the rules stand (for a name that is an alias, that can be the name it leads to). A name whose records
   cannot be read decides nothing: the authority looks itself.
-- Codes in `last_error` are the row's `reason`, or `stopped` and `txt_left`. An operator does not replay these jobs (`409`): the
+- Codes in `last_error` are the row's `reason`, or `stopped`, `txt_left` and `authority_not_here`. An operator does not replay these jobs (`409`): the
   runner starts over with a dead one itself, once a lease (`Engine.Sweep`).
 
 The limits are counted from the rows, over all projects and per authority, under a database lock for each registered domain

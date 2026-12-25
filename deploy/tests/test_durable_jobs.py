@@ -85,6 +85,12 @@ class ChartTests(unittest.TestCase):
         for word in ("flase", "False", "off", 0, ""):  # never silently on
             with self.subTest(word=word):
                 render({"api": {"jobs": {"maintenanceEnabled": word}}}, error="api.jobs.maintenanceEnabled must be true or false")
+        # Certificates the portal gets: only where the operator said so, also with values saved before the key existed.
+        for silent in ({}, {"api": {"certificates": None}}, {"api": {"certificates": {"letsencrypt": False}}}, {"api": {"certificates": {"letsencrypt": None}}}):
+            self.assertNotIn("PROXCLOUD_CERTIFICATES_LETSENCRYPT", api_env(render(silent)))
+        for on in (True, "true"):
+            self.assertEqual(api_env(render({"api": {"certificates": {"letsencrypt": on}}}))["PROXCLOUD_CERTIFICATES_LETSENCRYPT"]["value"], "true")
+        render({"api": {"certificates": {"letsencrypt": "yes"}}}, error="api.certificates.letsencrypt must be true or false")
         secret = api_secret(docs)
         self.assertIn("@regression-proxcloud-pg-rw:", secret["db-url"])
         self.assertNotIn("db-read-url", secret)
@@ -267,6 +273,7 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(values["api"]["jobs"]["schedulerEnabled"])
         self.assertFalse(values["api"]["jobs"]["debugTriggers"])
         self.assertIs(values["api"]["jobs"]["maintenanceEnabled"], True)
+        self.assertEqual(values["api"]["certificates"], {"letsencrypt": False})
         looking = copy.deepcopy(DEFAULTS)
         looking["jobs"]["maintenance_enabled"] = False
         app = self.template("app-proxcloud.yml.j2", looking)[0]

@@ -3307,6 +3307,35 @@
     ]
    }
   },
+  "/api/v1/project/{id}/certificates/check": {
+   "post": {
+    "operationId": "postProjectByIdCertificatesCheck",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "$ref": "#/components/responses/Success"
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
   "/api/v1/project/{id}/certificates/{certId}": {
    "delete": {
     "operationId": "deleteProjectByIdCertificatesByCertId",
@@ -3380,6 +3409,43 @@
    },
    "put": {
     "operationId": "putProjectByIdCertificatesByCertId",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "certId",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "$ref": "#/components/responses/Success"
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
+  "/api/v1/project/{id}/certificates/{certId}/renew": {
+   "post": {
+    "operationId": "postProjectByIdCertificatesByCertIdRenew",
     "parameters": [
      {
       "in": "path",

@@ -87,10 +87,48 @@ test("from the form to a certificate in service, and nothing on the way reads as
   await expect(made.getByRole("button", { name: /Renew/ })).toBeDisabled()
   await expect(made).toContainText("Renews by itself, about", { timeout: 25_000 })
   await expect(made).not.toContainText("Not issued yet")
-  await expect(made.getByRole("button", { name: /^Replace/ })).toHaveCount(0) // nobody uploads into one the portal renews
   await axe(page)
   await made.getByRole("button", { name: "Renew certificate new-example-org now" }).click()
   await expect(made).toContainText("Being issued, the one in use still serves")
+
+  // Files of the customer's own, also while the next one is on its way: it is an upload then, and the portal renews it no more.
+  await made.getByRole("button", { name: "Replace certificate new-example-org" }).click()
+  await expect(dialog).toContainText("the portal no longer renews this certificate")
+  await dialog.getByLabel("Certificate chain", { exact: true }).fill("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n")
+  await dialog.getByLabel("Private key", { exact: true }).fill("-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n")
+  await dialog.getByRole("button", { name: "Replace", exact: true }).click()
+  await dialog.getByRole("checkbox", { name: "Replace it all the same" }).click()
+  await dialog.getByRole("button", { name: "Replace", exact: true }).click()
+  await expect(page.getByText("Certificate new-example-org replaced")).toBeVisible()
+  await expect(made).not.toContainText("Being issued")
+  await expect(made.getByRole("button", { name: /^Renew/ })).toHaveCount(0)
+  await expect(made.getByRole("button", { name: "Let the portal renew certificate new-example-org" })).toBeVisible()
+})
+
+test("one that is held, and one whose authority is offered no more, take files of the customer's own", async ({ page }) => {
+  await issuing(page)
+  await page.addInitScript(() => {
+    (globalThis as Hooks).__mockCertificates = {
+      "shop-2027": { source: "acme", status: "WAITING", acme: { names: ["shop.example.org"], authority: "letsencrypt" }, reason: "No DNS token reaches it",
+        places: [{ kind: "load-balancer", ref: "web-lb", name: "web-lb", state: "WAITING", reason: "The certificate authority wants this certificate replaced at once" }] },
+      "api-2026": { source: "acme", status: "ACTION_NEEDED", acme: { names: ["api.example.org"], authority: "gone" }, reason: "The portal gets no certificates from this authority now" },
+    }
+  })
+  await page.goto(PATH)
+  const held = row(page, "shop-2027")
+  await expect(held).toContainText("wants this certificate replaced at once")
+  await expect(held.getByRole("button", { name: "Renew certificate shop-2027 now" })).toBeEnabled()
+  await expect(held.getByRole("button", { name: "Replace certificate shop-2027" })).toBeEnabled()
+  // The API refuses a renewal of the other one. Its other way is an authority that is offered, in the form of its names.
+  const gone = row(page, "api-2026")
+  await expect(gone.getByRole("button", { name: /^Renew/ })).toHaveCount(0)
+  await expect(gone.getByRole("button", { name: "Replace certificate api-2026" })).toBeEnabled()
+  await axe(page)
+  await gone.getByRole("button", { name: "Change the names of certificate api-2026" }).click()
+  await page.getByRole("dialog").getByRole("button", { name: "Save" }).click()
+  await expect(page.getByText("The portal gets certificate api-2026 from now on")).toBeVisible()
+  await held.getByRole("button", { name: "Replace certificate shop-2027" }).click()
+  await expect(page.getByRole("dialog").getByLabel("Private key", { exact: true })).toBeVisible()
 })
 
 test("a CNAME that is missing is shown with the record, the form can be sent, and it goes on when the record is there", async ({ page }) => {
@@ -240,7 +278,7 @@ test("a place is never passed over: partial, delivered, and a state this console
     const place = (name: string, state: string, reason?: string) => ({ kind: "load-balancer", ref: name, name, state, reason })
     ;(globalThis as Hooks).__mockCertificates = {
       "shop-2027": { usedBy: ["lb-a"], places: [place("lb-a", "PARTIAL", "Seen on 1 of 2 appliances"), place("lb-b", "CURRENT"), place("vm-a", "DELIVERED"), place("app-a", "SOMETHING_NEW"), place("lb-c", "WAITING")] },
-      "api-2026": { source: "acme", status: "RENEW_FAILED", acme: { names: ["api.example.org"], authority: "test" }, reason: "The authority does not see the record", nextTryAt: "2027-01-02T10:00:00Z" },
+      "api-2026": { source: "acme", status: "RENEW_FAILED", acme: { names: ["api.example.org"], authority: "test" }, public: false, reason: "The authority does not see the record", nextTryAt: "2027-01-02T10:00:00Z" },
     }
   })
   await page.goto(PATH)
@@ -255,6 +293,31 @@ test("a place is never passed over: partial, delivered, and a state this console
   await expect(api).toContainText("The authority does not see the record")
   await expect(api).toContainText("Next try about 02 Jan 2027")
   await expect(api).toContainText("Not publicly trusted")
+})
+
+test("a first try that failed says so and can be tried again, and an upload the portal takes over can still be replaced", async ({ page }) => {
+  await issuing(page)
+  await page.addInitScript(() => {
+    (globalThis as Hooks).__mockCertificates = {
+      "shop-2027": { source: "acme", status: "ACTION_NEEDED", generation: 0, dnsNames: [], acme: { names: ["shop.example.org"], authority: "letsencrypt" }, reason: "The authority did not find the proof" },
+      "api-2026": { source: "upload", status: "WAITING", acme: { names: ["api.example.org"], authority: "letsencrypt" }, reason: "No DNS token reaches it" },
+    }
+  })
+  await page.goto(PATH)
+  const first = row(page, "shop-2027")
+  await expect(first).toContainText("Could not be issued yet")
+  await expect(first).toContainText("The authority did not find the proof")
+  await expect(first.getByRole("button", { name: /^Replace/ })).toHaveCount(0) // there is nothing to replace
+  await first.getByRole("button", { name: "Try again to get certificate shop-2027" }).click()
+  await expect(page.getByText("The portal tries again to get certificate shop-2027")).toBeVisible()
+  expect(await calls(page, "/renew")).toHaveLength(1)
+  const upload = row(page, "api-2026")
+  await expect(upload).toContainText("Waiting, the one in use still serves")
+  await expect(upload.getByRole("button", { name: "Replace certificate api-2026" })).toBeVisible()
+  await expect(upload.getByRole("button", { name: "Renew certificate api-2026 now" })).toBeEnabled() // another look at once, before there is one of the portal's
+  await expect(upload.getByRole("button", { name: /portal renew/ })).toHaveCount(0)
+  await upload.getByRole("button", { name: "Change the names of certificate api-2026" }).click()
+  await expect(page.getByRole("dialog")).toContainText("Change the names of api-2026")
 })
 
 test("the lines for a cluster name the certificate by its id", async ({ page }) => {
@@ -378,8 +441,43 @@ test("a certificate the portal renews, on a site that issues none now: it is rea
   await expect(page.getByRole("region", { name: "To do for certificate api-2026" })).toContainText("DNS of api.example.net")
   await page.waitForLoadState("networkidle")
   await expect(page.getByLabel("Cloudflare API token")).toHaveCount(0)
-  await expect(api.getByRole("button")).toHaveCount(1) // Delete
+  await expect(api.getByRole("button")).toHaveCount(2)
   await expect(api.getByRole("button", { name: /^Delete/ })).toBeVisible()
+  await api.getByRole("button", { name: "Replace certificate api-2026" }).click() // with files of one's own, the way on
+  await expect(page.getByRole("dialog").getByLabel("Private key", { exact: true })).toBeVisible()
+})
+
+test("each authority has limits of its own, and the check is for the one that is chosen", async ({ page }) => {
+  await issuing(page)
+  await page.goto(PATH)
+  await page.getByRole("button", { name: "New certificate", exact: true }).click()
+  const dialog = page.getByRole("dialog")
+  const check = dialog.getByTestId("certificate-check")
+  await names(page).fill("busy.example.org")
+  await names(page).blur()
+  await expect(check).toContainText("The weekly limit of example.org is used")
+  await dialog.getByText("Advanced").click()
+  await dialog.getByRole("combobox", { name: "Authority" }).click()
+  await page.getByRole("option", { name: /Test authority/ }).click()
+  await expect(check).toContainText("busy.example.org: nothing to do")
+  await expect(check).not.toContainText("weekly limit")
+  await dialog.getByRole("combobox", { name: "Authority" }).click()
+  await page.getByRole("option", { name: "Let's Encrypt" }).click()
+  await expect(check).toContainText("The weekly limit of example.org is used")
+})
+
+test("a certificate that no client trusts says so until the next one takes its place", async ({ page }) => {
+  await issuing(page)
+  await page.addInitScript(() => {
+    (globalThis as Hooks).__mockCertificates = {
+      "api-2026": { source: "acme", status: "WAITING", acme: { names: ["api.example.org"], authority: "letsencrypt" }, public: false, reason: "The weekly limit is used" },
+      "shop-2027": { source: "acme", status: "ISSUING", acme: { names: ["shop.example.org"], authority: "test" }, public: true },
+    }
+  })
+  await page.goto(PATH)
+  await expect(row(page, "api-2026")).toContainText("Not publicly trusted")
+  await expect(row(page, "shop-2027")).toContainText("Being issued, the one in use still serves")
+  await expect(row(page, "shop-2027")).not.toContainText("Not publicly trusted")
 })
 
 test("a read that failed is said, and nothing is concluded from it", async ({ page }) => {
@@ -445,7 +543,7 @@ test("an alarm shows on any certificate, with a mail that never went out", async
   })
   await page.goto(PATH)
   const shop = row(page, "shop-2027")
-  await expect(shop).toContainText("Expires in 7 days No mail was sent: this site has no mail server.")
+  await expect(shop).toContainText("Expires in 7 days No mail was sent: this site sends none about it.")
   await expect(shop).toContainText("Not in service on lb-a for 24 hours The mail about it could not be sent.")
   await expect(row(page, "api-2026")).not.toContainText("mail")
 })

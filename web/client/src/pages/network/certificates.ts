@@ -30,6 +30,7 @@ export type LBCertificate = {
   status?: "ISSUING" | "WAITING" | "ACTIVE" | "RENEW_FAILED" | "ACTION_NEEDED" | "DELETING"
   names?: string[] // what was asked for
   acme?: { names: string[]; authority?: string; keyType?: string }
+  public?: boolean // of the content of now, when the portal got it: false: no client trusts it, whatever acme asks for next
   reason?: string; nextTryAt?: string; renewAt?: string
   items?: TodoItem[]
   alarms?: CertificateAlarm[] // of an upload as well

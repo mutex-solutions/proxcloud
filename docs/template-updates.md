@@ -507,7 +507,8 @@ succeeded | failed`.
   final write landed but its task wait failed) is accepted as done on the next attempt.
 - **Failure classes**: an import-from call that fails before PVE answered, or whose task did not
   finish/was unreadable, is retried; only a 400 refusal or a task that finished with a non-OK exit
-  status is the permanent `pve_import_refused`.
+  status is the permanent `pve_import_refused`. A task that ended on a volume that was there already under the
+  VMID is retried too, under another VMID ([open items](#7-open-items)).
 - **VMID** follows `images/build.py next_vmid`: the lowest free id from 9200 (cluster-wide), retried on
   "already exists".
 - **Result**: a new template in pool `pc-templates`, the pipeline's hardware shape
@@ -930,7 +931,7 @@ read again at each call, and each refusal is a 409 with its own `errors.details.
   recreate the group on another image first. A read error refuses the delete.
 - **The destroy** is `DELETE /nodes/{node}/qemu/{vmid}?purge=1` (`pve.Client.DeleteVMConfigDisks`): the VM,
   the disks its config names (unused ones included), and its entries in backup jobs, replication and HA.
-  It never sends `destroy-unreferenced-disks`, which every other delete of the portal sends: a volume that
+  It never sends `destroy-unreferenced-disks`, which the delete of a server sends: a volume that
   only carries the VMID in its name on some storage is not this template's to remove.
 - **Then the receipt is freed** by `Service.MarkTemplateGone`, on its proof (no guest holds the VMID any
   more). The row shows `template_missing`. The digest **stays on the blocklist**: the artifact is not
@@ -1412,7 +1413,9 @@ debugfs -w -f /tmp/orphan-fix.cmd "$D"
     `containerd` on `PATH` of the image-builder image.
 - Concurrent pipeline builds: `build.py` names its test VM `smoke-…` and never touches
   `pc-tu-smoke-…` VMs; a smoke test never touches pipeline VMs. Both use the lowest free VMID ≥ 9200 —
-  a race is retried on "already exists".
+  a race is retried on "already exists". A volume that a failed clone left under a VMID
+  ([cloud-integration.md](cloud-integration.md#a-volume-left-under-a-free-vm-id)) does not fail the template: a smoke test takes
+  another VMID, for a template with a cloud-init drive and for one without, and an import does so at its next attempt.
 
 ## Console display
 

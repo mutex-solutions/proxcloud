@@ -64,7 +64,11 @@ installer's split path end to end; dated lab reports below remain historical.
 
 Stage 40 no longer installs, waits for, upgrades or removes the RabbitMQ operator.
 Existing brokers/operators/PVCs remain for recovery; new sites need none.
-**Before upgrading an existing site**, complete the
+A site that began without RabbitMQ (first installed at v0.4.0 or later) has nothing to decide here: leave
+`proxcloud.jobs_migration` alone. Up to v0.17.1 stage 40 stopped every later `make install` and `make upgrade` of such a site
+and asked for this decision; the installer of a newer release does not. Keep the values if you answered `cutover` to get past
+that stop: the site's Application holds the answer, so the inventory has to give it on every run.
+**Before upgrading a site that has or had RabbitMQ**, complete the
 [stop-producers, drain/reconcile, snapshot and retain runbook](postgres-jobs-migration.md),
 including live Argo `Prune=false,Delete=false` protection. Set
 `proxcloud.jobs_migration` with your explicit retain/cutover decision and evidence;
@@ -144,7 +148,11 @@ server at a time.
   - The local-path provisioner (v0.0.37 to v0.0.38) and metrics-server (v0.9.0 to v0.9.1). No customer uses them, and volumes that exist stay.
 - **What stays:** Traefik's chart is the same upstream version. Its notes from 3.7.16 to 3.8.1 change nothing for an Ingress
   or the `IngressRoute` of the object store. Tried in a container on data that 1.35.10 had written: both answered as before, and
-  the store's admin paths stayed closed. **Not run on a site.**
+  the store's admin paths stayed closed.
+- **Run on a test site** with three management servers and `object_store.mode: vm`, without TLS and without a sandbox cluster, asked from outside twice a second
+  at one server's address: the portal, the sign-in page, the API and `s3.<domain>` were away once for 12 seconds and four more times for up to 3 seconds. Every
+  pod of the portal, Keycloak and the database kept running. With the download blocked on the second server the run ended red there, the third server
+  stayed on the old version and the portal answered; once repaired, the next run finished, and one more changed nothing.
 - **When it stops:** stage 30 goes on to the next server only when this one's API server reports the pinned version. A download that
   fails, or an old k3s that still runs after 5 minutes, ends the run there; the servers after it are untouched. The message names the
   server and the exit status and not the command, which can hold the join token. When
@@ -220,11 +228,12 @@ of some for minutes. **No drill covers these commands.**
 | `templates.per_node` | `auto` | `auto`: a copy per node unless the default profile is on shared storage |
 | `storage_profiles`, `storage_classes` | detected | Override detection; confirm a fio suggestion |
 | `update_check` | `on` | `on`, `off`, `log`. With the published images (`images.build: false`) the portal asks the project once a day for the newest version, the first time when it first starts, and the project counts installations by it. Set `off` before the first `make install` for no request at all ([update-check.md](update-check.md)) |
+| `certificates.letsencrypt` | `false` | `true`: customers get certificates from Let's Encrypt through the portal, which renews them ([configuration.md](configuration.md#certificates-the-portal-gets)). It accepts the subscriber agreement of Let's Encrypt |
 | `jobs.scheduler_enabled`, `jobs.debug_triggers` | `false`, `false` | Gates for new scheduled work/debug routes, **not** a pause of existing durable jobs. Enable scheduling deliberately after cutover. `debug_triggers` alone mounts the unauthenticated `POST :8081/debug/*` job triggers: lab installs only. On demand, use the authenticated `/api/v1/admin/job/*` endpoints ([jobs-scheduling.md](jobs-scheduling.md#manual-triggers)). |
 | `jobs.maintenance_enabled` | `true` | The portal's own upkeep ([maintenance jobs](jobs-scheduling.md#maintenance-jobs)); it charges nothing and runs with the scheduler off too. `false`, with `scheduler_enabled: false`, starts a restored database without new timed jobs; work already queued in it still runs. |
 | `jobs.worker_concurrency`, `jobs.poll_interval`, `jobs.lease_duration` | `2`, `1s`, `1m` | Per-pod worker bounds: `1..16`, `100ms..1m`, `10s..10m`. |
 | `database.instances`, `database.status_read_replica` | `1`, `false` | Replica opt-in for history/metrics only, requires at least two instances. Queue/finance use `-rw`. |
-| `jobs_migration.*` | unset | Existing-site explicit retain/cutover, old producers/consumers stopped, drain/reconciliation and snapshot evidence; [runbook](postgres-jobs-migration.md). |
+| `jobs_migration.*` | unset | Only a site that has or had RabbitMQ: explicit retain/cutover, old producers/consumers stopped, drain/reconciliation and snapshot evidence; [runbook](postgres-jobs-migration.md). |
 
 ### Proxmox endpoints and cluster CA (stage 60)
 

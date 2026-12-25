@@ -97,6 +97,21 @@ def legacy_broker_problem(application, statefulsets, brokers, namespace):
     return ""
 
 
+def born_without_broker(application):
+    """Whether this installer made the site's Application, and made it for a site that never had a RabbitMQ.
+
+    Stage 40 writes the decision of an existing site into the Application. It is written empty only for a site that had no
+    Application and no broker before, so such a site has nothing to stop, drain or keep. An older Application has no such key.
+    """
+    source = (application or {}).get("spec", {}).get("source") or {}
+    values = (source.get("helm") or {}).get("valuesObject") or {}
+    decision = values.get("jobsMigration")
+    # externalRabbitmq: stage 40 never writes it, so somebody else made that Application.
+    return (isinstance(decision, dict) and decision.get("mode") == "" and not values.get("externalRabbitmq")
+            and not (values.get("rabbitmqCluster") or {}).get("enabled", False))
+
+
 class FilterModule:
     def filters(self):
-        return {"pc_jobs_config_problem": jobs_config_problem, "pc_legacy_broker_problem": legacy_broker_problem}
+        return {"pc_jobs_config_problem": jobs_config_problem, "pc_legacy_broker_problem": legacy_broker_problem,
+                "pc_born_without_broker": born_without_broker}

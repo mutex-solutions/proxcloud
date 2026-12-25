@@ -217,7 +217,10 @@ func TestClassifyMachine(t *testing.T) {
 		{"cloning", machine("c", "w", "m", "Provisioning", 5), pmachine("m", "False", "Cloning", ""), true, CodeCreatingVM, false},
 		{"booting", machine("c", "w", "m", "Provisioning", 5), pmachine("m", "False", "WaitingForBootstrapReady", ""), true, CodeStartingVM, false},
 		{"joined, not Ready", machine("c", "w", "m", "Running", 30, condition("NodeReady", "False", "NodeNotReady", 3)), pmachine("m", "True", "", ""), true, CodeNodeNotReady, false},
+		{"joined, and its VM ID has another VM", machine("c", "w", "m", "Running", 30, condition("NodeReady", "Unknown", "NodeNotReady", 3)),
+			pmachine("m", "False", "VMProvisionFailed", `expected VM name to match "m" but it was "other"`), true, CodeNodeNotReady, true},
 		{"ready", machine("c", "w", "m", "Running", 30, ready), pmachine("m", "True", "", ""), true, "", false},
+		{"ready, whatever CAPMOX says", machine("c", "w", "m", "Running", 30, ready), pmachine("m", "False", "VMProvisionFailed", "boom"), true, "", false},
 	} {
 		st := classifyMachine(tc.m, tc.pm, tc.cpReady)
 		if st.Code != tc.code || st.Immediate != tc.immediate || st.ready() != (tc.code == "") {

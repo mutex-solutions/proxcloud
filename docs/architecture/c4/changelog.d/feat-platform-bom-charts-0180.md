@@ -1,8 +1,9 @@
 ## 2026-12-25: the platform BOM pins the charts of 0.18.0
 
 **What changed**
-- `deploy/platform/platform-bom.yaml`: `proxmox-kamaji-cluster` 0.3.2 for customer clusters, `database-cluster` 0.6.4, `proxcloud-platform` 0.1.7 and
+- `deploy/platform/platform-bom.yaml`: `proxmox-kamaji-cluster` 0.3.2 for customer clusters, `database-cluster` 0.6.4, `proxcloud-platform` 0.1.8 and
   `proxcloud-services-gateway` 0.4.0. The platform cluster stays on `proxmox-kamaji-cluster` 0.2.1.
+- `images.capmox` moves to `v0.9.2-pc.4`, also in `deploy/clusterctl` (image `v1.14.4-4`) and in the installer's `versions.yml`.
 - New optional component `registry` on the platform cluster (chart `proxcloud-registry` 0.1.0, feature `registry`, wave 4, group `system`, stateful), rendered only for an
   installation with `spec.registry` enabled. The container registry is no longer planned: it can be switched on.
 - The customers' etcd requests CPU from this BOM on, so the upgrade from 0.17.x replaces its members (`etcd.cpu` in the plan).

@@ -89,17 +89,18 @@ flowchart LR
     client -- "engine port" --> lb
 ```
 
-Engines (valkey is beta-gated):
+Engines (valkey is beta-gated). **Before you offer another one than postgresql and mariadb, read
+[what was tried of it](#what-was-tried-of-the-other-engines).**
 
 | Engine | Operator | HA semantics | Client port |
 |---|---|---|---|
 | `postgresql` | CloudNativePG ≥ 1.29.1 (+ `plugin-barman-cloud` for backups) | `instances` 1/2/3, operator failover | 5432 |
-| `mysql` | Percona Operator for MySQL (PS) | group replication, size 1 or 3 | 3306 |
+| `mysql` | Percona Operator for MySQL (PS) 1.3.1. **Do not offer it** | group replication, size 1 or 3 | 3306 |
 | `mariadb` | mariadb-operator 26.x | replication + chart-owned HAProxy | 3306 |
-| `valkey` | valkey-operator (pre-GA, **beta**) | primary + replicas | 6379 |
+| `valkey` | valkey-operator 0.9.0 (pre-GA, **beta**) | none: one instance only | 6379 |
 | `ferretdb` | FerretDB v2 over a CNPG backend | CNPG instances + stateless frontends | 27017 |
-| `opensearch` | opensearch-k8s-operator 3.0.2 | N same-size nodes (all roles), 1 or 3 | 9200 (HTTPS) |
-| `kafka` | Strimzi 1.1.0 (KRaft, Kafka 4.2.0–4.3.0) | dual-role KRaft pool, 3 brokers | 9094 (SASL/SCRAM) |
+| `opensearch` | opensearch-k8s-operator 3.0.0 (Helm chart 3.0.14) | 3 same-size nodes (all roles) | 9200 (HTTPS) |
+| `kafka` | Strimzi 1.4.0 (KRaft, Kafka 4.3.0 and 4.4.0) | dual-role KRaft pool, 3 brokers | 9094 (SASL/SCRAM) |
 
 The compute and storage under a database are **ops-owned**: nothing lands in the customer's
 project except the endpoint. Billing therefore carries the full price on the
@@ -107,6 +108,104 @@ project except the endpoint. Billing therefore carries the full price on the
 `storage_gb_total`). While the endpoint is absent the charge is **deferred, not waived**:
 once the endpoint appears the engine back-bills the current cycle's elapsed hours from
 creation.
+
+### What was tried of the other engines
+
+A managed-services platform runs the operators of PostgreSQL and, where you tick it,
+[MariaDB](managed-services.md#database-engines-beyond-postgresql), and no other. MySQL, Valkey, Kafka and OpenSearch exist
+only where you install the operator yourself, on a database cluster of your own, and list the engine in
+`config.database.engines`. FerretDB needs no operator beyond CloudNativePG, so its entry in the catalog is enough to sell it,
+also on a platform. [Do not add it with the console's form there](#provider-registration), and give it a price rule: usage
+that matches none is billed as zero.
+
+On 2026-12-25 each of these ran on a local Kubernetes cluster with database chart 0.6.4 and the values that the portal
+writes. **None ran on a platform or a lab with Proxmox.** ArgoCD, a real load balancer and the growing of a volume were not
+part of it. "Machine away" means two minutes without network, or frozen, not without power.
+
+The table is for an engine that you do not offer yet:
+
+| Engine | Offer | Ran with | Versions |
+|---|---|---|---|
+| `kafka` | `"replicas": [3]` | Strimzi 1.4.0 | 4.3.0, 4.4.0. Not 4.2.x: Strimzi 1.4.0 no longer runs it |
+| `opensearch` | `"replicas": [3]` | opensearch-k8s-operator 3.0.0, Helm chart 3.0.14 | 3.3.0, 3.10.1 |
+| `valkey` | `"replicas": [1]`, as a cache only | valkey-operator 0.9.0, the newest that takes the chart | 9.0 |
+| `ferretdb` | `"replicas": [1]`, one version | CloudNativePG 1.30.2 | 2.5, 2.7 |
+| `mysql` | **nothing** | Percona Operator for MySQL 1.3.1 | 8.0, 8.4 |
+
+An entry without `replicas` offers one instance, so write `[3]` for kafka and opensearch. The portal refuses a count that the
+offer does not list, at create and in `SCALE_REPLICAS`.
+
+**Where you offer one of them already**, change `replicas` and keep the versions that your databases have: a ferretdb backup
+is restored into its own version only, and the portal refuses a version that is not listed. To stop selling an engine that has
+databases set [`"closed": true`](#provider-registration).
+
+The operator versions are those that a new cluster was tried with. Nobody tried to move a running operator to them. Strimzi
+1.4.0 does not run Kafka 4.2.x: move such databases to 4.3.0 before you update Strimzi.
+
+**kafka**
+
+- With three brokers create, login, a new size, a new password, a plain setting, the upgrade from 4.3.0 to 4.4.0 and the
+  delete worked, and a larger disk was asked for on every volume. With `acks=all` and topics of three copies no confirmed
+  write was lost when the leader's process was killed or its machine was away; nobody could write for 25 to 31 seconds.
+- **Brokers added to a single one do not protect what it had**: its topics and Kafka's own offsets keep one copy. **Brokers
+  cannot be removed**: Strimzi keeps all three, the portal shows one, and new topics get one copy.
+- `message.max.bytes` and `log.segment.bytes` must be plain numbers of bytes. `2MB` passes the portal, and the database is not
+  ready until the value is taken back.
+- A new password works after up to 72 seconds. No backups. The client port is not encrypted: SCRAM protects the password, not
+  the data.
+
+**opensearch**
+
+- With three nodes create, login, a new size, a setting, the upgrade from 3.3.0 to 3.10.1 and a customer's own user worked. No
+  confirmed write was lost when a node's process was killed or its machine was away; the longest pause was 33 seconds.
+- **One node is not supported by the operator.** A new size or setting is accepted and never happens. After an upgrade the
+  database stays on the old version and refuses new indices. Going from three to one stops at two.
+- **A delete leaves the volumes** and the operator's Secret `<id>-dashboards-password`. They go with the namespace, when the
+  project's last database is deleted. The passwords of the customer's users go before that: the portal removes its own Secrets
+  after each delete (read in the code, not run).
+- Every start of a node pulls `docker.io/busybox:latest`: where Docker Hub cannot be reached, none starts.
+- The operator's Job for the security configuration fails on every database. Logins work all the same.
+- The smallest database of three nodes that was tried has 6 GiB of memory, 2 for each.
+- No backups, no larger disk, no new password. Dashboards, single sign-on, the custom domain and index policies were not tried.
+
+**valkey**
+
+- One instance took logins, settings and a new size. **When its process was killed it lost the writes since its last
+  snapshot**: 1,068 to 1,220 of about 6,000 in three of four runs. When its memory was full, the kernel killed it: the chart
+  sets no `maxmemory`, so nothing is evicted, and the settings `maxmemory-policy` and `maxmemory-samples` have no effect.
+- **Several instances are worse than one.** 14 to 25 of 30 writes from outside were refused (`MOVED`, to an address inside the
+  cluster). Nothing took over when the primary's machine was away. Going back to one can leave a dead database: do not
+  scale one that has three, copy its data into a new one.
+- No backups, no new password, no larger disk, no upgrade. Operator 0.10 and later refuse the chart, and the operator's own
+  README calls it not ready for production use. A customer's own users were not tried.
+
+**ferretdb**
+
+- With one instance create, login, a new size, a restart, a new password, a backup and its restore to a point in time worked,
+  and a larger disk was asked for on the volume.
+- With three no confirmed write was lost, but with the primary's machine away writes went on only after it was back (126 and
+  163 seconds). **After such a failover or a delete PostgreSQL cannot shut down for up to 30 minutes**: the database is one
+  instance short, and a deleted one keeps its processor, memory and disk. Two instances were not tried.
+- An upgrade changes the images and leaves the old extension in the database. It worked with the old one; `ALTER EXTENSION
+  documentdb UPDATE`, by hand, brings the new one. The console offers the upgrade to every database that is older than a listed
+  version, also where that is the only one. So offer one version from the start, and where databases are on 2.5, stay with 2.5.
+- There are no settings, and `createUser` is refused. The newest release, 2.7.0, is from November 2025, with
+  PostgreSQL 17.6 in its database image: no fix since then is in it.
+
+**mysql**
+
+- **Nobody can log in.** The load balancer's Service selects pods that the operator does not make. The database reads `READY`
+  and refuses every connection. What lies behind the login was tried on a copy of the chart with repairs, which this release
+  does not have.
+- **Every backup fails**, and with repaired backups a restore ends with a new database that is `READY` and empty, or never ready
+  ([why](#what-mysql-and-mariadb-still-lack)).
+- One instance does not come back after a crash or a new size, until somebody repairs it by hand.
+- A delete takes ten minutes and leaves the volume and the operator's Secrets, one with the root password. They go with the
+  namespace, when the project's last database is deleted.
+
+**READY says less for opensearch and valkey.** The health check for ArgoCD names the old API group of the OpenSearch operator,
+and there is none for `ValkeyCluster`. So `READY` means that the address is there, not that the database is well. Read in the
+files, not run.
 
 ## Cluster prerequisites (ops, out-of-band)
 
@@ -190,7 +289,15 @@ Admin UI → System → Cloud providers → Add provider → **Database (DBaaS)*
 - `config.services.database.<region> = true` — un-hides the client Databases surface and
   enables the sync.
 
-Seed example: `deploy/seed/external-service-dev.json` (`svc-dbaas-dev`).
+**Do not save this form for the databases provider of a managed-services platform with object storage.** The form does not send
+back what the platform wrote into `config.database.backup` (`platformManaged`, `storeNamespace`, `adminApiUrl`, `caCert`).
+With `egressFence` on, the portal then refuses every action on that provider's databases, PostgreSQL's too, until the next
+apply of the platform writes the block again. The databases keep running meanwhile. To change the engines, read the provider
+with `GET /api/v1/admin/service/{id}`, change `config.database.engines` in the answer, and send the whole `database` block back:
+`PUT /api/v1/admin/service/{id}` with `{"config": {"database": {…}}}`. The block replaces the stored one, so leave nothing out.
+
+Seed example: `deploy/seed/external-service-dev.json` (`svc-dbaas-dev`). It is for development and lists every engine: take
+the offers from [the table above](#what-was-tried-of-the-other-engines), not from there.
 
 ## Lifecycle
 
@@ -260,7 +367,8 @@ sequenceDiagram
   `1e-400` as `0`) and must be whole for an `int` or a `duration`; a number in a string is a plain
   decimal, `-` the only sign, no leading zero, exponent, underscore, `NaN` or `Inf`, and whole for
   an `int` or a `duration`; a `bytes` size is such a string with an optional `kB`, `MB` or `GB`;
-  the `kind` of a setting says how the value is read),
+  the `kind` of a setting says how the value is read; for kafka write a `bytes` size
+  [without a unit](#what-was-tried-of-the-other-engines)),
   `SET_READ_ENDPOINT {enabled}` (postgresql: a second LB `<id>-ro-lb` serving replicas;
   mysql/mariadb: port 3307 of the existing proxy), `SET_BACKUP`, `CREATE_BACKUP`,
   `LIST_BACKUPS` (below), `SET_INDEX_POLICIES {policies}` (opensearch retention) and
@@ -436,7 +544,7 @@ this database; …` and change nothing.
 |---|---|
 | postgresql, ferretdb | CloudNativePG through the **barman-cloud plugin**: an `ObjectStore` CR per database, `isWALArchiver` on the Cluster, `ScheduledBackup` (6-field cron, converted by the chart) and `Backup` CRs. Needs CNPG plus `plugin-barman-cloud` (and cert-manager) on the DB cluster |
 | mariadb | `PhysicalBackup` `<id>-b-<hash of schedule and store>` (`onDemand` stamp; `<id>-backup` up to chart 0.6.3). With `instances > 1` the chart also renders a `PointInTimeRecovery`, but no binlogs are archived yet (below) |
-| mysql | Percona `backup.storages` (xbcloud) with a weekly full and daily incrementals, plus `PerconaServerMySQLBackup` for on-demand |
+| mysql | Percona `backup.storages` (xbcloud) with a weekly full and daily incrementals, plus `PerconaServerMySQLBackup` for on-demand. [None of it works yet](#what-mysql-and-mariadb-still-lack) |
 
 Retention is a recovery window only for postgresql and ferretdb: barman keeps the older base backup the window still
 needs. mariadb-operator deletes a backup once it is older than the retention, and the Percona operator keeps a number
@@ -500,7 +608,7 @@ POST /api/v1/project/{projectId}/cloud
 | postgresql | The same major version, also one that is out of support, on the Debian release of the source; to a time before the source's system image was updated, on the old one. Recovers to `targetTime`; omitted, replays the archive to its end |
 | ferretdb | The same version, because it names a matched pair of frontend and DocumentDB images. Recovers to `targetTime`; omitted, replays the archive to its end |
 | mariadb | The same version. Restores one file: the one that `backupName` names, else the newest one that started at or before `targetTime`, else the newest one. Not both fields; a field that is not text, or only blanks, is `400`. A backup of one instance goes into one only, a backup of several into any number the location offers. The source must still exist, or be just deleted ([why](#what-a-mariadb-restore-needs-of-its-source)). Changes made after that backup are not replayed, also for a replicated database |
-| mysql | The same version and `backupName`: a `PerconaServerMySQLBackup` of the source that succeeded, from `LIST_BACKUPS` (scheduled runs are named `cron-<databaseId>-…`). `targetTime` answers `400`: the chart runs no binlog server, and the operator would leave the new database empty |
+| mysql | [Does not work](#what-mysql-and-mariadb-still-lack). The portal takes the same version and `backupName`: a `PerconaServerMySQLBackup` of the source that succeeded, from `LIST_BACKUPS` (scheduled runs are named `cron-<databaseId>-…`). `targetTime` answers `400` |
 
 A restored postgresql database takes the `max_connections` that the source has when the restore is requested, but at
 least 100, PostgreSQL's default. The other settings start at their defaults. `SET_PARAMETERS` replaces the whole set,
@@ -598,16 +706,22 @@ kept more than 7 days before the limit goes on; its next `SET_BACKUP` has to nam
 
 ### What mysql and mariadb still lack
 
-The policy, the project's bucket, the limited user and its S3 permissions are in place for both. These gaps were found
-in the operators' sources and the chart, not on a cluster. Close the first two before mysql
-is offered, and the last before mariadb is offered with a recovery to an exact time:
+The policy, the project's bucket, the limited user and its S3 permissions are in place for both. The gaps of mysql were
+seen on [a local cluster](#what-was-tried-of-the-other-engines); **do not offer mysql while they are open.** The one of mariadb
+was found in the operator's source and the chart, and matters only for a recovery to an exact time.
 
-- **mysql backups:** the Percona backup Job calls the database pod on port 6450. Its pod carries the backup's name in
-  `app.kubernetes.io/instance`, not the database id, so the namespace's default deny and the chart's NetworkPolicy
-  block the call, on any store.
-- **mysql restores on the platform-managed store:** the Percona operator lists the backup in the store from its own
-  namespace before every restore. The store's ingress fence admits the database namespaces, the gateway, the admin
-  sources and the host, not the operator's namespace.
+- **mysql backups, on any store:** the Percona backup Job calls the database pod on port 6450. Its pod carries the backup's
+  name in `app.kubernetes.io/instance`, not the database id, so the namespace's default deny and the chart's NetworkPolicy
+  block the call. The backup fails.
+- **mysql on the platform-managed store:** the Percona operator talks to the store from its own namespace, which the store's
+  ingress fence does not admit. A backup then has no state at all, and the list shows `UNKNOWN` without an error. No restore
+  starts either.
+- **mysql backups once these two are open:** with the weekly schedule a new database has none until the first Sunday,
+  because the daily incrementals fail without a full one. Each `CREATE_BACKUP` takes the one before it off the list, and
+  its files stay in the store: nothing expires them.
+- **mysql restores once these two are open:** the operator looks in the new database's own empty folder, so the new database
+  is `READY` and empty, and nothing in the portal says that the restore failed. With the right folder it never becomes
+  ready, because the backup has the passwords of its source.
 - **mariadb binlogs:** mariadb-operator archives them only from a database with `spec.pointInTimeRecoveryRef`, which the
   chart does not set, so ProxCloud never asks for a replay. A replay also makes the operator read the archive's index
   from its own namespace, which the same fence blocks.
@@ -637,10 +751,10 @@ the new write node" happens INSIDE the cluster, behind the LB:
 | Engine | Write-path routing behind the LB |
 |---|---|
 | postgresql | LB Service selects `cnpg.io/instanceRole: primary`; CNPG re-labels pods on failover/switchover, so the Service endpoints flip to the new primary |
-| mysql | LB targets the Percona operator's HAProxy pods; HAProxy follows the group-replication primary election |
+| mysql | none today: the LB Service selects `component=haproxy`, the Percona operator's proxies carry `component=proxy`, and every connection is refused |
 | mariadb | LB targets the chart-owned HAProxy, whose backend is the operator's `<id>-primary` Service — the operator re-points its endpoints on switchover/failover |
 | ferretdb | LB targets the stateless frontends, which talk to the CNPG `-pg-rw` Service (operator-managed) |
-| valkey | beta — routing unverified until the operator CRD is pinned |
+| valkey | beta: the LB targets every instance, and a replica refuses writes with an address inside the cluster. One instance only |
 | opensearch | LB targets all nodes (every node coordinates); cluster re-elects internally |
 | kafka | Strimzi-created LBs: ONE bootstrap address + one per broker (advertised addresses), so N+1 LoadBalancer Services per cluster; partition leadership moves internally |
 
@@ -663,18 +777,19 @@ everything to the replicas.
 | postgresql, ferretdb | 2 | the last ones: a write is confirmed before the replica has it |
 | postgresql, ferretdb, chart before 0.6.2 | 3 | the last ones, as with 2 |
 | postgresql, ferretdb, chart 0.6.2 or later | 3 | none when one machine fails while both replicas follow; the exceptions are below |
-| mysql | 3 | none when one machine fails: the group's majority has a write before it is confirmed |
+| mysql | 3 | none when one machine fails: the group's majority has a write before it is confirmed. Seen only on a repaired copy of the chart: [do not offer it](#what-was-tried-of-the-other-engines) |
 | mariadb | 2 or more | none while a replica answers. After 10 seconds without an answer the primary confirms alone |
-| valkey | 2 or more | the last ones: a write is confirmed before a replica has it |
+| valkey | 1 | the writes since the last snapshot, when its process dies |
+| valkey | 2 or more | nothing takes over: nobody can write until the primary is back. When only its process died, 24 of 117 confirmed writes were lost in one run |
 | opensearch | 3 | none for an index with a replica shard, which is OpenSearch's default. An index without one is away with its node |
-| kafka | 3 | none for a producer with `acks=all` on a topic with the chart's defaults (three copies, `min.insync.replicas` 2): two brokers have the record. The last ones with `acks=1`, or on a topic that was made with less |
+| kafka | 3 | none for a producer with `acks=all` on a topic with the chart's defaults (three copies, `min.insync.replicas` 2): two brokers have the record. The last ones with `acks=1`, or on a topic that was made with less, or while the database had one broker, or after a try to go back to one: the three brokers stay, and new topics get one copy |
 
 The table is about the data. A ferretdb database is reached through its frontend, one pod with any number of instances:
 when its machine is lost, clients cannot connect until the pod runs on another one, also when no write is lost.
 
-The postgresql rows with two and three instances are measured (below); ferretdb has the same setting on the same
-kind of `Cluster` and was not tried. The other engines are read in their and their operators' documentation and in the
-chart, not tried.
+The postgresql rows with two and three instances are measured (below). ferretdb has the same setting on the same kind of
+`Cluster`; with three instances none was lost in [the test](#what-was-tried-of-the-other-engines), which has the rows of the
+engines after mariadb too. The mariadb row is read in the documentation of MariaDB and its operator and in the chart.
 
 **Three instances of postgresql or ferretdb** (`spec.postgresql.synchronous` on the CloudNativePG `Cluster`: `any`, `1`,
 `preferred`). A write is confirmed once one of the two replicas has it on disk. What that means:
@@ -906,8 +1021,9 @@ leaves the disk alone: use [`bump-chart`](#chart-pin--platform-update) first.
   upgrade of a managed-services platform changes no chart of a mysql database. A database whose size was raised on an older
   chart gets it on its volumes with the bump, as above.
 
-Read in the source of Percona Operator for MySQL 1.3.1 (`pkg/controller/ps/volumes.go`), not run on a cluster. The field is
-there in every version with the `ps.percona.com/v1` API that the chart uses.
+Read in the source of Percona Operator for MySQL 1.3.1 (`pkg/controller/ps/volumes.go`). The field is there in every version
+with the `ps.percona.com/v1` API that the chart uses. In one run with one instance the claim grew from 2 to 3 GiB without a
+restart; the storage driver was not a real one. [Do not offer mysql yet](#what-was-tried-of-the-other-engines).
 
 ### When the CloudNativePG operator is lost too
 
@@ -922,6 +1038,46 @@ about six minutes. With no other `system` machine that has room, it starts when 
   the one that fails. With two instances, or with three on an older chart, that primary writes on.
 
 This is read in the source of CloudNativePG 1.30.2 and in what the platform installs; it was not tried.
+
+### When a database machine is lost: mariadb
+
+Only mariadb-operator names a new primary, and it writes that on the `MariaDB` object, which the API server lets through
+only when the operator's webhook agrees. Both run on the `dbaas` machines, so the machine of a primary can take them
+along. A pod that has to be started on another machine first comes too late: the operator promotes only a replica that is
+ready, and the replicas stop being ready some half a minute after they notice that the primary is gone. From then on the database has no
+primary until the machine is back. So a second pod must be running already. That is needed for a takeover, and it is not
+enough for one in every case: **plan for a MariaDB database whose writes stop until the lost machine is back.**
+
+| `dbaas` machines of a managed-services platform | Operator and webhook | A MariaDB of several instances, when the machine of its primary is lost |
+|---|---|---|
+| 2 or more | two pods each, on different machines | another instance can take over by itself. It did in our two tries with a machine cut off at once, after 79 and 154 seconds, and did not in the cases under "What it does not cover" |
+| 1, or a minimum of 1 with autoscale | one pod each | with one machine it stops with it: all its instances are there. A group that grew from a minimum of one still has one pod each, and when the lost machine held a primary and one of them, no instance takes over until the machine is back. Choose a minimum of two |
+
+- **What the customer sees.** Open connections break and new ones fail until another instance takes the writes, at the same
+  address, or until the machine is back. Until the machine is back or replaced, the page shows how many instances are ready and what the operator says, and
+  the database takes no new password: the operator changes one only while every instance is ready, so the action answers `409`
+  ([a new password of a MariaDB database](#a-new-password-of-a-mariadb-database)).
+- **With two machines** the lost pods wait until the machine is back. Losing the second one meanwhile stops the operator. With three
+  they start on the third after about half a minute more.
+- **On a database cluster you run yourself** install the operator that way: `ha.enabled`, `webhook.ha.enabled`, a
+  `podAntiAffinity` on `kubernetes.io/hostname` for each, and with exactly as many replicas as machines a rollout that stops
+  a pod first (`strategy.rollingUpdate.maxSurge: 0`, `maxUnavailable: 1`).
+
+**Tried** on a local cluster of three machines with the platform's settings of operator 26.10.2 and three instances of MariaDB 11.8, the
+machine of the primary cut off without a goodbye. With the working operator pod and one webhook pod on it, a new primary was named
+after about 130 seconds and the first write went through after 154. With the working operator pod elsewhere the first write took 79
+seconds. With one pod of each, both on the lost machine, no write went through in four minutes. Kubernetes counts a machine as lost after 50 seconds; the rest is the replica that waits for the old primary for up to
+a minute, and requests to the lost webhook pod. These are single measurements, not a promise, and no Proxmox node was involved.
+
+**What it does not cover:**
+
+- **A primary that still closes its connections before its machine is gone.** The replicas then notice at once, and are no longer
+  ready when Kubernetes gives the machine up after 50 seconds. The operator promotes only a ready one, so no instance takes over
+  until the machine is back. This happened in one of two such tries, and two pods of the operator do not change it.
+- **A machine that hangs but still answers on the network.** The operator waits for the server on it without a limit. In one try nobody took over within
+  three minutes; the database went on when the machine did.
+- **The third instance after a takeover.** It can fail to follow the new primary (error 1236), and is then not ready. Until it is
+  repaired, one more loss can stop the database, and it takes no new password.
 
 ### Several instances on a small site
 
@@ -1017,6 +1173,45 @@ These answer `400` and change nothing:
 New databases get the versions of the provider's catalog; MariaDB is offered in 11.8. Databases on 10.6, 10.11 and 11.4
 keep running and keep their backups, also where the catalog does not list their version. The row of a
 MariaDB database carries `replicas_ready` and, while it is not ready, what its operator says in `status_message`.
+
+### A new password of a MariaDB database
+
+`RESET_PASSWORD` and `RESET_USER_PASSWORD` answer with a password only when the server takes it, usually after a few
+seconds. mariadb-operator changes the account from the Secret, and says nowhere that it did. So the portal has the operator
+sign in with the new password (a `Connection` object, removed afterwards), sees that the operator tries it, writes the password
+into the database's Secret and waits for that login, until 35 seconds after the request. If it does not work by then, the portal puts the old
+password back and has the operator sign in with that one, too. The whole action ends within 55 seconds.
+
+| Answer | When | The old password |
+|---|---|---|
+| `200` with the password | the login worked | refused from now on; open connections stay |
+| `409` | an instance is not ready: the operator changes passwords only while all are | works, nothing was written |
+| `409` | the provider's credential may not make a `Connection`, or not read it | works, nothing was written |
+| `409` | another request is resetting this password | that request decides |
+| `503`, "nothing was changed" | the operator or its webhook does not answer | works, nothing was written |
+| `503`, "it was checked and works" | the server did not take the new one in time | is back, and a login with it worked |
+| `503`, "could not be checked yet" | the server did not take the new one in time, and the operator, an instance or the cluster went away meanwhile | is being put back. The server may have taken the new one, and then refuses the old one until the operator works and all instances are ready |
+
+- **After the last answer** the Secret has the annotation `proxcloud.io/password-reset` and the old password under the key
+  `previous-password`, both written together with the new one. As long as they are there, `GET_CONNECTION_INFO` answers `409` and shows no password.
+  From two minutes after the request on the next reset may take over, and the sync of the databases, which needs the job scheduler, puts the old one back,
+  checks it and ends the reset, also when the API was restarted in between. A customer who is refused with the old password resets it again once
+  all instances are ready.
+- **Two resets of one account at a time** cannot mix: each writes only over the Secret it has read, and the second gets `409`.
+- **The Secret needs the operator's label** `k8s.mariadb.com/watch`. Without it the operator looks at a changed Secret after
+  10 to 11 hours. A database from before v0.18.0 gets the label with its next reset.
+- **The right it needs:** `list`, `create` and `patch` on `connections.k8s.mariadb.com`. A managed-services platform gets it with
+  platform chart 0.1.8. On a database cluster you run yourself, apply [rbac.yaml](../deploy/dbaas-cluster/rbac.yaml) again.
+- **The other two passwords are the operator's.** It signs in with `<id>-root`, and nothing in ProxCloud changes that one. By hand: change the key `password` of that Secret while every instance is ready, and give it the label; the
+  operator then changes the server and its own copy, the Secret with the internal root password. Never change that copy: the operator could not
+  sign in any more. The password of the replication account (`<id>-repl-password`, several instances) is not watched at all:
+  the operator writes it to the primary and the replicas only when it sets replication up or moves the primary. Leave it.
+
+Read in the source of mariadb-operator 26.10.2 (`internal/controller/user_controller.go`, `connection_controller.go`,
+`mariadb_controller_root_password.go`, `pkg/controller/sql`, `pkg/controller/replication`). Tried on a
+local cluster with three instances: the answer came after about a second, the new password worked and the old one was refused; with an
+instance away and with the webhook away nothing changed. The check of the old password after it was put back, and what the sync does with a
+reset that stayed open, ran only in tests against a fake cluster.
 
 ## Vertical autoscale (opt-in, surcharge-priced)
 

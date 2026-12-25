@@ -36,9 +36,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -350,6 +352,9 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 			return nil, httpx.BadRequest(err.Error())
 		}
 	}
+	if herr := h.siteZoneErr(ctx, cfg, nil); herr != nil {
+		return nil, herr
+	}
 	if herr := kamajiRemovedKeysErr(cfg); herr != nil {
 		return nil, herr
 	}
@@ -368,6 +373,19 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 		return nil, httpx.BadRequest(err.Error())
 	}
 	insert := func(ctx context.Context) error { return h.repo.InsertDocKeepID(ctx, externalServiceCollection, doc) }
+	if row := insert; cfg["provider"] == externalservice.ProviderHostedDNS {
+		insert = func(ctx context.Context) error {
+			if err := h.repo.c(externalServiceCollection).Ensure(ctx); err != nil { // in the transaction a missing table is an error
+				return err
+			}
+			return h.repo.db.WithTx(ctx, func(ctx context.Context) error {
+				if err := h.holdSiteZone(ctx, cfg, nil); err != nil {
+					return err
+				}
+				return row(ctx)
+			})
+		}
+	}
 	switch {
 	case h.esSvc == nil:
 	case cfg["provider"] == "kamaji":
@@ -584,6 +602,7 @@ func (h *Handler) applyServiceConnectionBody(req *http.Request, doc pgdoc.M) *ht
 		dropGatewayTokenID(c, body["secret"])
 		cfg := ensureConfig(doc)
 		storedNetwork, storedCluster := cfg["network"], cfg["cluster"]
+		was := maps.Clone(cfg)
 		for k, v := range c {
 			cfg[k] = v
 		}
@@ -616,6 +635,9 @@ func (h *Handler) applyServiceConnectionBody(req *http.Request, doc pgdoc.M) *ht
 			if _, err := powerdns.OwnershipResolvers(cfg["ownershipResolvers"]); err != nil {
 				return httpx.BadRequest(err.Error())
 			}
+		}
+		if herr := h.siteZoneErr(req.Context(), cfg, was); herr != nil {
+			return herr
 		}
 		if cfg["provider"] == "truenas" {
 			if _, err := externalservice.ParseSNATSources(c["snatSources"]); err != nil {
@@ -1117,14 +1139,15 @@ func keepOmittedLocation(c, stored map[string]any) {
 }
 
 // kindChangeErr refuses a save that turns a Proxmox provider into another kind or another kind into one: the rules
-// between the clusters are checked when a Proxmox provider is added, and projects and resources are bound by kind.
+// between the clusters are checked when a Proxmox provider is added, and projects and resources are bound by kind. The same
+// for a provider of zones at Cloudflare: a zone row says itself where the zone is.
 func kindChangeErr(c, stored map[string]any) *httpx.HTTPError {
 	next, sent := c["provider"]
 	if !sent {
 		return nil
 	}
 	is, _ := next.(string)
-	if was, _ := stored["provider"].(string); is != was && (is == "proxmox" || was == "proxmox") {
+	if was, _ := stored["provider"].(string); is != was && (slices.Contains([]string{is, was}, "proxmox") || slices.Contains([]string{is, was}, externalservice.ProviderHostedDNS)) {
 		return httpx.BadRequest(fmt.Sprintf("config.provider cannot change from %q to %q: add a new provider", was, is))
 	}
 	return nil
@@ -1154,6 +1177,9 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 			return serviceNotFoundErr(id)
 		}
 		stored, _ := now["config"].(map[string]any)
+		if err := h.holdSiteZone(ctx, cfg, stored); err != nil {
+			return err
+		}
 		chosen := kamajiCompute(cfg) != was.compute
 		keepRunOwned(stored, cfg)
 		keepFilled(stored, cfg, was.filled)

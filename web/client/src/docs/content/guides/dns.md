@@ -1,6 +1,6 @@
 # DNS zones
 
-If your operator offers DNS, **DNS** in the sidebar lists your project's zones. Name servers answer for them once you delegate your domain.
+If your operator offers DNS, **DNS** in the sidebar lists your project's zones. A zone is served by this cloud, once you delegate your domain to its name servers, or it stays at Cloudflare and is [connected here](#connect-a-domain-at-cloudflare). Where domains at Cloudflare can be connected, the column **Served by** says which.
 
 ## Create a zone
 
@@ -21,6 +21,25 @@ A project can have at most 50 zones. At the limit no new challenge starts and no
 
 At most 10 live challenges and 20 new challenges an hour are allowed per project. Cancel unused challenges to free live capacity (the hourly budget still applies). **Close** only hides the dialog; the value stays in the page until you leave or reload it. **Cancel challenge / start over** invalidates that proof, not an existing zone.
 
+## Connect a domain at Cloudflare
+
+If your operator offers it, a domain you have at Cloudflare can stay there: you edit its records here, and nothing moves. For now this is done with the API; you need the permission *API access* in the project.
+
+1. At Cloudflare, create an API token with the rights **Zone, DNS, Edit** and **Zone, Zone, Read** for this one domain. The Global API Key is not accepted.
+2. Store it: `POST /api/v1/project/{id}/dns-credentials` with `{"name": "main", "provider": "cloudflare", "token": "..."}`. The answer has the `id` of the token and the domains it sees. The token itself is never shown again.
+3. Connect the domain: `POST /api/v1/project/{id}/cloud` with `{"type": "DNS_ZONE", "data": {"name": "example.org", "credentialId": "<id>"}}`. The portal writes a test record and removes it, to see that the token may change the domain.
+
+From then on **everybody who may manage resources in this project can change the records of this domain here**.
+
+- **Cloudflare, once the domain uses its name servers** means that your registrar still names other name servers. Set the ones from the list there.
+- **Cloudflare, but the token does not work** means that it expired, was withdrawn or does not cover the domain. Connect the domain again with another token, or put a new one in its place: `PUT /api/v1/project/{id}/dns-credentials/{credId}` with `{"token": "..."}`.
+- Records marked *(proxied)* are behind Cloudflare's proxy. Editing a set keeps it proxied. Records the portal makes are not proxied.
+- A name that belongs to this cloud itself, or that another project here looks after, is refused.
+
+You can keep working at Cloudflare too. Saving or deleting a name and type here replaces everything at it, also values that you or another program added at Cloudflare after you opened **Records**. So open the records again before you change a name that something else writes too. When saving answers that somebody changed this name at Cloudflare at the same moment, nothing was saved: look at the records again and repeat your change. If you delete a record of the portal there and add the same value yourself, it is yours, and the portal never removes it.
+
+**Disconnect** takes out the records the portal wrote for this project, so whatever uses them stops working under these names. The domain and your own records stay at Cloudflare. Deleting the project does the same. Like connecting, it needs the permission *API access*. If Cloudflare does not answer, the domain stays connected: try again later.
+
 ## Records
 
 Choose **Records** on a zone. Seeing them needs the permission to read the project's cloud resources, changing them the permission to manage these.
@@ -39,4 +58,4 @@ Two changes of the same zone at the same time wait for each other. If you see "A
 
 The zone's SOA record and its own NS records are managed by your operator. You can delegate a subdomain with NS records below the zone.
 
-Deleting a zone deletes all its records. Deleting a project deletes its zones.
+Deleting a zone deletes all its records. Deleting a project deletes its zones. Zones at Cloudflare are only disconnected.

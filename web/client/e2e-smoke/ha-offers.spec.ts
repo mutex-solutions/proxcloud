@@ -543,6 +543,140 @@ test("an old system image: the dialog says what stops, a refusal stays in it, an
   await expect(dialog).toContainText("A restore to a time before the update opens on the old image")
 })
 
+// What the drills of the engines showed (docs/managed-dbaas.md, "What was tried of the other engines"): the page, the
+// dialogs and the create form say it, and call only that "high availability" where another instance took over.
+const HA = "3 — high availability", COUNT = "3 instances"
+for (const { engine, says, create, scale } of [
+  { engine: "valkey", says: "Keep one instance: with several, nothing takes over when a machine fails", create: "3 — nothing takes over", scale: "3 — nothing takes over" },
+  { engine: "kafka", says: "Topics made with one broker keep one copy when you add brokers. Brokers cannot be removed again", create: HA, scale: COUNT },
+  { engine: "opensearch", says: "With one instance a new size, setting or version never takes effect, and after an upgrade the database takes no new index. With three instances all of this works, and you cannot go back to one.", create: HA, scale: HA },
+  { engine: "ferretdb", says: "nobody could write until it was back. Going back to one keeps the data.", create: COUNT, scale: COUNT },
+  { engine: "mysql", says: "After a restart, such as for a new size or after a crash, a database with one instance does not come back until your operator repairs it.", create: COUNT, scale: COUNT },
+]) {
+  test(`${engine}: the page, the dialog and the create form do not promise more of its instances than they do`, async ({ page }) => {
+    const [service, row] = grown({ engine })
+    await serve(page, { ...service, databaseEngines: { [engine]: { versions: ["17"], replicas: [1, 2, 3] } } }, row)
+    const two = engine === "valkey" ? "2 — nothing takes over" : "2 instances" // two of kafka or opensearch are no majority either
+    await page.goto("/p/p1/databases/x1")
+    await expect(page.getByTestId("db-single-instance")).toContainText(says)
+    await expect(page.getByTestId("db-single-instance")).not.toContainText("we recommend several instances")
+    await page.getByRole("button", { name: "Scale replicas" }).click()
+    const dialog = page.getByRole("dialog")
+    await expect(dialog).toContainText(says)
+    await expect(dialog).not.toContainText("the data itself is kept")
+    await dialog.getByRole("combobox").click()
+    await expect(page.getByRole("option")).toHaveText(["1 — single node", two, scale])
+    await page.keyboard.press("Escape")
+    await dialog.getByRole("button", { name: "Cancel" }).click()
+
+    await page.getByRole("button", { name: "All databases" }).click()
+    await page.getByRole("button", { name: "Create database" }).first().click()
+    await expect(dialog.getByTestId("db-instances-note")).toContainText(says)
+    await dialog.getByRole("combobox").filter({ hasText: "single node" }).click()
+    await expect(page.getByRole("option")).toHaveText(["1 — single node", two, create])
+    await page.getByRole("option").nth(2).click()
+    await expect(dialog.getByTestId("db-instances-note")).toContainText(says) // beside the choice of several too
+    await dialog.getByRole("button", { name: "Cancel" }).click()
+
+    await page.goto("/p/p1/databases/x1")
+    await page.getByTestId("db-single-instance").getByRole("link", { name: "What stops when" }).click()
+    await page.getByRole("link", { name: "Other engines" }).first().click()
+    await expect(page.getByRole("heading", { name: "Other engines" })).toBeInViewport()
+  })
+}
+
+test("opensearch with one instance, where the location offers no more: no dialog says that a change takes effect", async ({ page }) => {
+  const NEVER = "With one instance a new size, setting or version never takes effect, and after an upgrade the database takes no new index."
+  const [service, row] = grown({ engine: "opensearch", version: "3.3.0", cpu: 1, memory_gib: 2 })
+  await serve(page, { ...service, databaseEngines: { opensearch: { versions: ["3.3.0", "3.10.1"], replicas: [1] } },
+    databaseParameters: { opensearch: [{ name: "search.max_buckets", kind: "int", min: "1000", max: "1000000", restart: true }] } }, row)
+  await page.goto("/p/p1/databases/x1")
+  await expect(page.getByTestId("db-single-instance")).toContainText(`${NEVER} Ask your operator for three.`)
+  const dialog = page.getByRole("dialog")
+  for (const [button, promise] of [["Resize", "briefly unavailable"], ["Upgrade version", "brief failover"], ["Autoscale", ""]]) {
+    await page.getByRole("button", { name: button, exact: true }).click()
+    await expect(dialog).toContainText(NEVER)
+    if (promise) await expect(dialog).not.toContainText(promise)
+    await dialog.getByRole("button", { name: "Cancel" }).click()
+  }
+  await page.getByRole("tab", { name: "Configuration" }).click()
+  await page.getByRole("button", { name: "Edit configuration" }).click()
+  await dialog.getByRole("textbox").fill("2000")
+  await expect(dialog).toContainText(NEVER)
+  await expect(dialog).not.toContainText(/apply in place|These changes restart/)
+  await dialog.getByRole("button", { name: "Apply" }).click()
+  await expect(page.getByText("Configuration saved")).toBeVisible()
+  await expect(page.getByText("Configuration applied")).toHaveCount(0)
+
+  // Three instances take each of them: the general texts are right again.
+  row.data.database.replicas = 3
+  await page.reload()
+  await expect(page.getByTestId("db-single-instance")).toHaveCount(0)
+  await page.getByRole("button", { name: "Resize", exact: true }).click()
+  await expect(dialog).toContainText("Instances restart with a rolling update")
+})
+
+test("mysql with one instance: a setting that restarts it says so, and that it then stays down", async ({ page }) => {
+  const [service, row] = grown({ engine: "mysql", version: "8.4" })
+  await serve(page, { ...service, databaseEngines: { mysql: { versions: ["8.4"], replicas: [1] } },
+    databaseParameters: { mysql: [{ name: "innodb_buffer_pool_size", kind: "bytes", min: "128MB", max: "128GB", restart: true }] } }, row)
+  await page.route(`${API}/project/p1/cloud/x1/action`, (route) => route.request().method() === "POST"
+    ? route.fulfill({ headers: CORS, json: { data: { result: "UPDATING", restarts: true } } }) : route.fallback())
+  await page.goto("/p/p1/databases/x1")
+  await page.getByRole("tab", { name: "Configuration" }).click()
+  await page.getByRole("button", { name: "Edit configuration" }).click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog).toContainText("a database with one instance does not come back until your operator repairs it.")
+  await expect(dialog).not.toContainText("These changes restart the database.")
+  await dialog.getByRole("textbox").fill("1GB")
+  await expect(dialog).toContainText("These changes restart the database.")
+  await dialog.getByRole("button", { name: "Apply" }).click()
+  await expect(page.getByText("Configuration applied — the database will restart")).toBeVisible()
+})
+
+for (const engine of ["opensearch", "mysql"]) {
+  test(`${engine}: a delete does not promise that the disks go with it`, async ({ page }) => {
+    const KEPT = "Its disks are kept until the last database of this project at this location is deleted."
+    const [service, row] = grown({ engine })
+    await serve(page, service, row)
+    await page.goto("/p/p1/databases/x1")
+    await expect(page.getByText(`You lose the database and its data for good. ${KEPT}`)).toBeVisible()
+    await expect(page.getByText("Deletes the instance and its storage")).toHaveCount(0)
+    await page.getByRole("button", { name: "Delete database" }).click()
+    const dialog = page.getByRole("dialog", { name: "Delete database" })
+    await expect(dialog).toContainText(`You lose “orders” and all data in it. This cannot be undone. ${KEPT}`)
+    await dialog.getByRole("button", { name: "Cancel" }).click()
+    await page.getByRole("button", { name: "All databases" }).click()
+    await page.getByRole("button", { name: "Database actions" }).click()
+    await page.getByRole("menuitem", { name: "Delete" }).click()
+    await expect(dialog).toContainText(`All data in the database is lost. This cannot be undone. ${KEPT}`)
+    await page.goto("/p/p1/databases/x1")
+    row.data.database.engine = "postgresql"
+    await page.reload()
+    await expect(page.getByText("Deletes the instance and its storage. Backups already taken are kept")).toBeVisible()
+  })
+}
+
+test("mysql: not to be used, said on its page and where a completed backup is restored, and nothing is switched off", async ({ page }) => {
+  const WARNING = "Do not use MySQL for now: a new database says READY and refuses every connection, its backups fail, and a restored database can say READY and be empty."
+  const [service, row] = grown({ engine: "mysql", version: "8.4", replicas: 3, backup: { enabled: true, schedule: "0 2 * * *", retention_days: 7 } })
+  await serve(page, { ...service, databaseBackupConfigured: true, databaseEngines: { mysql: { versions: ["8.4"], replicas: [1, 3] } } }, row)
+  await page.route(`${API}/project/p1/cloud/x1/action`, async (route) => {
+    if (route.request().method() !== "POST" || route.request().postDataJSON().action !== "LIST_BACKUPS") return route.fallback()
+    await route.fulfill({ headers: CORS, json: { data: { result: [{ name: "pc-x-1-b-1", phase: "Succeeded", finishedAt: "2026-12-24T02:00:00Z" }] } } })
+  })
+  await page.goto("/p/p1/databases/x1")
+  await expect(page.getByRole("note")).toHaveText(WARNING)
+  await page.getByRole("tab", { name: "Backups" }).click()
+  await expect(page.getByRole("note")).toHaveText(WARNING)
+  await expect(page.getByText("READY does not prove that your data is in it: look before you rely on it.")).toBeVisible()
+  await page.getByRole("button", { name: "Restore", exact: true }).click()
+  const dialog = page.getByRole("dialog", { name: "Create database" })
+  await expect(dialog.getByRole("note")).toHaveText(WARNING)
+  await dialog.getByLabel("Name").fill("copy")
+  await expect(dialog.getByRole("button", { name: "Create database" })).toBeEnabled()
+})
+
 test("the guide both pages link to opens", async ({ page }) => {
   await page.goto("/docs/guides/high-availability")
   await expect(page.getByRole("heading", { level: 1, name: "What stops when" })).toBeVisible()

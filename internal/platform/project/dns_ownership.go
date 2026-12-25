@@ -443,6 +443,9 @@ func (h *Handler) dnsAudit(u *user.User, p *Project, d *dnsOwnership, verb, outc
 // create, not permission to replay the proof. The caller holds the global create
 // lock through live preflight, consume, upstream create and cache insert.
 func (h *Handler) consumeDNSProof(ctx context.Context, u *user.User, p *Project, es *externalservice.ExternalService, name, id, binding string) error {
+	if err := h.cloud.Ensure(ctx); err != nil { // the transaction counts the zones, and there a missing table is an error
+		return err
+	}
 	return h.dnsUpdate(ctx, p, es.ID, id, func(tc context.Context, d *dnsOwnership) error {
 		if err := h.dnsReauthorize(tc, u, p.ID, es.ID, binding); err != nil {
 			return err
@@ -450,6 +453,14 @@ func (h *Handler) consumeDNSProof(ctx context.Context, u *user.User, p *Project,
 		now := time.Now().UTC()
 		if d.Name != name || d.Binding != binding || d.state(now) != "VERIFIED" {
 			return dnsConflict("A fresh verified ownership challenge for this project, DNS provider and exact domain is required. Start or verify a challenge, then retry.")
+		}
+		// Counted again together with the connects of zones at Cloudflare (zoneConnect): of two that ask for the last place one gets it.
+		// UnconfirmedAt keeps this one's from here on.
+		if err := h.cloud.DB().LockXact(tc, zonesLock(p.ID)); err != nil {
+			return err
+		}
+		if err := h.refuseZoneOverLimit(tc, p, false); err != nil {
+			return err
 		}
 		d.State, d.TokenHash, d.UnconfirmedAt = "CONSUMED", "", &now
 		return nil

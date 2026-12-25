@@ -65,6 +65,27 @@ func databaseOperatorOf(c *Component) *databaseEngine {
 	return nil
 }
 
+// operatorPair adds to a pod's placement values the ones that run it twice, each on a machine of its own, for a group
+// that has two at any time (its count, or its minimum when it autoscales). It does not make a failover certain
+// (docs/managed-dbaas.md, "When a database machine is lost: mariadb"). While the operator is away no database fails over, and while its webhook is away the API server refuses every change of one, the operator's own included; both can be
+// on the machine that takes a primary along. A pod started elsewhere after that comes too late: the operator promotes only a
+// replica that is ready, and none is any more some half a minute after it noticed the loss of its primary.
+// name is the pods' app.kubernetes.io/name.
+//
+// The rule is a hard one: two pods that share a machine after a failure would stay there, and nothing would say so. A
+// rollout therefore stops a pod before it starts the next, or the third pod would wait for a machine for ever. The row's
+// evictAfterSeconds (evictAfter) brings the second pod back on a third machine after half a minute, not after five.
+//
+// The one that works holds a lease (ha.enabled turns the election on), and the other takes over 15 seconds after the last
+// renewal: controller-runtime's default, which operator 26.10.2 has no flag for (cmd/controller/main.go).
+func operatorPair(v map[string]any, name string) {
+	v["ha"] = map[string]any{"enabled": true, "replicas": 2}
+	v["strategy"] = map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": 0, "maxUnavailable": 1}}
+	v["pdb"] = map[string]any{"enabled": true, "maxUnavailable": 1} // a drain waits until the other one is ready
+	v["affinity"] = map[string]any{"podAntiAffinity": map[string]any{"requiredDuringSchedulingIgnoredDuringExecution": []any{map[string]any{
+		"topologyKey": "kubernetes.io/hostname", "labelSelector": map[string]any{"matchLabels": map[string]any{"app.kubernetes.io/name": name}}}}}}
+}
+
 // problems is what BOM.Validate refuses of c as e's operator.
 func (e *databaseEngine) problems(c *Component) []string {
 	var out []string

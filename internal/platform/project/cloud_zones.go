@@ -1,6 +1,7 @@
 package project
 
-// cloud_zones.go — DNS zones on the powerdns provider: create and delete, record actions on the row.
+// cloud_zones.go — DNS zones: create and delete on the powerdns provider, record actions on the row of any zone
+// (cloud_zones_hosted.go has the zones at Cloudflare).
 
 import (
 	"context"
@@ -291,7 +292,7 @@ func (h *Handler) zoneDelete(ctx context.Context, es *externalservice.ExternalSe
 	}
 	// Under the zone's lock, so that no record is written into a zone that goes. What the portal looked after there becomes a
 	// to-do for wherever the domain is served then.
-	if err := h.dnsNames.Disconnect(ctx, place, proj.ID, func(ctx context.Context) error { return ds.Delete(ctx, proj.ID, cr.ExternalID) }); err != nil {
+	if err := h.dnsNames.Disconnect(ctx, place, proj.ID, func(ctx context.Context) error { return ds.Delete(ctx, proj.ID, cr.ExternalID) }, nil); err != nil {
 		return zoneErr(err)
 	}
 	return nil
@@ -325,21 +326,7 @@ func (h *Handler) zoneRecords(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.NotFound("DNS zone not found"))
 		return
 	}
-	es, err := h.esSvc.Get(r.Context(), cr.ServiceID)
-	if err != nil {
-		h.fail(w, err)
-		return
-	}
-	if !es.IsPowerDNS() {
-		h.fail(w, httpx.NotFound("DNS zone not found"))
-		return
-	}
-	ds, err := es.PowerDNSService()
-	if err != nil {
-		h.fail(w, upstreamErr("DNS server", err))
-		return
-	}
-	rows, err := h.markedRecords(r.Context(), ds, proj, cr)
+	rows, err := h.markedRecords(r.Context(), proj, cr)
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -348,35 +335,34 @@ func (h *Handler) zoneRecords(w http.ResponseWriter, r *http.Request) {
 }
 
 // markedRecords are the records of a zone, with what the portal looks after in them.
-func (h *Handler) markedRecords(ctx context.Context, ds *powerdns.Service, proj *Project, cr *cloud.CloudResource) ([]dnsnames.Set, error) {
-	rows, err := ds.Records(ctx, proj.ID, cr.ExternalID)
+func (h *Handler) markedRecords(ctx context.Context, proj *Project, cr *cloud.CloudResource) ([]dnsnames.Set, error) {
+	place, err := h.zonePlace(ctx, proj, cr)
+	if err == nil {
+		err = place.Err
+	}
 	if err != nil {
 		return nil, zoneErr(err)
 	}
-	place, err := h.zonePlace(ctx, proj, cr)
+	rows, err := place.Backend.Records(ctx)
 	if err != nil {
-		return nil, err
+		return nil, zoneErr(err)
 	}
-	return h.dnsNames.Mark(ctx, place, rows)
+	return h.dnsNames.Mark(ctx, place, proj.ID, rows)
 }
 
 // zoneAction: LIST_RECORDS, SET_RECORD {name, type, ttl?, records[]} replaces one name and type, DELETE_RECORD {name, type}.
-func (h *Handler) zoneAction(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, action string, data map[string]any) bool {
-	ds, err := es.PowerDNSService()
-	if err != nil {
-		h.fail(w, err)
-		return true
-	}
+func (h *Handler) zoneAction(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, cr *cloud.CloudResource, action string, data map[string]any) bool {
 	ctx := r.Context()
 	// An edit runs under the zone's lock and keeps what the portal wrote there (dnsnames.Engine.Edit). kept names the values
 	// that stayed although they were not sent.
-	edit := func(contents []string, write func(ctx context.Context, merge powerdns.Merge) error) {
+	edit := func(contents []string, write func(ctx context.Context, zone dnsnames.Editor, merge powerdns.Merge) error) {
 		place, err := h.zonePlace(ctx, proj, cr)
-		if err != nil {
-			h.fail(w, err)
-			return
+		var kept []string
+		if err == nil {
+			kept, err = h.dnsNames.Edit(ctx, place, proj.ID, func(ctx context.Context, zone dnsnames.Backend, merge powerdns.Merge) error {
+				return write(ctx, zone.(dnsnames.Editor), merge) // dnsPlacesByRow makes no other
+			})
 		}
-		kept, err := h.dnsNames.Edit(ctx, place, proj.ID, write)
 		if err != nil {
 			h.fail(w, zoneErr(err))
 			return
@@ -390,7 +376,7 @@ func (h *Handler) zoneAction(w http.ResponseWriter, r *http.Request, u *user.Use
 	}
 	switch action {
 	case "LIST_RECORDS":
-		rows, err := h.markedRecords(ctx, ds, proj, cr)
+		rows, err := h.markedRecords(ctx, proj, cr)
 		if err != nil {
 			h.fail(w, err)
 			return true
@@ -405,12 +391,12 @@ func (h *Handler) zoneAction(w http.ResponseWriter, r *http.Request, u *user.Use
 				}
 			}
 		}
-		edit(contents, func(ctx context.Context, merge powerdns.Merge) error {
-			return ds.SetRecord(ctx, proj.ID, cr.ExternalID, strAny(data["name"]), strAny(data["type"]), intAny(data["ttl"]), contents, merge)
+		edit(contents, func(ctx context.Context, zone dnsnames.Editor, merge powerdns.Merge) error {
+			return zone.SetRecord(ctx, strAny(data["name"]), strAny(data["type"]), intAny(data["ttl"]), contents, merge)
 		})
 	case "DELETE_RECORD":
-		edit(nil, func(ctx context.Context, merge powerdns.Merge) error {
-			return ds.DeleteRecord(ctx, proj.ID, cr.ExternalID, strAny(data["name"]), strAny(data["type"]), merge)
+		edit(nil, func(ctx context.Context, zone dnsnames.Editor, merge powerdns.Merge) error {
+			return zone.DeleteRecord(ctx, strAny(data["name"]), strAny(data["type"]), merge)
 		})
 	default:
 		return false
