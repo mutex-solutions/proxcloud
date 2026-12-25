@@ -17,10 +17,10 @@ func TestMaintenanceJobs(t *testing.T) {
 		}
 		return out
 	}
-	if got := names(maintenanceJobs(nil, nil)); !slices.Equal(got, []string{"dnsTokenCleanup"}) {
+	if got := names(maintenanceJobs(nil, nil, nil)); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames"}) {
 		t.Errorf("without managed services: %v", got)
 	}
-	jobs := maintenanceJobs(nil, &platformlife.LostMachines{})
+	jobs := maintenanceJobs(nil, nil, &platformlife.LostMachines{})
 	if got := names(jobs); !slices.Equal(got, []string{"dnsTokenCleanup", "platformLostMachines"}) {
 		t.Fatalf("with managed services: %v", got)
 	}

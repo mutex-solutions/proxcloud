@@ -369,56 +369,94 @@ func checkWritable(zone, name, typ string) error {
 	return nil
 }
 
-// SetRecord replaces all records of one name and type. TXT content is quoted when the user did not.
-func (s *Service) SetRecord(ctx context.Context, projectID, zone, name, typ string, ttl int, contents []string) error {
-	z, err := s.get(ctx, projectID, zone)
-	if err != nil {
-		return err
-	}
-	typ = strings.ToUpper(typ)
-	full, err := recordName(z.Name, name)
-	if err != nil {
-		return err
-	}
-	if err := checkWritable(z.Name, full, typ); err != nil {
-		return err
-	}
-	if len(contents) == 0 {
-		return zonef("a record needs content")
-	}
-	if ttl <= 0 {
-		ttl = 3600
-	}
-	records := make([]Record, 0, len(contents))
-	for _, c := range contents {
-		c = strings.TrimSpace(c)
-		if typ == "TXT" && !strings.HasPrefix(c, `"`) {
-			c = `"` + strings.ReplaceAll(c, `"`, `\"`) + `"`
+// Merge has the last word on an edit of one name and type: was is the set that stands there, without records when there is
+// none, and set the one that was asked for, without records for a delete. It answers what to write.
+type Merge func(was, set RRSet) (RRSet, error)
+
+// SetRecord replaces all records of one name and type. TXT content is quoted when the user did not. A record that is switched
+// off on the server stays off: who saves a list cannot see that it was. merge may be nil.
+func (s *Service) SetRecord(ctx context.Context, projectID, zone, name, typ string, ttl int, contents []string, merge Merge) error {
+	return s.edit(ctx, projectID, zone, name, typ, func(was, set RRSet) (RRSet, error) {
+		if len(contents) == 0 {
+			return set, zonef("a record needs content")
 		}
-		records = append(records, Record{Content: c})
-	}
-	return s.patch(ctx, z.Name, RRSet{Name: full, Type: typ, TTL: ttl, ChangeType: "REPLACE", Records: records})
+		set.TTL = ttl
+		if ttl <= 0 {
+			set.TTL = 3600
+		}
+		for _, c := range contents {
+			c = strings.TrimSpace(c)
+			if set.Type == "TXT" && !strings.HasPrefix(c, `"`) {
+				c = `"` + strings.ReplaceAll(c, `"`, `\"`) + `"`
+			}
+			off := slices.ContainsFunc(was.Records, func(r Record) bool {
+				return r.Disabled && Canonical(set.Type, r.Content) == Canonical(set.Type, c)
+			})
+			set.Records = append(set.Records, Record{Content: c, Disabled: off})
+		}
+		return set, nil
+	}, merge)
 }
 
-// DeleteRecord removes all records of one name and type.
-func (s *Service) DeleteRecord(ctx context.Context, projectID, zone, name, typ string) error {
+// DeleteRecord removes all records of one name and type. merge may be nil.
+func (s *Service) DeleteRecord(ctx context.Context, projectID, zone, name, typ string, merge Merge) error {
+	return s.edit(ctx, projectID, zone, name, typ, func(_, set RRSet) (RRSet, error) { return set, nil }, merge)
+}
+
+func (s *Service) edit(ctx context.Context, projectID, zone, name, typ string, build, merge Merge) error {
 	z, err := s.get(ctx, projectID, zone)
 	if err != nil {
 		return err
 	}
-	typ = strings.ToUpper(typ)
-	full, err := recordName(z.Name, name)
+	set := RRSet{Type: strings.ToUpper(typ), Records: []Record{}}
+	if set.Name, err = recordName(z.Name, name); err != nil {
+		return err
+	}
+	if err := checkWritable(z.Name, set.Name, set.Type); err != nil {
+		return err
+	}
+	was, _ := Find(z.RRSets, set.Name, set.Type)
+	if set, err = build(was, set); err != nil {
+		return err
+	}
+	if merge != nil {
+		if set, err = merge(was, set); err != nil {
+			return err
+		}
+	}
+	return s.patch(ctx, z.Name, set)
+}
+
+// Change writes several changes of a project's zone in one request: all of them, or none.
+func (s *Service) Change(ctx context.Context, projectID, zone string, changes []Change) error {
+	z, err := s.get(ctx, projectID, zone)
 	if err != nil {
 		return err
 	}
-	if err := checkWritable(z.Name, full, typ); err != nil {
-		return err
+	sets := Apply(z.RRSets, changes)
+	for _, r := range sets {
+		if r.Name != z.Name && !strings.HasSuffix(r.Name, "."+z.Name) {
+			return zonef("%s is outside zone %s", r.Name, z.Name)
+		}
+		if err := checkWritable(z.Name, r.Name, r.Type); err != nil {
+			return err
+		}
 	}
-	return s.patch(ctx, z.Name, RRSet{Name: full, Type: typ, ChangeType: "DELETE", Records: []Record{}})
+	if len(sets) == 0 {
+		return nil
+	}
+	return s.patch(ctx, z.Name, sets...)
 }
 
-func (s *Service) patch(ctx context.Context, zone string, rr RRSet) error {
-	err := s.do(ctx, http.MethodPatch, "/zones/"+zone, map[string]any{"rrsets": []RRSet{rr}}, nil)
+// patch writes whole sets; one without records is deleted.
+func (s *Service) patch(ctx context.Context, zone string, sets ...RRSet) error {
+	for i := range sets {
+		sets[i].ChangeType = "REPLACE"
+		if len(sets[i].Records) == 0 {
+			sets[i].ChangeType = "DELETE"
+		}
+	}
+	err := s.do(ctx, http.MethodPatch, "/zones/"+zone, map[string]any{"rrsets": sets}, nil)
 	var ae *apiError
 	if errors.As(err, &ae) && ae.Status == http.StatusUnprocessableEntity {
 		return zonef("%s", ae.Msg) // what the server says about bad content is what the user must fix

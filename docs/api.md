@@ -569,7 +569,42 @@ and `disabled`. The SOA is left out. It needs `project:cloud_resource:read` or `
 action `LIST_RECORDS` answers the same below `result`, as the MCP tool does, and needs the second, like every action.
 `404` for a resource that is no DNS zone, `409` when the server does not hold the zone for this project, `502` when it
 does not answer. A project has at most 50 zones: past that `POST /api/v1/project/{id}/dns-ownership` and the create of a
-`DNS_ZONE` answer `409`.
+`DNS_ZONE` answer `409`. A set with values that the portal wrote, or relies on, for something else in the project also has
+`managed`: a list of `{nameId, owner, values}`, where `owner` is for example `app/<id>`.
+
+**Changing a record of a DNS zone.** The actions `SET_RECORD` and `DELETE_RECORD` replace or delete what the caller has at one
+name and type. From v0.18.0 they keep what the portal wrote there, and what it found there and relies on:
+
+- TXT, CAA and SRV: the portal's values stay beside the ones sent, and `result.kept` names those that were not in the list. In
+  an SPF line of the caller's the portal's senders stay. Deleting a set in which everything is needed by something in the project
+  is a `409`. A value of the caller's own that something relies on, and that he leaves out, is in `kept` too: it goes when nothing
+  needs it any more, also when a later list has it again. To keep it after that, add it again then.
+- A, AAAA, CNAME, MX and PTR, and a TXT text of which there may be one at a name (DMARC, TLS reporting, MTA-STS): `409`, with
+  `errors.details` `{owner, nameId}`. Change it at the owner.
+- A record that is switched off on the DNS server (`disabled`) stays off when a list with it is saved. Delete the set and add it
+  again to switch it on.
+- `409` too when the change cannot start within 10 seconds, because another change of the same zone runs or the portal is busy with
+  other DNS changes. Nothing was written then. Who changes many records of a zone sends them one after another, or tries again on
+  `409`.
+
+**DNS names.** The records the portal writes for the things of a project (from v0.18.0). Nothing writes any yet, so the list
+is empty; certificates and apps will.
+
+- `GET /api/v1/project/{id}/dns-names` (`project:cloud_resource:read`): a list of `id`, `name`, `type`, `owner`, `wanted` (the
+  values), `ttl`, `state`, `message`, `checkedAt`, and `title` and `values` (`[{label, value}]`) to show to a person: what to add,
+  and what stands there now. `replace`, when there is one, are the values that somebody can agree to replace. `state` is
+  `READY`, `WAITING` (the domain is served elsewhere: add the record there, the portal looks for it), `CONFLICT` (something else
+  stands there, and was not touched) or `ERROR` (the DNS server did not answer; tried again every minute). `replaced` is what
+  stood there before, when somebody agreed to replace it.
+- `POST .../dns-names/{nameId}/put-back` (`project:cloud_resource:manage`) writes `replaced` again and takes the portal's record
+  away, with every other record of the same `owner` at that name that cannot stand beside what comes back: when a CNAME comes back,
+  an A, an AAAA and a TXT record. `409`, and nothing is changed, when nothing was replaced, when the record is not the portal's any
+  more, or when a record of somebody else is in the way, which the message names. An IPv4 and an IPv6 address that replaced one
+  CNAME are put back together, at the record that has `replaced`.
+- `POST /api/v1/project/{id}/dns-lookup` with `{"name": "shop.example.org"}` (`project:cloud_resource:read`) says who serves a
+  name in public: `{name, zone, nameServers, provider, signed, alias, addresses, pointer, here}`. `provider` is `cloudflare` or
+  absent, `signed` says that the registry has a DS record, `here` is the zone of this project that holds the name. `502` when no
+  resolver answers, `429` past 20 a minute for a project, over all API replicas.
 
 **Deleting a resource of one type (`?type=`).**
 `DELETE /api/v1/project/{id}/cloud/{resourceId}` deletes whatever resource the id
