@@ -720,6 +720,10 @@ func (h *Handler) externalServiceDelete(w http.ResponseWriter, r *http.Request) 
 		if existing == nil {
 			return serviceNotFoundErr(id)
 		}
+		stored, _ := existing["config"].(map[string]any)
+		if err := h.holdSiteZone(ctx, map[string]any{"provider": stored["provider"]}, stored); err != nil {
+			return err
+		}
 		_, err = h.repo.DeleteDoc(ctx, externalServiceCollection, id)
 		return err
 	})

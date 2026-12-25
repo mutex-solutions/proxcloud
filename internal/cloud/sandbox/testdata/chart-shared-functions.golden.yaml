@@ -360,12 +360,12 @@ spec:
         volumeMounts: [{name: sandbox-runtime, mountPath: /host/opt/proxcloud-sandbox}]
       containers:
       - name: setup
-        image: docker.io/library/busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+        image: docker.io/library/busybox:1.38@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
         env:
         - name: NODE_NAME
           valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
-        - {name: RUNSC_VERSION, value: "20261116.0"}
-        - {name: RUNSC_SHA256, value: "495796a56d811a43ea218bd0af3d89ea471df1cbd684edcb21c4a00356caeb1e"}
+        - {name: RUNSC_VERSION, value: "20261225.0"}
+        - {name: RUNSC_SHA256, value: "7a423538180d3a41165843920829b9b6bfa22429d93652d5f8cb54b84242b2f9"}
         - {name: RUNSC_PLATFORM, value: systrap}
         - {name: RUNSC_ALLOW_SUID, value: "true"}
         command: [sh, -c]
@@ -419,7 +419,7 @@ spec:
       dnsPolicy: ClusterFirstWithHostNet
       containers:
         - name: collect
-          image: docker.io/library/busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+          image: docker.io/library/busybox:1.38@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
           command: [/runtime/sandbox-netguard, -collect]
           env:
             - name: NODE_NAME
@@ -472,7 +472,7 @@ spec:
           securityContext: {runAsNonRoot: true, runAsUser: 65532, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
       containers:
         - name: pause
-          image: registry.k8s.io/pause:3.10@sha256:ee6521f290b2168b6e0935a181d4cff9be1ac3f505666ef0e3c98fae8199917a
+          image: registry.k8s.io/pause:3.10.2@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4
           resources: {requests: {cpu: 1m, memory: 4Mi}, limits: {cpu: 10m, memory: 16Mi}}
 ---
 # Source: proxcloud-sandbox/templates/agent-sandbox.yaml

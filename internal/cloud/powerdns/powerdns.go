@@ -26,6 +26,10 @@ import (
 // ErrZone is a request the server or the rules refuse; the message is safe to show.
 var ErrZone = errors.New("zone")
 
+// ErrNotSent: the server was not reached with the change, or refused it, so it cannot arrive later either. After any other error but ErrZone
+// it can.
+var ErrNotSent = errors.New("the change was not sent, or was refused")
+
 func zonef(format string, a ...any) error {
 	return fmt.Errorf("%w: %s", ErrZone, fmt.Sprintf(format, a...))
 }
@@ -467,6 +471,9 @@ func editable(zone string, live []RRSet, name, typ string) (was, set RRSet, err 
 // Change writes several changes of a project's zone in one request: all of them, or none.
 func (s *Service) Change(ctx context.Context, projectID, zone string, changes []Change) error {
 	z, err := s.get(ctx, projectID, zone)
+	if err != nil && !errors.Is(err, ErrZone) {
+		err = fmt.Errorf("%w: %w", ErrNotSent, err)
+	}
 	if err != nil {
 		return err
 	}
@@ -494,6 +501,9 @@ func (s *Service) patch(ctx context.Context, zone string, sets ...RRSet) error {
 	var ae *apiError
 	if errors.As(err, &ae) && ae.Status == http.StatusUnprocessableEntity {
 		return zonef("%s", ae.Msg) // what the server says about bad content is what the user must fix
+	}
+	if op := (*net.OpError)(nil); errors.As(err, &op) && op.Op == "dial" || ae != nil && ae.Status/100 == 4 {
+		return fmt.Errorf("%w: %w", ErrNotSent, err)
 	}
 	return err
 }

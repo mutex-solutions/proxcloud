@@ -54,6 +54,10 @@ When something else in the project needs a record in your zone, such as a certif
 - **A, AAAA, CNAME, MX and PTR** records have one owner. Changing one that the portal wrote or relies on is refused, with the name of what needs it: change it there.
 - A record of yours that is in the way is never replaced unless you agreed to it.
 
+"The DNS server did not confirm the last change of this name" means that this change may still arrive and would undo the next one. Save again after the time the message names, five minutes at most. Other names of the zone are not held up.
+
+A certificate for a name in one of your zones needs nothing from you once the domain uses the name servers of that zone: choose [New certificate](/docs/guides/load-balancers#a-certificate-the-portal-gets-and-renews) and give the name. For some minutes of each order there is a TXT record at `_acme-challenge`, which the portal takes out again. If you delete the zone, the certificate in use stays, and its next renewal waits until the domain is proved in another way.
+
 Two changes of the same zone at the same time wait for each other. If you see "Another change of this zone is running", try again in a moment. A record that your operator switched off on the DNS server stays off when you save the list it is in. To switch it on, delete the record and add it again.
 
 The zone's SOA record and its own NS records are managed by your operator. You can delegate a subdomain with NS records below the zone.

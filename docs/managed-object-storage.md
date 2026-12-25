@@ -357,9 +357,12 @@ none.
   and apply. In `v0.16.0` this could not be undone.
 - **Upgrades with the store on**: the BOM moves the RustFS chart/image and the gateway chart like any other
   pinned chart; the store rolls in place, one deployment per store, its data claim kept (`helm.sh/resource-policy:
-  keep`). A new gateway chart replaces the two gateway pods one after the other, with the address, the
-  certificate and the stores unchanged; a transfer that runs longer than the pod's 30 s to stop is cut, and the client
-  repeats it. An upgrade never moves the certificates or re-creates the claims; a mode change is its own apply. A
+  keep`). Most moves of the gateway chart replace its two pods one after the other, with the address, the
+  certificate and the stores unchanged. New requests go to the pod that serves. A pod of gateway chart 0.3.3 or later finishes
+  the transfers it holds for up to 295 seconds, one of an older chart for 30; what runs longer is cut, and the client repeats
+  it. From 0.3.3 to 0.4.0 no pod is replaced: the two render the same. 0.4.1, which no BOM pins yet, has a newer image and will
+  replace them. The image comes with the chart, so an update of the portal alone replaces no pod.
+  An upgrade never moves the certificates or re-creates the claims; a mode change is its own apply. A
   second-major RustFS on-disk change would need a step down path its release notes state; read them before moving
   the pin.
 - **Invalid claim settings from an earlier release**: an enabled block whose `tenantSizeGiB` or

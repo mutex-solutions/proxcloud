@@ -62,11 +62,13 @@ type memory struct {
 	mu      sync.Mutex
 	sets    []powerdns.RRSet
 	slow    time.Duration // between the read and the write of a change
-	fail    error         // instead of a change
+	fail    error         // instead of a change, which never reached the server
 	lost    error         // after a change
-	down    error         // of a read
-	changes []string      // "MX example.org", in order
-	before  func()        // each change
+	late    []func()      // delay: each change that had no answer, as it was sent
+	delay   bool
+	down    error    // of a read
+	changes []string // "MX example.org", in order
+	before  func()   // each change
 }
 
 func (m *memory) Records(context.Context) ([]powerdns.RRSet, error) {
@@ -83,7 +85,12 @@ func (m *memory) Change(_ context.Context, _ []powerdns.RRSet, changes []powerdn
 	was, fail := slices.Clone(m.sets), m.fail
 	m.mu.Unlock()
 	if fail != nil {
-		return nil, fail
+		return nil, fmt.Errorf("%w: %w", powerdns.ErrNotSent, fail)
+	}
+	if m.delay {
+		body := powerdns.Apply(was, changes)
+		m.late = append(m.late, func() { m.set(body...) })
+		return nil, errors.New("no answer")
 	}
 	time.Sleep(m.slow)
 	m.mu.Lock()
@@ -93,6 +100,28 @@ func (m *memory) Change(_ context.Context, _ []powerdns.RRSet, changes []powerdn
 		m.put(s)
 	}
 	return slices.Clone(m.sets), m.lost
+}
+
+func (m *memory) WholeSets() {}
+
+// arrive has what was sent reach the server now.
+func (m *memory) arrive() {
+	for _, change := range m.late {
+		change()
+	}
+	m.late, m.delay = nil, false
+}
+
+// byValue is a server that, like Cloudflare, takes single values: what arrives late changes these alone.
+type byValue struct{ m *memory }
+
+func (z byValue) Records(ctx context.Context) ([]powerdns.RRSet, error) { return z.m.Records(ctx) }
+func (z byValue) Change(ctx context.Context, live []powerdns.RRSet, changes []powerdns.Change) ([]powerdns.RRSet, error) {
+	if z.m.delay {
+		z.m.late = append(z.m.late, func() { z.m.set(powerdns.Apply(z.m.sets, changes)...) })
+		return nil, errors.New("no answer")
+	}
+	return z.m.Change(ctx, live, changes)
 }
 
 // silent never answers.
@@ -204,7 +233,11 @@ func (w *world) edit(name, typ string, contents ...string) ([]string, error) {
 		was, _ := powerdns.Find(sets, name+".", typ)
 		set, err := m(was, rrset(name+".", typ, contents...))
 		if err == nil && w.zone.fail != nil {
-			return w.zone.fail
+			return fmt.Errorf("%w: %w", powerdns.ErrNotSent, w.zone.fail)
+		}
+		if err == nil && w.zone.delay {
+			w.zone.late = append(w.zone.late, func() { w.zone.set(set) })
+			return errors.New("no answer")
 		}
 		if err == nil {
 			time.Sleep(w.zone.slow)
@@ -409,7 +442,8 @@ func TestTextsOfSeveralOwners(t *testing.T) {
 }
 
 // Two owners write a text each and take it out again, and a customer saves a list of his own from an old page, all at one
-// name. Without the lock the same must lose something, or the test proves nothing.
+// name. Without the lock the same must lose something, or the test proves nothing: a text whose writer was told that it stands there. There a
+// writer may also meet what another one just sent, and is told no.
 func TestNoTextIsLost(t *testing.T) {
 	const name, rounds = "_acme-challenge.example.org", 100
 	run := func(unlocked bool) (lost int) {
@@ -419,25 +453,31 @@ func TestNoTextIsLost(t *testing.T) {
 		for i := range rounds {
 			w.zone.set(rrset(name+".", "TXT"))
 			var wg sync.WaitGroup
+			var stands [3]string // what each was told
 			for o := range 2 {
 				wg.Go(func() {
-					if it, err := w.AddTXT(t.Context(), "p1", fmt.Sprintf("cert/%d", o), name, fmt.Sprintf("v%d", o)); err != nil || it.State != Ready {
+					v := fmt.Sprintf("v%d", o)
+					if it, err := w.AddTXT(t.Context(), "p1", fmt.Sprintf("cert/%d", o), name, v); err == nil && it.State == Ready {
+						stands[o] = v
+					} else if !unlocked {
 						t.Errorf("round %d: %+v %v", i, it, err)
 					}
 				})
 			}
 			wg.Go(func() {
-				if _, err := w.edit(name, "TXT", `"his"`); err != nil {
+				if _, err := w.edit(name, "TXT", `"his"`); err == nil {
+					stands[2] = "his"
+				} else if !unlocked {
 					t.Error(err)
 				}
 			})
 			wg.Wait()
 			set, _ := powerdns.Find(w.zone.sets, name+".", "TXT")
-			if got := values(set); !sameSet(got, []string{"his", "v0", "v1"}) {
+			if slices.ContainsFunc(stands[:], func(v string) bool { return v != "" && !slices.Contains(values(set), v) }) {
 				lost++
 			}
 			for o := range 2 {
-				if err := w.RemoveTXT(t.Context(), "p1", fmt.Sprintf("cert/%d", o), name, fmt.Sprintf("v%d", o)); err != nil {
+				if err := w.RemoveTXT(t.Context(), "p1", fmt.Sprintf("cert/%d", o), name, fmt.Sprintf("v%d", o)); err != nil && !unlocked {
 					t.Fatal(err)
 				}
 			}
@@ -1378,13 +1418,13 @@ func TestARefusedEditChangesNoOwner(t *testing.T) {
 	w.is("refused", []string{}...)
 	// The control: without an answer it may be his, and stays.
 	release()
-	w.zone.fail = errors.New("no answer")
+	w.zone.delay = true
 	if _, err := w.edit("www.example.org", "A", "192.0.2.1"); err == nil {
 		t.Fatal("no error")
 	}
-	w.zone.fail = nil
+	w.zone.arrive()
 	w.sweep(time.Hour)
-	w.is("not known", "www.example.org A 300 192.0.2.1")
+	w.is("not known", "www.example.org A 600 192.0.2.1")
 
 	// The portal refuses the second SPF line, and so the value beside it is not his either.
 	w = newWorld(t, rrset("example.org.", "TXT", `"v=spf1 mx -all"`))

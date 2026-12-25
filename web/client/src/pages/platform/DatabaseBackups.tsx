@@ -13,7 +13,8 @@ import { Switch } from "@/components/ui/switch"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import { fmtBytes, timeAgo } from "@/lib/format"
 import type { CloudResource, Location, ProjectService } from "@/lib/types"
-import { backupEdit, backupLocation, backupPolicy, closesConnections, firstBackupWaits, keepsChart, scheduleAllowed, type BackupEdit, type BackupPolicy } from "./backupPolicy"
+import { backupCeiling, backupEdit, backupLocation, backupPolicy, closesConnections, firstBackupWaits, keepsChart, scheduleAllowed, type BackupEdit, type BackupPolicy } from "./backupPolicy"
+import { backupHealth, listBackups, runKey, type BackupRun, type LastBackup } from "./backupRuns"
 import { isCompletedBackup, ownsMySQLBackup, restorableEngines, restoreIdentity } from "./databaseRestore"
 
 const schedules = [
@@ -23,9 +24,16 @@ const schedules = [
 ]
 const scheduleLabel = (cron: string) => schedules.find((s) => s.value === cron)?.label ?? (cron || "On demand only")
 
-type BackupRun = { name: string; phase?: string; createdAt?: string; startedAt?: string; finishedAt?: string; error?: string; sizeBytes?: number }
-// One run has one start, whatever its line is called: a mariadb run becomes a file.
-const runKey = (b: BackupRun) => b.createdAt || b.name
+const healthClass = { good: "", none: "text-muted-foreground", unknown: "text-muted-foreground", overdue: "text-warning-text", failed: "text-destructive" }
+
+// The newest good backup of a database and its age, "—" for one whose row does not say. `last` is what a list that was just
+// read says instead of the row.
+export function LastGoodBackup({ db, last = db.last_backup }: { db: Record<string, any>; last?: LastBackup }) {
+  if (!last) return <>—</>
+  const { state, text } = backupHealth(last, db.backup?.schedule, db.created_at)
+  return <span data-state={state} className={healthClass[state]}>{text}</span>
+}
+
 type Props = { pid: string; resource: CloudResource; scope?: CloudScope; service?: ProjectService }
 
 export function DatabaseBackups({ pid, resource, scope, service }: Props) {
@@ -70,14 +78,13 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
         ? !/^(completed|succeeded|failed|error)$/i.test(data[0].phase ?? "") : firstComes)) ? 15_000 : false
     },
     queryFn: async () => {
-      const data = await apiFetch<{ result: BackupRun[] }>(`${path}/action`, {
-        method: "POST", body: { action: "LIST_BACKUPS", data: {} }, cloud: scope,
-      })
-      if (!Array.isArray(data?.result) || data.result.some((b) => typeof b?.name !== "string" || !b.name ||
-        (b.phase !== undefined && typeof b.phase !== "string") || (b.error !== undefined && typeof b.error !== "string"))) throw new Error("Backup history unavailable")
-      return data.result.slice(0, 10)
+      // A mariadb backup is a file of the store, and all that are kept there for 7 days fit.
+      return (await listBackups(pid, resource.id, scope)).slice(0, engine === "mariadb" ? 100 : 10)
     },
   })
+  const last: LastBackup | undefined = history.isError ? { phase: "unknown" } : history.data &&
+    { phase: history.data[0]?.phase ?? "none", completed_at: history.data.find((b) => b.phase === "completed")?.createdAt }
+  const ceiling = engine === "mariadb" ? backupCeiling(service?.databaseEngines?.mariadb) : undefined
   const pending = useIsMutating({ mutationKey }) > 0
   const save = useMutation({
     mutationKey, retry: false,
@@ -158,6 +165,9 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
         <dl className="grid gap-x-8 gap-y-3 text-sm sm:grid-cols-2">
           <div><dt className="text-xs text-muted-foreground">Scheduled backups</dt><dd>{policy?.enabled ? scheduleLabel(policy.schedule) : "—"}</dd></div>
           <div><dt className="text-xs text-muted-foreground">Retention</dt><dd>{retention}</dd></div>
+          {engine === "mariadb" && policy?.enabled && (
+            <div><dt className="text-xs text-muted-foreground">Last good backup</dt><dd><LastGoodBackup db={db!} last={last} /></dd></div>
+          )}
         </dl>
         {!policy || !scope ? (
           <p className="text-sm" role="alert">Backup settings unavailable. Refresh the database before making changes.</p>
@@ -167,6 +177,7 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
                 : "Backups are not configured for this database."}
           </p>
         )}
+        {ceiling && <p className="text-xs text-muted-foreground">{ceiling}</p>}
         <div className="flex flex-wrap gap-2">
           <Button size="sm" disabled={blocked || !policy?.enabled} onClick={() => request(null)}>Back up now</Button>
           <Button size="sm" variant="outline" onClick={() => void history.refetch()} disabled={!scope || history.isFetching}>
@@ -176,7 +187,9 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
         </div>
         <div className="grid gap-1">
           <div className="text-xs text-muted-foreground">Backup history</div>
-          {!scope || history.isError ? <p role="alert">Could not load backup history. Refresh to try again.</p>
+          {!scope || history.isError ? <p role="alert">{engine === "mariadb" && history.error instanceof ApiError && history.error.status === 503
+            ? "The backups cannot be read at the moment. That does not mean that they are gone. Refresh to try again."
+            : "Could not load backup history. Refresh to try again."}</p>
             : history.isPending ? <p role="status">Loading…</p>
               : !history.data.length ? <p className="text-sm text-muted-foreground">
                 {firstComes ? "No backups yet. The first one starts by itself once the database is ready." : "No backups found."}</p>
@@ -203,7 +216,7 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
                 ))}
         </div>
         <p className="text-xs text-muted-foreground">{engine === "mariadb"
-          ? "Restoring a MariaDB backup here is not possible yet. Ask your operator if you need one back."
+          ? "Restore creates a new database from that backup, without the changes made after it, and leaves this one running. It works only while this database exists."
           : engine === "mysql"
           ? "Restore creates a new database and leaves this one running. READY does not prove that your data is in it: look before you rely on it."
           : "Restore creates a new database and leaves this one running."}</p>

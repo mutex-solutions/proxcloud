@@ -72,7 +72,7 @@ test("what is said about MariaDB now comes from what a run recorded and the prov
       m.mariadbNow(built, sold, true), m.mariadbNow(built, sold, false),
     ]
   }, MODEL)
-  const off = "Installed, not on sale: customers cannot create a MariaDB database.", on = "On sale now: customers can create MariaDB databases."
+  const off = "Installed, not on sale: customers cannot create an empty MariaDB database.", on = "On sale now: customers can create MariaDB databases."
   const later = " The tick changes that once the settings are saved and an apply has succeeded."
   expect(got).toEqual(["", "", "Not installed yet: an apply began to install MariaDB's operator, and none has finished.",
     "MariaDB's operator is installed. Whether customers can create MariaDB databases was not read.", off, off, off + later, on, on + later])
@@ -103,6 +103,8 @@ test("the price rule stands beside the tick before the save: missing, there, not
 test("a new installation sells MariaDB: what it needs stands beside the tick, and Standard takes the larger disk", async ({ page }) => {
   await open(page, "engines")
   await expect(page.getByRole("checkbox", { name: "PostgreSQL, always there" })).toBeDisabled()
+  await expect(page.getByText("Without the tick nobody can create an empty one.")).toBeVisible()
+  await expect(page.getByText("Customers restore a backup into a new database themselves, also without the tick")).toBeVisible()
   await expect(needs(page)).toHaveCount(0)
   await page.getByRole("radio", { name: /^Standard/ }).check()
   await expect(disk(page)).toHaveValue("40")
@@ -132,6 +134,10 @@ test("an installed platform: the tick puts MariaDB on sale and takes it off agai
   }
   const apply = page.getByRole("button", { name: "Apply this release" })
   await state(false, false)
+  // Both stand under the tick at once, and neither says that no MariaDB database can appear.
+  const hint = page.locator("#pf-mariadb-hint")
+  await expect(hint).toContainText("Installed, not on sale: customers cannot create an empty MariaDB database.")
+  await expect(hint).toContainText("Customers restore a backup into a new database themselves, also without the tick")
   await expect(sell(page)).not.toBeChecked()
   await sell(page).check()
   await state(false, true)

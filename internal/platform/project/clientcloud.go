@@ -795,6 +795,9 @@ func externalServiceDto(es *externalservice.ExternalService) map[string]any {
 			if offer.Closed {
 				entry["closed"] = true
 			}
+			if name == dbaas.EngineMariaDB && dcfg.Backup.Enabled() {
+				entry["backupDataGiB"] = dcfg.MariaDBBackupDataGi()
+			}
 			engines[name] = entry
 		}
 		dto["databaseEngines"] = engines

@@ -184,6 +184,17 @@ type Config struct {
 	EgressFence bool
 }
 
+// MariaDBBackupDataGi is about how much data, in GiB, one MariaDB database can have for its backups to work here: a fifth of
+// the room for the copies, also when nothing compresses. A backup needs up to 2.2 times the data and may take 45 % of that
+// room, so that the restore, which needs more, fits too. Without the setting it counts with 20 GiB, half of the 40 GiB disk
+// that a database machine has unless somebody chose another. A run is not held to it.
+func (c Config) MariaDBBackupDataGi() int {
+	if c.MariaDBStagingGi <= 0 {
+		return 4
+	}
+	return max(1, c.MariaDBStagingGi/5)
+}
+
 // CapacityClass reports whether a storage class is the capacity tier (HDD-backed NFS), which is
 // never offered to databases: a class named `capacity` or `capacity-*`.
 func CapacityClass(name string) bool {

@@ -8,7 +8,8 @@ const east = { serviceId: "svc-dbaas-2", region: "RegionTwo" }
 type Scenario = "normal" | "same-name" | "hold" | "duplicate-id" | "duplicate-location" | "duplicate-service" | "missing-service"
   | "missing-region" | "missing-project" | "wrong-project" | "unknown-region" | "no-type" | "disabled"
   | "missing-version" | "retired-version" | "out-of-support" | "bad-catalog" | "service-error" | "location-error" | "refused"
-  | "mysql" | "mysql-error" | "mysql-duplicate" | "mysql-retired" | "mysql-scheduled" | "mariadb" | "ferretdb" | "bad-major" | "duplicate-row"
+  | "mysql" | "mysql-error" | "mysql-duplicate" | "mysql-retired" | "mysql-scheduled" | "mariadb" | "mariadb-newest-one" | "mariadb-three-only" | "mariadb-away"
+  | "mariadb-off-sale" | "mariadb-one-machine" | "mariadb-no-machines" | "mariadb-shrinks" | "mariadb-moved" | "ferretdb" | "bad-major" | "duplicate-row"
   | "bad-ack" | "hold-create" | "disappeared" | "missing-row-id" | "unknown-engine" | "mysql-expired"
 type Trace = {
   writes: unknown[]; lists: unknown[]; release?: () => void; finishRefresh?: () => void; completed?: boolean; reads: number
@@ -29,8 +30,8 @@ async function open(page: Page, scenario: Scenario = "normal", search = historyL
     const location = { provider: "dbaas", resourceTypes: ["DATABASE_CLUSTER"] }
     const service = { provider: "dbaas", status: "PRIVATE", databaseBackupConfigured: true }
     const eastService = {
-      ...service, id: east.serviceId, databaseEngines: {
-        mysql: { versions: ["8.4"] }, mariadb: { versions: ["11.8"] }, ferretdb: { versions: ["2.5"], closed: true },
+      ...service, id: east.serviceId, ...(["mariadb-one-machine", "mariadb-no-machines"].includes(scenario) ? { databaseMaxNewReplicas: 1 } : {}), databaseEngines: {
+        mysql: { versions: ["8.4"] }, mariadb: { versions: ["11.8"], closed: scenario === "mariadb-off-sale", ...(["mariadb-three-only", "mariadb-no-machines"].includes(scenario) ? { replicas: [3] } : {}) }, ferretdb: { versions: ["2.5"], closed: true },
         unknown: { versions: ["17"] },
         postgresql: { ...(scenario === "out-of-support" ? { retiredVersions: ["14"] } : {}), versions: scenario === "retired-version" ? ["18"] : scenario === "bad-catalog" ? "17" : scenario === "bad-major" ? ["17.1"] : ["18", "17"], default: "18" },
       },
@@ -81,7 +82,7 @@ async function open(page: Page, scenario: Scenario = "normal", search = historyL
           Object.assign(source.data.database, { name: "orders", status: "DEGRADED", backup: { enabled: true, schedule: "" } })
         }
         if (scenario.startsWith("mysql")) Object.assign(source.data.database, { engine: "mysql", version: "8.4" })
-        if (scenario === "mariadb") Object.assign(source.data.database, { engine: "mariadb", version: "11.8" })
+        if (scenario.startsWith("mariadb")) Object.assign(source.data.database, { engine: "mariadb", version: "11.8" }, scenario === "mariadb-newest-one" ? { restore_max_replicas: 1 } : {})
         if (scenario === "ferretdb") Object.assign(source.data.database, { engine: "ferretdb", version: "2.5" })
         if (scenario === "out-of-support") source.data.database.version = "14"
         if (scenario === "unknown-engine") source.data.database.engine = "unknown"
@@ -110,6 +111,15 @@ async function open(page: Page, scenario: Scenario = "normal", search = historyL
         trace.lists.push({ path, cloud: opts.cloud })
         if (scenario === "mysql-error") throw new ApiError(503, 503, "History failed")
         const completed = { name: scenario === "mysql-scheduled" ? "cron-pc-d-00000002-proxcloud-20261220020000-abcde" : "pc-d-00000002-daily", phase: "Succeeded" }
+        if (scenario === "mariadb-away" && trace.lists.length === 1) throw new ApiError(503, 503, "The backup store does not answer")
+        if (scenario.startsWith("mariadb")) {
+          const one = { restoreMaxReplicas: 1 }, newestOne = scenario === "mariadb-newest-one" || (scenario === "mariadb-shrinks" && trace.lists.length > 1)
+          return { data: { result: [
+            { name: "pc-d-00000002-b-0a1b2c3d-20261224120000", phase: "running" },
+            { name: "physicalbackup-20261224020000.xb.gz", phase: "completed", ...(newestOne ? one : {}), ...(scenario === "mariadb-moved" ? { restorable: false } : {}) },
+            { name: "physicalbackup-20261223020000.xb.gz", phase: "completed", ...(newestOne ? {} : one) },
+          ] } }
+        }
         if (!scenario.startsWith("mysql")) return { data: { result: [{ name: "copy-east", phase: "completed" }] } }
         if (scenario === "mysql-expired" && trace.lists.length > 1) return { data: { result: [] } }
         return { data: { result: [
@@ -137,7 +147,8 @@ async function open(page: Page, scenario: Scenario = "normal", search = historyL
       const other = page.getByText("pc-d-00000001-other", { exact: true }).locator("..")
       await expect(other.getByRole("button", { name: "Restore" })).toBeDisabled()
     }
-    await page.getByRole("button", { name: "Restore", exact: true, disabled: false }).click()
+    const restore = page.getByRole("button", { name: "Restore", exact: true, disabled: false })
+    await (scenario === "mariadb" ? restore.first() : restore).click()
   } else if (!search) {
     await expect(page.getByText(scenario === "same-name" ? "orders" : "orders-east", { exact: true }).first()).toBeVisible()
     await page.getByRole("button", { name: "Create database", exact: true }).click()
@@ -396,29 +407,143 @@ test("the ferretdb backup link keeps the originating location", async ({ page })
   // It is off sale here, which a restore does not mind.
   const { submit, dialog } = await open(page, "ferretdb")
   await expect(dialog).toContainText("Leave empty to recover everything")
+  await expect(dialog).not.toContainText("Changes made after the backup are not included.")
   await submit.click()
   await expect(dialog).toHaveCount(0)
   expect(await writes(page)).toMatchObject([{ cloud: east, body: { data: { engine: "ferretdb", version: "2.5", restoreFrom: { sourceDatabaseId: "pc-d-00000002" } } } }])
 })
 
-// The new database would be billed and never start, so no way into the form leads to one.
-test("the create form offers no MariaDB source", async ({ page }) => {
-  const { dialog, location, source } = await open(page, "mariadb", "")
+const newest = "physicalbackup-20261224020000.xb.gz", older = "physicalbackup-20261223020000.xb.gz"
+const restored = (backupName: string, replicas: number) => [{ cloud: east, body: { data: {
+  engine: "mariadb", version: "11.8", replicas, restoreFrom: { sourceDatabaseId: "pc-d-00000002", backupName },
+} } }]
+const choose = async (page: Page, field: string, option: string | RegExp) => {
+  await page.getByRole("dialog").getByRole("combobox", { name: field }).click()
+  await page.getByRole("option", { name: option }).click()
+}
+const instances = async (page: Page, offered: string[]) => {
+  await page.getByRole("dialog").getByRole("combobox", { name: "Replicas" }).click()
+  await expect(page.getByRole("option")).toHaveText(offered)
+  await page.keyboard.press("Escape")
+}
+const one = "1 — single node", three = "3 — high availability"
+
+// The API refuses more instances than a backup can start, so the form never offers them.
+test("a MariaDB database is restored from a file, into as many instances as that file can start", async ({ page }) => {
+  const { dialog, location, source, submit } = await open(page, "mariadb", "")
+  const limit = dialog.getByTestId("db-restore-limit")
   await location.click()
   await page.getByRole("option", { name: east.region }).click()
   await dialog.getByRole("button", { name: "MariaDB" }).click()
-  await expect(dialog.getByRole("button", { name: "MariaDB" })).toHaveAttribute("aria-pressed", "true")
-  await expect(source).toHaveCount(0)
+  await source.click()
+  await page.getByRole("option", { name: "orders-east" }).click()
+  await expect(dialog.getByLabel(/Recover to/)).toHaveCount(0)
+  await expect(dialog).toContainText("Changes made after the backup are not included.")
+  await expect(dialog).toContainText("come along with the passwords they had then, also users that were removed since.")
+  await expect(submit).toBeDisabled()
+  await dialog.getByRole("combobox", { name: "Backup to restore" }).click()
+  await expect(page.getByRole("option")).toHaveText([newest, older])
+  await page.getByRole("option", { name: newest }).click()
+  await choose(page, "Replicas", three)
+  await expect(limit).toHaveCount(0)
+  await expect(submit).toBeEnabled()
+  await choose(page, "Backup to restore", older)
+  await expect(limit).toContainText("This backup can be restored into 1 instance only: the database had one when it was taken")
+  await expect(limit).toContainText("create an empty database and copy the data into it with a dump")
+  await instances(page, [one])
+  await submit.click()
+  await expect(dialog).toHaveCount(0)
+  expect(await writes(page)).toMatchObject(restored(older, 1))
 })
 
-for (const search of ["?restore=pc-d-00000002", historyLink]) {
-  test(`a link to a MariaDB backup starts no restore: ${search}`, async ({ page }) => {
-    const { dialog, submit } = await open(page, "mariadb", search)
-    await expect(dialog.getByRole("alert")).toContainText("Restore unavailable")
-    await expect(submit).toBeDisabled()
-    expect(await writes(page)).toEqual([])
+test("before a MariaDB file is chosen, the newest one says how many instances can be asked for", async ({ page }) => {
+  const { dialog, submit } = await open(page, "mariadb-newest-one", "?restore=pc-d-00000002")
+  const limit = dialog.getByTestId("db-restore-limit")
+  await expect(limit).toContainText("The newest backup can be restored into 1 instance only")
+  await instances(page, [one])
+  await choose(page, "Backup to restore", older)
+  await expect(limit).toHaveCount(0)
+  await choose(page, "Replicas", three)
+  await submit.click()
+  await expect(dialog).toHaveCount(0)
+  expect(await writes(page)).toMatchObject(restored(older, 3))
+})
+
+for (const [file, offered] of [[newest, [one, three]], [older, [one]]] as const) {
+  test(`a link to a MariaDB file asks for that file and offers ${offered.length} instance count(s)`, async ({ page }) => {
+    const { dialog, submit } = await open(page, "mariadb", `?restore=pc-d-00000002&backup=${file}`)
+    await expect(dialog).toContainText(`Backup to restore: ${file}`)
+    await expect(submit).toBeEnabled()
+    await instances(page, [...offered])
+    await submit.click()
+    await expect(dialog).toHaveCount(0)
+    expect(await writes(page)).toMatchObject(restored(file, 1))
   })
 }
+
+test("a MariaDB file of one instance cannot be restored where a database has three", async ({ page }) => {
+  const { dialog, submit } = await open(page, "mariadb-three-only", `?restore=pc-d-00000002&backup=${older}`)
+  await expect(dialog.getByTestId("db-restore-limit")).toContainText("This backup can be restored into 1 instance only")
+  await expect(dialog.getByTestId("db-restore-limit")).toContainText("This location cannot make such a database now, so the backup cannot be restored here.")
+  await expect(dialog.getByTestId("db-restore-limit")).not.toContainText("create an empty database")
+  await expect(submit).toBeDisabled()
+  expect(await writes(page)).toEqual([])
+})
+
+test("a MariaDB file of three instances cannot be restored where no machine is there for them", async ({ page }) => {
+  const { dialog, submit } = await open(page, "mariadb-no-machines", `?restore=pc-d-00000002&backup=${newest}`)
+  await expect(dialog.getByTestId("db-restore-limit")).toHaveText("This location cannot make such a database now, so the backup cannot be restored here. Ask your operator.")
+  await expect(submit).toBeDisabled()
+  expect(await writes(page)).toEqual([])
+})
+
+// Both make an empty database with three instances impossible, so nothing is said of one.
+for (const scenario of ["mariadb-off-sale", "mariadb-one-machine"] as const) {
+  test(`the limit of a MariaDB file is given without a way that is not there: ${scenario}`, async ({ page }) => {
+    const { dialog, submit } = await open(page, scenario, `?restore=pc-d-00000002&backup=${older}`)
+    await expect(dialog.getByTestId("db-restore-limit")).toContainText("This backup can be restored into 1 instance only")
+    await expect(dialog.getByTestId("db-restore-limit")).not.toContainText("create an empty database")
+    await instances(page, [one])
+    await expect(submit).toBeEnabled()
+  })
+}
+
+test("a MariaDB file whose limit changed since it was chosen is looked at again before the create", async ({ page }) => {
+  const { dialog, submit } = await open(page, "mariadb-shrinks", `?restore=pc-d-00000002&backup=${newest}`)
+  await choose(page, "Replicas", three)
+  await submit.click()
+  await expect(page.getByText("This backup can be restored into 1 instance only by now. Nothing was created.")).toBeVisible()
+  expect(await writes(page)).toEqual([])
+  await expect(dialog.getByRole("combobox", { name: "Replicas" })).toHaveText(one)
+  await submit.click()
+  await expect(dialog).toHaveCount(0)
+  expect(await writes(page)).toMatchObject(restored(newest, 1))
+})
+
+test("a MariaDB file that the location cannot restore any more starts no restore and says why", async ({ page }) => {
+  const { dialog, submit } = await open(page, "mariadb-moved", `?restore=pc-d-00000002&backup=${newest}`)
+  await expect(dialog.getByRole("alert")).toContainText("This backup cannot be restored at this location any more.")
+  await expect(submit).toBeDisabled()
+  expect(await writes(page)).toEqual([])
+})
+
+test("a MariaDB file that left the store starts no restore", async ({ page }) => {
+  const { dialog, submit } = await open(page, "mariadb", "?restore=pc-d-00000002&backup=physicalbackup-20261201020000.xb.gz")
+  await expect(dialog.getByRole("alert")).toContainText("Could not confirm a completed backup")
+  await expect(submit).toBeDisabled()
+  expect(await writes(page)).toEqual([])
+})
+
+test("a store that does not answer is not a lost MariaDB backup, and can be asked again", async ({ page }) => {
+  const { dialog, submit } = await open(page, "mariadb-away", `?restore=pc-d-00000002&backup=${newest}`)
+  await expect(dialog.getByRole("alert")).toContainText("The backups cannot be read at the moment. That does not mean that they are gone.")
+  await expect(submit).toBeDisabled()
+  await dialog.getByRole("button", { name: "Try again" }).click()
+  await expect(dialog.getByRole("alert")).toHaveCount(0)
+  await submit.click()
+  await expect(dialog).toHaveCount(0)
+  expect(await writes(page)).toMatchObject(restored(newest, 1))
+})
 
 test("the create form leaves out an engine that is off sale", async ({ page }) => {
   await page.goto("/p/prj-staging/databases")
@@ -455,7 +580,7 @@ for (const change of ["revoked", "no-service", "moved", "replaced", "recreated",
   })
 }
 
-for (const [scenario, backup] of [["normal", "copy-east"], ["mysql", "pc-d-00000002-daily"]] as const) {
+for (const [scenario, backup] of [["normal", "copy-east"], ["mysql", "pc-d-00000002-daily"], ["mariadb", newest]] as const) {
   test(`the real ${scenario} detail link restores the clicked backup at its own location`, async ({ page }) => {
     const { location, source, submit } = await open(page, scenario, "/east")
     await expect(location).toContainText(east.region)

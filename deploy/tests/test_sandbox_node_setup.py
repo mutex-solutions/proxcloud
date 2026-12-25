@@ -26,9 +26,9 @@ STAGE55 = (ROOT / "installer/playbooks/55-sandbox-cluster.yml").read_text()
 # The gVisor release's own package: the SHA256 the signed suite index (dists/release/main/binary-amd64/Packages,
 # Release signed by https://gvisor.dev/archive.key) gives for it, checked against the downloaded file. A bump changes
 # all three, and node-setup.yaml with them.
-VERSION = "20261116.0"
-SHA256 = "495796a56d811a43ea218bd0af3d89ea471df1cbd684edcb21c4a00356caeb1e"
-URL = "https://storage.googleapis.com/gvisor/releases/pool/20261116.0/binary-amd64/runsc.deb"
+VERSION = "20261225.0"
+SHA256 = "7a423538180d3a41165843920829b9b6bfa22429d93652d5f8cb54b84242b2f9"
+URL = "https://storage.googleapis.com/gvisor/releases/pool/20261225.0/binary-amd64/runsc.deb"
 
 
 def parse(text):

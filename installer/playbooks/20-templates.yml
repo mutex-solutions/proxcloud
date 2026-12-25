@@ -22,16 +22,16 @@
     jobs: "{{ pc.templates.os | product(lh.pc_template_nodes) | list }}"
     force: "{{ pc_templates_force | default(false) | bool }}"
   tasks:
-    - name: Install packer
+    - name: Install what the build needs
       become: true
-      ansible.builtin.shell: |
-        set -eu
-        apt-get update -qq && apt-get install -y -qq unzip curl python3
-        curl -fsSLo /tmp/packer.zip https://releases.hashicorp.com/packer/{{ pc_ver.packer }}/packer_{{ pc_ver.packer }}_linux_amd64.zip
-        unzip -o -q /tmp/packer.zip -d /usr/local/bin packer
-        rm -f /tmp/packer.zip
-      args:
-        creates: /usr/local/bin/packer
+      ansible.builtin.shell: apt-get update -qq && apt-get install -y -qq unzip curl python3
+      args: {creates: /usr/local/bin/packer}
+    - name: Install packer
+      ansible.builtin.include_tasks: tasks/program.yml
+      vars:
+        program: packer
+        program_url: "https://releases.hashicorp.com/packer/{{ pc_ver.packer }}/packer_{{ pc_ver.packer }}_linux_amd64.zip"
+        program_unpack: unzip -q download packer
     - name: Copy the image pipeline
       ansible.builtin.copy:
         src: "{{ pc_repo_root }}/images/"

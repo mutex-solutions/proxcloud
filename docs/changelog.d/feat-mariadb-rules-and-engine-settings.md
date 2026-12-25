@@ -18,7 +18,7 @@
   It stays off, with the reason, while the platform's release cannot sell MariaDB. With it, **Standard** starts a new
   installation with 160 GiB disks for the `dbaas` machines; without it with 40 GiB as before.
 - **An engine can be taken off sale without hurting its databases**: `"closed": true` in the provider's
-  `config.database.engines` stops new databases and nothing else
+  `config.database.engines` stops new, empty databases and nothing else: a backup can still be restored into a new one
   ([details](docs/managed-dbaas.md#provider-registration)).
 - **The page of a MariaDB database shows how many instances are ready** and, while it is not ready, what its operator says.
 - `config.database.mariadbStagingGi`: the room on a database machine's disk for the copies of a MariaDB backup or restore.
@@ -32,7 +32,7 @@
   PostgreSQL's log archive needs too. A more frequent schedule from before stays until you change it
   ([details](docs/managed-dbaas.md#limits-of-mariadb-backups)).
 - **`MANAGE_ACCESS` with `backupFirst` answers `400` for MariaDB.** The backup ran after the change, when the
-  data of a removed database was gone. The console says to make a copy first.
+  data of a removed database was gone. The console waits for the backup instead, with **Back up, then remove**.
 - **MariaDB 10.6 is out of support** and refused for a new database.
 - `GET /admin/setup/status` has `unpricedDatabaseEngines`.
 

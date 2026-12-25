@@ -80,7 +80,7 @@ the services cluster arrive with split mode.
 
 **cert-manager v1.21.4** (`cert_manager_chart`, the platform BOM's pin; v0.10.2 to
 v0.16.0 pin v1.21.3, older ones v1.20.2).
-1.21 lists Kubernetes 1.33 to 1.36, so the installer's 1.35.10 is inside it, and none
+1.21 lists Kubernetes 1.33 to 1.36, so the installer's 1.35 is inside it, and none
 of upstream's three 1.20 to 1.21 breaking items touches what the installer sets (the
 values are `crds.enabled: true` only). **No drill covers this path.**
 
@@ -135,11 +135,59 @@ each of these databases (`smartShutdownTimeout`, 180 to 5 seconds, without a res
 minute and not over three. A stage goes on when that fails: stage 40 shows an ignored error, stage 50 a line with
 `WARNING`. **No drill covers this path.**
 
+**k3s v1.35.12+k3s1** (`k3s`, was v1.35.10+k3s1) is on the management cluster. Stage 30 of `make upgrade` moves it, one
+server at a time.
+
+- **Why:** Kubernetes 1.35.12 fixes CVE-2026-124275 and CVE-2026-126533. Only an administrator of that cluster could use them.
+- **What stops:** the API of the management cluster while k3s restarts. Your pods and the databases keep running. Then k3s replaces the
+  pods it brings along, and their images come from Docker Hub at that moment. A slow download makes these gaps longer:
+  - Traefik (3.7.15 to 3.8.1), one pod, and the ServiceLB pod of each server (klipper-lb v0.4.17 to v0.4.18), one server at a time. Together
+    they serve ports 80 and 443: the portal, the sign-in page and `s3.<domain>` can fail for some seconds, and open connections are cut.
+  - CoreDNS (1.14.7 to 1.15.0), one pod. Until the new one is ready no name resolves inside the management cluster, and the
+    portal can fail where it opens a new connection.
+  - The local-path provisioner (v0.0.37 to v0.0.38) and metrics-server (v0.9.0 to v0.9.1). No customer uses them, and volumes that exist stay.
+- **What stays:** Traefik's chart is the same upstream version. Its notes from 3.7.16 to 3.8.1 change nothing for an Ingress
+  or the `IngressRoute` of the object store. Tried in a container on data that 1.35.10 had written: both answered as before, and
+  the store's admin paths stayed closed.
+- **Run on a test site** with three management servers and `object_store.mode: vm`, without TLS and without a sandbox cluster, asked from outside twice a second
+  at one server's address: the portal, the sign-in page, the API and `s3.<domain>` were away once for 12 seconds and four more times for up to 3 seconds. Every
+  pod of the portal, Keycloak and the database kept running. With the download blocked on the second server the run ended red there, the third server
+  stayed on the old version and the portal answered; once repaired, the next run finished, and one more changed nothing.
+- **When it stops:** stage 30 goes on to the next server only when this one's API server reports the pinned version. A download that
+  fails, or an old k3s that still runs after 5 minutes, ends the run there; the servers after it are untouched. The message names the
+  server and the exit status and not the command, which can hold the join token. When
+  `k3s --version` already shows the new one, run `systemctl restart k3s` on that server. Then run `make upgrade` again.
+- **Sign-in:** Keycloak itself is not restarted: its chart and images stay as they are (`keycloakx` 7.2.0).
+- **Images:** from this start on k3s writes a pulled image to the disk before it counts as complete ([why](managed-services.md#a-machine-with-broken-images-after-a-power-loss)).
+- `services.k8s_version` stays at 1.35.10: with a sandbox cluster, `make upgrade` orders that version for its machines, and
+  their node templates (`services.templates`) are built by you for one version.
+
+**The sandbox nodes and the sandbox registry** (`make upgrade`, stage 55, only with `sandbox.enabled`):
+
+- **gVisor 20261225.0** goes onto the sandbox nodes, one at a time. Sandboxes that run stay
+  ([details](managed-sandbox.md#41-sandbox-proxy)). Every run of this stage also restarts Cilium on these nodes, with a new version or
+  without one: a DNS lookup in a sandbox can fail while the agent of its node restarts.
+- **Zot v2.1.24** (`zot_image`, was v2.1.22), only with `sandbox.registry.address`, replaces the one pod of the registry. For some seconds no image is pulled, pushed
+  or built; a template build in that moment fails and must be started again. Sandboxes that run do not notice. The images stay in the bucket.
+  The pods that keep the templates' images on the nodes are replaced too, for pause 3.10.2. A site without that address has neither.
+
+**Packer 1.16.3 and Helm v3.22.2** (`packer`, `helm`) are for a new installation. A management host that has these programs keeps them: no
+stage replaces `/usr/local/bin/packer` or `/usr/local/bin/helm`. To get the pinned one, delete the file on the first management host. The next
+`make templates` installs Packer again, and stage 35 (`images.build`) or stage 50 (split mode) installs Helm.
+
+When one of them or `clusterctl` (split mode, stage 50, the same folder) does not start, delete it as well: before this release a download that broke
+off could leave half a file, and the next run took it for installed. Now it leaves none, and the next run downloads it again.
+
+**`mgmt.placement: pve-vm`, with the group `mgmt` of the inventory left empty**: `make upgrade` works there from this release on. Before, it never
+reached the management cluster, which moved at `make install`. With `images.build: true`, the default, it stopped in stage 35 with
+`list object has no element 0`; with `images.build: false` it skipped every stage of that cluster and ended without an error. So the first
+`make upgrade` moves everything on the management cluster that is pinned here. A site that lists its VMs in the inventory keeps that list.
+
 ### A CPU request for an etcd that runs
 
 From cluster chart 0.2.2 the control planes of tenant clusters request CPU
 ([why](managed-k8s.md#cpu-of-a-hosted-control-plane)). An etcd beside them that requests none is served last on a busy machine, and
-every API server waits for it. The installer's own sandbox cluster takes the chart of the checkout at the next `make install`, so do
+every API server waits for it. The installer's own sandbox cluster takes the chart of the checkout at the next `make upgrade` or `make install`, so do
 this **before** that one. A later `make install` keeps the request. On the first management host, for three members:
 
 ```bash
@@ -274,6 +322,9 @@ proxcloud:
     vm: {servers: 1, ips: [192.0.2.30/24], gateway: 192.0.2.1}
 ```
 
+The group `mgmt` of the inventory stays empty: every `make` command that works on the VMs takes them from `mgmt.vm.ips`. When you run one playbook by hand, name
+`playbooks/mgmt-hosts.yml` before it. Without that Ansible finds no host, and most stages then do nothing and end without an error.
+
 The VMs go into pool `proxcloud-system`, which the platform token cannot touch. Three servers need three Proxmox nodes (etcd members on different nodes).
 
 ### Storage classes
@@ -304,7 +355,8 @@ Not automated yet: the off-site copy, OTLP metrics, and pointing CloudNativePG a
 
 | Command | What it does |
 |---|---|
-| `make upgrade` | After bumping `versions.yml`: stages 00, 10 (Proxmox identity), 30 (k3s), 35 (images), 40 (chart, operators), 55 (registry: copies the newly pinned sandbox images in), 56 (sandbox edge) and 60. It does not run stage 50 or stage 55 (cluster): run those playbooks yourself when a pin they use changed (CAPI, CAPMOX, kamaji, the sandbox runtime image). In split mode stage 10 also moves the portal's mint grant of an install from before 2026-11-16 ([an existing site](proxmox-permissions.md#an-existing-site)); a task that fails with `NOT FINISHED` and is ignored means another portal token of the Proxmox cluster still needs its own script run. |
+| `make upgrade` | After bumping `versions.yml`: stages 00, 10 (Proxmox identity), 30 (k3s), 35 (images), 40 (chart, operators), 55 (registry: copies the newly pinned sandbox images in), 56 (sandbox edge) and 60, and with a sandbox cluster stage 55 (cluster), which takes gVisor and the rest of `deploy/sandbox-cluster` to this release. It does not run stage 50. In split mode run `make services` yourself, and **before** `make upgrade`, when a pin it uses changed (CAPI, CAPMOX, kamaji) or when this checkout has another version of `deploy/charts/proxmox-kamaji-cluster`: stage 55 points the sandbox cluster at that version, and only stage 50 puts it into the site's own chart registry (`services.chart_repo`). Until it is there, that cluster keeps running and none of its machines can be changed. In split mode stage 10 also moves the portal's mint grant of an install from before 2026-11-16 ([an existing site](proxmox-permissions.md#an-existing-site)); a task that fails with `NOT FINISHED` and is ignored means another portal token of the Proxmox cluster still needs its own script run. |
+| `make services` | Split mode: stages 00, 10 and 50, the part that `make upgrade` leaves alone. It can replace machines of the services cluster: read [Split mode](#split-mode-managed-kubernetes-and-databases) first. |
 | `make identity-check` | What stage 10 would grant, align and take away, writing nothing. Run it before an upgrade that changes grants. |
 | `make templates` | Build new template versions now. Keeps two per OS and node. |
 | `make storage-rebench` | Re-run fio. Never changes the class of a live volume. |

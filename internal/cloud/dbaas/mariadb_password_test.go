@@ -174,7 +174,7 @@ func newMariaDBCluster(t *testing.T) (*mariaDBCluster, *Service, DatabaseSpec) {
 		t.Fatal(err)
 	}
 	if _, err := s.SetAccess(t.Context(), spec.ProjectID, spec.ID, EngineMariaDB, []DBDatabase{{Name: "shop"}},
-		[]DBUser{{Name: "shop_app", Databases: []string{"shop"}}, {Name: "max_user_connections", Databases: []string{"shop"}}, {Name: "login_x", Databases: []string{"shop"}}}, nil); err != nil {
+		[]DBUser{{Name: "shop_app", Databases: []string{"shop"}}, {Name: "max_user_connections", Databases: []string{"shop"}}, {Name: "login_x", Databases: []string{"shop"}}}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	f.crs["mariadbs"] = map[string]map[string]any{key("pc-db-p1", spec.ID): {"metadata": map[string]any{"name": spec.ID},

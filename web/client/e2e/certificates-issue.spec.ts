@@ -139,27 +139,87 @@ test("a CNAME that is missing is shown with the record, the form can be sent, an
   await names(page).fill("shop.example.com *.shop.example.com")
   await names(page).blur()
   const check = dialog.getByTestId("certificate-check")
-  await expect(check).toContainText("Add one record for shop.example.com, once")
+  await expect(check).toContainText("Add one CNAME record for shop.example.com, once")
   await expect(check.getByRole("region", { name: "Target" })).toHaveText("k3v9q1.acme.apps.example.com")
   await expect(check.getByRole("button", { name: "Copy Target" })).toBeVisible()
   await expect(check.getByRole("listitem")).toHaveCount(1) // the name and its wildcard are proved with one record
   // What was found out about other names is not shown beside new ones.
   await names(page).fill("shop.example.com")
-  await expect(check).not.toContainText("Add one record")
+  await expect(check).not.toContainText("Add one CNAME record")
   await order(page)
 
   const made = row(page, "shop-example-com")
   await expect(made).toContainText("Waiting")
-  await expect(made).toContainText("Your DNS host does not show it yet")
   const todo = page.getByRole("region", { name: "To do for certificate shop-example-com" })
   await expect(todo.getByRole("region", { name: "Name" })).toHaveText("_acme-challenge.shop.example.com")
   await page.evaluate(() => { (globalThis as Hooks).__mockRecordsRight = true })
+  await page.getByRole("button", { name: "Refresh" }).click()
+  await expect(todo).toHaveCount(0)
+  await expect(made).toContainText("Being issued", { timeout: 15_000 }) // by itself, and not after the half minute of one that waits
   for (let i = 0; i < 3; i++) {
     await page.getByRole("button", { name: "Refresh" }).click()
     await expect(page.getByRole("button", { name: "Refresh" })).toBeEnabled()
   }
   await expect(made).toContainText("Renews by itself")
-  await expect(todo).toHaveCount(0)
+})
+
+test("a zone that the domain does not use says so, and a token in use names the record that replaces it", async ({ page }) => {
+  await issuing(page)
+  await page.addInitScript(() => {
+    (globalThis as Hooks).__mockDnsTokens = [{ id: "dns-1", name: "main", provider: "cloudflare", zones: [{ name: "example.net", zoneId: "z", active: true, editable: true }] }]
+  })
+  await page.goto(PATH)
+  await page.getByRole("button", { name: "New certificate", exact: true }).click()
+  const check = page.getByRole("dialog").getByTestId("certificate-check")
+  await names(page).fill("idle.example.info")
+  await names(page).blur()
+  await expect(check).toContainText("the domain does not use its name servers")
+  await expect(check).toContainText("set the name servers ns1.example.com")
+  await expect(check.getByRole("region", { name: "Target" })).toBeVisible()
+
+  await names(page).fill("shop.example.net")
+  await names(page).blur()
+  await expect(check).toContainText("shop.example.net: nothing to do")
+  await expect(check.getByRole("region", { name: "Target" })).toBeHidden() // only an option, and folded
+  await check.getByText("Do without the token: one CNAME record").click()
+  await expect(check.getByRole("region", { name: "Name" })).toHaveText("_acme-challenge.shop.example.net")
+  await expect(check.getByRole("region", { name: "Target" })).toBeVisible()
+  await axe(page)
+  // The record is there now: the form that is open says so by itself, and the token is free to go.
+  await page.evaluate(() => { (globalThis as Hooks).__mockRecordsRight = true })
+  await expect(check).toContainText("The CNAME record is right", { timeout: 15_000 })
+})
+
+test("each domain says how it is proved: a zone here, a name of this cloud, a record to add, and a token as the other way", async ({ page }) => {
+  await issuing(page)
+  await page.goto(PATH)
+  await page.getByRole("button", { name: "New certificate", exact: true }).click()
+  const dialog = page.getByRole("dialog")
+  const check = dialog.getByTestId("certificate-check")
+  await names(page).fill("shop.example.org shop-3f9a1c.az1.apps.example.com shop.example.com")
+  await names(page).blur()
+  await expect(check.getByRole("listitem")).toHaveCount(3)
+  await expect(check).toContainText("example.org is a DNS zone of this project")
+  await expect(check).toContainText("This cloud gave the name to this project")
+  // The record is there to copy, and the token is offered below it without being in the way.
+  const token = check.getByLabel("Cloudflare API token")
+  await expect(check.getByRole("region")).toHaveCount(3)
+  await expect(token).toBeHidden()
+  await check.getByText("The domain is at Cloudflare?").click()
+  await expect(token).toBeVisible()
+  await axe(page)
+
+  // A name of this cloud that is not this project's, and a wildcard below one that is.
+  await names(page).fill("web-a1b2c3.az1.apps.example.com")
+  await names(page).blur()
+  await expect(check).toContainText("is not the name of a server or load balancer of this project")
+  await expect(check.getByText("The domain is at Cloudflare?")).toHaveCount(0)
+  await expect(check).not.toContainText("You need not wait") // no waiting makes it this project's
+  await dialog.getByRole("button", { name: "Get certificate" }).click()
+  await expect(page.locator("[data-sonner-toast]")).toContainText("is not the name of a server or load balancer of this project")
+  await names(page).fill("*.shop-3f9a1c.az1.apps.example.com")
+  await names(page).blur()
+  await expect(check).toContainText("good for itself alone")
 })
 
 test("the form looks again by itself while a record is missing", async ({ page }) => {
@@ -169,9 +229,9 @@ test("the form looks again by itself while a record is missing", async ({ page }
   await names(page).fill("shop.example.com")
   await names(page).blur()
   const check = page.getByTestId("certificate-check")
-  await expect(check).toContainText("Add one record")
+  await expect(check).toContainText("Add one CNAME record")
   await page.evaluate(() => { (globalThis as Hooks).__mockRecordsRight = true })
-  await expect(check).toContainText("the record is right", { timeout: 15_000 })
+  await expect(check).toContainText("The CNAME record is right", { timeout: 15_000 })
   const asked = (await calls(page, "/certificates/check")).length
   await page.waitForTimeout(11_000)
   expect(await calls(page, "/certificates/check")).toHaveLength(asked) // and stops when nothing is left to do
@@ -200,7 +260,7 @@ test("a certificate that waits for a token takes it on the page", async ({ page 
   await todo.getByLabel("Cloudflare API token").fill("good")
   await todo.getByRole("button", { name: "Connect" }).click()
   await expect(todo).toHaveCount(0)
-  await expect(row(page, "shop-example-net")).toContainText("Being issued")
+  await expect(row(page, "shop-example-net")).toContainText("Being issued", { timeout: 15_000 }) // by itself
   expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toContain("good")
 })
 
@@ -414,7 +474,7 @@ test("a token for one of two domains is right, and one for none of them is said"
     await page.getByRole("button", { name: "New certificate", exact: true }).click()
     await names(page).fill("shop.example.net other.example.com")
     await names(page).blur()
-    await check.getByLabel("Cloudflare API token").fill(token)
+    await check.getByRole("textbox", { name: "Cloudflare API token" }).fill(token) // the open one: beside the CNAME it is folded
     await check.getByRole("button", { name: "Connect" }).click()
   }
   await connect("elsewhere")
@@ -564,7 +624,7 @@ test("what is to be done for a certificate in service does not call it not ready
   await order(page, "Save")
   const todo = page.getByRole("region", { name: "To do for certificate shop-2027" })
   await expect(todo).toContainText("The certificate in use of shop-2027 still serves. The next one waits for this.")
-  await expect(todo).toContainText("Add one record for shop.example.com, once")
+  await expect(todo).toContainText("Add one CNAME record for shop.example.com, once")
   await expect(page.getByText("is not ready")).toHaveCount(0)
 })
 

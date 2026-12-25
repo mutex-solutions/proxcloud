@@ -1,0 +1,11 @@
+# The management VMs of placement=pve-vm are in no inventory file: this puts them into the group mgmt, for this run only.
+- name: Add the VM to the mgmt group
+  ansible.builtin.add_host:
+    name: "pc-mgmt-{{ pc_i + 1 }}"
+    groups: mgmt
+    ansible_host: "{{ item | split('/') | first }}"
+    ansible_user: "{{ pc.mgmt.vm.user }}"
+    ansible_ssh_common_args: "{{ pc.mgmt.ssh_common_args }}"
+  changed_when: false
+  loop: "{{ pc.mgmt.vm.ips[:pc.mgmt.vm.servers] }}"
+  loop_control: {index_var: pc_i}

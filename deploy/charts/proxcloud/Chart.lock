@@ -10,6 +10,6 @@ dependencies:
   version: 7.2.0
 - name: cloudnative-pg
   repository: https://cloudnative-pg.github.io/charts
-  version: 0.29.0
-digest: sha256:c73b53f5485d6358c238b6a68e1482db156f8cbe6daab1a4864a953defa40a41
-generated: "2026-07-07T14:47:12.524848+07:00"
+  version: 0.29.2
+digest: sha256:0d4f8e2442300d042e1854ecb31cc3b5ba1bee721e694d15a63e8c80c418289a
+generated: "2026-12-25T08:34:10.951558049Z"

@@ -5,7 +5,7 @@
   not offer them. No database, chart, offer or bill changes. Customers who have such a database read other texts.
 - **If you offer one of them, look at your offer.** MySQL: stop selling it, nobody can log in to a database and its backups
   fail. Kafka and OpenSearch: three instances only. Valkey and FerretDB: one instance only, and Valkey only as a cache.
-  `"closed": true` stops new databases of an engine and leaves the ones that exist alone. Keep the versions that your
+  `"closed": true` stops new, empty databases of an engine and leaves the ones that exist alone. Keep the versions that your
   databases have ([what was tried of each](docs/managed-dbaas.md#what-was-tried-of-the-other-engines)).
 - **The operator versions in the documentation are those that a new cluster was tried with.** Moving a running operator to them
   was not tried. Strimzi 1.4.0 does not run Kafka 4.2.x: move such databases to 4.3.0 first.

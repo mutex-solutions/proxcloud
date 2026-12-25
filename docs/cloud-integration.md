@@ -1974,7 +1974,7 @@ that read fails, or its answer is not a list, the cached zones stay until the ne
 ### Who writes a zone
 
 Every write of records goes through one place, `internal/cloud/dnsnames/engine.go`: the customer's editor and MCP tools today, and
-what the portal writes for certificates and apps later. A write of one name and type sends the whole set, so two writers that
+what the portal writes for certificates, and for apps later. A write of one name and type sends the whole set, so two writers that
 do not know of each other lose values. The rules (`rules.go`):
 
 - **One lock per zone**, over all API replicas and over two providers of the same server. A change of an owner's list also locks the
@@ -1999,7 +1999,37 @@ do not know of each other lose values. The rules (`rules.go`):
   portal's senders are added to the line that is there, and later only they are taken out.
 - **A zone the portal cannot write** makes a to-do with the exact record. It is looked for at the provider's `ownershipResolvers`,
   or at the public ones when the project has no DNS provider.
+- **A write without an answer may still arrive**, also after the replica that sent it is gone. Its value stays in the row (`writing`,
+  `sentAt`), and for five minutes after it, when nobody wants the value any more, the portal looks for it and takes it out.
+  A PowerDNS server takes whole sets, so a late write would also take back what was written at the name since. The row keeps what was sent
+  (`sent`), and until it stands there, or five minutes have passed, nothing else is written at that name: an edit of it is a `409` that says
+  until when, and the portal's own changes wait. An answer that the server failed (5xx) counts as none. Other names of the zone go on. A
+  change that never reached the server, or that it refused (4xx), holds up nothing.
 - The [maintenance job](jobs-scheduling.md#maintenance-jobs) `dnsNames` goes on with what does not stand yet.
+
+**The proof of a certificate** is a TXT value at `_acme-challenge.<name>`, there for the minutes of an order. Which way it goes is
+decided anew before each order and each value (`dnsnames/door.go`), and what the caller says has no part in it:
+
+- **A CNAME record at that name** that leads to `<label>.acme.<site zone>`. The site writes the value there, with its own token. The label is
+  a digest of the project's id and the name: it is stored nowhere, it is the same after a restore, and since no two projects have one id
+  it is never another project's. Every resolver that answers has to show exactly this target. Any other CNAME record is not followed.
+- **A zone of the project**, on PowerDNS or connected at Cloudflare: written as the project, beside the other values at the name. Only when
+  the domain asks that zone: the public DNS has to show one of its name servers (the provider's `nameservers`, or the NS records at the top
+  of the zone; for a domain at Cloudflare that Cloudflare does not call active, those it gave). Where no resolver answers, it counts as
+  asked.
+- **A name below the site zone**, only when the site gave exactly this name to a server or a load balancer that the project has now: a row of
+  `dns_name` of the project `site`, of type A or AAAA, with the owner `server/<resource id>` or `lb/<resource id>`. The site writes it. No
+  wildcard, no name below it, and no other way opens a name there, a token of a project for the whole domain neither.
+- **A DNS token of the project** for a domain that is not connected: straight at Cloudflare, by the exact value (`dnsnames/proof.go`).
+
+Before an order starts, the portal proves again with a test record that the token of each zone at Cloudflare may still write there, unless it
+did within the last five minutes, and every hour for one that was refused. While it may not, no order starts and the page says why. This holds
+for the token of the site zone too, which writes for all projects that use a CNAME record. A write that Cloudflare refuses, of a proof or of any
+other record, is noted on the token at once, so a right that goes in those five minutes costs one failed try and no more.
+
+Who writes a value, a token or the names engine, is stored with the order before the write, and only that one takes it out: a record of the
+customer's with the same text stays. That nobody wants a value any more is stored before its zone is looked up, so the sweep takes it out
+whatever becomes of the order. When the site's own zone does not take it back at once, the customer is not asked to do anything.
 
 Deleting a zone deletes everything in it; names that something still needs become to-dos.
 
@@ -2020,8 +2050,19 @@ A site without this provider has none of it. The API needs to reach `api.cloudfl
 
 **The site zone** (`config.siteZone`, `config.credentialId`) is the ending of the names this cloud gives out itself, for example
 `apps.example.net`. It may lie inside a larger domain, `example.net`: the save finds the domain that holds it. First store a token as the
-site's own (`POST /api/v1/admin/dns-credentials`), then save both on the provider. Nothing is named by it yet. From then on:
+site's own (`POST /api/v1/admin/dns-credentials`), then save both on the provider. No server gets a name from it yet. What it
+does today is the CNAME way for certificates (above): every project can prove a domain at any DNS host with one record, and the portal
+writes the proofs at `<label>.acme.<site zone>`. From then on:
 
+- **Keep the ending.** Customers have CNAME records that lead there. With another ending their next renewal waits until each of them has
+  changed his record; the page says so to him, and the certificate in use serves until it ends.
+- **The zone cannot be given up while proofs stand in it.** A save that clears the site zone, or names one in another domain, and the
+  deletion of its provider are a `409` for the minutes of an order: nobody could take the proof out afterwards. One that could not be taken
+  out for an hour holds up nothing any more and is named in the log.
+- The API asks the public DNS whether the customer's record is there, over TCP port 53
+  ([which resolvers](configuration.md#certificates-the-portal-gets)). Where none of them answers, these orders wait.
+- When your domain has CAA records, let the authority in with a line that names no account: every project has an account of its own. That is
+  for certificates of names below the site zone. For a customer's domain the authority reads the CAA records of that domain.
 - A project that connects `example.net` with a token of its own writes nothing at `apps.example.net` or below it, texts for certificates
   included, and no NS record above it. This holds in the portal only. Whoever has the token can still write there at Cloudflare.
 - The same holds for zones on PowerDNS. A project that has the zone `apps.example.net` or one below it there can still read it, and cannot

@@ -57,15 +57,8 @@
           ssh_key: "{{ pc_ssh_public_key }}"
           tags: proxcloud;proxcloud-mgmt
       loop: "{{ server_indexes }}"
-    - name: Add the VM to the mgmt group
-      ansible.builtin.add_host:
-        name: "pc-mgmt-{{ item + 1 }}"
-        groups: mgmt
-        ansible_host: "{{ vm_cfg.ips[item] | split('/') | first }}"
-        ansible_user: "{{ vm_cfg.user }}"
-        ansible_ssh_common_args: "{{ pc.mgmt.ssh_common_args }}"
-      changed_when: false
-      loop: "{{ server_indexes }}"
+    - name: Add the VMs to the mgmt group
+      ansible.builtin.include_tasks: tasks/mgmt-hosts.yml
 
 - name: Wait for the mgmt VMs
   hosts: mgmt

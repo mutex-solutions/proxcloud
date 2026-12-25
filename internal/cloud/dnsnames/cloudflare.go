@@ -205,7 +205,8 @@ func (c cloudflare) deleteRecord(ctx context.Context, zoneID, id string) error {
 // is a record of its own with an id. No call replaces a set or a record, and a delete names one record.
 type CloudflareZone struct {
 	api      cloudflare
-	id, name string // name with the final dot
+	id, name string                // name with the final dot
+	refused  func(context.Context) // is told that the token may not write here
 }
 
 type cfRecord struct {
@@ -463,6 +464,9 @@ func (z CloudflareZone) write(ctx context.Context, live, sets []powerdns.RRSet) 
 	case no.code == cfNoRecord: // deleted since that look
 		return nil, fmt.Errorf("%w (%w)", errChanged, err)
 	case no.lost():
+		if z.refused != nil {
+			z.refused(ctx)
+		}
 		return nil, fmt.Errorf("%w (%w)", ErrToken, err)
 	case no.code == 0: // not Cloudflare's own words: something on the way there refused it
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)

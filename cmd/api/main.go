@@ -1890,8 +1890,8 @@ func certificateEngine(ctx context.Context, cfg *config.Config, pg *pgdoc.DB, jo
 	if err != nil {
 		return nil, err
 	}
-	e := &acme.Engine{DB: pg, Jobs: jobs, Keys: keys, Resolvers: resolvers, TXT: project.CertificateDNS{Tokens: tokens}, Publish: projectH.PublishCertificate,
-		Door: projectH.CertificateDoor, Site: func(context.Context) (acme.Site, error) { return acme.Site{}, nil }, // no zone for automatic names yet
+	e := &acme.Engine{DB: pg, Jobs: jobs, Keys: keys, Resolvers: resolvers, TXT: project.CertificateDNS{Tokens: tokens, Names: projectH.DNSNames()}, Publish: projectH.PublishCertificate,
+		Door: projectH.CertificateDoor, Site: projectH.CertificateSite,
 		// ponytail: 4 orders at a time per process; one takes up to two minutes. More when a restore of a big site has to renew hundreds.
 		Workers: 4, Poll: cfg.Jobs.PollInterval, Lease: cfg.Jobs.LeaseDuration}
 	if err := e.Ensure(ctx); err != nil || cfg.Jobs.MaintenanceOff {
