@@ -598,7 +598,42 @@ action `LIST_RECORDS` answers the same below `result`, as the MCP tool does, and
 `404` for a resource that is no DNS zone, `409` when the server does not hold the zone for this project, `502` when it
 does not answer. A project has at most 50 zones: past that `POST /api/v1/project/{id}/dns-ownership` and the create of a
 `DNS_ZONE` answer `409`. A set with values that the portal wrote, or relies on, for something else in the project also has
-`managed`: a list of `{nameId, owner, values}`, where `owner` is for example `app/<id>`.
+`managed`: a list of `{nameId, owner, values}`, where `owner` is for example `app/<id>`, or `another project` without a
+`nameId` for one of another project or of this cloud itself (only in a domain at Cloudflare that several opened). In such a zone a record also has
+`proxied: true` when Cloudflare answers for it with addresses of its own, and a `ttl` of `1` is Cloudflare's *Auto*.
+
+**Connecting a domain at Cloudflare** (from v0.18.0). `POST /api/v1/project/{id}/cloud` with
+`{"type": "DNS_ZONE", "data": {"name": "example.org", "credentialId": "<id>"}}`, where `credentialId` is a
+[DNS token](#dns-tokens-of-a-project) of the project. The domain stays where it is and becomes a zone of the project, with the
+same actions as any other. It goes to the project's provider of the kind `dns-hosted` when the request names no service. It needs
+`project:cloud_resource:api_access`; editing records afterwards needs `manage`, as always.
+
+- The token proves that the domain is yours: a TXT value is written at `_acme-challenge.<domain>` and removed again. There is no
+  ownership challenge. `409` with the reason when the token cannot do that, `400` when `name` is only a part of a domain there,
+  `404` for a token of another project, `502` when Cloudflare does not answer, `409` past 50 zones.
+- `data.zone` has `backend: "cloudflare"`, `zoneId`, `credentialId`, `nameservers` (Cloudflare's for this domain) and `status`:
+  `ACTIVE`, `PENDING` (the domain's name servers are elsewhere, so nobody sees the records yet) or `NO_ACCESS` (the token expired, was
+  withdrawn, or does not see the domain any more). The services sync refreshes it, and so does a new token in the place of the old
+  one. No answer of Cloudflare removes the zone here.
+- The same request with another `credentialId` changes the token of a zone that is connected. A token that a zone is opened with
+  cannot be deleted (`409`).
+- A project has one connection for each domain: `409` when another provider of this kind has it already.
+- Two projects may connect the same domain. A name that one of them holds is a conflict for the other, which is not told whose it is.
+- `DELETE /api/v1/project/{id}/cloud/{resourceId}` **disconnects** the zone and needs `api_access` too. The records the portal wrote
+  for this project are taken out; the domain and all other records stay. It does not need `manage`, and connecting does not either.
+  - `502` while Cloudflare does not answer or gives another error, `503` while the portal cannot read the token, `409` when somebody
+    changed one of the portal's records there while the request ran. The zone stays connected. Records that were taken out before the error are written again within the hour, unless you disconnect again first.
+  - With a token that Cloudflare refuses, or that does not see the domain, the zone goes from the project and the portal's records stay at
+    Cloudflare. The API's log names them.
+  - `404` when the zone was disconnected already, also when the domain was connected again since.
+- `SET_RECORD` and `DELETE_RECORD` are about everything at the name and type but the portal's own values. A value that somebody added at
+  Cloudflare since you read the records, and that is not in your list, is deleted without a message: read them again right before.
+- A change of a record is refused (`409`) when somebody changed that name at Cloudflare while the request ran. Nothing was written: try
+  again.
+- With the service `dns` switched off for the region no domain can be connected (`404`). Those that are connected keep working and can be
+  disconnected.
+- Names at the site's own zone (`config.siteZone`, [below](cloud-integration.md#domains-at-cloudflare)) are refused (`409`), and so is
+  an NS record above it.
 
 **Changing a record of a DNS zone.** The actions `SET_RECORD` and `DELETE_RECORD` replace or delete what the caller has at one
 name and type. From v0.18.0 they keep what the portal wrote there, and what it found there and relies on:
@@ -774,16 +809,16 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     `dnsNames` (the subject alternative names, IP addresses among them), `notBefore`, `notAfter`, `fingerprint`
     (SHA-256 of the server's certificate, hexadecimal), `keyType` (`RSA 2048`, `ECDSA P-256`), `chainLength`,
     `file` (the name of its file on an appliance: the SHA-256 of the chain), `createdAt`, `usedBy` (the names of
-    the load balancers with a listener that names it), `status` (`ACTIVE`; `ISSUING` and `WAITING` are kept for
-    certificates the portal gets by itself, which nothing makes yet), `generation` (1 after the upload, one more with
-    each new content), `updatedAt` (of the last new content) and `places`. **No route returns the private key.**
+    the load balancers with a listener that names it), `source` (`upload` or `acme`, below), `names`, `status`, `generation` (1
+    after the upload, one more with each new content, 0 while there is none), `updatedAt` (of the last new content) and
+    `places`. **No route returns the private key.**
   - `places` says for each of those load balancers what was **seen** there: `kind` (`load-balancer`; other kinds of places
     will follow, and `usedBy` names them too), `ref` (the id of its cloud resource), `name`, `state` and `reason`. `CURRENT`: every appliance is up and was seen to serve the
     configuration with the certificate as it is now, since its last new content. `PARTIAL`: some of them were; `reason`
     says how many, and whether the one that holds the address is behind. `UPDATING`: a change of the last minutes is on
     its way. `BEHIND`: no appliance was seen so, with the reason; also in a project that is not active, whatever was seen
     before. `WAITING`: the certificate has no content yet, or, for a place that is no load balancer, none that is valid
-    for the names it is served under. For a load balancer, it is the whole configuration that is compared: another change
+    for the names it is served under; or the portal was away and asks the authority first, which `reason` then says. For a load balancer, it is the whole configuration that is compared: another change
     of the load balancer that waits there gives `PARTIAL` or `BEHIND` too, and `reason` says what it is.
   - `POST /api/v1/project/{id}/certificates` with `name` (as a load balancer's), `certificate` (PEM: the server's
     certificate first, then each intermediate that signed the one before it; at most 5) and `privateKey` (PEM,
@@ -793,8 +828,63 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     `409` for a name the project has or past 50 certificates. An expired certificate, one not valid yet and one
     that names no host are taken, and the answer carries `warnings`. The answer is the certificate as `GET` gives
     it.
+  - **Certificates the portal gets and renews**, where the site offers an authority (`authorities` in `certificate-options`
+    below; [how an operator turns it on](configuration.md#certificates-the-portal-gets)). Anywhere else these calls are a `409`.
+    - `POST .../certificates` with `{name, acme: {names, authority, keyType}}` in place of a chain and a key. `names`: 1 to 20
+      domain names, wildcards too; `authority`: the first one offered when absent; `keyType`: `ecdsa-p256` (default) or `rsa-2048`.
+      Without `name` it gets one from its first domain. The answer comes at once, `status` `ISSUING`; the row is there from then
+      on, and a listener may name it. `409` for names the portal already gets a certificate for from that authority, with whatever key: the authority counts by the names.
+    - `PUT .../certificates/{certId}` with `{acme: {...}}`: other names, or, on an upload, **let the portal renew this**. What
+      is left out stays (an upload: its names, the first authority, `ecdsa-p256`), but for an authority that is offered no more: the
+      first one takes its place. No listener is edited: what is in service stays until the new content is there, and a
+      try that fails changes nothing. A name that would be lost is the `409` described below, before anything is ordered. A
+      chain and a key on such a certificate make it an upload again. A certificate that was made for an app is changed there: `409`.
+    - `POST .../certificates/{certId}/renew` with `{}`: now, with a new key, or another try at once of an order that failed.
+      Three times in 7 days, then `429`. One that waits for a DNS token or a limit only looks again, which does not count.
+    - `POST .../certificates/{certId}/renew` with `{revokeOld: true}` or `{revokeNow: true}`, for a key that somebody else may have: a
+      new certificate with a new key, and the authority revokes the old one ([how that goes](certificates.md#revoke)). With `revokeOld` it
+      waits until the new one was seen in every place, 24 hours at most; after that the old one is revoked whatever still serves it.
+      With `revokeNow` it does not wait: what still serves the old one breaks for clients that check. `generation` (default: the one
+      of now) says up to which content: everything the portal got for the certificate until then and that has not ended is revoked. Send
+      the one that was shown: when it has a successor already, no other certificate is ordered, so a request that comes twice does no harm.
+      With `revokeNow`, the `generation` of a revocation that waits ends the wait. The limit of three renewals does not hold it back, and it counts as one.
+      `409` for an uploaded certificate, which its issuer revokes, for one without content, for one that is revoked or has ended, and
+      where the site offers its authority no more, and in a suspended project. No deletion takes a revocation back, neither of the certificate nor of the project.
+    - `revocation` in the answer, until the revoked certificate would have ended: `state` (`WAITING`; `REVOKING`: the authority is asked until
+      it has done it, `message` and `nextTryAt` say why it has not yet; `REVOKED`), `generation` (the content it is of: an open one is
+      answered before one that is done, and of two the newer), `askedAt`, `revokeAt` (at the latest), `revokedAt` and `waitsFor`: places as in `places`, and one of the `kind`
+      `certificate` while the new one is not there. A place counts only when it is `CURRENT`.
+    - `revoked`: `true` while the certificate in use is revoked itself and no new one is there, whatever `revocation` speaks of.
+    - `mayServe`, of a certificate the portal got: places as in `places` that do not name it, and were not seen with what they are to serve now. They
+      may still serve a certificate they named before, so a revocation waits for them too.
+    - A certificate that is known to be revoked goes into service nowhere any more, as one that has ended: a load balancer whose
+      listener names it takes no change until the new one is there.
+    - `POST .../certificates/check` with `{names, authority, keyType}`: a list of items, one for each domain that has to be proved
+      and one for a limit that would hold the order back now. It changes nothing.
+    - An **item** is `id`, `kind` (`dns`, `dns-credential`, `certificate`), `title`, `message`, `values` (`{label, value}`, a record to
+      copy), `state` (`READY`, or `WAITING` for something) and `required` (`false`: nothing waits for it). `dns-credential` asks for a
+      DNS token of the project (below) that reaches the domain, the one way to prove a name today.
+    - `GET` then also has `acme` (what was asked for), `reason`, `nextTryAt` (an estimate where a limit is the reason), `renewAt`,
+      `items` that are still to be done, and `status`: `ISSUING`; `WAITING` for a limit or for somebody; `ACTIVE`; `RENEW_FAILED`: the
+      content of before is in service; `ACTION_NEEDED`: a first try failed, or the site no longer offers the authority.
+      A failed try is repeated after 1, 2, 4, 8, 16 and then every 24 hours; one that waits for a token looks every five
+      minutes, and at once when a token is stored or checked.
+    - `public`, of a certificate with content the portal got: `false` when that content is of an authority no client trusts. `acme` may
+      ask for another authority by then; `public` changes when the new content is there.
+    - `alarms` (`{message, mail}`), of an upload too: it is about to end (30, 14, 7 and 1 days before, one the portal renews 7, 3 and
+      1), its renewal has not come through for three days, a place is behind for a day. Every owner of the project gets one mail
+      about each. `mail`: `sent` when all have it, `failed` or `skipped` (the site sends none), absent while one is still to go out.
+    - A project gets 20 orders a day, and one domain 40 new certificates in 7 days for all projects together. More wait, with a date.
+      A suspended project's certificates are renewed, and its load balancers get them when it is active again.
+    - After the portal was away for more than an hour, or with a restored database that is older than that, a load balancer that uses such a certificate
+      takes no change until the authority was asked about it, a minute or two; its status says so. A change that was saved
+      meanwhile arrives with the next pass, up to five minutes later. It takes longer when the authority wants the certificate
+      replaced at once, as one that it revoked: until the new one is there, whatever that waits for. No place reads `CURRENT`
+      before it was looked at again. A restored copy that is younger than an hour is not told from a restart: what the places say is of
+      the copy then, and one renewed after it may go back to the certificate of before, which has not ended yet. One that has ended is
+      put into service nowhere, and a load balancer whose listener names it takes no change until it is renewed or taken off.
   - `DELETE .../certificates/{certId}`: `409` naming the load balancer while a listener names it, or another place that
-    uses it.
+    uses it. A revocation that was asked for goes on.
   - `PUT .../certificates/{certId}` with `certificate` and `privateKey`: new content under the same id. No listener is
     edited: each load balancer that names the certificate gets it in the background, in one reload per appliance that
     closes no open connection, the standby first; `places` says how far it is. Checked as an upload is, and more
@@ -813,15 +903,17 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   - The chain and the key are stored as one blob encrypted with the portal's encryption key (AES-256-GCM, bound to
     the project and the certificate id). `POST` answers `503` on a portal whose encryption key is missing or
     shorter than 32 characters, and nothing is stored. A project's certificates are deleted with the project.
-- **DNS tokens** of a project: a token with which the portal may write records of a domain at Cloudflare.
+- <a id="dns-tokens-of-a-project"></a>**DNS tokens** of a project: a token with which the portal may write records of a domain at Cloudflare.
   Reading needs `project:cloud_resource:read`. Storing, changing, checking and deleting one needs
   `project:cloud_resource:api_access`, not `manage`: the project then acts with somebody's credential at another
   company. **No route returns the token.**
-  - `GET /api/v1/project/{id}/certificate-options`: `providers`, each with `id`, `name` and the `fields` of its form.
-    Today `cloudflare` alone.
+  - `GET /api/v1/project/{id}/certificate-options`: `providers`, each with `id`, `name` and the `fields` of its form (today
+    `cloudflare` alone), and `authorities`, each with `id`, `name` and `public` (`false`: no client trusts its certificates).
+    Without `authorities` the site gets no certificates by itself.
   - `GET /api/v1/project/{id}/dns-credentials`: a list of `id`, `name`, `provider`, `createdAt`, `checkedAt`, `problem`
-    (why Cloudflare refused the token at the last check), `pending` and `leftover` (below) and `zones`: every domain the token
-    **sees**, with `name`, `zoneId`, `active` (Cloudflare serves the domain) and `editable` with `checkedAt`: a record
+    (why Cloudflare refused the token at the last check, or at a write for a certificate; such a token is not used until it is
+    replaced or checked again), `pending` and `leftover` (below) and `zones`: every domain the token
+    **sees**, with `name`, `zoneId`, `nameServers`, `active` (Cloudflare serves the domain) and `editable` with `checkedAt`: a record
     was **written there and removed again** with this token. Seeing a domain proves no right to change it.
   - `POST .../dns-credentials` with `name` (lowercase letters, digits, dashes, at most 32), `provider` and `token`. The
     token is checked at Cloudflare before it is stored. `400` when Cloudflare refuses it or it sees no domain, and for a
@@ -836,7 +928,9 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     was written and is not removed yet (then it is in `pending`, and an outage leaves `editable` as it was). `409` while
     another check or change of the same token runs. `502` when Cloudflare does not answer; when that was the write itself,
     the message says that it is not known whether the value was written, and it is in `pending`.
-  - `DELETE .../dns-credentials/{credId}` tries to remove what is pending and answers as `leftover` what may be left.
+  - `DELETE .../dns-credentials/{credId}` answers `409` while a connected zone is opened with the token (for the site: while a
+    provider's `siteZone` is). Otherwise it tries to remove what is pending and answers as `leftover` what may be left. `409` while a
+    certificate is renewed with the token and no other token reaches its domain.
   - `pending` names test records (`name`, `value`) the portal wrote, or may have written, and still tries to remove: a
     [maintenance job](jobs-scheduling.md#maintenance-jobs) does so every minute. A write whose answer was lost is looked
     for during five minutes. After five refusals, for example of a withdrawn token, the record moves to `leftover`. Such a
@@ -1515,6 +1609,7 @@ From v0.17.0 some actions of a managed database answer `409` and change nothing
 | `RESTART`, `RESIZE`, `SET_PARAMETERS`, `RESIZE_STORAGE` and `bump-chart` (v0.18.0) | a MariaDB database with several instances and backups on chart 0.7.0 or later, of which a replica has an error and is not being repaired yet: about five minutes. Taken again once the repair has begun, unless a second replica has an error younger than that |
 | `CREATE_BACKUP` (v0.18.0) | a MariaDB database on the platform's store with three backups that began in the last 24 hours, or while the backup asked for last is not completed (for an hour at most) |
 | any change (v0.18.0 on every provider, before only with the platform's backup store) | the database changed while this one ran, by another request or, rarely, by ArgoCD writing its state; read the database again and repeat it |
+| `MANAGE_ACCESS` with `expected` (v0.18.0) | the databases, the users or what they may use are not the ones in `expected` any more |
 | `SCALE_REPLICAS` | more instances than the location has database machines, on a database that stays on a chart older than 0.6.2 ([managed-dbaas.md](managed-dbaas.md#several-instances-on-a-small-site)) |
 | every action that changes the database | something else changed it at the same moment: `database or backup settings changed; refresh before trying again` |
 | `RESIZE_STORAGE` (v0.18.0) | the disk of a postgresql or ferretdb database is full, and its volumes cannot grow (the storage class, or the location's access rules), cannot all be read, or are at the size asked for already |
@@ -1555,7 +1650,9 @@ platform's store to a schedule that can run more than once a day and a retention
 ([managed-dbaas.md](managed-dbaas.md#what-a-mariadb-database-does-not-take)). `CREATE_BACKUP` answers `503` while that store
 does not answer or has no bucket for the project. A refused backup request has `errors.details.reason` = `mariadb_backup`. In the service list an entry of `databaseEngines`
 with `closed: true` takes no new empty database (`400`), and `retiredVersions` lists every version that a new database cannot have
-and an existing one is still backed up and restored on.
+and an existing one is still backed up and restored on. The entry of `mariadb` has `backupDataGiB` where the location has a backup
+store: about how much data one database can have for its backups to work
+([managed-dbaas.md](managed-dbaas.md#provider-registration)).
 
 From v0.18.0 `RESET_PASSWORD` and `RESET_USER_PASSWORD` of a MariaDB database answer only when the server takes the new
 password. That is after some seconds as a rule; the portal waits for it up to 35 seconds and answers within 55, whatever happens.
@@ -1570,6 +1667,14 @@ primary. It answers `{"result": "REBUILDING"}`. The database's row names such in
 `database.stuck_instances: [{"name", "since", "reason", "rebuild"}]`, absent when there is none; the action is for the ones
 with `rebuild: true`
 ([managed-dbaas.md](managed-dbaas.md#an-instance-that-does-not-follow-its-primary)).
+
+The lists of `MANAGE_ACCESS` are the whole new state: a database that is not in them is dropped with its data, also one that
+another request added after you read them. From v0.18.0 `data.expected` guards against that: `{"databases": [{"name"}], "users":
+[{"name", "databases", "roles"}]}`, as `database.databases` and `database.users` of the row had them. They are compared with what is in place when the change is
+written, in any order and without the owners. Without `expected` nothing is compared, as before. The customer's console always sends it.
+
+From v0.18.0 `CREATE_BACKUP` of a database answers `{"result": "BACKING_UP", "requestedAt": "2026-12-24T12:00:00Z"}`. The run you asked for has a
+`createdAt` in `LIST_BACKUPS` that is not before it. An earlier run may still be on its way and end after your request.
 
 From v0.18.0 the backups of a MariaDB database are read from the store. `LIST_BACKUPS` answers one entry for each file, with
 `sizeBytes`, and before them the last run while that left none (`phase` `running`, `pending` or `failed`, with `error`). It
@@ -1587,7 +1692,8 @@ A MariaDB database is restored with the `root` password of its source. A create 
 answers `400`; for a MariaDB database it works until the periodic sweep has removed that password, some minutes after the delete, and answers `409` from then on.
 A backup that was taken while the database had one instance, or of which that is not known, goes into one instance only: its entry in
 `LIST_BACKUPS` has `restoreMaxReplicas: 1`, and a create with `restoreFrom` and more `replicas` answers `400` with the reason.
-`database.restore_max_replicas` says the same of the newest backup, which a restore without a choice takes. Both are absent where there is no limit
+`database.restore_max_replicas` says the same of the newest backup, which a restore without a choice takes. Both are absent where there is no limit.
+An entry with `restorable: false` is a file that no create at this location takes, whatever the number of instances
 ([managed-dbaas.md](managed-dbaas.md#what-a-mariadb-restore-needs-of-its-source)).
 
 From v0.18.0 the row of a postgresql or ferretdb database whose disk is full has `database.disk_full: true`, absent
@@ -1886,13 +1992,20 @@ the merged configuration when the request includes `config.region` or `config.re
 older provider still works. To resolve the ambiguity, set `config.region` or reduce `config.regions` to one entry.
 Until then, changing `config.services` can change the effective region. The first region by name with the sync
 service enabled wins: `compute` for Proxmox, `kubernetes` for Kamaji, `database` for managed databases,
-`object-store` for Ceph S3 and RustFS, `shares` for TrueNAS and `dns` for PowerDNS. Sandbox accepts any enabled
+`object-store` for Ceph S3 and RustFS, `shares` for TrueNAS and `dns` for PowerDNS and `dns-hosted`. Sandbox accepts any enabled
 service. If none qualifies, the provider uses the first region by name.
 
 **A PowerDNS provider** is tested with `POST /api/v1/admin/service/{id}/test-dns` (`admin:service:manage`, from v0.18.0), with
 its stored key. It changes nothing and is not in the audit log. The answer is `version` and `checks`, a list of `id`,
 `status` (`ok`, `warn`, `fail`) and `message` ([the rows](cloud-integration.md#powerdns-zones)). `400` with the reason when
 the API does not answer, refuses the key or has no server of that id, and for a provider of another kind.
+
+**A `dns-hosted` provider** (from v0.18.0) lets the projects it is attached to connect domains at Cloudflare. `config.siteZone` and
+`config.credentialId` are optional and go together: the ending of the site's own names and a DNS token of the site. A save that sets
+or changes them asks Cloudflare, with a test record at that name, and answers `400` with the reason when the token may not write there,
+`404` or `409` when the token was deleted or changed during the save. It waits for the DNS changes that run at that moment;
+`config.siteDomain` (`{zoneId, name}`) then says which domain holds it and is not taken from a request. `config.provider` cannot
+change from or to this kind.
 
 **A Proxmox provider** has one region, set once, and is compared with the other Proxmox providers at a save
 ([the rules](cloud-integration.md#several-proxmox-clusters)). `POST /api/v1/admin/service` and

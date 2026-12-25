@@ -51,7 +51,11 @@
         that: legacy_broker_problem == ''
         fail_msg: "{{ legacy_broker_problem }}"
     - name: Require an explicit and evidenced existing-site cutover decision
-      when: (pc_migration_app.stdout | default('') | length > 0) or (pc_legacy_brokers | length > 0) or pc.jobs_migration.mode != ''
+      # Not on a later run at a site that began without RabbitMQ: it has nothing to decide.
+      when: >-
+        (pc_migration_app.stdout | default('') | length > 0
+        and not (pc_migration_app.stdout | from_json | pc_born_without_broker))
+        or (pc_legacy_brokers | length > 0) or pc.jobs_migration.mode != ''
       ansible.builtin.assert:
         that:
           - pc.jobs_migration.mode in ['retain', 'cutover']

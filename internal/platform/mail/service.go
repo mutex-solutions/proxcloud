@@ -65,12 +65,23 @@ func (s *Service) SendTemplate(ctx context.Context, key string, to []string, var
 // SendTemplateWithAttachments is SendTemplate with files attached (the invoice PDF on the bill
 // mails). Same no-op rules.
 func (s *Service) SendTemplateWithAttachments(ctx context.Context, key string, to []string, vars map[string]any, atts []Attachment) error {
+	_, err := s.send(ctx, key, to, vars, atts)
+	return err
+}
+
+// TrySendTemplate is SendTemplate for a caller that says what became of the mail: sent is false, without an error, where no
+// gateway is configured and where the operator switched the template off.
+func (s *Service) TrySendTemplate(ctx context.Context, key string, to []string, vars map[string]any) (sent bool, err error) {
+	return s.send(ctx, key, to, vars, nil)
+}
+
+func (s *Service) send(ctx context.Context, key string, to []string, vars map[string]any, atts []Attachment) (sent bool, err error) {
 	if s == nil || s.render == nil || s.resolve == nil || len(to) == 0 {
-		return nil
+		return false, nil
 	}
 	mailer, from := s.resolve(ctx)
 	if mailer == nil {
-		return nil
+		return false, nil
 	}
 	if vars == nil {
 		vars = map[string]any{}
@@ -89,10 +100,10 @@ func (s *Service) SendTemplateWithAttachments(ctx context.Context, key string, t
 	}
 	title, body, ok, err := s.render(ctx, key, vars)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !ok {
-		return nil // template missing/disabled → skip
+		return false, nil // template missing/disabled → skip
 	}
 	if err := mailer.Send(ctx, Message{From: from, To: to, Subject: title, HTMLBody: wrapShell(body), Attachments: atts}); err != nil {
 		// Callers dispatch mail best-effort (most discard this error); log here so a broken gateway
@@ -100,9 +111,10 @@ func (s *Service) SendTemplateWithAttachments(ctx context.Context, key string, t
 		if s.log != nil {
 			s.log.Warn("mail send failed", "template", key, "to", to, "err", err)
 		}
-		return err
+		return false, err
 	}
-	return nil
+	_, noop := mailer.(NoopMailer)
+	return !noop, nil
 }
 
 // wrapShell applies a minimal branded HTML shell around the rendered body (the faithful Jinja

@@ -102,5 +102,5 @@ functions:
 images:
   runtime: ghcr.io/mutex-solutions/proxcloud-sandbox-runtime:dev-a87bff3@sha256:f6c63b30d7d0a164183b2811ca1b50812986b5753f3b5bbcba65acef34abd218
   proxy: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-29fc9e8@sha256:cdbb5f3c788d81bdf82c6240fbcd24da92c4d27038370b1af86efde773bdc3f4
-  busybox: docker.io/library/busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
-  pause: registry.k8s.io/pause:3.10@sha256:ee6521f290b2168b6e0935a181d4cff9be1ac3f505666ef0e3c98fae8199917a
+  busybox: docker.io/library/busybox:1.38@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
+  pause: registry.k8s.io/pause:3.10.2@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4

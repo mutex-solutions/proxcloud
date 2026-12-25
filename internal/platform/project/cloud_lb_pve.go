@@ -100,6 +100,8 @@ type loadBalancer struct {
 	AppliedHash     string `json:"appliedHash,omitempty"`
 	// CertGenerations, of a balancer on one VM: lbAppliance has what it says.
 	CertGenerations map[string]int `json:"certGenerations,omitempty"`
+	// CertsHeld: the last apply changed nothing, since a certificate may not be brought anywhere now (certNotNow).
+	CertsHeld bool `json:"certsHeld,omitempty"`
 	// HA: the balancer runs on two appliances (cloud_lb_pair_pve.go). A row without it is a single appliance.
 	HA         bool          `json:"ha,omitempty"`
 	NetworkRef string        `json:"networkRef,omitempty"` // the NETWORK the tenant picked, for a rebuild

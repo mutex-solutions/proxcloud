@@ -12,16 +12,14 @@
 - **If you change that store, keep the old one and its keys** until every MariaDB database is on `database-cluster` 0.6.4
   and had its backup settings saved once more. Before that a database cannot follow, and its backup settings answer `409`.
   After it the portal lists only the new store: the older backups leave the list and cannot be restored from the portal.
-- **The console no longer offers to restore a MariaDB database**, neither next to a backup nor in the form for a new
-  database. Such a database did not start and was billed: if you have one that never came up, delete it.
 - A site that does nothing keeps its schedules, backups and files. This changes nothing for the other engines.
 
 ### Added
 
 - **The Backups tab of a MariaDB database lists the backups in the store**, with their time and size, and the last run
   above them while it is going or when it failed, with the reason. Before, it showed one line without a result.
-- **A create can name the MariaDB backup to restore** (`restoreFrom.backupName`). The
-  database's row carries `last_backup`, and a restored one `restored_from`
+- **A create can name the MariaDB backup to restore** (`restoreFrom.backupName`). The database's row carries `last_backup`,
+  and a restored one `restored_from`
   ([details](docs/managed-dbaas.md#the-backups-of-a-mariadb-database)).
 - **`test/mariadb/drill.py`** runs the MariaDB part of the chart against the real operator on a local cluster
   ([details](docs/ci-release.md#the-mariadb-drill)).

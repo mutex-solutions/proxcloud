@@ -22,4 +22,5 @@ type: application
 # deploy/sandbox-cluster/network-policy.yaml changed the same way. The rendered policy differs only in those two blocks.
 # 0.2.7: the proxy image only (values.yaml images.proxy): a 404 that is not the portal's own is answered 503 with
 # Retry-After instead of being remembered as "not found" for 10 seconds (#1179).
-version: 0.2.7
+# 0.2.8: newer upstream versions only: gVisor 20261225.0 (templates/node.yaml), busybox 1.38 and pause 3.10.2 (values.yaml).
+version: 0.2.8

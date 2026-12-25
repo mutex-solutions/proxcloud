@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/acme"
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/cephcred"
@@ -30,6 +32,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/lbgw"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/metrics"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/metricsjob"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
@@ -372,6 +375,12 @@ func run() error {
 	// TLS certificates of load balancers, sealed with the portal's encryption key. blobKeys is nil when the key is
 	// missing or shorter than 32 characters: uploads then answer 503 and nothing is stored in clear.
 	projectH.SetLBCertificates(pg.C("lb_certificates"), blobKeys)
+	projectH.SetCertificateMail(mailSvc)
+	certEngine, err := certificateEngine(ctx, cfg, pg, jobStore, blobKeys, projectH, dnsCreds)
+	if err != nil {
+		return fmt.Errorf("certificates: %w", err)
+	}
+	projectH.SetCertificateOrders(certEngine)
 	// Serverless functions, on a sandbox provider whose config.sandbox.functions block is on: their records, and the
 	// same key for their secrets and registry passwords (blobKeys nil: a write of one answers 503 and nothing is
 	// stored). No provider can have the block on in this release (the provider save refuses it), so the routes answer
@@ -790,6 +799,7 @@ func run() error {
 		WithProxmoxFactory(pveWithHolderLock).
 		WithSDNLock(lock.New(pg)).
 		WithShareAccess(projectH.ReconcileShareAccess).
+		WithHostedZones(projectH.RefreshHostedZones).
 		WithStaleSeeds(projectH.DropStaleSeeds).
 		WithLoadBalancers(projectH.ReconcileLoadBalancers).
 		WithWorkerFirewalls(projectH.ReconcileWorkerFirewalls).
@@ -1136,6 +1146,17 @@ func run() error {
 	scDone := make(chan struct{})
 	go func() { defer close(scDone); scRunner.Run(scCtx) }()
 	defer stopSC() // the shutdown below waits for it; an error return does not
+	// The orders of certificates, part of the maintenance jobs: while those are off nothing is ordered, and an order that is
+	// open waits. At a stop a try that costs nothing yet is cancelled, and one that has asked for its certificate is finished.
+	ceCtx, stopCE := context.WithCancel(ctx)
+	ceDone := make(chan struct{})
+	go func() {
+		defer close(ceDone)
+		if certEngine != nil && !cfg.Jobs.MaintenanceOff {
+			certEngine.Run(ceCtx)
+		}
+	}()
+	defer stopCE() // the shutdown below waits for it; an error return does not
 	// A Proxmox power action answers when Proxmox accepts the task (cloud_server_power_job.go); this runner follows the
 	// task to its end and writes a failure on the server's row. Always on; at a stop a look is cut at its lease and the
 	// next process takes the job.
@@ -1784,7 +1805,8 @@ func run() error {
 	}
 	// Shutdown, in the order that loses nothing (docs/architecture.md, "Shutdown"):
 	//  1. readiness goes DOWN, and the pod waits for the endpoint removal to reach every proxy, still serving;
-	//  2. the platform runner hands its job back, and the server create runner cancels its builds;
+	//  2. the platform runner hands its job back, the server create runner cancels its builds, and the certificate
+	//     orders end their tries;
 	//  3. within ONE budget, side by side: the HTTP servers stop taking connections and let the requests that run
 	//     finish (a server create is not one: it builds in a durable job that the next process resumes), the
 	//     server create runner waits for its cancelled builds to undo what they made, and the two schedulers stop firing,
@@ -1800,6 +1822,7 @@ func run() error {
 	}
 	stopPlatformRuns()
 	stopSC()
+	stopCE()
 
 	sctx, cancel := context.WithTimeout(context.Background(), max(cfg.Server.ShutdownGrace, time.Second))
 	defer cancel()
@@ -1817,6 +1840,13 @@ func run() error {
 		case <-scDone:
 		case <-sctx.Done():
 			log.Warn("shutdown: server creates were still undoing their builds when the grace ended; their jobs resume elsewhere")
+		}
+	})
+	drain.Go(func() {
+		select {
+		case <-ceDone:
+		case <-sctx.Done():
+			log.Warn("shutdown: a certificate order was still under way when the grace ended; it begins again elsewhere")
 		}
 	})
 	shut := func(name string, srv *http.Server) {
@@ -1848,6 +1878,45 @@ func run() error {
 	_ = mgmtSrv.Shutdown(mctx)
 	log.Info("shutdown: drained")
 	return nil
+}
+
+// certificateEngine is what orders certificates, nil on a portal without an encryption key. Without an authority, or with the
+// maintenance jobs off, it offers none: nothing would renew what it orders. The log says which it offers.
+func certificateEngine(ctx context.Context, cfg *config.Config, pg *pgdoc.DB, jobs *durablejobs.Store, keys *textcrypt.BlobKeys, projectH *project.Handler, tokens *dnsnames.Credentials) (*acme.Engine, error) {
+	if keys == nil {
+		return nil, nil
+	}
+	resolvers, err := powerdns.OwnershipResolvers(nil)
+	if err != nil {
+		return nil, err
+	}
+	e := &acme.Engine{DB: pg, Jobs: jobs, Keys: keys, Resolvers: resolvers, TXT: project.CertificateDNS{Tokens: tokens}, Publish: projectH.PublishCertificate,
+		Door: projectH.CertificateDoor, Site: func(context.Context) (acme.Site, error) { return acme.Site{}, nil }, // no zone for automatic names yet
+		// ponytail: 4 orders at a time per process; one takes up to two minutes. More when a restore of a big site has to renew hundreds.
+		Workers: 4, Poll: cfg.Jobs.PollInterval, Lease: cfg.Jobs.LeaseDuration}
+	if err := e.Ensure(ctx); err != nil || cfg.Jobs.MaintenanceOff {
+		return e, err
+	}
+	if cfg.Certificates.LetsEncrypt {
+		e.Authorities = append(e.Authorities, acme.LetsEncrypt)
+	}
+	if cfg.Certificates.TestDirectory != "" {
+		test := acme.Authority{ID: "test", Name: "Test authority", Directory: cfg.Certificates.TestDirectory}
+		if f := cfg.Certificates.TestCAFile; f != "" {
+			pem, err := os.ReadFile(f)
+			if test.Roots = x509.NewCertPool(); err != nil || !test.Roots.AppendCertsFromPEM(pem) {
+				return nil, fmt.Errorf("PROXCLOUD_CERTIFICATES_TEST_CA_FILE %s holds no certificate that can be read", f)
+			}
+		}
+		e.Authorities = append(e.Authorities, test)
+	}
+	if len(e.Authorities) == 0 { // all there can be to do is to remove what ended orders left in the DNS
+		e.Workers, e.Poll = 1, time.Minute
+	}
+	for _, a := range e.Authorities {
+		slog.Info("certificates: customers can have the portal get them", "authority", a.Name, "directory", a.Directory)
+	}
+	return e, nil
 }
 
 // startUpdateCheck runs the daily update check (docs/update-check.md) and returns its stop. All of it, its table included,
@@ -1930,6 +1999,7 @@ func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, 
 	jobs := []scheduler.Job{
 		{Name: "dnsTokenCleanup", Spec: scheduler.DNSTokenCleanupSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: dnsCreds.Sweep},
 		{Name: "dnsNames", Spec: scheduler.DNSNamesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: dnsNames.Sweep},
+		{Name: "certificates", Spec: scheduler.CertificatesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.RenewCertificates},
 		{Name: "certificatePlaces", Spec: scheduler.CertificatePlacesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.DeliverCertificates},
 	}
 	if lostMachines != nil {

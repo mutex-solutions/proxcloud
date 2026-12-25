@@ -75,7 +75,7 @@ func TestLBCertStateOn(t *testing.T) {
 		if strings.Contains(name, "seen ") {
 			gens = map[string]int{"c1": 2}
 		}
-		if state, reason := lbCertStateOn(&c.lb, gens, c.enabled, c.fresh); strings.Contains(reason, lbCertTryNow) == (name == "one gone" || !c.enabled || reason == "") || state != c.state || (c.reason == "") != (reason == "") || !strings.Contains(reason, c.reason) || (state == lbPlacePartial && c.reason != holder && strings.Contains(reason, holder)) {
+		if state, reason := lbCertStateOn(&c.lb, gens, c.enabled, c.fresh, lbCertTryNow); strings.Contains(reason, lbCertTryNow) == (name == "one gone" || !c.enabled || reason == "") || state != c.state || (c.reason == "") != (reason == "") || !strings.Contains(reason, c.reason) || (state == lbPlacePartial && c.reason != holder && strings.Contains(reason, holder)) {
 			t.Errorf("%s: %s %q", name, state, reason)
 		}
 	}

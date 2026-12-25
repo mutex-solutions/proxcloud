@@ -474,7 +474,8 @@ func (s *Service) undoBuild(ctx context.Context, node string, vmid int, buildNam
 	if ok, answer := ours(); !ok {
 		return answer
 	}
-	up, err := s.C.DeleteVM(ctx, node, vmid)
+	// Its own disks only: a volume that stood under its number before it (PassOver) can be somebody's.
+	up, err := s.C.DeleteVMConfigDisks(ctx, node, vmid)
 	if err == nil {
 		err = s.C.WaitTask(ctx, up)
 	}
@@ -484,12 +485,12 @@ func (s *Service) undoBuild(ctx context.Context, node string, vmid int, buildNam
 	return s.leftUnlessGone(ctx, vmid, cause)
 }
 
-// destroyBestEffort reaps a half-created VM (stop → delete, errors swallowed).
+// destroyBestEffort reaps a half-created VM with its own disks, as undoBuild does (stop → delete, errors swallowed).
 func (s *Service) destroyBestEffort(ctx context.Context, node string, vmid int) {
 	if up, err := s.C.StopVM(ctx, node, vmid); err == nil {
 		_ = s.C.WaitTask(ctx, up)
 	}
-	if up, err := s.C.DeleteVM(ctx, node, vmid); err == nil {
+	if up, err := s.C.DeleteVMConfigDisks(ctx, node, vmid); err == nil {
 		_ = s.C.WaitTask(ctx, up)
 	}
 }
@@ -1101,40 +1102,39 @@ func (s *Service) CreateImage(ctx context.Context, projectID, serverExtID, name 
 	if err := refuseAppliance(vm); err != nil {
 		return 0, err
 	}
-	newID, upid, err := s.takeVMID(ctx, func(id int) (UPID, error) {
-		return s.C.CloneVM(ctx, vm.Node, vm.VMID, CloneOpts{
-			NewID: id, Name: imageBuildPrefix + name, Pool: s.PoolFor(projectID), Full: true,
-		})
-	})
+	src, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
 	if err != nil {
 		return 0, err
 	}
-	if err := s.C.WaitTask(ctx, upid); err != nil {
-		return 0, err
-	}
-	// The clone inherited the source VM's identity stamp. Dropping it keeps it from spreading to
-	// every VM later cloned out of this template.
-	cfg, err := s.C.GetVMConfig(ctx, vm.Node, newID)
-	if err == nil {
-		var tags []string
-		for _, t := range strings.Split(cfg.Str("tags"), ";") {
-			if t != "" && !strings.HasPrefix(t, tagCreatedPref) {
-				tags = append(tags, t)
+	// Asked right before each clone: the wait for a vmid and an earlier try can take minutes, in which the server can be
+	// deleted and its number become another project's.
+	sourceOK := func(ctx context.Context) error {
+		now, err := s.ResolveVM(ctx, projectID, serverExtID)
+		if err != nil {
+			return err
+		}
+		if now != nil && now.Node == vm.Node {
+			if err := refuseAppliance(now); err != nil {
+				return err
+			}
+			cfg, err := s.C.GetVMConfig(ctx, now.Node, now.VMID)
+			if err != nil {
+				return err
+			}
+			if configsOfOneVM(cfg, src) {
+				return nil
 			}
 		}
-		var up UPID
-		if up, err = s.C.SetVMConfig(ctx, vm.Node, newID, map[string]string{"tags": JoinTags(tags...)}); err == nil {
-			err = s.C.WaitTask(ctx, up)
-		}
+		return conflictf("Server %s changed while its image was made. Create the image again", vm.Name)
 	}
-	// A project image is seeded per server like any other: it must not keep this server's CD.
-	if err == nil {
-		err = s.dropSeedFromClone(ctx, vm.Node, newID)
-	}
-	if err != nil {
-		s.destroyBestEffort(ctx, vm.Node, newID)
+	o := CloneOpts{Name: imageBuildPrefix + name, Pool: s.PoolFor(projectID), Full: true}
+	if err := PastLeftVolumes(ctx, s.C, vm.Node, vm.VMID, func() (CloneOpts, error) {
+		err := s.cloneForImage(ctx, vm, &o, sourceOK)
+		return o, err
+	}); err != nil {
 		return 0, err
 	}
+	newID := o.NewID
 	tupid, err := s.C.ToTemplate(ctx, vm.Node, newID)
 	if err != nil {
 		s.destroyBestEffort(ctx, vm.Node, newID)
@@ -1153,6 +1153,52 @@ func (s *Service) CreateImage(ctx context.Context, projectID, serverExtID, name 
 		return 0, err
 	}
 	return newID, nil
+}
+
+// cloneForImage makes the VM an image of vm is built from: a clone without vm's identity stamp and seed. o.NewID is its
+// number, also next to an error; a VM that is not known to be gone then is a VMLeftError.
+func (s *Service) cloneForImage(ctx context.Context, vm *ClusterResource, o *CloneOpts, sourceOK func(context.Context) error) error {
+	_, up, err := s.takeVMID(ctx, func(id int) (UPID, error) {
+		o.NewID = id
+		if err := sourceOK(ctx); err != nil {
+			return "", err
+		}
+		return s.C.CloneVM(ctx, vm.Node, vm.VMID, *o)
+	})
+	if err == nil {
+		err = s.C.WaitTask(ctx, up)
+	}
+	if err != nil {
+		return err
+	}
+	// The clone inherited the source VM's identity stamp. Dropping it keeps it from spreading to
+	// every VM later cloned out of this template.
+	cfg, err := s.C.GetVMConfig(ctx, vm.Node, o.NewID)
+	if err == nil {
+		var tags []string
+		for _, t := range strings.Split(cfg.Str("tags"), ";") {
+			if t != "" && !strings.HasPrefix(t, tagCreatedPref) {
+				tags = append(tags, t)
+			}
+		}
+		var up UPID
+		if up, err = s.C.SetVMConfig(ctx, vm.Node, o.NewID, map[string]string{"tags": JoinTags(tags...)}); err == nil {
+			err = s.C.WaitTask(ctx, up)
+		}
+	}
+	// A project image is seeded per server like any other: it must not keep this server's CD.
+	if err == nil {
+		err = s.dropSeedFromClone(ctx, vm.Node, o.NewID)
+	}
+	if err != nil {
+		return s.undoBuild(ctx, vm.Node, o.NewID, o.Name, "", err)
+	}
+	return nil
+}
+
+// configsOfOneVM: two reads of a config are of one VM. PVE gives a freed vmid to the next VM.
+func configsOfOneVM(a, b VMConfig) bool {
+	return vmConfigUUID(a) == vmConfigUUID(b) && CreatedStamp(a.Str("tags")) == CreatedStamp(b.Str("tags"))
 }
 
 // dropSeedFromClone clears what a clone inherited of its source's seed: the smbios serial (the seed
@@ -1336,8 +1382,7 @@ func (s *Service) RebuildServer(ctx context.Context, req RebuildReq) (string, er
 		if err != nil {
 			return "", fmt.Errorf("pve rebuild: read the server again: %w", err)
 		}
-		if vmConfigUUID(now) != vmConfigUUID(cfg) || TagValue(now.Str("tags"), tagCreatedPref) != TagValue(cfg.Str("tags"), tagCreatedPref) ||
-			bootSlot(now) != slot || now.Str(slot) != oldVal {
+		if !configsOfOneVM(now, cfg) || bootSlot(now) != slot || now.Str(slot) != oldVal {
 			return "", conflictf("Server %s changed while its new disk was copied, so nothing was changed on it", vm.Name)
 		}
 		return now.Str("digest"), nil
@@ -1509,11 +1554,12 @@ func (s *Service) takeVMID(ctx context.Context, start func(id int) (UPID, error)
 
 // cloneRetry clones under a fresh vmid and waits for the clone. takeVMID keeps only the portal's creates apart, so it
 // asks for another vmid when the clone is refused for a taken one or a lock (cloneRefused), and when its task finds the
-// vmid taken (vmidTaken). sourceOK (nil = not asked) says right before each clone whether vmid is still what is to be
-// cloned: the lock and the retries can take minutes. accepted (nil = none) hears each vmid PVE accepted a clone under,
-// before the wait. An error with a task is the caller's to clean up after: that task's clone may be there, under the
-// vmid answered. An error without one made nothing.
+// vmid taken (vmidTaken) or a volume under its name (PassOver, MaxLeftVolumes times). sourceOK (nil = not asked) says right
+// before each clone whether vmid is still what is to be cloned: the lock and the retries can take minutes. accepted (nil =
+// none) hears each vmid PVE accepted a clone under, before the wait. An error with a task is the caller's to clean up
+// after (undoClone): that task's clone may be there, under the vmid answered. An error without one left nothing.
 func (s *Service) cloneRetry(ctx context.Context, node string, vmid int, o CloneOpts, sourceOK func(context.Context) error, accepted func(vmid int) error) (int, UPID, error) {
+	left := 0
 	for attempt := 0; ; attempt++ {
 		var gone error
 		id, up, err := s.takeVMID(ctx, func(id int) (UPID, error) {
@@ -1542,7 +1588,17 @@ func (s *Service) cloneRetry(ctx context.Context, node string, vmid int, o Clone
 			}
 			return 0, "", err // the VM under id is another's: nothing to clean up
 		}
-		return id, up, err
+		if err == nil {
+			return id, up, nil
+		}
+		// Any other end of the task, or one whose clone is not proven gone.
+		if perr := s.C.PassOver(ctx, node, vmid, o, err); perr != nil {
+			return id, up, perr
+		}
+		if left == MaxLeftVolumes {
+			return 0, "", err
+		}
+		left++
 	}
 }
 

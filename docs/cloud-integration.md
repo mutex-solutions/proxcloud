@@ -1557,7 +1557,8 @@ server behind (`internal/cloud/pve/building.go`):
   0.5 s up to 15 s, drawn between half and all of it so a burst of creates does not ask in step. The row stays in
   `BUILD`. When the create's 15 minutes run out first, the row shows `ERROR`, with "The server is busy with another
   operation. Try again in a moment" when a lock was the last answer. A clone's task that ends for any other reason
-  (`clone failed: ...`, the template's lock) is not tried again. The API logs one warning for each attempt that is made
+  (`clone failed: ...`, the template's lock) is not tried again, but for one: a volume that is there already
+  ([below](#a-volume-left-under-a-free-vm-id)). The API logs one warning for each attempt that is made
   again, with the lost vmid and what Proxmox said (`cloneAgain`): that is why a create can stay in `BUILD`.
 - **A create that failed gives back what it held before its VM was destroyed.** Its address, seed and egress record are
   found by vmid, and from the destroy on another create may have that vmid. What was made after the failed create's own
@@ -1588,8 +1589,8 @@ renewal that held, or as soon as one finds the lease lost: before another proces
 process cancels its builds and waits for them to undo what they made, within the shutdown grace. A build that lost its
 lease destroys nothing, it only stops its own clone task if that still runs: its VM and what that holds are the next
 run's to remove, and the vmid can be a third create's by then. Every other undo destroys only the VM of the build's own
-uuid, and asks for lease and uuid again after the VM's stop, which can take minutes, right before the destroy
-(`undoBuild`). A lease that is lost after the build had stopped for another reason, such as the process's stop, counts
+uuid, with the disks its config names and no others, and asks for lease and uuid again after the VM's stop, which can take
+minutes, right before the destroy (`undoBuild`). A lease that is lost after the build had stopped for another reason, such as the process's stop, counts
 the same (`durablejobs.LeaseLost`): the next run may have taken the server by then. A VM the undo cannot read is left,
 and a load balancer's build removes such a VM only when it has that balancer's tag. Once the lease has run out (`PROXCLOUD_JOBS_LEASE_DURATION`, a minute), another process takes the job and looks at what the stopped run
 left:
@@ -1622,6 +1623,78 @@ project that no longer exists fails the create at once. Tested against a fake cl
 (`TestServerCreateJobResumesAfterTheProcessStops`, a process stopped in the clone and one stopped after the rename;
 `TestServerCreateJobFailures`, a source that is no longer the template, the quota held past 25 minutes, a project
 gone, a dead job, a key settled after the build failed); not run on a lab.
+
+### A volume left under a free VM ID
+
+A clone that fails frees the disks it made. Each of these needs the lock of the storage again, and on a busy shared storage
+that can time out as the clone did: Proxmox writes a warning into the task's log, and a volume such as
+`vm-118-cloudinit.qcow2` stays. No VM has the ID 118, so Proxmox gives it to the next create, whose clone then ends with
+`already exists`. The next create gets 118 again. Before, nobody could create a server on that Proxmox cluster until
+somebody freed the volume, and nothing named it. A VM that was destroyed while a storage was away leaves the same, and so does a
+protected server on local storage: the node it left by a failover keeps its cloud-init drive.
+
+It is the cloud-init drive that is in the way: its name is fixed. Every other disk gets the first `vm-<id>-disk-<n>` its
+storage does not list. How the clone's task ends, by storage (read in Proxmox's source; seen on a storage of files only):
+
+| Storage | Text after `clone failed: ` |
+|---|---|
+| Files (directory, NFS, CIFS) and BTRFS | `disk image '/…/images/118/vm-118-cloudinit.qcow2' already exists` |
+| LVM, LVM-thin | `lvcreate '<vg>/vm-118-cloudinit' error:   Logical Volume "vm-118-cloudinit" already exists in volume group "<vg>"` |
+| ZFS | `zfs error: cannot create '<pool>/vm-118-cloudinit': dataset already exists` |
+| RBD | `rbd create 'vm-118-cloudinit' error: … rbd image vm-118-cloudinit already exists`, or `… rbd: create error: (17) File exists` |
+| ZFS over iSCSI | only that the command failed, so it cannot be told from another failure: such a clone stays failed |
+
+**What the portal does** (`internal/cloud/pve/leftvolume.go`). It makes the VM again under the next free ID, past ten such
+volumes at most in one create, and the server stays in `BUILD`. The ID it takes is one that Proxmox says is free, inside the
+datacenter's `next-id` range. The API process does not take the first ID again for an hour (another replica may); then one
+create tries it, so the log speaks of it again. This holds for servers, the appliances of load balancers, rebuilds, images
+made from a server or imported, the seed of the managed platform and its tenant path test, and the import and the smoke test
+of a template, which count their IDs from 9200. An import goes on with the next attempt of its job.
+
+- **The volume is not freed when a clone meets it**: it can be a disk that somebody wants. The VMs that the portal makes for
+  itself go with the disks their config names, and with no other volume of their ID: one that did not become a server or an
+  image, a test's VM, and the [holder VM](#standalone-volumes-holder-vm) of detached volumes.
+- **But it does not stay for good.** After the hour, or a restart of the API, a VM can get the ID after all: a server whose
+  disks go to another storage, for one. When the portal deletes a server, it deletes every volume of the server's ID on every
+  enabled storage (`destroy-unreferenced-disks`), the left one too. The removal of the managed platform does the same with
+  the platform's machines. So look at the volume soon: free it, or keep it under a VM of your own (below).
+- **First it is proven that nothing of the failed try is under the ID**: Proxmox says that the ID is free, or the VM there has
+  another name. It asks for 30 seconds, because another create can have the ID for a moment. While that is not proven, nothing is made
+  under another ID: the create ends in `ERROR`, and the log says so (below).
+- An image of a server is made only of the server it was asked for: right before each clone the portal looks whether it is still
+  the same VM, and answers 409 when it is not.
+
+**What it does not cover**: the machines that Cluster API makes, which are the platform's own and the nodes of customers'
+clusters. Up to build `-pc.3` its Proxmox provider gives the machine up; from `-pc.4` on it goes past the volume by itself
+([more](managed-services.md#a-disk-that-a-failed-clone-left)). With an older build a platform run ends with
+[`machine_failed`](managed-services.md#6-failure-codes) and its message names the volume; a customer's node shows
+`vm_create_failed`. Free the volume first, then replace the machine. `images/build.py` takes the lowest free ID from 9200 and
+does not go past such a volume either; when it then removes the VM of the failed build, every volume of that ID goes, the left one too.
+
+**Where you see it.** The API log has one warning for each clone that met such a volume, `a volume without a VM is in the way`,
+with `vmid`, `volume`, `storage`, `node` and Proxmox's text. An error, `its VM is not proven gone`, comes instead when the portal
+stopped: look at the VM with that `vmid`, and destroy it only when it has the `name` of the log line. The row `boot-store` of the managed services Check lists the volumes of
+the platform's boot store whose ID no VM has ("a leftover volume").
+
+**How to free it**, as root on the node of the log line (118 and `nas` are the ID and the storage there):
+
+```
+# 1. Nothing has the ID, and no guest names the volume. Both must print nothing.
+ls /etc/pve/nodes/*/qemu-server/118.conf /etc/pve/nodes/*/lxc/118.conf 2>/dev/null
+grep -rE 'vm-118-' /etc/pve/nodes/*/qemu-server /etc/pve/nodes/*/lxc
+# 2. What stands under the ID.
+pvesm list nas --vmid 118
+# 3. The cloud-init drive holds nothing that is not made again. Use the name step 2 printed.
+pvesm free nas:118/vm-118-cloudinit.qcow2
+```
+
+- **Step 1 prints something**: leave the volume. A task may be at work on it, or it is that guest's disk.
+- **The storage is used by another Proxmox cluster too**: do step 1 there as well. Two clusters number their VMs alike, so the
+  volume can belong to a running VM of the other one. Give each cluster a path, pool or volume group of its own.
+- **Step 2 also lists a `vm-118-disk-…`**: that is a data disk, perhaps of a VM that was destroyed without it. Keep it until you
+  know whose it was, but do not leave it under an ID that no VM has: it goes with the next server that gets 118 and is deleted.
+  A VM of your own under the ID keeps it: `qm create 118` before step 3, so that no create gets the ID meanwhile, and after step 3
+  `qm disk rescan --vmid 118`, which lists the disk as that VM's unused disk. Put that VM into none of the portal's pools.
 
 ### The quota while a server is built
 
@@ -1914,6 +1987,70 @@ do not know of each other lose values. The rules (`rules.go`):
 - The [maintenance job](jobs-scheduling.md#maintenance-jobs) `dnsNames` goes on with what does not stand yet.
 
 Deleting a zone deletes everything in it; names that something still needs become to-dos.
+
+### Domains at Cloudflare
+
+`config.provider == "dns-hosted"` serves zones that stay where they are, at Cloudflare. A customer connects a domain with an API token
+of his own ([the request](api.md)); nothing moves, and no DNS server of the site is needed. Code:
+`internal/platform/project/cloud_zones_hosted.go`, `internal/cloud/dnsnames/cloudflare.go`. There is no form for it in the operator
+console yet:
+
+```json
+{"name": "Cloudflare", "type": "CLOUD", "status": "PUBLIC",
+ "config": {"provider": "dns-hosted", "region": "pve", "regions": {"pve": {"displayName": "Lab"}}, "services": {"dns": {"pve": true}}}}
+```
+
+Send it to `POST /api/v1/admin/service`. New projects are attached to it like to any provider; attach the ones that exist on their page.
+A site without this provider has none of it. The API needs to reach `api.cloudflare.com` on port 443.
+
+**The site zone** (`config.siteZone`, `config.credentialId`) is the ending of the names this cloud gives out itself, for example
+`apps.example.net`. It may lie inside a larger domain, `example.net`: the save finds the domain that holds it. First store a token as the
+site's own (`POST /api/v1/admin/dns-credentials`), then save both on the provider. Nothing is named by it yet. From then on:
+
+- A project that connects `example.net` with a token of its own writes nothing at `apps.example.net` or below it, texts for certificates
+  included, and no NS record above it. This holds in the portal only. Whoever has the token can still write there at Cloudflare.
+- The same holds for zones on PowerDNS. A project that has the zone `apps.example.net` or one below it there can still read it, and cannot
+  change it any more. The save does not warn, so look for such zones first.
+- What a project had there before is left as it stands, as a conflict, until it is released. A name at which nothing of the project
+  stands is free for the site, also when the project asked for it first. The portal sees that at its next look: a few minutes for a record
+  that was never written, up to an hour for one that somebody took out.
+- The save waits for the DNS changes that run, on all replicas. A change that waited meanwhile goes by the new ending, or gets `409` after
+  10 seconds, also in zones on PowerDNS.
+- The token opens the whole domain, not only the ending, because Cloudflare limits a token to a domain. Make it for that one domain.
+
+How the records are written:
+
+- **Each value is a record of its own with an id.** A change is one request that adds records and deletes them by id, done whole or not
+  at all ([batch](https://developers.cloudflare.com/dns/manage-dns-records/how-to/batch-record-changes/)). When the portal writes or takes
+  out a record of its own, the values of others at the name, of other programs too, are not touched.
+- **An edit by a customer sets the whole name and type**, as in every zone. What is not in the list he saves is deleted, unless the portal
+  looks after it: also a value that somebody or another program added since he loaded the records. He gets no message about it.
+- **Before each write the name is read again.** When it is not as it was when the same request read it first, nothing is written: an edit
+  gets `409`, and the portal decides again a minute later. What somebody changes in the moment between that look and the request is not
+  seen: Cloudflare has no delete on a condition.
+- **The id says whose record it is** (`dns_name.ids`). When somebody deletes a record of the portal and adds the same value again, that is
+  his record: the portal relies on it and never takes it out.
+- The portal does not switch Cloudflare's proxy on for a record it makes. A record that was proxied and that somebody agreed to replace
+  comes back proxied with *put back*. An edit keeps the proxy of the set it changes, and the ids and comments of the values that stay.
+  Comments of a record that was replaced are lost.
+- **A list that is not whole is an error**, never a shorter zone. No row is archived because a token sees less than before.
+- Two projects, or a project and the site, may open the same domain. The lock and the owner of a name go by the domain at Cloudflare
+  (`cloudflare/<zone id>`), so they are the same for both. A second project cannot take a name over in the portal, also not when the
+  first one's token does not work any more: disconnect the zone there.
+- **A token that does not work any more** makes the names an `ERROR` that says so, and the zone `NO_ACCESS`. A new token
+  (`PUT .../dns-credentials/{credId}`, or connecting again) is all it needs. Disconnecting still works, and deleting the project does; the
+  portal's records then stay at Cloudflare and are in the API's log.
+- **Any other error says nothing about the token**: Cloudflare does not answer or answers something else, or the portal's encryption key is
+  missing on a replica. Then the state stays, and disconnecting or deleting the project has to be tried again. When the key is lost for
+  good, bring it back from a backup, or have the customer enter the token again. A project that is being deleted takes no new token, and its
+  deletion waits. To let it finish without the token, take the portal's records out at Cloudflare by hand, then delete the project's zone
+  rows in the portal's database. Put the id of the project in the place of `PROJECT`:
+
+  ```sql
+  DELETE FROM "cloudResource" WHERE doc->>'projectId' = 'PROJECT' AND doc#>>'{data,zone,backend}' = 'cloudflare';
+  ```
+
+- When a project has a zone of the same name on PowerDNS and at Cloudflare, the portal writes into the first until it is deleted.
 
 ### Ownership proof before creating a zone
 
@@ -2356,6 +2493,9 @@ Suspension: the VM is paused with the project's other VMs and the sync leaves it
 - **A change of certificate drops nothing.** The apply ends in the master socket's `reload`: a new worker loads the new files, the old one keeps its connections until they end (the config sets no `hard-stop-after`). Container test on both images: over 300 new handshakes made while HAProxy was reloaded three times with a changed certificate, none failed, and a connection open since before the first reload still echoed after the last.
 - **New content under the same id** (`PUT .../certificates/{certId}`, `lbCertNewContent`). A listener names the id, and `lbResolveCerts` turns it into the file of the content of now at every apply, so new content is a new file and one push per appliance, and no listener is edited. `lbCertDeliver` starts an apply of every balancer that names it, in the background, after every accepted `PUT`, and `lbCertDeliverTo` repeats it at the pace of `lbRetry` until every appliance that is not gone is in order with the certificates of now, by the test the page uses (`lbCertsSeen`): an apply can end well and leave one without (it started a stopped VM, or HAProxy's reload failed), and one that was seen with them before it stopped is looked at again after its start. It ends with a suspension, a delete, or a balancer that serves no certificate any more. After the last try, and after a stop of the portal in between, the loop goes on (next point). The same content sent again starts another round at once (one that serves it already is read and gets no push), and so does a saved change of the balancer (`UPDATE_CONFIG`, when `lbCertsDue`). Beside the checks of an upload it is held to `LBCertificate.Unfit` (valid now, a server's certificate), and `LBCertificate.Lacks` names what it would no longer cover: a listener does not know the names its clients ask for, so the certificate is the only place where that shows. A row from before v0.18 has no `generation` and is served as it was, without a push.
 - **One loop until it was seen** (`DeliverCertificates` in `cloud_cert_places.go`, the maintenance job `certificatePlaces`, which runs with the job scheduler off too). Every minute it compares the generation of each certificate with the one each appliance was seen with (`certBehind`), and does one apply of a balancer that is behind, every five minutes at most for each replica of the API. Whether it is behind is asked again under the balancer's lock, so one that another replica just served gets no request. The job ends when its applies have, and a stop of the portal ends both. Nothing else counts: a balancer that is down, or waits for another change, and has the certificates of now gets no request, and neither does one whose certificates have no generation. So a site that updates and does nothing sees no push and no start from it. Places that are no load balancers are rows of `certificatePlace`, with a writer for each kind (`SetCertificateWriter`; none is registered yet), a lock for each place that a delivery and a removal both take, and a mark (`deletingAt`) that is stored before anything is taken away: a write that was queued finds the mark, or no row. An owner that is bound to another certificate starts anew: `applied` is cleared, and a writer that began before (`revision`) records nothing. Versions are compared for being the same, not for which is higher: after a restore of an older database a place may run a generation the portal has not counted to yet, and it is still asked until it runs the content the portal has. A place is WAITING, and gets no content, while the certificate is not valid for its names yet; names that another place needs cannot be taken off a certificate they share. `CertificateCheck`, `CertificateEnsure`, `CertificateMaterial` and `CertificateRelease` are what other parts of the portal call. Tests: `cloud_cert_places_integration_test.go`. **Not run on a lab.**
+- **Certificates the portal gets** (`cloud_cert_issue.go`). A row says what is asked for (`acme`) and what its content was ordered as (`issued`); where they differ, or the content is due (`certDue`), `certOrder` asks `internal/acme` for an order, and `PublishCertificate` stores the result as the next generation, only while the row still asks for exactly that. From there on it is new content as any other. `certOrder` asks first and reads the row again in the same transaction, under the lock the new content takes first too, so a certificate that came in between is not ordered twice. **How a name is proved is `certDoor`'s to say and `CertificateDNS`'s to do**: today with a DNS token of the project (`dnsnames.Credentials.For`, `AddTXT`, `RemoveTXT`), the one with the longest domain, never one the provider refused.
+- **The hold after a restore** (`certWatch`, `certContent`). An apply asks an appliance what it serves and pushes the row's certificate when that differs, so with an old database the older one would go over the newer one. The maintenance job `certificates` writes the time into the database every minute. When that time is more than an hour old, no certificate the portal got is handed out until the job has asked its authority once, and one that is due is renewed first; one finished try is enough, so an authority that is down holds nothing up for ever, while a limit does until its day. That is not enough for one whose window is past, which is how an authority answers for one it revoked: it is held until its successor is there, through waits, limits and failed proofs, also when what is asked for has other names by then (`certRenew` asks about the content of now, not about the order). The one way out is an authority that answers neither the question nor the try, or that the site offers no more: then what it said before the restore ends with one try at the authority that is asked for the next one, or at once when there is none. The hold is in the one function that opens a certificate, so a listener that is saved meets it as well as a renewal: the apply changes nothing, says why, and is marked (`certsHeld`) for the loop to come back. Content whose end is past is never handed out. Uploads are not held: nobody can be asked about them. A copy that is younger than an hour is not told from a restart, and nothing is held: an older certificate that goes out then has not ended yet. What the rows say of the places is of before as well. So an observation of a certificate the portal got holds the time the portal was last away (`certWatch.since`, among the generations under `since`, and in `certificatePlace`), and one with an earlier time counts as older content does: the loop reads each appliance again, and pushes only where the file differs. Then it brings the portal's content, as every apply does: a certificate made after the copy was taken gives way to the older one, which the authority has just said is good.
+- **Revoked when nothing serves it** (`cloud_cert_revoke.go`, `internal/acme/revoke.go`; [the whole of it](certificates.md#revoke)). `certMayServe` renders every other balancer of the project as `lbCertPlaces` does and counts the appliances that were seen with that: a listener that changed from certificate A to B may leave A in service while the push is held, although nothing names A any more. No list of what a listener named before is kept. An appliance whose VM is gone serves nothing and is not waited for. The hash is that of HAProxy's config, which names every certificate; the files of the UDP listeners (`lvsHash`) hold none and are not compared. `certContent` gives out no certificate that the database knows to be revoked, and after a restore or a stop of more than an hour none that somebody asked to have revoked (`certRenew`): the copy may be of a moment before the authority did it.
 - **Seen, not sent** (`lbCertPlaces`, `lbCertStateOn`). The state of a certificate on a balancer is worked out from the row: the config is rendered with the files of now, and an appliance counts when it is up, waits for no change and its own `haproxyHash` is that config's (one VM: `appliedHash` and `ACTIVE`). The hash alone is not enough: content A, then B, then A again has the hash of the first A. So each pass that finds an appliance serving its config records the generations of the certificates it had read before (`certGenerations`), and a certificate with a generation counts only when it was seen with that one; a certificate from before v0.18 has none and goes by the hash. The config an appliance took from v0.17 counts too (`pve.LBConfigBefore`: the same without the keepalive lines): on a site without the services sync it stays until the balancer's next change, and its certificates are in service all the while. In a project that is not enabled nothing counts: its VMs may be paused since. `appliedHash` of a pair says that *some* appliance serves the config: with the standby on the new certificate and the holder on the old one it would read as done.
 - **A certificate that is still being issued** (status `ISSUING` or `WAITING`, no blob) may be named by a listener. `lbResolveCerts` leaves it out, a listener with no other certificate gets no frontend, and its first content is a push as any other. A row that is missing, or a blob that does not open, stays the error it was. `lbWaitingRefusal` keeps it from taking the place of what serves, and from coming before the certificate that is the listener's default, and the size check of a save counts its file name.
 - **A save against a delete.** A save that names certificates and the delete of one each read the other's side and commit under one advisory lock per project (`lbCertsLocked`), inside a transaction with no call to the outside.

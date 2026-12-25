@@ -147,6 +147,22 @@ Where an OS template's disks live matters too. Proxmox clones to another node on
 
 A detached volume on local storage can only be attached to a server on the same node as its current server. On shared storage (Ceph RBD, NFS) it can go to any server: Proxmox moves a disk between VMs on one node only, so ProxCloud carries it across on a short-lived holder VM, which migrates offline without copying data. Clients see the servers they can pick.
 
+### A volume without a VM
+
+A failed clone, or a VM that was destroyed without its disks, can leave a volume such as `vm-118-cloudinit` on a storage while no VM has the ID 118. Proxmox keeps offering that ID, and a clone under it ends with "already exists". ProxCloud then creates the server under the next free ID and leaves the volume where it is, because it may be a disk somebody wants. The API log has a warning, "a volume without a VM is in the way", with the VM ID, the volume, the storage and the node. If it has an error with "its VM is not proven gone" instead, ProxCloud stopped, because a VM of the failed try may still be there: look at the VM with that ID, and destroy it only if it has the name in the log line.
+
+**Do not leave it there.** ProxCloud passes the ID over for an hour at most: a restart of its API ends that, and a second API replica does not know of it. After that a new server can get the ID, for example one whose disks go to another storage. When ProxCloud later deletes that server, it deletes every volume that has the server's ID on every storage, so this one too.
+
+To remove it, as root on that node:
+
+1. Check that no VM or container has the ID and that none uses the volume: `ls /etc/pve/nodes/*/*/118.conf` finds no file, and `grep -r vm-118- /etc/pve/nodes/*/qemu-server /etc/pve/nodes/*/lxc` prints nothing. If another Proxmox cluster uses the same storage, check there too.
+2. List what is there: `pvesm list <storage> --vmid 118`.
+3. Free the cloud-init volume: `pvesm free <the volume as listed>`.
+
+If step 2 also lists a `vm-118-disk-…`, keep that disk under a VM of your own until you know whose it was: run `qm create 118` before step 3, and `qm disk rescan --vmid 118` after it. Without that VM, the disk is deleted together with the next server that gets the ID.
+
+Machines of the managed platform and nodes of Kubernetes clusters are made by another program that does not go past such a volume: they fail until it is freed.
+
 ## Default quota
 
 The provider's **Quota** tab sets the default quota that applies to every project without a quota of its own: `servers`, `vcpus`, `ramMb`, `diskGb`, `networks`, `floatingIps` (public addresses) and `gpu` (the any-model GPU limit). Changing the default applies to those projects at once. A project's own quota, set on its **Quota** tab, replaces the default for that project.
@@ -217,3 +233,7 @@ A PowerDNS provider has **Test connection** on its **Connection** tab. It uses t
 - **name-server**: each name server of the provider is asked, over TCP port 53, for the customer zone with the highest serial number. A warning means that it has another serial or that the portal cannot reach it. A failure means that it answers but does not serve the zone: customers' domains that point at it do not work there. PowerDNS copies nothing by itself for these zones (kind `Native`), so set up database replication.
 
 A project can have at most 50 zones. A project with more keeps them and gets no new one.
+
+## Domains at Cloudflare
+
+A provider of the kind `dns-hosted` lets customers connect domains that stay at Cloudflare, each with a token of their own. It has no form yet: add it with the Admin API, as the repository document `docs/cloud-integration.md` shows under "Domains at Cloudflare". Then attach the projects that should have it. Its page shows the optional *site zone*, the ending of the names this cloud gives out itself, and the domain at Cloudflare that holds it. No project can write a name there through the portal, also not in a zone it has on PowerDNS at or below that ending.

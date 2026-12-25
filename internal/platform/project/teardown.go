@@ -96,13 +96,14 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	}
 	// Rows of functions that could not be removed are none of the legs' below: no leg can delete a function, the
 	// sweep would wait on them between its passes, and one archived there would hide instances that still run.
-	// Nor are the container registry's: they are archived with its images (teardownRegistry).
+	// Nor are the container registry's: they are archived with its images (teardownRegistry). Nor zones
+	// at Cloudflare, which are only disconnected.
 	var registryRows []cloud.CloudResource
 	resources = slices.DeleteFunc(resources, func(res cloud.CloudResource) bool {
 		if res.Type == cloud.TypeRegistry {
 			registryRows = append(registryRows, res)
 		}
-		return res.Type == cloud.TypeFunction || res.Type == cloud.TypeRegistry
+		return res.Type == cloud.TypeFunction || res.Type == cloud.TypeRegistry || isHostedZone(&res)
 	})
 	SortCloudResourcesForDeletion(resources)
 
@@ -329,6 +330,12 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 		}
 	}
 
+	hostedErr := h.teardownHostedZones(ctx, p.ID)
+	if hostedErr != nil {
+		slog.Error("teardown: disconnect DNS zones", "project", p.ID, "err", hostedErr)
+		zonesLeft = true
+	}
+
 	// Delete the per-service anchor the project is bootstrapped on (admin-scoped client, not
 	// project-scoped — a project user cannot delete itself). Best-effort per provider kind.
 	for _, svcID := range p.ServiceIDs() {
@@ -514,10 +521,19 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 		slog.Error("teardown: certificates in use", "project", p.ID, "err", err)
 		certsLeft = true
 	}
+	// Its orders end with it, and their TXT values go while a DNS token is still there to remove them.
+	if h.certOrders != nil && !certsLeft {
+		done, err := h.certOrders.Close(ctx, p.ID)
+		if err != nil {
+			slog.Error("teardown: certificate orders", "project", p.ID, "err", err)
+		}
+		certsLeft = !done
+	}
 
-	// DNS tokens, after the test records they may have left at a provider: the row is all that names those.
+	// DNS tokens, after the test records they may have left at a provider: the row is all that names those. Not before the
+	// certificates: the records of their orders go with a token.
 	dnsTokensLeft := false
-	if h.dnsCreds != nil {
+	if h.dnsCreds != nil && !certsLeft && hostedErr == nil { // a zone that is still connected needs its token
 		if err := h.dnsCreds.DeleteOwner(ctx, p.ID); err != nil {
 			slog.Error("teardown: DNS tokens", "project", p.ID, "err", err)
 			dnsTokensLeft = true
@@ -542,7 +558,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 		return fmt.Errorf("teardown has not ended with the project's container registry; the deletion job retries: %w", registryErr)
 	}
 	if certsLeft {
-		return fmt.Errorf("teardown could not take the project's certificates away from every place that uses them; the deletion job retries")
+		return fmt.Errorf("teardown could not take the project's certificates away from every place that uses them, or an order's record out of the DNS; the deletion job retries")
 	}
 	if dnsTokensLeft {
 		return fmt.Errorf("teardown could not remove the project's DNS tokens or a test record they left at the provider; the deletion job retries")
@@ -590,6 +606,7 @@ func (h *Handler) dropProjectRows(ctx context.Context, projectID string) {
 	}{
 		{"sandbox API keys", h.sbKeys, of},
 		{"load balancer certificates", h.lbCerts, of},
+		{"certificate alarms", h.certAlarms(), of},
 		{"server egress records", egressStore(h.cloud.DB()), of},
 		// _id = abuse:<serviceId>:<projectId>:<sandboxId>; a rotation:<serviceId> row is the provider's.
 		{"sandbox abuse records", h.sbSafety, pgdoc.M{"_id": pgdoc.M{"$regex": "^abuse:[^:]+:" + regexp.QuoteMeta(projectID) + ":"}}},
@@ -604,6 +621,10 @@ func (h *Handler) dropProjectRows(ctx context.Context, projectID string) {
 		if _, err := x.store.DeleteMany(ctx, x.rows); err != nil {
 			slog.Warn("teardown: delete "+x.what, "project", projectID, "err", err)
 		}
+	}
+	// The orders of certificates stay: they are what the authorities count by, and the receipts of revocations.
+	if err := h.certDropAccounts(ctx); err != nil {
+		slog.Warn("teardown: delete accounts at certificate authorities", "project", projectID, "err", err)
 	}
 }
 

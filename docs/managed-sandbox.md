@@ -71,7 +71,7 @@ the EE Cilium guardrail, then packets from inside the sandbox.
 | CNI and LB | Cilium 1.18.16 and MetalLB 0.16.2 from the chart (`kubeProxyReplacement: false`, kube-proxy from Kamaji) |
 | CSI, NAS | none: `storageClasses: []`, no RWX dataset, no CSI token |
 | CAPMOX token | `capmox@pve!sbx0`, minted by hand (§0.4) |
-| gVisor | `runsc` 20261102.0 from the gVisor apt repo, platform `systrap`, installed by a `node-setup` DaemonSet (now 20261116.0 from its pinned package file, §1.1) |
+| gVisor | `runsc` 20261102.0 from the gVisor apt repo, platform `systrap`, installed by a `node-setup` DaemonSet (now 20261225.0 from its pinned package file, §1.1) |
 | agent-sandbox | v1.0.9 `sandbox-with-extensions.yaml`, the EE vendored copy (upstream file plus a three-line header, upstream sha256 `4bf9ee5558e9a663…`), server-side apply |
 | Guardrail | EE `network-policy.yaml`, label `proxcloud.io/tenant=true`, plus a port 25 deny |
 
@@ -334,7 +334,7 @@ Other consequences:
 | Vnet | stage 55 | `sandbox.network.vnet` in an existing EVPN zone, subnet with SNAT and no DHCP, alias `proxcloud-sandbox` (no `st:` alias, so no project owns it). Before it writes, the stage stops when an SDN apply would remove a node's hand-made leg on `services.network.bridge` or activate an edit nobody applied ([managed-services.md](managed-services.md#the-path-from-tenants-to-the-platform)) |
 | Cluster | stage 55, `templates/sandbox-cluster.yml.j2` | an ArgoCD Application `pc-sandbox` of `proxmox-kamaji-cluster` at this checkout's chart version (0.1.8), namespace `pc-sandbox`, no project label: no portal sync lists it. No CSI, no StorageClass, no NAS dataset. Node group `sandbox` for sandboxes, and always `sandbox-system` for the pods that hold Secrets or rights over them: Cilium's operator, MetalLB's controller, the agent-sandbox controller and, with a sandbox domain, sandbox-proxy (§4.5) |
 | Release gate: NodeRestriction | stage 55 | the chart's `admissionControllers` include it; stage 55 reads the `KamajiControlPlane` and stops if it is missing |
-| Runtime, guardrail, identity | `deploy/sandbox-cluster/` (README has the order) | `cilium-node-config.yaml`, `node-setup.yaml` (runsc 20261116.0 from the release's package file, pinned by SHA256; systrap), `runtimeclass.yaml`, agent-sandbox v1.0.9 vendored, `network-policy.yaml` (private ranges and TCP 25 denied), `rbac.yaml` (`proxcloud-system/proxcloud`, no Secret access) |
+| Runtime, guardrail, identity | `deploy/sandbox-cluster/` (README has the order) | `cilium-node-config.yaml`, `node-setup.yaml` (runsc 20261225.0 from the release's package file, pinned by SHA256; systrap), `runtimeclass.yaml`, agent-sandbox v1.0.9 vendored, `network-policy.yaml` (private ranges and TCP 25 denied), `rbac.yaml` (`proxcloud-system/proxcloud`, no Secret access) |
 | Release gate: IPv4 only | `node-setup.yaml`, `check-ipv4-only.sh`, stage 55 | node-setup refuses a host with a global IPv6 address or an IPv6 default route; the check wants Cilium `enable-ipv6=false`, no IPv6 node address or pod CIDR, and node-setup Ready everywhere. Stage 55 stops before agent-sandbox and the guardrail when it fails |
 | Layer 0: isolation drops | `internal/cloud/pve/network.go`, provider `network.sandboxCidrs` (stage 60 writes it) | section 1.2 |
 
@@ -807,9 +807,9 @@ disappeared during startup`, on this route and on the SDK-compatible one.
 **`cpu` is a limit on CPU time, not a number of processors.** It is the CPU request and limit of the sandbox's
 container, and `node-setup` sets no CPU count for runsc (`runsc.toml` holds `platform` and `allow-suid` only), so what
 `nproc` shows in a sandbox is runsc's default and need not equal `cpu`: in the pinned release (`RUNSC_VERSION`
-20261116.0 in `node-setup.yaml`) that default (`cpu-num-from-quota`) is the limit rounded up, never fewer than 2 and
+20261225.0 in `node-setup.yaml`) that default (`cpu-num-from-quota`) is the limit rounded up, never fewer than 2 and
 never more than the node has, which makes 2 of `cpu: 1`. Read from runsc's source at that release (a sandbox created
-with `cpu: 1` showed 2 on a test site): check it again when the pin moves.
+with `cpu: 1` showed 2 on a test site, with 20261116.0): check it again when the pin moves.
 
 **A command that reaches its timeout is killed, on a sandbox runtime that has `sandbox-init -exec`.** The exec API
 of Kubernetes ends a call without ending its process, so on such a runtime `EXEC` runs the command under
@@ -1083,6 +1083,30 @@ drain above: a stream through a replaced replica that is still open about 125 s 
 0.17.0-rc.1 to 0.17.1 pin 0.2.7, published by the tag `proxcloud-sandbox-v0.2.7`. From 0.2.5 the move also changes the warming deny-all policy
 (`TestSandboxChartMoveFrom025And026ReplacesOnlyTheProxy`), and from older charts what the moves above change. Not run on
 a cluster.
+
+**The move to chart 0.2.8.** 0.2.8 takes gVisor 20261225.0 (was 20261116.0), busybox 1.38 and pause 3.10.2, and nothing
+else: the setup script, the containerd settings, the proxy and the runtime image are those of 0.2.7. No BOM pins it yet.
+
+- **What an apply does:** `node-setup` rolls one node at a time and installs the new package there. containerd is not
+  restarted. `sandbox-telemetry` and the template prepull are replaced; the template images are on the nodes already.
+  `sandbox-proxy` does not roll and no machine is replaced.
+- **Sandboxes and functions that run stay**, on the gVisor they started with, until they end. New ones take the new one.
+  Tried with containerd 2.3.2 in a container, not on a cluster: under a running sandbox the package was replaced, then its
+  counter went on, `exec` worked, containerd was restarted, and the sandbox could be killed and removed.
+- **The new gVisor needs containerd 2**: its shim speaks only version 3 of the shim protocol, and containerd 1.7 answers
+  `unsupported shim version (3)`. Our node images have 2.3.2, and the drop-in of `node-setup` (`version = 3`) needs 2 as well.
+- **A pod's seccomp profile now counts inside gVisor** (`--oci-seccomp` is on by default from this release). Sandboxes,
+  functions and template builds have no profile, so nothing changes in them. The import and mirror Jobs have
+  `RuntimeDefault` and now run under it.
+- **gVisor is stricter by default in two more places.** `--device-cgroup=enforce`: a sandbox does not start when the rules for its
+  devices cannot be set up on the node. `--uts-namespace-policy=enforce` refuses a sandbox that asks to join a host name namespace that is
+  there already. Neither was tried on a node, so look at what the site offers after the move: start a new sandbox on every site,
+  and make a template build and an image import on an installer site that has a sandbox registry with build storage. When a BOM pins this
+  chart, start a function on a managed platform with functions (placement `shared`; an installer site has none, and a managed platform
+  has no template builds).
+
+A site of the installer gets gVisor and busybox with `make upgrade` (stage 55 applies `deploy/sandbox-cluster`), and pause when it has a
+sandbox registry.
 
 ### 4.2 The entry appliance
 
@@ -1433,7 +1457,7 @@ sandbox node containerd ──TLS (registry CA), project account──┘   prep
 
 ### 6.1 What runs where
 
-- **Zot** (`ghcr.io/project-zot/zot-minimal-linux-amd64:v2.1.22`, digest-pinned in `versions.yml`) on the services
+- **Zot** (`ghcr.io/project-zot/zot-minimal-linux-amd64:v2.1.24`, digest-pinned in `versions.yml`) on the services
   cluster, namespace `sandbox.registry.namespace` (default `proxcloud-sandbox-registry`), one replica (upload sessions
   and locks live in the process; the blobs are in the bucket), behind one MetalLB address `sandbox.registry.address`
   on port 443. TLS from a CA of its own (cert-manager on the services cluster, IP SAN = the address).
@@ -1634,7 +1658,7 @@ Sandbox.create("<name>[:tag]") → <registry>/t/<project>/<template>@<digest>, p
   `build:<template>`).
 - **Image handoff:** Kaniko uses `--image-format=oci --oci-layout-path=/out/image`; the separate credentialed
   container runs `crane push /out/image … --image-refs /dev/termination-log`. Both the OCI image format and the
-  directory handoff are required: an OCI layout can contain a Docker manifest, and crane v0.20.3 reconstructs Docker
+  directory handoff are required: an OCI layout can contain a Docker manifest, and crane (seen with v0.20.3) reconstructs Docker
   schema 2 when loading a Docker-save tarball. Between Kaniko and push, the credential-free `prepare-output` init
   mounts only `/out`, rejects symlinks/special files/multiply linked files in the entire image tree before chmod, and
   makes files `0444` and directories `0555`. This permits the unchanged nonroot push image to read root-produced
@@ -1739,10 +1763,10 @@ manifest-format failure for that diagnostic attempt, not the original attempt wh
 The `--image-refs` flag was supported; digest reporting was not the failure. Native template deletion cleaned both
 attempts; no sandbox was created. Capture sanitized status reason/logs and pod termination states **before** cleanup.
 
-The unchanged, digest-pinned Kaniko v1.29.0 was then tested locally with `--network=none`, no credentials and a tiny
+Kaniko v1.29.0, the pin of that time, was then tested locally with `--network=none`, no credentials and a tiny
 `FROM scratch`/COPY context. `--oci-layout-path` alone produced Docker manifest/config/layer types; adding
-`--image-format=oci` produced OCI manifest/config/gzip-layer types with a verified manifest digest. Crane v0.20.3's
-directory loader preserves that manifest, unlike its tar loader. This is local format evidence, not a successful
+`--image-format=oci` produced OCI manifest/config/gzip-layer types with a verified manifest digest. The directory loader of crane v0.20.3, also the pin of that time,
+preserves that manifest, unlike its tar loader. This is local format evidence, not a successful
 post-fix SDK acceptance run; the latter remains a separate reviewed rollout check. No registry policy was relaxed.
 
 The first actual OCI-directory attempt exposed a separate handoff failure: Kaniko exited 0, but nonroot crane exited

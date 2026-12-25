@@ -15,6 +15,9 @@ type Change struct {
 	Name, Type  string
 	TTL         int // of a set that holds nothing else afterwards; one that does keeps its own
 	Remove, Add []string
+	Proxied     bool // the added ones: Record.Proxied
+	// Only are the ids (Record.ID) that Remove is about, when it is not about every record with these values.
+	Only []string
 }
 
 // Find is the set of one name and type.
@@ -37,7 +40,7 @@ func Apply(live []RRSet, changes []Change) []RRSet {
 		}
 		set := RRSet{Name: c.Name, Type: c.Type, TTL: was.TTL, Records: []Record{}}
 		for _, r := range was.Records {
-			if r.Disabled || !slices.Contains(c.Remove, Canonical(c.Type, r.Content)) {
+			if r.Disabled || !slices.Contains(c.Remove, Canonical(c.Type, r.Content)) || len(c.Only) > 0 && r.ID != "" && !slices.Contains(c.Only, r.ID) {
 				set.Records = append(set.Records, r)
 			}
 		}
@@ -46,7 +49,7 @@ func Apply(live []RRSet, changes []Change) []RRSet {
 		}
 		for _, v := range c.Add {
 			if !slices.ContainsFunc(set.Records, func(r Record) bool { return Canonical(c.Type, r.Content) == v }) {
-				set.Records = append(set.Records, Record{Content: Content(c.Type, v)})
+				set.Records = append(set.Records, Record{Content: Content(c.Type, v), Proxied: c.Proxied})
 			}
 		}
 		if again {

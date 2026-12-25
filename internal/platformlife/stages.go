@@ -329,10 +329,11 @@ func (x *acq) seedVM(ctx context.Context) error {
 		if turn == 4 { // a VM that does not settle is observed again later, not cloned in a tight loop
 			return waiting(CodeSeedCloneFailed, "VM %d did not settle after its clone; it is observed again.", rc.VMID)
 		}
-		if rc.CloneUPID != "" {
-			if err := x.cloneTask(ctx, pve.UPID(rc.CloneUPID)); err != nil {
+		if up := pve.UPID(rc.CloneUPID); up != "" {
+			if err := x.pastLeftVolume(ctx, rc, up, x.cloneTask(ctx, up)); err != nil {
 				return err
 			}
+			rc = x.receipt()
 		}
 		vm, err := x.observe(ctx, rc.VMID, rc.Generation)
 		switch {
@@ -454,15 +455,43 @@ func (x *acq) clone(ctx context.Context, rc StageReceipt) error {
 	if err := x.check(ctx); err != nil {
 		return err
 	}
-	up, err := x.capi.CloneVM(ctx, x.in.Spec.Seed.Node, tmpl, pve.CloneOpts{NewID: rc.VMID, Name: rc.Name, Pool: pve.SeedPool,
-		Storage: x.in.Spec.Storage.Boot, Full: true})
+	up, err := x.capi.CloneVM(ctx, x.in.Spec.Seed.Node, tmpl, x.seedClone(rc))
 	if err != nil {
 		return classify(CodeSeedCloneFailed, err)
 	}
 	if err := x.recordReceipt(ctx, func(r *StageReceipt, _ *Installation, _ *Secrets) { r.CloneUPID = string(up) }); err != nil {
 		return err
 	}
-	return x.task(ctx, up, CodeSeedCloneFailed)
+	return x.pastLeftVolume(ctx, rc, up, x.task(ctx, up, CodeSeedCloneFailed))
+}
+
+func (x *acq) seedClone(rc StageReceipt) pve.CloneOpts {
+	return pve.CloneOpts{NewID: rc.VMID, Name: rc.Name, Pool: pve.SeedPool, Storage: x.in.Spec.Storage.Boot, Full: true}
+}
+
+// pastLeftVolume answers err, what the seed's clone up came to, or nil once it ended on a volume that was already there
+// under its VMID and another VMID is recorded: seedVM's next turn clones under that one. The receipt names the clone
+// until nothing of it is there any more: what Proxmox did not remove goes first, without the volume (deleteSeed), and
+// what cannot be proven gone is looked at again by the next acquisition.
+func (x *acq) pastLeftVolume(ctx context.Context, rc StageReceipt, up pve.UPID, err error) error {
+	if err == nil {
+		return nil
+	}
+	st, serr := x.capi.TaskStatus(ctx, up)
+	if serr != nil {
+		return err
+	}
+	ended := &pve.TaskFailedError{UPID: up, ExitStatus: st.ExitStatus}
+	if pve.LeftVolume(ended, rc.VMID) == "" {
+		return err
+	}
+	if err := x.deleteSeed(ctx, rc.VMID, rc.Generation); err != nil {
+		return err
+	}
+	if perr := x.capi.PassOver(ctx, x.in.Spec.Seed.Node, x.seedTemplate(), x.seedClone(rc), ended); perr != nil {
+		return transient(CodeSeedCloneFailed, perr)
+	}
+	return x.intent(ctx, rc.Generation)
 }
 
 // uploadCD configures the clone, renders its CD, stores the generation's secrets (committed before the upload, with the
@@ -937,7 +966,8 @@ func (x *acq) deleteSeed(ctx context.Context, vmid, gen int) error {
 			return x.capi.SetVMConfig(ctx, vm.node, vmid, map[string]string{"protection": "0"})
 		},
 		func() (pve.UPID, error) { return x.capi.StopVM(ctx, vm.node, vmid) },
-		func() (pve.UPID, error) { return x.capi.DeleteVM(ctx, vm.node, vmid) },
+		// Its own disks only: a volume that stood under the VMID before it can be somebody's (pve.PassOver).
+		func() (pve.UPID, error) { return x.capi.DeleteVMConfigDisks(ctx, vm.node, vmid) },
 	}
 	if !vm.running {
 		steps = slices.Delete(steps, 1, 2)

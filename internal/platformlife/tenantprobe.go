@@ -501,34 +501,47 @@ func (x *TenantProber) test(ctx context.Context, p *TenantProbe) error {
 	if err := x.step(ctx, p, "cloning the test VM"); err != nil {
 		return err
 	}
-	vmid, err := c.NextID(ctx)
-	if err != nil {
-		return err
-	}
-	p.VMID = vmid
-	if err := x.Save(ctx, p); err != nil {
-		return err
-	}
 	wait := func(up pve.UPID, err error) error {
 		if err != nil {
 			return err
 		}
 		return c.WaitTask(ctx, up)
 	}
-	if err := wait(c.CloneVM(ctx, p.Node, p.Template, pve.CloneOpts{NewID: vmid, Name: ProbeVMName(p.ID), Pool: pve.TemplatePool, Storage: p.Storage, Full: true})); err != nil {
+	if err := pve.PastLeftVolumes(ctx, c, p.Node, p.Template, func() (pve.CloneOpts, error) {
+		o := pve.CloneOpts{Name: ProbeVMName(p.ID), Pool: pve.TemplatePool, Storage: p.Storage, Full: true}
+		id, err := c.NextID(ctx)
+		if err != nil {
+			return o, err
+		}
+		o.NewID, p.VMID = id, id
+		if err := x.Save(ctx, p); err != nil {
+			return o, err
+		}
+		if err := wait(c.CloneVM(ctx, p.Node, p.Template, o)); err != nil {
+			return o, err
+		}
+		cfg, err := c.GetVMConfig(ctx, p.Node, id)
+		if err != nil || hasCloudInit(cfg) {
+			return o, err
+		}
+		// The drive the image has not: the first write to the clone, which goes again when a volume is in the drive's way.
+		store, _, _ := strings.Cut(cfg.Str("scsi0"), ":")
+		if err = wait(c.SetVMConfig(ctx, p.Node, id, map[string]string{"ide2": store + ":cloudinit", "tags": pve.TagManaged + ";" + probeTag})); err == nil {
+			return o, nil
+		}
+		if pve.LeftVolume(err, id) != "" {
+			if derr := wait(c.DeleteVMConfigDisks(ctx, p.Node, id)); derr != nil {
+				return o, fmt.Errorf("%v; the test VM %d could not be removed: %w", err, id, derr)
+			}
+		}
+		return o, fmt.Errorf("configuration of VM %d: %w", id, err)
+	}); err != nil {
 		return fmt.Errorf("clone of the image %s (template %d) on %s: %w", p.Image, p.Template, p.Node, err)
 	}
-	cfg, err := c.GetVMConfig(ctx, p.Node, vmid)
-	if err != nil {
-		return err
-	}
+	vmid := p.VMID
 	params := map[string]string{
 		"tags": pve.TagManaged + ";" + probeTag, "description": "ProxCloud test of the tenant path. Removed when the test ends.",
 		"agent": "1", "onboot": "0", "ciupgrade": "0", "net0": "virtio,bridge=" + netw.Vnet, "ipconfig0": ipconfig,
-	}
-	if !hasCloudInit(cfg) {
-		store, _, _ := strings.Cut(cfg.Str("scsi0"), ":")
-		params["ide2"] = store + ":cloudinit"
 	}
 	if err := wait(c.SetVMConfig(ctx, p.Node, vmid, params, "cipassword", "cicustom")); err != nil {
 		return fmt.Errorf("configuration of VM %d: %w", vmid, err)
@@ -647,7 +660,8 @@ func probeCIDR(pool string, used []string) (string, error) {
 // A VM is the probe's when it has the probe's name, is in pool pc-templates, is no template and carries the tag
 // pc-probe, or is the VM this run cloned (own: a clone has its template's tags until the first config write). A VM
 // with the name and without the tag is not destroyed and is reported: it is a clone whose run died before it was
-// tagged, or someone else's.
+// tagged, or someone else's. The VM goes with the disks its config names: a volume that stood under its number before it
+// can be somebody's (pve.PassOver).
 func (x *TenantProber) cleanup(ctx context.Context, id string, own int) (left []string) {
 	c := x.Portal.C
 	rows, err := c.ClusterResources(ctx, "vm")
@@ -666,7 +680,7 @@ func (x *TenantProber) cleanup(ctx context.Context, id string, own int) (left []
 		if up, err := c.StopVM(ctx, r.Node, r.VMID); err == nil {
 			_ = c.WaitTask(ctx, up)
 		}
-		up, err := c.DeleteVM(ctx, r.Node, r.VMID)
+		up, err := c.DeleteVMConfigDisks(ctx, r.Node, r.VMID)
 		if err == nil {
 			err = c.WaitTask(ctx, up)
 		}

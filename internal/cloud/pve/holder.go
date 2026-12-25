@@ -338,8 +338,9 @@ func (s *Service) KeepServerVolumes(ctx context.Context, projectID, externalID s
 }
 
 // dropEmptyHolder removes a holder with no disk left. Best effort: an empty holder costs nothing but a vmid, and
-// the next delete or the project teardown gets it. The destroy takes every disk on the VM at that moment, so the caller
-// holds the holder lock and knows no task is moving a disk onto this holder.
+// the next delete or the project teardown gets it. The destroy takes every disk the VM's config names at that moment, so
+// the caller holds the holder lock and knows no task is moving a disk onto this holder. It takes no other volume of the
+// VM's number (holderDelete).
 func (s *Service) dropEmptyHolder(ctx context.Context, vm *ClusterResource) {
 	if s.HolderOperations != nil {
 		h := holderFrom(ctx)
@@ -354,14 +355,14 @@ func (s *Service) dropEmptyHolder(ctx context.Context, vm *ClusterResource) {
 		if err != nil || !isHolder(cfg.Str("tags")) || len(ParseDisks(cfg)) > 0 {
 			return
 		}
-		_ = s.holderDelete(ctx, project, vm)
+		_ = s.holderDelete(ctx, project, vm, s.C.DeleteVMConfigDisks)
 		return
 	}
 	cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
 	if err != nil || !isHolder(cfg.Str("tags")) || len(ParseDisks(cfg)) > 0 {
 		return
 	}
-	if up, err := s.C.DeleteVM(ctx, vm.Node, vm.VMID); err == nil {
+	if up, err := s.C.DeleteVMConfigDisks(ctx, vm.Node, vm.VMID); err == nil {
 		_ = s.C.WaitTask(ctx, up)
 	}
 }

@@ -170,6 +170,8 @@ export type DatabaseEngineOffer = {
   beta?: boolean
   // Off sale: no new empty database. What an existing one takes goes on, a restore into a new one included.
   closed?: boolean
+  // MariaDB only, where the location has a backup store: how much data one database can have for its backups to work.
+  backupDataGiB?: number
 }
 
 // Live quota values. `reserved` is capacity promised to in-flight
@@ -239,7 +241,7 @@ export type Location = {
   region?: string
   displayName?: string
   resourceTypes?: string[]
-  /** Backing provider: "proxmox" | "ceph-s3" | "rustfs" | "kamaji" | "dbaas". */
+  /** Backing provider: "proxmox" | "ceph-s3" | "rustfs" | "kamaji" | "dbaas" | "powerdns" | "dns-hosted". */
   provider?: string
   serviceName?: string
   [k: string]: unknown

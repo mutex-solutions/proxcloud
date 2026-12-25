@@ -2628,6 +2628,8 @@ func (h *Handler) pveCreateImage(w http.ResponseWriter, r *http.Request, u *user
 	started := time.Now().UTC()
 	vmid, cerr := ps.CreateImage(ctx, proj.ID, serverExt, name)
 	if cerr != nil {
+		// Also what the answer does not say: a VM the image was built from that could not be removed (pve.VMLeftError).
+		slog.Warn("pve image create", "project", proj.ID, "server", serverExt, "err", cerr)
 		h.fail(w, pveVolumeErr(cerr))
 		return
 	}

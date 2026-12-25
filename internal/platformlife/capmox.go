@@ -32,6 +32,10 @@ const capmoxChecksIdentity = 2
 // capmoxClonesAgain is the first build that makes a clone again which did not get the lock of its storage.
 const capmoxClonesAgain = 3
 
+// capmoxEndsDeletions is the first build that ends the deletion of a machine whose VM number went to a VM outside its pool, and
+// that goes past a disk which a failed clone left.
+const capmoxEndsDeletions = 4
+
 // capmoxBuild is N of images.capmox, <repository>:<provider version>-pc.N@<digest> (0: none).
 func capmoxBuild(b *BOM) int {
 	_, build, _ := strings.Cut(strings.Split(b.Images.CAPMOX, "@")[0], "-pc.")

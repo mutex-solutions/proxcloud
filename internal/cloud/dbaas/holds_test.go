@@ -594,7 +594,7 @@ func TestMariaDBRepairIsNotStoppedByARestart(t *testing.T) {
 			return s.SetBackup(ctx, spec.ProjectID, spec.ID, BackupSpec{Enabled: true, Schedule: "0 5 * * *", RetentionDays: 6})
 		},
 		"MANAGE_ACCESS": func(s *Service, spec DatabaseSpec) error {
-			_, err := s.SetAccess(ctx, spec.ProjectID, spec.ID, EngineMariaDB, []DBDatabase{{Name: "shop"}}, nil, nil)
+			_, err := s.SetAccess(ctx, spec.ProjectID, spec.ID, EngineMariaDB, []DBDatabase{{Name: "shop"}}, nil, nil, nil)
 			return err
 		},
 	}

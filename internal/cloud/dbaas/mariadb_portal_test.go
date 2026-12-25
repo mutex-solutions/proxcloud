@@ -115,7 +115,7 @@ func TestMariaDBRestoreTakesTheRootPassword(t *testing.T) {
 func TestMariaDBPasswordsAreFollowed(t *testing.T) {
 	svc, api, _, spec := mariaFixture(t, true, "0.6.4")
 	auth, user := AuthSecretName(spec.ID), UserSecretName(spec.ID, "shop")
-	if _, err := svc.SetAccess(t.Context(), "p1", spec.ID, EngineMariaDB, []DBDatabase{{Name: "shop"}}, []DBUser{{Name: "shop", Databases: []string{"shop"}}}, nil); err != nil {
+	if _, err := svc.SetAccess(t.Context(), "p1", spec.ID, EngineMariaDB, []DBDatabase{{Name: "shop"}}, []DBUser{{Name: "shop", Databases: []string{"shop"}}}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !labelled(api, auth) || !labelled(api, user) || labelled(api, RootSecretName(spec.ID)) {
@@ -501,7 +501,7 @@ func TestDeletedMariaDBVolumes(t *testing.T) {
 
 	t.Run("a user whose name ends like a marker", func(t *testing.T) {
 		svc, api := setup(t)
-		if _, err := svc.SetAccess(t.Context(), "p1", gone, EngineMariaDB, []DBDatabase{{Name: "shop"}}, []DBUser{{Name: "stock_marker", Databases: []string{"shop"}}}, nil); err != nil {
+		if _, err := svc.SetAccess(t.Context(), "p1", gone, EngineMariaDB, []DBDatabase{{Name: "shop"}}, []DBUser{{Name: "stock_marker", Databases: []string{"shop"}}}, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		sweep(t, svc, 0)

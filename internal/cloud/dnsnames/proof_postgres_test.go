@@ -1,0 +1,162 @@
+package dnsnames
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
+)
+
+// The value of a proof is written with the token for the longest domain, once and beside what stands there. A token that is
+// refused is marked and not used again until it is mended, another one takes over, and a value goes with whichever token still
+// reaches it.
+func TestProofWithATokenOfTheProject(t *testing.T) {
+	ctx := t.Context()
+	db := pgFixture(t)
+	const wide, narrow = "wide0123456789wide0123456789wide01234567", "narrow3456789narrow3456789narrow12345678"
+	zones := map[string][]string{wide: {"example.org", "example.com"}, narrow: {"sub.example.org", "example.org"}}
+	refused := map[string]bool{}
+	records := map[string]map[string][2]string{} // by zone, then id
+	next, posts := 0, []string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		answer := func(v any) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": v, "result_info": map[string]any{"total_pages": 1}})
+		}
+		if refused[token] {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"success":false,"errors":[{"code":9109,"message":"provider words"}]}`)
+			return
+		}
+		part := strings.Split(r.URL.Path, "/")
+		switch {
+		case r.URL.Path == "/zones":
+			var out []map[string]string
+			for _, z := range zones[token] {
+				out = append(out, map[string]string{"id": "id-" + z, "name": z, "status": "active"})
+			}
+			answer(out)
+		case r.Method == http.MethodPost:
+			var rec struct{ Name, Content string }
+			_ = json.NewDecoder(r.Body).Decode(&rec)
+			if records[part[2]] == nil {
+				records[part[2]] = map[string][2]string{}
+			}
+			next++
+			records[part[2]][fmt.Sprint(next)] = [2]string{rec.Name, rec.Content}
+			posts = append(posts, token[:4]+" "+part[2])
+			answer(map[string]string{"id": fmt.Sprint(next)})
+		case r.Method == http.MethodDelete:
+			delete(records[part[2]], part[4])
+			answer(nil)
+		default:
+			out := []map[string]string{}
+			for id, rec := range records[part[2]] {
+				if rec[0] == r.URL.Query().Get("name") {
+					out = append(out, map[string]string{"id": id, "type": "TXT", "name": rec[0], "content": rec[1]})
+				}
+			}
+			answer(out)
+		}
+	}))
+	defer srv.Close()
+	keys, err := textcrypt.NewBlobKeys("v1", map[string]string{"v1": strings.Repeat("k", 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewCredentials(db.C("dnsCredential"), keys)
+	s.Endpoint = srv.URL
+	if err := s.Store.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	yes := func(context.Context) error { return nil }
+	add := func(owner, name, token string) *Credential {
+		c, err := s.Create(ctx, owner, "sub", name, "cloudflare", token, yes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	a, b := add("p1", "wide", wide), add("p1", "narrow", narrow)
+	add("p2", "theirs", narrow)
+	uses := func(what, name, without, want string) {
+		t.Helper()
+		c, _, err := s.For(ctx, "p1", name, without)
+		got := ""
+		if c != nil {
+			got = c.Name
+		}
+		if err != nil || got != want {
+			t.Errorf("%s: %q %v, want %q", what, got, err, want)
+		}
+	}
+	const deep, top = "_acme-challenge.x.sub.example.org", "_acme-challenge.example.org"
+	uses("the longest domain", deep, "", "narrow")
+	uses("without that token", deep, b.ID, "wide")
+	uses("a name nobody sees", "_acme-challenge.example.net", "", "")
+	uses("a name that only ends alike", "_acme-challenge.notexample.com", "", "")
+	if _, res, err := s.Check(ctx, "p1", b.ID, "example.org"); err != nil || !res.OK {
+		t.Fatalf("%+v %v", res, err)
+	}
+	uses("where writing was proved", top, "", "narrow")
+	posts = nil
+
+	for range 2 { // the call may come again
+		if err := s.AddTXT(ctx, "p1", top, "mine"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.AddTXT(ctx, "p1", top, "second"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(posts, []string{"narr id-example.org", "narr id-example.org"}) {
+		t.Errorf("written: %v", posts)
+	}
+	refused[narrow] = true
+	if err := s.AddTXT(ctx, "p1", top, "third"); err == nil {
+		t.Fatal("a refusal is no error")
+	}
+	uses("a token that was refused", deep, "", "wide")
+	if c, err := s.Refused(ctx, "p1", deep); err != nil || c == nil || c.Name != "narrow" || strings.Contains(c.Problem, "provider words") {
+		t.Errorf("the refused one: %+v %v", c, err)
+	}
+	// The value that token wrote goes with the other one, and the domain only it sees is no reason to fail.
+	if err := s.RemoveTXT(ctx, "p1", top, "mine"); err != nil {
+		t.Errorf("removed with the other token: %v", err)
+	}
+	if err := s.RemoveTXT(ctx, "p1", top, "mine"); err != nil {
+		t.Errorf("removed once more: %v", err)
+	}
+	if left := records["id-example.org"]; len(left) != 1 {
+		t.Errorf("left %v", left)
+	}
+	if err := s.RemoveTXT(ctx, "p1", deep, "v"); err == nil {
+		t.Error("nobody could look into the domain, and that is no error")
+	}
+	if err := s.RemoveTXT(ctx, "p1", "_acme-challenge.example.net", "v"); err == nil {
+		t.Error("no token sees the domain, and that is no error")
+	}
+	refused[narrow] = false
+	if _, _, err := s.Check(ctx, "p1", b.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	uses("mended", deep, "", "narrow")
+	refused[wide] = true
+	if _, _, err := s.Delete(ctx, "p1", b.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddTXT(ctx, "p1", top, "x"); err == nil {
+		t.Error("written with a refused token")
+	}
+	if err := s.AddTXT(ctx, "p1", top, "x"); err == nil || !strings.Contains(err.Error(), "no DNS token") {
+		t.Errorf("without any: %v", err)
+	}
+	_ = a
+}

@@ -185,6 +185,31 @@ func TestUpdateCheckFromTheEnvironment(t *testing.T) {
 	}
 }
 
+// The portal orders certificates only where the operator said so, and does not start on a setting it cannot read.
+func TestCertificateAuthorities(t *testing.T) {
+	t.Setenv("PROXCLOUD_JOBS_RABBIT_FANOUT", "")
+	for _, c := range []struct {
+		on, directory, ca string
+		want, refused     bool
+	}{
+		{},
+		{on: "false"},
+		{on: "TRUE", want: true},
+		{on: "yes", refused: true},
+		{directory: "https://ca.example/dir", ca: "/ca.pem"},
+		{directory: "http://ca.example/dir", refused: true},
+		{ca: "/ca.pem", refused: true},
+	} {
+		t.Setenv("PROXCLOUD_CERTIFICATES_LETSENCRYPT", c.on)
+		t.Setenv("PROXCLOUD_CERTIFICATES_TEST_DIRECTORY", c.directory)
+		t.Setenv("PROXCLOUD_CERTIFICATES_TEST_CA_FILE", c.ca)
+		got, err := Load()
+		if (err != nil) != c.refused || err == nil && (got.Certificates.LetsEncrypt != c.want || got.Certificates.TestDirectory != c.directory) {
+			t.Errorf("%+v: %v", c, err)
+		}
+	}
+}
+
 // The maintenance jobs run unless somebody says no in so many words; a word the switch does not know stops the start.
 func TestMaintenanceSwitch(t *testing.T) {
 	t.Setenv("PROXCLOUD_JOBS_RABBIT_FANOUT", "")

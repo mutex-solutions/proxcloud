@@ -194,6 +194,7 @@ type Handler struct {
 	// certOrders is the engine that orders certificates (SetCertificateOrders; nil = none).
 	certWriters map[string]CertificateWriter
 	certOrders  *acme.Engine
+	certMail    certMailer // SetCertificateMail; nil = no alarm is mailed
 	// certTried is when DeliverCertificates last tried each load balancer that is behind, by its external id.
 	// ponytail: each replica counts for itself, so with three of them one may be tried three times in five minutes.
 	certTriedMu sync.Mutex
@@ -399,6 +400,8 @@ func (h *Handler) Routes(r chi.Router) {
 	// TLS certificates of the project's load balancers (cloud_lb_certs.go).
 	r.Get("/project/{id}/certificates", h.lbCertList)
 	r.Post("/project/{id}/certificates", h.lbCertCreate)
+	r.Post("/project/{id}/certificates/check", h.certCheck)
+	r.Post("/project/{id}/certificates/{certId}/renew", h.certRenewRoute)
 	r.Get("/project/{id}/certificates/{certId}", h.lbCertGet)
 	r.Put("/project/{id}/certificates/{certId}", h.lbCertReplace)
 	r.Delete("/project/{id}/certificates/{certId}", h.lbCertDelete)

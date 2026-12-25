@@ -37,16 +37,27 @@ type Site struct {
 // Why an order waits before it starts. All but these wait for NextTryAt; an order with one of these looks again at least
 // once an hour, since the reason may be gone earlier.
 const (
-	reasonCAA     = "caa"
-	reasonDay     = "daily_limit"
-	reasonNames   = "names_limit"
-	reasonProject = "project_limit"
-	reasonDomain  = "domain_limit"
+	ReasonDoor        = "dns_access"  // Engine.Door
+	ReasonWrite       = "dns_write"   // no wait: a try failed at AddTXT
+	ReasonUnreachable = "unreachable" // no wait: a try failed since the authority did not answer
+	reasonCAA         = "caa"
+	reasonDay         = "daily_limit"
+	reasonNames       = "names_limit"
+	reasonProject     = "project_limit"
+	reasonDomain      = "domain_limit"
 )
 
 func looksAgain(reason string) bool {
-	return slices.Contains([]string{reasonCAA, reasonDay, reasonNames, reasonProject, reasonDomain}, reason)
+	return reason == ReasonDoor || reason == reasonCAA || ownLimit(reason)
 }
+
+// ownLimit: the portal holds the order back, and lets it go by itself.
+func ownLimit(reason string) bool {
+	return slices.Contains([]string{reasonDay, reasonNames, reasonProject, reasonDomain}, reason)
+}
+
+// Waits says that nothing failed: the order waits for a limit or for something its owner has to do.
+func (o *Order) Waits() bool { return looksAgain(o.Reason) || o.Reason == reasonLimit }
 
 // hold is why an order cannot go on now, and for how long.
 type hold struct {

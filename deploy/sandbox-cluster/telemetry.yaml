@@ -96,7 +96,7 @@ spec:
       dnsPolicy: ClusterFirstWithHostNet
       containers:
         - name: collect
-          image: busybox:1.37
+          image: busybox:1.38
           command: [/runtime/sandbox-netguard, -collect]
           env:
             - name: NODE_NAME

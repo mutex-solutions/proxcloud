@@ -971,12 +971,18 @@ func (s *Service) ResetPassword(ctx context.Context, projectID, dbID, engine str
 // Secret that does not exist yet wedges the operator) and deleted AFTER it (an operator still
 // reconciling a removed user must not find its Secret gone mid-flight). Passwords for NEW users
 // are generated here and returned ONCE, exactly like ResetPassword — nothing stores them.
-func (s *Service) SetAccess(ctx context.Context, projectID, dbID, engine string, dbs []DBDatabase, users []DBUser, roles []OSRole) (map[string]string, error) {
+//
+// was is what the caller had read when it made the lists, nil when it does not say. It is compared before a Secret is
+// written, and again with the values that the conditional write replaces.
+func (s *Service) SetAccess(ctx context.Context, projectID, dbID, engine string, dbs []DBDatabase, users []DBUser, roles []OSRole, was *AccessList) (map[string]string, error) {
 	if err := ValidateAccess(engine, dbs, users, roles); err != nil {
 		return nil, err
 	}
-	_, existing, err := s.accessUsernames(ctx, dbID)
+	live, existing, err := s.accessUsernames(ctx, dbID)
 	if err != nil {
+		return nil, err
+	}
+	if err := was.Unchanged(live); err != nil {
 		return nil, err
 	}
 	ns := NamespaceFor(projectID)
@@ -998,6 +1004,9 @@ func (s *Service) SetAccess(ctx context.Context, projectID, dbID, engine string,
 		created[u.Name] = password
 	}
 	if err := s.PatchDatabaseValues(ctx, dbID, func(values map[string]any) error {
+		if err := was.Unchanged(values); err != nil {
+			return err
+		}
 		values["databases"] = databasesValues(dbs, users)
 		values["users"] = usersValues(dbs, users)
 		if engine == EngineOpenSearch {
@@ -1022,6 +1031,44 @@ func (s *Service) SetAccess(ctx context.Context, projectID, dbID, engine string,
 	return created, nil
 }
 
+// AccessList is the databases and users somebody read before making new lists of them. The new lists are the whole state,
+// so what another request added since would be dropped with its data, and nobody would have asked for that.
+type AccessList struct {
+	Databases []DBDatabase
+	Users     []DBUser
+}
+
+// Unchanged answers 409 when values have other databases, users or grants than was, and nothing when was is nil. The owner
+// of a database is not compared, because the portal fills it in itself (effectiveOwners).
+func (was *AccessList) Unchanged(values map[string]any) error {
+	if was == nil || slices.Equal(accessKeys(values), accessKeys(map[string]any{
+		"databases": databasesValues(was.Databases, was.Users), "users": usersValues(was.Databases, was.Users)})) {
+		return nil
+	}
+	return conflict("The databases or users of this database changed in the meantime, so nothing was removed or changed. Open them again, then repeat the change")
+}
+
+// accessKeys has one line for each database and user of values with what the user may use, sorted.
+func accessKeys(values map[string]any) []string {
+	out := []string{}
+	for _, list := range []string{"databases", "users"} {
+		for _, raw := range accessNames(values, list) {
+			item := raw.(map[string]any)
+			may := []string{}
+			for _, kind := range []string{"databases", "roles"} {
+				names, _ := item[kind].([]any)
+				for _, name := range names {
+					may = append(may, fmt.Sprint(kind, ":", name))
+				}
+			}
+			slices.Sort(may)
+			out = append(out, fmt.Sprint(list, " ", item["name"], " ", may))
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // SetIndexPolicies reconciles a database's OpenSearch retention policies (ISM). Declarative
 // like SetAccess: the caller sends the whole list. No secrets involved, so this is a plain
 // values patch — the chart expands each entry into an OpensearchISMPolicy state machine.
@@ -1044,10 +1091,11 @@ func (s *Service) SetIndexPolicies(ctx context.Context, dbID string, policies []
 // this is a plain re-apply — unlike the engine's own account (ResetPassword), whose Secret the
 // operator mints and must be merge-patched.
 func (s *Service) ResetUserPassword(ctx context.Context, projectID, dbID, username string) (string, error) {
-	engine, existing, err := s.accessUsernames(ctx, dbID)
+	live, existing, err := s.accessUsernames(ctx, dbID)
 	if err != nil {
 		return "", err
 	}
+	engine := digStr(live, "engine")
 	if !existing[username] {
 		return "", fmt.Errorf("user %q does not exist on this database", username)
 	}
@@ -1065,15 +1113,15 @@ func (s *Service) ResetUserPassword(ctx context.Context, projectID, dbID, userna
 	return password, nil
 }
 
-// accessUsernames reads the engine and the users currently declared in the LIVE values — the same source the
+// accessUsernames reads the LIVE values and the users currently declared in them — the same source the
 // operator reconciles from, so "does this user exist" can never disagree with what is deployed.
-func (s *Service) accessUsernames(ctx context.Context, dbID string) (engine string, names map[string]bool, err error) {
+func (s *Service) accessUsernames(ctx context.Context, dbID string) (values map[string]any, names map[string]bool, err error) {
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, dbID)
 	if err != nil {
-		return "", nil, err
+		return nil, nil, err
 	}
 	if app == nil {
-		return "", nil, fmt.Errorf("dbaas: database %s not found", dbID)
+		return nil, nil, fmt.Errorf("dbaas: database %s not found", dbID)
 	}
 	out := map[string]bool{}
 	list, _ := dig(app, "spec", "source", "helm", "valuesObject", "users").([]any)
@@ -1084,7 +1132,7 @@ func (s *Service) accessUsernames(ctx context.Context, dbID string) (engine stri
 			}
 		}
 	}
-	return digStr(appValues(app), "engine"), out, nil
+	return appValues(app), out, nil
 }
 
 // Logs returns the tail of the database's own log, newest pod last. Every pinned engine writes

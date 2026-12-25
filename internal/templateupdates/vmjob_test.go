@@ -55,6 +55,36 @@ type fakePVE struct {
 	taskErr            error            // TaskRunning fails with it
 	noPool             bool             // pool pc-templates does not exist until CreatePool makes it
 	createPoolErr      error            // CreatePool fails with it
+	passedOver
+}
+
+// passedOver is a fake's volumes without a VM: exits is how a task ends that makes a cloud-init drive for that number, and
+// passed what *pve.Client keeps of them (PassOver).
+type passedOver struct {
+	exits  map[int]string
+	passed map[int]bool
+}
+
+func leftUPID(vmid int) pve.UPID { return pve.UPID(fmt.Sprintf("UPID:left:%d", vmid)) }
+
+func (l *passedOver) exit(up pve.UPID) string {
+	id, _ := strconv.Atoi(strings.TrimPrefix(string(up), "UPID:left:"))
+	return l.exits[id]
+}
+
+// passOver is PassOver where held says whether a VM has the number.
+func (l *passedOver) passOver(held bool, vmid int, err error) error {
+	if pve.LeftVolume(err, vmid) == "" {
+		return err
+	}
+	if held {
+		return fmt.Errorf("VM %d is still there: %w", vmid, err)
+	}
+	if l.passed == nil {
+		l.passed = map[int]bool{}
+	}
+	l.passed[vmid] = true
+	return nil
 }
 
 func newFakePVE() *fakePVE {
@@ -118,6 +148,9 @@ func (f *fakePVE) TaskStatus(_ context.Context, up pve.UPID) (*pve.TaskStatus, e
 	}
 	if string(up) == "UPID:import-fail" {
 		return &pve.TaskStatus{Status: "stopped", ExitStatus: "import failed: invalid qcow2"}, nil
+	}
+	if exit := f.exit(up); exit != "" {
+		return &pve.TaskStatus{Status: "stopped", ExitStatus: exit}, nil
 	}
 	return &pve.TaskStatus{Status: "stopped", ExitStatus: "OK"}, nil
 }
@@ -219,6 +252,9 @@ func (f *fakePVE) SetVMConfig(_ context.Context, node string, vmid int, params m
 	if _, imp := params["scsi0"]; imp && f.importFail {
 		return "UPID:import-fail", nil
 	}
+	if f.exits[vmid] != "" && strings.HasSuffix(params["ide2"], ":cloudinit") {
+		return leftUPID(vmid), nil
+	}
 	for k, v := range params {
 		vm.cfg[k] = v
 	}
@@ -299,7 +335,24 @@ func (f *fakePVE) CreatePool(_ context.Context, poolID, _ string) error {
 	return nil
 }
 
-func (f *fakePVE) DeleteVM(_ context.Context, node string, vmid int) (pve.UPID, error) {
+func (f *fakePVE) FreeVMID(_ context.Context, id int) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.read()
+	for f.vms[id] != nil || f.passed[id] {
+		id++
+	}
+	return id, nil
+}
+
+func (f *fakePVE) PassOver(_ context.Context, _ string, _ int, o pve.CloneOpts, err error) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.read()
+	return f.passOver(f.vms[o.NewID] != nil, o.NewID, err)
+}
+
+func (f *fakePVE) DeleteVMConfigDisks(_ context.Context, node string, vmid int) (pve.UPID, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.call(fmt.Sprintf("destroy %d", vmid), true)
@@ -399,6 +452,28 @@ func setup(t *testing.T) (*Executor, *fakePVE, *fakeBlobs, *memReceipts, VMPaylo
 }
 
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────
+
+// A volume that a failed clone left has the number of the new template: the attempt removes the VM it made, and the next
+// one takes another number and the same upload. Or no import of the site would end well until somebody frees the volume.
+func TestImportGoesPastALeftVolume(t *testing.T) {
+	x, pv, _, rec, p := setup(t)
+	pv.exits = map[int]string{9201: "zfs error: cannot create 'rpool/data/vm-9201-cloudinit': dataset already exists"}
+	if err := x.Run(context.Background(), testJob, p, &testFence{epoch: 1, budget: -1}); err == nil || isPermanent(err) || pv.vms[9201] != nil {
+		t.Fatalf("%v, calls %v; want an attempt that is made again and no VM 9201", err, pv.calls)
+	}
+	if err := x.Run(context.Background(), testJob, p, &testFence{epoch: 2, budget: -1}); err != nil {
+		t.Fatal(err)
+	}
+	uploads := 0
+	for _, c := range pv.calls {
+		if strings.HasPrefix(c, "upload ") {
+			uploads++
+		}
+	}
+	if r, _ := rec.Load(context.Background(), testJob); r.Step != StepTemplated || r.VMID != 9202 || uploads != 1 {
+		t.Fatalf("receipt %+v, calls %v", r, pv.calls)
+	}
+}
 
 func TestExecutorHappyPathCreatesNewTemplate(t *testing.T) {
 	x, pv, _, rec, p := setup(t)

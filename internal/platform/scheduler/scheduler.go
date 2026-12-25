@@ -102,6 +102,9 @@ const (
 	// DNSNamesSpec: every minute at :10, a maintenance job: DNS records the portal wants that do not stand yet.
 	DNSNamesSpec = "10 * * * * *"
 
+	// CertificatesSpec: every minute at :20, a maintenance job: certificates the portal gets by itself are ordered and
+	// renewed. Before the places at :35, so that a new one is on its way in the same minute.
+	CertificatesSpec = "20 * * * * *"
 	// CertificatePlacesSpec: every minute at :35, a maintenance job: places that do not run the certificate of now yet.
 	CertificatePlacesSpec = "35 * * * * *"
 )

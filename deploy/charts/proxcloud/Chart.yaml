@@ -39,6 +39,6 @@ dependencies:
   # CRDs cluster-wide). If the operator is already in the cluster, leave this off and just render the
   # Cluster CR (cnpg.enabled=true, installOperator=false). Official ghcr.io PostgreSQL images.
   - name: cloudnative-pg
-    version: 0.29.0
+    version: 0.29.2
     repository: https://cloudnative-pg.github.io/charts
     condition: cnpg.installOperator

@@ -4,15 +4,16 @@
 //   __mockRecordsRight  the records the customer has to add are there now
 //   __mockCertificates  laid over the certificates in the list, by name
 //   __mockDnsTokens     the tokens that are stored already
-// Names below example.org need nothing (of quiet.example.org nothing is said), except busy.example.org, whose weekly limit is used; example.net is at Cloudflare;
+//   __mockRenewed       what the page sent with each renewal
+// Names below example.org need nothing (of quiet.example.org nothing is said), except busy.example.org, whose weekly limit at Let's Encrypt is used; example.net is at Cloudflare;
 // any other domain needs a CNAME. A token with "refused" in it is not taken, one with "readonly" may not write,
 // "wide" sees example.edu as well and "elsewhere" that one alone.
 import { ApiError } from "@/lib/api"
-import { type DnsToken, type LBCertificate, type TodoItem, certificateHosts } from "@/pages/network/certificates"
+import { type CertificatePlace, type DnsToken, type LBCertificate, type TodoItem, certificateHosts } from "@/pages/network/certificates"
 import { on } from "../router"
 import { db } from "../db"
 
-const hooks = () => globalThis as { __mockIssuing?: boolean; __mockRecordsRight?: boolean; __mockCertificates?: Record<string, Partial<LBCertificate>>; __mockDnsTokens?: DnsToken[] }
+const hooks = () => globalThis as { __mockIssuing?: boolean; __mockRecordsRight?: boolean; __mockCertificates?: Record<string, Partial<LBCertificate>>; __mockDnsTokens?: DnsToken[]; __mockRenewed?: object[] }
 
 // What each certificate says, and never its key. prj-aurora holds one with months left and one that expires in days.
 type MockCert = Omit<LBCertificate, "usedBy" | "places" | "items" | "generation"> & { reads?: number }
@@ -34,10 +35,18 @@ const certGeneration: Record<string, number> = {}
 const certAnswer = (pid: string, c: MockCert) => {
   const usedBy = certUsedBy(pid, c.id)
   const generation = certGeneration[c.id] ?? 1
-  const state = !generation ? "WAITING" : (certLoading[c.id] ?? 0) > 0 ? "UPDATING" : "CURRENT"
+  const state: CertificatePlace["state"] = !generation ? "WAITING" : (certLoading[c.id] ?? 0) > 0 ? "UPDATING" : "CURRENT"
   if (state === "UPDATING") certLoading[c.id]--
+  const r = c.revocation
+  if (r?.state === "REVOKING") c.revocation = { ...r, state: "REVOKED", revokedAt: inDays(0) }
+  else if (r?.state === "WAITING") { // for the new one, and then for the load balancers
+    const waitsFor: CertificatePlace[] = generation <= r.generation ? [{ kind: "certificate", ref: c.id, name: "The new certificate", state: "WAITING" }]
+      : state === "CURRENT" ? [] : usedBy.map((name) => ({ kind: "load-balancer", ref: name, name, state }))
+    c.revocation = waitsFor.length ? { ...r, waitsFor } : { ...r, state: "REVOKED", waitsFor: undefined, revokedAt: inDays(0) }
+  }
   const items = c.status === "WAITING" ? certItems(pid, c.acme?.names ?? []).filter((i) => i.state !== "READY") : []
-  return { ...c, generation, usedBy, places: usedBy.map((name) => ({ kind: "load-balancer", ref: name, name, state })), items, ...hooks().__mockCertificates?.[c.name] }
+  const revoked = (c.revocation?.state === "REVOKED" && c.revocation.generation >= generation) || undefined
+  return { ...c, generation, revoked, usedBy, places: usedBy.map((name) => ({ kind: "load-balancer", ref: name, name, state })), items, ...hooks().__mockCertificates?.[c.name] }
 }
 // An order goes on at each read of the list: it waits for the customer's records, is with the authority, and is there.
 const advance = (pid: string, c: MockCert) => {
@@ -48,7 +57,7 @@ const advance = (pid: string, c: MockCert) => {
   certGeneration[c.id] = (certGeneration[c.id] ?? 1) + 1
   certLoading[c.id] = 1
   Object.assign(c, { source: "acme", status: "ACTIVE", reason: undefined, reads: 0, renewAt: inDays(60), subject: `CN=${c.acme.names[0]}`, issuer: "CN=Example Issuing CA",
-    dnsNames: c.acme.names, notBefore: inDays(0), notAfter: inDays(90), fingerprint: "e1".repeat(32), keyType: c.acme.keyType === "rsa-2048" ? "RSA 2048" : "ECDSA P-256", chainLength: 2 })
+    public: c.acme.authority !== "test", dnsNames: c.acme.names, notBefore: inDays(0), notAfter: inDays(90), fingerprint: "e1".repeat(32), keyType: c.acme.keyType === "rsa-2048" ? "RSA 2048" : "ECDSA P-256", chainLength: 2 })
 }
 on("PUT /project/:pid/certificates/:certId", ({ params, opts }) => {
   const body = (opts.body ?? {}) as { certificate?: string; privateKey?: string; acceptLostNames?: boolean; generation?: number; acme?: MockCert["acme"] }
@@ -79,7 +88,8 @@ on("PUT /project/:pid/certificates/:certId", ({ params, opts }) => {
   if (lostNames.length && !(body.acceptLostNames && body.generation === now))
     throw new ApiError(409, 409, `The new certificate is not valid for ${lostNames.join(", ")}, which the one in use is`, { lostNames, generation: now })
   certGeneration[c.id] = now + 1
-  Object.assign(c, { dnsNames: next, notBefore: inDays(-1), notAfter: inDays(89), fingerprint: "5b".repeat(32) })
+  // Files of the customer's: what the portal got before is an upload from now on.
+  Object.assign(c, { source: undefined, acme: undefined, status: undefined, reason: undefined, renewAt: undefined, public: undefined, dnsNames: next, notBefore: inDays(-1), notAfter: inDays(89), fingerprint: "5b".repeat(32) })
   certLoading[c.id] = 2
   return { data: certAnswer(params.pid, c) }
 })
@@ -115,9 +125,17 @@ on("DELETE /project/:pid/certificates/:certId", ({ params }) => {
   certificates[params.pid] = (certificates[params.pid] ?? []).filter((c) => c.id !== params.certId)
   return { data: {} }
 })
-on("POST /project/:pid/certificates/:certId/renew", ({ params }) => {
+on("POST /project/:pid/certificates/:certId/renew", ({ params, opts }) => {
   const c = (certificates[params.pid] ?? []).find((x) => x.id === params.certId)
   if (!c) throw new ApiError(404, 404, "Certificate not found")
+  const body = (opts.body ?? {}) as { revokeOld?: boolean; revokeNow?: boolean; generation?: number }
+  ;(hooks().__mockRenewed ??= []).push(body)
+  if (body.revokeOld || body.revokeNow) {
+    const now = certGeneration[c.id] ?? 1
+    const generation = body.generation ?? now
+    c.revocation = { state: body.revokeNow ? "REVOKING" : "WAITING", generation, askedAt: inDays(0), revokeAt: inDays(body.revokeNow ? 0 : 1) }
+    if (generation < now) return { data: certAnswer(params.pid, c) }
+  }
   Object.assign(c, { status: "ISSUING", reads: 0 })
   return { data: certAnswer(params.pid, c) }
 })
@@ -133,10 +151,10 @@ on("GET /project/:pid/certificate-options", () => ({
     } : {}),
   },
 }))
-function certItems(pid: string, names: string[]): TodoItem[] {
+function certItems(pid: string, names: string[], authority = "letsencrypt"): TodoItem[] {
   return certificateHosts(names).filter((h) => h !== "quiet.example.org").map((host): TodoItem => {
     const item = { id: `_acme-challenge.${host}`, required: true, checkedAt: inDays(0) }
-    if (host === "busy.example.org") return { ...item, kind: "certificate", state: "WAITING", title: "The weekly limit of example.org is used", message: "Expected 27 December, about 14:00" }
+    if (host === "busy.example.org" && authority === "letsencrypt") return { ...item, kind: "certificate", state: "WAITING", title: "The weekly limit of example.org is used", message: "Expected 27 December, about 14:00" }
     if (host.endsWith("example.org")) return { ...item, kind: "dns", state: "READY", title: `${host}: nothing to do`, message: "Its domain is a zone of this project" }
     if (host.endsWith("example.net")) {
       return tokensOf(pid).some((t) => t.zones.some((z) => z.name === "example.net" && z.editable))
@@ -149,7 +167,10 @@ function certItems(pid: string, names: string[]): TodoItem[] {
     }
   })
 }
-on("POST /project/:pid/certificates/check", ({ params, opts }) => ({ data: certItems(params.pid, (opts.body as { names: string[] }).names) }))
+on("POST /project/:pid/certificates/check", ({ params, opts }) => {
+  const { names, authority } = opts.body as { names: string[]; authority?: string }
+  return { data: certItems(params.pid, names, authority) }
+})
 
 // --- DNS tokens ---------------------------------------------------------------
 const dnsTokens: Record<string, (DnsToken & { readonly?: boolean })[]> = {}

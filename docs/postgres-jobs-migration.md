@@ -176,7 +176,9 @@ its old PVCs as part of this migration.
 Stage 40 no longer installs, upgrades, waits for or deletes the RabbitMQ operator.
 It still deploys cert-manager for ingress/TLS and the CSI gateway. Before **any**
 apply it reads existing Application/CR state and fails closed on API/RBAC errors.
-Existing sites must fill `proxcloud.jobs_migration` in their site inventory:
+Existing sites must fill `proxcloud.jobs_migration` in their site inventory. A site that this installer first installed without
+RabbitMQ (v0.4.0 or later) leaves it empty, unless it has answered `cutover` before to get past the stop of v0.17.1 or older:
+then it keeps those values.
 
 ```yaml
 proxcloud:

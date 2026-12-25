@@ -49,6 +49,8 @@
 
 ### Fixed
 
+- **Saving the provider's form for the databases of a managed-services platform keeps the platform's backup store.** The form left out
+  what the platform had written beside the endpoint. The portal then refused every action on the databases of that provider, until the next apply.
 - **The largest MariaDB database that the settings page names holds for every disk of the `dbaas` machines.** Each run of a platform
   that runs MariaDB writes half of that disk to the databases provider as the room for the copies of a backup, and follows a later change of it.
 - **The backup jobs of a MariaDB database take the provider's tolerations** (chart 0.7.0), as its instances do. Behind a taint they waited

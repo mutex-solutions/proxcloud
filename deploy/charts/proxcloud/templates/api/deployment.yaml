@@ -154,6 +154,11 @@ spec:
             - name: PROXCLOUD_JOBS_MAINTENANCE_ENABLED
               value: "false"
             {{- end }}
+            {{- /* No such key in values saved before 0.18: off. */}}
+            {{- if eq (toString (dig "letsencrypt" false (.Values.api.certificates | default dict))) "true" }}
+            - name: PROXCLOUD_CERTIFICATES_LETSENCRYPT
+              value: "true"
+            {{- end }}
             {{- if .Values.api.jobs.debugTriggers }}
             - name: PROXCLOUD_JOBS_DEBUG_TRIGGERS
               value: "true"
