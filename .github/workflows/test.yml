@@ -560,7 +560,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.bom_upstream == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
         with:
