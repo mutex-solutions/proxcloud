@@ -1508,6 +1508,9 @@ type ClusterPin struct {
 	// StorageClasses are the block classes, the default first; RWX says whether it also has the NFS one.
 	StorageClasses []string `json:"storageClasses"`
 	RWX            bool     `json:"rwx"`
+	// DiskFormatRisk: the cluster has block volumes, wherever its controller runs, and a chart whose storage driver can
+	// format a disk that holds data (ChartHasSafeFormat). Moving it to a later chart ends that.
+	DiskFormatRisk bool `json:"diskFormatRisk,omitempty"`
 	// Replicas is how many API servers its hosted control plane has. MoveOrder goes by it.
 	Replicas int `json:"-"`
 }
@@ -1554,13 +1557,15 @@ func (s *Service) ListClusterPins(ctx context.Context) ([]ClusterPin, error) {
 		}
 		cp, _ := values["kamajiControlPlane"].(map[string]any)
 		replicas, _ := intAt(cp, "replicas")
+		version := digStr(app, "spec", "source", "targetRevision")
 		out = append(out, ClusterPin{
 			Replicas:     replicas,
 			BlockVolumes: block, StorageClasses: names, RWX: rwx,
+			DiskFormatRisk:     block != "" && !ChartHasSafeFormat(version),
 			ID:                 id,
 			Name:               digStr(app, "metadata", "annotations", AnnotationDisplayName),
 			ProjectID:          digStr(app, "metadata", "labels", LabelProject),
-			ChartVersion:       digStr(app, "spec", "source", "targetRevision"),
+			ChartVersion:       version,
 			LoadBalancer:       LBMode(values),
 			LBControllerBehind: s.cfg.LBControllerBehind(values),
 		})
