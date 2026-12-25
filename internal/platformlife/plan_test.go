@@ -160,7 +160,7 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	barman, sandbox := "workload/barman-cloud", "workload/sandbox"
 	stores := []string{"workload/objectstore", "workload/objectstore-internal"}
 	gateway, engine := "workload/services-gateway", "workload/mariadb-operator"
-	platform := "/tenantCharts.kubernetes"
+	platform, evict := "/tenantCharts.kubernetes", ClusterName+"/"+evictRow
 	own := []string{"seed/capi", "workload/capi-tenant", "workload/platform"}
 	// The platform cluster's rows of wave 0 and 1, in the BOM's order, and Kamaji's of wave 2 before the stores'.
 	early := []string{"workload/cilium", "workload/cert-manager", "workload/cnpg", barman, "workload/proxmox-csi"}
@@ -180,15 +180,16 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	} {
 		switch {
 		case strings.HasPrefix(release, "0.17."):
-			// 0.17.0-rc.1, 0.17.0 and 0.17.1 keep this build's pins: the release line alone.
-			rows[release] = []string{"/release"}
+			// 0.17.0-rc.1, 0.17.0 and 0.17.1 keep this build's pins: the release line, and the controllers that leave a lost
+			// machine early (evictAfterSeconds, a row of every kept BOM).
+			rows[release] = []string{"/release", evict}
 		case strings.HasPrefix(release, "0.16."):
 			// The Kubernetes pins are this build's: the release line, the two images of the machine provider, the tenant
 			// charts, the third-party charts, the product's own charts, the component this BOM adds and the sandbox chart.
 			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform, "/tenantCharts.database", "seed/cert-manager", "seed/capi", platformCluster},
-				slices.DeleteFunc(slices.Clone(early), func(r string) bool { return r == barman }), []string{"workload/capi-tenant"}, kamaji, []string{"workload/kamaji", "workload/platform", gateway, engine, sandbox})
+				slices.DeleteFunc(slices.Clone(early), func(r string) bool { return r == barman }), []string{"workload/capi-tenant"}, kamaji, []string{"workload/kamaji", "workload/platform", gateway, engine, sandbox, evict})
 		default:
-			rows[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/cert-manager", "seed/capi", platformCluster}, early, []string{"workload/capi-tenant"}, stores, []string{"workload/platform", gateway, engine, sandbox})
+			rows[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/cert-manager", "seed/capi", platformCluster}, early, []string{"workload/capi-tenant"}, stores, []string{"workload/platform", gateway, engine, sandbox, evict})
 		}
 	}
 	// The pair gate's sentence, naming what this BOM also changes and the pins the other upgrade must reach first.
@@ -682,6 +683,11 @@ func TestClassifyProviderImages(t *testing.T) {
 	pc1.Images.CAPMOX, pc2.Images.CAPMOX = "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.1@sha256:1", "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.2@sha256:2"
 	if got := capmoxSwapImpact(pc1, pc2); !strings.Contains(got, "It also deletes no VM that is not the machine's") || !strings.Contains(got, "manager="+pc1.Images.CAPMOX+". ") {
 		t.Errorf("the impact from build 1 to build 2: %s", got)
+	}
+	pc3 := copyBOM(cur.BOM)
+	pc3.Images.CAPMOX = "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.3@sha256:3"
+	if got := capmoxSwapImpact(pc2, pc3); !strings.Contains(got, "clones a machine again") || strings.Contains(capmoxSwapImpact(pc1, pc2), "clones a machine again") {
+		t.Errorf("only build 3 clones a machine again: %s", got)
 	}
 	upstream := copyBOM(cur.BOM)
 	upstream.Images.CAPMOX = ""

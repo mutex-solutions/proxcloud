@@ -68,6 +68,12 @@ func TestKamajiCPU(t *testing.T) {
 					t.Errorf("class %s: %+v", class, p.Upgrade.Effects[0])
 				}
 			}
+			// The controllers that leave a lost machine sooner run in the groups system and dbaas: no word about kamaji for them.
+			rows := []PlanChange{{Cluster: ClusterName, Name: evictRow, Class: ClassChart}}
+			p := Plan{Upgrade: &Upgrade{Changes: rows, Effects: in.effects(rows)}}
+			if p.NeedKamajiCPU(t.Context(), in, capi); p.Upgrade.Effects[0].Interrupts {
+				t.Errorf("%s alone: %+v", evictRow, p.Upgrade.Effects[0])
+			}
 			if len(plan.Upgrade.Blocking) != blocking {
 				t.Errorf("blocked: %q", plan.Upgrade.Blocking)
 			}

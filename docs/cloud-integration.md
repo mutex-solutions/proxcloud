@@ -1843,14 +1843,77 @@ cannot reach (TrueNAS also advertises its Docker bridges) makes `iscsiadm` log a
 
 The API key goes in `secret.apiKey`. The server needs `api=yes`, a backend that stores zones, and its API reachable
 from ProxCloud only. Zones are `Native`, so the operator replicates them (database replication or a second backend).
+The integration tests run against PowerDNS 4.9.18 (Debian 13) and 4.8.5.
+
+**SOA of a new zone.** PowerDNS gives a zone made without an SOA its setting `default-soa-content`, and until you set it that
+names the server `a.misconfigured.dns.server.invalid`. ProxCloud reads the setting before each create. While it is that
+placeholder, or the server does not give out its settings (`403`, `404`, `405`, `501`), the new zone gets `<first name
+server> hostmaster.<zone> 0 10800 3600 604800 3600` instead (the server fills in the serial). A value you set yourself is
+used as it is. Any other error of that read refuses the create, with the ownership proof unspent. Zones that exist are never
+changed. To find those from before v0.18.0, run this on the server:
+
+```bash
+for z in $(pdnsutil list-all-zones); do pdnsutil list-zone "$z" | grep -q 'SOA.a\.misconfigured\.' && echo "$z"; done
+```
+
+To repair one, run `pdnsutil edit-zone example.org`, replace the name `a.misconfigured.dns.server.invalid` in its SOA by your
+first name server and apply, then run `pdnsutil increase-serial example.org`: the edit alone leaves the serial as it was.
+
+**Test connection** on the provider's page (`POST /api/v1/admin/service/{id}/test-dns`) uses the stored key and changes nothing:
+
+| Row | What it says |
+|---|---|
+| `api` | The API answers, accepts the key and knows the server id; the version. When it does not, the test ends there with the reason |
+| `soa-default` | `warn` while `default-soa-content` is the placeholder: zones you make by hand still get it. `warn` also when the server does not give out its settings; `fail` when it does not answer for them, which refuses creates too |
+| `name-server:<host>` | The portal asks each configured name server over TCP port 53 for the serial of the customers' zone with the highest serial. `ok`: the same serial as the server has. `warn`: another serial, no address, or no answer from where the portal runs. `fail`: the name server answers but does not serve the zone |
+| `name-servers` | `warn`: no customer has a zone yet, so there is nothing to ask for |
 
 A zone belongs to the project in its `account` field (`proxcloud:<projectId>`). Every read and write checks it first,
 and another project's zone looks absent. Names are global on the server: a taken name answers `409`. So does a name above
 or below a zone the project does not own, including zones the operator made by hand (empty `account`) and the name server
 hosts, because the server answers from the longest matching zone with no delegation step. New names use strict IDNA
 A-label canonicalization (lowercase, one final dot); public suffixes, private suffixes (`github.io`), unknown/internal
-suffixes, wildcards and malformed labels are refused. Tenants may not write the SOA or apex NS. Zones are not billed and
-have no zone-count quota yet; ownership challenges have their own bounded quota below.
+suffixes, wildcards and malformed labels are refused. Tenants may not write the SOA or apex NS. Zones are not billed. A
+project has at most **50 zones**, over all its providers: a challenge and a create past that answer `409`, and the proof is
+not spent. A zone that two providers with the same API URL and server id show counts once. A create whose answer was lost counts
+until a sync shows the zone, or until the server says that there is none. A project that has more keeps them all and can edit and delete them. Ownership challenges have their own quota below.
+
+`GET /api/v1/project/{id}/cloud/{resourceId}/records` lists the records of a zone; `project:cloud_resource:read` or
+`project:cloud_resource:manage` is enough. The action `LIST_RECORDS` answers the same and needs the second. The services sync
+reads the server's list of zones once in a run for all projects of the provider, because the API gives the whole list only. When
+that read fails, or its answer is not a list, the cached zones stay until the next run.
+
+### Who writes a zone
+
+Every write of records goes through one place, `internal/cloud/dnsnames/engine.go`: the customer's editor and MCP tools today, and
+what the portal writes for certificates and apps later. A write of one name and type sends the whole set, so two writers that
+do not know of each other lose values. The rules (`rules.go`):
+
+- **One lock per zone**, over all API replicas and over two providers of the same server. A change of an owner's list also locks the
+  owner. It takes all its locks or none: whoever waits holds no database connection, and gets `409` after 10 seconds. The locks have
+  up to four database connections per replica of their own, so a long command in a sandbox does not hold up an edit. Somebody who
+  edits on the server itself is not covered by the lock.
+- **A zone keeps its lock and its rows** when a second provider of the same server is added or its zones are found first, and when the
+  address in the provider changes (table `dns_server`).
+- **The table `dns_name` says what the portal wrote**, stored before it is written. Only that is ever changed or taken out, and
+  only while it still is what was written. A value that stood there before stays when the portal does not need it any more, and so
+  does one that the customer put there himself after the portal had failed to write it.
+- **A, AAAA, CNAME, MX and PTR have one owner.** Something else at the name is a conflict, and stays until a person agreed to
+  replace the values he saw. The set counts as a whole: when somebody took out one of two addresses, that is a conflict too. What was
+  replaced can be put back while the owner wants that record, or one that took its place. When an alias comes back, all that this
+  owner has at the name goes in the same request.
+- **An owner's list is stored whole or not at all**, before anything is written. MX changes last, when all others stand. What is no
+  longer in the list goes only when what takes its place stands: an address that becomes an alias (both in one request to the
+  server), a name that moves into a zone added below, and all old addresses of an owner whose MX does not stand yet, because one of
+  them can be that of the old mail host. Until then it is left as it stands and never written, and what was agreed to for it is void.
+- **TXT, CAA and SRV are shared.** Every other record of the set stays, with its TTL, and off when it was off. SPF, DMARC, TLS
+  reporting and MTA-STS texts can stand only once at a name: another one is a conflict. For SPF, agreeing means that the
+  portal's senders are added to the line that is there, and later only they are taken out.
+- **A zone the portal cannot write** makes a to-do with the exact record. It is looked for at the provider's `ownershipResolvers`,
+  or at the public ones when the project has no DNS provider.
+- The [maintenance job](jobs-scheduling.md#maintenance-jobs) `dnsNames` goes on with what does not stand yet.
+
+Deleting a zone deletes everything in it; names that something still needs become to-dos.
 
 ### Ownership proof before creating a zone
 
@@ -1874,7 +1937,8 @@ verified proof. Maximum10live challenges and20new challenges/hour **per project 
 consumption do not reset the hourly budget. Attempts are at least10seconds apart; simultaneous project requests get429
 rather than holding shared lock-pool connections. Pending and even verified challenges are **nonexclusive**: they never
 reserve a name or block another project's challenge. Expired rows cannot grant access; challenge history older than24h
-is opportunistically pruned for that project on its next challenge, retaining no permanent reservation.
+is opportunistically pruned for that project on its next challenge, retaining no permanent reservation. Only a create whose
+answer was lost stays, for the count of the project's zones.
 
 A PostgreSQL session advisory lock serializes actual creates across every provider/alias in this database; busy returns409
 without consuming the proof. The complete create request has a10second deadline. A durable60second create-attempt

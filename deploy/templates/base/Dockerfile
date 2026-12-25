@@ -12,8 +12,12 @@ RUN apt-get update && apt-get upgrade -y \
 # Refresh global packaging tools and pip's bundled dependencies; retain SBOM metadata.
 # setuptools 84.2.1 vendors jaraco.context 6.1.0 and wheel 0.46.3 (not pkg_resources).
 # Pin wheel's packaging dependency explicitly so --no-deps remains coherent.
+# pip 26.3 vendors a part of setuptools 70.3.0 (CVE-2025-47273), and no pip release vendors a fixed one yet: the
+# script puts that part of setuptools 81.0.0 there. It says when to remove it, and stays in the image as a record.
+COPY common/pip-vendored-setuptools.py /opt/proxcloud-pip/
 RUN /usr/local/bin/python3 -m pip install --no-cache-dir --only-binary=:all: --no-deps --upgrade \
-      pip==26.3 setuptools==84.2.1 wheel==0.48.0 packaging==26.3
+      pip==26.3 setuptools==84.2.1 wheel==0.48.0 packaging==26.3 \
+ && /usr/local/bin/python3 /opt/proxcloud-pip/pip-vendored-setuptools.py
 # Remove the old npm payload before copying its replacement so stale vendored
 # files are not merged into the new tree. Keep every unrelated global CLI.
 RUN rm -rf /usr/local/lib/node_modules/npm

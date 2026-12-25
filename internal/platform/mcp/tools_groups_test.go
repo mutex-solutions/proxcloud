@@ -156,7 +156,7 @@ func TestClientManagedTools(t *testing.T) {
 		{"verify_dns_ownership", map[string]any{"id": "p1", "serviceId": "dns", "ownershipId": "d1"}, sent{"POST", "/api/v1/project/p1/dns-ownership/d1/verify", map[string]any{"serviceId": "dns"}}},
 		{"cancel_dns_ownership", map[string]any{"id": "p1", "serviceId": "dns", "ownershipId": "d1"}, sent{"DELETE", "/api/v1/project/p1/dns-ownership/d1?serviceId=dns", nil}},
 		{"create_dns_zone", map[string]any{"id": "p1", "serviceId": "dns", "data": map[string]any{"name": "example.org", "ownershipId": "d1"}}, sent{"POST", "/api/v1/project/p1/cloud?serviceId=dns", map[string]any{"type": "DNS_ZONE", "data": map[string]any{"name": "example.org", "ownershipId": "d1"}}}},
-		{"list_dns_records", pr, sent{"POST", actionURI, map[string]any{"action": "LIST_RECORDS"}}},
+		{"list_dns_records", pr, sent{"GET", resourceURI + "/records", nil}},
 		{"set_dns_record", with(pr, "data", record), sent{"POST", actionURI, map[string]any{"action": "SET_RECORD", "data": record}}},
 		{"delete_dns_record", with(pr, "data", map[string]any{"name": "www", "type": "A"}), sent{"POST", actionURI, map[string]any{"action": "DELETE_RECORD", "data": map[string]any{"name": "www", "type": "A"}}}},
 		{"delete_dns_zone", pr, sent{"DELETE", resourceURI + "?type=DNS_ZONE", nil}},
@@ -185,6 +185,7 @@ func TestClientSandboxTools(t *testing.T) {
 		{"get_sandbox_access", pr, sent{"POST", actionURI, map[string]any{"action": "GET_ACCESS"}}},
 		{"exec_in_sandbox", with(pr, "data", map[string]any{"cmd": "id"}), sent{"POST", actionURI, map[string]any{"action": "EXEC", "data": map[string]any{"cmd": "id"}}}},
 		{"create_sandbox", map[string]any{"id": "p1", "data": map[string]any{"template": "base"}}, sent{"POST", "/api/v1/project/p1/cloud", map[string]any{"type": "SANDBOX", "data": map[string]any{"template": "base"}}}},
+		{"create_sandbox", map[string]any{"id": "p1", "serviceId": "s2", "data": map[string]any{"template": "base"}}, sent{"POST", "/api/v1/project/p1/cloud?serviceId=s2", map[string]any{"type": "SANDBOX", "data": map[string]any{"template": "base"}}}},
 	})
 }
 
@@ -272,6 +273,7 @@ func TestClientFunctionTools(t *testing.T) {
 		{"get_function", fn, sent{"GET", fnURI, nil}},
 		{"create_function", map[string]any{"id": "p1", "name": "api", "image": "nginx:1", "maxInstances": float64(2), "secrets": map[string]any{"TOKEN": "t"}},
 			sent{"POST", "/api/v1/project/p1/functions", map[string]any{"name": "api", "image": "nginx:1", "maxInstances": float64(2), "secrets": map[string]any{"TOKEN": "t"}}}},
+		{"create_function", map[string]any{"id": "p1", "serviceId": "s2", "name": "api", "image": "nginx:1"}, sent{"POST", "/api/v1/project/p1/functions?serviceId=s2", map[string]any{"name": "api", "image": "nginx:1"}}},
 		{"update_function", with(fn, "image", "nginx:2", "secrets", map[string]any{"OLD": nil}), sent{"PATCH", fnURI, map[string]any{"image": "nginx:2", "secrets": map[string]any{"OLD": nil}}}},
 		{"update_function", with(fn, "registryAuth", auth), sent{"PATCH", fnURI, map[string]any{"registryAuth": auth}}},
 		{"update_function", with(fn, "removeRegistryAuth", true), sent{"PATCH", fnURI, map[string]any{"registryAuth": nil}}},

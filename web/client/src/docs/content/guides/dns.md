@@ -17,15 +17,25 @@ A parent zone you already manage in the same project may hold the TXT record for
 
 Wait 60 seconds between zone-creation attempts in this project, across all its DNS providers, also after a failed attempt; an answer that the service is busy does not count as an attempt. Creation is bounded to 10 seconds; a timeout can still mean the zone was created, so refresh the list first.
 
+A project can have at most 50 zones. At the limit no new challenge starts and no zone is created; the zones you have keep working, also when there are more than 50. A zone whose creation ended without a clear answer counts too, until it shows in the list or the DNS server says that it does not exist. Delete one you no longer need, or use another project.
+
 At most 10 live challenges and 20 new challenges an hour are allowed per project. Cancel unused challenges to free live capacity (the hourly budget still applies). **Close** only hides the dialog; the value stays in the page until you leave or reload it. **Cancel challenge / start over** invalidates that proof, not an existing zone.
 
 ## Records
 
-Choose **Records** on a zone.
+Choose **Records** on a zone. Seeing them needs the permission to read the project's cloud resources, changing them the permission to manage these.
 
 - **Name**: `www` for `www.example.org`, or `@` for the zone itself. The full name works too, with or without the final dot.
 - **Type**: A, AAAA, CAA, CNAME, MX, NS, PTR, SRV or TXT.
 - **Content**: one record per line. Saving replaces all records of that name and type. Text records are quoted for you.
+
+When something else in the project needs a record in your zone, such as a certificate, the portal writes it, and your changes keep it:
+
+- **TXT, CAA and SRV** records can have several values. Yours and the portal's stand side by side, and saving or deleting your values leaves the portal's. A value of your own that something in the project relies on stays when you remove it, and goes when nothing needs it any more.
+- **A, AAAA, CNAME, MX and PTR** records have one owner. Changing one that the portal wrote or relies on is refused, with the name of what needs it: change it there.
+- A record of yours that is in the way is never replaced unless you agreed to it.
+
+Two changes of the same zone at the same time wait for each other. If you see "Another change of this zone is running", try again in a moment. A record that your operator switched off on the DNS server stays off when you save the list it is in. To switch it on, delete the record and add it again.
 
 The zone's SOA record and its own NS records are managed by your operator. You can delegate a subdomain with NS records below the zone.
 

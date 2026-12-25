@@ -212,6 +212,97 @@ func TestClusterPinBlockVolumes(t *testing.T) {
 	}
 }
 
+// The operator is told of each cluster that has block volumes on a chart whose storage driver can format a disk with data,
+// wherever its controller runs, and of no other.
+func TestClusterPinDiskFormatRisk(t *testing.T) {
+	ctx := context.Background()
+	shared := testCfg()
+	shared.Defaults.Shared = &SharedWorkers{Pool: "p"}
+	std := []StorageClass{{Name: "std", Storage: "local-zfs"}}
+	for name, c := range map[string]struct {
+		cfg     Config
+		classes []StorageClass
+		gateway bool
+		chart   string
+		want    bool
+	}{
+		"gateway, the first chart":     {testCfg(), std, true, "0.1.10", true},
+		"gateway, the last before":     {testCfg(), std, true, "0.3.1", true},
+		"gateway, the fixed chart":     {testCfg(), std, true, "0.3.2", false},
+		"a later chart":                {testCfg(), std, true, "0.4.0", false},
+		"older controller":             {testCfg(), std, false, "0.2.1", true},
+		"older controller, fixed":      {testCfg(), std, false, "0.3.2", false},
+		"shared workers":               {shared, std, false, "0.2.1", true},
+		"no block volumes":             {testCfg(), nil, false, "0.2.1", false},
+		"no block volumes, first ever": {testCfg(), nil, false, "0.1.10", false},
+	} {
+		api := newFakeAPI()
+		spec := testSpec()
+		spec.Infra.StorageClasses, spec.Infra.CSIGateway = c.classes, c.gateway
+		if _, err := NewWithAPI(api, testCfg(), "svc-1").CreateCluster(ctx, spec, ClusterSecrets{Cloud: map[string]string{"token": "t"}}); err != nil {
+			t.Fatal(err)
+		}
+		api.apps["argocd/"+spec.ID]["spec"].(map[string]any)["source"].(map[string]any)["targetRevision"] = c.chart
+		pins, err := NewWithAPI(api, c.cfg, "svc-1").ListClusterPins(ctx)
+		if err != nil || len(pins) != 1 || pins[0].DiskFormatRisk != c.want {
+			t.Errorf("%s: pins %+v (%v), want diskFormatRisk %v", name, pins, err, c.want)
+		}
+	}
+}
+
+// A platform run can set the provider's pin back below the fixed chart. No action then takes the fixed driver from a cluster
+// with block volumes, and each is refused before it writes anything. A cluster without them, or not on the fixed chart yet, moves as before.
+func TestNoWayBackToADriverThatFormats(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		classes  []StorageClass
+		from, to string
+		refused  bool
+	}{
+		"back":                          {[]StorageClass{{Name: "std", Storage: "local-zfs"}}, "0.3.2", "0.2.1", true},
+		"back from a later one":         {[]StorageClass{{Name: "std", Storage: "local-zfs"}}, "0.4.0", "0.3.1", true},
+		"back, still fixed":             {[]StorageClass{{Name: "std", Storage: "local-zfs"}}, "0.4.0", "0.3.2", false},
+		"back, never fixed":             {[]StorageClass{{Name: "std", Storage: "local-zfs"}}, "0.3.1", "0.2.1", false},
+		"forward":                       {[]StorageClass{{Name: "std", Storage: "local-zfs"}}, "0.2.1", "0.3.2", false},
+		"no block volumes to be harmed": {nil, "0.3.2", "0.2.1", false},
+	} {
+		for action, do := range map[string]func(s *Service, id string) error{
+			"platform update": func(s *Service, id string) error { return s.SetChartVersion(ctx, id, c.to) },
+			"before a credential is replaced": func(s *Service, id string) error {
+				_, release, err := s.HoldChart(ctx, id, c.to)
+				if err == nil {
+					release()
+				}
+				return err
+			},
+			"load balancer controller": func(s *Service, id string) error {
+				return s.EnableLBController(ctx, "p1", id, c.to, LBController{Image: "i", GatewayURL: "u"}, map[string]string{"token": "t"})
+			},
+			"gateway switch": func(s *Service, id string) error {
+				return s.SwitchCSIGateway(ctx, "p1", id, c.to, nil, map[string]string{"config.yaml": "c"}, "ns only")
+			},
+		} {
+			api, spec := newFakeAPI(), testSpec()
+			spec.Infra.StorageClasses = c.classes
+			s := NewWithAPI(api, testCfg(), "svc-1")
+			if _, err := s.CreateCluster(ctx, spec, ClusterSecrets{Cloud: map[string]string{"token": "t"}}); err != nil {
+				t.Fatal(err)
+			}
+			src := api.apps["argocd/"+spec.ID]["spec"].(map[string]any)["source"].(map[string]any)
+			src["targetRevision"] = c.from
+			secrets := len(api.secrets)
+			err := do(s, spec.ID)
+			if c.refused && (!refusedChart(err, "cannot go back to platform chart "+c.to) || len(api.secrets) != secrets ||
+				digStr(api.apps["argocd/"+spec.ID], "spec", "source", "targetRevision") != c.from) {
+				t.Errorf("%s, %s: %v, want a refusal that changes nothing", name, action, err)
+			}
+			if refusedChart(err, "cannot go back") != c.refused {
+				t.Errorf("%s, %s: %v, want refused %v", name, action, err, c.refused)
+			}
+		}
+	}
+}
+
 // Both reads of a cluster answer with the Proxmox provider recorded at its create, on the cloud secret and on the marker.
 // One of the two is enough, two that differ and one that cannot be read are errors: taken for none, a change of the cluster
 // would go to another Proxmox.

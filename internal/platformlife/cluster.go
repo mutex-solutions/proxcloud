@@ -76,6 +76,23 @@ func capmoxGaveUp(c map[string]any) bool {
 	return str(c, "status") == "False" && (str(c, "reason") == "VMProvisionFailed" || str(c, "reason") == "TaskFailed")
 }
 
+// storageLocked tells how Proxmox ends a clone that waited 10 seconds for the lock of its storage (cfs_lock in
+// PVE/Cluster.pm for a shared one, lock_file in PVE/Tools.pm for one of a node). It is over when the other clones have
+// their disks. CAPMOX builds from -pc.3 on clone such a machine again (deploy/capmox), and give it up after eleven clones.
+func storageLocked(msg string) bool {
+	return strings.Contains(msg, "clone failed: cfs-lock 'storage-") && strings.Contains(msg, "got lock request timeout") ||
+		strings.Contains(msg, "clone failed: can't lock file '/var/lock/pve-manager/pve-storage-") && strings.Contains(msg, "got timeout")
+}
+
+// gaveUpCause is what to do about msg, the text of a machine CAPMOX gave up, before its Machine is deleted.
+func gaveUpCause(msg string) string {
+	if storageLocked(msg) {
+		return "nothing is wrong with the machine: Proxmox makes the disks on a storage one after the other, and this clone waited too long for its turn " +
+			"(docs/managed-services.md, \"Machines on a shared storage\"). When no other clone runs on that storage"
+	}
+	return "correct the cause"
+}
+
 // clusterStall is the deadline of stage cluster. It starts again whenever a change of the machines' size has replaced one
 // more (machinesLeft), so a site with many machines does not run out of it.
 const clusterStall = 60 * time.Minute
@@ -1662,7 +1679,7 @@ func (x *acq) cluster(ctx context.Context) error {
 		return classify(CodeSeedAPIUnreachable, err)
 	}
 	look := machineLook{cluster: ClusterName, on: "the seed", groups: c.NodeGroups, rendered: rendered, mds: mds, kcps: kcps,
-		machines: machines, infra: infra, vmids: vmids, synced: synced}.read()
+		machines: machines, infra: infra, vmids: vmids, synced: synced, upgrade: x.from != nil}.read()
 	total, items, left := look.total+c.ControlPlane.Count(), append(append(slices.Clone(templates), keptItems(x.run.Stages[x.si].Items)...), look.items...), look.left
 	before := 0
 	known, _ := fmt.Sscanf(x.run.Stages[x.si].Progress, machinesLeft, &before)
@@ -1731,6 +1748,8 @@ type platformVM struct {
 	node, name      string
 	vmid            int
 	running, onboot bool
+	off             bool   // Proxmox says stopped and nothing holds the VM: a migration or a suspend to disk does
+	uuid            string // of its firmware, which the Node's provider id names
 	err             error
 }
 
@@ -1739,6 +1758,12 @@ type platformVM struct {
 // (stage 3 tags the seed, CAPMOX the machines: machineTags), in VMID order. A member that cannot be read is in the
 // answer with its err and does not hide the others.
 func platformVMs(ctx context.Context, capi *pve.Client, in *Installation) ([]platformVM, error) {
+	return platformVMsNamed(ctx, capi, in, "")
+}
+
+// platformVMsNamed is platformVMs of the members with that name ("": all), without a read of the others. A member that
+// the pool lists without a name is read too.
+func platformVMsNamed(ctx context.Context, capi *pve.Client, in *Installation, only string) ([]platformVM, error) {
 	var out []platformVM
 	pools := []string{pve.SeedPool, pve.SystemPool}
 	if st := in.Status.Sandbox; st != nil && st.Placement == SandboxShared {
@@ -1752,7 +1777,7 @@ func platformVMs(ctx context.Context, capi *pve.Client, in *Installation) ([]pla
 		}
 		for i := 0; pool != nil && i < len(pool.Members); i++ {
 			m := pool.Members[i]
-			if m.Type != "qemu" {
+			if m.Type != "qemu" || (only != "" && m.Name != "" && m.Name != only) {
 				continue
 			}
 			cfg, err := capi.GetVMConfig(ctx, m.Node, m.VMID)
@@ -1768,11 +1793,22 @@ func platformVMs(ctx context.Context, capi *pve.Client, in *Installation) ([]pla
 				out = append(out, platformVM{node: m.Node, name: cfg.Str("name"), vmid: m.VMID, err: err})
 				continue
 			}
-			out = append(out, platformVM{node: m.Node, name: cfg.Str("name"), vmid: m.VMID, running: st.Status == "running", onboot: cfg.Int("onboot") == 1})
+			out = append(out, platformVM{node: m.Node, name: cfg.Str("name"), vmid: m.VMID, running: st.Status == "running", onboot: cfg.Int("onboot") == 1,
+				off: st.Status == "stopped" && st.Lock == "" && cfg.Str("lock") == "", uuid: vmUUID(cfg)})
 		}
 	}
 	slices.SortFunc(out, func(a, b platformVM) int { return a.vmid - b.vmid })
 	return out, nil
+}
+
+// vmUUID is the uuid of a VM's smbios1 option, in lower case ("" when it has none).
+func vmUUID(cfg pve.VMConfig) string {
+	for _, o := range strings.Split(cfg.Str("smbios1"), ",") {
+		if v, ok := strings.CutPrefix(o, "uuid="); ok {
+			return strings.ToLower(v)
+		}
+	}
+	return ""
 }
 
 // startAtBoot is the end of stage 7: onboot on every machine of the platform that lacks it, so that a node that
@@ -2074,7 +2110,7 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 	// The stores' prerequisites, each once its provider has synced: the fence needs Cilium's CRD, the claims need
 	// proxmox-csi's std StorageClass, and the root Secrets the charts read must be there before the store wave. The
 	// callback of waves runs after a wave's Applications are Synced and Healthy.
-	csiWave, ciliumWave, storeWave := -1, -1, -1
+	csiWave, ciliumWave, storeWave, gatewayWave := -1, -1, -1, -1
 	if x.in.Spec.ObjectStore.enabled() {
 		for _, a := range apps {
 			switch a.c.Name {
@@ -2085,6 +2121,9 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 			case objectStoreTenant, objectStoreInternal, servicesGateway:
 				if storeWave < 0 || a.c.Wave < storeWave {
 					storeWave = a.c.Wave
+				}
+				if a.c.Name == servicesGateway {
+					gatewayWave = a.c.Wave
 				}
 			}
 		}
@@ -2107,6 +2146,14 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 					return err
 				}
 				if err := x.storeTLSPreSync(ctx, wl); err != nil {
+					return err
+				}
+				if err := x.storePages(ctx, false); err != nil {
+					return err
+				}
+			}
+			if wave == gatewayWave {
+				if err := x.storePages(ctx, true); err != nil {
 					return err
 				}
 			}

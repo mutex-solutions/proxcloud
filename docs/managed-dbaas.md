@@ -243,6 +243,8 @@ sequenceDiagram
   `RESIZE {cpu,memoryGiB}`, `RESIZE_STORAGE {storageGiB}` (grow-only), `SCALE_REPLICAS {replicas}`
   ([several instances on a small site](#several-instances-on-a-small-site)),
   `UPGRADE {version}` (catalog-gated, upward-only vs live values; off for valkey and mariadb),
+  `UPDATE_SYSTEM_IMAGE` (postgresql only: a database on Debian 11 to the image on Debian 13, same major, after a
+  [look into every logical database](managed-postgresql-version-baseline.md#update-in-place-the-owner)),
   `RESTART`, `REBUILD_INSTANCE {instance}` (postgresql and ferretdb:
   [an instance that does not follow its primary](#an-instance-that-does-not-follow-its-primary)),
   `RESET_PASSWORD` (returned once), `SET_ALLOWED_CIDRS`, `SET_SSO` (opensearch only:
@@ -495,7 +497,7 @@ POST /api/v1/project/{projectId}/cloud
 
 | Engine | Restore |
 |---|---|
-| postgresql | The same major version, also one that is out of support, on the Debian release of the source. Recovers to `targetTime`; omitted, replays the archive to its end |
+| postgresql | The same major version, also one that is out of support, on the Debian release of the source; to a time before the source's system image was updated, on the old one. Recovers to `targetTime`; omitted, replays the archive to its end |
 | ferretdb | The same version, because it names a matched pair of frontend and DocumentDB images. Recovers to `targetTime`; omitted, replays the archive to its end |
 | mariadb | The same version. Restores one file: the one that `backupName` names, else the newest one that started at or before `targetTime`, else the newest one. Not both fields; a field that is not text, or only blanks, is `400`. A backup of one instance goes into one only, a backup of several into any number the location offers. The source must still exist, or be just deleted ([why](#what-a-mariadb-restore-needs-of-its-source)). Changes made after that backup are not replayed, also for a replicated database |
 | mysql | The same version and `backupName`: a `PerconaServerMySQLBackup` of the source that succeeded, from `LIST_BACKUPS` (scheduled runs are named `cron-<databaseId>-…`). `targetTime` answers `400`: the chart runs no binlog server, and the operator would leave the new database empty |
@@ -770,6 +772,61 @@ platform gets them with platform chart 0.1.6. On a database cluster you run your
 [rbac.yaml](../deploy/dbaas-cluster/rbac.yaml) again. Until then the action answers `409` and says so.
 None of this has run on a lab.
 
+### How full the disk is
+
+The row of a postgresql, ferretdb or mariadb database has `database.disk` from v0.18.0 (See #1338). A PostgreSQL whose
+tables cannot grow goes on running: reads work, writes that need room fail, and CloudNativePG calls the cluster healthy.
+So `READY` alone says nothing about it, and `disk_full` ([below](#when-the-disk-is-full)) comes only when it has stopped.
+
+| `disk.state` | When | On the page |
+|---|---|---|
+| `ok` | Every instance the database has now was measured, and none is at the border | "Disk in use" with the percent of each instance |
+| `almost_full` | An instance is at 85 % or more. It ends under 82 %, so a database at the border does not come and go. A write that failed for lack of room in the last 15 minutes is named, when there is room for smaller ones now | The warning with **Grow storage** |
+| `full` | Writes fail: see below | The message with **Grow storage** |
+| `unknown` | An instance could not be measured, and nothing above is known | "Not known". Never "fine", never "full" |
+
+`full` needs one of these, and `message` says which:
+
+- The database has stopped for it. Then `disk_full` and `status_message` on the row say it, and `disk` has no message of its own.
+- The primary has not one page (8 KiB) left.
+- PostgreSQL logged in the last 15 minutes that a write found no room (SQLSTATE `53100`), and the primary has less than 16 MiB,
+  one log file, left, or its disk is not measured. In the second case the message says that how much is free now is not known.
+- It was `full`, and less than 64 MiB are free since: a checkpoint gives a little back, and the next writes take it.
+
+More about the states:
+
+- **Another instance without room is `almost_full`**: writes go to the primary. The same holds while the primary role moves.
+- **The percent is what a database can still write**, as `df` shows it: a reserve of the file system counts as used.
+- **For 10 minutes after the storage grew it is `ok` or `unknown`**, never `almost_full` or `full`. What is measured, and what writes
+  fail on, can still be the old volume, and storage that was grown twice cannot be made smaller again. A write that failed before
+  these minutes are over does not count later either. A database that has stopped still says so with `disk_full`.
+- **A reading is of one storage size and one number of instances.** When the row has others, or the reading is older than 20
+  minutes, every answer of the API says `unknown`, also when the database cluster cannot be read.
+- **The operator** sees `disk.message` and the use of each instance under **Clients → Cloud resources**, in the list and on the
+  resource's page.
+- **An open page** with a database of these engines reads the rows again every five minutes, also before the first reading of a new one.
+
+**Where the figures come from.** The job `databaseDisks` reads them every five minutes, beside the services sync and not in it:
+
+| Site | Source | What you do |
+|---|---|---|
+| A managed-services platform | The kubelets of the `dbaas` machines (`stats/summary`), through the platform cluster's API, with the admin credential that the portal runs the platform with. Also when the provider has a Prometheus | Nothing. No new right, no new component, no database restarts |
+| A database cluster you run, with a Prometheus on the provider (`config.metrics`) | `kubelet_volume_stats_used_bytes` and `kubelet_volume_stats_available_bytes`, as disk autoscale | Nothing, when disk autoscale works |
+| Any other | Only the log of the primary of a postgresql or ferretdb database, so a write that failed is said, and nothing before it | Set the provider's metrics source to Prometheus ([prerequisites](../deploy/dbaas-cluster/README.md)) |
+
+The volumes are read once per provider and run, in at most 20 seconds; a machine that does not answer within 8 leaves only
+its own instances `unknown`, and so does a kubelet's figure that is older than 10 minutes. The job lists the `Cluster` and
+`MariaDB` objects of each project once: they say which instances there are, and which one takes the writes. Without them the
+state is `unknown`. Only for a database that is nearly full or not known does it read the last 200 log lines of a PostgreSQL
+primary, each in at most 5 seconds. All reads for one provider end after a minute.
+
+- **It is no alarm by itself**: nothing is mailed, and a disk can fill within the five minutes.
+- **A write that failed is known from the log for 15 minutes.** Where nothing measures the disk, a full one is `unknown` again
+  when nobody writes for that long. A sort that ran out of room does not count: it gives the room back. A database user can raise
+  the error by hand, and changes only what is said of that database.
+- **mariadb** is measured the same way, and its log is not read. On a full disk a write can also wait instead of failing.
+- **mysql, valkey, opensearch and kafka** have no `disk` on their row.
+
 ### When the disk is full
 
 This is about postgresql and ferretdb. PostgreSQL stops when it has no room for its next log file. CloudNativePG then
@@ -920,12 +977,15 @@ All of these answer `409` and change nothing. They are decided on the database's
   databases of the next point. So parameters that the operator refused can be taken back; the refusal names the ones to
   send. Set the right ones after that.
 - **`RESIZE_STORAGE`, `SCALE_REPLICAS` and turning backups on wait for a new version of a postgresql or ferretdb database**
-  (`A new version of this database is not applied yet`), for the same reason: from chart 0.6.4 the
+  (`A new version of this database is not applied yet`), a new system image or chart included, for the same reason: from chart 0.6.4 the
   [limit of the log](#when-the-disk-is-full) moves with the storage and comes with the second instance and with backups. The autoscale tick leaves the disk alone meanwhile. They wait only
   until the `Cluster` has the version, not until the database is healthy. A database with a full disk is grown also when ArgoCD tried
   the new version and failed: waiting does not help it.
 - **`RESIZE_STORAGE` of a mysql database** is refused on a chart before 0.6.4, where its volumes
   [would not grow](#a-larger-disk-for-mysql).
+- **`UPGRADE` waits until a system image update is over**, that is until no instance runs the old image and the primary runs
+  the new one. So on a database whose image was updated it also waits while the primary is away for another reason.
+  `UPDATE_SYSTEM_IMAGE` itself has [its own list](managed-postgresql-version-baseline.md#update-in-place-the-owner).
 - **A MariaDB database with several instances is not restarted before chart 0.6.2 is on the cluster**: `RESTART`,
   `RESIZE` and `SET_PARAMETERS` are refused (`UPGRADE` always is, with `400`), and the autoscale tick leaves its CPU and
   memory alone. On an older chart the application's user may write on a read-only server, and writes that reach the old primary while the
@@ -1094,7 +1154,7 @@ database got more storage after that, set the limit again before the bump.
 ## Chart pin / platform update
 
 From chart 0.6.0 a new PostgreSQL database runs an image on Debian 13. An existing one keeps its image when it takes the
-chart; [managed-postgresql-version-baseline.md](managed-postgresql-version-baseline.md) says why, and how to move it.
+chart, until its owner updates the system image ([managed-postgresql-version-baseline.md](managed-postgresql-version-baseline.md)).
 
 Databases keep their chart pin when the provider's `chartVersion` moves. Operator override:
 `GET /api/v1/admin/service/{id}/db-clusters` lists pins; `POST .../db-clusters/bump-chart`
@@ -1102,8 +1162,9 @@ Databases keep their chart pin when the provider's `chartVersion` moves. Operato
 current version, which must be one exact version (`0.6.3`, not `0.6.x`). An older chart than the database has is refused
 (`409`; `bump-chart` for all lists it under `errors`). A database whose own pin is a range counts as on the version ArgoCD
 resolved it to, and is refused while ArgoCD names none.
-To stop a new chart, put the provider's pin back, and the databases that have it already keep it. Two actions of a customer move a postgresql or ferretdb database too: turning backups on, on the platform's
-store, and [more instances](#several-instances-on-a-small-site).
+To stop a new chart, put the provider's pin back, and the databases that have it already keep it. Three actions of a customer move a database too: turning backups on, on the platform's
+store, and [more instances](#several-instances-on-a-small-site), both for postgresql and ferretdb, and
+[**Update system image**](managed-postgresql-version-baseline.md#update-in-place-the-owner) for postgresql.
 
 From chart 0.5.2 a PostgreSQL (or FerretDB) database of one instance has no PodDisruptionBudget
 (`enablePDB: false` on its CloudNativePG Cluster). With the budget, a drain of the database's node

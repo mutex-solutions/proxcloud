@@ -156,11 +156,14 @@ func (x *acq) writeUploadTLS(ctx context.Context, wl *kamajik8s.Client, ns, refu
 }
 
 // saveStoreCA records the certificate source the run applied and the internal CA (PEM and sum), keeping status
-// unchanged when they already agree.
+// unchanged when they already agree. What storePages recorded stays.
 func (x *acq) saveStoreCA(ctx context.Context, ca, sum, mode string) error {
 	built := &ObjectStoreStatus{TLSMode: mode, TLSCA: ca, TLSCASum: sum}
-	if cur := x.in.Status.ObjectStore; cur != nil && *cur == *built {
-		return x.check(ctx)
+	if cur := x.in.Status.ObjectStore; cur != nil {
+		built.PagesWithoutCookies, built.PagesChanging = cur.PagesWithoutCookies, cur.PagesChanging
+		if *cur == *built {
+			return x.check(ctx)
+		}
 	}
 	return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) {
 		st := *built
@@ -196,6 +199,52 @@ func (in *Installation) storeTrustBundle() string {
 		return s.CACert
 	}
 	return in.storeGatewayCA()
+}
+
+// storePages records spec.objectStore.pagesWithoutCookies around the gateway's wave, whatever the run does later: before
+// it (settled false) that the gateway is about to get another value, and once the gateway is Synced and Healthy the value
+// it has. A run that ends between the two leaves PagesChanging, and the plan says so.
+func (x *acq) storePages(ctx context.Context, settled bool) error {
+	want, cur := x.in.Spec.ObjectStore.PagesWithoutCookies, ObjectStoreStatus{}
+	if st := x.in.Status.ObjectStore; st != nil {
+		cur = *st
+	} else if settled {
+		cur.PagesChanging = true // no record yet: write one
+	}
+	next := cur
+	if settled {
+		next.PagesWithoutCookies, next.PagesChanging = want, false
+	} else if want != cur.PagesWithoutCookies {
+		next.PagesChanging = true
+	}
+	if next == cur {
+		return nil
+	}
+	return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.ObjectStore = &next })
+}
+
+// storePagesChanges is the plan row of spec.objectStore.pagesWithoutCookies, nil when the settings agree with what the
+// gateway settled with.
+func (in *Installation) storePagesChanges() []PlanChange {
+	s, built := in.Spec.ObjectStore, in.Status.ObjectStore
+	if !s.enabled() || built == nil || s.PagesWithoutCookies == built.PagesWithoutCookies && !built.PagesChanging {
+		return nil
+	}
+	row := PlanChange{Name: "object-store-pages", From: "without cookies", To: "with cookies", Class: ClassChart, Stage: stageWorkloadPlatform,
+		Impact: "A page opened from a bucket can use cookies again, those of the site's domain included."}
+	if len(in.Status.Clusters) > 0 {
+		row.Cluster = in.Status.Clusters[0].Name
+	}
+	if s.PagesWithoutCookies {
+		row.From, row.To = row.To, row.From
+		row.Impact = "A page opened from a bucket runs without cookies and local storage. A customer who serves a website from a bucket notices it; uploads, downloads and signed links do not change."
+	}
+	if built.PagesChanging {
+		row.From = "not known"
+		row.Impact += " A run that began to change it has not finished with the gateway: the gateway can have this setting already, and then nothing changes."
+	}
+	row.Impact += " The gateway's two pods are replaced one after the other: a transfer still open five minutes after its pod was told to stop is cut and must be repeated."
+	return []PlanChange{row}
 }
 
 // storeTLSChanges are the plan rows of spec.objectStore.tls for an installed platform whose store block is enabled:

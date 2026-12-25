@@ -80,6 +80,10 @@ const (
 	// registry, which measures itself as often. The last run before the hour is read by the hourly charge.
 	RegistryUsageSpec = "50 4/5 * * * *"
 
+	// DatabaseDiskSpec: every 5 minutes, at :35 of minute 2, 7, …: how full the disk of each managed database is. Beside
+	// the services sync, not in it: neither waits for the other.
+	DatabaseDiskSpec = "35 2/5 * * * *"
+
 	// PVETaskPollSpec — every 20 seconds (Proxmox task log poller).
 	PVETaskPollSpec = "*/20 * * * * *"
 
@@ -92,6 +96,11 @@ const (
 
 	// DNSTokenCleanupSpec: every minute at :50, a maintenance job: test records a check of a DNS token left behind.
 	DNSTokenCleanupSpec = "50 * * * * *"
+	// LostMachinesSpec: every 15 seconds, a maintenance job: machines of a managed platform that Proxmox says are off.
+	LostMachinesSpec = "*/15 * * * * *"
+
+	// DNSNamesSpec: every minute at :10, a maintenance job: DNS records the portal wants that do not stand yet.
+	DNSNamesSpec = "10 * * * * *"
 )
 
 // Job is a lock-guarded scheduled task.

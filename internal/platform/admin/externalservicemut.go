@@ -9,6 +9,7 @@ package admin
 //
 //	POST /object-store/test   = check an object-store endpoint and admin key, storing nothing
 //	POST /{id}/object-store/test = the same check on a stored row, with its stored key
+//	POST /{id}/test-dns       = ask a stored PowerDNS provider and its name servers
 //	create(es)                = persist the operator-supplied doc (secret encrypted). Live validation only for a
 //	                            PUBLIC ceph-s3 row and for a further Proxmox provider (proxmoxproviders.go); for others
 //	                            the Connection tab's Test button probes the provider
@@ -64,6 +65,7 @@ func (h *Handler) routeExternalServiceMut(r chi.Router) {
 	r.Post("/service", h.externalServiceCreate)
 	r.Post("/service/object-store/test", h.objectStoreTest)
 	r.Post("/service/{id}/object-store/test", h.objectStoreTestStored)
+	r.Post("/service/{id}/test-dns", h.dnsTestStored)
 	r.Put("/service/{id}", h.externalServiceUpdate)
 	r.Delete("/service/{id}", h.externalServiceDelete)
 	// the no-provision re-save (PUT /{id}/update) — get-or-404 then merge + resave.
@@ -451,6 +453,39 @@ func (h *Handler) objectStoreTestStored(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	httpx.OK(w, map[string]any{"ok": true})
+}
+
+// dnsTestStored asks a stored PowerDNS provider and its name servers (POST /service/{id}/test-dns) and changes nothing. An
+// API that cannot be used is a 400 with the reason, like the other connection tests; the rest is a row for each check.
+func (h *Handler) dnsTestStored(w http.ResponseWriter, r *http.Request) {
+	if !h.require(w, r, externalServiceManagePerm) {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	es, err := h.esSvc.Get(r.Context(), id)
+	if errors.Is(err, externalservice.ErrNotFound) {
+		err = serviceNotFoundErr(id)
+	}
+	if httpx.WriteError(w, err) {
+		return
+	}
+	if !es.IsPowerDNS() {
+		httpx.WriteError(w, httpx.BadRequest("This provider is not a PowerDNS server"))
+		return
+	}
+	ds, err := es.PowerDNSService()
+	if err != nil {
+		httpx.WriteError(w, httpx.BadRequest("PowerDNS check failed: "+err.Error()))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	version, checks, err := ds.Test(ctx)
+	if err != nil {
+		httpx.WriteError(w, httpx.BadRequest("PowerDNS check failed: "+err.Error()).WithCause(err))
+		return
+	}
+	httpx.OK(w, map[string]any{"version": version, "checks": checks})
 }
 
 // errObjectStoreCheck marks the HTTPError of a live object-store connection check, so PlatformRegister can tell a

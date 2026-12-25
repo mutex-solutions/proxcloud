@@ -509,7 +509,8 @@ func TestRollRetryAndPause(t *testing.T) {
 	m := p.seed.obj(path)
 	m["status"] = map[string]any{"phase": "Failed", "failureMessage": "clone failed: storage full"}
 	p.seed.put(path, m)
-	if end, st := p.once(), p.stage(stageCluster); end != "fail:"+CodeMachineFailed || !strings.Contains(st.Message, "The machine it replaces still runs.") {
+	if end, st := p.once(), p.stage(stageCluster); end != "fail:"+CodeMachineFailed || !strings.Contains(st.Message, "The machine it replaces still runs.") ||
+		!strings.Contains(st.Message, "correct the cause, delete the Machine") {
 		t.Fatalf("a failed machine: %s %+v", end, st)
 	}
 	m["status"] = map[string]any{"phase": "Running"}

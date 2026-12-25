@@ -1093,14 +1093,15 @@ func sandboxChartMovePlans(t *testing.T, old Embedded, target string) {
 		platform = append(platform, "workload/platform ("+ClassChart+")")
 	}
 	added(servicesGateway, "mariadb-operator")
-	if c, rows := row("none", func(*Installation) {}); c != nil || !slices.Equal(rows, platform) {
+	evict := ClusterName + "/" + evictRow + " (" + ClassChart + ")"
+	if c, rows := row("none", func(*Installation) {}); c != nil || !slices.Equal(rows, append(slices.Clone(platform), evict)) {
 		t.Errorf("no sandboxes: %v, with a row for a chart nothing renders: %+v", rows, c)
 	}
 	// Asked for and not built: this apply installs the chart; nothing is moved.
 	if c, _ := row("", func(in *Installation) { in.Spec.Sandbox = sharedSandbox() }); c != nil {
 		t.Errorf("sandboxes not built yet: %+v", c)
 	}
-	moved := append(slices.Clone(platform), "workload/sandbox ("+ClassChart+")")
+	moved := append(slices.Clone(platform), "workload/sandbox ("+ClassChart+")", evict)
 	// From 0.2.6 the move changes the proxy's image alone: no node rolls.
 	only := was == "0.2.6"
 	says := func(impact string) bool {

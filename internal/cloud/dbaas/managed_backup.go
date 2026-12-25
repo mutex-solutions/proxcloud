@@ -17,7 +17,8 @@ import (
 )
 
 // ErrBackupConflict is deliberately free of live object names and provider
-// errors. A stale write must be reviewed again, not retried blindly.
+// errors. A stale write must be reviewed again, not retried blindly. Every
+// action can meet it, so it carries its answer, 409.
 var ErrBackupConflict = conflict("database or backup settings changed; refresh before trying again")
 
 // ErrBackupOff answers a backup request for a database made before its location

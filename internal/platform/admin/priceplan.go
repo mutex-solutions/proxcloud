@@ -22,6 +22,7 @@ package admin
 //     billing-resource catalog (the resource types + attribute schemas the cloud provider bills).
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -147,7 +148,7 @@ func (h *Handler) pricePlanUpdate(w http.ResponseWriter, r *http.Request) {
 	if req.AccessMode != nil && *req.AccessMode != "" {
 		existing["accessMode"] = *req.AccessMode
 	}
-	if err := h.repo.ReplacePricePlanDoc(r.Context(), id, existing); httpx.WriteError(w, err) {
+	if err := h.pricePlanWrite(r.Context(), func(ctx context.Context) error { return h.repo.ReplacePricePlanDoc(ctx, id, existing) }); httpx.WriteError(w, err) {
 		return
 	}
 	// Record an audit event with a field-level diff of the before/after documents.
@@ -191,10 +192,13 @@ func (h *Handler) pricePlanDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	// TODO(audit): write an admin audit event when a price plan is deleted.
 	// cascade: delete every rule for the plan, then delete the plan.
-	if err := h.repo.DeletePricePlanRulesByPlanID(r.Context(), id); httpx.WriteError(w, err) {
-		return
-	}
-	if _, err := h.repo.DeletePricePlanDoc(r.Context(), id); httpx.WriteError(w, err) {
+	if err := h.pricePlanWrite(r.Context(), func(ctx context.Context) error {
+		if err := h.repo.DeletePricePlanRulesByPlanID(ctx, id); err != nil {
+			return err
+		}
+		_, err := h.repo.DeletePricePlanDoc(ctx, id)
+		return err
+	}); httpx.WriteError(w, err) {
 		return
 	}
 	httpx.OK(w, "Successful operation")
@@ -512,24 +516,30 @@ func (h *Handler) pricePlanRuleCreate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
-	if verr := validatePricePlanRule(&req); verr != nil {
-		httpx.WriteError(w, verr)
-		return
-	}
-	plan, err := h.repo.PricePlanByID(r.Context(), req.PricePlanID)
-	if httpx.WriteError(w, err) {
-		return
-	}
-	if plan == nil {
-		httpx.WriteError(w, pricePlanNotFound(req.PricePlanID))
-		return
-	}
-	saved, err := h.repo.InsertPricePlanRuleDoc(r.Context(), req.doc())
-	if httpx.WriteError(w, err) {
+	var saved pgdoc.M
+	if err := h.pricePlanWrite(r.Context(), func(ctx context.Context) (err error) {
+		saved, err = h.insertPricePlanRule(ctx, &req)
+		return err
+	}); httpx.WriteError(w, err) {
 		return
 	}
 	// TODO(audit): write an admin audit event when a rule is created.
 	httpx.OK(w, shapeDoc(saved))
+}
+
+// insertPricePlanRule checks a rule and stores it in its plan.
+func (h *Handler) insertPricePlanRule(ctx context.Context, req *pricePlanRuleReq) (pgdoc.M, error) {
+	if verr := validatePricePlanRule(req); verr != nil {
+		return nil, verr
+	}
+	plan, err := h.repo.PricePlanByID(ctx, req.PricePlanID)
+	if err != nil {
+		return nil, err
+	}
+	if plan == nil {
+		return nil, pricePlanNotFound(req.PricePlanID)
+	}
+	return h.repo.InsertPricePlanRuleDoc(ctx, req.doc())
 }
 
 // pricePlanListRules lists the rules for a plan → list envelope. The default for a null applyMethod
@@ -593,7 +603,7 @@ func (h *Handler) pricePlanRuleUpdate(w http.ResponseWriter, r *http.Request) {
 	for k, v := range d {
 		existing[k] = v
 	}
-	if err := h.repo.ReplacePricePlanRuleDoc(r.Context(), id, existing); httpx.WriteError(w, err) {
+	if err := h.pricePlanWrite(r.Context(), func(ctx context.Context) error { return h.repo.ReplacePricePlanRuleDoc(ctx, id, existing) }); httpx.WriteError(w, err) {
 		return
 	}
 	// Record an audit event with a field-level diff of the before/after documents.
@@ -689,18 +699,22 @@ func (h *Handler) pricePlanRuleClone(w http.ResponseWriter, r *http.Request) {
 		sources[i] = src
 	}
 	results := []clonedRuleResult{}
-	for i, item := range req.Rules {
-		newID, overwritten, name, cerr := h.doCloneRule(r, sources[i], req.TargetPricePlanID, item.NewName, item.Overwrite)
-		if cerr != nil {
-			httpx.WriteError(w, cerr)
-			return
+	if err := h.pricePlanWrite(r.Context(), func(ctx context.Context) error {
+		for i, item := range req.Rules {
+			newID, overwritten, name, cerr := h.doCloneRule(r.WithContext(ctx), sources[i], req.TargetPricePlanID, item.NewName, item.Overwrite)
+			if cerr != nil {
+				return cerr
+			}
+			results = append(results, clonedRuleResult{
+				SourceRuleID: item.RuleID,
+				NewRuleID:    newID,
+				NewRuleName:  name,
+				Overwritten:  overwritten,
+			})
 		}
-		results = append(results, clonedRuleResult{
-			SourceRuleID: item.RuleID,
-			NewRuleID:    newID,
-			NewRuleName:  name,
-			Overwritten:  overwritten,
-		})
+		return nil
+	}); httpx.WriteError(w, err) {
+		return
 	}
 	httpx.OK(w, clonePricePlanRuleResponse{ClonedRules: results})
 }

@@ -242,6 +242,10 @@ type ObjectStoreStatus struct {
 	// before the first apply that got it).
 	TLSCA    string `json:"tlsCa,omitempty"`
 	TLSCASum string `json:"tlsCaSum,omitempty"`
+	// PagesWithoutCookies is spec.objectStore.pagesWithoutCookies as the gateway last settled with it. PagesChanging: a
+	// run gives the gateway another value, or ended before the gateway settled, and which of the two it has is not known.
+	PagesWithoutCookies bool `json:"pagesWithoutCookies,omitempty"`
+	PagesChanging       bool `json:"pagesChanging,omitempty"`
 }
 
 // BOMRef names an embedded BOM by release and file sha256.
@@ -520,7 +524,7 @@ func (in *Installation) validate(stored *Spec) error {
 		bad("layout %q is not shared", in.Layout)
 	}
 	s := in.Spec
-	if store := s.ObjectStore; store.enabled() && (stored == nil || !store.equalWithoutTLS(stored.ObjectStore)) {
+	if store := s.ObjectStore; store.enabled() && (stored == nil || !store.sameStores(stored.ObjectStore)) {
 		for _, p := range store.storeClaimProblems() {
 			bad("%s", p)
 		}
