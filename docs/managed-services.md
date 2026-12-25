@@ -4315,15 +4315,16 @@ and 28,066 in the one on those images none was missing or changed.
 **0.18.0, from 0.17.0 or 0.17.1.** No machine and no database is replaced, and no customer API server on a site that keeps its number of etcd members. When the
 settings ask for three and one runs, etcd grows in this upgrade, and [the API servers are replaced once](#three-members-of-etcd). In this order:
 
-1. Stage 6, the seed: the Application `capi` moves to chart 0.1.7. Nothing restarts.
-2. Stages 7 and 9: from 0.17.0 [two Cluster API providers](#two-controllers-that-restart-once) restart once. From 0.17.1 they have done that already.
+1. Stage 6, the seed: the Application `capi` moves to chart 0.1.8. Nothing restarts.
+2. Stages 7 and 9: from 0.17.0 [two Cluster API providers](#two-controllers-that-restart-once) restart once. From 0.17.1 only the provider for
+   Proxmox does (the row `images.capmox`), on the seed and on the platform cluster. Machines that are being made or deleted wait for some seconds.
 3. Stage 9, before its first wave: every running PostgreSQL and FerretDB database reloads its parameters for TCP keepalive and, with several instances and backups, a
    limit of the kept log ([details](managed-dbaas.md#silent-connections)). No database restarts.
 4. Stage 9, wave 1: the pods of CloudNativePG, its backup plugin and the volume controller are replaced once, so that they
    [leave a lost machine sooner](#a-system-machine-that-is-off) (the row `evictAfterSeconds`); with MariaDB also its operator, in wave 4. For some seconds no database fails over and no volume is attached.
-5. Stage 9, wave 2: `capi-tenant` moves to chart 0.1.7, and nothing restarts. Then the members of the customers' etcd are replaced for their CPU request
+5. Stage 9, wave 2: `capi-tenant` moves to chart 0.1.8, and nothing restarts. Then the members of the customers' etcd are replaced for their CPU request
    (the row `etcd.cpu`): `kamaji-etcd-2`, `-1` and `-0`, each only when all three are healthy and a machine has [room for it](#three-members-of-etcd), and a leader hands over first.
-6. Stage 9, wave 3: `platform` moves to chart 0.1.7, which gives the Databases provider more rights on pods and volume claims. With object storage its gateway moves to chart
+6. Stage 9, wave 3: `platform` moves to chart 0.1.8, which gives the Databases provider more rights on pods, volume claims and connections of MariaDB. With object storage its gateway moves to chart
    0.4.0, which renders what runs already. Nothing restarts.
 7. Stage 10: the two providers get their new charts. From here on a new cluster has a CPU request and the storage driver of chart 0.3.2.
 
@@ -5046,9 +5047,9 @@ the case above, and a platform on it is taken `spec.sandbox` in both placements 
 placement `shared`. `0.17.2-dev` itself is no target of an upgrade.
 
 The BOM of 0.18.0 moves the two tenant charts and two of ProxCloud's own charts: `tenantCharts.kubernetes` 0.2.1 to 0.3.2,
-`tenantCharts.database` 0.6.2 to 0.6.4, `proxcloud-platform` 0.1.5 to 0.1.7 (`capi`, `capi-tenant`, `platform`) and `proxcloud-services-gateway` 0.3.3 to 0.4.0. It adds the
+`tenantCharts.database` 0.6.2 to 0.6.4, `proxcloud-platform` 0.1.5 to 0.1.8 (`capi`, `capi-tenant`, `platform`) and `proxcloud-services-gateway` 0.3.3 to 0.4.0. It adds the
 component `registry` (chart `proxcloud-registry` 0.1.0, only with [`spec.registry`](#container-registry)). The platform cluster's own chart
-(`pc-platform`) stays at 0.2.1, so no machine is replaced. From 0.17.0-rc.1, 0.17.0 and 0.17.1 the plan has nine rows: the release and the two tenant charts, record
+(`pc-platform`) stays at 0.2.1, so no machine is replaced. From 0.17.0-rc.1, 0.17.0 and 0.17.1 the plan has ten rows: `images.capmox`, of kind provider image, the release and the two tenant charts, record
 only, the three of the platform chart, `etcd.cpu` and `evictAfterSeconds`, all of kind chart, and `registry`, added. With object storage the row of `services-gateway` comes on top. [What stops](#what-stops-and-for-how-long) lists them in the order of the run. From
 0.16.0-rc.1, 0.16.0 and 0.16.1 it is the plan described for 0.17.0-rc.1 above with these versions, and without `etcd.cpu`: `kamaji-etcd` moves there and takes the request with
 it. The other 44 kept BOMs are refused and move to 0.16.1 first.
@@ -6608,9 +6609,10 @@ use`, so the delete fails and is retried forever; the VM is never stopped. Seen 
 
 **This release ships a provider that deletes machines there.** go-proxmox v0.12.0 reads both answers, and no CAPMOX
 release carries it yet (upstream pull request 978 moves the provider to it). So the BOM names the image the
-provider runs, `images.capmox`: `ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.2`, CAPMOX v0.9.2 built from the
-upstream source of its release tag with the two commits of that pull request and, from `-pc.2` on, the check before a
-delete that is described below (`deploy/capmox`, built, scanned, published and attested by `.github/workflows/capmox.yml`,
+provider runs, `images.capmox`: `ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.4`, CAPMOX v0.9.2 built from the
+upstream source of its release tag with the two commits of that pull request, from `-pc.2` on the check before a
+delete that is described below, from `-pc.3` on the second try of a clone that found its storage locked, and from `-pc.4` on
+the way past [a disk that a failed clone left](#a-disk-that-a-failed-clone-left) (`deploy/capmox`, built, scanned, published and attested by `.github/workflows/capmox.yml`,
 [ci-release.md](ci-release.md)). The provider version stays v0.9.2 everywhere: in `capi.seed.infrastructure` and
 `capi.workload.infrastructure`, in the clusterctl inventory, and in what an upgrade compares.
 

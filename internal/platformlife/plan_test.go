@@ -148,7 +148,7 @@ func thirdPartyRefused(c PlanChange) bool {
 // differ per BOM: the tenant chart to 0.3.2 record only and seed/pc-platform, the platform's
 // own cluster chart to 0.2.1 as class chart (no machine is replaced, TestUpgradeRollsNoMachine), from every BOM; workload/sandbox, the sandbox chart to 0.2.7, class added
 // from a BOM without it and class chart from 0.12.0-rc.1 on (TestSandboxChartMovePlansByPlacement); and the three rows of
-// the platform chart, to 0.1.7, from every BOM. A newly kept BOM needs its line.
+// the platform chart, to 0.1.8, from every BOM. A newly kept BOM needs its line.
 func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	cur := embedded(t)
 	prev, err := Previous()
@@ -181,10 +181,10 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	} {
 		switch {
 		case strings.HasPrefix(release, "0.17."):
-			// The images, the third-party charts, the platform cluster's own chart and the sandbox chart stay. The gateway's chart moves and
+			// Of the images only the Cluster API provider for Proxmox moves. The third-party charts, the platform cluster's own chart and the sandbox chart stay. The gateway's chart moves and
 			// renders the same (TestServicesGatewayMoveThatRendersTheSame), and the registry is added. etcd takes its CPU request in a row of its own, because no row of kamaji-etcd says that its members are replaced. The controllers that
 			// leave a lost machine early are a row of every kept BOM (evictAfterSeconds).
-			rows[release] = slices.Concat([]string{"/release", platform, "/tenantCharts.database"}, own, []string{gateway, registry, "pc-platform/etcd.cpu", evict})
+			rows[release] = slices.Concat([]string{"/release", "/images.capmox", platform, "/tenantCharts.database"}, own, []string{gateway, registry, "pc-platform/etcd.cpu", evict})
 		case strings.HasPrefix(release, "0.16."):
 			// The Kubernetes pins are this build's: the release line, the two images of the machine provider, the tenant
 			// charts, the third-party charts, the product's own charts, the component this BOM adds and the sandbox chart.
@@ -238,8 +238,8 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 				t.Errorf("%s: %s is class %s and moves %s to %s (%q), want chart from %s to 0.2.1", b.Release, row, c.Class, c.From, c.To, c.Blocking, from)
 			}
 			if slices.Contains(own, row) {
-				if from := comp(t, b.BOM, c.Cluster, c.Name).Chart.Version; c.Class != ClassChart || c.From != from || c.To != "0.1.7" || c.Blocking != "" {
-					t.Errorf("%s: %s is class %s and moves %s to %s (%q), want chart from %s to 0.1.7", b.Release, row, c.Class, c.From, c.To, c.Blocking, from)
+				if from := comp(t, b.BOM, c.Cluster, c.Name).Chart.Version; c.Class != ClassChart || c.From != from || c.To != "0.1.8" || c.Blocking != "" {
+					t.Errorf("%s: %s is class %s and moves %s to %s (%q), want chart from %s to 0.1.8", b.Release, row, c.Class, c.From, c.To, c.Blocking, from)
 				}
 			}
 			if c.Name == etcdCPU && (c.Class != ClassChart || c.From != "" || c.To != "50m" || c.Blocking != "" || c.Stage != stageWorkloadPlatform) {
@@ -648,7 +648,7 @@ func TestClassifyRefuses(t *testing.T) {
 }
 
 // capmoxPin is an images.capmox as a release holds it: our build of the provider version every kept BOM names.
-const capmoxPin = "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.2@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+const capmoxPin = "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.4@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 // The images of the Cluster API providers move at the provider versions the platform runs: images.capmox (the run
 // sets it on the provider's Deployment) and images.clusterctl (the hook's image, which installs nothing at equal

@@ -800,7 +800,7 @@ tags and pinned by no release, and in `0.3.2`, whose storage driver formats no d
 
 Five versions the BOM of `main` names were published for `0.18.0`, each by its own tag: `proxmox-kamaji-cluster` `0.3.2`, pinned after test sites had shown
 the move to `0.3.1`, which replaces the same pods of the control planes ([what they measured](managed-k8s.md#cpu-of-a-hosted-control-plane)), `database-cluster` `0.6.4`,
-`proxcloud-platform` `0.1.7` (`upgradeFrom` `0.1.2` to `0.1.5`), `proxcloud-services-gateway` `0.4.0` (`upgradeFrom` `0.3.1` to `0.3.3`) and `proxcloud-registry` `0.1.0`,
+`proxcloud-platform` `0.1.8` (`upgradeFrom` `0.1.2` to `0.1.5`), `proxcloud-services-gateway` `0.4.0` (`upgradeFrom` `0.3.1` to `0.3.3`) and `proxcloud-registry` `0.1.0`,
 a component of its own that is only added. The platform cluster stays on `proxmox-kamaji-cluster` `0.2.1`: a later version would only add a move that changes nothing there.
 
 `make image` / `make push` build/push **only the API**. `make deploy` sets only

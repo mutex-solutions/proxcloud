@@ -127,8 +127,11 @@ func cpuMove(t *testing.T, members, planes int) (*platform, *etcdWorld) {
 	}
 	next := withCurrentBOM(t, func(b *BOM) { b.Release = "0.18.0" })
 	p := newPlatform(t, RunApply)
-	p.seed.put(capmoxPath, capmoxDeployment(next.Images.CAPMOX))
-	p.wl.put(capmoxPath, capmoxDeployment(next.Images.CAPMOX))
+	provider := func(image string) { // as it runs once it has restarted
+		p.seed.put(capmoxPath, capmoxDeployment(image))
+		p.wl.put(capmoxPath, capmoxDeployment(image))
+	}
+	provider(kept.BOM.Images.CAPMOX)
 	old := refOf(kept)
 	p.mutate(func(run *Run, in *Installation, _ *Secrets) {
 		run.BOM, in.Status.BOM, in.Spec.Clusters[0].EtcdMembers = old, &old, members
@@ -139,6 +142,7 @@ func cpuMove(t *testing.T, members, planes int) (*platform, *etcdWorld) {
 		t.Fatalf("the platform on 0.17.1: %s, %d members: %+v", end, len(p.etcd.members), p.stage(stageWorkloadPlatform))
 	}
 	p.etcd.tenant("pc-a", "a-kamaji-cp", planes, planes)
+	provider(next.Images.CAPMOX)
 	p.start(t, next.SHA256, "upgrade lab to 0.18.0")
 	p.upTo(stageWorkloadPlatform)
 	p.etcd.parts, p.etcd.asked, p.etcd.broken = nil, nil, nil
