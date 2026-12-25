@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaascred"
 )
 
 func TestDbaasConfig(t *testing.T) {
@@ -236,7 +237,7 @@ func TestDbaasServiceListsTheBackupStore(t *testing.T) {
 		s, err := (&ExternalService{ID: "svc", Type: TypeCloud, Config: map[string]any{"provider": "dbaas", "platformInstallationId": "pi-1",
 			"argocd": map[string]any{"chartRepo": "registry.example/charts", "chartVersion": "0.7.0"}, "database": map[string]any{"backup": backup}},
 			Secret: map[string]any{"backupAdminAccessKey": "pcintrAK", "backupAdminSecretKey": "sk", "kubeconfig": "apiVersion: v1\nkind: Config\ncurrent-context: x\n" +
-				"clusters:\n- name: x\n  cluster: {server: \"https://192.0.2.1:6443\"}\ncontexts:\n- name: x\n  context: {cluster: x, user: x}\nusers:\n- name: x\n  user: {token: fixture}\n"}}).DbaasService(nil)
+				"clusters:\n- name: x\n  cluster: {server: \"https://192.0.2.1:6443\"}\ncontexts:\n- name: x\n  context: {cluster: x, user: x}\nusers:\n- name: x\n  user: {token: fixture}\n"}}).DbaasService(&dbaascred.Repo{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -246,8 +247,11 @@ func TestDbaasServiceListsTheBackupStore(t *testing.T) {
 	if got, err := service(backup).Config().BackupFiles(t.Context(), "p1", "proxcloud/pc-d-1/"); err != nil || len(got) != 1 || asked != "/cnpg-backups-p1 proxcloud/pc-d-1/ true" {
 		t.Errorf("listed %v, %v, asked %q", got, err, asked)
 	}
+	if cfg := service(backup).Config(); cfg.BackupProjects == nil || cfg.ExpireBackups == nil {
+		t.Error("nothing expires on the platform's own store")
+	}
 	delete(backup, "platformManaged")
-	if service(backup).Config().BackupFiles != nil {
-		t.Error("an operator's own store is listed")
+	if cfg := service(backup).Config(); cfg.BackupFiles != nil || cfg.BackupProjects != nil || cfg.ExpireBackups != nil {
+		t.Error("an operator's own store is listed, or gets rules")
 	}
 }

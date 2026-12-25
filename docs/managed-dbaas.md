@@ -401,7 +401,8 @@ sequenceDiagram
 - **Delete** — notes the wish on the database's marker Secret, then deletes the Application; the ArgoCD
   resources-finalizer cascades the chart. A MariaDB database's volumes go after that, for this note alone
   ([below](#the-volumes-of-a-deleted-mariadb-database)). The
-  periodic sweep (`syncjob.sweepDbaasOrphans`) then reaps the marker, auth, backup-credential and customer-user secrets and
+  periodic sweep (the [maintenance job](jobs-scheduling.md#maintenance-jobs) `databaseSweep`, every 15 minutes) then sets the day on which the database's backups leave the platform's own store
+  ([when](#when-backup-files-leave-the-store)), reaps the marker, auth, backup-credential and customer-user secrets and
   GCs the emptied namespace. Project teardown also removes the namespace of a project that never had a database, once nothing is pending and no Application of the project is left.
 
 ### Where a database's disk is, and VM id 9999
@@ -424,8 +425,8 @@ another database.
 - **Only when the delete was asked for through the portal**, which it notes on the database's marker Secret
   (`proxcloud.io/delete-requested-at` on `<id>-marker`). When a delete answers an error and the database goes on, a sweep takes the note back
   after ten minutes; until then the delete may still arrive. An Application that was lost or removed by hand takes no data along:
-  the volumes, all of the database's secrets and the project's namespace stay, and the API's log says at each sync `a MariaDB
-  database is gone without a delete`. If it is to go for good, write the note yourself, and the next sync takes the rest:
+  the volumes, all of the database's secrets and the project's namespace stay, and the API's log says at each sweep `a MariaDB
+  database is gone without a delete`. If it is to go for good, write the note yourself, and the next sweep takes the rest:
 
   ```bash
   kubectl -n pc-db-<project> annotate secret <id>-marker proxcloud.io/delete-requested-at=$(date -u +%FT%TZ)
@@ -444,7 +445,7 @@ another database.
 - **The right it needs:** `get` and `delete` on volume claims, which the
   [rebuild of an instance](#an-instance-that-does-not-follow-its-primary) needs too: platform chart 0.1.6 or later, or
   [rbac.yaml](../deploy/dbaas-cluster/rbac.yaml) applied again on a cluster of your own. Without it the volumes stay, and with them the
-  marker, all of the database's secrets and the project's namespace, also after the project's last database. The log says so, and each sync
+  marker, all of the database's secrets and the project's namespace, also after the project's last database. The log says so, and each sweep
   tries again. A MariaDB create that stopped half-way, and a database of any engine that was deleted before v0.18.0 and not swept yet, leave
   their secrets in the same way until the right is there. The deletion of a whole project does not wait for it: its namespace takes
   everything along.
@@ -510,8 +511,8 @@ The secret key is sealed at rest
 in the portal database (`dbaasBackupCredential`, keyed by project and provider) and written only into that
 project's own per-database backup Secrets. There is no shared backup user, and the internal store's root key never
 reaches a project namespace or an API answer. Project teardown, once the project's databases are gone, removes
-`cnpg-backup-<projectId>` and its policy from the store, then the credential record; the project's bucket and the
-backups in it remain (as the shared bucket's data did before). If the store refuses, the record stays and teardown
+`cnpg-backup-<projectId>` and its policy from the store, then the credential record; the project's bucket stays, and the
+backups in it leave [as those of any deleted database](#when-backup-files-leave-the-store). If the store refuses, the record stays and teardown
 retries. A shared `cnpg-backups` bucket created by an earlier platform candidate is unused: platform-managed
 backups never write to it. An installer-registered backup store is an operator-configured store (no
 `platformManaged`) and keeps its own `cnpg-backups` bucket and `backups` prefix as before.
@@ -574,6 +575,95 @@ Retention is a recovery window only for postgresql and ferretdb: barman keeps th
 needs. mariadb-operator deletes a backup once it is older than the retention, and the Percona operator keeps a number
 of full backups. With the weekly schedule and 7 days, both hold little more than the newest full backup right after it
 is taken. Choose a daily schedule or a longer retention for a mariadb or mysql database that must reach further back.
+
+### When backup files leave the store
+
+This is about the platform's own store. **The portal sets no rule on a store that an operator configured**; the end of this
+section says what to do there.
+
+Each project's bucket is versioned: a file that is deleted or written over stays in the store as an old version. That is a
+safety net for a mistake, such as a tool or a person that deletes the wrong file. An operator can then fetch it back with the
+store's root key; the portal, the backup tools and a restore never look at old versions. It is no protection against somebody who has
+the project's own key, which may delete versions too. The tools delete without naming a version, and the project's key may not
+set a rule. So until v0.18.0 nothing ever left the store: the retention took a backup off the list, and its data stayed for good.
+
+- **Old versions now stay one to two days**: one day, rounded up to the next midnight UTC. It is the shortest time S3 knows, because
+  every further day needs room for one more full copy of each MariaDB database. The store then removes them, usually within
+  a few minutes, and the delete markers with them. The portal sets this as two lifecycle rules on every project's bucket,
+  `proxcloud-old-versions` and `proxcloud-delete-markers`.
+- **Two [maintenance jobs](jobs-scheduling.md#maintenance-jobs) do it**, each every 15 minutes and on one API replica at a time, and
+  they need no job scheduler: `backupExpiry` sees to the rules of every bucket, a new one's too, and `databaseSweep` cleans up after deleted databases.
+  While the store does not answer, the log says `expiry of deleted database backups`, and the next run tries again. With
+  `PROXCLOUD_JOBS_MAINTENANCE_ENABLED=false` neither runs: no bucket gets a rule and no deleted database a day, until they are on again (the deletion of a whole project still
+  sets it for its databases).
+  The rules that are there go on, because the store follows them by itself.
+- **What the update to v0.18.0 does to a site:** within about 15 minutes every existing bucket gets the rules, those of deleted projects
+  too, with the job scheduler on or off, and the store removes the old versions that are past their day. The used space falls by all that the
+  retention has deleted since the first backup. Every backup in the list, and the log that goes with it, stays: only files that were deleted already, or
+  written again since, go, and no customer could restore those. If you want to keep one, copy it before the update. A site with many
+  slow buckets needs some runs for all of them. A provider that is disabled gets nothing until it is on again.
+- **A rule of your own stays, word for word**, also what RustFS knows beyond S3, whether you set it before the update or later. To keep old versions
+  longer, change the days in `proxcloud-old-versions`, or disable it: from then on that one is yours too, and the portal only puts it back when it is gone.
+  You can also add another enabled rule for old versions or for deleted files (`NoncurrentVersionExpiration`, `DelMarkerExpiration`). Of two rules the
+  shorter one wins, so the portal then takes its own one-day rule away from the files that yours is for:
+  - all files of the bucket: only your rule counts. One with `DelMarkerExpiration` alone ends deleted files; the old versions of files that were only written over stay;
+  - a folder without database backups: in place of `proxcloud-old-versions` come `proxcloud-old-versions:pc-d-`, `:std-` and `:proxcloud/`, for the backups
+    beside your folder, and the portal ends nothing else in the bucket;
+  - a part of the backups, such as one database, a tag or a size: S3 has no filter for the rest. So the portal has no rule for that folder
+    (`pc-d-`, `std-` or `proxcloud/`), and the old versions that your rule leaves out stay for good. The log says `keeps old versions of some backups only`
+    at each run, with the bucket and the rule. Give your rule the whole folder, or set a second one for each other database.
+- **Leave `proxcloud-old-versions` out of the set you write** when you add such a rule: every bucket has it soon after the update, and it still ends old versions after a day until
+  the job has made room for yours, up to about 15 minutes later. With the maintenance jobs off nobody makes room. The next run puts back what is missing beside your rule, and all of it once your rule is gone.
+- **Do not change the rules of a bucket while a job may do so**: S3 has no single step for reading and writing them, so the later of the two writes wins.
+  Read them again a minute later.
+- **The backups of a deleted database** cannot be restored any more
+  ([MariaDB](#what-a-mariadb-restore-needs-of-its-source): some minutes more). When the sweep has cleaned up after
+  the delete, it sets a day for the database's folder: after as many days as the database kept its backups, at midnight UTC
+  (rule `proxcloud-deleted:<folder>`). When the marker does not say how many, for example after an Application that was lost, it is 30 days.
+  Two days later the store has removed the data, or later when a rule of your own keeps old versions longer. So with 7 days of retention all of it is gone after about 9 to 10 days. The deletion of a project does the same for each of its databases. While the store is away or refuses the rule, the database's
+  marker Secret stays, and the deletion of its project waits; a database that never had backups does not ask the store. The rule goes after its day, once
+  no file is left in the folder.
+- **A bucket takes 1000 rules**, so about 1000 databases with backups can be deleted in one project within their retention. The next one waits:
+  its marker Secret stays, the log names the bucket, and it gets its rule, with its days counted from then, when those of earlier ones are gone.
+- **Before you put a deleted database back by hand** under its old id, remove its `proxcloud-deleted:` rule. It would
+  delete its new backups as well.
+
+**What stays until an operator removes it**, because the portal cannot know that nobody needs it:
+
+- the files of a database that was deleted before v0.18.0;
+- those of a database whose Application was lost or removed by hand, not through the portal;
+- those of a MariaDB database [whose volumes the portal had no right to delete](#the-volumes-of-a-deleted-mariadb-database), when its whole
+  project was deleted meanwhile;
+- the bucket of a deleted project, which is empty once its files are gone.
+
+To remove them, use any S3 client with the internal store's root key, from an address in
+[`adminSources`](managed-object-storage.md#what-an-operator-enables). The key is in the Secret `objectstore-internal-root` in the store's
+namespace on the platform cluster:
+
+```bash
+export AWS_ACCESS_KEY_ID=<RUSTFS_ACCESS_KEY> AWS_SECRET_ACCESS_KEY=<RUSTFS_SECRET_KEY> AWS_DEFAULT_REGION=us-east-1
+s3() { aws --endpoint-url https://s3.<site>:9444 "$@"; }
+s3 s3 ls                                                          # one bucket for each project that ever had backups
+s3 s3 ls s3://cnpg-backups-<projectId>/                           # <id>/ are postgresql and ferretdb databases
+s3 s3 ls s3://cnpg-backups-<projectId>/proxcloud/                 # <id>/ are mariadb and mysql databases
+kubectl get applications -n argocd -l app.kubernetes.io/managed-by=proxcloud,proxcloud.io/project=<projectId>   # the databases that are there
+s3 s3 rm --recursive s3://cnpg-backups-<projectId>/<id>/          # an id that is not among them
+s3 s3 rm --recursive s3://cnpg-backups-<projectId>/proxcloud/<id>/
+s3 s3 rm --recursive s3://cnpg-backups-<projectId>/proxcloud/<id>-binlog/   # if the list has it
+```
+
+The space is free one to two days later, or when a rule of your own for old versions says so. **Check the id twice**: this is also the folder of a database that is only broken.
+
+**On a store of your own** the retention works as before, and nothing more is done. If its bucket is versioned, set such a rule
+yourself. The installer makes the bucket `cnpg-backups` on its RustFS versioned, with an Object Lock of 30 days, and sets no rule, so
+deleted backups stay there too. With this rule they go once they were deleted for a day and their lock has ended:
+
+```bash
+aws --endpoint-url https://<your store> s3api put-bucket-lifecycle-configuration --bucket cnpg-backups --lifecycle-configuration \
+  '{"Rules":[{"ID":"old-versions","Status":"Enabled","Filter":{"Prefix":""},"Expiration":{"ExpiredObjectDeleteMarker":true},"NoncurrentVersionExpiration":{"NoncurrentDays":1}}]}'
+```
+
+The command replaces all rules of the bucket: read the ones it has first (`get-bucket-lifecycle-configuration`).
 
 ### The backups of a MariaDB database
 
@@ -732,8 +822,11 @@ log archive of every PostgreSQL database, and a full store stops that archive. S
 | The store does not answer, or has no bucket for the project | No backup is started | `503` |
 
 These refusals carry `errors.details.reason` = `mariadb_backup`. **Room to plan** for the sum of the data of all MariaDB
-databases, before compression: 8 times with the daily schedule and 7 days, 24 times if each database gets three backups a
-day. It is a figure to plan with, not a hard bound: a run by hand that takes longer than an hour does not hold the next one,
+databases, before compression: 9 times with the daily schedule and 7 days, 27 times if each database gets three backups a
+day. That is every backup of the last nine days: the seven of the retention, and up to two until
+[the store has removed](#when-backup-files-leave-the-store) a deleted one. A deleted database counts until its files are gone.
+A lifecycle rule of your own that keeps old versions longer needs a full copy more for each day.
+It is a figure to plan with, not a hard bound: a run by hand that takes longer than an hour does not hold the next one,
 each changed schedule takes one backup at once, also while three are there, and a database with a more frequent schedule from
 before the limit keeps it until somebody changes it. An operator-configured store has none of these limits. A database that
 kept more than 7 days before the limit goes on; its next `SET_BACKUP` has to name 7 or less.
@@ -1441,7 +1534,7 @@ password back and has the operator sign in with that one, too. The whole action 
 
 - **After the last answer** the Secret has the annotation `proxcloud.io/password-reset` and the old password under the key
   `previous-password`, both written together with the new one. As long as they are there, `GET_CONNECTION_INFO` answers `409` and shows no password.
-  From two minutes after the request on the next reset may take over, and the sync of the databases, which needs the job scheduler, puts the old one back,
+  From two minutes after the request on the next reset may take over, and the periodic sweep, a [maintenance job](jobs-scheduling.md#maintenance-jobs), puts the old one back,
   checks it and ends the reset, also when the API was restarted in between. A customer who is refused with the old password resets it again once
   all instances are ready.
 - **Two resets of one account at a time** cannot mix: each writes only over the Secret it has read, and the second gets `409`.

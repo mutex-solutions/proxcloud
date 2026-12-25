@@ -1719,6 +1719,8 @@ is `unavailable`.
 
 A MariaDB database is restored with the `root` password of its source. A create with `restoreFrom` of a database that is not in the project any more
 answers `400`; for a MariaDB database it works until the periodic sweep has removed that password, some minutes after the delete, and answers `409` from then on.
+The backups of a deleted database stay in the platform's own store for as many days as it kept them, and about two more, and cannot be restored
+([managed-dbaas.md](managed-dbaas.md#when-backup-files-leave-the-store)). Before v0.18.0 they stayed for good.
 A backup that was taken while the database had one instance, or of which that is not known, goes into one instance only: its entry in
 `LIST_BACKUPS` has `restoreMaxReplicas: 1`, and a create with `restoreFrom` and more `replicas` answers `400` with the reason.
 `database.restore_max_replicas` says the same of the newest backup, which a restore without a choice takes. Both are absent where there is no limit.

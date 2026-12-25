@@ -231,7 +231,8 @@ existing routes.
 2. project functions (all sandbox locations, records, rows);
 3. sandboxes, their namespace, custom templates, paused-sandbox rows;
 4. Kamaji and DBaaS clusters, their finalization and project namespaces, the
-   project's backup user on the internal store;
+   project's backup user on the internal store (its backups there go after
+   the days each database kept them);
 5. remaining cloud resources, dependents first (load balancer clusters,
    databases, stacks, servers, floating IPs and public addresses, ports,
    snapshots, volumes, shares, subnets, networks, routers, then leaves),
