@@ -150,13 +150,10 @@ def fetch(opener, url, headers=None, method="GET", limit=MAX_SMALL, digest=None)
     raise VerifyError("%s: %s after %d attempts" % (url, last, ATTEMPTS))
 
 
-def oci_digest(opener, ref):
-    """The Docker-Content-Digest of <host>/<path>:<tag>, with an anonymous pull token when the registry asks for one."""
-    name, _, tag = ref.rpartition(":")
-    host, _, path = name.partition("/")
-    url = "https://%s/v2/%s/manifests/%s" % (host, path, tag)
-    headers = {"Accept": ACCEPT}
-    status, resp, _ = fetch(opener, url, headers, "HEAD")
+def oci_request(opener, url, headers=None, method="GET"):
+    """fetch() of a registry URL, with an anonymous pull token when the registry asks for one."""
+    headers = dict(headers or {})
+    status, resp, body = fetch(opener, url, headers, method)
     if status == 401:
         params = dict(re.findall(r'(\w+)="([^"]*)"', resp.get("WWW-Authenticate") or ""))
         if "realm" not in params:
@@ -168,7 +165,15 @@ def oci_digest(opener, ref):
         except (ValueError, KeyError, TypeError):
             raise VerifyError("%s: no anonymous token (HTTP %d)" % (params["realm"], status))
         headers["Authorization"] = "Bearer " + token
-        status, resp, _ = fetch(opener, url, headers, "HEAD")
+        status, resp, body = fetch(opener, url, headers, method)
+    return status, resp, body
+
+
+def oci_digest(opener, ref):
+    """The Docker-Content-Digest of <host>/<path>:<tag>."""
+    name, _, tag = ref.rpartition(":")
+    host, _, path = name.partition("/")
+    status, resp, _ = oci_request(opener, "https://%s/v2/%s/manifests/%s" % (host, path, tag), {"Accept": ACCEPT}, "HEAD")
     if status != 200:
         raise VerifyError("HTTP %d for the manifest" % status)
     got = resp.get("Docker-Content-Digest")
@@ -177,11 +182,11 @@ def oci_digest(opener, ref):
     return got
 
 
-def index_digest(index, name, version):
-    """The digest of name at exactly version in a Helm index.yaml, as sha256:<hex>.
+def index_entries(index, name):
+    """[{version, digest, created}] of the chart `name` in a Helm index.yaml; a key the index leaves out is missing.
 
     Helm writes one fixed shape, which this reads by indentation: under `entries:`, `<name>:` then one list item per
-    version whose own keys (`version:`, `digest:`) sit two columns right of its dash. Deeper keys (a dependency's
+    version whose own keys (`version:`, `digest:`, `created:`) sit two columns right of its dash. Deeper keys (a dependency's
     version) are ignored."""
     lines = index.splitlines()
     try:
@@ -213,14 +218,19 @@ def index_digest(index, name, version):
                 found.append(entry)
                 line = " " * (dash + 2) + line.lstrip()[2:]
                 indent = dash + 2
-            kv = re.match(r'^\s*(version|digest):\s*["\']?([^"\'\s]+)["\']?\s*$', line)
+            kv = re.match(r'^\s*(version|digest|created):\s*["\']?([^"\'\s]+)["\']?\s*$', line)
             if kv and indent == dash + 2:
                 entry[kv.group(1)] = kv.group(2)
-        digests = [e.get("digest") for e in found if e.get("version") == version]
-        if len(digests) != 1 or not digests[0]:
-            raise VerifyError("index.yaml has %d entries with a digest for %s %s" % (len([d for d in digests if d]), name, version))
-        return digests[0] if digests[0].startswith("sha256:") else "sha256:" + digests[0]
+        return found
     raise VerifyError("index.yaml has no chart %s" % name)
+
+
+def index_digest(index, name, version):
+    """The digest of name at exactly version in a Helm index.yaml, as sha256:<hex>."""
+    digests = [e.get("digest") for e in index_entries(index, name) if e.get("version") == version]
+    if len(digests) != 1 or not digests[0]:
+        raise VerifyError("index.yaml has %d entries with a digest for %s %s" % (len([d for d in digests if d]), name, version))
+    return digests[0] if digests[0].startswith("sha256:") else "sha256:" + digests[0]
 
 
 def resolve(opener, item, max_download):

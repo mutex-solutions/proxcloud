@@ -210,6 +210,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/release_policy.py nightly
+      # The same gate as docker.yml's bom-verify job: what the BOM pins was compared with upstream within 48 hours.
+      - name: Release gate - the upstream versions and fixes were checked at the tagged commit within 48 hours
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/release_policy.py upstream
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
