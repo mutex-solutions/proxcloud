@@ -630,6 +630,14 @@ func TestCAPMOXMachineConditions(t *testing.T) {
 			t.Errorf("%s: message %s", msg, s)
 		}
 	}
+	// A volume under the machine's number that belongs to no VM: the message says what to look for before the Machine goes.
+	left := newPlatform(t, RunApply)
+	left.only(stageCluster)
+	set(left, "TaskFailed", "qmclone: clone failed: disk image '/mnt/pve/nas/images/132/vm-132-cloudinit.qcow2' already exists")
+	if end, s := left.once(), left.stage(stageCluster).Message; end != "fail:"+CodeMachineFailed || !strings.Contains(s, "the volume vm-132-cloudinit.qcow2 was on the storage already, without a VM") ||
+		!strings.Contains(s, "A volume left under a free VM ID") || !strings.Contains(s, "delete machine pc-platform-kamaji-pve2-x") || strings.Contains(s, "correct the cause") {
+		t.Errorf("a left volume: %s: %s", end, s)
+	}
 	// Another size is no way out for a control plane machine.
 	locked := map[string]any{"metadata": map[string]any{"name": "infra"}, "status": map[string]any{"conditions": []any{map[string]any{"type": vmProvisioned, "status": "False",
 		"reason": "TaskFailed", "message": "qmclone: clone failed: cfs-lock 'storage-nas-vms' error: got lock request timeout"}}}}

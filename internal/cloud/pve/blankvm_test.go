@@ -74,8 +74,11 @@ func TestRemoveBlankVMs(t *testing.T) {
 	old := time.Now().Add(-2 * blankVMGrace).Unix()
 	fresh := time.Now().Unix()
 	deleteRoute := func(calls *int, status string) func(http.ResponseWriter, *http.Request) {
-		return func(w http.ResponseWriter, _ *http.Request) {
+		return func(w http.ResponseWriter, r *http.Request) {
 			*calls++
+			if r.URL.Query().Has("destroy-unreferenced-disks") { // a volume that was there before the VM is not the portal's
+				t.Error("a blank VM takes every volume of its number along")
+			}
 			fmt.Fprint(w, status)
 		}
 	}

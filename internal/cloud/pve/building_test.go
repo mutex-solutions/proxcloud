@@ -290,6 +290,10 @@ func loseClones(routes fakeRoutes, n, taken int, exit string, asked *askedVMIDs)
 	const next, path = "GET /api2/json/cluster/nextid", "POST /api2/json/nodes/pve1/qemu/9000/clone"
 	free, clone := routes[next], routes[path]
 	routes[next] = func(w http.ResponseWriter, r *http.Request) {
+		if id := r.URL.Query().Get("vmid"); id != "" { // that one is free
+			fmt.Fprintf(w, `{"data":%q}`, id)
+			return
+		}
 		if len(asked.list()) < n {
 			fmt.Fprintf(w, `{"data":"%d"}`, taken)
 			return
@@ -342,7 +346,7 @@ func TestCreateServerCloneTaskFailuresThatStayFinal(t *testing.T) {
 	for name, exit := range map[string]string{
 		"a disk image that exists":             "clone failed: unable to create image: '/mnt/pve/nfs/images/499/vm-499-disk-0.qcow2' already exists",
 		"a disk image file that exists":        "clone failed: close (rename) atomic file '/mnt/pve/nfs/images/499/vm-499-disk-0.raw' failed: File exists",
-		"a cloud-init volume that exists":      `clone failed: lvcreate 'pve/vm-499-cloudinit' error: Logical Volume "vm-499-cloudinit" already exists in volume group "pve"`,
+		"another VM's cloud-init volume":       `clone failed: lvcreate 'pve/vm-4990-cloudinit' error:   Logical Volume "vm-4990-cloudinit" already exists in volume group "pve"`,
 		"a seed ISO that exists":               "clone failed: '/var/lib/vz/template/iso/user-data-499.iso' failed: File exists",
 		"a storage lock, while it copied":      "clone failed: can't lock file '/var/lock/pve-manager/pve-storage-local-lvm' - got timeout",
 		"the vmid's own lock, while it copied": "clone failed: can't lock file '/var/lock/qemu-server/lock-499.conf' - got timeout",
