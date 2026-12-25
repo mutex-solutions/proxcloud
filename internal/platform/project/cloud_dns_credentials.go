@@ -50,12 +50,13 @@ func (h *Handler) dnsCredentialGate(w http.ResponseWriter, r *http.Request, chan
 	for _, a := range h.certAuthorities() {
 		authorities = append(authorities, dnsnames.Authority{ID: a.ID, Name: a.Name, Public: a.Public})
 	}
+	needed := h.certTokenInUse(p.ID)
 	return &dnsnames.Access{Credentials: h.dnsCreds, Owner: p.ID, Sub: u.Sub, Allowed: allowed, Authorities: authorities,
 		InUse: func(ctx context.Context, id string) error {
 			if err := h.dnsTokenFree(ctx, p.ID, id); err != nil {
 				return err
 			}
-			return h.certTokenInUse(ctx, p.ID, id)
+			return needed(ctx, id)
 		},
 		Replaced: func(ctx context.Context, c *dnsnames.Credential) { h.tokenReplaced(ctx, p.ID, c) },
 		Audit: func(action string, c *dnsnames.Credential, check *dnsnames.CheckResult) {

@@ -19,7 +19,7 @@ import { ApiError, apiFetch } from "@/lib/api"
 import {
   type CertificateOptions, type LBCertificate, type TodoItem, askedNames, certificateHosts, certificateNames, certificatesKey, nameFor, neededItems, parseNames, useCertificateOptions,
 } from "./certificates"
-import { TokenField } from "./DnsTokens"
+import { TokenWay } from "./DnsTokens"
 import { TodoItems } from "./TodoItems"
 
 const KEY_TYPES = [["ecdsa-p256", "ECDSA P-256"], ["rsa-2048", "RSA 2048, for old clients"]] as const
@@ -68,7 +68,8 @@ export function CertificateDialog({ pid, mode, target, onClose, onCreated }: {
     queryFn: async () => (await apiFetch<TodoItem[] | null>(`/project/${pid}/certificates/check`, { method: "POST", body: { names: asked, authority: authorityOf?.id } })) ?? [],
     enabled: checked,
     staleTime: 0, gcTime: 0, retry: false,
-    refetchInterval: (q) => (neededItems(q.state.data ?? []).length ? 10_000 : false),
+    // Also beside a token that a CNAME record can replace: who adds the record sees here when the token is free to go.
+    refetchInterval: (q) => (neededItems(q.state.data).length || q.state.data?.some((i) => i.kind === "dns-token" && i.values?.length) ? 10_000 : false),
   })
   const mayAsk = !get || (checked && !!check.data)
   const lookUp = () => { if (checked) void check.refetch(); else setAsked(names) }
@@ -134,12 +135,10 @@ export function CertificateDialog({ pid, mode, target, onClose, onCreated }: {
         <div className="grid min-w-0 grid-cols-1 gap-2 rounded-lg border p-3" role="group" aria-label="DNS" data-testid="certificate-check">
           {names.length > MAX_NAMES ? <p className="text-sm text-warning-text">These are {names.length} names. A certificate holds at most {MAX_NAMES}.</p>
             : !checked ? <p className="text-sm text-muted-foreground">Leave the field above to see how each domain is proved.</p> : check.data?.length === 0 ? <p className="text-sm">Nothing to do.</p> : check.data ? (
-            <TodoItems items={check.data} extra={(item) => item.kind === "dns-credential" && provider && (
-              <TokenField provider={provider} hosts={certificateHosts(asked)} onDone={() => void check.refetch()} />
-            )} />
+            <TodoItems items={check.data} extra={(item) => <TokenWay item={item} provider={provider} hosts={certificateHosts(asked)} onDone={() => void check.refetch()} />} />
           ) : check.error ? <p role="alert" className="text-sm text-destructive-text">{check.error.message}</p>
             : <p className="text-sm text-muted-foreground">Looking up the domains…</p>}
-          {checked && neededItems(check.data).length > 0 && (
+          {checked && neededItems(check.data).some((i) => i.state !== "CONFLICT") && (
             <p className="text-xs text-muted-foreground">You need not wait: once you asked for the certificate, the portal looks again by itself until this is done.</p>
           )}
         </div>

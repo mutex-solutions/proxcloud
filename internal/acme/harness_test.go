@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/binary"
+	"errors"
 	"io"
 	"log"
 	"log/slog"
@@ -163,7 +164,14 @@ func (d *testDNS) serve(c net.Conn) {
 	}
 }
 
-func (d *testDNS) AddTXT(_ context.Context, project, _, fqdn, value string) error {
+func (d *testDNS) Writer(_ context.Context, _, fqdn string) (string, error) {
+	return "who writes " + fqdn, nil
+}
+
+func (d *testDNS) AddTXT(_ context.Context, project, _, by, fqdn, value string) error {
+	if by != "who writes "+fqdn {
+		return errors.New("asked with another writer: " + by)
+	}
 	d.mu.Lock()
 	before := d.adding
 	d.mu.Unlock()
@@ -185,7 +193,10 @@ func (d *testDNS) AddTXT(_ context.Context, project, _, fqdn, value string) erro
 	return err
 }
 
-func (d *testDNS) RemoveTXT(_ context.Context, project, _, fqdn, value string) error {
+func (d *testDNS) RemoveTXT(_ context.Context, project, _, by, fqdn, value string) error {
+	if by != "who writes "+fqdn {
+		return errors.New("asked with another writer: " + by)
+	}
 	d.mu.Lock()
 	hook := d.removal
 	d.mu.Unlock()

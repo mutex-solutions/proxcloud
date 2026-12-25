@@ -81,6 +81,12 @@ type Name struct {
 	// Writing are values that were sent, or were about to be: a crash or a lost answer leaves them. They count as written until the
 	// customer puts them there himself (disown). For a record with one owner it is the whole set.
 	Writing []string `json:"writing,omitempty"`
+	// SentAt is when the last write began: until some minutes after it a value of Writing that does not stand there may still arrive.
+	SentAt *time.Time `json:"sentAt,omitempty"`
+	// Sent are the sets of that write as the server was to have them, where it takes a set only whole (WholeSets). They are here from
+	// before the write until it is known what became of it: an answer came, they stand there, or they can arrive no more. A TTL below zero
+	// marks a set that stood there before too, so that it stands there says nothing.
+	Sent []powerdns.RRSet `json:"sent,omitempty"`
 	// Added are the terms the portal put into somebody's SPF line. Only they are taken out again.
 	Added []string `json:"added,omitempty"`
 	// Replaced is what stood there before, for PutBack.
@@ -228,6 +234,30 @@ func know(rows []*Name, live []powerdns.RRSet) (changed []*Name) {
 		}
 	}
 	return changed
+}
+
+// landed ends the wait for writes that had no answer: what was sent stands there, or can arrive no more. live is the whole zone. changed
+// are the rows to store.
+func landed(rows []*Name, live []powerdns.RRSet) (changed []*Name) {
+	for _, n := range rows {
+		if len(n.Sent) > 0 && (n.SentAt == nil || time.Since(*n.SentAt) >= arrives || !slices.ContainsFunc(n.Sent, func(s powerdns.RRSet) bool {
+			now, _ := powerdns.Find(live, s.Name, s.Type)
+			return s.TTL < 0 || !sameSet(values(s), values(now)) || len(now.Records) > 0 && now.TTL != s.TTL
+		})) {
+			n.Sent, changed = nil, append(changed, n)
+		}
+	}
+	return changed
+}
+
+// unsettled says why nothing is written at a name now: a write of whole sets there had no answer. "" when none waits.
+func unsettled(rows []*Name, fqdn string) string {
+	i := slices.IndexFunc(rows, func(n *Name) bool { return n.FQDN == fqdn && len(n.Sent) > 0 })
+	if i < 0 {
+		return ""
+	}
+	return "The DNS server did not confirm the last change of this name, and that change may still arrive. Until " +
+		rows[i].SentAt.Add(arrives).UTC().Format("15:04:05") + " UTC nothing else is written at the name"
 }
 
 // learn notes the records of values of which none is known yet, and forgets those of values that are not the portal's.

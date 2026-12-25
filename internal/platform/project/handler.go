@@ -265,6 +265,7 @@ func NewHandler(svc *Service, policy *Policy, orgSvc *org.Service, users *user.R
 	h := &Handler{svc: svc, policy: policy, orgSvc: orgSvc, users: users, audit: a, billing: billingRepo, cloud: cloudRepo, esSvc: esSvc, pricing: pricingRepo, engine: pricing.NewEngine(nil), metadata: metadata, defaultRegion: defaultRegion}
 	if cloudRepo != nil {
 		h.dnsNames = dnsnames.NewEngine(cloudRepo.DB().C("dns_name"), h.dnsPlaces, h.dnsResolvers)
+		h.dnsNames.Holder = h.dnsNameHolder
 		h.dnsLookups, h.dnsServers = cloudRepo.DB().C("dns_lookup"), cloudRepo.DB().C("dns_server")
 	}
 	return h

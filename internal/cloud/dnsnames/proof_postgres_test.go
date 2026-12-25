@@ -3,6 +3,7 @@ package dnsnames
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames/cftest"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
@@ -109,18 +112,18 @@ func TestProofWithATokenOfTheProject(t *testing.T) {
 	posts = nil
 
 	for range 2 { // the call may come again
-		if err := s.AddTXT(ctx, "p1", top, "mine"); err != nil {
+		if err := s.AddTXT(ctx, "p1", b.ID, top, "mine"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := s.AddTXT(ctx, "p1", top, "second"); err != nil {
+	if err := s.AddTXT(ctx, "p1", b.ID, top, "second"); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(posts, []string{"narr id-example.org", "narr id-example.org"}) {
 		t.Errorf("written: %v", posts)
 	}
 	refused[narrow] = true
-	if err := s.AddTXT(ctx, "p1", top, "third"); err == nil {
+	if err := s.AddTXT(ctx, "p1", b.ID, top, "third"); err == nil {
 		t.Fatal("a refusal is no error")
 	}
 	uses("a token that was refused", deep, "", "wide")
@@ -152,11 +155,72 @@ func TestProofWithATokenOfTheProject(t *testing.T) {
 	if _, _, err := s.Delete(ctx, "p1", b.ID, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AddTXT(ctx, "p1", top, "x"); err == nil {
+	if err := s.AddTXT(ctx, "p1", a.ID, top, "x"); err == nil {
 		t.Error("written with a refused token")
 	}
-	if err := s.AddTXT(ctx, "p1", top, "x"); err == nil || !strings.Contains(err.Error(), "no DNS token") {
+	if err := s.AddTXT(ctx, "p1", a.ID, top, "x"); err == nil || !strings.Contains(err.Error(), "no DNS token") {
 		t.Errorf("without any: %v", err)
 	}
-	_ = a
+}
+
+// A write that Cloudflare refuses is kept with its token, for that zone alone, and never with a token that was entered since.
+func TestARefusedWriteIsKept(t *testing.T) {
+	ctx := t.Context()
+	const old, fresh = "oldtoken89oldtoken89oldtoken89oldtoken89", "newtoken89newtoken89newtoken89newtoken89"
+	cf := cftest.New(t)
+	cf.Zones = append(cf.Zones, cftest.Zone{ID: "z2", Name: "example.net", Status: "active"})
+	may := func(write bool) {
+		cf.Set(func(f *cftest.Server) {
+			for _, token := range []string{old, fresh} {
+				f.Tokens[token] = cftest.Token{Zones: []string{"z1", "z2"}, ReadOnly: !write}
+			}
+		})
+	}
+	may(true)
+	keys, err := textcrypt.NewBlobKeys("v1", map[string]string{"v1": strings.Repeat("k", 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewCredentials(pgFixture(t).C("dnsCredential"), keys)
+	s.Endpoint = cf.URL
+	if err := s.Store.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	yes := func(context.Context) error { return nil }
+	c, err := s.Create(ctx, "p1", "u1", "main", "cloudflare", old, yes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	place := func(id, zone string) Place {
+		t.Helper()
+		p, err := s.Zone(ctx, "p1", c.ID, id, zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	refused := func(p Place) {
+		t.Helper()
+		may(false)
+		if _, err := p.Backend.Change(ctx, nil, []powerdns.Change{{Name: "www.example.org.", Type: "A", TTL: 60, Add: []string{"192.0.2.1"}}}); !errors.Is(err, ErrToken) {
+			t.Fatalf("written: %v", err)
+		}
+		may(true)
+	}
+	was := place("z1", "example.org")
+	if _, err := s.Update(ctx, "p1", c.ID, "", fresh, yes); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"example.org", "example.net"} {
+		if _, res, err := s.Check(ctx, "p1", c.ID, name); err != nil || !res.OK {
+			t.Fatalf("%s: %+v %v", name, res, err)
+		}
+	}
+	if refused(was); place("z1", "example.org").NoWrite != "" {
+		t.Errorf("the token of before was refused, and the new one counts for it: %s", place("z1", "example.org").NoWrite)
+	}
+	refused(place("z1", "example.org"))
+	if a, b := place("z1", "example.org").NoWrite, place("z2", "example.net").NoWrite; !strings.Contains(a, "DNS token main may not change its records") || b != "" {
+		t.Errorf("after the refused write: %q, and in another zone: %q", a, b)
+	}
 }

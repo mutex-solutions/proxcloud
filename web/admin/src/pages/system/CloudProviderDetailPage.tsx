@@ -1176,7 +1176,8 @@ function ConnectionTab({ id, provider }: TabProps) {
           <Row label="Domain at Cloudflare that holds it" value={str(asObj(c.siteDomain).name)} />
           <p className="mt-4 text-sm text-muted-foreground">
             Customers connect a domain they have at Cloudflare with a token of their own. The site zone is optional: it is
-            opened with a token of the site, and no project writes a name in it. Both are set with the Admin API.
+            opened with a token of the site, and no project writes a name in it. With it, customers prove a domain at any DNS
+            host with one CNAME record that leads there, and get certificates for it. Both are set with the Admin API.
           </p>
         </CardContent>
       </Card>
