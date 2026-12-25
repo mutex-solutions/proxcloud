@@ -160,7 +160,8 @@ func (h *Handler) registryGet(w http.ResponseWriter, r *http.Request) {
 		UsedBytes  int64  `json:"usedBytes"`
 		MeasuredAt any    `json:"measuredAt,omitempty"`
 		QuotaGiB   int64  `json:"quotaGiB"`
-	}{Host: cfg.Host, Prefix: p.ID, State: "READY", QuotaGiB: cfg.QuotaBytes >> 30}
+		Functions  bool   `json:"functions"` // the project's functions can run its images
+	}{Host: cfg.Host, Prefix: p.ID, State: "READY", QuotaGiB: cfg.QuotaBytes >> 30, Functions: cfg.Functions}
 	if row != nil {
 		view.UsedBytes, view.MeasuredAt = registryUsedBytes(row), row.Data["measuredAt"]
 	}
@@ -175,7 +176,8 @@ func (h *Handler) registryGet(w http.ResponseWriter, r *http.Request) {
 
 // SyncRegistryUsage reads from each container registry what every project has stored there into the projects' REGISTRY
 // rows (scheduled every 5 minutes, as often as the registry measures itself). A read that fails changes nothing: the page
-// and the bill go on with the last value. The same run finishes the deletes that the registry failed on (registryCleanup).
+// and the bill go on with the last value. The same run finishes the deletes that the registry failed on (registryCleanup),
+// and takes the tags of failed and forgotten deployments away (releasePins).
 func (h *Handler) SyncRegistryUsage(ctx context.Context) {
 	services, err := h.esSvc.ListByType(ctx, externalservice.TypeCloud)
 	if err != nil {
@@ -192,6 +194,7 @@ func (h *Handler) SyncRegistryUsage(ctx context.Context) {
 			}
 		}
 	}
+	h.releasePins(ctx) // also those of a registry whose provider is gone
 }
 
 func (h *Handler) syncRegistryUsage(ctx context.Context, es *externalservice.ExternalService) error {
@@ -485,7 +488,7 @@ func (h *Handler) registryNeeds(ctx context.Context, host, projectID string) ([]
 	if err := h.fns.Find(ctx, pgdoc.M{"projectId": projectID}, &fns); err != nil {
 		return nil, err
 	}
-	if err := h.fnDeps.Find(ctx, pgdoc.M{"projectId": projectID, "state": pgdoc.M{"$ne": depFailed}}, &deps); err != nil {
+	if err := h.fnDeps.Find(ctx, pgdoc.M{"projectId": projectID, "state": pgdoc.M{"$ne": depFailed}, "unpin": nil}, &deps); err != nil {
 		return nil, err
 	}
 	names := map[string]string{}

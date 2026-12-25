@@ -543,8 +543,8 @@ func lbHash(config string) string {
 // pveLBApply brings one balancer in line with its row, and returns the status it ends on ("" = no such row, or a
 // project that is not enabled). It is the only writer of what an appliance runs, one at a time per balancer. A change
 // an appliance could not take now is tried again by the platform itself, every 20 s for two minutes (lbRetry), and
-// after that at the next services sync or change: the caller is answered at once, and the row says what waits and when
-// it is tried again (lbRetrySays).
+// after that at the next services sync or change, or check of the certificates when one is missing: the caller is
+// answered at once, and the row says what waits and when it is tried again (lbRetrySays).
 func (h *Handler) pveLBApply(ctx context.Context, es *externalservice.ExternalService, proj *Project, externalID string) (string, error) {
 	status, waiting, err := h.lbApplyOnce(ctx, es, proj, externalID)
 	if waiting {
@@ -619,6 +619,12 @@ func (h *Handler) WaitForLoadBalancers(ctx context.Context, p *Project) error {
 // lbApplyOnce is one apply under the balancer's lock. waiting: it left a change an appliance could not take now, or
 // another apply holds the lock, which may have read a certificate before its new content was stored.
 func (h *Handler) lbApplyOnce(ctx context.Context, es *externalservice.ExternalService, proj *Project, externalID string) (status string, waiting bool, err error) {
+	return h.lbApplyWhen(ctx, es, proj, externalID, nil)
+}
+
+// lbApplyWhen is lbApplyOnce for a caller that decided on it before it had the lock: due, when there is one, is asked again
+// of the row as it is under the lock, and without its yes nothing is done.
+func (h *Handler) lbApplyWhen(ctx context.Context, es *externalservice.ExternalService, proj *Project, externalID string, due func(*loadBalancer) (bool, error)) (status string, waiting bool, err error) {
 	release, ok, err := h.lbLock(ctx, externalID, lbLockWait)
 	if err != nil {
 		return lbStatusBuild, false, err
@@ -642,6 +648,11 @@ func (h *Handler) lbApplyOnce(ctx context.Context, es *externalservice.ExternalS
 	lb, err := lbOfRow(cr)
 	if err != nil {
 		return lbStatusError, false, err
+	}
+	if due != nil {
+		if yes, err := due(lb); err != nil || !yes {
+			return "", false, err
+		}
 	}
 	// A balancer made before the row was written with the allocation gets it here, not at the next provider sync.
 	h.lbOwnAddressRows(ctx, es, proj, lb)
@@ -809,8 +820,8 @@ func (h *Handler) pveLoadBalancerAction(w http.ResponseWriter, r *http.Request, 
 		if _, err := h.pveLBApply(ctx, es, proj, cr.ExternalID); err != nil {
 			slog.Warn("load balancer: apply", "project", proj.ID, "lb", cr.ExternalID, "err", err)
 		}
-		// The one apply may have started a stopped appliance, which nothing looks at again on a site without the services
-		// sync: a certificate that is not in service everywhere is brought as a replaced one is (lbCertTryNow says so).
+		// The one apply may have started a stopped appliance, which nothing looks at again for minutes: a certificate that is
+		// not in service everywhere is brought as a replaced one is (lbCertTryNow says so).
 		if due, err := h.lbCertsDue(ctx, proj.ID, es.ID, cr.ExternalID); err != nil {
 			slog.Warn("load balancer: certificates after a change", "project", proj.ID, "lb", cr.ExternalID, "err", err)
 		} else if due {

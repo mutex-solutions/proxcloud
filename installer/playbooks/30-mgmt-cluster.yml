@@ -29,8 +29,14 @@
                   endpoint: ["http://{{ pc_local_registry }}"]
     - name: Install or upgrade k3s
       when: pc_ver.k3s not in pc_k3s_have.stdout | default('')
+      # The file is for k3s's containerd: a pulled image is on the disk before it counts as complete, so a power loss leaves
+      # none whose files are cut short (images/README.md). It takes effect with the start of k3s that the script does.
       ansible.builtin.shell: |
         set -eu
+        d=/var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.d
+        mkdir -p "$d"
+        chmod 0700 /var/lib/rancher/k3s/agent  # as k3s makes it
+        printf '%s\n' 'version = 3' "[plugins.'io.containerd.cri.v1.images']" 'image_pull_with_sync_fs = true' > "$d/10-proxcloud-image-sync.toml"
         curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION={{ pc_ver.k3s | quote }} sh -s - server {{ args_base if inventory_hostname == first else args_join }}
       changed_when: true
     - name: Read the join token

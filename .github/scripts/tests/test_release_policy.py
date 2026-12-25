@@ -6,6 +6,7 @@ execution or cluster access. The release line checks and forward_merge.sh run gi
 """
 import contextlib
 import copy
+from datetime import date, datetime, timezone
 import importlib.util
 import io
 import os
@@ -13,6 +14,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -189,6 +191,73 @@ class NightlyGateTests(unittest.TestCase):
             self.assertNotIn("::notice::", err)
 
 
+class UpstreamGateTests(unittest.TestCase):
+    """A tag needs a green check of the upstream versions at its commit, not older than 48 hours."""
+    NOW = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+
+    @staticmethod
+    def run_of(conclusion="success", started="2026-12-25T09:00:00Z", event="push", run_id=5001, branch=LINE, sha=SHA):
+        return {"id": run_id, "conclusion": conclusion, "run_started_at": started, "event": event, "head_branch": branch,
+                "head_sha": sha, "html_url": "https://github.com/o/r/actions/runs/%d" % run_id}
+
+    def judge(self, *runs, total=None, holds=(), now=NOW):
+        get = mock.Mock(return_value={"total_count": len(runs) if total is None else total, "workflow_runs": list(runs)})
+        why = policy.check_upstream("o/r", get, LINE, SHA, {("etcd", v): {"until": until} for v, until in holds}, now)
+        self.assertEqual([call.args[0] for call in get.call_args_list], [
+            "/repos/o/r/actions/workflows/bom-upstream.yml/runs?branch=release%2Fv0.14&status=completed&head_sha=" + SHA + "&per_page=100"])
+        return why
+
+    def test_a_green_check_of_the_last_48_hours_passes(self):
+        for event in ("push", "workflow_dispatch"):
+            self.assertIsNone(self.judge(self.run_of(event=event)))
+        self.assertIsNone(self.judge(self.run_of(started="2026-12-23T12:00:00Z")))
+        why = self.judge(self.run_of(started="2026-12-23T11:59:59Z"))
+        self.assertIn("older than 48 hours", why)
+        self.assertIn("gh run rerun 5001", why)  # a new run would be at the head of the line, which may have moved on
+
+    def test_a_reason_that_ended_after_the_check_is_no_reason_any_more(self):
+        run, midnight = self.run_of(started="2026-12-24T23:50:00Z"), datetime(2026, 12, 25, 0, 5, tzinfo=timezone.utc)
+        why = self.judge(run, holds=[("v1", date(2026, 12, 24)), ("v2", date(2026, 12, 25))], now=midnight)
+        self.assertIn("etcd v1 (2026-12-24). Start it again with 'gh run rerun 5001'", why)
+        self.assertNotIn("etcd v2", why)  # today is its last day
+        self.assertIsNone(self.judge(run, holds=[("v1", date(2026, 12, 24))], now=datetime(2026, 12, 24, 23, 59, tzinfo=timezone.utc)))
+        # It had ended before the check, which was green all the same: that row needed no reason.
+        self.assertIsNone(self.judge(run, holds=[("v1", date(2026, 12, 23))], now=midnight))
+
+    def test_no_run_a_red_one_and_a_run_of_something_else_refuse(self):
+        self.assertIn("gh workflow run bom-upstream.yml --ref release/v0.14", self.judge())
+        for conclusion in ("failure", "cancelled", "timed_out", "skipped", None):
+            self.assertIn("runs/5001, is %s" % conclusion, self.judge(self.run_of(conclusion)))
+        for stray in ({"branch": "main"}, {"sha": "b" * 40}, {"event": "pull_request"}, {"event": "schedule"}):
+            self.assertIn("no run of bom-upstream.yml", self.judge(self.run_of(**stray)))
+        self.assertIn("more than one page", self.judge(self.run_of(), total=101))
+        with self.assertRaises(ValueError):
+            policy.check_upstream("o/r", mock.Mock(), LINE, "", {}, self.NOW)
+
+    def test_the_newest_run_decides(self):
+        green, red = self.run_of(run_id=1), self.run_of("failure", "2026-12-25T10:00:00Z", run_id=2)
+        self.assertIn("runs/2, is failure", self.judge(green, red))
+        self.assertIsNone(self.judge(self.run_of(started="2026-12-25T11:00:00Z", run_id=1), red))  # run again after a repair
+
+    def test_both_publishers_ask_before_they_publish_and_the_check_fails_closed(self):
+        ask = "python3 .github/scripts/release_policy.py upstream"
+        gate = read_yaml(".github/workflows/docker.yml")["jobs"]["bom-verify"]["steps"]
+        step = next(s for s in gate if s.get("run") == ask)
+        self.assertEqual((step["if"], step["env"]), ("github.ref_type == 'tag'", {"GH_TOKEN": "${{ github.token }}"}))
+        steps = read_yaml(".github/workflows/helm.yml")["jobs"]["publish"]["steps"]
+        chart_step = next(s for s in steps if s.get("run") == ask)
+        self.assertNotIn("if", chart_step)
+        self.assertEqual(chart_step["env"], {"GH_TOKEN": "${{ github.token }}"})
+        self.assertLess(steps.index(chart_step), steps.index(next(s for s in steps if s.get("name") == "ghcr login")))
+        for get, code in ((mock.Mock(side_effect=OSError("network")), 1), (mock.Mock(return_value={"total_count": 0, "workflow_runs": []}), 1)):
+            with mock.patch.object(policy, "github_get", get), mock.patch.object(policy, "head_commit", lambda: SHA), \
+                    mock.patch.object(policy.sys, "argv", ["release_policy.py", "upstream"]), \
+                    mock.patch.dict(policy.os.environ, {"GITHUB_REPOSITORY": "o/r", "GITHUB_REF_NAME": "v0.14.1"}, clear=True), \
+                    contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(policy.main(), code)
+            self.assertTrue(get.called)
+
+
 def git(root, *args):
     return subprocess.run(("git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c",
                            "commit.gpgsign=false") + args, cwd=root, check=True, capture_output=True,
@@ -362,6 +431,42 @@ class TagOnItsLineTests(LineRepository):
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(policy.main(), code)
                 check.assert_called_once_with("v0.14.1")
+
+
+class ChartOnMergedCodeTests(LineRepository):
+    """A managed chart is tagged on main or on a release branch, never on a commit that nobody merged."""
+
+    def chart(self):
+        return subprocess.run([sys.executable, str(self.root / ".github/scripts/release_policy.py"), "chart"],
+                              capture_output=True, text=True, env={"PATH": os.environ["PATH"]})
+
+    def test_a_commit_of_main_or_of_a_release_branch_passes_and_any_other_is_refused(self):
+        self.install_scripts()
+        self.assertEqual(self.chart().returncode, 0, self.chart().stderr)  # the head of main
+        self.commit()
+        self.assertEqual(self.chart().returncode, 1)  # not on origin yet
+        self.publish()
+        git(self.root, "switch", "--quiet", "--detach", "HEAD~1")
+        self.assertEqual(self.chart().returncode, 0)  # an older commit of main, as a tag checks it out
+        self.switch("release/v0.14")
+        self.commit()
+        self.assertEqual(self.chart().returncode, 1)
+        self.publish()
+        self.assertEqual(self.chart().returncode, 0)
+        for branch in ("feat/chart", "release/next", "main-2"):
+            with self.subTest(branch=branch):
+                self.switch(branch, "main")
+                self.commit()
+                self.publish()
+                result = self.chart()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("::error::the tagged commit is neither on origin/main nor on a release branch", result.stderr)
+
+    def test_a_checkout_without_the_branches_is_refused(self):
+        self.install_scripts()
+        for branch in ("main", "release/v0.14"):
+            git(self.root, "update-ref", "-d", "refs/remotes/origin/" + branch)
+        self.assertEqual(self.chart().returncode, 1)
 
 
 class BaseCheckTests(LineRepository):
@@ -1322,7 +1427,9 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertLess(names.index(scan), names.index(gate))
         self.assertLess(names.index(gate), login)
         self.assertLess(login, push)
-        self.assertEqual(steps[push]["run"], 'docker push "$LOCAL_IMAGE"')
+        # What goes up is the scanned image, on a branch as on a tag (test_ci_gates.py runs the step).
+        self.assertEqual(re.findall(r"docker (?:push|tag) .+", steps[push]["run"]),
+                         ['docker push "$LOCAL_IMAGE"', 'docker tag "$LOCAL_IMAGE" "$pushed"', 'docker push "$pushed" | tee push.log'])
 
     def test_only_the_api_image_is_stamped_and_checked_before_the_push(self):
         steps = read_yaml(".github/workflows/docker.yml")["jobs"]["build"]["steps"]
@@ -1437,7 +1544,9 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertEqual(previous["if"], "github.ref_type == 'tag'")
         self.assertIn('bom_verify.py --release --bom "$bom"', previous["run"])
         self.assertIn("bom-verify", jobs["build"]["needs"])
-        self.assertEqual(jobs["release"]["needs"], ["changes", "build"])
+        # The Release waits for the tags, the tags for the attestation, and that for every image.
+        self.assertEqual([jobs[job]["needs"] for job in ("release", "tag-images", "attest")],
+                         [["changes", "tag-images"], ["changes", "attest"], ["changes", "build"]])
         self.assertNotIn("secrets.", str(gate))
         # helm.yml is a separate workflow: its app chart publication runs the same gate before it logs in or pushes.
         publish = read_yaml(".github/workflows/helm.yml")["jobs"]["publish"]["steps"]
@@ -1511,6 +1620,7 @@ class ReleaseContractTests(unittest.TestCase):
         installer = next(step for step in test_steps if step.get("name") == "Check the installer")
         self.assertIn(".venv/bin/python ../.github/scripts/tests/test_release_policy.py", installer["run"])
         self.assertIn(".venv/bin/python ../.github/scripts/tests/test_release_notes.py", installer["run"])
+        self.assertIn(".venv/bin/python ../.github/scripts/tests/test_release_images.py", installer["run"])
 
 
 if __name__ == "__main__":

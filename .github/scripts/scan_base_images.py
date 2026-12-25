@@ -151,6 +151,16 @@ def resolve_image(ref, deadline):
             "immutable_ref": repo + "@" + platform_digest, "platform": "linux/amd64"}
 
 
+def trivy_command(trivy, output, immutable_ref):
+    """The Trivy call of every registry scan (bom_upstream.py uses it too): remote blobs only, nothing is run."""
+    return [str(Path(trivy).resolve()), "image", "--config", "",
+            "--ignorefile", "", "--disable-telemetry", "--skip-version-check",
+            "--ignore-unfixed=false", "--exit-on-eol", "1", "--image-src", "remote",
+            "--platform", "linux/amd64", "--scanners", "vuln", "--skip-db-update",
+            "--list-all-pkgs", "--severity", "HIGH,CRITICAL", "--exit-code", "0",
+            "--format", "json", "--output", str(output), immutable_ref]
+
+
 def scan_image(root, target_spec, sha, deadline):
     # Only tuples from our constant allowlist can name directories/registry inputs.
     if target_spec not in TARGETS:
@@ -166,14 +176,8 @@ def scan_image(root, target_spec, sha, deadline):
         (target / "source.json").write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
         (target / "image-id.txt").write_text(provenance["config_digest"] + "\n", encoding="utf-8")
         with (target / "trivy.log").open("w", encoding="utf-8") as log:
-            scanned = run_command([
-                str((root / "tools/trivy").resolve()), "image", "--config", "",
-                "--ignorefile", "", "--disable-telemetry", "--skip-version-check",
-                "--ignore-unfixed=false", "--exit-on-eol", "1", "--image-src", "remote",
-                "--platform", "linux/amd64", "--scanners", "vuln", "--skip-db-update",
-                "--list-all-pkgs", "--severity", "HIGH,CRITICAL", "--exit-code", "0",
-                "--format", "json", "--output", str(target / "scan.json"), provenance["immutable_ref"],
-            ], deadline, 600, stdout=log, stderr=subprocess.STDOUT)
+            scanned = run_command(trivy_command(root / "tools/trivy", target / "scan.json", provenance["immutable_ref"]),
+                                  deadline, 600, stdout=log, stderr=subprocess.STDOUT)
         with (target / "gate.txt").open("w", encoding="utf-8") as log:
             gated = run_command([
                 sys.executable, str(root / ".github/scripts/check_scan_report.py"),

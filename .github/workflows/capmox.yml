@@ -331,12 +331,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh attestation verify "oci://$PACKAGE@$DIGEST" --repo mutex-solutions/proxcloud --signer-workflow mutex-solutions/proxcloud/.github/workflows/capmox.yml --source-ref "$GITHUB_REF" > /dev/null
+          # The exact identity: --signer-workflow is a prefix pattern, and without the ref any tag's run would do.
+          verify="gh attestation verify oci://$PACKAGE@$DIGEST --repo mutex-solutions/proxcloud --cert-identity https://github.com/mutex-solutions/proxcloud/.github/workflows/capmox.yml@$GITHUB_REF --source-ref $GITHUB_REF"
+          $verify > /dev/null
           {
             echo
             echo 'Build provenance attested. Verify it with:'
             echo
-            echo "\`gh attestation verify oci://$PACKAGE@$DIGEST --repo mutex-solutions/proxcloud --signer-workflow mutex-solutions/proxcloud/.github/workflows/capmox.yml\`"
+            echo "\`$verify\`"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Remove registry login
         if: always()

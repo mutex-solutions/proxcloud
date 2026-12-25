@@ -244,8 +244,12 @@ func (s *Service) listMariaDBBackups(ctx context.Context, projectID, dbID string
 	}
 	for _, f := range files {
 		at := f.at.Format(time.RFC3339)
-		out = append(out, map[string]any{"name": f.name, "phase": "completed", "createdAt": at, "startedAt": at,
-			"finishedAt": f.done.UTC().Format(time.RFC3339), "sizeBytes": f.size, "error": ""})
+		file := map[string]any{"name": f.name, "phase": "completed", "createdAt": at, "startedAt": at,
+			"finishedAt": f.done.UTC().Format(time.RFC3339), "sizeBytes": f.size, "error": ""}
+		if limit := mariaDBRestoreLimit(app, f.at); limit > 0 {
+			file["restoreMaxReplicas"] = limit
+		}
+		out = append(out, file)
 	}
 	return out, nil
 }
