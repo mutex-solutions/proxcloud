@@ -354,8 +354,8 @@ Published charts:
     the other as with 0.3.1. No machine is replaced, from any published chart. The portal's platform update can also move the load balancer
     controller's image (above).
 
-  The platform BOM pins 0.3.2 from 0.18.0 on for new tenant clusters and a new `pc-sandbox`. The platform cluster stays on 0.2.1. The new storage
-  driver itself was not run on a test site.
+  The platform BOM pins 0.3.2 from 0.18.0 on for new tenant clusters and a new `pc-sandbox`. The platform cluster stays on 0.2.1. On two
+  test sites volumes went from worker to worker 24 times each with the new storage driver: none was formatted, and every checksum was right.
 
   0.6.2 of `database-cluster` annotates the pods of a database that has one instance, or whose operator makes no
   disruption budget (MySQL and OpenSearch, at every size), with `cluster-autoscaler.kubernetes.io/safe-to-evict:

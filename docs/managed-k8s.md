@@ -2537,7 +2537,8 @@ provider's version. A new cluster gets the provider's version, so with an older 
 
 **A mounted volume stays mounted.** It is a mount of the node's own kernel, made in the kubelet's directory on the node, and the driver's pod only
 asks for it: nothing in the pod unmounts it when it stops, and reads and writes do not pass the pod. The upstream charts 0.5.15 and 0.5.16 differ in the
-version alone. This is read from the code and the charts; the move was not run on a test site yet.
+version alone. On a test site volumes were written to while their cluster moved to 0.3.2. There and on a second site they then went back and forth
+between two workers 24 times: nothing was formatted, and every checksum was right.
 
 **Did it happen already?** The driver's node pod logs what it formats. A cluster's move replaces these pods and their logs, so save them first:
 
