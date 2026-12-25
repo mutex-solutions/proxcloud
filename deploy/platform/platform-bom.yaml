@@ -145,6 +145,7 @@ components:
     chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cloudnative-pg, version: 0.29.2, digest: "sha256:142d21201f4de6e7daded11bcd8688589480a2d803a176dd1fd6449760ce1935"}
     upgradeFrom: ["0.29.1"]
     group: system
+    evictAfterSeconds: 30   # a machine that Kubernetes calls lost: its pods go after this time, not after 300 (platformlife.evictable; the same below)
   - name: barman-cloud
     cluster: workload
     wave: 1
@@ -154,6 +155,7 @@ components:
     # move it without that gap first.
     chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: plugin-barman-cloud, version: 0.8.1, digest: "sha256:7421977ecd9984f2e7a6fb000f27012a776504b328ead1709a9aebc0138c0080"}
     group: system
+    evictAfterSeconds: 30
   - name: proxmox-csi
     cluster: workload
     wave: 1
@@ -161,6 +163,7 @@ components:
     chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: proxmox-csi-plugin, version: 0.5.17, digest: "sha256:a9618044f1fea015f72d1ff82935be45a54ed23dd39cd291e3dd411a367d4239"}
     upgradeFrom: ["0.5.15"]
     group: system                  # the node DaemonSet tolerates every group
+    evictAfterSeconds: 30          # also what lets the portal move the volumes of a machine that is off (platformlife.movesLost)
     stateful: true
   - name: capi-tenant
     cluster: workload
@@ -242,6 +245,7 @@ components:
     namespace: mariadb-operator    # the database chart's NetworkPolicy lets the operator in by this name
     chart: {repo: "https://helm.mariadb.com/mariadb-operator", name: mariadb-operator, version: 26.10.2, digest: "sha256:db364a229041e55bcd58e79dbdc723a8ff33e2a512c47551d1502cd7b0c75e07"}
     group: dbaas
+    evictAfterSeconds: 30
     feature: db-mariadb
   - name: sandbox                  # gVisor sandboxes on the node group `sandbox`, only with spec.sandbox, and functions on them with spec.sandbox.functions (docs/managed-services.md)
     cluster: workload

@@ -446,6 +446,7 @@ func (h *Handler) Routes(r chi.Router) {
 	// GET /{projectId}/cloud/{id} → one cached resource; a server, a bucket, a Kubernetes cluster and a database are
 	// refreshed from their provider first (cloudGet).
 	r.Get("/project/{id}/cloud/{resourceId}", h.cloudGet)
+	r.Get("/project/{id}/cloud/{resourceId}/records", h.zoneRecords)
 	// cloud writes (project:cloud_resource:manage gated; INTERNAL network only).
 	r.Post("/project/{id}/cloud", h.cloudCreate)
 	// New DNS zones need project/provider/domain-scoped proof BEFORE creation.

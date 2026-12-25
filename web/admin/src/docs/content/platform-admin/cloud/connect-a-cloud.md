@@ -2,7 +2,7 @@
 
 ProxCloud provisions and meters against one or more Proxmox VE clusters. You register each cluster as a *cloud provider* in the admin portal. One provider is one cluster, and one cluster is one region. ProxCloud drives the cluster through its REST API on port 8006 with a single API token. Tenancy is enforced on the platform side: every project gets its own resource pool, and ProxCloud checks ownership of every VM, network, firewall group and GPU mapping against its own database before it changes anything.
 
-The **Add provider** dialog also offers other provider kinds: `ceph-s3` (S3 object storage on Ceph RGW), `rustfs` (S3 object storage on RustFS), `truenas` (NFS and SMB file shares), `powerdns` (tenant DNS zones), `kamaji` (managed Kubernetes), `dbaas` (managed databases) and `sandbox` (gVisor sandboxes on the platform's sandbox cluster). This page covers the `proxmox` kind.
+The **Add provider** dialog also offers other provider kinds: `ceph-s3` (S3 object storage on Ceph RGW), `rustfs` (S3 object storage on RustFS), `truenas` (NFS and SMB file shares), `powerdns` (tenant DNS zones), `kamaji` (managed Kubernetes), `dbaas` (managed databases) and `sandbox` (gVisor sandboxes on the platform's sandbox cluster). This page covers the `proxmox` kind, and at the end the connection test of [`powerdns`](#powerdns-test-connection).
 
 ## Before you start
 
@@ -71,6 +71,8 @@ Nodes that join a cluster you have already added need nothing here. Add a provid
 For VLAN tags, the ASN and private addresses the save is refused with a question, because only you know how the clusters are wired. If they share no switch and no route reflector, send the same save through the API with `"acknowledgeOverlap": true` beside `config`. A cluster that is already registered is refused too: ProxCloud compares the names and addresses of the nodes. If another site only looks the same, or a cluster or one of the addresses you entered cannot answer at the moment, add `"differentCluster": true`. Both answers go to the audit log.
 
 New projects are not attached to a further cluster until you turn on *Attach new projects automatically* on its **Projects** tab. A project that has a file server is not attached to a second cluster with the same tenant range; the attach says why, in bulk too.
+
+**Sandboxes in both places.** A project can be on a sandbox provider of each cluster. Its API keys, templates, snapshots and functions then each belong to one of them: when you switch one provider off, a key made there gets a `503` for a new sandbox and starts nothing in the other; reading and deleting go on. Update every API replica before you attach the second one. Just before a project gets its second sandbox provider, ProxCloud writes on its older keys and templates that they belong to the first. When that cannot be stored, the attach is refused; try it again.
 
 If you had two clusters before this check existed, nothing changes for what runs. Run **Test connection** on each: it names what the two share.
 
@@ -205,3 +207,13 @@ Servers that exist keep their cards in the order they have. **Sort GPUs** in tha
 ### Per-project GPU quota
 
 On a project's **Quota** tab, set per-model device limits (`nvidia-a6000 → 4`, or `*` as a catch-all). ProxCloud enforces them when servers are created or resized through the client portal or API. A request that would exceed the limit is rejected with a clear error. No entry means unlimited.
+
+## PowerDNS: Test connection
+
+A PowerDNS provider has **Test connection** on its **Connection** tab. It uses the stored API key, changes nothing and shows a row for each check:
+
+- **api**: the server answers, accepts the key, and its version. If this fails, the reason is shown and nothing else is tested.
+- **soa-default**: a warning while the server's `default-soa-content` is still the placeholder PowerDNS comes with. Zones that customers create get a correct SOA record anyway. Zones you make by hand do not until you set it in `pdns.conf`, and zones made before v0.18.0 keep a wrong one until you repair them. A failure means that the server does not answer for its settings, and then no zone can be created.
+- **name-server**: each name server of the provider is asked, over TCP port 53, for the customer zone with the highest serial number. A warning means that it has another serial or that the portal cannot reach it. A failure means that it answers but does not serve the zone: customers' domains that point at it do not work there. PowerDNS copies nothing by itself for these zones (kind `Native`), so set up database replication.
+
+A project can have at most 50 zones. A project with more keeps them and gets no new one.

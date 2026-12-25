@@ -90,7 +90,9 @@ func (p *Plan) NeedKamajiCPU(ctx context.Context, in *Installation, capi *pve.Cl
 	var moves []*Upgrade
 	for _, u := range []*Upgrade{p.Upgrade, p.Replacement} {
 		if u != nil && !u.InProgress && len(u.Effects) > 0 &&
-			slices.ContainsFunc(u.Changes, func(c PlanChange) bool { return c.Cluster != ClusterSeed && c.Class == ClassChart }) {
+			slices.ContainsFunc(u.Changes, func(c PlanChange) bool {
+				return c.Cluster != ClusterSeed && c.Class == ClassChart && c.Name != evictRow // four controllers, none on a kamaji machine
+			}) {
 			moves = append(moves, u)
 		}
 	}
@@ -241,18 +243,4 @@ func claimVolume(ctx context.Context, wl *kamajik8s.Client, ns, name string) (ma
 		return nil, err
 	}
 	return wl.GetClusterScoped(ctx, "", "v1", "persistentvolumes", str(claim, "spec", "volumeName"))
-}
-
-// volumeReaches: node n is one that volume pv may be attached to. The CSI driver pins a volume on a local store to its Proxmox node by
-// labels (operator In, the only one it writes); a volume without such a rule reaches every machine.
-func volumeReaches(pv, n map[string]any) bool {
-	terms, _ := dig(pv, "spec", "nodeAffinity", "required", "nodeSelectorTerms").([]any)
-	return len(terms) == 0 || slices.ContainsFunc(terms, func(t any) bool {
-		rules, _ := dig(t, "matchExpressions").([]any)
-		return !slices.ContainsFunc(rules, func(r any) bool {
-			key, _ := dig(r, "key").(string)
-			values, _ := dig(r, "values").([]any)
-			return dig(r, "operator") != "In" || !slices.Contains(values, any(str(n, "metadata", "labels", key)))
-		})
-	})
 }

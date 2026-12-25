@@ -15,7 +15,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
-	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/registrypins"
 	"github.com/mutex-solutions/proxcloud/internal/sandboximport"
 )
@@ -158,7 +157,7 @@ func (h *Handler) e2bTemplateImport(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		var all []sandboxTemplateDoc
-		if err := h.sbTemplates.Find(ctx, pgdoc.M{"projectId": c.proj.ID}, &all); err != nil {
+		if err := h.sbTemplates.Find(ctx, c.templates(), &all); err != nil {
 			return err
 		}
 		cpu, mem := templateSize(b.CPUCount, b.MemoryMB)
@@ -230,7 +229,7 @@ func (h *Handler) e2bTemplateImport(w http.ResponseWriter, r *http.Request) {
 			if canonical {
 				dest = strings.Split(b.Source, "@")[0]
 			}
-			t = &sandboxTemplateDoc{ID: id, ProjectID: c.proj.ID, Name: b.Name, CPU: cpu, MemoryGiB: mem, Tags: map[string]string{}, CreatedAt: &now, UpdatedAt: &now}
+			t = &sandboxTemplateDoc{ID: id, ProjectID: c.proj.ID, ServiceID: c.es.ID, Name: b.Name, CPU: cpu, MemoryGiB: mem, Tags: map[string]string{}, CreatedAt: &now, UpdatedAt: &now}
 			bb := templateBuild{BuildID: buildID, Status: sandbox.BuildWaiting, From: b.Source, User: b.User, Workdir: b.Workdir, StartCmd: b.StartCmd, ReadyCmd: b.ReadyCmd, CreatedAt: &now, Import: &templateImport{Source: b.Source, Destination: dest, Key: key, Registry: &importRegistryOperation{Operation: registrypins.Operation{ID: uuid.NewString(), ProjectID: c.proj.ID, Owner: "import:" + id + ":" + buildID, Generation: uuid.NewString()}, State: buildPreparing}}}
 			t.Builds = []templateBuild{bb}
 			bl = &t.Builds[0]
@@ -316,7 +315,7 @@ func (h *Handler) workerAdmission(ctx context.Context, c *e2bCaller, excludeBuil
 		active[id] = live
 	}
 	var all []sandboxTemplateDoc
-	if err := h.sbTemplates.Find(ctx, pgdoc.M{"projectId": c.proj.ID}, &all); err != nil {
+	if err := h.sbTemplates.Find(ctx, c.templates(), &all); err != nil {
 		return err
 	}
 	for _, t := range all {
@@ -396,7 +395,7 @@ func (h *Handler) e2bTemplateAliases(w http.ResponseWriter, r *http.Request) {
 		if err := h.sbTemplates.DB().LockXact(ctx, projectTemplateLock(c.proj.ID)); err != nil {
 			return err
 		}
-		t, err := h.loadTemplate(ctx, c.proj.ID, chi.URLParam(r, "templateID"))
+		t, err := h.loadTemplate(ctx, c.templates(), chi.URLParam(r, "templateID"))
 		if err != nil {
 			return err
 		}
@@ -417,7 +416,7 @@ func (h *Handler) e2bTemplateAliases(w http.ResponseWriter, r *http.Request) {
 				t.Aliases = slices.DeleteFunc(t.Aliases, func(n string) bool { return n == a })
 				continue
 			}
-			other, err := h.loadTemplate(ctx, c.proj.ID, a)
+			other, err := h.loadTemplate(ctx, c.templates(), a)
 			if err != nil {
 				return err
 			}
@@ -465,7 +464,7 @@ func (h *Handler) e2bTemplateBuildLocked(w http.ResponseWriter, r *http.Request)
 }
 func (h *Handler) e2bTemplateDeleteLocked(w http.ResponseWriter, r *http.Request) {
 	c := e2bFrom(r)
-	t, err := h.loadTemplate(r.Context(), c.proj.ID, chi.URLParam(r, "templateID"))
+	t, err := h.loadTemplate(r.Context(), c.templates(), chi.URLParam(r, "templateID"))
 	if err != nil || t == nil || t.Internal {
 		e2bErr(w, 404, "template not found")
 		return

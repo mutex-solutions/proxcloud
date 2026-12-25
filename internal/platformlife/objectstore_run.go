@@ -244,8 +244,18 @@ func gatewayChartValues(b *BOM, c Component, in RenderInput) (map[string]any, er
 	return map[string]any{
 		"enabled": true, "image": servicesGatewayDefaultImage, "address": s.GatewayIP, "tlsSecretName": s.storeTLSSecretName(),
 		"tls": storeGatewayTLSValues(s),
-		"s3":  map[string]any{"hostname": s.Host, "tenantNamespace": route.Tenant, "internalNamespace": route.Internal, "adminSources": adminSources},
+		"s3":  storeGatewayS3Values(s, route, adminSources),
 	}, nil
+}
+
+// storeGatewayS3Values is the gateway chart's s3 block. pagesWithoutCookies is sent only when it is on: a gateway chart
+// before storePagesChart refuses the key.
+func storeGatewayS3Values(s *ObjectStoreSpec, route storeGatewayRoute, adminSources []string) map[string]any {
+	out := map[string]any{"hostname": s.Host, "tenantNamespace": route.Tenant, "internalNamespace": route.Internal, "adminSources": adminSources}
+	if s.PagesWithoutCookies {
+		out["pagesWithoutCookies"] = true
+	}
+	return out
 }
 
 // storeGatewayTLSValues is the gateway chart's tls block for spec.objectStore.tls: the mode and, for acme, the email.

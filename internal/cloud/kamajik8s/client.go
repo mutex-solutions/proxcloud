@@ -203,17 +203,26 @@ func (c *Client) get(ctx context.Context, path, name string) (map[string]any, er
 	return out, err
 }
 
-// list returns .items of a collection GET (optionally label-filtered).
+// list returns .items of a collection GET (optionally label-filtered). A 2xx without items is an error, never taken for
+// an empty collection, as get does with an object.
 func (c *Client) list(ctx context.Context, path, labelSelector string) ([]map[string]any, error) {
 	var q url.Values
 	if labelSelector != "" {
 		q = url.Values{"labelSelector": {labelSelector}}
 	}
+	return c.listBy(ctx, path, q)
+}
+
+func (c *Client) listBy(ctx context.Context, path string, q url.Values) ([]map[string]any, error) {
 	out, err := c.do(ctx, http.MethodGet, path, q, nil, "")
 	if err != nil {
 		return nil, err
 	}
-	items, _ := out["items"].([]any)
+	raw, ok := out["items"]
+	items, isList := raw.([]any)
+	if !ok || (raw != nil && !isList) { // null is how Go writes an empty list
+		return nil, fmt.Errorf("kubernetes api: GET %s answered without a list", path)
+	}
 	res := make([]map[string]any, 0, len(items))
 	for _, it := range items {
 		if m, ok := it.(map[string]any); ok {
@@ -891,6 +900,11 @@ func (c *Client) DeleteCoreUID(ctx context.Context, plural, ns, name, uid string
 // ListPodsAllNamespaces lists pods in every namespace filtered by labelSelector.
 func (c *Client) ListPodsAllNamespaces(ctx context.Context, labelSelector string) ([]map[string]any, error) {
 	return c.list(ctx, "/api/v1/pods", labelSelector)
+}
+
+// ListPodsOnNode lists the pods of every namespace that are bound to the node.
+func (c *Client) ListPodsOnNode(ctx context.Context, node string) ([]map[string]any, error) {
+	return c.listBy(ctx, "/api/v1/pods", url.Values{"fieldSelector": {"spec.nodeName=" + node}})
 }
 
 // ListServicesAllNamespaces lists the Services of every namespace.

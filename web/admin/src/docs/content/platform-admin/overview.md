@@ -63,3 +63,10 @@ This is not a read-only start. Work that was already queued in the database, suc
 - **System → Custom menu** — extra entries in the customer navigation.
 - **System → Message templates** — the emails ProxCloud sends.
 - **System → Admin permissions** and **System → API keys** — admin access control and the signed Admin API.
+
+### If the console asks whether this is your account
+
+Both consoles remember which account signed in last in a browser. When another one signs in, the console asks before it does anything: "You are now signed in as … Last time it was …"
+
+- **It is your account**, for example because you have a second one, or because several people share the computer: press **Continue**. The browser remembers this account from then on.
+- **It is not:** press **Sign out**, then delete the cookies of the host the message names, and of the domains above it, in this browser, and sign in again. A web page below the same domain, such as one in a customer's bucket, can have planted a cookie that signs you in to somebody else's account. See **Pages from buckets run without cookies** in [Managed services](/docs/platform-admin/managed-services).

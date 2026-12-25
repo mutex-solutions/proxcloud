@@ -32,10 +32,11 @@ below; `adminSources`, `caCert` and `host` exist for the API (`docs/api.md`).
 | `adminSources` | CIDRs that may reach the admin ports 9443 and 9444; empty = `spec.seed.apiSources`. Refused when malformed or when they overlap the tenant pool, a sandbox network or a public network. |
 | `caCert` | Optional PEM bundle the portal verifies the gateway certificate against when it is not from a public CA (written to the `rustfs` provider row as `config.caCert`). |
 | `tls` | The gateway's certificate source: `mode`, and `acmeEmail` for the ACME mode (below). |
+| `pagesWithoutCookies` | `true`: a web page opened from a bucket runs without cookies ([below](#pages-from-buckets)). Absent is off. The form has it on for a new pair. Needs gateway chart 0.4.0 or newer in the platform's release; a save is refused without it. |
 
 Installation saves reject newly enabled settings with invalid claim sizes or a storage profile other than `std`,
 also when a save enables a block on an installation that had none. An otherwise valid API `PUT` that edits other
-fields or only `tls` can retain invalid claim settings from an earlier release. The console may block submission
+fields or only `tls` and `pagesWithoutCookies` can retain invalid claim settings from an earlier release. The console may block submission
 when editing TLS on such a block. New applies stop at validation ([Upgrade](#upgrade)).
 
 **Before a run built the stores** the saved block is only a setting: a save may change every field, switch it off with
@@ -46,7 +47,7 @@ provider, or the stores' root credentials, which a run seals when it reaches the
 (`workload-platform`). The installation then answers what holds the block in `objectStoreHeldBy`. Only a Remove takes
 the root credentials away, so a run that was refused at the claims also keeps the block: repair the cause and apply.
 
-**A built block keeps its settings**: a save may change only `tls`, and every other diff answers `409
+**A built block keeps its settings**: a save may change only `tls` and `pagesWithoutCookies`, and every other diff answers `409
 object_store_preserved` with what holds it. So does a save that leaves the block out: send the block as you read it.
 Sizes cannot be changed or shrunk on a built pair. Switching the block off is a
 separate, approved step, and so is a Remove of the installation: the API takes `deleteData: "delete the data"` after the operator's own backup
@@ -79,6 +80,35 @@ not a bare site domain. `spec.objectStore.tls.mode` picks where it comes from:
 Changing only `tls` on an enabled block is allowed; the run reloads the gateway's certificate in place. Two Check
 rows report it, warn-only: `object-store-tls` (mode and state) and `object-store-tls-acme` (a DNS-01 failure's
 reason) ([managed-services.md](managed-services.md#optional-stateful-components-feature-selection-and-the-delete-data-approval)).
+
+## Pages from buckets
+
+The buckets of all customers are on one host, `s3.<site>`, below the site's own domain. A browser takes everything below
+that domain for one site. So a web page in a customer's bucket can plant a cookie for the whole domain, and it is then
+sent to the consoles' sign-in service too: the visitor ends up signed in to somebody else's account, or cannot sign in
+until the cookie is deleted. It is also sent every cookie that another service of yours set for the whole domain.
+
+With `pagesWithoutCookies` on, the gateway puts `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups
+allow-downloads` on every answer to customers, in place of a policy the store sent. A browser gives such a page no
+cookies, no local storage and no access to other pages of the host. The header does not depend on the type the file
+claims, because the uploader and a signed link (`response-content-type`) choose the type. Two answers go without it: one
+whose only type is exactly `application/pdf`, because some browsers would not show the PDF, and a `304 Not Modified`
+without a type, because the browser would put the header on the copy it has, which can be a PDF. The admin ports 9443 and
+9444 do not change.
+
+- **What does not change:** clients and SDKs, uploads, downloads, signed links, images, scripts and PDFs.
+- **What does:** a website that a customer serves from a bucket, through his own CDN or domain as well. It has no cookies
+  and no local storage, and its own files count as another site's. Tell your customers before you switch it on for
+  stores that run. A CDN can take the header away on the customer's own domain, where it protects nothing of yours.
+- **Who has it:** the form switches it on for a new pair. A pair that runs keeps answering as before, after an update as
+  well, until you tick **Pages from buckets run without cookies** in step 1 of **Managed services**, save and apply. The
+  plan shows it as `object-store-pages`; the apply replaces the two gateway pods one after the other. After a run that
+  ended before the gateway had settled, the row says `not known` until an apply gets the gateway through. The setting
+  needs a release with gateway chart 0.4.0 or newer, and the save is refused on one with an older chart or with none.
+- **What is left:** pages on customers' servers, functions and sandboxes below the site's domain can still plant cookies,
+  and what a page left in a browser before the switch (a cached copy, a service worker) keeps its old rights until the
+  site data of `s3.<site>` is deleted there. The consoles keep no session in a cookie, and ask when the account is not the
+  one that signed in last in this browser.
 
 ## What tenants get
 
@@ -295,7 +325,7 @@ host storage.
   enforces ([the chart's README](../deploy/charts/proxcloud-services-gateway/README.md#chunked-uploads)). From chart
   0.3.2 a refusal is an S3 error with a message; before, it was an HTML page.
 - **Quota is fail-open** for a short window after a bucket is created and is not a billing guarantee.
-- **Settings cannot change on a built pair** except the certificate source; the two claims cannot be enlarged.
+- **Settings cannot change on a built pair** except the certificate source and `pagesWithoutCookies`; the two claims cannot be enlarged.
   Invalid claim settings an earlier release stored stop new applies at validation ([Upgrade](#upgrade)).
 - **Single site.** The provider is the installation's own gateway; no cross-site replication.
 
@@ -308,7 +338,7 @@ none.
 
 - **Enabling on an upgraded site**: upgrade to the BOM that declares the store components, make sure the `system`
   group has room (grow the machines as its own apply **first**; see Capacity), then switch the block on and apply.
-  An enabled block on a BOM without the components is refused, and so is any diff of a built block but `tls`.
+  An enabled block on a BOM without the components is refused, and so is any diff of a built block but `tls` and `pagesWithoutCookies`.
   `v0.16.0` itself refuses this apply on every platform that already runs (`object_store_preserved`, in stage
   `workload-platform`); a later release does not. Upgrade the portal, then apply again. The plan shows the first
   enable as the change `object-store`. The apply stops, with nothing created, at a volume that is bound to or was
@@ -334,7 +364,7 @@ none.
   the pin.
 - **Invalid claim settings from an earlier release**: an enabled block whose `tenantSizeGiB` or
   `internalCapacityGiB` is outside 1 to 65536 GiB, or whose `storageProfile` is not `std`. The portal upgrade keeps
-  it as stored. Otherwise valid API `PUT` requests can still save unrelated changes or edit only `tls`; the console
+  it as stored. Otherwise valid API `PUT` requests can still save unrelated changes or edit only `tls` and `pagesWithoutCookies`; the console
   may block TLS edits on an invalid block. Apply preflight names each invalid field, and new applies stop at
   validation, including certificate changes and upgrades (including the seed part). A resumed run that already
   passed validation does not repeat that stage. A save corrects them as long as no run built the stores; on a built

@@ -116,6 +116,22 @@ test("a platform with object storage is applied, upgraded and removed", async ({
   ])
 })
 
+test("pages without cookies: off and out of reach on an older release, and switched on for a store that runs after the upgrade", async ({ page }) => {
+  await open(page, "upgradestore", { volumes: [{ component: "objectstore", pvc: "objectstore/data", handle: "h" }], storeBootstrapDone: true }, PAIR)
+  const pages = page.getByRole("checkbox", { name: "Pages from buckets run without cookies" })
+  await expect(pages).not.toBeChecked()
+  await expect(pages).toBeDisabled()
+  await expect(pages).toHaveAccessibleDescription(/^Needs a release whose gateway chart is 0\.4\.0 or newer\./)
+  await upgrade(page)
+  await expect(pages).toBeEnabled()
+  await expect(pages).not.toBeChecked() // the upgrade switches nothing on
+  await pages.check()
+  await button(page, "Save settings").click()
+  await expect(page.getByText("Settings saved")).toBeVisible()
+  expect((await saves(page)).map((b) => b.spec.objectStore)).toEqual([{ ...PAIR, tlsSecretRef: "", tls: { mode: "internal" }, pagesWithoutCookies: true }])
+  await expect(pages).toBeChecked()
+})
+
 test("a platform on a release without object storage is upgraded before the stores can be enabled", async ({ page }) => {
   await open(page, "upgrade")
   await expect(box(page)).toBeDisabled()

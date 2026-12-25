@@ -161,7 +161,7 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	barman, sandbox := "workload/barman-cloud", "workload/sandbox"
 	stores := []string{"workload/objectstore", "workload/objectstore-internal"}
 	gateway, engine := "workload/services-gateway", "workload/mariadb-operator"
-	platform := "/tenantCharts.kubernetes"
+	platform, evict := "/tenantCharts.kubernetes", ClusterName+"/"+evictRow
 	own := []string{"seed/capi", "workload/capi-tenant", "workload/platform"}
 	// The platform cluster's rows of wave 0 and 1, in the BOM's order, and Kamaji's of wave 2 before the stores'.
 	early := []string{"workload/cilium", "workload/cert-manager", "workload/cnpg", barman, "workload/proxmox-csi"}
@@ -182,15 +182,16 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 		switch {
 		case strings.HasPrefix(release, "0.17."):
 			// The images, the third-party charts, the platform cluster's own chart, the gateway and the sandbox chart stay. etcd takes its
-			// CPU request in a row of its own, because no row of kamaji-etcd says that its members are replaced.
-			rows[release] = slices.Concat([]string{"/release", platform, "/tenantCharts.database"}, own, []string{"pc-platform/etcd.cpu"})
+			// CPU request in a row of its own, because no row of kamaji-etcd says that its members are replaced. The controllers that
+			// leave a lost machine early are a row of every kept BOM (evictAfterSeconds).
+			rows[release] = slices.Concat([]string{"/release", platform, "/tenantCharts.database"}, own, []string{"pc-platform/etcd.cpu", evict})
 		case strings.HasPrefix(release, "0.16."):
 			// The Kubernetes pins are this build's: the release line, the two images of the machine provider, the tenant
 			// charts, the third-party charts, the product's own charts, the component this BOM adds and the sandbox chart.
 			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform, "/tenantCharts.database", "seed/cert-manager", "seed/capi", platformCluster},
-				slices.DeleteFunc(slices.Clone(early), func(r string) bool { return r == barman }), []string{"workload/capi-tenant"}, kamaji, []string{"workload/kamaji", "workload/platform", gateway, engine, sandbox})
+				slices.DeleteFunc(slices.Clone(early), func(r string) bool { return r == barman }), []string{"workload/capi-tenant"}, kamaji, []string{"workload/kamaji", "workload/platform", gateway, engine, sandbox, evict})
 		default:
-			rows[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/cert-manager", "seed/capi", platformCluster}, early, []string{"workload/capi-tenant"}, stores, []string{"workload/platform", gateway, engine, sandbox})
+			rows[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/cert-manager", "seed/capi", platformCluster}, early, []string{"workload/capi-tenant"}, stores, []string{"workload/platform", gateway, engine, sandbox, evict})
 		}
 	}
 	// The pair gate's sentence, naming what this BOM also changes and the pins the other upgrade must reach first.

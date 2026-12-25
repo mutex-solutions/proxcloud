@@ -5,12 +5,12 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
-import { ApiError, apiFetch } from "@/lib/api"
+import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import type { SandboxTemplateActionResult, SandboxTemplateCapabilities } from "@/lib/types"
 import { sandboxTemplatePath, templateNamePattern, validCommand, validImageSource, validRegistryCredentials, validRuntimeUser, validSize, validWorkdir } from "./sandbox-template-utils"
 
-export function SandboxTemplateImport({ pid, capabilities, onClose, onCloseAutoFocus, onImported }: {
-  pid: string; capabilities: SandboxTemplateCapabilities; onClose: () => void; onCloseAutoFocus?: (event: Event) => void; onImported: () => void
+export function SandboxTemplateImport({ pid, scope, capabilities, onClose, onCloseAutoFocus, onImported }: {
+  pid: string; scope?: CloudScope; capabilities: SandboxTemplateCapabilities; onClose: () => void; onCloseAutoFocus?: (event: Event) => void; onImported: () => void
 }) {
   const [source, setSource] = useState("")
   const [name, setName] = useState("")
@@ -42,7 +42,7 @@ export function SandboxTemplateImport({ pid, capabilities, onClose, onCloseAutoF
     setPending(true); setError("")
     try {
       await apiFetch<SandboxTemplateActionResult>(sandboxTemplatePath(pid, "import"), {
-        method: "POST",
+        method: "POST", cloud: scope,
         body: { source: source.trim(), name: name.trim(), cpuCount: Number(cpu), memoryMB: Number(memory) * 1024,
           ...(user ? { user } : {}), ...(workdir ? { workdir } : {}),
           ...(start ? { startCmd: start } : {}), ...(ready ? { readyCmd: ready } : {}),

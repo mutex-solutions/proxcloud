@@ -95,7 +95,7 @@ export default function DnsZonesPage() {
 
   const records = useQuery({
     queryKey: ["dns-records", open?.id],
-    queryFn: async () => (await action<RRSet[]>(open!, "LIST_RECORDS")).result ?? [],
+    queryFn: () => apiFetch<RRSet[]>(`/project/${pid}/cloud/${open!.id}/records`),
     enabled: !!open,
   })
   const create = useMutation({

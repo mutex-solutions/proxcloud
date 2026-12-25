@@ -11,6 +11,7 @@ package project
 // project permission, the suspension gate, the provider's DISABLED state, the release gates and the project quota.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -142,12 +144,14 @@ func e2bError(err error) (int, string) {
 
 type e2bCtxKey struct{}
 
-// e2bCaller is the resolved X-API-Key: the creating user, acting in the key's project, on the project's sandbox provider.
+// e2bCaller is the resolved X-API-Key: the creating user, acting in the key's project, on the key's sandbox provider.
 type e2bCaller struct {
 	user *user.User
 	proj *Project
 	es   *externalservice.ExternalService
 	ss   *sandbox.Service
+	// several: the project is on more than one sandbox provider (callerOn), so a record that names none is not this one's.
+	several bool
 }
 
 func e2bFrom(r *http.Request) *e2bCaller { return r.Context().Value(e2bCtxKey{}).(*e2bCaller) }
@@ -179,7 +183,15 @@ func (h *Handler) e2bAuth(next http.Handler) http.Handler {
 			e2bErr(w, http.StatusForbidden, "the API key's owner can no longer manage sandboxes in this project")
 			return
 		}
-		c, status, msg := h.e2bCallerFor(ctx, u, proj)
+		at := k.ServiceID
+		if at == "" {
+			if at, err = h.ownerOf(ctx, proj, h.sbKeys, k.ID); err != nil {
+				slog.Error("e2b: sandbox provider of a key", "project", proj.ID, "err", err)
+				e2bErr(w, http.StatusServiceUnavailable, "sandboxes are not available")
+				return
+			}
+		}
+		c, status, msg := h.e2bCallerFor(ctx, u, proj, at)
 		if c == nil {
 			e2bErr(w, status, msg)
 			return
@@ -189,11 +201,23 @@ func (h *Handler) e2bAuth(next http.Handler) http.Handler {
 	})
 }
 
-// e2bCallerFor resolves the project's E2B-capable sandbox provider (nil + status/message if none).
-func (h *Handler) e2bCallerFor(ctx context.Context, u *user.User, proj *Project) (*e2bCaller, int, string) {
-	svcID := h.sandboxServiceOf(ctx, proj)
+// e2bCallerFor is a caller of the project on the sandbox provider serviceID (nil + status/message if there is none that
+// serves the E2B API). It never takes another provider for one that is named. "" is the only provider of the project; with
+// several nobody can tell which one is meant, and there is no caller.
+func (h *Handler) e2bCallerFor(ctx context.Context, u *user.User, proj *Project, serviceID string) (*e2bCaller, int, string) {
+	svcID := serviceID
+	if svcID == "" {
+		provs, err := h.sandboxProviders(ctx, proj)
+		if err != nil || len(provs) > 1 {
+			return nil, http.StatusServiceUnavailable, "sandboxes are not available"
+		}
+		svcID = firstLive(provs)
+	}
 	if svcID == "" {
 		return nil, http.StatusForbidden, "sandboxes are not enabled for this project"
+	}
+	if !proj.HasService(svcID) {
+		return nil, http.StatusServiceUnavailable, "sandboxes are not available"
 	}
 	es, err := h.esSvc.Get(ctx, svcID)
 	if err != nil || es == nil || h.sandboxFor == nil {
@@ -207,7 +231,12 @@ func (h *Handler) e2bCallerFor(ctx context.Context, u *user.User, proj *Project)
 	if cfg := ss.Config(); !cfg.Envd || cfg.Domain == "" {
 		return nil, http.StatusServiceUnavailable, "this sandbox location does not offer the E2B API"
 	}
-	return &e2bCaller{user: u, proj: proj, es: es, ss: ss}, 0, ""
+	c, err := h.callerOn(ctx, u, proj, es, ss)
+	if err != nil {
+		slog.Error("e2b: sandbox providers of a project", "project", proj.ID, "err", err)
+		return nil, http.StatusServiceUnavailable, "sandboxes are not available"
+	}
+	return c, 0, ""
 }
 
 // ---- representation ----------------------------------------------------------------------------
@@ -380,7 +409,7 @@ func (h *Handler) e2bCreate(w http.ResponseWriter, r *http.Request) {
 		e2bFail(w, err)
 		return
 	}
-	custom, customName, source, err := h.resolveRuntimeCreateTemplate(r.Context(), c.proj.ID, b.TemplateID)
+	custom, customName, source, err := h.resolveRuntimeCreateTemplate(r.Context(), c.templates(), b.TemplateID)
 	if errors.Is(err, sandbox.ErrBadTemplate) {
 		e2bErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -596,7 +625,7 @@ func (h *Handler) e2bList(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []any{}
 	// A pausing sandbox still runs but lists once, as paused.
-	paused := h.projectPaused(r.Context(), c.proj.ID)
+	paused := slices.DeleteFunc(h.projectPaused(r.Context(), c.proj.ID), func(p pausedSandbox) bool { return cmp.Or(p.ServiceID, c.es.ID) != c.es.ID })
 	isPaused := make(map[string]bool, len(paused))
 	for _, p := range paused {
 		isPaused[p.ID] = true
@@ -658,7 +687,7 @@ func (h *Handler) e2bLive(w http.ResponseWriter, r *http.Request) (string, map[s
 
 func (h *Handler) e2bGet(w http.ResponseWriter, r *http.Request) {
 	c := e2bFrom(r)
-	if p := h.loadPaused(r.Context(), c.proj.ID, chi.URLParam(r, "sandboxID")); p != nil {
+	if p := h.callerPaused(r.Context(), c, chi.URLParam(r, "sandboxID")); p != nil {
 		e2bJSON(w, http.StatusOK, pausedListed(p))
 		return
 	}
@@ -696,7 +725,7 @@ func (h *Handler) e2bKill(w http.ResponseWriter, r *http.Request) {
 	var err error = errSandboxBusy
 	for attempt := 0; attempt < 3 && errors.Is(err, errSandboxBusy); attempt++ {
 		endedPause := false
-		if p := h.loadPaused(ctx, c.proj.ID, id); p != nil {
+		if p := h.callerPaused(ctx, c, id); p != nil {
 			if err := h.killPaused(ctx, c, p); err != nil {
 				e2bFail(w, err)
 				return
@@ -748,7 +777,10 @@ func (h *Handler) sandboxKill(ctx context.Context, u *user.User, es *externalser
 	if err != nil {
 		return err
 	}
-	c := &e2bCaller{user: u, proj: proj, es: es, ss: ss}
+	c, err := h.callerOn(ctx, u, proj, es, ss)
+	if err != nil {
+		return err
+	}
 	err = errSandboxBusy
 	for attempt := 0; attempt < 3 && errors.Is(err, errSandboxBusy); attempt++ {
 		if p := h.loadPaused(ctx, proj.ID, cr.ExternalID); p != nil {
@@ -873,7 +905,7 @@ func (h *Handler) e2bConnect(w http.ResponseWriter, r *http.Request) {
 	if !decodeE2B(w, r, &b) {
 		return
 	}
-	if p := h.loadPaused(r.Context(), c.proj.ID, chi.URLParam(r, "sandboxID")); p != nil {
+	if p := h.callerPaused(r.Context(), c, chi.URLParam(r, "sandboxID")); p != nil {
 		timeout := 300
 		if b.Timeout != nil {
 			timeout = *b.Timeout
@@ -987,7 +1019,7 @@ func (h *Handler) e2bTemplates(w http.ResponseWriter, r *http.Request) {
 	c := e2bFrom(r)
 	cfg := c.ss.Config()
 	out := []any{}
-	for _, t := range h.projectTemplates(r.Context(), c.proj.ID) {
+	for _, t := range h.projectTemplates(r.Context(), c.templates()) {
 		out = append(out, t.e2bView())
 	}
 	for _, name := range cfg.TemplateNames() {
@@ -1002,7 +1034,7 @@ func (h *Handler) projectTemplate(r *http.Request, idOrName string) *sandboxTemp
 		return nil
 	}
 	name, _ := splitNameTag(idOrName)
-	t, _ := h.loadTemplate(r.Context(), e2bFrom(r).proj.ID, name)
+	t, _ := h.loadTemplate(r.Context(), e2bFrom(r).templates(), name)
 	return t
 }
 

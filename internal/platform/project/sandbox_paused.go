@@ -39,7 +39,12 @@ func (h *Handler) nativePausedCaller(w http.ResponseWriter, r *http.Request) (*e
 	if !ok {
 		return nil, nil
 	}
-	return &e2bCaller{user: u, proj: proj, es: es, ss: ss}, p
+	c, err := h.callerOn(r.Context(), u, proj, es, ss)
+	if err != nil {
+		h.fail(w, err)
+		return nil, nil
+	}
+	return c, p
 }
 
 func (h *Handler) nativePausedList(w http.ResponseWriter, r *http.Request) {

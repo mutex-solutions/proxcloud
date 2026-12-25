@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { Toaster } from "sonner"
 import "./index.css"
 import App from "./App"
-import { AuthBridge, ProxCloudAuthProvider } from "@/lib/auth-provider"
+import { AccountCheck, AuthBridge, ProxCloudAuthProvider } from "@/lib/auth-provider"
 import { ErrorBoundary } from "./components/error-boundary"
 
 const queryClient = new QueryClient({
@@ -25,12 +25,14 @@ void prepare.then(() =>
     <StrictMode>
       <ErrorBoundary>
         <ProxCloudAuthProvider>
-          <AuthBridge>
-            <QueryClientProvider client={queryClient}>
-              <App />
-              <Toaster richColors position="top-right" />
-            </QueryClientProvider>
-          </AuthBridge>
+          <AccountCheck>
+            <AuthBridge>
+              <QueryClientProvider client={queryClient}>
+                <App />
+                <Toaster richColors position="top-right" />
+              </QueryClientProvider>
+            </AuthBridge>
+          </AccountCheck>
         </ProxCloudAuthProvider>
       </ErrorBoundary>
     </StrictMode>,

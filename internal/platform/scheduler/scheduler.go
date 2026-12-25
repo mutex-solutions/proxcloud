@@ -92,6 +92,8 @@ const (
 
 	// DNSTokenCleanupSpec: every minute at :50, a maintenance job: test records a check of a DNS token left behind.
 	DNSTokenCleanupSpec = "50 * * * * *"
+	// LostMachinesSpec: every 15 seconds, a maintenance job: machines of a managed platform that Proxmox says are off.
+	LostMachinesSpec = "*/15 * * * * *"
 )
 
 // Job is a lock-guarded scheduled task.

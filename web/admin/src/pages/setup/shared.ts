@@ -10,7 +10,7 @@ export type SetupStep = { id: string; state: SetupState; summary: string; items:
 // unpricedDatabaseEngines: the engines managed services can sell whose databases no price rule prices; null = not checked.
 export type SetupStatus = { serviceId: string; live: boolean; seedUrl?: string; steps: SetupStep[]; unpricedDatabaseEngines?: string[] | null }
 
-// One row of POST /admin/service/proxmox/auth?checks=all.
+// One row of POST /admin/service/proxmox/auth?checks=all and of POST /admin/service/{id}/test-dns.
 export type PVECheck = { id: string; status: "ok" | "warn" | "fail"; message: string }
 export type NodeBridge = { node: string; iface: string; type: string; cidr?: string; management: boolean }
 export type PVEAuthResult = {
