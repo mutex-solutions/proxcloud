@@ -46,10 +46,10 @@ import { sameGpus } from "@/lib/quota"
 import { sameService, useCloudFeatures, useCloudList, useCloudResource, useCloudScope, useFirewallNotEnforcing, useProjectId, usePublicNetworks, useServiceScope } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
 import { ServerProtection } from "./ServerProtection"
-import { ServerDeleteVolumes } from "./ServersPage"
+import { ClusterMachine, ServerDeleteVolumes } from "./ServersPage"
 import {
   HOURS_PER_MONTH, monthlyPrice, projectImages, serverAddresses, serverBuilding, serverFault, serverFlavorParts, serverGpu,
-  serverName, serverStatus, type PricePreview, type ServerAddress,
+  serverName, serverStatus, useServerCluster, type PricePreview, type ServerAddress,
 } from "./serverFields"
 
 const ACTION_LABELS: Record<string, string> = {
@@ -88,9 +88,12 @@ export function ServerDetailPage() {
   // Rebuild / rescue / set password / ports / snapshots show only when the provider serves them.
   const features = useCloudFeatures(pid)
   const qc = useQueryClient()
-  const { data: server, isLoading, error } = useCloudResource(pid, resourceId, serverBuilding)
+  const { data: server, isLoading, error, dataUpdatedAt } = useCloudResource(pid, resourceId, serverBuilding)
   // The server's own location: its images and public networks are not those of another one.
   const scope = useServiceScope(pid, server?.serviceId)
+  // A machine of a cluster: what would take it or its disk from the cluster (delete, rebuild, restore) is not offered.
+  const cluster = useServerCluster(pid, server ? [server] : [], dataUpdatedAt)
+  const machineOf = server && cluster(server)
   const [pending, setPending] = useState<PendingAction>(null)
   const [dialog, setDialog] = useState<FormDialog>(null)
   const [renameVal, setRenameVal] = useState("")
@@ -289,7 +292,7 @@ export function ServerDetailPage() {
                 >
                   Resize
                 </DropdownMenuItem>
-                {features.has("serverRebuild") && (
+                {features.has("serverRebuild") && !machineOf && (
                   <DropdownMenuItem
                     onClick={() => {
                       setRebuildImage("")
@@ -337,10 +340,14 @@ export function ServerDetailPage() {
                 >
                   Hard reboot
                 </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem variant="destructive" onClick={() => setDialog("delete")}>
-                  <Trash2 className="size-4" /> Delete
-                </DropdownMenuItem>
+                {machineOf ? null : (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem variant="destructive" onClick={() => setDialog("delete")}>
+                      <Trash2 className="size-4" /> Delete
+                    </DropdownMenuItem>
+                  </>
+                )}
               </DropdownMenuContent>
             </DropdownMenu>
           </>
@@ -359,6 +366,13 @@ export function ServerDetailPage() {
 
       <FirewallNotEnforcingBanner pid={pid} />
 
+      {machineOf ? (
+        <p className="mb-4 border border-border bg-muted p-3 text-sm">
+          <ClusterMachine of={machineOf} />. To renew or remove it, replace the machine or lower the count of its node group on the
+          cluster's page. If the group was removed, the machine goes with the next change of the cluster's node groups or its next
+          upgrade; if it stays after that, contact the operator.
+        </p>
+      ) : null}
       {status === "BUILD" ? (
         <p className="mb-4 border border-border bg-muted p-3 text-sm">
           This server is being created. Its page fills in once it is ready, usually within a few minutes.
@@ -493,13 +507,13 @@ export function ServerDetailPage() {
 
         {features.has("serverDiskSnapshots") && (
           <TabsContent value="disk-snapshots" className="mt-4">
-            <DiskSnapshotsTab pid={pid} resourceId={resourceId} scope={scope} />
+            <DiskSnapshotsTab pid={pid} resourceId={resourceId} scope={scope} canRestore={!machineOf} />
           </TabsContent>
         )}
 
         {features.has("serverBackups") && (
           <TabsContent value="backups" className="mt-4">
-            <BackupsTab pid={pid} resourceId={resourceId} scope={scope} canCreate={features.has("serverBackupCreate")} />
+            <BackupsTab pid={pid} resourceId={resourceId} scope={scope} canCreate={features.has("serverBackupCreate")} canRestore={!machineOf} />
           </TabsContent>
         )}
 
@@ -1418,9 +1432,10 @@ function PublicIpCard({
 // ── Backups tab: archives on the provider's backup store. They survive a disk or node failure, and go when the
 // server goes. A restore replaces the disks; the API refuses (409 with the reason) what it would lose beyond that. ──
 type ServerBackup = { id: string; createdAt?: number; sizeBytes?: number }
-const backupUnavailable = "Ask your operator to check the backup storage. You can still restore or delete backups listed here."
+const backupUnavailable = (canRestore: boolean) =>
+  `Ask your operator to check the backup storage. You can still ${canRestore ? "restore or delete" : "delete"} backups listed here.`
 
-function BackupsTab({ pid, resourceId, scope, canCreate }: { pid: string; resourceId: string; scope?: CloudScope; canCreate: boolean }) {
+function BackupsTab({ pid, resourceId, scope, canCreate, canRestore }: { pid: string; resourceId: string; scope?: CloudScope; canCreate: boolean; canRestore: boolean }) {
   const qc = useQueryClient()
   const key = ["server-action", pid, resourceId, "LIST_BACKUPS"]
   const backups = useQuery({
@@ -1455,7 +1470,7 @@ function BackupsTab({ pid, resourceId, scope, canCreate }: { pid: string; resour
         <p className="text-sm text-muted-foreground">
           {canCreate
             ? "A backup can take minutes. It is deleted with the server; to keep a server's state longer, create an image."
-            : backupUnavailable}
+            : backupUnavailable(canRestore)}
         </p>
       </div>
       {backups.isPending ? (
@@ -1488,9 +1503,11 @@ function BackupsTab({ pid, resourceId, scope, canCreate }: { pid: string; resour
                     {fmtBytes(b.sizeBytes ?? 0)}
                   </TableCell>
                   <TableCell className="text-right">
-                    <Button variant="ghost" size="sm" disabled={run.isPending} onClick={() => setPending({ action: "RESTORE_BACKUP", id: b.id })}>
-                      <History className="size-4" /> Restore
-                    </Button>
+                    {canRestore && (
+                      <Button variant="ghost" size="sm" disabled={run.isPending} onClick={() => setPending({ action: "RESTORE_BACKUP", id: b.id })}>
+                        <History className="size-4" /> Restore
+                      </Button>
+                    )}
                     <Button
                       variant="ghost"
                       size="icon-sm"
@@ -1517,7 +1534,7 @@ function BackupsTab({ pid, resourceId, scope, canCreate }: { pid: string; resour
               {pending?.action === "CREATE_BACKUP"
                 ? (canCreate
                   ? "Back up this server now? The server keeps running. A backup can take minutes, and the server takes no other action until it is done."
-                  : backupUnavailable)
+                  : backupUnavailable(canRestore))
                 : pending?.action === "RESTORE_BACKUP"
                   ? "The server stops, and its disks and settings are replaced with this backup. Everything written since is lost, and so are its snapshots. A running server restarts."
                   : "Delete this backup? This cannot be undone."}
@@ -1553,7 +1570,7 @@ function BackupsTab({ pid, resourceId, scope, canCreate }: { pid: string; resour
 // without snapshots refuses (409 with the reason). ──
 type DiskSnapshot = { name: string; description?: string; createdAt?: number; latest?: boolean }
 
-function DiskSnapshotsTab({ pid, resourceId, scope }: { pid: string; resourceId: string; scope?: CloudScope }) {
+function DiskSnapshotsTab({ pid, resourceId, scope, canRestore }: { pid: string; resourceId: string; scope?: CloudScope; canRestore: boolean }) {
   const qc = useQueryClient()
   const key = ["server-action", pid, resourceId, "LIST_SNAPSHOTS"]
   const snaps = useQuery({
@@ -1618,9 +1635,11 @@ function DiskSnapshotsTab({ pid, resourceId, scope }: { pid: string; resourceId:
                     {sn.createdAt ? timeAgo(new Date(sn.createdAt * 1000).toISOString()) : "—"}
                   </TableCell>
                   <TableCell className="text-right">
-                    <Button variant="ghost" size="sm" onClick={() => setPending({ action: "ROLLBACK_SNAPSHOT", name: sn.name })}>
-                      <History className="size-4" /> Roll back
-                    </Button>
+                    {canRestore && (
+                      <Button variant="ghost" size="sm" onClick={() => setPending({ action: "ROLLBACK_SNAPSHOT", name: sn.name })}>
+                        <History className="size-4" /> Roll back
+                      </Button>
+                    )}
                     <Button
                       variant="ghost"
                       size="icon-sm"

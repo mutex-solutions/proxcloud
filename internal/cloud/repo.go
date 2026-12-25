@@ -430,6 +430,11 @@ func (r *Repo) FindByProjectAndType(ctx context.Context, projectID, resourceType
 	return r.findAll(ctx, pgdoc.M{"projectId": projectID, "type": resourceType})
 }
 
+// FindByType returns the cached resources of one type, of every project and service.
+func (r *Repo) FindByType(ctx context.Context, resourceType string) ([]CloudResource, error) {
+	return r.findAll(ctx, pgdoc.M{"type": resourceType})
+}
+
 // FindByServiceAndType returns the cached resources of one type for a service — the set a sync
 // pass reconciles against the live cloud list (to detect resources that vanished).
 func (r *Repo) FindByServiceAndType(ctx context.Context, serviceID, resourceType string) ([]CloudResource, error) {

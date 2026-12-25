@@ -19,10 +19,28 @@ application:
       helm:
         releaseName: mariadb-operator
         valuesObject:
+          affinity:
+            podAntiAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                - labelSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: mariadb-operator
+                  topologyKey: kubernetes.io/hostname
           crds:
             enabled: true
+          ha:
+            enabled: true
+            replicas: 2
           nodeSelector:
             node-restriction.kubernetes.io/proxcloud-node-group: dbaas
+          pdb:
+            enabled: true
+            maxUnavailable: 1
+          strategy:
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+            type: RollingUpdate
           tolerations:
             - effect: NoSchedule
               key: proxcloud.io/node-group
@@ -37,11 +55,29 @@ application:
               operator: Exists
               tolerationSeconds: 30
           webhook:
+            affinity:
+              podAntiAffinity:
+                requiredDuringSchedulingIgnoredDuringExecution:
+                  - labelSelector:
+                      matchLabels:
+                        app.kubernetes.io/name: mariadb-operator-webhook
+                    topologyKey: kubernetes.io/hostname
             cert:
               certManager:
                 enabled: true
+            ha:
+              enabled: true
+              replicas: 2
             nodeSelector:
               node-restriction.kubernetes.io/proxcloud-node-group: dbaas
+            pdb:
+              enabled: true
+              maxUnavailable: 1
+            strategy:
+              rollingUpdate:
+                maxSurge: 0
+                maxUnavailable: 1
+              type: RollingUpdate
             tolerations:
               - effect: NoSchedule
                 key: proxcloud.io/node-group

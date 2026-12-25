@@ -16,9 +16,9 @@
   one in one reload per appliance, the standby first. An expired certificate, one that is not valid yet and an
   authority's own are refused, and a name that would be lost has to be accepted (`acceptLostNames: true` with the
   `generation` the answer names, so that nobody accepts the loss of a name that came since). An appliance that is
-  stopped, busy or fails its reload is tried again for two minutes; after that, sending the same files again,
-  or saving any change of the load balancer, starts another round (`internal/platform/project/cloud_lb_certs.go`,
-  [docs/api.md](docs/api.md)).
+  stopped, busy or fails its reload is tried again for two minutes, and then every five minutes; sending the same
+  files again, or saving any change of the load balancer, does not wait for that
+  (`internal/platform/project/cloud_lb_certs.go`, [docs/api.md](docs/api.md)).
 - **A certificate says where it was seen in service** (`places` in the API, *Used by* on the page), per appliance: a
   pair whose standby has the new certificate and whose active appliance still has the old one reads `PARTIAL`, not
   done.

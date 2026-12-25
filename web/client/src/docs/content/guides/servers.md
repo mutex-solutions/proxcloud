@@ -33,6 +33,8 @@ Actions the cloud behind your project can't perform are not shown; on Proxmox th
 
 When you're done with a machine, **delete** it so it stops consuming compute and accruing charges. The boot disk goes with the server, and so do all of its backups. Its data volumes are kept, detached and still billed, unless you tick **Also delete this server's volumes** in the delete dialog. Copy off anything you want to keep first.
 
+A machine of a [Kubernetes cluster](/docs/guides/kubernetes) is in this list too, with a link to its cluster. It has no **Delete**, **Rebuild**, **Roll back** or **Restore**: the cluster would lose the node and not replace it. On the cluster's page, [replace the machine](/docs/guides/kubernetes#replace-a-node) or lower the count of its node group. While the project is suspended neither is possible: stop the machine, or delete the cluster. A machine of a node group you have removed goes with the next change of the cluster's node groups or its next upgrade; if it is still there after that, contact the operator. A machine whose cluster is gone is deleted here like any other server.
+
 ## Key pairs
 
 SSH access is by key pair, managed under **Compute → Key pairs**. Either upload the public half of a key you already hold, or have the portal generate a pair and download the private key. A generated private key is shown once and cannot be retrieved afterward, so save it the moment it appears.
@@ -84,7 +86,8 @@ disks, so nothing is copied.
 ## Backups
 
 When the operator has configured a backup store, the **Backups** tab lists the server's backups. If **Create backup**
-is disabled, ask your operator to check backup storage. You can still restore or delete backups listed on the tab.
+is disabled, ask your operator to check backup storage. You can still restore or delete backups listed on the tab
+(on a machine of a Kubernetes cluster, only delete them).
 Restoring a backup replaces the server's disks. **Create backup** asks before it starts: a backup can take minutes, the server
 keeps running, and it takes no other action until the backup is done. Backups survive a disk or node failure, but they
 are deleted with the server: to keep a server's state beyond that, create an image.

@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
@@ -226,5 +227,20 @@ func TestLBStopWhileDisabled(t *testing.T) {
 		if got := lbStopWhileDisabled(c.proj, c.cr, c.action, c.data); got != c.want {
 			t.Errorf("%s: got %v", c.name, got)
 		}
+	}
+}
+
+// A row is never written older than it was read: the update would be dropped, and nobody told. The replica that wrote it
+// last can have a clock that is ahead of this one's.
+func TestLBRowKeepsALaterStamp(t *testing.T) {
+	ahead := time.Now().UTC().Add(time.Minute)
+	cr := &cloud.CloudResource{UpdatedAt: &ahead}
+	if err := setLBRow(cr, &loadBalancer{ID: "abc"}); err != nil || cr.UpdatedAt.Before(ahead) {
+		t.Fatalf("written as of %v (%v), read as of %v", cr.UpdatedAt, err, ahead)
+	}
+	behind := time.Now().UTC().Add(-time.Minute)
+	cr.UpdatedAt = &behind
+	if err := setLBRow(cr, &loadBalancer{ID: "abc"}); err != nil || time.Since(*cr.UpdatedAt) > 30*time.Second {
+		t.Fatalf("written as of %v (%v), want now", cr.UpdatedAt, err)
 	}
 }

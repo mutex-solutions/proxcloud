@@ -3,7 +3,7 @@
 **What changed**
 - New chart `deploy/charts/proxcloud-registry`: one pod with Zot and ProxCloud's front in the namespace `registry`, a load
   balancer address of its own, the storage class `std-registry` with a speed limit, a volume that no sync deletes, and a
-  network policy. It is off by default, published by the tag `proxcloud-registry-v*`, in no BOM, and no run installs it.
+  network policy. It is off by default, published by the tag `proxcloud-registry-v*`, and installed by a platform run alone.
 - New trust boundary inside the pod: Zot takes nothing but passes signed by the portal's key for this host, and listens on
   127.0.0.1 only.
 

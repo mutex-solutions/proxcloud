@@ -926,6 +926,11 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		if err != nil {
 			return err
 		}
+		// Asked here too, before the wait for the locks, so that a cluster's machine is refused at once.
+		ctx = h.bindServer(ctx, proj, cr.ExternalID)
+		if _, err := ps.ResolveVM(ctx, proj.ID, cr.ExternalID); err != nil {
+			return err
+		}
 		marked := map[string]*keptMark{}
 		defer h.pveUnmarkKept(ctx, proj, marked) // on every way out, a panic included
 		var kept []pve.KeptVolume
@@ -1048,6 +1053,37 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 	default:
 		return fmt.Errorf("resource type %q is not supported on a Proxmox provider", cr.Type)
 	}
+}
+
+// bindServer is the ctx of an operation that ends a server's VM or gives it another disk: every look at the VM under it
+// (pve.BindVM) refuses a machine of one of the project's Kubernetes clusters (409). Cluster API does not see such an
+// operation and never replaces the node. The VM's own tags say whose machine it is, not the row, which is as old as the
+// last sync. A machine whose cluster the project no longer has is a leftover on the project's bill, and nothing else would
+// remove it.
+// ponytail: a VM with the tag of a living cluster is refused also when no Machine or node group stands behind it any more.
+// The answer says when the machine of a removed group goes. kamaji.ClusterMachines has the VM ids, if one ever has to go here.
+func (h *Handler) bindServer(ctx context.Context, proj *Project, serverExtID string) context.Context {
+	return pve.BindVM(ctx, serverExtID, func(ctx context.Context, tags string) error {
+		if !pve.IsWorkerVM(tags) {
+			return nil
+		}
+		clusters, err := h.cloud.FindByProjectAndType(ctx, proj.ID, cloud.TypeKubernetesCluster)
+		if err != nil {
+			return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Kubernetes clusters cannot be read right now").WithCause(err)
+		}
+		for i := range clusters {
+			if !pve.HasTag(tags, pve.WorkerTagPrefix+clusters[i].ExternalID) {
+				continue
+			}
+			cl, _ := clusters[i].Data["cluster"].(map[string]any)
+			name := cmp.Or(strAny(cl["name"]), clusters[i].ExternalID)
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, "This server is a machine of Kubernetes cluster "+name+
+				". On the cluster's page, replace the machine or lower the count of its node group instead. If the group was removed, "+
+				"the machine goes with the next change of the cluster's node groups or its next upgrade; if it stays after that, contact the operator").
+				WithDetails(map[string]any{"reason": "cluster_machine", "clusterId": clusters[i].ID, "clusterName": name})
+		}
+		return nil
+	})
 }
 
 // pendingServerErr refuses a write on the row of a server whose create has not made it (cloud_server_job_pve.go): no
@@ -1272,6 +1308,17 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox client not ready")
 		return true
 	}
+	switch action {
+	case "REBUILD", "ROLLBACK_SNAPSHOT", "RESTORE_BACKUP": // another disk under the same node
+		if cr.Type == cloud.TypeServer {
+			ctx = h.bindServer(ctx, proj, cr.ExternalID)
+			r = r.WithContext(ctx)
+			if _, err := ps.ResolveVM(ctx, proj.ID, cr.ExternalID); err != nil {
+				h.fail(w, pveVolumeErr(err))
+				return true
+			}
+		}
+	}
 	if h.pvePublicNetworkAction(w, r, u, proj, es, cr, action, data) {
 		return true
 	}
@@ -1404,8 +1451,12 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 
 	case "REBUILD":
 		vm, verr := ps.ResolveVM(ctx, proj.ID, cr.ExternalID)
-		if verr != nil || vm == nil {
-			h.fail(w, serverLookupErr(verr))
+		if verr != nil {
+			h.fail(w, pveVolumeErr(verr))
+			return true
+		}
+		if vm == nil {
+			h.fail(w, serverLookupErr(nil))
 			return true
 		}
 		tpl, herr := h.pveResolveTemplate(ctx, es, proj, strAny(data["imageId"]))
@@ -2229,6 +2280,10 @@ func vmNameErr(name string) *httpx.HTTPError {
 }
 
 func pveVolumeErr(err error) *httpx.HTTPError {
+	var he *httpx.HTTPError
+	if errors.As(err, &he) { // a check of ours that the provider asked has its answer (bindServer)
+		return he
+	}
 	// First: its message holds what the tenant sent (a server id that is not a number), which can read as a lock phrase.
 	if errors.Is(err, pve.ErrNotInProject) {
 		return upstreamErr(computeBackend, err)

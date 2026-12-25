@@ -299,7 +299,7 @@ func growable(spec *Spec, nodes, pods []map[string]any, shared bool, maxMachines
 		}) {
 			continue
 		}
-		cpu, mem := podRequests(p)
+		cpu, mem := PodRequests(p)
 		d := daemons[digStr(p, "spec", "nodeName")]
 		daemons[digStr(p, "spec", "nodeName")] = size{d.cpu + cpu, d.mem + mem}
 	}
@@ -401,7 +401,7 @@ func cpuFitErr(spec *Spec, nodes, pods []map[string]any, shared bool) error {
 		if nc == nil || unschedulable(p) {
 			continue
 		}
-		cpu, mem := podRequests(p)
+		cpu, mem := PodRequests(p)
 		nc.cpuUsed += cpu
 		nc.memUsed += mem
 	}
@@ -425,10 +425,10 @@ func cpuFitErr(spec *Spec, nodes, pods []map[string]any, shared bool) error {
 		ErrNoCapacity, spec.CPU, spec.MemoryGiB, formatCPU(bestCPU), formatMem(bestMem))
 }
 
-// podRequests is the CPU (milli) and memory (bytes) a pod holds: its containers' requests, or
+// PodRequests is the CPU (milli) and memory (bytes) a pod holds: its containers' requests, or
 // its largest init container's if that is more (init containers run one at a time). A container
 // that sets only a limit requests the limit, as Kubernetes defaults it.
-func podRequests(p map[string]any) (cpuMilli, memBytes int64) {
+func PodRequests(p map[string]any) (cpuMilli, memBytes int64) {
 	req := func(c map[string]any) (int64, int64) {
 		cpu, mem := dig(c, "resources", "requests", "cpu"), dig(c, "resources", "requests", "memory")
 		if cpu == nil {

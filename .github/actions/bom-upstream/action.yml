@@ -1,0 +1,78 @@
+name: bom-upstream
+description: Compare what the platform BOM of a checkout pins with upstream and scan its images (docs/ci-release.md, "Upstream versions and fixes")
+
+# The one copy of the steps, for bom-upstream.yml (daily, and the run a tag reads) and for the job bom-upstream of
+# test.yml (a release pull request, inside the required check test-gate). The caller has checked out the repository.
+inputs:
+  tree:
+    description: The folder of the checkout to judge
+    default: .
+  name:
+    description: Its name in the report
+    required: true
+  out:
+    description: The folder for the report, and the name of its artifact after "bom-upstream-"
+    default: this
+
+runs:
+  using: composite
+  steps:
+    # `helm template` names the images of the third-party charts.
+    - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      with:
+        version: v3.21.4
+        token: ${{ github.token }}
+    - name: Download and verify official Trivy release before extracting binary
+      shell: bash
+      env:
+        # The Trivy release of security-scan.yml (test_bom_upstream.py keeps them equal).
+        TRIVY_VERSION: '0.76.2'
+        TRIVY_SHA256: bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/bom-upstream"
+        cd "$RUNNER_TEMP/bom-upstream"
+        curl --fail --silent --show-error --location --retry 3 \
+          --proto '=https' --proto-redir '=https' \
+          "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" \
+          --output trivy.tar.gz
+        printf '%s  %s\n' "$TRIVY_SHA256" trivy.tar.gz | sha256sum --check --strict
+        tar xzf trivy.tar.gz trivy
+    # A branch cut before this check has no script of its own: the one of this commit reads it (--older). There is no way
+    # past the check: without a script, a scan or a report this step fails.
+    - name: Compare every pinned version with upstream and scan its images
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TREE: ${{ inputs.tree }}
+        NAME: ${{ inputs.name }}
+        OUT: ${{ inputs.out }}
+        TRIVY_NO_PROGRESS: 'true'
+        TRIVY_DISABLE_VEX_NOTICE: 'true'
+      run: |
+        set -euo pipefail
+        export TRIVY_CACHE_DIR="$RUNNER_TEMP/bom-upstream/cache"
+        trivy="$RUNNER_TEMP/bom-upstream/trivy"
+        "$trivy" image --config '' --ignorefile '' --disable-telemetry --skip-version-check --download-db-only
+        script="$TREE/.github/scripts/bom_upstream.py"
+        older=()
+        if [ ! -f "$script" ]; then
+          script=.github/scripts/bom_upstream.py
+          older=(--older)
+        fi
+        python3 "$script" "${older[@]}" --root "$TREE" --tree "$NAME" --out "result/$OUT" \
+          --trivy "$trivy" --db-metadata "$TRIVY_CACHE_DIR/db/metadata.json"
+    - name: The report on the page of the run
+      if: always()
+      shell: bash
+      env:
+        OUT: ${{ inputs.out }}
+      run: if [ -f "result/$OUT/issue.md" ]; then cat "result/$OUT/issue.md" >> "$GITHUB_STEP_SUMMARY"; fi
+    - name: Keep the whole report
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: bom-upstream-${{ inputs.out }}
+        path: result/
+        if-no-files-found: ignore
+        retention-days: 14

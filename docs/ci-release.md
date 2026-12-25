@@ -23,13 +23,14 @@ branch](#the-release-procedure-on-a-release-branch).
 |---|---|---|
 | `test.yml` | PRs targeting `main` (only the jobs the changed files can affect: [What runs when](#what-runs-when)); the merge queue (`merge_group`); pushes to `main`; nightly schedule, or the same nightly run started by hand (`workflow_dispatch`) | Hosted Go unit/integration tests, both SPA build/smoke tests, installer syntax/tests, credential-free Packer validation and offline image-pipeline tests, naming gates; required check `test-gate`. The nightly run loops every real-guest test 20 times ([The nightly run](#the-nightly-run)). Not triggered by release tags. |
 | `security-scan.yml` | PRs targeting `main` (only the scans the changed files can affect: [What runs when](#what-runs-when)); the merge queue (the same, for the group's changes); pushes to `main`; daily schedule, which then starts a manual run on the newest release branch; manual dispatch | Exact-head Trivy 0.76.2 scans of lockfiles, six local product images, eleven non-GPU template outputs, thirteen raw upstream bases (report-only) and a nondefault controlled-base prototype; required `security-gate` job and a PR summary comment. Nothing is pushed. Not triggered by release tags. |
-| `docker.yml` | PRs to `main`, the merge queue, `main` pushes, `v*` tags, manual dispatch | Job `bom-verify` runs first; on a tag it is the [platform BOM release gate](#platform-bom-verification-and-release-gate) and [the nightly gate](#the-nightly-run), and the builds wait for it. Required check `docker-gate`; a merge queue run builds like a PR and pushes nothing. PRs build, without pushing, those of the five images whose sources they change ([What runs when](#what-runs-when)). Image-relevant `main` pushes publish `dev-<7-char-sha>`; docs/chart-only changes can skip. Tags publish exact image tags, and after the Release the job `release-issues` comments on the issues it fixes ([What a release does to issues](#what-a-release-does-to-issues)); manual dispatch pushes `dev-<sha>` or `dev-<suffix>`. Every image is scanned with the gate of `security-scan.yml` before it is pushed ([the build cache](#the-build-cache-of-the-product-images)). Hosted runner. |
-| `helm.yml` | PRs that change a chart, the platform BOM or this workflow; app or managed-chart tags | PR lint/render, and the services gateway on its pinned HAProxy image in front of the BOM's RustFS image, with a browser for the pages in buckets (`test_runtime.py`, about 105 s and the pull of the browser's image) and the container registry's Zot with the Docker client (its `test_runtime.py`, about four minutes); no publication. App `v*` publishes `proxcloud`; `database-cluster-v*`, `proxmox-kamaji-cluster-v*`, `proxcloud-platform-v*`, `proxcloud-sandbox-v*`, `proxcloud-services-gateway-v*` and `proxcloud-registry-v*` publish their independent charts. A chart version already published is skipped when its content is the same and fails the job when it differs. Hosted runner; no publication on ordinary merge. |
+| `docker.yml` | PRs to `main`, the merge queue, `main` pushes, `v*` tags, manual dispatch | Job `bom-verify` runs first; on a tag it is the [platform BOM release gate](#platform-bom-verification-and-release-gate), [the nightly gate](#the-nightly-run) and [the upstream gate](#upstream-versions-and-fixes), and the builds wait for it. Required check `docker-gate`; a merge queue run builds like a PR and pushes nothing. PRs build, without pushing, those of the five images whose sources they change ([What runs when](#what-runs-when)). Image-relevant `main` pushes publish `dev-<7-char-sha>`; docs/chart-only changes can skip. On a tag each image goes up under a tag of the run, the job `attest` signs the digests, the job `tag-images` then sets the release's tag on them, and the Release follows ([The images of a release](#the-images-of-a-release)); after the Release the job `release-issues` comments on the issues it fixes ([What a release does to issues](#what-a-release-does-to-issues)); manual dispatch pushes `dev-<sha>` or `dev-<suffix>`, and refuses a suffix that reads like a commit (7 to 40 hexadecimal digits, in either case). Every image is scanned with the gate of `security-scan.yml` before it is pushed ([the build cache](#the-build-cache-of-the-product-images)). Hosted runner. |
+| `helm.yml` | PRs that change a chart, the platform BOM or this workflow; app or managed-chart tags | PR lint/render, and the services gateway on its pinned HAProxy image in front of the BOM's RustFS image, with a browser for the pages in buckets (`test_runtime.py`, about 105 s and the pull of the browser's image) and the container registry's Zot with the Docker client (its `test_runtime.py`, about four minutes); no publication. App `v*` publishes `proxcloud`; `database-cluster-v*`, `proxmox-kamaji-cluster-v*`, `proxcloud-platform-v*`, `proxcloud-sandbox-v*`, `proxcloud-services-gateway-v*` and `proxcloud-registry-v*` publish their independent charts. A chart version already published is skipped when its content is the same and fails the job when it differs. Before the registry login a job checks the tagged commit, the Helm binary and, for the app chart, the bundled charts ([What goes into a chart](#what-goes-into-a-chart)); the job `attest-chart` signs the digest of the app chart. Hosted runner; no publication on ordinary merge. |
 | `charts-mirror.yml` | PRs to `main` that touch the mirror manifest, the BOM, the script or its tests; `charts-mirror-v*` tags | PR runs the script's tests and a dry run with a read-only token: every third-party chart of the BOM is fetched, verified against its pin and packaged, nothing is pushed. A tag on a commit of `main` pushes each chart version that [the chart mirror](#chart-mirror) definitely does not serve yet to `ghcr.io/mutex-solutions/charts-mirror`, does not push over a served version, and records the digests. That is a rule of the script, not of the registry; see [limits of the gate](#limits-of-the-gate). Hosted runner. |
 | `bom-verify.yml` | PRs to `main` that touch `deploy/platform/**` or the script; weekly schedule; manual dispatch | Compares every pin of the platform BOM, and of each [previous BOM](#previous-boms), with its registry by anonymous pull; on a release PR (the BOM's `release` is not `-dev`) with `--release`, the tag's gate before the tag. Never a required check (it has a `paths` filter). Read-only token, no secret, nothing is pushed. Hosted runner. |
+| `bom-upstream.yml` | Daily schedule or manual dispatch on `main` (`main` and the newest release branch); a push to a release branch that changes the BOM or `upstream-holds.json`, or a manual dispatch there | Asks upstream for newer versions of everything third-party the platform installs and scans its images ([Upstream versions and fixes](#upstream-versions-and-fixes)). A `-dev` BOM is reported in one issue and turns nothing red; [the tag](#before-every-tag-candidate-final-or-patch) is refused while something is behind without a dated reason. A release pull request runs the same steps (`.github/actions/bom-upstream`) as the job `bom-upstream` of `test.yml`, inside the required check `test-gate`. No secret; one job, on `main` only, may write issues. Hosted runner. |
 | `release-base.yml` | PRs targeting a release branch (`release/**`) only: opened, a new head, reopened, and `edited` (a change of the base, of the title or of the body) | Check `release-base-check`: `release_policy.py base`, with the full history, fails when the head holds commits of `main` that the release branch lacks. It is the check of job `base-check` of `test.yml`, under a name of its own and started by a change of the base too ([The base of a pull request into a release branch](#the-base-of-a-pull-request-into-a-release-branch)). Read-only token, no secret, nothing is pushed. Hosted runner. |
 | `disarm.yml` | `pull_request` on `synchronize` (a new head of any PR) | When the PR's merge is armed (auto-merge on, or in the merge queue), disables auto-merge, takes it out of the queue and leaves one comment ([The merge flow](#the-merge-flow)). No checkout, no file of the PR runs, token `pull-requests: write` only (read-only on a fork's PR). Hosted runner. |
-| `sandbox-templates.yml` | Selected source pushes/PRs, schedule, manual dispatch | PR read-only build; trusted runs push built-in images, then `main` opens a digest-pin PR. Not cluster deployment. Hosted runner. |
+| `sandbox-templates.yml` | Selected source pushes/PRs, schedule, manual dispatch | PR read-only build. The job `build` pushes the built-in images, from `main` or a release branch only (a manual run on another branch is skipped), and has no write right on the repository. On `main` the job `pin` then opens a digest-pin PR: it builds nothing and accepts only lines of a name and a digest. Not cluster deployment. Hosted runner. |
 | `vm-export-tools.yml` | Tool-image recipe pushes/PRs, manual dispatch on `main` | PR builds, smokes and scans the VM export tool image with a read-only token. `main` then pushes it to GHCR under one tag it never replaces and records the digest; `capsule.py` pins one reviewed digest and the export job pulls it. Hosted runner. |
 | `clusterctl.yml` | Image-recipe PRs to `main`; `proxcloud-clusterctl-v*` tags | PR builds and scans `proxcloud-clusterctl` (clusterctl and kubectl built from the upstream source of their release tags with patched `golang.org/x/net` and `golang.org/x/text`, baked provider manifests, the proxmox provider's rewritten to the image of `images.capmox`). A tag is refused while the Dockerfile's `CAPMOX_IMAGE` is `pending` with a read-only token. A tag that equals the image's version label and points at a commit of `main` pushes it once to GHCR under that version, refusing an existing tag, and records the digest. Hosted runner. |
 | `capmox.yml` | Image-recipe PRs to `main` and `release/**`; `proxcloud-capmox-v*` tags | PR builds and scans `proxcloud-capmox` (`deploy/capmox`: cluster-api-provider-proxmox v0.9.2 built from the upstream source of its release tag with go-proxmox v0.12.0, the two commits of upstream pull request 978 as a sha256-pinned patch, from `-pc.2` a patch that compares the VM's identity before a delete, from `-pc.3` one that makes a clone again which found its storage locked, from `-pc.4` one that ends the deletion of a machine whose VM number went to a VM outside its pool and one that makes a clone again, under another VM ID, which found a disk of an earlier clone in its way or lost its VM ID to another VM, and the `golang.org/x/net` and `golang.org/x/text` versions of the clusterctl image; the upstream unit tests of the patched packages run in the build) with a read-only token. A tag `proxcloud-capmox-v<version>-pc.<n>` that equals the image's version label and points at a commit of `main` pushes it once to GHCR under that version, refusing an existing tag, records the digest and attests its build provenance (verified in the same run). A reviewed change then pins the digest as `images.capmox` in the BOM, as `capmox_image` in the installer's `versions.yml` and as `CAPMOX_IMAGE` in `deploy/clusterctl/Dockerfile`; until then the three hold `pending`. Hosted runner. |
@@ -37,8 +38,8 @@ branch](#the-release-procedure-on-a-release-branch).
 | `autoscaler.yml` | Nightly schedule, manual dispatch, PRs that touch the cluster chart, `test/autoscaler` or the provider pins of `deploy/clusterctl/Dockerfile` | `test/autoscaler`: the cluster autoscaler as the chart renders it, with the real Cluster API core and no Proxmox, in one kind cluster per Kubernetes minor of the chart's image map. Never a required check (it has a `paths` filter). Read-only token, no secret, nothing is pushed. Hosted runner. |
 | `vm-artifact-export.yml` | Manual dispatch on `main` only: `variant`, `os`, `kubernetes_version`, `template_vmid`, optional build target `environment` | One run from a lab template to a published image. `export` (self-hosted, label `proxcloud-vm-artifact-export`, no registry credential): template guard, read-only copy, inventory, review, sanitize, postscan, cold boot, bundle, public evidence. Then hosted: `publish` (calls `vm-artifacts.yml`), `attest` (build provenance for the pushed digest, verified in the job, and for the evidence record's sha256) and `verify` (anonymous pull, no credential). No PR/fork trigger; the export job uses the environment `vm-artifact-export` (a named build target: that environment instead), and its runner must be restricted to this workflow on `main` (owner settings, not expressible here). See [VM artifact export and publishing](vm-artifact-publishing.md). |
 | `vm-artifacts.yml` | Called by `vm-artifact-export.yml` only (`workflow_call`); no manual or event trigger | The reusable publisher: accepts only the successful `export` job of the calling run and only for what was dispatched, re-verifies the three files, refuses an existing tag, pushes with ORAS and records the digest of that push. Hosted runner. |
-| `vm-templates.yml` | Selected image-source pushes to `main`, weekly schedule, manual dispatch | Builds Debian/Ubuntu templates directly in PVE and publishes by pool/tags. Privileged self-hosted runner; no PR/fork trigger. |
-| `k8s-node-templates.yml` | Manual dispatch, required Kubernetes `version` | Builds node templates; `network_mode` defaults `static`. Privileged self-hosted runner; no PR/fork trigger. |
+| `vm-templates.yml` | Selected image-source pushes to `main`, weekly schedule, manual dispatch | Builds Debian/Ubuntu templates directly in PVE and publishes by pool/tags. Runs on `main` only. Privileged self-hosted runner; no PR/fork trigger. |
+| `k8s-node-templates.yml` | Manual dispatch, required Kubernetes `version` | Builds node templates; `network_mode` defaults `static`. Runs on `main` only. Privileged self-hosted runner; no PR/fork trigger. |
 
 The source of truth is [.github/workflows](../.github/workflows/). Image-relevant
 path filters and per-job conditions matter: a green skipped Docker workflow does
@@ -330,7 +331,7 @@ about 41 minutes, 30 of them the nine real-guest load balancer tests):
 | `go-test` | `gofmt`, `govulncheck` (with the release toolchain), the unit tests (`go test ./...`), the Compose install test and the prepull policy module |
 | `go-integration` | the integration tests of `test/integration` that start no load balancer guest, with `cmd/api`. One of them, `TestNodeLeg` (`node_leg_test.go`), runs the node leg command in a privileged container and builds its image, `test/integration/images/node-leg.Dockerfile`, in every run: it needs the Debian mirror and `download.proxmox.com`. When one of them does not answer in three tries the job is red and the build says `mirror:`. The test takes about 1 to 2 minutes |
 | `go-guest (udp-stop-start)`, `go-guest (udp-a)`, `go-guest (udp-b)`, `go-guest (other-a)`, `go-guest (other-b)` | the nine real-guest load balancer tests (build tags `integration && guest`), each shard on its own runner, with the four guest images (below) |
-| `go-platform` | integration tests of `internal/platform/project` (function tests under `-race`), `internal/platform/admin`, `internal/cloud/syncjob` and `internal/cloud/dbaascred` (including backup credential repair and concurrent creation); one PostgreSQL per test |
+| `go-platform` | integration tests of `internal/platform/project` (function and certificate tests under `-race`), `internal/platform/admin`, `internal/cloud/syncjob` and `internal/cloud/dbaascred` (including backup credential repair and concurrent creation); one PostgreSQL per test |
 
 - **Every guest test runs in exactly one shard, by construction.** The shards are `-run` / `-skip`
   pairs over the names that start with `TestLB`:
@@ -432,7 +433,7 @@ starts the API (whose reconcile pins them) and signs in with a scripted browser 
 `python3 test/mariadb/drill.py` runs the chart `database-cluster` against the real mariadb-operator with its webhook, the
 Cilium and the operator that the platform BOM pins, and a RustFS store, in kind with three machines whose volumes cannot
 move. No workflow runs it: run it by hand when the chart's MariaDB part or the operator's version changes, and before a lab
-run. It needs Docker, kind, kubectl, helm and curl, about 12 GiB of memory and half an hour. It works in a directory
+run. It needs Docker, kind, kubectl, helm, Go and curl, about 12 GiB of memory and half an hour. It works in a directory
 of its own below `DRILL_DIR` (or the temporary directory) with a cluster whose name it makes up, and removes only these.
 `test/mariadb/test_drill.py` checks that without a cluster, in the `installer` job.
 
@@ -443,6 +444,11 @@ of its own below `DRILL_DIR` (or the temporary directory) with a cluster whose n
   rows of each.
 - **The update**: databases made on 0.6.2 take the chart of the tree. One had a schedule change that was refused, one is a
   restored one, one runs 10.11 with three instances.
+- **The portal's part**, which a chart alone cannot do: `drill.py portal` runs the portal's own code
+  (`TestMariaDBDrillPortal`) as the service account of `deploy/dbaas-cluster/rbac.yaml`. It makes databases with one and with
+  three instances, and one as v0.17 left it, and restores them, also after they were deleted. It resets passwords, and deletes databases with and
+  without the right on volume claims. When `app` cannot sign in, it prints the operator's users and grants; `drill.py up portal` leaves the
+  cluster up to look at.
 - `drill.py big` measures the staging space of a backup and a restore of data that does not compress, in about 25 minutes,
   and fails when it is more than half of a 40 GiB system disk; the other half is for the system, its images and logs.
   5 GiB took 10.9 GiB at most in the backup and 16.7 GiB in the restore.
@@ -623,8 +629,9 @@ entries first. Six rules; the first three were measured in #516:
   with the Trivy release and the commands of `security-scan.yml`, and runs
   `check_scan_report.py` with the scanned image ID. A blocking finding fails the leg
   before the registry login and the push, and the `release` job, which needs every leg,
-  creates no GitHub Release. The other legs of a tag still push their images: the
-  matrix does not wait for every scan before the first push. The reports are kept for
+  creates no GitHub Release. The other legs of a tag still push their images, under a
+  tag of the run: no image gets the release's tag before every leg passed
+  ([The images of a release](#the-images-of-a-release)). The reports are kept for
   three days (artifact `docker-scan-<image>-<sha>`).
 
 What to expect on a pull request: `proxcloud-sandbox-runtime` takes its build stages from the
@@ -787,10 +794,14 @@ plane, #1276), by the tag `proxmox-kamaji-cluster-v0.2.2`, digest
 `sha256:cce35a127ee60d9b4157bf3487ed09ea8116c72a83dba8f76f73f3da44d2ae47`. No BOM pins it, and the chart source on
 `release/v0.17` is `0.2.1` again: when a running cluster moved from `0.2.1` to it, its API failed for 10 to 56 seconds on three of
 seven test sites ([why](managed-k8s.md#cpu-of-a-hosted-control-plane)). The next version from that branch is
-above `0.2.2`. On `main` the chart keeps the request: in `0.3.0` and in `0.3.1`, which goes with moving one cluster after the other, both
-published by their tags, and in the source, `0.3.2`, whose storage driver formats no disk it cannot read
-([why](managed-k8s.md#a-storage-driver-that-can-format-a-disk)). No BOM may pin one of them before a test site has shown that move
-([what it has to show](managed-k8s.md#cpu-of-a-hosted-control-plane)).
+above `0.2.2`. On `main` the chart keeps the request: in `0.3.0` and in `0.3.1`, which goes with moving one cluster after the other, both published by their
+tags and pinned by no release, and in `0.3.2`, whose storage driver formats no disk it cannot read
+([why](managed-k8s.md#a-storage-driver-that-can-format-a-disk)).
+
+Five versions the BOM of `main` names were published for `0.18.0`, each by its own tag: `proxmox-kamaji-cluster` `0.3.2`, pinned after test sites had shown
+the move to `0.3.1`, which replaces the same pods of the control planes ([what they measured](managed-k8s.md#cpu-of-a-hosted-control-plane)), `database-cluster` `0.6.4`,
+`proxcloud-platform` `0.1.7` (`upgradeFrom` `0.1.2` to `0.1.5`), `proxcloud-services-gateway` `0.4.0` (`upgradeFrom` `0.3.1` to `0.3.3`) and `proxcloud-registry` `0.1.0`,
+a component of its own that is only added. The platform cluster stays on `proxmox-kamaji-cluster` `0.2.1`: a later version would only add a move that changes nothing there.
 
 `make image` / `make push` build/push **only the API**. `make deploy` sets only
 `api.image.tag`; it does not roll matching frontend/sandbox images automatically.
@@ -798,24 +809,144 @@ For a coordinated development deployment, set all required image pins explicitly
 or use an actually published versioned chart. These commands mutate an image
 registry or cluster; they are not CI verification steps.
 
+### The images of a release
+
+On a `v*` tag `docker.yml` sets the tag of the release last, and once:
+
+1. Each leg of `build` pushes its scanned image as `build-<run id>-<attempt>` and records the digest (artifact
+   `image-digest-<image>`, 90 days). This tag stays in the registry and means nothing to an installation. Never delete it:
+   GHCR deletes a digest with all its tags, so the release's own tag goes with it.
+2. `attest` requires one digest of every image and signs them all in one build attestation. The job has no checkout, and
+   no other job may sign.
+3. `tag-images` (`.github/scripts/release_images.py`) sets `vX.Y.Z` on each image, after `gh` confirmed that `docker.yml`
+   attested this digest for this image, this tag and this commit. When the tag exists already, the image it names is
+   judged by the same rule: it stays, or the job stops before it sets any tag. Any answer of the registry but "there is
+   no such tag" stops the job too.
+4. The Release text lists the digests. It can be edited, so the attestation is the proof.
+
+This is a rule of the workflow, not of the registry: GHCR moves a tag on push, and whoever may write packages can still
+do that. The attestation shows it, because nobody else can sign as this workflow at this tag. Releases before `v0.18.0`
+have no attestation. Compose, the installer and the chart still take the images by tag and do not check it.
+
+To check the images of a release, each by the digest that its tag names now (Docker and the GitHub CLI; the Release text
+has the same commands):
+
+```sh
+tag=vX.Y.Z
+for image in ghcr.io/mutex-solutions/proxcloud-admin ghcr.io/mutex-solutions/proxcloud-api ghcr.io/mutex-solutions/proxcloud-sandbox-proxy ghcr.io/mutex-solutions/proxcloud-sandbox-runtime ghcr.io/mutex-solutions/proxcloud-web; do
+  digest=$(docker buildx imagetools inspect "$image:$tag" | awk '/^Digest:/ {print $2}')
+  gh attestation verify "oci://$image@$digest" \
+    --repo mutex-solutions/proxcloud \
+    --cert-identity https://github.com/mutex-solutions/proxcloud/.github/workflows/docker.yml@refs/tags/$tag \
+    --source-ref refs/tags/$tag \
+    --deny-self-hosted-runners \
+    --format json --jq "if any(.[].verificationResult.statement.subject[];
+      .name == \"$image\" and \"sha256:\" + .digest.sha256 == \"$digest\")
+      then \"$image:$tag $digest\" else error(\"signed as another image\") end" || echo "NOT CONFIRMED: $image:$tag"
+done
+```
+
+It prints one line `<image>:<tag> <digest>` for each image that this release signed. `NOT CONFIRMED` means that `gh` could
+not prove it, which is also its answer when GitHub or the registry cannot be reached.
+
+For the app chart, `gh attestation verify oci://ghcr.io/mutex-solutions/charts/proxcloud:X.Y.Z` with the same flags and
+`helm.yml` in place of `docker.yml`. Always name the workflow with `--cert-identity` and the tag with `--source-ref`:
+`--signer-workflow` is only a prefix pattern ([why](vm-catalog.md#how-it-is-produced)).
+
+### A release run that stopped half way
+
+Open the red run of the tag and press **Re-run failed jobs**. That is right after every failure that was not a decision
+of the workflow (a registry, a network, a runner). GitHub allows it for 30 days after the run started.
+
+| What failed | What exists | What to do |
+|---|---|---|
+| `bom-verify`, or the scan in a leg of `build` | No image has the release's tag | Read the reason. A pin or a registry that did not answer: re-run the failed jobs. A finding that needs a change of the code: the next patch, because a tag is never moved |
+| Another step of a leg of `build` | No image has the release's tag; the images of the other legs are kept | Re-run the failed jobs. Only that leg builds again, under a new tag of the run |
+| `attest` | The same | Re-run the failed jobs |
+| `tag-images`, by the registry | Some images may have the release's tag | Re-run the failed jobs. It keeps the tags it set and adds the missing ones |
+| `tag-images`, with "does not serve" and a digest | An image of this run was deleted from the registry | Re-run all jobs: only a new build brings it back |
+| `tag-images`, with "gh could not confirm an attestation" | Not known: `gh` fails in the same way when GitHub cannot answer. Its own words are in the log | Delete nothing. Re-run the failed jobs, later when GitHub reports an incident. When it stays red: [An image that is not confirmed](#an-image-that-is-not-confirmed) |
+| `tag-images`, with "names it as another image" | This release signed the digest, but as another of its images | The same section |
+| `release` | Every image has its tag | Re-run the failed jobs |
+| `helm.yml`, `publish` or another chart job | The chart version may be published | Re-run the failed jobs. The same content is found and skipped, and its digest is handed on; other content fails the job |
+| `helm.yml`, `attest-chart` | The chart is published, unsigned | Re-run the failed jobs |
+
+- **Re-run all jobs** replaces nothing, and is needed only where the table says so. It builds and signs new images, and
+  those that have the release's tag already keep it. Images that have no tag yet get the new build, so the images of a
+  release can come from two attempts. Both are signed, and the list in the Release text names what the tags name.
+- A job that fails in the same way every time because the workflow of the tagged commit is wrong is not repaired by a
+  re-run. Fix it on the release branch and tag the next candidate or patch: a tag is never moved.
+- After 30 days, or when the run is gone, release the next patch.
+- The runs of `docker.yml` and `helm.yml` are independent: finish both before you tell anybody to install.
+- A run of a tag uses the workflow of the tagged commit. A re-run of a tag up to `v0.17.x` therefore still pushes over the
+  images of that release: do not re-run one.
+- `capmox.yml` and `clusterctl.yml` push the tag of their image directly and refuse one that exists: a run that stopped
+  after its push cannot be run again. Release the next build number.
+
+#### An image that is not confirmed
+
+`tag-images` stays red on an image after a second run, and GitHub reports no incident. Find out what the image is before
+anybody touches it, because a wrong deletion takes away a good release:
+
+1. Ask `gh` from your own computer, with the commands of [The images of a release](#the-images-of-a-release), for this
+   release and for an earlier one from `v0.18.0` on (for the first of them, the image of `capmox.yml` with the command that
+   its run printed). When the earlier one is not confirmed either, `gh` or GitHub is the cause: wait and re-run the failed
+   jobs.
+2. Look at the digest of the message on the page of the package: who pushed it, when, and **all its tags**.
+   `build-<run id>-<attempt>` with the id of this run means that this release built it. Do not delete it. When `gh` still
+   finds no attestation, the job `attest` did not sign it: re-run all jobs, and when that does not help, release the next
+   patch.
+3. The message says "which vX.Y.Z names already", the digest has no `build-` tag of this run, and `gh` says itself that
+   there is no attestation while it confirms another image: somebody else set the tag. Treat it as a possible break-in.
+   An admin of the package takes the tag away. When it is the only tag of the digest, delete that version. When the digest
+   has other tags, an older release for example, do not delete it: push any other image with the release's tag first, which
+   moves the tag, and delete the version of that image. Then re-run the failed jobs. If anybody may have pulled the image,
+   release the next patch too and say so.
+
+### What goes into a chart
+
+`helm.yml` checks three things before it logs in to the registry:
+
+- **The commit.** A chart with a tag of its own is published from a commit on `main` or on a release branch
+  `release/vX.Y` (`release_policy.py chart`). Merge first, then tag the merged commit. The app chart follows the rule of
+  its tag ([The release procedure](#the-release-procedure-on-a-release-branch)).
+- **Helm.** `.github/scripts/install_helm.sh` installs one release, `HELM_VERSION` at the top of the workflow, checked by
+  size and sha256. A new version is a pull request that changes the three values together.
+- **The bundled charts.** `Chart.lock` pins the versions of the charts inside the app chart, not their archives. The file
+  `deploy/charts/proxcloud/charts.sha256` holds the sha256 of each. A pull request that changes a version in `Chart.yaml`
+  writes the list again:
+
+  ```sh
+  helm dependency update deploy/charts/proxcloud
+  (cd deploy/charts/proxcloud/charts && sha256sum *.tgz) > deploy/charts/proxcloud/charts.sha256
+  ```
+
+  A pull request fails on a difference as a tag does. When the list did not change and an archive did, its publisher
+  replaced a published version: find out why before you accept it.
+
+Like the check of the mirror, these stop a mistake and a changed download, not a person who may push a tag: the run uses
+the workflow of the tagged commit.
+
 ## Permissions and secrets
 
 Normal test/container/chart CI does not need a manually created GHCR PAT, PVE
 credential or kubeconfig. GitHub supplies `GITHUB_TOKEN`; publish jobs request
-`packages: write`, and release creation requests `contents: write`. Three jobs request
+`packages: write`, and release creation requests `contents: write`. Four jobs request
 `issues: write` and nothing else to write: `nightly-issue` of `test.yml`, `full-scan-issue`
-of `security-scan.yml`, and `release-issues` of `docker.yml`, which runs after the Release
+of `security-scan.yml`, `issue` of `bom-upstream.yml`, and `release-issues` of `docker.yml`, which runs after the Release
 of a tag ([What a release does to issues](#what-a-release-does-to-issues)). Three jobs request
 `actions: write` and nothing else to write: `scan-release-line` of `security-scan.yml`, which
 starts the daily scan of the newest release branch, `publish-update` of `docker.yml`, which
 starts `publish-update.yml` after the Release of a stable tag, and the job of
 `vm-artifact-export.yml` that starts `vm-catalog.yml`. Keep the
 repository token default read-only and grant only necessary job permissions.
+Two jobs may sign a build attestation of a release and do nothing else, `attest` of `docker.yml` and `attest-chart` of
+`helm.yml` (`id-token: write`, `attestations: write`, no checkout).
 Existing packages must grant the workflow repository access. A public repository
 does not automatically make every newly created GHCR package public: verify each
 package's visibility and anonymous pull behavior.
 
-The built-in-template pin job pushes a branch and opens a PR. It requires the
+The built-in-template job `pin` pushes a branch and opens a PR; the job that builds the images cannot. It requires the
 Actions policy **Allow GitHub Actions to create and approve pull requests** at the
 applicable organization/repository levels, plus its declared PR/content rights.
 A token-created pin PR may need a reviewed GitHub App/manual check path if normal
@@ -844,7 +975,10 @@ the refs that may use it, and only the job that reads it names the environment:
   Proxmox token.
 - An environment name that is empty is no environment. That is how the other legs of `build`, and every
   leg on a branch or a pull request, have none. A name that does not exist is created by GitHub without
-  secrets and without a rule: create the environment, its rule and its secrets before a workflow names it.
+  secrets and without a rule: create the environment, its rule and its secrets before a workflow names it. The two
+  template workflows offer their targets as a list for that reason: a new one is added to the input's `options`.
+- In the two template workflows the Proxmox token is in the environment of two steps, the configuration check and the
+  build, and not in that of the job, where every action and tool would get it.
 - A called workflow (`workflow_call`) sees an environment's secrets only when its own job names the
   environment and the caller passes the secrets; the calling job cannot name one. No called workflow
   here gets a secret.
@@ -874,8 +1008,8 @@ version without the `v`), and only that key goes into the API's build, as a buil
   hexadecimal and base64. A build that is no release must have no key.
 - Without the secret the build of a tag of this repository fails, and there is no Release: the
   images would never send the request, and no later step would notice. In a fork the release builds with a warning
-  and never sends the request. The other images and the chart may be out by then: put the secret into the environment
-  `release` and re-run the failed jobs of the same run.
+  and never sends the request. No image has the release's tag by then, but the chart may be out: put the secret into the
+  environment `release` and re-run the failed jobs of the same run.
 
 To set it:
 
@@ -946,9 +1080,9 @@ GitHub runs 20 jobs at a time for all repositories of the organisation together.
 |---|---|---|
 | `test.yml` | all but one | `nightly-issue` |
 | `security-scan.yml` | `changes`, `scan`, `template-images`, `security-gate`, `render-comment` | `base-images`, `comment`, `full-scan-issue`, `scan-release-line` |
-| `docker.yml` | `changes`, `bom-verify`, `build-check`, `docker-gate` | `build`, `release`, `release-issues`, `publish-update` |
-| `helm.yml` | `lint` | every publishing job |
-| `capmox.yml`, `clusterctl.yml`, `charts-mirror.yml`, `sandbox-templates.yml`, `vm-export-tools.yml` | `check` | `publish`, `attest`, `build` |
+| `docker.yml` | `changes`, `bom-verify`, `build-check`, `docker-gate` | `build`, `attest`, `tag-images`, `release`, `release-issues`, `publish-update` |
+| `helm.yml` | `lint` | every publishing job, `attest-chart` |
+| `capmox.yml`, `clusterctl.yml`, `charts-mirror.yml`, `sandbox-templates.yml`, `vm-export-tools.yml` | `check` | `publish`, `attest`, `build`, `pin` |
 | `autoscaler.yml`, `bom-verify.yml`, `release-base.yml`, `gh-source-build.yml`, `krb5-source-build.yml`, `openssh-backport.yml` | all | |
 | `disarm.yml`, `publish-update.yml`, `vm-catalog.yml`, `vm-artifacts.yml`, `vm-artifact-export.yml`, `vm-templates.yml`, `k8s-node-templates.yml` | | all, on the runners they had |
 
@@ -957,8 +1091,10 @@ secret, or when it runs for a tag only. That is why `docker.yml` has two build j
 builds and scans the same way for a pull request and the merge queue, with a read-only token.
 
 Whoever controls a machine decides what its jobs report. So a job that may write takes nothing from a job that may move: no
-cache, no artifact and no output, except in its `if`, where the output can only skip the job (`build` names its images itself
-instead of reading the list of `changes`). The one exception is the text of the security comment on a pull request of this
+cache, no artifact and no output, except in its `if`, where the output can only skip the job (`build` and `attest` name the
+images themselves instead of reading the list of `changes`). Two of them read an artifact, in runs where no job is on our
+own runners: `attest` of `docker.yml` runs for a tag only, and `pin` of `sandbox-templates.yml` on `main`, where the job
+`check` is skipped. The one exception is the text of the security comment on a pull request of this
 repository. What remains is the result: such a machine could call a failed test green.
 
 `base-images` holds no rights and stays all the same: it reads the manifests of ten Docker Hub images past every mirror, and
@@ -1120,12 +1256,12 @@ runner that is neither hosted nor the one expression of [Our own runners](#our-o
 environment, reads a secret other than `GITHUB_TOKEN` (one exact exception: `UPDATE_CHECK_MASTER` and its environment in `docker.yml`, only in the expressions that ask for a tag first) or has a
 job with a write token that no condition keeps away from a pull request (and from the merge queue, where
 the workflow runs there), and when one of the three image build workflows gets a trigger other than a
-dispatch, the schedule and its one push filter. In every workflow, a secret other than `GITHUB_TOKEN` is read
-only by a job that names an environment, and every job names each action and each called workflow by a full
-commit hash, with its version in a comment, not by a tag or a branch that its owner can move; only a local one
+dispatch, the schedule and its one push filter, or a job on its self-hosted runner that does not ask for `main`.
+In every workflow, a secret other than `GITHUB_TOKEN` is read only by a job that names an environment, and every
+job names each action and each called workflow by a full commit hash, with its version in a comment, not by a tag or a branch that its owner can move; only a local one
 (`./`) has none. A job with a read-only token is no exception: its answer decides what is built and merged.
 Every checkout has `persist-credentials: false`, so the job's token is not left in the work tree, but for the one
-job that pushes with Git (`sandbox-templates.yml`, the digest pins). It runs from
+job that pushes with Git (`pin` of `sandbox-templates.yml`). It runs from
 the pull request's own tree, so it catches our mistakes. It does not stop a fork that changes its copy:
 the approval does.
 
@@ -1376,6 +1512,88 @@ Not verified:
 - Whether a pinned version is still the wanted one. The check proves a pin is
   still served, not that it is current.
 
+## Upstream versions and fixes
+
+`bom_verify.py` proves that a pin is still served. It does not say that upstream has something newer,
+and Dependabot does not read the platform BOM. [`bom_upstream.py`](../.github/scripts/bom_upstream.py)
+(standard library only) does both halves of that question, every day, for `main` and for the newest
+release branch:
+
+- **Versions.** The table `ROWS` in the script has one row per third-party component: of the BOM, of the
+  installer's `versions.yml`, of what our charts install (databases, disk drivers, the add-ons of a
+  customer's cluster, the registry, the sandbox stack) and of the portal's own Compose file, its
+  PostgreSQL included. A row says where the version is pinned, where upstream publishes it (GitHub
+  releases, a Helm index, an OCI tag list) and the **line we follow**: the newest patch of the pinned
+  minor for a project that maintains several minors (Kubernetes, k3s, Cilium, cert-manager, etcd), the
+  newest of the major for one that repairs only its newest. The report gives the newest version on that
+  line and since when the pinned one is behind; what is newer outside the line is named too ("newest of
+  all") and makes nothing behind. An image pinned by digest is behind too when upstream built its tag again.
+- **Fixes.** The images of each pinned version (a chart is rendered with `helm template` to name them)
+  are scanned by digest with the Trivy release and the gate rules of `security-scan.yml`. HIGH and
+  CRITICAL findings with a fix are named with the version that fixes them. Such findings in the newest
+  version of the line are listed apart, and so is what has no fix: no newer pin on the line solves
+  either, and neither blocks. A version outside the line is not scanned, so the report does not say
+  whether it has the fix. An image we build ourselves (`proxcloud-clusterctl`, `proxcloud-capmox`) is
+  behind as soon as a fix is out, because building it again is ours to do.
+- **Our charts as a site gets them.** They are read in `deploy/charts` and once more as published, at the
+  version and digest the BOM pins: an image that is newer in the source does not hide the older one that the
+  BOM still installs.
+
+What it does not see:
+
+- What the platform's programs pull on their own: only what a chart, the BOM or our files name is read.
+- That upstream stopped maintaining the line itself. The last patch of an old minor reads as current; the
+  report names the newest version of all beside it. An image on an OS without support is listed, and blocks nothing.
+- The security releases of what has no scanned image: gVisor, the Gateway API, Helm, Packer, `busybox` and
+  `pause`. Their rows compare versions only, so a hold there may last 90 days: read upstream's notes first.
+- A new pin of a shape the test does not know. It knows a chart, a download or a `version:` of the BOM, a key of
+  `versions.yml`, an image written in one string, and a `tag:` that starts with a number. gVisor's package in
+  `node-setup`, the Gateway API's folder and the lists of Kubernetes versions are none of these: give such a pin
+  its row by hand.
+- The Bitnami subcharts, which are off by default and for development only: they have no row.
+
+**The report.** The daily run of `bom-upstream.yml` replaces the text of one issue, `bom-upstream: newer
+versions and fixes for what the platform installs`, with a section for `main` and one for the release
+branch. A release branch cut before the check existed is read with `main`'s copy of the script. The run
+opens the issue when something is behind and never closes it; two runs of `main` never overlap. The
+artifacts of the run hold the whole report. A `-dev` BOM turns nothing red. What could not be read does,
+whatever the BOM: an unread version list, image or pin is never reported as current.
+
+**A new component** needs its row in the same pull request: `test_bom_upstream.py` (job `installer`) fails
+on a third-party version or image that no row reads.
+
+**The gate.** It asks twice:
+
+- **The release pull request.** When the BOM of the tree that would land is a release's (`release` without
+  `-dev`), the job `bom-upstream` of `test.yml` runs the whole check, and the required check `test-gate` is
+  red while a row is behind or could not be read. It does not matter which files the pull request changes. In
+  a merge queue it runs again on the queued tree. The release branches have no queue, and GitHub does not
+  let a green check expire: when the run is older than 48 hours, start it again before the merge
+  (`gh run rerun <run> --job <job>`). A merge on an older one publishes nothing, because the tag asks again.
+- **The tag.** `release_policy.py upstream`, in `docker.yml` and `helm.yml`, refuses a `v*` tag unless the
+  newest run of `bom-upstream.yml` on the release branch at the tagged commit is green, started within the
+  last 48 hours, and no hold of that commit has ended since. The push of the release commit starts that run
+  by itself. The daily run does not count: it belongs to a commit of `main`.
+
+**A row that stays behind on purpose** is a line in
+[`deploy/platform/upstream-holds.json`](../deploy/platform/upstream-holds.json), reviewed like any other
+change:
+
+```json
+{"component": "cilium", "pinned": "1.18.16", "since": "2026-12-20", "until": "2027-01-10",
+ "why": "1.18.18 waits for the drill of the live cluster upgrade"}
+```
+
+`component` and `pinned` are the first two columns of the report. `since` is the day of the decision, not the
+day the version fell behind, and `until` is the last day it holds. `why` is printed in the public issue. A hold
+may last 90 days, and 30 when an image of the pinned version has a HIGH or CRITICAL with a fix. After `until`
+the row is behind again; a longer wait is a new decision with new dates. When the pin moves, its hold goes in
+the same pull request: the check reports a hold of a version that is not pinned, and is red until it is gone.
+
+To ask by hand: `python3 .github/scripts/bom_upstream.py` compares the versions alone and prints the table.
+Without `GH_TOKEN` GitHub answers 60 requests an hour, which is enough for one run. With Trivy and Helm
+installed, `--trivy <program> --db-metadata <cache>/db/metadata.json --out <folder>` scans too.
+
 ## The release procedure on a release branch
 
 From `v0.14` on, every app tag of a minor (`vX.Y.0-rc.N`, `vX.Y.0`, `vX.Y.1`, ...) is on its release
@@ -1438,11 +1656,19 @@ is cut. A patch without a candidate goes straight to its release pull request.
    candidates](#release-candidates); a final or a patch joins the fragments
    ([The release step](#the-release-step)), moves the stable pins and writes
    `docs/releases/vX.Y.Z.md` ([Release notes](#release-notes)). Its head gets the `--release` run of
-   `bom-verify.yml`. An independent reviewer reviews it and someone other than its author merges it,
+   `bom-verify.yml`, which is no required check: whoever merges reads it and does not merge on a red one. Its
+   `test-gate` holds the comparison with upstream ([Upstream versions and
+   fixes](#upstream-versions-and-fixes)). Move the pins that are behind in pull requests of their own before this
+   one, under the rules of the BOM; the release pull request adds only the dated reasons for what stays.
+   An independent reviewer reviews it and someone other than its author merges it,
    with `security-gate`, `test-gate`, `docker-gate` and `release-base-check` green against the
    branch: the release commit `C`.
 3. **The push runs of `C`** on the branch (`test.yml`, `docker.yml`, `security-scan.yml`) are green:
-   `gh run list --branch release/vX.Y --commit C`.
+   `gh run list --branch release/vX.Y --commit C`. So is the push run of `bom-upstream.yml`, which the tag's
+   gate reads. It counts for 48 hours: if the tag comes later, start the same run again with `gh run rerun <run>`,
+   which asks upstream anew at `C`. (A new run by `gh workflow run` is at the head of the branch, which is `C` only
+   until the next merge.) If upstream has released something since, that run is red and needs a pin or a reason,
+   which is a new release commit: tag soon after the push run.
 4. **The 20-times run.** `gh workflow run test.yml --ref release/vX.Y` while `C` is the branch's head;
    nothing merges into the branch before it has started. It must be green on its first attempt or
    named by a triage verdict ([The nightly run](#the-nightly-run)); the tag's runs refuse otherwise.
@@ -1459,12 +1685,15 @@ is cut. A patch without a candidate goes straight to its release pull request.
    python3 .github/scripts/bom_verify.py --release
    for bom in deploy/platform/previous/*.yaml; do python3 .github/scripts/bom_verify.py --release --bom "$bom"; done
    GITHUB_REPOSITORY=mutex-solutions/proxcloud GH_TOKEN="$(gh auth token)" python3 .github/scripts/release_policy.py nightly
+   GITHUB_REPOSITORY=mutex-solutions/proxcloud GH_TOKEN="$(gh auth token)" python3 .github/scripts/release_policy.py upstream
    ```
 
 7. **The tag**: `git tag vX.Y.Z C && git push origin vX.Y.Z`. The tag's runs gate again, then publish
    the five images, the app chart and the GitHub Release; read the `docker` and `helm` runs and the
-   Release before telling anyone to install. After a stable tag read the `publish-update` run too, and
-   start it again if it is red: `docker` stays green without it. A tag is never moved or deleted.
+   Release before telling anyone to install. A red run is finished with **Re-run failed jobs**
+   ([A release run that stopped half way](#a-release-run-that-stopped-half-way)), within the 48 hours of the upstream check: in
+   `helm.yml` the gate and the chart push are one job, so a later start asks for a newer check of `C` too. After a stable tag read the
+   `publish-update` run too, and start it again if it is red: `docker` stays green without it. A tag is never moved or deleted.
 8. **After the tag**, one pull request into the branch keeps the tag's BOM under `previous/` and sets
    the next `-dev` ([Previous BOMs](#previous-boms)), in the BOM and in `PortalVersion`
    (`X.Y.(Z+1)-dev`; after a candidate `vX.Y.Z-rc.N` it stays `X.Y.Z-dev`); then a forward merge brings
@@ -1476,8 +1705,9 @@ is cut. A patch without a candidate goes straight to its release pull request.
 The details and the checks: [Older release branches and the forward
 merge](#older-release-branches-and-the-forward-merge). When: the same day a fix lands on the branch,
 before every release pull request (except when `main` is red or the forward conflicts: step 1
-above), and after the pull request that follows each tag. Run `main`'s copy
-of `.github/scripts/forward_merge.sh`, from a clean checkout of `origin/main`:
+above), and after the pull request that follows each tag. Take out the lines of `upstream-holds.json` whose
+version `main` does not pin: they are reasons of the release branch, and the daily check of `main` is red
+while one is left. Run `main`'s copy of `.github/scripts/forward_merge.sh`, from a clean checkout of `origin/main`:
 
 | Command | What it does |
 |---|---|
@@ -4851,7 +5081,8 @@ file the step prints a warning and falls back to the `## [X.Y.Z]` section of
 when a changelog section of a release from `0.8.0` on has no file, so only an rc tag
 without a file takes that path (`v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1`, `v0.14.1-rc.1`, `v0.15.0-rc.1`, `v0.15.0-rc.2`, `v0.15.2-rc.1`, `v0.15.3-rc.1`, `v0.16.0-rc.1` and `v0.17.0-rc.1` have one). An empty file, or one over 120000 characters, fails
 the step, and no Release is created. GitHub's generated commit and pull request
-list (`--generate-notes`) follows the body either way.
+list (`--generate-notes`) follows the body either way. Before it the workflow adds the section "Image digests"
+([The images of a release](#the-images-of-a-release)).
 
 `CHANGELOG.md` stays the complete record: every entry, with its detail, its
 file names and what was and was not verified. The release notes are the page a
@@ -4979,12 +5210,13 @@ The workflows currently **do not** provide a single atomic release gate:
 
 - Docker publication, `test.yml` and `security-scan.yml` are independent. Tag
   pushes run no tests and not `security-scan.yml`; the checks they run are the
-  platform BOM gate above and [the nightly gate](#the-nightly-run), before the
+  platform BOM gate above, [the nightly gate](#the-nightly-run) and [the upstream
+  gate](#upstream-versions-and-fixes), before the
   image builds and the chart, and the image scan of `docker.yml`, before each
   push. Choose an exact commit of the release branch whose push runs of the tests
   and the security gate completed successfully there
   ([The release procedure on a release branch](#the-release-procedure-on-a-release-branch)).
-- GitHub Release creation waits for all five image builds, but not for the
+- GitHub Release creation waits until all five images are attested and tagged, but not for the
   separate Helm publication workflow (which runs the platform BOM gate itself). Verify both before telling users to install.
 - The Release job validates the tag from the environment with the stdlib
   [release policy](../.github/scripts/release_policy.py). Only `vX.Y.Z` and

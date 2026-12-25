@@ -2,7 +2,7 @@
 
 **What changed**
 - New component "Container registry, platform run": `internal/platformlife/registry.go` and `registry_run.go`. `spec.registry`
-  selects the BOM feature `registry`; no BOM names it yet, so no platform is given one.
+  selects the BOM feature `registry`, which the BOM of 0.18.0 is the first to name. A platform whose settings do not ask for it is given none.
 - Two keys in the installation's sealed secrets: the signing key of the passes, whose public half goes into the chart, and the
   pull key. Both are written to the provider row of the kind `registry`, which the run registers.
 - New calls: the portal asks the registry over HTTPS before it registers the provider and in the Check, and a run calls the

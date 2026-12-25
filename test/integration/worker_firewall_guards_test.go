@@ -43,6 +43,8 @@ type wfwRig struct {
 	mu     sync.Mutex
 	vms    string   // the qemu rows of /cluster/resources
 	writes []string // every call that is not a GET
+	// answer, when set, is asked first about each GET (path and query), with mu held. An empty body is an error.
+	answer func(read string) (body string, ok bool)
 }
 
 func newWFWRig(t *testing.T) *wfwRig {
@@ -52,6 +54,15 @@ func newWFWRig(t *testing.T) *wfwRig {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		path := strings.TrimPrefix(r.URL.Path, "/api2/json")
+		if r.Method == http.MethodGet && g.answer != nil {
+			if body, ok := g.answer(strings.TrimPrefix(r.URL.RequestURI(), "/api2/json")); ok {
+				if body == "" {
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+				fmt.Fprint(w, body)
+				return
+			}
+		}
 		switch {
 		case r.Method != http.MethodGet:
 			g.writes = append(g.writes, r.Method+" "+path)
@@ -62,6 +73,8 @@ func newWFWRig(t *testing.T) *wfwRig {
 			fmt.Fprint(w, `{"data":[{"type":"node","node":"pve1","status":"online"}]}`)
 		case path == "/cluster/resources":
 			fmt.Fprintf(w, `{"data":[%s]}`, g.vms)
+		case path == "/pools/pc-p1":
+			fmt.Fprintf(w, `{"data":{"poolid":"pc-p1","members":[%s]}}`, g.vms)
 		case path == "/cluster/firewall/groups":
 			fmt.Fprint(w, `{"data":[{"group":"gcluster","comment":"st:p1:k8s-pc-c-a"},{"group":"glegacy","comment":"st:p1:k8s-ingress"},{"group":"gz","comment":"st:p1:k8s-pc-c-z"}]}`)
 		case strings.HasSuffix(path, "/config"):
@@ -95,7 +108,7 @@ func newWFWRig(t *testing.T) *wfwRig {
 	}
 	cluster := func(id, projectID string) pgdoc.M {
 		return pgdoc.M{"_id": "row-" + id, "serviceId": "k8s", "projectId": projectID, "region": "r1", "type": cloud.TypeKubernetesCluster,
-			"externalId": id, "data": pgdoc.M{"name": "demo"}}
+			"externalId": id, "data": pgdoc.M{"cluster": pgdoc.M{"name": "demo"}}}
 	}
 	reserved := func(clusterID, ip string) pgdoc.M {
 		return pgdoc.M{"_id": "pve/vtenant/" + ip, "serviceId": "pve", "networkId": "vtenant", "ip": ip, "prefix": 24,

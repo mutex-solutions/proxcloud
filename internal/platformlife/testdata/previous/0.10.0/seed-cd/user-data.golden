@@ -7,6 +7,7 @@
     "chmod 0755 /usr/local/bin/k3s",
     "curl -fsSL --retry 5 -o /run/proxcloud/install.sh 'https://raw.githubusercontent.com/k3s-io/k3s/v1.35.10%2Bk3s1/install.sh'",
     "printf '%s  %s\\n' '8598e002e61d658fed7b7542fc6d2c66d8da6eae69e088830105d2ee1ffb6d91' /run/proxcloud/install.sh | sha256sum -c -",
+    "chmod 0700 /var/lib/rancher/k3s/agent",
     "INSTALL_K3S_SKIP_DOWNLOAD=true INSTALL_K3S_VERSION='v1.35.10+k3s1' sh /run/proxcloud/install.sh",
     "timeout 600 sh -c 'until k3s kubectl get --raw /readyz >/dev/null 2>&1; do sleep 5; done'",
     "k3s kubectl apply -f /run/proxcloud/bootstrap.yaml",
@@ -36,6 +37,12 @@
       "content": "{\"kube-controller-manager-arg+\":[\"leader-elect=false\"],\"kube-scheduler-arg+\":[\"leader-elect=false\"],\"kube-cloud-controller-manager-arg+\":[\"leader-elect=false\"]}\n",
       "owner": "root:root",
       "path": "/etc/rancher/k3s/config.yaml.d/10-proxcloud-leader-elect.yaml",
+      "permissions": "0644"
+    },
+    {
+      "content": "version = 3\n[plugins.'io.containerd.cri.v1.images']\nimage_pull_with_sync_fs = true\n",
+      "owner": "root:root",
+      "path": "/var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.d/10-proxcloud-image-sync.toml",
       "permissions": "0644"
     },
     {

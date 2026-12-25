@@ -229,7 +229,7 @@ func TestLBSingleRecordsOnlyWhatIsServed(t *testing.T) {
 
 // During a replace the row lists one appliance for a while: it says so, and never ACTIVE (drill N2-7).
 func TestLBReplaceRestatesTheRow(t *testing.T) {
-	lb := &loadBalancer{ID: "abc", HA: true, Status: lbStatusActive, ServerID: "301", Appliances: []lbAppliance{
+	lb := &loadBalancer{ID: "abc", HA: true, Status: lbStatusActive, ServerID: "301", Replacing: time.Now().UTC().Format(time.RFC3339), Appliances: []lbAppliance{
 		{ServerID: "301", PrivateIP: "10.0.0.31", State: lbAppUp, Role: "BACKUP", HAProxyHash: "h"},
 		{ServerID: "302", PrivateIP: "10.0.0.32", State: lbAppUp, Role: "MASTER", HoldsVIP: true, HAProxyHash: "h"}}}
 	lbTakeOut(lb, "301")
@@ -240,6 +240,12 @@ func TestLBReplaceRestatesTheRow(t *testing.T) {
 	lbPutIn(lb, lbAppliance{ServerID: "303", PrivateIP: "10.0.0.33", State: lbAppBuilding})
 	if lb.Status != lbStatusDegraded || len(lb.Appliances) != 2 || !strings.Contains(lb.StatusMessage, "being replaced (appliance 303: it is booting)") {
 		t.Fatalf("with the new appliance booting: %s %q", lb.Status, lb.StatusMessage)
+	}
+	// The second appliance of a create, or one that is taken back: nothing is being replaced.
+	lb.Replacing, lb.Appliances = "", lb.Appliances[:1]
+	lbPutIn(lb, lbAppliance{ServerID: "304", PrivateIP: "10.0.0.34", State: lbAppBuilding})
+	if lb.Status != lbStatusDegraded || !strings.Contains(lb.StatusMessage, "still being prepared") {
+		t.Fatalf("with an appliance that joins: %s %q", lb.Status, lb.StatusMessage)
 	}
 }
 

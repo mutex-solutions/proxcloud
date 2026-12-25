@@ -156,8 +156,11 @@ sees, finds none and does nothing in Proxmox; the handler then drops the
 server's seed token and CD, gives back the addresses recorded for that server
 id, archives the VOLUME rows that name it and archives the row. The same route
 serves the row of a managed cluster's worker (the lab's stale row was one): a
-worker's row is an ordinary SERVER row of the project and the route has no
-check on it. Only a load balancer's VM row is refused (409: delete the load
+worker's row is an ordinary SERVER row of the project. From v0.18.0 the route
+refuses a worker of a cluster the project has (409, [api.md](api.md#route-groups)),
+but by the tags of the VM it finds, and here it finds none. A list that comes
+back without data is not taken for one without the VM: the delete answers 502
+and the row stays. A load balancer's VM row is refused (409: delete the load
 balancer). If the guest that took the number is one the token sees in another
 pool, the delete is refused instead (`vm <id> is not in project pool`), and
 that case is the `VM exists outside the expected pool` one above.

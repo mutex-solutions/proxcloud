@@ -342,7 +342,7 @@ func RollClients(ctx context.Context, in *Installation, sec *Secrets) (seed, wor
 		return nil, nil
 	}
 	if data, err := seed.GetSecretData(ctx, ClusterName, kubeconfigSecret); err == nil && len(data["value"]) > 0 {
-		workload, _ = kamajik8s.New(string(data["value"]))
+		workload, _ = kamajik8s.NewPlatform(string(data["value"]))
 	}
 	return seed, workload
 }
@@ -499,7 +499,7 @@ func ReadRoll(ctx context.Context, in *Installation, to *BOM, s RollSite) RollRe
 			continue
 		}
 		ns, name := str(p, "metadata", "namespace"), str(p, "metadata", "name")
-		whose, fix := "", "give its workload a second replica or delete the budget"
+		whose, fix := "", "wait until all its pods are ready, or give its workload a second replica, or delete the budget"
 		if names := databasesIn(ctx, apps, s.ProjectName, name+"-"); len(names) > 0 {
 			whose = " (" + strings.Join(names, ", ") + ")"
 		}

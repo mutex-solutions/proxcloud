@@ -132,6 +132,16 @@ func TestRestoreRowEngines(t *testing.T) {
 	}
 }
 
+// A source that was deleted is said to be gone, not to be on another version or in another place.
+func TestRestoreFromDeletedSource(t *testing.T) {
+	spec := dbaas.DatabaseSpec{ProjectID: "p1", Engine: "mariadb", RestoreFrom: &dbaas.RestoreSource{SourceID: "pc-d-deadbeef"}}
+	for source, want := range map[string]string{"pc-d-01234567": "was deleted", "pc-d-deadbeef": "the same version"} {
+		if got := noRestoreRow([]cloud.CloudResource{{ExternalID: source}}, spec); !strings.Contains(got, want) {
+			t.Errorf("with %s in the project: %s", source, got)
+		}
+	}
+}
+
 func TestRestoreTargetInput(t *testing.T) {
 	for _, in := range [][3]string{{"postgresql", "17", "targetTime"}, {"mariadb", "11.8", "targetTime"}, {"mariadb", "11.8", "backupName"}} {
 		for _, raw := range []any{nil, true, float64(12), " ", []any{}, map[string]any{}} {

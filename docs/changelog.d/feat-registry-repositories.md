@@ -16,6 +16,6 @@
 - **Deleting a project deletes its images** and ends the line on the bill. All its access tokens go first, those made with
   **Use in cluster** too. While its registry cannot be reached, and for 6 minutes after the project was last enabled, the
   project stays in deletion and the next sweep looks again.
-- **Nothing changes on a site that updates.** No release builds the registry yet, so the routes answer that the project has
+- **Nothing changes on a site that updates.** Until the operator switches a registry on the routes answer that the project has
   none, nothing is read and nothing is billed. The update adds no price to an existing plan. Once a registry exists without
   a price, **Catalog and pricing** in Platform setup says so.

@@ -41,9 +41,11 @@ Your Proxmox VE clusters and other providers are managed from **System → Cloud
 
 ### Maintenance jobs
 
-ProxCloud does some upkeep of its own, whether the job scheduler is on or not. It charges nothing, and there is nothing to set up.
+ProxCloud does some upkeep of its own, whether the job scheduler is on or not. It charges nothing, and there is nothing to set up. For example, a load balancer that missed a customer's new certificate, because one of its VMs was off or ProxCloud restarted, is brought up to date within minutes.
 
-To start a restored database without new timed jobs, turn off both this and the job scheduler:
+For that it reloads the load balancer, and starts one of its VMs that is stopped, also one that you stopped on Proxmox.
+
+To start a restored database without new timed jobs, turn off both this and the job scheduler. Do that for an older copy: a load balancer that still waited for a new certificate then would get the certificate of the copy, also over a newer one. Compare the certificates before you turn it on again.
 
 | Installed with | Off | On again |
 |---|---|---|
