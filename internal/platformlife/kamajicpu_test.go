@@ -379,7 +379,9 @@ func TestEtcdGrowthThatBeganOffersNoWayBack(t *testing.T) {
 	in.Spec.Clusters[0].EtcdMembers = 3
 	_, wl := RollClients(t.Context(), in, sec)
 	es, _ := p.r.Provider(t.Context(), "")
-	for members, offers := range map[int]int{1: 2, 2: 0} {
+	// One member first: with two, the site makes the second one's volume claim, which is a third reason after that.
+	for i, offers := range []int{2, 0} {
+		members := i + 1
 		p.wl.obj(etcdSts)["spec"].(map[string]any)["replicas"] = members
 		r := ReadEtcd(t.Context(), in, must(Current()).BOM, RollSite{CAPI: must(TokenClient(es, sec.CAPI)), Workload: wl})
 		if why := strings.Join(r.Blocking, "\n"); r.err != nil || len(r.Blocking) != 2 || strings.Count(why, "Or keep one member") != offers {
