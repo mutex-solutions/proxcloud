@@ -1031,6 +1031,46 @@ machine is ready, or 30 minutes after it was first found enabled.
 `cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size` and `...-max-size` annotations of the cluster's
 MachineDeployments. Do not scale a MachineDeployment by hand: the autoscaler takes the size as its own.
 
+### GPU node groups in the cluster chart
+
+From cluster chart 0.3.3 a node group can have NVIDIA cards: `machineGPUs: {mapping, count, model, taint}` in the values.
+**Only the chart can do it so far.** The portal still refuses a flavor with a GPU for a node group, no platform BOM pins this
+chart, and it was not run with a card yet. A cluster without such a group renders what 0.3.2 rendered, but for the chart's own
+version on the Deployment of its control plane. So a move from 0.3.2 replaces no node, changes no add-on and restarts no API
+server.
+
+It needs two things that the chart cannot check:
+
+- a node template with the NVIDIA driver, the NVIDIA Container Toolkit and `nvidia` as containerd's default runtime
+  (`machineImageId`);
+- a build of Cluster API's Proxmox provider that reads the annotation `vm.proxcloud.io/hostpci`. Any other build ignores it,
+  and the nodes come up without a card. The autoscaler takes such nodes for ones that are not ready. By its own defaults more than 3
+  of them that are also more than 45 % of the cluster's nodes stop its scaling for the whole cluster.
+
+| Part | What such a group gets |
+|---|---|
+| Cards | `count` cards (1 to 16) of the PCI mapping `mapping` for every machine, whichever are free on its Proxmox node when it starts. They are in the machine template as `vm.proxcloud.io/hostpci: "<mapping>:<count>"`, and Cluster API copies that to the machines |
+| Node labels | `nvidia.com/gpu.present=true`, `cluster-api/accelerator=<model>` and `proxcloud.io/gpu-model=<model>`. They win over a label of the group with one of these names |
+| Taint | With `taint: true`: `nvidia.com/gpu=present:NoSchedule`, so that pods without a card stay off. A group without GPUs that has a machine has to be in the cluster then, for its DNS and add-ons; without one the chart renders nothing |
+| Autoscaler | `gpu-type` and `gpu-count` in the capacity annotations, so a group grows for a pod that asks for `nvidia.com/gpu`. The minimum may be 0, beside a group without GPUs that has a machine; it has to be written, a missing one is refused |
+| Replacement | Always the old machine first, then the new one, one at a time on each Proxmox node: with every card in use a new machine could never start. A group on one Proxmox node with one machine is away until the new one is ready |
+
+What the cluster gets beside it:
+
+- **The device plugin of NVIDIA** (`addons.nvidiaDevicePlugin`, on by default), by which a pod asks for `nvidia.com/gpu`. Turn it
+  off to run the whole GPU Operator. That installs nothing in its place: install the Operator yourself, with
+  `driver.enabled=false` and `toolkit.enabled=false`. With neither, no pod gets a card, and the autoscaler takes the nodes for ones
+  that are not ready.
+- **The admission plugin `ExtendedResourceToleration`**, only with a tainted group: a pod that asks for a card gets the toleration
+  by itself when it is made. A pod that was made before the API servers run the plugin does not get it later: make it again, or
+  write the toleration into it. The first such group restarts the cluster's API servers once, and so does removing the last one.
+- **A toleration of MetalLB's speaker**, only with a tainted group: a Service with `externalTrafficPolicy: Local` is announced from
+  nodes that run its pods, and those may be GPU nodes alone. The speakers restart one after the other then, and
+  an address can move for a moment.
+
+All four values are part of the group's templates. Another count or mapping replaces its machines, and so do another model and the
+taint; no other group is touched. So write them when the group is made and keep them.
+
 ### A node group that is removed
 
 The chart renders one MachineDeployment per node group and per node of the group's image,
