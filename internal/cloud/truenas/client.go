@@ -72,7 +72,7 @@ func New(cfg Config) (*Client, error) {
 	cfg.URL = "wss://" + u
 	return &Client{cfg: cfg, http: &http.Client{
 		Timeout:   30 * time.Second,
-		Transport: &http.Transport{TLSClientConfig: pve.TLSConfigFor(pve.Config{Fingerprint: cfg.Fingerprint, InsecureTLS: cfg.InsecureTLS})},
+		Transport: &http.Transport{TLSClientConfig: pve.TLSConfigFor(pve.Config{Fingerprint: cfg.Fingerprint, InsecureTLS: cfg.InsecureTLS}), IdleConnTimeout: 90 * time.Second},
 	}}, nil
 }
 

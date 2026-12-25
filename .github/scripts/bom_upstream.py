@@ -628,15 +628,19 @@ def images_of(entry, bom_text, chart_text=render):
 def scan(ref, up, trivy, runner=subprocess.run, now=None):
     """{ref, name, fixable, unfixed, eol} of one image."""
     resolved = up.resolve(ref)
-    with tempfile.TemporaryDirectory() as folder:
-        output = Path(folder, "scan.json")
-        # The layer cache on disk takes one Trivy at a time; the one in memory lets several run side by side.
-        done = runner(base.trivy_command(trivy, output, resolved["name"]), capture_output=True, text=True, timeout=900,
-                      env={**os.environ, "TRIVY_CACHE_BACKEND": "memory"})
-        # --exit-on-eol 1: an exit code of 1 with a complete report is an old OS, which validate_report reads too.
-        if done.returncode not in (0, 1) or not output.is_file():
-            raise Unreadable("trivy: " + (done.stderr or "").strip()[-300:])
-        result = gate.validate_report(gate.load_json(output), resolved["config"], now, os_required=False)
+    for attempt in range(3):  # a download that broke off leaves no report
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder, "scan.json")
+            # The layer cache on disk takes one Trivy at a time; the one in memory lets several run side by side.
+            done = runner(base.trivy_command(trivy, output, resolved["name"]), capture_output=True, text=True, timeout=900,
+                          env={**os.environ, "TRIVY_CACHE_BACKEND": "memory"})
+            # --exit-on-eol 1: an exit code of 1 with a complete report is an old OS, which validate_report reads too.
+            if done.returncode in (0, 1) and output.is_file():
+                result = gate.validate_report(gate.load_json(output), resolved["config"], now, os_required=False)
+                break
+        time.sleep(2 ** attempt)
+    else:
+        raise Unreadable("trivy: " + (done.stderr or "").strip()[-300:])
     if done.returncode and not result.eol:
         raise Unreadable("trivy: " + (done.stderr or "").strip()[-300:])
     found = {"ref": ref, "name": resolved["name"], "eol": result.eol, "fixable": [], "unfixed": []}

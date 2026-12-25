@@ -27,6 +27,7 @@ type readInvariantAPI struct {
 	reads, applies   int
 	secretWrites     int
 	lastApplied      map[string]any
+	mariadb          map[string]any // what the operator has of the database
 }
 
 func copyReadInvariantApp(in map[string]any) map[string]any {
@@ -60,6 +61,12 @@ func (a *readInvariantAPI) ApplyApplication(_ context.Context, app map[string]an
 	}
 	a.app["spec"] = a.lastApplied["spec"]
 	return nil
+}
+func (a *readInvariantAPI) ListCRs(_ context.Context, _, _, plural, _, _ string) ([]map[string]any, error) {
+	if plural != "mariadbs" {
+		panic("unexpected list of " + plural)
+	}
+	return []map[string]any{a.mariadb}, nil
 }
 func (a *readInvariantAPI) ApplySecret(context.Context, string, string, map[string]string, map[string]string, map[string]string) error {
 	a.secretWrites++

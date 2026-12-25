@@ -1,0 +1,285 @@
+package dbaas
+
+import (
+	"cmp"
+	"crypto/sha256"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// mariaDBChart renders a MariaDB and returns its objects by "Kind name-without-the-id".
+func mariaDBChart(t *testing.T, version string, instances int, change func(cfg *Config, values map[string]any)) map[string]map[string]any {
+	t.Helper()
+	cfg, spec := testConfig(), chartSpec(EngineMariaDB, instances)
+	spec.Version, spec.MemoryGiB, spec.StorageGiB = version, 4, 40
+	cfg.Backup = BackupConfig{Endpoint: "https://s3.example.com", Bucket: "backups"}
+	values := BuildValues(cfg, spec)
+	values["databases"] = []any{map[string]any{"name": "shop"}}
+	values["users"] = []any{map[string]any{"name": "shop_writer", "databases": []any{"shop"}}}
+	if change != nil {
+		change(&cfg, values)
+	}
+	out := map[string]map[string]any{}
+	for _, d := range renderChart(t, values) {
+		out[digStr(d, "kind")+" "+strings.TrimPrefix(digStr(d, "metadata", "name"), spec.ID)] = d
+	}
+	return out
+}
+
+// myCnf reads spec.myCnf of a rendered MariaDB, and fails on a setting that is there twice.
+func myCnf(t *testing.T, db map[string]any) map[string]string {
+	t.Helper()
+	lines := strings.Split(strings.TrimSpace(digStr(db, "spec", "myCnf")), "\n")
+	if lines[0] != "[mariadb]" {
+		t.Fatalf("myCnf is %q", lines)
+	}
+	out := map[string]string{}
+	for _, l := range lines[1:] {
+		k, v, _ := strings.Cut(l, "=")
+		if _, twice := out[k]; twice {
+			t.Errorf("%s is there twice", k)
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// The number of connections is max_connections and nothing before it (chart 0.7.0): no limit on app or on a customer's own
+// user, where the operator has 20 and 10, and a proxy that takes as many as max_connections can be set to.
+func TestChartMariaDBConnections(t *testing.T) {
+	objects := mariaDBChart(t, "11.8", 3, nil)
+	for user, want := range map[string]map[string]any{
+		// name, host and the reference are the ones the operator makes this object with; the first two cannot change.
+		"-user":          {"name": "app", "host": "%", "secret": "pc-d-abc12345-auth"},
+		"-u-shop-writer": {"name": "shop_writer", "host": "%", "secret": "pc-d-abc12345-u-shop-writer"},
+	} {
+		u := objects["User "+user]
+		got := map[string]any{"name": digStr(u, "spec", "name"), "host": digStr(u, "spec", "host"), "secret": digStr(u, "spec", "passwordSecretKeyRef", "name")}
+		if asJSON(t, got) != asJSON(t, want) || dig(u, "spec", "maxUserConnections") != 0 {
+			t.Errorf("the User %s is %v", user, u)
+		}
+		if wave := digStr(u, "metadata", "annotations", "argocd.argoproj.io/sync-wave"); wave != "1" {
+			t.Errorf("the User %s is in wave %q: before the database is ready the operator has not made it", user, wave)
+		}
+	}
+	most := slices.IndexFunc(ParamsFor(EngineMariaDB), func(p Param) bool { return p.Name == "max_connections" })
+	if cfg := digStr(objects["ConfigMap -haproxy"], "data", "haproxy.cfg"); !strings.Contains(cfg, "\n  maxconn "+ParamsFor(EngineMariaDB)[most].Max+"\n") {
+		t.Errorf("the proxy does not take the %s connections that max_connections can be set to:\n%s", ParamsFor(EngineMariaDB)[most].Max, cfg)
+	}
+}
+
+// The settings a MariaDB has without its owner (chart 0.7.0): half its memory for the buffer pool, and with several
+// instances and backups binary logs that go after three days or at a fifth of the disk. The limit in size has the prefix
+// with which an older server starts although it does not know it. Without backups the logs stay as on 0.6.4: nothing could
+// make a replica again that needs one of them. What the owner sets stays.
+func TestChartMariaDBSettings(t *testing.T) {
+	for _, version := range chartVersions[EngineMariaDB] {
+		one, three := myCnf(t, mariaDBChart(t, version, 1, nil)["MariaDB "]), myCnf(t, mariaDBChart(t, version, 3, nil)["MariaDB "])
+		if want := map[string]string{"innodb_buffer_pool_size": "2048M"}; asJSON(t, one) != asJSON(t, want) {
+			t.Errorf("%s, one instance: %v", version, one)
+		}
+		if want := map[string]string{"innodb_buffer_pool_size": "2048M", "binlog_expire_logs_seconds": "259200", "max_binlog_size": "128M", "loose_max_binlog_total_size": "8192M"}; asJSON(t, three) != asJSON(t, want) {
+			t.Errorf("%s, three instances: %v", version, three)
+		}
+		bare := mariaDBChart(t, version, 3, func(_ *Config, values map[string]any) { values["backup"] = map[string]any{"enabled": false} })["MariaDB "]
+		if got := myCnf(t, bare); asJSON(t, got) != asJSON(t, one) || dig(bare, "spec", "replication", "replica") != nil {
+			t.Errorf("%s, three instances without backups: %v, %v", version, got, dig(bare, "spec", "replication"))
+		}
+	}
+	db := mariaDBChart(t, "11.8", 3, func(_ *Config, values map[string]any) {
+		values["mariadb"] = map[string]any{"parameters": map[string]any{"innodb_buffer_pool_size": "1G", "max_connections": "300"}}
+	})["MariaDB "]
+	if got := myCnf(t, db); got["innodb_buffer_pool_size"] != "1G" || got["max_connections"] != "300" || got["binlog_expire_logs_seconds"] != "259200" {
+		t.Errorf("with settings of the owner: %v", got)
+	}
+	// The system tables follow a newer series. The operator's helpers in the pods do not follow a newer operator by themselves:
+	// that would restart every database with an upgrade of the platform.
+	if got := asJSON(t, dig(db, "spec", "updateStrategy")); got != `{"mariadbAutoUpgradeEnabled":true}` {
+		t.Errorf("updateStrategy %s", got)
+	}
+}
+
+// Every copy of a backup, a restore or a replica's repair on a machine's system disk has a limit (chart 0.7.0). Each job
+// asks for all the room of the provider (mariadb.stagingGi), so one runs after the other, and a backup may take 45 % of it,
+// so that it can be restored within it. The repair is there for several instances with backups only. Its template is in
+// the MariaDB's sync wave: ArgoCD applies a later one only once the MariaDB is ready, and with a broken replica it never is
+// before the operator has the template.
+func TestChartMariaDBStaging(t *testing.T) {
+	type limit struct{ request, limit, volume string }
+	jobs := func(instances, staging int, backups bool) (map[string]limit, map[string]map[string]any) {
+		objects := mariaDBChart(t, "11.8", instances, func(cfg *Config, values map[string]any) {
+			cfg.MariaDBStagingGi = staging
+			cfg.setStaging(values)
+			values["backup"].(map[string]any)["enabled"] = backups
+		})
+		got := map[string]limit{}
+		read := func(job string, resources, volume any) {
+			r, _ := resources.(map[string]any)
+			got[job] = limit{digStr(r, "requests", "ephemeral-storage"), digStr(r, "limits", "ephemeral-storage"), fmt.Sprint(volume)}
+			if digStr(r, "limits", "memory") == "" || digStr(r, "limits", "cpu") == "" {
+				t.Errorf("%s has no limit of memory or CPU: %v", job, r)
+			}
+		}
+		for _, o := range objects {
+			if o["kind"] == "PhysicalBackup" {
+				job := "backup"
+				if dig(o, "spec", "schedule", "suspend") == true {
+					job = "repair"
+					if dig(o, "spec", "schedule", "cron") != nil || dig(o, "spec", "schedule", "onDemand") != nil || dig(o, "spec", "schedule", "immediate") != false {
+						t.Errorf("the template takes backups: %v", dig(o, "spec", "schedule"))
+					}
+					wave := func(o map[string]any) string {
+						w, _ := dig(o, "metadata", "annotations").(map[string]any)["argocd.argoproj.io/sync-wave"].(string)
+						return cmp.Or(w, "0")
+					}
+					if wave(o) != wave(objects["MariaDB "]) {
+						t.Errorf("the template is in wave %s, the MariaDB in %s", wave(o), wave(objects["MariaDB "]))
+					}
+				}
+				read(job, dig(o, "spec", "resources"), dig(o, "spec", "stagingStorage", "volume", "emptyDir", "sizeLimit"))
+				if o["spec"].(map[string]any)["timeout"] != "12h" {
+					t.Errorf("%s: timeout %v", job, dig(o, "spec", "timeout"))
+				}
+			}
+		}
+		if replica, _ := dig(objects["MariaDB "], "spec", "replication", "replica").(map[string]any); replica != nil {
+			if dig(replica, "recovery", "enabled") != true {
+				t.Errorf("the repair is off: %v", replica)
+			}
+			asks, _ := dig(replica, "bootstrapFrom", "restoreJob", "resources").(map[string]any)
+			read("repair's restore", asks, "")
+			// The replica's pod stays on the machine, with its room, while the job runs beside it.
+			if digStr(asks, "requests", "memory") != "128Mi" {
+				t.Errorf("a repair needs the room of the database twice: %v", asks)
+			}
+		}
+		return got, objects
+	}
+	got, _ := jobs(3, 0, true) // the chart's own figure, for a disk of 40 GiB
+	if want := map[string]limit{"backup": {"20Gi", "20Gi", "9216Mi"}, "repair": {"20Gi", "20Gi", "20480Mi"}, "repair's restore": {"20Gi", "20Gi", ""}}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("three instances: %v", got)
+	}
+	if got, _ = jobs(1, 80, true); fmt.Sprint(got) != fmt.Sprint(map[string]limit{"backup": {"80Gi", "80Gi", "36864Mi"}}) {
+		t.Errorf("one instance on machines with 160 GiB: %v", got)
+	}
+	// The jobs of a backup run on the machine of an instance, behind the same taints. Without any nothing is written.
+	taint := `[{"effect":"NoSchedule","key":"dedicated","operator":"Exists"}]`
+	for _, want := range []string{taint, "null"} {
+		for name, o := range mariaDBChart(t, "11.8", 3, func(_ *Config, values map[string]any) {
+			if want == taint {
+				values["scheduling"] = map[string]any{"tolerations": []any{map[string]any{"key": "dedicated", "operator": "Exists", "effect": "NoSchedule"}}}
+			}
+		}) {
+			if k := digStr(o, "kind"); (k == "PhysicalBackup" || k == "MariaDB") && asJSON(t, dig(o, "spec", "tolerations")) != want {
+				t.Errorf("%s has the tolerations %s, want %s", name, asJSON(t, dig(o, "spec", "tolerations")), want)
+			}
+		}
+	}
+	if got, objects := jobs(3, 80, false); len(got) != 0 || dig(objects["MariaDB "], "spec", "replication", "enabled") != true {
+		t.Errorf("without backups: %v", got)
+	}
+}
+
+// MariaDB and its proxy are named by tag and digest where a new database can get them. The operator reads the version from
+// the tag.
+func TestChartMariaDBImages(t *testing.T) {
+	pinned := regexp.MustCompile(`^docker\.io/library/(mariadb|haproxy):[0-9.]+(-alpine)?@sha256:[0-9a-f]{64}$`)
+	for _, version := range []string{"11.4", "11.8"} {
+		objects := mariaDBChart(t, version, 1, nil)
+		containers := dig(objects["Deployment -haproxy"], "spec", "template", "spec", "containers").([]any)
+		for _, image := range []string{digStr(objects["MariaDB "], "spec", "image"), digStr(containers[0].(map[string]any), "image")} {
+			if !pinned.MatchString(image) {
+				t.Errorf("%s: %q", version, image)
+			}
+		}
+	}
+}
+
+// Chart 0.7.0 is MariaDB's: every other engine renders the objects of 0.6.4, so that nothing of theirs restarts with it. A
+// later chart that means to change one replaces its sum here, which is printed.
+func TestChartOtherEnginesRenderAsOn064(t *testing.T) {
+	for engine, want := range map[string]string{
+		EnginePostgreSQL: "e42696c3f32fbf8d", EngineMySQL: "0d984b1db83d72e0", EngineValkey: "5d2032c7e4abad51",
+		EngineFerretDB: "ddf9ec3bebb876af", EngineOpenSearch: "b0ada482ab0d323d", EngineKafka: "65266530c12d91f9",
+	} {
+		raw := ""
+		for _, instances := range []int{1, 3} {
+			for _, backups := range []bool{true, false} {
+				cfg := testConfig()
+				cfg.Backup = BackupConfig{Endpoint: "https://s3.example.com", Bucket: "backups"}
+				values := BuildValues(cfg, chartSpec(engine, instances))
+				if b, ok := values["backup"].(map[string]any); ok {
+					b["enabled"] = backups
+				}
+				raw += asJSON(t, renderChart(t, values))
+			}
+		}
+		raw = regexp.MustCompile(`"helm\.sh/chart":"[^"]*"`).ReplaceAllString(raw, "")
+		if got := fmt.Sprintf("%x", sha256.Sum256([]byte(raw)))[:16]; got != want {
+			t.Errorf("%s renders other objects than on 0.6.4: %s", engine, got)
+		}
+	}
+}
+
+// What the portal says of a larger disk (storage_restarts) is what the chart does: it restarts a MariaDB when the settings of
+// the server change with the size. Whatever the customer's backup policy reads: a location with another store makes that
+// "unavailable", and the database keeps its backups and the limit.
+func TestMariaDBGrowthRestartsAreSaid(t *testing.T) {
+	said := func(svc *Service, spec DatabaseSpec, app map[string]any) (bool, map[string]any) {
+		db := databaseData(app, &databaseSource{svc: svc, projectID: spec.ProjectID, dbID: spec.ID})["database"].(map[string]any)
+		policy, _ := db["backup"].(map[string]any)
+		return db["storage_restarts"] == true, policy
+	}
+	svc, api, spec, values := mariaDB(t, "0.7.0", nil)
+	app := api.apps[key("argocd", spec.ID)]
+	backup := plainJSON(values()["backup"])
+	settings := func(size int) string {
+		values()["storage"] = map[string]any{"sizeGi": size}
+		for _, doc := range renderChart(t, values()) {
+			if doc["kind"] == "MariaDB" {
+				return digStr(doc, "spec", "myCnf")
+			}
+		}
+		t.Fatal("no MariaDB")
+		return ""
+	}
+	seen := map[bool]int{}
+	for _, instances := range []int{1, 3} {
+		for name, change := range map[string]func(b map[string]any){
+			"backups": func(map[string]any) {}, "off": func(b map[string]any) { b["enabled"] = false },
+			"no bucket": func(b map[string]any) { b["s3"].(map[string]any)["bucket"] = "" },
+		} {
+			values()["instances"], values()["backup"] = instances, plainJSON(backup)
+			change(values()["backup"].(map[string]any))
+			restarts := settings(20) != settings(40)
+			if got, _ := said(svc, spec, app); got != restarts {
+				t.Errorf("%d instances, %s: said %t, the chart restarts it: %t", instances, name, got, restarts)
+			}
+			seen[restarts]++
+		}
+	}
+	if seen[true] != 1 || seen[false] != 5 {
+		t.Errorf("restarts %v", seen)
+	}
+	values()["instances"], values()["backup"] = 3, plainJSON(backup)
+	for pin, want := range map[string]bool{"0.6.4": false, "v0.6.4": false, "0.7.0": true, "v0.7.0": true, "0.7.0+build.2": true, "0.7.x": false} {
+		dig(app, "spec", "source").(map[string]any)["targetRevision"] = pin
+		if got, _ := said(svc, spec, app); got != want {
+			t.Errorf("on chart %s: said %t, want %t", pin, got, want)
+		}
+	}
+	// A range is the chart that ArgoCD resolved it to.
+	sync := dig(app, "status", "sync").(map[string]any)
+	sync["revision"], sync["comparedTo"].(map[string]any)["source"].(map[string]any)["targetRevision"] = "0.7.0", "0.7.x"
+	dig(app, "spec", "source").(map[string]any)["targetRevision"] = "0.7.x"
+	if got, _ := said(svc, spec, app); !got {
+		t.Error("a range that is resolved to 0.7.0 is not said to restart")
+	}
+	svc.cfg.Backup.Bucket = "another"
+	if got, policy := said(svc, spec, app); !got || policy["enabled"] != false || policy["policy"] != backupUnavailable {
+		t.Errorf("after the location got another store: said %t, the policy %v", got, policy)
+	}
+}

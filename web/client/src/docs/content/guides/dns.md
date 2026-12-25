@@ -32,7 +32,7 @@ If your operator offers it, a domain you have at Cloudflare can stay there: you 
 From then on **everybody who may manage resources in this project can change the records of this domain here**.
 
 - **Cloudflare, once the domain uses its name servers** means that your registrar still names other name servers. Set the ones from the list there.
-- **Cloudflare, but the token does not work** means that it expired, was withdrawn or does not cover the domain. Connect the domain again with another token, or put a new one in its place: `PUT /api/v1/project/{id}/dns-credentials/{credId}` with `{"token": "..."}`.
+- **Cloudflare, but the token does not work** means that it expired, was withdrawn or does not cover the domain. Connect the domain again with another token, or put a new one in its place: **Replace** under **DNS tokens** at the end of the page **Certificates**, or `PUT /api/v1/project/{id}/dns-credentials/{credId}` with `{"token": "..."}`.
 - Records marked *(proxied)* are behind Cloudflare's proxy. Editing a set keeps it proxied. Records the portal makes are not proxied.
 - A name that belongs to this cloud itself, or that another project here looks after, is refused.
 
@@ -48,7 +48,7 @@ Choose **Records** on a zone. Seeing them needs the permission to read the proje
 - **Type**: A, AAAA, CAA, CNAME, MX, NS, PTR, SRV or TXT.
 - **Content**: one record per line. Saving replaces all records of that name and type. Text records are quoted for you.
 
-When something else in the project needs a record in your zone, such as a certificate, the portal writes it, and your changes keep it:
+When something else in the project needs a record in your zone, such as a certificate, the portal writes it, and your changes keep it. The list marks such values with what needs them, and after a save or a delete the page names those that stayed:
 
 - **TXT, CAA and SRV** records can have several values. Yours and the portal's stand side by side, and saving or deleting your values leaves the portal's. A value of your own that something in the project relies on stays when you remove it, and goes when nothing needs it any more.
 - **A, AAAA, CNAME, MX and PTR** records have one owner. Changing one that the portal wrote or relies on is refused, with the name of what needs it: change it there.

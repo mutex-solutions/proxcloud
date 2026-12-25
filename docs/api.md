@@ -1415,7 +1415,7 @@ is attached to none, and answers `503` while the registry does not answer (`GET 
 
 | Route on `/api/v1/project/{id}` | Right | Answer |
 |---|---|---|
-| `GET /registry` | `project:cloud_resource:read` | `{host, prefix, state, usedBytes, measuredAt?, quotaGiB, functions}`. `functions`: the project's functions can run its images. An image is `<host>/<prefix>/<repository>:<tag>`. `state` is `READY` or `UNAVAILABLE`, asked at each call. `usedBytes` is the last measurement, at most about 10 minutes old while the registry answers; a project that has stored nothing yet has `0` and no `measuredAt` |
+| `GET /registry` | `project:cloud_resource:read` | `{host, prefix, state, usedBytes, measuredAt?, quotaGiB, functions}`. `functions`: the project's functions can run its images. An image is `<host>/<prefix>/<repository>:<tag>`. `state` is `READY` or `UNAVAILABLE`, asked at each call. `usedBytes` is the last measurement, at most about 10 minutes old while the registry answers and the job scheduler runs. Without `measuredAt` the portal has no count yet and `0` is no figure: the project has stored nothing, the first count after its first push is still to come, the job could not read the registry, or the scheduler is off. The quota holds all the same, as the registry counts for itself |
 | `GET /registry/repositories?after=&limit=` | the same | The names without the prefix, sorted; `limit` 50, 200 at most. `paging.nextMarker` is the `after` of the next page and `paging.total` counts all |
 | `GET /registry/tags?repository=` | the same | Every tag of one repository: `{name, digest, sizeBytes, createdAt, usedBy?}`. `sizeBytes` adds up the configuration and layers of every platform, a shared layer once; `createdAt` is the date in the image, not that of the push. Either is `null` when the image does not say. `usedBy` names the project's functions that need the image |
 | `DELETE /registry/tags?repository=&tag=` | `project:cloud_resource:manage` | `{imageDeleted, cleanupPending}`, below. Deletes the tag, and the image with everything inside it when no other tag names it. `409` with the name of a function that needs the image (`usedBy`), also when another tag names it too. `403` for what the platform writes: `functions/` and tags that begin with `proxcloud-`. `404` for a repository or a tag that is not there |
@@ -1426,8 +1426,8 @@ What the answer of the `DELETE` says, once the tag is gone:
 |---|---|---|
 | `true` | `false` | The image is deleted |
 | `false` | `false` | The image stays: another tag names it, it is a part of another multi-platform image, or a function came to need it meanwhile |
-| `false` | `true` | The registry failed after the tag was deleted. The image can still be pulled by its digest. The portal goes on every 5 minutes until it is deleted, unless it has a tag again or a function needs it by then |
-| `true` | `true` | The image is deleted, and the registry failed on one that was inside it. The portal goes on with it in the same way |
+| `false` | `true` | The registry failed after the tag was deleted. The image can still be pulled by its digest. A job of the job scheduler tries again every 5 minutes until it is deleted, unless it has a tag again or a function needs it by then. While the scheduler is off nothing tries again, and the image goes with the registry's own clean-up: an image without a tag goes once its push is more than 7 days ago |
+| `true` | `true` | The image is deleted, and the registry failed on one that was inside it. It goes in the same two ways |
 
 - A function needs the image of every deployment it keeps, the last 10: what it runs, and what it can be rolled back to. A
   tag of such an image can be deleted once the function was deployed until the image left the last 10, or once the function
@@ -1437,7 +1437,7 @@ What the answer of the `DELETE` says, once the tag is gone:
 - The space comes back with the registry's clean-up, within about an hour.
 - A push to the repository during a delete may have to be repeated. A multi-platform push that shares an image with the
   deleted one can also succeed and lack that image: `docker` does not send what it found in the registry a moment before.
-  With `cleanupPending` this holds until the portal has ended the delete. Pushing again brings the image back.
+  With `cleanupPending` this holds until the image is gone. Pushing again brings the image back.
 - The portal does not know which clusters or servers use an image. The list of access tokens names the clusters that got a
   login from the portal, not what they pull with it.
 
@@ -1628,6 +1628,9 @@ From v0.17.0 some actions of a managed database answer `409` and change nothing
 | `UPGRADE` (v0.18.0) | the system image of the database is still being updated, or no primary instance runs on a database whose image was updated |
 | `RESTART`, `RESIZE`, `SET_PARAMETERS` | a MariaDB database with several instances on which database chart 0.6.2 or later is not fully applied |
 | `SET_BACKUP` (v0.18.0) | another schedule for a MariaDB database on a chart older than 0.6.4; the refusal names the one it has, with which the retention can change. Any change of its backups after the provider was given another store ([managed-dbaas.md](managed-dbaas.md#the-backups-of-a-mariadb-database)) |
+| `POST /api/v1/admin/service/{id}/db-clusters/{clusterId}/bump-chart` to chart 0.7.0 or later (v0.18.0) | a MariaDB database with several instances on which none of the charts 0.6.2 to 0.6.4 is fully applied, or of which an instance is not ready or has a replication error. `POST .../db-clusters/bump-chart` for all moves the others and lists this one under `errors` |
+| `SET_BACKUP` that turns backups on (v0.18.0) | a MariaDB database with several instances on chart 0.7.0 or later, of which one is not ready or has a replication error (`errors.details.reason` = `mariadb_not_ready`) |
+| `RESTART`, `RESIZE`, `SET_PARAMETERS`, `RESIZE_STORAGE` and `bump-chart` (v0.18.0) | a MariaDB database with several instances and backups on chart 0.7.0 or later, of which a replica has an error and is not being repaired yet: about five minutes. Taken again once the repair has begun, unless a second replica has an error younger than that |
 | `CREATE_BACKUP` (v0.18.0) | a MariaDB database on the platform's store with three backups that began in the last 24 hours, or while the backup asked for last is not completed (for an hour at most) |
 | any change (v0.18.0 on every provider, before only with the platform's backup store) | the database changed while this one ran, by another request or, rarely, by ArgoCD writing its state; read the database again and repeat it |
 | `MANAGE_ACCESS` with `expected` (v0.18.0) | the databases, the users or what they may use are not the ones in `expected` any more |
@@ -1639,6 +1642,16 @@ From v0.17.0 some actions of a managed database answer `409` and change nothing
 | `RESET_PASSWORD`, `RESET_USER_PASSWORD` (v0.18.0) | an instance of a MariaDB database is not ready, another request is resetting the same password, or the location's access rules do not let the portal check a new password yet |
 | `GET_CONNECTION_INFO` (v0.18.0) | a reset of the password of a MariaDB database is not over, so it is not known which one works. Ask again in a few minutes |
 | `REBUILD_INSTANCE` (v0.18.0) | the instance is the primary, is not there, or nothing says that it cannot follow; the primary changes or is not ready; the location's access rules do not allow it yet |
+
+From v0.18.0 the portal writes the provider's `config.database.mariadbStagingGi` (GiB, for the copies of one MariaDB backup or
+restore on a machine's disk) into a MariaDB database at create, with `SET_BACKUP`, `CREATE_BACKUP` and `bump-chart`. The runs of a
+managed-services platform keep the key at half of the disk of its machines. To change it by hand, send the whole `config.database` back
+with this one key changed ([the command](managed-dbaas.md#one-key-of-the-database-block)): `PUT /api/v1/admin/service/{id}`
+replaces that block, and a body with this key alone deletes the engines, the backup store and the rest. `0` or `null` takes the
+figure away. Of all keys of the block only this one and `mariadbStagingGiByRun` stay when the body leaves them out. When the
+provider has no such key, or no longer, the same requests take the figure out of the database, and the chart's default of 20
+holds. From chart 0.7.0 on a changed figure makes a new backup object, which takes one full backup
+([managed-dbaas.md](managed-dbaas.md#a-mariadb-database-from-chart-070)).
 
 From v0.18.0 `{"action": "UPDATE_SYSTEM_IMAGE"}` moves a PostgreSQL database made on Debian 11 to the image on Debian 13, same
 major version, in place. It takes no `data` and answers `{"result": "UPDATING"}`. It first looks into every logical database,
@@ -1694,6 +1707,10 @@ error}`) and, on a restored one, `database.restored_from` (`{id, backup_at}`, wi
 `name` of a file as `backupName`, or a `targetTime`, not both, and refuses one that is not text (`400`). It answers `409` when there is no such backup and
 `503` when the store does not answer, and then nothing was created
 ([managed-dbaas.md](managed-dbaas.md#the-backups-of-a-mariadb-database)).
+
+From v0.18.0 the row of a MariaDB database has `database.storage_restarts: true` when a larger disk restarts its instances: with
+several instances and backups, from chart 0.7.0 on. It goes by what the database runs with, also while `database.backup.policy`
+is `unavailable`.
 
 A MariaDB database is restored with the `root` password of its source. A create with `restoreFrom` of a database that is not in the project any more
 answers `400`; for a MariaDB database it works until the periodic sweep has removed that password, some minutes after the delete, and answers `409` from then on.
@@ -2964,7 +2981,9 @@ control planes state the CPU and memory they need; a `PUT /api/v1/admin/service/
 `config.database.{egressFence,backup,lbAddressPool,storageClasses}`,
 `config.database.engines.postgresql.replicas` (`[1, 3]`; before v0.17.0 `[1]` when the dbaas group
 spans fewer than three PVE nodes), `config.database.scheduling.{zoneKey,antiAffinity,machines}` (from v0.17.0, by the
-Proxmox nodes and machines of that group; the block's other keys stay), the kubeconfig, the object store's
+Proxmox nodes and machines of that group; the block's other keys stay), on a platform that runs MariaDB
+`config.database.mariadbStagingGi` (from v0.18.0: half of the disk of the `dbaas` machines, unless somebody set another figure
+than the one of the run before, which is in `config.database.mariadbStagingGiByRun` and which no `PUT` changes), the kubeconfig, the object store's
 `secret.adminAccessKey` and `secret.adminSecretKey` and the database row's
 `secret.backupAccessKey` and `secret.backupSecretKey` when the body carries them
 (sealed; a re-apply after a Remove mints new keys), and leaves the name,

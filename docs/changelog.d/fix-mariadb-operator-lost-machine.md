@@ -21,6 +21,7 @@
   seconds. It is not certain: in some cases writes still stop until the machine is back
   ([which](docs/managed-dbaas.md#when-a-database-machine-is-lost-mariadb)).
 - **A new password of a MariaDB database works when it is shown**, for `app` and for a customer's own users. The operator
-  looked at it only after 10 to 11 hours, and the old one worked until then. When the database does not take it in time, the old one
+  looked at it only after 10 to 11 hours, and the old one worked until then. Databases that exist get this with their next reset.
+  When the database does not take it in time, the old one
   is put back and checked, and the page says whether it works. Two resets at a time no longer mix, and the connection
   details show no password that was not checked ([details](docs/managed-dbaas.md#a-new-password-of-a-mariadb-database)).

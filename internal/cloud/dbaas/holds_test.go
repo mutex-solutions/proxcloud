@@ -1,12 +1,14 @@
 package dbaas
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -416,5 +418,250 @@ func TestCreatePlacement(t *testing.T) {
 	cfg.AntiAffinity = "soft"
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "antiAffinity") {
 		t.Errorf("antiAffinity soft: %v", err)
+	}
+}
+
+// Chart 0.7.0 restarts a MariaDB by its own update, before it changes the grant with which `app` writes on a read-only
+// server. So several instances take it only once a sync with 0.6.2 to 0.6.4 has succeeded; the pin alone is not enough.
+func TestReplicatedMariaDBTakesChart070AfterTheGrant(t *testing.T) {
+	for _, tc := range []struct {
+		name, engine string
+		applied      []string
+		pin, to      string
+		instances    int
+		held         bool
+	}{
+		{"straight from 0.5.3", EngineMariaDB, []string{"0.5.3"}, "0.5.3", "0.7.0", 3, true},
+		{"to a later one", EngineMariaDB, []string{"0.5.3"}, "0.5.3", "0.7.1", 2, true},
+		{"to a build of it", EngineMariaDB, []string{"0.6.1"}, "0.6.1", "0.7.0+build.2", 3, true},
+		{"0.6.2 pinned, its sync has not succeeded", EngineMariaDB, []string{"0.5.3"}, "0.6.2", "0.7.0", 3, true},
+		{"0.6.2 applied", EngineMariaDB, []string{"0.5.3", "0.6.2"}, "0.6.2", "0.7.0", 3, false},
+		{"made on 0.6.4", EngineMariaDB, []string{"0.6.4"}, "0.6.4", "0.7.0", 3, false},
+		{"the step before it", EngineMariaDB, []string{"0.5.3"}, "0.5.3", "0.6.4", 3, false},
+		{"on 0.7.0, whose sync has not succeeded", EngineMariaDB, []string{"0.6.4"}, "0.7.0", "0.7.1", 3, false},
+		{"one instance", EngineMariaDB, []string{"0.5.3"}, "0.5.3", "0.7.0", 1, false},
+		{"another engine", EnginePostgreSQL, []string{"0.5.3"}, "0.5.3", "0.7.0", 3, false},
+	} {
+		api, spec := newFakeAPI(), testSpec(tc.engine, testConfig().Engines[tc.engine].Versions[0])
+		s := NewWithAPI(api, testConfig(), "svc-dbaas")
+		if _, err := s.CreateDatabase(t.Context(), spec); err != nil {
+			t.Fatal(err)
+		}
+		app := api.apps[key("argocd", spec.ID)]
+		appValues(app)["instances"] = tc.instances
+		mariaDBReady(api, spec, tc.instances)
+		app["status"] = syncedOn(appValues(app), tc.applied...)["status"]
+		dig(app, "spec", "source").(map[string]any)["targetRevision"] = tc.pin
+		err := s.SetChartVersion(t.Context(), spec.ID, tc.to)
+		want := tc.to
+		if tc.held {
+			want = tc.pin
+		}
+		if (isConflict(err) && strings.Contains(err.Error(), "0.6.2, 0.6.3 or 0.6.4")) != tc.held || !tc.held && err != nil ||
+			digStr(api.apps[key("argocd", spec.ID)], "spec", "source", "targetRevision") != want {
+			t.Errorf("%s: %v, want held %t", tc.name, err, tc.held)
+		}
+	}
+}
+
+// mariaDBReady gives the database's MariaDB object that many ready instances. errno are the numbers of the error of its last
+// replica, of the connection and of a statement.
+func mariaDBReady(api *fakeAPI, spec DatabaseSpec, n int, errno ...int64) {
+	replicas := map[string]any{spec.ID + "-1": map[string]any{"lastIOErrno": int64(0), "lastSQLErrno": int64(0)}}
+	if len(errno) == 2 {
+		replicas[spec.ID+"-2"] = map[string]any{"lastIOErrno": errno[0], "lastSQLErrno": errno[1]}
+	}
+	ns := NamespaceFor(spec.ProjectID)
+	api.crs = map[string]map[string]map[string]any{"mariadbs": {
+		key(ns, "pc-d-sibling"): {"metadata": map[string]any{"name": "pc-d-sibling", "namespace": ns}, "status": map[string]any{"replicas": 3}},
+		key(ns, spec.ID):        {"metadata": map[string]any{"name": spec.ID, "namespace": ns}, "status": map[string]any{"replicas": n, "replication": map[string]any{"replicas": replicas}}}}}
+}
+
+// The two changes that bring a MariaDB the repair of a replica together with settings that restart it (the move to chart
+// 0.7.0, backups turned on there) wait until every instance is ready and none has an error: right after one the replica still
+// counts as ready, and nothing repairs it yet on an older chart. An earlier chart and one instance are not asked.
+func TestMariaDBWithAnInstanceAwayIsNotRestarted(t *testing.T) {
+	move := func(to string) func(s *Service, spec DatabaseSpec) error {
+		return func(s *Service, spec DatabaseSpec) error { return s.SetChartVersion(t.Context(), spec.ID, to) }
+	}
+	backups := func(s *Service, spec DatabaseSpec) error {
+		return s.SetBackup(t.Context(), spec.ProjectID, spec.ID, BackupSpec{Enabled: true, Schedule: "0 5 * * *"})
+	}
+	const away, broken = "instances of this MariaDB database are ready", "cannot follow the primary, and this change restarts"
+	for _, tc := range []struct {
+		name, chart      string
+		off              bool // made without backups
+		change           func(s *Service, spec DatabaseSpec) error
+		instances, ready int
+		errno            []int64
+		held             string
+	}{
+		{"to 0.7.0, one away", "0.6.4", false, move("0.7.0"), 3, 2, nil, away},
+		{"to 0.7.0, none ready", "0.6.4", false, move("0.7.0"), 3, 0, nil, away},
+		{"to 0.7.0, all ready", "0.6.4", false, move("0.7.0"), 3, 3, nil, ""},
+		{"to 0.7.0, one instance that is away", "0.6.4", false, move("0.7.0"), 1, 0, nil, ""},
+		{"to a build of 0.7.0, one away", "0.6.4", false, move("0.7.0+build.2"), 3, 2, nil, away},
+		{"to 0.6.4, one away", "0.6.2", false, move("0.6.4"), 3, 2, nil, ""},
+		{"from 0.7.0, one away", "0.7.0", false, move("0.7.1"), 3, 2, nil, ""},
+		{"to 0.7.0, a statement failed on one", "0.6.4", false, move("0.7.0"), 3, 3, []int64{0, 1062}, broken},
+		{"to 0.7.0, one needs a log that is gone", "0.6.4", false, move("0.7.0"), 3, 3, []int64{1236, 0}, broken},
+		{"to 0.7.0, one waits for the primary", "0.6.4", false, move("0.7.0"), 3, 3, []int64{2003, 0}, ""},
+		{"to 0.6.4, a statement failed on one", "0.6.2", false, move("0.6.4"), 3, 3, []int64{0, 1062}, ""},
+		{"backups on, one away", "0.7.0", true, backups, 3, 2, nil, away},
+		{"backups on, one away, a build of 0.7.0", "0.7.0+build.2", true, backups, 3, 2, nil, away},
+		{"backups on, all ready", "0.7.0", true, backups, 3, 3, nil, ""},
+		{"backups on, a statement failed on one", "0.7.0", true, backups, 3, 3, []int64{0, 1062}, broken},
+		{"backups on, one away, 0.6.4", "0.6.4", true, backups, 3, 2, nil, ""},
+		{"another schedule, one away", "0.7.0", false, backups, 3, 2, nil, ""},
+	} {
+		for _, platform := range []bool{true, false} { // the platform's store and an operator's own
+			svc, api, spec, values := mariaDB(t, tc.chart, func(cfg *Config) { cfg.Backup.PlatformManaged = platform })
+			values()["instances"] = tc.instances
+			if tc.off {
+				delete(values(), "backup")
+				if platform {
+					delete(dig(api.apps[key("argocd", spec.ID)], "metadata", "annotations").(map[string]any), backupPolicyAnnotation)
+				}
+			}
+			markApplied(api, spec.ID)
+			mariaDBReady(api, spec, tc.ready, tc.errno...)
+			before := asJSON(t, dig(api.apps[key("argocd", spec.ID)], "spec"))
+			err := tc.change(svc, spec)
+			// The Backups tab shows the sentence of a refusal that has a reason, and says "refresh" for one without.
+			if held := isConflict(err) && refusalReason(err) == "mariadb_not_ready" && strings.Contains(err.Error(), tc.held); held != (tc.held != "") || !held && err != nil {
+				t.Errorf("%s, platform store %t: %v, want %q", tc.name, platform, err, tc.held)
+			}
+			if changed := asJSON(t, dig(api.apps[key("argocd", spec.ID)], "spec")) != before; changed == (tc.held != "") {
+				t.Errorf("%s, platform store %t: changed %t", tc.name, platform, changed)
+			}
+		}
+	}
+}
+
+// A new version that has not reached the cluster holds the next chart of a database of several instances, and not that of a
+// MariaDB: the chart is what repairs one whose sync failed.
+func TestImageThatWaitsDoesNotHoldMariaDB(t *testing.T) {
+	for engine, held := range map[string]bool{EngineMariaDB: false, EngineMySQL: true, EnginePostgreSQL: true} {
+		api, spec := newFakeAPI(), testSpec(engine, testConfig().Engines[engine].Versions[0])
+		s := NewWithAPI(api, testConfig(), "svc-dbaas")
+		if _, err := s.CreateDatabase(t.Context(), spec); err != nil {
+			t.Fatal(err)
+		}
+		app := api.apps[key("argocd", spec.ID)]
+		appValues(app)["instances"] = 3
+		app["status"] = syncedOn(appValues(app), "0.6.3")["status"]
+		source := dig(app, "spec", "source").(map[string]any)
+		source["targetRevision"] = "0.6.4"
+		app["status"].(map[string]any)["operationState"] = map[string]any{"phase": "Failed", "syncResult": map[string]any{"source": plainJSON(source)}}
+		if err := s.SetChartVersion(t.Context(), spec.ID, "0.6.5"); (refusalReason(err) == "version_waits") != held || !held && err != nil {
+			t.Errorf("%s: %v, want held %t", engine, err, held)
+		}
+	}
+}
+
+// Between the error of a replica and the start of its repair nothing restarts a MariaDB or grows its volumes, whoever asks:
+// the operator would end neither. Nor while another replica is being repaired, when the error of this one is too young for
+// that repair. Everything else is taken then, and every change once the repair has begun, while another change is on its way, while nothing repairs the replica, and while a database is down for another reason: the change can be
+// what repairs it.
+func TestMariaDBRepairIsNotStoppedByARestart(t *testing.T) {
+	ctx := t.Context()
+	set := func(action string, mutate func(v map[string]any)) func(s *Service, spec DatabaseSpec) error {
+		return func(s *Service, spec DatabaseSpec) error {
+			return s.PatchDatabaseAction(ctx, spec.ID, action, func(v map[string]any) error { mutate(v); return nil })
+		}
+	}
+	parameters := func(value string) func(s *Service, spec DatabaseSpec) error {
+		return func(s *Service, spec DatabaseSpec) error {
+			return s.SetParameters(ctx, spec.ID, EngineMariaDB, map[string]string{"max_connections": value})
+		}
+	}
+	restarts := map[string]func(s *Service, spec DatabaseSpec) error{
+		"RESTART":        set("RESTART", func(v map[string]any) { v["restartedAt"] = "2026-12-25T00:00:00Z" }),
+		"RESIZE":         set("RESIZE", func(v map[string]any) { v["resources"] = map[string]any{"cpu": 7, "memoryGi": 9} }),
+		"SET_PARAMETERS": parameters("300"),
+		"RESIZE_STORAGE": func(s *Service, spec DatabaseSpec) error {
+			return s.ResizeStorage(ctx, spec.ProjectID, spec.ID, 900)
+		},
+		"bump-chart": func(s *Service, spec DatabaseSpec) error { return s.SetChartVersion(ctx, spec.ID, "0.7.1") },
+		"the autoscale tick": func(s *Service, spec DatabaseSpec) error {
+			_, err := s.AutoscaleTick(ctx, spec.ProjectID, nil)
+			return err
+		},
+	}
+	others := map[string]func(s *Service, spec DatabaseSpec) error{
+		"the parameters it has": parameters("200"),
+		"SET_BACKUP": func(s *Service, spec DatabaseSpec) error {
+			return s.SetBackup(ctx, spec.ProjectID, spec.ID, BackupSpec{Enabled: true, Schedule: "0 5 * * *", RetentionDays: 6})
+		},
+		"MANAGE_ACCESS": func(s *Service, spec DatabaseSpec) error {
+			_, err := s.SetAccess(ctx, spec.ProjectID, spec.ID, EngineMariaDB, []DBDatabase{{Name: "shop"}}, nil, nil, nil)
+			return err
+		},
+	}
+	for _, tc := range []struct {
+		name     string
+		io, sql  int64
+		recovery any // spec.replication.replica.recovery
+		repaired string
+		updated  string
+		ready    int64
+		held     bool
+		minutes  int // how old the error is, 0: older than the five minutes
+	}{
+		{"a statement failed", 0, 1062, map[string]any{"enabled": true}, "", "True", 2, true, 1},
+		{"it failed while the instance still counts as ready", 0, 1062, map[string]any{"enabled": true}, "True", "True", 3, true, 1},
+		{"it is about to be repaired", 0, 1062, map[string]any{"enabled": true}, "", "True", 2, true, 0},
+		{"the primary has the log no longer", 1236, 0, map[string]any{"enabled": true}, "", "", 2, true, 1},
+		{"the repair has begun", 0, 1062, map[string]any{"enabled": true}, "False", "True", 2, false, 0},
+		{"another replica is repaired, and the error of this one is young", 0, 1062, map[string]any{"enabled": true}, "False", "True", 1, true, 4},
+		{"the same with an error that is not of a statement", 1593, 0, map[string]any{"enabled": true}, "False", "True", 1, true, 4},
+		{"another replica is repaired, and this one needs no five minutes", 1236, 0, map[string]any{"enabled": true}, "False", "True", 1, false, 1},
+		{"another replica is repaired, and this one only lost the primary", 2003, 0, map[string]any{"enabled": true}, "False", "True", 1, false, 1},
+		{"another replica is repaired, and a change is on its way", 0, 1062, map[string]any{"enabled": true}, "False", "False", 1, false, 4},
+		{"a replica that was just repaired", 0, 0, map[string]any{"enabled": true}, "False", "True", 2, false, 1},
+		{"a change is on its way", 0, 1062, map[string]any{"enabled": true}, "", "False", 2, false, 1},
+		{"nothing repairs it", 0, 1062, nil, "", "True", 2, false, 1},
+		{"the repair is off", 0, 1062, map[string]any{"enabled": false}, "", "True", 2, false, 1},
+		{"the primary does not answer", 2003, 0, map[string]any{"enabled": true}, "", "True", 0, false, 1},
+		{"down after a bad parameter", 0, 0, map[string]any{"enabled": true}, "", "True", 2, false, 1},
+		{"all well", 0, 0, map[string]any{"enabled": true}, "True", "True", 3, false, 0},
+	} {
+		for changes, held := range map[*map[string]func(s *Service, spec DatabaseSpec) error]bool{&restarts: tc.held, &others: false} {
+			for name, change := range *changes {
+				svc, api, spec, values := mariaDB(t, "0.7.0", nil)
+				values()["instances"] = 3
+				values()["mariadb"] = map[string]any{"parameters": map[string]any{"max_connections": "200"}}
+				values()["autoscale"] = map[string]any{"enabled": true, "maxCpu": 7, "maxMemoryGi": 9}
+				ns := NamespaceFor(spec.ProjectID)
+				api.vpas[key(ns, AutoscaleVPAName(spec.ID))] = map[string]any{"status": map[string]any{"recommendation": map[string]any{
+					"containerRecommendations": []any{map[string]any{"target": map[string]any{"cpu": "7", "memory": "9Gi"}}}}}}
+				markApplied(api, spec.ID)
+				mariaDBReady(api, spec, 3)
+				since := time.Now().Add(-time.Duration(cmp.Or(tc.minutes, 6)) * time.Minute).UTC().Format(time.RFC3339) // as the operator writes it
+				object := func(id string, io, sql int64) map[string]any {
+					conditions := []any{map[string]any{"type": "Ready", "status": "False"}}
+					for name, status := range map[string]string{"ReplicaRecovered": tc.repaired, "Updated": tc.updated} {
+						if status != "" {
+							conditions = append(conditions, map[string]any{"type": name, "status": status})
+						}
+					}
+					return map[string]any{"metadata": map[string]any{"name": id, "namespace": ns},
+						"spec": map[string]any{"replication": map[string]any{"enabled": true, "replica": map[string]any{"recovery": tc.recovery}}},
+						"status": map[string]any{"replicas": tc.ready, "conditions": conditions, "replication": map[string]any{"replicas": map[string]any{
+							id + "-1": map[string]any{"lastIOErrno": int64(0), "lastSQLErrno": int64(0)},
+							id + "-2": map[string]any{"lastIOErrno": io, "lastSQLErrno": sql, "lastErrorTransitionTime": since}}}}}
+				}
+				// The broken one beside it is another database, and holds nothing.
+				api.crs["mariadbs"] = map[string]map[string]any{key(ns, spec.ID): object(spec.ID, tc.io, tc.sql), key(ns, "pc-d-sibling"): object("pc-d-sibling", 0, 1062)}
+				before := asJSON(t, dig(api.apps[key("argocd", spec.ID)], "spec"))
+				err := change(svc, spec)
+				if got := err != nil && strings.Contains(err.Error(), spec.ID+"-2 of this MariaDB database cannot follow"); got != held || !got && err != nil || got && name != "the autoscale tick" && !isConflict(err) {
+					t.Errorf("%s, %s: %v, want held %t", tc.name, name, err, held)
+				}
+				if changed := asJSON(t, dig(api.apps[key("argocd", spec.ID)], "spec")) != before; changed == (held || name == "the parameters it has") {
+					t.Errorf("%s, %s: changed %t", tc.name, name, changed)
+				}
+			}
+		}
 	}
 }

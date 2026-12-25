@@ -16,7 +16,8 @@
 - New provider kind `dns-hosted`, so far with the Admin API only, and connecting with the API or the MCP tool `create_dns_zone`: forms in
   both consoles follow. The DNS page of the customer console lists connected zones, says where each zone is served and disconnects them.
 - **The site's own zone can lie inside a larger domain at Cloudflare** (`config.siteZone` of that provider), such as `apps.example.net` in
-  `example.net`. No project writes there, also one that connects the same domain. Nothing is named by it yet.
+  `example.net`. No project writes there, also one that connects the same domain. No server gets a name from it yet; customers can prove a domain for a
+  certificate with one CNAME record that leads there.
 
 ### Changed
 

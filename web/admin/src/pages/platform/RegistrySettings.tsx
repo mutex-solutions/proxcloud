@@ -10,7 +10,7 @@ import { fmtDate } from "@/lib/format"
 import { errMsg } from "@/pages/setup/shared"
 import { CertificateUpload, Field, WriteOnlyToken } from "./ManagedS3Settings"
 import type { Installation, Problem } from "./model"
-import { priceOK, perHour, priceShown, registryFixed, ruleText, type PlanRule, type RegistryForm, type RegistryPrice, type RegistryTLSMode } from "./registryForm"
+import { TOKEN_ORDER, priceOK, perHour, priceShown, registryFixed, ruleText, type PlanRule, type RegistryForm, type RegistryPrice, type RegistryTLSMode } from "./registryForm"
 
 const PLANS = <Link to="/system/price-plans" className="underline underline-offset-4">Price plans</Link>
 const TLS: [RegistryTLSMode, string, string][] = [
@@ -89,7 +89,7 @@ export function RegistrySettings({ value, onChange, installation, unavailable, s
                 {field("registry-email", "acmeEmail", "Contact email of the registry", "For the account at Let's Encrypt.", { placeholder: "ops@example.org" })}
                 <WriteOnlyToken id="registry" stored={own} readOnly={!canManage} onToken={onToken}
                   note={own ? undefined : gateways ? "The Cloudflare token of the S3 gateway is used. Enter one here only when that one does not reach the zone of the registry's name." : undefined} />
-                {installation ? null : <p className="text-xs text-muted-foreground">Save the installation first: a token is stored for a saved one.</p>}
+                {installation ? null : <p className="text-xs text-muted-foreground">A token is stored for a saved installation. {TOKEN_ORDER}</p>}
               </div>
             )}
             <div className="grid gap-4 sm:grid-cols-2">

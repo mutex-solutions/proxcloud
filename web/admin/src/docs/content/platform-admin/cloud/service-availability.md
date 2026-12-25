@@ -27,13 +27,14 @@ The toggles live in the provider document under `config.services[<slug>][<region
 | `kamaji` | `kubernetes` | Managed Kubernetes clusters |
 | `dbaas` | `database` | Managed database clusters |
 | `sandbox` | `sandbox` | Sandboxes and their E2B API keys |
+| `registry` | `registry` | The container registry: private images and access tokens. The switch only hides the page. The registry and its tokens go on working |
 
 A new Proxmox provider starts with `compute`, `network`, `volumev3` and `image` enabled in its region. Each of the other kinds starts with its single service enabled.
 
 ## How far a toggle reaches
 
 - **Per region.** Enabling a service in one region makes it available only to clients in that region.
-- **Hiding a service everywhere.** A service stays visible in the portal as long as it's enabled in *any* region of *any* provider. To take a managed service (Kubernetes, Databases, Object storage) away from all clients without touching the providers, turn it off under **System > Platform > Managed services shown to tenants**. That only hides it in the portal: the providers keep syncing, and existing resources keep running and billing.
+- **Hiding a service everywhere.** A service stays visible in the portal as long as it's enabled in *any* region of *any* provider. To take a managed service (Kubernetes, Databases, Object storage, Container registry) away from all clients without touching the providers, turn it off under **System > Platform > Managed services shown to tenants**. That only hides it in the portal: the providers keep syncing, and existing resources keep running and billing.
 
 ## What happens when you disable
 

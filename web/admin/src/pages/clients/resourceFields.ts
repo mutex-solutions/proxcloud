@@ -4,11 +4,12 @@
 import { useCallback, useEffect } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { apiFetchEnvelope } from "@/lib/api"
+import { fmtBytes } from "@/lib/format"
 
 export type CloudResourceRow = Record<string, any>
 
 // The display name lives on the type-keyed object inside `data` (data.server.name, …);
-// buckets are flat (data.bucketName).
+// buckets are flat (data.bucketName), and so are functions and the container registry (data.name, data.status).
 export function resourceName(cr: CloudResourceRow): string {
   const d = (cr.data ?? {}) as Record<string, any>
   if (typeof d.bucketName === "string" && d.bucketName) return d.bucketName
@@ -17,6 +18,7 @@ export function resourceName(cr: CloudResourceRow): string {
       return (v as any).name as string
     }
   }
+  if (typeof d.name === "string" && d.name) return d.name
   return (cr.externalId as string) || (cr.id as string) || "—"
 }
 
@@ -27,7 +29,7 @@ export function resourceStatus(cr: CloudResourceRow): string | undefined {
       return (v as any).status as string
     }
   }
-  return undefined
+  return typeof d.status === "string" && d.status ? d.status : undefined
 }
 
 // What the resource's row says about its state, as the customer's page shows it: a database whose disk is full, for example.
@@ -51,6 +53,11 @@ export function resourceDiskUse(cr: CloudResourceRow): string | undefined {
   if (each.length === 0) return d.disk.state === "full" ? "Full" : "Not known"
   const list = replicas === 1 && each.length === 1 ? `${each[0].used_percent} %` : each.map((i) => `${i.name} ${i.used_percent} %`).join(", ")
   return each.length < replicas ? `${list}, the others are not known` : list
+}
+
+// What a project has stored in the container registry, by the last count.
+export function resourceStored(cr: CloudResourceRow): string | undefined {
+  return cr.type === "REGISTRY" && typeof cr.data?.usedBytes === "number" ? fmtBytes(cr.data.usedBytes) : undefined
 }
 
 export function resourceCreatedAt(cr: CloudResourceRow): string | undefined {

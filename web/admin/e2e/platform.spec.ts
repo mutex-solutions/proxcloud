@@ -307,7 +307,7 @@ test("the ready card: endpoints, the providers' gap, the platform kubeconfig and
   await expect(k8s.getByRole("link", { name: "Or do each step in Template updates" })).toHaveAttribute("href", "/system/template-updates")
   await expect(k8s.getByRole("link", { name: "attach it on the provider's Projects tab" })).toHaveAttribute("href", /\/system\/cloud-providers\/svc-/)
   const dbs = providers.getByRole("listitem").filter({ hasText: "lab Databases" })
-  await expect(dbs).toContainText("New projects do not get this provider, and the install attached it to no project")
+  await expect(dbs).toContainText("New projects do not get this provider. A project that has it keeps it.")
   await expect(dbs).not.toContainText("Kubernetes version")
   // One row says what tenants miss without the job scheduler, with the command; nothing turns it on from here.
   await expect(page.getByLabel("Job scheduler", { exact: true })).toContainText("a tenant cannot delete a project")

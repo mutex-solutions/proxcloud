@@ -88,8 +88,9 @@ export function TokenWay({ item, provider, hosts, onDone }: { item: TodoItem; pr
 const recordText = (r: DnsRecord) => `${r.name} TXT ${r.value}`
 const MAX_ZONES = 10
 
-// used: the site gets certificates itself. Where it does not, nothing uses a token, and the page asks for none; the ones that
-// were stored over the API can still be looked at and deleted. undefined: that, or which tokens there are, is not known now.
+// used: the site gets certificates itself. Where it does not, the page asks for no token; one that was stored over the API can
+// open a domain under DNS, so it can still be looked at, replaced and deleted. undefined: that, or which tokens there are, is
+// not known now.
 export function DnsTokens({ tokens, providers, used }: { tokens?: DnsToken[]; providers: DnsProvider[]; used?: boolean }) {
   const pid = useProjectId()
   const qc = useQueryClient()
@@ -142,7 +143,7 @@ export function DnsTokens({ tokens, providers, used }: { tokens?: DnsToken[]; pr
           <h2 id="dns-tokens" className="text-base font-medium">DNS tokens</h2>
           <p className="text-sm text-muted-foreground">
             {used ? "With a token the portal proves a domain by itself, at each renewal too. A domain that is only seen may still refuse a change."
-              : used === false ? "This site does not get certificates by itself, so nothing uses these tokens now."
+              : used === false ? "This site gets no certificates by itself. A token can still open a domain under DNS."
                 : "Whether this site uses these tokens is not known right now."}
           </p>
         </div>
@@ -158,7 +159,7 @@ export function DnsTokens({ tokens, providers, used }: { tokens?: DnsToken[]; pr
                 <Button variant="ghost" size="sm" disabled={check.isPending} onClick={() => check.mutate({ token: t })} aria-label={`Read the domains of ${t.name} again`}>
                   <RefreshCw aria-hidden="true" /> Read again
                 </Button>
-                {used && providerOf(t) && (
+                {providerOf(t) && (
                   <Button variant="ghost" size="sm" onClick={() => setEdit(t)} aria-label={`Replace token ${t.name}`}><Replace aria-hidden="true" /> Replace</Button>
                 )}
                 <Button variant="ghost" size="sm" onClick={() => setToDelete(t)} aria-label={`Delete token ${t.name}`}><Trash2 aria-hidden="true" /> Delete</Button>

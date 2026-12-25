@@ -107,4 +107,17 @@ type: application
 # volumes never grew. The first is a reload; with the second the bump alone restarts nothing, but the volumes of a database
 # whose storage was raised before grow then, and its instances can restart one after another. The portal counts 0.6.4 as the
 # first chart with either (internal/cloud/dbaas/diskfull.go). valkey, opensearch and kafka render what 0.6.3 did.
-version: 0.6.4
+#
+# 0.7.0 makes mariadb ready to be sold; every other engine renders what 0.6.4 did. A mariadb gets a limit for the
+# staging copy of its backups and restores (mariadb.stagingGi, which is in the name of the backup object now), users
+# without a limit of 20 or 10 connections, the upgrade of the system tables, a buffer pool of half its memory, a proxy
+# for 5,000 connections, and MariaDB 11.8.10 and 11.4.14, pinned by digest. The job of a restore asks for the CPU and memory
+# of the database, so its volume is made on a machine that has room for it. With several instances and backups its
+# binary logs expire, and a replica that cannot follow is made again from a backup; the template of that backup is in
+# the MariaDB's sync wave, because the database is not ready before the operator has it. An existing mariadb that takes
+# this chart restarts (one instance is away while it starts, several go replicas first), its proxies are replaced, and
+# one with backups takes one full backup. One with several instances needs 0.6.2 or later fully applied before: from an
+# older chart that restart comes before the grant of 0.6.2 and can lose writes. And every instance has to be ready: that
+# restart and the repair of a replica can wait for each other. The portal holds both (dbaas.SetChartVersion). The
+# consoles offer mariadb from this version on. test/mariadb/drill.py runs all of it, from 0.6.2 and 0.6.4 too.
+version: 0.7.0

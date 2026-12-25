@@ -1,5 +1,8 @@
 {{- if and (include "database-cluster.backupEnabled" .) (eq .Values.engine "mariadb") (gt (int .Values.instances) 1) }}
 {{/*
+NOTHING USES THIS YET: no chart names it on the source (spec.pointInTimeRecoveryRef), so nothing is archived. It stays
+because the operator looks for it as long as a database exists that was restored with restore.pitr (mariadb.yaml).
+
 Binlog archiving for TRUE point-in-time recovery, as opposed to
 bootstrapFrom.targetRecoveryTime, which only picks the nearest physical backup.
 

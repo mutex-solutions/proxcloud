@@ -48,6 +48,18 @@ class DrillTests(unittest.TestCase):
         self.drill.main(["down"])  # nothing left to do, and nothing is done
         self.assertEqual(self.clusters, ["proxcloud-mariadb-drill", "work"])
 
+    def test_no_image_tag_of_the_host_moves(self):
+        self.drill.main(["up"])
+        own = {c[3] for c in self.calls if c[:2] == ["docker", "tag"]}
+        self.assertEqual({n.partition(":")[0] for n in own}, {self.drill.cluster()})
+        self.assertEqual([set(c[2:]) for c in self.calls if c[:2] == ["docker", "rmi"]], [own])
+
+    def test_a_store_that_refuses_the_bucket_is_asked_again(self):
+        answers = ["<Error>not ready</Error>", "<Error>NoSuchBucket</Error>", "", "<Name>drill</Name>"]
+        with mock.patch.object(self.drill, "s3", lambda *_: answers.pop(0)), mock.patch.object(self.drill.time, "sleep"):
+            self.drill.main(["up"])
+        self.assertEqual(answers, [])
+
     def test_a_directory_of_someone_else_is_refused(self):
         self.drill.WORK.mkdir()
         theirs = self.drill.WORK / "data"
@@ -79,6 +91,20 @@ class DrillTests(unittest.TestCase):
         for text in ("connection refused", "'spec.storage' field is immutable"):
             with self.assertRaises(RuntimeError):
                 self.drill.refused(out(1, text))
+
+    def test_a_database_that_has_not_restarted_yet_is_not_taken_for_ready(self):
+        """Right after an apply the old instances are there, and ready. One that is away for a moment is no new one."""
+        db = object.__new__(self.drill.DB)
+        db.id, db.values = "pc-d-1", {"instances": 2}
+        states = [["a", "b"], ["a", None], ["a", "c"], ["d", "c"]]
+        asked = []
+
+        def get(_, name):
+            asked.append(name)
+            uid = states[min((len(asked) - 1) // 2, 3)][int(name[-1])]
+            return uid and {"metadata": {"uid": uid}}
+        with mock.patch.object(self.drill, "get", get), mock.patch.object(self.drill.time, "sleep"), mock.patch.object(db, "ready", lambda _: len(asked) // 2):
+            self.assertEqual(db.restarted(["a", "b"]), 4)
 
 
 if __name__ == "__main__":

@@ -37,7 +37,7 @@ Each project's detail page also carries a **public networks** allow-list. By def
 
 ### Clouds
 
-Your Proxmox VE clusters and other providers are managed from **System → Cloud providers**. That's where you register a cluster, shape its networks, storage profiles, templates and GPU mappings, and switch services (compute, networks, volumes, object storage, managed Kubernetes and databases) on or off. The Cloud Providers guides cover all of this.
+Your Proxmox VE clusters and other providers are managed from **System → Cloud providers**. That's where you register a cluster, shape its networks, storage profiles, templates and GPU mappings, and switch services (compute, networks, volumes, object storage, DNS, managed Kubernetes and databases, the container registry) on or off. DNS zones are served by your PowerDNS server, or stay at Cloudflare, where a customer connects a domain with a token of his own ([the provider for it](/docs/platform-admin/cloud/connect-a-cloud)). The container registry gives each project a private place for its images; [Managed services](/docs/platform-admin/managed-services) builds it. The Cloud Providers guides cover all of this.
 
 ### Maintenance jobs
 
@@ -67,7 +67,7 @@ Customers upload the certificates of their load balancers. You can also let them
 | The Helm chart | `api.certificates.letsencrypt: true` |
 | The installer | `certificates.letsencrypt: true` |
 
-This accepts the subscriber agreement of Let's Encrypt, and the API has to reach `acme-v02.api.letsencrypt.org` and `api.cloudflare.com`. A customer proves a domain with a Cloudflare API token of his own. Set up a mail server too: the owners of a project are then told when a renewal fails or a certificate, an uploaded one as well, is about to end. The mail's text is the message template `certificate_alarm`.
+This accepts the subscriber agreement of Let's Encrypt, and the API has to reach `acme-v02.api.letsencrypt.org` and `api.cloudflare.com`. A customer proves a domain in one of these ways: it is a DNS zone of his project, on your PowerDNS server or at Cloudflare; he stores a Cloudflare API token; or, once you have set a [site zone](https://github.com/mutex-solutions/proxcloud/blob/main/docs/cloud-integration.md#domains-at-cloudflare), he adds one CNAME record at any DNS host. Set up a mail server too: the owners of a project are then told when a renewal fails or a certificate, an uploaded one as well, is about to end. The mail's text is the message template `certificate_alarm`.
 
 The log of the API names the authority when it starts, and the button on a project's page **Certificates** then reads **New certificate**.
 
