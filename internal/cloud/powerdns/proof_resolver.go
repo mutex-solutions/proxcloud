@@ -77,11 +77,24 @@ func LookupProofTXT(ctx context.Context, resolvers []string, name string) ([]str
 }
 
 func queryProofTXT(ctx context.Context, endpoint, name string) ([]string, error) {
-	answer, id, err := exchange(ctx, endpoint, name, dnsmessage.TypeTXT)
+	wire, id, err := exchange(ctx, endpoint, name, dnsmessage.TypeTXT)
 	if err != nil {
 		return nil, err
 	}
-	return parseProofTXT(answer, id, name)
+	return parseProofTXT(wire, id, name)
+}
+
+// Query asks one resolver of OwnershipResolvers for the records of name (with its final dot) and answers all it sent,
+// the aliases it followed too. A name that does not exist is an answer without records, not an error.
+func Query(ctx context.Context, endpoint, name string, typ dnsmessage.Type) ([]dnsmessage.Resource, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	wire, id, err := exchange(ctx, endpoint, name, typ)
+	if err != nil {
+		return nil, err
+	}
+	m, err := parseAnswer(wire, id, name, typ)
+	return m.Answers, err
 }
 
 // exchange sends one question over TCP and returns the raw answer with the id it must carry. ctx needs a deadline.
@@ -130,19 +143,9 @@ func exchange(ctx context.Context, endpoint, name string, typ dnsmessage.Type) (
 }
 
 func parseProofTXT(wire []byte, id uint16, name string) ([]string, error) {
-	var m dnsmessage.Message
-	if err := m.Unpack(wire); err != nil {
+	m, err := parseAnswer(wire, id, name, dnsmessage.TypeTXT)
+	if err != nil {
 		return nil, err
-	}
-	if !m.Response || m.ID != id || m.OpCode != 0 || m.Truncated || len(m.Questions) != 1 || len(m.Answers) > 64 {
-		return nil, errors.New("invalid DNS proof response")
-	}
-	q := m.Questions[0]
-	if !strings.EqualFold(q.Name.String(), name) || q.Type != dnsmessage.TypeTXT || q.Class != dnsmessage.ClassINET {
-		return nil, errors.New("DNS proof question mismatch")
-	}
-	if m.RCode != dnsmessage.RCodeSuccess && m.RCode != dnsmessage.RCodeNameError {
-		return nil, errors.New("DNS proof resolver refused")
 	}
 	var txt []string
 	for _, rr := range m.Answers {
@@ -155,4 +158,21 @@ func parseProofTXT(wire []byte, id uint16, name string) ([]string, error) {
 		}
 	}
 	return txt, nil
+}
+
+func parseAnswer(wire []byte, id uint16, name string, typ dnsmessage.Type) (m dnsmessage.Message, err error) {
+	if err := m.Unpack(wire); err != nil {
+		return m, err
+	}
+	if !m.Response || m.ID != id || m.OpCode != 0 || m.Truncated || len(m.Questions) != 1 || len(m.Answers) > 64 {
+		return m, errors.New("invalid DNS proof response")
+	}
+	q := m.Questions[0]
+	if !strings.EqualFold(q.Name.String(), name) || q.Type != typ || q.Class != dnsmessage.ClassINET {
+		return m, errors.New("DNS proof question mismatch")
+	}
+	if m.RCode != dnsmessage.RCodeSuccess && m.RCode != dnsmessage.RCodeNameError {
+		return m, errors.New("DNS proof resolver refused")
+	}
+	return m, nil
 }

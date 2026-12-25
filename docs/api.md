@@ -710,8 +710,17 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   - `GET /api/v1/project/{id}/certificates` and `GET .../certificates/{certId}`: `id`, `name`, `subject`, `issuer`,
     `dnsNames` (the subject alternative names, IP addresses among them), `notBefore`, `notAfter`, `fingerprint`
     (SHA-256 of the server's certificate, hexadecimal), `keyType` (`RSA 2048`, `ECDSA P-256`), `chainLength`,
-    `file` (the name of its file on an appliance: the SHA-256 of the chain), `createdAt` and `usedBy` (the names of
-    the load balancers with a listener that names it). **No route returns the private key.**
+    `file` (the name of its file on an appliance: the SHA-256 of the chain), `createdAt`, `usedBy` (the names of
+    the load balancers with a listener that names it), `status` (`ACTIVE`; `ISSUING` and `WAITING` are kept for
+    certificates the portal gets by itself, which nothing makes yet), `generation` (1 after the upload, one more with
+    each new content), `updatedAt` (of the last new content) and `places`. **No route returns the private key.**
+  - `places` says for each of those load balancers what was **seen** there: `kind` (`load-balancer`), `ref` (the id of
+    its cloud resource), `name`, `state` and `reason`. `CURRENT`: every appliance is up and was seen to serve the
+    configuration with the certificate as it is now, since its last new content. `PARTIAL`: some of them were; `reason`
+    says how many, and whether the one that holds the address is behind. `UPDATING`: a change of the last minutes is on
+    its way. `BEHIND`: no appliance was seen so, with the reason; also in a project that is not active, whatever was seen
+    before. `WAITING`: the certificate has no content yet. It is the whole configuration that is compared: another change
+    of the load balancer that waits there gives `PARTIAL` or `BEHIND` too, and `reason` says what it is.
   - `POST /api/v1/project/{id}/certificates` with `name` (as a load balancer's), `certificate` (PEM: the server's
     certificate first, then each intermediate that signed the one before it; at most 5) and `privateKey` (PEM,
     PKCS #8, PKCS #1 or SEC 1, **without a passphrase**). Checked: the key belongs to the first certificate; the
@@ -721,8 +730,21 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     that names no host are taken, and the answer carries `warnings`. The answer is the certificate as `GET` gives
     it.
   - `DELETE .../certificates/{certId}`: `409` naming the load balancer while a listener names it.
-  - There is no update: to replace a certificate, upload the new one, name it on the listeners with
-    `UPDATE_CONFIG` and delete the old one. The appliances take it in one reload, which closes no open connection.
+  - `PUT .../certificates/{certId}` with `certificate` and `privateKey`: new content under the same id. No listener is
+    edited: each load balancer that names the certificate gets it in the background, in one reload per appliance that
+    closes no open connection, the standby first; `places` says how far it is. Checked as an upload is, and more
+    strictly: an expired certificate, one not valid yet and a certificate authority's own are a `400`. A name the
+    certificate had and the new one has not is a `409` with `errors.details.lostNames` and `errors.details.generation`,
+    until the request says `acceptLostNames: true` and that `generation`: when the certificate got other content
+    meanwhile, the `409` comes again with the names of now. A wildcard covers the names below it. `409` too in a suspended
+    project. A push that an appliance cannot take, a reload that fails and an appliance that had to be started are tried
+    again for two minutes. The same content again changes nothing on the certificate (`generation` stays) and asks its
+    load balancers once more: one that is not `CURRENT` is tried for another two minutes, also on a site without the
+    scheduled services sync. A saved change of the load balancer (`UPDATE_CONFIG`) does the same.
+  - A listener may name a certificate that is still being issued: it is left out until it has content, the other
+    listeners are served, and `GET_HEALTH` lists a listener with no other certificate as `waitingForCertificate`.
+    `UPDATE_CONFIG` answers `409` when such a certificate would take the place of one that is served, come before the
+    listener's first certificate that is served (its default), or turn a listener without TLS into one with it.
   - The chain and the key are stored as one blob encrypted with the portal's encryption key (AES-256-GCM, bound to
     the project and the certificate id). `POST` answers `503` on a portal whose encryption key is missing or
     shorter than 32 characters, and nothing is stored. A project's certificates are deleted with the project.
@@ -765,7 +787,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   IPVS table holds it: `UP` in the table, `DOWN` taken out by its check; for a pair, the appliance holding the
   address) and, for a pair, `appliances` as just read. A member the stored configuration holds and the running
   HAProxy does not has `status` `NOT LOADED`; the answer then also has `notLoaded` (the listeners HAProxy does not
-  run, each as `port` or `address:port`) and `message`. A member whose server left has `status` `""`.
+  run, each as `port` or `address:port`) and `message`; a listener that waits for its certificate is in
+  `waitingForCertificate` instead. A member whose server left has `status` `""`.
 
 Project invitations (`/api/v1/project-invites`, customer realm):
 
@@ -2054,6 +2077,16 @@ are several, `errors.details.problems`.
   platform without the block keeps the stored one; `{}` empties it. `status.databaseEngines` lists the engines a run
   took on; a save that drops one of them is `409 fixed_fields`. The databases provider still offers PostgreSQL only
   ([managed-services.md](managed-services.md#database-engines-beyond-postgresql)).
+- `spec.registry {enabled, host, address, sizeGiB, defaultQuotaGiB, portalURL, portalCA, tls {mode, acmeEmail}}` asks for the
+  platform's container registry ([managed-services.md](managed-services.md#container-registry)). It is `400
+  invalid_installation` while the installed release's BOM has no registry, which is every release so far. `tls.mode` is
+  `acme-dns-cloudflare` (also when absent) or `upload`; an empty `portalURL` is filled in with `PROXCLOUD_SELF_API_BASE_URL`.
+  A PUT of an installed platform without the block keeps the stored one. `status.registry {host, address, sizeGiB, storage,
+  diskMBps, diskIOPS, tlsMode, defaultQuotaGiB, portalURL, portalCA, applied, sandboxes}` is what a run built or began to
+  (`portalCA` as its sha256; `sandboxes`: the firewall of every sandbox machine opens it; `defaultQuotaGiB`: what its provider
+  was given, 0 before it is registered). While it is there a save that switches the registry off is `409 fixed_fields`. So is
+  another `sizeGiB` once the volume is recorded, and another `host` or `address` once the provider is registered. A `host`
+  that the registry provider of another installation has is `400 invalid_installation`, also when that provider is disabled. `status.registryAttach` is the attach choice applied to its provider.
 - `spec.objectStore` is reserved for the paired tenant and internal stores. Optional `adminSources` (CIDRs that may
   reach the gateway admin ports 9443/9444, default `spec.seed.apiSources`; refused when a CIDR is malformed or
   overlaps the tenant pool, a sandbox or a public network) and `caCert` (PEM bundle for the gateway certificate when
@@ -2155,16 +2188,22 @@ are several, `errors.details.problems`.
   characters); the answer is the installation, whose `certificates.sandbox` says what it holds (`subject`, `issuer`,
   `dnsNames`, `notBefore`, `notAfter`, `fingerprint`, `keyType`, `chainLength`). No route returns the key; the audit
   entry holds the fingerprints. With `tls.mode: secret` the next apply writes it into sandbox-proxy's Secret. The
-  other use is `s3-gateway` below; any other use is a `404`.
+  other uses are `s3-gateway` and `registry` below; any other use is a `404`.
 - `PUT /installations/{id}/certificates/s3-gateway`: the same body and checks, for the services gateway's host: the
   first certificate must name exactly `spec.objectStore.host` (`400 invalid_certificate` otherwise), and the
   installation must have an object store block with a host (`409 no_store_host`). With `spec.objectStore.tls.mode:
   upload` the next apply writes it into the gateway's TLS Secret; the answer's `certificates.s3-gateway` says what it
   holds. No route returns the key.
-- `PUT /installations/{id}/store-acme-token`: `{provider: "cloudflare", token}`, write-only: the Cloudflare API token
+- `PUT /installations/{id}/certificates/registry`: the same for the container registry: the first certificate names exactly
+  `spec.registry.host` (`409 no_registry_host` without a valid one; a block saved with `enabled: false` has one too, and
+  that is the way to a first certificate: the save that enables `tls.mode: upload` needs it stored), and it has to be publicly trusted, with its intermediates:
+  one of a private CA is `400 invalid_certificate`. With `spec.registry.tls.mode: upload` the next apply writes it.
+- `PUT /installations/{id}/store-acme-token`: `{provider: "cloudflare", token, use?}`, write-only: the Cloudflare API token
   the `acme-dns-cloudflare` mode's DNS-01 solver uses, sealed with the data key and never returned (the installation
-  answers `storeAcme.stored`); `400 invalid_token` for a missing or too short token, `404` for another provider,
-  `409 no_encryption_key` as above.
+  answers `storeAcme.stored`); `400 invalid_token` for a missing or too short token, `404` for another provider or use,
+  `409 no_encryption_key` as above. `use` is `s3-gateway` (also when absent) or `registry`: a token of the container
+  registry's own (`registryAcme.stored`), for a name in a zone the gateway's token does not reach. Without one the registry
+  uses the gateway's.
 - `GET /installations/{id}/object-store-ca`: `{ca, sum}`, the public certificate of the gateway's internal CA
   (`status.objectStore.tlsCa`) and its sha256, for the clients of `https://s3.<site>` to trust in `internal` mode;
   `404` until a run recorded it.
@@ -2191,7 +2230,11 @@ are several, `errors.details.problems`.
   and the CA secret `s3-ca` and prints the CA sha256 short sum; `upload` reads the stored `s3-gateway` certificate
   and warns within 30 days of expiry or once expired; `acme-dns-cloudflare` prints the certificate's state; a read
   failure warns, never fails), and in `acme-dns-cloudflare` mode `object-store-tls-acme` (`warn` with the
-  Certificate's Ready reason and message verbatim, pointing at `kubectl describe challenge` when empty). `argocd-access` is present while the spec has
+  Certificate's Ready reason and message verbatim, pointing at `kubectl describe challenge` when empty). While
+  `spec.registry` is enabled: `registry-copy`, `registry-namespace`, `registry-address`, `registry-dns`,
+  `registry-space`, `registry-tls`, `registry-ready` and `registry-volume`
+  ([managed-services.md](managed-services.md#container-registry)); only the namespace, the address and the space can be
+  `fail`, and only before the registry is built. `argocd-access` is present while the spec has
   `access.argocd`: `fail` on an address or sources the spec check refuses, `warn` when a source range contains the
   address of a Proxmox node (where tenant traffic leaves under that address, tenants then reach the ArgoCD login
   page), the nodes' networks could not be read or a stored source has host bits (a save refuses a new one: Kubernetes
@@ -2484,7 +2527,8 @@ are several, `errors.details.problems`.
   (`rotateFunctionWakeToken`) and as a change line in the audit entry.
   `deleteData: "delete the data"` is the operator's approval to delete the data of a stateful feature this run
   removes or switches off (without it `409 object_store_preserved` answers a Remove while anything is recorded of a
-  store, and an apply whose settings no longer enable a recorded pair);
+  store, and an apply whose settings no longer enable a recorded pair; `409 registry_preserved`, with the names of the
+  functions that run its images, a Remove while a container registry is recorded);
   recorded on the run (`deleteData`) and as a change line in the audit entry. It changes nothing for an apply whose
   settings keep the store pair enabled; a Remove with the approval deletes the data.
   `part: "seed"` makes the apply the first of the two actions of an upgrade that replaces machines (the plan's
@@ -2762,10 +2806,11 @@ keep-alive is sent on the stream, so an edge with an idle timeout ends it.
 `GET /api/v1/admin/update-check` (`admin:platform_config:read`) answers the state of the daily
 [update check](update-check.md): `state` (`on`, `off`, or, set by the deployment or the build, `env_off`, `log`, `no_key`),
 `endpoint` and `headers` (the exact request, with a new time, request id and token on each read), `nextAt`, `lastAt`,
-`lastResult` (`ok`, `unreachable`, `http_<status>`, `bad_answer`), `noticeDismissed`, and, when a newer stable release is
+`lastResult` (`ok`, `unreachable`, `http_<status>`, `bad_answer`; missing while there is no result of the check at `lastAt`), `noticeDismissed`, and, when a newer stable release is
 known, `newerVersion` and `newerUrl`. `PUT` on the same path (`admin:platform_config:update`) takes
 `{"enabled": bool, "noticeDismissed": bool}`, each optional but not both missing, and answers the new state. In the states
-`env_off`, `log` and `no_key` it answers `409` with what sets them. The audit event holds the two switches, not the
+`env_off`, `log` and `no_key` it answers `409` with what sets them. A `PUT` waits for a request that is on its way, about 10
+seconds at most. Both answer `503` until the API has read the state of the check, which it does right after its start. The audit event holds the two switches, not the
 installation's id.
 
 `GET /api/v1/admin/mcp/reach` (`admin:hmac_key:manage`; the console's API keys
