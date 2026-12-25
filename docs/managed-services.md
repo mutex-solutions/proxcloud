@@ -6449,6 +6449,11 @@ delete that is described below (`deploy/capmox`, built, scanned, published and a
   it with the upgrade to a release that names the build. A machine that was given up before stays so: replace it as the
   message says. From this build on every other failed Proxmox task is final too (before, a machine whose clone had failed could
   be cloned again when another VM took its number), and the delete never takes a VM without a name for the machine's.
+- **From build `-pc.4` on the provider finishes a machine whose VM is gone** also when the token may not read the VM that has its
+  number now. That is a customer's cluster: its token has rights on the project's pool only. The provider asks that pool, and
+  when the pool answers without the number, the deletion ends and no VM is touched. Earlier builds try for ever. An
+  installed platform gets it with the upgrade to a release that names the build
+  ([what it does and does not cover](managed-k8s.md#a-worker-that-does-not-join)).
 - **The installer path** (`mode: split`) sets the same image on the mgmt cluster and on the services cluster in
   stage 50, at every run.
 

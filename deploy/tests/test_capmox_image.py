@@ -24,7 +24,8 @@ VERSIONS = yaml.safe_load((ROOT / "installer/playbooks/group_vars/all/versions.y
 BOM = yaml.safe_load((ROOT / "deploy/platform/platform-bom.yaml").read_text())
 UPSTREAM = "https://github.com/ionos-cloud/cluster-api-provider-proxmox"
 PATCHES = ["capmox-%s-go-proxmox-v0.12.0.patch" % VERSIONS["capmox"], "capmox-%s-modules.patch" % VERSIONS["capmox"],
-           "capmox-%s-delete-identity.patch" % VERSIONS["capmox"], "capmox-%s-clone-retry.patch" % VERSIONS["capmox"]]
+           "capmox-%s-delete-identity.patch" % VERSIONS["capmox"], "capmox-%s-clone-retry.patch" % VERSIONS["capmox"],
+           "capmox-%s-delete-outside-pool.patch" % VERSIONS["capmox"]]
 VERSION = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+-pc\.[0-9]+$")
 
 
@@ -128,6 +129,25 @@ class PinTests(unittest.TestCase):
             self.assertIn('{name: "%s"' % case, text)
         for test in ("CloneStorageBusy_MadeAgain", "CloneStorageBusy_GivenUp", "CloneStorageBusy_DeletedBeforeTheNextLook", "CloneFailed_StaysFailed",
                      "CloneStorageBusy_GivenUpByBuild2", "CloneStorageBusy_WriteLost", "ReconcileVM_StoppedVMIsNotReady"):
+            self.assertIn("\n+func Test%s(" % test, text)
+
+    def test_the_pool_patch_only_reads_and_ends_a_deletion_when_the_pool_does_not_list_the_vm(self):
+        text = (IMAGE / "patches" / PATCHES[4]).read_text()
+        self.assertEqual(re.findall(r"^\+\+\+ b/(\S+)$", text, flags=re.M),
+                         ["internal/service/vmservice/clone_retry_test.go", "internal/service/vmservice/delete.go",
+                          "internal/service/vmservice/delete_test.go", "pkg/proxmox/client.go", "pkg/proxmox/goproxmox/api_client.go",
+                          "pkg/proxmox/goproxmox/api_client_test.go", "pkg/proxmox/proxmoxtest/mock_client.go"])
+        code = "".join(part for part in text.split("diff --git ")[1:] if "_test.go" not in part.split("\n", 1)[0])
+        self.assertNotRegex(code, r"(?m)^\+.*(DeleteVM\(|\.Delete\(|\.Stop\(|\.Update\()")
+        # Its tests run in the build: one case for each answer of the pool, and those in which it is not asked.
+        for case in ("its pool does not list it", "its pool lists it", "nor is its pool", "its pool was removed",
+                     "clone failed, its pool does not list it", "clone just ended", "clone ended before, its pool does not list it",
+                     "clone ended before, its pool lists it", "clone task not readable", "clone not known"):
+            self.assertIn('{name: "not readable, %s"' % case, text)
+        # And one for each answer of Proxmox that is no proof.
+        for case in ("another pool", "no member list", "a guest without its vmid", "a guest with two numbers"):
+            self.assertIn('{name: "%s", data: ' % case, text)
+        for test in ("DeleteVM_CloneNeverSeen", "ProxmoxAPIClient_PoolHasVM"):
             self.assertIn("\n+func Test%s(" % test, text)
 
     def test_the_binary_is_built_from_the_patched_source_and_says_which_modules_it_links(self):
