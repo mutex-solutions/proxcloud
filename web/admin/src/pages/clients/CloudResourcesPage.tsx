@@ -14,7 +14,7 @@ import {
 import { useAdminList } from "@/lib/hooks"
 import { timeAgo } from "@/lib/format"
 import {
-  type CloudResourceRow, resourceMessage, resourceName, resourceStatus, resourceCreatedAt,
+  type CloudResourceRow, resourceDiskUse, resourceMessage, resourceName, resourceStatus, resourceCreatedAt,
 } from "./resourceFields"
 
 const PAGE_SIZE = 25
@@ -103,6 +103,7 @@ export default function CloudResourcesPage() {
           <div>
             <StatusBadge status={getValue() || undefined} />
             {resourceMessage(row.original) && <p className="mt-1 line-clamp-2 text-xs text-warning-text" title={resourceMessage(row.original)}>{resourceMessage(row.original)}</p>}
+            {resourceDiskUse(row.original) && <p className="mt-1 text-xs text-muted-foreground">Disk in use: {resourceDiskUse(row.original)}</p>}
           </div>
         ),
       },

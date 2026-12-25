@@ -787,8 +787,9 @@ plane, #1276), by the tag `proxmox-kamaji-cluster-v0.2.2`, digest
 `sha256:cce35a127ee60d9b4157bf3487ed09ea8116c72a83dba8f76f73f3da44d2ae47`. No BOM pins it, and the chart source on
 `release/v0.17` is `0.2.1` again: when a running cluster moved from `0.2.1` to it, its API failed for 10 to 56 seconds on three of
 seven test sites ([why](managed-k8s.md#cpu-of-a-hosted-control-plane)). The next version from that branch is
-above `0.2.2`. On `main` the chart keeps the request: in `0.3.0`, published by the tag `proxmox-kamaji-cluster-v0.3.0`, and in the source,
-`0.3.1`, which goes with moving one cluster after the other. No BOM may pin either before a test site has shown that move
+above `0.2.2`. On `main` the chart keeps the request: in `0.3.0` and in `0.3.1`, which goes with moving one cluster after the other, both
+published by their tags, and in the source, `0.3.2`, whose storage driver formats no disk it cannot read
+([why](managed-k8s.md#a-storage-driver-that-can-format-a-disk)). No BOM may pin one of them before a test site has shown that move
 ([what it has to show](managed-k8s.md#cpu-of-a-hosted-control-plane)).
 
 `make image` / `make push` build/push **only the API**. `make deploy` sets only

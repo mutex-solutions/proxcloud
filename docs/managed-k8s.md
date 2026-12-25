@@ -295,7 +295,8 @@ sequenceDiagram
   console compares the cluster's `chart_version` with the provider's `kubernetesPlatformVersion` (the project's
   services list, `GET /api/v1/project/{id}/service`) and shows "Platform update available" with both versions on the cluster's
   page. The operator's provider page lists `chartVersion` per cluster next to `providerChartVersion`
-  (`GET /api/v1/admin/service/{id}/k8s-clusters`) and counts the clusters behind. The cluster's own row in the
+  (`GET /api/v1/admin/service/{id}/k8s-clusters`), counts the clusters behind and, from v0.18.0, names those with block volumes
+  whose [storage driver can format a disk that holds data](#a-storage-driver-that-can-format-a-disk). The cluster's own row in the
   tenant API carries `chart_version` only: a script reads the provider's version from the services list. A
   cluster with a load balancer controller is behind in a second way, which no chart version shows: its controller
   runs another image than the portal pins now (a portal release that changed nothing in the chart). The portal
@@ -766,12 +767,13 @@ to 79 seconds while the platform's network agent was replaced beside it.
 - **Cluster chart 0.2.2 is published, but no release pins it.** It gives each container a small CPU request. When a running cluster
   moved to it from 0.2.1, the starting pods had a request and the serving ones had none, and on three of seven test sites its API
   failed for 10 to 56 seconds, with three replicas too. Do not set it as a provider's `chartVersion`.
-- **Charts 0.3.0 (published) and 0.3.1 (the source) have the request too**, and no platform BOM pins them: the API server requests 30m,
+- **Charts 0.3.0 and 0.3.1 (published) and 0.3.2 (the source) have the request too**, and no platform BOM pins them: the API server requests 30m,
   the controller manager 10m, the scheduler and the konnectivity server 5m each, 50m for one replica. A site of the installer registers
   the chart of its checkout for a new provider, and `make install` moves its own sandbox cluster to that chart, outside of the order
   below. Give an etcd that runs there [a request of its own](install.md#a-cpu-request-for-an-etcd-that-runs) first, and run it at a quiet
-  hour: the same failure is possible. On a site with customers set neither as a provider's `chartVersion` before a test site has shown the
-  move, as described at the end of this section.
+  hour: the same failure is possible. On a site with customers do not set 0.3.0 or 0.3.1 as a provider's `chartVersion`. 0.3.2 also stops
+  [the storage driver from formatting a disk that holds data](#a-storage-driver-that-can-format-a-disk), which is worse than an API that is
+  away for a minute: a site whose clusters have block volumes moves to it, one cluster after the other and at a quiet hour.
 - **Why so little.** A pod whose request does not fit does not start, which is worse than a slow one. A control plane uses about
   0.6 GiB of memory, so on a machine with up to about 11 GiB for each core the memory runs out first. For one machine that also holds
   Kamaji and three members of etcd:
@@ -819,7 +821,7 @@ to 79 seconds while the platform's network agent was replaced beside it.
   stop serving API servers in [a platform run that replaces them](managed-services.md#what-stops-and-for-how-long) when the new ones take more than 5 minutes: the run holds the
   Deployment paused with all old and all new pods, and Kubernetes takes from a paused one what its strategy does not allow. So the chart sets no strategy.
 
-  **Before a platform BOM pins 0.3.1** a test site with three `kamaji` machines of 2 cores has to show the same: one cluster with three replicas, one with
+  **Before a platform BOM pins 0.3.1 or later** a test site with three `kamaji` machines of 2 cores has to show the same: one cluster with three replicas, one with
   one, and on the same machines a control plane that stays without a request, which must not be a cluster of the provider, or **Bump all** moves it too. A new
   connection to each every 0.2 seconds, first with 0.3.0 for all at once (the gap has to show), then with 0.3.1 through **Bump all**.
 
@@ -1474,12 +1476,13 @@ tenant can create a `PersistentVolume` naming any disk. Hence the gateway below,
 **Block volumes through the CSI gateway.** The replacement keeps every PVE credential out of the tenant
 cluster. The portal API serves a CSI gateway (`internal/cloud/csigw`, its own TLS listener, `PROXCLOUD_CSI_GATEWAY_ADDR`,
 off by default) that the proxmox-csi controller calls as if it were PVE, with a credential per cluster
-(`csi@proxcloud!<clusterId>`). The gateway allows only the calls proxmox-csi-plugin v0.22.0 makes and checks each one: a
+(`csi@proxcloud!<clusterId>`). The gateway allows only the calls proxmox-csi-plugin v0.22.1 makes, which are those of v0.22.0, and checks each one: a
 disk is the cluster's when the gateway's `csiVolume` registry says it created it for that cluster (written before the disk,
 so a name is taken once), a VM when it is in the cluster's pool with its `pc-k8s-<clusterId>` tag right now (read on
 every call, since PVE reuses a freed vmid at once), a task when the gateway
 answered with its UPID. A crafted `volumeHandle`, NodeID or StorageClass is only an input it checks; another cluster's disk
-does not even show in a listing, so a delete of it is a no-op and an attach finds nothing. It refuses replication,
+does not even show in a listing, so a delete of it is a no-op and an attach finds nothing. (v0.23.0 reads a store from
+`GET /storage`, which the gateway does not serve yet: with it no volume could be made, so the cluster chart stays below.) It refuses replication,
 `/cluster/nextid`, VM create, migrate and `/access/ticket`, and records every refusal in the audit log. It calls PVE with
 one token per provider ([proxmox-permissions.md](proxmox-permissions.md#the-csi-gateway-token)).
 
@@ -2448,6 +2451,101 @@ isolation between every tenant behind that NAT (see "TrueNAS file shares" in `cl
 drop tenant traffic to the nodes' management network, so a NAS with only an address there cannot be mounted at all:
 `mountHost` must be an address tenants can reach.
 Full-tier sites (ceph-csi CephFS) are not built yet.
+
+### A storage driver that can format a disk
+
+**The storage driver of customer clusters before cluster chart 0.3.2 can format a block volume that holds data.** The data on it is
+then lost; only a backup or a snapshot brings it back.
+
+- **What happens.** A volume is a disk that Proxmox attaches to the node where its pod starts. For a moment the node can know the disk and
+  not read it yet. The driver (proxmox-csi, node plugin) asked `blkid` what is on it, got an error, took that for "empty" and ran `mkfs`
+  ([upstream report](https://github.com/sergelogvinov/proxmox-csi-plugin/issues/688)). It takes a node or a Proxmox host that is slow at that moment, so
+  it is rare. From v0.22.1 the driver waits up to 10 seconds until it can read the disk, and otherwise mounts nothing and formats nothing;
+  Kubernetes then tries again.
+- **When it can happen.** Each time a volume is attached to a node: when a node is replaced (a Kubernetes upgrade, another flavor, a
+  repair), when a node group gets smaller, also by the autoscaler, when a node is drained, when a pod moves. Not while a volume stays
+  mounted, and not when a container restarts in its pod.
+- **Which clusters.** Those with block volumes on a chart before 0.3.2. No driver before v0.22.1 has the check, and every published
+  cluster chart from 0.1.10 to 0.3.1 has v0.22.0. So it is there since managed Kubernetes came, in every release from v0.4.0 (and its release candidate) to v0.17.1. NAS shares and
+  volumes with `volumeMode: Block` are not concerned.
+- **The platform's own cluster**, where managed databases run, has a driver with the check since the BOM of 0.17.0
+  ([A proxmox-csi move](managed-services.md#a-proxmox-csi-move)). On an older BOM it has the same fault: upgrade the platform. A services cluster that the
+  installer built has such a driver since `make install` of v0.17.0.
+
+**What to do.**
+
+1. **See which clusters.** The Kubernetes provider's page names them above the list. By the API:
+
+   ```sh
+   # AUTH='Authorization: Bearer <operator token>', API=<api url>/api/v1, ID=<Kubernetes provider id>
+   curl -s -H "$AUTH" "$API/admin/service/$ID/k8s-clusters" | jq -r '.data.clusters[] | select(.diskFormatRisk) | "\(.id) \(.name) \(.chartVersion)"'
+   ```
+
+2. **Until step 5 has shown the new driver, replace no node of theirs**: no Kubernetes upgrade, no smaller node group, no other flavor. Ask the owners to do
+   the same, and to have a backup of the data.
+3. **Get the provider's chart version to 0.3.2 or later, before any bump.** The provider's page says it as **Provider pin**. A bump moves a cluster to that version,
+   whatever it is.
+   - **On a managed-services platform the version is the BOM's.** Upgrade to a release whose BOM pins 0.3.2 or later. Every platform run, also one for a changed setting, writes the
+     version of its BOM to the provider, so an older BOM sets back what you typed there. If you cannot wait for such a release, set 0.3.2 on the page, look at it
+     again after each run, and know that the etcd of the control planes then has [no CPU request beside theirs](#cpu-of-a-hosted-control-plane): only a BOM that pins such a chart gives it one.
+   - **On a site that the installer built** the version stays what it is until you change it on the page. Give the etcd that runs
+     [its CPU request](install.md#a-cpu-request-for-an-etcd-that-runs) first.
+4. **Move the clusters**, at a quiet hour. First those with an autoscaler, which removes nodes by itself: **Bump** on their row. Then **Bump all**, and stay on the page until it is
+   done. The owners can do it themselves with *Apply platform update*, once it offers 0.3.2 or later.
+5. **Look whether the driver has arrived, in each cluster.** A bump only asks for the update: the page and `diskFormatRisk` go by the chart a cluster is pinned to, also when its sync fails or
+   the new pods do not start.
+
+   ```sh
+   kubectl -n csi-proxmox get daemonset -o wide
+   ```
+
+   It has to show `proxmox-csi-node:v0.22.1` or later, and under UP-TO-DATE and READY as many as under DESIRED. Only then replace nodes. Where it stays on the older one, read the Application `<clusterId>` and
+   the `HelmChartProxy` `<clusterId>-proxmoxcsi` on the management cluster.
+
+**A cluster with block volumes that is on 0.3.2 or later does not go back.** When the provider's version is an older one again, a bump, a platform update and every other action that would
+move the cluster to it is refused with a 409 that says so, and changes nothing. The page still counts such a cluster as behind, and its owner is still offered the update: raise the
+provider's version. A new cluster gets the provider's version, so with an older one it has the fault from the start.
+
+**What the move to 0.3.2 restarts.** No node is replaced from any published chart (0.1.10 or later).
+
+| What | From 0.3.1 | From 0.2.1 |
+|---|---|---|
+| The driver's node pod | One node after the other. No volume is mounted or unmounted on that node meanwhile; a pod that needs it waits | The same |
+| The driver's controller (one pod, on the services cluster; in the cluster itself with the older controller or shared workers) | Once, with a gap: until the new one leads, no volume is created, attached, detached, resized or deleted | The same |
+| cert-manager, where the cluster has the add-on: its controller, webhook and CA injector | Once. Certificates that are there go on serving | The same |
+| The pods of the hosted control plane | Not restarted | Replaced once, for the CPU request of 0.2.2: [the API can fail for some seconds](#cpu-of-a-hosted-control-plane). From 0.2.2 and 0.3.0 only with one replica |
+| The load balancer controller | Only where it is the one of an earlier portal release | The same |
+
+**A mounted volume stays mounted.** It is a mount of the node's own kernel, made in the kubelet's directory on the node, and the driver's pod only
+asks for it: nothing in the pod unmounts it when it stops, and reads and writes do not pass the pod. The upstream charts 0.5.15 and 0.5.16 differ in the
+version alone. This is read from the code and the charts; the move was not run on a test site yet.
+
+**Did it happen already?** The driver's node pod logs what it formats. A cluster's move replaces these pods and their logs, so save them first:
+
+```sh
+kubectl -n csi-proxmox get pods -o wide -l app.kubernetes.io/component=node   # which pod is on which node
+kubectl -n csi-proxmox logs -l app.kubernetes.io/component=node --all-containers --prefix --timestamps --tail=-1 |
+  grep -E 'blkid: error|appears to be unformatted|successfully formatted|format of disk'
+```
+
+These lines are a trace, not a verdict. Each starts with its pod: only lines of one pod, one disk and the same moment belong together.
+
+| Line | What it says |
+|---|---|
+| `blkid: error` | The disk could not be read just then |
+| `appears to be unformatted, attempting to format` | The driver took the disk for empty and began to format it. That is right for a new volume. After an error above it, it did not know what is on the disk |
+| `format of disk … failed` | `mkfs` ended with an error. It may have written something or nothing |
+| `Disk successfully formatted (mkfs)` | It was formatted. The line ends with the path of the volume |
+
+- **No such line proves nothing.** The log begins with the pod, and a node keeps only the last part of it. The log of a node that is gone is gone too.
+- **Look at the volume.** On its node, `tune2fs -l <device>` says when an ext4 file system was made (*Filesystem created*). Long after the
+  `creationTimestamp` of its PersistentVolume, it was probably formatted again. Where that does not decide it, compare the files with a backup.
+- **When data is missing**, stop what writes to the volume before you try to save anything.
+
+cert-manager goes from v1.20.2 to v1.20.5 with this chart, for
+[CVE-2026-62290](https://github.com/cert-manager/cert-manager/security/advisories/GHSA-8rvj-mm4h-c258): whoever could create an ACME `Challenge` in a namespace
+could use the DNS credentials of a `ClusterIssuer`. The roles `edit` and `admin` of the cluster no longer allow to create a `Challenge`, or to create or change an
+`Order`; a workflow that does so by hand needs a role of its own. Its CRDs stay the same.
 
 ### Worker firewall
 

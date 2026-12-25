@@ -144,7 +144,7 @@ const (
 `
 	stamp = `    # From chart 0.3.1. On the Deployment and not on its pods, so it restarts nothing: the portal sees by it that Kamaji
     # has got what this chart renders (internal/cloud/kamaji, chartturn.go).
-    additionalMetadata: {annotations: {proxcloud.io/cluster-chart: "0.3.1"}}
+    additionalMetadata: {annotations: {proxcloud.io/cluster-chart: "0.3.2"}}
 `
 	oneSpread = `    # From chart 0.3.1. Kamaji fills in its own pods as the selector, so the old one counts: a starting API server takes the
     # CPU of its machine, and the scheduler prefers another one than that where the old one serves.
@@ -155,6 +155,10 @@ const (
     # only the new ones count, or they would end up on one machine.
     topologySpreadConstraints:
       - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, matchLabelKeys: [pod-template-hash]}
+`
+	storageDriver = `  repoURL: oci://ghcr.io/sergelogvinov/charts
+  chartName: proxmox-csi-plugin
+  version: "0.5.16"
 `
 	severalBudget = `---
 # Source: proxmox-kamaji-cluster/templates/cluster.yaml
@@ -170,6 +174,13 @@ spec:
 `
 )
 
+// oldStorageDriver puts back the storage driver's chart of 0.3.1 and before, the one line of an add-on that 0.3.2 changes.
+func oldStorageDriver(t *testing.T, out string) string {
+	t.Helper()
+	without(t, out, storageDriver)
+	return strings.Replace(out, storageDriver, strings.Replace(storageDriver, "0.5.16", "0.5.15", 1), 1)
+}
+
 // without takes each text out of a render, which must hold it once.
 func without(t *testing.T, out string, texts ...string) string {
 	t.Helper()
@@ -184,7 +195,7 @@ func without(t *testing.T, out string, texts ...string) string {
 
 // A cluster that never had a group that autoscales gets from this chart what the published charts gave it, and for a
 // tenant cluster the texts above: moving to 0.2.1 replaces the control plane's pods once, the konnectivity agents where
-// Kamaji is older than 26.12.4-edge, and no machine and no other add-on. The platform's own cluster (kubeadm) gets the
+// Kamaji is older than 26.12.4-edge, and no machine and no other add-on; from 0.3.2 also the storage driver. The platform's own cluster (kubeadm) gets the
 // same bytes. The sums are of `helm template pc-c-1 -n pc-p1 --api-versions cilium.io/v2` (Helm goldenHelm) of the charts
 // 0.1.19 and 0.1.21 as published (archives sha256 52da4b33... and 4aa3323f...), which render these documents alike.
 func TestChartWithoutAutoscalingIsThePublishedChart(t *testing.T) {
@@ -198,7 +209,7 @@ func TestChartWithoutAutoscalingIsThePublishedChart(t *testing.T) {
 		}
 		published := out
 		if name == "tenant" { // three replicas with sign-in
-			published = strings.Replace(without(t, out, probeTimes, keepsMachine, readyEverySecond, apiServerCPU, otherCPU, stamp, severalSpread, severalBudget), shutdownDelay, "    extraArgs:\n", 1)
+			published = strings.Replace(without(t, oldStorageDriver(t, out), probeTimes, keepsMachine, readyEverySecond, apiServerCPU, otherCPU, stamp, severalSpread, severalBudget), shutdownDelay, "    extraArgs:\n", 1)
 			published = strings.Replace(published, tunnelKeepalive, "    konnectivity: {}\n", 1)
 		}
 		if sum := fmt.Sprintf("%x", sha256.Sum256([]byte(published))); sum != tc.sum {
@@ -659,7 +670,7 @@ func controlPlaneSpec(t *testing.T, values string) map[string]any {
 }
 
 // chartStamp is on the Deployment alone: a note on its pods would replace them with every chart.
-var chartStamp = map[string]any{"annotations": map[string]any{AnnotationChart: ChartStampVersion}}
+var chartStamp = map[string]any{"annotations": map[string]any{AnnotationChart: "0.3.2"}}
 
 // spreadOverMachines counts the pods of one template alone: Kamaji starts all new ones beside the old ones. awayFromOld counts
 // the old pod of a single replica too: the new one starts on another machine when one has room.
