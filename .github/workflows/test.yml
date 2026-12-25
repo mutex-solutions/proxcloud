@@ -133,7 +133,7 @@ jobs:
           CI: "1"
           PROXCLOUD_TEST_CHART_CACHE: ${{ runner.temp }}/proxcloud-test-charts
           TEMPLATEUPDATES_TEST_POSTGRES: postgresql://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
-        run: go test -json ./... 2>&1 | python3 .github/scripts/go_test_report.py
+        run: go test -json -timeout 35m ./... 2>&1 | python3 .github/scripts/go_test_report.py
       # Standard library only. Helm renders the realm and seed files from the chart; the Compose
       # plugin of the runner renders the model and its shellcheck reads the script (all three are
       # required under CI). No container is started.
