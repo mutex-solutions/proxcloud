@@ -7,6 +7,6 @@
   token is shown once and stored as its SHA-256. For each pull and push the portal signs a pass of 5 minutes for exactly
   the repositories and rights of the login, so a new token works at once and a revoked one, or a member who left, is out
   after 5 minutes at most ([details](docs/auth.md#container-registry-logins)).
-- **Nothing changes on a site that updates.** No release builds the registry itself yet: without one no token can be made
+- **Nothing changes on a site that updates.** Until the operator switches a registry on no token can be made
   and the token service, one more public path of the API, refuses every login. No setting, address, machine or Proxmox
   permission is needed.

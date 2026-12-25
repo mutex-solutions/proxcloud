@@ -1501,12 +1501,16 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		slices.Sort(keys)
-		items := []any{}
-		for _, k := range keys {
-			items = append(items, f.objs[k])
-		}
 		page := map[string]any{}
 		maps.Copy(page, f.listEnvelopes[path])
+		from, _ := strconv.Atoi(r.URL.Query().Get("continue"))
+		if limit, _ := strconv.Atoi(r.URL.Query().Get("limit")); limit > 0 && from+limit < len(keys) {
+			keys, page["metadata"] = keys[:from+limit], map[string]any{"continue": strconv.Itoa(from + limit)}
+		}
+		items := []any{}
+		for _, k := range keys[min(from, len(keys)):] {
+			items = append(items, f.objs[k])
+		}
 		page["items"] = items
 		answer(page)
 	default:

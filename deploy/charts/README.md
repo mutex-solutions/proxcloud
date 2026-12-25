@@ -3,7 +3,7 @@
 Seven charts live here, each published from its own tag. Two are off by default:
 [proxcloud-services-gateway](proxcloud-services-gateway/README.md), an opt-in S3 gateway that the platform BOM pins for
 the managed platform's object storage, and [proxcloud-registry](proxcloud-registry/README.md), a container registry that
-no BOM pins yet.
+the platform BOM pins for `spec.registry`.
 
 Published charts:
 
@@ -93,7 +93,7 @@ Published charts:
 - **`proxcloud-services-gateway`**: the opt-in S3 gateway of the managed platform, off by default; the
   platform BOM pins it for `spec.objectStore`. See [its README](proxcloud-services-gateway/README.md).
 - **`proxcloud-registry`**: the container registry of the managed platform, off by default: Zot behind ProxCloud's front,
-  on a volume of its own. Not published, not in a BOM, and nothing installs it yet. See
+  on a volume of its own. The platform BOM pins it from 0.18.0 on, and a platform run installs it for `spec.registry`. See
   [its README](proxcloud-registry/README.md).
 - **`proxcloud-sandbox`**: the sandbox runtime of the managed platform, 0.1.0. `mode: shared` runs it on a
   node group `sandbox` of the platform cluster, `mode: separate` on the platform-owned sandbox cluster, where cluster
@@ -298,19 +298,18 @@ Published charts:
     same values no machine and no add-on changes. The portal's platform update can also move the load balancer
     controller's image (above). The platform's own cluster (kubeadm) renders the same bytes.
 
-  0.2.2 is published (`proxmox-kamaji-cluster-v0.2.2`), but no release pins it. It gives each container of a hosted control plane a
+  0.2.2 is published (`proxmox-kamaji-cluster-v0.2.2`), and no release pins it. It gives each container of a hosted control plane a
   CPU request. When a cluster moved to it from 0.2.1, the starting pods requested CPU and the serving ones did not, and on three of
   seven test sites its API failed for 10 to 56 seconds ([more](../../docs/managed-k8s.md#cpu-of-a-hosted-control-plane)). 0.3.0,
-  0.3.1 and the source here, 0.3.2, have the request too, so no BOM may pin them either before
-  [a test site has shown the move](../../docs/managed-k8s.md#cpu-of-a-hosted-control-plane). The request is the default of `kamajiControlPlane.resources`: 30m for the
+  0.3.1 and 0.3.2 have the request too. The request is the default of `kamajiControlPlane.resources`: 30m for the
   API server, 10m for the controller manager, 5m each for the scheduler and the konnectivity server (a new key, `konnectivity`). Kamaji
   requests nothing, and a pod without a request is the first to wait on a busy machine. The portal's own requests, where the machines
   autoscale, are laid over it and are larger.
   - **The numbers are small on purpose:** 50m in all, so that on usual machines memory runs out before a pod stays Pending
     ([the calculation](../../docs/managed-k8s.md#cpu-of-a-hosted-control-plane)). All four containers have one: in a pod where some
     request CPU, one that does not gets almost nothing when they compete.
-  - **The etcd beside them must request CPU too**, or it is served last. A platform run gives it 50m from the first BOM that pins this
-    chart (`etcdValues` in `internal/platformlife`), and the installer gives it to a new etcd. The installer leaves an etcd that is
+  - **The etcd beside them must request CPU too**, or it is served last. A platform run gives it 50m from the first BOM that pins a chart with
+    the request, that of 0.18.0 (`etcdValues` in `internal/platformlife`), and the installer gives it to a new etcd. The installer leaves an etcd that is
     there as it is, with one member or three: [give that one a request by hand](../../docs/install.md#a-cpu-request-for-an-etcd-that-runs)
     before a cluster takes 0.2.2 or later. To keep the clusters below 0.2.2 is not enough there: the next `make install` moves the
     installer's own sandbox cluster to the chart of the checkout.
@@ -320,9 +319,8 @@ Published charts:
   0.3.0 can name the nodes that answer for the addresses of a customer cluster's own MetalLB: `proxmox.metallb.nodeSelectors`, a
   list of label selectors, goes into the cluster's `L2Advertisement` (#1206). The portal writes it when the cluster's owner
   chose that only fixed node groups answer. Empty, the default, it renders what 0.2.2 rendered, so a move from
-  0.2.2 restarts nothing by itself. A move from 0.2.1, the version the platform BOM pins, or from an older one replaces the
-  control plane's pods, with the failure described under 0.2.2. It is published (`proxmox-kamaji-cluster-v0.3.0`), and no platform
-  BOM pins it.
+  0.2.2 restarts nothing by itself. A move from 0.2.1 or from an older one replaces the
+  control plane's pods, with the failure described under 0.2.2. It is published (`proxmox-kamaji-cluster-v0.3.0`), and no release pins it.
 
   0.3.1 goes with the order in which the portal moves clusters, because the move to the CPU requests of 0.2.2 cut the API of
   customer clusters for 10 to 56 seconds on three of seven test sites. The pods that start request CPU, those that serve do not yet, and
@@ -336,7 +334,11 @@ Published charts:
     Ready, then the next.
   - **What it restarts:** the one pod of a hosted control plane with a single replica, once. With several replicas nothing coming from 0.2.2 or 0.3.0, and
     from an older chart what those restart. No machine and no add-on changes. The platform's own
-    cluster (kubeadm) renders the same bytes. It is published (`proxmox-kamaji-cluster-v0.3.1`), and no platform BOM pins it.
+    cluster (kubeadm) renders the same bytes.
+
+  It is published (`proxmox-kamaji-cluster-v0.3.1`), and no release pins it: 0.3.2 took its place. On test sites clusters moved to it one after the
+  other, the one with a single API server first, in six rounds: that cluster answered all the time in five and was away for 5.8 seconds in one, and
+  the one with three was away for up to 14.5 seconds ([all measurements](../../docs/managed-k8s.md#cpu-of-a-hosted-control-plane)).
 
   0.3.2 is a data loss fix. Every chart before it installs proxmox-csi v0.22.0 (chart 0.5.15) in a customer cluster, whose node plugin can format a
   volume that holds data when it was attached a moment ago and cannot be read yet
@@ -348,9 +350,12 @@ Published charts:
   - **Everything else renders as in 0.3.1**, and the platform's own cluster (kubeadm) the same bytes.
   - **What it restarts, from 0.3.1:** the driver's node pod, one node after the other, and its controller, once with a gap in which no volume is attached,
     detached, made or resized; cert-manager's three pods where the cluster has it. Mounted volumes stay mounted. The API servers go on: only the
-    version on their Deployment changes. **From 0.2.1** also the pods of the hosted control plane, once, for the CPU request of 0.2.2, with the
-    failure described there. No machine is replaced, from any published chart. The portal's platform update can also move the load balancer
-    controller's image (above). Not run on a test site. Not published yet, and no platform BOM pins it.
+    version on their Deployment changes. **From 0.2.1** also the pods of the hosted control plane, once, for the CPU request of 0.2.2, one cluster after
+    the other as with 0.3.1. No machine is replaced, from any published chart. The portal's platform update can also move the load balancer
+    controller's image (above).
+
+  The platform BOM pins 0.3.2 from 0.18.0 on for new tenant clusters and a new `pc-sandbox`. The platform cluster stays on 0.2.1. On two
+  test sites volumes went from worker to worker 24 times each with the new storage driver: none was formatted, and every checksum was right.
 
   0.6.2 of `database-cluster` annotates the pods of a database that has one instance, or whose operator makes no
   disruption budget (MySQL and OpenSearch, at every size), with `cluster-autoscaler.kubernetes.io/safe-to-evict:
@@ -387,7 +392,7 @@ Published charts:
   store in its name, because the operator refuses another one on an existing object. A MariaDB with backups takes one full
   backup with the chart update. See [backups](../../docs/managed-dbaas.md#the-backups-of-a-mariadb-database).
 
-  0.6.4 also limits the log that the primary of a PostgreSQL or FerretDB database with several instances and backups keeps for
+  0.6.4 is published and pinned by the platform BOM from 0.18.0 on; 0.6.3 is published and pinned by no release. 0.6.4 also limits the log that the primary of a PostgreSQL or FerretDB database with several instances and backups keeps for
   one that does not read it, to a quarter of the disk (`max_slot_wal_keep_size`). A running database takes it with a reload. See
   [when the disk is full](../../docs/managed-dbaas.md#when-the-disk-is-full). It also lets the volumes of a MySQL database
   grow with its storage (`enableVolumeExpansion`). See [a larger disk for mysql](../../docs/managed-dbaas.md#a-larger-disk-for-mysql).
@@ -435,10 +440,10 @@ takes a newer sandbox-proxy; `0.2.6` gives the warming deny-all policy a rule Ci
 Database `0.5.3` passes the path-style flag to the Barman base restore command. Before adopting `0.5.3` or later on a backup-enabled site, verify the plugin and its ObjectStore CRD support
 `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`, absent in `v0.7.0`).
 The split installer packages the checkout's chart and registers that version for a new provider. It skips
-existing providers. The platform BOM of 0.17.1 pins Kubernetes `0.2.1` (tenant clusters,
-`pc-sandbox` and the platform cluster), database `0.6.2`, platform `0.1.5`, services gateway `0.3.3` and sandbox `0.2.7`
-by digest;
-they are independent of the app's `0.17.1`. A published version is never replaced: a
+existing providers. The platform BOM on `main` pins Kubernetes `0.3.2` (tenant clusters and a new
+`pc-sandbox`) and `0.2.1` (the platform cluster), database `0.6.4`, platform `0.1.7`, services gateway `0.4.0`, registry `0.1.0` and sandbox `0.2.7`
+by digest; that of 0.17.1 pins Kubernetes `0.2.1` for all three, database `0.6.2`, platform `0.1.5`, services gateway `0.3.3`, no registry and the same sandbox chart.
+Chart versions are independent of the app's version. A published version is never replaced: a
 tag whose version is published with the same content is skipped, one whose version is
 published with other content fails its job. These are release operations, not commands
 to run during normal setup.

@@ -44,8 +44,8 @@ capi:
   seed:     {core: "cluster-api:v1.14.4", bootstrap: "kubeadm:v1.14.4", controlPlane: "kubeadm:v1.14.4", infrastructure: "proxmox:v0.9.2", ipam: "in-cluster:v1.1.1"}
   workload: {core: "cluster-api:v1.14.4", bootstrap: "kubeadm:v1.14.4", controlPlane: "kamaji:v0.22.0", infrastructure: "proxmox:v0.9.2", ipam: "in-cluster:v1.1.1", addon: "helm:v0.6.4"}
 tenantCharts:                      # what the providers pin for new tenant clusters and databases
-  kubernetes: {repo: ghcr.io/mutex-solutions/charts, name: proxmox-kamaji-cluster, version: 0.2.1, digest: sha256:41da1d56e237adf93a64b620a07429531bd4453d444d88368a8bdd479b18cb54}
-  database:   {repo: ghcr.io/mutex-solutions/charts, name: database-cluster, version: 0.6.2, digest: sha256:4c9d533ec0d99d13ae34895b976b794695acf9f91b39c6d22ca09983635377fd}
+  kubernetes: {repo: ghcr.io/mutex-solutions/charts, name: proxmox-kamaji-cluster, version: 0.3.2, digest: sha256:0510e9e443484b412a6a8f1ca72d573268d8dc3a241e0200ead0905f54c77039}
+  database:   {repo: ghcr.io/mutex-solutions/charts, name: database-cluster, version: 0.6.4, digest: sha256:a0b1fa326649ebffce13f005443e1cd2c8a8d893906883d74344a94cf3d751b8}
 # Per component: cluster seed | workload; wave: applied and health-gated in ascending order per cluster (also the
 # upgrade order); install: application (default) | helmchart (the seed's ArgoCD only, the bootstrap exception);
 # group: the workload node group its pods go to ("" = system, "all" = a DaemonSet everywhere); stateful: prune off,
@@ -63,7 +63,8 @@ tenantCharts:                      # what the providers pin for new tenant clust
 # is on thirdPartyMoves above; the services-gateway is added with the objectstore feature, and barman-cloud
 # without one (in cnpg's namespace); every other addition is refused.
 # `db-mariadb`: mariadb in spec.databases.engines (an engine's operator runs in group dbaas, in the namespace the
-# database chart's NetworkPolicy lets in: internal/platformlife/databases.go). `sandbox`: spec.sandbox with placement
+# database chart's NetworkPolicy lets in: internal/platformlife/databases.go). `registry`: spec.registry enabled
+# (internal/platformlife/registry.go). `sandbox`: spec.sandbox with placement
 # shared; with separate the sandbox cluster's own chart installs the same
 # chart inside pc-sandbox, by tenantCharts.kubernetes). Sandboxes also need pc-platform and tenantCharts.kubernetes
 # at 0.1.18 or newer, the first cluster chart that gives a node group a pool, an address range and DNS servers;
@@ -103,8 +104,8 @@ components:
     cluster: seed
     wave: 2
     namespace: proxcloud-system
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.5, digest: sha256:d78440f8b56bb427deac773db84b4e25c1f7999f6859c354df93b91ff9afa04d}
-    upgradeFrom: ["0.1.2", "0.1.3", "0.1.4"]
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.7, digest: sha256:033488dba02453144a4c3fc1f2f848f43b61b30077cee387d190e9c0aab1d51c}
+    upgradeFrom: ["0.1.2", "0.1.3", "0.1.4", "0.1.5"]
   - name: pc-platform              # the workload cluster
     cluster: seed
     wave: 3
@@ -169,8 +170,8 @@ components:
     cluster: workload
     wave: 2
     namespace: proxcloud-system
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.5, digest: sha256:d78440f8b56bb427deac773db84b4e25c1f7999f6859c354df93b91ff9afa04d}
-    upgradeFrom: ["0.1.2", "0.1.3", "0.1.4"]
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.7, digest: sha256:033488dba02453144a4c3fc1f2f848f43b61b30077cee387d190e9c0aab1d51c}
+    upgradeFrom: ["0.1.2", "0.1.3", "0.1.4", "0.1.5"]
     group: system
   - name: kamaji-crds
     cluster: workload
@@ -230,15 +231,23 @@ components:
     cluster: workload
     wave: 3
     namespace: proxcloud-system
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.5, digest: sha256:d78440f8b56bb427deac773db84b4e25c1f7999f6859c354df93b91ff9afa04d}
-    upgradeFrom: ["0.1.2", "0.1.3", "0.1.4"]
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.7, digest: sha256:033488dba02453144a4c3fc1f2f848f43b61b30077cee387d190e9c0aab1d51c}
+    upgradeFrom: ["0.1.2", "0.1.3", "0.1.4", "0.1.5"]
   - name: services-gateway         # path-style S3 gateway for the object store pair, only with spec.objectStore
     cluster: workload
     wave: 3
     namespace: platform-edge
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-services-gateway, version: 0.3.3, digest: sha256:b7ff32c58c89ff55debcf094ecbd26305ca399e42b5d78e3a6dc6dc7ca61c5e7}   # 0.3.2 is the first that takes the chunked uploads of current AWS clients (#1166); 0.3.3 the first whose pods finish what they hold when they stop (#1179)
-    upgradeFrom: ["0.3.1", "0.3.2"]
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-services-gateway, version: 0.4.0, digest: sha256:354d3dc2886c0e6b1b2022d67fd4c2f44f6f5a9ebb35145d8b1b5bc768b13c13}   # 0.3.2 is the first that takes the chunked uploads of current AWS clients (#1166); 0.3.3 the first whose pods finish what they hold when they stop (#1179); 0.4.0 the first that can serve pages from buckets (off, and then it renders as 0.3.3)
+    upgradeFrom: ["0.3.1", "0.3.2", "0.3.3"]
     group: system
+  - name: registry                 # the container registry of the projects, only with spec.registry (feature registry)
+    cluster: workload
+    wave: 4                        # after cert-manager (its certificate), proxmox-csi (its volume) and platform (the MetalLB pool)
+    namespace: registry            # the only one its chart runs in
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-registry, version: 0.1.0, digest: sha256:4d7fa43f58433be36d9a54fc9ab953e80a575857456c7ebbb3ec77411ad9578e}
+    group: system
+    stateful: true
+    feature: registry
   - name: mariadb-operator         # the MariaDB operator, only with mariadb in spec.databases.engines (feature db-mariadb); chart from upstream until the chart mirror serves it, then pin by mirror digest
     cluster: workload
     wave: 4                        # after cert-manager (its webhook's certificate) and last: one that does not come up holds back no Application of an earlier wave

@@ -37,15 +37,14 @@ const (
 	registryIssuer = "/apis/cert-manager.io/v1/namespaces/registry/issuers/registry-acme"
 )
 
-// registryBOM is this build's BOM with the registry's component, which no release names yet, for the rest of the test.
-func registryBOM(t *testing.T) *BOM {
+// noRegistryBOM is a build whose BOM has no registry, as those before 0.18.0, for the rest of the test.
+func noRegistryBOM(t *testing.T) *BOM {
 	t.Helper()
-	return withCurrentBOM(t, addRegistry).BOM
+	return withCurrentBOM(t, dropRegistry).BOM
 }
 
-func addRegistry(b *BOM) {
-	b.Components = append(b.Components, Component{Name: "registry", Cluster: ClusterWorkload, Wave: 4, Install: InstallApplication, Namespace: "registry", Group: GroupSystem,
-		Stateful: true, Feature: FeatureRegistry, Chart: Chart{Repo: ownRepo + "charts", Name: registryChart, Version: "0.1.0", Digest: "sha256:" + strings.Repeat("e", 64)}})
+func dropRegistry(b *BOM) {
+	b.Components = slices.DeleteFunc(b.Components, func(c Component) bool { return c.Name == FeatureRegistry })
 }
 
 func withRegistry() *RegistrySpec {
@@ -105,25 +104,23 @@ func TestValidateRegistryComponent(t *testing.T) {
 		edit func(*Component)
 		want string
 	}{
-		"as the design has it": {func(*Component) {}, ""},
-		"no feature":           {func(c *Component) { c.Feature = "" }, "with that feature"},
-		"another name":         {func(c *Component) { c.Name = "images" }, "application registry"},
-		"another namespace":    {func(c *Component) { c.Namespace = "images" }, "the only one its chart runs in"},
-		"not stateful":         {func(c *Component) { c.Stateful = false }, "stateful"},
-		"another group":        {func(c *Component) { c.Group = "kamaji" }, "in group system"},
-		"another chart":        {func(c *Component) { c.Chart.Name = "zot" }, "pinned proxcloud-registry chart"},
-		"another repository":   {func(c *Component) { c.Chart.Repo = "https://charts.example.org" }, "from our chart repository"},
-		"before the pool":      {func(c *Component) { c.Wave = 3 }, "must follow platform (wave 3)"},
+		"as the BOM has it":  {func(*Component) {}, ""},
+		"no feature":         {func(c *Component) { c.Feature = "" }, "with that feature"},
+		"another name":       {func(c *Component) { c.Name = "images" }, "application registry"},
+		"another namespace":  {func(c *Component) { c.Namespace = "images" }, "the only one its chart runs in"},
+		"not stateful":       {func(c *Component) { c.Stateful = false }, "stateful"},
+		"another group":      {func(c *Component) { c.Group = "kamaji" }, "in group system"},
+		"another chart":      {func(c *Component) { c.Chart.Name = "zot" }, "pinned proxcloud-registry chart"},
+		"another repository": {func(c *Component) { c.Chart.Repo = "https://charts.example.org" }, "from our chart repository"},
+		"before the pool":    {func(c *Component) { c.Wave = 3 }, "must follow platform (wave 3)"},
 	} {
 		b := embedded(t)
-		addRegistry(b)
-		tc.edit(&b.Components[len(b.Components)-1])
+		tc.edit(comp(t, b, ClusterWorkload, FeatureRegistry))
 		if err := b.Validate(); (tc.want == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v, want %q", name, err, tc.want)
 		}
 	}
 	b := embedded(t)
-	addRegistry(b)
 	comp(t, b, ClusterWorkload, "sandbox").Namespace = "registry"
 	if err := b.Validate(); err == nil || !strings.Contains(err.Error(), `registry shares namespace "registry" with workload component "sandbox"`) {
 		t.Errorf("a shared namespace: %v", err)
@@ -199,8 +196,8 @@ func TestValidateRegistry(t *testing.T) {
 // A BOM that has the registry changes nothing for an installation whose settings do not ask for it: every rendered byte
 // is what it was. One that asks gets the Application and nothing else.
 func TestRegistryRender(t *testing.T) {
-	without, full := embedded(t), embedded(t)
-	addRegistry(full)
+	without, full := copyBOM(embedded(t)), embedded(t)
+	dropRegistry(without)
 	base := renderAll(t, without.For(Spec{}), renderInput())
 	for name, r := range map[string]*RegistrySpec{"no block": nil, "switched off": {Host: registryHost}} {
 		in := renderInput()
@@ -297,12 +294,8 @@ func TestRegistryChartTakesTheValues(t *testing.T) {
 func TestRegistryOnAnInstalledPlatform(t *testing.T) {
 	in := validInstallation(t)
 	in.Spec.Registry = withRegistry()
-	if got := in.RegistryProblems(); len(got) != 1 || !strings.Contains(got[0], "has no container registry. Leave the block out") {
-		t.Errorf("this release: %v", got)
-	}
-	registryBOM(t)
 	if got := in.RegistryProblems(); got != nil {
-		t.Errorf("a new installation on a release that has it: %v", got)
+		t.Errorf("a new installation on this release: %v", got)
 	}
 	old, _ := Lookup(previousSHA256["0.17.0"])
 	ref, cur := refOf(old), embedded(t)
@@ -360,9 +353,9 @@ func TestRegistryOnAnInstalledPlatform(t *testing.T) {
 	}
 
 	// An upgrade to the first release that has it: one row that says nothing happens where the settings do not ask.
-	with := embedded(t)
-	addRegistry(with)
-	if rows := Classify(embedded(t), with); len(rows) != 1 || rows[0].Name != "registry" || rows[0].Class != ClassAdded || rows[0].Blocking != "" || !strings.Contains(rows[0].Impact, "spec.registry): nothing is synced for it") {
+	without := copyBOM(embedded(t))
+	dropRegistry(without)
+	if rows := Classify(without, embedded(t)); len(rows) != 1 || rows[0].Name != "registry" || rows[0].Class != ClassAdded || rows[0].Blocking != "" || !strings.Contains(rows[0].Impact, "spec.registry): nothing is synced for it") {
 		t.Errorf("the upgrade that brings it: %+v", rows)
 	}
 
@@ -372,6 +365,14 @@ func TestRegistryOnAnInstalledPlatform(t *testing.T) {
 	in.Spec.Registry = withRegistry()
 	if got := in.optionalMiB(GroupSystem) - before; got != statefulComponentMiB {
 		t.Errorf("the registry counts %d MiB", got)
+	}
+
+	// A build whose own BOM has none names no release to upgrade to.
+	noRegistryBOM(t)
+	in = validInstallation(t)
+	in.Spec.Registry = withRegistry()
+	if got := in.RegistryProblems(); len(got) != 1 || !strings.Contains(got[0], "has no container registry. Leave the block out") {
+		t.Errorf("a build without one: %v", got)
 	}
 }
 
@@ -492,7 +493,6 @@ func TestRegistryKeys(t *testing.T) {
 // registryPlatform is a platform that a run installed without a registry, and then asks for one.
 func registryPlatform(t *testing.T) *platform {
 	t.Helper()
-	registryBOM(t)
 	p := newPlatform(t, RunApply)
 	p.r.CertificateKeys = testCertKeys(t)
 	p.upTo(stageSeedPlatform)
@@ -977,8 +977,6 @@ func TestRegistryOpensTheSandboxMachines(t *testing.T) {
 	sb := withFunctions(sharedSandbox(), portalURL)
 	sandboxBOM(t)
 	p := sandboxPlatform(t, RunApply, sb)
-	cur, _ := Current()
-	addRegistry(cur.BOM)
 	p.functions()
 	registryAnswers(t, time.Now().AddDate(0, 2, 0), nil)
 	p.mutate(func(_ *Run, in *Installation, sec *Secrets) {
@@ -1135,7 +1133,6 @@ func TestRegistryDataNeedsTheApproval(t *testing.T) {
 	}
 
 	// A volume the record does not name is found on the cluster and refused as well.
-	registryBOM(t)
 	p := removal(t)
 	p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Spec.Registry = withRegistry() })
 	p.wl.put(registryNS, meta("registry", map[string]any{"app.kubernetes.io/managed-by": ManagedBy}))
@@ -1280,13 +1277,16 @@ func TestRegistryIsInTheCheck(t *testing.T) {
 	if rows["registry-copy"].Status != CheckWarn || rows["registry-dns"].Status != CheckOK {
 		t.Errorf("no rows of the registry: %+v", rows)
 	}
-	if s := rows["spec"]; s.Status != CheckFail || !strings.Contains(s.Message, "has no container registry") || !strings.Contains(s.Message, "no Cloudflare API token is stored") {
-		t.Errorf("the settings row: %+v", s)
+	if s := rows["spec"]; s.Status != CheckFail || strings.Contains(s.Message, "has no container registry") || !strings.Contains(s.Message, "no Cloudflare API token is stored") {
+		t.Errorf("the settings row, on a release that has it: %+v", s)
 	}
-	registryBOM(t)
 	pf.Registry = &RegistrySecrets{CloudflareToken: registryCFToken}
 	if s := checkMap(pf.Run(t.Context()))["spec"]; s.Status != CheckOK {
-		t.Errorf("with a token, on a release that has it: %+v", s)
+		t.Errorf("with a token: %+v", s)
+	}
+	noRegistryBOM(t)
+	if s := checkMap(pf.Run(t.Context()))["spec"]; s.Status != CheckFail || !strings.Contains(s.Message, "has no container registry") {
+		t.Errorf("on a release without one: %+v", s)
 	}
 }
 

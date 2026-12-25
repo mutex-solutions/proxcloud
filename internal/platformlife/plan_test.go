@@ -133,8 +133,9 @@ func thirdPartyRefused(c PlanChange) bool {
 // kamaji-crds and kamaji 26.11.2-edge -> 26.12.4-edge and kamaji-etcd 0.18.1 -> 0.19.0. barman-cloud stays at 0.8.1: a
 // new plugin would restart every database with backups (its row is there only from a BOM that has none, class added). Only
 // a BOM with this build's Kubernetes pins may make that move: 0.16.0-rc.1, 0.16.0 and 0.16.1. 0.17.0-rc.1, 0.17.0 and 0.17.1 have
-// every pin of this build's BOM: the release alone. The plan of the three is
-// the release, images.clusterctl and images.capmox (from -pc.1), the rows of the cluster and database charts, the eight rows as class chart, the platform chart's three, the services gateway, the sandbox chart and workload/mariadb-operator, which this BOM adds (class added from every
+// this build's third-party charts, images and platform cluster already: from them the release, the two tenant charts, the platform
+// chart's three rows, the services gateway, workload/registry (new in this BOM, class added from every kept BOM, rendered only with spec.registry) and pc-platform/etcd.cpu, which the tenant chart brings where etcd's own chart stays. The plan of the three before is
+// the release, images.clusterctl and images.capmox (from -pc.1), the rows of the cluster and database charts, the eight rows as class chart, the platform chart's three, the services gateway, the sandbox chart, workload/registry and workload/mariadb-operator, which 0.17.0 added (class added from every
 // kept BOM, rendered only with mariadb in spec.databases.engines; the pair gate holds back moves, not additions). Every
 // other kept BOM is on Kubernetes 1.36.6 or 1.35.10 and is refused on exactly those rows: the pair gate's sentence names what else the pair changes and the pins the other upgrade must
 // reach first, which are those of 0.16.0. The 12 that pin cert-manager v1.20.2 (0.8.0 to 0.10.1 and their candidates)
@@ -144,10 +145,10 @@ func thirdPartyRefused(c PlanChange) bool {
 // The other rows of a refused plan are the ones the pair has all the same, and rows names them per release: the release
 // line, the two rows of the machines roll (kubernetes.version and kubernetes.nodeImage) and the five rows of the seed's
 // k3s with images.kubeVip, images.clusterctl and images.capmox (class provider image, from no image). Beyond those they
-// differ per BOM: the tenant chart to 0.2.1 record only and seed/pc-platform, the platform's
+// differ per BOM: the tenant chart to 0.3.2 record only and seed/pc-platform, the platform's
 // own cluster chart to 0.2.1 as class chart (no machine is replaced, TestUpgradeRollsNoMachine), from every BOM; workload/sandbox, the sandbox chart to 0.2.7, class added
 // from a BOM without it and class chart from 0.12.0-rc.1 on (TestSandboxChartMovePlansByPlacement); and the three rows of
-// the platform chart, to 0.1.5, from every BOM. A newly kept BOM needs its line.
+// the platform chart, to 0.1.7, from every BOM. A newly kept BOM needs its line.
 func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	cur := embedded(t)
 	prev, err := Previous()
@@ -159,7 +160,7 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 		"/tenantCharts.database"}
 	barman, sandbox := "workload/barman-cloud", "workload/sandbox"
 	stores := []string{"workload/objectstore", "workload/objectstore-internal"}
-	gateway, engine := "workload/services-gateway", "workload/mariadb-operator"
+	gateway, registry, engine := "workload/services-gateway", "workload/registry", "workload/mariadb-operator"
 	platform, evict := "/tenantCharts.kubernetes", ClusterName+"/"+evictRow
 	own := []string{"seed/capi", "workload/capi-tenant", "workload/platform"}
 	// The platform cluster's rows of wave 0 and 1, in the BOM's order, and Kamaji's of wave 2 before the stores'.
@@ -180,16 +181,17 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	} {
 		switch {
 		case strings.HasPrefix(release, "0.17."):
-			// 0.17.0-rc.1, 0.17.0 and 0.17.1 keep this build's pins: the release line, and the controllers that leave a lost
-			// machine early (evictAfterSeconds, a row of every kept BOM).
-			rows[release] = []string{"/release", evict}
+			// The images, the third-party charts, the platform cluster's own chart and the sandbox chart stay. The gateway's chart moves and
+			// renders the same (TestServicesGatewayMoveThatRendersTheSame), and the registry is added. etcd takes its CPU request in a row of its own, because no row of kamaji-etcd says that its members are replaced. The controllers that
+			// leave a lost machine early are a row of every kept BOM (evictAfterSeconds).
+			rows[release] = slices.Concat([]string{"/release", platform, "/tenantCharts.database"}, own, []string{gateway, registry, "pc-platform/etcd.cpu", evict})
 		case strings.HasPrefix(release, "0.16."):
 			// The Kubernetes pins are this build's: the release line, the two images of the machine provider, the tenant
 			// charts, the third-party charts, the product's own charts, the component this BOM adds and the sandbox chart.
 			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform, "/tenantCharts.database", "seed/cert-manager", "seed/capi", platformCluster},
-				slices.DeleteFunc(slices.Clone(early), func(r string) bool { return r == barman }), []string{"workload/capi-tenant"}, kamaji, []string{"workload/kamaji", "workload/platform", gateway, engine, sandbox, evict})
+				slices.DeleteFunc(slices.Clone(early), func(r string) bool { return r == barman }), []string{"workload/capi-tenant"}, kamaji, []string{"workload/kamaji", "workload/platform", gateway, registry, engine, sandbox, evict})
 		default:
-			rows[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/cert-manager", "seed/capi", platformCluster}, early, []string{"workload/capi-tenant"}, stores, []string{"workload/platform", gateway, engine, sandbox, evict})
+			rows[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/cert-manager", "seed/capi", platformCluster}, early, []string{"workload/capi-tenant"}, stores, []string{"workload/platform", gateway, registry, engine, sandbox, evict})
 		}
 	}
 	// The pair gate's sentence, naming what this BOM also changes and the pins the other upgrade must reach first.
@@ -226,13 +228,22 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 			if row == engine && (c.Class != ClassAdded || c.Blocking != "" || c.From != "" || c.Stage != stageWorkloadPlatform || !strings.Contains(c.Impact, "feature db-mariadb, spec.databases")) {
 				t.Errorf("%s: %s is class %s from %q (%q, %q), want added, only for settings that ask for it", b.Release, row, c.Class, c.From, c.Blocking, c.Impact)
 			}
+			if row == registry && (c.Class != ClassAdded || c.Blocking != "" || c.From != "" || c.To != "0.1.0" || c.Stage != stageWorkloadPlatform || !strings.Contains(c.Impact, "spec.registry): nothing is synced for it")) {
+				t.Errorf("%s: %s is class %s, %q to %q (%q, %q), want 0.1.0 added, only for settings that ask for it", b.Release, row, c.Class, c.From, c.To, c.Blocking, c.Impact)
+			}
+			if row == gateway && b.Feature(FeatureObjectStore) != nil && (c.Class != ClassChart || c.To != "0.4.0" || c.Blocking != "") {
+				t.Errorf("%s: %s is class %s, %s to %s (%q), want chart to 0.4.0", b.Release, row, c.Class, c.From, c.To, c.Blocking)
+			}
 			if from := comp(t, b.BOM, ClusterSeed, ClusterName).Chart.Version; row == "seed/pc-platform" && (c.Class != ClassChart || c.From != from || c.To != "0.2.1" || c.Blocking != "") {
 				t.Errorf("%s: %s is class %s and moves %s to %s (%q), want chart from %s to 0.2.1", b.Release, row, c.Class, c.From, c.To, c.Blocking, from)
 			}
 			if slices.Contains(own, row) {
-				if from := comp(t, b.BOM, c.Cluster, c.Name).Chart.Version; c.Class != ClassChart || c.From != from || c.To != "0.1.5" || c.Blocking != "" {
-					t.Errorf("%s: %s is class %s and moves %s to %s (%q), want chart from %s to 0.1.5", b.Release, row, c.Class, c.From, c.To, c.Blocking, from)
+				if from := comp(t, b.BOM, c.Cluster, c.Name).Chart.Version; c.Class != ClassChart || c.From != from || c.To != "0.1.7" || c.Blocking != "" {
+					t.Errorf("%s: %s is class %s and moves %s to %s (%q), want chart from %s to 0.1.7", b.Release, row, c.Class, c.From, c.To, c.Blocking, from)
 				}
+			}
+			if c.Name == etcdCPU && (c.Class != ClassChart || c.From != "" || c.To != "50m" || c.Blocking != "" || c.Stage != stageWorkloadPlatform) {
+				t.Errorf("%s: %s is class %s, %q to %q at stage %s (%q), want chart to 50m at stage workload-platform", b.Release, row, c.Class, c.From, c.To, c.Stage, c.Blocking)
 			}
 			if had := b.Feature(FeatureSandbox); row == "workload/sandbox" && (c.To != "0.2.7" || c.Blocking != "" ||
 				(had == nil && (c.Class != ClassAdded || c.From != "" || !strings.Contains(c.Impact, "only when the settings ask for it"))) ||
@@ -240,12 +251,12 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 				t.Errorf("%s: %s is class %s, %s to %s (%q, %q), want added from a BOM without the chart and chart from 0.1.0, 0.2.1, 0.2.2, 0.2.3, 0.2.4, 0.2.5 or 0.2.6, to 0.2.7, not refused", b.Release, row, c.Class, c.From, c.To, c.Blocking, c.Impact)
 			}
 			if from := b.TenantCharts.Kubernetes.Version; c.Name == "tenantCharts.kubernetes" && (c.Class != ClassRecordOnly ||
-				!strings.Contains(c.From, "/proxmox-kamaji-cluster:"+from+"@") || !strings.Contains(c.To, "/proxmox-kamaji-cluster:0.2.1@")) {
-				t.Errorf("%s: %s is class %s and moves %s to %s, want record only from %s to 0.2.1", b.Release, row, c.Class, c.From, c.To, from)
+				!strings.Contains(c.From, "/proxmox-kamaji-cluster:"+from+"@") || !strings.Contains(c.To, "/proxmox-kamaji-cluster:0.3.2@")) {
+				t.Errorf("%s: %s is class %s and moves %s to %s, want record only from %s to 0.3.2", b.Release, row, c.Class, c.From, c.To, from)
 			}
 		}
 		want := moves
-		if strings.HasPrefix(b.Release, "0.17.") { // this build's pins
+		if strings.HasPrefix(b.Release, "0.17.") { // this build's third-party charts
 			want = nil
 		}
 		if !slices.Equal(moved, want) {

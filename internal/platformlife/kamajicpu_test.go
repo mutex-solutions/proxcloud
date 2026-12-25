@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
 
@@ -118,17 +117,15 @@ func TestEtcdRequestsCPUWithTheControlPlanes(t *testing.T) {
 	}
 }
 
-// cpuMove is a platform of release 0.17.0 with so many etcd members and a tenant cluster of three control planes, on a build
-// that moves the tenant cluster chart to 0.2.2 and nothing else: the start of its upgrade.
-func cpuMove(t *testing.T, members int) (*platform, *etcdWorld) {
+// cpuMove is a platform of release 0.17.1 with so many etcd members and a tenant cluster of so many control planes, on this
+// build's BOM as the one of a release: the start of its upgrade.
+func cpuMove(t *testing.T, members, planes int) (*platform, *etcdWorld) {
 	t.Helper()
-	kept, ok := Lookup(previousSHA256["0.17.0"])
+	kept, ok := Lookup(previousSHA256["0.17.1"])
 	if !ok {
-		t.Fatal("this build does not embed the 0.17.0 BOM")
+		t.Fatal("this build does not embed the 0.17.1 BOM")
 	}
-	next := copyBOM(kept.BOM)
-	next.Release, next.TenantCharts.Kubernetes.Version = "0.17.1", kamaji.ControlPlaneCPUChartVersion
-	overrideCurrent(t, Embedded{SHA256: "this-release", BOM: next})
+	next := withCurrentBOM(t, func(b *BOM) { b.Release = "0.18.0" })
 	p := newPlatform(t, RunApply)
 	p.seed.put(capmoxPath, capmoxDeployment(next.Images.CAPMOX))
 	p.wl.put(capmoxPath, capmoxDeployment(next.Images.CAPMOX))
@@ -139,10 +136,10 @@ func cpuMove(t *testing.T, members int) (*platform, *etcdWorld) {
 	})
 	p.only(stageWorkloadPlatform)
 	if end := p.until(30); end != "complete" || len(p.etcd.members) != members {
-		t.Fatalf("the platform on 0.17.0: %s, %d members: %+v", end, len(p.etcd.members), p.stage(stageWorkloadPlatform))
+		t.Fatalf("the platform on 0.17.1: %s, %d members: %+v", end, len(p.etcd.members), p.stage(stageWorkloadPlatform))
 	}
-	p.etcd.tenant("pc-a", "a-kamaji-cp", 3, 3)
-	p.start(t, "this-release", "upgrade lab to 0.17.1")
+	p.etcd.tenant("pc-a", "a-kamaji-cp", planes, planes)
+	p.start(t, next.SHA256, "upgrade lab to 0.18.0")
 	p.upTo(stageWorkloadPlatform)
 	p.etcd.parts, p.etcd.asked, p.etcd.broken = nil, nil, nil
 	return p, p.etcd
@@ -151,8 +148,9 @@ func cpuMove(t *testing.T, members int) (*platform, *etcdWorld) {
 // The move that only gives three members their CPU request replaces them one at a time, and no client feels it. The next
 // apply has nothing to do and asks etcd nothing.
 func TestEtcdCPUMoveReplacesMembersOneByOne(t *testing.T) {
-	p, w := cpuMove(t, 3)
-	if end := p.until(40); end != "complete" || len(w.broken) != 0 || !slices.Equal(w.parts, []int{3, 2, 1, 0, 3}) {
+	p, w := cpuMove(t, 3, 3)
+	servers := w.apiPods("pc-a", "a-kamaji-cp")
+	if end := p.until(40); end != "complete" || !slices.Equal(w.apiPods("pc-a", "a-kamaji-cp"), servers) || len(w.broken) != 0 || !slices.Equal(w.parts, []int{3, 2, 1, 0, 3}) {
 		t.Fatalf("%s, felt %v, partitions %v: %+v", end, w.broken, w.parts, p.stage(stageWorkloadPlatform))
 	}
 	for i := range 3 {
@@ -166,11 +164,27 @@ func TestEtcdCPUMoveReplacesMembersOneByOne(t *testing.T) {
 	}
 }
 
+// A single member restarts for it, once, and with it the one API server of a cluster stands without its etcd: what the plan
+// says of such a site. No API server is replaced there either.
+func TestEtcdCPUMoveRestartsASingleMember(t *testing.T) {
+	p, w := cpuMove(t, 1, 1)
+	servers := w.apiPods("pc-a", "a-kamaji-cp")
+	if end := p.until(40); end != "complete" || !slices.Equal(w.apiPods("pc-a", "a-kamaji-cp"), servers) || len(w.members) != 1 {
+		t.Fatalf("%s, %d members: %+v", end, len(w.members), p.stage(stageWorkloadPlatform))
+	}
+	if got := jsonOf(p.wl.obj(etcdPods + etcdPod(0))["spec"]); !strings.Contains(got, `"cpu":"50m"`) {
+		t.Errorf("the member runs %s", got)
+	}
+	if len(w.broken) != 2 || !strings.Contains(w.broken[0], "etcd without a majority") || !strings.Contains(w.broken[1], "loses its only etcd member") {
+		t.Errorf("felt %v, want one restart", w.broken)
+	}
+}
+
 // That move restarts a single member too: with a tenant cluster of several control planes the plan and stage 1 refuse it, and
 // not stage 9 in the middle of the upgrade. An apply of the installed release restarts nothing and is only warned.
 func TestEtcdCPUMoveIsRefusedWithOneMemberUnderAnHACluster(t *testing.T) {
 	const want = "etcdMembers is 1, and 1 tenant clusters have several control planes"
-	p, w := cpuMove(t, 1)
+	p, w := cpuMove(t, 1, 3)
 	p.only(StageValidate)
 	p.mutate(func(run *Run, in *Installation, _ *Secrets) {
 		run.Stages[0].State, run.Began, run.FromPhase, in.Status.Phase = StagePending, true, PhaseReady, PhaseApplying
@@ -185,10 +199,211 @@ func TestEtcdCPUMoveIsRefusedWithOneMemberUnderAnHACluster(t *testing.T) {
 	plan := must(PlanFor(in, ""))
 	plan.NeedEtcd(in, read)
 	if u := plan.Upgrade; u.Allowed || u.Confirm != "" || !strings.Contains(strings.Join(u.Blocking, " "), want) || len(plan.Blocking) != 0 {
-		t.Errorf("the plan allows the upgrade (%v, %q), or refuses an apply of 0.17.0 with %q", u.Allowed, u.Blocking, plan.Blocking)
+		t.Errorf("the plan allows the upgrade (%v, %q), or refuses an apply of 0.17.1 with %q", u.Allowed, u.Blocking, plan.Blocking)
 	}
-	kept, _ := Lookup(previousSHA256["0.17.0"])
+	kept, _ := Lookup(previousSHA256["0.17.1"])
 	if r := read(kept.BOM); r.err != nil || len(r.Blocking) != 0 || len(r.Warnings) != 1 {
-		t.Errorf("an apply of 0.17.0: %+v", r)
+		t.Errorf("an apply of 0.17.1: %+v", r)
+	}
+}
+
+// full puts a pod on the machine of the kamaji group that leaves so many thousandths of its two cores to others.
+func (p *platform) full(node string, left int) {
+	pod := meta("filler", nil)
+	pod["spec"] = map[string]any{"nodeName": node, "containers": []any{map[string]any{"resources": map[string]any{"requests": map[string]any{"cpu": fmt.Sprintf("%dm", 2000-left)}}}}}
+	pod["status"] = map[string]any{"phase": "Running"}
+	p.wl.put(seedNS+"pc-a/pods/filler-"+node, pod)
+}
+
+// A member that is replaced for the CPU request and finds no machine with so much left stays Pending, and with one member every
+// API is away for as long. The plan and stage 1 refuse the upgrade before anything moves; what the machines use says nothing of it.
+func TestEtcdCPUMoveNeedsRoom(t *testing.T) {
+	const node = "pc-platform-kamaji-pve2"
+	pinned := func(p *platform, members int) { // the volumes are on Proxmox node pve2, as those of a local store
+		p.wl.put("/api/v1/persistentvolumes/local", map[string]any{"spec": map[string]any{"nodeAffinity": map[string]any{"required": map[string]any{"nodeSelectorTerms": []any{map[string]any{
+			"matchExpressions": []any{map[string]any{"key": "topology.kubernetes.io/zone", "operator": "In", "values": []any{"pve2"}}}}}}}}})
+		p.wl.obj("/api/v1/nodes/" + node)["metadata"].(map[string]any)["labels"].(map[string]any)["topology.kubernetes.io/zone"] = "pve2"
+		for i := range members {
+			p.wl.obj(etcdClaims + etcdPod(i))["spec"] = map[string]any{"volumeName": "local"}
+		}
+	}
+	another := func(p *platform, zone string) map[string]any { // a second machine, with all of its cores left
+		p.grow(2, true)
+		n := p.wl.obj("/api/v1/nodes/" + node + "-2")
+		n["metadata"].(map[string]any)["labels"].(map[string]any)["topology.kubernetes.io/zone"] = zone
+		return n
+	}
+	grows := func(p *platform) { // the settings ask for three members, and one runs
+		p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Spec.Clusters[0].EtcdMembers = 3 })
+	}
+	for name, c := range map[string]struct {
+		members int
+		edit    func(*platform)
+		want    string // "" = the upgrade may start
+	}{
+		"one member, 49m left": {1, func(p *platform) { p.full(node, 49); pinned(p, 1) },
+			"kamaji-etcd-0 requests 50m of CPU from this release on, and of the machines that can hold its volume pc-platform-kamaji-pve2 has 49m and 8192 MiB left that no pod requests. " +
+				"It would not start again. Add a machine to the group on the Proxmox node pve2"},
+		"one member, 50m left":                  {1, func(p *platform) { p.full(node, 50); pinned(p, 1) }, ""},
+		"three on one machine, 149m left":       {3, func(p *platform) { p.full(node, 149) }, "kamaji-etcd-0 requests 50m of CPU and 256 MiB of memory from this release on"},
+		"three on one machine, 150m left":       {3, func(p *platform) { p.full(node, 150) }, ""},
+		"a machine that cannot hold the volume": {1, func(p *platform) { p.full(node, 49); pinned(p, 1); another(p, "pve1") }, "pc-platform-kamaji-pve2 has 49m"},
+		"a second machine beside the volume":    {1, func(p *platform) { p.full(node, 49); pinned(p, 1); another(p, "pve2") }, ""},
+		"a second machine that takes no pods": {1, func(p *platform) {
+			p.full(node, 49)
+			another(p, "pve2")["spec"] = map[string]any{"unschedulable": true}
+		}, "has 49m"},
+		"a second machine that the autoscaler ends": {1, func(p *platform) {
+			p.full(node, 49)
+			another(p, "pve2")["spec"] = map[string]any{"taints": []any{map[string]any{"key": removalTaint, "effect": "NoSchedule"}}}
+		}, "has 49m"},
+		"a second machine without memory": {3, func(p *platform) {
+			p.full(node, 100)
+			another(p, "pve2")["status"].(map[string]any)["allocatable"] = map[string]any{"cpu": "2", "memory": "200Mi"}
+		}, "kamaji-etcd-0 requests"},
+		"a pod that ended holds nothing": {1, func(p *platform) {
+			p.full(node, 49)
+			p.wl.obj(seedNS + "pc-a/pods/filler-" + node)["status"] = map[string]any{"phase": "Succeeded"}
+		}, ""},
+		"machines, saved and not applied": {1, func(p *platform) {
+			p.full(node, 49)
+			p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.group(groupKamaji).Count = 2 })
+		}, ""},
+		"a member that is down already": {1, func(p *platform) {
+			p.full(node, 49)
+			delete(p.wl.obj(etcdPods + etcdPod(0))["spec"].(map[string]any), "nodeName")
+		}, ""},
+		"a site with more pods than one answer holds": {1, func(p *platform) {
+			for i := range 700 {
+				p.wl.put(fmt.Sprintf("%sa-load/pods/p%d", seedNS, i), meta("p", map[string]any{"pad": strings.Repeat("x", 13<<10)}))
+			}
+			p.full(node, 49) // on the second page
+		}, "has 49m"},
+		// The two members that join come before the first one is replaced, and hold their room by then.
+		"one grows to three, 149m left": {1, func(p *platform) { p.full(node, 149); grows(p) },
+			"kamaji-etcd-0 requests 50m of CPU and 256 MiB of memory, and of the machines that can hold its volume pc-platform-kamaji-pve2 has 49m and 7680 MiB left that no pod requests when the members before it run. " +
+				"It would not start again. Add a machine to the group (a higher minimum when it autoscales). Or keep one member"},
+		"one grows to three, 150m left": {1, func(p *platform) { p.full(node, 150); grows(p) }, ""},
+		"one grows to three, 99m left": {1, func(p *platform) { p.full(node, 99); grows(p) },
+			"kamaji-etcd-2 requests 50m of CPU and 256 MiB of memory, and of the machines that can hold its volume pc-platform-kamaji-pve2 has 49m"},
+		// The new members go to the machine that has none yet, and leave the first one the room beside its volume.
+		"one grows to three, a second machine": {1, func(p *platform) { p.full(node, 50); pinned(p, 1); another(p, "pve1"); grows(p) }, ""},
+		"one grows to three, a second machine for one alone": {1, func(p *platform) {
+			p.full(node, 99)
+			pinned(p, 1)
+			p.full(str(another(p, "pve1"), "metadata", "name"), 50)
+			grows(p)
+		}, "kamaji-etcd-0 requests"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, w := cpuMove(t, c.members, 1)
+			c.edit(p)
+			p.only(StageValidate)
+			p.mutate(func(run *Run, in *Installation, _ *Secrets) {
+				run.Stages[0].State, run.Began, run.FromPhase, in.Status.Phase = StagePending, true, PhaseReady, PhaseApplying
+			})
+			end := p.once()
+			_, in, sec := p.state.snapshot()
+			in.Status.TargetBOM = nil
+			_, wl := RollClients(t.Context(), in, sec)
+			plan := must(PlanFor(in, ""))
+			plan.NeedEtcd(in, func(b *BOM) EtcdRead { return ReadEtcd(t.Context(), in, b, RollSite{Workload: wl}) })
+			u, s := plan.Upgrade, p.stage(StageValidate)
+			if len(plan.Blocking) != 0 || len(w.broken) != 0 {
+				t.Errorf("an apply of 0.17.1 is refused with %q; felt %v", plan.Blocking, w.broken)
+			}
+			if c.want == "" {
+				if end != "complete" || !u.Allowed {
+					t.Errorf("%s: %+v, plan %q", end, s, u.Blocking)
+				}
+			} else if end != "fail:"+CodePreflightFailed || !strings.Contains(s.Message, c.want) || u.Allowed || u.Confirm != "" || !strings.Contains(strings.Join(u.Blocking, " "), c.want) {
+				t.Errorf("%s: %s\nplan %q", end, s.Message, u.Blocking)
+			}
+		})
+	}
+}
+
+// Stage 9 looks again right before each member goes: a machine that filled up since stage 1 holds the run there with the
+// member serving, and the run goes on by itself once there is room.
+func TestEtcdCPUMoveLooksForRoomAgain(t *testing.T) {
+	const node = "pc-platform-kamaji-pve2"
+	for members, was := range map[int]string{1: "kamaji-etcd-0", 3: "kamaji-etcd-1"} {
+		p, w := cpuMove(t, members, 1)
+		uid := func() string { return str(p.wl.obj(etcdPods+was), "metadata", "uid") }
+		before := uid()
+		p.full(node, map[int]int{1: 49, 3: 99}[members]) // of three, the first to go has room
+		end, s := p.until(4), p.stage(stageWorkloadPlatform)
+		if end != "defer:waiting_workload_platform" || uid() != before || len(w.broken) != 0 || !strings.Contains(s.Message, was+" was not replaced and goes on running: "+was+" requests 50m") {
+			t.Fatalf("%d members: %s, felt %v, partitions %v: %+v", members, end, w.broken, w.parts, s)
+		}
+		p.full(node, 50*members)
+		if end := p.until(40); end != "complete" || uid() == before {
+			t.Errorf("%d members, with room: %s: %+v", members, end, p.stage(stageWorkloadPlatform))
+		}
+	}
+}
+
+// The growth goes through with exactly the room that stage 1 asks for, and with less a member that runs goes on running.
+func TestEtcdGrowsInTheRoomItWasGiven(t *testing.T) {
+	const node = "pc-platform-kamaji-pve2"
+	p, w := cpuMove(t, 1, 1)
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Spec.Clusters[0].EtcdMembers = 3 })
+	p.full(node, 150)
+	w.grown(t, p.until(40))
+
+	// A single member that requests CPU already asks for memory when it becomes one of three.
+	p, _ = cpuMove(t, 1, 1)
+	if end := p.until(40); end != "complete" {
+		t.Fatalf("one member: %s: %+v", end, p.stage(stageWorkloadPlatform))
+	}
+	_, in, sec := p.state.snapshot()
+	in.Spec.Clusters[0].EtcdMembers = 3
+	_, wl := RollClients(t.Context(), in, sec)
+	cur := must(Current())
+	for memory, fits := range map[string]bool{"767Mi": false, "768Mi": true} {
+		p.wl.obj("/api/v1/nodes/" + node)["status"].(map[string]any)["allocatable"] = map[string]any{"cpu": "2", "memory": memory}
+		r := ReadEtcd(t.Context(), in, cur.BOM, RollSite{Workload: wl})
+		if why := strings.Join(r.Blocking, " "); r.err != nil || fits != (why == "") || !fits && !strings.Contains(why, "kamaji-etcd-0 requests 50m of CPU and 256 MiB of memory, and") {
+			t.Errorf("%s: %v, %q", memory, r.err, why)
+		}
+	}
+}
+
+// A growth that stopped at two members does not go back to one, so no refusal offers that: not the one for room, and not the
+// one for the disk.
+func TestEtcdGrowthThatBeganOffersNoWayBack(t *testing.T) {
+	p, _ := cpuMove(t, 1, 1)
+	p.full("pc-platform-kamaji-pve2", 99)
+	p.pve.avail = 0
+	_, in, sec := p.state.snapshot()
+	in.Spec.Clusters[0].EtcdMembers = 3
+	_, wl := RollClients(t.Context(), in, sec)
+	es, _ := p.r.Provider(t.Context(), "")
+	for members, offers := range map[int]int{1: 2, 2: 0} {
+		p.wl.obj(etcdSts)["spec"].(map[string]any)["replicas"] = members
+		r := ReadEtcd(t.Context(), in, must(Current()).BOM, RollSite{CAPI: must(TokenClient(es, sec.CAPI)), Workload: wl})
+		if why := strings.Join(r.Blocking, "\n"); r.err != nil || len(r.Blocking) != 2 || strings.Count(why, "Or keep one member") != offers {
+			t.Errorf("%d members: %v, %s", members, r.err, why)
+		}
+	}
+}
+
+// The wave's write replaces a single member, and comes after the step's last receipt. A run that stopped between the two looks
+// for room again: the machine filled up meanwhile, and the member goes on running until there is room.
+func TestEtcdCPUMoveLooksForRoomAfterItsReceipt(t *testing.T) {
+	const node = "pc-platform-kamaji-pve2"
+	p, w := cpuMove(t, 1, 1)
+	uid := func() string { return str(p.wl.obj(etcdPods+etcdPod(0)), "metadata", "uid") }
+	before := uid()
+	p.mutate(func(run *Run, _ *Installation, _ *Secrets) {
+		run.Stages[slices.IndexFunc(run.Stages, func(s Stage) bool { return s.ID == stageWorkloadPlatform })].Receipt = &StageReceipt{EtcdSteps: []string{etcdDone}}
+	})
+	p.full(node, 49)
+	if end, s := p.until(4), p.stage(stageWorkloadPlatform); end != "defer:waiting_workload_platform" || uid() != before || len(w.broken) != 0 || !strings.Contains(s.Message, "kamaji-etcd-0 was not replaced and goes on running: ") {
+		t.Fatalf("%s, felt %v: %+v", end, w.broken, s)
+	}
+	p.full(node, 50)
+	if end := p.until(40); end != "complete" || uid() == before || len(w.broken) != 2 {
+		t.Errorf("with room: %s, felt %v: %+v", end, w.broken, p.stage(stageWorkloadPlatform))
 	}
 }

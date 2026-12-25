@@ -435,7 +435,7 @@ func TestSharedSandboxPrepullReads(t *testing.T) {
 						return
 					}
 					_ = json.NewEncoder(w).Encode(set)
-				case call == 2 && r.URL.Path == strings.TrimSuffix(prepullPodPath, "/") && r.URL.Query().Encode() == "labelSelector=app%3Dtemplate-prepull":
+				case call == 2 && r.URL.Path == strings.TrimSuffix(prepullPodPath, "/") && r.URL.Query().Encode() == "labelSelector=app%3Dtemplate-prepull&limit=500":
 					if name == "in flight timeout" {
 						select {
 						case <-r.Context().Done():

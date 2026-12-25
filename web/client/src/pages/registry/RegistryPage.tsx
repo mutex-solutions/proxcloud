@@ -305,8 +305,8 @@ export default function RegistryPage() {
             </details>
           )}
           <p className="text-xs text-muted-foreground">
-            An image without a tag and pushed more than 7 days ago is deleted. The registry has no copy outside its host:
-            do not keep the only copy of an image here.
+            An image without a tag and pushed more than 7 days ago is deleted, unless it is part of a multi-platform image
+            that stays. The registry has no copy outside its host: do not keep the only copy of an image here.
           </p>
         </TabsContent>
         <TabsContent value="tokens" className="min-w-0">
