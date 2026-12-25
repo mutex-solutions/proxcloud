@@ -1,7 +1,7 @@
 ### Upgrade notes
 
 - **Object stores that run answer as before.** The new switch for pages from buckets is off for them, no pod restarts because
-  of it, and it can be used once the platform is on a release whose gateway chart is 0.4.0 or newer.
+  of it, and it can be used once the platform itself is upgraded to 0.18.0, whose gateway chart is 0.4.0.
 - **The consoles ask nothing at the first sign-in after the update.** From then on each browser remembers the id and the name of
   the account that signed in last. On a computer that several people share, the next one sees that name in the question.
 

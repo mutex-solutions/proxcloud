@@ -242,6 +242,8 @@ func writeReportErr(w http.ResponseWriter, rep any, err error) bool {
 // Best-effort per cluster; the response reports how many moved, any per-cluster errors, and how many wait for their turn
 // (kamaji.ErrChartTurn): call it again for those. The optional body {"chartVersion"} says which version the caller means: when the
 // provider's is another one by now, a 409 before anything is written, so a repeated call cannot move clusters to a pin nobody chose for them.
+// While a cluster with one API server could not be moved to a chart that requests CPU, none with several is (kamaji.MoveOrder): its
+// error says so.
 // ADMIN_SERVICE_MANAGE.
 func (h *Handler) kamajiClusterBumpAll(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, externalServiceManagePerm) {
@@ -273,7 +275,7 @@ func (h *Handler) kamajiClusterBumpAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kamaji.MoveOrder(pins)
-	bumped, waiting := 0, 0
+	bumped, waiting, unprotected := 0, 0, ""
 	errs := map[string]string{}
 	for _, p := range pins {
 		if !p.Behind(pin) {
@@ -283,11 +285,20 @@ func (h *Handler) kamajiClusterBumpAll(w http.ResponseWriter, r *http.Request) {
 			waiting++
 			continue
 		}
+		turns := p.ChartVersion != pin && kamaji.ChartHasControlPlaneCPU(pin)
+		if turns && p.Replicas > 1 && unprotected != "" {
+			errs[p.ID] = "Not moved, because " + unprotected + " has one API server and could not be moved first: while the API servers of this cluster start, its API could be away. " +
+				"Press Bump all again. If that cluster cannot be moved, bump this one alone."
+			continue
+		}
 		switch err := ks.SetChartVersion(r.Context(), p.ID, pin); {
 		case errors.Is(err, kamaji.ErrChartTurn):
 			waiting++
 		case err != nil:
 			errs[p.ID] = err.Error()
+			if turns && p.Replicas <= 1 {
+				unprotected = p.ID
+			}
 		default:
 			bumped++
 		}

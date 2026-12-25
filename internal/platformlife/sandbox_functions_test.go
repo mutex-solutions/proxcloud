@@ -958,9 +958,10 @@ func TestFunctionsPlanRows(t *testing.T) {
 
 // The upgrade a site makes to this release, on the real pairs: from the BOM of 0.12.0, from that of the candidate
 // 0.13.0-rc.1, from that of 0.14.2, from that of 0.14.3, from that of 0.15.3 and from that of 0.16.1 to this build's. Every
-// pair differs in the release line, in the tenant chart (to 0.2.0, record only) and in the sandbox chart, 0.1.0, 0.2.1,
-// 0.2.2, 0.2.3, 0.2.5 or 0.2.6 to 0.2.7; the pairs of 0.12.0 and 0.13.0-rc.1 also in the platform chart (0.1.3 to 0.1.4: three rows
-// of class chart in every plan). What the move does with the sandbox chart differs by installation, and the three plans
+// pair differs in the release line, in the two tenant charts (to 0.3.2 and 0.6.4, record only) and in the sandbox chart, 0.1.0, 0.2.1,
+// 0.2.2, 0.2.3, 0.2.5 or 0.2.6 to 0.2.7; also in the platform chart (to 0.1.7: three rows of class chart in every plan) and in the registry, which this build adds. Every old has
+// this build's kamaji-etcd (takeThirdParty), so the CPU request of etcd, which the tenant chart brings, is a row of its own; a
+// real 0.16.1 has the row of kamaji-etcd in its place (TestPreviousBOMsMoveWithTheKubernetesBump). What the move does with the sandbox chart differs by installation, and the three plans
 // of each pair are files to review (testdata/upgrade/<release>-to-<target>-sandbox-*; the file names keep the target
 // each pair was first written for: 0.13.0 for the first two, 0.14.3 for that of 0.14.2, 0.15.0 for that of 0.14.3,
 // 0.16.0 for that of 0.15.3, 0.17.0 for that of 0.16.1):
@@ -1062,8 +1063,8 @@ func sandboxChartMovePlans(t *testing.T, old Embedded, target string) {
 		}
 		return chart, rows
 	}
-	// The tenant chart's record (to 0.2.0; the database chart's to 0.6.2 too, the plugin and the three
-	// rows of the platform chart, to 0.1.5, follow).
+	// The tenant chart's record (to 0.3.2; the database chart's to 0.6.4 too, the plugin and the three
+	// rows of the platform chart, to 0.1.7, follow, and last etcd's CPU request).
 	// images.clusterctl and images.capmox too: every kept BOM pins clusterctl v1.14.4-1 or older and no provider image.
 	platform := []string{"release (" + ClassRecordOnly + ")", "images.clusterctl (" + ClassProviderImage + ")", "images.capmox (" + ClassProviderImage + ")"}
 	if old.TenantCharts.Kubernetes.Version != cur.TenantCharts.Kubernetes.Version {
@@ -1092,16 +1093,17 @@ func sandboxChartMovePlans(t *testing.T, old Embedded, target string) {
 	if comp(t, old.BOM, ClusterWorkload, "platform").Chart.Version != comp(t, cur.BOM, ClusterWorkload, "platform").Chart.Version {
 		platform = append(platform, "workload/platform ("+ClassChart+")")
 	}
-	added(servicesGateway, "mariadb-operator")
+	added(servicesGateway, FeatureRegistry, "mariadb-operator")
+	const etcd = ClusterName + "/" + etcdCPU + " (" + ClassChart + ")"
 	evict := ClusterName + "/" + evictRow + " (" + ClassChart + ")"
-	if c, rows := row("none", func(*Installation) {}); c != nil || !slices.Equal(rows, append(slices.Clone(platform), evict)) {
+	if c, rows := row("none", func(*Installation) {}); c != nil || !slices.Equal(rows, append(slices.Clone(platform), etcd, evict)) {
 		t.Errorf("no sandboxes: %v, with a row for a chart nothing renders: %+v", rows, c)
 	}
 	// Asked for and not built: this apply installs the chart; nothing is moved.
 	if c, _ := row("", func(in *Installation) { in.Spec.Sandbox = sharedSandbox() }); c != nil {
 		t.Errorf("sandboxes not built yet: %+v", c)
 	}
-	moved := append(slices.Clone(platform), "workload/sandbox ("+ClassChart+")", evict)
+	moved := append(slices.Clone(platform), "workload/sandbox ("+ClassChart+")", etcd, evict)
 	// From 0.2.6 the move changes the proxy's image alone: no node rolls.
 	only := was == "0.2.6"
 	says := func(impact string) bool {

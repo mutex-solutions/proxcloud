@@ -7,5 +7,5 @@
   lines for the pods. The login is in the list of access tokens under the cluster's name: revoking it there, or deleting the
   cluster, ends it. A Secret of that name that the portal did not make is left as it is
   ([details](docs/managed-k8s.md#the-secret-of-the-container-registry)).
-- **Nothing changes on a site that updates.** No site has a container registry yet, and the portal writes into a cluster only
+- **Nothing changes on a site that updates.** It needs a container registry, which the operator switches on, and the portal writes into a cluster only
   when a member asks for it. No setting and no Proxmox permission is needed.

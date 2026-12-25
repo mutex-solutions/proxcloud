@@ -156,7 +156,7 @@ func (x *acq) workload(ctx context.Context, seed *kamajik8s.Client) (*kamajik8s.
 	if err != nil || len(data["value"]) == 0 {
 		return nil, classify(CodeSeedAPIUnreachable, err)
 	}
-	c, err := kamajik8s.New(string(data["value"]))
+	c, err := kamajik8s.NewPlatform(string(data["value"]))
 	if err != nil { // the parse error could quote the kubeconfig
 		return nil, permanent(CodeWorkloadUnreachable, "The kubeconfig Cluster API wrote for %s is not usable.", ClusterName)
 	}
