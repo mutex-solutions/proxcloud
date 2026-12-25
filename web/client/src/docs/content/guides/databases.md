@@ -1,11 +1,11 @@
 # Databases
 
-**Platform → Databases** lists your managed databases. This page says what one and several instances do when something fails. Whether your location offers several instances, and how many, is on the create form.
+**Platform → Databases** lists your managed databases. This page says what one and several instances do when something fails. Which engines your location offers, and with how many instances, is on the create form. Most of this page is about PostgreSQL and MariaDB. **Kafka, OpenSearch, Valkey, FerretDB and MySQL differ: read [Other engines](#other-engines) before you create one.**
 
 ## One instance or several
 
 - **One instance** is one copy on one machine. If that machine fails, the database is away until the instance runs again on its disk. Nothing takes over.
-- **Several instances** are one that takes the writes and others that follow it. If the machine of the first one fails, one on another machine takes over at the same address. Until then nobody can write, and open connections are cut. With PostgreSQL this is about a minute and a half. It is six minutes or more when the platform's component that switches the instances was on the same machine.
+- **Several instances** are one that takes the writes and others that follow it. If the machine of the first one fails, one on another machine takes over at the same address. Until then nobody can write, and open connections are cut. With PostgreSQL this is about a minute and a half. It is six minutes or more when the platform's component that switches the instances was on the same machine. With MariaDB plan for more: in some tests nothing took over, and nobody could write until the machine was back.
 
 Where a location can put several instances on one machine, the create form says so. Such instances stop together, and when all of them do, nothing takes over.
 
@@ -21,11 +21,7 @@ A write is *confirmed* when your database answers that it is stored. After the s
 |---|---|
 | PostgreSQL, FerretDB with three instances | Loses no confirmed write when one machine fails while the other two instances are up. Each write waits until a second instance has it, so it takes longer than with one instance |
 | PostgreSQL, FerretDB with two instances | Can lose the last confirmed writes |
-| MySQL | Loses no confirmed write when one of three machines fails |
 | MariaDB | Loses no confirmed write while a second instance answers. After 10 seconds without one, writes are confirmed without it |
-| Valkey | Can lose the last confirmed writes |
-| OpenSearch | Loses nothing of an index that has a replica, which is the default |
-| Kafka | Loses nothing that a producer sent with `acks=all` to a topic with the default settings. A topic you made with fewer copies or a lower `min.insync.replicas` can lose the last records |
 
 When more fails at once or shortly after another failure, confirmed writes can be lost with every engine. **Several instances do not replace backups**: a deleted table is deleted on all of them.
 
@@ -65,8 +61,6 @@ If the page still says that the disk is full some minutes later, open the dialog
 
 To grow before that happens, turn on **Autoscale** with a largest storage size, where your location measures the disks.
 
-The storage of a MySQL database can grow too. Its instances can restart one after another for it, so a database with one instance can be away for a moment. If the console answers that its volumes cannot grow on its database chart, ask your operator to update the database first; until then nothing changes and you pay nothing more.
-
 ## MariaDB
 
 Some things work differently for a MariaDB database:
@@ -85,6 +79,20 @@ The **Backups** tab lists the backups that are in the store. The name of each ha
 - If the list cannot be loaded, the store does not answer at the moment. That does not mean that your backups are gone.
 
 If your operator no longer offers MariaDB, you cannot create a new database of it. The ones you have go on, with their backups.
+
+## Other engines
+
+Your location has these only when its operator added them. Each was tried on a test cluster with one instance and with three:
+
+| Engine | Choose | What to know |
+|---|---|---|
+| Kafka | Three brokers | Loses nothing that a producer sent with `acks=all` when one broker fails, if the topic has three copies and `min.insync.replicas` 2: the default for a topic made while the database has three brokers. Topics made with one broker keep one copy when you add more. Brokers cannot be removed again: after a try all three still run, and new topics get one copy, which is lost with its broker. Enter the sizes under **Configuration** as plain numbers of bytes: `1048576`, not `1MB`. A new password works after about a minute. There are no backups, and the connection is not encrypted: only your password is protected |
+| OpenSearch | Three instances | Loses nothing of an index that has a replica, which is the default. With one instance a new size or setting never takes effect, and after a new version the database takes no new index. You cannot go back from three to one. There are no backups, and the storage cannot grow. After a delete your data stays on its disks until the last database of your project at the location is deleted |
+| Valkey | One instance | Use it as a cache only. When it fails, or its memory is full, it starts again without its last writes. It does not remove old keys to make room: the settings `maxmemory-policy` and `maxmemory-samples` have no effect. With several instances nothing takes over and many writes are refused. There are no backups, and the password cannot be changed |
+| FerretDB | One instance, with backups | With three no confirmed write was lost, but when a machine failed, writes went on only once it was back, and the database can be one instance short for half an hour after that. There are no settings, and `createUser` is refused |
+| MySQL | Do not use it for now | A new database says that it is ready and refuses every connection. Its backups fail. A restored database can be empty and still say `READY`, so look for your data before you rely on it. With one instance it does not come back after a restart or a new size until your operator repairs it. After a delete your data stays on its disks until the last database of your project at the location is deleted |
+
+If you have one of these with another number of instances, ask your operator before you change it.
 
 ## Connections that are silent for long
 

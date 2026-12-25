@@ -8,6 +8,8 @@
 // the provider's address pool (a services subnet tenants reach over their normal egress),
 // restricted by source ranges. Backups go to any S3 endpoint (RustFS, Ceph RGW, …).
 
+import { Link } from "react-router-dom"
+
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
@@ -25,6 +27,15 @@ export function DbaasProviderForm({
   const edit = mode === "edit"
   return (
     <div className="grid gap-4">
+      {/* dbaasConfigBlocks sends backup without the keys that a platform run wrote. */}
+      {edit && form.storedDatabase.backup?.platformManaged === true && (
+        <p role="note" className="border border-warning/40 bg-warning/10 p-3 text-sm">
+          Do not save this form. A managed-services platform wrote this provider, and a save loses the settings of its backup
+          store: the portal then refuses every action on these databases until the next apply of the platform. Change the
+          engines through the API:{" "}
+          <Link to="/docs/platform-admin/managed-services#engines-a-platform-does-not-have" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">how</Link>
+        </p>
+      )}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div className="grid gap-2">
           <Label htmlFor="db-name">Display name</Label>
@@ -162,21 +173,28 @@ export function DbaasProviderForm({
           className="min-h-20 font-mono text-xs"
           value={form.engines}
           onChange={(e) => setForm({ ...form, engines: e.target.value })}
-          placeholder={"postgresql=16,17,18@1,3\nmysql=8.4\nmariadb=11.8\nferretdb=2.5\nkafka=4.3.0@3"}
+          placeholder={"postgresql=16,17,18@1,3\nmariadb=11.8@1,3\nkafka=4.3.0@3\nopensearch=3.3.0@3"}
         />
         <p className="text-xs text-muted-foreground">
           One line per engine, versions comma-separated. Known engines:{" "}
           <code>{DBAAS_ENGINES.join(", ")}</code>. Only listed engines/versions are offered to
           customers; a <code>valkey</code> line needs the beta switch below. Optional{" "}
           <code>@1,3</code> suffix sets the allowed instance counts (1–3; default: a single
-          instance), e.g. <code>postgresql=17@1,3</code>.
+          instance), e.g. <code>postgresql=17@1,3</code>.{edit ? " Without it an engine that is offered already keeps its counts." : ""}
+        </p>
+        <p className="text-xs text-muted-foreground">
+          Not every engine works. Do not offer <code>mysql</code>: nobody can log in to a new database. Offer{" "}
+          <code>kafka</code> and <code>opensearch</code> with <code>@3</code> only, <code>valkey</code> and{" "}
+          <code>ferretdb</code> with <code>@1</code> only.{" "}
+          <Link to="/docs/platform-admin/managed-services#engines-a-platform-does-not-have" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">What was tried</Link>
         </p>
       </div>
       <div className="flex items-center justify-between border p-3">
         <div>
           <Label htmlFor="db-valkey" className="text-sm font-medium">Offer Valkey (beta)</Label>
           <div className="text-xs text-muted-foreground">
-            The valkey operator is pre-GA — customers see a Beta badge and must acknowledge it.
+            The valkey operator is pre-GA — customers see a Beta badge and must acknowledge it. Only as a cache that may
+            lose its last writes.
           </div>
         </div>
         <Switch id="db-valkey" checked={form.valkeyEnabled} onCheckedChange={(on) => setForm({ ...form, valkeyEnabled: on })} />
