@@ -411,8 +411,9 @@ Published charts:
   every chart update. No release pins 0.7.1.
 
   0.7.2 of `database-cluster` sets `sync_binlog=1` for a MariaDB of several instances: a commit is answered once the binary log is on the disk.
-  Up to 0.7.1 an instance that was left alone lost the last commit that it had answered when its machine lost its power. The update restarts
-  the instances, the replicas first.
+  Up to 0.7.1 a power cut of the primary's machine could take the last answered commit, and replicas could miss later writes without an
+  error. The update restarts the instances, the replicas first, and repairs no replica that lacks rows already:
+  [look before you move one](../../docs/managed-dbaas.md#a-mariadb-whose-replicas-lack-rows).
 
 ## Publishing
 

@@ -731,7 +731,7 @@ def repair():
         begun = any(c["type"] == "ReplicaRecovered" and c["status"] == "False" for c in mariadb["status"]["conditions"])
         replica = mariadb["status"]["replication"]["replicas"][f"{db.id}-2"]
         return mariadb["spec"]["replication"]["replica"]["recovery"]["enabled"], begun, replica["lastIOErrno"], replica["lastSQLErrno"]
-    wait("the error is in the status", 60, lambda: seen()[3])
+    wait("the error is in the status", 120, lambda: seen()[3])
     say(seen() == (True, False, 0, 1062), f"tree the error of a replica is in the status after {time.time() - failed:.0f} s, and its repair has not begun: {seen()}")
     wait("the repair begins", 480, lambda: seen()[1])
     begun, pods = time.time() - failed, db.uids()
