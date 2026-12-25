@@ -17,9 +17,8 @@ GATE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(GATE)
 NOW = datetime(2026, 11, 12, 2, 0, tzinfo=timezone.utc)
 IMAGE_ID = "sha256:" + "a" * 64
-CLEAN = GATE.GateResult([], [], [], False)
+CLEAN = GATE.GateResult([], [], False)
 REVIEW = datetime(2027, 3, 12, tzinfo=timezone.utc)
-EXPIRY = datetime(2026, 12, 31, tzinfo=timezone.utc)
 
 
 def database():
@@ -42,7 +41,7 @@ LAYER_A = {"DiffID": "sha256:" + "1" * 64}
 LAYER_B = {"DiffID": "sha256:" + "2" * 64}
 
 
-def vex_report():
+def pip_report():
     """Shape copied from real Trivy 0.76.2 --list-all-pkgs reports (livedee4,
     lived862 templates/base): pip 26.3 installed, its vendored bom.cdx.json
     surfaced as an SBOM-only setuptools 70.3.0 package, a newer real setuptools."""
@@ -67,17 +66,11 @@ def vex_report():
     return data
 
 
-def python_result(data):
-    return data["Results"][1]
-
-
-def package(data, name, version):
-    return next(p for p in python_result(data)["Packages"] if p["Name"] == name and p["Version"] == version)
-
-
-def installed_package(name, version, uid):
-    return {"Name": name, "Version": version, "Identifier": {"UID": uid}, "AnalyzedBy": "python-pkg",
-            "FilePath": f"opt/venv/lib/python3.12/site-packages/{name}-{version}.dist-info/METADATA"}
+def write(root, data, stamp=NOW):
+    db, scan = root / "db.json", root / "scan.json"
+    db.write_text(json.dumps({"Version": 2, "UpdatedAt": stamp.isoformat(), "DownloadedAt": stamp.isoformat()}), encoding="utf-8")
+    scan.write_text(json.dumps(data), encoding="utf-8")
+    return db, scan
 
 
 class ReportTests(unittest.TestCase):
@@ -112,7 +105,7 @@ class ReportTests(unittest.TestCase):
                 gate = GATE.validate_report(data, now=now)
                 self.assertEqual([f["severity"] for f in gate.blocking], ["HIGH", "CRITICAL"])
                 self.assertEqual({f["class"] for f in gate.blocking}, {"blocking"})
-                self.assertEqual((gate.tracked, gate.vex, gate.eol), ([], [], False))
+                self.assertEqual((gate.tracked, gate.eol), ([], False))
 
     def test_unfixed_tracked_before_review_deadline(self):
         data = report()
@@ -198,163 +191,34 @@ class ReportTests(unittest.TestCase):
     def test_end_of_life_image_fails_gate(self):
         data = report(True)
         data["Metadata"]["OS"]["Eosl"] = True
-        self.assertEqual(GATE.validate_report(data, IMAGE_ID, NOW), GATE.GateResult([], [], [], True))
+        self.assertEqual(GATE.validate_report(data, IMAGE_ID, NOW), GATE.GateResult([], [], True))
 
 
-class VexTests(unittest.TestCase):
-    def assertVex(self, data, now=NOW):
-        gate = GATE.validate_report(data, IMAGE_ID, now)
-        self.assertEqual((len(gate.vex), gate.blocking, gate.tracked), (1, [], []))
-        self.assertEqual(gate.vex[0]["class"], "vex")
-        self.assertIn("owner-approved VEX (expires 2026-12-31)", gate.vex[0]["reason"])
-        return gate
+class NoExceptionTests(unittest.TestCase):
+    def test_every_finding_is_blocking_or_tracked(self):
+        self.assertEqual(GATE.GateResult._fields, ("blocking", "tracked", "eol"))
+        self.assertFalse([name for name in vars(GATE) if "vex" in name.lower()])
 
-    def assertBlocked(self, data, now=NOW):
-        gate = GATE.validate_report(data, IMAGE_ID, now)
-        self.assertEqual(gate.vex, [])
-        self.assertEqual([(f["id"], f["class"]) for f in gate.blocking], [(python_result(data)["Vulnerabilities"][0]["VulnerabilityID"], "blocking")])
-
-    def test_exactly_one_owner_vex_constant(self):
-        self.assertEqual(GATE.OWNER_VEX, (GATE.PIP_SBOM_VEX,))
-        self.assertEqual(GATE.PIP_SBOM_VEX[:5], ("CVE-2025-47273", "setuptools", "70.3.0", "pip", "26.3"))
-        self.assertEqual(GATE.PIP_SBOM_VEX.expires, date(2026, 12, 31))
-        self.assertEqual(GATE.VEX_EXPIRES, "2026-12-31")
-        source = SCRIPT.read_text(encoding="utf-8")
-        for evidence in ("5c78ac0296d2e95805bdad6b8dfbdaa292eab2506bf0e519f4a4c1a6fc4310e8",
-                         "f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13",
-                         "pip/_vendor/bom.cdx.json", "package_index.py"):
-            self.assertIn(evidence, source)
-        self.assertEqual(source.count("OwnerVex("), 1)
-        self.assertNotIn("NpmTarVex", source)
-
-    def test_realistic_vendored_sbom_component_is_visible_vex(self):
-        gate = self.assertVex(vex_report())
-        self.assertEqual((gate.vex[0]["package"], gate.vex[0]["installed"], gate.vex[0]["fixed"]), ("setuptools", "70.3.0", "78.1.1"))
-        # Applies across layers until the end of the day before expiry.
-        self.assertVex(vex_report(), EXPIRY - timedelta(seconds=1))
-        # Still applies once unfixed findings block. The VEX now expires before the review date,
-        # so an earlier review date stands in for that case.
-        data = vex_report()
-        data["Results"][0]["Vulnerabilities"] = [finding(fixed="")]
-        with patch.object(GATE, "UNFIXED_REVIEW_BY", EXPIRY.date() - timedelta(days=1)):
-            gate = GATE.validate_report(data, IMAGE_ID, EXPIRY - timedelta(seconds=1))
-        self.assertEqual([(f["id"], f["reason"]) for f in gate.blocking],
-                         [("CVE-2026-0001", "no fixed version; re-review deadline 2026-12-30 reached")])
-        self.assertEqual([f["id"] for f in gate.vex], ["CVE-2025-47273"])
-        self.assertEqual(gate.tracked, [])
-
-    def test_pip_in_other_result_and_multiple_pip_26_3_still_match(self):
-        data = vex_report()
-        pip = package(data, "pip", "26.3")
-        python_result(data)["Packages"].remove(pip)
-        data["Results"].append({"Target": "venv", "Class": "lang-pkgs", "Type": "python-pkg",
-                                "Packages": [pip, installed_package("pip", "26.3", "e960d930f09f06ce")]})
-        self.assertVex(data)
-
-    def test_vex_expires(self):
-        for now in (EXPIRY, EXPIRY + timedelta(hours=12), datetime(2027, 1, 1, tzinfo=timezone.utc),
-                    datetime(2026, 12, 31, 7, 0, tzinfo=timezone(timedelta(hours=7)))):
+    def test_setuptools_in_the_sbom_of_pip_blocks(self):
+        # No exception for the SBOM of pip any more: the images put setuptools 81.0.0 into pip
+        # (deploy/templates/common/pip-vendored-setuptools.py). Nothing depends on a date.
+        for now in (NOW, datetime(2026, 12, 30, tzinfo=timezone.utc), REVIEW):
             with self.subTest(now=now):
-                self.assertBlocked(vex_report(), now)
+                gate = GATE.validate_report(pip_report(), IMAGE_ID, now)
+                self.assertEqual([(f["id"], f["installed"], f["reason"]) for f in gate.blocking],
+                                 [("CVE-2025-47273", "70.3.0", "fixed version available")])
+                self.assertEqual(gate.tracked, [])
 
-    def test_identity_fields_must_match_exactly(self):
-        for key, value in (("VulnerabilityID", "CVE-2025-47274"), ("PkgName", "Setuptools"),
-                           ("PkgName", "pip"), ("InstalledVersion", "70.3.1"),
-                           ("InstalledVersion", "70.3.0.post1")):
-            with self.subTest(key=key, value=value):
-                data = vex_report()
-                python_result(data)["Vulnerabilities"][0][key] = value
-                self.assertBlocked(data)
-
-    def test_unfixed_lookalike_is_tracked_not_vex(self):
-        data = vex_report()
-        vuln = python_result(data)["Vulnerabilities"][0]
-        vuln["VulnerabilityID"], vuln["FixedVersion"] = "CVE-2026-9999", ""
-        gate = GATE.validate_report(data, IMAGE_ID, NOW)
-        self.assertEqual((gate.vex, gate.blocking, len(gate.tracked)), ([], [], 1))
-
-    def test_vulnerability_with_pkgpath_is_not_vex(self):
-        for value in ("usr/local/lib/python3.11/site-packages/setuptools", "", None):
-            with self.subTest(value=value):
-                data = vex_report()
-                python_result(data)["Vulnerabilities"][0]["PkgPath"] = value
-                self.assertBlocked(data)
-
-    def test_package_must_be_same_result_unique_uid_and_sbom_derived(self):
-        mutations = {
-            "no PkgIdentifier": lambda d: python_result(d)["Vulnerabilities"][0].pop("PkgIdentifier"),
-            "unknown UID": lambda d: python_result(d)["Vulnerabilities"][0]["PkgIdentifier"].update(UID="ffff"),
-            "empty UID": lambda d: python_result(d)["Vulnerabilities"][0]["PkgIdentifier"].update(UID=""),
-            "UID only in other Result": lambda d: d["Results"][0]["Packages"].append(
-                python_result(d)["Packages"].pop(1)),
-            "no Packages (no --list-all-pkgs)": lambda d: python_result(d).pop("Packages"),
-            "duplicate UID": lambda d: python_result(d)["Packages"].append(dict(package(d, "setuptools", "70.3.0"))),
-            "AnalyzedBy python-pkg": lambda d: package(d, "setuptools", "70.3.0").update(AnalyzedBy="python-pkg"),
-            "AnalyzedBy missing": lambda d: package(d, "setuptools", "70.3.0").pop("AnalyzedBy"),
-            "has FilePath": lambda d: package(d, "setuptools", "70.3.0").update(
-                FilePath="usr/lib/python3/dist-packages/setuptools-70.3.0.dist-info/METADATA"),
-            "empty FilePath key": lambda d: package(d, "setuptools", "70.3.0").update(FilePath=""),
-            "UID names other package": lambda d: package(d, "setuptools", "70.3.0").update(Name="wheel"),
-        }
-        for label, mutate in mutations.items():
-            with self.subTest(label):
-                data = vex_report()
-                mutate(data)
-                self.assertBlocked(data)
-
-    def test_every_installed_pip_must_be_26_3_and_one_must_exist(self):
-        mutations = {
-            "older pip elsewhere (browser virtualenv cache)": lambda d: d["Results"].append(
-                {"Target": "venv", "Packages": [installed_package("pip", "26.2.1", "fdc8aa74281b32ff")]}),
-            "installed pip has other version": lambda d: package(d, "pip", "26.3").update(Version="26.4"),
-            "no installed pip": lambda d: python_result(d)["Packages"].remove(package(d, "pip", "26.3")),
-            "pip only as SBOM component": lambda d: [package(d, "pip", "26.3").update(AnalyzedBy="sbom"),
-                                                     package(d, "pip", "26.3").pop("FilePath")],
-            "pip without FilePath from a real analyzer": lambda d: package(d, "pip", "26.3").pop("FilePath"),
-            "non-normalized pip name": lambda d: d["Results"].append(
-                {"Target": "venv", "Packages": [installed_package("PIP", "25.0", "x1")]}),
-            "malformed Packages": lambda d: d["Results"].append({"Target": "venv", "Packages": {}}),
-        }
-        for label, mutate in mutations.items():
-            with self.subTest(label):
-                data = vex_report()
-                mutate(data)
-                self.assertBlocked(data)
-
-    def test_physically_installed_setuptools_70_3_0_anywhere_disables_vex(self):
-        for target_result in (1, 0, 2):
-            with self.subTest(result=target_result):
-                data = vex_report()
-                data["Results"].append({"Target": "extra", "Packages": []})
-                data["Results"][target_result].setdefault("Packages", []).append(
-                    installed_package("setuptools", "70.3.0", "4d5fb115b3c71d02"))
-                self.assertBlocked(data)
-
-    def test_vex_is_never_silently_dropped_in_cli_output(self):
+    def test_setuptools_in_the_sbom_of_pip_fails_the_command(self):
         with tempfile.TemporaryDirectory() as temp:
-            db, scan = self.write(Path(temp), vex_report())
+            db, scan = write(Path(temp), pip_report())
             out = io.StringIO()
             with redirect_stdout(out), redirect_stderr(io.StringIO()):
                 code = GATE.main(["--db-metadata", str(db), "--expected-image-id", IMAGE_ID, str(scan)], now=NOW)
-            self.assertEqual(code, 0)
-            lines = out.getvalue().splitlines()
-            record = json.loads(lines[0])
-            self.assertEqual((record["class"], record["id"], record["fixed"]), ("vex", "CVE-2025-47273", "78.1.1"))
-            self.assertIn("owner-approved VEX (expires 2026-12-31): 1", lines[-1])
-        with tempfile.TemporaryDirectory() as temp:
-            db, scan = self.write(Path(temp), vex_report(), EXPIRY)  # Fresh DB on expiry day.
-            out = io.StringIO()
-            with redirect_stdout(out), redirect_stderr(io.StringIO()):
-                code = GATE.main(["--db-metadata", str(db), "--expected-image-id", IMAGE_ID, str(scan)], now=EXPIRY)
-            self.assertEqual(code, 1)
-            self.assertEqual(json.loads(out.getvalue().splitlines()[0])["class"], "blocking")
-
-    @staticmethod
-    def write(root, data, stamp=NOW):
-        db, scan = root / "db.json", root / "scan.json"
-        db.write_text(json.dumps({"Version": 2, "UpdatedAt": stamp.isoformat(), "DownloadedAt": stamp.isoformat()}), encoding="utf-8")
-        scan.write_text(json.dumps(data), encoding="utf-8")
-        return db, scan
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out.getvalue().splitlines()[0])["class"], "blocking")
+        self.assertEqual(out.getvalue().splitlines()[-1], "Blocking HIGH/CRITICAL: 1; tracked without fix "
+                         "(non-blocking until 2027-03-12): 0; image OS EOL: False")
 
 
 def tar_report(ids=("CVE-2026-140229", "CVE-2026-140252")):
@@ -373,7 +237,7 @@ class NpmTarTests(unittest.TestCase):
     def test_npms_own_tar_blocks(self):
         # No exception for npm's tar 7.5.22 any more (#611): the images replace it with tar 8.
         gate = GATE.validate_report(tar_report(), IMAGE_ID, NOW)
-        self.assertEqual((gate.vex, gate.tracked), ([], []))
+        self.assertEqual(gate.tracked, [])
         self.assertEqual([f["id"] for f in gate.blocking], ["CVE-2026-140229", "CVE-2026-140252"])
 
 
@@ -450,7 +314,7 @@ class CliTests(unittest.TestCase):
 
     def run_cli(self, data, now):
         with tempfile.TemporaryDirectory() as temp:
-            db, scan = VexTests.write(Path(temp), data, now)
+            db, scan = write(Path(temp), data, now)
             out = io.StringIO()
             with redirect_stdout(out), redirect_stderr(io.StringIO()):
                 code = GATE.main(["--db-metadata", str(db), str(scan)], now=now)
@@ -482,7 +346,7 @@ class CliTests(unittest.TestCase):
         data = report(True)
         data["Metadata"]["OS"]["Eosl"] = True
         with tempfile.TemporaryDirectory() as temp:
-            db, scan = VexTests.write(Path(temp), data)
+            db, scan = write(Path(temp), data)
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                 self.assertEqual(GATE.main(["--db-metadata", str(db), "--expected-image-id", IMAGE_ID, str(scan)], now=NOW), 1)
 
