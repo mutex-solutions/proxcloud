@@ -584,6 +584,8 @@ func (h *Handler) dropProjectRows(ctx context.Context, projectID string) {
 		// _id = abuse:<serviceId>:<projectId>:<sandboxId>; a rotation:<serviceId> row is the provider's.
 		{"sandbox abuse records", h.sbSafety, pgdoc.M{"_id": pgdoc.M{"$regex": "^abuse:[^:]+:" + regexp.QuoteMeta(projectID) + ":"}}},
 		{"DNS ownership proofs", h.dnsOwnership, of},
+		{"DNS names", h.dnsNamesStore(), of}, // the zones, and the portal's records in them, are gone by now (teardownZones)
+		{"DNS lookup counts", h.dnsLookups, of},
 		{"remembered creates", h.idempotency, of},
 	} {
 		if x.store == nil {

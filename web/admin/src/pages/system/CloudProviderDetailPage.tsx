@@ -152,7 +152,9 @@ function TrueNASSNATSources({ id, provider }: TabProps) {
 // pastes a new kubeconfig.
 function KamajiConnectionTab({ id, provider }: TabProps) {
   const [form, setForm] = useState<KamajiFormState>(() => kamajiFormFromService(provider))
-  const save = useEsSave(id)
+  const qc = useQueryClient()
+  // The clusters' list below says the provider's chart version, and Bump all goes by it.
+  const save = useEsSave(id, () => void qc.invalidateQueries({ queryKey: ["admin-get", `/admin/service/${id}/k8s-clusters`] }))
   const submit = () => {
     const blocks = kamajiConfigBlocks(form)
     save.mutate({
@@ -405,6 +407,7 @@ function KamajiClustersCard({ id }: { id: string }) {
   // Behind the pin: by its chart, or by its load balancer controller's image alone (a release that changed only the
   // controller). "Bump all" moves both kinds.
   const behind = clusters.filter((c) => pin && (c.chartVersion !== pin || c.lbControllerBehind))
+  const formatRisk = clusters.filter((c) => c.diskFormatRisk)
   const spread = q.data?.spreadClusters ?? {}
   const [machinesOf, setMachinesOf] = useState<{ id: string; name?: string } | null>(null)
   const [firewallOf, setFirewallOf] = useState<{ id: string; name?: string } | null>(null)
@@ -441,15 +444,15 @@ function KamajiClustersCard({ id }: { id: string }) {
         bumped += d?.bumped ?? 0
         const left = d?.waiting ?? 0
         setWaiting(left)
-        if (!left) return { bumped, left, failed: Object.keys(d?.errors ?? {}).length }
+        if (!left) return { bumped, left, failed: Object.values(d?.errors ?? {}) }
         invalidate()
         await new Promise((next) => setTimeout(next, 15_000))
-        if (!here.current) return { bumped, left, failed: 0 }
+        if (!here.current) return { bumped, left, failed: [] }
       }
     },
     onSuccess: ({ bumped, left, failed }, chartVersion) => {
       if (left) toast.warning(`${bumped} re-pinned to ${chartVersion}, ${left} not: the page was left`)
-      else if (failed) toast.warning(`${bumped} re-pinned, ${failed} failed`)
+      else if (failed.length) toast.warning(`${bumped} re-pinned, ${failed.length} failed: ${failed[0]}`)
       else toast.success(`${bumped} cluster(s) re-pinned to ${chartVersion}`)
     },
     onError: (e: Error) => toast.error(e.message),
@@ -493,6 +496,25 @@ function KamajiClustersCard({ id }: { id: string }) {
             time, so that the APIs of the others keep answering. Stay on this page: leaving it stops after the cluster under
             way. You can press Bump all again later.
           </p>
+        ) : null}
+        {formatRisk.length > 0 ? (
+          <div role="alert" className="grid gap-2 border border-warning/40 bg-warning/5 p-3 text-sm" data-testid="disk-format-risk">
+            <p className="font-medium">Update these clusters soon: {formatRisk.map((c) => (c.name ? `${c.name} (${c.id})` : c.id)).join(", ")}</p>
+            <p>
+              Their storage driver can format a block volume that holds data, when the volume was just attached to a node and
+              does not answer yet. Cluster chart 0.3.2 or later ends that. Until then replace no node of theirs, as a Kubernetes
+              upgrade or a smaller node group does.
+            </p>
+            <p>
+              Bump them once the provider pin above is 0.3.2 or later. With Managed services every platform run sets the pin to
+              the version of its release, also back to an older one.
+            </p>
+            <p>
+              A bump only asks for the update, and a cluster leaves this list with it. Before you replace a node, look in the
+              cluster whether the new driver runs on every node: <code>kubectl -n csi-proxmox get daemonset -o wide</code> shows
+              v0.22.1 or later, and as many pods up to date and ready as there are nodes.
+            </p>
+          </div>
         ) : null}
         {Object.keys(spread).length > 0 ? (
           <div role="alert" className="grid gap-2 border border-warning/40 bg-warning/5 p-3 text-sm" data-testid="spread-clusters">
