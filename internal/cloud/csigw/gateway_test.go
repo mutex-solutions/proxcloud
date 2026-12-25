@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -376,6 +377,18 @@ func TestAuthentication(t *testing.T) {
 	}
 }
 
+// The gateway allows the calls of one driver version, which clusters get from their chart. v0.22.1 makes those of v0.22.0
+// (upstream changed the node plugin, and the controller for replicated volumes only, whose /cluster/nextid is refused as
+// before). Another version comes with a look at its calls: TestRoutes has the one of v0.23.0 that is refused.
+func TestChartDriverIsTheOneTheGatewayServes(t *testing.T) {
+	values, err := os.ReadFile("../../../deploy/charts/proxmox-kamaji-cluster/values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustContain(t, string(values), "controller: ghcr.io/sergelogvinov/proxmox-csi-controller:v0.22.1@sha256:")
+	mustContain(t, string(values), `chart: proxmox-csi-plugin, version: "0.5.16"}`)
+}
+
 // TestRoutes runs every allowed call once and the refusals of each.
 func TestRoutes(t *testing.T) {
 	cases := []struct {
@@ -400,6 +413,7 @@ func TestRoutes(t *testing.T) {
 		{name: "resources extra param", target: j + "/cluster/resources?type=vm&full=1", want: 403},
 		// #2
 		{name: "storage config", target: j + "/storage/local-zfs", want: 200},
+		{name: "every storage config, as proxmox-csi v0.23.0 asks", target: j + "/storage", want: 403},
 		{name: "storage config of another store", target: j + "/storage/other-store", want: 403},
 		// #3
 		{name: "storage status", target: j + "/nodes/pve1/storage/local-zfs/status", want: 200},

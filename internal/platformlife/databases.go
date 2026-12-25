@@ -65,6 +65,62 @@ func databaseOperatorOf(c *Component) *databaseEngine {
 	return nil
 }
 
+// operatorPair adds to a pod's placement values the ones that run it twice, each on a machine of its own, for a group
+// that has two at any time (its count, or its minimum when it autoscales). It does not make a failover certain
+// (docs/managed-dbaas.md, "When a database machine is lost: mariadb"). While the operator is away no database fails over, and while its webhook is away the API server refuses every change of one, the operator's own included; both can be
+// on the machine that takes a primary along. A pod started elsewhere after that comes too late: the operator promotes only a
+// replica that is ready, and none is any more some half a minute after it noticed the loss of its primary.
+// name is the pods' app.kubernetes.io/name.
+//
+// The rule is a hard one: two pods that share a machine after a failure would stay there, and nothing would say so. A
+// rollout therefore stops a pod before it starts the next, or the third pod would wait for a machine for ever. The row's
+// evictAfterSeconds (evictAfter) brings the second pod back on a third machine after half a minute, not after five.
+//
+// The one that works holds a lease (ha.enabled turns the election on), and the other takes over 15 seconds after the last
+// renewal: controller-runtime's default, which operator 26.10.2 has no flag for (cmd/controller/main.go).
+func operatorPair(v map[string]any, name string) {
+	v["ha"] = map[string]any{"enabled": true, "replicas": 2}
+	v["strategy"] = map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": 0, "maxUnavailable": 1}}
+	v["pdb"] = map[string]any{"enabled": true, "maxUnavailable": 1} // a drain waits until the other one is ready
+	v["affinity"] = map[string]any{"podAntiAffinity": map[string]any{"requiredDuringSchedulingIgnoredDuringExecution": []any{map[string]any{
+		"topologyKey": "kubernetes.io/hostname", "labelSelector": map[string]any{"matchLabels": map[string]any{"app.kubernetes.io/name": name}}}}}}
+}
+
+// StagingKey is the key of config.database on the databases provider that says how many GiB of a database machine's system
+// disk one backup or restore of a MariaDB may use for its copies (dbaas.Config.MariaDBStagingGi). StagingRunKey beside it
+// is the figure the last run wrote there, so that the next one can tell its own from one somebody set by hand.
+const StagingKey, StagingRunKey = "mariadbStagingGi", "mariadbStagingGiByRun"
+
+// mariaDBStaging is the figure for the installation: half of the system disk of a dbaas machine, with which the settings
+// page counts too (mariadbCeiling in web/admin/src/pages/platform/model.ts). 0 for a platform that does not run MariaDB.
+func mariaDBStaging(b *BOM, in RenderInput) int {
+	if b.Feature(databaseEngineOf(dbaas.EngineMariaDB).feature) == nil {
+		return 0
+	}
+	for _, g := range in.Cluster.NodeGroups {
+		if g.Name == GroupDBaaS {
+			return g.DiskGiB / 2
+		}
+	}
+	return 0
+}
+
+// adoptStaging writes the body's figure on the row of the databases provider when the row has none, or the one a run wrote:
+// it follows the disk of the machines. Another figure was set by hand and stays. 0 is none, as for the portal, which takes the
+// chart's default then (dbaas.Config.setStaging).
+func adoptStaging(row, body map[string]any) {
+	gi := dig(body, "config", "database", StagingKey)
+	db, _ := dig(row, "config", "database").(map[string]any)
+	if gi == nil || db == nil {
+		return
+	}
+	// The row was read from the store, where every number is a float64.
+	has := db[StagingKey]
+	if n, number := has.(float64); has == nil || number && n < 1 || fmt.Sprint(has) == fmt.Sprint(db[StagingRunKey]) {
+		db[StagingKey], db[StagingRunKey] = gi, gi
+	}
+}
+
 // problems is what BOM.Validate refuses of c as e's operator.
 func (e *databaseEngine) problems(c *Component) []string {
 	var out []string
@@ -207,9 +263,8 @@ func (x *acq) databaseOperators(ctx context.Context, wl *kamajik8s.Client) error
 	})
 }
 
-// databaseKeepalive is what database chart 0.6.3 sets (_helpers.tpl, database-cluster.cnpgParameters): PostgreSQL probes
-// a connection that is silent for 60 seconds and closes it after three probes without an answer.
-var databaseKeepalive = map[string]string{"tcp_keepalives_idle": "60", "tcp_keepalives_interval": "10", "tcp_keepalives_count": "3"}
+// databaseKeepalive is what database chart 0.6.3 sets.
+var databaseKeepalive = dbaas.Keepalive
 
 // shortDatabaseStops makes the next planned restart of every CloudNativePG database the customers have a short one, before
 // an upgrade moves the operator. An existing database keeps its chart, and an older one leaves CloudNativePG's defaults:

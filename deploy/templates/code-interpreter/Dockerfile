@@ -27,7 +27,11 @@ RUN apt-get update && apt-get upgrade -y \
 # an npm release bundles tar >= 8.0.2 (#611; common/npm-tar8/npm-tar8.sh). The kit stays in the image as a record.
 COPY common/npm-tar8/ /opt/proxcloud-npm-tar8/
 RUN /opt/proxcloud-npm-tar8/npm-tar8.sh && /opt/proxcloud-npm-tar8/smoke.sh
-RUN python -m pip install --upgrade pip==26.3
+# pip 26.3 vendors a part of setuptools 70.3.0 (CVE-2025-47273), and no pip release vendors a fixed one yet: the
+# script puts that part of setuptools 81.0.0 there. It says when to remove it, and stays in the image as a record.
+COPY common/pip-vendored-setuptools.py /opt/proxcloud-pip/
+RUN python -m pip install --upgrade pip==26.3 \
+ && python /opt/proxcloud-pip/pip-vendored-setuptools.py
 COPY --from=upstream template/charts charts
 COPY --from=upstream template/requirements.txt requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt \
@@ -40,6 +44,7 @@ RUN npm install --prefix /opt/proxcloud-kernel --omit=dev --no-audit --no-fund \
 COPY --from=upstream template/server .server
 RUN python -m venv .server/.venv \
  && .server/.venv/bin/python -m pip install --upgrade pip==26.3 \
+ && .server/.venv/bin/python /opt/proxcloud-pip/pip-vendored-setuptools.py \
  && .server/.venv/bin/pip install --no-cache-dir -r .server/requirements.txt
 COPY --from=upstream template/matplotlibrc .config/matplotlib/.matplotlibrc
 COPY --from=upstream template/jupyter-healthcheck.sh template/start-up.sh template/jupyter_server_config.py .jupyter/

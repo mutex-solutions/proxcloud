@@ -300,6 +300,23 @@ func TestWorkerNames(t *testing.T) {
 	}
 }
 
+// A worker's row names its cluster, and a server's names none. The tags are what a clone has: its node image's too, in the
+// order Proxmox sorts them.
+func TestServerDataNamesTheWorkersCluster(t *testing.T) {
+	for tags, want := range map[string]any{
+		"fl-small;pc-k8s;pc-k8s-1-35-10;pc-k8s-os-ubuntu-24-04;pc-k8s-pc-c-1a2b3c4d;proxcloud": "pc-c-1a2b3c4d",
+		"pc-k8s-old-c-1a2b3c4d;pc-tu-k8s;proxcloud":                                            "old-c-1a2b3c4d",
+		"fl-small;proxcloud":                                nil,
+		"pc-k8s;pc-k8s-1-35-10;pc-k8s-os-ubuntu-24-04":      nil,
+		"pc-c-1700000000;pc-k8s-;proxcloud;" + LBTag("lb1"): nil,
+	} {
+		server := ServerData(ClusterResource{Tags: tags}, nil, nil)["server"].(map[string]any)
+		if got := server[DataK8sCluster]; got != want {
+			t.Errorf("%s: cluster %v, want %v", tags, got, want)
+		}
+	}
+}
+
 // The sync sets onboot on a running worker of a cluster the portal has, once. A stopped worker (CAPMOX still writes
 // it), a worker that has it, a server, and a VM that carries a worker tag in a pool or for a cluster that is not the
 // portal's are not written.

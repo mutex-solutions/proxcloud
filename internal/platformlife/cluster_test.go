@@ -146,7 +146,7 @@ func newPlatform(t *testing.T, kind string) *platform {
 			p.seed.put(capiNS+"machinedeployments/"+name, settledDeployment(name, labels[GroupLabel]))
 		}
 		n := meta(name, labels)
-		n["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
+		n["status"] = map[string]any{"allocatable": map[string]any{"cpu": "2", "memory": "8Gi"}, "conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
 		p.wl.put("/api/v1/nodes/"+name, n)
 	}
 	pv := func(name, ns, driver string) {
@@ -605,6 +605,48 @@ func TestCAPMOXMachineConditions(t *testing.T) {
 			t.Fatalf("%s: item %+v, message %q", reason, it, s.Message)
 		}
 		p.leaks(t)
+	}
+	// A clone that waited too long for the storage's lock: the message says that nothing has to be corrected, and names the
+	// way without kubectl that a machine of a node group has.
+	for msg, busy := range map[string]bool{
+		"qmclone: clone failed: cfs-lock 'storage-nas-vms' error: got lock request timeout (clone 11 of this machine)":      true,
+		"qmclone: clone failed: can't lock file '/var/lock/pve-manager/pve-storage-local' - got timeout":                    true,
+		"qmclone: clone failed: cfs-lock 'file-user_cfg' error: got lock request timeout":                                   false,
+		"qmclone: clone failed: unable to create image: No space left on device (storage-nas-vms, no lock request timeout)": false,
+	} {
+		p := newPlatform(t, RunApply)
+		p.only(stageCluster)
+		set(p, "TaskFailed", msg)
+		if end := p.once(); end != "fail:"+CodeMachineFailed {
+			t.Fatalf("%s: end %s", msg, end)
+		}
+		s := p.stage(stageCluster).Message
+		for _, want := range []string{"nothing is wrong with the machine", "Machines on a shared storage", "Without kubectl: give its group another size"} {
+			if strings.Contains(s, want) != busy {
+				t.Errorf("%s: %q in the message, want %v: %s", msg, want, busy, s)
+			}
+		}
+		if strings.Contains(s, "correct the cause") == busy || !strings.Contains(s, "delete machine pc-platform-kamaji-pve2-x") || !strings.Contains(s, strings.Split(msg, " (")[0]) {
+			t.Errorf("%s: message %s", msg, s)
+		}
+	}
+	// Another size is no way out for a control plane machine.
+	locked := map[string]any{"metadata": map[string]any{"name": "infra"}, "status": map[string]any{"conditions": []any{map[string]any{"type": vmProvisioned, "status": "False",
+		"reason": "TaskFailed", "message": "qmclone: clone failed: cfs-lock 'storage-nas-vms' error: got lock request timeout"}}}}
+	cp := map[string]any{"metadata": map[string]any{"name": "pc-platform-cp-x", "labels": map[string]any{"cluster.x-k8s.io/control-plane": ""}},
+		"spec": map[string]any{"infrastructureRef": map[string]any{"name": "infra"}}}
+	if out := (machineLook{cluster: ClusterName, on: "the seed", synced: true, machines: []map[string]any{cp}, infra: []map[string]any{locked}}).read(); out.failed == nil ||
+		!strings.Contains(out.failed.Error(), "nothing is wrong with the machine") || strings.Contains(out.failed.Error(), "Without kubectl") {
+		t.Errorf("a control plane machine: %v", out.failed)
+	}
+	// Nor for any machine during an upgrade: its next try refuses groups of another size (TestUnappliedMachinesHoldAnUpgrade).
+	up, _ := oneMember(t)
+	up.only(stageCluster)
+	up.again(stageCluster)
+	set(up, "TaskFailed", "qmclone: clone failed: cfs-lock 'storage-nas-vms' error: got lock request timeout")
+	if end, s := up.until(5), up.stage(stageCluster).Message; end != "fail:"+CodeMachineFailed || !strings.Contains(s, "nothing is wrong with the machine") ||
+		!strings.Contains(s, "delete machine pc-platform-kamaji-pve2-x") || strings.Contains(s, "Without kubectl") {
+		t.Errorf("during an upgrade: %s: %s", end, s)
 	}
 	p := newPlatform(t, RunApply)
 	p.only(stageCluster)
@@ -1524,6 +1566,51 @@ func TestRemoveOfAClusterWithoutTenants(t *testing.T) {
 	p.mutate(func(run *Run, _ *Installation, _ *Secrets) { run.Confirmed = true })
 	if end, s := p.once(), p.stage(StageRemoveCluster); end != "defer:waiting_remove_cluster" || item(s, "volumes") == nil || item(s, "volumes").State != "not checked" {
 		t.Fatalf("no provider recorded, confirmed: end %s %+v", end, s)
+	}
+}
+
+// The CSI driver writes no node into the handle of a volume on a shared store: every node that is online is asked until
+// one lists the volume, and it is called gone only when no node that has the store failed to answer.
+func TestRemoveDeletesVolumesOfASharedStore(t *testing.T) {
+	const away = "storage 'local-lvm' is not available on node 'pve8'"
+	for name, tc := range map[string]struct {
+		errs map[string]string
+		disk bool // the volume is still there
+		end  string
+		left bool // the volume stays, and so does its record
+	}{
+		"the first nodes are off, without the store, and empty": {map[string]string{"pve8": away}, true, "complete", false},
+		"a mount that fails on a node without the volume":       {map[string]string{"pve9": "mount error"}, true, "complete", false},
+		"deleted before":                       {map[string]string{"pve8": away}, false, "complete", false},
+		"the node that has it does not answer": {map[string]string{"pve8": away, "pve1": "mount error"}, true, "defer:retry_remove_cluster", true},
+		"no node has the store":                {map[string]string{"pve8": away, "pve9": away, "pve1": away, "pve2": away, "pve3": away}, true, "defer:retry_remove_cluster", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := removal(t)
+			p.wl.objs["/api/v1/persistentvolumes/pvc-etcd"]["spec"].(map[string]any)["csi"].(map[string]any)["volumeHandle"] = "lab//local-lvm/vm-9999-pvc-etcd"
+			p.pve.nodesFirst = []map[string]any{{"node": "pve7", "status": "offline"}, {"node": "pve8", "status": "online"}, {"node": "pve9", "status": "online"}}
+			p.pve.contentErr = tc.errs
+			if !tc.disk {
+				p.pve.disks = []string{"vm-9999-pvc-tenant"}
+			}
+			var end string
+			for range 8 {
+				if end = p.once(); end == "complete" || end == "defer:retry_remove_cluster" {
+					break
+				}
+				p.seed.mu.Lock()
+				for k := range p.seed.objs {
+					if strings.HasPrefix(k, capiNS+"machines/") {
+						delete(p.seed.objs, k)
+					}
+				}
+				p.seed.mu.Unlock()
+			}
+			_, in, _ := p.state.snapshot()
+			if left := slices.Contains(p.pve.disks, "vm-9999-pvc-etcd"); end != tc.end || left != tc.left || (len(in.Status.Volumes) != 0) != tc.left || !slices.Contains(p.pve.disks, "vm-9999-pvc-tenant") {
+				t.Fatalf("end %s, volumes left %v, recorded %v: %+v", end, p.pve.disks, in.Status.Volumes, p.stage(StageRemoveCluster))
+			}
+		})
 	}
 }
 

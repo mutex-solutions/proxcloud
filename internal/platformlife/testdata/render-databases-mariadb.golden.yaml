@@ -19,26 +19,78 @@ application:
       helm:
         releaseName: mariadb-operator
         valuesObject:
+          affinity:
+            podAntiAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                - labelSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: mariadb-operator
+                  topologyKey: kubernetes.io/hostname
           crds:
             enabled: true
+          ha:
+            enabled: true
+            replicas: 2
           nodeSelector:
             node-restriction.kubernetes.io/proxcloud-node-group: dbaas
+          pdb:
+            enabled: true
+            maxUnavailable: 1
+          strategy:
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+            type: RollingUpdate
           tolerations:
             - effect: NoSchedule
               key: proxcloud.io/node-group
               operator: Equal
               value: dbaas
+            - effect: NoExecute
+              key: node.kubernetes.io/not-ready
+              operator: Exists
+              tolerationSeconds: 30
+            - effect: NoExecute
+              key: node.kubernetes.io/unreachable
+              operator: Exists
+              tolerationSeconds: 30
           webhook:
+            affinity:
+              podAntiAffinity:
+                requiredDuringSchedulingIgnoredDuringExecution:
+                  - labelSelector:
+                      matchLabels:
+                        app.kubernetes.io/name: mariadb-operator-webhook
+                    topologyKey: kubernetes.io/hostname
             cert:
               certManager:
                 enabled: true
+            ha:
+              enabled: true
+              replicas: 2
             nodeSelector:
               node-restriction.kubernetes.io/proxcloud-node-group: dbaas
+            pdb:
+              enabled: true
+              maxUnavailable: 1
+            strategy:
+              rollingUpdate:
+                maxSurge: 0
+                maxUnavailable: 1
+              type: RollingUpdate
             tolerations:
               - effect: NoSchedule
                 key: proxcloud.io/node-group
                 operator: Equal
                 value: dbaas
+              - effect: NoExecute
+                key: node.kubernetes.io/not-ready
+                operator: Exists
+                tolerationSeconds: 30
+              - effect: NoExecute
+                key: node.kubernetes.io/unreachable
+                operator: Exists
+                tolerationSeconds: 30
       repoURL: https://helm.mariadb.com/mariadb-operator
       targetRevision: 26.10.2
     syncPolicy:

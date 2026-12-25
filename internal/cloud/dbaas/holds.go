@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -31,7 +33,17 @@ func (s *Service) PatchDatabaseAction(ctx context.Context, dbID, action string, 
 		}
 		waits := !changeApplied(app)
 		if waits && action == "UPGRADE" {
-			return conflict("An earlier change of this database is not applied yet. Wait until it is, then try again")
+			return conflict(notAppliedYet)
+		}
+		if action == "UPGRADE" {
+			// Applied is not followed: pg_upgrade must not start while an instance still runs the old system image.
+			updates, err := s.systemImageUpdates(ctx, app)
+			if err != nil {
+				return err
+			}
+			if updates {
+				return conflict("The system image of this database is still being updated, or its primary instance is away. Wait until the database is ready, then try again")
+			}
 		}
 		if err := mutate(values); err != nil {
 			return err
@@ -39,7 +51,7 @@ func (s *Service) PatchDatabaseAction(ctx context.Context, dbID, action string, 
 		// Parameters the operator refuses are never applied, and nothing but this action takes them back.
 		if applied := parametersOf(lastApplied(app)); waits && action == "SET_PARAMETERS" && !reflect.DeepEqual(parametersOf(dig(app, "spec", "source")), applied) {
 			text, _ := json.Marshal(applied)
-			return conflict("An earlier change of this database is not applied yet. Wait until it is, then try again. Until then you can only set back the parameters that were applied last: " + string(text))
+			return conflict(notAppliedYet + ". Until then you can only set back the parameters that were applied last: " + string(text))
 		}
 		return nil
 	})
@@ -139,10 +151,11 @@ func mariaDBHeld(app map[string]any) bool {
 }
 
 // mariaDBNotWhole refuses the change that brings a MariaDB of several instances the repair of its replicas together with
-// new settings (the move to mariaDBSettingsChart, backups turned on there), while an instance of it is not ready. When the
-// new settings reach the StatefulSet before the operator has begun the repair, neither ends: the restart waits for that
-// instance, the repair for a backup, and the operator takes no backup while a restart is pending. On a local cluster six
-// of 47 such moves did not end.
+// new settings (the move to mariaDBSettingsChart, backups turned on there), while an instance of it is not ready or cannot
+// follow the primary: right after an error such a replica still counts as ready. When the new settings reach the
+// StatefulSet before the operator has begun the repair, neither ends: the restart waits for that instance, the repair for a
+// backup, and the operator takes no backup while a restart is pending. On a local cluster six of 47 such moves did not end.
+// The refusal has a reason, so that the Backups tab shows its sentence.
 func (s *Service) mariaDBNotWhole(ctx context.Context, app map[string]any) error {
 	want := intAt(appValues(app), "instances")
 	if digStr(appValues(app), "engine") != EngineMariaDB || want < 2 {
@@ -155,9 +168,26 @@ func (s *Service) mariaDBNotWhole(ctx context.Context, app map[string]any) error
 	status, _ := object["status"].(map[string]any)
 	ready := intAt(status, "replicas") // the operator writes the ready ones there, and leaves 0 out
 	if ready < want {
-		return conflict(fmt.Sprintf("Only %d of the %d instances of this MariaDB database are ready, and this change restarts them. Wait until all are, or have the platform operator repair the one that is not, then try again", ready, want))
+		return mariaDBUnready(fmt.Sprintf("Only %d of the %d instances of this MariaDB database are ready, and this change restarts them. Wait until all are, or have the platform operator repair the one that is not, then try again", ready, want))
+	}
+	replicas, _ := dig(status, "replication", "replicas").(map[string]any)
+	for name, raw := range replicas {
+		if replica, _ := raw.(map[string]any); replicaStopped(replica) {
+			return mariaDBUnready(fmt.Sprintf("The instance %s of this MariaDB database cannot follow the primary, and this change restarts the instances. If it has backups, have the platform operator repair the instance, then try again. If not, copy the data with a dump into a new database", name))
+		}
 	}
 	return nil
+}
+
+func mariaDBUnready(msg string) error {
+	return httpx.NewError(http.StatusConflict, http.StatusConflict, msg).WithDetails(map[string]any{"reason": "mariadb_not_ready"})
+}
+
+// replicaStopped reports an error of a replica that waiting does not end. One of the connection (2000 and up) goes when the
+// primary answers again.
+func replicaStopped(replica map[string]any) bool {
+	io := intAt(replica, "lastIOErrno")
+	return intAt(replica, "lastSQLErrno") != 0 || io != 0 && io < 2000
 }
 
 // mariaDBObject is the MariaDB of the database as its operator sees it, nil when there is none yet.
@@ -172,15 +202,22 @@ func (s *Service) mariaDBObject(ctx context.Context, app map[string]any) (map[st
 	return nil, err
 }
 
+// repairAfter is the age from which mariadb-operator repairs an error of a replica that is not 1236 (its default for
+// replication.replica.recovery.errorDurationThreshold, which the chart leaves alone), and half a minute for clocks that
+// differ.
+const repairAfter = 5*time.Minute + 30*time.Second
+
 // holdForRepair is called before a change of app, and what it returns after it: a refusal when the change restarts a
 // MariaDB, or grows its volumes, between the error of a replica and the start of its repair. mariadb-operator begins that
 // at once only when the primary no longer has the log (1236), and five minutes after any other error. A change it gets
 // before then waits until that replica is ready, the repair waits for a backup, and the operator takes none while a
 // change waits: on a local cluster five of five never ended. Once the repair has begun the operator keeps a change until
-// it is over, so nothing is refused then: the change can be the one that repairs the database. Nor while another change
-// waits or runs: the repair cannot begin before that is over, so a refusal would last, and a wrong parameter has to go back.
-// An error of the connection (2000 and up) holds nothing either: it goes when the primary answers again. A restart that
-// met the repair all the same is for the platform operator ("A repair that a restart stopped" in docs/managed-dbaas.md).
+// it is over, so nothing is refused then: the change can be the one that repairs the database. But not while a second
+// replica has an error that is younger than those five minutes: the repair that runs is over before the operator counts
+// that one in, the change starts in between, and the second repair never begins (measured, errors 150 s apart). Nor is
+// anything refused while another change waits or runs: the repair cannot begin before that is over, so a refusal would
+// last, and a wrong parameter has to go back.
+// An error of the connection holds nothing either (replicaStopped). A restart that met the repair all the same is for the platform operator ("A repair that a restart stopped" in docs/managed-dbaas.md).
 func (s *Service) holdForRepair(ctx context.Context, app map[string]any) func() error {
 	restarts := func() string {
 		values := appValues(app)
@@ -196,17 +233,23 @@ func (s *Service) holdForRepair(ctx context.Context, app map[string]any) func() 
 		if err != nil || dig(object, "spec", "replication", "replica", "recovery", "enabled") != true {
 			return err
 		}
+		begun := false
 		conditions, _ := dig(object, "status", "conditions").([]any)
 		for _, raw := range conditions {
-			// The repair has begun, or a change is on its way to the instances.
-			if c, _ := raw.(map[string]any); c["status"] == "False" && (c["type"] == "ReplicaRecovered" || c["type"] == "Updated") {
-				return nil
+			if c, _ := raw.(map[string]any); c["status"] == "False" && c["type"] == "Updated" {
+				return nil // a change is on its way to the instances
+			} else if c["status"] == "False" && c["type"] == "ReplicaRecovered" {
+				begun = true
 			}
 		}
 		replicas, _ := dig(object, "status", "replication", "replicas").(map[string]any)
 		for name, raw := range replicas {
 			replica, _ := raw.(map[string]any)
-			if io := intAt(replica, "lastIOErrno"); intAt(replica, "lastSQLErrno") != 0 || io != 0 && io < 2000 {
+			since, _ := time.Parse(time.RFC3339, digStr(replica, "lastErrorTransitionTime"))
+			if begun && (intAt(replica, "lastIOErrno") == 1236 || time.Since(since) > repairAfter) {
+				continue // the repair that runs takes this one along
+			}
+			if replicaStopped(replica) {
 				return conflict(fmt.Sprintf("The instance %s of this MariaDB database cannot follow the primary, and its repair begins by itself about five minutes after the error. This change restarts the instances, and before then it would stop the repair for good. "+
 					"Try again in a few minutes. If it is still refused after ten, ask your platform operator", name))
 			}
@@ -272,8 +315,12 @@ func imageWaits(app map[string]any, full bool) bool {
 // holdForImage is called before a change of app, and what it returns after it: a refusal when the change moves the limit of
 // the log (chartSlotLimit: the storage, a second instance, backups turned on) or the chart while a new image has not
 // reached the cluster. See changeApplied for why the two must not arrive together. Not when one instance is left, which
-// CloudNativePG restarts without a switchover.
+// CloudNativePG restarts without a switchover, and not for MariaDB: one on a chart whose sync failed takes the chart that
+// repairs it.
 func holdForImage(app map[string]any, full bool) func() error {
+	if digStr(appValues(app), "engine") == EngineMariaDB {
+		return func() error { return nil }
+	}
 	parameters := func() [2]string {
 		return [2]string{chartSlotLimit(app), digStr(app, "spec", "source", "targetRevision")}
 	}
@@ -285,6 +332,29 @@ func holdForImage(app map[string]any, full bool) func() error {
 		}
 		return nil
 	}
+}
+
+// parametersArrive reports that another chart brings a PostgreSQL parameter to a database of several instances, or another
+// value of one, that its Cluster c does not have yet: such a chart must not arrive together with a new image either
+// (changeApplied). bump-chart brings them first, and the upgrade of a platform writes them on every Cluster it finds
+// (platformlife, shortDatabaseStops). What the database sets itself is there: the caller has asked changeApplied.
+func parametersArrive(app, c map[string]any, chart string) bool {
+	if intAt(appValues(app), "instances") < 2 {
+		return false
+	}
+	next, _ := plainJSON(app).(map[string]any)
+	dig(next, "spec", "source").(map[string]any)["targetRevision"] = chart
+	brings := map[string]string{slotLimitParam: chartSlotLimit(next)}
+	if chartAtLeast(chart, keepaliveChart) {
+		maps.Copy(brings, Keepalive)
+	}
+	own := parametersOf(dig(app, "spec", "source"))
+	for name, value := range brings {
+		if value != "" && own[name] == nil && digStr(c, "spec", "postgresql", "parameters", name) != value {
+			return true
+		}
+	}
+	return false
 }
 
 // parametersOf is the parameters in an Application source, empty when it has none.

@@ -399,7 +399,7 @@ flowchart TB
 | `user` | The domain `User` — the tenant principal keyed by `sub`; get-or-create semantics, `users` table. |
 | `org` | Organization slice: org CRUD, members, org-level RBAC, custom role definitions, and the org audit-log read. |
 | `project` | Project slice: project CRUD, embedded memberships, project-level RBAC, and the client cloud read/write endpoints. |
-| `rbac` | Pure authorization kernel: permission keys, the wildcard permission matcher, and the built-in role→permission tables (no DB). |
+| `rbac` | Pure authorization kernel: the one decision about access to organizations and projects (`Decide`), permission keys, the wildcard permission matcher, and the built-in role→permission tables (no DB). |
 | `projectinvite` | Create/lookup/accept/decline project invitations (TTL-indexed), with the invite email and audit trail. |
 | `sso` | Per-organization SSO: organization identity providers and verified domains in Keycloak, and the guard that refuses a session that must come through its organization's IdP. |
 
@@ -545,7 +545,7 @@ dispatch across the fleet, rather than dispatching independently per pod. Lease
 expiry does not prove an old process stopped; durable identities/receipts supply
 separate mutation safety. The catalog is registered in
 `main.registerJobs` — the minutely/hourly/monthly charge crons, Prometheus traffic metrics (`usageMetricsFetch`),
-services sync, the minutely Proxmox state sample (`pveStateSync`), task poll
+services sync, the disks of the managed databases (`databaseDisks`), the minutely Proxmox state sample (`pveStateSync`), task poll
 (`pveTaskPoll`) and public-NIC traffic sample (`pveTrafficSample`), the sandbox
 jobs (`sandboxStateSync`, `sandboxTemplateAdopt`, `sandboxBuildSync`,
 `sandboxRegistryPrune`, `sandboxAutoPause`), the function jobs (`functionReaper`,

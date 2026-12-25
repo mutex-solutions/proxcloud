@@ -107,6 +107,10 @@ type CloudResource struct {
 	// the move can carry it over (ChangeExternalID). Only MarkMoving, MarkMovingIfUnchanged and ChangeExternalID
 	// write it; past MoveKeepFor a sync treats the row as usual.
 	MovingSince *time.Time `json:"movingSince,omitempty"`
+	// DatabaseDisk is the last reading of how full the disk of a DATABASE_CLUSTER is (dbaas/diskuse.go), with the size and
+	// the number of instances the row had then. Only SetDatabaseDisk writes it: toDbRecord leaves it out, so a refresh of
+	// the list neither loses a newer reading nor brings an older one back. Clients get it by ShowDatabaseDisk.
+	DatabaseDisk map[string]any `json:"databaseDisk,omitempty"`
 }
 
 // BuildNamePrefix starts the name of a Proxmox clone whose server create has not finished (pve/building.go). A server

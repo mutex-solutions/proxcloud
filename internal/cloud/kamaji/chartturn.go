@@ -53,19 +53,20 @@ func (s *Service) HoldChart(ctx context.Context, clusterID, version string) (con
 }
 
 // TakeChartTurn gives the cluster, whose lock the caller holds (HoldApp), its turn to move to chart version, or
-// ErrChartTurn while another one has it. A move that needs none gets ctx back. The change goes on under the context it
+// ErrChartTurn while another one has it. A chart that the cluster cannot move to is refused here (validateAddonChartTransition), before
+// the caller replaces a credential. A move that needs no turn gets ctx back. The change goes on under the context it
 // returns, which ends when the provider's lock is lost (another cluster may have its turn then) and with free. PatchClusterApp writes
 // the turn on the Application together with the chart, so an action that fails before leaves nobody waiting.
 func (s *Service) TakeChartTurn(ctx context.Context, clusterID, version string) (context.Context, func(), error) {
 	none := func() {}
-	if !ChartHasControlPlaneCPU(version) {
-		return ctx, none, nil
-	}
 	app, err := s.liveApp(ctx, clusterID)
 	if err != nil {
 		return ctx, nil, err
 	}
-	if digStr(app, "spec", "source", "targetRevision") == version {
+	if err := validateAddonChartTransition(app, version); err != nil {
+		return ctx, nil, err
+	}
+	if !ChartHasControlPlaneCPU(version) || digStr(app, "spec", "source", "targetRevision") == version {
 		return ctx, none, nil
 	}
 	work, free := ctx, none

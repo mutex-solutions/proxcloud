@@ -26,6 +26,7 @@ type machineLook struct {
 	vmids       map[string]int
 	synced      bool // ArgoCD has put the settings on the cluster (applied)
 	ready       bool // see machinesOf
+	upgrade     bool // the groups must keep their size (keepsMachines)
 }
 
 // machineState is what a machineLook says: how many machines the groups ask for, how many are Running, how many are to be
@@ -147,7 +148,7 @@ func (l machineLook) read() (out machineState) {
 				continue
 			}
 			// CodeCAPMOXAuthFailed tells the operator to paste the token of the settings again: no help for another one.
-			code, cause := CodeMachineFailed, "correct the cause"
+			code, cause := CodeMachineFailed, gaveUpCause(msg)
 			if pveAuthFailure(msg) && l.token == "" {
 				code = CodeCAPMOXAuthFailed
 			} else if pveAuthFailure(msg) {
@@ -155,6 +156,10 @@ func (l machineLook) read() (out machineState) {
 					"(docs/proxmox-permissions.md, \"Sandboxes on the managed platform\")", l.token)
 			}
 			advice := fmt.Sprintf("%s, delete the Machine on %s (kubectl -n %s delete machine %s; Cluster API makes a new one), then Retry.", cause, l.on, l.cluster, name)
+			if storageLocked(msg) && !l.upgrade && ownerOf(m) != ClusterName+"-cp" { // Cluster API takes no control plane machine away for its size before that has an API
+				advice += " Without kubectl: give its group another size in the settings, save and Retry. Cluster API then makes every machine of that group again, " +
+					"also those that run: on a platform in use delete the one Machine instead."
+			}
 			if strings.Contains(msg, "expected VM name to match") { // internal/service/vmservice/find.go at v0.9.2
 				advice = fmt.Sprintf("VM %d is another VM, not this machine's. Do not delete the Machine as it is: CAPMOX then deletes the VM at that VMID. "+
 					"Look in Proxmox whose VM %d is; ProxmoxMachine %s must no longer name it (spec.virtualMachineID) before its Machine is deleted.",

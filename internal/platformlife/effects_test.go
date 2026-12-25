@@ -1,6 +1,7 @@
 package platformlife
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -52,7 +53,7 @@ func TestEffectsOfTheMoveFrom0161(t *testing.T) {
 		if s := effect(t, up, "Load balancers and servers"); s.Interrupts || !strings.Contains(s.What, "Not touched") {
 			t.Errorf("%+v", s)
 		}
-		if len(up.Effects) != 3 { // neither object storage nor sandboxes run there
+		if len(up.Effects) != 4 { // neither object storage nor sandboxes run there
 			t.Errorf("%+v", up.Effects)
 		}
 	})
@@ -82,6 +83,92 @@ func TestEffectsOfTheMoveFrom0161(t *testing.T) {
 	})
 }
 
+// From 0.17.x the platform's own rights and the CPU request of etcd move, and no API server is replaced. With one member of
+// etcd the API of every cluster stops all the same, and the row says for how long. Either way the operator reads what to do
+// next: new clusters then take the CPU from those that run, until these have their platform update.
+func TestEffectsOfTheMoveFrom017(t *testing.T) {
+	for _, release := range []string{"0.17.0", "0.17.1"} {
+		for _, members := range []int{1, 3} {
+			in := validInstallation(t)
+			in.Status.BOM = &BOMRef{Release: release, SHA256: previousSHA256[release]}
+			in.Spec.Clusters[0].EtcdMembers = members
+			cur, _ := Current()
+			_, up, err := move(in, cur.SHA256)
+			if err != nil || up == nil {
+				t.Fatalf("no move from %s: %v", release, err)
+			}
+			k := effect(t, up, "Kubernetes clusters")
+			if members == 1 && (!k.Interrupts || !strings.Contains(k.What, "10 to 16 seconds")) || members == 3 && (k.Interrupts || !strings.Contains(k.What, "no API server is replaced")) {
+				t.Errorf("%s, %d members: %+v", release, members, k)
+			}
+			i := slices.IndexFunc(up.Changes, func(c PlanChange) bool { return c.Name == etcdCPU })
+			if i < 0 || !strings.Contains(up.Changes[i].Impact, "three one at a time") || !strings.Contains(up.Changes[i].Impact, "about 10 to 16 seconds, some for minutes") {
+				t.Errorf("%s, %d members: rows %+v", release, members, up.Changes)
+			}
+			if next := effect(t, up, "Kubernetes clusters, afterwards"); next.Interrupts || !strings.Contains(next.What, "Press Bump all") || !strings.Contains(next.What, "tell the owners first") || !strings.Contains(next.What, "requests none yet") {
+				t.Errorf("%s, %d members: %+v", release, members, next)
+			}
+			if len(up.Effects) != 4 {
+				t.Errorf("%s, %d members: %+v", release, members, up.Effects)
+			}
+		}
+	}
+	// Both charts request CPU, or neither: nothing is left to do.
+	in := validInstallation(t)
+	for _, c := range [][2]string{{"0.3.0", "0.3.1"}, {"0.2.0", "0.2.1"}, {"0.2.2", "0.3.1"}} {
+		name := func(v string) string {
+			return "registry.example:5000/charts/proxmox-kamaji-cluster:" + v + "@sha256:ab"
+		}
+		if got := in.effects([]PlanChange{{Name: "tenantCharts.kubernetes", From: name(c[0]), To: name(c[1]), Class: ClassRecordOnly}}); len(got) != 3 {
+			t.Errorf("%v: %+v", c, got)
+		}
+	}
+}
+
+// What the plan says of the API servers follows what happens to the members of etcd, also for an upgrade that has begun: there
+// the row etcd.members stands in the changes of the apply that goes on with it. A platform that could not be read is no growth.
+func TestEffectsFollowTheMembersOfEtcd(t *testing.T) {
+	const none, once, unknown = "no API server is replaced", "The API servers are replaced once", "Whether the API servers are replaced is not known"
+	cur, _ := Current()
+	for name, c := range map[string]struct {
+		begun  bool
+		read   EtcdRead
+		status *EtcdStatus
+		want   string
+	}{
+		"three stay":                         {false, EtcdRead{Members: 3}, &EtcdStatus{Members: 3, Machines: 1}, none},
+		"one grows":                          {false, EtcdRead{Members: 1}, nil, once},
+		"not read":                           {false, EtcdRead{err: errors.New("no answer")}, nil, unknown},
+		"begun, three stay":                  {true, EtcdRead{Members: 3}, &EtcdStatus{Members: 3, Machines: 1}, none},
+		"begun, one grows":                   {true, EtcdRead{Members: 1}, &EtcdStatus{Members: 1}, once},
+		"begun, three and not every API yet": {true, EtcdRead{Members: 3}, &EtcdStatus{Members: 3}, once},
+		"begun, not read":                    {true, EtcdRead{err: errors.New("no answer")}, nil, unknown},
+	} {
+		in := validInstallation(t)
+		in.Status.BOM, in.Status.Etcd = &BOMRef{Release: "0.17.1", SHA256: previousSHA256["0.17.1"]}, c.status
+		if ref := refOf(cur); c.begun {
+			in.Status.TargetBOM = &ref
+		}
+		p, err := PlanFor(in, "")
+		if err != nil || p.Upgrade == nil || p.Upgrade.InProgress != c.begun {
+			t.Fatalf("%s: %+v %v", name, p, err)
+		}
+		p.NeedEtcd(in, func(*BOM) EtcdRead { return c.read })
+		if k := effect(t, p.Upgrade, "Kubernetes clusters"); k.Interrupts || !strings.Contains(k.What, c.want) {
+			t.Errorf("%s: %+v", name, k)
+		}
+		if n := len(p.Upgrade.Effects); n != 4 {
+			t.Errorf("%s: %d effects", name, n)
+		}
+	}
+	// A site that keeps one member grows in no case.
+	in := validInstallation(t)
+	in.Spec.Clusters[0].EtcdMembers = 1
+	if got := in.effects([]PlanChange{{Cluster: ClusterName, Name: etcdMembersRow, Class: ClassChart}}); got[0].Interrupts || !strings.Contains(got[0].What, none) {
+		t.Errorf("one member, not read: %+v", got[0])
+	}
+}
+
 // A record-only move replaces nothing, and one that replaces machines says what stops in its own rows.
 func TestEffectsWithoutAMove(t *testing.T) {
 	in := validInstallation(t)
@@ -93,7 +180,7 @@ func TestEffectsWithoutAMove(t *testing.T) {
 		t.Errorf("a move that replaces machines: %+v", got)
 	}
 	// The growth alone replaces the API servers too (NeedEtcd).
-	if got := in.effects([]PlanChange{{Cluster: ClusterName, Name: "etcd.members", Class: ClassChart}}); !strings.Contains(got[0].What, "replaced once") {
+	if got := in.effects([]PlanChange{{Cluster: ClusterName, Name: "etcd.members", From: "1", To: "3", Class: ClassChart}}); !strings.Contains(got[0].What, "replaced once") {
 		t.Errorf("%+v", got[0])
 	}
 	// No release moves the backup plugin. One that does interrupts databases.

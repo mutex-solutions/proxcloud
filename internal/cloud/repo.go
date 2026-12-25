@@ -348,6 +348,13 @@ func (r *Repo) SetPowerTask(ctx context.Context, id, task string) error {
 	return err
 }
 
+// SetDatabaseDisk writes what a reading says about the disk of a database on its row (CloudResource.DatabaseDisk), by its
+// id, and touches nothing else of it. The reading names the size it is of, so one that a growth overtook is not shown.
+func (r *Repo) SetDatabaseDisk(ctx context.Context, res *CloudResource, disk map[string]any) error {
+	_, err := r.resources.SetFieldsOne(ctx, pgdoc.M{"_id": res.ID, "externalId": res.ExternalID}, pgdoc.M{"databaseDisk": disk}, nil)
+	return err
+}
+
 // SetDataSince records how old the resource's data is (CloudResource.DataSince).
 func (r *Repo) SetDataSince(ctx context.Context, res *CloudResource, t time.Time) error {
 	if _, err := r.resources.SetByID(ctx, res.ID, pgdoc.M{"dataSince": t}, nil); err != nil {
@@ -421,6 +428,11 @@ func (r *Repo) FindByProjectAndService(ctx context.Context, projectID, serviceID
 // reads SERVER + PORT per project).
 func (r *Repo) FindByProjectAndType(ctx context.Context, projectID, resourceType string) ([]CloudResource, error) {
 	return r.findAll(ctx, pgdoc.M{"projectId": projectID, "type": resourceType})
+}
+
+// FindByType returns the cached resources of one type, of every project and service.
+func (r *Repo) FindByType(ctx context.Context, resourceType string) ([]CloudResource, error) {
+	return r.findAll(ctx, pgdoc.M{"type": resourceType})
 }
 
 // FindByServiceAndType returns the cached resources of one type for a service — the set a sync

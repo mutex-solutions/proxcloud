@@ -106,8 +106,12 @@ RUN test "$(dpkg --print-architecture)" = amd64 \
 COPY --from=gh-builder /out/gh /usr/local/bin/gh
 COPY --from=gh-builder /out/LICENSE /usr/local/share/doc/gh/LICENSE
 # Retain official /usr/local Python 3.11 and its UTF-8 locale configuration.
+# pip 26.3 vendors a part of setuptools 70.3.0 (CVE-2025-47273), and no pip release vendors a fixed one yet: the
+# script puts that part of setuptools 81.0.0 there. It says when to remove it, and stays in the image as a record.
+COPY common/pip-vendored-setuptools.py /opt/proxcloud-pip/
 RUN /usr/local/bin/python3 -m pip install --no-cache-dir --only-binary=:all: --no-deps --upgrade \
-      pip==26.3 setuptools==84.2.1 wheel==0.48.0 packaging==26.3
+      pip==26.3 setuptools==84.2.1 wheel==0.48.0 packaging==26.3 \
+ && /usr/local/bin/python3 /opt/proxcloud-pip/pip-vendored-setuptools.py
 COPY --from=node-toolchain /usr/local/bin/node /usr/local/bin/node
 COPY --from=node-toolchain /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 # Bootstrap npm/npx before install, then rebind after npm's self-upgrade:

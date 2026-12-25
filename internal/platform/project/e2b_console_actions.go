@@ -183,7 +183,7 @@ func (h *Handler) consoleTemplateBuild(w http.ResponseWriter, r *http.Request) {
 		h.withTemplateNameLock(w, request, func(w http.ResponseWriter, request *http.Request) {
 			// This is a new-template action, never an overwrite. Check names,
 			// aliases and IDs under the same lock as import/aliases/delete.
-			target, err := h.loadTemplate(request.Context(), c.proj.ID, b.Name)
+			target, err := h.loadTemplate(request.Context(), c.templates(), b.Name)
 			if err != nil {
 				e2bFail(w, err)
 				return

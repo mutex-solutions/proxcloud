@@ -95,6 +95,16 @@ backend tenant_s3
   # After a refusal the store and HAProxy still read and drop what the client goes on sending: not at full speed.
   filter bwlim-in refused default-limit 10m default-period 1s
   http-response set-bandwidth-limit refused if { status ge 400 }
+  {{- if $s3.pagesWithoutCookies }}
+  # The buckets of all customers share this host, which lies below the site's domain. A page that carries this header
+  # runs without cookies, storage and access to other pages of the host. On every answer, whatever type it claims: the
+  # uploader and a signed link choose the type, and a browser reads some types it does not know as HTML. Two exceptions:
+  # - one type, exactly application/pdf: not every browser shows a PDF in such a page, and none reads this type as HTML;
+  # - a 304 without a type: it changes the headers of the copy the browser has, and that copy can be a PDF.
+  acl one_type res.fhdr_cnt(content-type) -m int eq 1
+  acl pdf res.fhdr(content-type) -m str -i application/pdf
+  http-response set-header Content-Security-Policy "sandbox allow-scripts allow-forms allow-popups allow-downloads" unless one_type pdf or { status 304 } !{ res.fhdr(content-type) -m found }
+  {{- end }}
   server objectstore objectstore-svc.{{ $s3.tenantNamespace }}.svc.cluster.local:9000 check
 
 # Admin ports (9443 tenant store, 9444 internal store): the portal's admin API over the same

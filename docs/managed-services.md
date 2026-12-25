@@ -121,7 +121,7 @@ reading [section 3](#3-proxmox-identities): they share the pool `proxcloud-syste
 | A GitHub integration | System → Integrations. Template updates finds and downloads the two images through it. |
 | Permissions | `admin:service:read` to read the page, `admin:service:manage` for every button, the Check and the two kubeconfig downloads included. |
 | A platform network | A free IPv4 network from /8 to /29, a gateway and one to three DNS servers. It must not overlap the provider's tenant address pool (`cidrPool`), a sandbox network or a public network. Either an existing bridge on every node used, with an optional VLAN tag on the machines' NICs (mode `bridge`), or, on a one-node site, a network ProxCloud makes and the node routes (mode `routed`): [The platform network: bridge, VLAN tag or routed](#the-platform-network-bridge-vlan-tag-or-routed). |
-| Routes | The API (on Compose: the API container) reaches the Proxmox API, the seed address on 6443, the cluster's API address on 6443, and while `spec.objectStore` is enabled: the store gateway's address on 443 (tenant S3) and on its admin ports 9443 (tenant admin) and 9444 (internal admin), by the name `s3.<site>` (the API host's resolver must answer it, and the gateway certificate verifies for it; `spec.objectStore.caCert` supplies the CA when it is not from a public CA; [network and DNS](managed-object-storage.md#network-and-dns)); the admin ports admit only the admin sources (`spec.objectStore.adminSources`, default `spec.seed.apiSources`) in both the chart's admin Service `loadBalancerSourceRanges` (MetalLB allow-shared-ip on the gateway address) and HAProxy's `src` ACL, so tenants never reach them. The seed and the cluster machines reach the Proxmox API URL you enter, `github.com` and `raw.githubusercontent.com` (at first boot the seed downloads the k3s binary from the first and the k3s install script from the second, both checked by sha256; GitHub redirects a release download to another host of its own, which must be reachable too and is not named in the BOM) and the registries of the BOM (`ghcr.io`, which serves every chart: ours and the third-party ones of the chart mirror, `ghcr.io/mutex-solutions/charts-mirror`; and the image registries those charts pull from). Tenant networks must reach the load balancer range and nothing else of the platform network. |
+| Routes | The API (on Compose: the API container) reaches the Proxmox API, the seed address on 6443, the cluster's API address on 6443, and while `spec.objectStore` is enabled: the store gateway's address on 443 (tenant S3) and on its admin ports 9443 (tenant admin) and 9444 (internal admin), by the name `s3.<site>` (the API host's resolver must answer it, and the gateway certificate verifies for it; `spec.objectStore.caCert` supplies the CA when it is not from a public CA; [network and DNS](managed-object-storage.md#network-and-dns)); the admin ports admit only the admin sources (`spec.objectStore.adminSources`, default `spec.seed.apiSources`) in both the chart's admin Service `loadBalancerSourceRanges` (MetalLB allow-shared-ip on the gateway address) and HAProxy's `src` ACL, so tenants never reach them. To update the system image of a PostgreSQL database, the API also reaches the load balancer range on 5432, and the database's Allowed CIDRs must admit it ([why](managed-postgresql-version-baseline.md#update-in-place-the-owner)). The seed and the cluster machines reach the Proxmox API URL you enter, `github.com` and `raw.githubusercontent.com` (at first boot the seed downloads the k3s binary from the first and the k3s install script from the second, both checked by sha256; GitHub redirects a release download to another host of its own, which must be reachable too and is not named in the BOM) and the registries of the BOM (`ghcr.io`, which serves every chart: ours and the third-party ones of the chart mirror, `ghcr.io/mutex-solutions/charts-mirror`; and the image registries those charts pull from). Tenant networks must reach the load balancer range and nothing else of the platform network. |
 | Storage | A boot store that takes VM disks on every node used; an ISO store that is local to each node and takes ISOs (default `local`); an import store with `import` content on every node an image goes to (default: the provider's `importStorage`). The import store must not be the boot store: the portal token holds `PVEDatastoreAdmin` on the import store, which reaches every disk on it ([section 10](#10-security-boundaries)). The API refuses settings that name the same store for both; the form says so before it saves when you type the same store in both fields. An empty import store takes the provider's `importStorage`, so it is refused too when that is the boot store. The import store of the settings and the provider's `importStorage` must be one store: the script of step 2 is written for the store of the settings, and the `privileges:kubemint` check reads the provider's ([when the provider's import store is the boot store](#when-the-providers-import-store-is-the-boot-store)). |
 | Capacity | The smallest machine is 2 cores, 4 GiB of memory and a 20 GiB disk; give the control plane [6 GiB](#memory-of-the-control-plane). The smallest layout (seed, control plane, one machine per group) is five VMs. The review step adds up cores and memory per node, with the one more machine an update of the control plane makes and with one more of each group, next to the memory Proxmox reports as free on that node; the Check row `capacity` counts as the machines are counted when they are cloned ([Presets and the control plane count](#presets-and-the-control-plane-count)). |
 | Root on one node | Once, for one pasted command: [the root command of step 2](#the-root-command-of-an-installation). It makes what only root can (roles, users, tokens, ACL rows, pools) and hands the two token secrets back in one line. The cluster firewall rule for the Proxmox API, the blocked networks and a new tenant zone without DHCP are no longer root steps: the install and the save of the settings do them with the portal token ([What ProxCloud does with the portal token](#what-proxcloud-does-with-the-portal-token)). |
@@ -179,7 +179,8 @@ The safe way is to leave VM 9999 as it is, and to give no new guest that id. Thi
 the id the plugin uses. ProxCloud asks Proxmox for the lowest free id when it creates a VM, so on a
 cluster with many guests, or with a datacenter `next-id` range that reaches 9999, a server of a tenant
 can get it. Its own delete of a VM sets `destroy-unreferenced-disks`, except for a VM with id 9999:
-that one is destroyed without the flag, so the CSI volumes stay.
+that one is destroyed without the flag, so the CSI volumes stay. A machine of a Kubernetes cluster never gets this id from
+[provider build](#the-provider-image) `-pc.4` on.
 Not tried on a lab: the two commands above against a VM 9999 with CSI volumes present, and the two
 warnings against a real cluster (their tests use a fake Proxmox API). What the commands do is stated
 from the `qm` manual (`--destroy-unreferenced-disks`: "destroy additionally all disks not referenced in
@@ -996,6 +997,8 @@ before the first run:
   node (no port between the nodes) leaves the machines of the other nodes unable to join.
 - **Space on the boot store for full clones.** Every machine is a full raw clone of its disk size.
   A ZFS store without `sparse` reserves the whole size for each.
+- **A shared storage that is slow to make a disk.** The machines of all groups are cloned at the same moment, and Proxmox
+  makes the disks on a storage one after the other: see [Machines on a shared storage](#machines-on-a-shared-storage).
 - **Disk latency.** The seed (k3s with embedded etcd) and the control plane write to etcd. An fsync
   that takes seconds makes k3s exit and start again (seen on a lab: writes of 6.2 and 6.9 s), and
   can cost the control plane its leader: with a write of 19.5 s kube-vip gave up the API address
@@ -1020,6 +1023,103 @@ before the first run:
 Platform setup and the Dashboard show an optional step `managed` after Go live
 (`GET /api/v1/admin/setup/status`). It only reports the installation's phase and links to the page;
 Go live never waits for it.
+
+### Machines on a shared storage
+
+Proxmox takes a lock on a storage while it makes, clones or deletes a disk there. On a **shared** storage (NFS, CIFS, RBD, ...)
+it is one lock for the whole Proxmox cluster, on any other storage one for each node. A clone waits 10 seconds for it and then
+fails: `clone failed: cfs-lock 'storage-<name>' error: got lock request timeout`, or, on a storage that is not shared,
+`clone failed: can't lock file '/var/lock/pve-manager/pve-storage-<name>' - got timeout`. Only the text that names a storage's lock
+means this: `cfs-lock 'file-user_cfg'`, for example, is another lock. Nothing is wrong with the machine then, and
+the same clone works when fewer run. Seen once: a new platform of ten machines on an NFS storage of three Proxmox nodes had nine
+clones at once, and two of them ended so after 11 and 30 seconds. The same can happen to the nodes of customers' clusters
+(create, scale up, autoscaler, upgrade, Replace).
+
+**What happens to such a machine** depends on the build of the [provider image](#the-provider-image):
+
+- **From `-pc.3` on** it is cloned again a minute later, up to ten times. Until then a run shows the machine with
+  `CloningFailed` and Proxmox's text, and a customer reads "Creating the virtual machine failed; retrying automatically." The
+  provider deletes nothing: a clone that fails so removes its VM itself, and its disks when it gets the lock for that. When it
+  does not, [a disk stays on the storage](#a-disk-that-a-failed-clone-left).
+- **From `-pc.4` on** each of these clones takes another VM ID, one that no clone of this machine has failed with. `-pc.3` often
+  takes the same one again. A machine whose VM ID another VM got at the same moment is cloned again too; `-pc.3` gives it up.
+  When Proxmox gave no answer to a clone (a gateway or a node that timed out), the next one is made a minute later under another ID
+  and counted with the others: `vm id <id> went to another vm, or the answer to its clone was lost`. That clone may have been made
+  all the same. A stopped VM with the machine's name and this ID then stays beside the machine's own: delete it by hand once
+  `spec.virtualMachineID` of the ProxmoxMachine names another ID.
+- **Up to `-pc.2`**, and after the eleventh clone, the machine is given up. A run ends with [`machine_failed`](#6-failure-codes), and
+  a customer's node with `vm_create_failed`. For a machine of a run, delete its Machine with the `kubectl` command of the message, then
+  **Retry**. For a machine of a node group there is a way without `kubectl`: give the group another size in step 1, save and press
+  **Retry**. That makes **every** machine of the group again, also those that run, so it is for a new platform; on one in use delete
+  the one Machine. It does not work while an upgrade is in progress, which keeps the size of every group. A customer's
+  node: **Replace**, or one node less and one more again.
+
+**How to set an NFS storage.** The cause is first of all the number of clones at once: a clone that waits only asks for the lock again
+and again, once a second at first, there is no queue, and after 10 seconds it gives up. What a storage setting can do is keep the
+time under the lock short. For a file storage Proxmox runs `qemu-img create` there, and the option `preallocation` decides how much that writes:
+
+| `preallocation` | `raw` disks (every machine of the platform and of customers' clusters) | `qcow2` disks |
+|---|---|---|
+| not set | nothing is written | the tables for the whole disk are written (`metadata`) |
+| `off` | nothing is written | nothing is written |
+| `falloc`, `full` | **the whole disk is reserved or written under the lock** | the same |
+
+So on a storage with `falloc` or `full`, or with `qcow2` disks of servers beside the machines, set `off`, on any node:
+`pvesm set <storage> --preallocation off`. It holds for new disks, changes none that exists and restarts nothing. Proxmox's own
+manual recommends `off` for large `qcow2` disks on network storages because of timeouts. **On a storage that holds `raw` disks alone and
+has no `preallocation`, which is the default, it changes nothing**, and clones can still time out: the provider build that clones
+again is the remedy. A server that answers slowly while other clones write to it makes it more likely (not measured).
+
+#### A disk that a failed clone left
+
+A clone that waited too long for the lock of its storage needs the same lock to free the disks it had made. When that takes too
+long as well, the task log has a warning and the disks stay on the storage, with a VM ID in their name that is free again. The
+one that matters is the **cloud-init drive**: its name is always `vm-<id>-cloudinit`, so the next VM that gets this ID and has
+such a drive cannot be cloned. Its task ends with `clone failed: ` and:
+
+| Storage | Text |
+|---|---|
+| Files (directory, NFS, CIFS, BTRFS) | `disk image '…/images/<id>/vm-<id>-cloudinit.raw' already exists` (or `.qcow2`; without an ending on BTRFS) |
+| LVM, LVM-thin | `lvcreate '<vg>/vm-<id>-cloudinit' error: Logical Volume "vm-<id>-cloudinit" already exists in volume group "<vg>"` |
+| ZFS | `zfs error: cannot create '<pool>/vm-<id>-cloudinit': dataset already exists` |
+| RBD | `rbd create 'vm-<id>-cloudinit' error: rbd: create error: (17) File exists`, or `… rbd image vm-<id>-cloudinit already exists` |
+
+Proxmox gives the lowest free ID to the next VM, so this can hit a machine hours later that has nothing to do with the first one
+(seen on an NFS storage; the other texts are read in the sources of Proxmox and of its tools).
+
+- **From provider build `-pc.4` on** the machine is cloned again a second later under another VM ID. All clones that are made again,
+  for this, for a locked storage or for a VM ID that another VM got, are counted together, up to ten after the first. The disk stays
+  where it is and meets the next VM that gets its ID.
+- **When no other VM ID is free** no clone is made: an ID that failed is not used again by the same machine. This can only happen on a
+  cluster whose Proxmox enforces a `next-id` range, or with a `vmIDRange` in a machine template of your own (ProxCloud sets none).
+  The machine shows `CloningFailed` with the reason and goes on when an ID in the range is free. A disk that you free does not help
+  that machine, its ID stays on the list; the next machine can use it.
+- **Up to `-pc.3`** the machine is given up at once. Free the disk first and replace the machine after that: a new one mostly
+  gets the same ID and ends the same way. With a ZFS over iSCSI storage, where the text is only `exit code 1`, and with storage
+  plugins that are not Proxmox's own, every build does so.
+
+**Free it soon.** The machines step over it, a new server does not: Proxmox gives the lowest free ID each time, so every server that
+a customer creates on that storage gets this one and fails with "The server could not be created", until the disk is gone.
+
+The provider never deletes such a disk, because it cannot know whose it is. **To look and to free it**, as root on a Proxmox
+node (for a storage that is not shared, on the node where the clone ran):
+
+1. Find the ID. It is in the text above. For machines that were cloned again, the annotation `vm.capmox.cluster.x-k8s.io/clones` of
+   the ProxmoxMachine has the IDs under `failed` and the last text under `cause`, also when the machine runs by now; not each of
+   these IDs has a disk. On the cluster that has the ProxmoxMachines:
+   `kubectl get proxmoxmachines -A -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,CLONES:.metadata.annotations.vm\.capmox\.cluster\.x-k8s\.io/clones'`.
+2. `pvesm list <storage> --vmid <id>` shows the disks with this ID.
+3. Check that no VM uses them, and that nobody creates, clones, restores or cleans up a VM meanwhile: a clone that starts now can get
+   this ID. `ls /etc/pve/nodes/*/*/<id>.conf` must find no file: with one, a VM or a container has the ID, or is being cloned under it
+   now, and the disk may be its own. `grep -rl "vm-<id>-" /etc/pve/nodes/*/{qemu-server,lxc}` must print nothing: a VM with another
+   ID can use a disk of this one. When another Proxmox cluster uses the same storage, check there too. **When a command of this step
+   or of step 2 ends with an error** other than that there is no such file, stop: what could not be read says nothing.
+4. Only when both are empty: `pvesm free <storage>:vm-<id>-cloudinit`, with the volume exactly as step 2 prints it, for example
+   `pvesm free nas-vms:111/vm-111-cloudinit.raw`. `pvesm free` itself does not ask whether a VM uses it.
+
+This is for the cloud-init drive alone, which Proxmox can make again from the settings of a VM. That there is no config does not tell
+where a disk `vm-<id>-disk-<n>` comes from: it can be the data of a VM that somebody removed or moved. It is in nobody's way and only takes
+space. Free one only when the task log of the failed clone names it.
 
 ## 3. Proxmox identities
 
@@ -2410,7 +2510,7 @@ Three pieces are in this build:
 - **Feature selection from the settings.** Which optional components of the release's BOM an installation renders
   follows the settings (`Spec.enabledFeatures`, `BOM.For`): placement `shared` with `spec.sandbox` selects the
   `sandbox` component; an enabled `spec.objectStore` block selects the two `objectstore` components and the
-  `services-gateway` that fronts them. An unselected feature's components and the gateway are left out of the
+  `services-gateway` that fronts them; an enabled `spec.registry` block selects the [`registry`](#container-registry). An unselected feature's components and the gateway are left out of the
   render. The shipped BOM (`deploy/platform/platform-bom.yaml`) declares the two `objectstore` components and
   `services-gateway`, so an enabled store block selects all three and the run provisions them; a BOM without them
   (a release before the one that pins them) still refuses an enabled block.
@@ -2497,8 +2597,8 @@ The chart's `cert-reload` sidecar runs the same digest-pinned HAProxy image (che
 `sleep`, `pidof`, `kill`), shares the process namespace and mounts, checksums `server.pem`, `server.pem.key` and
 `haproxy.cfg` every 30 s and sends `SIGUSR2` to the HAProxy master process (master-worker mode `-W`) on a change, so
 a cert-manager renewal or an operator upload is picked up without a restart. A mode change is allowed on an enabled
-store block (once a run built the stores only the `tls` sub-object may change; every other field diff is
-`object_store_preserved`): the
+store block (once a run built the stores only the `tls` sub-object and `pagesWithoutCookies` may change; every other
+field diff is `object_store_preserved`): the
 plan has an `object-store-tls` row `old mode → new mode`; returning to `internal` after another mode mints a new CA,
 so clients that pinned the old one must re-import it. The `object-store-tls` Check row reports the mode and state
 (warn-only, like `certificates`), and `object-store-tls-acme` in acme mode shows a solver failure's reason and
@@ -2520,8 +2620,8 @@ The first engine is MariaDB. PostgreSQL's operator (CloudNativePG) is part of ev
 
 `spec.databases.engines` names the engines the platform runs an operator for, today `mariadb`. A spec without the
 block, or with an empty list, renders what it rendered before. The settings page has the tick **Sell MariaDB** for it, which stays
-off, with the reason, while the release's BOM cannot sell the engine: that needs its operator and a database chart of 0.7.0 or
-newer.
+off, with the reason, while the release's BOM cannot sell the engine: that needs its operator, a database chart of 0.7.0 or
+newer, and a platform chart of 0.1.8 or newer, without which every new password of a MariaDB database is refused.
 
 | Engine | Component, chart and feature | Namespace |
 |---|---|---|
@@ -2531,6 +2631,14 @@ newer.
   NetworkPolicy lets in. MariaDB's is two Deployments, the controller and its admission webhook, and the CRDs; the
   webhook's certificate comes from the platform's cert-manager. The Check row `capacity` counts 256 MiB for each
   operator on every `dbaas` node.
+- **Twice, with two machines or more.** When `dbaas` has more than one machine (its count, or its minimum when it
+  autoscales), the controller and the webhook each run as two pods on different machines, with a PodDisruptionBudget. One
+  controller works, the other takes over within about 15 seconds of its loss. With one machine, or a minimum of one, each runs
+  once, also while the group has grown, and nothing waits for a second one. This keeps the operator there when a machine is lost;
+  it does not make sure that another instance of a database takes over. The next run changes it when the number of machines does
+  ([what a lost machine means](managed-dbaas.md#when-a-database-machine-is-lost-mariadb)). It is a setting of the run and
+  not of the BOM entry, so an upgrade does not list it in its plan: a platform that has the operator gets it with its next
+  upgrade or apply, and an upgrade goes on while one of the two pods works. The operators of the other engines are waited for in full.
 - **Order and health.** It is in the last wave of stage `workload-platform`, so an operator that does not come up
   stops the run after every other Application of the platform cluster is applied. What the run does after the waves
   waits with it: the separate sandbox cluster, the object store's certificate and the later stages. Once a run has
@@ -2544,6 +2652,12 @@ newer.
   on the platform cluster before a run took the engine on, the run stops (`component_unhealthy`) before it applies any
   component of the platform cluster: ArgoCD would overwrite the objects of an operator installed by hand, and two
   operators would work on the same databases.
+- **The room for the copies of a backup.** MariaDB's backups and restores are copied to the system disk of a `dbaas` machine
+  first. Each run writes half of the disk that the settings give these machines to the databases provider
+  (`config.database.mariadbStagingGi`), so the largest database that the settings page names, a tenth of the disk, is right for
+  every size. A figure set by hand stays, and so does every database until its backups or its chart change
+  ([managed-dbaas.md](managed-dbaas.md#provider-registration)). A platform that does not run MariaDB gets no such key, and an
+  update of ProxCloud without an apply writes nothing.
 - **It stays.** `status.databaseEngines` names the engines a run took on, written before the first Application. A save
   that drops one of them is `409 fixed_fields`: this release has no step that removes an operator, and deleting its
   CRDs would delete every database of the engine. A PUT without `spec.databases` keeps the stored engines.
@@ -2554,10 +2668,13 @@ run with an engine has been made on a lab.**
 
 #### Container registry
 
-**No release offers this yet.** The platform run can build the registry of the chart
-[`proxcloud-registry`](../deploy/charts/proxcloud-registry/README.md), and the plan, the Check and the settings know it, but
-this release's BOM does not name the chart: a save that turns `spec.registry` on is refused with that reason, and the
-settings page does not show it.
+**Off until you switch it on.** A platform run builds the registry of the chart
+[`proxcloud-registry`](../deploy/charts/proxcloud-registry/README.md) on a platform whose BOM has it, from 0.18.0 on. The
+settings page (step 1, **Container registry**) has the switch and the fields: it reads from `GET …/platform/bom` whether the
+release has the chart. On an older platform the switch stays off and says why, and a save over the API that turns
+`spec.registry` on is refused and names the release to upgrade to. A platform that does not ask for it gets nothing of it: no
+pod, volume, address, provider or firewall rule. A site that leaves it off sends and stores nothing, and a block that was
+saved with `enabled: false` over the API stays as it is.
 
 `spec.registry` gives each project a place for images at `<host>/<project id>/…`:
 
@@ -2568,7 +2685,7 @@ settings page does not show it.
 | `address` | One free IPv4 address of the load balancer range | Fixed |
 | `sizeGiB` | The volume of the images, on the boot storage | Fixed in this release, from the moment the volume is there |
 | `defaultQuotaGiB` | What one project may store, 10 without the field, at most half of `sizeGiB` | Can change |
-| `portalURL`, `portalCA` | The portal's API as the registry reaches it, `https://host[:port]`, and the certificate it trusts the portal by when no public authority signed it. The save fills in `PROXCLOUD_SELF_API_BASE_URL` | Can change; the registry restarts |
+| `portalURL`, `portalCA` | The portal's API as the registry reaches it, `https://host[:port]`, and the certificate it trusts the portal by when no public authority signed it. The save fills in `PROXCLOUD_SELF_API_BASE_URL`. The platform's machines must reach it (below) | Can change; the registry restarts |
 | `tls` | `{mode: acme-dns-cloudflare, acmeEmail}` or `{mode: upload}` | Can change |
 
 `host`, `address` and `sizeGiB` become fixed step by step: the size when a run has recorded the volume, the other two when
@@ -2578,6 +2695,10 @@ another size the run deletes the claim that still waits for its volume; ArgoCD m
 One host belongs to one registry. A save is refused while the registry provider of another installation has the name, also
 when a Remove left that provider disabled: delete it under Cloud providers first.
 
+- **The platform's machines must reach the portal** at `portalURL`, on port 443 unless the URL names another one. The registry
+  asks the portal for a pass at every login, so without that nobody can push or pull. Look at the firewall between the
+  platform network and the portal, and at the portal's name in the DNS of the machines. When it is closed, the first run ends at the stage `register`:
+  "Nobody could log in to the registry yet: the registry answers, and gets no answer from the portal". Open the way, then **Retry**.
 - **What it needs.** One free address, one DNS name, a publicly trusted certificate and 512 MiB of memory on each `system`
   machine (the Check row `capacity` counts it). No new permission on Proxmox. An apply replaces no machine and restarts no
   pod of a customer.
@@ -2608,8 +2729,26 @@ when a Remove left that provider disabled: delete it under Cloud providers first
   any component of the platform cluster. So does a registry that a run built and the portal's database does not know, after a
   restore from an older backup: the message says so, and nothing is changed. The Check says both before the apply. A volume in
   a namespace that no run made is never recorded, so a Remove leaves it.
+- **Space comes back late.** Zot looks every 15 minutes and removes what no image names once it is an hour old, an image without
+  a tag seven days after its push, but for the parts of a multi-platform image that stays. On a test site the space of a deleted
+  image of 700 MB was back after 47 minutes.
 - **There is no copy of the images outside the host.** Object storage and its deletion do not touch them: switching object
   storage off with the delete-data approval leaves the registry's volume, record and certificate as they are.
+
+- **The price is set with the switch.** The page shows the price per GB-month beside it. The rules for `registry` in the
+  enabled public plans are shown and kept, all of them, because the charge adds up every one that matches; so are those of
+  plans for single billing profiles (`SCOPED`). Where no public plan has one the page proposes 0.10, on a site that bills in
+  USD; `0` gives the storage away. The save sends it as `registryPrice` ([api.md](api.md)), one hourly rule of the price
+  divided by 730, and the settings and the price are stored together or not at all. A registry that runs without a price gets
+  none until somebody enters one.
+  - The save looks at the plans again. It is refused when the plan was disabled or limited meanwhile, or when a price is
+    there by then; the page reads both again. While the registry is on, the price plans' own routes put no second rate on
+    every customer either ([billing.md](billing.md#price-plans-and-price-plan-rules)).
+  - When the page cannot read the plans, the registry cannot be switched on there and no price can be set, until a retry
+    reads them. The other settings of a registry that runs are saved.
+  - A plan that is limited to named providers does not cover a registry that is not registered yet, and then the page says
+    that there is no public rate. Make a public plan under **Price plans** (a new one covers every provider), or, once the
+    registry is registered, add its provider to `serviceProviders` with `PUT /admin/price-plan/{id}`.
 
 The Check has these rows while the settings ask for a registry. Only the first three can fail, and only before it is built.
 The row `spec` fails too, also later: without a certificate or token for the registry, and when the certificate you uploaded
@@ -2625,9 +2764,10 @@ has ended. No save and no apply passes then until you upload a new one or change
 | `registry-volume` | How much of the volume is in use. **Warns** with less than 20 % free, of the space or of the number of files (inodes), and says which. Below 10 % no new push begins; one that runs may finish |
 | `registry-copy` | Always a **warning**: no copy outside the host |
 
-Run in tests against fake clusters, with the chart of this tree rendered from the run's values. **No platform run with a
-registry has been made on a lab.** By hand, on a Proxmox VE 9.3 test site, a claim of `std-registry` was bound and mounted, a
-second pod was refused, and the speed limit was on the disk.
+**A platform run installed the registry on two test sites**, from a test build. Push, pull, a push to another project's place
+(refused), the quota of 1 GiB and a token that may only pull worked. Not measured: many clients that push at once, and the loss
+of its machine. By hand, on a Proxmox VE 9.3 test site, a claim of `std-registry` was bound and mounted, a second pod was
+refused, and the speed limit was on the disk.
 
 #### The isolation check and the provider sync
 
@@ -3201,7 +3341,7 @@ stage is still trying.
 | `seed_lost` | 3, Remove | A seed that had become ready is gone, or the VM at its VMID is no longer this installation's. It is not rebuilt: a new, empty seed would have no record of the cluster's machines | Remove with the option for a missing seed, then install again ([Remove](#remove)) |
 | `component_unhealthy` | 6 to 9 | An Application is not Synced and Healthy in time (the message names it and its condition); or something could not be rendered or applied, in stage 7 the Application `pc-platform` | Download the seed kubeconfig to look closer, then **Retry**. ArgoCD does not sync an Application again by itself once its retries are spent; the run starts the sync of one whose last sync ended `Failed` or `Error`, once per run, so no manual sync is needed after the cause is fixed. When that sync ends `Failed` or `Error` too, the stage fails at once with what the sync failed on (the hook or resource and its message) instead of waiting for its time limit; **Retry** starts the sync once more. ArgoCD takes about 40 minutes to spend the ten retries of one sync, longer than the time limit of stage 6 or of a wave, so the stage does not wait for that either: once one sync has failed four times (about 8 minutes of ArgoCD's backoff), the last time in this run, and ArgoCD shows the hook or resource it failed on, the stage fails with that text while ArgoCD still tries. After a **Retry** the same sync gets one more attempt before the stage fails on it again |
 | `capi_init_failed` | 6, 9 | clusterctl did not install the providers of the BOM; or a provider is installed at another version than the BOM names (provider upgrades are not in this release) | The same |
-| `machine_failed` | 7, 9 | CAPMOX gave a machine up (in stage 9 one of a separate sandbox cluster): its ProxmoxMachine's condition `VirtualMachineProvisioned` is `False` with `VMProvisionFailed` (not enough memory on the node for its scheduler, no free VMID, the template not found, a VMID held by another VM) or `TaskFailed` (a Proxmox task failed: a clone, a resize, a config change). The message has the machine's name, its VMID and CAPMOX's text. In stage 9 also when Proxmox refuses the sandbox cluster's own token `capmox@pve!pc-sandbox`, which is not in the settings ([its rights](proxmox-permissions.md#sandboxes-on-the-managed-platform)). Also: a node template has a Proxmox cloud-init drive on another slot than `ide0` (the message has the command), or its config could not be read for another reason than a missing permission | Correct what CAPMOX's text names. CAPMOX does not try that machine again, and **Retry** alone finds it as it was: delete the Machine on the seed with the seed kubeconfig (`kubectl -n pc-platform delete machine <name>`, the command is in the message; the Machines of a separate sandbox cluster are on the platform cluster, and the message says which kubeconfig reaches them), Cluster API makes a new one, then **Retry**. Do not delete the Machine when the text says the VM's name does not match (`expected VM name to match`): the VMID in the ProxmoxMachine then belongs to another VM, and CAPMOX deletes the VM at that VMID when its token may. The message then has no delete command and says so: look in Proxmox whose VM it is, and delete the Machine only once its ProxmoxMachine no longer names that VMID. For the template: run the `qm set` command of the message on that node, then **Retry**. The template then has no cloud-init drive, which is fine for its machines and for its smoke test ([template-updates.md](template-updates.md#smoke-test-templateupdatesmokev1)) |
+| `machine_failed` | 7, 9 | CAPMOX gave a machine up (in stage 9 one of a separate sandbox cluster): its ProxmoxMachine's condition `VirtualMachineProvisioned` is `False` with `VMProvisionFailed` (not enough memory on the node for its scheduler, no free VMID, the template not found, a VMID held by another VM) or `TaskFailed` (a Proxmox task failed: a clone, a resize, a config change). A clone that ended with the timeout of a storage's lock (`cfs-lock 'storage-<name>'` or `pve-storage-<name>`) found it held by other clones: [Machines on a shared storage](#machines-on-a-shared-storage). One that ended with `vm-<id>-cloudinit` and `already exists` (`File exists` on RBD) found a disk in its way: [free it](#a-disk-that-a-failed-clone-left) before the machine is made again. The message has the machine's name, its VMID and CAPMOX's text. In stage 9 also when Proxmox refuses the sandbox cluster's own token `capmox@pve!pc-sandbox`, which is not in the settings ([its rights](proxmox-permissions.md#sandboxes-on-the-managed-platform)). Also: a node template has a Proxmox cloud-init drive on another slot than `ide0` (the message has the command), or its config could not be read for another reason than a missing permission | Correct what CAPMOX's text names. CAPMOX does not try that machine again, and **Retry** alone finds it as it was: delete the Machine on the seed with the seed kubeconfig (`kubectl -n pc-platform delete machine <name>`, the command is in the message; the Machines of a separate sandbox cluster are on the platform cluster, and the message says which kubeconfig reaches them), Cluster API makes a new one, then **Retry**. Do not delete the Machine when the text says the VM's name does not match (`expected VM name to match`): the VMID in the ProxmoxMachine then belongs to another VM, and CAPMOX deletes the VM at that VMID when its token may. The message then has no delete command and says so: look in Proxmox whose VM it is, and delete the Machine only once its ProxmoxMachine no longer names that VMID. For the template: run the `qm set` command of the message on that node, then **Retry**. The template then has no cloud-init drive, which is fine for its machines and for its smoke test ([template-updates.md](template-updates.md#smoke-test-templateupdatesmokev1)) |
 | `capmox_auth_failed` | 7 | Proxmox refuses the CAPI token when CAPMOX uses it (a condition of the ProxmoxCluster or a ProxmoxMachine says so); or CAPMOX has set no condition on the ProxmoxCluster for 10 minutes, which is how a Proxmox API URL the seed cannot reach and a refused token both show, because CAPMOX opens the API before it writes anything | Check the Proxmox API URL as the platform network reaches it ([What no check reads](#what-no-check-reads)), paste the secret again, **Retry**. The Retry makes CAPMOX try at once (it updates the ProxmoxCluster), so a fix shows within its 10 minutes. CAPMOX's log on the seed says which it is: `kubectl -n capmox-system logs deploy/capmox-controller-manager` |
 | `capmox_swap_failed` | 7, 9 | The Cluster API provider for Proxmox did not come up with the BOM's image (`images.capmox`) before the stage's deadline: its Deployment `capmox-system/capmox-controller-manager` is missing, has no container `manager`, refused the change, or its new pod is not available (the image cannot be pulled from the cluster, or the pod does not start). Nothing of the stage ran after it: no machine was replaced or deleted | Look at the Deployment with the seed kubeconfig (`kubectl -n capmox-system describe deploy/capmox-controller-manager`, and the pod's events for a pull that fails), correct it, then **Retry**. The old pod keeps running until a new one is ready. The way back to the upstream image is in the plan's `images.capmox` row |
 | `control_plane_timeout` | 7, 9 | Not every machine is Running or the control plane is not initialized in 60 minutes, or no machine was replaced for 60 minutes after a change of their size. The items and the message carry the step each machine is at and CAPMOX's last error | **Retry**; the time limit starts again. Look at the machines with the seed kubeconfig |
@@ -3230,7 +3370,7 @@ stage is still trying.
 | `sandbox_refused` | 1, 7 | The settings ask for another sandbox placement than the one a run built, the run's BOM has no sandbox chart (a platform an earlier release installed, before its upgrade), or they switch sandboxes off while the sandbox provider is live. Refused at stage 1, before anything is written: nothing was changed, and the installation keeps the phase it had. At stage 7 only when the provider was set live while the run was on its way, or its Proxmox provider fences another sandbox pool; the installation then reads `failed` | Set `placement: off`, apply, then the other placement; or leave `spec.sandbox` out; or disable the provider first |
 | `sandbox_access_failed` | 7 | Proxmox refused pool `proxcloud-sbx`, the ACL row of the sandbox group or the token of the sandbox cluster. The portal token writes them with the rights the setup scripts gave it. Nothing of the cluster was changed | The Check's `sandbox` row names what is missing: run the managed-services script again as root on a node, then **Retry** |
 | `machine_delete_stuck` | Remove | Cluster API is still deleting machines after 45 minutes, or (missing seed) a tagged VM could not be stopped or deleted | Delete the VM the message names in Proxmox, **Remove again** |
-| `volume_delete_failed` | Remove | A recorded volume could not be deleted with the CSI token | Check `csi@pve!csi` and the storage the message names, **Remove again** |
+| `volume_delete_failed` | Remove | A recorded volume could not be deleted with the CSI token | Check `csi@pve!csi` and the storage the message names. When it names a node, repair the storage there, or limit the storage to the nodes that have it. Then **Remove again** |
 | `platform_token_delete_failed` | Remove | A platform token (`capmox@pve!capi` or `csi@pve!csi`) could not be listed or deleted through the portal token (Proxmox did not answer, or answered an error other than a refusal). What was deleted is noted; a refusal (403) is `not checked`, not this code | Check that the portal token holds `User.Modify` on `/access/groups/proxcloud-kube` (the Check's `privileges:kubemint` row, and `mint-scope` for a user outside the group) and that Proxmox answers, then **Remove again** |
 | `<stage>_timeout` | any | A stage's time limit passed while it had stored no code, for example `validate_timeout` | **Retry** |
 
@@ -3270,8 +3410,9 @@ admin check or the gateway's certificate state) is refused `409 object_store_pre
 also sends `deleteData: "delete the data"`, the approval to delete the data of the stateful
 features the Remove takes away ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval)).
 The same holds for a [container registry](#container-registry) a run began to build: `409 registry_preserved`, with the names of the functions that run
-its images. The one approval covers everything that is recorded. The page does not ask for it yet where a registry is recorded without
-object storage: send the approval over the API, `POST …/runs` with `{"kind": "remove", "deleteData": "delete the data"}`.
+its images. The one approval covers all data the platform holds when the run comes to it, the stores' and the registry's, also what
+was not recorded when it was given; the page says so where it asks. Where a registry is recorded, the page sends the first Remove
+without the approval, shows the refusal with the names of the functions, and then asks for it.
 The run:
 
 1. refuses with `tenants_exist` while the cluster's ArgoCD holds an Application labelled
@@ -3723,7 +3864,7 @@ lost, and that is most of each time:
 | One of three `dbaas` machines, a database of three instances whose primary ran on it | 66 to 74 seconds without writes, until another instance is the primary (two cuts, two databases) |
 | The same, a database of one instance on it | Away until the machine is back, and up to 90 seconds more |
 | The same, a database that had no primary on it | Up to 10 seconds, and again when the machine comes back: its load balancer address moves |
-| One of two `system` machines | Object storage was away for 5 to 6 minutes when its pod ran there: each store is one pod, and Kubernetes waits five minutes before it moves it. Clusters and databases went on |
+| One of two `system` machines | Object storage was away for 5 to 6 minutes when its pod ran there: each store is one pod, with one volume. From the 0.18.0 platform release on the pod can move sooner ([below](#a-system-machine-that-is-off), not measured yet). Clusters and databases went on |
 | The only control plane machine | Nothing. No request to a customer's API or database failed in the two and a half minutes |
 | A whole Proxmox node, with the only control plane machine on it | Services with several replicas were away for 90 to 145 seconds: nothing fails over until the platform's API is back |
 
@@ -3737,6 +3878,119 @@ After the cuts every write that had been acknowledged was there: about 890,000 i
 - The load balancer addresses that the machine answered for move to another one that answers. Open connections through it are cut.
 - etcd needs two of its three members. Never stop two `kamaji` machines at the same time, and look first which members are where and that
   all three run: `kubectl -n kamaji-system get pods -o wide`. The loss of a machine with two members stops every customer API.
+
+#### A `system` machine that is off
+
+Kubernetes cannot tell a machine that is off from one that is only slow or cut off from the network and still writes to its disk. So it
+waits: 40 to 50 seconds until it calls the machine lost and 300 seconds more until it deletes the machine's pods. The volume of such a pod stays
+with the machine until that is back, or until somebody deletes the pod by force, and then 6 minutes more. Proxmox can tell. On a platform of release 0.18.0 or newer the portal
+asks it, every 15 seconds, when a `system` machine is lost.
+
+When Proxmox says that the VM is stopped, the portal sets the taint Kubernetes has for this,
+`node.kubernetes.io/out-of-service=proxcloud:NoExecute`. Kubernetes then deletes the machine's pods and takes their volumes from the VM at once, and the
+pods start on another `system` machine. For object storage about one and a half to two and a half minutes are expected in all: this is
+added up from the waits that are left, and not measured. When the VM runs again the portal takes the taint away. Both are written to the audit log, on
+the installation; an entry can be missing when the portal stopped or lost the platform's answer in that moment.
+Nothing moves back by itself: the pods stay on the second machine, and the loss of that one then takes all of them.
+
+It does this only when all of the following holds. Otherwise everything stays as it was up to v0.17, and the portal's log says once why
+(`a machine is lost and left as it is`):
+
+- **The platform was upgraded to release 0.18.0 or newer, and that upgrade has finished.** An upgrade of the portal alone changes nothing here. The
+  volume driver up to platform release 0.16.1 could format a disk that had just been attached ([A proxmox-csi move](#a-proxmox-csi-move)), so
+  the portal attaches none elsewhere on such a platform.
+- **Proxmox itself says `stopped`**, for the VM with the name and the firmware uuid of the machine, and no migration or suspend holds the VM.
+  A machine that is slow or cut off from the network runs, so it is never touched. **When a whole Proxmox node is away, nobody can say
+  that its VMs are off**, and the portal does nothing.
+- **Everything on the machine has another one to go to**: another `system` machine that is Ready and takes pods, and that the storage of
+  each pod's volume reaches. A volume on a **shared** storage (Ceph RBD, NFS, iSCSI) reaches the machines on every Proxmox node that has the
+  storage. One on a local storage (LVM-thin, ZFS, a directory) reaches the machines on its own Proxmox node only: with two `system` machines on
+  that node the store moves to the other one, with the second machine on another node the store comes back with its machine, as before.
+  When one volume on the machine cannot move, nothing on it is moved.
+- The portal, the seed and the platform cluster's API answer. The one control plane machine must not be the thing that is away.
+
+**The other machine needs room.** The portal does not check it: a store asks for 250m CPU and 512 MiB of memory, and there are two. A pod
+that finds no room waits, until there is some or the first machine is back.
+
+Two pods never write to one volume, also when the VM starts again in the middle of the move. Kubernetes attaches the volume to the second machine
+only after the CSI driver has reported it detached from the first VM. The driver takes the disk out of that VM in Proxmox and reports it only when the VM has it
+no more, neither running nor as a pending change. A VM that starts too early either starts without the disk, or keeps it, and then the volume goes
+nowhere until it is free.
+
+A VM that you shut down yourself for longer than about a minute counts too. Its pods then leave, also when none of them has a volume: a machine that is
+off for one to five minutes comes back without the pods it would have kept before. The other groups are not looked at: etcd and databases
+have replicas of their own. It is a [maintenance job](jobs-scheduling.md#maintenance-jobs), on without a setting once the platform is on 0.18.0, and it
+restarts nothing while the machines run. A taint that the portal set is taken away on every release. To take a taint away by hand, for example after you switched these jobs off:
+
+```
+kubectl taint node <node> node.kubernetes.io/out-of-service-
+```
+
+**Controllers that leave a lost machine sooner.** The operators of PostgreSQL, FerretDB and MariaDB, the backup plugin and the controller that attaches
+volumes are one pod each. Without them no database fails over and no volume follows a pod. From the 0.18.0 platform release on they
+leave a lost machine after 30 seconds and not after 300 (the plan of the upgrade names them in the row `evictAfterSeconds`), also when nobody can say that it is off, as with a whole Proxmox node. They
+have no volume. The old pod of one can run beside the new one for a moment when its machine was only cut off, as in every update of it; all but
+the MariaDB operator elect a leader.
+A machine that is silent for about 80 seconds and comes back has lost these pods to another one. etcd, the object stores, the API servers of
+customer clusters and the other controllers wait 300 seconds as before.
+
+#### A machine with broken images after a power loss
+
+A machine that loses its power soon after it pulled an image can keep files of that image that are cut short. containerd counts the image as
+complete, so nothing pulls it again, and its pods fail on this machine for ever.
+
+**How to see it.** After a power loss, pods on a machine restart again and again. `kubectl describe pod` shows `Exit Code: 139` (or 135), or the log says
+`exec format error`. That alone is no proof: a program can end like this by a fault of its own. Look whether the same image, with the same digest, runs on
+another machine: `kubectl get pods -A -o wide` shows where, `kubectl get pod <pod> -o yaml` the digest (`imageID`). Without another machine to compare with, try the repair:
+it restarts only the pod that fails. When the controller of the volume driver (`proxmox-csi`) is hit, no volume can be attached in that cluster meanwhile.
+
+**Repair the machine in place.** It fits every machine made from a node image, also a control plane machine and a customer's worker, and moves no
+volume. As root on the Proxmox node of the VM, with the name of the pod that fails, or of all that fail there as `<pod>|<pod>`:
+
+```
+qm guest exec <vmid> --timeout 400 -- sh -euc '
+export CONTAINER_RUNTIME_ENDPOINT=unix:///run/containerd/containerd.sock
+trap "systemctl start kubelet" EXIT
+systemctl stop kubelet
+pods=$(crictl pods -q --name "<pod>")
+[ -n "$pods" ]
+crictl --timeout 5m rmp -f $pods
+leases=$(ctr -n k8s.io leases ls)
+for l in $(echo "$leases" | grep containerd.io/gc.expire | cut -d" " -f1); do ctr -n k8s.io leases rm $l; done
+crictl --timeout 5m rmi --prune'
+```
+
+It takes the pod off the machine, ends what a cut-off pull still holds, then removes every image that no container uses. All three are needed: a container, also
+one that ended, keeps the broken files, and so does the lease of a pull that the power loss cut off, for 24 hours. The next pull then takes the broken files over. The
+other pods go on. The kubelet is stopped meanwhile, for some seconds; from 40 seconds on Kubernetes can call the machine lost. The kubelet then starts the pod
+again and pulls the images, so the registries must answer.
+Tried on two test platforms whose machine had lost its power seconds after a pull began: the databases' pods were Ready within two minutes. On the second the command
+ran as it stands here and took 7 seconds.
+
+- The answer must say `"exitcode" : 0`. With another number a step failed, or the machine has no pod of that name: look at `err-data` and repeat it. The kubelet was started again.
+  With only a `pid` it still runs: `qm guest exec-status <vmid> <pid>`.
+- **It is repaired when the pod is Ready and stays so**, which can take some minutes. The number alone does not say it: `crictl` passes over an image that it
+  could not remove, for example because it took too long.
+- **When the pod still ends the same way**, another container on the machine holds the same broken files: images share layers, and a layer is pulled again only when no
+  container there uses it. Repeat the command for every pod, with `.` as the name, and with `crictl ps -q | xargs -r -P 0 -n 1 crictl --timeout 5m stop -t 30` on a line before `pods=`. Everything on the
+  machine stops, like in a restart, and every image is pulled again. On the only control plane machine the platform's API is away until then, and does not come back while the
+  registry does not answer: try a `crictl pull` of one of its images there first.
+
+**Or replace the machine**, a worker or a machine of a node group, never a control plane machine. The pods are moved away first, and what is on the machine's own disk is
+lost: save it before. Two cases where you repair in place instead:
+
+- **Pods with volumes, and the older volume driver**: on a platform release before 0.17.0, and in a customer's cluster whose chart is older than 0.3.2. When a volume moves to the new
+  machine, that driver can take a slow disk for an empty one and format it ([A proxmox-csi move](#a-proxmox-csi-move)).
+- **The controller of the volume driver is what fails**: no volume can leave the old machine or reach the new one.
+
+On the platform, with the [seed's kubeconfig](#after-the-install): `kubectl -n pc-platform get machines -o wide`, then `kubectl -n pc-platform delete machine <name>`, one at
+a time. The only machine of a group takes its services away until the new one is Ready. For a customer's worker: in the operator console **Machines** on the cluster's row (the
+Kubernetes provider's page, **Connection**), then **Replace**. The customer has the same button on the cluster's page, except for workers on a shared network, which are not in their list.
+
+**What prevents it.** A machine whose containerd has `image_pull_with_sync_fs` writes a pulled image to the disk before it counts as complete ([how, and what it
+costs](../images/README.md)). `qm guest exec <vmid> -- sh -c 'containerd config dump | grep image_pull_with_sync_fs'` shows `true` or `false`. The node images that were published before the
+setting do not have it, and a machine gets it only when it is replaced from a newer image. A seed gets it when it is built, one of the installer also at its next k3s
+upgrade; the portal's seed that runs keeps what it has. The command above does not fit a seed, which runs k3s: [restore it from its backup](#when-the-seed-does-not-answer).
 
 ### After a Proxmox node reboots
 
@@ -4064,6 +4318,34 @@ is expected. [Two controllers](#two-controllers-that-restart-once) restart. Nine
 the first seven and in the one on the images of the release commit no request of a customer failed. Of 386,299 records in the seven, 44,491 in the eighth
 and 28,066 in the one on those images none was missing or changed.
 
+**0.18.0, from 0.17.0 or 0.17.1.** No machine and no database is replaced, and no customer API server on a site that keeps its number of etcd members. When the
+settings ask for three and one runs, etcd grows in this upgrade, and [the API servers are replaced once](#three-members-of-etcd). In this order:
+
+1. Stage 6, the seed: the Application `capi` moves to chart 0.1.7. Nothing restarts.
+2. Stages 7 and 9: from 0.17.0 [two Cluster API providers](#two-controllers-that-restart-once) restart once. From 0.17.1 they have done that already.
+3. Stage 9, before its first wave: every running PostgreSQL and FerretDB database reloads its parameters for TCP keepalive and, with several instances and backups, a
+   limit of the kept log ([details](managed-dbaas.md#silent-connections)). No database restarts.
+4. Stage 9, wave 1: the pods of CloudNativePG, its backup plugin and the volume controller are replaced once, so that they
+   [leave a lost machine sooner](#a-system-machine-that-is-off) (the row `evictAfterSeconds`); with MariaDB also its operator, in wave 4. For some seconds no database fails over and no volume is attached.
+5. Stage 9, wave 2: `capi-tenant` moves to chart 0.1.7, and nothing restarts. Then the members of the customers' etcd are replaced for their CPU request
+   (the row `etcd.cpu`): `kamaji-etcd-2`, `-1` and `-0`, each only when all three are healthy and a machine has [room for it](#three-members-of-etcd), and a leader hands over first.
+6. Stage 9, wave 3: `platform` moves to chart 0.1.7, which gives the Databases provider more rights on pods and volume claims. With object storage its gateway moves to chart
+   0.4.0, which renders what runs already. Nothing restarts.
+7. Stage 10: the two providers get their new charts. From here on a new cluster has a CPU request and the storage driver of chart 0.3.2.
+
+The plan also lists the [container registry](#container-registry) as `added`. Nothing of it is installed until the settings ask for it.
+
+| Site | What customers notice |
+|---|---|
+| Three members of etcd | No interruption expected. In the upgrades to 0.17.0 the members were replaced in the same way, and no request on a new connection failed where the `kamaji` machines had processor time to spare |
+| One member of etcd (`etcdMembers: 1`) | The one member restarts: the API of every cluster stops for about 10 to 16 seconds, that of some for minutes, and in a separate sandbox cluster no sandbox starts or stops meanwhile. Tell the customers first. The plan says it in **What customers notice**, and refuses the upgrade while a cluster has several control planes |
+
+**Afterwards press Bump all soon**, on the page of the Kubernetes provider, at a quiet hour, best in the same maintenance window. Tell the owners first: it is each
+cluster's platform update. New clusters request CPU, and the existing ones do not
+until their platform update: until then each start of an API server with a request can take the API of one without away, on test sites for up to 79 seconds
+([why, and what was measured](managed-k8s.md#cpu-of-a-hosted-control-plane)). The plan and the provider's page say so too. The same update replaces
+[a storage driver that can format a disk with data](managed-k8s.md#a-storage-driver-that-can-format-a-disk) in clusters with block volumes.
+
 **A release with a newer Kubernetes or node image** replaces every machine. This one does not; an upgrade to 0.10.1 did:
 
 | Service | A one-node site | A lab of three nodes, one machine in each group |
@@ -4078,12 +4360,13 @@ With several replicas on several machines it was not measured.
 | Action | One replica | Several replicas |
 |---|---|---|
 | Restart of a PostgreSQL or FerretDB database ([details](managed-dbaas.md#planned-restarts)); a new size, or a parameter that needs a restart, restarts it too | 24 seconds (test cluster) | No writes for 4 to 9 seconds, up to 14 with backups (test cluster). This is the switchover: a database has it when it had several instances at this upgrade, or gets them after it ([the exception](managed-dbaas.md#several-instances-on-a-small-site)). Without it 19 seconds or more |
+| [**Update system image**](managed-postgresql-version-baseline.md#update-in-place-the-owner) of a PostgreSQL database | Away while it restarts and until the new image is downloaded: new writes failed for 32 and 51 seconds on two test sites | New writes failed for 10 and 18 seconds with three instances on the same sites |
 | Turning backups on | 20 to 31 seconds, 48 the first time on a machine | The primary restarts in place, as with one instance |
 | Platform update, `SET_HA` or a new Kubernetes version of a customer cluster | Requests to the API can fail for some seconds | The same. In a test 33 of 5,007 failed; none of 5,025 when the old API servers had `--shutdown-delay-duration` already. `SET_HA`, from one replica to three under load on a test site: none failed |
 
 #### Two controllers that restart once
 
-The first upgrade or apply with a 0.17.1 portal restarts the Cluster API provider for Proxmox, on the seed (stage 7) and on the
+The first upgrade or apply with a portal of 0.17.1 or later restarts the Cluster API provider for Proxmox, on the seed (stage 7) and on the
 platform cluster (stage 9), and the one for Kamaji (stage 9): it raises [their memory limit](#what-each-controller-may-use). **Apply this release**
 does it too, and shows no row for it. Customers' clusters, databases and servers go on running. For some seconds no machine of a cluster is made or
 deleted. A machine that is being cloned at that moment can end up "ready" while its VM is stopped and not set up. So start when no cluster is
@@ -4111,8 +4394,8 @@ Machine: Cluster API makes it again. Not measured on a site.
      machines or more cores. More machines are better: more cores [replace the ones that run](#three-members-of-etcd). On slow
      processors (2.0 GHz) 2 cores carried five API servers under load only at the limit, and then not the new ones beside them: API
      servers restarted in a loop, and a cluster with one replica was away for 5 to 8 minutes. Cluster chart 0.2.1 gives API servers
-     more time; an existing customer cluster has it only after its own platform update. They still
-     [request no CPU](managed-k8s.md#cpu-of-a-hosted-control-plane), so a busy machine makes them slow first.
+     more time, and 0.3.2 a [CPU request](managed-k8s.md#cpu-of-a-hosted-control-plane); an existing customer cluster has them only after its own
+     platform update. Until then a busy machine makes its API slow first.
 
    Save, press **Apply this release** and wait until it is done. It stays on the installed release. Tell your customers before:
    [what they notice](#memory-of-the-control-plane). Leave the machines as they are in the upgrade itself: with a change of
@@ -4121,7 +4404,10 @@ Machine: Cluster API makes it again. Not measured on a site.
    line that says so.
 5. Start the upgrade. Make no networks and no clusters meanwhile, and give no cluster more nodes ([why](#two-controllers-that-restart-once)).
 6. When the run stops, press **Retry** soon: clusters that wait for their turn serve, but cannot be changed or deleted.
-7. Afterwards tell the owners of services with one replica that they can have several (below).
+7. Afterwards press **Bump all** on the page of the Kubernetes provider, soon and at a quiet hour, when the plan had the line
+   **Kubernetes clusters, afterwards** ([why](#what-stops-and-for-how-long)). Tell the owners of the clusters first. Stay on the page until no cluster waits, then
+   [look whether every control plane has its request and is Ready](managed-k8s.md#cpu-of-a-hosted-control-plane).
+8. Tell the owners of services with one replica that they can have several (below).
 
 #### Memory of the control plane
 
@@ -4231,10 +4517,12 @@ lists every difference. The upgrade is allowed when every difference is one of t
 | `release` | record only | Nothing is synced. The record and the label `proxcloud.io/bom-release` of the platform's objects name the new release. Whatever else the plan holds, stages 7 and 9 raise the memory limit of the Cluster API providers for Proxmox and for Kamaji to 512 MiB where it is lower, which [restarts them once](#two-controllers-that-restart-once) |
 | `tenantCharts.kubernetes`, `tenantCharts.database` | record only | Stage 10 writes the chart on the two providers. New tenant clusters and databases get it; an existing one keeps its chart until its own chart upgrade. Adding instances to a PostgreSQL or FerretDB database, or turning its backups on, can move it to this chart too ([managed-dbaas.md](managed-dbaas.md#chart-pin--platform-update)) |
 | seed `capi`, platform cluster `capi-tenant` (chart `proxcloud-platform`) | chart | The Application moves to the new chart version. ArgoCD syncs, and runs the clusterctl hook again, only when the new chart renders an object differently; the hook then finds every provider at its version and changes nothing |
-| platform cluster `platform` (chart `proxcloud-platform`) | chart | The Application moves to the new chart version. ArgoCD syncs what the new chart renders differently of provider RBAC, tenant AppProjects and the MetalLB pool. To 0.1.5 (the 0.17.0 BOM) it renders the same objects: the machines that answer for the load balancer addresses are named by a later run ([Which machines answer for the addresses](#which-machines-answer-for-the-addresses)) |
+| platform cluster `platform` (chart `proxcloud-platform`) | chart | The Application moves to the new chart version. ArgoCD syncs what the new chart renders differently of provider RBAC, tenant AppProjects and the MetalLB pool. To 0.1.5 (the 0.17.0 BOM) it renders the same objects: the machines that answer for the load balancer addresses are named by a later run ([Which machines answer for the addresses](#which-machines-answer-for-the-addresses)). To 0.1.7 (the 0.18.0 BOM) it renders more rights of the Databases provider: to delete a pod and to change or delete a volume claim, for the rebuild of a database instance and the growth of a full disk |
+| platform cluster `etcd.cpu` | chart | No component moves: from the BOM that first names a cluster chart whose control planes request CPU (that of 0.18.0) the customers' etcd requests it too, and its members are replaced for it ([Three members of etcd](#three-members-of-etcd)). A BOM that moves the chart of `kamaji-etcd` as well has only that row |
 | seed `pc-platform` (chart `proxmox-kamaji-cluster`) | chart | The Application moves to the new chart version. ArgoCD syncs the Cluster API objects of the platform cluster that the new chart renders differently, after the check that no machine is replaced (below). On a move that replaces machines it moves with the first step of the roll. The 0.12.0 BOM moves it from 0.1.16 to 0.1.19, which renders the same objects for a platform without a sandbox group; the 0.17.0 BOM to 0.2.1, which renders the same objects for a platform without a group that [autoscales](#node-autoscaling) |
 | platform cluster `barman-cloud` (chart `plugin-barman-cloud`, in `cnpg`'s namespace), new in the 0.16.0 BOM | added | The CloudNativePG backup plugin joins `cnpg`'s namespace with its `barmancloud.cnpg.io` CRDs and its controller. It starts no engine pod and no database restarts; no machine is replaced ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval) and [managed-object-storage.md](managed-object-storage.md)) |
 | platform cluster `objectstore`, `objectstore-internal` (chart `rustfs`, feature `objectstore`) and `services-gateway` (chart `proxcloud-services-gateway`), new in the 0.16.0 BOM | added | Nothing, on a platform whose settings hold no enabled `spec.objectStore`: the components are rendered only for that setting (`BOM.For`), and the record does not list them. With an enabled store block a move that replaces no machine applies them ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval)). Every other addition is refused |
+| platform cluster `registry` (chart `proxcloud-registry`, feature `registry`), new in the 0.18.0 BOM | added | Nothing, on a platform whose settings hold no enabled `spec.registry`, which no platform of an earlier BOM can: the save asks for the upgrade first ([Container registry](#container-registry)) |
 | platform cluster `mariadb-operator` (chart `mariadb-operator`, feature `db-mariadb`), new in the 0.17.0 BOM | added | Nothing, on a platform whose settings do not name `mariadb` in `spec.databases.engines`, which no platform of an earlier BOM can: the save asks for the upgrade first ([Database engines beyond PostgreSQL](#database-engines-beyond-postgresql)) |
 | platform cluster `sandbox` (chart `proxcloud-sandbox`), new in the 0.12.0 BOM | added | Nothing, on a platform whose settings hold no `spec.sandbox` with `shared`: the component is rendered only for those settings, and the record does not list it. It is one of the components a move may add: a chart marked `feature` of our own or with feature `objectstore`, the `services-gateway`, `barman-cloud`, or a third-party operator chart marked `feature` and on the move allow-list ([Third-party chart moves](#third-party-chart-moves)); every other addition and every removal is refused. With `shared` in the settings and not built yet, a move that replaces no machine builds the group in the same run ([Sandboxes on the platform](#sandboxes-on-the-platform)) |
 | `kubernetes.version` (the same, a newer patch or exactly one minor up), `kubernetes.nodeImage`, and `images.kubeVip` together with a new node image, when the target's cluster chart is 0.1.15 or newer and the installation uses the BOM's node image | machines | Cluster API replaces every machine of the platform cluster, ordered by the run ([The platform cluster's machines](#the-platform-clusters-machines)). The plan then begins with the line that there is no way back and has one row `roll/<unit>` per unit with what stops meanwhile, and one row `roll-vm/<unit>` of kind `site` with what is made and deleted on Proxmox |
@@ -4763,6 +5051,14 @@ After the tag `v0.17.1` the branch keeps `0.17.1` as a previous BOM and moves to
 the case above, and a platform on it is taken `spec.sandbox` in both placements and `spec.sandbox.functions` with
 placement `shared`. `0.17.2-dev` itself is no target of an upgrade.
 
+The BOM of 0.18.0 moves the two tenant charts and two of ProxCloud's own charts: `tenantCharts.kubernetes` 0.2.1 to 0.3.2,
+`tenantCharts.database` 0.6.2 to 0.6.4, `proxcloud-platform` 0.1.5 to 0.1.7 (`capi`, `capi-tenant`, `platform`) and `proxcloud-services-gateway` 0.3.3 to 0.4.0. It adds the
+component `registry` (chart `proxcloud-registry` 0.1.0, only with [`spec.registry`](#container-registry)). The platform cluster's own chart
+(`pc-platform`) stays at 0.2.1, so no machine is replaced. From 0.17.0-rc.1, 0.17.0 and 0.17.1 the plan has nine rows: the release and the two tenant charts, record
+only, the three of the platform chart, `etcd.cpu` and `evictAfterSeconds`, all of kind chart, and `registry`, added. With object storage the row of `services-gateway` comes on top. [What stops](#what-stops-and-for-how-long) lists them in the order of the run. From
+0.16.0-rc.1, 0.16.0 and 0.16.1 it is the plan described for 0.17.0-rc.1 above with these versions, and without `etcd.cpu`: `kamaji-etcd` moves there and takes the request with
+it. The other 44 kept BOMs are refused and move to 0.16.1 first.
+
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
 cluster with it. ArgoCD starts a sync only for an Application that is out of sync, and a hook is
 not part of the comparison: a chart version that renders the same objects as the one before is
@@ -4809,7 +5105,9 @@ wrote stays in the installed entry, and the next hop's row may replace it), a `n
 an installed key, and a map merges key by key, at any depth (`resources.limits.cpu`, `telemetry.disabled`).
 Two moves have a row today, `kamaji` and `kamaji-etcd` ([A Kamaji and etcd move](#a-kamaji-and-etcd-move));
 [A Cilium move](#a-cilium-move) says why Cilium needs none. A move with no row changes no values; any value the
-row does not name, in the installed entry or in the target, is refused. The
+row does not name, in the installed entry or in the target, is refused. One thing is outside this rule: `evictAfterSeconds` of a
+component adds tolerations to its pods, also when its chart stays, and has a row of its own in the plan
+([Controllers that leave a lost machine sooner](#a-system-machine-that-is-off)). The
 release that moves a chart writes the delta in the same pull request as its `upgradeFrom`.
 
 A third-party chart moves only in an upgrade that changes no k3s, Kubernetes version or node image.
@@ -4943,7 +5241,8 @@ images and the version labels differ, nothing is added or removed, and the four 
   pod is replaced with a gap: until the new one leads, no volume is created, attached, detached, resized or deleted. The
   node plugin is replaced one node at a time: none is mounted or unmounted there meanwhile. A pod that needs it waits.
 
-A tenant cluster keeps its driver: it comes from the tenant's cluster chart.
+A tenant cluster keeps its driver: it comes from the tenant's cluster chart, and before chart 0.3.2 that driver has the same fault.
+Move the clusters: [A storage driver that can format a disk](managed-k8s.md#a-storage-driver-that-can-format-a-disk).
 
 #### A Kamaji and etcd move
 
@@ -5053,7 +5352,7 @@ moves, when one of these is missing:
   because a second one is written beside the first. A volume that is there from an earlier try counts. A new installation
   needs 16 GiB for the two more members; its Check does not count them.
 - **Memory in the group `kamaji`** for all control planes, one of them twice (the largest), and 256 MiB for each member. With
-  a BOM that names cluster chart 0.2.2 or later (no release has one) each member also requests 50 thousandths of a core, as much as a
+  a BOM that names cluster chart 0.2.2 or later (from 0.18.0 on) each member also requests 50 thousandths of a core, as much as a
   customer's control plane does from that chart on: without it a busy machine would serve etcd last. One
   machine of 4 GiB, as in the Homelab preset, has room for two tenant clusters with one control plane, and for none with
   three. Machines that are saved and not applied count on a Proxmox node where the group already runs: stage 7 of the upgrade
@@ -5094,10 +5393,20 @@ it, and can lose their leader for a moment.
    first one also waits until no API server knows it alone: the message names the cluster it waits for.
 
 A later change of etcd, such as a new image, replaces the members in the same way, from the last to the first. The upgrade from
-0.17.0 to 0.17.1 does not change it. One to a BOM that names cluster chart 0.2.2 or later would, for the CPU request above: the plan
-then has the row `etcd.cpu`. Three members are replaced one at a time, and the customer APIs keep serving. A single member restarts, and
+0.17.0 to 0.17.1 does not change it. The one from 0.17.x to 0.18.0 does, for the CPU request above: the plan
+has the row `etcd.cpu`. Three members are replaced one at a time, and the customer APIs keep serving. A single member restarts, and
 every customer API is away for that; while a tenant cluster there has several control planes such an upgrade is refused, until
 `etcdMembers` is 3 and there is room for it.
+
+**Room for the CPU request.** A member that asks for more CPU than before and finds no machine with so much left would stay `Pending`, and with one
+member every customer API would be away until there is room. So the plan and stage 1 refuse the upgrade as `etcd.members: kamaji-etcd-0 requests 50m of CPU ...`
+unless every member finds a machine of the group `kamaji` that is Ready, takes pods, can hold its volume and has the request left. What counts is what the pods of a machine
+request, not what they use, so the Check row `kamaji-cpu` says nothing of it. When etcd grows from one member to three in the same run, the two new members are counted
+first, because they start before the first one is replaced: one machine needs 150m and 768 MiB for all three. Right before each member is replaced the run looks again, also
+when it goes on after its process died: when there is no
+room by then it waits, with the member running, until stage 9 runs out of time. Then add a machine to the group and press **Retry**. More machines in the
+settings count at the start, because stage 7 makes them first. This happens where control planes request CPU already, which before 0.18.0 is where the group autoscales.
+Checked on fakes, not on a site.
 
 **The switch of a tenant cluster's API servers.** Kamaji starts the new API servers, and the old ones stop as soon as the
 new ones are Ready, while the load balancers still send to them. The run moves the Service to the new ones first.
@@ -6324,6 +6633,21 @@ delete that is described below (`deploy/capmox`, built, scanned, published and a
   UUID with the machine's (its name while the machine has no UUID yet) and never deletes number 9999
   ([VM id 9999](#vm-id-9999-and-the-csi-volumes)). [Node autoscaling](#node-autoscaling) removes machines all the time, so
   no release ships it without that build. An installed platform gets it with the upgrade, as above.
+- **From build `-pc.3` on the provider makes a clone again** that Proxmox ended because it waited too long for the storage's
+  lock ([Machines on a shared storage](#machines-on-a-shared-storage)). Earlier builds give the machine up. An installed platform gets
+  it with the upgrade to a release that names the build. A machine that was given up before stays so: replace it as the
+  message says. From this build on every other failed Proxmox task is final too (before, a machine whose clone had failed could
+  be cloned again when another VM took its number; `-pc.4` does that again), and the delete never takes a VM without a name for the
+  machine's.
+- **From build `-pc.4` on the provider also makes a clone again that found a disk in its way**, the cloud-init drive that a
+  failed clone left under the same VM ID ([A disk that a failed clone left](#a-disk-that-a-failed-clone-left)), and one whose VM ID
+  another VM got at the same moment. Each next clone of the machine gets another ID. Earlier builds give the first one up, and
+  `-pc.3` the second one too. It deletes no disk.
+- **From build `-pc.4` on the provider finishes a machine whose VM is gone** also when the token may not read the VM that has its
+  number now. That is a customer's cluster: its token has rights on the project's pool only. The provider asks that pool, and
+  when the pool answers without the number, the deletion ends and no VM is touched. Earlier builds try for ever. An
+  installed platform gets it with the upgrade to a release that names the build
+  ([what it does and does not cover](managed-k8s.md#a-worker-that-does-not-join)).
 - **The installer path** (`mode: split`) sets the same image on the mgmt cluster and on the services cluster in
   stage 50, at every run.
 
@@ -6513,6 +6837,11 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
 - **No per-namespace RBAC for the providers' service account** on the shared cluster.
 
 ## Not verified on a lab yet
+
+**A `system` machine that is off** ([what the portal does](#a-system-machine-that-is-off)): the taint, the refusals and the pods' tolerations
+are checked by tests, what Kubernetes 1.36 and the CSI driver do with the taint was read in their source. A lab must still show how long object
+storage and a database's operator are away, on a shared and on a local storage, that a machine cut off from the network keeps its pods, and
+what happens to the volume when the VM starts again in the middle of the move.
 
 **The machines that answer for the load balancer addresses** (platform chart 0.1.5): the chart ran on test sites as part
 of the upgrade from 0.16.1, which names no machines. Which machine answers was

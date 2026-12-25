@@ -3,6 +3,7 @@ package platformlife
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -105,8 +106,8 @@ func TestValidateDatabases(t *testing.T) {
 }
 
 // A spec that asks for no engine renders the bytes it rendered before the BOM had one, on the BOM and on the site, and
-// one that asks for MariaDB gets the operator's Application, its chart repository in the project, and nothing else: the
-// two provider bodies stay the ones of every installation, PostgreSQL alone.
+// one that asks for MariaDB gets the operator's Application, its chart repository in the project, the room for the copies of
+// a backup on the databases provider, and nothing else: the providers offer PostgreSQL alone, as on every installation.
 func TestDatabaseEngineRender(t *testing.T) {
 	full := embedded(t)
 	without := copyBOM(full)
@@ -130,6 +131,15 @@ func TestDatabaseEngineRender(t *testing.T) {
 	}
 	repos := dig(got.projects[0], "spec", "sourceRepos")
 	golden(t, "render-databases-mariadb.golden.yaml", yamlDoc(t, map[string]any{"application": added[0], "sourceRepos": repos}))
+	// The provider gets the room for the copies of a backup, half of a dbaas machine's disk, and offers what it did.
+	db := dig(got.dbBd, "config", "database").(map[string]any)
+	for _, g := range renderInput().Cluster.NodeGroups {
+		if g.Name == GroupDBaaS && (g.DiskGiB < 2 || db[StagingKey] != g.DiskGiB/2 || db[StagingRunKey] != g.DiskGiB/2) {
+			t.Errorf("with a disk of %d GiB the provider says %v, written by the run: %v", g.DiskGiB, db[StagingKey], db[StagingRunKey])
+		}
+	}
+	delete(db, StagingKey)
+	delete(db, StagingRunKey)
 	// Everything but the Application and the project's repository is what it was.
 	got.apps = slices.DeleteFunc(got.apps, func(a map[string]any) bool { return str(a, "metadata", "name") == ClusterName+"-mariadb-operator" })
 	got.projects[0]["spec"].(map[string]any)["sourceRepos"] = dig(base.projects[0], "spec", "sourceRepos")
@@ -145,9 +155,60 @@ func TestDatabaseEngineRender(t *testing.T) {
 	}
 }
 
+// The room for the copies of a MariaDB backup follows the disk of the dbaas machines on an adopted provider, as long as a run
+// wrote the figure that is there. One set by hand stays, and one that was taken away is written again. A platform without
+// MariaDB writes nothing.
+func TestMariaDBStagingFollowsTheDisk(t *testing.T) {
+	full, err := Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := func(disk int, engines *DatabasesSpec) map[string]any {
+		_, db := ProviderBodies(full.BOM.For(Spec{Databases: engines}), RenderInput{ID: inID, Name: "lab", Region: "r1",
+			Cluster: RenderCluster{NodeGroups: []RenderNodeGroup{{Name: GroupSystem, DiskGiB: 500}, {Name: GroupDBaaS, Count: 2, DiskGiB: disk}}}}, "KUBECONFIG")
+		return db
+	}
+	for _, tc := range []struct {
+		name    string
+		has     string // config.database as the store has it
+		disk    int
+		engines *DatabasesSpec
+		want    string
+	}{
+		{"never written", `{}`, 160, withMariaDB(), "80 80"},
+		{"the smallest disk", `{}`, 20, withMariaDB(), "10 10"},
+		{"by the run before, the disk grew", `{"mariadbStagingGi":20,"mariadbStagingGiByRun":20}`, 160, withMariaDB(), "80 80"},
+		{"by hand, before any run wrote it", `{"mariadbStagingGi":60}`, 160, withMariaDB(), "60 <nil>"},
+		{"by hand, after a run", `{"mariadbStagingGi":60,"mariadbStagingGiByRun":80}`, 320, withMariaDB(), "60 80"},
+		{"taken away", `{"mariadbStagingGiByRun":80}`, 160, withMariaDB(), "80 80"},
+		{"set to 0", `{"mariadbStagingGi":0,"mariadbStagingGiByRun":80}`, 40, withMariaDB(), "20 20"},
+		{"no MariaDB", `{}`, 160, nil, "<nil> <nil>"},
+	} {
+		var db map[string]any
+		if err := json.Unmarshal([]byte(tc.has), &db); err != nil {
+			t.Fatal(err)
+		}
+		row, err := AdoptProvider([]map[string]any{{"_id": "svc-1", "config": map[string]any{"provider": "dbaas", ProviderMarker: inID, "database": db}}}, body(tc.disk, tc.engines))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprint(dig(row, "config", "database", StagingKey), " ", dig(row, "config", "database", StagingRunKey)); got != tc.want {
+			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
 // The pinned chart with the values a run gives it: every pod it makes goes to the dbaas group and tolerates its taint,
-// the CRDs the database chart uses come with it, and the webhook's certificate is cert-manager's.
+// the CRDs the database chart uses come with it, and the webhook's certificate is cert-manager's. With more than one
+// machine in the group the operator and its webhook run twice, each pod on a machine of its own; with one machine, or a
+// group that may shrink to one, once, so that no pod waits for a machine that never comes.
 func TestMariaDBOperatorChart(t *testing.T) {
+	for _, machines := range []int{1, 2, 3} {
+		t.Run(fmt.Sprint(machines, " machines"), func(t *testing.T) { mariaDBOperatorChart(t, machines) })
+	}
+}
+
+func mariaDBOperatorChart(t *testing.T, machines int) {
 	helm, err := exec.LookPath("helm")
 	if err != nil {
 		if os.Getenv("CI") != "" {
@@ -157,12 +218,18 @@ func TestMariaDBOperatorChart(t *testing.T) {
 	}
 	b := embedded(t)
 	c := comp(t, b, ClusterWorkload, "mariadb-operator")
-	p, err := componentPart(b, *c, renderInput())
+	in := renderInput()
+	for i := range in.Cluster.NodeGroups {
+		if g := &in.Cluster.NodeGroups[i]; g.Name == GroupDBaaS {
+			g.Count, g.Max = machines, 4 // Count is the minimum of a group that autoscales
+		}
+	}
+	p, err := componentPart(b, *c, in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	values := filepath.Join(t.TempDir(), "values.yaml")
-	if err := os.WriteFile(values, yamlDoc(t, p.values), 0o600); err != nil {
+	if err := os.WriteFile(values, yamlDoc(t, evictAfter(*c, p.values)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	out, err := exec.Command(helm, "template", c.Name, pinnedChart(t, c.Chart), "-n", c.Namespace, "-f", values, "--kube-version", b.Kubernetes.Version).Output()
@@ -178,10 +245,38 @@ func TestMariaDBOperatorChart(t *testing.T) {
 			crds = append(crds, str(o, "spec", "names", "kind"))
 			databases = databases || str(o, "metadata", "name") == databaseOperatorOf(c).crd
 		case "Deployment":
+			name := str(o, "metadata", "name")
 			pod := dig(o, "spec", "template", "spec").(map[string]any)
 			want := placementValues(GroupDBaaS)
-			if !reflect.DeepEqual(pod["nodeSelector"], want["nodeSelector"]) || !reflect.DeepEqual(pod["tolerations"], want["tolerations"]) {
-				t.Errorf("Deployment %s: nodeSelector %v, tolerations %v", str(o, "metadata", "name"), pod["nodeSelector"], pod["tolerations"])
+			tolerations, _ := pod["tolerations"].([]any)
+			if !reflect.DeepEqual(pod["nodeSelector"], want["nodeSelector"]) || len(tolerations) == 0 || !reflect.DeepEqual(tolerations[:1], want["tolerations"]) {
+				t.Errorf("Deployment %s: nodeSelector %v, tolerations %v", name, pod["nodeSelector"], tolerations)
+			}
+			args := fmt.Sprint(dig(pod["containers"].([]any)[0], "args"))
+			if machines == 1 {
+				if len(tolerations) != 3 || dig(o, "spec", "replicas") != nil || pod["affinity"] != nil || strings.Contains(args, "leader-elect") {
+					t.Errorf("Deployment %s on one machine: replicas %v, affinity %v, tolerations %v, args %s", name, dig(o, "spec", "replicas"), pod["affinity"], tolerations, args)
+				}
+				continue
+			}
+			rules, _ := dig(pod, "affinity", "podAntiAffinity", "requiredDuringSchedulingIgnoredDuringExecution").([]any)
+			if len(rules) != 1 || dig(rules[0], "topologyKey") != "kubernetes.io/hostname" {
+				t.Fatalf("Deployment %s: two pods can share a machine: %v", name, pod["affinity"])
+			}
+			for k, v := range dig(rules[0], "labelSelector", "matchLabels").(map[string]any) {
+				if v != dig(o, "spec", "template", "metadata", "labels", k) {
+					t.Errorf("Deployment %s: the rule keeps it off pods with %s=%v, its own have %v", name, k, v, dig(o, "spec", "template", "metadata", "labels", k))
+				}
+			}
+			// With a third pod during a rollout, or none stopped first, two machines would hold it for ever.
+			if rollout := fmt.Sprint(dig(o, "spec", "replicas"), dig(o, "spec", "strategy", "rollingUpdate")); rollout != "2 map[maxSurge:0 maxUnavailable:1]" {
+				t.Errorf("Deployment %s: replicas %v, strategy %v", name, dig(o, "spec", "replicas"), dig(o, "spec", "strategy"))
+			}
+			if len(tolerations) != 3 || strings.Count(fmt.Sprint(tolerations), "tolerationSeconds:30") != 2 {
+				t.Errorf("Deployment %s: leaves a lost machine late: %v", name, tolerations)
+			}
+			if !strings.HasSuffix(name, "-webhook") && !strings.Contains(args, "--leader-elect") {
+				t.Errorf("two controllers without an election: %s", args)
 			}
 		case "DaemonSet", "StatefulSet", "Job", "ServiceMonitor":
 			t.Errorf("the chart renders a %s: place it, or check its CRD", kind)
@@ -189,6 +284,9 @@ func TestMariaDBOperatorChart(t *testing.T) {
 	}
 	if kinds["Deployment"] != 2 || kinds["Certificate"] != 1 || kinds["ValidatingWebhookConfiguration"] != 1 {
 		t.Errorf("objects %v, want the controller, the webhook and its certificate", kinds)
+	}
+	if want := 2 * min(machines-1, 1); kinds["PodDisruptionBudget"] != want {
+		t.Errorf("%d disruption budgets, want %d", kinds["PodDisruptionBudget"], want)
 	}
 	if !databases {
 		t.Errorf("the chart brings no CRD %s, by which a run finds an operator installed by hand", databaseOperatorOf(c).crd)
@@ -448,6 +546,22 @@ func TestUpgradeWaitsForTheDatabaseOperator(t *testing.T) {
 	tenants{p}.deployment("mariadb-operator", "mariadb-operator", 1)
 	if err := x.tenantGate(context.Background(), wl, false); err != nil {
 		t.Errorf("the operator is back: %v", err)
+	}
+	// Run twice, one works. A run that takes the group from two machines to one passes here before it changes the operator.
+	p.wl.put("/apis/apps/v1/deployments/mariadb-operator.mariadb-operator", map[string]any{
+		"metadata": map[string]any{"namespace": "mariadb-operator", "name": "mariadb-operator", "generation": 3}, "spec": map[string]any{"replicas": 2},
+		"status": map[string]any{"observedGeneration": 3, "replicas": 2, "availableReplicas": 1}})
+	if err := x.tenantGate(context.Background(), wl, false); err != nil {
+		t.Errorf("one of two pods: %v", err)
+	}
+	// CloudNativePG's and Kamaji's hold the run as before.
+	for _, ns := range []string{"cnpg-system", "kamaji-system"} {
+		p.wl.put("/apis/apps/v1/deployments/"+ns+".twice", map[string]any{
+			"metadata": map[string]any{"namespace": ns, "name": "twice", "generation": 3}, "spec": map[string]any{"replicas": 2},
+			"status": map[string]any{"observedGeneration": 3, "replicas": 2, "availableReplicas": 1}})
+		if err := x.tenantGate(context.Background(), wl, false); err == nil || !strings.Contains(err.Error(), "Operator "+ns+"/twice (1 of 2 replicas available)") {
+			t.Errorf("one of two pods in %s: %v", ns, err)
+		}
 	}
 }
 

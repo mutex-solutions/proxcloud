@@ -5,7 +5,7 @@
 // subnet reachable over the project's normal egress — no network is picked. Actions map to Go
 // cloud_dbaas.go: create (optionally restoring from a backup) / delete + GET_CONNECTION_INFO /
 // RESIZE / RESIZE_STORAGE / SCALE_REPLICAS / RESTART / RESET_PASSWORD / SET_ALLOWED_CIDRS /
-// UPGRADE / SET_AUTOSCALE / SET_SSO / SET_CUSTOM_DOMAIN / MANAGE_ACCESS / RESET_USER_PASSWORD /
+// UPGRADE / UPDATE_SYSTEM_IMAGE / SET_AUTOSCALE / SET_SSO / SET_CUSTOM_DOMAIN / MANAGE_ACCESS / RESET_USER_PASSWORD /
 // GET_LOGS / SET_PARAMETERS / SET_READ_ENDPOINT / SET_BACKUP / CREATE_BACKUP / LIST_BACKUPS /
 // SET_INDEX_POLICIES.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
@@ -53,6 +53,23 @@ type Db = Record<string, any>
 
 // An instance that does not follow its primary, as the row names it (dbaas/instances.go).
 type StuckInstance = { name: string; since: string; reason: string; rebuild: boolean }
+
+// How full the disk of each instance is, as the row says it (dbaas/diskuse.go). An instance that is not listed is not known.
+type DiskUse = {
+  state: "ok" | "almost_full" | "full" | "unknown"
+  message?: string
+  instances?: { name: string; used_percent: number }[]
+}
+
+const DISK_READ_MS = 5 * 60_000 // the job databaseDisks
+const DISK_ENGINES = ["postgresql", "ferretdb", "mariadb"] // the engines it reads (dbaas.MeasuresDisk)
+
+function diskUseText(disk: DiskUse, replicas: number): string {
+  const each = disk.instances ?? []
+  if (each.length === 0) return disk.state === "full" ? "Full" : "Not known"
+  const list = replicas === 1 && each.length === 1 ? `${each[0].used_percent} %` : each.map((i) => `${i.name} ${i.used_percent} %`).join(", ")
+  return each.length < replicas ? `${list}, the others are not known` : list
+}
 
 // The engine display catalog — keys mirror the backend's dbaas engine slugs (the offered set
 // per provider comes from the service DTO's databaseEngines; unknown keys render as-is).
@@ -236,7 +253,14 @@ function useDatabasesData(pid: string) {
     queryFn: () =>
       apiFetch<CloudResource[]>(`/project/${pid}/resource?type=DATABASE_CLUSTER`, { method: "POST", cloud: dScope }),
     enabled: !!pid && !!dScope,
-    refetchInterval: (query) => ((query.state.data ?? []).some((r) => !dbSettled(database(r)) || fewerReady(database(r)) != null) ? 15000 : false),
+    // A settled database whose disk is measured is read again as often as the disk is: it can fill, and writes can fail,
+    // while everything else on the page stays as it is. Also before the first reading, which comes minutes after a new
+    // database is READY. Only while the page is visible (the query's default).
+    refetchInterval: (query) => {
+      const rows = (query.state.data ?? []).map(database)
+      if (rows.some((d) => !dbSettled(d) || fewerReady(d) != null || d.system_image_updating === true)) return 15000
+      return rows.some((d) => DISK_ENGINES.includes(d.engine)) ? DISK_READ_MS : false
+    },
   })
 
   const invalidate = useCallback(
@@ -1194,10 +1218,12 @@ function DatabaseDetail({
   const growing = replicas > 1 && ready != null
   const stuck = (d.stuck_instances as StuckInstance[] | undefined) ?? []
   const diskFull = d.disk_full === true
+  const disk = d.disk as DiskUse | undefined
 
   const [resizeOpen, setResizeOpen] = useState(false)
   const [storageOpen, setStorageOpen] = useState(false)
   const [upgradeOpen, setUpgradeOpen] = useState(false)
+  const [imageOpen, setImageOpen] = useState(false)
   const [replicasOpen, setReplicasOpen] = useState(false)
   const [restartOpen, setRestartOpen] = useState(false)
   const [rebuilding, setRebuilding] = useState<string | null>(null)
@@ -1305,6 +1331,14 @@ function DatabaseDetail({
           </div>
         )}
 
+        {/* disk_full is the later state, in which the database has stopped: its own message is above. */}
+        {!diskFull && disk?.message && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border border-warning/40 bg-warning/10 p-3 text-sm" role="status">
+            <p className="min-w-0 flex-1 basis-64">{disk.message}</p>
+            <Button size="sm" variant="outline" onClick={() => setStorageOpen(true)}>Grow storage</Button>
+          </div>
+        )}
+
         {stuck.map((i) => (
           <div key={i.name} className="flex flex-wrap items-center justify-between gap-3 border border-warning/40 bg-warning/10 p-3 text-sm" role="status">
             <p className="min-w-0 flex-1 basis-64">
@@ -1350,12 +1384,18 @@ function DatabaseDetail({
               <CardHeader><CardTitle className="text-base">Details</CardTitle></CardHeader>
               <CardContent>
                 {typeof d.notice === "string" && d.notice && (
-                  <p role="note" className="mb-4 text-sm text-warning-text">{d.notice}</p>
+                  <div className="mb-4 flex flex-wrap items-center gap-3">
+                    <p role="note" className="text-sm text-warning-text">{d.notice}</p>
+                    {d.system_image_update === true && (
+                      <Button size="sm" variant="outline" onClick={() => setImageOpen(true)}>Update system image</Button>
+                    )}
+                  </div>
                 )}
                 <dl className="grid gap-x-8 gap-y-3 text-sm sm:grid-cols-2">
                   <DbRow k="Instances" v={ready != null ? `${ready} of ${replicas} ready` : String(replicas)} />
                   <DbRow k="Compute" v={computeOf(d) || "\u2014"} />
                   <DbRow k="Storage" v={diskOf(d) || "\u2014"} />
+                  {disk && <DbRow k="Disk in use" v={diskUseText(disk, replicas)} />}
                   <DbRow k="Storage class" v={(d.storage_class as string) || "cluster default"} mono />
                   <DbRow k="Location" v={resource.region || "\u2014"} />
                   <DbRow k="Platform" v={`${(d.chart_version as string) || "\u2014"}${platformVersion && platformVersion !== d.chart_version ? ` (pin ${platformVersion})` : ""}`} mono />
@@ -1583,10 +1623,11 @@ function DatabaseDetail({
         <ResizeStorageDialog
           current={Number(d.storage_gib) || 1}
           diskFull={diskFull}
+          restarts={growthRestarts(engine, d.storage_restarts === true)}
           onClose={() => setStorageOpen(false)}
           onSubmit={async (storageGiB) => {
             await act("RESIZE_STORAGE", { storageGiB })
-            onPatch({ storage_gib: storageGiB, status: "PROGRESSING" })
+            onPatch({ storage_gib: storageGiB, status: "PROGRESSING", ...(disk && { disk: { state: "unknown" } }) })
             toast.success("Storage resize started")
             setStorageOpen(false)
           }}
@@ -1605,6 +1646,20 @@ function DatabaseDetail({
             onPatch({ version, status: "PROGRESSING" })
             toast.success(backupFirst ? "Backup and upgrade started" : "Upgrade started")
             setUpgradeOpen(false)
+          }}
+        />
+      )}
+
+      {imageOpen && (
+        <SystemImageDialog
+          replicas={replicas}
+          backupsOn={backupsOn}
+          onClose={() => setImageOpen(false)}
+          onSubmit={async () => {
+            await act("UPDATE_SYSTEM_IMAGE")
+            onPatch({ system_image_update: false, system_image_updating: true, status: "PROGRESSING", notice: "The system image is being updated. Do not create tables or indexes until this message is gone." })
+            toast.success("System image update started")
+            setImageOpen(false)
           }}
         />
       )}
@@ -1973,11 +2028,21 @@ function ResizeDialog({
   )
 }
 
+// What a larger disk does to the instances that run; "" for nothing. For a MariaDB the server says it (growthRestarts in
+// internal/cloud/dbaas/diskfull.go).
+function growthRestarts(engine: string, restarts: boolean): string {
+  if (engine === "mysql") return " The instances of this database can restart one after another for it. With one instance the database is away while that one restarts."
+  if (engine === "mariadb" && restarts)
+    return " The instances of this database restart one after another for it, the one that takes the writes last. Open connections close, and nobody can write for a short time."
+  return ""
+}
+
 function ResizeStorageDialog({
-  current, diskFull, onClose, onSubmit,
+  current, diskFull, restarts, onClose, onSubmit,
 }: {
   current: number
   diskFull: boolean
+  restarts: string
   onClose: () => void
   onSubmit: (storageGiB: number) => Promise<void>
 }) {
@@ -1994,7 +2059,7 @@ function ResizeStorageDialog({
         <DialogHeader>
           <DialogTitle>Resize storage</DialogTitle>
           <DialogDescription>
-            Grows the database volume online. Storage can only grow — shrinking is not possible.
+            Grows the database volume online. Storage can only grow — shrinking is not possible.{restarts}
             {diskFull && ` The disk is full: enter a larger size. If you grew it to ${current} GiB just now, wait a few minutes first. If nothing happened since, send ${current} again.`}
           </DialogDescription>
         </DialogHeader>
@@ -2083,6 +2148,69 @@ function UpgradeVersionDialog({
             disabled={!version || pending}
           >
             {pending ? "Upgrading…" : "Upgrade"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+// The server looks into the database first and can refuse with a list of objects to act on, so a refusal stays here.
+function SystemImageDialog({ replicas, backupsOn, onClose, onSubmit }: {
+  replicas: number
+  backupsOn: boolean
+  onClose: () => void
+  onSubmit: () => Promise<void>
+}) {
+  const update = useMutation({ mutationFn: onSubmit })
+  return (
+    <Dialog open onOpenChange={(o) => !o && !update.isPending && onClose()}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Update system image</DialogTitle>
+          <DialogDescription>
+            Moves the database to an image that still gets fixes, with the newest minor release of its major version. The data
+            and the address stay the same.
+          </DialogDescription>
+        </DialogHeader>
+        <ul className="list-disc space-y-2 pl-5 text-sm">
+          <li>
+            ProxCloud first looks into every logical database. When an index, a constraint or a generated column uses
+            something that is not proven to give the same result on the new image, such as a function of your own, it names it
+            and changes nothing.
+          </li>
+          <li>
+            The new image does not know some old names of time zones, such as Asia/Saigon or US/Eastern. An application that
+            signs in with one is refused or gets another time without an error. So is a query that names one. Change them to the
+            present names first, such as Asia/Ho_Chi_Minh or America/New_York. ProxCloud checks only the TimeZone settings of
+            databases and roles, not your functions, views and queries.
+          </li>
+          <li>
+            If you use pgcrypto: the new image cannot read values encrypted with bf, des or cast5, nor make md4 and whirlpool
+            digests. Encrypt such values again with aes first.
+          </li>
+          <li>
+            {replicas > 1
+              ? "The replicas restart first. Where the database then hands over to one of them, nobody could write for 10 and 18 seconds on two test sites. Where it does not hand over yet, nobody can write until the primary is back and its machine has downloaded the new image."
+              : "The database is away while it restarts, and until the new image is downloaded. If the download fails, it stays away until your platform operator helps."}{" "}
+            Open connections are closed. Your application must reconnect.
+          </li>
+          <li>
+            {backupsOn
+              ? "Take a backup first and wait until it is complete. A restore to a time before the update opens on the old image, as the database was then."
+              : "This database has no backups. Turn them on and take one first, or make a dump."}
+          </li>
+          <li>
+            Let a running migration end first, and do not create tables, indexes or logical databases until the page no longer
+            says that the update runs.
+          </li>
+          <li>You cannot go back to the old image, only restore a backup from before the update into a new database.</li>
+        </ul>
+        {update.isError && <p role="alert" className="text-sm break-words text-destructive">{update.error.message}</p>}
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={update.isPending}>Cancel</Button>
+          <Button onClick={() => update.mutate()} disabled={update.isPending}>
+            {update.isPending ? "Checking…" : "Check and update"}
           </Button>
         </DialogFooter>
       </DialogContent>

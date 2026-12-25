@@ -579,7 +579,7 @@ func Applications(b *BOM, in RenderInput) ([]map[string]any, error) {
 
 // renderApplication builds the ArgoCD object once componentPart has supplied the site's chart values.
 func renderApplication(b *BOM, in RenderInput, c Component, p part, ownsMetadata map[string]bool) (map[string]any, error) {
-	values, err := mergeValues(c.Values, p.values)
+	values, err := mergeValues(c.Values, evictAfter(c, p.values))
 	if err != nil {
 		return nil, fmt.Errorf("platform: %s/%s: %w", c.Cluster, c.Name, err)
 	}
@@ -621,6 +621,41 @@ func renderApplication(b *BOM, in RenderInput, c Component, p part, ownsMetadata
 	app["metadata"].(map[string]any)["labels"] = labels(b, in, c.Name)
 	app["spec"] = spec
 	return app, nil
+}
+
+// evictable are the components that may leave a lost machine early (Component.EvictAfterSeconds): without a volume,
+// one pod each but the MariaDB operator's two (operatorPair), which the recovery of a customer's service waits for. No database fails over without its operator, nor, with
+// backups on, without the backup plugin (CloudNativePG stops its reconcile when it cannot reach it), and no volume follows
+// a pod without the CSI controller. The old pod can still run beside the new one for a while, as in every update of
+// these Deployments; each elects a leader where there can be two. Never one with a volume: Kubernetes leaves the volume on
+// the lost machine until the pod has ended there, so the pod would leave and could start nowhere (lostmachine.go).
+var evictable = []string{"cnpg", barmanCloud, "mariadb-operator", "proxmox-csi"}
+
+// evictAfter adds c's EvictAfterSeconds to its chart values as tolerations. It must be in the pod: the namespace's
+// default tolerations cannot shorten the 300 seconds, because DefaultTolerationSeconds runs before
+// PodTolerationRestriction, which then drops the shorter one as covered by the longer.
+func evictAfter(c Component, values map[string]any) map[string]any {
+	if c.EvictAfterSeconds == 0 {
+		return values
+	}
+	add := func(v map[string]any) map[string]any {
+		out := maps.Clone(v)
+		if out == nil {
+			out = map[string]any{}
+		}
+		have, _ := out["tolerations"].([]any)
+		have = slices.Clone(have)
+		for _, key := range []string{"node.kubernetes.io/not-ready", "node.kubernetes.io/unreachable"} {
+			have = append(have, map[string]any{"key": key, "operator": "Exists", "effect": "NoExecute", "tolerationSeconds": c.EvictAfterSeconds})
+		}
+		out["tolerations"] = have
+		return out
+	}
+	out := add(values)
+	if webhook, ok := out["webhook"].(map[string]any); ok && c.Name == "mariadb-operator" {
+		out["webhook"] = add(webhook) // a Deployment of its own, which every change of a MariaDB passes
+	}
+	return out
 }
 
 // applicationName is the name of a component's Application on the seed.
@@ -733,10 +768,13 @@ func componentPart(b *BOM, c Component, in RenderInput) (part, error) {
 	case "workload/mariadb-operator":
 		// The controller and its webhook; the webhook's certificate is cert-manager's, which leaves out a third Deployment
 		// (the chart's own cert-controller). The chart renders its CRDs itself, so a later version moves them too.
-		v := placementValues(group)
-		v["crds"] = map[string]any{"enabled": true}
-		v["webhook"] = placementValues(group)
-		v["webhook"].(map[string]any)["cert"] = map[string]any{"certManager": map[string]any{"enabled": true}}
+		v, webhook := placementValues(group), placementValues(group)
+		if slices.ContainsFunc(in.Cluster.NodeGroups, func(g RenderNodeGroup) bool { return g.Name == group && g.Count > 1 }) {
+			operatorPair(v, c.Name)
+			operatorPair(webhook, c.Name+"-webhook")
+		}
+		v["crds"], v["webhook"] = map[string]any{"enabled": true}, webhook
+		webhook["cert"] = map[string]any{"certManager": map[string]any{"enabled": true}}
 		return part{values: v, pin: group}, nil
 	case "workload/proxmox-csi":
 		node := map[string]any{"tolerations": []any{map[string]any{"operator": "Exists"}}}
@@ -947,7 +985,8 @@ func storeInternalService(namespace string) string {
 // fence, the platform's internal backup store when spec.objectStore is enabled and the run has the limited
 // internal store's root credential (in.StoreBackupAdmin; sealed in the row secret for the portal to create each
 // project's limited user; never in config or any answer), no backup store otherwise, PostgreSQL with one instance or
-// three, placed by the machines of the dbaas group, held back from new projects, and the marker that adopts a row at the next run. kubeconfig
+// three, placed by the machines of the dbaas group, the room for the copies of a MariaDB backup where the platform runs
+// MariaDB (mariaDBStaging), held back from new projects, and the marker that adopts a row at the next run. kubeconfig
 // is the workload's proxcloud service account (provider secret).
 func ProviderBodies(b *BOM, in RenderInput, kubeconfig string) (kubernetes, database map[string]any) {
 	regions := map[string]any{in.Region: map[string]any{"displayName": in.RegionName}}
@@ -995,6 +1034,9 @@ func ProviderBodies(b *BOM, in RenderInput, kubeconfig string) (kubernetes, data
 	databaseConfig := map[string]any{
 		"lbAddressPool": "services", "storageClasses": []any{"std"}, "egressFence": true, "scheduling": scheduling,
 		"engines": map[string]any{"postgresql": map[string]any{"versions": []any{"17", "18"}, "default": "18", "replicas": []any{1, 3}}},
+	}
+	if gi := mariaDBStaging(b, in); gi > 0 {
+		databaseConfig[StagingKey], databaseConfig[StagingRunKey] = gi, gi
 	}
 	dbSecret := map[string]any{"kubeconfig": kubeconfig}
 	// The platform's internal store, when the run holds its root credential and the BOM names the store. Without

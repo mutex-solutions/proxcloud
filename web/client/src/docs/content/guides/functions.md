@@ -4,7 +4,7 @@
 
 Functions are offered only where your operator has enabled them. If the menu has no **Functions** entry, the project has no location that runs functions: ask your operator.
 
-A function runs an image that you name. The platform does not build images, and it has no registry of its own. A function's URL is **internal**: it answers on the platform's network, not on the public internet. Public URLs, hostnames of your own and GPUs are not offered.
+A function runs an image that you name. The platform does not build images. Where your operator offers the **Container registry**, a function can run the images your project keeps there. A function's URL is **internal**: it answers on the platform's network, not on the public internet. Public URLs, hostnames of your own and GPUs are not offered.
 
 ## Before you rely on a function
 
@@ -20,7 +20,7 @@ The page shows these notes below the list. Read them once.
 
 1. Select **New function**.
 2. Give it a **Name**: lowercase letters, digits and `-`, starting with a letter, at most 40 characters. The name starts the function's URL and cannot be changed later.
-3. Enter the **Image**. The registry must be named by a DNS name, not by an IP address and not as `localhost`, and the platform's machines must be able to reach it. Prefer a digest (`repository@sha256:…`), see **Tags and digests** below.
+3. Enter the **Image**. The registry must be named by a DNS name, not by an IP address and not as `localhost`, and the platform's machines must be able to reach it. Prefer a digest (`repository@sha256:…`), see **Tags and digests** below. To run an image of your project's own registry, choose the repository and the tag under **From my registry** (see **Images from your own registry** below).
 4. Choose **CPU** and **Memory (MiB)**, and the **Port** your server listens on (8080 by default).
 5. Optionally add **Environment variables**, one `NAME=value` per line. `PORT` is set for you from the port, so you cannot set it yourself.
 6. Optionally add **Secrets** (see **Secrets** below).
@@ -42,6 +42,7 @@ A tag can move: `hello:1` today is not always `hello:1` tomorrow.
 
 - A function deployed **by tag** pulls the tag again whenever an instance starts. A later instance, after an idle stop or under load, can therefore run another image than the first one.
 - A function deployed **by digest** always runs exactly that image.
+- An image from **your project's own registry** is always deployed by digest, also when you choose a tag.
 - A **rollback** always deploys the image that the earlier deployment actually ran, by its digest, also where that deployment named a tag. The **Deployments** list shows that digest.
 
 ## Following a tag
@@ -156,6 +157,17 @@ What to know:
 - **Secrets have no history.** A rollback uses the current secrets, not the ones the earlier deployment ran with.
 - **The function can print them.** Its logs are readable by every member who can view the project's resources.
 - **How a secret is kept.** The portal stores it encrypted. On the platform's cluster it is a Kubernetes Secret, which is not encrypted there. Where the platform runs functions of several projects on the same machines, a break-out of the sandbox runtime on a machine could read the secrets of the functions running on that machine. Ask your operator how functions are placed if that matters to you.
+
+## Images from your own registry
+
+If the **New function** dialog shows **From my registry**, your functions can run the images of your project's **Container registry**. Choose a repository and a tag, or type the image as you push it: `registry.example.com/<project id>/hello:1.0`.
+
+- **No credentials.** The platform pulls the image with a login of its own, so the dialog has no **Private registry** section for it. Only images of your own project work.
+- **The image you chose stays.** The tag is replaced by the digest it names at that moment. If you push the tag again, the function goes on with the old image. To run the new one, open **Deploy new version**, choose the tag again and deploy.
+- **Your images are kept for a rollback.** The platform puts a tag of its own, `proxcloud-…`, on the image of each deployment that runs or ran, so a rollback works also after your tag has moved to another image. The image counts for your registry quota as long as the deployment is listed. A failed deployment keeps nothing: its image is let go a few minutes later.
+- **While the registry does not answer**, running functions go on and an idle one starts where the machine still has the image. A new deployment is refused, also one that changes only a variable.
+- **Coming from a registry with a login**, the stored credentials are removed once the new deployment works. To go back to that image, use **Deploy new version** with the image and its credentials.
+- **Following a tag** is not offered for these images.
 
 ## Private registry
 

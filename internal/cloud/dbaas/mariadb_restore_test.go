@@ -66,6 +66,18 @@ func TestChartMariaDBRestore(t *testing.T) {
 			if boot["stagingStorage"] != nil || dig(boot, "restoreJob", "resources", "limits", "ephemeral-storage") != "20Gi" {
 				t.Errorf("the staging copy of the restore is limited by its job and by nothing else, got %v", boot)
 			}
+			// The job is the first pod on the volume, which stays on its machine: it asks for what the database asks for there.
+			has, _ := dig(db, "spec", "resources").(map[string]any)
+			asks, _ := dig(boot, "restoreJob", "resources").(map[string]any)
+			for _, field := range [][]string{{"requests", "cpu"}, {"requests", "memory"}, {"limits", "cpu"}, {"limits", "memory"}} {
+				if want := digStr(has, field...); want == "" || digStr(asks, field...) != want {
+					t.Errorf("the job of the restore asks for %v, the database for %v", asks, has)
+				}
+			}
+			// The operator reads nothing else of restoreJob for such a job: it takes the placement of the MariaDB itself.
+			if job := boot["restoreJob"].(map[string]any); len(job) != 1 {
+				t.Errorf("restoreJob has fields that the operator does not read: %v", job)
+			}
 
 			checkReferences(boot["s3"])
 			prefix := cfg.Backup.Prefix + "/" + spec.ID

@@ -709,7 +709,7 @@ func TestPlatformRunOnAPreviousBOM(t *testing.T) {
 	// each of which lists the installed version in upgradeFrom, so the
 	// move is allowed: the release, both tenantCharts, the charts of capi, pc-platform, capi-tenant and platform, and
 	// the sandbox chart, the one component a move adds (class added: nothing of it is
-	// synced until the settings ask for sandboxes). It wants the typed confirmation, records the target on the
+	// synced until the settings ask for sandboxes), and the controllers that leave a lost machine sooner. It wants the typed confirmation, records the target on the
 	// installation and where it comes from on the run.
 	old := bom080(t)
 	cur = withCurrentBOM(t, func(b *platformlife.BOM) {
@@ -725,11 +725,11 @@ func TestPlatformRunOnAPreviousBOM(t *testing.T) {
 		}
 	})
 	upgrade, _ = call(http.MethodGet, up+"/plan?target="+cur.SHA256, "", http.StatusOK)["data"].(map[string]any)["upgrade"].(map[string]any)
-	if upgrade["allowed"] != true || upgrade["confirm"] != "upgrade lab to 0.9.0" || len(upgrade["changes"].([]any)) != 13 || len(upgrade["blocking"].([]any)) != 0 {
+	if upgrade["allowed"] != true || upgrade["confirm"] != "upgrade lab to 0.9.0" || len(upgrade["changes"].([]any)) != 15 || len(upgrade["blocking"].([]any)) != 0 {
 		t.Fatalf("the plan of the move: %v", upgrade)
 	}
-	// The components a move adds: the sandbox chart, the object store components (the pair and its gateway) and the
-	// MariaDB operator, rendered only when the settings ask for them, and the CloudNativePG barman-cloud backup plugin, whose CRDs the database
+	// The components a move adds: the sandbox chart, the object store components (the pair and its gateway), the container
+	// registry and the MariaDB operator, rendered only when the settings ask for them, and the CloudNativePG barman-cloud backup plugin, whose CRDs the database
 	// chart needs before any platform-managed backup renders.
 	added := map[string]map[string]any{}
 	for _, raw := range upgrade["changes"].([]any) {
@@ -738,7 +738,7 @@ func TestPlatformRunOnAPreviousBOM(t *testing.T) {
 			added[fmt.Sprint(c["name"])] = c
 		}
 	}
-	if b := added["barman-cloud"]; len(added) != 6 || added["sandbox"] == nil || added["mariadb-operator"] == nil || b == nil || b["blocking"] != nil && b["blocking"] != "" {
+	if b := added["barman-cloud"]; len(added) != 7 || added["sandbox"] == nil || added["registry"] == nil || added["mariadb-operator"] == nil || b == nil || b["blocking"] != nil && b["blocking"] != "" {
 		t.Fatalf("the components the move adds: %v", added)
 	}
 	for _, name := range []string{"objectstore", "objectstore-internal", "services-gateway"} {
@@ -746,7 +746,7 @@ func TestPlatformRunOnAPreviousBOM(t *testing.T) {
 			t.Fatalf("the object store component %s in the plan of the move: %v", name, c)
 		}
 	}
-	if last, _ := upgrade["changes"].([]any)[12].(map[string]any); last["name"] != "sandbox" || last["class"] != platformlife.ClassAdded || last["blocking"] != nil && last["blocking"] != "" {
+	if last, _ := upgrade["changes"].([]any)[13].(map[string]any); last["name"] != "sandbox" || last["class"] != platformlife.ClassAdded || last["blocking"] != nil && last["blocking"] != "" {
 		t.Fatalf("the sandbox chart in the plan of the move: %v", last)
 	}
 	call(http.MethodPost, up+"/runs", fmt.Sprintf(`{"kind":"apply","targetBom":%q}`, cur.SHA256), http.StatusBadRequest)

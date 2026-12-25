@@ -1,13 +1,16 @@
 """The rendered gateway in front of the store: the pinned HAProxy image, the pinned RustFS image, a current AWS
-client on its default settings, and raw sockets for what no client sends.
+client on its default settings, raw sockets for what no client sends, and a browser for the pages in buckets.
 
-Needs Docker, helm, openssl, PyYAML and boto3. Takes about 90 s (one test waits for the gateway's idle timeout).
+Needs Docker, helm, openssl, PyYAML and boto3. Takes about 90 s (one test waits for the gateway's idle timeout), and
+the pull of the browser's image.
 """
 
 import base64
+import http.client
 import io
 import os
 from pathlib import Path
+import re
 import socket
 import ssl
 import subprocess
@@ -29,6 +32,8 @@ import yaml
 CHART = Path(__file__).resolve().parents[1]
 HAPROXY = yaml.safe_load((CHART / "values.yaml").read_text())["image"]
 RUSTFS = yaml.safe_load((CHART.parents[1] / "platform/platform-bom.yaml").read_text())["images"]["rustfs"]
+# Playwright's image v1.66.1-noble, for its Chromium alone.
+BROWSER = "mcr.microsoft.com/playwright@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199"
 MAX = yaml.safe_load((CHART / "values.yaml").read_text())["s3"]["maxBodyBytes"]
 HOST = "s3.example.invalid"
 KEYS = Credentials("runtime-test", "runtime-test-secret")
@@ -53,10 +58,11 @@ def start_gateway(name, namespace, *network, **s3):
     (folder / name / "haproxy.cfg").write_text(config)
     # As the chart's Deployment runs it: UID 10001, read-only, no capability.
     docker("run", "-d", "--rm", "--name", f"{NAME}-{name}", "--network", NAME, *network, "--user", "10001:10001",
-           "--read-only", "--cap-drop", "ALL", "-p", "127.0.0.1::8443", "-v", f"{folder / name}:/etc/gateway/config:ro",
+           "--read-only", "--cap-drop", "ALL", *(a for port in (8443, 8444, 8445) for a in ("-p", f"127.0.0.1::{port}")), "-v", f"{folder / name}:/etc/gateway/config:ro",
            "-v", f"{folder / 'tls'}:/etc/gateway/tls:ro",
            HAPROXY, "haproxy", "-W", "-db", "-f", "/etc/gateway/config/haproxy.cfg")
-    PORTS[name] = int(docker("port", f"{NAME}-{name}", "8443/tcp").splitlines()[0].rsplit(":", 1)[1])
+    for target, port in ((name, 8443), (f"{name}:9443", 8444), (f"{name}:9444", 8445)):
+        PORTS[target] = int(docker("port", f"{NAME}-{name}", f"{port}/tcp").splitlines()[0].rsplit(":", 1)[1])
 
 
 def client(gateway="gateway", **config):
@@ -89,7 +95,7 @@ def setUpModule():
     Path(f"{CA}.key").chmod(0o644)
     docker("network", "create", NAME)
     unittest.addModuleCleanup(docker, "network", "rm", NAME, check=False)
-    unittest.addModuleCleanup(docker, "rm", "-f", "-v", *(f"{NAME}-{n}" for n in ("store", "gateway", "limited", "stopping")), check=False)
+    unittest.addModuleCleanup(docker, "rm", "-f", "-v", *(f"{NAME}-{n}" for n in ("store", "gateway", "limited", "stopping", "pages", "odd-store", "odd")), check=False)
     docker("run", "-d", "--rm", "--name", f"{NAME}-store", "--network", NAME,
            *(a for ns in ("objectstore-svc.tenant-store", "objectstore-internal-svc.private-store")
              for a in ("--network-alias", f"{ns}.svc.cluster.local")),
@@ -488,6 +494,155 @@ class Stopping(unittest.TestCase):
         self.assertEqual(failed, [])
         self.assertLess(time.monotonic() - ended, 30)  # it stops with its last request, not when the time is over
         self.assertEqual(client().get_object(Bucket="bucket", Key="held")["Body"].read(), data)
+
+
+CSP = "sandbox allow-scripts allow-forms allow-popups allow-downloads"
+# What a hostile page does: it plants a cookie for the whole domain, and says in its title whether it could.
+PAGE = """<!doctype html><title>no script ran</title><script>
+try { document.cookie = "planted=1; Domain=example.invalid; Path=/; Secure"; document.title = "cookies: " + document.cookie }
+catch (e) { document.title = "refused: " + e.name }
+</script>"""
+# A store that answers what RustFS does not: no type at all, two of them, and a policy of its own.
+ODD_STORE = f"""
+defaults
+  mode http
+  timeout client 60s
+  timeout server 60s
+  timeout connect 5s
+frontend store
+  bind :9000
+  http-request set-var(txn.path) path
+  http-request return status 200 content-type application/pdf lf-file /etc/gateway/config/page.html
+  http-after-response del-header content-type if {{ var(txn.path) -m end /none }}
+  http-after-response add-header content-type text/html if {{ var(txn.path) -m end /pdf-html }}
+  http-after-response set-header content-type text/html if {{ var(txn.path) -m end /html-pdf }}
+  http-after-response add-header content-type application/pdf if {{ var(txn.path) -m end /html-pdf }}
+  http-after-response set-header content-type text/html if {{ var(txn.path) -m end /own-policy }}
+  http-after-response set-header content-security-policy "default-src *" if {{ var(txn.path) -m end /own-policy }}
+"""
+
+
+class PagesFromBuckets(unittest.TestCase):
+    """s3.pagesWithoutCookies: a page of a bucket has no cookies, whatever type the answer claims."""
+
+    @classmethod
+    def setUpClass(cls):
+        # 9443 and 9444 answer Docker's own networks here, so that the test reaches them.
+        private = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+        start_gateway("pages", "tenant-store", pagesWithoutCookies=True, requestsPerSecond=10000, adminSources=private)
+        (folder / "odd-store").mkdir()
+        (folder / "odd-store/haproxy.cfg").write_text(ODD_STORE)
+        (folder / "odd-store/page.html").write_text(PAGE)
+        docker("run", "-d", "--rm", "--name", f"{NAME}-odd-store", "--network", NAME,
+               "--network-alias", "objectstore-svc.odd-store.svc.cluster.local",
+               "-v", f"{folder / 'odd-store'}:/etc/gateway/config:ro",
+               HAPROXY, "haproxy", "-W", "-db", "-f", "/etc/gateway/config/haproxy.cfg")
+        start_gateway("odd", "odd-store", pagesWithoutCookies=True, requestsPerSecond=10000)
+        for name in ("pages", "odd"):
+            for _ in range(50):
+                try:
+                    cls.get(name, "/bucket/none")
+                    break
+                except OSError:  # not started yet
+                    time.sleep(0.2)
+        s3 = client()
+        for key, kind in {"html": "text/html", "xhtml": "application/xhtml+xml", "unknown": "unknown/unknown", "pdf": "application/pdf",
+                          "pdf-upper": "Application/PDF", "pdf-charset": "application/pdf; charset=utf-8", "pdf-list": "application/pdf,text/html",
+                          "image": "image/svg+xml"}.items():
+            s3.put_object(Bucket="bucket", Key=key, Body=PAGE.encode(), ContentType=kind)
+        s3.put_object(Bucket="bucket", Key="no-type", Body=PAGE.encode())
+
+    @staticmethod
+    def get(gateway, path, method="GET", host=HOST, **headers):
+        """The answer's headers, by their names in lower case, each with all its values."""
+        context = ssl.create_default_context(cafile=str(CA))
+        with context.wrap_socket(socket.create_connection(("127.0.0.1", PORTS[gateway])), server_hostname=HOST) as s:
+            s.sendall("".join(f"{line}\r\n" for line in (f"{method} {path} HTTP/1.1", f"Host: {host}", "Connection: close",
+                                                         *(f"{k.replace('_', '-')}: {v}" for k, v in headers.items()), "")).encode())
+            reply = http.client.HTTPResponse(s, method=method)
+            reply.begin()
+            return reply.status, {k.lower(): reply.headers.get_all(k) for k in reply.headers}
+
+    @staticmethod
+    def link(key, method="get_object", **params):
+        """The path and query of a signed link."""
+        return client().generate_presigned_url(method, Params={"Bucket": "bucket", "Key": key, **params}).split(HOST, 1)[1]
+
+    def policy(self, gateway, path, **kwargs):
+        status, headers = self.get(gateway, path, **kwargs)
+        self.assertLess(status, 500, headers)
+        return headers.get("content-security-policy")
+
+    def test_every_answer_but_a_pdf(self):
+        for name, path in {
+            **{key: self.link(key) for key in ("html", "xhtml", "unknown", "no-type", "pdf-charset", "pdf-list", "image")},
+            "a pdf as html": self.link("pdf", ResponseContentType="text/html"),
+            "an error": self.link("no-such-key"),
+            "a refusal": "/bucket/html",
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.policy("pages", path), [CSP])
+                self.assertIsNone(self.policy("gateway", path))  # the switch is off there
+        self.assertEqual(self.policy("pages", self.link("html", "head_object"), method="HEAD"), [CSP])
+        for name, path in {"stored": self.link("pdf"), "upper case": self.link("pdf-upper"),
+                           "by the link": self.link("html", ResponseContentType="application/pdf")}.items():
+            with self.subTest(f"pdf, {name}"):
+                status, headers = self.get("pages", path)
+                self.assertEqual((status, headers["content-type"][0].lower()), (200, "application/pdf"))
+                self.assertNotIn("content-security-policy", headers)
+
+    def test_no_type_two_types_and_a_policy_of_the_store(self):
+        self.assertNotIn("content-type", self.get("odd", "/bucket/none")[1])
+        self.assertEqual(self.get("odd", "/bucket/pdf-html")[1]["content-type"], ["application/pdf", "text/html"])
+        self.assertEqual(self.get("odd", "/bucket/html-pdf")[1]["content-type"], ["text/html", "application/pdf"])
+        for key in ("none", "pdf-html", "html-pdf", "own-policy"):
+            with self.subTest(key):
+                self.assertEqual(self.policy("odd", f"/bucket/{key}"), [CSP])
+        self.assertIsNone(self.policy("odd", "/bucket/pdf"))
+
+    def test_a_304_leaves_the_browsers_copy_of_a_pdf_alone(self):
+        # The browser takes the headers of a 304 over into its copy, and this one does not say what the copy is.
+        for key in ("pdf", "html"):
+            path = self.link(key)
+            status, headers = self.get("pages", path, If_None_Match=self.get("pages", path)[1]["etag"][0])
+            self.assertEqual(status, 304)
+            self.assertNotIn("content-type", headers)
+            self.assertNotIn("content-security-policy", headers)
+
+    def test_the_admin_ports_have_no_header(self):
+        for port in (9443, 9444):
+            status, headers = self.get(f"pages:{port}", "/bucket/html", host=f"{HOST}:{port}")
+            self.assertEqual(status, 403, headers)
+            self.assertIn("x-request-id", headers)  # the store's answer, not the gateway's
+            self.assertNotIn("content-security-policy", headers)
+
+    def test_clients_store_and_fetch_as_before(self):
+        s3, data = client("pages"), os.urandom(12 * MiB)
+        s3.upload_fileobj(io.BytesIO(data), "bucket", "parts-pages", Config=TransferConfig(multipart_threshold=6 * MiB, multipart_chunksize=6 * MiB))
+        s3.put_object(Bucket="bucket", Key="small-pages", Body=io.BytesIO(b"hello"), ContentType="text/html")
+        self.assertEqual(s3.get_object(Bucket="bucket", Key="parts-pages")["Body"].read(), data)
+        self.assertEqual(s3.get_object(Bucket="bucket", Key="parts-pages", Range="bytes=5-9")["Body"].read(), data[5:10])
+        got = s3.get_object(Bucket="bucket", Key="small-pages")
+        self.assertEqual((got["Body"].read(), got["ContentType"]), (b"hello", "text/html"))
+        self.assertIn("small-pages", [o["Key"] for o in s3.list_objects_v2(Bucket="bucket", Prefix="small-")["Contents"]])
+
+    def browse(self, gateway, path):
+        """The title of the page after its script ran, in Chromium."""
+        dom = docker("run", "--rm", "--network", NAME, BROWSER, "sh", "-c",
+                     'exec timeout -k 5 60 /ms-playwright/chromium-[0-9]*/chrome-linux*/chrome "$@" 2>/dev/null', "chrome",
+                     "--headless=new", "--no-sandbox", "--ignore-certificate-errors", "--dump-dom",
+                     f"--host-resolver-rules=MAP {HOST}:443 {NAME}-{gateway}:8443", f"https://{HOST}{path}", check=False)
+        return (re.findall(r"<title>(.*?)</title>", dom) or [f"no page: {dom!r}"])[0]
+
+    def test_a_page_cannot_plant_a_cookie(self):
+        docker("pull", "-q", BROWSER)
+        for name, path in {"text/html": self.link("html"), "unknown/unknown": self.link("unknown"),
+                           "no type, text/html by the link": self.link("no-type", ResponseContentType="text/html")}.items():
+            with self.subTest(name):
+                self.assertEqual(self.browse("gateway", path), "cookies: planted=1")  # the control: the switch is off
+                self.assertEqual(self.browse("pages", path), "refused: SecurityError")
+        with self.subTest("no type at all"):  # Chromium reads it as HTML
+            self.assertEqual(self.browse("odd", "/bucket/none"), "refused: SecurityError")
 
 
 if __name__ == "__main__":

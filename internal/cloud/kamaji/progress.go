@@ -162,11 +162,12 @@ func classifyMachine(m, pm map[string]any, cpReady bool) MachineState {
 			}
 		}
 	}
+	gaveUp := (vmFalse && (reason == "VMProvisionFailed" || reason == "TaskFailed")) || phase == "Failed" || failure != ""
 	switch {
 	// Only the terminal refusal: a clone CAPMOX retries (CloningFailed) may also say "insufficient".
 	case noCapacity(failure) || (vmFalse && reason == "VMProvisionFailed" && noCapacity(vmMsg)):
 		st.Code, st.Immediate = CodeNoCapacity, true
-	case (vmFalse && (reason == "VMProvisionFailed" || reason == "TaskFailed")) || phase == "Failed" || failure != "":
+	case gaveUp && phase != "Running":
 		st.Code, st.Immediate = CodeVMCreateFailed, true
 	case vmFalse && (reason == "CloningFailed" || reason == "PoweringOnFailed"):
 		st.Code = CodeVMCreateRetrying
@@ -176,7 +177,8 @@ func classifyMachine(m, pm map[string]any, cpReady bool) MachineState {
 			st.Rank = rankReady
 			return st
 		}
-		st.Code = CodeNodeNotReady
+		// CAPMOX gives a machine up that had its node when another VM has its VM ID. Its creation did not fail.
+		st.Code, st.Immediate = CodeNodeNotReady, gaveUp
 		st.Since = latest(st.Since, parseTime(digStr(ready, "lastTransitionTime")))
 	case st.Rank == rankPending && !cpReady:
 		st.Code, st.Waiting = CodeWaitingControlPlane, true

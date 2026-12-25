@@ -31,6 +31,7 @@ const (
 	dnsVerifyDelay  = 10 * time.Second
 	dnsProofPrefix  = "_proxcloud-ownership."
 	dnsCreateDelay  = 60 * time.Second
+	dnsCreateSettle = 30 * time.Second       // a create ends after 10 seconds; from here on an absent zone was not made
 	dnsCreateLock   = "dns-ownership:create" // all replicas/providers/aliases in this database
 )
 
@@ -47,6 +48,9 @@ type dnsOwnership struct {
 	VerifiedAt *time.Time `json:"verifiedAt,omitempty"`
 	VerifiedTo *time.Time `json:"verifiedUntil,omitempty"`
 	NextVerify *time.Time `json:"nextVerifyAt,omitempty"`
+	// UnconfirmedAt is when the create of the zone was sent, until its outcome is known (zoneSettled). A lost answer leaves
+	// it: the zone may exist, so it counts against the project's limit.
+	UnconfirmedAt *time.Time `json:"unconfirmedAt,omitempty"`
 }
 
 // SetDNSOwnership enables new-zone creation only when its durable proof store is
@@ -186,6 +190,11 @@ func (h *Handler) dnsOwnershipChallenge(w http.ResponseWriter, r *http.Request) 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
+	// Said here so that nobody publishes a record in vain; the create counts again under its lock.
+	if err := h.refuseZoneOverLimit(ctx, p, true); err != nil {
+		h.fail(w, err)
+		return
+	}
 	// A challenge is cheap and nonexclusive: no upstream lookup or global
 	// namespace lock on this path. Availability is checked before verification
 	// and again before creation; pending rows cannot reserve a domain.
@@ -194,8 +203,8 @@ func (h *Handler) dnsOwnershipChallenge(w http.ResponseWriter, r *http.Request) 
 	err = h.dnsProjectLock(ctx, p.ID, func() error {
 		now := time.Now().UTC()
 		// Keep bounded quota history for 24h; pending expiry frees capacity, but
-		// cancel/consume does not reset the hourly creation budget.
-		if _, err := h.dnsOwnership.DeleteMany(ctx, pgdoc.M{"projectId": p.ID, "createdAt": pgdoc.M{"$lt": now.Add(-24 * time.Hour)}}); err != nil {
+		// cancel/consume does not reset the hourly creation budget. An unconfirmed create stays: it holds a zone.
+		if _, err := h.dnsOwnership.DeleteMany(ctx, pgdoc.M{"projectId": p.ID, "createdAt": pgdoc.M{"$lt": now.Add(-24 * time.Hour)}, "unconfirmedAt": pgdoc.M{"$exists": false}}); err != nil {
 			return err
 		}
 		var rows []dnsOwnership
@@ -438,10 +447,11 @@ func (h *Handler) consumeDNSProof(ctx context.Context, u *user.User, p *Project,
 		if err := h.dnsReauthorize(tc, u, p.ID, es.ID, binding); err != nil {
 			return err
 		}
-		if d.Name != name || d.Binding != binding || d.state(time.Now().UTC()) != "VERIFIED" {
+		now := time.Now().UTC()
+		if d.Name != name || d.Binding != binding || d.state(now) != "VERIFIED" {
 			return dnsConflict("A fresh verified ownership challenge for this project, DNS provider and exact domain is required. Start or verify a challenge, then retry.")
 		}
-		d.State, d.TokenHash = "CONSUMED", ""
+		d.State, d.TokenHash, d.UnconfirmedAt = "CONSUMED", "", &now
 		return nil
 	})
 }

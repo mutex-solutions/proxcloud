@@ -54,6 +54,12 @@ class DrillTests(unittest.TestCase):
         self.assertEqual({n.partition(":")[0] for n in own}, {self.drill.cluster()})
         self.assertEqual([set(c[2:]) for c in self.calls if c[:2] == ["docker", "rmi"]], [own])
 
+    def test_a_store_that_refuses_the_bucket_is_asked_again(self):
+        answers = ["<Error>not ready</Error>", "<Error>NoSuchBucket</Error>", "", "<Name>drill</Name>"]
+        with mock.patch.object(self.drill, "s3", lambda *_: answers.pop(0)), mock.patch.object(self.drill.time, "sleep"):
+            self.drill.main(["up"])
+        self.assertEqual(answers, [])
+
     def test_a_directory_of_someone_else_is_refused(self):
         self.drill.WORK.mkdir()
         theirs = self.drill.WORK / "data"

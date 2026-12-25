@@ -1,0 +1,467 @@
+//go:build integration
+
+package project
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
+)
+
+// personLB creates a person's balancer and answers with its row's external id.
+func (s *lbBuildSite) personLB(ha bool) string {
+	s.t.Helper()
+	es, proj := s.site()
+	w := httptest.NewRecorder()
+	s.h.pveCreateLoadBalancer(w, httptest.NewRequest(http.MethodPost, "/", nil), &user.User{Sub: "u1", FirstName: "Ada"}, proj, es,
+		map[string]any{"name": "web", "flavorId": "lb-small", "networkId": "net-1", "publicNetworkId": "vmbr1", "ha": ha})
+	if w.Code != http.StatusOK {
+		s.t.Fatalf("the create: %d %s", w.Code, w.Body)
+	}
+	return s.personRow().ExternalID
+}
+
+func (s *lbBuildSite) personRow() *cloud.CloudResource {
+	s.t.Helper()
+	rows, err := s.h.cloud.FindByServiceProjectAndType(context.Background(), "svc", "p1", cloud.TypeLoadBalancer)
+	if err != nil || len(rows) != 1 {
+		s.t.Fatalf("%d balancers, %v", len(rows), err)
+	}
+	return &rows[0]
+}
+
+// personLBUntil waits for the state done describes, and runs pass before each look when there is one.
+func (s *lbBuildSite) personLBUntil(what string, pass func(), done func(*loadBalancer) bool) *loadBalancer {
+	s.t.Helper()
+	for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		if pass != nil {
+			pass()
+		}
+		lb, err := lbOfRow(s.personRow())
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		if done(lb) {
+			return lb
+		}
+		if time.Now().After(deadline) {
+			s.t.Fatalf("%s: %s %q %+v, VMs %+v", what, lb.Status, lb.StatusMessage, lb.Appliances, s.f.built())
+		}
+	}
+}
+
+// loseLock ends the lease of whoever holds lock name now, over and over as its holder extends it, until taken is closed: a
+// holder that cannot reach the database for a lease. It closes begun first, and returns once the holder can know.
+func (s *lbBuildSite) loseLock(name string, begun chan<- struct{}, taken <-chan struct{}) {
+	ctx := context.Background()
+	var at string
+	if err := s.db.Pool.QueryRow(ctx, `SELECT doc->>'lockedAt' FROM "shedLock" WHERE id = $1`, name).Scan(&at); err != nil {
+		s.t.Error(err)
+	}
+	close(begun)
+	for {
+		if _, err := s.db.Pool.Exec(ctx, `UPDATE "shedLock" SET doc = jsonb_set(doc, '{lockUntil}', '"2000-01-01T00:00:00Z"') WHERE id = $1 AND doc->>'lockedAt' = $2`, name, at); err != nil {
+			s.t.Error(err)
+		}
+		select {
+		case <-taken:
+			time.Sleep(lbLease / 2) // it asks every quarter
+			return
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+// A create saves what it built beside the sync's pass, which reads the row, asks the appliances for seconds and writes the
+// row back. On a site with two replicas of the API a pair lost its second appliance so: the pass had read the row with one,
+// and wrote it after the create had saved two. What the tenant changed meanwhile was lost the other way round. Neither
+// drops what the other wrote, for a pair and for a balancer on one VM.
+func TestLBCreateBesideOtherWritersOfItsRow(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name         string
+		ha           bool
+		clones       int // the clone the other writer comes at
+		pass, change bool
+		expires      bool // the pass loses its lock while it is at work, and the create takes it
+	}{
+		{name: "a pair and a pass", ha: true, clones: 2, pass: true},
+		{name: "a pair and a pass that loses its lock", ha: true, clones: 2, pass: true, expires: true},
+		{name: "a pair and a change of the tenant", ha: true, clones: 2, change: true},
+		{name: "one VM and a pass", clones: 1, pass: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			logs := lbLogs(t)
+			if c.expires {
+				defer func(d time.Duration) { lbLease = d }(lbLease)
+				lbLease = 4 * time.Second
+			}
+			s := newLBBuildSite(t, 2, "net-1")
+			es, proj := s.site()
+			// The pass is another replica's. Once it has read the row it waits until the create has answered, or for three
+			// seconds: a create that waits for the pass does not answer before. One that loses its lock goes on after that.
+			read, answered, passed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			other := &Handler{svc: s.h.svc, cloud: s.h.cloud, sdnLock: lock.New(s.db), publicIPs: s.h.publicIPs,
+				pveFor: func(*externalservice.ExternalService) (*pve.Service, error) {
+					once.Do(func() {
+						if c.expires {
+							s.loseLock("lb-"+s.personRow().ExternalID, read, answered)
+							return
+						}
+						close(read)
+						select {
+						case <-answered:
+						case <-time.After(3 * time.Second):
+						}
+					})
+					return s.ps, nil
+				}}
+			clones := 0
+			s.f.vm.Lock()
+			s.f.cloning = func() {
+				if clones++; clones != c.clones {
+					return
+				}
+				row := s.personRow()
+				if c.change {
+					if err := s.h.pveLBUpdateConfig(ctx, es, proj, row, map[string]any{
+						"listeners": []any{map[string]any{"port": float64(80), "protocol": "tcp", "pool": "web"}},
+						"pools":     []any{map[string]any{"name": "web", "members": []any{}}}}); err != nil {
+						t.Error(err)
+					}
+				}
+				if !c.pass {
+					return
+				}
+				if !c.ha { // of a balancer on one VM a pass writes nothing before its create is older than any can be
+					if _, err := s.db.C("cloudResource").SetByID(ctx, row.ID, pgdoc.M{"createdAt": time.Now().UTC().Add(-2 * lbBuildTimeout)}, nil); err != nil {
+						t.Error(err)
+					}
+				}
+				go func() {
+					defer close(passed)
+					if _, err := other.pveLBApply(ctx, es, proj, row.ExternalID); (err != nil) != c.expires {
+						t.Errorf("the pass: %v, want an error from one that lost its lock only", err)
+					}
+				}()
+				<-read
+			}
+			s.f.vm.Unlock()
+			s.personLB(c.ha)
+			close(answered)
+			if c.pass {
+				<-passed
+			}
+			lb := s.personLBUntil("after the create", nil, func(lb *loadBalancer) bool { return lb.Status == lbStatusActive })
+			if want := map[bool]int{true: 2}[c.ha]; len(lb.Appliances) != want || lb.ServerID != "301" || lb.PrivateIP == "" || lb.PublicIP == "" ||
+				len(lb.Listeners) != map[bool]int{true: 1}[c.change] {
+				t.Fatalf("the row: VM %q (%s, %s), appliances %+v, listeners %+v", lb.ServerID, lb.PrivateIP, lb.PublicIP, lb.Appliances, lb.Listeners)
+			}
+			if vms := s.f.built(); len(vms) != clones || strings.Contains(logs(), "take back an appliance") {
+				t.Fatalf("%d clones, VMs %+v; an appliance was lost from the row on the way:\n%s", clones, vms, logs())
+			}
+		})
+	}
+}
+
+// pass is one pass of the sync over the site's balancers.
+func (s *lbBuildSite) pass() {
+	s.t.Helper()
+	es, _ := s.site()
+	if err := s.h.ReconcileLoadBalancers(context.Background(), s.ps, es); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// rewrite puts the person's balancer row in the state change leaves it in.
+func (s *lbBuildSite) rewrite(change func(*loadBalancer)) {
+	s.t.Helper()
+	es, _ := s.site()
+	if _, err := s.h.lbEdit(context.Background(), es, s.personRow().ExternalID, change); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// building holds the balancer's build lock, as another replica does while it builds, until the test ends it.
+func (s *lbBuildSite) building() (end func()) {
+	s.t.Helper()
+	_, end, ok, err := lock.New(s.db).HoldWork(context.Background(), "lb-build-"+s.personRow().ExternalID, lbLease, 0)
+	if err != nil || !ok {
+		s.t.Fatal(ok, err)
+	}
+	return end
+}
+
+// servers is how many SERVER rows the project has: what it is billed for.
+func (s *lbBuildSite) servers() int {
+	s.t.Helper()
+	rows, err := s.h.cloud.FindByServiceProjectAndType(context.Background(), "svc", "p1", cloud.TypeServer)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return len(rows)
+}
+
+// fresh is a guest no configuration ever reached.
+func fresh(g *lbGuest) { *g = lbGuest{packages: "installed", haproxy: true} }
+
+func pairActive(lb *loadBalancer) bool { return lb.Status == lbStatusActive && len(lb.Appliances) == 2 }
+
+// A site where a pair lost an appliance from its row: the next pass takes the VM back, and the pair is whole without a new
+// build. While a build is at work, maybe in the other replica, the VM can be that build's and stays as it is. One that does
+// not run is removed, and is billed no more: by the word of its node, since the list lags, and never without it.
+func TestLBPairTakesBackAnApplianceItsRowLost(t *testing.T) {
+	ctx := context.Background()
+	s := newLBBuildSite(t, 3, "net-1")
+	s.personLB(true)
+	s.personLBUntil("the create", nil, pairActive)
+	es, proj := s.site()
+	fake := func(change func()) {
+		s.f.vm.Lock()
+		defer s.f.vm.Unlock()
+		change()
+	}
+	lose := func() {
+		t.Helper()
+		s.rewrite(func(lb *loadBalancer) { lbTakeOut(lb, "302") })
+		s.f.set("302", fresh)
+	}
+	row := func() *loadBalancer { return s.personLBUntil("", nil, func(*loadBalancer) bool { return true }) }
+	alone := func(what string, vms int) {
+		t.Helper()
+		s.pass()
+		if lb := row(); len(s.f.built()) != vms || s.servers() != vms || len(lb.Appliances) != 1 || lb.Status != lbStatusDegraded {
+			t.Fatalf("%s: VMs %+v, %d SERVER rows, %s %+v", what, s.f.built(), s.servers(), lb.Status, lb.Appliances)
+		}
+	}
+	back := func(what string) {
+		t.Helper()
+		lb := s.personLBUntil(what, s.pass, pairActive)
+		if a := lb.Appliances[1]; a.PrivateIP == "" || a.PrivateIP == lb.Appliances[0].PrivateIP || a.HAProxyHash == "" || len(s.f.built()) != 2 || s.servers() != 2 {
+			t.Fatalf("%s: %+v, VMs %+v, %d SERVER rows", what, a, s.f.built(), s.servers())
+		}
+	}
+
+	lose()
+	built := s.building()
+	alone("a pass beside a build", 2)
+	built()
+	fake(func() { s.f.mute = "302" })
+	alone("a VM whose node does not say whether it runs", 2)
+	fake(func() { s.f.mute, s.f.late = "", "302" })
+	s.pass()
+	fake(func() { s.f.late = "" })
+	back("a VM the list still calls stopped")
+
+	// Two VMs no row names, and room for one.
+	if _, err := s.h.lbBuildAppliance(ctx, nil, proj, es, s.ps, row()); err != nil {
+		t.Fatal(err)
+	}
+	if lose(); len(s.f.built()) != 3 || s.servers() != 3 {
+		t.Fatalf("VMs %+v, %d SERVER rows, want three of each", s.f.built(), s.servers())
+	}
+	back("the one of two there is room for")
+	if s.f.clones != 3 {
+		t.Fatalf("%d clones, want none for an appliance that was taken back", s.f.clones)
+	}
+
+	second := row().Appliances[1].ServerID
+	s.rewrite(func(lb *loadBalancer) { lbTakeOut(lb, second) })
+	if err := s.h.publicIPs.ReleaseNIC(ctx, "svc", second, privateNIC); err != nil {
+		t.Fatal(err)
+	}
+	alone("a VM without its address", 1)
+
+	if herr := s.h.pveLBReplace(ctx, &user.User{Sub: "u1", FirstName: "Ada"}, es, proj, s.personRow()); herr != nil {
+		t.Fatal(herr.Msg)
+	}
+	second = s.personLBUntil("the replace", nil, func(lb *loadBalancer) bool { return pairActive(lb) && lb.Replacing == "" }).Appliances[1].ServerID
+	s.rewrite(func(lb *loadBalancer) { lbTakeOut(lb, second) })
+	s.f.set(second, func(g *lbGuest) { g.stopped = true })
+	alone("a stopped VM", 1)
+	if err := s.h.pveDeleteLoadBalancer(ctx, es, proj, s.personRow()); err != nil || len(s.f.built()) != 0 {
+		t.Fatalf("the delete: %v, VMs %+v", err, s.f.built())
+	}
+}
+
+// The row a pass wrote back can be of before the create had put the public address in it. The pair gets the address it
+// holds back with its appliances, and serves on it. While the platform finds none, the appliances are given nothing and
+// the row does not read ACTIVE.
+func TestLBPairFindsTheAddressItsRowLost(t *testing.T) {
+	s := newLBBuildSite(t, 2, "net-1")
+	s.personLB(true)
+	vip := s.personLBUntil("the create", nil, pairActive).PublicIP
+	first := func(lb *loadBalancer) { // the row as the create inserted it
+		*lb = loadBalancer{ID: lb.ID, Name: lb.Name, Status: lbStatusBuild, NetworkID: lb.NetworkID, NetworkRef: lb.NetworkRef,
+			PublicNetworkID: lb.PublicNetworkID, HA: true, FlavorID: lb.FlavorID}
+	}
+	s.rewrite(first)
+	s.f.set("301", fresh)
+	s.f.set("302", fresh)
+	lb := s.personLBUntil("the passes after it", s.pass, pairActive)
+	if len(lb.VIPs) != 1 || lb.VIPs[0] != vip || lb.PublicIP != vip || lb.ServerID == "" || lb.PrivateIP == "" || s.f.clones != 2 {
+		t.Fatalf("the row: VM %q (%s), addresses %v and %q, want %s; %d clones", lb.ServerID, lb.PrivateIP, lb.VIPs, lb.PublicIP, vip, s.f.clones)
+	}
+	for _, id := range []string{"301", "302"} {
+		s.f.set(id, func(g *lbGuest) {
+			if !strings.Contains(g.disk[lbGuestKeepalived], vip+"/24 dev ens19") {
+				t.Errorf("appliance %s does not serve %s:\n%s", id, vip, g.disk[lbGuestKeepalived])
+			}
+		})
+	}
+
+	none := func(what string) {
+		t.Helper()
+		s.rewrite(func(lb *loadBalancer) { lb.VIPs, lb.PublicIP = nil, "" })
+		s.f.set("301", fresh)
+		s.f.set("302", fresh)
+		s.pass()
+		got := s.personLBUntil(what, nil, func(*loadBalancer) bool { return true })
+		if got.Status != lbStatusError || !strings.Contains(got.StatusMessage, "does not find the public address") || len(got.VIPs) != 0 {
+			t.Fatalf("%s: %s %q %v", what, got.Status, got.StatusMessage, got.VIPs)
+		}
+		s.f.set("301", func(g *lbGuest) {
+			if len(g.disk) != 0 {
+				t.Errorf("%s: the appliance was given %v", what, g.disk)
+			}
+		})
+	}
+	ctx := context.Background()
+	es, proj := s.site()
+	extra, err := s.h.publicIPs.Allocate(ctx, "svc", "p1", LBAddressOwner(lb.ID), publicNIC, *pveAllowedPublicNetwork(es, proj, lb.PublicNetworkID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	none("which of two addresses is not known")
+	if err := s.h.publicIPs.release(ctx, pgdoc.M{"serverId": LBAddressOwner(lb.ID), "ip": extra.IP}); err != nil {
+		t.Fatal(err)
+	}
+	for _, other := range []pgdoc.M{{"projectId": "p2"}, {"projectId": "p1", "networkId": "vmbr9"}} {
+		if _, err := s.db.C("pvePublicIp").SetFieldsOne(ctx, pgdoc.M{"serverId": LBAddressOwner(lb.ID)}, other, nil); err != nil {
+			t.Fatal(err)
+		}
+		none("an address of another project, or of another network")
+	}
+}
+
+// A create on one VM whose last write of the row failed, or that stopped before it: the VM runs and no row names it. Once
+// no create can be at work any more, a pass gives the row its VM and its addresses, and starts the VM when it is stopped.
+// A VM without its addresses is of no use, and is removed.
+func TestLBOnOneVMFindsTheVMItsRowDoesNotName(t *testing.T) {
+	ctx := context.Background()
+	s := newLBBuildSite(t, 1, "net-1")
+	es, proj := s.site()
+	undo := s.onWrite("UPDATE", "cloudResource", `NEW.doc->>'type' = 'LOAD_BALANCER'`, `RAISE EXCEPTION 'no room for the row'`)
+	w := httptest.NewRecorder()
+	s.h.pveCreateLoadBalancer(w, httptest.NewRequest(http.MethodPost, "/", nil), &user.User{Sub: "u1", FirstName: "Ada"}, proj, es,
+		map[string]any{"name": "web", "flavorId": "lb-small", "networkId": "net-1", "publicNetworkId": "vmbr1", "ha": false})
+	undo()
+	if w.Code < 500 || len(s.f.built()) != 1 || s.servers() != 1 {
+		t.Fatalf("a create that cannot write its row: %d %s, VMs %+v, %d SERVER rows", w.Code, w.Body, s.f.built(), s.servers())
+	}
+	unnamed := func(what string) {
+		t.Helper()
+		s.pass()
+		s.personLBUntil(what, nil, func(lb *loadBalancer) bool {
+			if lb.ServerID != "" || lb.Status != lbStatusBuild || len(s.f.built()) != 1 {
+				t.Fatalf("%s: VM %q, %s %q, VMs %+v", what, lb.ServerID, lb.Status, lb.StatusMessage, s.f.built())
+			}
+			return true
+		})
+	}
+	unnamed("a create that can still be at work")
+	if _, err := s.db.C("cloudResource").SetByID(ctx, s.personRow().ID, pgdoc.M{"createdAt": time.Now().UTC().Add(-2 * lbBuildTimeout)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	built := s.building()
+	unnamed("a create that is at work")
+	built()
+
+	held, err := s.h.publicIPs.ForServer(ctx, "svc", "301")
+	if err != nil || len(held) != 2 {
+		t.Fatalf("the VM's addresses: %+v, %v", held, err)
+	}
+	for _, stopped := range []bool{false, true} {
+		s.f.set("301", func(g *lbGuest) { fresh(g); g.stopped = stopped })
+		lb := s.personLBUntil("the passes after it", s.pass, func(lb *loadBalancer) bool { return lb.Status == lbStatusActive })
+		for _, a := range held {
+			if got := map[bool]string{true: lb.PublicIP, false: lb.PrivateIP}[a.IsPublic()]; got != a.IP {
+				t.Fatalf("stopped %v: the row has %q where the VM has %s", stopped, got, a.IP)
+			}
+		}
+		if lb.ServerID != "301" || lb.PrivatePrefix != 24 || s.f.clones != 1 || s.servers() != 1 {
+			t.Fatalf("stopped %v: VM %q, prefix %d, %d clones, %d SERVER rows", stopped, lb.ServerID, lb.PrivatePrefix, s.f.clones, s.servers())
+		}
+		s.rewrite(func(lb *loadBalancer) {
+			*lb = loadBalancer{ID: lb.ID, Name: lb.Name, Status: lbStatusBuild, NetworkID: lb.NetworkID, PublicNetworkID: lb.PublicNetworkID}
+		})
+	}
+
+	if err := s.h.publicIPs.ReleaseNIC(ctx, "svc", "301", publicNIC); err != nil {
+		t.Fatal(err)
+	}
+	s.pass()
+	lb := s.personLBUntil("without its address", nil, func(*loadBalancer) bool { return true })
+	if lb.Status != lbStatusError || lb.ServerID != "" || len(s.f.built()) != 0 || s.servers() != 0 {
+		t.Fatalf("a VM without its public address: %s, VM %q, VMs %+v, %d SERVER rows", lb.Status, lb.ServerID, s.f.built(), s.servers())
+	}
+}
+
+// A create on one VM holds the balancer's build lock until its row names the VM, for as long as the build takes.
+func TestLBOnOneVMHoldsItsBuildLock(t *testing.T) {
+	s := newLBBuildSite(t, 1, "net-1")
+	taken := false
+	s.f.vm.Lock()
+	s.f.cloning = func() {
+		_, end, ok, err := s.h.lbBuildLock(context.Background(), s.personRow().ExternalID)
+		if err != nil {
+			t.Error(err)
+		} else if ok {
+			taken = true
+			end()
+		}
+	}
+	s.f.vm.Unlock()
+	if s.personLB(false); taken {
+		t.Fatal("the lock was free while the VM was built")
+	}
+	s.personLBUntil("the create", nil, func(lb *loadBalancer) bool { return lb.Status == lbStatusActive })
+	s.building()()
+}
+
+// A cluster's pair is completed by the cluster's own build, which waits after one that failed: a pass meanwhile takes no VM
+// back, and the build removes the VM no row names.
+func TestLBClusterPairTakesNothingBack(t *testing.T) {
+	logs := lbLogs(t)
+	s := newLBBuildSite(t, 2, "net-1")
+	s.until("the first Service", []string{"web"}, lbAllReady)
+	s.quiet()
+	es, _ := s.site()
+	if _, err := s.h.lbEdit(context.Background(), es, s.ext, func(lb *loadBalancer) {
+		lbTakeOut(lb, "302")
+		lb.Cluster.BuildFailedAt = time.Now().UTC().Format(time.RFC3339)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.h.lbClusterConverge(context.Background(), "c1", true)
+	if lb := s.row(); len(lb.Appliances) != 1 || len(s.f.built()) != 2 {
+		t.Fatalf("a pass before the next build: %+v, VMs %+v", lb.Appliances, s.f.built())
+	}
+	s.aged()
+	s.h.lbClusterConverge(context.Background(), "c1", true)
+	if lb := s.row(); len(lb.Appliances) != 2 || len(s.f.built()) != 2 || s.f.clones != 3 || strings.Contains(logs(), "take back an appliance") {
+		t.Fatalf("the next build: %+v, VMs %+v, %d clones", lb.Appliances, s.f.built(), s.f.clones)
+	}
+}

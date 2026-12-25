@@ -597,8 +597,9 @@ class WorkflowTest(unittest.TestCase):
         # A missing record does not prove that nothing was pushed (a killed run), so the summary must not say so.
         self.assertNotIn("pushed nothing", publish)
         self.assertIn("No digest record was written.", publish)
-        # Both jobs install the same helm, by sha256.
-        self.assertEqual(text.count('printf \'%s  %s\\n\' "$HELM_SHA256"'), 2)
+        # Both jobs install the same helm, by sha256 (install_helm.sh, run in test_ci_gates.py).
+        self.assertEqual(text.count("        run: bash .github/scripts/install_helm.sh\n"), 2)
+        self.assertRegex(text, r"(?m)^  HELM_SHA256: [0-9a-f]{64}$")
         for uses in re.findall(r"uses: (\S+)", text):
             self.assertRegex(uses, r"@[0-9a-f]{40}$")
 

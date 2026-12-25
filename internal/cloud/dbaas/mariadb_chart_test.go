@@ -149,7 +149,12 @@ func TestChartMariaDBStaging(t *testing.T) {
 			if dig(replica, "recovery", "enabled") != true {
 				t.Errorf("the repair is off: %v", replica)
 			}
-			read("repair's restore", dig(replica, "bootstrapFrom", "restoreJob", "resources"), "")
+			asks, _ := dig(replica, "bootstrapFrom", "restoreJob", "resources").(map[string]any)
+			read("repair's restore", asks, "")
+			// The replica's pod stays on the machine, with its room, while the job runs beside it.
+			if digStr(asks, "requests", "memory") != "128Mi" {
+				t.Errorf("a repair needs the room of the database twice: %v", asks)
+			}
 		}
 		return got, objects
 	}
@@ -159,6 +164,19 @@ func TestChartMariaDBStaging(t *testing.T) {
 	}
 	if got, _ = jobs(1, 80, true); fmt.Sprint(got) != fmt.Sprint(map[string]limit{"backup": {"80Gi", "80Gi", "36864Mi"}}) {
 		t.Errorf("one instance on machines with 160 GiB: %v", got)
+	}
+	// The jobs of a backup run on the machine of an instance, behind the same taints. Without any nothing is written.
+	taint := `[{"effect":"NoSchedule","key":"dedicated","operator":"Exists"}]`
+	for _, want := range []string{taint, "null"} {
+		for name, o := range mariaDBChart(t, "11.8", 3, func(_ *Config, values map[string]any) {
+			if want == taint {
+				values["scheduling"] = map[string]any{"tolerations": []any{map[string]any{"key": "dedicated", "operator": "Exists", "effect": "NoSchedule"}}}
+			}
+		}) {
+			if k := digStr(o, "kind"); (k == "PhysicalBackup" || k == "MariaDB") && asJSON(t, dig(o, "spec", "tolerations")) != want {
+				t.Errorf("%s has the tolerations %s, want %s", name, asJSON(t, dig(o, "spec", "tolerations")), want)
+			}
+		}
 	}
 	if got, objects := jobs(3, 80, false); len(got) != 0 || dig(objects["MariaDB "], "spec", "replication", "enabled") != true {
 		t.Errorf("without backups: %v", got)
@@ -203,5 +221,65 @@ func TestChartOtherEnginesRenderAsOn064(t *testing.T) {
 		if got := fmt.Sprintf("%x", sha256.Sum256([]byte(raw)))[:16]; got != want {
 			t.Errorf("%s renders other objects than on 0.6.4: %s", engine, got)
 		}
+	}
+}
+
+// What the portal says of a larger disk (storage_restarts) is what the chart does: it restarts a MariaDB when the settings of
+// the server change with the size. Whatever the customer's backup policy reads: a location with another store makes that
+// "unavailable", and the database keeps its backups and the limit.
+func TestMariaDBGrowthRestartsAreSaid(t *testing.T) {
+	said := func(svc *Service, spec DatabaseSpec, app map[string]any) (bool, map[string]any) {
+		db := databaseData(app, &databaseSource{svc: svc, projectID: spec.ProjectID, dbID: spec.ID})["database"].(map[string]any)
+		policy, _ := db["backup"].(map[string]any)
+		return db["storage_restarts"] == true, policy
+	}
+	svc, api, spec, values := mariaDB(t, "0.7.0", nil)
+	app := api.apps[key("argocd", spec.ID)]
+	backup := plainJSON(values()["backup"])
+	settings := func(size int) string {
+		values()["storage"] = map[string]any{"sizeGi": size}
+		for _, doc := range renderChart(t, values()) {
+			if doc["kind"] == "MariaDB" {
+				return digStr(doc, "spec", "myCnf")
+			}
+		}
+		t.Fatal("no MariaDB")
+		return ""
+	}
+	seen := map[bool]int{}
+	for _, instances := range []int{1, 3} {
+		for name, change := range map[string]func(b map[string]any){
+			"backups": func(map[string]any) {}, "off": func(b map[string]any) { b["enabled"] = false },
+			"no bucket": func(b map[string]any) { b["s3"].(map[string]any)["bucket"] = "" },
+		} {
+			values()["instances"], values()["backup"] = instances, plainJSON(backup)
+			change(values()["backup"].(map[string]any))
+			restarts := settings(20) != settings(40)
+			if got, _ := said(svc, spec, app); got != restarts {
+				t.Errorf("%d instances, %s: said %t, the chart restarts it: %t", instances, name, got, restarts)
+			}
+			seen[restarts]++
+		}
+	}
+	if seen[true] != 1 || seen[false] != 5 {
+		t.Errorf("restarts %v", seen)
+	}
+	values()["instances"], values()["backup"] = 3, plainJSON(backup)
+	for pin, want := range map[string]bool{"0.6.4": false, "v0.6.4": false, "0.7.0": true, "v0.7.0": true, "0.7.0+build.2": true, "0.7.x": false} {
+		dig(app, "spec", "source").(map[string]any)["targetRevision"] = pin
+		if got, _ := said(svc, spec, app); got != want {
+			t.Errorf("on chart %s: said %t, want %t", pin, got, want)
+		}
+	}
+	// A range is the chart that ArgoCD resolved it to.
+	sync := dig(app, "status", "sync").(map[string]any)
+	sync["revision"], sync["comparedTo"].(map[string]any)["source"].(map[string]any)["targetRevision"] = "0.7.0", "0.7.x"
+	dig(app, "spec", "source").(map[string]any)["targetRevision"] = "0.7.x"
+	if got, _ := said(svc, spec, app); !got {
+		t.Error("a range that is resolved to 0.7.0 is not said to restart")
+	}
+	svc.cfg.Backup.Bucket = "another"
+	if got, policy := said(svc, spec, app); !got || policy["enabled"] != false || policy["policy"] != backupUnavailable {
+		t.Errorf("after the location got another store: said %t, the policy %v", got, policy)
 	}
 }

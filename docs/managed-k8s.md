@@ -295,7 +295,8 @@ sequenceDiagram
   console compares the cluster's `chart_version` with the provider's `kubernetesPlatformVersion` (the project's
   services list, `GET /api/v1/project/{id}/service`) and shows "Platform update available" with both versions on the cluster's
   page. The operator's provider page lists `chartVersion` per cluster next to `providerChartVersion`
-  (`GET /api/v1/admin/service/{id}/k8s-clusters`) and counts the clusters behind. The cluster's own row in the
+  (`GET /api/v1/admin/service/{id}/k8s-clusters`), counts the clusters behind and, from v0.18.0, names those with block volumes
+  whose [storage driver can format a disk that holds data](#a-storage-driver-that-can-format-a-disk). The cluster's own row in the
   tenant API carries `chart_version` only: a script reads the provider's version from the services list. A
   cluster with a load balancer controller is behind in a second way, which no chart version shows: its controller
   runs another image than the portal pins now (a portal release that changed nothing in the chart). The portal
@@ -482,9 +483,9 @@ paths and never reaches a tenant. The first match in this order wins:
 |---|---|---|---|
 | `provider_access_refused` | A ProxmoxCluster or ProxmoxMachine condition that is not True carries Proxmox's refusal of the token ("authentication failure", "not authorized", "401 unauthorized"), or the ProxmoxCluster has no `ProxmoxAvailable` condition 10 min after it was made (CAPMOX reports only after it opened the Proxmox API) | The platform cannot reach the virtualization provider. Contact the operator. | at once |
 | `no_capacity` | The Machine's failure message or the ProxmoxMachine's condition says CAPMOX could not reserve memory on the node (`cannot reserve ... of memory on node`, reason `VMProvisionFailed` at CAPMOX v0.9.2; a condition counts only with that reason, so a clone that is retried is `vm_create_retrying` whatever its message says) | The host has no free capacity for this machine, and it is not retried. Reduce the count or pick a smaller flavor; to retry, reduce the count by one and raise it again. | at once |
-| `vm_create_failed` | Reason `VMProvisionFailed` or `TaskFailed`, phase `Failed`, or a failure message on the Machine: CAPMOX skips the machine from then on | Creating the virtual machine failed and is not retried. Reduce the count by one and raise it again, or delete and recreate the cluster. | at once |
-| `vm_create_retrying` | Reason `CloningFailed` or `PoweringOnFailed` | Creating the virtual machine failed; retrying automatically. | by bound |
-| `node_not_ready` | Phase Running, `NodeReady` not True | The node joined but is not Ready. Check it with kubectl. | 20 min |
+| `vm_create_failed` | Reason `VMProvisionFailed` or `TaskFailed`, phase `Failed`, or a failure message on the Machine, on a machine that is not Running yet: CAPMOX skips the machine from then on. A clone that found its storage locked by other clones ends here only after eleven tries, with a provider before build `v0.9.2-pc.3` after the first ([Machines on a shared storage](managed-services.md#machines-on-a-shared-storage)). So does one that found the cloud-init drive of an earlier clone in its way, with a provider before `v0.9.2-pc.4` after the first ([how to look and to free it](managed-services.md#a-disk-that-a-failed-clone-left)) | Creating the virtual machine failed and is not retried. Reduce the count by one and raise it again, or delete and recreate the cluster. | at once |
+| `vm_create_retrying` | Reason `CloningFailed` or `PoweringOnFailed`; from build `v0.9.2-pc.3` of the provider also a clone that found its storage locked by other clones, from `v0.9.2-pc.4` one that found a disk in its way that an earlier clone left, or whose VM number another VM got at the same moment | Creating the virtual machine failed; retrying automatically. | by bound |
+| `node_not_ready` | Phase Running, `NodeReady` not True | The node joined but is not Ready. Check it with kubectl. If its server was deleted, use Replace in the table of node groups: it is offered there once the group needs attention, 20 minutes after the node stopped. | 20 min; at once when CAPMOX has given the machine up (reason `VMProvisionFailed`), as it does when another VM of the project has the number of its VM, on another Proxmox node |
 | `waiting_control_plane` | Phase Pending and the control plane is not Ready | Waiting for the control plane. | never |
 | `creating_vm` | Reason `Cloning`, `WaitingForDiskReconciliation`, `WaitingForStaticIPAllocation`, `WaitingForBootstrapDataReconciliation`, or no ProxmoxMachine condition yet | Creating the virtual machine. | by bound |
 | `starting_vm` | Reason `WaitingForVMPowerUp`, `WaitingForCloudInit`, `WaitingForBootstrapReady`, `WaitingForClusterAPIMachineAddresses` | Starting the virtual machine. | by bound |
@@ -623,6 +624,33 @@ none, permission `admin:service:manage`). The portal deletes that Machine and Cl
 - A machine that is the last Ready node of its node group is refused with `409` and
   `details.reason = "last_ready_node"`; the consoles then ask once more and send `confirm`. A machine without a
   Node needs no confirmation.
+- **A machine whose VM is gone**, deleted from the server list or in Proxmox, is replaced the same way. Proxmox may have
+  given the VM's number to another VM meanwhile. When the cluster's token can read that VM, the provider compares it and leaves
+  it alone. When it cannot, because the VM is outside the project's pool (a machine of the platform, for example), the provider
+  asks the pool from build `v0.9.2-pc.4` on: a pool that does not list the number means that the machine's VM is gone. Before that
+  build the Machine stays in `Deleting` (the provider logs `cannot find vm with id <n>` with a 403), no new machine is made,
+  and a delete of the cluster hangs as well. Tested in the build of the provider's image, not on a lab yet.
+- **To end such a deletion by hand**, on build `v0.9.2-pc.2` or `-pc.3` or when it stays on a later one: look in Proxmox whose VM
+  `<n>` is. Only when it is not the machine's (the VM of a machine has its name), run on the management cluster
+  `kubectl -n pc-<projectId> annotate proxmoxmachine <machine> vm.capmox.cluster.x-k8s.io/delete-accepted=true`. The provider then
+  takes a refused read for a VM that is gone, and touches no VM. One that it can read is still compared first.
+- **Do not take a worker's VM out of the project's pool to keep it.** While the cluster's token can still read the VM, the delete of
+  its machine finds it by its UUID and destroys it, stopped or not: in a pool inside the project's, for example. When the
+  token cannot read it, the machine counts as gone from build `v0.9.2-pc.4` on: the VM is left as it is, and its address can go to the
+  next machine.
+- **The server list does not delete a worker (from v0.18.0).** A delete there destroyed the VM behind Cluster API's back: the
+  node group was short of a node from then on, and only Replace brought it back. The portal answers `409` with
+  `details.reason = "cluster_machine"` and names Replace and a lower count, and refuses a rebuild, a snapshot rollback and a
+  restore from a backup the same way, because each gives the node another disk ([api.md](api.md#route-groups)). The VM's
+  `pc-k8s-<clusterId>` tag decides, read at the request and at each of its steps (`pve.BindVM`), together with the project's
+  clusters. A worker whose cluster the project no longer has can be deleted, and so ends its bill. A worker of a node group that
+  was removed cannot, and the cluster's page has no group to lower for it: it goes with the next node group edit or upgrade, and if
+  it stays after that the portal may not delete MachineDeployments
+  ([a node group that is removed](#a-node-group-that-is-removed) has the role to apply). A VM with the tag of a living cluster that
+  has no Machine for it cannot either: the operator destroys it in Proxmox, and the next sync ends its row. Not verified on a lab.
+- The machine to replace is named by its Cluster API Machine. The server is made with that name, and **Rename** changes only the
+  server's: a renamed worker is no longer in the instance list, and Replace by its new name answers `404`. Rename it back (its
+  node still has the name), or use **Machines** in the admin console.
 - It works on any chart version. It needs `delete` on `machines.cluster.x-k8s.io` for the portal's service account
   (RBAC below); without it the action answers `502`: a tenant is told to contact the operator, the operator's
   route says what to apply (`deploy/mgmt-cluster/rbac.yaml`, or platform chart 0.1.3).
@@ -756,22 +784,31 @@ In the console the button is **Turn on high availability** on the cluster's page
 
 ### CPU of a hosted control plane
 
-On a managed platform a hosted control plane requests no CPU, unless the `kamaji` machines of the platform [autoscale](managed-services.md#node-autoscaling)
-(then 135m for each replica). A pod without a request gets what the others leave when its machine is busy, so the control planes
+From cluster chart 0.2.2 a hosted control plane requests a little CPU: 50m for each replica, or 140m where the `kamaji` machines of the platform
+[autoscale](managed-services.md#node-autoscaling), and there 135m on charts 0.2.0 and 0.2.1. The platform BOM pins 0.3.2 from 0.18.0 on, so new
+clusters have the request, and existing ones get it with their platform update. A pod without a request gets what the others leave when its machine is busy, so those control planes
 get slow first. On test sites with two cores of 2.0 GHz for each `kamaji` machine, a cluster with one API server was away for up
 to 79 seconds while the platform's network agent was replaced beside it.
 
 - **What to do.** Give the group `kamaji` more machines or more cores when the Check row `kamaji-cpu` warns
   ([before an upgrade](managed-services.md#how-to-upgrade)).
-- **Cluster chart 0.2.2 is published, but no release pins it.** It gives each container a small CPU request. When a running cluster
-  moved to it from 0.2.1, the starting pods had a request and the serving ones had none, and on three of seven test sites its API
-  failed for 10 to 56 seconds, with three replicas too. Do not set it as a provider's `chartVersion`.
-- **Charts 0.3.0 (published) and 0.3.1 (the source) have the request too**, and no platform BOM pins them: the API server requests 30m,
-  the controller manager 10m, the scheduler and the konnectivity server 5m each, 50m for one replica. A site of the installer registers
-  the chart of its checkout for a new provider, and `make install` moves its own sandbox cluster to that chart, outside of the order
-  below. Give an etcd that runs there [a request of its own](install.md#a-cpu-request-for-an-etcd-that-runs) first, and run it at a quiet
-  hour: the same failure is possible. On a site with customers set neither as a provider's `chartVersion` before a test site has shown the
-  move, as described at the end of this section.
+- **After an upgrade of the platform to 0.18.0 or later from an older one press Bump all soon**, on the page of the Kubernetes provider, at a quiet hour.
+  The plan of the upgrade says so, and the page counts the clusters that are still pinned to a chart before 0.2.2. Why: see "Do not stay half way" below.
+  - **Tell the owners first.** **Bump all** is each cluster's platform update, with everything between its chart and the pin. Look at clusters far behind it: from a
+    chart before 0.1.19 some Services of the owner lose or get a public address (his guide *Kubernetes*, "A cluster made before v0.11.1").
+  - **The page counts pins, not what runs.** A cluster with an older pin can request CPU already, where the machines autoscale or did, and one with the new pin may not yet when
+    its sync failed. So look afterwards, on the platform cluster. Every line must have a CPU and say `Ready`, but for `pc-sandbox` (below):
+
+    ```bash
+    kubectl get tenantcontrolplanes -A -o custom-columns='NAME:.metadata.name,CPU:.spec.controlPlane.deployment.resources.apiServer.requests.cpu,STATUS:.status.kubernetesResources.version.status'
+    ```
+- **The request:** the API server 30m, the controller manager 10m, the scheduler and the konnectivity server 5m each. Charts 0.2.2, 0.3.0, 0.3.1
+  and 0.3.2 have it. No release pins the first three. Do not set 0.2.2 or 0.3.0 as a provider's `chartVersion`: they do not tell the portal that Kamaji has got
+  it. 0.3.1 does, but only 0.3.2 also stops
+  [the storage driver from formatting a disk that holds data](#a-storage-driver-that-can-format-a-disk), which is worse than an API that is away for a minute.
+- **A site of the installer** registers the chart of its checkout for a new provider, and `make install` moves its own sandbox cluster to
+  that chart, outside of the order below. Give an etcd that runs there [a request of its own](install.md#a-cpu-request-for-an-etcd-that-runs) first,
+  and run it at a quiet hour: its API can fail for a minute or more, as measured below.
 - **Why so little.** A pod whose request does not fit does not start, which is worse than a slow one. A control plane uses about
   0.6 GiB of memory, so on a machine with up to about 11 GiB for each core the memory runs out first. For one machine that also holds
   Kamaji and three members of etcd:
@@ -788,7 +825,7 @@ to 79 seconds while the platform's network agent was replaced beside it.
   not fit the old ones go on serving, and the cluster stays in progress until the group has more cores or machines.
 - **An existing cluster gets the request with its platform update** (*Apply platform update*, or the operator's **Bump**) to such a chart,
   and not before: the update replaces the pods of its control plane once
-  ([what is noticed](managed-services.md#what-stops-and-for-how-long)). An upgrade of the platform to a BOM that pins one changes no
+  ([what is noticed](managed-services.md#what-stops-and-for-how-long)). An upgrade of the platform to a BOM that pins one replaces no
   control plane for it. It gives the etcd that the clusters share [a request of its own](managed-services.md#three-members-of-etcd) first.
 - **The move itself can cut APIs, so clusters move one after the other.** The kernel gives pods with a request many times the CPU of those without. While a
   new API server starts, for about 6 seconds of processor time, those without a request on the same machine wait. On three of seven test sites the
@@ -796,16 +833,31 @@ to 79 seconds while the platform's network agent was replaced beside it.
   - **One cluster after the other** (from v0.18.0). The portal moves the next cluster of the provider to another chart only when every API server of
     the one before is a new one and Ready, or after 15 minutes. Until then a platform update is refused with 409, and **Bump all** waits.
     **Bump all** moves the clusters of one API server first: three that start at once cut the API of a cluster that has only one and no request yet. That holds for a cluster
-    that has a request too: its new API servers take the CPU of those without one just the same. An update that keeps the chart waits for nobody.
+    that has a request too: its new API servers take the CPU of those without one just the same. When a cluster of one cannot be moved, because another change of it
+    runs for example, **Bump all** moves none with several, says why, and you press it again. An update that keeps the chart waits for nobody.
   - **The new pod of a single replica** (from chart 0.3.1): the scheduler prefers another machine than the one that serves. It is a preference, not a
     rule: with one machine, or when the others are full, the new pod starts beside the old one. The measurement below shows no effect of it, only
     of the order.
   - **What is left.** API servers without a request beside one that starts answer some requests late. On a site with one `kamaji` machine, or whose
-    machines are full, do it at a quiet hour.
+    machines are full, do it at a quiet hour. The control plane of a separate sandbox cluster (`pc-sandbox`) that was built on an older chart
+    keeps that chart, and no **Bump all** moves it: unless the `kamaji` machines autoscale it goes on without a request, and starting or stopping a
+    sandbox can fail while an API server starts beside it.
   - **Do not stay half way.** Once some clusters have a request, every start of one of their pods takes the CPU from those without: a Kubernetes upgrade,
     a new cluster, or the drain of a `kamaji` machine, which starts several at once. Where such a chart is pinned, move all clusters with **Bump all** soon.
 
-  Measured with the real programs (Kubernetes 1.36.8, etcd 3.6.18) in the cgroups a kubelet makes, on three "machines" of two threads at
+  **Measured on test sites** on the way to 0.18.0, each with a cluster of one and a cluster of three API servers, under constant reads and writes. The
+  number is the longest time without an answer. No confirmed write was lost in any of them.
+
+  | Move | Cluster of one | Cluster of three |
+  |---|---|---|
+  | Both at once, on two sites | 45 seconds on each | 11 and 18 seconds |
+  | One after the other, the cluster of three first: four rounds on two sites | 10 to 79 seconds | 2 seconds, and none (measured in two of them) |
+  | One after the other, the cluster of one first, as **Bump all** does now: six rounds on two sites | none in five, 5.8 seconds once | 0 to 14.5 seconds |
+
+  Two other sites noticed nothing when both moved at once. These moves went to chart 0.3.1. The BOM pins 0.3.2, which renders the control plane as 0.3.1 does,
+  but for the version on its Deployment, and brings [another storage driver](#a-storage-driver-that-can-format-a-disk).
+
+  Measured before that with the real programs (Kubernetes 1.36.8, etcd 3.6.18) in the cgroups a kubelet makes, on three "machines" of two threads at
   2.0 GHz held to 1.2 cores and 55 to 75 percent busy. This is no test site: no network agent, no Kamaji, no nested virtualization.
 
   | Move | Requests that failed (5 s limit) | Longest stretch of failures | Requests over 1 s |
@@ -818,10 +870,6 @@ to 79 seconds while the platform's network agent was replaced beside it.
   The three API servers of a cluster still start together, beside the old ones. One at a time (`maxSurge: 0`) failed no request less, 0 of 662. It would also
   stop serving API servers in [a platform run that replaces them](managed-services.md#what-stops-and-for-how-long) when the new ones take more than 5 minutes: the run holds the
   Deployment paused with all old and all new pods, and Kubernetes takes from a paused one what its strategy does not allow. So the chart sets no strategy.
-
-  **Before a platform BOM pins 0.3.1** a test site with three `kamaji` machines of 2 cores has to show the same: one cluster with three replicas, one with
-  one, and on the same machines a control plane that stays without a request, which must not be a cluster of the provider, or **Bump all** moves it too. A new
-  connection to each every 0.2 seconds, first with 0.3.0 for all at once (the gap has to show), then with 0.3.1 through **Bump all**.
 
 ### Autoscaling a node group
 
@@ -844,7 +892,8 @@ update first; where the provider's own `config.argocd.chartVersion` is below 0.2
 contact the operator, who raises that pin.
 
 **The Proxmox provider of Cluster API first.** An autoscaler deletes machines all the time, and only from build
-`v0.9.2-pc.2` on does the provider leave a VM alone that took the number of a machine it deletes. A managed platform's
+`v0.9.2-pc.2` on does the provider leave a VM alone that took the number of a machine it deletes (from `v0.9.2-pc.4` on it also
+finishes the machine when it may not read that VM). A managed platform's
 upgrade brings it. On a site of the installer stage 50 sets it, which `make upgrade` does not run: run
 `make install` of this release before a customer turns autoscaling on.
 
@@ -1114,7 +1163,7 @@ kubectl get application <cluster-id> -n argocd -o jsonpath='{.status.health}{"\n
 |---|---|
 | Create answers `409 Could not mint the cluster's Proxmox tokens: the operator must fix a permission of the portal on Proxmox first. Nothing was created, and trying again does not help until then.` | Proxmox refused the portal token an ACL row for the cluster's token (a 403). The tenant's message names no path on purpose. The path is in Proxmox's own words, `Permission check failed (<path>, <privileges>)`, in two places: the operator's **Audit** page, on the `CLOUD_RESOURCE_CREATE` event with outcome `FAILURE` (`internalReason`), and the API log line `backend request failed` with the same request id as the answer's `X-Request-Id`. The usual cause is an ACL row of the portal's own on that store or zone, which hides the mint role its parent passes down: run the managed-services script again, then the Check ([proxmox-permissions.md](proxmox-permissions.md#a-row-of-the-portals-own-on-a-store-or-a-zone)). Until v0.8.0 this was a `502 The compute backend is unavailable` with no audit event. |
 | Create answers `502 The compute backend is unavailable. Try again later.` | Proxmox did not answer, or failed for another reason than a permission. The reason is in the same two places. |
-| Machines stuck, CAPMOX logs `not authorized to access endpoint` | PVE refused the cluster's token. The PVE access log (`/var/log/pveproxy/access.log`) names the call. `GET /cluster/status` answering 403 is normal and ignored ([proxmox-permissions.md](proxmox-permissions.md#managed-kubernetes)). A refused clone is checked against the template's NICs too. |
+| Machines stuck, CAPMOX logs `not authorized to access endpoint` | On a machine in `Deleting`, with `cannot find vm with id <n>`: the number has a VM that the token may not read. That proves neither that the machine's VM is gone nor that a right is missing. Build `v0.9.2-pc.4` asks the machine's pool and finishes the machine when the pool does not list the number; for a machine that was deleted right after its clone it waits a minute first. When the machine stays, the line before the error says why. `it is in the machine's pool`: the VM is there and the token lacks `VM.Audit` on it, so give it its row back. `its pool does not say`: the reason follows, and a 403 is a missing `Pool.Audit`. `how its clone ended is not known` or `names no pool`: the provider cannot tell, so end the deletion by hand, as on an earlier build ([A worker that does not join](#a-worker-that-does-not-join), "To end such a deletion by hand"). On any other machine PVE refused the cluster's token. The PVE access log (`/var/log/pveproxy/access.log`) names the call. `GET /cluster/status` answering 403 is normal and ignored ([proxmox-permissions.md](proxmox-permissions.md#managed-kubernetes)). A refused clone is checked against the template's NICs too. |
 | `error waiting for agent` for a few minutes | Normal while the clone boots. |
 | Tenant `LoadBalancer` Service `<pending>` for up to 15 minutes after create | The MetalLB pool arrives by ClusterResourceSet, which retries until the chart's CRDs and MetalLB's webhook answer, with CAPI's growing backoff between tries: on the lab it applied 8 minutes after the cluster was Available. The Application reads `Progressing` until then; the portal shows the cluster READY once the control plane, every node group and the sync are done and the ClusterResourceSet is the one part left, for up to 30 minutes after create. A cluster still `PROGRESSING` past that: `kubectl get clusterresourceset -n pc-<projectId>` and its `ResourcesApplied` condition. |
 | Application `OutOfSync` / `SyncFailed` | `argocd app get <cluster-id>` sync error. "not permitted in project proxcloud-k8s" → the chart needs a cluster-scoped resource; add exactly that group/kind to `deploy/mgmt-cluster/appproject.yaml`. Chart pull errors → registry or pin problem (§1.4). |
@@ -1474,12 +1523,13 @@ tenant can create a `PersistentVolume` naming any disk. Hence the gateway below,
 **Block volumes through the CSI gateway.** The replacement keeps every PVE credential out of the tenant
 cluster. The portal API serves a CSI gateway (`internal/cloud/csigw`, its own TLS listener, `PROXCLOUD_CSI_GATEWAY_ADDR`,
 off by default) that the proxmox-csi controller calls as if it were PVE, with a credential per cluster
-(`csi@proxcloud!<clusterId>`). The gateway allows only the calls proxmox-csi-plugin v0.22.0 makes and checks each one: a
+(`csi@proxcloud!<clusterId>`). The gateway allows only the calls proxmox-csi-plugin v0.22.1 makes, which are those of v0.22.0, and checks each one: a
 disk is the cluster's when the gateway's `csiVolume` registry says it created it for that cluster (written before the disk,
 so a name is taken once), a VM when it is in the cluster's pool with its `pc-k8s-<clusterId>` tag right now (read on
 every call, since PVE reuses a freed vmid at once), a task when the gateway
 answered with its UPID. A crafted `volumeHandle`, NodeID or StorageClass is only an input it checks; another cluster's disk
-does not even show in a listing, so a delete of it is a no-op and an attach finds nothing. It refuses replication,
+does not even show in a listing, so a delete of it is a no-op and an attach finds nothing. (v0.23.0 reads a store from
+`GET /storage`, which the gateway does not serve yet: with it no volume could be made, so the cluster chart stays below.) It refuses replication,
 `/cluster/nextid`, VM create, migrate and `/access/ticket`, and records every refusal in the audit log. It calls PVE with
 one token per provider ([proxmox-permissions.md](proxmox-permissions.md#the-csi-gateway-token)).
 
@@ -2448,6 +2498,102 @@ isolation between every tenant behind that NAT (see "TrueNAS file shares" in `cl
 drop tenant traffic to the nodes' management network, so a NAS with only an address there cannot be mounted at all:
 `mountHost` must be an address tenants can reach.
 Full-tier sites (ceph-csi CephFS) are not built yet.
+
+### A storage driver that can format a disk
+
+**The storage driver of customer clusters before cluster chart 0.3.2 can format a block volume that holds data.** The data on it is
+then lost; only a backup or a snapshot brings it back.
+
+- **What happens.** A volume is a disk that Proxmox attaches to the node where its pod starts. For a moment the node can know the disk and
+  not read it yet. The driver (proxmox-csi, node plugin) asked `blkid` what is on it, got an error, took that for "empty" and ran `mkfs`
+  ([upstream report](https://github.com/sergelogvinov/proxmox-csi-plugin/issues/688)). It takes a node or a Proxmox host that is slow at that moment, so
+  it is rare. From v0.22.1 the driver waits up to 10 seconds until it can read the disk, and otherwise mounts nothing and formats nothing;
+  Kubernetes then tries again.
+- **When it can happen.** Each time a volume is attached to a node: when a node is replaced (a Kubernetes upgrade, another flavor, a
+  repair), when a node group gets smaller, also by the autoscaler, when a node is drained, when a pod moves. Not while a volume stays
+  mounted, and not when a container restarts in its pod.
+- **Which clusters.** Those with block volumes on a chart before 0.3.2. No driver before v0.22.1 has the check, and every published
+  cluster chart from 0.1.10 to 0.3.1 has v0.22.0. So it is there since managed Kubernetes came, in every release from v0.4.0 (and its release candidate) to v0.17.1. NAS shares and
+  volumes with `volumeMode: Block` are not concerned.
+- **The platform's own cluster**, where managed databases run, has a driver with the check since the BOM of 0.17.0
+  ([A proxmox-csi move](managed-services.md#a-proxmox-csi-move)). On an older BOM it has the same fault: upgrade the platform. A services cluster that the
+  installer built has such a driver since `make install` of v0.17.0.
+
+**What to do.**
+
+1. **See which clusters.** The Kubernetes provider's page names them above the list. By the API:
+
+   ```sh
+   # AUTH='Authorization: Bearer <operator token>', API=<api url>/api/v1, ID=<Kubernetes provider id>
+   curl -s -H "$AUTH" "$API/admin/service/$ID/k8s-clusters" | jq -r '.data.clusters[] | select(.diskFormatRisk) | "\(.id) \(.name) \(.chartVersion)"'
+   ```
+
+2. **Until step 5 has shown the new driver, replace no node of theirs**: no Kubernetes upgrade, no smaller node group, no other flavor. Ask the owners to do
+   the same, and to have a backup of the data.
+3. **Get the provider's chart version to 0.3.2 or later, before any bump.** The provider's page says it as **Provider pin**. A bump moves a cluster to that version,
+   whatever it is.
+   - **On a managed-services platform the version is the BOM's.** Upgrade the platform to 0.18.0 or later, whose BOM pins 0.3.2. Every platform run, also one for a changed setting, writes the
+     version of its BOM to the provider, so an older BOM sets back what you typed there. If you cannot upgrade the platform yet, set 0.3.2 on the page, look at it
+     again after each run, and know that the etcd of the control planes then has [no CPU request beside theirs](#cpu-of-a-hosted-control-plane): only a BOM that pins such a chart gives it one.
+   - **On a site that the installer built** the version stays what it is until you change it on the page. Give the etcd that runs
+     [its CPU request](install.md#a-cpu-request-for-an-etcd-that-runs) first.
+4. **Move the clusters**, at a quiet hour. First those with an autoscaler, which removes nodes by itself: **Bump** on their row. Then **Bump all**, and stay on the page until it is
+   done. The owners can do it themselves with *Apply platform update*, once it offers 0.3.2 or later.
+5. **Look whether the driver has arrived, in each cluster.** A bump only asks for the update: the page and `diskFormatRisk` go by the chart a cluster is pinned to, also when its sync fails or
+   the new pods do not start.
+
+   ```sh
+   kubectl -n csi-proxmox get daemonset -o wide
+   ```
+
+   It has to show `proxmox-csi-node:v0.22.1` or later, and under UP-TO-DATE and READY as many as under DESIRED. Only then replace nodes. Where it stays on the older one, read the Application `<clusterId>` and
+   the `HelmChartProxy` `<clusterId>-proxmoxcsi` on the management cluster.
+
+**A cluster with block volumes that is on 0.3.2 or later does not go back.** When the provider's version is an older one again, a bump, a platform update and every other action that would
+move the cluster to it is refused with a 409 that says so, and changes nothing. The page still counts such a cluster as behind, and its owner is still offered the update: raise the
+provider's version. A new cluster gets the provider's version, so with an older one it has the fault from the start.
+
+**What the move to 0.3.2 restarts.** No node is replaced from any published chart (0.1.10 or later).
+
+| What | From 0.3.1 | From 0.2.1 |
+|---|---|---|
+| The driver's node pod | One node after the other. No volume is mounted or unmounted on that node meanwhile; a pod that needs it waits | The same |
+| The driver's controller (one pod, on the services cluster; in the cluster itself with the older controller or shared workers) | Once, with a gap: until the new one leads, no volume is created, attached, detached, resized or deleted | The same |
+| cert-manager, where the cluster has the add-on: its controller, webhook and CA injector | Once. Certificates that are there go on serving | The same |
+| The pods of the hosted control plane | Not restarted | Replaced once, for the CPU request of 0.2.2: [the API can fail for some seconds](#cpu-of-a-hosted-control-plane). From 0.2.2 and 0.3.0 only with one replica |
+| The load balancer controller | Only where it is the one of an earlier portal release | The same |
+
+**A mounted volume stays mounted.** It is a mount of the node's own kernel, made in the kubelet's directory on the node, and the driver's pod only
+asks for it: nothing in the pod unmounts it when it stops, and reads and writes do not pass the pod. The upstream charts 0.5.15 and 0.5.16 differ in the
+version alone. On a test site volumes were written to while their cluster moved to 0.3.2. There and on a second site they then went back and forth
+between two workers 24 times: nothing was formatted, and every checksum was right.
+
+**Did it happen already?** The driver's node pod logs what it formats. A cluster's move replaces these pods and their logs, so save them first:
+
+```sh
+kubectl -n csi-proxmox get pods -o wide -l app.kubernetes.io/component=node   # which pod is on which node
+kubectl -n csi-proxmox logs -l app.kubernetes.io/component=node --all-containers --prefix --timestamps --tail=-1 |
+  grep -E 'blkid: error|appears to be unformatted|successfully formatted|format of disk'
+```
+
+These lines are a trace, not a verdict. Each starts with its pod: only lines of one pod, one disk and the same moment belong together.
+
+| Line | What it says |
+|---|---|
+| `blkid: error` | The disk could not be read just then |
+| `appears to be unformatted, attempting to format` | The driver took the disk for empty and began to format it. That is right for a new volume. After an error above it, it did not know what is on the disk |
+| `format of disk … failed` | `mkfs` ended with an error. It may have written something or nothing |
+| `Disk successfully formatted (mkfs)` | It was formatted. The line ends with the path of the volume |
+
+- **No such line proves nothing.** The log begins with the pod, and a node keeps only the last part of it. The log of a node that is gone is gone too.
+- **Look at the volume.** On its node, `tune2fs -l <device>` says when an ext4 file system was made (*Filesystem created*). Long after the
+  `creationTimestamp` of its PersistentVolume, it was probably formatted again. Where that does not decide it, compare the files with a backup.
+- **When data is missing**, stop what writes to the volume before you try to save anything.
+
+cert-manager goes from v1.20.2 to v1.20.5 with this chart, for
+[CVE-2026-62290](https://github.com/cert-manager/cert-manager/security/advisories/GHSA-8rvj-mm4h-c258): whoever could create an ACME `Challenge` in a namespace
+could use the DNS credentials of a `ClusterIssuer`. The roles `edit` and `admin` of the cluster no longer allow to create a `Challenge`, or to create or change an
+`Order`; a workflow that does so by hand needs a role of its own. Its CRDs stay the same.
 
 ### Worker firewall
 

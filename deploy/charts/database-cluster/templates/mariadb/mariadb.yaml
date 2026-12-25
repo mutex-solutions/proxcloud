@@ -66,11 +66,13 @@ spec:
     {{- end }}
     {{/*
     The limit of the staging copy is the job's: stagingStorage cannot be added
-    to a database that was restored before this chart, restoreJob can.
+    to a database that was restored before this chart, restoreJob can. The job
+    asks for the CPU and memory of the database, so that the volume is made on a
+    machine that has room for it (mariadbRestoreResources in _backup.tpl).
     */}}
     restoreJob:
       resources:
-        {{- include "database-cluster.mariadbJobResources" . | nindent 8 }}
+        {{- include "database-cluster.mariadbRestoreResources" . | nindent 8 }}
   {{- end }}
   replicas: {{ int .Values.instances }}
   {{- if gt (int .Values.instances) 1 }}

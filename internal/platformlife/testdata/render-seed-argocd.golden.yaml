@@ -66,7 +66,7 @@ applications:
                 infrastructure: proxmox:v0.9.2
                 ipam: in-cluster:v1.1.1
         repoURL: ghcr.io/mutex-solutions/charts
-        targetRevision: 0.1.5
+        targetRevision: 0.1.7
       syncPolicy:
         automated:
           prune: true
@@ -627,6 +627,15 @@ applications:
             config:
               data:
                 ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES: "true"
+            tolerations:
+              - effect: NoExecute
+                key: node.kubernetes.io/not-ready
+                operator: Exists
+                tolerationSeconds: 30
+              - effect: NoExecute
+                key: node.kubernetes.io/unreachable
+                operator: Exists
+                tolerationSeconds: 30
         repoURL: ghcr.io/mutex-solutions/charts-mirror
         targetRevision: 0.29.2
       syncPolicy:
@@ -664,6 +673,16 @@ applications:
         chart: plugin-barman-cloud
         helm:
           releaseName: barman-cloud
+          valuesObject:
+            tolerations:
+              - effect: NoExecute
+                key: node.kubernetes.io/not-ready
+                operator: Exists
+                tolerationSeconds: 30
+              - effect: NoExecute
+                key: node.kubernetes.io/unreachable
+                operator: Exists
+                tolerationSeconds: 30
         repoURL: ghcr.io/mutex-solutions/charts-mirror
         targetRevision: 0.8.1
       syncPolicy:
@@ -712,6 +731,15 @@ applications:
                 name: std
                 reclaimPolicy: Delete
                 storage: local-zfs
+            tolerations:
+              - effect: NoExecute
+                key: node.kubernetes.io/not-ready
+                operator: Exists
+                tolerationSeconds: 30
+              - effect: NoExecute
+                key: node.kubernetes.io/unreachable
+                operator: Exists
+                tolerationSeconds: 30
         repoURL: ghcr.io/mutex-solutions/charts-mirror
         targetRevision: 0.5.17
       syncPolicy:
@@ -761,7 +789,7 @@ applications:
                 infrastructure: proxmox:v0.9.2
                 ipam: in-cluster:v1.1.1
         repoURL: ghcr.io/mutex-solutions/charts
-        targetRevision: 0.1.5
+        targetRevision: 0.1.7
       syncPolicy:
         automated:
           prune: true
@@ -866,6 +894,7 @@ applications:
             replicas: 3
             resources:
               requests:
+                cpu: 50m
                 memory: 256Mi
             tolerations:
               - effect: NoSchedule
@@ -990,7 +1019,7 @@ applications:
                         values:
                           - system
         repoURL: ghcr.io/mutex-solutions/charts
-        targetRevision: 0.1.5
+        targetRevision: 0.1.7
       syncPolicy:
         automated:
           prune: true

@@ -79,6 +79,8 @@ type Job struct {
 	// projectTimeout bounds one project's pass in Run (0 = none); runs counts Run calls, for the rotating start.
 	projectTimeout time.Duration
 	runs           atomic.Int64
+	// platformVolumes reads the volumes of an installation's platform cluster (databasedisks.go).
+	platformVolumes func(ctx context.Context, installationID string) (dbaas.Volumes, error)
 }
 
 func New(projects *project.Repo, services *externalservice.Service, cloudRepo *cloud.Repo, log *slog.Logger) *Job {
@@ -254,7 +256,7 @@ func (j *Job) Run(ctx context.Context) (int, error) {
 			return total, ctx.Err()
 		}
 		p := &projects[(start+k)%len(projects)]
-		j.askClusters(ctx, p, esCache)
+		j.askProviders(ctx, p, esCache)
 		// One project whose provider hangs must not use up the run for the projects after it.
 		pctx, cancel := ctx, context.CancelFunc(func() {})
 		if j.projectTimeout > 0 {
@@ -472,6 +474,11 @@ func syncsProxmox(es *externalservice.ExternalService) bool {
 	return es.IsProxmox() && es.ServiceEnabledInRegion("compute", es.PVERegion())
 }
 
+// syncsPowerDNS reports whether es is a PowerDNS provider the sync reads.
+func syncsPowerDNS(es *externalservice.ExternalService) bool {
+	return es.IsPowerDNS() && es.ServiceEnabledInRegion("dns", es.CephRegion())
+}
+
 func (j *Job) syncService(ctx context.Context, p *project.Project, es *externalservice.ExternalService) int {
 	// ceph-s3: sync only the object-store (buckets) via an admin-keyed client.
 	if es.IsObjectStore() {
@@ -576,8 +583,7 @@ func (j *Job) syncTrueNASService(ctx context.Context, p *project.Project, es *ex
 
 // syncPowerDNSService reconciles the project's DNS zones, by the account field on the server.
 func (j *Job) syncPowerDNSService(ctx context.Context, p *project.Project, es *externalservice.ExternalService) int {
-	region := es.CephRegion()
-	if !es.ServiceEnabledInRegion("dns", region) {
+	if !syncsPowerDNS(es) {
 		return 0
 	}
 	ds, err := es.PowerDNSService()
@@ -585,7 +591,11 @@ func (j *Job) syncPowerDNSService(ctx context.Context, p *project.Project, es *e
 		j.log.Error("syncjob: build powerdns client", "project", p.ID, "serviceId", es.ID, "err", err)
 		return 0
 	}
-	st, err := providers.Reconcile(ctx, ds.ZoneSyncProvider(region, p.ID), j.cloud, es.ID, j.now())
+	l, err := j.zonesOf(ctx, ds, es)
+	if err != nil {
+		return 0
+	}
+	st, err := providers.Reconcile(ctx, ds.ZoneSyncProvider(es.CephRegion(), p.ID, l.zones), j.cloud, es.ID, l.at)
 	if err != nil {
 		j.log.Error("syncjob: reconcile zones", "project", p.ID, "serviceId", es.ID, "err", err)
 	}

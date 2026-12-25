@@ -66,10 +66,10 @@ bucket.
 - The resource list changes nothing of the caller's, but it is not free for every type: a list of
   `KUBERNETES_CLUSTER`, `DATABASE_CLUSTER` or `SANDBOX` reads the cluster and brings the project's cached rows up
   to date on each call, before it answers. This limit does not bound that refresh, and nothing else does yet.
-- Every other `POST` is counted, also one that only reads. Fourteen tools that `tools/list` marks read-only take a
-  request of the bucket. Ten are on an action route (`POST .../cloud/{resourceId}/action` or
+- Every other `POST` is counted, also one that only reads. Thirteen tools that `tools/list` marks read-only take a
+  request of the bucket. Nine are on an action route (`POST .../cloud/{resourceId}/action` or
   `POST .../cloud/action`): `get_database_connection`, `get_kubeconfig`, `get_sandbox_access`, `get_sandbox_logs`,
-  `get_server_protection`, `list_backups`, `list_dns_records`, `list_server_snapshots`, `list_flavors` and
+  `get_server_protection`, `list_backups`, `list_server_snapshots`, `list_flavors` and
   `list_public_images`. Four are an operator's:
   `get_sandbox_release_gates`, `test_metrics_config`, `test_object_store` and `test_proxmox_connection`.
 
@@ -97,7 +97,7 @@ request is; what such a cut leaves is described with each. A second signal ends 
 |---------|-----|------|------|---------|---------|
 | Primary DSN | `PROXCLOUD_DB_URL` | `db.url` | derived from `cnpg.*`, `postgresql.*` or `externalPostgresql.*`; Secret `db-url` | — (required) | **Writable primary**, also used for durable jobs, leases, retries and all finance. CNPG always uses `-rw`. Supply credentials through a Secret, not a committed DSN example. |
 | Optional reader | `PROXCLOUD_DB_READ_URL` | `db.read-url` | optional `db-read-url` in `api.existingSecret`, `externalPostgresql.readExistingSecret` / `readSecretKey`, or explicit `cnpg.statusReadReplica` | empty → primary | **History/metrics only**; never worker/finance input or writes. A configured failed reader makes those reads fail 503, not silently fall back. |
-| Pool size | `PROXCLOUD_DB_MAX_CONNS` | — (env only) | through `api.extraEnv` | `20` | The most connections the primary pool opens, per API pod. Unset: a `pool_max_conns` in the DSN, else 20. Before this setting the pool had pgx's default, the larger of 4 and the CPU count. Every pod also holds a small second pool for session locks. Keep pods × (this + 4) under the server's `max_connections`. |
+| Pool size | `PROXCLOUD_DB_MAX_CONNS` | — (env only) | through `api.extraEnv` | `20` | The most connections the primary pool opens, per API pod. Unset: a `pool_max_conns` in the DSN, else 20. Before this setting the pool had pgx's default, the larger of 4 and the CPU count. Every pod also opens, when it needs them, up to 8 connections for session locks and up to 4 for the locks of DNS zones. Keep pods × (this + 12) under the server's `max_connections`. |
 | Idle time, lifetime | `PROXCLOUD_DB_MAX_CONN_IDLE_TIME`, `PROXCLOUD_DB_MAX_CONN_LIFETIME` | — (env only) | through `api.extraEnv` | `5m`, `1h` | A connection nobody used for the idle time is closed; one older than the lifetime is closed after its current use, so the pool follows a failover instead of keeping connections for the life of the process. Go durations. |
 
 PostgreSQL is the sole primary datastore: every document kind is a

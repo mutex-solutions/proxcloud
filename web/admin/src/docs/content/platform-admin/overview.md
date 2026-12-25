@@ -41,9 +41,11 @@ Your Proxmox VE clusters and other providers are managed from **System → Cloud
 
 ### Maintenance jobs
 
-ProxCloud does some upkeep of its own, whether the job scheduler is on or not. It charges nothing, and there is nothing to set up.
+ProxCloud does some upkeep of its own, whether the job scheduler is on or not. It charges nothing, and there is nothing to set up. For example, a load balancer that missed a customer's new certificate, because one of its VMs was off or ProxCloud restarted, is brought up to date within minutes.
 
-To start a restored database without new timed jobs, turn off both this and the job scheduler:
+For that it reloads the load balancer, and starts one of its VMs that is stopped, also one that you stopped on Proxmox.
+
+To start a restored database without new timed jobs, turn off both this and the job scheduler. Do that for an older copy: a load balancer that still waited for a new certificate then would get the certificate of the copy, also over a newer one. Compare the certificates before you turn it on again.
 
 | Installed with | Off | On again |
 |---|---|---|
@@ -62,4 +64,11 @@ This is not a read-only start. Work that was already queued in the database, suc
 - **System → Instances** — the flavor tiers customers pick from.
 - **System → Custom menu** — extra entries in the customer navigation.
 - **System → Message templates** — the emails ProxCloud sends.
-- **System → Admin permissions** and **System → API keys** — admin access control and the signed Admin API.
+- **System → Admin permissions** and **System → API keys** — admin access control and the signed Admin API. An action your operator role does not allow is refused with the missing permission, your role and who can change it. Customers read the same about their projects and organizations. "Your access could not be checked right now" is no refusal: the operator list could not be read, and your role is as it was.
+
+### If the console asks whether this is your account
+
+Both consoles remember which account signed in last in a browser. When another one signs in, the console asks before it does anything: "You are now signed in as … Last time it was …"
+
+- **It is your account**, for example because you have a second one, or because several people share the computer: press **Continue**. The browser remembers this account from then on.
+- **It is not:** press **Sign out**, then delete the cookies of the host the message names, and of the domains above it, in this browser, and sign in again. A web page below the same domain, such as one in a customer's bucket, can have planted a cookie that signs you in to somebody else's account. See **Pages from buckets run without cookies** in [Managed services](/docs/platform-admin/managed-services).

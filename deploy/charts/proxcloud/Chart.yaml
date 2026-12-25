@@ -18,6 +18,7 @@ keywords:
   - billing
 sources:
   - https://github.com/mutex-solutions/proxcloud
+# A changed version needs its archive's sha256 in charts.sha256 (docs/ci-release.md, "What goes into a chart").
 dependencies:
   # Opt-in alternatives to the operator-managed defaults (see values-dev.yaml).
   - name: postgresql

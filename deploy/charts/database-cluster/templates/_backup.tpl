@@ -119,8 +119,8 @@ volume:
     sizeLimit: {{ div (mul (int .root.Values.mariadb.stagingGi) 1024 (int .percent)) 100 }}Mi
 {{- end }}
 
-{{/* The resources of a mariadb backup or restore job. Each asks for all of
-     mariadb.stagingGi. The provider sets it to half of a machine's system disk
+{{/* The resources of a mariadb backup job, and of the job that lays a backup
+     on the volume of a replica. Each asks for all of mariadb.stagingGi. The provider sets it to half of a machine's system disk
      (20 fits 40 GiB): the scheduler then lets one run after the other on a
      machine. Over the limit the kubelet stops the job once it measures, and not
      a database beside it. */}}
@@ -133,6 +133,26 @@ limits:
   cpu: "1"
   memory: 1Gi
   ephemeral-storage: {{ int .Values.mariadb.stagingGi }}Gi
+{{- end }}
+
+{{/* The resources of the job that lays a backup on the volume of a new mariadb:
+     the same room for the copies, and the CPU and memory of the database. That
+     job is the first pod that uses the volume. On storage that a machine holds
+     the volume is made where the job runs, and the database can run nowhere
+     else: with less to ask for, the job went to a machine that had no room for
+     the database, which then waited for ever. Only resources are here: the
+     operator (26.10.2, BuildPhysicalBackupRestoreJob) gives this job the node
+     selector, the tolerations and the affinity of the MariaDB, and does not
+     read the ones that restoreJob can have.
+     Not for a replica that is made again: its volume and its pod are on their
+     machine already, the pod keeps its room there while it waits for the job,
+     and a job of that size beside it would need the room twice. */}}
+{{- define "database-cluster.mariadbRestoreResources" -}}
+{{- $resources := fromYaml (include "database-cluster.resources" .) -}}
+{{- range $r := $resources }}
+{{- $_ := set $r "ephemeral-storage" (printf "%dGi" (int $.Values.mariadb.stagingGi)) }}
+{{- end }}
+{{- toYaml $resources }}
 {{- end }}
 
 {{/* What the two PhysicalBackups of a mariadb have in common.
@@ -158,6 +178,12 @@ maxRetention: {{ . }}
 {{- /* From the moment the job is made, so the wait for a machine with room counts. The default, one hour, stops the copy
      of a large database. */}}
 timeout: 12h
+{{- with .root.Values.scheduling.tolerations }}
+{{- /* The job runs on the machine of the instance it reads, so it needs what lets the instance onto it. The operator takes
+     them from here alone, also for the backup that a replica is made again from. */}}
+tolerations:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
 resources:
   {{- include "database-cluster.mariadbJobResources" .root | nindent 2 }}
 stagingStorage:

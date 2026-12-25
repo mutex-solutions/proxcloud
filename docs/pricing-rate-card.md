@@ -168,7 +168,9 @@ holds the seed to the value.
 The seed's rule `Container registry (per GB)`: **0.000137 per GB-hour**, `size_gb` (what a project has stored, rounded up to
 whole GB), 0.10 per GB-month over 730 hours, as AWS ECR lists for private repositories and as the seed prices a volume.
 Pulls and pushes are not billed. A site without a container registry has no `REGISTRY` row, so the rule bills nothing there.
-An update adds the rule to no existing plan: without one, what is stored costs nothing, and **Catalog and pricing** says so
+An update adds the rule to no existing plan. The settings that switch the registry on propose 0.10 per GB-month and store
+the rule with them ([managed-services.md](managed-services.md#container-registry)). Without a rule in a public plan or in the
+customer's own, what is stored costs nothing, and **Catalog and pricing** says so
 once a registry exists. A price added later, or raised from 0, counts from then on: unlike other types, the hours before it
 stay free (a separate rating service has to know `skipInterval` for that, see [billing.md](billing.md)).
 `internal/platform/pricing/seed_registry_test.go` holds the seed to the value and the name.

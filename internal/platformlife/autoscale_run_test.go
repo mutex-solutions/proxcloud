@@ -59,7 +59,7 @@ func (p *platform) grow(n int, there bool) {
 	m["spec"], m["status"] = map[string]any{"infrastructureRef": map[string]any{"name": name}}, map[string]any{"phase": "Running"}
 	p.seed.put(capiNS+"machines/"+name, m)
 	node := meta(name, map[string]any{GroupLabel: groupKamaji})
-	node["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
+	node["status"] = map[string]any{"allocatable": map[string]any{"cpu": "2", "memory": "8Gi"}, "conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
 	p.wl.put("/api/v1/nodes/"+name, node)
 }
 

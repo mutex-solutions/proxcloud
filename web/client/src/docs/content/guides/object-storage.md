@@ -110,6 +110,15 @@ By default a bucket is private — only your keys can read it. You can make a bu
 
 Enabling a website turns the bucket into a public site served at its own address (`your-bucket.your-website-domain`), with an index document (e.g. `index.html`) and an optional error document. **This makes every object in the bucket readable by anyone on the internet** — the toggle says so, and disabling it removes public access again. Making the bucket private also turns its website off. Don't enable it on a bucket holding private data.
 
+### If a page from a bucket has no cookies
+
+Your operator can make pages that are opened from the S3 endpoint run **without cookies and local storage**. All customers' buckets share that host, and this keeps one customer's page away from everybody's sign-ins. Uploads, downloads, signed links, images and PDFs work as always. A website served from a bucket notices it:
+
+- `document.cookie` and `localStorage` fail with a `SecurityError`, so a login or a saved setting does not work.
+- The page's own files count as another site's. `fetch()`, web fonts and `<script type="module">` fail unless the answer has a CORS header that allows every origin (`*`).
+
+You can recognize it by the header `Content-Security-Policy: sandbox …` in the answer. If you serve the site through your own CDN on your own domain, the CDN can remove that header there. Otherwise serve such a site from a server.
+
 ## When to reach for it
 
 Prefer object storage over a [block volume](/docs/guides/volumes) when the data is file-shaped rather than a disk: think image and video assets, log and backup archives, build artifacts, or anything a web front end serves directly. Reach for a volume instead when a single server needs a real filesystem it can mount and run a database or application on.

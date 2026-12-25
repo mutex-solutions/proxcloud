@@ -260,14 +260,17 @@ type fakePVE struct {
 	failOnce     map[string]string // "METHOD path" → an error body answered once with 500
 	keepISO      int               // deletes of an ISO that answer OK but leave the file
 	agent        bool
-	noMAC        bool           // a NIC set without a MAC address stays without one
-	pendCD       bool           // a config write to a running VM ends OK but stays pending
-	macs         int            // MAC addresses given so far
-	cloneBusy    bool           // a qmclone task is listed as running
-	poolLag      int            // pool reads that answer without members: a clone that joins its pool after them
-	onWrite      func(w string) // called with every recorded request
+	noMAC        bool              // a NIC set without a MAC address stays without one
+	pendCD       bool              // a config write to a running VM ends OK but stays pending
+	macs         int               // MAC addresses given so far
+	cloneBusy    bool              // a qmclone task is listed as running
+	poolLag      int               // pool reads that answer without members: a clone that joins its pool after them
+	onWrite      func(w string)    // called with every recorded request
+	onRead       func(path string) // called with every GET, under mu
 	cloneTags    string
 	uploads      [][]byte
+	nodesFirst   []map[string]any       // rows of GET /nodes before pve1 to pve3
+	contentErr   map[string]string      // node -> why it cannot list local-lvm
 	disks        []string               // volumes on local-lvm (the names after "local-lvm:")
 	writers      []string               // the token id of each recorded request, parallel to writes
 	templates    []pve.ClusterResource  // /cluster/resources?type=vm
@@ -472,6 +475,8 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 		if f.onWrite != nil {
 			f.onWrite(r.Method + " " + path)
 		}
+	} else if f.onRead != nil {
+		f.onRead(path)
 	}
 	if body, ok := f.failOnce[r.Method+" "+path]; ok {
 		delete(f.failOnce, r.Method+" "+path)
@@ -534,10 +539,15 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 		var members []map[string]any
 		for id, vm := range f.vms {
 			if vm.system {
-				members = append(members, map[string]any{"id": fmt.Sprintf("qemu/%d", id), "vmid": id, "node": "pve1", "type": "qemu"})
+				members = append(members, map[string]any{"id": fmt.Sprintf("qemu/%d", id), "vmid": id, "name": vm.cfg["name"], "node": "pve1", "type": "qemu"})
 			}
 		}
 		data(map[string]any{"poolid": pve.SystemPool, "members": members})
+	case f.contentErr[strings.TrimSuffix(strings.TrimPrefix(path, "/nodes/"), "/storage/local-lvm/content")] != "":
+		w.WriteHeader(http.StatusInternalServerError)
+		fmt.Fprintf(w, `{"errors":{"storage":%q}}`, f.contentErr[strings.TrimSuffix(strings.TrimPrefix(path, "/nodes/"), "/storage/local-lvm/content")])
+	case path != "/nodes/pve1/storage/local-lvm/content" && strings.HasPrefix(path, "/nodes/pve") && strings.HasSuffix(path, "/storage/local-lvm/content"): // the volume group is not active there
+		data([]any{})
 	case path == "/nodes/pve1/storage/local-lvm/content":
 		var out []map[string]any
 		for _, d := range f.disks {
@@ -620,7 +630,7 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/nodes/pve") && strings.HasSuffix(path, "/storage"):
 		data([]map[string]any{{"storage": "local-lvm", "content": "images", "avail": f.avail}})
 	case path == "/nodes":
-		data([]map[string]any{{"node": "pve1", "status": "online", "maxmem": f.maxMem}, {"node": "pve2", "status": "online", "maxmem": f.maxMem}, {"node": "pve3", "status": "online", "maxmem": f.maxMem}})
+		data(append(slices.Clone(f.nodesFirst), []map[string]any{{"node": "pve1", "status": "online", "maxmem": f.maxMem}, {"node": "pve2", "status": "online", "maxmem": f.maxMem}, {"node": "pve3", "status": "online", "maxmem": f.maxMem}}...))
 	case path == "/nodes/pve1/tasks":
 		if f.cloneBusy {
 			data([]map[string]any{{"upid": "UPID:pve1:1:1:1:qmclone:9100:x:", "type": "qmclone"}})
@@ -1345,6 +1355,11 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 			answer(map[string]any{"message": d.message})
 			return
 		}
+		if rv, have := str(body, "metadata", "resourceVersion"), str(cur, "metadata", "resourceVersion"); rv != "" && have != "" && rv != have {
+			w.WriteHeader(http.StatusConflict)
+			answer(map[string]any{"message": "the object has been modified; please apply your changes to the latest version and try again"})
+			return
+		}
 		for _, field := range []string{"annotations", "labels"} { // merged, and a null deletes, as the API server does
 			if add, ok := dig(body, "metadata", field).(map[string]any); ok {
 				m := cur["metadata"].(map[string]any)
@@ -1486,12 +1501,16 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		slices.Sort(keys)
-		items := []any{}
-		for _, k := range keys {
-			items = append(items, f.objs[k])
-		}
 		page := map[string]any{}
 		maps.Copy(page, f.listEnvelopes[path])
+		from, _ := strconv.Atoi(r.URL.Query().Get("continue"))
+		if limit, _ := strconv.Atoi(r.URL.Query().Get("limit")); limit > 0 && from+limit < len(keys) {
+			keys, page["metadata"] = keys[:from+limit], map[string]any{"continue": strconv.Itoa(from + limit)}
+		}
+		items := []any{}
+		for _, k := range keys[min(from, len(keys)):] {
+			items = append(items, f.objs[k])
+		}
 		page["items"] = items
 		answer(page)
 	default:

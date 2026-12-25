@@ -128,9 +128,9 @@ func (h *Handler) scale(ctx context.Context, fs *function.Service, fn *functionD
 	return cerr
 }
 
-// rollingOut is the snapshot of the function's rollout in progress: nil when there is none, or when its record
-// cannot be read.
-func (h *Handler) rollingOut(ctx context.Context, fn *functionDoc) *function.Snapshot {
+// rollingOut is the deployment that holds the function's claim: nil when there is none, or when its record cannot be
+// read.
+func (h *Handler) rollingOut(ctx context.Context, fn *functionDoc) *functionDeployment {
 	if fn.DeployingID == "" {
 		return nil
 	}
@@ -138,7 +138,7 @@ func (h *Handler) rollingOut(ctx context.Context, fn *functionDoc) *function.Sna
 	if found, err := h.fnDeps.Get(ctx, fn.DeployingID, &dep); err != nil {
 		slog.Warn("function: read the deployment in progress", "function", fn.ID, "err", err)
 	} else if found {
-		return &dep.Snapshot
+		return &dep
 	}
 	return nil
 }
@@ -261,14 +261,28 @@ const (
 	functionRowDeleted   = "DELETED"
 )
 
-// billedSize is the size billing charges an instance of the function at, and the size the project's quota counts it
-// at. While a rollout is in progress the new snapshot's instance runs next to the serving one, so the larger of the
-// two holds until the rollout settles; otherwise a rollout that never becomes ready could run a large instance at
-// the price of a small one, again and again.
+// heldSize is the size the project's quota counts an instance of the function at: the larger of the serving snapshot's
+// and the one's that is being rolled out, for as long as the claim is held.
+func (h *Handler) heldSize(ctx context.Context, fn *functionDoc) (cpu, memory int) {
+	cpu, memory = fn.CPUMillis, fn.MemoryMi
+	if dep := h.rollingOut(ctx, fn); dep != nil {
+		cpu, memory = max(cpu, dep.CPUMillis), max(memory, dep.MemoryMi)
+	}
+	return cpu, memory
+}
+
+// billedSize is the size billing charges an instance of the function at. While a rollout is in progress the new
+// snapshot's instance runs next to the serving one, so the larger of the two holds until the rollout settles; otherwise a
+// rollout that never becomes ready could run a large instance at the price of a small one, again and again. Before the
+// image of the new one is kept nothing of it runs (ensurePin), and once it is ACTIVE nothing else does.
 func (h *Handler) billedSize(ctx context.Context, fn *functionDoc) (cpu, memory int) {
 	cpu, memory = fn.CPUMillis, fn.MemoryMi
-	if s := h.rollingOut(ctx, fn); s != nil {
-		cpu, memory = max(cpu, s.CPUMillis), max(memory, s.MemoryMi)
+	switch dep := h.rollingOut(ctx, fn); {
+	case dep == nil || dep.Pinning:
+	case dep.State == depActive:
+		cpu, memory = dep.CPUMillis, dep.MemoryMi
+	default:
+		cpu, memory = max(cpu, dep.CPUMillis), max(memory, dep.MemoryMi)
 	}
 	return cpu, memory
 }

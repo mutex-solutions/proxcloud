@@ -80,6 +80,8 @@ A template is busy while **any** recorded build is active, not just its newest b
 
 Use **API keys** only for external SDK/CLI clients. Copy the key once and use the exact E2B domain shown by your location. Keep credentials outside source control and respect the operator's VPN/network restrictions. The browser template controls do not need that key.
 
+A key works in **one sandbox location**: the one the page showed when you made it. Its sandboxes, templates and snapshots are there, and the other locations of your project do not see them. If your operator switches that location off, a new sandbox with the key is refused with **503**. It is never started in another location: make a key there.
+
 ```bash
 export E2B_DOMAIN=<domain shown on the API keys tab>
 export E2B_API_KEY=<your project key>

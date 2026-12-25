@@ -93,6 +93,17 @@ func TestFencedRetirementWhileTheListShowsTheBuildName(t *testing.T) {
 }
 
 func fencedRetirement(t *testing.T, lagging fakeRoutes) {
+	s, m, deletes := fencedCluster(t, lagging)
+	if _, e := s.RetireServer(context.Background(), "p1", "101", "", false); e != nil {
+		t.Fatal(e)
+	}
+	if *deletes != 1 || m.pending != nil {
+		t.Fatalf("calls=%d pending=%v", *deletes, m.pending)
+	}
+}
+
+// fencedCluster fakes the stopped VM 101 for a service with the holder operations production has, and counts its destroys.
+func fencedCluster(t *testing.T, lagging fakeRoutes) (*Service, *memHolderStore, *int) {
 	m := newMemHolder()
 	deleted := false
 	deletes := 0
@@ -129,12 +140,7 @@ func fencedRetirement(t *testing.T, lagging fakeRoutes) {
 	s := volCluster(t, cfgAttached, map[string][]url.Values{}, routes, lagging)
 	s.HolderOperations = m
 	s.HolderBudgets = smallHolderBudgets()
-	if _, e := s.RetireServer(context.Background(), "p1", "101", "", false); e != nil {
-		t.Fatal(e)
-	}
-	if !deleted || deletes != 1 || m.pending != nil {
-		t.Fatalf("deleted=%v calls=%d pending=%v", deleted, deletes, m.pending)
-	}
+	return s, m, &deletes
 }
 func TestDeleteSettlementWithPoolOnlyAudit(t *testing.T) {
 	const up = "UPID:pve1:0:0:0:qmdestroy:101:u:"
@@ -164,6 +170,59 @@ func TestDeleteSettlementWithPoolOnlyAudit(t *testing.T) {
 			ok, _ := s.holderDeleteEffect(context.Background(), op)
 			if ok != (mode == "gone") {
 				t.Fatalf("mode %s settled=%v", mode, ok)
+			}
+		})
+	}
+}
+
+func TestHolderCurrentConfigAllowsNonDiskPendingDelete(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		cur       VMConfig
+		merged    VMConfig
+		pending   string
+		wantAllow bool
+	}{
+		{
+			name:      "hostpci pending delete allowed",
+			cur:       VMConfig{"smbios1": "uuid=owned", "scsi0": "nas:vm-101-disk-0,size=8G", "hostpci0": "mapping=gpu1,pcie=1"},
+			merged:    VMConfig{"smbios1": "uuid=owned", "scsi0": "nas:vm-101-disk-0,size=8G"},
+			pending:   `{"data":[{"key":"hostpci0","value":"mapping=gpu1,pcie=1","delete":1}]}`,
+			wantAllow: true,
+		},
+		{
+			name:      "disk pending delete refused",
+			cur:       VMConfig{"smbios1": "uuid=owned", "scsi0": "nas:vm-101-disk-0,size=8G", "scsi1": "nas:vm-101-disk-1,size=1G"},
+			merged:    VMConfig{"smbios1": "uuid=owned", "scsi0": "nas:vm-101-disk-0,size=8G"},
+			pending:   `{"data":[{"key":"scsi1","value":"nas:vm-101-disk-1,size=1G","delete":1}]}`,
+			wantAllow: false,
+		},
+		{
+			name:      "unexplained disk diff alongside hostpci delete refused",
+			cur:       VMConfig{"smbios1": "uuid=owned", "scsi0": "nas:vm-101-disk-0,size=8G", "hostpci0": "mapping=gpu1,pcie=1"},
+			merged:    VMConfig{"smbios1": "uuid=owned"},
+			pending:   `{"data":[{"key":"hostpci0","value":"mapping=gpu1,pcie=1","delete":1}]}`,
+			wantAllow: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, c := fakePVE(t, fakeRoutes{
+				"GET /api2/json/nodes/pve1/qemu/101/config": func(w http.ResponseWriter, r *http.Request) {
+					cfg := tc.merged
+					if r.URL.Query().Get("current") == "1" {
+						cfg = tc.cur
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"data": cfg})
+				},
+				"GET /api2/json/nodes/pve1/qemu/101/pending": say(tc.pending),
+			})
+			s := &Service{C: c}
+			cfg, err := s.holderCurrentConfig(context.Background(), "pve1", 101)
+			if (err == nil) != tc.wantAllow {
+				t.Fatalf("err=%v wantAllow=%v", err, tc.wantAllow)
+			}
+			if tc.wantAllow && cfg.Str("hostpci0") != "mapping=gpu1,pcie=1" {
+				t.Fatalf("expected current config with hostpci0, got %v", cfg)
 			}
 		})
 	}
