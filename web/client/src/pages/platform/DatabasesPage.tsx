@@ -8,7 +8,7 @@
 // UPGRADE / SET_AUTOSCALE / SET_SSO / SET_CUSTOM_DOMAIN / MANAGE_ACCESS / RESET_USER_PASSWORD /
 // GET_LOGS / SET_PARAMETERS / SET_READ_ENDPOINT / SET_BACKUP / CREATE_BACKUP / LIST_BACKUPS /
 // SET_INDEX_POLICIES.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import {
   completedMySQLBackups, confirmRestoreSource, restoreIdentity, restoreSourcesFor,
@@ -44,8 +44,9 @@ import {
 import { Switch } from "@/components/ui/switch"
 import { apiFetch, type CloudScope } from "@/lib/api"
 import { fmtDateTime, timeAgo } from "@/lib/format"
-import { DatabaseBackups } from "./DatabaseBackups"
-import { backupLocation, closesConnections } from "./backupPolicy"
+import { DatabaseBackups, LastGoodBackup } from "./DatabaseBackups"
+import { backupCeiling, backupLocation, closesConnections } from "./backupPolicy"
+import { backUpFirst } from "./backupRuns"
 import { useLocations, useProjectId, useProjectServices } from "@/lib/hooks"
 import type { CloudResource, DatabaseEngineOffer, DatabaseLimits, Location, ProjectService } from "@/lib/types"
 
@@ -66,6 +67,8 @@ const ENGINES: Record<string, { label: string; hint?: string }> = {
   kafka: { label: "Kafka", hint: "Event streaming (Strimzi) · SASL :9094" },
 }
 const engineLabel = (e: string) => ENGINES[e]?.label ?? e
+// What a deletion does to the backups of an engine whose backups are files of the store.
+const NO_RESTORE_AFTER_DELETE = "Its backups cannot be restored from this console after that. If you may need the data, make a dump first."
 
 // Per-action engine deny-sets — mirrors the FALSE entries of dbaas.Capabilities server-side
 // (internal/cloud/dbaas/engines.go); actions absent here are engine-agnostic. Unknown engines
@@ -329,6 +332,8 @@ function ProjectDatabases({ pid }: { pid: string }) {
     onError: (e: Error) => toast.error(e.message),
   })
 
+  // Only MariaDB rows say how their backups went.
+  const showBackups = !!data?.some((r) => database(r).last_backup)
   const columns = useMemo<ColumnDef<CloudResource, any>[]>(
     () => [
       {
@@ -389,6 +394,11 @@ function ProjectDatabases({ pid }: { pid: string }) {
         header: sortableHeader("Size"),
         cell: ({ row }) => <span className="text-sm">{sizeOf(database(row.original)) || "—"}</span>,
       },
+      ...(showBackups ? [{
+        id: "backup",
+        header: "Last good backup",
+        cell: ({ row }) => <span className="text-sm"><LastGoodBackup db={database(row.original)} /></span>,
+      } satisfies ColumnDef<CloudResource, any>] : []),
       {
         id: "created",
         accessorFn: (r) => (database(r).created_at as string) ?? r.createdAt ?? "",
@@ -421,7 +431,7 @@ function ProjectDatabases({ pid }: { pid: string }) {
         ),
       },
     ],
-    [navigate],
+    [navigate, showBackups],
   )
 
   return (
@@ -506,7 +516,7 @@ function ProjectDatabases({ pid }: { pid: string }) {
             <DialogTitle>Delete database</DialogTitle>
             <DialogDescription>
               Delete "{toDelete ? (database(toDelete).name as string) || toDelete.externalId : ""}"? All data in the
-              database is lost. This cannot be undone.
+              database is lost. This cannot be undone.{toDelete && database(toDelete).engine === "mariadb" && ` ${NO_RESTORE_AFTER_DELETE}`}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -611,7 +621,7 @@ export function DatabaseClusterDetailPage() {
           <DialogHeader>
             <DialogTitle>Delete database</DialogTitle>
             <DialogDescription>
-              Deletes “{name}” and all data stored in it. This cannot be undone.
+              Deletes “{name}” and all data stored in it. This cannot be undone.{resource && database(resource).engine === "mariadb" && ` ${NO_RESTORE_AFTER_DELETE}`}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -1096,6 +1106,7 @@ function DatabaseFormDialog({
               <p className="text-xs text-destructive">At most {maxStorage} GiB storage per database at this location.</p>
             ) : null}
             <p className="text-xs text-muted-foreground">Storage can be grown later, never shrunk.</p>
+            {backupCeiling(offer) && <p role="note" className="text-xs text-muted-foreground">{backupCeiling(offer)}</p>}
           </div>
 
           {(storageClasses?.length ?? 0) > 0 && (
@@ -1359,6 +1370,10 @@ function DatabaseDetail({
                   <DbRow k="Storage class" v={(d.storage_class as string) || "cluster default"} mono />
                   <DbRow k="Location" v={resource.region || "\u2014"} />
                   <DbRow k="Platform" v={`${(d.chart_version as string) || "\u2014"}${platformVersion && platformVersion !== d.chart_version ? ` (pin ${platformVersion})` : ""}`} mono />
+                  {d.last_backup && <DbRow k="Last good backup" v={<LastGoodBackup db={d} />} />}
+                  {engine === "mariadb" && d.restored_from?.backup_at && (
+                    <DbRow k="Made from a backup of" v={`${d.restored_from.id}, ${fmtDateTime(d.restored_from.backup_at)}`} />
+                  )}
                 </dl>
               </CardContent>
             </Card>
@@ -1408,8 +1423,8 @@ function DatabaseDetail({
                   <Trash2 className="size-4" /> Delete database
                 </Button>
                 <span className="text-xs text-muted-foreground">
-                  Deletes the instance and its storage. Backups already taken are kept until their
-                  retention expires.
+                  Deletes the instance and its storage. {engine === "mariadb" ? NO_RESTORE_AFTER_DELETE
+                    : "Backups already taken are kept until their retention expires."}
                 </span>
               </CardContent>
             </Card>
@@ -1583,6 +1598,7 @@ function DatabaseDetail({
         <ResizeStorageDialog
           current={Number(d.storage_gib) || 1}
           diskFull={diskFull}
+          backupNote={backupCeiling(offer)}
           onClose={() => setStorageOpen(false)}
           onSubmit={async (storageGiB) => {
             await act("RESIZE_STORAGE", { storageGiB })
@@ -1651,6 +1667,9 @@ function DatabaseDetail({
 
       {accessOpen && (
         <AccessDialog
+          pid={pid}
+          scope={scope}
+          resource={resource}
           engine={engine}
           databases={((d.databases as AccessDatabase[]) ?? [])}
           users={((d.users as AccessUser[]) ?? [])}
@@ -1974,10 +1993,11 @@ function ResizeDialog({
 }
 
 function ResizeStorageDialog({
-  current, diskFull, onClose, onSubmit,
+  current, diskFull, backupNote, onClose, onSubmit,
 }: {
   current: number
   diskFull: boolean
+  backupNote?: string
   onClose: () => void
   onSubmit: (storageGiB: number) => Promise<void>
 }) {
@@ -2001,6 +2021,7 @@ function ResizeStorageDialog({
         <div className="grid gap-2 py-2">
           <Label htmlFor="rs-storage">Storage (GiB, current: {current})</Label>
           <Input id="rs-storage" type="number" min={min} value={storage} onChange={(e) => setStorage(e.target.value)} />
+          {backupNote && <p role="note" className="text-xs text-muted-foreground">{backupNote}</p>}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
@@ -2359,8 +2380,11 @@ const OPENSEARCH_ROLES = [
 const IDENT_RE = /^[a-z][a-z0-9_]{0,30}$/
 
 function AccessDialog({
-  engine, databases, users, roles, backupsOn, onClose, onSubmit, onRotate,
+  pid, scope, resource, engine, databases, users, roles, backupsOn, onClose, onSubmit, onRotate,
 }: {
+  pid: string
+  scope: CloudScope | undefined
+  resource: CloudResource
   engine: string
   databases: AccessDatabase[]
   users: AccessUser[]
@@ -2389,7 +2413,42 @@ function AccessDialog({
   const existing = new Set(users.map((u) => u.name))
   // Removing a database DROPS it — that is the only shape of this change that loses data, so
   // the safety backup is offered exactly then rather than on every rename.
-  const removesData = databases.some((d) => !dbs.find((x) => x.name === d.name))
+  const removed = databases.filter((d) => !dbs.find((x) => x.name === d.name)).map((d) => d.name)
+  const removesData = removed.length > 0
+  // So there the console waits for the backup, and sends the change only then.
+  const backUpBefore = removesData && backupsOn && engine === "mariadb"
+  const [opened] = useState(resource) // what the change is made against
+  const [step, setStep] = useState("") // how far that backup is, "" without one
+  const wait = useRef<AbortController>(undefined)
+  useEffect(() => () => wait.current?.abort(), [])
+  const apply = async (before: boolean) => {
+    const payload = {
+      databases: isSearch || usersOnly ? [] : dbs,
+      roles: isSearch ? rs : [],
+      ...(canBackupFirst && removesData && backupFirst ? { backupFirst: true } : {}),
+      users: us.map((u) => ({
+        name: u.name,
+        // valkey users carry neither grants nor roles — the server rejects both.
+        ...(usersOnly ? {} : isSearch ? { roles: u.roles ?? [] } : { databases: u.databases ?? [] }),
+      })),
+    }
+    setPending(true)
+    try {
+      if (before) {
+        wait.current = new AbortController()
+        const say = (text: string) => setStep(`${text} Keep this window open. If you close it before the backup is completed, nothing is removed.`)
+        say("Asking for a backup.")
+        await backUpFirst(pid, opened, scope, say, wait.current.signal)
+        setStep("The backup is completed.")
+      }
+      await onSubmit(payload)
+    } catch (e) {
+      if ((e as Error).name !== "AbortError") toast.error((e as Error).message)
+    } finally {
+      setPending(false)
+      setStep("")
+    }
+  }
   const addDb = () => {
     const name = newDb.trim()
     if (!IDENT_RE.test(name)) return toast.error("Use lower-case letters, digits and underscores; start with a letter")
@@ -2424,7 +2483,7 @@ function AccessDialog({
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl" onInteractOutside={(e) => { if (step) e.preventDefault() }}>
         <DialogHeader>
           <DialogTitle>{accessLabel(engine)}</DialogTitle>
           <DialogDescription>
@@ -2436,7 +2495,7 @@ function AccessDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="grid gap-5 py-2">
+        <fieldset className="grid min-w-0 gap-5 py-2" disabled={!!step}>
           {!isSearch && !usersOnly && (
             <div className="grid gap-2">
               <Label>Databases</Label>
@@ -2579,9 +2638,12 @@ function AccessDialog({
           ) : null}
           {removesData && engine === "mariadb" ? (
             <p role="note" className="border p-3 text-sm">
-              This deletes the data of the databases you removed. {backupsOn
-                ? "To keep a copy, cancel and make a dump of them first, or press Back up now under Backups and wait until the backup is completed. Only your operator can get data back from a backup for now. A backup that is started now would run after the change."
-                : "This database has no backups."}
+              This deletes the data of {removed.join(", ")}.{" "}
+              {backupsOn ? <>
+                Last good backup: <LastGoodBackup db={database(resource)} />. <b>Back up, then remove</b> takes a new backup and
+                removes nothing before it is completed. Only your operator can get data back from a backup for now: if you may
+                need the data yourself, make a dump first.
+              </> : "This database has no backups. If you may need the data, make a dump first."}
             </p>
           ) : null}
 
@@ -2590,30 +2652,14 @@ function AccessDialog({
               ? "Removing a user here removes it on the instance. Passwords are stored only on the database cluster; rotate to get a new one."
               : "Removing an entry here removes it on the database — for a database that also drops its data. Passwords are stored only on the database cluster; rotate to get a new one."}
           </p>
-        </div>
+        </fieldset>
+        {step && <p role="status" className="text-sm">{step}</p>}
 
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button
-            disabled={pending}
-            onClick={() => {
-              setPending(true)
-              const payload = {
-                databases: isSearch || usersOnly ? [] : dbs,
-                roles: isSearch ? rs : [],
-                ...(canBackupFirst && removesData && backupFirst ? { backupFirst: true } : {}),
-                users: us.map((u) => ({
-                  name: u.name,
-                  // valkey users carry neither grants nor roles — the server rejects both.
-                  ...(usersOnly ? {} : isSearch ? { roles: u.roles ?? [] } : { databases: u.databases ?? [] }),
-                })),
-              }
-              onSubmit(payload)
-                .catch((e: Error) => toast.error(e.message))
-                .finally(() => setPending(false))
-            }}
-          >
-            {pending ? "Applying…" : "Apply"}
+          {backUpBefore && <Button variant="outline" disabled={pending} onClick={() => void apply(false)}>Remove without a backup</Button>}
+          <Button disabled={pending} onClick={() => void apply(backUpBefore)}>
+            {step ? "Backing up…" : pending ? "Applying…" : backUpBefore ? "Back up, then remove" : "Apply"}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -2705,7 +2751,7 @@ function BackupFirstToggle({
 type InitialRestore = { sourceId: string; backupName?: string; snapshot?: RestoreSource | null }
 
 // One definition row, matching the server detail page's layout.
-function DbRow({ k, v, mono }: { k: string; v: string; mono?: boolean }) {
+function DbRow({ k, v, mono }: { k: string; v: ReactNode; mono?: boolean }) {
   return (
     <div className="grid gap-0.5">
       <dt className="text-xs text-muted-foreground">{k}</dt>

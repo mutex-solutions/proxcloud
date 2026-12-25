@@ -66,10 +66,22 @@ The storage of a MySQL database can grow too. Its instances can restart one afte
 Some things work differently for a MariaDB database:
 
 - **Backups are full copies, and nothing between two of them is saved.** What you write after the last backup is not in any. A new database is backed up every day at 02:00 and keeps backups for 7 days. On most locations a schedule runs once a day at most and backups are kept for 7 days at most. There, **Back up now** takes one backup at a time, and none while three backups from the last 24 hours are there, scheduled ones included. When a request is refused, the page says why and from when on you can try again.
+- **Backups work up to a certain size of the data.** The page says about how many GiB when you create the database, when you enlarge its storage and under **Backups**. With more data a backup can fail. The database itself goes on, but then it has no new backup, so look at **Last good backup** and make a dump yourself.
 - **You cannot restore a backup yourself for now.** **Restore** is switched off next to a backup and in the form for a new database, because the new database would not start. Your backups are kept as usual. Ask your operator if you need one back, and keep a dump of your own of data you cannot lose.
 - **The number of instances cannot be changed.** Choose it when you create the database. To get more later, create a new database with more instances and copy your data into it with a dump, for example with `mariadb-dump`. It has a new address, and it lacks what is written after the dump. Move your application, then delete the old database: until then you pay for both.
 - **The version cannot be changed.** To move to another one, copy your data into a new database the same way.
-- **Make a copy before you remove a logical database**: a dump, or a backup that is completed before you remove it. Removing deletes the data. For other engines the page can start the backup together with the change; for MariaDB such a backup would run too late.
+- **Take a backup before you remove a logical database.** Removing deletes the data. **Back up, then remove** takes a new backup, waits until it is completed and removes only then. Keep the window open: when you close it before that, nothing is removed. If the databases or users changed while the backup ran, nothing is removed either, and you review them first. **Remove without a backup** removes at once. Make a dump as well if you may need the data yourself, because only your operator can get it back from the backup for now.
+- **Deleting the whole database ends the use of its backups.** They cannot be restored from the console once the database is gone. Make a dump first if you may need the data.
+
+**Last good backup** stands in the list of databases, on the database's page and under **Backups**. It is the start of the newest backup that is in the store:
+
+| It says | Meaning |
+|---|---|
+| Only a time, such as "5h ago" | The last run went well, or one is going on |
+| "overdue" | The database is backed up every day, but the newest backup is older than two days |
+| "the last run failed", in red | The reason stands under **Backups**. A run is tried several times, so look again some minutes later. If it stays, ask your operator |
+| "None yet" | There is no backup yet |
+| "Not known at the moment" | The store does not answer. That does not mean that your backups are gone |
 
 The **Backups** tab lists the backups that are in the store. The name of each has the time (UTC) at which the copy started. A run that is still going, or that failed, stands above them.
 

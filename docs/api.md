@@ -1409,7 +1409,9 @@ platform's store to a schedule that can run more than once a day and a retention
 ([managed-dbaas.md](managed-dbaas.md#what-a-mariadb-database-does-not-take)). `CREATE_BACKUP` answers `503` while that store
 does not answer or has no bucket for the project. A refused backup request has `errors.details.reason` = `mariadb_backup`. In the service list an entry of `databaseEngines`
 with `closed: true` takes no new empty database (`400`), and `retiredVersions` lists every version that a new database cannot have
-and an existing one is still backed up and restored on.
+and an existing one is still backed up and restored on. The entry of `mariadb` has `backupDataGiB` where the location has a backup
+store: about how much data one database can have for its backups to work
+([managed-dbaas.md](managed-dbaas.md#provider-registration)).
 
 From v0.18.0 `{"action": "REBUILD_INSTANCE", "data": {"instance": "pc-d-1a2b3c4d-1"}}` deletes one instance of a
 postgresql or ferretdb database that cannot follow its primary, with its volume, and the operator makes a new one from the

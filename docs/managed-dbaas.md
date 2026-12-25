@@ -137,7 +137,10 @@ Admin UI → System → Cloud providers → Add provider → **Database (DBaaS)*
 - `config.database.mariadbStagingGi` — optional, API only (a form save keeps it), in GiB: how much of a database
   machine's system disk one backup or restore of a MariaDB database may use for its copies. Set it to half of that
   disk. The portal writes it as `mariadb.stagingGi` at create, with `SET_BACKUP`, `CREATE_BACKUP` and a chart bump.
-  Absent: the chart's default. A chart that does not know the value ignores it.
+  Absent: the chart's default. A chart that does not know the value ignores it. The customer's console says beside the
+  size of a MariaDB database how much data its backups work for: a fifth of this value, or 4 GiB when it is absent. So
+  set it when the machines have another disk than 40 GiB. Nothing is refused for it: a backup that does not fit
+  shows as failed.
 - `config.database.lbAddressPool`, `config.database.scheduling.zoneKey`,
   `config.database.storageClasses` — the MetalLB pool, the replica spread key and the storage
   allowlist (see Networking on Proxmox).
@@ -412,7 +415,9 @@ provider was given another store, a database that still has the first one is lis
   kept. A run is tried up to six times, and between two tries it can show as `failed`.
 - **The row of the database** has `last_backup`: `{phase, started_at, completed_at, error}`. `phase` is `completed`,
   `running`, `pending`, `failed`, `none` (nothing ran and there is no file) or `unknown` (the store or the cluster does not
-  answer); `completed_at` is when the run of the newest file started. A restored database has
+  answer); `completed_at` is when the run of the newest file started. The customer's console shows from it the last good
+  backup and its age, in red when the last run failed, and as overdue when it is older than two days with a schedule for
+  every day. A restored database has
   `restored_from: {id, backup_at}`; `backup_at` is missing on one made before v0.18.0, where only the time that was asked
   for is known.
 - **A store that does not answer** is `503` for the list and for a restore, never an empty list. The list and the restore
@@ -885,7 +890,10 @@ These answer `400` and change nothing:
   Both ways need an engine that the location still sells: where the catalog says `closed`, no new database can be made.
 - **`MANAGE_ACCESS` with `backupFirst: true`.** The backup would run after the change, and removing a logical database
   deletes its data. Make a dump first, or take a backup and wait until it is completed, then make the change without
-  `backupFirst`. Only an operator can get data back from a backup [for now](#what-mysql-and-mariadb-still-lack).
+  `backupFirst`. The customer's console does the second with one button, **Back up, then remove**: it waits for a file that
+  was not there before, reads the database again and sends the change only when its databases and users are still the same.
+  Nothing on the server waits, so closing the window ends it and removes nothing.
+  Only an operator can get data back from a backup [for now](#what-mysql-and-mariadb-still-lack).
 
 New databases get the versions of the provider's catalog; MariaDB is offered in 11.8. Databases on 10.6, 10.11 and 11.4
 keep running and keep their backups, also where the catalog does not list their version. The row of a
