@@ -429,6 +429,11 @@ func (a *createStopAPI) EnsureNamespace(context.Context, string, map[string]stri
 	return errors.New("stop")
 }
 
+// ListCRs: the cluster has no database running, so a new size has no volume to grow.
+func (a *createStopAPI) ListCRs(context.Context, string, string, string, string, string) ([]map[string]any, error) {
+	return nil, nil
+}
+
 // A size or an instance count that is not a whole number is a 400 and nothing is applied: 1.5 was cut to 1 and answered
 // 200. 2.0 is the number 2, as in SET_PARAMETERS.
 func TestDbaasSizesAreWholeNumbers(t *testing.T) {
