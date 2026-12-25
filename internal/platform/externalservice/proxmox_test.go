@@ -737,6 +737,11 @@ func TestPVEKubernetesGPUMappings(t *testing.T) {
 	if got := es.PVEGPUMappingsFor("nvidia-3090"); got != nil {
 		t.Errorf("a server can get a model that only nodes have from %v", got)
 	}
+	for alias, want := range map[string]string{"NVIDIA_P40": "server kubernetes", "nvidia-3090": "kubernetes", "other": ""} {
+		if got := es.PVEGPUFor(alias); got == nil || strings.Join(got, " ") != want {
+			t.Errorf("%s goes to %v, want %q", alias, got, want)
+		}
+	}
 	if got := es.PVEGPUAliases(); len(got) != 2 || len(got["nvidia-p40"]) != 2 {
 		t.Errorf("aliases %v", got)
 	}

@@ -8,6 +8,7 @@ package kamaji
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -153,6 +154,13 @@ const SafeFormatChartVersion = "0.3.2"
 
 // ChartHasSafeFormat reports whether the storage driver of chart version v checks a disk before it formats it.
 func ChartHasSafeFormat(v string) bool { return chartAtLeast(v, SafeFormatChartVersion) }
+
+// GPUChartVersion is the first cluster chart that gives the machines of a node group GPUs (machineGPUs). An older chart ignores
+// the key, and the nodes would come without a card.
+const GPUChartVersion = "0.3.3"
+
+// ChartHasGPUs reports whether chart version v can give the machines of a node group GPUs.
+func ChartHasGPUs(v string) bool { return chartAtLeast(v, GPUChartVersion) }
 
 // ControlPlaneRequests is the chart's kamajiControlPlane.resources where the machines autoscale: what the containers of a
 // hosted control plane request. Without a memory request its pods fit every machine and a group that holds control planes
@@ -347,6 +355,10 @@ type ClusterDefaults struct {
 	// (config.cluster.controlPlaneRequests, written by a platform run whose kamaji group autoscales). Nothing on a chart
 	// below AutoscaleChartVersion.
 	ControlPlaneRequests bool
+	// GPUNodeGroups says that the site can give nodes their GPUs (config.cluster.gpuNodeGroups): its Proxmox provider for
+	// Cluster API is a build that reads the chart's annotation for them. Another build ignores that, and the nodes come
+	// without a card, so without this no node group with GPUs is made.
+	GPUNodeGroups bool
 	// Shared, when set, puts every cluster's workers on one provider-run placement and credential
 	// instead of the project's pool and vnet with tokens minted per cluster. For a site whose portal
 	// token may not mint tokens. Workers then neither sync nor bill, and tenants share a network.
@@ -392,6 +404,16 @@ func (d ClusterDefaults) ImageFor(version, variant string) string {
 		return d.ImageVariants[variant][version]
 	}
 	return d.Versions[version]
+}
+
+// WithImage is d with image as the node image of variant for version.
+func (d ClusterDefaults) WithImage(variant, version, image string) ClusterDefaults {
+	all, byVersion := map[string]map[string]string{}, map[string]string{}
+	maps.Copy(all, d.ImageVariants)
+	maps.Copy(byVersion, d.ImageVariants[variant])
+	byVersion[version], all[variant] = image, byVersion
+	d.ImageVariants = all
+	return d
 }
 
 // VariantsForVersion lists the variant names that carry an image for the version, sorted — the
@@ -507,7 +529,37 @@ type NodeGroup struct {
 	// taken from a request. Empty: the chart splits evenly. With Autoscale it places Min, and PlacementMax places Max.
 	Placement    map[string]int `json:"-"`
 	PlacementMax map[string]int `json:"-"`
+	// GPUs are the cards of each machine, nil for none. Decided by the portal when the group is made and kept from then on.
+	GPUs *MachineGPUs `json:"-"`
 }
+
+// MachineGPUs is the chart's machineGPUs: the cards that every machine of a node group gets.
+type MachineGPUs struct {
+	Mapping string // the PCI mapping of Proxmox that has the cards
+	Count   int    // cards per machine; 0 = none
+	Model   string // the GPU model, as in the flavor and in the project's quota
+	// Taint keeps pods that ask for no card off the nodes. It is part of the machines, so it stays as it was when the group
+	// was made: on where the cluster has a node group without GPUs, for its DNS and add-ons.
+	Taint bool
+}
+
+// Validate refuses what the chart does not render (templates/node-groups.yaml): the Application would be stuck on it.
+func (g MachineGPUs) Validate() error {
+	switch {
+	case !gpuMapping.MatchString(g.Mapping):
+		return fmt.Errorf("%q is not the id of a PCI mapping", g.Mapping)
+	case g.Count < 1 || g.Count > 16:
+		return fmt.Errorf("%d GPUs per node: Proxmox gives a machine 1 to 16", g.Count)
+	case !gpuModel.MatchString(g.Model):
+		return fmt.Errorf("the GPU model %q cannot be the value of a Kubernetes label", g.Model)
+	}
+	return nil
+}
+
+var (
+	gpuMapping = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]+$`)
+	gpuModel   = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?$`)
+)
 
 // Most is the most workers the group can have: Max with Autoscale, else Count. What the limits are checked against.
 func (g NodeGroup) Most() int {
@@ -577,8 +629,8 @@ func (s ClusterSpec) Validate(d ClusterDefaults) error {
 		}
 		seen[ng.Name] = true
 		// Variant must resolve for the cluster's version (skipped when d has no versions — the
-		// SET_NODE_GROUPS shape check — where the values patch resolves images with fallback).
-		if ng.ImageVariant != "" && len(d.Versions) > 0 && d.ImageFor(s.Version, ng.ImageVariant) == "" {
+		// SET_NODE_GROUPS shape check — where the values patch resolves images with fallback), unless the portal found the image.
+		if ng.ImageVariant != "" && ng.ImageID == "" && len(d.Versions) > 0 && d.ImageFor(s.Version, ng.ImageVariant) == "" {
 			return fmt.Errorf("cluster: node group %q: image variant %q is not offered for version %s", ng.Name, ng.ImageVariant, s.Version)
 		}
 		switch {

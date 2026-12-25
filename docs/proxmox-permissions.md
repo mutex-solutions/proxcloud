@@ -232,6 +232,30 @@ An ACL on a path replaces what the parent passes down for that user or token. Th
 
 `Permissions.Modify` is a big right: a stolen portal token can grant itself anything on those paths. `User.Modify` is granted on the group's path and never on `/access/groups`: there PVE takes it for every user of the cluster, `root@pam` included ([the mint grant](#the-mint-grant-in-m1)). Without these grants a cluster create is refused, or the provider runs in `sharedWorkers` mode (docs/managed-k8s.md): the tenant reads `409 Could not mint the cluster's Proxmox tokens: the operator must fix a permission of the portal on Proxmox first…`, and PVE's own `Permission check failed (<path>, <privileges>)` goes to the operator, in the API log and in the audit event of the refused create ([a row of the portal's own on a store or a zone](#a-row-of-the-portals-own-on-a-store-or-a-zone)). This list ran on a real cluster (PVE 9.2) with no other grant: create, scale-out, delete, a refused create. That run predates the group: its `User.Modify` sat on `/access/groups`, and the grant on `/access/groups/proxcloud-kube` has not run on a cluster yet. It also held `ProxCloudKubeMint` on `/pool`; a create without that row has not run on a cluster yet either. Without `User.Modify`, `POST /access/users/{user}/token/{name}` answers 403 even for the token's own user, and `PUT /access/acl` wants `Permissions.Modify` on `/sdn/zones/...` and `/nodes`, and `Permissions.Modify` or `Datastore.Allocate` on `/storage/...`; on `/pool/<pool>` it wants `Permissions.Modify`, or `Pool.Allocate` and every privilege of the role written.
 
+#### GPUs for Kubernetes nodes
+
+From v0.19.0, and only on a site where [node groups can have GPUs](managed-k8s.md#gpu-node-groups). CAPMOX names the mapping of the cards in
+the config of a new VM, and Proxmox asks for `Mapping.Use` on `/mapping/pci/<mapping>` then. The portal writes the row for the cluster's token
+(`PVEMappingUser`, built-in) with the first node group that gets cards from the mapping. `Pool.Allocate` or a right that Proxmox lets a holder pass
+on does not help here: it wants `Permissions.Modify` on the mapping's path. So for each mapping with `"kubernetes": true` in `gpus`, and never for
+`/mapping/pci` itself:
+
+```sh
+M=k8s-nvidia-3090
+# capmox@pve itself: a cluster's token has no more than its user
+pveum acl modify /mapping/pci/$M --users capmox@pve --roles PVEMappingUser
+# the portal's user and token: the right to write that row, and the platform role again, because a row on a path
+# replaces what the parent passes down
+for r in ProxCloudKubeMint ProxCloudPlatform; do
+  pveum acl modify /mapping/pci/$M --users proxcloud@pve --roles $r
+  pveum acl modify /mapping/pci/$M --tokens 'proxcloud@pve!platform' --roles $r
+done
+```
+
+Without the rows of the portal a node group with GPUs is refused with 409, and the API log has Proxmox's reason. Without that of `capmox@pve` the
+nodes are not made, and the node group says so. A stolen portal token can point such a mapping at any PCI device of a node, so give these rows to no
+other mapping. Not run on a Proxmox node with GPUs yet.
+
 #### A row of the portal's own on a store or a zone
 
 An ACL row on a path replaces, for that user or token, everything its parents pass down. The mint role sits on `/storage` and `/sdn/zones` with propagate, so it reaches every store and zone **except** one where `proxcloud@pve` or its token holds a row of its own with another role. On such a path PVE refuses the cluster token's row (`403 Permission check failed (/storage/<store>, Permissions.Modify|Datastore.Allocate)`) and every cluster create that boots from that store fails. This happened on a production site on v0.8.0 (2026-11-17): it had older rows `ProxCloudPlatform` on `/storage/nvme-u2` and two other stores, written before the managed-services script existed; every tenant cluster create answered `502`, and the Check was green because it read `/storage` alone.

@@ -57,6 +57,11 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 		h.fail(w, httpx.BadRequest(err.Error()))
 		return
 	}
+	for i := range spec.NodeGroups { // the portal picks the image of a group with GPUs (kamajiSettleGPUs)
+		if fl, herr := h.pveFlavorOf(r.Context(), spec.NodeGroups[i].FlavorID); herr == nil && fl.GPUCount > 0 {
+			spec.NodeGroups[i].ImageVariant = ""
+		}
+	}
 	if spec.HA {
 		if err := haRefusal(h.kamajiHA(r.Context(), es)); err != nil {
 			h.fail(w, err)
@@ -64,12 +69,6 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 		}
 	}
 	if err := kamajiCreateAllowed(ks, &spec); err != nil {
-		h.fail(w, err)
-		return
-	}
-	// GPU worker quota rides the same platform gate as servers (Phase K re-checks
-	// against PVE mapping capacity too).
-	if err := h.enforceGPUQuotaForNodeGroups(r.Context(), proj, es.ID, spec.NodeGroups, nil); err != nil {
 		h.fail(w, err)
 		return
 	}
@@ -320,14 +319,6 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, err)
 			return true
 		}
-		// GPU gate on the DELTA vs the cluster's current groups. It asks for nothing today: KamajiCheckNodeGroups has
-		// just refused every GPU flavor (kamajiHydrateGroups).
-		// ponytail: the baseline is the row's replicas, which kamajiEnforceQuota no longer trusts alone. Take it from the
-		// worker rows as there when a node group can hold a GPU flavor.
-		if err := h.enforceGPUQuotaForNodeGroups(r.Context(), proj, es.ID, groups, nodeGroupsFromCache(cr)); err != nil {
-			h.fail(w, err)
-			return true
-		}
 		placer := h.kamajiPlacer(r.Context(), ks, compute, proj, cr)
 		placer.chartPin = ks.Config().ChartVersion
 		placer.quota = func(groups []kamaji.NodeGroup) (err error) {
@@ -336,7 +327,11 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			return err
 		}
 		err = ks.PatchClusterChartValues(r.Context(), cr.ExternalID, func(values map[string]any, chartVersion string) error {
+			had := kamaji.GPUNodeGroups(values)
 			if err := kamajiSetGroupsValues(values, chartVersion, groups, d, placer); err != nil {
+				return err
+			}
+			if err := h.kamajiGrantGPUs(r.Context(), compute, cr.ExternalID, had, groups); err != nil {
 				return err
 			}
 			return h.kamajiMarkScaled(r.Context(), es.ID, groups)
@@ -563,7 +558,8 @@ func rotateNodeGroupImages(values map[string]any, d kamaji.ClusterDefaults, vers
 // provider's image of today, or none. A group whose variant is UNCHANGED keeps its image, whatever the operator has made
 // of the version since: the chart names the machine template by its image, so another one replaces the group's workers,
 // and only an upgrade is asked for that. It takes today's image only when that costs no machine that ever came up
-// (kamajiImageCostsNothing). A changed-variant or new group must resolve, else the request is refused — falling back
+// (kamajiImageCostsNothing), and one with GPUs never: an image that names more nodes may name plain templates there, and nothing
+// here looks. A changed-variant or new group must resolve, else the request is refused — falling back
 // would stamp a variant the pool doesn't actually run, and the values must never lie about what a pool boots.
 func applyNodeGroupImages(rendered []any, prevImage, prevVariant map[string]string, version string, byNode bool, built func() map[string]bool) error {
 	for _, raw := range rendered {
@@ -575,7 +571,7 @@ func applyNodeGroupImages(rendered []any, prevImage, prevVariant map[string]stri
 		name, _ := g["name"].(string)
 		variant, _ := g["imageVariant"].(string)
 		if prev := prevImage[name]; prev != "" && variant == prevVariant[name] {
-			if !kamajiImageCostsNothing(prev, img, byNode, built) {
+			if g["machineGPUs"] != nil || !kamajiImageCostsNothing(prev, img, byNode, built) {
 				g["machineImageId"] = prev
 			}
 			continue
@@ -641,11 +637,11 @@ func digAnyStr(m map[string]any, keys ...string) string {
 }
 
 // nodeGroupsFromCache rebuilds the cluster's current node groups off the sync cache — the
-// baseline the GPU-quota delta subtracts. It deliberately reports each group at the replica
+// baseline a quota delta subtracts. It deliberately reports each group at the replica
 // count the sync last saw when it has one (falling back to the declared count / autoscale min).
 // That count is the Machines that existed then, up to 15 minutes ago, not the workers the usage
 // counts now, so kamajiEnforceQuota does not trust it alone.
-// Never the max of an autoscale group: gpuUsage counts actual worker VMs, so subtracting it at max would credit
+// Never the max of an autoscale group: the usage counts actual worker VMs, so subtracting it at max would credit
 // headroom the project never held and let an edit slip past the limit.
 func nodeGroupsFromCache(cr *cloud.CloudResource) []kamaji.NodeGroup {
 	return nodeGroupsOnRow(cr, true)

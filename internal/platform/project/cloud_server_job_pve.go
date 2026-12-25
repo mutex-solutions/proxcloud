@@ -65,7 +65,7 @@ const (
 	// serverCreateFailed is what a failed create's row says when the failure has no message for its tenant.
 	serverCreateFailed = "The server could not be created. Create it again; if it fails again, contact support."
 	// serverCreateGPUGone is for a create whose cards were set apart for Kubernetes nodes before its VM was made.
-	serverCreateGPUGone = "The GPU chosen for this server is reserved for Kubernetes nodes now. Create the server again to get another one."
+	serverCreateGPUGone = "The GPU chosen for this server is reserved for Kubernetes nodes now. Create the server again, or choose another flavor."
 	// serverCreateUnproven is for a create that may have made its server (pve.ErrBuildUnproven).
 	serverCreateUnproven = "The platform was updated while this server was created and cannot tell whether it was made. Look for a server of this name in the list before you create it again."
 )

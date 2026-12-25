@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"path"
@@ -102,6 +103,7 @@ const (
 	roleCSI        = "ProxCloudCSI"
 	roleTemplate   = "PVETemplateUser"
 	roleISOStorage = "PVEDatastoreAdmin"
+	roleMapping    = "PVEMappingUser"
 )
 
 // ClusterTokenScope is what one tenant cluster's tokens may touch.
@@ -110,6 +112,7 @@ type ClusterTokenScope struct {
 	BootStorage        string // where CAPMOX clones the workers' boot disks
 	ISOStorage         string // where CAPMOX uploads the bootstrap ISO
 	Zone, Vnet         string
+	GPUMappings        []string // the PCI mappings of its node groups with GPUs
 }
 
 // ClusterTokens are the tokens of one cluster. CAPMOX stays on the management side. No CSI token is minted: tenant
@@ -145,7 +148,27 @@ func (c *Client) MintClusterTokens(ctx context.Context, clusterID string, sc Clu
 			return t, err
 		}
 	}
-	return t, nil
+	return t, c.GrantClusterGPUs(ctx, clusterID, sc.GPUMappings)
+}
+
+// GrantClusterGPUs lets a cluster's CAPMOX token give machines the cards of mappings. The rows go with the token
+// (DeleteAPIToken). Proxmox wants Permissions.Modify of the caller on each mapping's path, and a token has no more than its
+// user: capmox@pve needs the role there too. When one is refused, those before it are taken back.
+func (c *Client) GrantClusterGPUs(ctx context.Context, clusterID string, mappings []string) error {
+	row := func(ctx context.Context, mapping string, del bool) error {
+		return c.SetACL(ctx, "/mapping/pci/"+mapping, roleMapping, []string{capiUser + "!" + clusterID}, del)
+	}
+	for i, id := range mappings {
+		if err := row(ctx, id, false); err != nil {
+			for _, done := range mappings[:i] {
+				if uerr := row(context.WithoutCancel(ctx), done, true); uerr != nil {
+					slog.Warn("pve: take back the GPUs of a cluster token", "cluster", clusterID, "mapping", done, "err", uerr)
+				}
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 // SandboxPool holds the sandbox machines of a managed platform (platformlife, spec.sandbox): the node group `sandbox` of

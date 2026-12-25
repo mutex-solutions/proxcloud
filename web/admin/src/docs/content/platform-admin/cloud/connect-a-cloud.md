@@ -231,7 +231,7 @@ A card is for servers or for the nodes of Kubernetes clusters, not for both. The
 }
 ```
 
-This version sets the cards apart and counts them. A node group with a GPU flavor is still refused.
+Customers get these cards through node groups with a GPU flavor, once you turn that on for the Kubernetes provider ([Node groups with GPUs](/docs/platform-admin/cloud/kubernetes-clusters#node-groups-with-gpus)).
 
 To move cards from servers to Kubernetes:
 
@@ -251,7 +251,7 @@ Proxmox may pick any entry, and it starts no VM with the mapping while one entry
 - a VM has one of the cards by its PCI address;
 - a card is not from NVIDIA, or older than Turing: the driver image for nodes will not support it.
 
-`GET /api/v1/admin/service/{id}/gpu-info` has these cards under `kubernetes`, and so has the MCP tool `get_gpu_capacity`: per node the cards, how many are in use and by whom, how many are free, and each problem with what to do. The **GPU cards** table lists the cards for servers only.
+`GET /api/v1/admin/service/{id}/gpu-info` has these cards under `kubernetes`, and so has the MCP tool `get_gpu_capacity`: per node the cards, how many are in use and by whom, how many are free, and each problem with what to do. A card that a cluster holds for a node that is not made yet is in use too, the maximum of an autoscaled node group included. The **GPU cards** table lists the cards for servers only.
 
 A VM made by hand that names the mapping has one of its cards, until it is removed from that VM; no new scan is needed then. It is counted only if the portal's token sees the VM, so do not make one outside ProxCloud's pools.
 
@@ -259,7 +259,7 @@ Counting a card as in use is one thing, billing it another. A server of a projec
 
 ### Per-project GPU quota
 
-On a project's **Quota** tab, set per-model device limits (`nvidia-a6000 → 4`, or `*` as a catch-all). ProxCloud enforces them when servers are created or resized through the client portal or API. A request that would exceed the limit is rejected with a clear error. No entry means unlimited.
+On a project's **Quota** tab, set per-model device limits (`nvidia-a6000 → 4`, or `*` as a catch-all). ProxCloud enforces them when servers are created or resized through the client portal or API, and when a Kubernetes cluster gets a node group with GPUs. They count over all of the project's locations, and a node group counts at its maximum. A request that would exceed the limit is rejected with a clear error. No entry means unlimited.
 
 ## PowerDNS: Test connection
 

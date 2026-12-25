@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -1205,6 +1206,24 @@ func TestGPURegionKubernetes(t *testing.T) {
 	if n1.Node != "n1" || n1.Mapping != "k8s-3090" || !slices.Equal(n1.Addresses, []string{"0000:17:00.0", "0000:18:00.0"}) || n1.Total != 2 || n1.InUse != 1 || n1.Free != 1 ||
 		len(n1.Holders) != 1 || n1.Holders[0] != (GPUCardHolder{VMID: 101, Name: "worker"}) {
 		t.Errorf("%+v", n1)
+	}
+	// A card that a cluster holds for a node to come is in use; without the clusters the cards still show, and a problem says it.
+	site := &externalservice.ExternalService{Config: map[string]any{"gpus": map[string]any{"k8s-3090": map[string]any{"alias": "nvidia-3090", "kubernetes": true}}}}
+	h, away := &Handler{}, error(nil)
+	h.SetKubernetesGPUHolds(func(context.Context, *externalservice.ExternalService) (pve.GPUPending, error) {
+		if away != nil {
+			return nil, away
+		}
+		return func([]pve.ClusterResource, func(int, string) int) []pve.GPUHold {
+			return []pve.GPUHold{{Node: "n1", MappingIDs: []string{"k8s-3090"}, Name: "a node to come"}}
+		}, nil
+	})
+	if held := h.gpuRegion(context.Background(), ps, site).Kubernetes[0]; held.InUse != 2 || held.Free != 0 || held.Holders[1].Name != "a node to come" {
+		t.Errorf("a card that is held: %+v", held)
+	}
+	away = errors.New("away")
+	if out := h.gpuRegion(context.Background(), ps, site); len(out.Kubernetes) != 2 || len(out.Problems) != 1 || !strings.Contains(out.Problems[0], "The clusters could not be read") {
+		t.Errorf("without the clusters: %+v", out)
 	}
 	if problems := strings.Join(n2.Problems, "|"); n2.Total != 1 || n2.Free != 0 || !strings.Contains(problems, "no IOMMU group") || !strings.Contains(problems, "'path' does not exist") {
 		t.Errorf("%+v", n2)

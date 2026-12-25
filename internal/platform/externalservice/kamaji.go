@@ -26,6 +26,7 @@ package externalservice
 //	      "workerMtu":         1450,                       // EVPN vnets
 //	      "controlPlaneRequests": true                     // new control planes state the CPU and memory they need; written
 //	                                                       // by a platform run whose kamaji group autoscales
+//	      "gpuNodeGroups":     true                        // the Proxmox provider for Cluster API gives nodes their GPUs
 //	    },
 //	    "namespacePlacement": {           // optional: pins every pod of pc-* (the tenant control planes) to a node
 //	                                      // group through the PodNodeSelector/PodTolerationRestriction annotations
@@ -120,6 +121,7 @@ func (e *ExternalService) KamajiConfig() kamaji.Config {
 			WorkerFirewall: cl["workerFirewall"] == true, // anything but a boolean true is off (KamajiClusterProblems names it)
 
 			ControlPlaneRequests: cl["controlPlaneRequests"] == true, // written by a platform run alone
+			GPUNodeGroups:        cl["gpuNodeGroups"] == true,        // as workerFirewall
 
 			ProxmoxServiceID:       str(cl["proxmoxServiceId"]),
 			PlatformInstallationID: str(e.Config["platformInstallationId"]),
@@ -215,6 +217,11 @@ func KamajiClusterProblems(cfg map[string]any) []string {
 	if v, ok := cl["workerFirewall"]; ok {
 		if _, isBool := v.(bool); !isBool {
 			out = append(out, "config.cluster.workerFirewall must be true or false (a JSON boolean): any other value means off")
+		}
+	}
+	if v, ok := cl["gpuNodeGroups"]; ok {
+		if _, isBool := v.(bool); !isBool {
+			out = append(out, "config.cluster.gpuNodeGroups must be true or false (a JSON boolean): any other value means off")
 		}
 	}
 	if v, ok := cl["loadBalancer"]; ok && v != nil {

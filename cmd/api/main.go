@@ -521,6 +521,7 @@ func run() error {
 		return ks, err
 	}
 	projectH.SetKamaji(kamajiFactory)
+	projectH.SetNodesGetGPUs(platformlife.NewStore(pg, enc).NodesGetGPUs)
 	projectH.SetSeeds(project.NewSeedRepo(pg, enc))
 
 	// Promotion (deposit config) + Affiliate (cfy check + project config/log) — client reads.
@@ -691,6 +692,7 @@ func run() error {
 	// mapped cards present.
 	adminH.SetProxmox(pveWithHolderLock)
 	adminH.SetGPUHolds(projectH.GPUHolds)
+	adminH.SetKubernetesGPUHolds(projectH.KubernetesGPUHolds)
 	// Public Admin API (/admin-api/v1 — SigV4 hmac_keys or the admin-api OIDC realm).
 	// Per-organization SSO: on when a Keycloak service account for the customer realm is configured.
 	var ssoH *sso.Handler

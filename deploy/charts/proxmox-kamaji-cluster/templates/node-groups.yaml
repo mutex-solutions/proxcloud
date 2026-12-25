@@ -80,7 +80,8 @@ other group keeps its names. The Node gets the label by which NVIDIA's device pl
 autoscaler knows a GPU node whose cards are not there yet (cluster-api/accelerator, or it adds one more meanwhile) and one
 with the model. Such a machine is always replaced by deleting it first: with every card in use one more could never start.
 The cards are in the autoscaler's capacity annotations, so a group of 0 machines grows for a pod that asks for
-nvidia.com/gpu.
+nvidia.com/gpu. Every MachineDeployment of the group names them too, proxcloud.io/machine-gpus: "<mapping>:<count>:<model>", for
+the portal: it holds the cards of one that is still there after its group has left the values.
 taint keeps pods that ask for no card off the group. The API server adds the toleration to those that do (cluster.yaml,
 ExtendedResourceToleration). It is part of the bootstrap template: changing it replaces the machines. Cluster DNS and the
 add-ons then need another group that has a machine, and so does a group with machineCountMin 0, for the autoscaler grows
@@ -133,8 +134,8 @@ nothing while no node is Ready.
 {{- if lt $count (ternary 0 1 (and $ordinary (ne $hostpci ""))) }}{{- fail (printf "node group %q: machineCountMin must be 1 or more with autoscale, or 0 for a group with machineGPUs beside one without that has a machine" $ng.name) }}{{- end }}
 {{- if lt $max (max $count 1) }}{{- fail (printf "node group %q: machineCountMax must be machineCountMin or more, and at least 1" $ng.name) }}{{- end }}
 {{- end }}
-{{- /* int makes 0 of a count that is missing or mistyped, and with 0 a GPU group loses its machines. */}}
-{{- if and $gpus (not (regexMatch "^[0-9]+$" (toString (get $ng $countKey)))) }}{{- fail (printf "node group %q: %s %q: a whole number, 0 or more" $ng.name $countKey (toString (get $ng $countKey))) }}{{- end }}
+{{- /* int makes 0 of a count that is missing or mistyped, "08" among them, and with 0 a GPU group loses its machines. */}}
+{{- if and $gpus (not (regexMatch "^(0|[1-9][0-9]*)$" (toString (get $ng $countKey)))) }}{{- fail (printf "node group %q: %s %q: a whole number, 0 or more" $ng.name $countKey (toString (get $ng $countKey))) }}{{- end }}
 {{- range $k, $v := $ng.autoscalingOptions }}
 {{- if not (has $k $options) }}{{- fail (printf "node group %s: autoscalingOptions has no option %q" $ng.name $k) }}{{- end }}
 {{- end }}
@@ -210,6 +211,7 @@ nothing while no node is Ready.
 {{- with $taintList }}{{- $_ := set $annotations (printf "%s/taints" $capacity) (join "," .) }}{{- end }}
 {{- range $k, $v := $ng.autoscalingOptions }}{{- $_ := set $annotations (printf "cluster.x-k8s.io/autoscaling-options-%s" $k) (toString $v) }}{{- end }}
 {{- end }}
+{{- if $gpus }}{{- $_ := set $annotations "proxcloud.io/machine-gpus" (printf "%s:%s" $hostpci $model) }}{{- end }}
 {{- $bootstrap := dict "joinConfiguration" (dict "nodeRegistration" $nodeReg) }}
 {{- $ktName := printf "%s-%s" $base (toJson $bootstrap | sha256sum | trunc 8) }}
 ---

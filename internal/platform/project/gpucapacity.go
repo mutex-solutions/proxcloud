@@ -7,6 +7,7 @@ package project
 
 import (
 	"context"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -33,8 +34,8 @@ type gpuCapacityEntry struct {
 	Kubernetes *kubernetesGPUCapacity `json:"kubernetes,omitempty"`
 }
 
-// kubernetesGPUCapacity is the cards of a model that are set apart for Kubernetes nodes. MaxPerServer is how many one node
-// can get.
+// kubernetesGPUCapacity is the cards of a model that are set apart for Kubernetes nodes. Those that a cluster is to get are not
+// available, the maximum of an autoscaled group included. MaxPerServer is how many one node can get.
 type kubernetesGPUCapacity struct {
 	Available    int `json:"available"`
 	Total        int `json:"total"`
@@ -86,17 +87,22 @@ func (h *Handler) projectGPUCapacity(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.Region = h.pveRegion(proj, es)
 	caps, err := h.gpuCapacityForService(r.Context(), es)
-	if err != nil {
+	if err != nil && caps == nil {
 		resp.Warnings = append(resp.Warnings, "GPU capacity is currently unavailable.")
 		httpx.OK(w, resp)
 		return
+	}
+	if err != nil {
+		slog.Warn("gpu capacity: read the clusters", "serviceId", es.ID, "err", err)
+		resp.Warnings = append(resp.Warnings, "GPU capacity for Kubernetes nodes is currently unavailable.")
 	}
 	resp.Capacity = caps
 	httpx.OK(w, resp)
 }
 
 // gpuCapacityForService counts the cards of each GPU model and the free ones among them across the cluster, those for
-// servers and those for Kubernetes nodes apart, cached briefly.
+// servers and those for Kubernetes nodes apart, cached briefly. With an error beside it the answer has the cards of servers
+// and none for nodes: the clusters could not be read.
 func (h *Handler) gpuCapacityForService(ctx context.Context, es *externalservice.ExternalService) ([]gpuCapacityEntry, error) {
 	key := es.ID
 	if v, ok := gpuCapacityCache.Load(key); ok {
@@ -114,8 +120,12 @@ func (h *Handler) gpuCapacityForService(ctx context.Context, es *externalservice
 		return nil, err
 	}
 	var pools pve.GPUPools
+	var unread error
 	if es.PVEHasKubernetesGPUs() { // it reads the mappings once more, which no other site has to pay for
-		pools, err = ps.GPUPools(ctx, es.PVEKubernetesGPUAliasOf, func(ctx context.Context) ([]pve.GPUHold, error) { return h.GPUHolds(ctx, es) })
+		pools, err = h.kubernetesGPUs(ctx, ps, es, func(ctx context.Context) (pending pve.GPUPending, _ error) {
+			pending, unread = h.KubernetesGPUHolds(ctx, es)
+			return pending, nil
+		})
 	}
 	if err != nil {
 		return nil, err
@@ -128,8 +138,14 @@ func (h *Handler) gpuCapacityForService(ctx context.Context, es *externalservice
 		if slices.ContainsFunc(aliases[alias], func(id string) bool { return es.PVEKubernetesGPUAliasOf(id) != "" }) {
 			e.Kubernetes = &kubernetesGPUCapacity{}
 			e.Kubernetes.Total, e.Kubernetes.Available, e.Kubernetes.MaxPerServer = pools.Count(alias)
+			if unread != nil { // the clusters: what they are to get is not known, and no node group can be made either
+				e.Kubernetes.Available, e.Kubernetes.MaxPerServer = 0, 0
+			}
 		}
 		caps = append(caps, e)
+	}
+	if unread != nil {
+		return caps, unread // not kept
 	}
 	gpuCapacityCache.Store(key, gpuCapacityCached{at: time.Now(), caps: caps})
 	return caps, nil

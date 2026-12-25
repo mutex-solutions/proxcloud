@@ -77,6 +77,8 @@ type GPUHold struct {
 	MappingIDs []string
 	// VMID is the server of a restore or a rollback, 0 for one being built.
 	VMID int
+	// Name says who the cards are for in a GPUPending.
+	Name string
 	// AtWork: that restore or rollback may still run, or its process is gone. Later the hold counts for as long as the VM
 	// is what a failed restore leaves (restoreCutDown).
 	AtWork bool
@@ -290,7 +292,7 @@ func (s *Service) GPUCards(ctx context.Context, alias string, aliasOf GPUAliasFu
 	if len(cards) == 0 {
 		return nil, nil
 	}
-	uses, silent, err := s.gpuUses(ctx, nodes, holds)
+	uses, _, silent, err := s.gpuUses(ctx, nodes, holds)
 	if err != nil {
 		return nil, err
 	}
@@ -311,14 +313,15 @@ type gpuUse struct {
 }
 
 // gpuUses reads who has which devices on nodes, the holds first. A VM can be in it several times: with a hold, with what
-// it runs with and with what its config says, in this order. silent are the nodes that do not answer.
-func (s *Service) gpuUses(ctx context.Context, nodes map[string]bool, holds func(context.Context) ([]GPUHold, error)) (uses []gpuUse, silent map[string]bool, err error) {
+// it runs with and with what its config says, in this order. rows is the list of VMs it went by, and silent are the nodes that
+// do not answer.
+func (s *Service) gpuUses(ctx context.Context, nodes map[string]bool, holds func(context.Context) ([]GPUHold, error)) (uses []gpuUse, rows []ClusterResource, silent map[string]bool, err error) {
 	hold := func(node string, devs []hostPCIDev, by GPUHolder) { uses = append(uses, gpuUse{node, devs, by}) }
 	cutDown := map[int][]hostPCIDev{} // what a VM holds if a failed restore left it cut down
 	if holds != nil {
 		held, err := holds(ctx)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		for _, b := range held {
 			var devs []hostPCIDev
@@ -335,9 +338,8 @@ func (s *Service) gpuUses(ctx context.Context, nodes map[string]bool, holds func
 			}
 		}
 	}
-	rows, err := s.C.ClusterResources(ctx, "vm")
-	if err != nil {
-		return nil, nil, err
+	if rows, err = s.C.ClusterResources(ctx, "vm"); err != nil {
+		return nil, nil, nil, err
 	}
 	// A node that does not answer is asked once, and not at all when Proxmox knows: each read of it waits.
 	silent = map[string]bool{}
@@ -375,7 +377,7 @@ func (s *Service) gpuUses(ctx context.Context, nodes map[string]bool, holds func
 		case IsNodeUnreachable(err), err != nil && late:
 			silent[r.Node] = true
 		case err != nil: // counting its card as free would give it away
-			return nil, nil, err
+			return nil, nil, nil, err
 		default:
 			if restoreCutDown(cfg) {
 				hold(r.Node, cutDown[r.VMID], GPUHolder{VMID: r.VMID, Name: beingRestored})
@@ -387,7 +389,7 @@ func (s *Service) gpuUses(ctx context.Context, nodes map[string]bool, holds func
 			hold(r.Node, hostPCI(cfg), GPUHolder{VMID: r.VMID, Name: r.Name})
 		}
 	}
-	return uses, silent, nil
+	return uses, rows, silent, nil
 }
 
 // beingRestored stands for the name of a server whose config is not back.

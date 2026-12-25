@@ -64,11 +64,8 @@ func (p *GPUPool) fault(card, what string) {
 
 // take notes what a VM, or a hold, has of the pool. gpuUses can name one VM several times: what it names twice it has once.
 func (p *GPUPool) take(u gpuUse) {
-	n := 0
+	n := u.count(p.MappingID)
 	for _, d := range u.devs {
-		if d.mapping == p.MappingID {
-			n++
-		}
 		for _, card := range p.Cards {
 			if anyOf(strings.Fields(card), d.addrs) {
 				p.fault(card, "VM "+strconv.Itoa(u.by.VMID)+" has it by its PCI address, so Proxmox can give it to a second one. Take it out of that VM or out of this mapping")
@@ -84,6 +81,16 @@ func (p *GPUPool) take(u gpuUse) {
 	for ; n > 0; n-- {
 		p.Holders = append(p.Holders, u.by)
 	}
+}
+
+// count is how many cards of a mapping u names.
+func (u gpuUse) count(mapping string) (n int) {
+	for _, d := range u.devs {
+		if d.mapping == mapping {
+			n++
+		}
+	}
+	return n
 }
 
 // GPUPools are the cards for Kubernetes nodes, by node and mapping.
@@ -102,13 +109,50 @@ func (pools GPUPools) Count(alias string) (total, free, perNode int) {
 	return total, free, perNode
 }
 
+// Free answers how many cards of each mapping new nodes can get, per mapping and Proxmox node.
+func (pools GPUPools) Free() map[string]map[string]int {
+	out := map[string]map[string]int{}
+	for _, p := range pools {
+		if out[p.MappingID] == nil {
+			out[p.MappingID] = map[string]int{}
+		}
+		out[p.MappingID][p.Node] = p.Free()
+	}
+	return out
+}
+
+// KubernetesGPUMapping is the mapping that the nodes of a new node group get their cards of a model from, "" when Proxmox has
+// none or does not show it: the first by id, as in GPUPools, where the cards of a second one count as an error.
+func (s *Service) KubernetesGPUMapping(ctx context.Context, alias string, aliasOf GPUAliasFunc) (string, error) {
+	maps, err := s.C.ListPCIMappings(ctx)
+	if err != nil {
+		return "", err
+	}
+	var ids []string
+	for _, m := range maps {
+		if aliasOf(m.ID) == alias {
+			ids = append(ids, m.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return "", nil
+	}
+	return slices.Min(ids), nil
+}
+
+// GPUPending answers the cards that are promised to machines which do not have them yet. It is asked with the VMs as GPUPools read
+// them, and with how many cards of a mapping one of them has by its configuration: a promise is kept only by a VM that has its
+// cards. One that is gone since an earlier read, or that has no card yet, keeps none, or its cards would be in neither.
+type GPUPending func(vms []ClusterResource, has func(vmid int, mapping string) int) []GPUHold
+
 // GPUPools reads the cards of the mappings that aliasOf names as Kubernetes ones, and who has them. holds is as for
-// GPUCards. No card is given out twice here even if the operator puts one into two mappings: the pool that names it offers
+// GPUCards: a server can hold a card whose mapping was marked a moment ago. promises (nil = none are known) reads before the VMs,
+// as holds does, what the clusters are to have. No card is given out twice here even if the operator puts one into two mappings: the pool that names it offers
 // none then, and a server's card counts as held while any mapping that names it is in use.
 //
 // ponytail: it reads the VMs of these nodes again after GPUCards has. Hand one read to both if a site with both kinds on
 // one node ever feels it.
-func (s *Service) GPUPools(ctx context.Context, aliasOf GPUAliasFunc, holds func(context.Context) ([]GPUHold, error)) (GPUPools, error) {
+func (s *Service) GPUPools(ctx context.Context, aliasOf GPUAliasFunc, holds func(context.Context) ([]GPUHold, error), promises func(context.Context) (GPUPending, error)) (GPUPools, error) {
 	maps, err := s.C.ListPCIMappings(ctx)
 	if err != nil {
 		return nil, err
@@ -186,9 +230,32 @@ func (s *Service) GPUPools(ctx context.Context, aliasOf GPUAliasFunc, holds func
 	if len(pools) == 0 {
 		return nil, nil
 	}
-	uses, silent, err := s.gpuUses(ctx, nodes, holds)
+	var pending GPUPending
+	if promises != nil {
+		if pending, err = promises(ctx); err != nil {
+			return nil, err
+		}
+	}
+	uses, vms, silent, err := s.gpuUses(ctx, nodes, holds)
 	if err != nil {
 		return nil, err
+	}
+	if pending != nil {
+		has := func(vmid int, mapping string) (n int) {
+			for _, u := range uses {
+				if u.by.VMID == vmid {
+					n = max(n, u.count(mapping))
+				}
+			}
+			return n
+		}
+		for _, h := range pending(vms, has) {
+			var devs []hostPCIDev
+			for _, id := range h.MappingIDs {
+				devs = append(devs, hostPCIDev{mapping: id})
+			}
+			uses = append(uses, gpuUse{h.Node, devs, GPUHolder{Name: h.Name}})
+		}
 	}
 	wrong := map[string]map[string][]string{} // node → mapping → what Proxmox finds wrong with its entries there
 	for node := range nodes {

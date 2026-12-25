@@ -11,6 +11,7 @@ package platformlife
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 
@@ -36,12 +37,38 @@ const capmoxClonesAgain = 3
 // that goes past a disk which a failed clone left.
 const capmoxEndsDeletions = 4
 
+// capmoxGivesGPUs is the first build that attaches the cards which the machine template of a node group names
+// (vm.proxcloud.io/hostpci). An older one ignores them, and the machine comes without a card.
+const capmoxGivesGPUs = 5
+
 // capmoxBuild is N of images.capmox, <repository>:<provider version>-pc.N@<digest> (0: none).
 func capmoxBuild(b *BOM) int {
 	_, build, _ := strings.Cut(strings.Split(b.Images.CAPMOX, "@")[0], "-pc.")
 	n, _ := strconv.Atoi(build)
 	return n
 }
+
+// NodesGetGPUs says whether the provider that makes the nodes of a Kubernetes provider's clusters attaches GPUs to them: on a
+// managed platform (installationID) by the BOM that its last run installed, and without one, on a site of the installer
+// or one made by hand, by the build that this release pins, the one that site is to run. The operator says that it does run
+// (config.cluster.gpuNodeGroups): the portal's account on the services cluster may not read Deployments.
+func (s *Store) NodesGetGPUs(ctx context.Context, installationID string) (bool, error) {
+	if installationID == "" {
+		cur, err := Current()
+		return err == nil && givesGPUs(cur.BOM), err
+	}
+	in, err := s.Get(ctx, installationID)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil || in.Status.BOM == nil {
+		return false, err
+	}
+	b, ok := Lookup(in.Status.BOM.SHA256)
+	return ok && givesGPUs(b.BOM), nil
+}
+
+func givesGPUs(b *BOM) bool { return capmoxBuild(b) >= capmoxGivesGPUs }
 
 // providerMemory is the memory limit of the Cluster API providers that keep every Secret of their cluster in memory: the
 // one for Proxmox reads its credentials and the machines' bootstrap data through a cache, and the one for Kamaji

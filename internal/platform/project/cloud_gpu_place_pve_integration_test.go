@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -136,7 +137,13 @@ func (f *gpuFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		say(cfg)
 	case strings.HasSuffix(p, "/status/current"):
-		say(map[string]any{"status": "running", "qmpstatus": "running"})
+		var id int
+		_, _ = fmt.Sscanf(p, "/nodes/pve1/qemu/%d/", &id)
+		tags := ""
+		if strings.HasPrefix(f.vms[id], "mapping=") {
+			tags = "g-nvidia-p40x1"
+		}
+		say(map[string]any{"status": "running", "qmpstatus": "running", "tags": tags})
 	case p == "/cluster/sdn/vnets":
 		say([]any{map[string]any{"vnet": "v1", "zone": "z1"}})
 	case p == "/cluster/sdn/zones":
@@ -311,13 +318,13 @@ func TestServerCreatePlacesGPUs(t *testing.T) {
 		_, err := h.pveRestoreGuard(ps, proj, es, cr, "r")(ctx, pve.VMConfig{"name": "g", "memory": "512"}, target)
 		return err
 	}
-	if err := h.holdGPUsBack(ctx, ps, proj, es, other, target, "r"); status(err) != http.StatusConflict {
+	if err := h.holdGPUsBack(ctx, ps, proj, es, other, nil, target, "r"); status(err) != http.StatusConflict {
 		t.Fatalf("a card of server 501: %v", err)
 	}
 	if err := guard(other); status(err) != http.StatusConflict {
 		t.Fatalf("a restore to a card of server 501: %v", err)
 	}
-	if err := h.holdGPUsBack(ctx, ps, proj, es, &cloud.CloudResource{ExternalID: "501"}, target, "r"); err != nil {
+	if err := h.holdGPUsBack(ctx, ps, proj, es, &cloud.CloudResource{ExternalID: "501"}, target, target, "r"); err != nil {
 		t.Fatalf("its own card: %v", err)
 	}
 
@@ -546,5 +553,121 @@ func TestRestoreKeepsTheServersGPUs(t *testing.T) {
 	}
 	if _, _, err := g.create(1, nil); err != nil {
 		t.Fatalf("the card of a deleted server: %v", err)
+	}
+}
+
+// The GPUs that a restore or a rollback gives a server are in the project's quota from its start: a node group at another
+// location finds them in use before the server's row says so, and after a restore that failed, whose next one brings them back.
+func TestRestoreHoldsTheGPUQuota(t *testing.T) {
+	ctx := context.Background()
+	const mine, over = "mapping=gpu-03,pcie=1", "GPU quota exceeded for nvidia-p40: 1 in use, 1 requested, limit 1"
+	fake := &gpuFake{cards: []string{"03 0"}, vms: map[int]string{101: ""}, back: mine}
+	g := newGPUPortal(ctx, t, fake)
+	g.proj.Quota = map[string]any{"gpu": map[string]any{"nvidia-p40": 1}}
+	row, err := g.h.cloud.Insert(ctx, &cloud.CloudResource{ServiceID: "svc", ProjectID: "p1", Type: cloud.TypeServer, ExternalID: "101",
+		Data: map[string]any{"server": map[string]any{"name": "g", "status": "ACTIVE", "flavor": map[string]any{"vcpus": 1, "ram": 512, "disk": 10, "extra_specs": map[string]any{}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := func() (func(), error) {
+		return g.h.kamajiHoldGPUs(ctx, g.proj, &externalservice.ExternalService{ID: "elsewhere"}, nil, "", []kamaji.NodeGroup{
+			{Name: "gpu", Count: 1, GPUs: &kamaji.MachineGPUs{Mapping: "k8s-p40", Count: 1, Model: "nvidia-p40"}}})
+	}
+	refused := func(when string) {
+		t.Helper()
+		release, err := group()
+		release()
+		if err == nil || !strings.Contains(err.Error(), over) {
+			t.Errorf("a node group elsewhere, %s: %v", when, err)
+		}
+	}
+	// act runs an action on the server, which has no GPU now, and asks for the group while its task runs.
+	act := func(action string, fails bool, want int) (body string, ran bool) {
+		t.Helper()
+		fake.mu.Lock()
+		fake.vms[101], fake.fails, fake.task = "", fails, func() {
+			ran = true
+			refused("during " + action)
+			if action == "ROLLBACK_SNAPSHOT" { // the fake brings the config back after a restore alone
+				fake.mu.Lock()
+				fake.vms[101] = mine
+				fake.mu.Unlock()
+			}
+		}
+		fake.mu.Unlock()
+		g.h.pveRefreshServerRow(ctx, g.ps, g.proj, row)
+		do := g.h.pveBackupAction
+		if action == "ROLLBACK_SNAPSHOT" {
+			do = g.h.pveSnapshotAction
+		}
+		w := httptest.NewRecorder()
+		if !do(w, httptest.NewRequest(http.MethodPost, "/", nil), &user.User{ID: "u"}, g.proj, g.es, row, action, map[string]any{"id": "nas:backup/a", "name": "s1"}) || w.Code != want {
+			t.Fatalf("%s: %d %s, want %d", action, w.Code, w.Body, want)
+		}
+		return w.Body.String(), ran
+	}
+	for _, action := range []string{"RESTORE_BACKUP", "ROLLBACK_SNAPSHOT"} {
+		if _, ran := act(action, false, http.StatusOK); !ran {
+			t.Fatalf("%s ran no task", action)
+		}
+		refused("after " + action)
+		// The group first: its request holds the last GPU of the quota, and the server is not touched.
+		fake.mu.Lock()
+		fake.vms[101] = ""
+		fake.mu.Unlock()
+		g.h.pveRefreshServerRow(ctx, g.ps, g.proj, row)
+		release, err := group()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body, ran := act(action, false, http.StatusConflict); ran || !strings.Contains(body, over) {
+			t.Errorf("%s beside a node group that is being written: %s, ran %v", action, body, ran)
+		}
+		release()
+	}
+	act("RESTORE_BACKUP", true, http.StatusConflict)
+	refused("after a failed restore")
+	if _, ran := act("RESTORE_BACKUP", false, http.StatusOK); !ran {
+		t.Error("the next restore of the server was refused what it holds itself")
+	}
+	// It looks only once the check before it has written what it gave: here one that holds the project's lock.
+	unlock, herr := g.h.gpuQuotaLock(ctx, "p1")
+	if herr != nil {
+		t.Fatal(herr)
+	}
+	go func() {
+		time.Sleep(500 * time.Millisecond)
+		now := time.Now().UTC()
+		if _, err := g.db.C("pveQuotaReservation").InsertOne(ctx, PVEReservation{ID: "b", ServiceID: "elsewhere", ProjectID: "p1", GPUModel: "nvidia-p40", GPUCount: 1,
+			CreatedAt: now, ExpiresAt: now.Add(time.Hour)}); err != nil {
+			t.Error(err)
+		}
+		unlock()
+	}()
+	if body, ran := act("RESTORE_BACKUP", false, http.StatusConflict); ran || !strings.Contains(body, over) {
+		t.Errorf("a restore beside a check that ends later: %s, ran %v", body, ran)
+	}
+}
+
+// What a request read of another location's clusters for its placement is not what the GPU quota goes by: an edit there may have
+// ended since, and given its hold back.
+func TestGPUQuotaReadsTheClustersAgain(t *testing.T) {
+	ctx := context.Background()
+	g := newGPUPortal(ctx, t, &gpuFake{})
+	for coll, doc := range map[string]pgdoc.M{
+		"externalService": {"_id": "k8s-b", "name": "k8s-b", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic, "config": pgdoc.M{"provider": "kamaji"}},
+		"cloudResource": {"_id": "c1", "serviceId": "k8s-b", "projectId": "p1", "type": cloud.TypeKubernetesCluster, "externalId": "pc-c-b",
+			"data": pgdoc.M{"cluster": pgdoc.M{}}},
+		"kamajiAutoscale": {"_id": kamajiGPUMark("k8s-b")},
+	} {
+		if _, err := g.db.C(coll).InsertOne(ctx, doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.h.SetKamaji(func(*externalservice.ExternalService) (*kamaji.Service, error) { return nil, errors.New("read again") })
+	once := kamajiReadOnce(ctx)
+	once.Value(kamajiReadsKey{}).(kamajiReads)["k8s-b"] = kamajiRead{}
+	if _, _, err := g.h.gpusUsed(once, "p1", ""); err == nil || !strings.Contains(err.Error(), "read again") {
+		t.Errorf("the check went by the earlier read: %v", err)
 	}
 }

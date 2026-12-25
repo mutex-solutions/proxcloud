@@ -1195,6 +1195,18 @@ func (e *ExternalService) PVEKubernetesGPUAliasOf(mappingID string) string {
 	return e.PVEGPUAliasOf(mappingID)
 }
 
+// PVEGPUFor says what gets cards of a GPU model on this provider: "server", "kubernetes" (the nodes of node groups), both or none.
+func (e *ExternalService) PVEGPUFor(alias string) []string {
+	out := []string{}
+	if len(e.PVEGPUMappingsFor(alias)) > 0 {
+		out = append(out, "server")
+	}
+	if slices.ContainsFunc(e.PVEGPUAliases()[cloud.NormalizeGPUAlias(alias)], func(id string) bool { return e.PVEKubernetesGPUAliasOf(id) != "" }) {
+		out = append(out, "kubernetes")
+	}
+	return out
+}
+
 // PVEHasKubernetesGPUs reports a provider with a mapping whose cards go to Kubernetes nodes.
 func (e *ExternalService) PVEHasKubernetesGPUs() bool {
 	m, _ := e.Config["gpus"].(map[string]any)

@@ -483,6 +483,10 @@ func TestPruneKeepsAKeptGroupsMachineDeploymentUntilItsWorkersAreReplaced(t *tes
 		g["machinePlacement"] = placement
 		return g
 	}
+	cards := func(o map[string]any) map[string]any {
+		o["metadata"].(map[string]any)["annotations"] = map[string]any{AnnotationGPUs: "k8s-a:1:nvidia-3090"}
+		return o
+	}
 	// The group "workers" (2) ran on pve1 and has moved to an image on pve2 and pve3; "batch" ran on pve1.
 	moved := group("workers", "pve2=9302,pve3=9303", 2)
 	old := md("workers", "pve1", 2, 2)
@@ -514,6 +518,8 @@ func TestPruneKeepsAKeptGroupsMachineDeploymentUntilItsWorkersAreReplaced(t *tes
 			[]string{id + "-workers-pve1", id + "-workers-pve2"}, []string{id + "-workers-pve1", id + "-workers-pve2"}},
 		{"a group left the values: at once, and not by the later pass", []any{group("workers", "pve1=9201", 2)}, []map[string]any{old, md("batch", "pve1", 1, 1)},
 			[]string{id + "-batch-pve1"}, nil},
+		{"a group with GPUs left the values: others wait for its cards", []any{group("workers", "pve1=9201", 2)}, []map[string]any{old, cards(md("batch", "pve1", 1, 1))},
+			[]string{id + "-batch-pve1"}, []string{id + "-batch-pve1"}},
 		{"one group left the values and one moved, not ready", []any{moved}, []map[string]any{old, md("batch", "pve1", 1, 1), md("workers", "pve2", 1, 0), md("workers", "pve3", 1, 0)},
 			[]string{id + "-batch-pve1"}, nil},
 		{"one group left the values and one moved, ready", []any{moved}, []map[string]any{old, md("batch", "pve1", 1, 1), md("workers", "pve2", 1, 1), md("workers", "pve3", 1, 1)},

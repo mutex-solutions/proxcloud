@@ -369,6 +369,9 @@ func NodeGroupValues(d ClusterDefaults, version string, groups []NodeGroup) []an
 		g["machineCores"] = ng.Cores
 		g["machineMemoryMiB"] = ng.MemoryMiB
 		g["machineTags"] = anySlice(ng.Tags)
+		if c := ng.GPUs; c != nil {
+			g["machineGPUs"] = map[string]any{"mapping": c.Mapping, "count": c.Count, "model": c.Model, "taint": c.Taint}
+		}
 		if len(ng.Placement) > 0 {
 			g["machinePlacement"] = placementValue(ng.Placement)
 		}
@@ -419,6 +422,9 @@ func NodeGroupsFromValues(values map[string]any) []map[string]any {
 		}
 		if v, ok := ng["machineCount"]; ok {
 			g["count"] = v
+		}
+		if c := machineGPUs(ng); c.Count > 0 {
+			g["gpu_model"], g["gpu_count"] = c.Model, c.Count
 		}
 		if ng["autoscale"] == true {
 			g["autoscale"], g["min"], g["max"] = true, ng["machineCountMin"], ng["machineCountMax"]
@@ -504,6 +510,7 @@ type GroupPlacement struct {
 	Cores        int
 	MemoryMiB    int
 	DiskGiB      int
+	GPUs         MachineGPUs // Count 0: none
 }
 
 // Most is the most machines the group has or may make: its count, or with Autoscale its maximum, or its shares of the
@@ -539,6 +546,7 @@ func groupPlacement(ng map[string]any) GroupPlacement {
 	g.Cores, _ = intAt(ng, "machineCores")
 	g.MemoryMiB, _ = intAt(ng, "machineMemoryMiB")
 	g.DiskGiB, _ = intAt(ng, "machineRootVolume", "diskSize")
+	g.GPUs = machineGPUs(ng)
 	g.Placement = placementOf(ng, "machinePlacement")
 	if ng["autoscale"] == true {
 		g.Autoscale = true
@@ -546,6 +554,34 @@ func groupPlacement(ng map[string]any) GroupPlacement {
 		g.PlacementMax = placementOf(ng, "machinePlacementMax")
 	}
 	return g
+}
+
+func machineGPUs(ng map[string]any) MachineGPUs {
+	c := MachineGPUs{Mapping: digStr(ng, "machineGPUs", "mapping"), Model: digStr(ng, "machineGPUs", "model"), Taint: dig(ng, "machineGPUs", "taint") == true}
+	c.Count, _ = intAt(ng, "machineGPUs", "count")
+	return c
+}
+
+// GPUNodeGroups are the node groups with GPUs of live chart values by name, with all that their machines are made of: size,
+// tags, image variant and cards.
+func GPUNodeGroups(values map[string]any) map[string]NodeGroup {
+	out := map[string]NodeGroup{}
+	raw, _ := values["nodeGroups"].([]any)
+	for _, item := range raw {
+		ng, _ := item.(map[string]any)
+		g := groupPlacement(ng)
+		if g.GPUs.Count == 0 {
+			continue
+		}
+		var tags []string
+		list, _ := ng["machineTags"].([]any)
+		for _, t := range list {
+			tags = append(tags, fmt.Sprint(t))
+		}
+		out[g.Name] = NodeGroup{Name: g.Name, FlavorID: g.Flavor, ImageVariant: digStr(ng, "imageVariant"), RootVolumeGiB: g.DiskGiB,
+			Cores: g.Cores, MemoryMiB: g.MemoryMiB, Tags: tags, GPUs: &g.GPUs}
+	}
+	return out
 }
 
 // placementOf reads one placement map of a rendered group, nil when there is none.

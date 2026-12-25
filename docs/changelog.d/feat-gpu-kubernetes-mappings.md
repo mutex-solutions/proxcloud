@@ -14,7 +14,6 @@
 - **GPU cards can be set apart for Kubernetes nodes** (`internal/cloud/pve/gpu_kubernetes.go`,
   [Connect a cloud](web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#cards-for-kubernetes-nodes)).
   A mapping with `"kubernetes": true` in the provider's `gpus` holds many cards of one model, and none of them goes to a server.
-  This is the first part of node groups with GPUs: a node group with a GPU flavor is still refused.
   - `GET /admin/service/{id}/gpu-info` lists these cards as `kubernetes`, per Proxmox node: how many are in use and by whom, how
     many are free, and what is wrong. `GET /project/{id}/gpu-capacity` answers a second set of numbers for such a model.
   - One bad entry takes the mapping out on its node, because Proxmox may pick it: a card or an IOMMU group that is named twice or

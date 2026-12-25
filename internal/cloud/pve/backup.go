@@ -31,6 +31,9 @@ const (
 	maxBackupsPerServer = 7 // ponytail: a fixed cap keeps tenants from filling the shared store, make it a quota once backups are billed
 )
 
+// RestoreGrace is how long a restore or a rollback can take, with what the API does around it.
+func RestoreGrace() time.Duration { return backupTimeout + opTimeout }
+
 // ServerBackup is one archive as the API shows it. ID is the volid the other actions take.
 type ServerBackup struct {
 	ID        string `json:"id"`

@@ -98,6 +98,30 @@ A node that could not be created in an autoscaled group needs nothing from you a
 | This version's image is not on the Proxmox nodes of 10 of its workers … | The upgrade or edit would move more nodes than the cluster has addresses for. At most 8 can move at once, and every group counts at its maximum. Reduce the groups and their maximum first, wait until a move that runs has ended, or ask the operator to put the image on those hosts. |
 | Autoscaling is not available on this provider. | The workers of this provider are shared between projects. Use a fixed count. |
 
+## Nodes with GPUs
+
+Where your operator offers it, a node group can have a flavor with an NVIDIA GPU (from v0.19.0). The driver is in the node's image, and the cluster gets NVIDIA's device plugin. A pod asks for a card with a limit:
+
+```yaml
+resources:
+  limits:
+    nvidia.com/gpu: 1
+```
+
+- **Keep a node group without GPUs beside it.** The GPU nodes then only take pods that ask for a card, and such a pod needs no toleration of its own. In a cluster of GPU nodes alone they take every pod.
+- **Pick a model** with the node label `proxcloud.io/gpu-model`, for example `nvidia-3090`, in the pod's `nodeSelector`.
+- **A node group keeps its flavor.** To go to another number or model of GPUs, or to none, make a new node group and remove the old one when its work has moved.
+- **Upgrades replace the old node first**, one at a time on each host, because the new node gets its card. A group with one node is away until the new one is ready. Data on the node itself is lost.
+- **With autoscaling the cards for the maximum are held for you from the start.** They count in your GPU quota, over all locations of the project. You pay for a node only while it exists.
+
+| You read | What to do |
+|---|---|
+| Only 1 of 2 new workers can get their GPUs … | The free cards do not suffice, or not on one host. Ask for fewer nodes, pick another flavor, or contact the operator. |
+| GPU quota exceeded for … | Lower the count or the maximum, remove a server with a GPU, or ask for a higher quota. |
+| Node groups with GPUs are not available on this Kubernetes service yet, or are not turned on. | Contact the operator. |
+| Node groups with GPUs need a newer platform version of this cluster. | Apply the **Platform update** on the cluster page, then add the node group. |
+| The node image with the NVIDIA driver for Kubernetes … is not ready on this site. | Contact the operator. For an upgrade, the cluster stays as it is until then. |
+
 ## Firewall around the nodes
 
 Your operator can put a cluster's nodes behind the platform firewall. The cluster page then shows a line **Worker firewall** with a security group named `k8s-<cluster id>`, which you also find under **Network → Security groups**.
