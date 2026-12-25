@@ -2410,7 +2410,7 @@ Three pieces are in this build:
 - **Feature selection from the settings.** Which optional components of the release's BOM an installation renders
   follows the settings (`Spec.enabledFeatures`, `BOM.For`): placement `shared` with `spec.sandbox` selects the
   `sandbox` component; an enabled `spec.objectStore` block selects the two `objectstore` components and the
-  `services-gateway` that fronts them. An unselected feature's components and the gateway are left out of the
+  `services-gateway` that fronts them; an enabled `spec.registry` block selects the [`registry`](#container-registry). An unselected feature's components and the gateway are left out of the
   render. The shipped BOM (`deploy/platform/platform-bom.yaml`) declares the two `objectstore` components and
   `services-gateway`, so an enabled store block selects all three and the run provisions them; a BOM without them
   (a release before the one that pins them) still refuses an enabled block.
@@ -2554,10 +2554,12 @@ run with an engine has been made on a lab.**
 
 #### Container registry
 
-**No release offers this yet.** The platform run can build the registry of the chart
-[`proxcloud-registry`](../deploy/charts/proxcloud-registry/README.md), and the plan, the Check and the settings know it, but
-this release's BOM does not name the chart: a save that turns `spec.registry` on is refused with that reason, and the
-settings page does not show it.
+**Off until you switch it on.** A platform run builds the registry of the chart
+[`proxcloud-registry`](../deploy/charts/proxcloud-registry/README.md) on a platform whose BOM has it, from 0.18.0 on. On an
+older platform a save that turns `spec.registry` on is refused and names the release to upgrade to. The settings page has no
+fields for it yet: save the block with `PUT …/installations/{id}` ([api.md](api.md#managed-services-platform--apiv1adminplatform)),
+then **Apply this release**. A platform that does not ask for it gets nothing of it: no pod, volume, address, provider or firewall
+rule.
 
 `spec.registry` gives each project a place for images at `<host>/<project id>/…`:
 
@@ -2568,7 +2570,7 @@ settings page does not show it.
 | `address` | One free IPv4 address of the load balancer range | Fixed |
 | `sizeGiB` | The volume of the images, on the boot storage | Fixed in this release, from the moment the volume is there |
 | `defaultQuotaGiB` | What one project may store, 10 without the field, at most half of `sizeGiB` | Can change |
-| `portalURL`, `portalCA` | The portal's API as the registry reaches it, `https://host[:port]`, and the certificate it trusts the portal by when no public authority signed it. The save fills in `PROXCLOUD_SELF_API_BASE_URL` | Can change; the registry restarts |
+| `portalURL`, `portalCA` | The portal's API as the registry reaches it, `https://host[:port]`, and the certificate it trusts the portal by when no public authority signed it. The save fills in `PROXCLOUD_SELF_API_BASE_URL`. The platform's machines must reach it (below) | Can change; the registry restarts |
 | `tls` | `{mode: acme-dns-cloudflare, acmeEmail}` or `{mode: upload}` | Can change |
 
 `host`, `address` and `sizeGiB` become fixed step by step: the size when a run has recorded the volume, the other two when
@@ -2578,6 +2580,10 @@ another size the run deletes the claim that still waits for its volume; ArgoCD m
 One host belongs to one registry. A save is refused while the registry provider of another installation has the name, also
 when a Remove left that provider disabled: delete it under Cloud providers first.
 
+- **The platform's machines must reach the portal** at `portalURL`, on port 443 unless the URL names another one. The registry
+  asks the portal for a pass at every login, so without that nobody can push or pull. Look at the firewall between the
+  platform network and the portal, and at the portal's name in the DNS of the machines. When it is closed, the first run ends at the stage `register`:
+  "Nobody could log in to the registry yet: the registry answers, and gets no answer from the portal". Open the way, then **Retry**.
 - **What it needs.** One free address, one DNS name, a publicly trusted certificate and 512 MiB of memory on each `system`
   machine (the Check row `capacity` counts it). No new permission on Proxmox. An apply replaces no machine and restarts no
   pod of a customer.
@@ -2608,6 +2614,9 @@ when a Remove left that provider disabled: delete it under Cloud providers first
   any component of the platform cluster. So does a registry that a run built and the portal's database does not know, after a
   restore from an older backup: the message says so, and nothing is changed. The Check says both before the apply. A volume in
   a namespace that no run made is never recorded, so a Remove leaves it.
+- **Space comes back late.** Zot looks every 15 minutes and removes what no image names once it is an hour old, an image without
+  a tag seven days after its push, but for the parts of a multi-platform image that stays. On a test site the space of a deleted
+  image of 700 MB was back after 47 minutes.
 - **There is no copy of the images outside the host.** Object storage and its deletion do not touch them: switching object
   storage off with the delete-data approval leaves the registry's volume, record and certificate as they are.
 
@@ -2625,9 +2634,10 @@ has ended. No save and no apply passes then until you upload a new one or change
 | `registry-volume` | How much of the volume is in use. **Warns** with less than 20 % free, of the space or of the number of files (inodes), and says which. Below 10 % no new push begins; one that runs may finish |
 | `registry-copy` | Always a **warning**: no copy outside the host |
 
-Run in tests against fake clusters, with the chart of this tree rendered from the run's values. **No platform run with a
-registry has been made on a lab.** By hand, on a Proxmox VE 9.3 test site, a claim of `std-registry` was bound and mounted, a
-second pod was refused, and the speed limit was on the disk.
+**A platform run installed the registry on two test sites**, from a test build. Push, pull, a push to another project's place
+(refused), the quota of 1 GiB and a token that may only pull worked. Not measured: many clients that push at once, and the loss
+of its machine. By hand, on a Proxmox VE 9.3 test site, a claim of `std-registry` was bound and mounted, a second pod was
+refused, and the speed limit was on the disk.
 
 #### The isolation check and the provider sync
 
@@ -4126,10 +4136,15 @@ settings ask for three and one runs, etcd grows in this upgrade, and [the API se
 2. Stages 7 and 9: from 0.17.0 [two Cluster API providers](#two-controllers-that-restart-once) restart once. From 0.17.1 they have done that already.
 3. Stage 9, before its first wave: every running PostgreSQL and FerretDB database reloads its parameters for TCP keepalive and, with several instances and backups, a
    limit of the kept log ([details](managed-dbaas.md#silent-connections)). No database restarts.
-4. Stage 9, wave 2: `capi-tenant` moves to chart 0.1.7, and nothing restarts. Then the members of the customers' etcd are replaced for their CPU request
+4. Stage 9, wave 1: the pods of CloudNativePG, its backup plugin and the volume controller are replaced once, so that they
+   [leave a lost machine sooner](#a-system-machine-that-is-off) (the row `evictAfterSeconds`); with MariaDB also its operator, in wave 4. For some seconds no database fails over and no volume is attached.
+5. Stage 9, wave 2: `capi-tenant` moves to chart 0.1.7, and nothing restarts. Then the members of the customers' etcd are replaced for their CPU request
    (the row `etcd.cpu`): `kamaji-etcd-2`, `-1` and `-0`, each only when all three are healthy and a machine has [room for it](#three-members-of-etcd), and a leader hands over first.
-5. Stage 9, wave 3: `platform` moves to chart 0.1.7, which gives the Databases provider more rights on pods and volume claims. Nothing restarts.
-6. Stage 10: the two providers get their new charts. From here on a new cluster has a CPU request.
+6. Stage 9, wave 3: `platform` moves to chart 0.1.7, which gives the Databases provider more rights on pods and volume claims. With object storage its gateway moves to chart
+   0.4.0, which renders what runs already. Nothing restarts.
+7. Stage 10: the two providers get their new charts. From here on a new cluster has a CPU request and the storage driver of chart 0.3.2.
+
+The plan also lists the [container registry](#container-registry) as `added`. Nothing of it is installed until the settings ask for it.
 
 | Site | What customers notice |
 |---|---|
@@ -4138,8 +4153,9 @@ settings ask for three and one runs, etcd grows in this upgrade, and [the API se
 
 **Afterwards press Bump all soon**, on the page of the Kubernetes provider, at a quiet hour, best in the same maintenance window. Tell the owners first: it is each
 cluster's platform update. New clusters request CPU, and the existing ones do not
-until their platform update: until then each start of an API server with a request can take the API of one without away for up to a minute
-([why, and what was measured](managed-k8s.md#cpu-of-a-hosted-control-plane)). The plan and the provider's page say so too.
+until their platform update: until then each start of an API server with a request can take the API of one without away, on test sites for up to 79 seconds
+([why, and what was measured](managed-k8s.md#cpu-of-a-hosted-control-plane)). The plan and the provider's page say so too. The same update replaces
+[a storage driver that can format a disk with data](managed-k8s.md#a-storage-driver-that-can-format-a-disk) in clusters with block volumes.
 
 **A release with a newer Kubernetes or node image** replaces every machine. This one does not; an upgrade to 0.10.1 did:
 
@@ -4189,7 +4205,7 @@ Machine: Cluster API makes it again. Not measured on a site.
      machines or more cores. More machines are better: more cores [replace the ones that run](#three-members-of-etcd). On slow
      processors (2.0 GHz) 2 cores carried five API servers under load only at the limit, and then not the new ones beside them: API
      servers restarted in a loop, and a cluster with one replica was away for 5 to 8 minutes. Cluster chart 0.2.1 gives API servers
-     more time, and 0.3.1 a [CPU request](managed-k8s.md#cpu-of-a-hosted-control-plane); an existing customer cluster has them only after its own
+     more time, and 0.3.2 a [CPU request](managed-k8s.md#cpu-of-a-hosted-control-plane); an existing customer cluster has them only after its own
      platform update. Until then a busy machine makes its API slow first.
 
    Save, press **Apply this release** and wait until it is done. It stays on the installed release. Tell your customers before:
@@ -4317,6 +4333,7 @@ lists every difference. The upgrade is allowed when every difference is one of t
 | seed `pc-platform` (chart `proxmox-kamaji-cluster`) | chart | The Application moves to the new chart version. ArgoCD syncs the Cluster API objects of the platform cluster that the new chart renders differently, after the check that no machine is replaced (below). On a move that replaces machines it moves with the first step of the roll. The 0.12.0 BOM moves it from 0.1.16 to 0.1.19, which renders the same objects for a platform without a sandbox group; the 0.17.0 BOM to 0.2.1, which renders the same objects for a platform without a group that [autoscales](#node-autoscaling) |
 | platform cluster `barman-cloud` (chart `plugin-barman-cloud`, in `cnpg`'s namespace), new in the 0.16.0 BOM | added | The CloudNativePG backup plugin joins `cnpg`'s namespace with its `barmancloud.cnpg.io` CRDs and its controller. It starts no engine pod and no database restarts; no machine is replaced ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval) and [managed-object-storage.md](managed-object-storage.md)) |
 | platform cluster `objectstore`, `objectstore-internal` (chart `rustfs`, feature `objectstore`) and `services-gateway` (chart `proxcloud-services-gateway`), new in the 0.16.0 BOM | added | Nothing, on a platform whose settings hold no enabled `spec.objectStore`: the components are rendered only for that setting (`BOM.For`), and the record does not list them. With an enabled store block a move that replaces no machine applies them ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval)). Every other addition is refused |
+| platform cluster `registry` (chart `proxcloud-registry`, feature `registry`), new in the 0.18.0 BOM | added | Nothing, on a platform whose settings hold no enabled `spec.registry`, which no platform of an earlier BOM can: the save asks for the upgrade first ([Container registry](#container-registry)) |
 | platform cluster `mariadb-operator` (chart `mariadb-operator`, feature `db-mariadb`), new in the 0.17.0 BOM | added | Nothing, on a platform whose settings do not name `mariadb` in `spec.databases.engines`, which no platform of an earlier BOM can: the save asks for the upgrade first ([Database engines beyond PostgreSQL](#database-engines-beyond-postgresql)) |
 | platform cluster `sandbox` (chart `proxcloud-sandbox`), new in the 0.12.0 BOM | added | Nothing, on a platform whose settings hold no `spec.sandbox` with `shared`: the component is rendered only for those settings, and the record does not list it. It is one of the components a move may add: a chart marked `feature` of our own or with feature `objectstore`, the `services-gateway`, `barman-cloud`, or a third-party operator chart marked `feature` and on the move allow-list ([Third-party chart moves](#third-party-chart-moves)); every other addition and every removal is refused. With `shared` in the settings and not built yet, a move that replaces no machine builds the group in the same run ([Sandboxes on the platform](#sandboxes-on-the-platform)) |
 | `kubernetes.version` (the same, a newer patch or exactly one minor up), `kubernetes.nodeImage`, and `images.kubeVip` together with a new node image, when the target's cluster chart is 0.1.15 or newer and the installation uses the BOM's node image | machines | Cluster API replaces every machine of the platform cluster, ordered by the run ([The platform cluster's machines](#the-platform-clusters-machines)). The plan then begins with the line that there is no way back and has one row `roll/<unit>` per unit with what stops meanwhile, and one row `roll-vm/<unit>` of kind `site` with what is made and deleted on Proxmox |
@@ -4845,10 +4862,11 @@ After the tag `v0.17.1` the branch keeps `0.17.1` as a previous BOM and moves to
 the case above, and a platform on it is taken `spec.sandbox` in both placements and `spec.sandbox.functions` with
 placement `shared`. `0.17.2-dev` itself is no target of an upgrade.
 
-The BOM of 0.18.0 moves the two tenant charts and ProxCloud's own platform chart: `tenantCharts.kubernetes` 0.2.1 to 0.3.1,
-`tenantCharts.database` 0.6.2 to 0.6.4, and `proxcloud-platform` 0.1.5 to 0.1.7 (`capi`, `capi-tenant`, `platform`). The platform cluster's own chart
-(`pc-platform`) stays at 0.2.1, so no machine is replaced. From 0.17.0-rc.1, 0.17.0 and 0.17.1 the plan has seven rows: the release and the two tenant charts, record
-only, the three of the platform chart and `etcd.cpu`, both kinds chart. [What stops](#what-stops-and-for-how-long) lists them in the order of the run. From
+The BOM of 0.18.0 moves the two tenant charts and two of ProxCloud's own charts: `tenantCharts.kubernetes` 0.2.1 to 0.3.2,
+`tenantCharts.database` 0.6.2 to 0.6.4, `proxcloud-platform` 0.1.5 to 0.1.7 (`capi`, `capi-tenant`, `platform`) and `proxcloud-services-gateway` 0.3.3 to 0.4.0. It adds the
+component `registry` (chart `proxcloud-registry` 0.1.0, only with [`spec.registry`](#container-registry)). The platform cluster's own chart
+(`pc-platform`) stays at 0.2.1, so no machine is replaced. From 0.17.0-rc.1, 0.17.0 and 0.17.1 the plan has nine rows: the release and the two tenant charts, record
+only, the three of the platform chart, `etcd.cpu` and `evictAfterSeconds`, all of kind chart, and `registry`, added. With object storage the row of `services-gateway` comes on top. [What stops](#what-stops-and-for-how-long) lists them in the order of the run. From
 0.16.0-rc.1, 0.16.0 and 0.16.1 it is the plan described for 0.17.0-rc.1 above with these versions, and without `etcd.cpu`: `kamaji-etcd` moves there and takes the request with
 it. The other 44 kept BOMs are refused and move to 0.16.1 first.
 
@@ -5034,7 +5052,8 @@ images and the version labels differ, nothing is added or removed, and the four 
   pod is replaced with a gap: until the new one leads, no volume is created, attached, detached, resized or deleted. The
   node plugin is replaced one node at a time: none is mounted or unmounted there meanwhile. A pod that needs it waits.
 
-A tenant cluster keeps its driver: it comes from the tenant's cluster chart.
+A tenant cluster keeps its driver: it comes from the tenant's cluster chart, and before chart 0.3.2 that driver has the same fault.
+Move the clusters: [A storage driver that can format a disk](managed-k8s.md#a-storage-driver-that-can-format-a-disk).
 
 #### A Kamaji and etcd move
 
@@ -5193,7 +5212,9 @@ every customer API is away for that; while a tenant cluster there has several co
 **Room for the CPU request.** A member that asks for more CPU than before and finds no machine with so much left would stay `Pending`, and with one
 member every customer API would be away until there is room. So the plan and stage 1 refuse the upgrade as `etcd.members: kamaji-etcd-0 requests 50m of CPU ...`
 unless every member finds a machine of the group `kamaji` that is Ready, takes pods, can hold its volume and has the request left. What counts is what the pods of a machine
-request, not what they use, so the Check row `kamaji-cpu` says nothing of it. Right before each member is replaced the run looks again: when there is no
+request, not what they use, so the Check row `kamaji-cpu` says nothing of it. When etcd grows from one member to three in the same run, the two new members are counted
+first, because they start before the first one is replaced: one machine needs 150m and 768 MiB for all three. Right before each member is replaced the run looks again, also
+when it goes on after its process died: when there is no
 room by then it waits, with the member running, until stage 9 runs out of time. Then add a machine to the group and press **Retry**. More machines in the
 settings count at the start, because stage 7 makes them first. This happens where control planes request CPU already, which before 0.18.0 is where the group autoscales.
 Checked on fakes, not on a site.

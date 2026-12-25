@@ -1,9 +1,8 @@
 # Container registry of the managed platform
 
 Zot behind ProxCloud's own front, on a volume of its own. **Off by default**: `enabled: false` renders no object. The
-chart is not published yet and no platform BOM pins it. A platform run installs it from `spec.registry`
-([Container registry](../../../docs/managed-services.md#container-registry)); installing it by hand is not supported. An
-enabled render also needs an image of the front (`images.front`), and no published build has the subcommand yet.
+platform BOM pins it from 0.18.0 on, and a platform run installs it from `spec.registry`
+([Container registry](../../../docs/managed-services.md#container-registry)); installing it by hand is not supported.
 
 ```
 docker, CI, a cluster's node
@@ -119,14 +118,15 @@ the portal's passes: signed with its key, issued by `proxcloud`, for this host, 
   that the client was told are stored.
 - `compat` takes the Docker manifest format, which `docker push` still sends.
 
-## Before the first tag
+## Before a tag
 
-A published version is never replaced, and a claim's access mode and a class's parameters never change. So first:
+A published version is never replaced, and a claim's access mode and a class's parameters never change. So check first:
 
 - `images.front` has the digest of a published build. The publish job refuses a chart whose own images have none.
 - The ruleset for release tags names `proxcloud-registry-v*`.
 
-Checked by hand on a Proxmox VE 9.3 test site, because the tests below run on Docker only: a claim of `std-registry` binds
+A platform run installed 0.1.0 from a test build on two test sites, where push, pull, the quota and the clean-up worked. Checked by hand on a
+Proxmox VE 9.3 test site before, because the tests below run on Docker only: a claim of `std-registry` binds
 and mounts with `ReadWriteOncePod`, which no other chart here uses, the scheduler refuses a second pod, and the speed limit
 is on the disk. Not measured yet: whether the two figures keep the control planes fast while many clients push.
 

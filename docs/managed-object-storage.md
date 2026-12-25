@@ -104,7 +104,7 @@ without a type, because the browser would put the header on the copy it has, whi
   well, until you tick **Pages from buckets run without cookies** in step 1 of **Managed services**, save and apply. The
   plan shows it as `object-store-pages`; the apply replaces the two gateway pods one after the other. After a run that
   ended before the gateway had settled, the row says `not known` until an apply gets the gateway through. The setting
-  needs a release with gateway chart 0.4.0 or newer, and the save is refused on one with an older chart or with none.
+  needs a platform release with gateway chart 0.4.0 or newer, the first being 0.18.0, and the save is refused on one with an older chart or with none.
 - **What is left:** pages on customers' servers, functions and sandboxes below the site's domain can still plant cookies,
   and what a page left in a browser before the switch (a cached copy, a service worker) keeps its old rights until the
   site data of `s3.<site>` is deleted there. The consoles keep no session in a cookie, and ask when the account is not the

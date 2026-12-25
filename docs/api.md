@@ -1197,9 +1197,9 @@ which `DELETE` takes, never the token). `sub` is the member who made it. `expire
 It needs a `name` of 1 to 100 characters, refuses a key it does not know and an `expiresAt` that is over (`400`), a
 suspended project, one that is being deleted and a registry the operator disabled (`409`), and a project without a
 container registry (`404`). `GET` lists the same fields without `token`, and `lastUsedAt`; it works without a registry
-too, and leaves out the logins of the platform's own builds. `DELETE` of an unknown id is a `404`. **No release can
-build the registry yet**: until a provider of the kind `registry` exists and the project is attached to it, no token can
-be made and the token service refuses every login.
+too, and leaves out the logins of the platform's own builds. `DELETE` of an unknown id is a `404`. Until the
+operator has switched the registry on ([managed-services.md](managed-services.md#container-registry)) and the project is attached
+to its provider, no token can be made and the token service refuses every login.
 
 Use in cluster: `POST /api/v1/project/{id}/registry/cluster-access` `{clusterId, namespace}`, with
 `project:cloud_resource:manage`, gives one namespace of the project's Kubernetes cluster a pull login. `clusterId` is the `id`
@@ -1514,12 +1514,14 @@ that keeps the cluster's chart waits for nobody, nor does the clean-up after a C
 clusters (`POST /api/v1/admin/service/{id}/k8s-clusters/bump-chart`) answers `{"chartVersion", "bumped", "waiting", "errors"}`: `waiting` counts
 the clusters whose turn has not come. Send it again, every 15 seconds for example, until it is 0. `errors` has a text for each cluster that was not moved. A cluster with one
 API server that could not be moved to such a chart holds back those with several: they are in `errors` too, and nothing was changed on them. Send the version with it,
-`{"chartVersion": "0.3.1"}`: when the provider's is another one by then the answer is a `409` and no cluster is moved. Without a
+`{"chartVersion": "0.3.2"}`: when the provider's is another one by then the answer is a `409` and no cluster is moved. Without a
 body it moves them to whatever the provider pins at that moment
 ([managed-k8s.md](managed-k8s.md#cpu-of-a-hosted-control-plane)).
 `APPLY_PLATFORM_UPDATE` and the operator's bump answer a `409` that names the chart version needed when the provider's
 chart lacks a controller the cluster runs: block volumes through the gateway (0.1.7), NGINX Gateway Fabric (0.1.10), the
-load balancer controller (0.1.17).
+load balancer controller (0.1.17). From v0.18.0 so does a cluster with block volumes on chart 0.3.2 or later when the provider's chart is an older one, whose
+[storage driver can format a disk](managed-k8s.md#a-storage-driver-that-can-format-a-disk). The load balancer controller enable and the CSI gateway switch
+answer the same, before they replace a credential.
 
 `/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/worker-firewall` is the Proxmox VM firewall of one cluster's
 workers ([managed-k8s.md](managed-k8s.md#worker-firewall); Protect verified on one worker only). `GET` (`admin:service:read`) reports
@@ -1579,7 +1581,9 @@ on `POST /api/v1/project/{pid}/cloud/{id}/action`: `{"result": {"storageClasses"
 a `409` that names what the customer can change and otherwise sends them to the operator, or a `404` when the cluster is
 gone or being deleted. The cluster list (`GET /api/v1/admin/service/{id}/k8s-clusters`) says per cluster `blockVolumes`
 (`gateway`, `tenant` for the older controller, `shared` for the operator's own controller where the provider runs shared
-workers, or `""`), `storageClasses` and `rwx`. From v0.18.0 the answer also has `spreadClusters`, `{"<clusterId>": ["pve1",
+workers, or `""`), `storageClasses` and `rwx`, and from v0.18.0 `diskFormatRisk: true` for a cluster with block volumes on a
+cluster chart before 0.3.2, whose storage driver can format a disk that holds data; absent otherwise. It goes by the chart the cluster is pinned to, not by the driver that runs
+([managed-k8s.md](managed-k8s.md#a-storage-driver-that-can-format-a-disk)). From v0.18.0 the answer also has `spreadClusters`, `{"<clusterId>": ["pve1",
 "pve3"]}`: the clusters whose workers are on several Proxmox nodes that a `simple` zone does not connect
 ([managed-k8s.md](managed-k8s.md#one-proxmox-node-in-a-simple-zone)), and `spreadError`, a text, when not every worker could
 be looked up and a cluster may be missing.
@@ -2112,7 +2116,7 @@ are several, `errors.details.problems`.
   ([managed-services.md](managed-services.md#database-engines-beyond-postgresql)).
 - `spec.registry {enabled, host, address, sizeGiB, defaultQuotaGiB, portalURL, portalCA, tls {mode, acmeEmail}}` asks for the
   platform's container registry ([managed-services.md](managed-services.md#container-registry)). It is `400
-  invalid_installation` while the installed release's BOM has no registry, which is every release so far. `tls.mode` is
+  invalid_installation` while the installed release's BOM has no registry: every release before 0.18.0. `tls.mode` is
   `acme-dns-cloudflare` (also when absent) or `upload`; an empty `portalURL` is filled in with `PROXCLOUD_SELF_API_BASE_URL`.
   A PUT of an installed platform without the block keeps the stored one. `status.registry {host, address, sizeGiB, storage,
   diskMBps, diskIOPS, tlsMode, defaultQuotaGiB, portalURL, portalCA, applied, sandboxes}` is what a run built or began to

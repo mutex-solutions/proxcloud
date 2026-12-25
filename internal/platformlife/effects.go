@@ -92,7 +92,8 @@ func (in *Installation) effects(changes []PlanChange) []Effect {
 	}
 	if slices.ContainsFunc(changes, startsControlPlaneCPU) {
 		out = append(out, Effect{Service: "Kubernetes clusters, afterwards", What: "Press Bump all on the Kubernetes provider's page soon after the upgrade, at a quiet hour, and tell the owners first: it is each cluster's platform update. " +
-			"New clusters request CPU. A cluster that requests none yet can lose its API for up to a minute whenever an API server that requests CPU starts beside it. Its platform update gives it the request."})
+			"New clusters request CPU. A cluster that requests none yet can lose its API whenever an API server that requests CPU starts beside it, on test sites for up to 79 seconds. Its platform update gives it the request. " +
+			"In a cluster with block volumes it also replaces a storage driver that can format a disk with data."})
 	}
 	return out
 }

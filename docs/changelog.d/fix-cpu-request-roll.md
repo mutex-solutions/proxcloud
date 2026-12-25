@@ -9,13 +9,13 @@
 
 ### Fixed
 
-- **The move to the CPU request of control planes cuts customer APIs far less** (cluster chart `proxmox-kamaji-cluster` 0.3.1, and the order above). The
+- **The move to the CPU request of control planes cuts customer APIs far less** (cluster chart `proxmox-kamaji-cluster` from 0.3.1 on, and the order above). The
   move to chart 0.2.2, whose request 0.3.0 has too, cut the APIs of customer clusters for 10 to 56 seconds on three of seven test sites, also with three
   replicas: the API servers that started requested CPU, and those that served did not yet and got almost none. Now the portal moves one
   cluster after the other, and the scheduler prefers another machine for the new API server of a cluster that has one. In a measurement with six
   clusters 267 of 2,834 requests failed when all moved at once, and none of 12,650 one after the
   other; 107 of those took over a second. On test sites, under constant requests, a cluster with one API server was away for 45 seconds when it moved together with
-  a cluster of three. Moved first, as **Bump all** does, it answered all the time in five of six rounds on two sites and was away for 5.8 seconds in one, and the cluster of three was away for up to
+  a cluster of three, and for 10 to 79 seconds when it moved after that one. Moved first, as **Bump all** does, it answered all the time in five of six rounds on two sites and was away for 5.8 seconds in one, and the cluster of three was away for up to
   14.5 seconds. No confirmed write was lost ([managed-k8s.md](docs/managed-k8s.md#cpu-of-a-hosted-control-plane)).
 
 ### Changed

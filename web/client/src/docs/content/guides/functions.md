@@ -4,7 +4,7 @@
 
 Functions are offered only where your operator has enabled them. If the menu has no **Functions** entry, the project has no location that runs functions: ask your operator.
 
-A function runs an image that you name. The platform does not build images, and it has no registry of its own. A function's URL is **internal**: it answers on the platform's network, not on the public internet. Public URLs, hostnames of your own and GPUs are not offered.
+A function runs an image that you name. The platform does not build images. A function's URL is **internal**: it answers on the platform's network, not on the public internet. Public URLs, hostnames of your own and GPUs are not offered.
 
 ## Before you rely on a function
 

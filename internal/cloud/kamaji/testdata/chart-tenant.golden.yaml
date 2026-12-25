@@ -91,7 +91,7 @@ spec:
       proxcloud.io/cluster-id: pc-c-abcd1234
   repoURL: oci://ghcr.io/sergelogvinov/charts
   chartName: proxmox-csi-plugin
-  version: "0.5.15"
+  version: "0.5.16"
   namespace: csi-proxmox
   releaseName: proxmoxcsi
   options:
@@ -182,7 +182,7 @@ spec:
     podAdditionalMetadata: {annotations: {cluster-autoscaler.kubernetes.io/safe-to-evict: "false"}}
     # From chart 0.3.1. On the Deployment and not on its pods, so it restarts nothing: the portal sees by it that Kamaji
     # has got what this chart renders (internal/cloud/kamaji, chartturn.go).
-    additionalMetadata: {annotations: {proxcloud.io/cluster-chart: "0.3.1"}}
+    additionalMetadata: {annotations: {proxcloud.io/cluster-chart: "0.3.2"}}
     # From chart 0.3.1. Kamaji fills in its own pods as the selector, so the old one counts: a starting API server takes the
     # CPU of its machine, and the scheduler prefers another one than that where the old one serves.
     topologySpreadConstraints:

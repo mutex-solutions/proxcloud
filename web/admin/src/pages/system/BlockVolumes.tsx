@@ -130,7 +130,8 @@ export function BlockVolumesCard({ id }: { id: string }) {
 
 // What a cluster's row says about its storage (GET …/k8s-clusters). blockVolumes: "gateway", "tenant" (the older
 // controller inside the cluster), "shared" (inside the cluster for good: the provider runs shared workers) or "" (none).
-export type ClusterStorage = { blockVolumes?: string; storageClasses?: string[]; rwx?: boolean }
+// diskFormatRisk: the storage driver of its chart can format a disk that holds data.
+export type ClusterStorage = { blockVolumes?: string; storageClasses?: string[]; rwx?: boolean; diskFormatRisk?: boolean }
 
 export function ClusterStorageCell({ c }: { c: ClusterStorage }) {
   if (c.blockVolumes === undefined) return <>—</>

@@ -146,6 +146,14 @@ func ChartHasControlPlaneCPU(v string) bool { return chartAtLeast(v, ControlPlan
 // (AnnotationChart).
 const ChartStampVersion = "0.3.1"
 
+// SafeFormatChartVersion is the first cluster chart whose proxmox-csi node plugin (v0.22.1) formats no disk that it cannot
+// read. Every chart before it has v0.22.0, which takes a disk with data for an empty one when it was attached a moment ago
+// and does not answer yet (sergelogvinov/proxmox-csi-plugin#688).
+const SafeFormatChartVersion = "0.3.2"
+
+// ChartHasSafeFormat reports whether the storage driver of chart version v checks a disk before it formats it.
+func ChartHasSafeFormat(v string) bool { return chartAtLeast(v, SafeFormatChartVersion) }
+
 // ControlPlaneRequests is the chart's kamajiControlPlane.resources where the machines autoscale: what the containers of a
 // hosted control plane request. Without a memory request its pods fit every machine and a group that holds control planes
 // never grows. The memory is the measured use of an idle control plane (0.57 to 0.63 GiB). It is laid over the chart's

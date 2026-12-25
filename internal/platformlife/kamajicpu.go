@@ -5,6 +5,7 @@ package platformlife
 // that serve. And whether they have room for the CPU that the members of etcd request (etcdRoom).
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -120,12 +121,13 @@ func etcdMemberRequests(b *BOM, members int) (cpu, memory int64) {
 	return cpu, memory
 }
 
-// etcdRoom is why a member of etcd that is replaced for a larger CPU request would find no machine that takes it ("": each
-// finds one, or none asks for more). A pod that finds none stays Pending, and with one member every tenant API server is
-// away for that long. ordinals are the members, in the order they are replaced: the one before holds its room already. Counted
+// etcdRoom is why a member of etcd that joins, or is replaced for a larger request, would find no machine that takes it ("":
+// each finds one, or none asks for more). A pod that finds none stays Pending, and with one member every tenant API server is
+// away for that long. joins are the members the store does not have yet, in the order they come, and ordinals those that run, in
+// the order they are replaced after that: the one before holds its room already. Counted
 // is what the pods of a machine request, not what they use, as the scheduler does; one that is on its way out still counts. A member
 // that has no machine now is passed over: it is down already, and to refuse helps nobody.
-func etcdRoom(ctx context.Context, wl *kamajik8s.Client, b *BOM, ns string, members int, ordinals []int) (string, error) {
+func etcdRoom(ctx context.Context, wl *kamajik8s.Client, b *BOM, ns string, members int, joins, ordinals []int) (string, error) {
 	needCPU, needMemory := etcdMemberRequests(b, members)
 	if needCPU == 0 {
 		return "", nil
@@ -137,6 +139,7 @@ func etcdRoom(ctx context.Context, wl *kamajik8s.Client, b *BOM, ns string, memb
 	type room struct{ cpu, memory int64 }
 	taken := map[string]room{}
 	member := map[int]map[string]any{}
+	holds := map[string]int{} // the members on a machine
 	for _, p := range pods {
 		if phase := str(p, "status", "phase"); phase == "Succeeded" || phase == "Failed" {
 			continue
@@ -144,13 +147,16 @@ func etcdRoom(ctx context.Context, wl *kamajik8s.Client, b *BOM, ns string, memb
 		node := str(p, "spec", "nodeName")
 		cpu, memory := sandbox.PodRequests(p)
 		taken[node] = room{taken[node].cpu + cpu, taken[node].memory + memory}
-		for _, i := range ordinals {
-			if node != "" && cpu < needCPU && str(p, "metadata", "namespace") == ns && str(p, "metadata", "name") == etcdPod(i) {
+		for i := range etcdThree {
+			if node == "" || str(p, "metadata", "namespace") != ns || str(p, "metadata", "name") != etcdPod(i) {
+				continue
+			}
+			if holds[node]++; slices.Contains(ordinals, i) && (cpu < needCPU || memory < needMemory) {
 				member[i] = p
 			}
 		}
 	}
-	if len(member) == 0 {
+	if len(member)+len(joins) == 0 {
 		return "", nil
 	}
 	nodes, err := wl.ListNodes(ctx)
@@ -167,23 +173,33 @@ func etcdRoom(ctx context.Context, wl *kamajik8s.Client, b *BOM, ns string, memb
 			free[name] = room{cpu - taken[name].cpu, memory - taken[name].memory}
 		}
 	}
-	for _, i := range ordinals {
+	since, beside := " from this release on", ""
+	if len(joins) > 0 {
+		since, beside = "", " when the members before it run"
+	}
+	for n, i := range slices.Concat(joins, ordinals) {
 		p := member[i]
-		if p == nil {
+		if p == nil && n >= len(joins) {
 			continue
 		}
-		own := str(p, "spec", "nodeName")
-		if f, ok := free[own]; ok { // its pod goes first
+		own := str(p, "spec", "nodeName") // "" of a member that joins
+		if f, ok := free[own]; ok {
+			// Its pod goes first.
 			cpu, memory := sandbox.PodRequests(p)
 			free[own] = room{f.cpu + cpu, f.memory + memory}
+			holds[own]--
 		}
 		volume, err := claimVolume(ctx, wl, ns, "data-"+etcdPod(i))
 		if err != nil {
 			return "", err
 		}
 		at, left := "", []string{}
-		// Its own machine first: there it takes no memory from others.
-		names := slices.DeleteFunc(slices.Sorted(maps.Keys(free)), func(name string) bool { return name == own })
+		// Its own machine first: there it takes no memory from others. Then as the scheduler prefers: the fewest members
+		// (etcdValues), the most room.
+		names := slices.SortedFunc(maps.Keys(free), func(a, b string) int {
+			return cmp.Or(cmp.Compare(holds[a], holds[b]), cmp.Compare(free[b].cpu, free[a].cpu), cmp.Compare(a, b))
+		})
+		names = slices.DeleteFunc(names, func(name string) bool { return name == own })
 		for _, name := range append([]string{own}, names...) {
 			f, ok := free[name]
 			if !ok || !volumeReaches(volume, machine[name]) {
@@ -197,11 +213,12 @@ func etcdRoom(ctx context.Context, wl *kamajik8s.Client, b *BOM, ns string, memb
 		}
 		if at != "" {
 			free[at] = room{free[at].cpu - needCPU, free[at].memory - needMemory}
+			holds[at]++
 			continue
 		}
 		where := "no machine of the group kamaji that is Ready takes pods and can hold its volume"
 		if len(left) > 0 {
-			where = "of the machines that can hold its volume " + strings.Join(left, ", ") + " left that no pod requests"
+			where = "of the machines that can hold its volume " + strings.Join(left, ", ") + " left that no pod requests" + beside
 		}
 		on := ""
 		if zone := str(machine[own], "metadata", "labels", "topology.kubernetes.io/zone"); zone != "" && dig(volume, "spec", "nodeAffinity") != nil {
@@ -211,8 +228,12 @@ func etcdRoom(ctx context.Context, wl *kamajik8s.Client, b *BOM, ns string, memb
 		if needMemory > 0 {
 			size += fmt.Sprintf(" and %d MiB of memory", needMemory>>20)
 		}
-		return fmt.Sprintf("%s requests %s from this release on, and %s. It would not start again. Add a machine to the group%s (a higher minimum when it autoscales).",
-			etcdPod(i), size, where, on), nil
+		again := ""
+		if p != nil {
+			again = " again"
+		}
+		return fmt.Sprintf("%s requests %s%s, and %s. It would not start%s. Add a machine to the group%s (a higher minimum when it autoscales).",
+			etcdPod(i), size, since, where, again, on), nil
 	}
 	return "", nil
 }

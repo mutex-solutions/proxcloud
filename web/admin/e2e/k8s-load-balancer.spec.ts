@@ -149,17 +149,29 @@ test("bump all goes on until no cluster waits for its turn", async ({ page }) =>
   expect(await calls(page, "POST", path)).toHaveLength(2)
 })
 
-test("bump all says why a cluster was not moved", async ({ page }) => {
-  const old = { ...clusters, clusters: clusters.clusters.map((c) => ({ ...c, chartVersion: "0.1.18" })) }
+test("bump all says why a cluster was not moved, until it is", async ({ page }) => {
+  const at = (prod: string) => ({
+    "GET /admin/service/svc-k8s-01/k8s-clusters": { ...clusters, clusters: [
+      ...clusters.clusters.map((c) => ({ ...c, chartVersion: c.id === "pc-c-new" ? prod : "0.1.18" })), { id: "pc-c-3", chartVersion: "0.1.18" }, { id: "pc-c-4", chartVersion: "0.1.18" },
+    ] },
+  })
   await open(page, {
-    "GET /admin/service/svc-k8s-01/k8s-clusters": old,
+    ...at("0.1.18"),
     "POST /admin/service/svc-k8s-01/k8s-clusters/bump-chart": {
-      chartVersion: "0.1.19", bumped: 0, waiting: 0, errors: { "pc-c-new": "Another change of this cluster is running.", "pc-c-old": "Not moved, because pc-c-new has one API server" },
+      chartVersion: "0.1.19", bumped: 0, waiting: 0,
+      errors: { "pc-c-new": "Another change of this cluster is running.", "pc-c-old": "Not moved, because pc-c-new has one API server", "pc-c-3": "third", "pc-c-4": "fourth" },
     },
   })
   await page.getByRole("button", { name: "Bump all to 0.1.19" }).click()
-  await expect(page.getByText("0 re-pinned, 2 not moved")).toBeVisible()
-  await expect(page.getByText("prod: Another change of this cluster is running. staging: Not moved, because pc-c-new has one API server")).toBeVisible()
+  await expect(page.getByText("0 re-pinned, 4 not moved")).toBeVisible()
+  await expect(page.getByTestId("not-moved").getByRole("listitem")).toHaveText([
+    "prod: Another change of this cluster is running.", "staging: Not moved, because pc-c-new has one API server", "pc-c-3: third", "pc-c-4: fourth",
+  ])
+  // Moved from its own row, it leaves the list.
+  await recordCalls(page, { ...at("0.1.19"), "POST /admin/service/svc-k8s-01/k8s-clusters/pc-c-new/bump-chart": { chartVersion: "0.1.19" } })
+  await page.getByRole("row").filter({ hasText: "prod" }).getByRole("button", { name: "Bump to 0.1.19" }).click()
+  await expect(page.getByTestId("not-moved").getByRole("listitem")).toHaveCount(3)
+  await expect(page.getByTestId("not-moved")).not.toContainText("prod:")
 })
 
 // After a platform upgrade that pins a chart with CPU requests the plan is gone: this card says why Bump all should not wait.

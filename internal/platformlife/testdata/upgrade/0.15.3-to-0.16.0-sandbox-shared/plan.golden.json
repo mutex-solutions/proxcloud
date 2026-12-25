@@ -34,7 +34,7 @@
     {
       "name": "tenantCharts.kubernetes",
       "from": "ghcr.io/mutex-solutions/charts/proxmox-kamaji-cluster:0.1.21@sha256:0ff5d7e9efc2b84b5949d84397d2f8f75d5724ba561279532e3b7c77d550ebac",
-      "to": "ghcr.io/mutex-solutions/charts/proxmox-kamaji-cluster:0.3.1@sha256:e89e939f02e26b5060ade5b496b87efa9532cdadb4ddd89a973e745c13639490",
+      "to": "ghcr.io/mutex-solutions/charts/proxmox-kamaji-cluster:0.3.2@sha256:0510e9e443484b412a6a8f1ca72d573268d8dc3a241e0200ead0905f54c77039",
       "class": "record only",
       "impact": "The run writes the chart on the provider: new tenants get it. An existing tenant keeps its chart until its own chart upgrade."
     },
@@ -115,11 +115,20 @@
     {
       "cluster": "workload",
       "name": "services-gateway",
-      "to": "0.3.3",
+      "to": "0.4.0",
       "class": "added",
       "stage": "workload-platform",
       "wave": 3,
       "impact": "New in this release, and rendered only when the settings ask for it (feature objectstore, spec.objectStore): nothing is synced for it on a platform whose settings do not. No pod of a tenant restarts and no machine is replaced."
+    },
+    {
+      "cluster": "workload",
+      "name": "registry",
+      "to": "0.1.0",
+      "class": "added",
+      "stage": "workload-platform",
+      "wave": 4,
+      "impact": "New in this release, and rendered only when the settings ask for it (feature registry, spec.registry): nothing is synced for it on a platform whose settings do not. No pod of a tenant restarts and no machine is replaced."
     },
     {
       "cluster": "workload",
@@ -182,7 +191,7 @@
     {
       "service": "Kubernetes clusters, afterwards",
       "interrupts": false,
-      "what": "Press Bump all on the Kubernetes provider's page soon after the upgrade, at a quiet hour, and tell the owners first: it is each cluster's platform update. New clusters request CPU. A cluster that requests none yet can lose its API for up to a minute whenever an API server that requests CPU starts beside it. Its platform update gives it the request."
+      "what": "Press Bump all on the Kubernetes provider's page soon after the upgrade, at a quiet hour, and tell the owners first: it is each cluster's platform update. New clusters request CPU. A cluster that requests none yet can lose its API whenever an API server that requests CPU starts beside it, on test sites for up to 79 seconds. Its platform update gives it the request. In a cluster with block volumes it also replaces a storage driver that can format a disk with data."
     }
   ]
 }

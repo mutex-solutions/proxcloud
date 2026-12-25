@@ -153,7 +153,9 @@ function TrueNASSNATSources({ id, provider }: TabProps) {
 // pastes a new kubeconfig.
 function KamajiConnectionTab({ id, provider }: TabProps) {
   const [form, setForm] = useState<KamajiFormState>(() => kamajiFormFromService(provider))
-  const save = useEsSave(id)
+  const qc = useQueryClient()
+  // The clusters' list below says the provider's chart version, and Bump all goes by it.
+  const save = useEsSave(id, () => void qc.invalidateQueries({ queryKey: ["admin-get", `/admin/service/${id}/k8s-clusters`] }))
   const submit = () => {
     const blocks = kamajiConfigBlocks(form)
     save.mutate({
@@ -412,6 +414,7 @@ function KamajiClustersCard({ id }: { id: string }) {
   // While the pin's API servers start they take the CPU from those of these clusters. A pin is not what runs: with autoscaled
   // machines an older chart can request CPU too, and a sync that failed leaves a cluster on the new pin without a request.
   const oldPins = chartAtLeast(pin, CPU_CHART) ? clusters.filter((c) => c.chartVersion && !chartAtLeast(c.chartVersion, CPU_CHART)).length : 0
+  const formatRisk = clusters.filter((c) => c.diskFormatRisk)
   const spread = q.data?.spreadClusters ?? {}
   const [machinesOf, setMachinesOf] = useState<{ id: string; name?: string } | null>(null)
   const [firewallOf, setFirewallOf] = useState<{ id: string; name?: string } | null>(null)
@@ -455,12 +458,9 @@ function KamajiClustersCard({ id }: { id: string }) {
       }
     },
     onSuccess: ({ bumped, left, errors }, chartVersion) => {
-      const failed = Object.entries(errors)
+      const failed = Object.keys(errors)
       if (left) toast.warning(`${bumped} re-pinned to ${chartVersion}, ${left} not: the page was left`)
-      else if (failed.length) {
-        const why = failed.map(([cid, e]) => `${clusters.find((c) => c.id === cid)?.name || cid}: ${e}`)
-        toast.warning(`${bumped} re-pinned, ${failed.length} not moved`, { description: why.slice(0, 3).join(" ") })
-      }
+      else if (failed.length) toast.warning(`${bumped} re-pinned, ${failed.length} not moved`)
       else toast.success(`${bumped} cluster(s) re-pinned to ${chartVersion}`)
     },
     onError: (e: Error) => toast.error(e.message),
@@ -469,6 +469,8 @@ function KamajiClustersCard({ id }: { id: string }) {
       invalidate()
     },
   })
+  // A cluster leaves this list when it is moved from its own row.
+  const notMoved = Object.entries(bumpAll.data?.errors ?? {}).filter(([cid]) => behind.some((c) => c.id === cid))
 
   return (
     <Card>
@@ -502,8 +504,8 @@ function KamajiClustersCard({ id }: { id: string }) {
           <p className="text-sm text-warning-text" data-testid="clusters-before-cpu-chart">
             {oldPins} cluster(s) are still pinned to a chart before {CPU_CHART.join(".")}. Their API servers request no CPU, except where
             the kamaji machines autoscale or did. When an API server that requests CPU starts beside them, for a new cluster, an update
-            or a drained machine, their API can fail for up to a minute. Press Bump all soon, at a quiet hour, and tell the owners first: it is
-            each cluster's platform update. This counts pins, not what runs: afterwards check that every control plane is Ready.
+            or a drained machine, their API can fail, on test sites for up to 79 seconds. Press Bump all soon, at a quiet hour, and tell the
+            owners first: it is each cluster's platform update. This counts pins, not what runs: afterwards check that every control plane is Ready.
           </p>
         ) : null}
         {waiting > 0 ? (
@@ -512,6 +514,33 @@ function KamajiClustersCard({ id }: { id: string }) {
             time, so that the APIs of the others keep answering. Stay on this page: leaving it stops after the cluster under
             way. You can press Bump all again later.
           </p>
+        ) : null}
+        {notMoved.length > 0 ? (
+          <div role="alert" className="grid gap-2 border border-warning/40 bg-warning/5 p-3 text-sm" data-testid="not-moved">
+            <p className="font-medium">Bump all did not move these clusters</p>
+            <ul className="list-disc pl-5">
+              {notMoved.map(([cid, why]) => <li key={cid}>{clusters.find((c) => c.id === cid)?.name || cid}: {why}</li>)}
+            </ul>
+          </div>
+        ) : null}
+        {formatRisk.length > 0 ? (
+          <div role="alert" className="grid gap-2 border border-warning/40 bg-warning/5 p-3 text-sm" data-testid="disk-format-risk">
+            <p className="font-medium">Update these clusters soon: {formatRisk.map((c) => (c.name ? `${c.name} (${c.id})` : c.id)).join(", ")}</p>
+            <p>
+              Their storage driver can format a block volume that holds data, when the volume was just attached to a node and
+              does not answer yet. Cluster chart 0.3.2 or later ends that. Until then replace no node of theirs, as a Kubernetes
+              upgrade or a smaller node group does.
+            </p>
+            <p>
+              Bump them once the provider pin above is 0.3.2 or later. With Managed services every platform run sets the pin to
+              the version of its release, also back to an older one.
+            </p>
+            <p>
+              A bump only asks for the update, and a cluster leaves this list with it. Before you replace a node, look in the
+              cluster whether the new driver runs on every node: <code>kubectl -n csi-proxmox get daemonset -o wide</code> shows
+              v0.22.1 or later, and as many pods up to date and ready as there are nodes.
+            </p>
+          </div>
         ) : null}
         {Object.keys(spread).length > 0 ? (
           <div role="alert" className="grid gap-2 border border-warning/40 bg-warning/5 p-3 text-sm" data-testid="spread-clusters">

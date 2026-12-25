@@ -257,7 +257,21 @@ func (x *acq) etcdStep(ctx context.Context, name, what string) error {
 // applies and waits for. Everything it does is in place when it returns, so that apply changes nothing (but for a store
 // that stays at one member, whose member the wave then replaces).
 func (x *acq) etcd(ctx context.Context, seed, wl *kamajik8s.Client, c Component) (appOf, error) {
-	if !slices.Contains(x.receipt().EtcdSteps, etcdDone) {
+	done := slices.Contains(x.receipt().EtcdSteps, etcdDone)
+	if done && x.in.Spec.etcdMembers() == 1 {
+		// The wave's write comes after the receipt, and it is what replaces the one member. A run that stopped between the two
+		// looks at all of it again: the machine may have filled up since (fits).
+		app, err := seed.GetApplication(ctx, argoNamespace, applicationName(c))
+		if err != nil {
+			return appOf{}, classify(CodeSeedAPIUnreachable, err)
+		}
+		a, err := x.etcdApp(x.in.renderEtcd())
+		if err != nil {
+			return appOf{}, err
+		}
+		done = sameJSON(dig(app, "spec", "source"), dig(a.obj, "spec", "source"))
+	}
+	if !done {
 		if err := x.etcdKeepsMembers(ctx, wl, c.Namespace); err != nil {
 			return appOf{}, err
 		}
@@ -1581,7 +1595,7 @@ func (s *etcdStore) roll(ctx context.Context) error {
 // fits waits, with member i left as it runs, until a machine takes its next pod: stage 1 looked long before (ReadEtcd), and
 // what the machines hold has changed since.
 func (s *etcdStore) fits(ctx context.Context, i int) error {
-	why, err := etcdRoom(ctx, s.wl, s.x.bom, s.c.Namespace, s.x.in.Spec.etcdMembers(), []int{i})
+	why, err := etcdRoom(ctx, s.wl, s.x.bom, s.c.Namespace, s.x.in.Spec.etcdMembers(), nil, []int{i})
 	if err != nil {
 		return classify(CodeWorkloadUnreachable, err)
 	}
@@ -1647,11 +1661,26 @@ func ReadEtcd(ctx context.Context, in *Installation, b *BOM, s RollSite) EtcdRea
 		replicas = append(replicas, max(int(n), 1))
 	}
 	ha := severalPlanes(tcps)
-	var running []int
+	recorded := 0
+	if in.Status.Etcd != nil {
+		recorded = in.Status.Etcd.Members
+	}
+	grown := max(r.Members, recorded) // more than one: a growth that began, and the store does not go back
+	or := " Or keep one member (etcdMembers: 1): every tenant API server then stops for each restart of etcd."
+	switch {
+	case grown > 1:
+		or = ""
+	case len(ha) > 0:
+		or = fmt.Sprintf(" %d tenant clusters have several control planes, so etcdMembers cannot stay at 1.", len(ha))
+	}
+	var joins, running []int
+	for i := max(r.Members, 1); i < want; i++ { // the growth comes first
+		joins = append(joins, i)
+	}
 	for i := min(r.Members, etcdThree) - 1; i >= 0; i-- { // the order of the roll
 		running = append(running, i)
 	}
-	why, err = etcdRoom(ctx, s.Workload, b, c.Namespace, want, running)
+	why, err = etcdRoom(ctx, s.Workload, b, c.Namespace, want, joins, running)
 	if err != nil {
 		return fail(err)
 	}
@@ -1661,20 +1690,19 @@ func ReadEtcd(ctx context.Context, in *Installation, b *BOM, s RollSite) EtcdRea
 		if err != nil {
 			return fail(err)
 		}
-		if adds {
+		switch {
+		case adds:
 			r.Warnings = append(r.Warnings, why+" The settings add machines: the run makes them first and then looks again.")
-		} else {
+		case len(joins) > 0:
+			block("%s%s", why, or)
+		default:
 			block("%s", why)
 		}
 	}
-	recorded := 0
-	if in.Status.Etcd != nil {
-		recorded = in.Status.Etcd.Members
-	}
 	if want == 1 {
 		switch {
-		case max(r.Members, recorded) > 1:
-			block("The store of the tenant clusters has %d members and does not go back to one: set etcdMembers to 3.", max(r.Members, recorded))
+		case grown > 1:
+			block("The store of the tenant clusters has %d members and does not go back to one: set etcdMembers to 3.", grown)
 		case len(ha) > 0 && moves:
 			block("%s", oneMemberStops(ha))
 		case len(ha) > 0: // this run does not restart it, and may be what repairs the platform
@@ -1703,10 +1731,6 @@ func ReadEtcd(ctx context.Context, in *Installation, b *BOM, s RollSite) EtcdRea
 	}
 	if !owned[etcdSnapshotPVC] {
 		need += etcdSnapshotGiB
-	}
-	or := " Or keep one member (etcdMembers: 1): every tenant API server then stops for each restart of etcd."
-	if len(ha) > 0 {
-		or = fmt.Sprintf(" %d tenant clusters have several control planes, so etcdMembers cannot stay at 1.", len(ha))
 	}
 	for _, g := range in.Spec.platformCluster().NodeGroups {
 		if g.Name != groupKamaji {
