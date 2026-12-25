@@ -503,7 +503,7 @@ func TestMCPToolCallsPassTheWriteLimit(t *testing.T) {
 	total := 0
 	for _, c := range []struct{ name, bearer, principal, countedReads string }{
 		{"a customer's token", userPK + "." + userSK, "u:" + mainIssuer + "|user-1", "get_database_connection get_kubeconfig get_sandbox_access " +
-			"get_sandbox_logs get_server_protection list_backups list_dns_records list_flavors list_public_images list_server_snapshots"},
+			"get_sandbox_logs get_server_protection list_backups list_flavors list_public_images list_server_snapshots"},
 		{"an admin key", adminPK + "." + adminSK, "k:" + adminPK,
 			"get_sandbox_release_gates test_metrics_config test_object_store test_proxmox_connection"},
 	} {

@@ -3508,6 +3508,43 @@
     ]
    }
   },
+  "/api/v1/project/{id}/cloud/{resourceId}/records": {
+   "get": {
+    "operationId": "getProjectByIdCloudByResourceIdRecords",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "resourceId",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "$ref": "#/components/responses/Success"
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
   "/api/v1/project/{id}/cloud/{resourceId}/upload-bucket-file": {
    "post": {
     "operationId": "postProjectByIdCloudByResourceIdUploadBucketFile",

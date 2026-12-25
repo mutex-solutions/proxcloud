@@ -89,7 +89,8 @@ operator-only `ownershipResolvers` overrides are explicit trust changes (private
 `cloud_zones.go` requires fresh verified proof in the native/MCP create path; a project lock bounds quota/lookup but uses
 try-lock refusal rather than queued shared-pool holders. Global create lock covers provider aliases without holding DNS
 proof lookup. Short row transitions recheck state and DB authorization after external reads; consumption commits before
-POST. Existing zone record/manage/delete paths remain legacy-compatible. Token-free lifecycle audit plus redacted proof TXT
+POST. A consumed proof is marked unconfirmed until the outcome of that POST is known, and counts as a zone of the project until
+then. Existing zone record/manage/delete paths remain legacy-compatible. Token-free lifecycle audit plus redacted proof TXT
 record audit, guided UI and MCP wrappers expose the contract rather than raw backend failures. See
 [PowerDNS operator contract](../../cloud-integration.md#ownership-proof-before-creating-a-zone).
 
