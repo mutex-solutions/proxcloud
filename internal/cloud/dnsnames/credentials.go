@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/net/idna"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
@@ -59,6 +60,8 @@ type Zone struct {
 	Editable bool   `json:"editable"`
 	// CheckedAt is when writing was last tried.
 	CheckedAt *time.Time `json:"checkedAt,omitempty"`
+	// NameServers are those that serve the domain there.
+	NameServers []string `json:"nameServers,omitempty"`
 }
 
 // probe is a test record: stored before it is written, dropped once it is known to be gone.
@@ -243,7 +246,7 @@ func listErr(err error) error {
 	switch {
 	case errors.As(err, &no):
 		return httpx.BadRequest(refusedMsg + ". " + rightsMsg).WithCause(err)
-	case errors.Is(err, errTooManyZones):
+	case errors.Is(err, errTooMany):
 		return httpx.BadRequest("This token sees more than 2000 domains. Make one for the domain you need")
 	}
 	return httpx.NewError(http.StatusBadGateway, http.StatusBadGateway, unavailableMsg).WithCause(err)
@@ -257,12 +260,73 @@ func listZones(ctx context.Context, cf cloudflare, known []Zone) ([]Zone, error)
 	}
 	zones := make([]Zone, len(list))
 	for i, z := range list {
-		zones[i] = Zone{Name: strings.ToLower(z.Name), ZoneID: z.ID, Active: z.Status == "active"}
+		zones[i] = Zone{Name: strings.ToLower(z.Name), ZoneID: z.ID, Active: z.Status == "active", NameServers: z.NameServers}
 		if at := slices.IndexFunc(known, func(k Zone) bool { return k.ZoneID == z.ID }); at >= 0 {
 			zones[i].Editable, zones[i].CheckedAt = known[at].Editable, known[at].CheckedAt
 		}
 	}
 	return zones, nil
+}
+
+// open reads a row of the owner and opens its token. ErrToken: there is no such row. One that this portal cannot read, for want of its
+// key, is another error: the token is as good as before.
+func (s *Credentials) open(ctx context.Context, owner, id string) (cloudflare, error) {
+	var c Credential
+	found, err := s.Store.Get(ctx, id, &c)
+	if err != nil {
+		return cloudflare{}, err
+	}
+	if !found || c.ProjectID != owner {
+		return cloudflare{}, fmt.Errorf("%w (no such token)", ErrToken)
+	}
+	return s.client(&c)
+}
+
+// Zone is the zone at Cloudflare that a token of the owner opens. ErrToken: the token is gone.
+func (s *Credentials) Zone(ctx context.Context, owner, id, zoneID, name string) (Editor, error) {
+	cf, err := s.open(ctx, owner, id)
+	if err != nil {
+		return nil, err
+	}
+	return CloudflareZone{api: cf, id: zoneID, name: powerdns.NormalizeZone(name)}, nil
+}
+
+// Domains asks Cloudflare which domains a token of the owner sees now, and stores nothing. ErrToken: Cloudflare refuses it, or it is
+// gone. After any other error nothing is known.
+func (s *Credentials) Domains(ctx context.Context, owner, id string) ([]Zone, error) {
+	cf, err := s.open(ctx, owner, id)
+	if err != nil {
+		return nil, err
+	}
+	zones, err := listZones(ctx, cf, nil)
+	if no := (*refusal)(nil); errors.As(err, &no) && no.lost() {
+		err = fmt.Errorf("%w (%w)", ErrToken, err)
+	}
+	return zones, err
+}
+
+// Holding is the domain that holds name, of those the token saw at the last check.
+func (c *Credential) Holding(name string) Zone {
+	if z := zoneOf(c.Zones, name); z != nil {
+		return *z
+	}
+	return Zone{}
+}
+
+// Hold keeps a credential of the owner in place until the transaction of tc ends, for a row that will name it. It refuses one that was
+// deleted since its check, or whose token was changed and has not proved that it may write the zone.
+func (s *Credentials) Hold(tc context.Context, owner, id, zoneID string) error {
+	var c Credential
+	found, err := s.Store.GetForUpdate(tc, id, &c)
+	switch {
+	case err != nil:
+		return err
+	case !found || c.ProjectID != owner:
+		return notFound()
+	case !slices.ContainsFunc(c.Zones, func(z Zone) bool { return z.ZoneID == zoneID && z.Editable }):
+		return conflict("This token was changed meanwhile. Try again")
+	}
+	return nil
 }
 
 // List is the owner's credentials, newest first.
@@ -459,8 +523,9 @@ func (s *Credentials) Update(ctx context.Context, owner, id, name, token string,
 }
 
 // Delete removes a credential, and first what a check left at the provider. A token the provider refuses does not keep
-// its row: the answer then names the records that stay.
-func (s *Credentials) Delete(ctx context.Context, owner, id string) (*Credential, []Record, error) {
+// its row: the answer then names the records that stay. inUse refuses a token that something still writes with; it runs in the
+// transaction that deletes the row.
+func (s *Credentials) Delete(ctx context.Context, owner, id string, inUse func(context.Context, string) error) (*Credential, []Record, error) {
 	ctx, cancel := context.WithTimeout(ctx, checkLimit)
 	defer cancel()
 	c, err := s.claim(ctx, owner, id)
@@ -468,15 +533,20 @@ func (s *Credentials) Delete(ctx context.Context, owner, id string) (*Credential
 		return nil, nil, err
 	}
 	s.clean(ctx, c, true)
-	if err := s.remove(ctx, c); err != nil {
+	if err := s.remove(ctx, c, inUse); err != nil {
 		return nil, nil, err
 	}
 	return c, c.records(), nil
 }
 
 // remove deletes the claimed row, or gives it back.
-func (s *Credentials) remove(ctx context.Context, c *Credential) error {
+func (s *Credentials) remove(ctx context.Context, c *Credential, inUse func(context.Context, string) error) error {
 	err := s.held(ctx, c, func(tc context.Context) error {
+		if inUse != nil {
+			if err := inUse(tc, c.ID); err != nil {
+				return err
+			}
+		}
 		_, err := s.Store.DeleteByID(tc, c.ID)
 		return err
 	})
@@ -523,7 +593,7 @@ func (s *Credentials) deleteOrRetry(ctx context.Context, owner, id string) error
 		}
 		return errors.New("a test record at the provider is not removed yet")
 	}
-	if err := s.remove(ctx, c); err != nil {
+	if err := s.remove(ctx, c, nil); err != nil {
 		return err
 	}
 	for _, r := range c.records() {

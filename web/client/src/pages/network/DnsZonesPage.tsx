@@ -23,7 +23,14 @@ import type { CloudResource } from "@/lib/types"
 import { useOnChange } from "@/lib/use-on-change"
 
 const zone = (r: CloudResource) => (r.data?.zone as Record<string, any>) ?? {}
-type RRSet = { name: string; type: string; ttl?: number; records: Array<{ content: string }> }
+// A zone that stays at Cloudflare and is only connected here.
+const hosted = (r: CloudResource) => zone(r).backend === "cloudflare"
+const HOSTED_STATUS: Record<string, string> = {
+  PENDING: "Cloudflare, once the domain uses its name servers",
+  NO_ACCESS: "Cloudflare, but the token does not work",
+}
+const servedBy = (r: CloudResource) => (hosted(r) ? HOSTED_STATUS[zone(r).status as string] ?? "Cloudflare" : "This cloud")
+type RRSet = { name: string; type: string; ttl?: number; records: Array<{ content: string; proxied?: boolean }> }
 type Ownership = {
   id: string; serviceId: string; name: string; state: string; recordName: string;
   recordValue?: string; expiresAt: string; verifiedUntil?: string; nextVerifyAt?: string;
@@ -36,9 +43,14 @@ export default function DnsZonesPage() {
   const qc = useQueryClient()
   const { data, isLoading, refetch, isFetching } = useCloudList(pid, "DNS_ZONE")
   const locations = useLocations(pid).data ?? []
-  const location = locations.find((l) => l.resourceTypes?.includes("DNS_ZONE"))
+  // A dns-hosted location makes no zone: it connects one with a token.
+  const serving = locations.filter((l) => l.resourceTypes?.includes("DNS_ZONE"))
+  const location = serving.find((l) => l.provider !== "dns-hosted")
+  const connects = serving.some((l) => l.provider === "dns-hosted")
   const scope = { serviceId: location?.serviceId ?? "", region: location?.region ?? "" }
   const rows = data ?? []
+  // Where nothing is, or can be, connected the page says nothing of Cloudflare.
+  const cloudflare = connects || rows.some(hosted)
 
   const [createOpen, setCreateOpen] = useState(false)
   const [name, setName] = useState("")
@@ -150,7 +162,7 @@ export default function DnsZonesPage() {
   const remove = useMutation({
     mutationFn: () => apiFetch(`/project/${pid}/cloud/${deleting!.id}`, { method: "DELETE" }),
     onSuccess: () => {
-      toast.success("Zone deleted")
+      toast.success(deleting && hosted(deleting) ? "Zone disconnected" : "Zone deleted")
       setDeleting(null)
       void refresh()
     },
@@ -160,6 +172,7 @@ export default function DnsZonesPage() {
   const columns = useMemo<ColumnDef<CloudResource>[]>(
     () => [
       { id: "name", header: sortableHeader("Zone"), accessorFn: (r) => zone(r).name ?? "" },
+      ...(cloudflare ? [{ id: "served", header: "Served by", accessorFn: servedBy }] : []),
       { id: "ns", header: "Name servers", accessorFn: (r) => ((zone(r).nameservers as string[]) ?? []).join(", ") },
       { id: "created", header: "Created", accessorFn: (r) => timeAgo(r.createdAt) },
       {
@@ -171,14 +184,14 @@ export default function DnsZonesPage() {
             <Button variant="ghost" size="sm" onClick={() => setOpen(row.original)}>
               <ListTree className="size-4" /> Records
             </Button>
-            <Button variant="ghost" size="sm" aria-label="Delete" onClick={() => setDeleting(row.original)}>
+            <Button variant="ghost" size="sm" aria-label={hosted(row.original) ? "Disconnect" : "Delete"} onClick={() => setDeleting(row.original)}>
               <Trash2 className="size-4" />
             </Button>
           </div>
         ),
       },
     ],
-    [],
+    [cloudflare],
   )
 
   const apexNS = (r: RRSet) => r.type === "NS" && open && r.name === zone(open).name
@@ -188,7 +201,10 @@ export default function DnsZonesPage() {
       <PageHeader
         eyebrow="Networking"
         title="DNS"
-        description="Zones served by this cloud's name servers. Delegate your domain to them at your registrar."
+        description={
+          "Zones served by this cloud's name servers. Delegate your domain to them at your registrar." +
+          (connects ? " A domain you have at Cloudflare can stay there and be connected with the API: the guide DNS zones says how." : "")
+        }
         actions={
           <>
             <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching}>
@@ -201,7 +217,7 @@ export default function DnsZonesPage() {
         }
       />
       {rows.length === 0 && !isLoading ? (
-        <EmptyState icon={Globe} title="No DNS zones" hint="Create a zone for a domain you own." />
+        <EmptyState icon={Globe} title="No DNS zones" hint={connects && !location ? "A domain you have at Cloudflare can be connected with the API. The guide DNS zones says how." : "Create a zone for a domain you own."} />
       ) : (
         <DataTable columns={columns} data={rows} isLoading={isLoading} />
       )}
@@ -271,8 +287,8 @@ export default function DnsZonesPage() {
                   <tr key={r.name + r.type} className="border-t align-top">
                     <td className="py-1 break-all">{r.name}</td>
                     <td>{r.type}</td>
-                    <td>{r.ttl}</td>
-                    <td className="break-all">{r.records.map((x) => x.content).join(", ")}</td>
+                    <td>{open && hosted(open) && r.ttl === 1 ? "Auto" : r.ttl}</td>
+                    <td className="break-all">{r.records.map((x) => (x.proxied ? `${x.content} (proxied)` : x.content)).join(", ")}</td>
                     <td className="text-right">
                       {apexNS(r) ? null : (
                         <Button variant="ghost" size="sm" aria-label={`Delete ${r.name} ${r.type}`} onClick={() => setDeletingRecord(r)}>
@@ -337,12 +353,16 @@ export default function DnsZonesPage() {
       <Dialog open={!!deleting} onOpenChange={(o) => !o && setDeleting(null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Delete {deleting ? zone(deleting).name : ""}?</DialogTitle>
-            <DialogDescription>Every record in the zone is deleted and the domain stops resolving.</DialogDescription>
+            <DialogTitle>{deleting && hosted(deleting) ? "Disconnect" : "Delete"} {deleting ? zone(deleting).name : ""}?</DialogTitle>
+            <DialogDescription>
+              {deleting && hosted(deleting)
+                ? "The domain and your own records stay at Cloudflare. Records the portal wrote there for this project are removed, so what uses them stops working under these names. If the token does not work any more, they stay and you remove them at Cloudflare."
+                : "Every record in the zone is deleted and the domain stops resolving."}
+            </DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDeleting(null)}>Cancel</Button>
-            <Button variant="destructive" disabled={remove.isPending} onClick={() => remove.mutate()}>Delete zone</Button>
+            <Button variant="destructive" disabled={remove.isPending} onClick={() => remove.mutate()}>{deleting && hosted(deleting) ? "Disconnect zone" : "Delete zone"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

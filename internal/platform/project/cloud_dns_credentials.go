@@ -45,7 +45,8 @@ func (h *Handler) dnsCredentialGate(w http.ResponseWriter, r *http.Request, chan
 		}
 		return refuseNewUsage(fresh)
 	}
-	return &dnsnames.Access{Credentials: h.dnsCreds, Owner: p.ID, Sub: u.Sub, Allowed: allowed,
+	return &dnsnames.Access{Credentials: h.dnsCreds, Owner: p.ID, Sub: u.Sub, Allowed: allowed, InUse: func(ctx context.Context, id string) error { return h.dnsTokenFree(ctx, p.ID, id) },
+		Replaced: func(ctx context.Context, c *dnsnames.Credential) { h.tokenReplaced(ctx, p.ID, c) },
 		Audit: func(action string, c *dnsnames.Credential, check *dnsnames.CheckResult) {
 			ev := audit.ClientUserEvent(u.Sub, u.FullName())
 			ev.EventContext, ev.Action, ev.ResourceType = audit.ContextProject, action, "DNS_CREDENTIAL"

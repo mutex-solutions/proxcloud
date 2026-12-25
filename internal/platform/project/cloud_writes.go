@@ -480,8 +480,9 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	proj, ok := h.project(w, r, u, rbac.ProjectCloudResourceManage)
-	if !ok {
+	proj, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id"))
+	if err != nil {
+		h.fail(w, err)
 		return
 	}
 	// From here on a create that does not succeed leaves a FAILURE audit event (cloudCreateFailed). The body is read
@@ -498,6 +499,16 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(head))
+	// Connecting a zone at Cloudflare (zoneConnect) uses somebody's token there: that is api_access, and manage neither gives it nor
+	// is needed for it.
+	connect, perm := asksToConnect(head), rbac.ProjectCloudResourceManage
+	if connect {
+		perm = rbac.ProjectCloudResourceAPIAcc
+	}
+	if err := h.policy.RequireProjectPermission(r.Context(), u.Sub, proj, perm); err != nil {
+		h.fail(w, err)
+		return
+	}
 	finish, handled := h.idempotentCreate(w, r, proj, head)
 	if handled {
 		return
@@ -533,10 +544,21 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if connect && r.Header.Get("x-service-id") == "" && r.URL.Query().Get("serviceId") == "" {
+		if id := h.hostedDNSOf(r.Context(), proj); id != "" { // connecting a zone names no service, as with a sandbox
+			svcID = id
+		}
+	}
 	// A volume or an image of a server is made on that server's provider, whatever service the request names: its quota
 	// and its volume types count, and another Proxmox has another server under the same VM number.
 	if id := h.serviceOfNamedServer(r.Context(), proj, head); id != "" {
 		svcID = id
+	}
+	if es, err := h.esSvc.Get(r.Context(), svcID); connect && (err != nil || es == nil || !es.IsHostedDNS()) { // it asks another kind of provider
+		if err := h.policy.RequireProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectCloudResourceManage); err != nil {
+			h.fail(w, err)
+			return
+		}
 	}
 	// sandbox: SANDBOX creates go through the sandbox service (a Sandbox CR on the sandbox cluster).
 	if es, err := h.esSvc.Get(r.Context(), svcID); err == nil && es != nil && es.IsSandbox() {
@@ -578,6 +600,16 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.shareCreate(w, r, u, proj, es, req)
+		return
+	}
+	// dns-hosted: a zone that stays at Cloudflare.
+	if es, err := h.esSvc.Get(r.Context(), svcID); err == nil && es != nil && es.IsHostedDNS() {
+		var req providers.CreateRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			h.fail(w, httpx.BadRequest("invalid request body"))
+			return
+		}
+		h.zoneConnect(w, r, u, proj, es, req)
 		return
 	}
 	// powerdns: DNS zones.
@@ -677,7 +709,12 @@ func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	proj, ok := h.project(w, r, u, rbac.ProjectCloudResourceManage)
+	// Disconnecting a zone at Cloudflare needs the right that connecting it does (zoneConnect).
+	perm := rbac.ProjectCloudResourceManage
+	if cr, err := h.cloud.FindByID(r.Context(), chi.URLParam(r, "resourceId")); err == nil && resourceOwnedBy(cr, chi.URLParam(r, "id")) && isHostedZone(cr) {
+		perm = rbac.ProjectCloudResourceAPIAcc
+	}
+	proj, ok := h.project(w, r, u, perm)
 	if !ok {
 		return
 	}
@@ -758,6 +795,16 @@ func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 				httpx.Accepted(w)
 				return
 			}
+		}
+		// A zone at Cloudflare is disconnected: the portal's records in it, then the row. The zone stays.
+		if isHostedZone(cr) {
+			if err := h.zoneDisconnect(r.Context(), u, proj, cr); err != nil {
+				h.fail(w, err)
+				return
+			}
+			h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_DELETE", "", cr)
+			httpx.Accepted(w)
+			return
 		}
 		// powerdns: the zone, then the row.
 		if es, err := h.esSvc.Get(r.Context(), svcID); err == nil && es != nil && es.IsPowerDNS() {
@@ -993,10 +1040,8 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cr.Type == cloud.TypeDNSZone {
-		if es, err := h.esSvc.Get(r.Context(), svcID); err == nil && es != nil && es.IsPowerDNS() {
-			if h.zoneAction(w, r, u, proj, es, cr, req.Action, req.Data) {
-				return
-			}
+		if h.zoneAction(w, r, u, proj, cr, req.Action, req.Data) {
+			return
 		}
 		h.fail(w, httpx.BadRequest("Unknown zone action"))
 		return

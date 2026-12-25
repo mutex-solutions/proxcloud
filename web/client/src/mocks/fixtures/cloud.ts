@@ -411,6 +411,10 @@ export function seedCloudResources(): CloudResource[] {
     res("DNS_ZONE", "shop.example.org.", {
       zone: { name: "shop.example.org.", status: "ACTIVE", serial: 2026122501, nameservers: ["ns1.example.net.", "ns2.example.net."] },
     }, { externalId: "shop.example.org.", serviceId: "svc-dns-1", region: "RegionOne" }),
+
+    res("DNS_ZONE", "example.net.", {
+      zone: { name: "example.net.", status: "PENDING", backend: "cloudflare", zoneId: "cf-zone-1", credentialId: "cred-1", nameservers: ["ada.ns.example.com", "bob.ns.example.com"] },
+    }, { externalId: "cf-zone-1/prj-aurora", serviceId: "svc-dns-hosted", region: "RegionOne" }),
   ]
 }
 

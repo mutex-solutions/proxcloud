@@ -248,4 +248,10 @@ func TestRecordName(t *testing.T) {
 	if _, err := recordName("example.org.", "www.other.org."); !errors.Is(err, ErrZone) {
 		t.Fatalf("outside the zone: %v", err)
 	}
+	// The server would take both for www.example.org.
+	for _, in := range []string{`w\119w`, `\www.example.org.`} {
+		if _, err := recordName("example.org.", in); !errors.Is(err, ErrZone) {
+			t.Errorf("%s: %v", in, err)
+		}
+	}
 }
