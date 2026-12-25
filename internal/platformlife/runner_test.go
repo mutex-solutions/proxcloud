@@ -412,6 +412,72 @@ func TestSeedCloneFailedCarriesTheTaskLog(t *testing.T) {
 	}
 }
 
+// A volume that a failed clone left has the number Proxmox gives the seed: the stage goes on under the next one in the same
+// run, by its own clone and by one whose end a later acquisition reads, and touches nothing under the first. A VM of that
+// clone that Proxmox did not remove goes first, without the volume.
+func TestSeedGoesPastALeftVolume(t *testing.T) {
+	for name, c := range map[string]struct {
+		before, stays bool
+		deletes       int
+	}{"its own clone": {}, "a clone of an acquisition before": {before: true}, "a clone whose VM stays": {stays: true, deletes: 2}} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, RunApply)
+			e.only(StageSeedVM)
+			e.pve.left, e.pve.leftVM = map[int]bool{120: true, 121: true}, c.stays
+			if c.before {
+				e.seedCloneBefore()
+			}
+			if end := e.until(5); end != "complete" {
+				t.Fatalf("end %s; logs %s", end, e.logs)
+			}
+			_, in, _ := e.state.snapshot()
+			if s := e.stage(StageSeedVM); s.Receipt.VMID != 122 || s.Receipt.Generation != 1 || in.Status.Seed.VMID != 122 || !slices.Equal(e.pve.pooled(), []int{122}) {
+				t.Fatalf("receipt %+v, seed %+v, VMs %v", s.Receipt, in.Status.Seed, e.pve.pooled())
+			}
+			if n := e.pve.writeCount("DELETE"); n != c.deletes {
+				t.Fatalf("%d deletes: %v", n, e.pve.writes)
+			}
+		})
+	}
+}
+
+// seedCloneBefore records VM 120 as the seed, by a clone that ended on a left volume.
+func (e *env) seedCloneBefore() {
+	up := e.pve.upid("qmclone", 9100)
+	e.pve.tasks[up] = "clone failed: zfs error: cannot create 'rpool/data/vm-120-cloudinit': dataset already exists"
+	e.mutate(func(run *Run, in *Installation, _ *Secrets) {
+		run.Stages[2].Receipt = &StageReceipt{VMID: 120, Name: SeedVMName(inID, 1), Generation: 1, CloneUPID: up}
+		in.Status.Seed = &SeedStatus{VMID: 120, Node: "pve1", Generation: 1}
+	})
+}
+
+// While Proxmox does not say whether the first number is free, or a VM has it that nobody can name, the receipt keeps it: it
+// is the only record of a VM that may be there.
+func TestSeedKeepsItsNumberUntilItIsProvenFree(t *testing.T) {
+	wait := pve.LeftVolumeWait
+	pve.LeftVolumeWait = 0
+	t.Cleanup(func() { pve.LeftVolumeWait = wait })
+	for name, hide := range map[string]func(*fakePVE){
+		"no answer":           func(f *fakePVE) { f.failOnce["GET /cluster/nextid"] = `{"errors":{"cluster":"not ready"}}` },
+		"a VM without a name": func(f *fakePVE) { f.vms[120] = &fakeVM{cfg: map[string]any{}} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, RunApply)
+			e.only(StageSeedVM)
+			e.pve.left = map[int]bool{120: true}
+			e.seedCloneBefore()
+			hide(e.pve)
+			if end, s := e.once(), e.stage(StageSeedVM); end == "complete" || s.Receipt.VMID != 120 || e.pve.writeCount("POST /nodes/pve1/qemu/9100/clone") != 0 {
+				t.Fatalf("end %s, receipt %+v, writes %v", end, s.Receipt, e.pve.writes)
+			}
+			delete(e.pve.vms, 120)
+			if end, s := e.until(5), e.stage(StageSeedVM); end != "complete" || s.Receipt.VMID != 121 {
+				t.Fatalf("end %s, receipt %+v; logs %s", end, s.Receipt, e.logs)
+			}
+		})
+	}
+}
+
 // Cancel is honoured at wake-up: the run ends cancelled and the installation failed, with no Proxmox call.
 func TestCancelAtWakeUp(t *testing.T) {
 	e := newEnv(t, RunApply)

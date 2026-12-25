@@ -71,7 +71,9 @@ This accepts the subscriber agreement of Let's Encrypt, and the API has to reach
 
 The log of the API names the authority when it starts, and the button on a project's page **Certificates** then reads **New certificate**.
 
-After a restore of a copy that is more than an hour old, or a stop of that length, the portal first asks the authority about each certificate it got before it brings it anywhere; an outdated one is renewed first, and one that the authority wants replaced at once, as it does with a revoked one, goes nowhere until the new one is there. While maintenance is off no certificate is renewed, and a load balancer that uses such a certificate takes no change. [All settings and limits](https://github.com/mutex-solutions/proxcloud/blob/main/docs/configuration.md#certificates-the-portal-gets).
+After a restore of a copy that is more than an hour old, or a stop of that length, the portal first asks the authority about each certificate it got before it brings it anywhere; an outdated one is renewed first, and one that the authority wants replaced at once, as it does with a revoked one, goes nowhere until the new one is there. While maintenance is off no certificate is renewed, and a load balancer that uses such a certificate takes no change.
+
+A customer whose key leaked can have the portal revoke a certificate it got, on the page **Certificates**: the portal gets a new one, waits until every load balancer has it, for 24 hours at most, and then asks the authority to declare the old one invalid. The maintenance jobs do that, also after the certificate or the whole project was deleted. The audit trail has `REVOKE` for the request and for its end. Do not take an authority away while a revocation is open: nobody else can ask it. [How it goes](https://github.com/mutex-solutions/proxcloud/blob/main/docs/certificates.md#revoke). [All settings and limits](https://github.com/mutex-solutions/proxcloud/blob/main/docs/configuration.md#certificates-the-portal-gets).
 
 ### Look and settings
 

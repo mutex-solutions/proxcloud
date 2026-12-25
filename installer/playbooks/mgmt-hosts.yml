@@ -1,0 +1,18 @@
+# First in every run that works on the management hosts and does not have stage 25 before them (Makefile). Without a host
+# in the group mgmt Ansible skips each of their plays, and a run in which no other play needs that host (stage 35 does,
+# with images.build) ends as a success that did nothing.
+- name: Find the management hosts
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    # A site that lists its hosts itself keeps that list, also with placement=pve-vm.
+    - name: Take the VMs that stage 25 made
+      when: pc.mgmt.placement == 'pve-vm' and groups['mgmt'] | default([]) | length == 0
+      ansible.builtin.include_tasks: tasks/mgmt-hosts.yml
+    - name: Refuse to go on without a management host
+      ansible.builtin.assert:
+        that: groups['mgmt'] | default([]) | length > 0
+        fail_msg: >-
+          No management host: list it in the inventory group mgmt, or, with mgmt.placement=pve-vm, its address in mgmt.vm.ips.
+        quiet: true

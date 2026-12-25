@@ -44,12 +44,15 @@ func (s *Service) holderStop(ctx context.Context, project string, vm *ClusterRes
 	}
 	return s.holderTask(ctx, p, s.HolderBudgets.defaults().Config, func(q context.Context) (UPID, error) { return s.C.StopVM(q, vm.Node, vm.VMID) })
 }
-func (s *Service) holderDelete(ctx context.Context, project string, vm *ClusterResource) error {
+
+// holderDelete destroys vm with destroy: DeleteVM for a server, DeleteVMConfigDisks for a holder. A holder is made without
+// a disk, so it can get a number under which a volume stands that is not the portal's (PassOver); that volume stays.
+func (s *Service) holderDelete(ctx context.Context, project string, vm *ClusterResource, destroy func(ctx context.Context, node string, vmid int) (UPID, error)) error {
 	p, err := s.holderProofFor(ctx, project, "delete", vm)
 	if err != nil {
 		return err
 	}
-	return s.holderTask(ctx, p, s.HolderBudgets.defaults().Config, func(q context.Context) (UPID, error) { return s.C.DeleteVM(q, vm.Node, vm.VMID) })
+	return s.holderTask(ctx, p, s.HolderBudgets.defaults().Config, func(q context.Context) (UPID, error) { return destroy(q, vm.Node, vm.VMID) })
 }
 func (s *Service) newFencedHolder(ctx context.Context, project, node, tags string) (*ClusterResource, error) {
 	ctx, release, err := s.beginHolders(ctx, project)
@@ -113,12 +116,14 @@ func (s *Service) deleteFencedServer(ctx context.Context, project string, vm *Cl
 	if err = s.holderCheck(ctx); err != nil {
 		return err
 	}
+	destroy := s.C.DeleteVM
 	// Holders have no HA/replication; refusing unexpected protection avoids any
 	// legacy protection compensation from running in their uncertain operation.
 	if isHolder(cfg.Str("tags")) {
 		if HasTag(cfg.Str("tags"), tagProtected) || cfg.Str("lock") != "" {
 			return conflictf("Holder is protected or busy; administrator inspection required")
 		}
+		destroy = s.C.DeleteVMConfigDisks
 	} else {
 		if err = s.disableProtectionOn(ctx, vm); err != nil {
 			return err
@@ -134,7 +139,7 @@ func (s *Service) deleteFencedServer(ctx context.Context, project string, vm *Cl
 			return err
 		}
 	}
-	return s.holderDelete(ctx, project, vm)
+	return s.holderDelete(ctx, project, vm, destroy)
 }
 func (s *Service) holderProjectForPool(pool string) (string, error) {
 	if !strings.HasPrefix(pool, s.PoolPrefix) || len(pool) == len(s.PoolPrefix) {

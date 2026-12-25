@@ -183,10 +183,12 @@ export function chartAtLeast(v: string, want: number[]): boolean {
 // do not offer the tick.
 const FUNCTIONS_CHART = [0, 2, 0]
 export const bomOffersFunctions = (bom?: BOM) => chartAtLeast(bom?.components.find((c) => c.feature === "sandbox")?.chart.version ?? "", FUNCTIONS_CHART)
-// The first database chart MariaDB is sold with. Whether the release an install runs with can sell it: its BOM has the
-// operator and pins that chart or a newer one.
-const MARIADB_CHART = [0, 7, 0]
-export const bomSellsMariaDB = (bom?: BOM) => !!bom?.components.some((c) => c.feature === "db-mariadb") && chartAtLeast(bom.tenantCharts?.database?.version ?? "", MARIADB_CHART)
+// The first database chart MariaDB is sold with, and the first platform chart that lets the portal check a new password of
+// one (without it every reset is refused). Whether the release an install runs with can sell it: its BOM has the operator
+// and pins those charts or newer ones.
+const MARIADB_CHART = [0, 7, 0], MARIADB_PLATFORM_CHART = [0, 1, 8]
+export const bomSellsMariaDB = (bom?: BOM) => !!bom?.components.some((c) => c.feature === "db-mariadb") && chartAtLeast(bom.tenantCharts?.database?.version ?? "", MARIADB_CHART) &&
+  chartAtLeast(bom.components.find((c) => c.name === "platform")?.chart.version ?? "", MARIADB_PLATFORM_CHART)
 // Whether a release can build the container registry: its BOM has the chart. None has so far.
 export const bomOffersRegistry = (bom?: BOM) => !!bom?.components.some((c) => c.feature === "registry")
 // One gate of POST /admin/service/{id}/sandbox/release-check.
@@ -430,7 +432,7 @@ export function mariadbNow(status: Installation["status"] | undefined, provider:
     return status?.databaseEngines?.includes("mariadb") ? "Not installed yet: an apply began to install MariaDB's operator, and none has finished." : ""
   }
   if (!provider) return "MariaDB's operator is installed. Whether customers can create MariaDB databases was not read."
-  const now = onSale ? "On sale now: customers can create MariaDB databases." : "Installed, not on sale: customers cannot create a MariaDB database."
+  const now = onSale ? "On sale now: customers can create MariaDB databases." : "Installed, not on sale: customers cannot create an empty MariaDB database."
   return ticked === onSale ? now : `${now} The tick changes that once the settings are saved and an apply has succeeded.`
 }
 // What the tick "Sell MariaDB" does to the form. While a new installation starts from Standard, the disk follows it

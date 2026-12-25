@@ -96,7 +96,7 @@ func (s *Service) RemoveBlankVMs(ctx context.Context, projectID string) (int, er
 		if !s.blankPastGrace(ctx, r) { // it may have been configured while this waited for the lock
 			continue
 		}
-		up, err := s.C.DeleteVM(ctx, r.Node, r.VMID)
+		up, err := s.C.DeleteVMConfigDisks(ctx, r.Node, r.VMID) // it has no disk: what else carries its number is not ours
 		if err == nil {
 			err = s.C.WaitTask(ctx, up)
 		}

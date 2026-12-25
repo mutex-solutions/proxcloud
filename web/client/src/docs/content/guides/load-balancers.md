@@ -104,11 +104,29 @@ A certificate is renewed one third of its lifetime before its end, or earlier wh
 - **The authority wants the certificate replaced at once.** It does so with one that it revoked. After a stop of the portal the load balancer then takes no change until the new one is there. The row says what that waits for; to change the load balancer before, take the certificate off its listener, or **Replace** it with files of your own.
 - **The portal gets no certificates from this authority now.** Your provider turned that off. The certificate serves until it ends, and nothing renews it: **Replace** it with files of your own in time. If your site offers another authority, you can also save the certificate once under **Names**: the portal then gets it from there.
 - **Not publicly trusted.** The certificate in use is of a test authority, and browsers refuse it. The note goes when one of a public authority has taken its place, not when you ask for that.
+- **The certificate is revoked, and may still be in use.** See [When a key may have leaked](#when-a-key-may-have-leaked). It is put into service nowhere any more, as one that has ended, and the load balancer takes no change until the new one is there.
 - **The certificate ended.** It is put into service nowhere any more, and a load balancer whose listener names it takes no change. Renew it, or take it off the listener.
 
 While your project is suspended, its certificates are renewed, and the load balancers get them when it is active again.
 
 **DNS tokens** at the end of the page are the Cloudflare tokens of your project. A token is stored encrypted and never shown again. Make it for one domain, with the rights *Zone, DNS, Edit* and *Zone, Zone, Read*. From then on everybody who may manage resources in the project can change the records of that domain here, which is why storing, checking and deleting one needs the permission `project:cloud_resource:api_access`. *Writing was proved* means that a test record was written and removed again; *Seen* only that the token lists the domain. Deleting a token here does not revoke it at Cloudflare. One that a certificate is renewed with cannot be deleted while nothing else proves its domain, such as another token or a CNAME record: replace it.
+
+### When a key may have leaked
+
+Somebody who has the private key of your certificate can pose as your site until the certificate ends, also after you renewed it. So it has to be revoked: its authority then declares it invalid.
+
+**A certificate that the portal got:** choose **Revoke** beside it on the **Certificates** page. The portal gets a new certificate with a new key, and you choose when the old one goes:
+
+- **Renew and revoke** waits until every load balancer was seen with the new certificate, so that your site stays up. It waits for 24 hours at most. After that the old one is revoked all the same, also when the new one could not be issued: if the portal cannot get one at the moment, the form says why.
+- **Revoke now** does not wait. The form lists the load balancers that still serve the old certificate. Clients that check for revoked certificates refuse the connection to those until they have the new one, usually for a minute or two.
+
+A box above the table says how it stands: which load balancers are still missing and when the old certificate is revoked at the latest. A load balancer can be on that list although it does not use the certificate: one that has not taken its last change yet may still serve what its listeners named before. **Revoke now** in the box ends the wait. When the authority does not answer, the portal asks again until it does.
+
+Every certificate that the portal got under this name before is revoked too, as far as it has not ended. It cannot be undone, and deleting the certificate or the project does not take it back. If you want to use files of your own instead, choose **Revoke** first and **Replace** after that.
+
+While your project is suspended, you cannot revoke a certificate. A revocation that you asked for before goes on.
+
+**A certificate that you uploaded** cannot be revoked here. Ask the authority that issued it, and **Replace** it with a new one that has a new key.
 
 ### Replace a certificate
 
@@ -120,7 +138,7 @@ Before a certificate expires, choose **Replace** beside it on the **Certificates
 - When the new certificate is not valid for a name the old one had, the page lists the names and asks you to confirm. Clients that ask for such a name refuse the connection afterwards. If somebody else replaced the certificate in the meantime, the page asks again with the names of now.
 - While your project is suspended, a certificate cannot be replaced.
 
-A certificate that a listener still uses cannot be deleted.
+A certificate that a listener still uses cannot be deleted. Deleting one does not revoke it.
 
 ### Where your private key is kept
 

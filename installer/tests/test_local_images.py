@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""The version stage 35 stamps into the API image it builds, rendered from the real variables in throwaway repositories, and
-what stage 40 says about the update check, which only published images have a key for.
+"""The version stage 35 stamps into the API image it builds, rendered from the real variables in throwaway repositories, what
+stage 40 says about the update check, which only published images have a key for, and which sites it asks about RabbitMQ.
 
 Run with the installer venv: python installer/tests/test_local_images.py
 """
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -11,11 +12,13 @@ import tempfile
 import unittest
 
 from ansible.parsing.dataloader import DataLoader
-from ansible.plugins.loader import init_plugin_loader
+from ansible.plugins.loader import filter_loader, init_plugin_loader
 from ansible.template import Templar
+import yaml
 
 PLAYBOOKS = Path(__file__).resolve().parents[1] / "playbooks"
 init_plugin_loader()
+filter_loader.add_directory(str(PLAYBOOKS.parent / "filter_plugins"))
 # The loader marks the strings as templates we trust, as a play does.
 COMPUTED = DataLoader().load_from_file(str(PLAYBOOKS / "group_vars/all/computed.yml"))
 BUILDS = DataLoader().load_from_file(str(PLAYBOOKS / "35-local-images.yml"))[1]["vars"]["builds"]
@@ -26,6 +29,38 @@ def render(root):
     variables = {"pc_repo_root": str(root), **{k: COMPUTED[k] for k in ("pc_build_revision", "pc_build_tag")}}
     templar = Templar(loader=DataLoader(), variables=variables)
     return tuple(templar.template(v) for v in (COMPUTED["pc_build_revision"], COMPUTED["pc_build_tag"], BUILDS))
+
+
+class BrokerDecisionTests(unittest.TestCase):
+    """Stage 40 wants the decision about RabbitMQ from a site that has or had one, and from no other."""
+
+    def test_asked_only_where_a_broker_was(self):
+        task = next(t for t in DataLoader().load_from_file(str(PLAYBOOKS / "40-mgmt-platform.yml"))[0]["tasks"]
+                    if t["name"] == "Require an explicit and evidenced existing-site cutover decision")
+        written = (PLAYBOOKS / "templates/app-proxcloud.yml.j2").read_text()
+
+        def application(mode, **values):
+            """As stage 40 writes it: the lines of the template that hold the decision."""
+            lines = written[written.index("        jobsMigration:"):written.index("{% if pc.jobs_migration.mode == 'retain' %}")]
+            no = dict.fromkeys(("evidence", "producers_stopped", "consumers_stopped", "drained_or_reconciled", "retention_prepared"), "")
+            made = Templar(loader=DataLoader(), variables={"pc": {"jobs_migration": {**no, "mode": mode}}}).template(lines)
+            return json.dumps({"spec": {"source": {"helm": {"valuesObject": {**yaml.safe_load(made), **values}}}}})
+
+        def asked(app="", brokers=(), mode=""):
+            variables = {"pc_migration_app": {"stdout": app} if app is not None else {"skipped": True},
+                         "pc_legacy_brokers": list(brokers), "pc": {"jobs_migration": {"mode": mode}}}
+            return Templar(loader=DataLoader(), variables=variables).template("{{ %s }}" % task["when"])
+        self.assertFalse(asked(app=None))  # the first run
+        self.assertFalse(asked())
+        self.assertFalse(asked(app=application("")))  # every later run of a site that began without a broker
+        self.assertTrue(asked(app=application(""), brokers=[{"metadata": {"name": "found"}}]))
+        self.assertTrue(asked(app=application("cutover")))  # decided before: the inventory still has to say so
+        self.assertTrue(asked(app=application("retain")))
+        self.assertTrue(asked(app=application("", rabbitmqCluster={"enabled": True})))
+        self.assertTrue(asked(app=application("", externalRabbitmq={"host": "mq"})))
+        self.assertTrue(asked(app='{"spec": {"source": {"helm": {"valuesObject": {"rabbitmq": {"enabled": false}}}}}}'))  # before 0.4.0
+        self.assertTrue(asked(app='{"spec": {"source": {}}}'))  # not made here
+        self.assertTrue(asked(mode="cutover"))
 
 
 class UpdateCheckNoticeTests(unittest.TestCase):

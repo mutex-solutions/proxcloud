@@ -80,6 +80,27 @@ func TestDatabaseBackupPolicyNoRawOptIn(t *testing.T) {
 			t.Errorf("databaseMaxNewReplicas on chart %s = %v, want %v", chart, got, want)
 		}
 	}
+	// How much data MariaDB can have for its backups to work: only of that engine, and only where there is a store.
+	database := es.Config["database"].(map[string]any)
+	database["engines"].(map[string]any)["mariadb"] = map[string]any{"versions": []any{"11.8"}}
+	said := func(engine string) any {
+		return externalServiceDto(es)["databaseEngines"].(map[string]any)[engine].(map[string]any)["backupDataGiB"]
+	}
+	for staging, want := range map[float64]any{0: 4, 20: 4, 80: 16, 3: 1} {
+		database["mariadbStagingGi"] = staging
+		if got := said("mariadb"); got != want {
+			t.Errorf("backupDataGiB with %v GiB for the copies = %v, want %v", staging, got, want)
+		}
+	}
+	if got := said("postgresql"); got != nil {
+		t.Errorf("backupDataGiB of postgresql = %v", got)
+	}
+	store := database["backup"]
+	delete(database, "backup")
+	if got := said("mariadb"); got != nil {
+		t.Errorf("backupDataGiB without a store = %v", got)
+	}
+	database["backup"] = store
 	if _, ok := dto["databaseBackupPolicy"]; ok || dto["databaseBackupConfigured"] != true {
 		t.Fatal("raw configuration opted into the managed policy or disabled a legacy store")
 	}

@@ -21,10 +21,11 @@ pc_defaults:
   database:
     instances: 1
     status_read_replica: false   # history/metrics ONLY; >=2 instances; workers/billing stay on -rw
-  # Existing sites MUST complete docs/postgres-jobs-migration.md BEFORE stage 40 applies anything.
+  # Sites that have or had RabbitMQ MUST complete docs/postgres-jobs-migration.md BEFORE stage 40 applies anything.
+  # A site that began without it (v0.4.0 or later) leaves this empty.
   # Stop producers, drain/reconcile ready AND unacked work, stop old consumers, save snapshot/evidence.
   jobs_migration:
-    mode: ""                    # fresh: empty; existing: retain | cutover (does NOT delete the broker)
+    mode: ""                    # never had a broker: empty; else retain | cutover (does NOT delete the broker)
     evidence: ""                # non-secret ticket/path, including zero queue counts or reconciliation
     producers_stopped: false
     consumers_stopped: false

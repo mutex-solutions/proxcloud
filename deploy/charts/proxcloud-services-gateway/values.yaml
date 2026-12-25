@@ -1,6 +1,6 @@
 # Off renders nothing. The image is pinned by digest; address and TLS Secret have no default.
 enabled: false
-image: docker.io/library/haproxy@sha256:64361e5b22f7cac2b38e991484233e8c25f38fa45075b660c1b0dba8af55df69
+image: docker.io/library/haproxy@sha256:c7c13243c8cc6793365e823506234e8d03857faa12eef4bedc1ae0cfc0da81a8
 address: ""          # One IPv4 address from the platform's MetalLB pool.
 tlsSecretName: ""    # Existing kubernetes.io/tls Secret in the release namespace.
 s3:

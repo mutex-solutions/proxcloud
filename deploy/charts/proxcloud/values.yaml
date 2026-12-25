@@ -541,6 +541,10 @@ keycloakx:
   # reuse the proxcloud database) or a managed PG. dbchecker waits for it before boot.
   dbchecker:
     enabled: true
+    # The subchart's own default, written out so that the upstream check reads it. Any other value replaces Keycloak's pod.
+    image:
+      repository: docker.io/busybox
+      tag: "1.37"
   database:
     vendor: postgres
     hostname: ""

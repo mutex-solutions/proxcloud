@@ -48,6 +48,63 @@ func TestDbaasMariaDBRefusals(t *testing.T) {
 	}
 }
 
+// The lists of MANAGE_ACCESS are the whole new state. With expected they replace only the state the caller had read, and
+// what another request added since stays, whenever it came.
+func TestDbaasAccessExpected(t *testing.T) {
+	names := func(list ...string) []any {
+		out := []any{}
+		for _, name := range list {
+			out = append(out, map[string]any{"name": name})
+		}
+		return out
+	}
+	alice := func(may ...any) []any { return []any{map[string]any{"name": "alice", "databases": may}} }
+	for _, tc := range []struct {
+		name           string
+		databases      []any // in place when the request comes
+		users          []any
+		meanwhile      func(values map[string]any) // between the first read of the request and its write
+		expected       any
+		code, attempts int
+	}{
+		{"what was read", names("orders", "kept"), alice("orders", "kept"), nil, map[string]any{"databases": names("kept", "orders"), "users": alice("kept", "orders")}, 200, 1},
+		{"a database more", names("orders", "kept", "new"), alice("orders", "kept"), nil, map[string]any{"databases": names("orders", "kept"), "users": alice("orders", "kept")}, 409, 0},
+		{"a user more", names("orders", "kept"), alice("orders", "kept"), nil, map[string]any{"databases": names("orders", "kept")}, 409, 0},
+		{"another grant", names("orders", "kept"), alice("orders"), nil, map[string]any{"databases": names("orders", "kept"), "users": alice("orders", "kept")}, 409, 0},
+		{"a database more, right before the write", names("orders", "kept"), alice("orders", "kept"), func(values map[string]any) { values["databases"] = names("orders", "kept", "new") },
+			map[string]any{"databases": names("orders", "kept"), "users": alice("orders", "kept")}, 409, 0},
+		{"no list", names("orders", "kept"), nil, nil, "orders", 400, 0},
+		{"no names", names("orders", "kept"), nil, nil, map[string]any{"databases": []any{"orders"}}, 400, 0},
+	} {
+		h, a, p, es, cr := readInvariantFixture(dbaas.EngineMariaDB, 1, false)
+		values := readInvariantValues(a.app)
+		values["databases"], values["users"] = tc.databases, tc.users
+		if tc.meanwhile != nil {
+			// The engine, the users and the values to change are read one after the other: the last one is the write's.
+			a.beforeRead = func(n int, app map[string]any) {
+				if n == 3 {
+					tc.meanwhile(readInvariantValues(app))
+				}
+			}
+		}
+		w := callReadInvariantAction(t, h, p, es, cr, "MANAGE_ACCESS", map[string]any{"databases": names("kept"), "users": alice("kept"), "expected": tc.expected})
+		if w.Code != tc.code || a.applies != tc.attempts {
+			t.Errorf("%s: %d %s, %d applies", tc.name, w.Code, w.Body, a.applies)
+		}
+	}
+	// Nothing at all is written: no password for the new user bob, and no safety backup of another engine.
+	for _, engine := range []string{dbaas.EngineMariaDB, dbaas.EnginePostgreSQL} {
+		h, a, p, es, cr := readInvariantFixture(engine, 1, false)
+		values := readInvariantValues(a.app)
+		values["databases"], values["backup"] = names("orders", "new"), map[string]any{"enabled": true}
+		w := callReadInvariantAction(t, h, p, es, cr, "MANAGE_ACCESS", map[string]any{"databases": []any{}, "users": names("bob"),
+			"expected": map[string]any{"databases": names("orders")}, "backupFirst": engine != dbaas.EngineMariaDB})
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "nothing was removed or changed") || a.applies != 0 || a.secretWrites != 0 {
+			t.Errorf("%s: %d %s, %d applies, %d secrets", engine, w.Code, w.Body, a.applies, a.secretWrites)
+		}
+	}
+}
+
 // Every retention a MariaDB database cannot have on the platform's store is refused with the limit it has there, also
 // the ones that no engine takes.
 func TestDbaasMariaDBRetention(t *testing.T) {

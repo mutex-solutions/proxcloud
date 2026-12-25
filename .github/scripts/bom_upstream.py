@@ -201,8 +201,7 @@ ROWS = (
     Row("haproxy", "oci:docker.io/library/haproxy", 2,
         (("deploy/charts/proxcloud-services-gateway/values.yaml", r"^image: (?P<ref>docker\.io/library/haproxy@sha256:[0-9a-f]{64})"),
          ("deploy/charts/proxcloud-services-gateway/README.md",
-          r"(?P<ref>docker\.io/library/haproxy@sha256:[0-9a-f]{64})` \(HAProxy\s+" + _V),
-         ("internal/platformlife/objectstore_run.go", r'"(?P<ref>docker\.io/library/haproxy@sha256:[0-9a-f]{64})"')), match=r"\d+\.\d+\.\d+"),
+          r"(?P<ref>docker\.io/library/haproxy@sha256:[0-9a-f]{64})` \(HAProxy\s+" + _V)), match=r"\d+\.\d+\.\d+"),
     # Registries and the sandbox stack.
     Row("zot", "github:project-zot/zot", 1,
         (image("ghcr.io/project-zot/zot-minimal-linux-amd64", "deploy/charts/proxcloud-registry/values.yaml"),
@@ -220,6 +219,8 @@ ROWS = (
         (image("docker.io/library/busybox", SANDBOX), image("docker.io/library/busybox", "deploy/sandbox-cluster/registry.yaml"),
          image("busybox", "deploy/sandbox-cluster/node-setup.yaml"), image("busybox", "deploy/sandbox-cluster/telemetry.yaml")),
         match=r"\d+\.\d+"),
+    Row("busybox-keycloak", "oci:docker.io/library/busybox", 1,  # Keycloak's pod waits with it for the database
+        ((APP, r'repository: docker\.io/busybox\n      tag: "%s"' % _V),), match=r"\d+\.\d+"),
     Row("pause", "oci:registry.k8s.io/pause", 1, (image("registry.k8s.io/pause", SANDBOX), image("registry.k8s.io/pause", INSTALLER))),
     Row("kaniko", "github:osscontainertools/kaniko", 1, (image("ghcr.io/osscontainertools/kaniko", BUILDER),)),
     Row("curl", "oci:docker.io/curlimages/curl", 0, (image("curlimages/curl", BUILDER),), match=r"\d+\.\d+\.\d+"),
@@ -246,13 +247,16 @@ ROWS = (
 )
 
 # Images in which Trivy finds neither an OS nor a package list, so that a scan of them says nothing.
-UNREADABLE = {"pause": "one C program without package data", "busybox": "one C program without package data"}
+UNREADABLE = {name: "one C program without package data" for name in ("pause", "busybox", "busybox-keycloak")}
 
 # Where a third-party pin may stand (uncovered() below), and the pins that need no row.
 SEARCHED = (BOM, INSTALLER, "deploy/charts/*/values.yaml", "deploy/charts/*/Chart.yaml", "deploy/charts/*/templates/**/*.*",
             "deploy/charts/*/files/agent-sandbox/*.yaml", "deploy/sandbox-cluster/**/*.yaml", COMPOSE,
             "installer/playbooks/templates/*", "internal/cloud/**/*.go", "internal/platformlife/*.go")
 NOT_SEARCHED = {"internal/platformlife/plan.go": "the moves from one BOM to the next, which its tests compare with the BOM"}
+# A file that repeats an image of a chart: that one digest needs no row there, every other pin in the file does. Up to 0.17
+# the program gave the S3 gateway the image of its chart, and the daily run reads those branches with this script.
+COPIED = {"internal/platformlife/objectstore_run.go": "deploy/charts/proxcloud-services-gateway/values.yaml"}
 NO_ROW = {
     "rabbitmq_operator": "a historical pin, never installed",
     "proxcloud": "our own release",
@@ -372,6 +376,8 @@ def uncovered(root, rows):
         spans = [m.span() for pattern in patterns.get(path, ()) for m in re.finditer(pattern, raw, re.M)]
         spans += [m.span() for m in _OUR_CHARTS.finditer(raw)]
         text = uncommented(path, raw)
+        source = Path(root, COPIED.get(path, ""))
+        copied = re.findall(_REF, source.read_text(encoding="utf-8")) if source.is_file() else []
         things = [(m.start(), m.end(), m.group(m.lastindex or 0)) for p in _PINS for m in p.finditer(text)]
         if path == INSTALLER:
             things += [(m.start(), m.end(), m.group(1)) for m in re.finditer(r'^  (\w+): "?[\w./-]*\d\S*', text, re.M)]
@@ -386,7 +392,7 @@ def uncovered(root, rows):
                     end = start + len(item["ref"])
                 things.append((start, end, item["ref"]))
         for start, end, name in things:
-            if (name.startswith(OURS) and not name.startswith(MIRROR + "/")) or (path == INSTALLER and OURS in text[start:end]):
+            if name in copied or (name.startswith(OURS) and not name.startswith(MIRROR + "/")) or (path == INSTALLER and OURS in text[start:end]):
                 continue
             if not ({name, re.split("[:@]", name)[0]} & set(NO_ROW) or any(a < end and start < b for a, b in spans)):
                 missing.append("%s line %d: %s" % (path, raw.count("\n", 0, start) + 1, name))

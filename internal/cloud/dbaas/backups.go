@@ -237,6 +237,12 @@ func (s *Service) listMariaDBBackups(ctx context.Context, projectID, dbID string
 	if err != nil {
 		return nil, err
 	}
+	restorable := true
+	if len(files) > 0 {
+		if restorable, err = s.mariaDBRestorable(ctx, projectID, dbID, digStr(appValues(app), "engineVersion")); err != nil {
+			return nil, err
+		}
+	}
 	out := make([]map[string]any, 0, len(files)+1)
 	if run != nil && run.phase != "" {
 		at := run.at.Format(time.RFC3339)
@@ -249,9 +255,27 @@ func (s *Service) listMariaDBBackups(ctx context.Context, projectID, dbID string
 		if limit := mariaDBRestoreLimit(app, f.at); limit > 0 {
 			file["restoreMaxReplicas"] = limit
 		}
+		if !restorable {
+			file["restorable"] = false
+		}
 		out = append(out, file)
 	}
 	return out, nil
+}
+
+// mariaDBRestorable says whether a create here would take a backup of this database at all. The files are listed in the
+// store the database has, and a restore reads the provider's, which may be another one by now.
+func (s *Service) mariaDBRestorable(ctx context.Context, projectID, dbID, version string) (bool, error) {
+	next := DatabaseSpec{Engine: EngineMariaDB, Version: version, ProjectID: projectID, Replicas: 1, RestoreFrom: &RestoreSource{SourceID: dbID}}
+	ok, err := s.CheckRestoreSource(ctx, s.serviceID, next, "")
+	if !ok || err != nil {
+		return false, err
+	}
+	_, err = s.mariaDBRootPassword(ctx, next)
+	if refused := (*httpx.HTTPError)(nil); errors.As(err, &refused) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // lastMariaDBBackup is `last_backup` of a MariaDB database's row: how the last run went (completed, running, pending,

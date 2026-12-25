@@ -398,12 +398,12 @@ function DatabaseEngines({ form, onChange, bom, installation, unpriced, canManag
         <div id="pf-mariadb-hint" className="grid gap-1 text-xs text-muted-foreground">
           {now ? <p className="font-medium">{now}</p> : null}
           {free && (sells || form.mariadb) ? <p className="font-medium text-destructive">No price rule matches MariaDB databases, so they would be billed as zero. Add one under {plans} first, or one at 0 to give them away knowingly.</p> : null}
-          {sells ? null : bom ? <p>Release {bom.release}, which this platform runs or installs, cannot sell MariaDB: that needs a release whose database chart is 0.7.0 or newer.</p>
+          {sells ? null : bom ? <p>Release {bom.release}, which this platform runs or installs, cannot sell MariaDB: that needs a release whose database chart is 0.7.0 or newer and whose platform chart is 0.1.8 or newer.</p>
             : <p>The contents of the release this platform runs or installs were not read, so whether it can sell MariaDB is not known.</p>}
           <p>
             With the tick customers can create MariaDB 11.8 databases once an apply has succeeded. It installs an operator, which takes about 256 MiB of memory on
-            each dbaas machine and stays once it is there. Without the tick nobody can create one; the databases that exist and their backups go on.
-            The customer&apos;s console does not offer to restore a MariaDB backup yet; the API does.
+            each dbaas machine and stays once it is there. Without the tick nobody can create an empty one. The databases that exist and their backups go on.
+            Customers restore a backup into a new database themselves, also without the tick, as long as the database it was taken from exists.
           </p>
         </div>
         {form.mariadb ? (

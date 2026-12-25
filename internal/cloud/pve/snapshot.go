@@ -113,6 +113,9 @@ func (s *Service) RollbackServerSnapshot(ctx context.Context, projectID, externa
 		return notFoundf("Server %s has no snapshot named %s", vm.Name, name)
 	}
 	cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+	if err == nil {
+		err = sameVM(ctx, vm, cfg)
+	}
 	if err != nil {
 		return err
 	}

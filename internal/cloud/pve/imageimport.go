@@ -232,11 +232,41 @@ func (s *Service) ImportImage(ctx context.Context, projectID string, req ImageIm
 	}
 	// Empty first: the disk and CD need a VM already in the pool. Named from the start, or the sampler bills the
 	// VM as a server for as long as import-from runs (the config, name included, lands when the task ends).
-	vmid, up, err := s.takeVMID(ctx, func(id int) (UPID, error) {
-		return s.C.CreateVM(ctx, req.Node, map[string]string{"vmid": strconv.Itoa(id), "pool": s.PoolFor(projectID), "name": imageBuildPrefix + req.Name})
+	o, made := CloneOpts{Name: imageBuildPrefix + req.Name, Storage: req.DiskStorage}, false
+	err = PastLeftVolumes(ctx, s.C, req.Node, 0, func() (CloneOpts, error) {
+		id, up, err := s.takeVMID(ctx, func(id int) (UPID, error) {
+			return s.C.CreateVM(ctx, req.Node, map[string]string{"vmid": strconv.Itoa(id), "pool": s.PoolFor(projectID), "name": o.Name})
+		})
+		if err == nil {
+			err = s.C.WaitTask(ctx, up)
+		}
+		o.NewID, made = id, err == nil
+		if err != nil {
+			return o, err
+		}
+		// The same shape as a pipeline template (images/build.py), without the NIC: every server gets its own on create.
+		up, err = s.C.SetVMConfig(ctx, req.Node, id, map[string]string{
+			"ostype": "l26", "cores": "2", "memory": "2048", "cpu": "host", "agent": "1",
+			"scsihw": "virtio-scsi-single", "serial0": "socket", "vga": "std", "tags": TagManaged, "boot": "order=scsi0",
+			"scsi0": fmt.Sprintf("%s:0,discard=on,import-from=%s", req.DiskStorage, volid),
+			"ide2":  req.DiskStorage + ":cloudinit",
+		})
+		if err == nil {
+			err = s.C.WaitTask(ctx, up)
+		}
+		if err != nil {
+			err = s.undoBuild(ctx, req.Node, id, o.Name, "", err)
+		}
+		return o, err
 	})
-	if err == nil {
-		err = s.C.WaitTask(ctx, up)
+	vmid := o.NewID
+	if err != nil && made {
+		// A VM that is not known to be gone is in err (VMLeftError): no sync sees it, so the log is where the operator does.
+		slog.Warn("pve image import: import-from", "project", projectID, "vmid", vmid, "node", req.Node, "err", err)
+		if LeftVolume(err, vmid) != "" {
+			return 0, 0, conflictf("The image could not be imported. Your file is not the cause. Import it again; if it fails again, contact support")
+		}
+		return 0, 0, conflictf("The image could not be imported: it is not a valid %s disk, or storage %s refused it", req.Format, req.DiskStorage)
 	}
 	if err != nil {
 		return 0, 0, err
@@ -244,20 +274,6 @@ func (s *Service) ImportImage(ctx context.Context, projectID string, req ImageIm
 	fail := func(err error) (int, int64, error) {
 		s.destroyBestEffort(context.WithoutCancel(ctx), req.Node, vmid)
 		return 0, 0, err
-	}
-	// The same shape as a pipeline template (images/build.py), without the NIC: every server gets its own on create.
-	up, err = s.C.SetVMConfig(ctx, req.Node, vmid, map[string]string{
-		"ostype": "l26", "cores": "2", "memory": "2048", "cpu": "host", "agent": "1",
-		"scsihw": "virtio-scsi-single", "serial0": "socket", "vga": "std", "tags": TagManaged, "boot": "order=scsi0",
-		"scsi0": fmt.Sprintf("%s:0,discard=on,import-from=%s", req.DiskStorage, volid),
-		"ide2":  req.DiskStorage + ":cloudinit",
-	})
-	if err == nil {
-		err = s.C.WaitTask(ctx, up)
-	}
-	if err != nil {
-		slog.Warn("pve image import: import-from", "project", projectID, "vmid", vmid, "err", err)
-		return fail(conflictf("The image could not be imported: it is not a valid %s disk, or storage %s refused it", req.Format, req.DiskStorage))
 	}
 	if up, err = s.C.ToTemplate(ctx, req.Node, vmid); err == nil {
 		err = s.C.WaitTask(ctx, up)

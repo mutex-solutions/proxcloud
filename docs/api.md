@@ -538,6 +538,34 @@ volume is under way, or the project's disks cannot be listed after the delete.
 `?deleteVolumes=true` destroys the data volumes with the server. If a volume
 cannot be kept the server is not deleted.
 
+**A machine of a Kubernetes cluster is not deleted as a server (from v0.18.0).** The workers of a project's clusters are
+servers of the project. Deleting one there would take the node away without the cluster's knowledge, and nothing would
+replace it. The delete answers `409` and changes nothing, and so do the three actions that give the VM another disk,
+`REBUILD`, `ROLLBACK_SNAPSHOT` and `RESTORE_BACKUP`:
+
+```json
+{"errors": {"code": 409, "message": "This server is a machine of Kubernetes cluster prod. On the cluster's page, replace the machine or lower the count of its node group instead. If the group was removed, …",
+  "details": {"reason": "cluster_machine", "clusterId": "6a5f…", "clusterName": "prod"}}}
+```
+
+- `clusterId` is the `id` of the cluster's cloud resource. What to do instead is its action `REPLACE_MACHINE` or
+  `SET_NODE_GROUPS` with a lower count. `machine` is the name of the Cluster API Machine: the server's name, unless the server
+  was renamed (then `kubectl get nodes` or the operator's Machines view has it). A suspended project may do neither: stop the
+  machine, or delete the cluster.
+- A machine of a node group that was removed can be neither: it goes with the next `SET_NODE_GROUPS` or `UPGRADE` of the
+  cluster. If it stays after that, only the operator can remove it
+  ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)).
+- The VM's own tags decide, read from Proxmox at the request and again at each step of the operation. While Proxmox does not
+  answer, or answers without the VM's data, the request is a `502`; a `409` while the server's host does not answer; a `503`
+  while the project's clusters cannot be read. Nothing is deleted then.
+- Proxmox gives the number of a deleted VM to the next one. When that happens while the request waits, it ends with a `409` and
+  the other VM is not touched.
+- A machine whose cluster the project no longer has is deleted like every other server. Deleting the cluster, the project or
+  the organization takes the machines with it, as before.
+- Every other action stays: power, console, resize, rename, making and deleting backups and snapshots.
+- The row of such a server has `server.k8sCluster`, the `externalId` of its cluster (`pc-c-...`), absent on every other server.
+  After an upgrade the next sync writes it. It can name a cluster that is gone.
+
 **Naming a server, with one Proxmox location or several.** Every Proxmox cluster numbers its VMs from 100, so
 one project can have a server 101 in each of its locations. Where a request names a server in `serverId` (a volume
 or image create, `ATTACH`, `DETACH`), send the `id` of its row:
@@ -814,7 +842,25 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
       try that fails changes nothing. A name that would be lost is the `409` described below, before anything is ordered. A
       chain and a key on such a certificate make it an upload again. A certificate that was made for an app is changed there: `409`.
     - `POST .../certificates/{certId}/renew` with `{}`: now, with a new key, or another try at once of an order that failed.
-      Three times in 7 days, then `429`. One that waits for its DNS or a limit only looks again, which does not count. `revokeOld` and `revokeNow` are a `400`: the portal cannot revoke yet.
+      Three times in 7 days, then `429`. One that waits for its DNS or a limit only looks again, which does not count.
+    - `POST .../certificates/{certId}/renew` with `{revokeOld: true}` or `{revokeNow: true}`, for a key that somebody else may have: a
+      new certificate with a new key, and the authority revokes the old one ([how that goes](certificates.md#revoke)). With `revokeOld` it
+      waits until the new one was seen in every place, 24 hours at most; after that the old one is revoked whatever still serves it.
+      With `revokeNow` it does not wait: what still serves the old one breaks for clients that check. `generation` (default: the one
+      of now) says up to which content: everything the portal got for the certificate until then and that has not ended is revoked. Send
+      the one that was shown: when it has a successor already, no other certificate is ordered, so a request that comes twice does no harm.
+      With `revokeNow`, the `generation` of a revocation that waits ends the wait. The limit of three renewals does not hold it back, and it counts as one.
+      `409` for an uploaded certificate, which its issuer revokes, for one without content, for one that is revoked or has ended, and
+      where the site offers its authority no more, and in a suspended project. No deletion takes a revocation back, neither of the certificate nor of the project.
+    - `revocation` in the answer, until the revoked certificate would have ended: `state` (`WAITING`; `REVOKING`: the authority is asked until
+      it has done it, `message` and `nextTryAt` say why it has not yet; `REVOKED`), `generation` (the content it is of: an open one is
+      answered before one that is done, and of two the newer), `askedAt`, `revokeAt` (at the latest), `revokedAt` and `waitsFor`: places as in `places`, and one of the `kind`
+      `certificate` while the new one is not there. A place counts only when it is `CURRENT`.
+    - `revoked`: `true` while the certificate in use is revoked itself and no new one is there, whatever `revocation` speaks of.
+    - `mayServe`, of a certificate the portal got: places as in `places` that do not name it, and were not seen with what they are to serve now. They
+      may still serve a certificate they named before, so a revocation waits for them too.
+    - A certificate that is known to be revoked goes into service nowhere any more, as one that has ended: a load balancer whose
+      listener names it takes no change until the new one is there.
     - `POST .../certificates/check` with `{names, authority, keyType}`: a list of items, one for each domain that has to be proved
       and one for a limit that would hold the order back now. It changes nothing.
     - An **item** is `id`, `kind` (`dns`, `cname`, `dns-credential`, `dns-token`, `certificate`), `title`, `message`, `values` (`{label, value}`, a
@@ -860,7 +906,7 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
       the copy then, and one renewed after it may go back to the certificate of before, which has not ended yet. One that has ended is
       put into service nowhere, and a load balancer whose listener names it takes no change until it is renewed or taken off.
   - `DELETE .../certificates/{certId}`: `409` naming the load balancer while a listener names it, or another place that
-    uses it.
+    uses it. A revocation that was asked for goes on.
   - `PUT .../certificates/{certId}` with `certificate` and `privateKey`: new content under the same id. No listener is
     edited: each load balancer that names the certificate gets it in the background, in one reload per appliance that
     closes no open connection, the standby first; `places` says how far it is. Checked as an upload is, and more
@@ -1584,11 +1630,14 @@ From v0.17.0 some actions of a managed database answer `409` and change nothing
 | `SET_BACKUP` (v0.18.0) | another schedule for a MariaDB database on a chart older than 0.6.4; the refusal names the one it has, with which the retention can change. Any change of its backups after the provider was given another store ([managed-dbaas.md](managed-dbaas.md#the-backups-of-a-mariadb-database)) |
 | `CREATE_BACKUP` (v0.18.0) | a MariaDB database on the platform's store with three backups that began in the last 24 hours, or while the backup asked for last is not completed (for an hour at most) |
 | any change (v0.18.0 on every provider, before only with the platform's backup store) | the database changed while this one ran, by another request or, rarely, by ArgoCD writing its state; read the database again and repeat it |
+| `MANAGE_ACCESS` with `expected` (v0.18.0) | the databases, the users or what they may use are not the ones in `expected` any more |
 | `SCALE_REPLICAS` | more instances than the location has database machines, on a database that stays on a chart older than 0.6.2 ([managed-dbaas.md](managed-dbaas.md#several-instances-on-a-small-site)) |
 | every action that changes the database | something else changed it at the same moment: `database or backup settings changed; refresh before trying again` |
 | `RESIZE_STORAGE` (v0.18.0) | the disk of a postgresql or ferretdb database is full, and its volumes cannot grow (the storage class, or the location's access rules), cannot all be read, or are at the size asked for already |
 | `RESIZE_STORAGE` (v0.18.0) | a mysql database on a database chart older than 0.6.4, whose volumes would not grow ([managed-dbaas.md](managed-dbaas.md#a-larger-disk-for-mysql)) |
 | `RESIZE_STORAGE`, `SCALE_REPLICAS`, `SET_BACKUP` that turns backups on (v0.18.0) | a new version, chart or system image of a postgresql or ferretdb database with several instances is not applied yet (`errors.details.reason` = `version_waits`) |
+| `RESET_PASSWORD`, `RESET_USER_PASSWORD` (v0.18.0) | an instance of a MariaDB database is not ready, another request is resetting the same password, or the location's access rules do not let the portal check a new password yet |
+| `GET_CONNECTION_INFO` (v0.18.0) | a reset of the password of a MariaDB database is not over, so it is not known which one works. Ask again in a few minutes |
 | `REBUILD_INSTANCE` (v0.18.0) | the instance is the primary, is not there, or nothing says that it cannot follow; the primary changes or is not ready; the location's access rules do not allow it yet |
 
 From v0.18.0 `{"action": "UPDATE_SYSTEM_IMAGE"}` moves a PostgreSQL database made on Debian 11 to the image on Debian 13, same
@@ -1612,7 +1661,16 @@ platform's store to a schedule that can run more than once a day and a retention
 ([managed-dbaas.md](managed-dbaas.md#what-a-mariadb-database-does-not-take)). `CREATE_BACKUP` answers `503` while that store
 does not answer or has no bucket for the project. A refused backup request has `errors.details.reason` = `mariadb_backup`. In the service list an entry of `databaseEngines`
 with `closed: true` takes no new empty database (`400`), and `retiredVersions` lists every version that a new database cannot have
-and an existing one is still backed up and restored on.
+and an existing one is still backed up and restored on. The entry of `mariadb` has `backupDataGiB` where the location has a backup
+store: about how much data one database can have for its backups to work
+([managed-dbaas.md](managed-dbaas.md#provider-registration)).
+
+From v0.18.0 `RESET_PASSWORD` and `RESET_USER_PASSWORD` of a MariaDB database answer only when the server takes the new
+password. That is after some seconds as a rule; the portal waits for it up to 35 seconds and answers within 55, whatever happens.
+`503` hands out no password, and its message says which of three it is: nothing was changed; the old password is back, was checked and works; or
+the old one is being put back and could not be checked yet. After the last one the server may refuse the old password for as long as
+the database operator is away or an instance is not ready: try it, and reset again if it is refused
+([managed-dbaas.md](managed-dbaas.md#a-new-password-of-a-mariadb-database)).
 
 From v0.18.0 `{"action": "REBUILD_INSTANCE", "data": {"instance": "pc-d-1a2b3c4d-1"}}` deletes one instance of a
 postgresql or ferretdb database that cannot follow its primary, with its volume, and the operator makes a new one from the
@@ -1620,6 +1678,14 @@ primary. It answers `{"result": "REBUILDING"}`. The database's row names such in
 `database.stuck_instances: [{"name", "since", "reason", "rebuild"}]`, absent when there is none; the action is for the ones
 with `rebuild: true`
 ([managed-dbaas.md](managed-dbaas.md#an-instance-that-does-not-follow-its-primary)).
+
+The lists of `MANAGE_ACCESS` are the whole new state: a database that is not in them is dropped with its data, also one that
+another request added after you read them. From v0.18.0 `data.expected` guards against that: `{"databases": [{"name"}], "users":
+[{"name", "databases", "roles"}]}`, as `database.databases` and `database.users` of the row had them. They are compared with what is in place when the change is
+written, in any order and without the owners. Without `expected` nothing is compared, as before. The customer's console always sends it.
+
+From v0.18.0 `CREATE_BACKUP` of a database answers `{"result": "BACKING_UP", "requestedAt": "2026-12-24T12:00:00Z"}`. The run you asked for has a
+`createdAt` in `LIST_BACKUPS` that is not before it. An earlier run may still be on its way and end after your request.
 
 From v0.18.0 the backups of a MariaDB database are read from the store. `LIST_BACKUPS` answers one entry for each file, with
 `sizeBytes`, and before them the last run while that left none (`phase` `running`, `pending` or `failed`, with `error`). It
@@ -1633,7 +1699,8 @@ A MariaDB database is restored with the `root` password of its source. A create 
 answers `400`; for a MariaDB database it works until the periodic sweep has removed that password, some minutes after the delete, and answers `409` from then on.
 A backup that was taken while the database had one instance, or of which that is not known, goes into one instance only: its entry in
 `LIST_BACKUPS` has `restoreMaxReplicas: 1`, and a create with `restoreFrom` and more `replicas` answers `400` with the reason.
-`database.restore_max_replicas` says the same of the newest backup, which a restore without a choice takes. Both are absent where there is no limit
+`database.restore_max_replicas` says the same of the newest backup, which a restore without a choice takes. Both are absent where there is no limit.
+An entry with `restorable: false` is a file that no create at this location takes, whatever the number of instances
 ([managed-dbaas.md](managed-dbaas.md#what-a-mariadb-restore-needs-of-its-source)).
 
 From v0.18.0 the row of a postgresql or ferretdb database whose disk is full has `database.disk_full: true`, absent
@@ -1822,10 +1889,12 @@ its node group and `confirm` is not true; `409` when it is already being removed
 worker of this cluster; `502` when the service account may not delete Machines, with what to apply
 (`deploy/mgmt-cluster/rbac.yaml`, or platform chart 0.1.3). A tenant has the same as the
 cluster action `REPLACE_MACHINE` with `{"machine": "<name>", "confirm": false}` on
-`POST /api/v1/project/{pid}/cloud/{id}/action`, with the same answers (`{"result": "REPLACING"}`; the `502` there says to contact the operator); the machine's
-name is the name of its server in the project, and `node_groups[].progress.machineNames` has the names of the
-machines that need attention. [managed-k8s.md](managed-k8s.md#a-worker-that-does-not-join) has the
-limits.
+`POST /api/v1/project/{pid}/cloud/{id}/action`, with the same answers (`{"result": "REPLACING"}`; the `502` there says to contact the operator). The
+machine's name is the name of its Cluster API Machine. Its server is made with the same name, so it is normally the
+server's name in the project. `RENAME` changes the server's only, and the new name then answers `404`: the Kubernetes
+node keeps the machine's name (`kubectl get nodes`), `node_groups[].progress.machineNames` has the names of the
+machines that need attention, and the operator's Machines view has them all.
+[managed-k8s.md](managed-k8s.md#a-worker-that-does-not-join) has the limits.
 
 Uploading a catalog on an air-gapped site: `POST /api/v1/admin/template-updates/catalog/upload`
 (`admin:service:manage`, audited `template_catalog.uploaded` with the actor and the before/after marks)

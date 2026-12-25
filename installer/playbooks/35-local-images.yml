@@ -17,12 +17,15 @@
     - name: Wait for the registry
       ansible.builtin.command: k3s kubectl -n proxcloud-registry rollout status deploy/pc-registry --timeout=180s
       changed_when: false
-    - name: Install helm and skopeo
-      ansible.builtin.shell: |
-        set -eu
-        apt-get update -qq && apt-get install -y -qq skopeo curl
-        curl -fsSL https://get.helm.sh/helm-{{ pc_ver.helm }}-linux-amd64.tar.gz | tar -xz -C /usr/local/bin --strip-components=1 linux-amd64/helm
-      args: {creates: /usr/local/bin/helm}
+    - name: Install skopeo
+      ansible.builtin.shell: apt-get update -qq && apt-get install -y -qq skopeo curl
+      args: {creates: /usr/bin/skopeo}
+    - name: Install helm
+      ansible.builtin.include_tasks: tasks/program.yml
+      vars:
+        program: helm
+        program_url: "https://get.helm.sh/helm-{{ pc_ver.helm }}-linux-amd64.tar.gz"
+        program_unpack: tar -xzf download --strip-components=1 linux-amd64/helm
     - name: Is this tag pushed already
       ansible.builtin.uri: {url: "http://{{ pc_local_registry }}/v2/proxcloud-admin/manifests/{{ pc_build_tag }}", status_code: [200, 404], headers: {Accept: "application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json"}}
       register: pc_pushed

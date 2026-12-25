@@ -37,8 +37,35 @@
         mkdir -p "$d"
         chmod 0700 /var/lib/rancher/k3s/agent  # as k3s makes it
         printf '%s\n' 'version = 3' "[plugins.'io.containerd.cri.v1.images']" 'image_pull_with_sync_fs = true' > "$d/10-proxcloud-image-sync.toml"
-        curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION={{ pc_ver.k3s | quote }} sh -s - server {{ args_base if inventory_hostname == first else args_join }}
+        script=$(mktemp)
+        trap 'rm -f "$script"' EXIT
+        # Not `curl | sh`: when the download fails sh reads nothing, and that is a success.
+        curl -sfL -o "$script" https://get.k3s.io
+        INSTALL_K3S_VERSION={{ pc_ver.k3s | quote }} sh "$script" server {{ args_base if inventory_hostname == first else args_join }}
       changed_when: true
+      register: pc_k3s_install
+      # A server that joins has the join token in its arguments, and a failed task prints them: the next task speaks instead.
+      no_log: true
+      failed_when: false
+    - name: Stop when k3s was not installed
+      when: pc_k3s_install is not skipped
+      ansible.builtin.assert:
+        that: pc_k3s_install.rc | default(-1) == 0
+        fail_msg: >-
+          Stage 30 did not install k3s {{ pc_ver.k3s }} on {{ inventory_hostname }}: exit status {{ pc_k3s_install.rc | default('unknown') }},
+          which is curl's own when https://get.k3s.io did not answer. `journalctl -u k3s` on that server says why a start failed.
+          The servers after it are untouched. Run this again when it is repaired.
+        quiet: true
+    # The checks below pass on an old k3s that still runs. This one asks the API server of this machine, before the next
+    # server is touched. When it stops here with the new program installed: `systemctl restart k3s`, then run again.
+    - name: Wait until this server runs the pinned k3s
+      when: not ansible_check_mode  # there nothing was installed and nothing is asked
+      ansible.builtin.command: k3s kubectl get --raw /version
+      changed_when: false
+      register: pc_k3s_runs
+      retries: 30
+      delay: 10
+      until: pc_k3s_runs is succeeded and (pc_k3s_runs.stdout | from_json).gitVersion == pc_ver.k3s
     - name: Read the join token
       when: inventory_hostname == first and groups['mgmt'] | length > 1
       ansible.builtin.slurp: {src: /var/lib/rancher/k3s/server/node-token}

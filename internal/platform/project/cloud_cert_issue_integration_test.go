@@ -328,6 +328,9 @@ func (x *certFixture) later(d time.Duration) {
 	 '{window,end}', to_jsonb((doc#>>'{window,end}')::timestamptz - $1*interval '1 microsecond')), '{window,pick}', to_jsonb((doc#>>'{window,pick}')::timestamptz - $1*interval '1 microsecond')),
 	 '{window,askAgain}', to_jsonb((doc#>>'{window,askAgain}')::timestamptz - $1*interval '1 microsecond')) WHERE doc->'window' ? 'pick'`, ago)
 	x.exec(`UPDATE lb_certificates SET doc=jsonb_set(doc, '{window,answeredAt}', to_jsonb((doc#>>'{window,answeredAt}')::timestamptz - $1*interval '1 microsecond')) WHERE doc->'window' ? 'answeredAt'`, ago)
+	for _, f := range []string{"askedAt", "at", "nextTryAt", "endedAt"} {
+		x.exec(`UPDATE "certificateOrder" SET doc=jsonb_set(doc, ARRAY['revocation',$1], to_jsonb((doc->'revocation'->>$1)::timestamptz - $2*interval '1 microsecond')) WHERE doc->'revocation' ? $1`, f, ago)
+	}
 	x.exec(`UPDATE "certificateAlarm" SET doc=doc-'mails' || jsonb_build_object('mails', (SELECT jsonb_agg(m || jsonb_build_object('at', (m->>'at')::timestamptz - $1*interval '1 microsecond')) FROM jsonb_array_elements(doc->'mails') m)) WHERE doc ? 'mails'`, ago)
 	x.exec(`UPDATE durable_job SET next_at=next_at-$1*interval '1 microsecond' WHERE state='pending'`, ago)
 	// What the places were seen with names heldSince.

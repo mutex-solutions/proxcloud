@@ -11,4 +11,6 @@ type: application
 # 0.1.6 lets the Database provider delete a pod and a volume claim: the rebuild of a database instance that cannot follow
 # its primary.
 # 0.1.7 lets it patch a volume claim: RESIZE_STORAGE of a database whose disk is full, which CloudNativePG does not enlarge.
-version: 0.1.7
+# 0.1.8 lets it make a Connection of mariadb-operator: a new password of a MariaDB database is handed out only once a login
+# with it worked.
+version: 0.1.8

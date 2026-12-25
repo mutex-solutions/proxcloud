@@ -189,6 +189,38 @@ func TestEffectsWithoutAMove(t *testing.T) {
 	}
 }
 
+// How long a transfer may go on, and whether a sandbox connection is cut, depend on the charts that are left and taken.
+func TestEffectsFollowTheChartsOfAMove(t *testing.T) {
+	in := validInstallation(t)
+	in.Spec.ObjectStore = &ObjectStoreSpec{Enabled: true}
+	in.Spec.Sandbox, in.Status.Sandbox = &SandboxSpec{Placement: SandboxShared}, &SandboxStatus{Placement: SandboxShared}
+	b, _ := Current()
+	for _, c := range []struct{ name, from, to, service, want string }{
+		{servicesGateway, "0.3.2", "0.4.1", "Object storage", "still open 30 seconds later"},
+		{servicesGateway, "0.3.3", "0.4.1", "Object storage", "still open 295 seconds later"},
+		{servicesGateway, "0.4.0", "0.4.1", "Object storage", "still open 295 seconds later"},
+		{"sandbox", "0.2.6", "0.2.8", "Sandboxes and functions", "is cut once"},
+		{"sandbox", "0.2.7", "0.2.8", "Sandboxes and functions", ""}, // the same proxy
+	} {
+		change := PlanChange{Cluster: ClusterWorkload, Name: c.name, From: c.from, To: c.to, Class: ClassChart}
+		got := in.effects([]PlanChange{change})
+		i := slices.IndexFunc(got, func(e Effect) bool { return e.Service == c.service })
+		if c.want == "" && i >= 0 || c.want != "" && (i < 0 || !got[i].Interrupts || !strings.Contains(got[i].What, c.want)) {
+			t.Errorf("%s %s to %s: %+v, want %q", c.name, c.from, c.to, got, c.want)
+		}
+		rows := in.featureRows([]PlanChange{change}, b.BOM)
+		if len(rows) != 1 {
+			t.Fatalf("%s %s to %s: rows %+v", c.name, c.from, c.to, rows)
+		}
+		if drain := gatewayDrain(c.from); c.name == servicesGateway && !strings.Contains(rows[0].Impact, "stops after "+drain+" is cut") {
+			t.Errorf("%s from %s: %s", c.name, c.from, rows[0].Impact)
+		}
+		if strings.Contains(rows[0].Impact, "changes only the image of sandbox-proxy") { // true of 0.2.6 to 0.2.7 alone
+			t.Errorf("%s %s to %s: %s", c.name, c.from, c.to, rows[0].Impact)
+		}
+	}
+}
+
 // The components of the platform cluster that move from the last release. A new one in this list needs a look at effects:
 // does it stop something customers use?
 func TestEffectsKnowEveryMove(t *testing.T) {

@@ -130,6 +130,26 @@ func TestMariaDBBackupsAreTheFilesInTheStore(t *testing.T) {
 		if !slices.Equal(store.asked, []string{tc.asked}) {
 			t.Errorf("the store was asked %q, want %q", store.asked, tc.asked)
 		}
+		if said, there := got[0]["restorable"]; there {
+			t.Errorf("a file that can be restored has restorable %v", said)
+		}
+	}
+}
+
+// A file that is listed and that no create takes says so: the console removes no data on the strength of such a backup.
+func TestMariaDBFilesThatNoCreateTakes(t *testing.T) {
+	for name, change := range map[string]func(*Service, *fakeAPI, string){
+		"the provider's store is another folder by now": func(s *Service, _ *fakeAPI, _ string) { s.cfg.Backup.Prefix = "moved" },
+		"the root password is gone": func(_ *Service, api *fakeAPI, db string) {
+			delete(api.secretData, key(NamespaceFor("p1"), RootSecretName(db)))
+		},
+	} {
+		svc, api, _, spec := mariaFixture(t, false, "0.6.4", fileMonday, fileTuesday)
+		change(svc, api, spec.ID)
+		got, err := svc.ListBackups(t.Context(), spec.ProjectID, spec.ID, EngineMariaDB)
+		if err != nil || len(got) != 2 || got[0]["restorable"] != false || got[1]["restorable"] != false {
+			t.Errorf("%s: %v (%v)", name, got, err)
+		}
 	}
 }
 

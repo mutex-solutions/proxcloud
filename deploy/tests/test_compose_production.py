@@ -544,7 +544,7 @@ class ComposeFileTests(unittest.TestCase):
                     self.assertRegex(image, r":v?\d+[\w.-]*(@sha256:[0-9a-f]{64})?$")
                     self.assertNotIn("latest", image)
         self.assertEqual({i.split("@")[0] for i in images if "/proxcloud-" not in i}, {
-            "traefik:v3.7.18", "postgres:17.12-alpine", "quay.io/keycloak/keycloak:26.8.4",
+            "traefik:v3.7.23", "postgres:17.12-alpine", "quay.io/keycloak/keycloak:26.8.4",
             "docker.io/adorsys/keycloak-config-cli:6.5.1-26.5.5"})
 
     def test_every_install_path_runs_the_same_keycloak(self):

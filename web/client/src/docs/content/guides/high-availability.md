@@ -12,6 +12,8 @@ A managed Kubernetes cluster and a managed database each run with one replica or
 | You restart the database or change its size | – | – | A PostgreSQL database was away for 24 seconds in a test | No writes for 4 to 9 seconds in a test, up to 14 with backups; 19 or more where the database does not hand over to another instance yet |
 | You apply a platform update or a new Kubernetes version | Requests to the API can fail for some seconds | The same | – | – |
 
+The database columns are about PostgreSQL and MariaDB. When a machine is lost, another instance of a MariaDB database [does not always take over](/docs/guides/databases#one-instance-or-several). For Kafka, OpenSearch, Valkey, FerretDB and MySQL read [Other engines](/docs/guides/databases#other-engines) first.
+
 The numbers are single measurements, not a promise. What has no number was not measured. Your operator knows how your location is built: where the whole platform runs on one physical node, a restart of that node stops everything on it, with several replicas too. On a test location of three nodes with one platform machine of each kind, every API and database answered 2 minutes 34 seconds after all nodes were powered on; two node restarts within three minutes kept what ran on them away for 335 seconds. Some locations keep their Kubernetes clusters on a store with one member; there the API of every cluster also stops for seconds to minutes in some platform upgrades, and high availability is not offered. The same holds where all control planes share one platform machine.
 
 When a platform machine is added, replaced or lost, the addresses of clusters and databases can move to another machine. For some seconds connections can then fail, with several replicas too.
@@ -21,7 +23,9 @@ When a cluster's API is away your nodes and workloads keep running. You cannot u
 ## Turn it on
 
 - **Kubernetes cluster:** press **Turn on high availability** on the cluster's page. The control plane gets three replicas. The console shows the price before and after. It cannot be turned off again, and requests to the API can fail for some seconds while it is applied. When the button is missing the page says why.
-- **Database:** press **Scale replicas** on the database's page and choose more instances (not for MariaDB: choose the number when you create the database, or [copy your data into a new one](/docs/guides/databases#mariadb) with more). With the usual price plans you pay for each instance. A PostgreSQL or FerretDB database then hands over to another instance in a planned restart. When its page still shows a **Platform** version below 0.6.2 some minutes later, ask your operator to update it. The instance that runs can be replaced once after the new ones are ready, so your application must reconnect. The dialog says when several instances at your location can stop together.
+- **PostgreSQL database:** press **Scale replicas** on the database's page and choose more instances. With the usual price plans you pay for each instance. The database then hands over to another instance in a planned restart. When its page still shows a **Platform** version below 0.6.2 some minutes later, ask your operator to update it. The instance that runs can be replaced once after the new ones are ready, so your application must reconnect. The dialog says when several instances at your location can stop together.
+- **MariaDB database:** choose the number when you create the database, or [copy your data into a new one](/docs/guides/databases#mariadb) with more.
+- **Any other database:** more instances do not always help. Read [Other engines](/docs/guides/databases#other-engines) before you add any.
 
 ## What your application should do
 

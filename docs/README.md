@@ -118,6 +118,8 @@ selling, billing, and operating Proxmox VE private-cloud capacity (a Go backend,
 - [cloud-integration.md](cloud-integration.md) — Proxmox VE providers, the
   resource cache and sync, traffic metrics, the Ceph RGW S3 backend and the
   managed K8s/DBaaS providers.
+- [certificates.md](certificates.md) — a project's TLS certificates in one store: uploaded or got by the portal,
+  brought to every place that uses them, renewed, and revoked when a key leaked.
 - [managed-k8s.md](managed-k8s.md) and [managed-dbaas.md](managed-dbaas.md) —
   managed Kubernetes and database clusters delivered through ArgoCD.
 - [managed-services.md](managed-services.md) — the platform for both, built from the
@@ -185,3 +187,5 @@ rationale, in Nygard format:
   the document store (supersedes ADR-0004's engine choice).
 - [ADR-0009](adr/0009-managed-services-platform-lifecycle.md) — accepted, amended 2026-11-15: managed-services
   platform with two provisioning paths (installer, in-portal), one BOM and one upgrade lifecycle.
+- [ADR-0010](adr/0010-one-certificate-store.md) — One certificate store: a certificate has an id that stays and content
+  that changes, every place names the id, and one loop delivers, renews and revokes.

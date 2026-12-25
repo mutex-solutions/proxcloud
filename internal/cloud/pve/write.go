@@ -474,7 +474,8 @@ func (s *Service) undoBuild(ctx context.Context, node string, vmid int, buildNam
 	if ok, answer := ours(); !ok {
 		return answer
 	}
-	up, err := s.C.DeleteVM(ctx, node, vmid)
+	// Its own disks only: a volume that stood under its number before it (PassOver) can be somebody's.
+	up, err := s.C.DeleteVMConfigDisks(ctx, node, vmid)
 	if err == nil {
 		err = s.C.WaitTask(ctx, up)
 	}
@@ -484,12 +485,12 @@ func (s *Service) undoBuild(ctx context.Context, node string, vmid int, buildNam
 	return s.leftUnlessGone(ctx, vmid, cause)
 }
 
-// destroyBestEffort reaps a half-created VM (stop → delete, errors swallowed).
+// destroyBestEffort reaps a half-created VM with its own disks, as undoBuild does (stop → delete, errors swallowed).
 func (s *Service) destroyBestEffort(ctx context.Context, node string, vmid int) {
 	if up, err := s.C.StopVM(ctx, node, vmid); err == nil {
 		_ = s.C.WaitTask(ctx, up)
 	}
-	if up, err := s.C.DeleteVM(ctx, node, vmid); err == nil {
+	if up, err := s.C.DeleteVMConfigDisks(ctx, node, vmid); err == nil {
 		_ = s.C.WaitTask(ctx, up)
 	}
 }
@@ -574,9 +575,58 @@ func (s *Service) attachNewServer(ctx context.Context, req CreateServerReq, node
 	return nil
 }
 
+// vmBinding is what BindVM puts in a ctx.
+type vmBinding struct {
+	vmid  int
+	check func(ctx context.Context, tags string) error
+	uuid  string // the VM's, once it was read
+	gone  bool   // a look found no VM
+}
+
+type vmBindingKey struct{}
+
+// BindVM holds an operation that ends a server, or gives it another disk, to one VM. The operation finds its server by
+// number at every step, with waits in between (a lock, the project's lease, a stop), and PVE gives the number of a VM that
+// is gone to the next one, which can be a worker of a Kubernetes cluster. So under the ctx it answers each look at the
+// server also reads the VM's config: one that cannot be read is an error, another VM than the one seen before, or any VM
+// after a look that found none, is a ConflictError, and check is asked about the VM's tags (sameVM).
+func BindVM(ctx context.Context, externalID string, check func(ctx context.Context, tags string) error) context.Context {
+	vmid, err := strconv.Atoi(externalID)
+	if err != nil {
+		return ctx // no VM has this id: ResolveVM refuses it
+	}
+	return context.WithValue(ctx, vmBindingKey{}, &vmBinding{vmid: vmid, check: check})
+}
+
+func boundTo(ctx context.Context, vmid int) *vmBinding {
+	if b, _ := ctx.Value(vmBindingKey{}).(*vmBinding); b != nil && b.vmid == vmid {
+		return b
+	}
+	return nil
+}
+
+// sameVM refuses vm, whose config was just read as cfg, when ctx is bound to its number (BindVM) and it is not the VM the
+// operation began with, or is one the binding's check refuses. A VM that a failed restore cut down has no uuid and no tags.
+func sameVM(ctx context.Context, vm *ClusterResource, cfg VMConfig) error {
+	b := boundTo(ctx, vm.VMID)
+	if b == nil {
+		return nil
+	}
+	if len(cfg) == 0 {
+		return fmt.Errorf("pve: vm %d answered no config", vm.VMID)
+	}
+	uuid := vmConfigUUID(cfg)
+	if b.gone || b.uuid != "" && uuid != "" && uuid != b.uuid {
+		return conflictf("The VM of this server was replaced by another one, which was not changed. Reload the page and try again")
+	}
+	b.uuid = cmp.Or(b.uuid, uuid)
+	return b.check(ctx, cmp.Or(cfg.Str("tags"), vm.Tags))
+}
+
 // ResolveVM finds a pool VM by vmid string, verifying pool membership — the
 // per-op ownership re-check (platform-is-the-PDP): a cached row names the vmid,
 // but the pool is re-verified against the live cluster before any mutation.
+// Under a ctx of BindVM the VM is also held to be the one the operation began with.
 func (s *Service) ResolveVM(ctx context.Context, projectID, externalID string) (*ClusterResource, error) {
 	vmid, err := strconv.Atoi(externalID)
 	if err != nil {
@@ -585,6 +635,9 @@ func (s *Service) ResolveVM(ctx context.Context, projectID, externalID string) (
 	rows, err := s.C.ClusterResources(ctx, "vm")
 	if err != nil {
 		return nil, err
+	}
+	if rows == nil { // an answer without a list: a cluster with no VM answers an empty one
+		return nil, errors.New("pve: the VM list came back without data")
 	}
 	pool := s.PoolFor(projectID)
 	for i := range rows {
@@ -598,6 +651,8 @@ func (s *Service) ResolveVM(ctx context.Context, projectID, externalID string) (
 			if !r.NodeDown {
 				if st, err := s.C.GetVMStatus(ctx, r.Node, vmid); err != nil {
 					r.StatusErr = err
+				} else if st.Status == "" { // nothing in it: what the list says of the VM, its tags too, must stay
+					r.StatusErr = fmt.Errorf("pve: vm %d answered no status", vmid)
 				} else {
 					r.Status, r.Lock = st.Status, st.Lock
 					r.Tags, r.MaxCPU, r.MaxMem, r.MaxDisk = st.Tags, st.CPUs, st.MaxMem, st.MaxDisk
@@ -614,8 +669,20 @@ func (s *Service) ResolveVM(ctx context.Context, projectID, externalID string) (
 			if IsBuildName(r.Name) {
 				return nil, fmt.Errorf("%w (vm %d)", ErrBuilding, vmid)
 			}
+			if boundTo(ctx, vmid) != nil {
+				cfg, err := s.C.GetVMConfig(ctx, r.Node, vmid)
+				if err == nil {
+					err = sameVM(ctx, r, cfg)
+				}
+				if err != nil {
+					return nil, err
+				}
+			}
 			return r, nil
 		}
+	}
+	if b := boundTo(ctx, vmid); b != nil {
+		b.gone = true
 	}
 	return nil, nil // vanished — caller archives the row
 }
@@ -1035,40 +1102,39 @@ func (s *Service) CreateImage(ctx context.Context, projectID, serverExtID, name 
 	if err := refuseAppliance(vm); err != nil {
 		return 0, err
 	}
-	newID, upid, err := s.takeVMID(ctx, func(id int) (UPID, error) {
-		return s.C.CloneVM(ctx, vm.Node, vm.VMID, CloneOpts{
-			NewID: id, Name: imageBuildPrefix + name, Pool: s.PoolFor(projectID), Full: true,
-		})
-	})
+	src, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
 	if err != nil {
 		return 0, err
 	}
-	if err := s.C.WaitTask(ctx, upid); err != nil {
-		return 0, err
-	}
-	// The clone inherited the source VM's identity stamp. Dropping it keeps it from spreading to
-	// every VM later cloned out of this template.
-	cfg, err := s.C.GetVMConfig(ctx, vm.Node, newID)
-	if err == nil {
-		var tags []string
-		for _, t := range strings.Split(cfg.Str("tags"), ";") {
-			if t != "" && !strings.HasPrefix(t, tagCreatedPref) {
-				tags = append(tags, t)
+	// Asked right before each clone: the wait for a vmid and an earlier try can take minutes, in which the server can be
+	// deleted and its number become another project's.
+	sourceOK := func(ctx context.Context) error {
+		now, err := s.ResolveVM(ctx, projectID, serverExtID)
+		if err != nil {
+			return err
+		}
+		if now != nil && now.Node == vm.Node {
+			if err := refuseAppliance(now); err != nil {
+				return err
+			}
+			cfg, err := s.C.GetVMConfig(ctx, now.Node, now.VMID)
+			if err != nil {
+				return err
+			}
+			if configsOfOneVM(cfg, src) {
+				return nil
 			}
 		}
-		var up UPID
-		if up, err = s.C.SetVMConfig(ctx, vm.Node, newID, map[string]string{"tags": JoinTags(tags...)}); err == nil {
-			err = s.C.WaitTask(ctx, up)
-		}
+		return conflictf("Server %s changed while its image was made. Create the image again", vm.Name)
 	}
-	// A project image is seeded per server like any other: it must not keep this server's CD.
-	if err == nil {
-		err = s.dropSeedFromClone(ctx, vm.Node, newID)
-	}
-	if err != nil {
-		s.destroyBestEffort(ctx, vm.Node, newID)
+	o := CloneOpts{Name: imageBuildPrefix + name, Pool: s.PoolFor(projectID), Full: true}
+	if err := PastLeftVolumes(ctx, s.C, vm.Node, vm.VMID, func() (CloneOpts, error) {
+		err := s.cloneForImage(ctx, vm, &o, sourceOK)
+		return o, err
+	}); err != nil {
 		return 0, err
 	}
+	newID := o.NewID
 	tupid, err := s.C.ToTemplate(ctx, vm.Node, newID)
 	if err != nil {
 		s.destroyBestEffort(ctx, vm.Node, newID)
@@ -1087,6 +1153,52 @@ func (s *Service) CreateImage(ctx context.Context, projectID, serverExtID, name 
 		return 0, err
 	}
 	return newID, nil
+}
+
+// cloneForImage makes the VM an image of vm is built from: a clone without vm's identity stamp and seed. o.NewID is its
+// number, also next to an error; a VM that is not known to be gone then is a VMLeftError.
+func (s *Service) cloneForImage(ctx context.Context, vm *ClusterResource, o *CloneOpts, sourceOK func(context.Context) error) error {
+	_, up, err := s.takeVMID(ctx, func(id int) (UPID, error) {
+		o.NewID = id
+		if err := sourceOK(ctx); err != nil {
+			return "", err
+		}
+		return s.C.CloneVM(ctx, vm.Node, vm.VMID, *o)
+	})
+	if err == nil {
+		err = s.C.WaitTask(ctx, up)
+	}
+	if err != nil {
+		return err
+	}
+	// The clone inherited the source VM's identity stamp. Dropping it keeps it from spreading to
+	// every VM later cloned out of this template.
+	cfg, err := s.C.GetVMConfig(ctx, vm.Node, o.NewID)
+	if err == nil {
+		var tags []string
+		for _, t := range strings.Split(cfg.Str("tags"), ";") {
+			if t != "" && !strings.HasPrefix(t, tagCreatedPref) {
+				tags = append(tags, t)
+			}
+		}
+		var up UPID
+		if up, err = s.C.SetVMConfig(ctx, vm.Node, o.NewID, map[string]string{"tags": JoinTags(tags...)}); err == nil {
+			err = s.C.WaitTask(ctx, up)
+		}
+	}
+	// A project image is seeded per server like any other: it must not keep this server's CD.
+	if err == nil {
+		err = s.dropSeedFromClone(ctx, vm.Node, o.NewID)
+	}
+	if err != nil {
+		return s.undoBuild(ctx, vm.Node, o.NewID, o.Name, "", err)
+	}
+	return nil
+}
+
+// configsOfOneVM: two reads of a config are of one VM. PVE gives a freed vmid to the next VM.
+func configsOfOneVM(a, b VMConfig) bool {
+	return vmConfigUUID(a) == vmConfigUUID(b) && CreatedStamp(a.Str("tags")) == CreatedStamp(b.Str("tags"))
 }
 
 // dropSeedFromClone clears what a clone inherited of its source's seed: the smbios serial (the seed
@@ -1222,6 +1334,9 @@ func (s *Service) RebuildServer(ctx context.Context, req RebuildReq) (string, er
 		}
 	}
 	cfg, err := s.C.GetVMConfig(ctx, node, vm.VMID)
+	if err == nil {
+		err = sameVM(ctx, vm, cfg) // unchanged below holds the rest to this config
+	}
 	if err != nil {
 		return "", err
 	}
@@ -1267,8 +1382,7 @@ func (s *Service) RebuildServer(ctx context.Context, req RebuildReq) (string, er
 		if err != nil {
 			return "", fmt.Errorf("pve rebuild: read the server again: %w", err)
 		}
-		if vmConfigUUID(now) != vmConfigUUID(cfg) || TagValue(now.Str("tags"), tagCreatedPref) != TagValue(cfg.Str("tags"), tagCreatedPref) ||
-			bootSlot(now) != slot || now.Str(slot) != oldVal {
+		if !configsOfOneVM(now, cfg) || bootSlot(now) != slot || now.Str(slot) != oldVal {
 			return "", conflictf("Server %s changed while its new disk was copied, so nothing was changed on it", vm.Name)
 		}
 		return now.Str("digest"), nil
@@ -1440,11 +1554,12 @@ func (s *Service) takeVMID(ctx context.Context, start func(id int) (UPID, error)
 
 // cloneRetry clones under a fresh vmid and waits for the clone. takeVMID keeps only the portal's creates apart, so it
 // asks for another vmid when the clone is refused for a taken one or a lock (cloneRefused), and when its task finds the
-// vmid taken (vmidTaken). sourceOK (nil = not asked) says right before each clone whether vmid is still what is to be
-// cloned: the lock and the retries can take minutes. accepted (nil = none) hears each vmid PVE accepted a clone under,
-// before the wait. An error with a task is the caller's to clean up after: that task's clone may be there, under the
-// vmid answered. An error without one made nothing.
+// vmid taken (vmidTaken) or a volume under its name (PassOver, MaxLeftVolumes times). sourceOK (nil = not asked) says right
+// before each clone whether vmid is still what is to be cloned: the lock and the retries can take minutes. accepted (nil =
+// none) hears each vmid PVE accepted a clone under, before the wait. An error with a task is the caller's to clean up
+// after (undoClone): that task's clone may be there, under the vmid answered. An error without one left nothing.
 func (s *Service) cloneRetry(ctx context.Context, node string, vmid int, o CloneOpts, sourceOK func(context.Context) error, accepted func(vmid int) error) (int, UPID, error) {
+	left := 0
 	for attempt := 0; ; attempt++ {
 		var gone error
 		id, up, err := s.takeVMID(ctx, func(id int) (UPID, error) {
@@ -1473,7 +1588,17 @@ func (s *Service) cloneRetry(ctx context.Context, node string, vmid int, o Clone
 			}
 			return 0, "", err // the VM under id is another's: nothing to clean up
 		}
-		return id, up, err
+		if err == nil {
+			return id, up, nil
+		}
+		// Any other end of the task, or one whose clone is not proven gone.
+		if perr := s.C.PassOver(ctx, node, vmid, o, err); perr != nil {
+			return id, up, perr
+		}
+		if left == MaxLeftVolumes {
+			return 0, "", err
+		}
+		left++
 	}
 }
 

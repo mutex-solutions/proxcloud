@@ -121,7 +121,7 @@ func ValidateParameters(engine string, params map[string]string) error {
 		case "bytes":
 			n, err := parseBytes(v)
 			if err != nil {
-				return fmt.Errorf("parameters: %q must be a size like 256MB", name)
+				return fmt.Errorf("parameters: %q must be %s", name, p.sizeExample())
 			}
 			if err := inRange(name, n, p.Min, p.Max); err != nil {
 				return err
@@ -129,6 +129,14 @@ func ValidateParameters(engine string, params map[string]string) error {
 		}
 	}
 	return nil
+}
+
+// sizeExample is what a size of p looks like. One whose limits have no unit takes none at its operator either.
+func (p Param) sizeExample() string {
+	if _, err := parseDecimal(p.Min); err == nil {
+		return "a plain number of bytes, such as 1048576"
+	}
+	return "a size like 256MB"
 }
 
 // ParametersNeedRestart reports whether applying this set rolls the pods, so the UI can say so
@@ -239,19 +247,19 @@ var engineParams = map[string][]Param{
 		{Name: "innodb_flush_method", Kind: "enum", Enum: []string{"O_DIRECT", "fsync", "O_DIRECT_NO_FSYNC"}, Restart: true, Help: "How InnoDB writes to disk."},
 	},
 	EngineValkey: {
-		{Name: "maxmemory-policy", Kind: "enum", Enum: []string{"noeviction", "allkeys-lru", "allkeys-lfu", "allkeys-random", "volatile-lru", "volatile-lfu", "volatile-random", "volatile-ttl"}, Help: "What to evict when memory fills. noeviction returns errors on write instead."},
+		{Name: "maxmemory-policy", Kind: "enum", Enum: []string{"noeviction", "allkeys-lru", "allkeys-lfu", "allkeys-random", "volatile-lru", "volatile-lfu", "volatile-random", "volatile-ttl"}, Help: "What to evict at a memory limit. The database has none, so this has no effect: when its memory is full, it is killed and can lose its last writes."},
 		{Name: "timeout", Kind: "int", Min: "0", Max: "86400", Help: "Close idle client connections after this many seconds. 0 keeps them."},
-		{Name: "maxmemory-samples", Kind: "int", Min: "3", Max: "64", Help: "Sampling accuracy of the LRU/LFU approximation."},
+		{Name: "maxmemory-samples", Kind: "int", Min: "3", Max: "64", Help: "Sampling accuracy of the LRU/LFU approximation. It has no effect either, without a memory limit."},
 	},
 	EngineKafka: {
 		{Name: "log.retention.ms", Kind: "int", Min: "60000", Max: "31536000000", Help: "How long records are kept, in milliseconds."},
 		{Name: "log.retention.bytes", Kind: "int", Min: "-1", Max: "1099511627776", Help: "Size cap per partition. -1 for no size limit."},
-		{Name: "log.segment.bytes", Kind: "bytes", Min: "1MB", Max: "1GB", Help: "Segment size; retention deletes whole segments."},
-		{Name: "message.max.bytes", Kind: "bytes", Min: "1kB", Max: "64MB", Help: "Largest record the broker accepts."},
+		{Name: "log.segment.bytes", Kind: "bytes", Min: "1048576", Max: "1073741824", Help: "Segment size; retention deletes whole segments. Enter a plain number of bytes, such as 1048576: with 1MB the database does not become ready."},
+		{Name: "message.max.bytes", Kind: "bytes", Min: "1024", Max: "67108864", Help: "Largest record the broker accepts. Enter a plain number of bytes, such as 1048576: with 1MB the database does not become ready."},
 		{Name: "compression.type", Kind: "enum", Enum: []string{"producer", "gzip", "snappy", "lz4", "zstd", "uncompressed"}, Help: "Broker-side compression."},
 		{Name: "num.replica.fetchers", Kind: "int", Min: "1", Max: "16", Help: "Threads replicating from other brokers."},
 		{Name: "num.partitions", Kind: "int", Min: "1", Max: "1000", Restart: true, Help: "Default partitions for auto-created topics."},
-		{Name: "auto.create.topics.enable", Kind: "bool", Restart: true, Help: "Create a topic on first use."},
+		{Name: "auto.create.topics.enable", Kind: "bool", Restart: true, Help: "Create a topic on first use. Enter true or false."},
 	},
 	EngineOpenSearch: {
 		{Name: "indices.query.bool.max_clause_count", Kind: "int", Min: "1024", Max: "65536", Restart: true, Help: "Maximum clauses in a boolean query."},

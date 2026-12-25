@@ -1,0 +1,15 @@
+# Puts one program into /usr/local/bin of a management host that has none. The file is also the sign that nothing is left to
+# do, so it must never be half a program: it is downloaded and unpacked beside its place, and one rename puts it there.
+# vars: program, program_url, program_unpack (the command that makes ./<program> of ./download).
+- name: "Install {{ program }}"
+  become: true
+  ansible.builtin.shell: |
+    set -eu
+    new=$(mktemp -d /usr/local/bin/.new-XXXXXX)
+    trap 'rm -rf "$new"' EXIT
+    cd "$new"
+    curl -fsSL -o download {{ program_url | quote }}
+    {{ program_unpack }}
+    chmod 0755 {{ program }}
+    mv -f {{ program }} /usr/local/bin/{{ program }}
+  args: {creates: "/usr/local/bin/{{ program }}"}
