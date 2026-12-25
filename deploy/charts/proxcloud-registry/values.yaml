@@ -8,9 +8,9 @@ passPublicKey: ""    # PEM (PKIX) of the Ed25519 key whose private half signs th
 uploadsPerProject: 8 # Uploads one project may run at the same time; more of them wait.
 
 images:
-  # The front: cmd/sandbox-proxy, subcommand registry-front. No published build has it yet. An enabled render and the
-  # publish job both refuse "pending".
-  front: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev@pending
+  # The front: cmd/sandbox-proxy, subcommand registry-front, built by docker.yml from main. An enabled render and the
+  # publish job both refuse an image without a digest.
+  front: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-496c185@sha256:3d21990ad93fc7625ba78848ad2526ea04a58391359968d17341c2a5b3ce9560
   zot: ghcr.io/project-zot/zot-minimal-linux-amd64:v2.1.24@sha256:d471b023e81a1654d0c8bc85034d6424a50186af06aeb4f3ea75b69cb75d6568
 
 tls:

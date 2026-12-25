@@ -114,8 +114,8 @@ class GuestShardTests(unittest.TestCase):
         reps = json.loads(re.search(r"&& '(\[.*?\])'", matrix["rep"]).group(1))
         count = int(re.search(r"&& (\d+) \|\|", job["env"]["COUNT"]).group(1))
         self.assertEqual((len(reps), len(set(reps)), len(reps) * count), (4, 4, 20))
-        self.assertEqual(job["env"]["GO_TIMEOUT"], "${{ %s && '90m' || '17m' }}" % nightly)
-        self.assertEqual(job["timeout-minutes"], "${{ %s && 100 || 20 }}" % nightly)  # < 360
+        self.assertEqual(job["env"]["GO_TIMEOUT"], "${{ %s && '90m' || '35m' }}" % nightly)
+        self.assertEqual(job["timeout-minutes"], "${{ %s && 100 || 40 }}" % nightly)  # < 360
         self.assertEqual(job["strategy"]["max-parallel"], "${{ %s && 10 || 20 }}" % nightly)
         # A replica's name tells it apart from the others of its shard; by day the name is the shard's alone.
         self.assertEqual(job["name"], "go-guest (${{ matrix.shard }}${{ %s && format(' {0}/4', matrix.rep) || '' }})"
@@ -142,10 +142,10 @@ class GuestShardTests(unittest.TestCase):
     def test_every_go_test_reports_and_every_job_has_a_budget(self):
         for name, job in WORKFLOW["jobs"].items():
             budget = job.get("timeout-minutes", 999)
-            if name == "go-guest":  # 20 by day; the nightly limit is checked by the nightly test above
+            if name == "go-guest":  # 40 by day; the nightly limit is checked by the nightly test above
                 budget = int(re.fullmatch(r"\$\{\{ \(github\.event_name == 'schedule' \|\| github\.event_name == "
                                           r"'workflow_dispatch'\) && 100 \|\| (\d+) \}\}", budget).group(1))
-            self.assertLessEqual(budget, 20, f"job {name}: timeout-minutes")
+            self.assertLessEqual(budget, 40, f"job {name}: timeout-minutes")
             for step in job.get("steps", []):
                 for line in step.get("run", "").splitlines():
                     if re.search(r"\bgo test\b", line):

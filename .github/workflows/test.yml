@@ -41,7 +41,8 @@ concurrency:
 jobs:
   # Which jobs this event runs. If this job fails, every job below runs.
   changes:
-    runs-on: ubuntu-latest
+    # Our own runners or GitHub's: docs/ci-release.md, "Our own runners". Every job that may move has this line.
+    runs-on: &runner ${{ vars.CI_OWN_RUNNERS == 'on' && github.ref_type == 'branch' && (contains(fromJSON('["push","merge_group","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","proxcloud-ci"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     # One output per job of test-gate's `needs` (ci_changes.py gate): whether that job had to run.
     outputs:
@@ -78,8 +79,8 @@ jobs:
   go-test:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_test == 'true') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: *runner
+    timeout-minutes: 40
     services:
       postgres:
         image: postgres:17-alpine
@@ -132,7 +133,7 @@ jobs:
           CI: "1"
           PROXCLOUD_TEST_CHART_CACHE: ${{ runner.temp }}/proxcloud-test-charts
           TEMPLATEUPDATES_TEST_POSTGRES: postgresql://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
-        run: go test -json ./... 2>&1 | python3 .github/scripts/go_test_report.py
+        run: go test -json -timeout 35m ./... 2>&1 | python3 .github/scripts/go_test_report.py
       # Standard library only. Helm renders the realm and seed files from the chart; the Compose
       # plugin of the runner renders the model and its shellcheck reads the script (all three are
       # required under CI). No container is started.
@@ -151,8 +152,8 @@ jobs:
   go-integration:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_integration == 'true') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: *runner
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
@@ -164,7 +165,7 @@ jobs:
           go-version: '1.27.5'
           cache: true
       - name: Integration tests (testcontainers PostgreSQL, no guest)
-        run: go test -json -tags=integration -timeout 17m ./test/integration/... ./cmd/api/... 2>&1 | python3 .github/scripts/go_test_report.py
+        run: go test -json -tags=integration -timeout 35m ./test/integration/... ./cmd/api/... 2>&1 | python3 .github/scripts/go_test_report.py
 
   # The nine real-guest load balancer tests (build tag `guest`): privileged systemd guests, one test at a time, in
   # five shards on five runners. The -run / -skip patterns partition the names that start with TestLB by
@@ -192,8 +193,8 @@ jobs:
     name: go-guest (${{ matrix.shard }}${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && format(' {0}/4', matrix.rep) || '' }})
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_guest == 'true') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 100 || 20 }}
+    runs-on: *runner
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 100 || 40 }}
     strategy:
       fail-fast: false
       max-parallel: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 10 || 20 }}
@@ -225,7 +226,7 @@ jobs:
     env:
       LB_UDP_REQUIRE_IPVS: "1"
       COUNT: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 5 || 1 }}
-      GO_TIMEOUT: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '90m' || '17m' }}
+      GO_TIMEOUT: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '90m' || '35m' }}
     defaults:
       run:
         shell: bash
@@ -350,8 +351,8 @@ jobs:
   go-platform:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_platform == 'true') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: *runner
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
@@ -378,7 +379,7 @@ jobs:
   sso-drill:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.sso_drill == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -395,7 +396,7 @@ jobs:
   spa-smoke:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.spa_smoke != '[]') }}
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -423,7 +424,7 @@ jobs:
   installer:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.installer == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -474,7 +475,7 @@ jobs:
   # It searches with git grep, which the runner has: no package is installed, so no package mirror can fail it.
   # It also checks the change log fragments, which needs the pull request's history.
   rebrand-gate:
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 20
     env:
       REBRAND_PATTERN: 's[t]ratos|m[e]nlo|o[s]ie|a[c]vile|kamaji-s[y]sadmin'
@@ -529,7 +530,7 @@ jobs:
   # release branch runs the second one: the job always runs (seconds).
   # A change of the base (the event `edited`) starts no run of this workflow: release-base.yml runs the check then.
   base-check:
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
@@ -557,7 +558,7 @@ jobs:
     name: test-gate
     if: always()
     needs: [changes, go-test, go-integration, go-guest, go-platform, sso-drill, spa-smoke, installer, rebrand-gate, base-check]
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
@@ -578,7 +579,7 @@ jobs:
     if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
     needs: test-gate
     continue-on-error: true
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
