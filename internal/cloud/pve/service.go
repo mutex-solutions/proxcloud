@@ -333,6 +333,9 @@ func ServerData(r ClusterResource, addresses map[string]any, gpuSpecs map[string
 	if lb := LBOfTags(r.Tags); lb != "" {
 		server["loadBalancerId"] = lb
 	}
+	if id := WorkerCluster(r.Tags); id != "" { // the consoles offer no Delete for it and link the cluster
+		server[DataK8sCluster] = id
+	}
 	data := map[string]any{
 		"flavorName":   flavorSlug,
 		"volumeBacked": true,

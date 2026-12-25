@@ -29,7 +29,7 @@ A new cluster reads **Pending**, then **Progressing**, then **Ready**. While it 
 | Creating the virtual machine failed; retrying automatically. | A step failed and is tried again, for example because many servers were being made at that moment. | Wait. |
 | The machine runs but has not joined the cluster yet. | The server is up and its node has not registered. In the first minutes this is a normal step. | Wait. |
 | The machine runs but has not joined the cluster: most likely it could not reach the cluster's endpoint. | After 15 minutes with **Needs attention**: the server did not join and does not try again by itself. The likely cause is that it did not reach the cluster's endpoint. The path between your network and the endpoint is the operator's; you cannot check it, and the server's own error is shown to the operator only. | Contact the operator. Once the cause is repaired, use **Replace** on that server in the cluster's instance list ([Replace a node](#replace-a-node)). |
-| The node joined but is not Ready. | The node registered and reports not Ready. | Check it with `kubectl describe node`. |
+| The node joined but is not Ready. | The node registered and reports not Ready. | Check it with `kubectl describe node`. If its server was deleted, for example from the server list, use **Replace**. The button appears 20 minutes after the node stopped ([Replace a node](#replace-a-node)). |
 | The host has no free capacity for this machine, and it is not retried. | The host that should run the server is full. | Reduce the count or pick a smaller flavor. To retry, reduce the count by one and raise it again. |
 | Creating the virtual machine failed and is not retried. | The platform gave up on this server. | Reduce the count by one and raise it again, or delete and recreate the cluster. |
 | The platform cannot reach the virtualization provider. | A problem on the operator's side. | Contact the operator. |
@@ -42,7 +42,13 @@ A new cluster reads **Pending**, then **Progressing**, then **Ready**. While it 
 - The node count of the group and your quota stay as they are, and the new server runs on the same host.
 - A node that had joined is drained first. What is on its own disk is lost; persistent volumes are kept.
 - For the last Ready node of a node group the console asks a second time: its pods have nowhere to run in that group until the new node is Ready, which takes several minutes.
+- A node whose server was deleted has no row in the list any more. Its button is next to the node group's status, once the group needs attention: 20 minutes after the node stopped.
 - A machine whose server was never created has no row in the list: reduce the group's count by one and raise it again, or contact the operator.
+- To have one node less, lower the node group's count. A node cannot be deleted from **Compute → Servers**: the portal refuses it, because the cluster would not notice and stay a node short.
+- The servers of a node group you removed go with the next change of the cluster's node groups or its next upgrade, if they did not go at once. If they are still there after that, contact the operator.
+- Do not rename a node's server: **Replace** finds the machine by the name the server was made with. If you did, give it that name back (`kubectl get nodes` shows it).
+
+If pods on one node keep failing with exit code 139 or `exec format error` after a power loss, while the same image runs on another node, the node may hold an image that was not saved completely, and it does not pull it again by itself. Give the operator the names of the node and the pods first: they can repair the node in place, which keeps its own disk and leaves your volumes where they are. Replace it only after you saved what is on its own disk and asked the operator about the volumes its pods use. The operator can also replace a node that has no **Replace** button here.
 
 On a site that has it turned on, the platform also replaces a server that did not join by itself, after about 30 minutes, in a node group of two or more servers. It does not when several servers of a group failed together: that points to a cause only the operator can repair.
 
@@ -126,7 +132,7 @@ A cluster made before its location had block volumes does not get them by itself
 
 ## Images from your container registry
 
-Where your operator offers the container registry, a cluster can pull your project's private images:
+Where your operator offers the [container registry](/docs/guides/container-registry), a cluster can pull your project's private images:
 
 1. Open **Platform → Container registry → Access tokens** and press **Use in cluster**.
 2. Choose the cluster and a namespace. The namespace has to exist.
@@ -151,7 +157,8 @@ The platform writes a login that can only pull into the namespace, as the Secret
 - **With block volumes, do not wait long when the cluster is before platform version 0.3.2.** Until then its storage driver can, rarely, format a volume that holds data when the volume moves to another node. Keep a backup, and before you upgrade Kubernetes, change a flavor or make a node group smaller:
   1. Apply the update on the cluster page. It has to offer 0.3.2 or later. If it offers an older version or none, ask your operator. An update of the load balancer controller alone does not help. The update to 0.3.2 replaces no node, and volumes in use stay mounted.
   2. Wait until the new driver runs on every node: applying only starts the update, and the page shows the new version at once. `kubectl -n csi-proxmox get daemonset -o wide` has to show `proxmox-csi-node:v0.22.1` or later, with as many pods up to date and ready as desired. If it does not get there, ask your operator.
-- **It is your choice when.** Apply **Platform update available** on the cluster page at a quiet hour: requests to the cluster's API can be slow or fail for some seconds. With high availability other API servers of the cluster serve meanwhile.
+- **You choose when, as long as your operator has not applied it.** Apply **Platform update available** on the cluster page at a quiet hour: requests to the cluster's API can be slow or fail for some seconds. With high availability other API servers of the cluster serve meanwhile.
+- **Your operator can apply it too**, to all clusters, for example soon after an upgrade of the platform. The effect is the same.
 - **"Another cluster at this location is replacing its API servers for the same update."** Some updates go to one cluster after the other. Nothing was changed: apply it again in a few minutes.
 
 ## Load balancer addresses

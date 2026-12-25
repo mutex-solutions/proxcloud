@@ -173,7 +173,7 @@ could not be started", with the portal's own reason when the container registry 
 
 ### Images of the project's own registry
 
-Where the platform has a container registry (no release offers one yet), a function runs `<registry host>/<project id>/<repository>:<tag>`
+Where the platform has a [container registry](managed-services.md#container-registry), a function runs `<registry host>/<project id>/<repository>:<tag>`
 without `registryAuth`. This is for images whose host is a registry of this platform; every other image is handled as before.
 
 - **Its own project only.** Another project's path answers `400`, and so does a tag or a digest that the registry does not

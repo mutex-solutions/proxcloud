@@ -878,7 +878,7 @@ func TestCertificateLoopWaitsForABalancer(t *testing.T) {
 
 	put(behind) // the other replica is at it: the appliances have the new content, and the row says so only at its end
 	other := x.handler()
-	release, ok, err := other.lbLock(ctx, "lb-abc", 0)
+	_, release, ok, err := other.lbLock(ctx, "lb-abc", 0)
 	if err != nil || !ok {
 		t.Fatal(ok, err)
 	}

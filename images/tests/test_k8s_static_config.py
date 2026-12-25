@@ -8,7 +8,9 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -70,7 +72,9 @@ class StaticPreparationTests(unittest.TestCase):
                 # Ubuntu 26.04 only: the node gets 24.04's value of the AppArmor sysctl back (Launchpad 2172640), written
                 # with the builder's sudo grant, which the final provisioner removes.
                 stack = {"type": "shell", "inline_shebang": "/bin/sh -eu", "inline": config.APPARMOR_STACK_LINES}
-                expected += [stack] if os_slug == "ubuntu-2604" else []
+                # Both systems: containerd writes a pulled layer to the disk before it records it as complete.
+                sync = {"type": "shell", "inline_shebang": "/bin/sh -eu", "inline": config.IMAGE_SYNC_LINES}
+                expected += [sync, stack] if os_slug == "ubuntu-2604" else [sync]
                 self.assertIn("'kernel.apparmor_restrict_unprivileged_unconfined = 0' | sudo -n tee /etc/sysctl.d/90-proxcloud-apparmor-stack.conf", stack["inline"][0])
                 self.assertEqual(after["provisioners"][:-1], expected)  # Reboot + goss are not waived.
                 final = after["provisioners"][-1]
@@ -132,7 +136,7 @@ class StaticPreparationTests(unittest.TestCase):
             self.assertIn("  network: " + json.dumps(net), userdata)
             self.assertNotIn("$ENCRYPTED_SSH_PASSWORD", userdata)
             self.assertEqual(net["ethernets"]["build"]["match"]["macaddress"], b["network_adapters"][0]["mac_address"])
-            self.assertEqual([p["type"] for p in doc["provisioners"]], ["ansible", "shell", "ansible", "goss", "shell", "shell"])
+            self.assertEqual([p["type"] for p in doc["provisioners"]], ["ansible", "shell", "ansible", "goss", "shell", "shell", "shell"])
             self.assertEqual(doc["provisioners"][-2]["inline"], config.APPARMOR_STACK_LINES)
             self.assertEqual(doc["provisioners"][2]["pause_before"], "90s")
             self.assertEqual(doc["provisioners"][-1]["script"], str(run / "cleanup.sh"))
@@ -141,6 +145,28 @@ class StaticPreparationTests(unittest.TestCase):
             self.assertEqual((run / "seed").stat().st_mode & 0o777, 0o700)
             self.assertEqual((capi / "packer/proxmox/packer.json").stat().st_mode & 0o777, 0o600)
             self.assertIn('version = "1.2.4"', (capi / "packer/proxmox/config.pkr.hcl").read_text())
+
+    def test_image_sync_lines_write_the_key_and_stop_the_build_when_containerd_does_not_take_it(self):
+        """The lines run as they are, with sudo and containerd replaced and /etc in a temporary directory."""
+        right = "[plugins.\"io.containerd.cri.v1.images\"]\nimage_pull_with_sync_fs = %s\n"
+        # A plugin name that containerd does not know: it prints the key there and keeps the real one at its default.
+        unknown = "[plugins.\"io.containerd.cri.v1.image\"]\nimage_pull_with_sync_fs = true\n"
+        for dump, status, built in ((right % "true", 0, True), (right % "false", 0, False), ("", 0, False),
+                                    (right % "false" + unknown, 0, False), (right % "true", 1, False)):
+            with self.subTest(dump=dump, status=status), tempfile.TemporaryDirectory() as tmp:
+                fake = Path(tmp) / "bin"; fake.mkdir()
+                (fake / "python3").symlink_to(sys.executable)
+                (fake / "sudo").write_text('#!/bin/sh\nshift\nexec "$@"\n'); (fake / "sudo").chmod(0o700)
+                (fake / "containerd").write_text("#!/bin/sh\n[ \"$*\" = 'config dump' ] && printf '%%s' '%s'\nexit %d\n" % (dump, status)); (fake / "containerd").chmod(0o700)
+                lines = "\n".join(config.IMAGE_SYNC_LINES).replace("/usr/local/bin/containerd", "containerd").replace("/etc/containerd", tmp + "/etc/containerd")
+                done = subprocess.run(["/bin/sh", "-eu", "-c", lines], capture_output=True, text=True, env={"PATH": "%s:/usr/bin:/bin" % fake})
+                self.assertEqual(done.returncode == 0, built, done.stderr)
+                file = Path(tmp + config.IMAGE_SYNC_FILE)
+                self.assertEqual(tomllib.loads(file.read_text()),
+                                 {"version": 3, "plugins": {"io.containerd.cri.v1.images": {"image_pull_with_sync_fs": True}}})
+                self.assertEqual(file.stat().st_mode & 0o777, 0o644)
+        # config.toml of the pinned image-builder imports this directory and no other.
+        self.assertRegex(config.IMAGE_SYNC_FILE, r"^/etc/containerd/conf\.d/[^/]+\.toml$")
 
     def test_kubeadm_config_moves_to_v1beta4_and_refuses_drift(self):
         # kubeadm 1.37 refuses kubeadm.k8s.io/v1beta3; the pinned config gets exactly upstream's v1beta4 change.
@@ -194,7 +220,8 @@ class StaticPreparationTests(unittest.TestCase):
             before[2]["pause_before"] = "90s"  # Existing reconnect grace, as in static mode.
             config.prepare(capi, run, {"K8S_VERSION": "1.35.10"})
             after = json.loads((capi / "packer/proxmox/packer.json").read_text())["provisioners"]
-            self.assertEqual(after[:-3] + after[-1:], before)  # Nothing upstream is waived or reordered.
+            self.assertEqual(after[:-4] + after[-1:], before)  # Nothing upstream is waived or reordered.
+            self.assertEqual(after[-4]["inline"], config.IMAGE_SYNC_LINES)
             self.assertEqual(after[-3]["inline"], config.APPARMOR_STACK_LINES)  # The default OS is 26.04.
             self.assertFalse((run / "cleanup.sh").exists())
             guard = after[-2]

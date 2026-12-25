@@ -149,8 +149,16 @@ type SeedBoot struct {
 	Now        time.Time // the bootstrap token expires SeedBootstrapTTL later
 }
 
+// k3sImageSyncFile is read by the containerd of k3s: a pulled image layer is on the disk before containerd records it as
+// complete, so a power loss leaves no image whose files are cut short (images/README.md, the node images have the same
+// key). A seed that runs already keeps its containerd as it is. Stage 30 of the installer writes the same file.
+const (
+	k3sImageSyncFile = "/var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.d/10-proxcloud-image-sync.toml"
+	k3sImageSync     = "version = 3\n[plugins.'io.containerd.cri.v1.images']\nimage_pull_with_sync_fs = true\n"
+)
+
 // SeedUserData is the seed's cloud-config (design §4.3): the server CA before k3s first starts, k3s's config and its
-// drop-in without leader election (k3sLeaderElectFile), the
+// drop-in without leader election (k3sLeaderElectFile), its containerd's drop-in for pulls (k3sImageSyncFile), the
 // bootstrap manifest on tmpfs, then k3s from the BOM checked by sha256, one apply of the manifest, and cloud-init turned
 // off, so a later boot keeps the network it wrote and nothing reapplies the manifest. The CA key, the k3s token and the
 // bootstrap token are the only secrets in it (§5).
@@ -183,6 +191,7 @@ func SeedUserData(b *BOM, in RenderInput, boot SeedBoot) (string, error) {
 			file("/var/lib/rancher/k3s/server/tls/server-ca.key", boot.Secrets.CAKey, "0600"),
 			file("/etc/rancher/k3s/config.yaml", k3sConfig, "0600"),
 			file(k3sLeaderElectFile, k3sLeaderElect+"\n", "0644"),
+			file(k3sImageSyncFile, k3sImageSync, "0644"),
 			file("/run/proxcloud/bootstrap.yaml", manifest, "0600"),
 		},
 		// cloud-init writes these lines into one sh script: set -eu stops it at the first failure, so a k3s that fails
@@ -192,6 +201,7 @@ func SeedUserData(b *BOM, in RenderInput, boot SeedBoot) (string, error) {
 			fetch[0], fetch[1], fetch[2],
 			"curl -fsSL --retry 5 -o /run/proxcloud/install.sh " + q(k.InstallScript.URL),
 			"printf '%s  %s\\n' " + q(k.InstallScript.SHA256) + " /run/proxcloud/install.sh | sha256sum -c -",
+			"chmod 0700 /var/lib/rancher/k3s/agent", // as k3s makes it; write_files made it 0755
 			"INSTALL_K3S_SKIP_DOWNLOAD=true INSTALL_K3S_VERSION=" + q(k.Version) + " sh /run/proxcloud/install.sh",
 			"timeout 600 sh -c 'until k3s kubectl get --raw /readyz >/dev/null 2>&1; do sleep 5; done'",
 			"k3s kubectl apply -f /run/proxcloud/bootstrap.yaml",

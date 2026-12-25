@@ -2,8 +2,8 @@
 
 - **A platform run can build the container registry** (`spec.registry`): name, address, size and quota, a publicly trusted
   certificate that renews itself over Cloudflare or one you upload, the Check rows `registry-…` and a row in the plan
-  ([details](docs/managed-services.md#container-registry)). **No release offers it yet**: the BOM does not name the chart, so a
-  save that turns it on is refused with that reason.
+  ([details](docs/managed-services.md#container-registry)). It can be switched on once the platform is on the BOM of 0.18.0; before
+  that a save that turns it on is refused and names the release to upgrade to.
 - **Nothing changes on a site that updates.** No component, setting, firewall rule or Proxmox permission is added, and a
   platform without `spec.registry` is given the same objects as before.
 - **The images cannot go by accident.** A registry that was built stays on; a Remove asks for the approval `delete the data`

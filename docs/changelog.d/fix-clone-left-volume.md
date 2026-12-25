@@ -15,8 +15,8 @@
   the volume, the storage and the node. Look at it soon: once the hour is over, a server can get the ID, and the delete of a server
   takes every volume of its ID along, as before. How to check that nothing uses it, and to free or to keep it:
   [A volume left under a free VM ID](docs/cloud-integration.md#a-volume-left-under-a-free-vm-id).
-- **Machines that Cluster API makes still stop on such a volume**: those of the managed platform and the nodes of customers' clusters. The
-  message of a platform run now names the volume to free.
+- **A platform run names the volume to free** when a machine that Cluster API makes stopped on one. From build `-pc.4` of its Proxmox provider
+  on such a machine goes past it by itself.
 - **The VMs the portal makes for itself take only their own disks along when they go.** When a server, an image, an import or a
   test failed, or a detached volume left its holder VM, the portal deleted that VM together with every other volume that had
   the VM's ID, also one that was there before.

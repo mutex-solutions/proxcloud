@@ -21,5 +21,5 @@
 - A deployment that serves is billed at its own size from that moment, also when what follows takes longer.
 - `GET /api/v1/project/{id}/registry` says in `functions` whether functions can run its images, and a deployment on one has
   `registryId`.
-- **A site that updates has nothing to do, and its functions run on as they are.** No release offers the registry yet. Without one, functions are given the same
+- **A site that updates has nothing to do, and its functions run on as they are.** Without a registry, functions are given the same
   Deployments, Secrets and policies as before, no instance is replaced, and no setting or Proxmox permission is needed.

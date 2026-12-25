@@ -228,6 +228,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/release_policy.py nightly
+      # The same gate as docker.yml's bom-verify job: what the BOM pins was compared with upstream within 48 hours.
+      - name: Release gate - the upstream versions and fixes were checked at the tagged commit within 48 hours
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/release_policy.py upstream
       - name: Install the pinned Helm release
         run: bash .github/scripts/install_helm.sh
       # The gate of `lint` once more, before the login: the archives are fetched again here.

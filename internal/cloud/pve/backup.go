@@ -254,6 +254,9 @@ func restoreCutDown(cfg VMConfig) bool {
 // would take the volumes of the one that is.
 func (s *Service) purgeRestoreLeftovers(ctx context.Context, vm *ClusterResource) error {
 	cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+	if err == nil {
+		err = sameVM(ctx, vm, cfg)
+	}
 	if err != nil || !restoreCutDown(cfg) {
 		return err
 	}
@@ -387,6 +390,9 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 	var tagsBefore string
 	check := func() error {
 		cur, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+		if err == nil {
+			err = sameVM(ctx, vm, cur)
+		}
 		if err != nil {
 			return err
 		}

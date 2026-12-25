@@ -1665,7 +1665,8 @@ of a template, which count their IDs from 9200. An import goes on with the next 
   the same VM, and answers 409 when it is not.
 
 **What it does not cover**: the machines that Cluster API makes, which are the platform's own and the nodes of customers'
-clusters. Its Proxmox provider asks for the lowest free ID too and gives the machine up. A platform run then ends with
+clusters. Up to build `-pc.3` its Proxmox provider gives the machine up; from `-pc.4` on it goes past the volume by itself
+([more](managed-services.md#a-disk-that-a-failed-clone-left)). With an older build a platform run ends with
 [`machine_failed`](managed-services.md#6-failure-codes) and its message names the volume; a customer's node shows
 `vm_create_failed`. Free the volume first, then replace the machine. `images/build.py` takes the lowest free ID from 9200 and
 does not go past such a volume either; when it then removes the VM of the failed build, every volume of that ID goes, the left one too.

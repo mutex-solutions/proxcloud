@@ -34,7 +34,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
-// spec.registry over the routes: refused while the release has no registry; the token of its own beside the gateway's;
+// spec.registry over the routes: refused on a release without a registry; the token of its own beside the gateway's;
 // only a publicly trusted certificate; a PUT without the block keeps it and none switches it off once a run began; the
 // Remove refused without the approval, with the functions' names; and the provider's keys sealed, rewritten and read back.
 func TestPlatformRegistry(t *testing.T) {
@@ -99,8 +99,7 @@ func TestPlatformRegistry(t *testing.T) {
 	}
 	const block = `"registry":{"enabled":true,"host":"registry.example.org","address":"10.200.200.206","sizeGiB":100,"tls":{"mode":"acme-dns-cloudflare","acmeEmail":"ops@example.org"}},`
 
-	// This release's BOM has no registry yet.
-	call(http.MethodPut, path, save(block), http.StatusBadRequest, "has no container registry", "no Cloudflare API token is stored for the zone of registry.example.org")
+	// A release whose BOM has no registry refuses the block for that too. This one has it, and asks for the token alone.
 	saved := platformlife.Current
 	defer func() { platformlife.Current = saved }()
 	cur, err := platformlife.Current()
@@ -108,13 +107,14 @@ func TestPlatformRegistry(t *testing.T) {
 		t.Fatal(err)
 	}
 	bom := *cur.BOM
-	bom.Components = append(slices.Clone(bom.Components), platformlife.Component{Name: "registry", Cluster: "workload", Wave: 4, Install: "application", Namespace: "registry", Group: "system", Stateful: true,
-		Feature: "registry", Chart: platformlife.Chart{Repo: "ghcr.io/mutex-solutions/charts", Name: "proxcloud-registry", Version: "0.1.0", Digest: "sha256:" + strings.Repeat("e", 64)}})
-	if err := bom.Validate(); err != nil {
-		t.Fatal(err)
-	}
+	bom.Components = slices.DeleteFunc(slices.Clone(bom.Components), func(c platformlife.Component) bool { return c.Name == platformlife.FeatureRegistry })
 	platformlife.Current = func() (platformlife.Embedded, error) {
 		return platformlife.Embedded{SHA256: cur.SHA256, BOM: &bom}, nil
+	}
+	call(http.MethodPut, path, save(block), http.StatusBadRequest, "has no container registry", "no Cloudflare API token is stored for the zone of registry.example.org")
+	platformlife.Current = saved
+	if raw := call(http.MethodPut, path, save(block), http.StatusBadRequest, "no Cloudflare API token is stored for the zone of registry.example.org"); strings.Contains(raw, "has no container registry") {
+		t.Errorf("this release: %s", raw)
 	}
 
 	// Without any Cloudflare token: the block is saved switched off, the certificate checked against its host, and then the

@@ -18,6 +18,7 @@ import re
 import subprocess
 import sys
 import time
+import tomllib
 
 COMMON = ("os_release", "cloud_init_done_no_errors", "default_user_exactly_job_key", "build_user_only_own_group",
           "build_user_no_sudo", "build_user_locked", "build_user_no_keys", "machine_id_valid",
@@ -34,7 +35,7 @@ PACMAN_KEYRING = "/etc/pacman.d/gnupg"
 DESKTOP = ("graphical_target_default", "display_manager_active")
 DESKTOP_WAIT = 120
 K8S = ("builder_account_retained", "kubelet_enabled", "containerd_active", "k8s_binaries_exact",
-       "crictl_talks_to_containerd", "container_signals_not_stacked")
+       "crictl_talks_to_containerd", "container_signals_not_stacked", "image_pull_synced")
 # Ubuntu 26.04 sets this to 1. Since kernel 7.0.0-42 that forces a "//&unconfined" stack on container tasks, and
 # containerd's AppArmor profile (to 2.3.2 at least) allows signals to its own plain label only: a container's processes
 # cannot signal each other and PostgreSQL never starts (Launchpad 2172640 for the symptom; the setting of 0 is the
@@ -188,6 +189,7 @@ def main(argv):
         kubectl = run(["/usr/bin/kubectl", "version", "--client", "-o", "json"])
         client = json.loads(kubectl.stdout).get("clientVersion", {}).get("gitVersion") if kubectl.returncode == 0 else None
         crictl = run(["/usr/local/bin/crictl", "--runtime-endpoint", "unix:///run/containerd/containerd.sock", "version"])
+        config = run(["/usr/local/bin/containerd", "config", "dump"])  # From all its files, as the daemon reads them.
         stack = pathlib.Path(APPARMOR_STACK)
         checks.update({
             "builder_account_retained": "builder" in homes,
@@ -198,6 +200,10 @@ def main(argv):
             "crictl_talks_to_containerd": crictl.returncode == 0 and "containerd" in crictl.stdout,
             # The setting, not the behaviour: no container is started here. Absent on a kernel without it.
             "container_signals_not_stacked": not stack.exists() or stack.read_text().strip() == "0",
+            # images/k8s-build-config.py sets it: a pulled layer is on the disk before containerd records it as complete.
+            # Read in the plugin that pulls: containerd also prints the key under a plugin name that it does not know.
+            "image_pull_synced": config.returncode == 0 and tomllib.loads(config.stdout).get("plugins", {}).get(
+                "io.containerd.cri.v1.images", {}).get("image_pull_with_sync_fs") is True,
         })
     print(json.dumps({
         "checks": checks, "machine_id_sha256": sha(machine_id), "host_key_sha256": sha(host_key),

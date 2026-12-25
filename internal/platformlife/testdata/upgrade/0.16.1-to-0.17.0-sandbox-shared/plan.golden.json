@@ -35,14 +35,14 @@
     {
       "name": "tenantCharts.kubernetes",
       "from": "ghcr.io/mutex-solutions/charts/proxmox-kamaji-cluster:0.1.21@sha256:0ff5d7e9efc2b84b5949d84397d2f8f75d5724ba561279532e3b7c77d550ebac",
-      "to": "ghcr.io/mutex-solutions/charts/proxmox-kamaji-cluster:0.2.1@sha256:41da1d56e237adf93a64b620a07429531bd4453d444d88368a8bdd479b18cb54",
+      "to": "ghcr.io/mutex-solutions/charts/proxmox-kamaji-cluster:0.3.2@sha256:0510e9e443484b412a6a8f1ca72d573268d8dc3a241e0200ead0905f54c77039",
       "class": "record only",
       "impact": "The run writes the chart on the provider: new tenants get it. An existing tenant keeps its chart until its own chart upgrade."
     },
     {
       "name": "tenantCharts.database",
       "from": "ghcr.io/mutex-solutions/charts/database-cluster:0.5.3@sha256:b674833a48b6a8374c319421b161c3c7f146b107980f74b263a1512e13ae6c7e",
-      "to": "ghcr.io/mutex-solutions/charts/database-cluster:0.6.2@sha256:4c9d533ec0d99d13ae34895b976b794695acf9f91b39c6d22ca09983635377fd",
+      "to": "ghcr.io/mutex-solutions/charts/database-cluster:0.6.4@sha256:a0b1fa326649ebffce13f005443e1cd2c8a8d893906883d74344a94cf3d751b8",
       "class": "record only",
       "impact": "The run writes the chart on the provider: new tenants get it. An existing tenant keeps its chart until its own chart upgrade. Adding instances to a PostgreSQL or FerretDB database, or turning its backups on, can move it to this chart too."
     },
@@ -50,7 +50,7 @@
       "cluster": "seed",
       "name": "capi",
       "from": "0.1.4",
-      "to": "0.1.5",
+      "to": "0.1.7",
       "class": "chart",
       "stage": "seed-platform",
       "wave": 2,
@@ -70,7 +70,7 @@
       "cluster": "workload",
       "name": "capi-tenant",
       "from": "0.1.4",
-      "to": "0.1.5",
+      "to": "0.1.7",
       "class": "chart",
       "stage": "workload-platform",
       "wave": 2,
@@ -80,11 +80,20 @@
       "cluster": "workload",
       "name": "platform",
       "from": "0.1.4",
-      "to": "0.1.5",
+      "to": "0.1.7",
       "class": "chart",
       "stage": "workload-platform",
       "wave": 3,
       "impact": "The Application moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently, and starts no sync when there is none. No pod of a tenant restarts."
+    },
+    {
+      "cluster": "workload",
+      "name": "registry",
+      "to": "0.1.0",
+      "class": "added",
+      "stage": "workload-platform",
+      "wave": 4,
+      "impact": "New in this release, and rendered only when the settings ask for it (feature registry, spec.registry): nothing is synced for it on a platform whose settings do not. No pod of a tenant restarts and no machine is replaced."
     },
     {
       "cluster": "workload",
@@ -104,6 +113,14 @@
       "stage": "workload-platform",
       "wave": 4,
       "impact": "The Application pc-platform-sandbox moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently. This move changes only the image of sandbox-proxy: its replicas are replaced one at a time, and a connection through a replaced replica, to a sandbox or to a function, that is still open two minutes later is cut once. Running sandboxes stay, and no machine is replaced."
+    },
+    {
+      "cluster": "pc-platform",
+      "name": "etcd.cpu",
+      "to": "50m",
+      "class": "chart",
+      "stage": "workload-platform",
+      "impact": "The etcd that holds the state of every tenant cluster requests CPU, as every tenant control plane does from cluster chart 0.2.2 on: without it a busy machine would serve etcd last. Its members are replaced for it: three one at a time, so that the tenant API servers keep serving. A single member restarts, and every tenant API server is away for about 10 to 16 seconds, some for minutes; the upgrade is refused while a tenant cluster there has several control planes."
     },
     {
       "cluster": "pc-platform",
@@ -135,6 +152,11 @@
       "service": "Sandboxes and functions",
       "interrupts": true,
       "what": "Running sandboxes stay. A connection to a sandbox or a function that is still open two minutes after its proxy was replaced is cut once."
+    },
+    {
+      "service": "Kubernetes clusters, afterwards",
+      "interrupts": false,
+      "what": "Press Bump all on the Kubernetes provider's page soon after the upgrade, at a quiet hour, and tell the owners first: it is each cluster's platform update. New clusters request CPU. A cluster that requests none yet can lose its API whenever an API server that requests CPU starts beside it, on test sites for up to 79 seconds. Its platform update gives it the request. In a cluster with block volumes it also replaces a storage driver that can format a disk with data."
     }
   ]
 }
