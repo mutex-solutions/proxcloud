@@ -314,7 +314,7 @@ func (h *Handler) zoneRecords(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	if cr.Type != cloud.TypeDNSZone {
+	if cr == nil || cr.Type != cloud.TypeDNSZone {
 		h.fail(w, httpx.NotFound("DNS zone not found"))
 		return
 	}

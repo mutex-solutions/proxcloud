@@ -56,7 +56,7 @@ Only servers of this project, on the load balancer's own network and subnet, can
 
 ## TLS and HTTPS
 
-A **TLS** or **HTTPS** listener ends TLS on the load balancer, with a certificate you upload, and speaks plain to your servers:
+A **TLS** or **HTTPS** listener ends TLS on the load balancer, with a certificate of your project, and speaks plain to your servers:
 
 - **HTTPS** speaks HTTP to the pool. Your servers read the client's address in the **last** value of `X-Forwarded-For` (the load balancer adds it after anything the client sent in that header, as described above: earlier values prove nothing) and the scheme in `X-Forwarded-Proto: https` (whatever the client sent in that header is replaced). Clients may use HTTP/2 or HTTP/1.1; your servers are spoken to in HTTP/1.1.
 - **TLS** passes the bytes on as TCP, for any protocol over TLS. Turn on the pool's PROXY protocol if your servers need the client's address.
@@ -70,6 +70,21 @@ Pick one or more certificates on the listener. A client gets the certificate tha
 Upload a certificate on the **Certificates** page: a name, the certificate chain as PEM text (your server's certificate first, then each intermediate; this is `fullchain.pem` from most tools) and its private key (RSA of 2048 bits or more, or ECDSA P-256 or P-384, without a passphrase). Every certificate of the chain must be signed with SHA-256 or stronger: one signed with SHA-1 or MD5 is refused, and the answer names it by its place in the chain. A root certificate, which signed itself, is not held to that. The page then shows the names the certificate is valid for, when it expires, its SHA-256 fingerprint and which load balancers use it. An expired certificate is accepted with a warning: clients will refuse it.
 
 The page and each listener warn from 30 days before a certificate expires. Nothing renews an uploaded certificate for you.
+
+On a listener, **New certificate** opens the same form without leaving the load balancer. The certificate is then on the listener, and **Save configuration** puts it into service.
+
+### A certificate the portal gets and renews
+
+Not every site offers this. Where yours does, the button on the **Certificates** page reads **New certificate**, and the form has a tab **Get certificate**:
+
+1. **Domain names**, one on each line. `*.shop.example.org` does not cover `shop.example.org` itself: add both. When you leave the field, the page says for each domain what is to be done to prove that it is yours, and whether the authority's weekly limit makes it wait. The button orders the certificate only after that. The names become public: every certificate of a public authority is listed in the transparency logs.
+2. **What is to be done** is one of these. *Nothing*, when the portal can write the domain's records already. *A token*, when the domain is at Cloudflare: paste it once. *One CNAME record* at any other DNS host: copy it from the page and add it once; renewals need nothing more. The page looks again by itself. You can send the form before the record is there, and close the page.
+3. **Get certificate**. The row says how far it is and when it renews. When a renewal fails, the certificate in use keeps serving, and the row says why and when the next try comes. Warnings about a certificate stand on its row too, with whether a mail about it went out.
+4. **Use it**: add it on a TLS or HTTPS listener on the load balancer's own page, or start there with **New certificate**. It can be added behind the certificates a listener has while it is still being issued. A listener that is served without TLS today cannot change to TLS or HTTPS while any certificate you give it is still being issued: change its protocol when they are active.
+
+**Let the portal renew**, beside an uploaded certificate, does the same for one you have: the uploaded one keeps serving until the new one is there, and no listener is edited. **Renew now** gets a new certificate with a new key, a few times a week at most. **Names** changes what a certificate is valid for.
+
+**DNS tokens** at the end of the page are the Cloudflare tokens of your project. A token is stored encrypted and never shown again. Make it for one domain, with the rights *Zone, DNS, Edit* and *Zone, Zone, Read*. From then on everybody who may manage resources in the project can change the records of that domain here, which is why storing, checking and deleting one needs the permission `project:cloud_resource:api_access`. *Writing was proved* means that a test record was written and removed again; *Seen* only that the token lists the domain. Deleting a token here does not revoke it at Cloudflare.
 
 ### Replace a certificate
 
