@@ -41,7 +41,8 @@ const (
 // hold it (Name pve-api-rule, class site: Plan.ListAPIAccess), or the address of the platform cluster's ArgoCD (Name
 // access.argocd, class chart: From and To the URLs), or the control plane's memory that an upgrade is refused for (Name
 // controlPlane.memory, class refused: Plan.NeedControlPlaneMemory), or the CPU request the tenants' etcd gets (Name etcd.cpu, class chart), or machines the settings give another size (Name
-// controlPlane.size or size/<group>, class machines: Plan.NeedRecord). From "" is an install, To "" a removal. Class and Wave
+// controlPlane.size or size/<group>, class machines: Plan.NeedRecord), or a database engine that goes on sale or off (Name
+// databases.<engine>, class record only: Plan.NeedSale). From "" is an install, To "" a removal. Class and Wave
 // are set in an upgrade plan only (Class also on the address), Stage and Impact there, on a count, on the rule and on
 // the address.
 type PlanChange struct {

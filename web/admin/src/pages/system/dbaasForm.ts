@@ -113,7 +113,8 @@ const RUN_DATABASE_KEYS = ["mariadbStagingGi", "mariadbStagingGiByRun"]
 // deep-merged over the stored config.database, because the textarea grammar only carries
 // versions: per engine the parsed versions replace the stored ones, `default` is kept if
 // still offered (else the first parsed version), and `replicas`/`beta`/any other stored
-// per-engine keys survive. Engines removed from the textarea are removed.
+// per-engine keys survive. Engines removed from the textarea are removed, but for one whose operator a platform run
+// installed (keepClosed in internal/platform/admin/externalservicemut.go).
 export function dbaasConfigBlocks(f: DbaasFormState) {
   const stored = f.storedDatabase ?? {}
   const storedEngines = (stored.engines as Record<string, Record<string, any>>) ?? {}
@@ -130,6 +131,9 @@ export function dbaasConfigBlocks(f: DbaasFormState) {
       // the customer acknowledgement, so its offer must always carry the beta flag.
       ...(name === "valkey" ? { beta: true } : {}),
     }
+    // Whether the engine is on sale is not of this form, and an apply may change it while this page is open. The server
+    // keeps what it has when the key is left out (keepClosed in internal/platform/admin/externalservicemut.go).
+    delete engines[name].closed
   }
   const passthrough = { ...stored }
   for (const k of [...FORM_OWNED_DATABASE_KEYS, ...RUN_DATABASE_KEYS]) delete passthrough[k]

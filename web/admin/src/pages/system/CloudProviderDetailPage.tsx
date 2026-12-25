@@ -198,6 +198,7 @@ function KamajiConnectionTab({ id, provider }: TabProps) {
 // blank-kubeconfig-keeps semantics as the kamaji tab above.
 function DbaasConnectionTab({ id, provider }: TabProps) {
   const [form, setForm] = useState<DbaasFormState>(() => dbaasFormFromService(provider))
+  const platform = !!provider.config?.platformInstallationId
   const save = useEsSave(id)
   const submit = () => {
     save.mutate({
@@ -215,11 +216,11 @@ function DbaasConnectionTab({ id, provider }: TabProps) {
         <CardTitle className="text-eyebrow">Managed Databases (DBaaS) connection</CardTitle>
       </CardHeader>
       <CardContent className="grid gap-4">
-        <DbaasProviderForm form={form} setForm={setForm} mode="edit" />
+        <DbaasProviderForm form={form} setForm={setForm} mode="edit" platform={platform} />
         <Note>
           Changing the chart version here only affects databases created from now on — an existing
           database keeps the version it was pinned to. Removing an engine or version stops it being
-          offered; databases already on it keep running.
+          offered{platform ? " (for MariaDB read the box above)" : ""}; databases already on it keep running.
         </Note>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <ManagementClusterTest id={id} path="db-clusters" noun="database" />

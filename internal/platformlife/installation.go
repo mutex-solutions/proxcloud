@@ -54,8 +54,8 @@ type Spec struct {
 	// ObjectStore is optional, including on a round trip through an older client.
 	// This build can preserve a pair but cannot provision or remove it.
 	ObjectStore *ObjectStoreSpec `json:"objectStore,omitempty"`
-	// Databases are the database engines the platform runs an operator for beyond PostgreSQL (databases.go). nil and an
-	// empty list mean PostgreSQL alone; a PUT without the block for an installed platform keeps the stored one
+	// Databases are the database engines the platform runs an operator for beyond PostgreSQL, and which of them customers may
+	// create (databases.go). nil and an empty list mean PostgreSQL alone; a PUT without the block for an installed platform keeps the stored one
 	// (KeepDatabases).
 	Databases *DatabasesSpec `json:"databases,omitempty"`
 	// Registry is the platform's container registry (registry.go). nil and enabled false mean none; a PUT without the
