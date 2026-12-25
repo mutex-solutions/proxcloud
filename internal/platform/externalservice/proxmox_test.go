@@ -716,3 +716,28 @@ func TestPVEGPUAliasSpelling(t *testing.T) {
 		t.Errorf("aliases %v", got)
 	}
 }
+
+// A mapping for Kubernetes nodes is no server's, and what a node has of it is a GPU for the bill and the quota all the same.
+func TestPVEKubernetesGPUMappings(t *testing.T) {
+	es := &ExternalService{Config: map[string]any{"gpus": map[string]any{
+		"gpu1":     map[string]any{"alias": "nvidia-p40", "kubernetes": false},
+		"k8s-p40":  map[string]any{"alias": "NVIDIA_P40", "kubernetes": true},
+		"k8s-3090": map[string]any{"alias": "nvidia-3090", "kubernetes": true},
+		"k8s-none": map[string]any{"kubernetes": true}}}}
+	for id, want := range map[string][3]string{ // any, server, Kubernetes
+		"gpu1": {"nvidia-p40", "nvidia-p40", ""}, "k8s-p40": {"nvidia-p40", "", "nvidia-p40"}, "k8s-none": {}, "other": {},
+	} {
+		if got := [3]string{es.PVEGPUAliasOf(id), es.PVEServerGPUAliasOf(id), es.PVEKubernetesGPUAliasOf(id)}; got != want {
+			t.Errorf("%s is %q, want %q", id, got, want)
+		}
+	}
+	if got := es.PVEGPUMappingsFor("nvidia-p40"); !slices.Equal(got, []string{"gpu1"}) {
+		t.Errorf("a server can get the model from %v", got)
+	}
+	if got := es.PVEGPUMappingsFor("nvidia-3090"); got != nil {
+		t.Errorf("a server can get a model that only nodes have from %v", got)
+	}
+	if got := es.PVEGPUAliases(); len(got) != 2 || len(got["nvidia-p40"]) != 2 {
+		t.Errorf("aliases %v", got)
+	}
+}

@@ -117,7 +117,7 @@ A server gets the free GPUs that sit closest together, in the order of their pla
 - Set `CUDA_DEVICE_ORDER=PCI_BUS_ID` in the server, so that CUDA numbers the GPUs as the server's page does.
 - **Resize** keeps the GPUs. It only goes to a flavor with the same GPU model and count.
 - A stopped server keeps its GPUs and is billed for them. Delete it to give them back.
-- A rollback or a restore is refused while another server uses a GPU that this one had then. A server whose restore failed keeps its GPUs for the next one, until you delete it.
+- A rollback or a restore is refused while another server uses a GPU that this one had then, and when your operator has reserved that GPU for Kubernetes nodes since. A server whose restore failed keeps its GPUs for the next one, until you delete it.
 
 ## Spread groups
 

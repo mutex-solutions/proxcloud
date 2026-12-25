@@ -1452,6 +1452,16 @@ still take an empty `serviceId` for none and use the project's object store, and
 the `dns-ownership` routes, which always need a named service, answer
 `404 DNS service not found on this project`.
 
+`GET /api/v1/project/{id}/gpu-capacity` answers `{visible, region, capacity, warnings}`; `capacity` is empty while the operator does
+not show it to the project. Per GPU model it has `available` and `total`, `maxPerServer` (the most one new server can get) and
+`maxOnOneSocket` (the same with `gpuSameSocket`). These are the cards for servers. A model with cards set apart for Kubernetes
+nodes also has `kubernetes: {available, total, maxPerServer}` (from v0.19.0), where `maxPerServer` is the most one node can get. A
+model that only Kubernetes nodes have answers 0 for servers. The operator's view is `GET /api/v1/admin/service/{id}/gpu-info`
+(`admin:service:read`): `cards` has every card for servers, `kubernetes` the others, per Proxmox node and mapping: `{node,
+mapping, model, addresses, total, inUse, free, holders: [{vmid, name}], problems}`. `free` is 0 there while the mapping has a problem
+that only the operator can mend on that node
+([Cards for Kubernetes nodes](../web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#cards-for-kubernetes-nodes)).
+
 `GET /api/v1/project/{id}/resource-types` lists the project's locations, one per service and region, each with the
 `resourceTypes` it can create. The location of a managed Kubernetes service also has `computeServiceId` (from v0.18.0): the
 Proxmox service that gets the workers of a new cluster, whose flavors, quota and networks the create uses. It is absent when a

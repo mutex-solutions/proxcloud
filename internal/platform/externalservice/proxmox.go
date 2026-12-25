@@ -80,7 +80,8 @@ package externalservice
 //	    "backupStorage": "nas-backup",         // shared store of server backups (NFS, CephFS, PBS); absent = none
 //	    "importStorage": "nas-templates",      // store with import content for customer images; absent = no import
 //	    "importUnknownSizeMaxGiB": 20,         // spool limit for a URL that states no size; absent = refuse such a URL
-//	    "gpus": {},                            // Phase 6 — {mappingId: {"alias": "nvidia-4090"}}
+//	    "gpus": {},                            // Phase 6 — {mappingId: {"alias": "nvidia-4090"}}; with "kubernetes": true the
+//	                                           // cards of the mapping go to Kubernetes nodes and to no server
 //	    "overcommit": {"cpu": 4},              // scheduler capacity multiplier
 //	    "reservedPlatformMemory": {"pve1": 16384}, // MiB per node the platform's own node groups may still grow into,
 //	                                           // written by a platform run: kept free by every placement
@@ -1153,35 +1154,77 @@ func (e *ExternalService) PVEBlockProfiles() []PVEStorageProfile {
 	return out
 }
 
-// PVEGPUMappingsFor resolves EVERY cluster PCI mapping carrying a GPU alias, however it is spelled: this and the two
-// below compare and answer the normalized alias (config.gpus = {"<mappingId>": {"alias": "nvidia-p40"}}). Several mappings
-// may share one alias — the common "one mapping per card" operator shape — so this
-// returns a set, sorted for deterministic scheduling. Empty = the alias is unmapped.
+// PVEGPUMappingsFor resolves EVERY cluster PCI mapping carrying a GPU alias whose cards go to servers, however the alias is
+// spelled: this and those below compare and answer the normalized one (config.gpus = {"<mappingId>": {"alias":
+// "nvidia-p40"}}). Several mappings may share one alias — the common "one mapping per card" operator shape — so this
+// returns a set, sorted for deterministic scheduling. Empty = no server can get the alias.
 func (e *ExternalService) PVEGPUMappingsFor(alias string) []string {
-	m, _ := e.Config["gpus"].(map[string]any)
 	var out []string
-	for mappingID, raw := range m {
-		g, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		if a := cloud.NormalizeGPUAlias(str(g["alias"])); a != "" && a == cloud.NormalizeGPUAlias(alias) {
+	for _, mappingID := range e.PVEGPUAliases()[cloud.NormalizeGPUAlias(alias)] {
+		if e.PVEServerGPUAliasOf(mappingID) != "" {
 			out = append(out, mappingID)
 		}
 	}
-	sort.Strings(out)
 	return out
 }
 
-// PVEGPUAliasOf names the GPU model of a PCI mapping ("" = the mapping is not a GPU).
+// PVEGPUAliasOf names the GPU model of a PCI mapping ("" = the mapping is not a GPU), of either kind: what a machine has is
+// billed and counted in the quota whichever way it got it. Which cards there are to hand out is a question to the two below.
 func (e *ExternalService) PVEGPUAliasOf(mappingID string) string {
 	m, _ := e.Config["gpus"].(map[string]any)
 	g, _ := m[mappingID].(map[string]any)
 	return cloud.NormalizeGPUAlias(str(g["alias"]))
 }
 
+// PVEServerGPUAliasOf is PVEGPUAliasOf for the mappings whose cards go to servers, "" for every other.
+func (e *ExternalService) PVEServerGPUAliasOf(mappingID string) string {
+	if e.PVEKubernetesGPUAliasOf(mappingID) != "" {
+		return ""
+	}
+	return e.PVEGPUAliasOf(mappingID)
+}
+
+// PVEKubernetesGPUAliasOf is PVEGPUAliasOf for the mappings whose cards go to Kubernetes nodes, "" for every other:
+// {"k8s-nvidia-3090": {"alias": "nvidia-3090", "kubernetes": true}}.
+func (e *ExternalService) PVEKubernetesGPUAliasOf(mappingID string) string {
+	m, _ := e.Config["gpus"].(map[string]any)
+	g, _ := m[mappingID].(map[string]any)
+	if marked, _ := g["kubernetes"].(bool); !marked {
+		return ""
+	}
+	return e.PVEGPUAliasOf(mappingID)
+}
+
+// PVEHasKubernetesGPUs reports a provider with a mapping whose cards go to Kubernetes nodes.
+func (e *ExternalService) PVEHasKubernetesGPUs() bool {
+	m, _ := e.Config["gpus"].(map[string]any)
+	for id := range m {
+		if e.PVEKubernetesGPUAliasOf(id) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// PVEGPUMarksNotRead are the mappings whose "kubernetes" is neither true nor false ("true" in quotes, 1): it counts for
+// nothing, and their cards go to servers.
+func (e *ExternalService) PVEGPUMarksNotRead() []string {
+	m, _ := e.Config["gpus"].(map[string]any)
+	var out []string
+	for id, raw := range m {
+		g, _ := raw.(map[string]any)
+		if mark := g["kubernetes"]; mark != nil {
+			if _, read := mark.(bool); !read {
+				out = append(out, id)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // PVEGPUAliases lists the distinct GPU aliases the provider offers, each with its
-// mapping ids (the capacity reads walk this).
+// mapping ids of either kind (the capacity reads and the default price rules walk this).
 func (e *ExternalService) PVEGPUAliases() map[string][]string {
 	m, _ := e.Config["gpus"].(map[string]any)
 	out := map[string][]string{}
