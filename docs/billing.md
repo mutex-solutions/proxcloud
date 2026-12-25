@@ -94,6 +94,16 @@ a `resourceType` that is no type of `billingresource.Catalog()` (the list
 types ignoring case, and the type is stored in the catalog's spelling. The create
 answers 404 for a `pricePlanId` that names no plan.
 
+While the settings of managed services have a container registry on, a change of a
+plan or a rule after which every customer would pay more than once for what is
+stored there is refused with 409 and undone (`Handler.pricePlanWrite`): a second
+rule for `registry` that prices `size_gb` without a filter in the enabled public
+plans that cover the registry, whether by a create, an update, a rule clone, or a
+plan that is enabled or widened. A rule with a filter is taken. The save of those
+settings can carry the price itself and takes the same lock
+([managed-services.md](managed-services.md#container-registry)). No other resource type
+has this rule.
+
 **Time units and their divisors.** Rules are cadenced. The cadence controls both
 how often a rule is charged and the per-cycle **cap** (`BillingContext.timeUnitLimit`,
 from `billingConfiguration.settings.timeUnitLimits`, else defaults):

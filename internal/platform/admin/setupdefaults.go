@@ -420,8 +420,10 @@ func (h *Handler) applyDefaults(ctx context.Context, sd *seedDefaults, serviceID
 	}
 	var out []defaultsItem
 	err := h.repo.db.WithTx(ctx, func(ctx context.Context) error {
-		if err := h.repo.db.LockXact(ctx, defaultsLockKey); err != nil {
-			return err
+		for _, key := range []string{defaultsLockKey, registryPriceLock} {
+			if err := h.repo.db.LockXact(ctx, key); err != nil {
+				return err
+			}
 		}
 		st, err := h.readDefaultsState(ctx, serviceID)
 		if err != nil {

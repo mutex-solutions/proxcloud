@@ -2556,8 +2556,10 @@ run with an engine has been made on a lab.**
 
 **No release offers this yet.** The platform run can build the registry of the chart
 [`proxcloud-registry`](../deploy/charts/proxcloud-registry/README.md), and the plan, the Check and the settings know it, but
-this release's BOM does not name the chart: a save that turns `spec.registry` on is refused with that reason, and the
-settings page does not show it.
+this release's BOM does not name the chart: a save that turns `spec.registry` on is refused with that reason. The settings
+page (step 1, **Container registry**) shows one switch, off, with the same reason; it reads it from `GET …/platform/bom`, so
+the switch opens by itself with the first release that has the chart. A site that leaves it off sends and stores nothing, and
+a block that was saved with `enabled: false` over the API stays as it is.
 
 `spec.registry` gives each project a place for images at `<host>/<project id>/…`:
 
@@ -2610,6 +2612,21 @@ when a Remove left that provider disabled: delete it under Cloud providers first
   a namespace that no run made is never recorded, so a Remove leaves it.
 - **There is no copy of the images outside the host.** Object storage and its deletion do not touch them: switching object
   storage off with the delete-data approval leaves the registry's volume, record and certificate as they are.
+
+- **The price is set with the switch.** The page shows the price per GB-month beside it. The rules for `registry` in the
+  enabled public plans are shown and kept, all of them, because the charge adds up every one that matches; so are those of
+  plans for single billing profiles (`SCOPED`). Where no public plan has one the page proposes 0.10, on a site that bills in
+  USD; `0` gives the storage away. The save sends it as `registryPrice` ([api.md](api.md)), one hourly rule of the price
+  divided by 730, and the settings and the price are stored together or not at all. A registry that runs without a price gets
+  none until somebody enters one.
+  - The save looks at the plans again. It is refused when the plan was disabled or limited meanwhile, or when a price is
+    there by then; the page reads both again. While the registry is on, the price plans' own routes put no second rate on
+    every customer either ([billing.md](billing.md#price-plans-and-price-plan-rules)).
+  - When the page cannot read the plans, the registry cannot be switched on there and no price can be set, until a retry
+    reads them. The other settings of a registry that runs are saved.
+  - A plan that is limited to named providers does not cover a registry that is not registered yet, and then the page says
+    that there is no public rate. Make a public plan under **Price plans** (a new one covers every provider), or, once the
+    registry is registered, add its provider to `serviceProviders` with `PUT /admin/price-plan/{id}`.
 
 The Check has these rows while the settings ask for a registry. Only the first three can fail, and only before it is built.
 The row `spec` fails too, also later: without a certificate or token for the registry, and when the certificate you uploaded
@@ -3270,8 +3287,9 @@ admin check or the gateway's certificate state) is refused `409 object_store_pre
 also sends `deleteData: "delete the data"`, the approval to delete the data of the stateful
 features the Remove takes away ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval)).
 The same holds for a [container registry](#container-registry) a run began to build: `409 registry_preserved`, with the names of the functions that run
-its images. The one approval covers everything that is recorded. The page does not ask for it yet where a registry is recorded without
-object storage: send the approval over the API, `POST …/runs` with `{"kind": "remove", "deleteData": "delete the data"}`.
+its images. The one approval covers all data the platform holds when the run comes to it, the stores' and the registry's, also what
+was not recorded when it was given; the page says so where it asks. Where a registry is recorded, the page sends the first Remove
+without the approval, shows the refusal with the names of the functions, and then asks for it.
 The run:
 
 1. refuses with `tenants_exist` while the cluster's ArgoCD holds an Application labelled
