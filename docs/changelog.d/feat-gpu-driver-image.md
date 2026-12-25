@@ -27,6 +27,6 @@
 
 - The weekly run and the runs on a push of `vm-templates.yml` build the two images as well, on the project's own cluster.
 - `images/build.py` no longer deletes a finished template whose tag `pc-public` an operator took off. It took it for one that a failed
-  build had left; those it still removes, by their tag `pc-building`. Such a withdrawn template stays until you delete it.
+  build had left; those it still removes, by the tags that a VM has until it is published. Such a withdrawn template stays until you delete it.
 - **The installer** clones the object store's VM and the sandbox entry VM from a published template when the node has one. Before, it
   could take one whose tag `pc-public` was off, however old. VMs that exist are not touched.

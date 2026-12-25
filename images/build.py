@@ -434,13 +434,14 @@ def cmd_build(pve, a, img):
     version = now.strftime("%Y%m%d%H%M")
     # An earlier failed run must not leave its base or half-built template behind. The exact name of a build of
     # this slug (pc-<slug>-<version>), never a prefix: `pc-debian-13-` is also the start of `debian-13-desktop`.
-    # packer() marks its VM `pc-building` and publishing takes that off, so one whose `pc-public` an operator took off stays.
+    # Until it is published such a VM has `pc-building` of packer(), or `pc-base` of the base it was just cloned from. One whose
+    # `pc-public` an operator took off has neither and stays.
     base_name = "pc-tmp-%s-%s" % (a.os, a.node)
     half_built = re.compile(r"pc-%s-[0-9]{12}" % re.escape(a.os))
     for v in vms:
         if v.get("pool") == POOL and v.get("node") == a.node and (
                 v.get("name") == base_name
-                or (half_built.fullmatch(str(v.get("name", ""))) and "pc-building" in str(v.get("tags", "")))):
+                or (half_built.fullmatch(str(v.get("name", ""))) and re.search(r"pc-(building|base)\b", str(v.get("tags", ""))))):
             pve.destroy(a.node, v["vmid"])
     name = "pc-%s-%s" % (a.os, version)
     if img.get("iso"):
