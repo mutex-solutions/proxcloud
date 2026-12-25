@@ -433,7 +433,7 @@ starts the API (whose reconcile pins them) and signs in with a scripted browser 
 `python3 test/mariadb/drill.py` runs the chart `database-cluster` against the real mariadb-operator with its webhook, the
 Cilium and the operator that the platform BOM pins, and a RustFS store, in kind with three machines whose volumes cannot
 move. No workflow runs it: run it by hand when the chart's MariaDB part or the operator's version changes, and before a lab
-run. It needs Docker, kind, kubectl, helm and curl, about 12 GiB of memory and half an hour. It works in a directory
+run. It needs Docker, kind, kubectl, helm, Go and curl, about 12 GiB of memory and half an hour. It works in a directory
 of its own below `DRILL_DIR` (or the temporary directory) with a cluster whose name it makes up, and removes only these.
 `test/mariadb/test_drill.py` checks that without a cluster, in the `installer` job.
 
@@ -444,6 +444,11 @@ of its own below `DRILL_DIR` (or the temporary directory) with a cluster whose n
   rows of each.
 - **The update**: databases made on 0.6.2 take the chart of the tree. One had a schedule change that was refused, one is a
   restored one, one runs 10.11 with three instances.
+- **The portal's part**, which a chart alone cannot do: `drill.py portal` runs the portal's own code
+  (`TestMariaDBDrillPortal`) as the service account of `deploy/dbaas-cluster/rbac.yaml`. It makes databases with one and with
+  three instances, and one as v0.17 left it, and restores them, also after they were deleted. It resets passwords, and deletes databases with and
+  without the right on volume claims. When `app` cannot sign in, it prints the operator's users and grants; `drill.py up portal` leaves the
+  cluster up to look at.
 - `drill.py big` measures the staging space of a backup and a restore of data that does not compress, in about 25 minutes,
   and fails when it is more than half of a 40 GiB system disk; the other half is for the system, its images and logs.
   5 GiB took 10.9 GiB at most in the backup and 16.7 GiB in the restore.

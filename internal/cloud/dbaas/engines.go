@@ -381,6 +381,11 @@ func ConnectionSecret(engine, dbID string) (name, userKey, passKey, dbKey string
 // deliberately OUTSIDE the Application so an ArgoCD sync never re-rolls the password.
 func AuthSecretName(dbID string) string { return dbID + "-auth" }
 
+// RootSecretName is the root password of a MariaDB database (key "password"), the chart's rootPasswordSecretKeyRef. The
+// operator signs in with it; nobody is shown it. The portal writes it at create, because a restored database needs the
+// one of its source. On a database from before v0.18.0 the operator made it, under the same name and key.
+func RootSecretName(dbID string) string { return dbID + "-root" }
+
 // NeedsAuthSecret reports whether CreateDatabase must provision the engine's auth secret.
 func NeedsAuthSecret(engine string) bool {
 	return engine == EngineMariaDB || engine == EngineValkey || engine == EngineKafka

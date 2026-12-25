@@ -9,7 +9,9 @@ package project
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
@@ -47,6 +49,34 @@ func restoreRow(rows []cloud.CloudResource, serviceID, region string, spec dbaas
 	return source
 }
 
+func hasRestoreRow(rows []cloud.CloudResource, spec dbaas.DatabaseSpec) bool {
+	return slices.ContainsFunc(rows, func(r cloud.CloudResource) bool { return r.ExternalID == spec.RestoreFrom.SourceID })
+}
+
+// archivedRestoreRow is the row a deleted database had last, as restoreRow takes it, none without one.
+func archivedRestoreRow(archived []cloud.History, spec dbaas.DatabaseSpec) []cloud.CloudResource {
+	var last *cloud.History
+	for i := range archived {
+		h := &archived[i]
+		if h.ExternalID == spec.RestoreFrom.SourceID && h.DeletedAt != nil && (last == nil || h.DeletedAt.After(*last.DeletedAt)) {
+			last = h
+		}
+	}
+	if last == nil {
+		return nil
+	}
+	return []cloud.CloudResource{{ID: last.CloudResourceID, Type: last.Type, ExternalID: last.ExternalID, ProjectID: last.ProjectID,
+		ServiceID: last.ServiceID, Region: last.Region, Data: last.Data}}
+}
+
+// noRestoreRow is why restoreRow found none. A deleted database has no row any more.
+func noRestoreRow(rows []cloud.CloudResource, spec dbaas.DatabaseSpec) string {
+	if !hasRestoreRow(rows, spec) {
+		return "restore: the source database is not in this project, or was deleted. A backup can be restored only while the database it was taken from exists"
+	}
+	return fmt.Sprintf("restore: select one %s source with backups in this location and the same version", spec.Engine)
+}
+
 func restoreLocation(r *http.Request, proj *Project, es *externalservice.ExternalService, region, configured string) bool {
 	if !es.IsDbaas() || es.IsDisabled() || es.ID == "" || strings.TrimSpace(region) == "" ||
 		!es.ServiceEnabledInRegion("database", region) || (configured != "" && configured != region) {
@@ -81,15 +111,27 @@ func (h *Handler) checkRestore(r *http.Request, proj *Project, es *externalservi
 	if err != nil {
 		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "restore: could not read the database list")
 	}
+	// A MariaDB database that was just deleted is a source until the sweep has taken its password (dbaas.restoreSource).
+	deleted := spec.Engine == dbaas.EngineMariaDB && !hasRestoreRow(rows, spec)
+	if deleted {
+		archived, err := h.cloud.FindArchivedSince(r.Context(), proj.ID, es.ID, time.Unix(0, 0).UTC())
+		if err != nil {
+			return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "restore: could not read the database list")
+		}
+		rows = archivedRestoreRow(archived, spec)
+	}
 	source := restoreRow(rows, es.ID, region, spec)
 	if source == nil {
-		return httpx.BadRequest(fmt.Sprintf("restore: select one %s source with backups in this location and the same version", spec.Engine))
+		return httpx.BadRequest(noRestoreRow(rows, spec))
 	}
 	db := source.Data["database"].(map[string]any)
 	created, _ := db["created_at"].(string)
 	ok, err := ds.CheckRestoreSource(r.Context(), es.ID, spec, created)
 	if err != nil {
 		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "restore: could not read the source database")
+	}
+	if !ok && deleted {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, "restore: the source database was deleted, and the password its backups work with was removed with it, so nothing was created")
 	}
 	if !ok {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "restore: source database, its backup settings or the chosen backup changed; refresh and review the source")

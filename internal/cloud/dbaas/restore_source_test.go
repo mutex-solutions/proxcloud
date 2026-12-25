@@ -21,6 +21,11 @@ func (api *restoreReadAPI) GetApplication(_ context.Context, ns, name string) (m
 	return api.app, api.err
 }
 
+// GetSecretData finds no marker: the source was never deleted by the portal.
+func (api *restoreReadAPI) GetSecretData(context.Context, string, string) (map[string][]byte, error) {
+	return nil, nil
+}
+
 func (api *restoreReadAPI) ListCRs(_ context.Context, group, _, plural, ns, _ string) ([]map[string]any, error) {
 	api.reads = append(api.reads, ns+"/"+plural+"."+group)
 	return api.backups, api.err

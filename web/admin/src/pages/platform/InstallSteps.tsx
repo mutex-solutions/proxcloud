@@ -403,7 +403,7 @@ function DatabaseEngines({ form, onChange, bom, installation, unpriced, canManag
           <p>
             With the tick customers can create MariaDB 11.8 databases once an apply has succeeded. It installs an operator, which takes about 256 MiB of memory on
             each dbaas machine and stays once it is there. Without the tick nobody can create one; the databases that exist and their backups go on.
-            Customers cannot restore a MariaDB backup themselves yet.
+            The customer&apos;s console does not offer to restore a MariaDB backup yet; the API does.
           </p>
         </div>
         {form.mariadb ? (
