@@ -22,8 +22,8 @@
 #
 # internal/platformlife/bom_test.go keeps installer/playbooks/group_vars/all/versions.yml and the values of stage 40's
 # ArgoCD and cert-manager equal to this file, but the installer's k3s and pc_defaults.services.k8s_version: those two
-# may stay one minor behind this file and are never ahead of it. They are at 1.35.10 while this file names 1.36.8 (the
-# installer path takes a minor step in a release of its own), and the kubectl in images.clusterctl follows them.
+# may stay one minor behind this file and are never ahead of it. They are on 1.35 while this file names 1.36.8 (the
+# installer path takes a minor step in a release of its own), and the kubectl in images.clusterctl follows k8s_version.
 schemaVersion: 1
 release: 0.18.0-dev                # "-dev" on main between releases; at a stable tag deploy/charts/proxcloud appVersion without "v" (a candidate keeps the chart of the last stable release)
 kubernetes:

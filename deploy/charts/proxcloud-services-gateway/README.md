@@ -1,6 +1,6 @@
 # Managed-services gateway: S3
 
-Chart 0.4.0 is **off by default**. `enabled: false` renders no objects. A tag `proxcloud-services-gateway-v<version>`
+Chart 0.4.1 is **off by default**. `enabled: false` renders no objects. A tag `proxcloud-services-gateway-v<version>`
 publishes it via `.github/workflows/helm.yml` to the same OCI repository as the other charts. The platform BOM pins one
 published version, and a run enables it with `spec.objectStore`. Installing the chart by hand is not supported.
 
@@ -11,7 +11,7 @@ mapped to a name that might already exist. Supply the following inputs. Helm val
 provenance or availability:
 
 - `image`: a reviewed HAProxy image by `registry/repository@sha256:<64 lowercase hex digits>`, no tag. The default is
-  `docker.io/library/haproxy@sha256:64361e5b22f7cac2b38e991484233e8c25f38fa45075b660c1b0dba8af55df69` (HAProxy
+  `docker.io/library/haproxy@sha256:c7c13243c8cc6793365e823506234e8d03857faa12eef4bedc1ae0cfc0da81a8` (HAProxy
   3.2.29, the Docker Hub official image's multi-arch index digest). The image must provide `haproxy` on `PATH`, TLS
   with separate key loading, the bandwidth filter and support for non-root UID 10001 (the chart runs it as UID
   10001, not the image's `haproxy` user). Validate the config with that build before use; Helm does not parse
@@ -57,7 +57,9 @@ provenance or availability:
   them in `loadBalancerSourceRanges` and HAProxy denies every other source with a `src` ACL, at both layers. The
   admin frontends speak TLS with the same certificate and SNI host as the tenant frontend.
 - `s3.pagesWithoutCookies` (`false` by default, from chart 0.4.0): pages opened from buckets run without cookies
-  ([Pages from buckets](#pages-from-buckets)). While it is false the chart renders what 0.3.3 rendered, byte for byte.
+  ([Pages from buckets](#pages-from-buckets)). While it is false, chart 0.4.0 renders what 0.3.3 rendered, byte for byte, so that
+  move replaces no pod. Chart 0.4.1 has a newer image, so a move to it replaces both pods; that happens only when a platform
+  BOM pins it.
 
 The tenant upstream is HTTP `objectstore-svc.<tenant namespace>.svc.cluster.local:9000`; the internal admin frontend
 (9444) reaches `objectstore-internal-svc.<internal namespace>.svc.cluster.local:9000` and nothing else does. The
@@ -176,7 +178,9 @@ same checks.
 ## Image pin
 
 The default image is the Docker Hub official `library/haproxy` 3.2.29 (the long-term 3.2 branch, the same branch the
-product's balancer appliance runs on Ubuntu 26.04), pinned by its multi-arch index digest. Checked on 2026-12-19:
+product's balancer appliance runs on Ubuntu 26.04), pinned by its multi-arch index digest. Chart 0.4.1 takes the build of
+2026-12-19: the same HAProxy on a newer Debian base, without the known faults of its `passwd` and `libzstd` packages
+(CVE-2026-150246, CVE-2026-124851), which the gateway does not run. Checked on 2026-12-25:
 
 - **Licence**: HAProxy is GPL-2.0 with the OpenSSL linking exception (upstream `LICENSE`); the image ships it
   unmodified, as the product's balancer appliances do.

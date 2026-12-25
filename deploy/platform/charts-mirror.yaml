@@ -35,12 +35,12 @@
 # (Apache-2.0 or MIT); it is the licence of the upstream repository, read by a person, not by the script.
 schemaVersion: 1
 charts:
-  - {name: argo-cd, version: 10.14.0, repo: ghcr.io/argoproj/argo-helm, digest: "sha256:09ca0a888b05bdf4c21a7c812dd7612156f63eb2a9fde0434ddb3ee095599a85", licence: Apache-2.0}
+  - {name: argo-cd, version: 10.20.14, repo: ghcr.io/argoproj/argo-helm, digest: "sha256:2709b205f2cc5c2e9e013e2c7bb47b6ae295978e4a2bbcd02778862ecbdcaca3", licence: Apache-2.0}
   - {name: cert-manager, version: v1.21.4, repo: "https://charts.jetstack.io", digest: "sha256:5c5c7bc9ef81192ea5b4e3f32cf5d1524557d39c26b86ef4f3ebd96429750ae2", licence: Apache-2.0}
   - {name: cilium, version: 1.19.12, repo: "https://helm.cilium.io", digest: "sha256:f4abec6d3f21587cac849fba2c74f055306fd2c936ec7b5639778a3d862cacc2", licence: Apache-2.0}
   - {name: metallb, version: 0.16.2, repo: "https://metallb.github.io/metallb", digest: "sha256:96667a810bdf9b9d1e6d320af16a4e66c63ba56301bc21005e645cd7a1c298a4", licence: Apache-2.0}
   - {name: cloudnative-pg, version: 0.29.2, repo: "https://cloudnative-pg.github.io/charts", digest: "sha256:9df3f074ecaa8af10277ad155899470618ea9a565d7c7c48187bdc7887655960", licence: Apache-2.0}
-  - {name: proxmox-csi-plugin, version: 0.5.17, repo: ghcr.io/sergelogvinov/charts, digest: "sha256:3bec3459e1aae65df3449094282c83bff850f06a57e27b8d5ae6c8bc74cd7e48", licence: Apache-2.0}
+  - {name: proxmox-csi-plugin, version: 0.5.19, repo: ghcr.io/sergelogvinov/charts, digest: "sha256:a447bbaaa1d21e272daec75d23d79e13430e1ebbb1ff66f265ea2f2868a5a755", licence: Apache-2.0}
   - {name: kamaji-etcd, version: 0.19.0, repo: "https://clastix.github.io/charts", digest: "sha256:dc0f2aa882ea8a7a4c217e6024fac3b6536fd61f70a6c230f7fa08de77657da6", licence: Apache-2.0}
   - {name: kamaji-crds, version: 26.12.4-edge, git: "https://github.com/clastix/kamaji", tag: 26.12.4-edge, commit: d0c56578b9d77f9dd3071a24f685d554dba5a6ba, path: charts/kamaji-crds, appVersion: 26.12.4-edge, licence: Apache-2.0}
   - {name: kamaji, version: 26.12.4-edge, git: "https://github.com/clastix/kamaji", tag: 26.12.4-edge, commit: d0c56578b9d77f9dd3071a24f685d554dba5a6ba, path: charts/kamaji, appVersion: 26.12.4-edge, licence: Apache-2.0, vendorName: kamaji-etcd, vendorVersion: 0.19.0, vendorRepo: "https://clastix.github.io/charts", vendorDigest: "sha256:dc0f2aa882ea8a7a4c217e6024fac3b6536fd61f70a6c230f7fa08de77657da6"}

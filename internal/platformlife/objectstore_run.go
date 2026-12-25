@@ -43,9 +43,6 @@ const (
 	storeRegion = "us-east-1"
 	// storeHeadroomPct is the free space the store pair must leave on each system node's boot store.
 	storeHeadroomPct = 15.0
-	// servicesGatewayDefaultImage is the gateway chart's pinned default image (deploy/charts/proxcloud-services-gateway
-	// values.yaml); a test keeps the two equal.
-	servicesGatewayDefaultImage = "docker.io/library/haproxy@sha256:64361e5b22f7cac2b38e991484233e8c25f38fa45075b660c1b0dba8af55df69"
 	// storeLogLevel and the disabled protocol switches are the installer's 45-object-store.yml defaults.
 	storeLogLevel = "info"
 	// storeAdminTenantPort and storeAdminInternalPort are the gateway's TLS admin ports (the Services the chart
@@ -211,7 +208,8 @@ func storeChartValues(b *BOM, in RenderInput, c Component) (map[string]any, erro
 }
 
 // gatewayChartValues are the gateway chart's overrides when the run enables it: the enabled flag and the inputs
-// from spec.objectStore, with the gateway chart's pinned default image. The settings have one path-style host and
+// from spec.objectStore. The image is the one the pinned chart brings, so that its pods are replaced by a move of the
+// chart, which the plan names, and never by an update of the portal. The settings have one path-style host and
 // introduced address; storeGatewayValues holds the full preview checks and runs in the plan and Check stages.
 func gatewayChartValues(b *BOM, c Component, in RenderInput) (map[string]any, error) {
 	route, err := b.storeGateway()
@@ -242,7 +240,7 @@ func gatewayChartValues(b *BOM, c Component, in RenderInput) (map[string]any, er
 		return nil, err
 	}
 	return map[string]any{
-		"enabled": true, "image": servicesGatewayDefaultImage, "address": s.GatewayIP, "tlsSecretName": s.storeTLSSecretName(),
+		"enabled": true, "address": s.GatewayIP, "tlsSecretName": s.storeTLSSecretName(),
 		"tls": storeGatewayTLSValues(s),
 		"s3":  storeGatewayS3Values(s, route, adminSources),
 	}, nil

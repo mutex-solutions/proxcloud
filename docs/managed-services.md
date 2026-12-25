@@ -5730,8 +5730,8 @@ to the Kubernetes provider next to the versions it has, **only once the 1.36.8 n
 published on every node the provider uses**, as it did for 1.36.6
 ([What a tenant can use after the install](#what-a-tenant-can-use-after-the-install)).
 
-**The installer path stays on 1.35.10 and v0.8.9.** `installer/playbooks/group_vars/all/versions.yml`
-keeps k3s `v1.35.10+k3s1`, `services.k8s_version` 1.35.10 as [Upgrade to Kubernetes 1.36.6](#upgrade-to-kubernetes-1366)
+**The installer path stays on 1.35 and v0.8.9.** `installer/playbooks/group_vars/all/versions.yml`
+keeps k3s on 1.35 (`v1.35.12+k3s1` from 0.18.0) and `services.k8s_version` at 1.35.10, as [Upgrade to Kubernetes 1.36.6](#upgrade-to-kubernetes-1366)
 explains, and `kube_vip` v0.8.9: that pin is the services cluster's static pod image, which the chart's
 default renders and `TestChartKubeadmControlPlaneMatchesTheInstaller` compares with the chart. The
 platform's own kube-vip v1.3.2 moves only with the console's upgrade, whose render passes the BOM's
@@ -5963,8 +5963,8 @@ them through the product; it is a precaution, the roll itself breaks none. Not r
 API server yet: the drill creates a database and a tenant cluster with an allow-list on the moved
 platform.
 
-**The installer path stays on 1.35.10.** `installer/playbooks/group_vars/all/versions.yml` keeps
-k3s `v1.35.10+k3s1` and `services.k8s_version` 1.35.10: `make upgrade` would move a management
+**The installer path stays on 1.35.** `installer/playbooks/group_vars/all/versions.yml` keeps
+k3s on 1.35 and `services.k8s_version` at 1.35.10: `make upgrade` would move a management
 cluster of several servers, which runs Traefik, in place and without any of this upgrade's gates,
 and nothing of that path was studied for 1.36. The kubectl in the clusterctl image therefore stays
 1.35.10, one minor behind the 1.36 API servers it talks to, which is inside Kubernetes' skew rule

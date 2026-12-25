@@ -205,16 +205,13 @@ class RowsTests(unittest.TestCase):
         self.assertEqual([ref for name, ref in refs if name == "postgres-compose"], [compose])  # and not the postgres:5432 of an address
         gateway = "deploy/charts/proxcloud-services-gateway/"
         chart, readme = ((ROOT / (gateway + n)).read_text() for n in ("values.yaml", "README.md"))
-        go = (ROOT / "internal/platformlife/objectstore_run.go").read_text()
         self.assertIn(("haproxy", re.search(r"^image: (\S+)", chart, re.M).group(1)), refs)
         tag = re.search(r'quay\.io/coreos/etcd, tag: "([^"]+)"', (ROOT / bu.BOM).read_text()).group(1)
         self.assertIn(("etcd", "quay.io/coreos/etcd:" + tag), refs)
-        # The README names the version of a digest; one that is not in the chart or in the program names nothing.
+        # The README names the version of a digest; one that is not in the chart names nothing.
         moved = lambda text: re.sub(r"(library/haproxy@)sha256:[0-9a-f]{64}", r"\g<1>" + A, text)  # noqa: E731
-        run = "internal/platformlife/objectstore_run.go"
-        for changed in ({gateway + "values.yaml": moved(chart), run: moved(go)}, {gateway + "values.yaml": moved(chart)}, {run: moved(go)},
-                        {gateway + "README.md": moved(readme)}):
-            files = {gateway + "values.yaml": chart, gateway + "README.md": readme, run: go}
+        for changed in ({gateway + "values.yaml": moved(chart)}, {gateway + "README.md": moved(readme)}):
+            files = {gateway + "values.yaml": chart, gateway + "README.md": readme}
             with self.subTest(changed=sorted(changed)), tempfile.TemporaryDirectory() as tmp:
                 self.assertEqual(len(bu.pins([tree(tmp, files)], [row("haproxy")])), 1)
                 with self.assertRaisesRegex(bu.Unreadable, "names the version of that digest"):
@@ -229,6 +226,15 @@ class RowsTests(unittest.TestCase):
             self.assertEqual(bu.holds_of(tmp, older=True), {})
             with self.assertRaises(OSError):
                 bu.holds_of(tmp)
+
+    def test_the_program_of_an_older_branch_may_repeat_the_image_of_its_chart_and_no_other(self):
+        run, chart = next(iter(bu.COPIED.items()))
+        image = "docker.io/library/haproxy@" + A
+        other = "quay.io/new/thing:v1.0.0@" + A
+        for go, found in (('x = "%s"\n' % image, []), ('x = "%s"\ny = "%s"\n' % (image, other), ["%s line 2: %s" % (run, other)]),
+                          ('x = "%s"\n' % image.replace(A, B), ["%s line 1: %s" % (run, image.replace(A, B))])):
+            with self.subTest(go=go), tempfile.TemporaryDirectory() as tmp:
+                self.assertEqual(bu.uncovered(tree(tmp, {chart: "image: %s\n" % image, run: go}), bu.ROWS), found)
 
     def test_our_own_charts_and_images_and_comments_need_no_row(self):
         with tempfile.TemporaryDirectory() as tmp:

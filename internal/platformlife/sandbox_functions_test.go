@@ -1104,8 +1104,8 @@ func sandboxChartMovePlans(t *testing.T, old Embedded, target string) {
 		t.Errorf("sandboxes not built yet: %+v", c)
 	}
 	moved := append(slices.Clone(platform), "workload/sandbox ("+ClassChart+")", etcd, evict)
-	// From 0.2.6 the move changes the proxy's image alone: no node rolls.
-	only := was == "0.2.6"
+	// From 0.2.6 to 0.2.7 the move changes the proxy's image alone: no node rolls.
+	only := was == "0.2.6" && to == "0.2.7"
 	says := func(impact string) bool {
 		return strings.Contains(impact, "Running sandboxes stay, and no machine is replaced") && strings.Contains(impact, "its replicas are replaced one at a time") && strings.Contains(impact, "is cut once") &&
 			strings.Contains(impact, "changes only the image of sandbox-proxy") == only && strings.Contains(impact, "node-setup's pods are replaced one node at a time") != only
