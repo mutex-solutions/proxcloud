@@ -348,11 +348,11 @@ export default function SandboxesPage() {
         </TabsContent>
         {e2b && (
           <TabsContent value="templates">
-            <TemplatesTab key={pid} pid={pid} />
+            <TemplatesTab key={pid} pid={pid} scope={scope} />
           </TabsContent>
         )}
         <TabsContent value="api-keys">
-          <ApiKeysTab pid={pid} e2b={e2b} />
+          <ApiKeysTab pid={pid} scope={scope} e2b={e2b} />
         </TabsContent>
       </Tabs>
 

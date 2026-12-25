@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -63,8 +64,8 @@ def judge(runs=(), comments=(), total=None):
     return policy.check_nightly("o/r", answers(runs, comments, total), LINE, SHA)
 
 
-def comment(body, association="MEMBER", user_type="User"):
-    return {"body": body, "author_association": association, "user": {"type": user_type}}
+def comment(body, login="hiento09"):
+    return {"body": body, "author_association": "MEMBER", "user": {"login": login, "type": "User"}}
 
 
 class NightlyGateTests(unittest.TestCase):
@@ -132,15 +133,21 @@ class NightlyGateTests(unittest.TestCase):
                 self.assertIn("no triage verdict names it", judge([run]))
                 self.assertIsNone(policy.nightly_verdict(run, [comment("Looked at it.\n" + verdict)]))
         run = nightly_run()
-        for refused in (comment(verdict, association="CONTRIBUTOR"), comment(verdict, association="NONE"),
-                        comment(verdict, user_type="Bot"),
+        for refused in (comment(verdict, login="a-member-who-may-only-read"), comment(verdict, login="github-actions[bot]"),
+                        {**comment(verdict), "user": None},                  # the account is deleted
                         comment("triage-verdict: 4712 another run"),         # names another run
                         comment("triage-verdict: 4711"),                     # no verdict after the id
                         comment("> " + verdict),                             # a quote of someone's verdict
                         comment("see `triage-verdict: 4711 x` in the issue"),  # not at the start of a line
                         comment("triage-verdict: 47110 a longer id")):
-            with self.subTest(body=refused["body"], who=refused["author_association"]):
+            with self.subTest(body=refused["body"], who=refused["user"]):
                 self.assertIsNotNone(policy.nightly_verdict(run, [refused]))
+
+    def test_a_verdict_counts_from_the_owners_of_github_in_codeowners(self):
+        owners = re.findall(r"(?m)^/\.github/ (.+)$", (ROOT / ".github/CODEOWNERS").read_text(encoding="utf-8"))
+        self.assertEqual([line.split() for line in owners], [["@" + login for login in policy.MAINTAINERS]])
+        for login in policy.MAINTAINERS:
+            self.assertIsNone(policy.nightly_verdict(nightly_run(), [comment("triage-verdict: 4711 a mirror", login)]))
 
     def test_comments_are_read_since_the_run_on_every_page(self):
         pages = {1: [comment("x")] * 100, 2: [comment("triage-verdict: 4711 test defect, fixed in #700")]}
@@ -356,6 +363,42 @@ class TagOnItsLineTests(LineRepository):
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(policy.main(), code)
                 check.assert_called_once_with("v0.14.1")
+
+
+class ChartOnMergedCodeTests(LineRepository):
+    """A managed chart is tagged on main or on a release branch, never on a commit that nobody merged."""
+
+    def chart(self):
+        return subprocess.run([sys.executable, str(self.root / ".github/scripts/release_policy.py"), "chart"],
+                              capture_output=True, text=True, env={"PATH": os.environ["PATH"]})
+
+    def test_a_commit_of_main_or_of_a_release_branch_passes_and_any_other_is_refused(self):
+        self.install_scripts()
+        self.assertEqual(self.chart().returncode, 0, self.chart().stderr)  # the head of main
+        self.commit()
+        self.assertEqual(self.chart().returncode, 1)  # not on origin yet
+        self.publish()
+        git(self.root, "switch", "--quiet", "--detach", "HEAD~1")
+        self.assertEqual(self.chart().returncode, 0)  # an older commit of main, as a tag checks it out
+        self.switch("release/v0.14")
+        self.commit()
+        self.assertEqual(self.chart().returncode, 1)
+        self.publish()
+        self.assertEqual(self.chart().returncode, 0)
+        for branch in ("feat/chart", "release/next", "main-2"):
+            with self.subTest(branch=branch):
+                self.switch(branch, "main")
+                self.commit()
+                self.publish()
+                result = self.chart()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("::error::the tagged commit is neither on origin/main nor on a release branch", result.stderr)
+
+    def test_a_checkout_without_the_branches_is_refused(self):
+        self.install_scripts()
+        for branch in ("main", "release/v0.14"):
+            git(self.root, "update-ref", "-d", "refs/remotes/origin/" + branch)
+        self.assertEqual(self.chart().returncode, 1)
 
 
 class BaseCheckTests(LineRepository):
@@ -1240,7 +1283,7 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertEqual(read_yaml("deploy/charts/database-cluster/Chart.yaml")["version"], "0.6.4")
         self.assertEqual(read_yaml("deploy/charts/proxmox-kamaji-cluster/Chart.yaml")["version"], "0.3.1")
         self.assertEqual(read_yaml("deploy/charts/proxcloud-sandbox/Chart.yaml")["version"], "0.2.7")
-        self.assertEqual(read_yaml("deploy/charts/proxcloud-services-gateway/Chart.yaml")["version"], "0.3.3")
+        self.assertEqual(read_yaml("deploy/charts/proxcloud-services-gateway/Chart.yaml")["version"], "0.4.0")
         self.assertEqual(read_yaml("deploy/charts/proxcloud-registry/Chart.yaml")["version"], "0.1.0")
 
     def test_charts_readme_names_the_source_versions(self):
@@ -1316,7 +1359,9 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertLess(names.index(scan), names.index(gate))
         self.assertLess(names.index(gate), login)
         self.assertLess(login, push)
-        self.assertEqual(steps[push]["run"], 'docker push "$LOCAL_IMAGE"')
+        # What goes up is the scanned image, on a branch as on a tag (test_ci_gates.py runs the step).
+        self.assertEqual(re.findall(r"docker (?:push|tag) .+", steps[push]["run"]),
+                         ['docker push "$LOCAL_IMAGE"', 'docker tag "$LOCAL_IMAGE" "$pushed"', 'docker push "$pushed" | tee push.log'])
 
     def test_only_the_api_image_is_stamped_and_checked_before_the_push(self):
         steps = read_yaml(".github/workflows/docker.yml")["jobs"]["build"]["steps"]
@@ -1431,7 +1476,9 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertEqual(previous["if"], "github.ref_type == 'tag'")
         self.assertIn('bom_verify.py --release --bom "$bom"', previous["run"])
         self.assertIn("bom-verify", jobs["build"]["needs"])
-        self.assertEqual(jobs["release"]["needs"], ["changes", "build"])
+        # The Release waits for the tags, the tags for the attestation, and that for every image.
+        self.assertEqual([jobs[job]["needs"] for job in ("release", "tag-images", "attest")],
+                         [["changes", "tag-images"], ["changes", "attest"], ["changes", "build"]])
         self.assertNotIn("secrets.", str(gate))
         # helm.yml is a separate workflow: its app chart publication runs the same gate before it logs in or pushes.
         publish = read_yaml(".github/workflows/helm.yml")["jobs"]["publish"]["steps"]
@@ -1505,6 +1552,7 @@ class ReleaseContractTests(unittest.TestCase):
         installer = next(step for step in test_steps if step.get("name") == "Check the installer")
         self.assertIn(".venv/bin/python ../.github/scripts/tests/test_release_policy.py", installer["run"])
         self.assertIn(".venv/bin/python ../.github/scripts/tests/test_release_notes.py", installer["run"])
+        self.assertIn(".venv/bin/python ../.github/scripts/tests/test_release_images.py", installer["run"])
 
 
 if __name__ == "__main__":

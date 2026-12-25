@@ -8,6 +8,13 @@ The sign-in screen has a **Register** link — use it to open an account with yo
 
 The first time you sign in, ProxCloud sets up your account. If you are not in an organization yet, the start page asks you to create your organization and its first project, or, where the operator creates organizations, to wait for an invitation.
 
+## If the console asks whether this is your account
+
+The console remembers which account signed in last in your browser. When another one signs in, it asks: "You are now signed in as … Last time it was …"
+
+- **It is your account**, for example because you have two, or because you share the computer: press **Continue**.
+- **It is not:** press **Sign out**, then delete the cookies of the host the message names, and of the domains above it, in this browser, and sign in again. A web page below the same domain can have planted a cookie that signs you in to somebody else's account, so that they see what you enter there.
+
 ## Tell us who to bill
 
 Open **Billing** in the sidebar; it opens on the **Funds** tab. If your billing profile is still incomplete, this tab asks for your billing details before anything else:

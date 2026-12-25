@@ -76,9 +76,9 @@ func VersionRetired(engine, version string) bool {
 
 // PostgresOSBase is the Debian release of the images a NEW PostgreSQL database runs on (values.postgresql.osBase).
 // A database without the key keeps the images on Debian 11 it was made with: another Debian release has another glibc
-// and ICU, whose sort order can differ, and an index on text built with the old order then answers wrong. So nothing
-// sets the key on an existing database, and a restore, which is a physical copy, takes it from its source.
-// docs/managed-postgresql-version-baseline.md has the way to move one.
+// and ICU, whose sort order can differ, and an index on text built with the old order then answers wrong. So only
+// UpdateSystemImage sets the key on an existing database, after a look into it, and a restore, which is a physical copy,
+// takes it from its source (restoreOSBase). docs/managed-postgresql-version-baseline.md has the whole of it.
 const PostgresOSBase = "trixie"
 
 // postgresOSBaseChart is the first chart that reads values.postgresql.osBase (0.6.0).
@@ -115,8 +115,8 @@ func postgresNotice(app map[string]any, providerChart string) string {
 		return ""
 	case VersionRetired(EnginePostgreSQL, version):
 		return fmt.Sprintf("PostgreSQL %s is out of support and gets no more fixes. Copy the data into a new database of a newer version.", version)
-	case postgresOSBase(app) == "" && chartReadsOSBase(providerChart):
-		return "This database runs an older system image that gets no more fixes. Copy the data into a new database to get them."
+	case hasOldSystemImage(app, providerChart):
+		return systemImageNotice
 	}
 	return ""
 }
@@ -139,6 +139,8 @@ func postgresNotice(app map[string]any, providerChart string) string {
 // off for opensearch until the operator's diskSize-change semantics are live-verified; RESTART
 // is off for opensearch/kafka (no values-shaped restart knob — Strimzi rolls via a per-podset
 // annotation, not the CR).
+// UPDATE_SYSTEM_IMAGE (postgresql only) moves a database made on Debian 11 to the images on PostgresOSBase, same major
+// (systemimage.go). ferretdb's backend has one matched pair of images per version and no newer base to move to.
 // BACKUP (postgresql/mariadb/mysql/ferretdb) is object-store backup with a schedule and a
 // retention window, plus on-demand runs. Gated on the PROVIDER having an object store as well:
 // without one the capability is reported off, because a backup toggle that writes nowhere is
@@ -178,7 +180,7 @@ func postgresNotice(app map[string]any, providerChart string) string {
 // (autoscale.go): CPU/RAM bounds work wherever RESIZE does; the disk leg additionally requires
 // RESIZE_STORAGE, so it self-disables for valkey/opensearch.
 var Capabilities = map[string]map[string]bool{
-	EnginePostgreSQL: {"REBUILD_INSTANCE": true, "SET_PARAMETERS": true, "BACKUP": true, "RESTORE": true, "SET_READ_ENDPOINT": true, "RESIZE": true, "RESIZE_STORAGE": true, "SCALE_REPLICAS": true, "RESTART": true, "RESET_PASSWORD": true, "UPGRADE": true, "SET_AUTOSCALE": true, "MANAGE_ACCESS": true},
+	EnginePostgreSQL: {"REBUILD_INSTANCE": true, "SET_PARAMETERS": true, "BACKUP": true, "RESTORE": true, "SET_READ_ENDPOINT": true, "RESIZE": true, "RESIZE_STORAGE": true, "SCALE_REPLICAS": true, "RESTART": true, "RESET_PASSWORD": true, "UPGRADE": true, "UPDATE_SYSTEM_IMAGE": true, "SET_AUTOSCALE": true, "MANAGE_ACCESS": true},
 	EngineMySQL:      {"SET_PARAMETERS": true, "BACKUP": true, "RESTORE": true, "SET_READ_ENDPOINT": true, "RESIZE": true, "RESIZE_STORAGE": true, "SCALE_REPLICAS": true, "RESTART": false, "RESET_PASSWORD": true, "UPGRADE": true, "SET_AUTOSCALE": true},
 	EngineMariaDB:    {"SET_PARAMETERS": true, "BACKUP": true, "RESTORE": true, "SET_READ_ENDPOINT": true, "RESIZE": true, "RESIZE_STORAGE": true, "SCALE_REPLICAS": false, "RESTART": true, "RESET_PASSWORD": true, "UPGRADE": false, "SET_AUTOSCALE": true, "MANAGE_ACCESS": true},
 	EngineValkey:     {"SET_PARAMETERS": true, "RESIZE": true, "RESIZE_STORAGE": false, "SCALE_REPLICAS": true, "RESTART": false, "RESET_PASSWORD": false, "UPGRADE": false, "SET_AUTOSCALE": true, "MANAGE_ACCESS": true},

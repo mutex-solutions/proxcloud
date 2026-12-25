@@ -17,6 +17,7 @@ package project
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -24,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"regexp"
 	"sort"
@@ -101,6 +103,7 @@ type templateBuild struct {
 type sandboxTemplateDoc struct {
 	ID            string            `json:"id"`
 	ProjectID     string            `json:"projectId"`
+	ServiceID     string            `json:"serviceId,omitempty"` // the sandbox provider it is on (sandbox_location.go)
 	Name          string            `json:"name"`
 	Aliases       []string          `json:"aliases,omitempty"`
 	CPU           int               `json:"cpu"`
@@ -159,13 +162,20 @@ func buildsOn(cfg sandbox.Config) bool {
 	return cfg.TemplateRegistry != "" && cfg.BuildStorage.Bucket != "" && cfg.BuildStorage.Endpoint != ""
 }
 
-func (h *Handler) loadTemplate(ctx context.Context, projectID, idOrName string) (*sandboxTemplateDoc, error) {
+// loadTemplate finds a template by id, name or alias among the records of (ofLocation: a name is one location's).
+func (h *Handler) loadTemplate(ctx context.Context, of pgdoc.M, idOrName string) (*sandboxTemplateDoc, error) {
 	var t sandboxTemplateDoc
-	found, err := h.sbTemplates.FindOne(ctx, pgdoc.M{"projectId": projectID, "$or": []pgdoc.M{{"_id": idOrName}, {"name": idOrName}, {"aliases": pgdoc.M{"$contains": idOrName}}}}, &t)
+	found, err := h.sbTemplates.FindOne(ctx, templateNamed(of, idOrName), &t)
 	if err != nil || !found {
 		return nil, err
 	}
 	return &t, nil
+}
+
+func templateNamed(of pgdoc.M, idOrName string) pgdoc.M {
+	of = maps.Clone(of)
+	of["$and"] = []pgdoc.M{{"$or": []pgdoc.M{{"_id": idOrName}, {"name": idOrName}, {"aliases": pgdoc.M{"$contains": idOrName}}}}}
+	return of
 }
 
 func (h *Handler) saveTemplate(ctx context.Context, t *sandboxTemplateDoc) error {
@@ -232,6 +242,7 @@ func (t *sandboxTemplateDoc) rememberRetiredBuild(b templateBuild) {
 func mergeConcurrent(t, cur *sandboxTemplateDoc) {
 	t.Deleting = cur.Deleting
 	t.Aliases = append([]string(nil), cur.Aliases...)
+	t.ServiceID = cmp.Or(cur.ServiceID, t.ServiceID) // stamped meanwhile (StampSandboxRecords)
 	t.RetiredBuilds = cur.RetiredBuilds
 	t.RetiredBuildIDs = cur.RetiredBuildIDs
 	for _, b := range cur.RetiredBuilds {
@@ -362,7 +373,7 @@ func (h *Handler) e2bTemplateRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	t, err := h.loadTemplate(ctx, c.proj.ID, name)
+	t, err := h.loadTemplate(ctx, c.templates(), name)
 	if err != nil {
 		e2bFail(w, err)
 		return
@@ -373,16 +384,16 @@ func (h *Handler) e2bTemplateRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if t == nil {
-		n, err := h.sbTemplates.Count(ctx, pgdoc.M{"projectId": c.proj.ID, "internal": pgdoc.M{"$ne": true}})
+		n, err := h.sbTemplates.Count(ctx, c.visibleTemplates())
 		if err != nil {
 			e2bFail(w, err)
 			return
 		}
 		if n >= maxTemplatesPerProject {
-			e2bErr(w, http.StatusTooManyRequests, fmt.Sprintf("at most %d templates per project", maxTemplatesPerProject))
+			e2bErr(w, http.StatusTooManyRequests, fmt.Sprintf("at most %d templates per project in one sandbox location", maxTemplatesPerProject))
 			return
 		}
-		t = &sandboxTemplateDoc{ID: newTemplateID(), ProjectID: c.proj.ID, Name: name, Tags: map[string]string{},
+		t = &sandboxTemplateDoc{ID: newTemplateID(), ProjectID: c.proj.ID, ServiceID: c.es.ID, Name: name, Tags: map[string]string{},
 			UploadToken: newToken(24), CreatedAt: &now}
 		if _, err := h.sbTemplates.InsertOne(ctx, pgdoc.M{"_id": t.ID, "projectId": t.ProjectID, "name": name}); err != nil {
 			e2bFail(w, err)
@@ -595,7 +606,7 @@ func (h *Handler) e2bTemplateFile(w http.ResponseWriter, r *http.Request) {
 	if !h.templatesOn(w) {
 		return
 	}
-	t, err := h.loadTemplate(r.Context(), c.proj.ID, chi.URLParam(r, "templateID"))
+	t, err := h.loadTemplate(r.Context(), c.templates(), chi.URLParam(r, "templateID"))
 	if err != nil || t == nil {
 		e2bErr(w, http.StatusNotFound, "template not found")
 		return
@@ -635,14 +646,20 @@ func (h *Handler) publicBase(r *http.Request) string {
 	return scheme + "://" + r.Host
 }
 
-// templateService is the sandbox service of a template's project (the upload route has no caller), after the same
-// usage gate as a build: the upload URL outlives a suspension.
-func (h *Handler) templateService(ctx context.Context, projectID string) (*sandbox.Service, error) {
-	p, err := h.svc.repo.FindByID(ctx, projectID)
+// templateService is the sandbox service a template is on (the upload route has no caller), after the same usage gate as
+// a build: the upload URL outlives a suspension.
+func (h *Handler) templateService(ctx context.Context, t *sandboxTemplateDoc) (*sandbox.Service, error) {
+	p, err := h.svc.repo.FindByID(ctx, t.ProjectID)
 	if err != nil || p == nil {
 		return nil, errors.New("project not found")
 	}
-	es, err := h.esSvc.Get(ctx, h.sandboxServiceOf(ctx, p))
+	svcID := t.ServiceID
+	if svcID == "" {
+		if svcID, err = h.ownerOf(ctx, p, h.sbTemplates, t.ID); err != nil {
+			return nil, err
+		}
+	}
+	es, err := h.esSvc.Get(ctx, svcID)
 	if err != nil || es == nil || h.sandboxFor == nil {
 		return nil, errors.New("sandboxes are not available")
 	}
@@ -668,7 +685,7 @@ func (h *Handler) e2bTemplateUpload(w http.ResponseWriter, r *http.Request) {
 		e2bErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("a build context may be at most %d bytes", maxContextBytes))
 		return
 	}
-	ss, err := h.templateService(r.Context(), t.ProjectID)
+	ss, err := h.templateService(r.Context(), &t)
 	if err != nil {
 		if status, msg := e2bError(err); status != http.StatusInternalServerError && status != http.StatusServiceUnavailable {
 			e2bErr(w, status, msg) // the usage gate's refusal
@@ -733,7 +750,7 @@ func (h *Handler) e2bTemplateBuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	t, err := h.loadTemplate(ctx, c.proj.ID, chi.URLParam(r, "templateID"))
+	t, err := h.loadTemplate(ctx, c.templates(), chi.URLParam(r, "templateID"))
 	if err != nil || t == nil {
 		e2bErr(w, http.StatusNotFound, "template not found")
 		return
@@ -911,7 +928,7 @@ func (h *Handler) e2bTemplateBuildStatus(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	ctx := r.Context()
-	t, err := h.loadTemplate(ctx, c.proj.ID, chi.URLParam(r, "templateID"))
+	t, err := h.loadTemplate(ctx, c.templates(), chi.URLParam(r, "templateID"))
 	if err != nil || t == nil {
 		e2bErr(w, http.StatusNotFound, "template not found")
 		return
@@ -923,7 +940,7 @@ func (h *Handler) e2bTemplateBuildStatus(w http.ResponseWriter, r *http.Request)
 	}
 	if t.Kind == "snapshot" && bl.Status == sandbox.BuildBuilding { // its result starts the storage billing
 		if done, _ := h.finishSnapshot(ctx, c, t, bl, false); done {
-			if ft, _ := h.loadTemplate(ctx, c.proj.ID, t.ID); ft != nil {
+			if ft, _ := h.loadTemplate(ctx, c.templates(), t.ID); ft != nil {
 				adoptBuild(t, bl, ft)
 			}
 		}
@@ -976,7 +993,7 @@ func (h *Handler) syncBuildPod(ctx context.Context, c *e2bCaller, t *sandboxTemp
 	if bl.Registry != nil {
 		h.captureBuildArchive(ctx, c, t, bl)
 		h.recoverPinnedBuild(ctx, c, t, bl)
-		if ft, _ := h.loadTemplate(ctx, t.ProjectID, t.ID); ft != nil {
+		if ft, _ := h.loadTemplate(ctx, c.templates(), t.ID); ft != nil {
 			adoptBuild(t, bl, ft)
 		}
 		h.cleanupBuildArchive(ctx, c, t, bl, time.Now().UTC())
@@ -1078,12 +1095,13 @@ func (h *Handler) finishBuild(ctx context.Context, projectID, templateID, buildI
 
 // ---- templates: list / get / delete / tags -----------------------------------------------------
 
-func (h *Handler) projectTemplates(ctx context.Context, projectID string) []sandboxTemplateDoc {
+// projectTemplates are the templates and named snapshots among the records of (ofLocation), by name.
+func (h *Handler) projectTemplates(ctx context.Context, of pgdoc.M) []sandboxTemplateDoc {
 	if h.sbTemplates == nil {
 		return nil
 	}
 	var all, ts []sandboxTemplateDoc
-	_ = h.sbTemplates.Find(ctx, pgdoc.M{"projectId": projectID}, &all)
+	_ = h.sbTemplates.Find(ctx, of, &all)
 	for _, t := range all {
 		if !t.Internal {
 			ts = append(ts, t)
@@ -1132,26 +1150,26 @@ func (t *sandboxTemplateDoc) e2bView() map[string]any {
 }
 
 // resolveCustomTemplate maps a create's template ("name", "name:tag", "<id>", "<id>:tag") to a project template's
-// ready build. nil = not a project template (the caller tries built-ins). Only the project's own records are read, so
-// another project's template is "not found".
-func (h *Handler) resolveCustomTemplate(ctx context.Context, projectID, ref string) (*sandbox.Template, string, error) {
-	t, name, _, err := h.resolveCustomTemplateWithKind(ctx, projectID, ref)
+// ready build. nil = not a project template (the caller tries built-ins). Only the records of (ofLocation) are read, so
+// a template of another project, or of another location, is "not found".
+func (h *Handler) resolveCustomTemplate(ctx context.Context, of pgdoc.M, ref string) (*sandbox.Template, string, error) {
+	t, name, _, err := h.resolveCustomTemplateWithKind(ctx, of, ref)
 	return t, name, err
 }
 
 // Resolve the kind from the same owned record as the ready image, never a second lookup or caller flag.
-func (h *Handler) resolveCustomTemplateWithKind(ctx context.Context, projectID, ref string) (*sandbox.Template, string, string, error) {
-	t, name, kind, _, err := h.resolveCustomTemplateCandidate(ctx, projectID, ref)
+func (h *Handler) resolveCustomTemplateWithKind(ctx context.Context, of pgdoc.M, ref string) (*sandbox.Template, string, string, error) {
+	t, name, kind, _, err := h.resolveCustomTemplateCandidate(ctx, of, ref)
 	return t, name, kind, err
 }
 
 // Same read supplies both the early CREATE candidate and all inherited settings.
-func (h *Handler) resolveCustomTemplateCandidate(ctx context.Context, projectID, ref string) (*sandbox.Template, string, string, *sandbox.RuntimeCreateSource, error) {
+func (h *Handler) resolveCustomTemplateCandidate(ctx context.Context, of pgdoc.M, ref string) (*sandbox.Template, string, string, *sandbox.RuntimeCreateSource, error) {
 	if h.sbTemplates == nil {
 		return nil, "", "", nil, nil
 	}
 	name, tag := splitNameTag(ref)
-	t, err := h.loadTemplate(ctx, projectID, name)
+	t, err := h.loadTemplate(ctx, of, name)
 	if err != nil || t == nil {
 		return nil, "", "", nil, err
 	}
@@ -1176,7 +1194,7 @@ func (h *Handler) e2bTemplateDelete(w http.ResponseWriter, r *http.Request) {
 	if !h.templatesOn(w) {
 		return
 	}
-	t, err := h.loadTemplate(r.Context(), c.proj.ID, chi.URLParam(r, "templateID"))
+	t, err := h.loadTemplate(r.Context(), c.templates(), chi.URLParam(r, "templateID"))
 	if err != nil || t == nil || t.Internal { // a paused sandbox's snapshot goes with the sandbox (DELETE /sandboxes/{id})
 		e2bErr(w, http.StatusNotFound, "template not found")
 		return
@@ -1233,7 +1251,7 @@ func (h *Handler) e2bTemplateTags(w http.ResponseWriter, r *http.Request) {
 	if !h.templatesOn(w) {
 		return
 	}
-	t, err := h.loadTemplate(r.Context(), c.proj.ID, chi.URLParam(r, "templateID"))
+	t, err := h.loadTemplate(r.Context(), c.templates(), chi.URLParam(r, "templateID"))
 	if err != nil || t == nil {
 		e2bErr(w, http.StatusNotFound, "template not found")
 		return
@@ -1263,7 +1281,7 @@ func (h *Handler) e2bTemplateTagsAssign(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	name, tag := splitNameTag(b.Target)
-	t, err := h.loadTemplate(r.Context(), c.proj.ID, name)
+	t, err := h.loadTemplate(r.Context(), c.templates(), name)
 	if err != nil || t == nil {
 		e2bErr(w, http.StatusNotFound, "template not found")
 		return
@@ -1306,7 +1324,7 @@ func (h *Handler) e2bTemplateTagsRemove(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	name, _ := splitNameTag(b.Name)
-	t, err := h.loadTemplate(r.Context(), c.proj.ID, name)
+	t, err := h.loadTemplate(r.Context(), c.templates(), name)
 	if err != nil || t == nil {
 		e2bErr(w, http.StatusNotFound, "template not found")
 		return

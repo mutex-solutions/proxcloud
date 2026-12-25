@@ -446,6 +446,7 @@ func (h *Handler) Routes(r chi.Router) {
 	// GET /{projectId}/cloud/{id} → one cached resource; a server, a bucket, a Kubernetes cluster and a database are
 	// refreshed from their provider first (cloudGet).
 	r.Get("/project/{id}/cloud/{resourceId}", h.cloudGet)
+	r.Get("/project/{id}/cloud/{resourceId}/records", h.zoneRecords)
 	// cloud writes (project:cloud_resource:manage gated; INTERNAL network only).
 	r.Post("/project/{id}/cloud", h.cloudCreate)
 	// New DNS zones need project/provider/domain-scoped proof BEFORE creation.
@@ -1062,7 +1063,12 @@ func (h *Handler) getMembers(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	if !h.policy.HasProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectManageMembers) {
+	manages, err := h.policy.HasProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectManageMembers)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	if !manages {
 		if err := h.policy.RequireProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectCloudResourceRead); err != nil {
 			h.fail(w, err)
 			return

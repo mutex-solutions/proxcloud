@@ -1,5 +1,8 @@
 # Dependabot version updates.
 # https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
+# No entry proposes a version that is less than seven days old (`cooldown`; GitHub's own default is three): a harmful
+# release is mostly found and taken back in its first days, and CI runs what a pull request here brings. The wait is for
+# version updates only: a security update of Dependabot is not delayed.
 version: 2
 updates:
   # Go modules (backend)
@@ -9,6 +12,8 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     groups:
       go-minor-patch:
         patterns: ["*"]
@@ -19,6 +24,8 @@ updates:
     directory: "/web/client"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     groups:
       # react and react-dom must carry the same version: a mismatch blanks the SPA at load.
       react:
@@ -40,6 +47,8 @@ updates:
     directory: "/web/admin"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     groups:
       # react and react-dom must carry the same version: a mismatch blanks the SPA at load.
       react:
@@ -58,6 +67,8 @@ updates:
     directory: "/deploy/compose"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     allow:
       - dependency-name: "postgres"
     ignore:
@@ -71,6 +82,8 @@ updates:
     directory: "/test/integration/images"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     # The digest of the pinned release only: another Ubuntu release is another appliance image, moved by hand.
     ignore:
       - dependency-name: "ubuntu"
@@ -81,3 +94,5 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7

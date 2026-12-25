@@ -66,6 +66,7 @@ type Service struct {
 	cfg           Config
 	serviceID     string
 	finalizeGrace time.Duration
+	textOrder     textOrderCheck
 }
 
 // New builds a live Service from the provider config.
@@ -77,12 +78,12 @@ func New(cfg Config, serviceID string) (*Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("dbaas: db-cluster kubeconfig: %w", err)
 	}
-	return &Service{api: kc, cfg: cfg, serviceID: serviceID, finalizeGrace: defaultFinalizeGrace}, nil
+	return NewWithAPI(kc, cfg, serviceID), nil
 }
 
 // NewWithAPI builds a Service over a fake API (tests).
 func NewWithAPI(api K8sAPI, cfg Config, serviceID string) *Service {
-	return &Service{api: api, cfg: cfg, serviceID: serviceID, finalizeGrace: defaultFinalizeGrace}
+	return &Service{api: api, cfg: cfg, serviceID: serviceID, finalizeGrace: defaultFinalizeGrace, textOrder: pgTextOrder}
 }
 
 // Config exposes the provider config (read-only use: engine catalog, chart pin, limits).
@@ -219,7 +220,7 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 		return nil, err
 	}
 	if spec.Engine == EnginePostgreSQL && spec.RestoreFrom != nil {
-		base, maxConnections, err := s.restoreSourceSettings(ctx, spec.RestoreFrom.SourceID)
+		base, maxConnections, err := s.restoreSourceSettings(ctx, *spec.RestoreFrom)
 		if err != nil {
 			return nil, err
 		}
@@ -289,15 +290,18 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 // Of the settings PostgreSQL compares during recovery ("Hot Standby", Administrator's Overview), max_connections is the
 // only one a customer can change (engineParams). It is the value set last: the log may hold a higher one that was
 // lowered again since the base backup, and recovery then still pauses.
-func (s *Service) restoreSourceSettings(ctx context.Context, sourceID string) (osBase, maxConnections string, err error) {
-	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, sourceID)
+func (s *Service) restoreSourceSettings(ctx context.Context, from RestoreSource) (osBase, maxConnections string, err error) {
+	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, from.SourceID)
 	if err != nil {
 		return "", "", fmt.Errorf("dbaas: read the source database: %w", err)
 	}
 	if app == nil {
 		return "", "", httpx.NewError(http.StatusConflict, http.StatusConflict, "restore: the source database is gone")
 	}
-	base := postgresOSBase(app)
+	base, err := s.restoreOSBase(ctx, app, from)
+	if err != nil {
+		return "", "", err
+	}
 	if base != "" && !chartReadsOSBase(s.cfg.ChartVersion) {
 		return "", "", errChartWithoutOSBase
 	}
@@ -309,6 +313,37 @@ func (s *Service) restoreSourceSettings(ctx context.Context, sourceID string) (o
 		maxConnections = strconv.Itoa(int(max(math.Ceil(n), postgresDefaultMaxConnections)))
 	}
 	return base, maxConnections, nil
+}
+
+// restoreOSBase is the OS base a restored database must run on: the source's, or the old one for a time before the source
+// was found fit for its present one (UpdateSystemImage), when an index that was dropped for that is still there.
+func (s *Service) restoreOSBase(ctx context.Context, source map[string]any, from RestoreSource) (string, error) {
+	base := postgresOSBase(source)
+	if !movedSystemImage(source) {
+		return base, nil
+	}
+	since, err := time.Parse(time.RFC3339, digStr(source, "metadata", "annotations", osBaseSinceAnnotation))
+	if err != nil {
+		return "", fmt.Errorf("dbaas: %s of the source database: %w", osBaseSinceAnnotation, err)
+	}
+	if from.TargetTime != "" {
+		target, err := time.Parse(time.RFC3339, from.TargetTime)
+		if err != nil {
+			return "", err // Validate has refused it
+		}
+		if target.Before(since) {
+			return "", nil
+		}
+	}
+	// Until the switch the old image still writes, and the end of the archive can lie before the look.
+	pods, err := s.api.ListPods(ctx, digStr(source, "spec", "destination", "namespace"), "")
+	if err != nil {
+		return "", err
+	}
+	if old, _ := systemImageState(source, pods); old {
+		return "", conflict("restore: the system image of the source database is being updated. Wait until it is, or restore to a time before " + since.Format(time.RFC3339))
+	}
+	return base, nil
 }
 
 // errChartWithoutOSBase refuses to render a database on Debian 13 with a chart that only knows Debian 11 images.
@@ -1102,9 +1137,9 @@ func (s *Service) PatchDatabaseApp(ctx context.Context, dbID string, mutate func
 	}
 	// The whole spec is written back, so a change over a stale read would undo
 	// another one made since: an autoscale tick a backup policy, a resize a
-	// newer chart. Keep the full SSA shape and require the same object and
-	// revision for every post-create edit, with or without a backup store.
-	// Never replay a callback with external effects.
+	// newer chart or system image. Keep the full SSA shape and require the same
+	// object and revision for every post-create edit, with or without a backup
+	// store. Never replay a callback with external effects.
 	uid, rv := digStr(app, "metadata", "uid"), digStr(app, "metadata", "resourceVersion")
 	if uid != "" && rv != "" {
 		meta["uid"], meta["resourceVersion"] = uid, rv
@@ -1194,9 +1229,10 @@ func (s *Service) SetChartVersion(ctx context.Context, dbID, version string) err
 		if semver.Compare(next, has) < 0 {
 			return conflict(fmt.Sprintf("this database is on chart %s, and a database does not go back to an older chart (%s)", has[1:], next[1:]))
 		}
+		held := holdForImage(app, false)
 		src["targetRevision"] = version
 		s.cfg.setStaging(appValues(app))
-		return nil
+		return held()
 	})
 }
 

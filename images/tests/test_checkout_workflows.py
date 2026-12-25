@@ -20,7 +20,8 @@ HELPERS = ("images/vm_artifact.py", "images/vm_publish_stage.py")
 
 def preflights(text):
     return [textwrap.dedent(block) for block in re.findall(
-        r"      - uses: actions/checkout@[0-9a-f]{40} # v[0-9.]+\n      - name: Require full source checkout\n"
+        r"      - uses: actions/checkout@[0-9a-f]{40} # v[0-9.]+\n(?:        with:\n          persist-credentials: false\n)?"
+        r"      - name: Require full source checkout\n"
         r"        shell: bash\n        run: \|\n((?:          .+\n)+)", text)]
 
 
@@ -31,7 +32,9 @@ class WorkflowSourceTests(unittest.TestCase):
                 text = (ROOT / ".github/workflows" / name).read_text()
                 scripts = preflights(text)
                 self.assertEqual(len(scripts), count)
-                self.assertEqual(text.count("uses: actions/checkout@"), count)
+                # The job `pin` of the sandbox templates builds nothing: it changes one file on a hosted runner.
+                builds = text.split("\n  pin:\n")[0]
+                self.assertEqual(builds.count("uses: actions/checkout@"), count)
                 expected = (
                     'set -euo pipefail\n'
                     'git -C "$GITHUB_WORKSPACE" sparse-checkout disable\n'
@@ -51,8 +54,8 @@ class WorkflowSourceTests(unittest.TestCase):
                                   "  cancel-in-progress: false\n", text)
                 else:
                     self.assertIn("  pull_request:\n", triggers)
-                    self.assertEqual(text.count("runs-on: "), 2)  # which runners: test_ci_outside.py
-                    self.assertEqual(text.count("runs-on: ubuntu-latest\n"), 1)
+                    self.assertEqual(text.count("runs-on: "), 3)  # which runners: test_ci_outside.py
+                    self.assertEqual(text.count("runs-on: ubuntu-latest\n"), 2)
 
 
 @unittest.skipUnless(GIT and shutil.which("bash"), "local Git and Bash required")

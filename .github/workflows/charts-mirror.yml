@@ -25,6 +25,7 @@ on:
       - "deploy/platform/charts-mirror.yaml"
       - "deploy/platform/platform-bom.yaml"
       - ".github/scripts/charts_mirror.py"
+      - ".github/scripts/install_helm.sh"
       - ".github/scripts/bom_verify.py"
       - ".github/scripts/tests/test_charts_mirror.py"
       - ".github/workflows/charts-mirror.yml"
@@ -64,17 +65,7 @@ jobs:
         run: python3 -m unittest discover -s .github/scripts/tests -p test_charts_mirror.py -v
 
       - name: Download and verify the official Helm release before extracting the binary
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/helm"
-          curl --fail --silent --show-error --location --retry 3 \
-            --proto '=https' --proto-redir '=https' \
-            "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz" \
-            --output "$RUNNER_TEMP/helm/helm.tar.gz"
-          test "$(stat -c %s "$RUNNER_TEMP/helm/helm.tar.gz")" = "$HELM_SIZE"
-          printf '%s  %s\n' "$HELM_SHA256" "$RUNNER_TEMP/helm/helm.tar.gz" | sha256sum --check --strict
-          tar xzf "$RUNNER_TEMP/helm/helm.tar.gz" -C "$RUNNER_TEMP/helm" --strip-components=1 linux-amd64/helm
-          printf '%s\n' "$RUNNER_TEMP/helm" >> "$GITHUB_PATH"
+        run: bash .github/scripts/install_helm.sh
 
       - name: Fetch, verify and package every chart without publishing
         run: |
@@ -126,17 +117,7 @@ jobs:
         run: python3 -m unittest discover -s .github/scripts/tests -p test_charts_mirror.py -v
 
       - name: Download and verify the official Helm release before extracting the binary
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/helm"
-          curl --fail --silent --show-error --location --retry 3 \
-            --proto '=https' --proto-redir '=https' \
-            "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz" \
-            --output "$RUNNER_TEMP/helm/helm.tar.gz"
-          test "$(stat -c %s "$RUNNER_TEMP/helm/helm.tar.gz")" = "$HELM_SIZE"
-          printf '%s  %s\n' "$HELM_SHA256" "$RUNNER_TEMP/helm/helm.tar.gz" | sha256sum --check --strict
-          tar xzf "$RUNNER_TEMP/helm/helm.tar.gz" -C "$RUNNER_TEMP/helm" --strip-components=1 linux-amd64/helm
-          printf '%s\n' "$RUNNER_TEMP/helm" >> "$GITHUB_PATH"
+        run: bash .github/scripts/install_helm.sh
 
       - name: Fetch, verify and package every chart without publishing
         run: |

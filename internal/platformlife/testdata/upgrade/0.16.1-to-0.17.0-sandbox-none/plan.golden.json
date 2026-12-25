@@ -94,6 +94,14 @@
       "stage": "workload-platform",
       "wave": 4,
       "impact": "New in this release, and rendered only when the settings ask for it (feature db-mariadb, spec.databases): nothing is synced for it on a platform whose settings do not. No pod of a tenant restarts and no machine is replaced."
+    },
+    {
+      "cluster": "pc-platform",
+      "name": "evictAfterSeconds",
+      "to": "cnpg, barman-cloud, proxmox-csi",
+      "class": "chart",
+      "stage": "workload-platform",
+      "impact": "These controllers start on another machine sooner when theirs is lost. Each of their pods is replaced once for it (mariadb-operator only where MariaDB is on). No database, no customer API server, no object store and no machine restarts. For some seconds no database is created, changed or failed over, no backup starts, and no volume is attached or made."
     }
   ],
   "blocking": [],
