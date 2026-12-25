@@ -15,10 +15,11 @@ on:
         required: false
         default: debian-13
       environment:
-        description: "Build target: the GitHub environment whose secrets the build uses; blank is pve-build-1, another name is another Proxmox cluster"
-        type: string
+        description: "Build target: the GitHub environment whose secrets the build uses, one per Proxmox cluster"
+        type: choice
+        options: [pve-build-1, pve-build-2]
         required: false
-        default: ""
+        default: pve-build-1
   schedule:
     - cron: "17 3 * * 1" # weekly, for vendor security updates
   push:
@@ -43,18 +44,17 @@ jobs:
   build:
     runs-on: [self-hosted, proxcloud-pve]
     # A fork's push cannot reach this event set, but the repository check keeps the runner off forks of forks.
-    if: github.repository == 'mutex-solutions/proxcloud'
+    if: github.repository == 'mutex-solutions/proxcloud' && github.ref == 'refs/heads/main'
     # The secrets are in the environment, which only the branch main may use: GitHub gives them to no run of another
     # branch. It does not keep such a run off this runner, whose jobs hold them: docs/vm-artifact-publishing.md,
-    # "Trust model", precondition 1. A dispatch names another environment to build on another cluster. GitHub
-    # creates an environment that does not exist, empty: the configuration check below then stops the job.
+    # "Trust model", precondition 1. A dispatch names another environment to build on another cluster: one of the
+    # list above, because GitHub creates an environment that does not exist, without a rule for its branches.
     environment: ${{ inputs.environment || 'pve-build-1' }}
     timeout-minutes: 240
-    # All cluster settings are secrets of that environment; see .github/pve-actions.env.example.
+    # All cluster settings are secrets of that environment; see .github/pve-actions.env.example. The Proxmox token is
+    # in the two steps that use it, never here, where every action and tool of the job would get it.
     env:
       PVE_URL: ${{ secrets.PVE_URL }}
-      PVE_TOKEN_ID: ${{ secrets.PVE_TOKEN_ID }}
-      PVE_TOKEN_SECRET: ${{ secrets.PVE_TOKEN_SECRET }}
       PVE_NODES: ${{ secrets.PVE_NODES }}
       PVE_TEMPLATE_STORAGE: ${{ secrets.PVE_TEMPLATE_STORAGE }}
       PVE_IMPORT_STORAGE: ${{ secrets.PVE_IMPORT_STORAGE }}
@@ -78,6 +78,9 @@ jobs:
           fi
           echo "Build target: environment $BUILD_ENVIRONMENT" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Validate required configuration
+        env:
+          PVE_TOKEN_ID: ${{ secrets.PVE_TOKEN_ID }}
+          PVE_TOKEN_SECRET: ${{ secrets.PVE_TOKEN_SECRET }}
         shell: bash
         run: |
           set -euo pipefail
@@ -114,6 +117,8 @@ jobs:
         # BUILD_IP is a dedicated free CIDR; optional BUILD_NAMESERVER falls back to BUILD_GATEWAY.
         env:
           OS_CHOICE: ${{ inputs.os }}
+          PVE_TOKEN_ID: ${{ secrets.PVE_TOKEN_ID }}
+          PVE_TOKEN_SECRET: ${{ secrets.PVE_TOKEN_SECRET }}
         shell: bash
         run: |
           set -euo pipefail

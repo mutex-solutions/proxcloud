@@ -1,5 +1,7 @@
 package dbaas
 
+import "strconv"
+
 // BuildApplication renders the ArgoCD Application CR for one database: pinned chart revision,
 // FULL values inline (helm.valuesObject), destination = the project namespace on the DB cluster
 // itself. The resources-finalizer makes an Application delete cascade to everything the chart
@@ -18,6 +20,9 @@ func BuildApplication(cfg Config, spec DatabaseSpec, serviceID, chartVersion str
 	annotations := map[string]any{AnnotationDisplayName: spec.DisplayName}
 	if cfg.Backup.PlatformManaged && cfg.BacksUp(spec.Engine) {
 		annotations[backupPolicyAnnotation] = platformBackupPolicy
+	}
+	if spec.Engine == EngineMariaDB {
+		annotations[AnnotationInstances] = strconv.Itoa(spec.Replicas)
 	}
 	return map[string]any{
 		"apiVersion": "argoproj.io/v1alpha1",

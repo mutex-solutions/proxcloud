@@ -417,3 +417,48 @@ func TestBuildQuota(t *testing.T) {
 		t.Errorf("hard by default: %v", got)
 	}
 }
+
+// An image of the function's own project in the platform's registry is pulled with the platform's login, and a machine
+// that has it by digest starts it without asking. Nothing else is, whatever login the caller hands over: a machine's
+// copy of project A's image must not start for project B.
+func TestBuildDeploymentOwnRegistryImage(t *testing.T) {
+	const host = "registry.example.net"
+	digest := "@sha256:" + strings.Repeat("a", 64)
+	f := Function{ID: "fn-0123456789abcdef", ProjectID: "p1", Host: "api-a1b2c3.sbx.example.com"}
+	lent := f
+	lent.Registry = &RegistryLogin{Host: host, Username: "fn." + f.ID, Password: "hunter2"}
+	for name, c := range map[string]struct {
+		f      Function
+		image  string
+		policy string
+		own    bool
+	}{
+		"own, by digest":                 {lent, host + "/p1/app:1" + digest, "IfNotPresent", true},
+		"own, by tag":                    {lent, host + "/p1/app:1", "Always", true},
+		"a digest that is none":          {lent, host + "/p1/app@sha256:aa", "Always", true},
+		"another project's":              {lent, host + "/p2/app:1" + digest, "Always", false},
+		"a project id that begins alike": {lent, host + "/p11/app:1" + digest, "Always", false},
+		"a host that begins alike":       {lent, host + ".example.org/p1/app:1" + digest, "Always", false},
+		"own path, another registry":     {lent, "ghcr.io/p1/app:1" + digest, "Always", false},
+		"without the login":              {f, host + "/p1/app:1" + digest, "Always", false},
+	} {
+		dep := BuildDeployment(testConfig(), "svc-1", c.f, Snapshot{Image: c.image, Port: 8080, CPUMillis: 250, MemoryMi: 256})
+		pod := dig(dep, "spec", "template", "spec").(map[string]any)
+		var secrets any
+		if c.own {
+			secrets = []any{map[string]any{"name": f.ID + "-platform-registry"}}
+		}
+		if got := pod["containers"].([]any)[0].(map[string]any)["imagePullPolicy"]; got != c.policy || !reflect.DeepEqual(pod["imagePullSecrets"], secrets) {
+			t.Errorf("%s: policy %v, pull secrets %v", name, got, pod["imagePullSecrets"])
+		}
+		if raw, _ := json.Marshal(dep); strings.Contains(string(raw), "hunter2") {
+			t.Errorf("%s: the password is in the Deployment: %s", name, raw)
+		}
+	}
+	sec := BuildPlatformPullSecret("svc-1", lent, "uid-1")
+	docker, _ := base64.StdEncoding.DecodeString(digStr(sec, "data", ".dockerconfigjson"))
+	if digStr(sec, "metadata", "name") != f.ID+"-platform-registry" || sec["type"] != "kubernetes.io/dockerconfigjson" || dig(sec, "metadata", "ownerReferences") == nil ||
+		string(docker) != `{"auths":{"registry.example.net/p1":{"password":"hunter2","username":"fn.fn-0123456789abcdef"}}}` {
+		t.Errorf("pull secret %v, config %s", sec, docker)
+	}
+}

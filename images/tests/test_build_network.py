@@ -641,10 +641,12 @@ class WorkflowTests(unittest.TestCase):
     def test_os_workflow_reads_its_secrets_from_the_environment_of_the_build_target(self):
         workflow = (ROOT / ".github/workflows/vm-templates.yml").read_text()
         self.assertIn('      environment:\n        description: "Build target: ', workflow)
-        self.assertIn('        type: string\n        required: false\n        default: ""\n  schedule:\n', workflow)
+        # A choice: a mistyped name would make GitHub create an environment without a rule for its branches.
+        self.assertIn('        type: choice\n        options: [pve-build-1, pve-build-2]\n        required: false\n'
+                      '        default: pve-build-1\n  schedule:\n', workflow)
         job = workflow.split("\njobs:\n", 1)[1]
         self.assertTrue(job.startswith("  build:\n"))
-        self.assertIn("    if: github.repository == 'mutex-solutions/proxcloud'\n", job)
+        self.assertIn("    if: github.repository == 'mutex-solutions/proxcloud' && github.ref == 'refs/heads/main'\n", job)
         # One job, always in an environment: the named one, or the first cluster's. Never at repository level.
         self.assertEqual(re.findall(r"(?m)^    environment: (.*)$", job), ["${{ inputs.environment || 'pve-build-1' }}"])
         self.assertEqual(re.findall(r"(?m)^  ([a-z-]+):$", job), ["build"])
@@ -670,6 +672,18 @@ class WorkflowTests(unittest.TestCase):
                     self.assertEqual(summary.read_text(), "Build target: %s\n" % target if target else "")
                     self.assertEqual(result.stdout, summary.read_text() if target else
                                      "::error::The environment input must be 1 to 64 letters, digits, dashes or underscores\n")
+
+    def test_the_proxmox_token_is_in_the_two_steps_that_use_it(self):
+        # In the job's `env` every action and every tool of the job would get it.
+        token = ("          PVE_TOKEN_ID: ${{ secrets.PVE_TOKEN_ID }}\n"
+                 "          PVE_TOKEN_SECRET: ${{ secrets.PVE_TOKEN_SECRET }}\n")
+        for name in ("vm-templates.yml", "k8s-node-templates.yml"):
+            with self.subTest(workflow=name):
+                workflow = (ROOT / ".github/workflows" / name).read_text()
+                holders = [step.split("\n", 1)[0] for step in re.split(r"(?m)^      - ", workflow)[1:] if token in step]
+                self.assertEqual(holders, ["name: Validate required configuration", "name: Build"])
+                self.assertEqual(workflow.count("PVE_TOKEN_ID }}"), 2)
+                self.assertEqual(workflow.count("PVE_TOKEN_SECRET }}"), 2)
 
     def test_os_workflow_target_has_its_own_concurrency_group(self):
         workflow = (ROOT / ".github/workflows/vm-templates.yml").read_text()
@@ -710,19 +724,20 @@ class WorkflowTests(unittest.TestCase):
     def test_k8s_workflow_reads_its_secrets_from_the_environment_of_the_build_target(self):
         workflow = (ROOT / ".github/workflows/k8s-node-templates.yml").read_text()
         self.assertIn('      environment:\n        description: "Build target: ', workflow)
-        self.assertIn('        type: string\n        required: false\n        default: ""\n\npermissions:\n', workflow)
+        self.assertIn('        type: choice\n        options: [pve-build-1, pve-build-2]\n        required: false\n'
+                      '        default: pve-build-1\n\npermissions:\n', workflow)
         job = workflow.split("\njobs:\n", 1)[1]
         self.assertTrue(job.startswith("  build:\n    runs-on: [self-hosted, proxcloud-pve]\n"))
-        self.assertIn("    if: github.repository == 'mutex-solutions/proxcloud'\n", job)
+        self.assertIn("    if: github.repository == 'mutex-solutions/proxcloud' && github.ref == 'refs/heads/main'\n", job)
         # One job, always in an environment: the named one, or the first cluster's. Never at repository level.
         self.assertEqual(re.findall(r"(?m)^    environment: (.*)$", job), ["${{ inputs.environment || 'pve-build-1' }}"])
         self.assertEqual(re.findall(r"(?m)^  ([a-z-]+):$", job), ["build"])
-        # Every setting the build script reads is in the shared block, so a named target supplies each of them.
+        # Every setting the build script reads but the token is in the shared block, so a named target supplies each.
         settings = job.split("\n    env:\n", 1)[1].split("    steps:\n", 1)[0]
         self.assertEqual(re.findall(r"secrets\.([A-Z_]+)", settings),
-                         ["PVE_URL", "PVE_TOKEN_ID", "PVE_TOKEN_SECRET", "PVE_NODES", "PVE_TEMPLATE_STORAGE", "PVE_ISO_STORAGE", "PVE_BRIDGE",
+                         ["PVE_URL", "PVE_NODES", "PVE_TEMPLATE_STORAGE", "PVE_ISO_STORAGE", "PVE_BRIDGE",
                           "PVE_BUILD_VLAN", "BUILD_IP", "BUILD_GATEWAY", "BUILD_NAMESERVER", "BUILD_DHCP_RANGE", "BUILD_GATEWAY"])
-        self.assertNotIn("secrets.", workflow.replace(settings, ""))
+        self.assertEqual(set(re.findall(r"secrets\.([A-Z_]+)", workflow.replace(settings, ""))), {"PVE_TOKEN_ID", "PVE_TOKEN_SECRET"})
         # The group, the job's environment and the first step's variable: never inside a script.
         self.assertEqual(workflow.count("${{ inputs.environment || 'pve-build-1' }}"), 3)
         self.assertEqual(workflow.count("inputs.environment"), 3)

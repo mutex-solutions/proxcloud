@@ -439,6 +439,23 @@ class DetectTests(unittest.TestCase):
         self.assertEqual((broken["full"], broken["template_images"], broken["go_guest"]), ("true", "true", "true"))
 
 
+class ReleaseBomTests(unittest.TestCase):
+    def test_a_release_bom_asks_for_the_comparison_with_upstream_whatever_the_diff_is(self):
+        # A change of a chart or of the installer leaves the BOM alone: the tree that would land decides, not the diff.
+        git = lambda *args: "deploy/charts/x/values.yaml\n"  # noqa: E731
+        with tempfile.TemporaryDirectory() as tmp:
+            bom = Path(tmp, "deploy/platform/platform-bom.yaml")
+            bom.parent.mkdir(parents=True)
+            for text, asked in (("release: 0.18.0-dev   # main", "false"), ("release: 0.18.0-rc.1", "true"), ("release: 0.18.0", "true"),
+                                ("release: !!str 0.18.0-dev", "true"), ("", "true")):
+                bom.write_text(text + '\nimages:\n  x: "quay.io/a/b:1@sha256:%s"\n' % ("a" * 64))
+                for event in ("pull_request", "merge_group", "push", "schedule"):
+                    with self.subTest(text=text, event=event):
+                        out = ci.detect({"EVENT_NAME": event, "BASE_SHA": "a" * 40, "HEAD_SHA": "b" * 40}, git, tmp)
+                        # A push of a release line runs bom-upstream.yml instead.
+                        self.assertEqual(out["bom_upstream"], asked if event in ("pull_request", "merge_group") else "false")
+
+
 class GateTests(unittest.TestCase):
     JOBS = ("scan", "template-images", "base-images")
 

@@ -763,7 +763,7 @@ func TestSeedUserDataParses(t *testing.T) {
 	if err := yaml.Unmarshal([]byte(ud), &cc); err != nil {
 		t.Fatal(err)
 	}
-	if len(cc.WriteFiles) != 5 || cc.Runcmd[0] != "set -eu" || cc.Runcmd[len(cc.Runcmd)-1] != "touch /etc/cloud/cloud-init.disabled" {
+	if len(cc.WriteFiles) != 6 || cc.Runcmd[0] != "set -eu" || cc.Runcmd[len(cc.Runcmd)-1] != "touch /etc/cloud/cloud-init.disabled" {
 		t.Fatalf("write_files %d, runcmd %q", len(cc.WriteFiles), cc.Runcmd)
 	}
 	for _, f := range cc.WriteFiles {
@@ -783,6 +783,106 @@ func TestSeedUserDataParses(t *testing.T) {
 			if f.Permissions != "0600" {
 				t.Errorf("%s: mode %s", f.Path, f.Permissions)
 			}
+		}
+	}
+}
+
+// The containerd of k3s has a pulled image on the disk before it counts as complete, on the seed the portal builds and on the
+// one of the installer: stage 30's lines, run here, leave the bytes the portal's seed boots with, before k3s starts.
+func TestSeedAndInstallerSyncPulledImages(t *testing.T) {
+	ud, err := SeedUserData(embedded(t), renderInput(), plantBoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cc struct {
+		WriteFiles []struct{ Path, Content string } `yaml:"write_files"`
+		Runcmd     []string                         `yaml:"runcmd"`
+	}
+	if err := yaml.Unmarshal([]byte(ud), &cc); err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(cc.WriteFiles, func(f struct{ Path, Content string }) bool { return f.Path == k3sImageSyncFile })
+	if i < 0 || cc.WriteFiles[i].Content != k3sImageSync {
+		t.Fatalf("the seed boots without %s", k3sImageSyncFile)
+	}
+	raw, err := os.ReadFile("../../installer/playbooks/30-mgmt-cluster.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plays []struct {
+		Tasks []struct {
+			Shell string `yaml:"ansible.builtin.shell"`
+		}
+	}
+	if err := yaml.Unmarshal(raw, &plays); err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range plays[0].Tasks {
+		lines, _, install := strings.Cut(task.Shell, "curl ")
+		if !install {
+			continue
+		}
+		root := t.TempDir()
+		if out, err := exec.Command("sh", "-c", strings.ReplaceAll(lines, "/var/lib/rancher", root+"/var/lib/rancher")).CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		if got, err := os.ReadFile(root + k3sImageSyncFile); err != nil || string(got) != k3sImageSync {
+			t.Fatalf("stage 30 writes %q (%v)", got, err)
+		}
+		// k3s keeps this directory for root, and its containerd's config.toml in it can hold a registry's password.
+		agent := "/var/lib/rancher/k3s/agent"
+		if st, err := os.Stat(root + agent); err != nil || st.Mode().Perm() != 0o700 {
+			t.Fatalf("stage 30 leaves %s as %v (%v)", agent, st.Mode(), err)
+		}
+		start := slices.IndexFunc(cc.Runcmd, func(l string) bool { return strings.Contains(l, "INSTALL_K3S_SKIP_DOWNLOAD") })
+		if chmod := slices.Index(cc.Runcmd, "chmod 0700 "+agent); chmod < 0 || chmod > start {
+			t.Fatalf("the seed starts k3s with %s open: %q", agent, cc.Runcmd)
+		}
+		return
+	}
+	t.Fatal("stage 30 has no task that installs k3s")
+}
+
+// The repair of a machine with cut-short images that docs/managed-services.md gives, with systemctl and crictl replaced: a
+// step that fails ends it with an error, and the kubelet is started again in every case.
+func TestDocumentedImageRepairStopsAtAFailure(t *testing.T) {
+	doc, err := os.ReadFile("../../docs/managed-services.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, block, _ := strings.Cut(string(doc), "#### A machine with broken images after a power loss\n")
+	_, block, _ = strings.Cut(block, "sh -euc '\n")
+	block, _, found := strings.Cut(block, "'\n```")
+	if !found {
+		t.Fatal("docs/managed-services.md has no repair block")
+	}
+	steps := []string{"systemctl stop kubelet", "crictl pods -q --name csi", "crictl rmp -f p1 p2", "crictl rmi --prune", "systemctl start kubelet"}
+	for _, broken := range append([]string{"", "no such pod"}, steps...) {
+		dir := t.TempDir()
+		for _, tool := range []string{"systemctl", "crictl"} {
+			script := `#!/bin/sh
+echo "` + tool + ` $*" >> "$LOG"
+[ "` + tool + ` $*" != "$BROKEN" ] || exit 1
+[ "$1" != pods ] || [ "$BROKEN" = "no such pod" ] || printf 'p1\np2\n'
+`
+			if err := os.WriteFile(dir+"/"+tool, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command("sh", "-euc", strings.ReplaceAll(block, "<pod>", "csi"))
+		cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "LOG=" + dir + "/log", "BROKEN=" + broken}
+		out, err := cmd.CombinedOutput()
+		if (err == nil) != (broken == "") {
+			t.Errorf("%q fails and the block ends with %v\n%s", broken, err, out)
+		}
+		want := steps
+		if broken == "no such pod" {
+			want = []string{steps[0], steps[1], steps[4]}
+		} else if i := slices.Index(steps, broken); i >= 0 && i < 4 {
+			want = append(slices.Clone(steps[:i+1]), steps[4])
+		}
+		if ran, _ := os.ReadFile(dir + "/log"); string(ran) != strings.Join(want, "\n")+"\n" {
+			t.Errorf("%q fails: ran\n%swant\n%s", broken, ran, strings.Join(want, "\n"))
 		}
 	}
 }

@@ -47,6 +47,20 @@ type Function struct {
 	// Egress asks Service.Apply for the function's own egress policy before its Deployment (EgressPolicy). False: the
 	// Deployment alone, as in v0.13.0, where the cluster does not let the portal write one.
 	Egress bool
+	// Registry is the platform's own login to its container registry, for a function whose image is its project's there
+	// (ownImage); nil for any other. KeepPullSecret leaves the customer's pull secret as it is although the snapshot has
+	// no credentials: the deployment that still serves pulls with it (Service.ClearPullSecret empties it later).
+	Registry       *RegistryLogin
+	KeepPullSecret bool
+}
+
+// RegistryLogin is a function's pull login to the platform's container registry at Host.
+type RegistryLogin struct{ Host, Username, Password string }
+
+// ownImage reports whether image is one of the function's own project in the platform's registry, where every path
+// begins with the project's id. The pod is rendered by it, so that no caller can lend the login to another image.
+func (f Function) ownImage(image string) bool {
+	return f.Registry != nil && f.Registry.Host != "" && f.ProjectID != "" && strings.HasPrefix(image, f.Registry.Host+"/"+f.ProjectID+"/")
 }
 
 // Exposure is the mark of a function served on the public address (LabelExposure and its two annotations).
@@ -106,7 +120,9 @@ func BuildQuota(cfg sandbox.Config, serviceID, projectID string, q sandbox.Funct
 // The image is pulled on every start (imagePullPolicy Always), whether it is named by tag or by digest: each start
 // asks the registry, with the function's own credentials or none. A machine that has a private image in its cache
 // would otherwise start it for any function that names it, another project's too, and by digest a name is all it
-// takes; and a rollout would prove nothing of credentials that were replaced or removed.
+// takes; and a rollout would prove nothing of credentials that were replaced or removed. The one exception is a digest
+// of the function's own project in the platform's registry (ownImage): no other project can name it, so a machine that
+// has it starts it without the registry (IfNotPresent).
 //
 // Requests equal limits, for CPU, memory and the instance's own disk: what an instance may use is what the scheduler
 // set aside for it and what the namespace's quota counts.
@@ -146,10 +162,14 @@ func BuildDeployment(cfg sandbox.Config, serviceID string, f Function, snap Snap
 	resources := func() map[string]any {
 		return map[string]any{"cpu": fmt.Sprintf("%dm", snap.CPUMillis), "memory": fmt.Sprintf("%dMi", snap.MemoryMi), "ephemeral-storage": EphemeralStorage}
 	}
+	pull := "Always"
+	if f.ownImage(snap.Image) && digestRe.MatchString(snap.Image) {
+		pull = "IfNotPresent"
+	}
 	container := map[string]any{
 		"name":            "main",
 		"image":           snap.Image,
-		"imagePullPolicy": "Always",
+		"imagePullPolicy": pull,
 		"env":             env,
 		"resources":       map[string]any{"limits": resources(), "requests": resources()},
 		// A network probe is fine here (unlike sandboxes): the kubelet passes the ingress policy.
@@ -180,9 +200,12 @@ func BuildDeployment(cfg sandbox.Config, serviceID string, f Function, snap Snap
 		"terminationGracePeriodSeconds": 10 + DrainSeconds, // the process keeps its 10 s after SIGTERM
 		"containers":                    []any{container},
 	}
-	// The function's own pull secret (BuildPullSecret) and no other: the platform lends a function no registry
-	// account of its own.
-	if snap.RegistryAuth != nil {
+	// The function's own pull secret (BuildPullSecret) and no other, but for an image of its project in the platform's
+	// registry: that one is pulled with the platform's login (BuildPlatformPullSecret).
+	switch {
+	case f.ownImage(snap.Image):
+		podSpec["imagePullSecrets"] = []any{map[string]any{"name": PlatformPullSecretName(f.ID)}}
+	case snap.RegistryAuth != nil:
 		podSpec["imagePullSecrets"] = []any{map[string]any{"name": PullSecretName(f.ID)}}
 		podAnnotations[AnnotationRegistryAuth] = snap.RegistryAuth.Version
 	}
@@ -251,6 +274,22 @@ func BuildPullSecret(serviceID string, f Function, ownerUID string, auth Registr
 	sec := BuildSecret(serviceID, f, ownerUID, map[string]string{".dockerconfigjson": string(cfg)})
 	sec["type"] = "kubernetes.io/dockerconfigjson"
 	sec["metadata"].(map[string]any)["name"] = PullSecretName(f.ID)
+	return sec
+}
+
+// PlatformPullSecretName names the Secret with the platform's login to its own registry. Not PullSecretName: during a
+// change between the two the old instances still pull with the customer's.
+func PlatformPullSecretName(id string) string { return id + "-platform-registry" }
+
+// BuildPlatformPullSecret renders f.Registry as an image pull secret, owned like BuildSecret's and good for the
+// project's own path only.
+//
+// It is not emptied before the function goes (Service.Delete): it opens nothing but the project's own images, and the
+// registry's token service refuses it once the function's record is gone.
+func BuildPlatformPullSecret(serviceID string, f Function, ownerUID string) map[string]any {
+	auth := RegistryAuth{Server: f.Registry.Host + "/" + f.ProjectID, Username: f.Registry.Username}
+	sec := BuildPullSecret(serviceID, f, ownerUID, auth, f.Registry.Password)
+	sec["metadata"].(map[string]any)["name"] = PlatformPullSecretName(f.ID)
 	return sec
 }
 

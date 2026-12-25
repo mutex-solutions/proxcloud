@@ -44,6 +44,8 @@ A new cluster reads **Pending**, then **Progressing**, then **Ready**. While it 
 - For the last Ready node of a node group the console asks a second time: its pods have nowhere to run in that group until the new node is Ready, which takes several minutes.
 - A machine whose server was never created has no row in the list: reduce the group's count by one and raise it again, or contact the operator.
 
+If pods on one node keep failing with exit code 139 or `exec format error` after a power loss, while the same image runs on another node, the node may hold an image that was not saved completely, and it does not pull it again by itself. Give the operator the names of the node and the pods first: they can repair the node in place, which keeps its own disk and leaves your volumes where they are. Replace it only after you saved what is on its own disk and asked the operator about the volumes its pods use. The operator can also replace a node that has no **Replace** button here.
+
 On a site that has it turned on, the platform also replaces a server that did not join by itself, after about 30 minutes, in a node group of two or more servers. It does not when several servers of a group failed together: that points to a cause only the operator can repair.
 
 ## Needs attention

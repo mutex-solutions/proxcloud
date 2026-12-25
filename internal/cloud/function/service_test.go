@@ -1334,3 +1334,40 @@ type onlyBind struct{ *sharedRBAC }
 func (onlyBind) EnsureNamespace(context.Context, string, map[string]string, map[string]string) error {
 	return nil
 }
+
+// The platform's login is a Secret of its own beside the customer's, which stays while the deployment that still serves
+// pulls with it (KeepPullSecret). An image that cannot be pulled there is not blamed on anonymous pulls.
+func TestApplyOwnRegistryImage(t *testing.T) {
+	s, f := testService()
+	ctx := context.Background()
+	config := func(name string) string {
+		b, _ := base64.StdEncoding.DecodeString(digStr(f.core["secrets/fn-p1/"+testID+name], "data", ".dockerconfigjson"))
+		return string(b)
+	}
+	external := testSnap
+	external.Image, external.RegistryAuth = "ghcr.io/acme/api:1", &RegistryAuth{Server: "ghcr.io", Username: "bot", Version: "v1"}
+	if err := s.Apply(ctx, testFunction(), external, nil, "customers"); err != nil {
+		t.Fatal(err)
+	}
+	own, snap := testFunction(), testSnap
+	own.Registry, own.KeepPullSecret = &RegistryLogin{Host: "registry.example.net", Username: "fn." + testID, Password: "platforms"}, true
+	snap.Image = "registry.example.net/p1/app:1@sha256:" + strings.Repeat("a", 64)
+	f.ops = nil
+	if err := s.Apply(ctx, own, snap, nil, ""); err != nil || !strings.Contains(config("-registry"), "customers") || !strings.Contains(config("-platform-registry"), "platforms") ||
+		!reflect.DeepEqual(f.ops, []string{"apply secrets", "apply deployment"}) {
+		t.Fatalf("err %v, ops %v, the customer's %s, the platform's %s", err, f.ops, config("-registry"), config("-platform-registry"))
+	}
+	own.KeepPullSecret = false
+	if err := s.Apply(ctx, own, snap, nil, ""); err != nil || config("-registry") != `{"auths":{}}` || !strings.Contains(config("-platform-registry"), "platforms") {
+		t.Fatalf("err %v, the customer's %s, the platform's %s", err, config("-registry"), config("-platform-registry"))
+	}
+	f.deps["fn-p1/"+testID]["status"] = map[string]any{"replicas": float64(1), "updatedReplicas": float64(1), "availableReplicas": float64(0)}
+	f.pods = []map[string]any{pod("a", "n1", "waiting:ImagePullBackOff", false)}
+	if st, err := s.Status(ctx, "p1", testID); err != nil || st.Reason != ReasonPullPlatform || !slices.Contains(Reasons, st.Reason) {
+		t.Fatalf("a failed pull: %+v %v", st, err)
+	}
+	// The Secret of a function whose Deployment never came has no owner to go with.
+	if err := s.Delete(ctx, "p1", testID); err != nil || config("-platform-registry") != `{"auths":{}}` {
+		t.Fatalf("err %v, a deleted function leaves the login %s", err, config("-platform-registry"))
+	}
+}

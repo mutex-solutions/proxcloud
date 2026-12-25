@@ -129,7 +129,11 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 		if engine == EngineMariaDB {
 			d := data["database"].(map[string]any)
 			if dig(values, "backup", "enabled") == true {
-				d["last_backup"] = s.syncedMariaDBBackup(ctx, p.projectID, id, wiredStore(app), time.Now())
+				last := s.syncedMariaDBBackup(ctx, p.projectID, id, wiredStore(app), time.Now())
+				d["last_backup"] = last
+				if at, err := time.Parse(time.RFC3339, digStr(last, "completed_at")); err == nil {
+					setRestoreLimit(d, app, at) // of the backup a restore without a choice takes
+				}
 			}
 			if mariadbs == nil {
 				mariadbs = s.crsByName(ctx, "k8s.mariadb.com", "v1alpha1", "mariadbs", ns)
@@ -156,6 +160,14 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 		})
 	}
 	return out, nil
+}
+
+// setRestoreLimit writes into how many instances a backup from at can be restored, and nothing without a limit.
+func setRestoreLimit(d, app map[string]any, at time.Time) {
+	delete(d, "restore_max_replicas")
+	if limit := mariaDBRestoreLimit(app, at); limit > 0 {
+		d["restore_max_replicas"] = limit
+	}
 }
 
 // crsByName lists the custom resources of one kind in a namespace by name, best effort: none when they cannot be read.
@@ -336,6 +348,9 @@ func databaseData(app map[string]any, source *databaseSource) map[string]any {
 			from["backup_at"] = at.Format(time.RFC3339)
 		}
 		d["restored_from"] = from
+	}
+	if engine == EngineMariaDB {
+		setRestoreLimit(d, app, time.Now())
 	}
 	if sc := digStr(values, "storage", "storageClassName"); sc != "" {
 		d["storage_class"] = sc
