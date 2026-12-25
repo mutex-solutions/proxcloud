@@ -379,6 +379,7 @@ func TestPostgresRestoreCarriesMaxConnections(t *testing.T) {
 			if engine == EngineMySQL {
 				target.RestoreFrom.BackupName = "chosen"
 			}
+			api.secretData[key(NamespaceFor(source.ProjectID), RootSecretName(source.ID))] = map[string][]byte{"password": []byte("root")}
 			if _, err := NewWithAPI(api, cfg, "svc").CreateDatabase(ctx, target); err != nil {
 				t.Fatal(err)
 			}
