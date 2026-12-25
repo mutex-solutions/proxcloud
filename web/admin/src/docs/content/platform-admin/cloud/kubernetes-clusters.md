@@ -123,6 +123,19 @@ A class has the id of its storage profile as its name, and Kubernetes takes lowe
 
 Nothing turns on by itself after an upgrade of the portal, and a cluster that exists does not change. Only new clusters get block volumes on their own.
 
+### Clusters whose storage driver can format a disk
+
+Before cluster chart 0.3.2 the storage driver of a customer cluster can format a volume that holds data: rarely, when Proxmox attached the disk to a node a moment ago and the node cannot read it yet. The page lists the clusters with block volumes on such a chart under **Update these clusters soon**.
+
+1. **Until step 4 has shown the new driver, replace no node of theirs**: every replaced node attaches its volumes to another one. A Kubernetes upgrade, another flavor and a smaller node group do that. Ask the owners to wait too, and to have a backup.
+2. **Look at the Provider pin on the page: it has to be 0.3.2 or later before you bump.** With Managed services every platform run sets it to the version of its release, also back to an older one: upgrade to a release that has 0.3.2 or later. On a site that the installer built you set it on this page, after the CPU request for etcd that `docs/install.md` describes.
+3. At a quiet hour press **Bump** on the clusters that have an autoscaler, then **Bump all**, and stay on the page until it is done. No node is replaced and mounted volumes stay mounted. For a moment no volume is attached or created. The API servers are replaced once from chart 0.2.1 or older, and from 0.2.2 and 0.3.0 only where the cluster has a single one; from 0.3.1 they are not.
+4. **A bump only asks for the update**, and the list goes by the chart a cluster is pinned to. In each cluster, `kubectl -n csi-proxmox get daemonset -o wide` has to show the driver v0.22.1 or later, with as many pods up to date and ready as desired. Only then replace nodes.
+
+A cluster with block volumes on 0.3.2 or later is not moved back: while the provider's version is an older one, a bump and the customer's platform update are refused, and the page still counts the cluster as behind.
+
+`docs/managed-k8s.md`, "A storage driver that can format a disk", says where to look for traces of the fault.
+
 ### Who can reach the listener
 
 Docker publishes the port to everyone who can reach the address, and a host firewall such as ufw may not cover a published port. What protects the listener is the credential each cluster has. Use a private address, and limit the port to the platform's nodes (`docs/managed-services.md`, section 9, has a rule for Docker). With Helm, `allowedCIDRs` does that.
@@ -141,7 +154,7 @@ The **Storage** column of the clusters list shows what each cluster has: its blo
 
 - **The default class.** A cluster with only a NAS share has the class `shared-file` as its default. With block volumes the default becomes a block class: existing volumes stay as they are, a later claim that names no class gets a block volume, and one that asks for ReadWriteMany without a class then stays Pending. You tick that you want this.
 - **Claims that wait.** A claim without a class that is Pending gets a volume as soon as the class appears, and it is billed from then.
-- **The chart.** A cluster on chart 0.1.7 or later keeps its chart. An older one is refused: **Bump** it first, which can replace its nodes one after another.
+- **The chart.** A cluster on chart 0.1.7 or later keeps its chart. An older one is refused: **Bump** it first, which can replace its nodes one after another. Bump one before 0.3.2 too: its driver [can format a disk that holds data](#clusters-whose-storage-driver-can-format-a-disk).
 - **A cluster the portal cannot read**, because its API allowlist leaves the portal out: tick **Go on without the check**. If the cluster has a StorageClass or CSI driver of the same name already, the add-on then does not install.
 
 The tenant has the same action, **Turn on block volumes** on the cluster's page, without the last option. Where the site has no block volumes, the tenant's create form and cluster page say so.

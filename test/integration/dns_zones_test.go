@@ -149,7 +149,7 @@ func TestZonesOnARealPowerDNS(t *testing.T) {
 				{"dkim._domainkey", "TXT", []string{dkim}, []string{`"` + dkim + `"`}},
 				{"*", "A", []string{"192.0.2.12"}, nil},
 			} {
-				if err := s.SetRecord(ctx, "p1", z.Name, r.name, r.typ, 300, r.in); err != nil {
+				if err := s.SetRecord(ctx, "p1", z.Name, r.name, r.typ, 300, r.in, nil); err != nil {
 					t.Errorf("%s %s: %v", r.name, r.typ, err)
 					continue
 				}
@@ -190,14 +190,14 @@ func TestZonesOnARealPowerDNS(t *testing.T) {
 				"a child of another": second(s.Create(ctx, "p2", "a."+z.Name)),
 				"another's records":  second(s.Records(ctx, "p2", z.Name)),
 				"a missing zone":     second(s.Records(ctx, "p1", "none.example.org.")),
-				"bad content":        s.SetRecord(ctx, "p1", z.Name, "bad", "A", 60, []string{"not an address"}),
-				"beside a CNAME":     s.SetRecord(ctx, "p1", z.Name, "www", "A", 60, []string{"192.0.2.1"}),
+				"bad content":        s.SetRecord(ctx, "p1", z.Name, "bad", "A", 60, []string{"not an address"}, nil),
+				"beside a CNAME":     s.SetRecord(ctx, "p1", z.Name, "www", "A", 60, []string{"192.0.2.1"}, nil),
 			} {
 				if !errors.Is(err, powerdns.ErrZone) {
 					t.Errorf("%s: %v", what, err)
 				}
 			}
-			if err := s.DeleteRecord(ctx, "p1", z.Name, "@", "MX"); err != nil {
+			if err := s.DeleteRecord(ctx, "p1", z.Name, "@", "MX", nil); err != nil {
 				t.Error(err)
 			}
 			if rows, _ := s.Records(ctx, "p1", z.Name); slices.ContainsFunc(rows, func(x powerdns.RRSet) bool { return x.Type == "MX" }) {

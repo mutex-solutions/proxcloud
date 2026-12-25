@@ -53,7 +53,13 @@ On PostgreSQL with three instances, `SET synchronous_commit = local` in a sessio
 
 ## When the disk is full
 
-A PostgreSQL or FerretDB database stops when its disk is full. Its page then says so, with the button **Grow storage** beside it. Enter a larger size: the database goes on by itself, usually within a few minutes, and nothing that was confirmed is lost. You pay for the larger size from then on, and storage cannot be made smaller again.
+The page of a PostgreSQL, FerretDB or MariaDB database shows **Disk in use** under **Details**, for each instance. From 85 % on it warns, with the button **Grow storage** beside the warning. The figure is read every five minutes, so a large import can fill the disk before the page says it.
+
+When there is no room left, writes that need some fail while reads still work. The status can stay `READY` meanwhile; the page says that the disk is full. Grow the storage then: writes work again once the disk is larger.
+
+**Not known** means that the disk could not be measured, not that it is fine. Some locations do not measure it at all: watch the size of your data yourself there. After you grew the storage it says so too, for up to 15 minutes, until the larger disk is measured: do not grow it again for that, also when some writes still fail in the first minutes.
+
+A PostgreSQL or FerretDB database whose disk stays full stops in the end. Its page then says so, with the button **Grow storage** beside it. Enter a larger size: the database goes on by itself, usually within a few minutes, and nothing that was confirmed is lost. You pay for the larger size from then on, and storage cannot be made smaller again.
 
 If the page still says that the disk is full some minutes later, open the dialog again. It takes the same size once more when the first try did not reach every disk; otherwise it tells you to choose a larger one. If growing is refused, the message says why, and the size you pay for stays as it was, unless the message says that the new size is stored.
 

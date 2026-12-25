@@ -256,6 +256,8 @@ A restart of a Proxmox node stops the platform machines on it, and what ran on t
 
 ### When the disk of a database is full
 
+**Clients → Cloud resources** says it before that happens: from 85 % on, a PostgreSQL, FerretDB or MariaDB database has the warning under its status, and another sentence when writes fail for lack of room. **Disk in use** shows how full each instance is, or *Not known*. Its owner sees the same, with **Grow storage** beside it. The disks are read every five minutes from the `dbaas` machines, with what the platform has already. On a database cluster you run yourself they are read from the Prometheus of the provider's **Metrics** tab; without one only a write that failed on PostgreSQL or FerretDB is said, and the use is *Not known*. Nothing is mailed.
+
 A PostgreSQL or FerretDB database stops when its disk is full. Its owner sees it on the database's page and grows the storage there; nothing else brings it back. **Clients → Cloud resources** shows you the same sentence on the database: filter by *database cluster*. When the owner is told that the portal has no permission to enlarge the disk, upgrade the platform. On a database cluster you run yourself, apply `deploy/dbaas-cluster/rbac.yaml` again.
 
 With backups, a database with several instances keeps only a part of its log for an instance that does not follow. Without backups it keeps all of it, because the instance could not catch up otherwise, and the disk can fill. The owner's page names the instance: rebuild it, or grow the storage.

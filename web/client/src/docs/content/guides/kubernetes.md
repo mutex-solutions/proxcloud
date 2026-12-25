@@ -148,6 +148,9 @@ The platform writes a login that can only pull into the namespace, as the Secret
 
 ## Platform update
 
+- **With block volumes, do not wait long when the cluster is before platform version 0.3.2.** Until then its storage driver can, rarely, format a volume that holds data when the volume moves to another node. Keep a backup, and before you upgrade Kubernetes, change a flavor or make a node group smaller:
+  1. Apply the update on the cluster page. It has to offer 0.3.2 or later. If it offers an older version or none, ask your operator. An update of the load balancer controller alone does not help. The update to 0.3.2 replaces no node, and volumes in use stay mounted.
+  2. Wait until the new driver runs on every node: applying only starts the update, and the page shows the new version at once. `kubectl -n csi-proxmox get daemonset -o wide` has to show `proxmox-csi-node:v0.22.1` or later, with as many pods up to date and ready as desired. If it does not get there, ask your operator.
 - **It is your choice when.** Apply **Platform update available** on the cluster page at a quiet hour: requests to the cluster's API can be slow or fail for some seconds. With high availability other API servers of the cluster serve meanwhile.
 - **"Another cluster at this location is replacing its API servers for the same update."** Some updates go to one cluster after the other. Nothing was changed: apply it again in a few minutes.
 

@@ -27,11 +27,26 @@ export function resourceStatus(cr: CloudResourceRow): string | undefined {
 }
 
 // What the resource's row says about its state, as the customer's page shows it: a database whose disk is full, for example.
+// disk_full comes with its own status_message, so what the last reading of the disk said is left out then.
 export function resourceMessage(cr: CloudResourceRow): string | undefined {
   for (const v of Object.values((cr.data ?? {}) as Record<string, any>)) {
-    if (v && typeof v === "object" && typeof v.status_message === "string" && v.status_message) return v.status_message
+    if (!v || typeof v !== "object") continue
+    const said = [v.status_message, v.disk_full ? "" : v.disk?.message].filter((m) => typeof m === "string" && m)
+    if (said.length > 0) return said.join(" ")
   }
   return undefined
+}
+
+// How full the disk of each instance of a database is, as its owner's page shows it; undefined for what has no such reading,
+// and for a database that has stopped with a full disk, whose message says it.
+export function resourceDiskUse(cr: CloudResourceRow): string | undefined {
+  const d = cr.data?.database
+  if (!d?.disk || d.disk_full) return undefined
+  const each = (d.disk.instances ?? []) as { name: string; used_percent: number }[]
+  const replicas = Number(d.replicas ?? 1)
+  if (each.length === 0) return d.disk.state === "full" ? "Full" : "Not known"
+  const list = replicas === 1 && each.length === 1 ? `${each[0].used_percent} %` : each.map((i) => `${i.name} ${i.used_percent} %`).join(", ")
+  return each.length < replicas ? `${list}, the others are not known` : list
 }
 
 export function resourceCreatedAt(cr: CloudResourceRow): string | undefined {
