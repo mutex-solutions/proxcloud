@@ -43,6 +43,9 @@ A new cluster reads **Pending**, then **Progressing**, then **Ready**. While it 
 - A node that had joined is drained first. What is on its own disk is lost; persistent volumes are kept.
 - For the last Ready node of a node group the console asks a second time: its pods have nowhere to run in that group until the new node is Ready, which takes several minutes.
 - A machine whose server was never created has no row in the list: reduce the group's count by one and raise it again, or contact the operator.
+- To have one node less, lower the node group's count. A node cannot be deleted from **Compute → Servers**: the portal refuses it, because the cluster would not notice and stay a node short.
+- The servers of a node group you removed go with the next change of the cluster's node groups or its next upgrade, if they did not go at once. If they are still there after that, contact the operator.
+- Do not rename a node's server: **Replace** finds the machine by the name the server was made with. If you did, give it that name back (`kubectl get nodes` shows it).
 
 On a site that has it turned on, the platform also replaces a server that did not join by itself, after about 30 minutes, in a node group of two or more servers. It does not when several servers of a group failed together: that points to a cause only the operator can repair.
 

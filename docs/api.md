@@ -538,6 +538,34 @@ volume is under way, or the project's disks cannot be listed after the delete.
 `?deleteVolumes=true` destroys the data volumes with the server. If a volume
 cannot be kept the server is not deleted.
 
+**A machine of a Kubernetes cluster is not deleted as a server (from v0.18.0).** The workers of a project's clusters are
+servers of the project. Deleting one there would take the node away without the cluster's knowledge, and nothing would
+replace it. The delete answers `409` and changes nothing, and so do the three actions that give the VM another disk,
+`REBUILD`, `ROLLBACK_SNAPSHOT` and `RESTORE_BACKUP`:
+
+```json
+{"errors": {"code": 409, "message": "This server is a machine of Kubernetes cluster prod. On the cluster's page, replace the machine or lower the count of its node group instead. If the group was removed, …",
+  "details": {"reason": "cluster_machine", "clusterId": "6a5f…", "clusterName": "prod"}}}
+```
+
+- `clusterId` is the `id` of the cluster's cloud resource. What to do instead is its action `REPLACE_MACHINE` or
+  `SET_NODE_GROUPS` with a lower count. `machine` is the name of the Cluster API Machine: the server's name, unless the server
+  was renamed (then `kubectl get nodes` or the operator's Machines view has it). A suspended project may do neither: stop the
+  machine, or delete the cluster.
+- A machine of a node group that was removed can be neither: it goes with the next `SET_NODE_GROUPS` or `UPGRADE` of the
+  cluster. If it stays after that, only the operator can remove it
+  ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)).
+- The VM's own tags decide, read from Proxmox at the request and again at each step of the operation. While Proxmox does not
+  answer, or answers without the VM's data, the request is a `502`; a `409` while the server's host does not answer; a `503`
+  while the project's clusters cannot be read. Nothing is deleted then.
+- Proxmox gives the number of a deleted VM to the next one. When that happens while the request waits, it ends with a `409` and
+  the other VM is not touched.
+- A machine whose cluster the project no longer has is deleted like every other server. Deleting the cluster, the project or
+  the organization takes the machines with it, as before.
+- Every other action stays: power, console, resize, rename, making and deleting backups and snapshots.
+- The row of such a server has `server.k8sCluster`, the `externalId` of its cluster (`pc-c-...`), absent on every other server.
+  After an upgrade the next sync writes it. It can name a cluster that is gone.
+
 **Naming a server, with one Proxmox location or several.** Every Proxmox cluster numbers its VMs from 100, so
 one project can have a server 101 in each of its locations. Where a request names a server in `serverId` (a volume
 or image create, `ATTACH`, `DETACH`), send the `id` of its row:
@@ -1709,10 +1737,12 @@ its node group and `confirm` is not true; `409` when it is already being removed
 worker of this cluster; `502` when the service account may not delete Machines, with what to apply
 (`deploy/mgmt-cluster/rbac.yaml`, or platform chart 0.1.3). A tenant has the same as the
 cluster action `REPLACE_MACHINE` with `{"machine": "<name>", "confirm": false}` on
-`POST /api/v1/project/{pid}/cloud/{id}/action`, with the same answers (`{"result": "REPLACING"}`; the `502` there says to contact the operator); the machine's
-name is the name of its server in the project, and `node_groups[].progress.machineNames` has the names of the
-machines that need attention. [managed-k8s.md](managed-k8s.md#a-worker-that-does-not-join) has the
-limits.
+`POST /api/v1/project/{pid}/cloud/{id}/action`, with the same answers (`{"result": "REPLACING"}`; the `502` there says to contact the operator). The
+machine's name is the name of its Cluster API Machine. Its server is made with the same name, so it is normally the
+server's name in the project. `RENAME` changes the server's only, and the new name then answers `404`: the Kubernetes
+node keeps the machine's name (`kubectl get nodes`), `node_groups[].progress.machineNames` has the names of the
+machines that need attention, and the operator's Machines view has them all.
+[managed-k8s.md](managed-k8s.md#a-worker-that-does-not-join) has the limits.
 
 Uploading a catalog on an air-gapped site: `POST /api/v1/admin/template-updates/catalog/upload`
 (`admin:service:manage`, audited `template_catalog.uploaded` with the actor and the before/after marks)

@@ -93,6 +93,17 @@ func TestFencedRetirementWhileTheListShowsTheBuildName(t *testing.T) {
 }
 
 func fencedRetirement(t *testing.T, lagging fakeRoutes) {
+	s, m, deletes := fencedCluster(t, lagging)
+	if _, e := s.RetireServer(context.Background(), "p1", "101", "", false); e != nil {
+		t.Fatal(e)
+	}
+	if *deletes != 1 || m.pending != nil {
+		t.Fatalf("calls=%d pending=%v", *deletes, m.pending)
+	}
+}
+
+// fencedCluster fakes the stopped VM 101 for a service with the holder operations production has, and counts its destroys.
+func fencedCluster(t *testing.T, lagging fakeRoutes) (*Service, *memHolderStore, *int) {
 	m := newMemHolder()
 	deleted := false
 	deletes := 0
@@ -129,12 +140,7 @@ func fencedRetirement(t *testing.T, lagging fakeRoutes) {
 	s := volCluster(t, cfgAttached, map[string][]url.Values{}, routes, lagging)
 	s.HolderOperations = m
 	s.HolderBudgets = smallHolderBudgets()
-	if _, e := s.RetireServer(context.Background(), "p1", "101", "", false); e != nil {
-		t.Fatal(e)
-	}
-	if !deleted || deletes != 1 || m.pending != nil {
-		t.Fatalf("deleted=%v calls=%d pending=%v", deleted, deletes, m.pending)
-	}
+	return s, m, &deletes
 }
 func TestDeleteSettlementWithPoolOnlyAudit(t *testing.T) {
 	const up = "UPID:pve1:0:0:0:qmdestroy:101:u:"

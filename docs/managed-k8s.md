@@ -624,6 +624,19 @@ none, permission `admin:service:manage`). The portal deletes that Machine and Cl
 - A machine that is the last Ready node of its node group is refused with `409` and
   `details.reason = "last_ready_node"`; the consoles then ask once more and send `confirm`. A machine without a
   Node needs no confirmation.
+- **The server list does not delete a worker (from v0.18.0).** A delete there destroyed the VM behind Cluster API's back: the
+  node group was short of a node from then on, and only Replace brought it back. The portal answers `409` with
+  `details.reason = "cluster_machine"` and names Replace and a lower count, and refuses a rebuild, a snapshot rollback and a
+  restore from a backup the same way, because each gives the node another disk ([api.md](api.md#route-groups)). The VM's
+  `pc-k8s-<clusterId>` tag decides, read at the request and at each of its steps (`pve.BindVM`), together with the project's
+  clusters. A worker whose cluster the project no longer has can be deleted, and so ends its bill. A worker of a node group that
+  was removed cannot, and the cluster's page has no group to lower for it: it goes with the next node group edit or upgrade, and if
+  it stays after that the portal may not delete MachineDeployments
+  ([a node group that is removed](#a-node-group-that-is-removed) has the role to apply). A VM with the tag of a living cluster that
+  has no Machine for it cannot either: the operator destroys it in Proxmox, and the next sync ends its row. Not verified on a lab.
+- The machine to replace is named by its Cluster API Machine. The server is made with that name, and **Rename** changes only the
+  server's: a renamed worker is no longer in the instance list, and Replace by its new name answers `404`. Rename it back (its
+  node still has the name), or use **Machines** in the admin console.
 - It works on any chart version. It needs `delete` on `machines.cluster.x-k8s.io` for the portal's service account
   (RBAC below); without it the action answers `502`: a tenant is told to contact the operator, the operator's
   route says what to apply (`deploy/mgmt-cluster/rbac.yaml`, or platform chart 0.1.3).

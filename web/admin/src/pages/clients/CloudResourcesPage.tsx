@@ -14,7 +14,7 @@ import {
 import { useAdminList } from "@/lib/hooks"
 import { timeAgo } from "@/lib/format"
 import {
-  type CloudResourceRow, resourceDiskUse, resourceMessage, resourceName, resourceStatus, resourceCreatedAt,
+  type CloudResourceRow, resourceDiskUse, resourceMessage, resourceName, resourceStatus, resourceCreatedAt, useResourceCluster,
 } from "./resourceFields"
 
 const PAGE_SIZE = 25
@@ -34,10 +34,11 @@ export default function CloudResourcesPage() {
   const listPath = `/admin/cloud-resource?limit=${PAGE_SIZE}&offset=${pageIndex * PAGE_SIZE}${
     type === "ALL" ? "" : `&type=${type}`
   }`
-  const { data, isLoading, isError, error, refetch, isFetching } =
+  const { data, isLoading, isError, error, refetch, isFetching, dataUpdatedAt } =
     useAdminList<CloudResourceRow>(listPath)
   const rows = data?.data ?? []
   const total = data?.paging?.total ?? rows.length
+  const clusterOf = useResourceCluster(rows, dataUpdatedAt)
 
   const onTypeChange = (t: string) => {
     setType(t)
@@ -52,6 +53,7 @@ export default function CloudResourcesPage() {
         header: sortableHeader("Name"),
         cell: ({ row }) => {
           const r = row.original
+          const cluster = clusterOf(r)
           return (
             <div>
               <Link
@@ -62,6 +64,16 @@ export default function CloudResourcesPage() {
                 {resourceName(r)}
               </Link>
               <p className="font-mono text-xs text-muted-foreground">{r.externalId ?? "—"}</p>
+              {cluster && (
+                <p className="text-xs text-muted-foreground">
+                  Machine of Kubernetes cluster{" "}
+                  {cluster.id ? (
+                    <Link className="underline underline-offset-4" to={`/clients/cloud-resources/${cluster.id}`} onClick={(e) => e.stopPropagation()}>
+                      {cluster.name}
+                    </Link>
+                  ) : cluster.name}
+                </p>
+              )}
             </div>
           )
         },
@@ -120,8 +132,8 @@ export default function CloudResourcesPage() {
         cell: ({ getValue }) => <span className="text-sm text-muted-foreground">{timeAgo(getValue())}</span>,
       },
     ],
-    // Helpers are module-scope.
-    [],
+    // The other helpers are module-scope.
+    [clusterOf],
   )
 
   return (
