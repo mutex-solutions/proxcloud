@@ -1565,6 +1565,8 @@ From v0.17.0 some actions of a managed database answer `409` and change nothing
 | `RESIZE_STORAGE` (v0.18.0) | the disk of a postgresql or ferretdb database is full, and its volumes cannot grow (the storage class, or the location's access rules), cannot all be read, or are at the size asked for already |
 | `RESIZE_STORAGE` (v0.18.0) | a mysql database on a database chart older than 0.6.4, whose volumes would not grow ([managed-dbaas.md](managed-dbaas.md#a-larger-disk-for-mysql)) |
 | `RESIZE_STORAGE`, `SCALE_REPLICAS`, `SET_BACKUP` that turns backups on (v0.18.0) | a new version, chart or system image of a postgresql or ferretdb database with several instances is not applied yet (`errors.details.reason` = `version_waits`) |
+| `RESET_PASSWORD`, `RESET_USER_PASSWORD` (v0.18.0) | an instance of a MariaDB database is not ready, another request is resetting the same password, or the location's access rules do not let the portal check a new password yet |
+| `GET_CONNECTION_INFO` (v0.18.0) | a reset of the password of a MariaDB database is not over, so it is not known which one works. Ask again in a few minutes |
 | `REBUILD_INSTANCE` (v0.18.0) | the instance is the primary, is not there, or nothing says that it cannot follow; the primary changes or is not ready; the location's access rules do not allow it yet |
 
 From v0.18.0 `{"action": "UPDATE_SYSTEM_IMAGE"}` moves a PostgreSQL database made on Debian 11 to the image on Debian 13, same
@@ -1589,6 +1591,13 @@ platform's store to a schedule that can run more than once a day and a retention
 does not answer or has no bucket for the project. A refused backup request has `errors.details.reason` = `mariadb_backup`. In the service list an entry of `databaseEngines`
 with `closed: true` takes no new empty database (`400`), and `retiredVersions` lists every version that a new database cannot have
 and an existing one is still backed up and restored on.
+
+From v0.18.0 `RESET_PASSWORD` and `RESET_USER_PASSWORD` of a MariaDB database answer only when the server takes the new
+password. That is after some seconds as a rule; the portal waits for it up to 35 seconds and answers within 55, whatever happens.
+`503` hands out no password, and its message says which of three it is: nothing was changed; the old password is back, was checked and works; or
+the old one is being put back and could not be checked yet. After the last one the server may refuse the old password for as long as
+the database operator is away or an instance is not ready: try it, and reset again if it is refused
+([managed-dbaas.md](managed-dbaas.md#a-new-password-of-a-mariadb-database)).
 
 From v0.18.0 `{"action": "REBUILD_INSTANCE", "data": {"instance": "pc-d-1a2b3c4d-1"}}` deletes one instance of a
 postgresql or ferretdb database that cannot follow its primary, with its volume, and the operator makes a new one from the

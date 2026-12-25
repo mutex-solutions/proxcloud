@@ -2563,8 +2563,8 @@ The first engine is MariaDB. PostgreSQL's operator (CloudNativePG) is part of ev
 
 `spec.databases.engines` names the engines the platform runs an operator for, today `mariadb`. A spec without the
 block, or with an empty list, renders what it rendered before. The settings page has the tick **Sell MariaDB** for it, which stays
-off, with the reason, while the release's BOM cannot sell the engine: that needs its operator and a database chart of 0.7.0 or
-newer.
+off, with the reason, while the release's BOM cannot sell the engine: that needs its operator, a database chart of 0.7.0 or
+newer, and a platform chart of 0.1.8 or newer, without which every new password of a MariaDB database is refused.
 
 | Engine | Component, chart and feature | Namespace |
 |---|---|---|
@@ -2574,6 +2574,14 @@ newer.
   NetworkPolicy lets in. MariaDB's is two Deployments, the controller and its admission webhook, and the CRDs; the
   webhook's certificate comes from the platform's cert-manager. The Check row `capacity` counts 256 MiB for each
   operator on every `dbaas` node.
+- **Twice, with two machines or more.** When `dbaas` has more than one machine (its count, or its minimum when it
+  autoscales), the controller and the webhook each run as two pods on different machines, with a PodDisruptionBudget. One
+  controller works, the other takes over within about 15 seconds of its loss. With one machine, or a minimum of one, each runs
+  once, also while the group has grown, and nothing waits for a second one. This keeps the operator there when a machine is lost;
+  it does not make sure that another instance of a database takes over. The next run changes it when the number of machines does
+  ([what a lost machine means](managed-dbaas.md#when-a-database-machine-is-lost-mariadb)). It is a setting of the run and
+  not of the BOM entry, so an upgrade does not list it in its plan: a platform that has the operator gets it with its next
+  upgrade or apply, and an upgrade goes on while one of the two pods works. The operators of the other engines are waited for in full.
 - **Order and health.** It is in the last wave of stage `workload-platform`, so an operator that does not come up
   stops the run after every other Application of the platform cluster is applied. What the run does after the waves
   waits with it: the separate sandbox cluster, the object store's certificate and the later stages. Once a run has
@@ -3877,27 +3885,31 @@ it restarts only the pod that fails. When the controller of the volume driver (`
 volume. As root on the Proxmox node of the VM, with the name of the pod that fails, or of all that fail there as `<pod>|<pod>`:
 
 ```
-qm guest exec <vmid> --timeout 120 -- sh -euc '
+qm guest exec <vmid> --timeout 400 -- sh -euc '
 export CONTAINER_RUNTIME_ENDPOINT=unix:///run/containerd/containerd.sock
 trap "systemctl start kubelet" EXIT
 systemctl stop kubelet
 pods=$(crictl pods -q --name "<pod>")
 [ -n "$pods" ]
-crictl rmp -f $pods
-crictl rmi --prune'
+crictl --timeout 5m rmp -f $pods
+leases=$(ctr -n k8s.io leases ls)
+for l in $(echo "$leases" | grep containerd.io/gc.expire | cut -d" " -f1); do ctr -n k8s.io leases rm $l; done
+crictl --timeout 5m rmi --prune'
 ```
 
-It takes the pod off the machine, then removes every image that no container uses. Both are needed: a container, also one that ended, keeps the broken files, and
-the next pull takes them over. The other pods go on. The kubelet is stopped meanwhile, for some seconds; from 40 seconds on Kubernetes can call the
-machine lost. The kubelet then starts the pod again and pulls the images, so the registries must answer.
-Tried on a test cluster with a program cut short by hand; on a machine of a platform the same two removals were done by hand, not yet through `qm guest exec`.
+It takes the pod off the machine, ends what a cut-off pull still holds, then removes every image that no container uses. All three are needed: a container, also
+one that ended, keeps the broken files, and so does the lease of a pull that the power loss cut off, for 24 hours. The next pull then takes the broken files over. The
+other pods go on. The kubelet is stopped meanwhile, for some seconds; from 40 seconds on Kubernetes can call the machine lost. The kubelet then starts the pod
+again and pulls the images, so the registries must answer.
+Tried on two test platforms whose machine had lost its power seconds after a pull began: the databases' pods were Ready within two minutes. On the second the command
+ran as it stands here and took 7 seconds.
 
 - The answer must say `"exitcode" : 0`. With another number a step failed, or the machine has no pod of that name: look at `err-data` and repeat it. The kubelet was started again.
   With only a `pid` it still runs: `qm guest exec-status <vmid> <pid>`.
 - **It is repaired when the pod is Ready and stays so**, which can take some minutes. The number alone does not say it: `crictl` passes over an image that it
-  could not remove.
+  could not remove, for example because it took too long.
 - **When the pod still ends the same way**, another container on the machine holds the same broken files: images share layers, and a layer is pulled again only when no
-  container there uses it. Repeat the command for every pod, with `.` as the name, and with `crictl ps -q | xargs -r -P 0 -n 1 crictl stop -t 30` on a line before `pods=`. Everything on the
+  container there uses it. Repeat the command for every pod, with `.` as the name, and with `crictl ps -q | xargs -r -P 0 -n 1 crictl --timeout 5m stop -t 30` on a line before `pods=`. Everything on the
   machine stops, like in a restart, and every image is pulled again. On the only control plane machine the platform's API is away until then, and does not come back while the
   registry does not answer: try a `crictl pull` of one of its images there first.
 

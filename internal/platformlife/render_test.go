@@ -843,7 +843,7 @@ func TestSeedAndInstallerSyncPulledImages(t *testing.T) {
 	t.Fatal("stage 30 has no task that installs k3s")
 }
 
-// The repair of a machine with cut-short images that docs/managed-services.md gives, with systemctl and crictl replaced: a
+// The repair of a machine with cut-short images that docs/managed-services.md gives, with systemctl, crictl and ctr replaced: a
 // step that fails ends it with an error, and the kubelet is started again in every case.
 func TestDocumentedImageRepairStopsAtAFailure(t *testing.T) {
 	doc, err := os.ReadFile("../../docs/managed-services.md")
@@ -856,14 +856,18 @@ func TestDocumentedImageRepairStopsAtAFailure(t *testing.T) {
 	if !found {
 		t.Fatal("docs/managed-services.md has no repair block")
 	}
-	steps := []string{"systemctl stop kubelet", "crictl pods -q --name csi", "crictl rmp -f p1 p2", "crictl rmi --prune", "systemctl start kubelet"}
+	// Of three leases only the one of a pull has an end: the others are the pods'.
+	steps := []string{"systemctl stop kubelet", "crictl pods -q --name csi", "crictl --timeout 5m rmp -f p1 p2", "ctr -n k8s.io leases ls", "ctr -n k8s.io leases rm 487194751-O8b5",
+		"crictl --timeout 5m rmi --prune", "systemctl start kubelet"}
+	last := len(steps) - 1
 	for _, broken := range append([]string{"", "no such pod"}, steps...) {
 		dir := t.TempDir()
-		for _, tool := range []string{"systemctl", "crictl"} {
+		for _, tool := range []string{"systemctl", "crictl", "ctr"} {
 			script := `#!/bin/sh
 echo "` + tool + ` $*" >> "$LOG"
 [ "` + tool + ` $*" != "$BROKEN" ] || exit 1
 [ "$1" != pods ] || [ "$BROKEN" = "no such pod" ] || printf 'p1\np2\n'
+[ "$4" != ls ] || printf 'ID CREATED AT LABELS\n2b16e537 2026-12-25T11:59:35Z -\n487194751-O8b5 2026-12-25T11:55:57Z containerd.io/gc.expire=2026-12-26T11:55:57Z\n35209 2026-12-25T11:26:39Z -\n'
 `
 			if err := os.WriteFile(dir+"/"+tool, []byte(script), 0o700); err != nil {
 				t.Fatal(err)
@@ -877,9 +881,9 @@ echo "` + tool + ` $*" >> "$LOG"
 		}
 		want := steps
 		if broken == "no such pod" {
-			want = []string{steps[0], steps[1], steps[4]}
-		} else if i := slices.Index(steps, broken); i >= 0 && i < 4 {
-			want = append(slices.Clone(steps[:i+1]), steps[4])
+			want = []string{steps[0], steps[1], steps[last]}
+		} else if i := slices.Index(steps, broken); i >= 0 && i < last {
+			want = append(slices.Clone(steps[:i+1]), steps[last])
 		}
 		if ran, _ := os.ReadFile(dir + "/log"); string(ran) != strings.Join(want, "\n")+"\n" {
 			t.Errorf("%q fails: ran\n%swant\n%s", broken, ran, strings.Join(want, "\n"))

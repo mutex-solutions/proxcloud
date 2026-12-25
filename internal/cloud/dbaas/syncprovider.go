@@ -182,17 +182,15 @@ func (s *Service) crsByName(ctx context.Context, group, version, plural, ns stri
 
 // readyMessage is the sentence of an object's Ready condition while it is not true, "" otherwise.
 func readyMessage(obj map[string]any) string {
-	conds, _ := dig(obj, "status", "conditions").([]any)
-	for _, c := range conds {
-		if c, _ := c.(map[string]any); digStr(c, "type") == "Ready" && digStr(c, "status") != "True" {
-			msg := strings.TrimSpace(digStr(c, "message"))
-			if len(msg) > 300 {
-				msg = strings.ToValidUTF8(msg[:300], "")
-			}
-			return msg
-		}
+	cond := readyCondition(obj)
+	if digStr(cond, "status") == "True" {
+		return ""
 	}
-	return ""
+	msg := strings.TrimSpace(digStr(cond, "message"))
+	if len(msg) > 300 {
+		msg = strings.ToValidUTF8(msg[:300], "")
+	}
+	return msg
 }
 
 // unschedulable is the scheduler's word on the first pod named prefix-… that it cannot place ("" when every pod of

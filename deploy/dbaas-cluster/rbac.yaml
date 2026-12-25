@@ -26,6 +26,8 @@
 #                                    (RESET_PASSWORD of a MariaDB database, the note of a delete)
 #   ListCRs                          the backup CRs below: list (LIST_BACKUPS; for MariaDB only
 #                                    when the last run was, its backups are read from the store)
+#   ApplyCR                          k8s.mariadb.com connections: create+patch, and list to
+#                                    read whether the login worked (RESET_PASSWORD of MariaDB)
 #   Apply/Get/List/DeleteApplication applications.argoproj.io (argocd ns only)
 #   engine CR status reads           the operator CRDs below: get/list
 #
@@ -108,6 +110,10 @@ rules:
   - apiGroups: ["k8s.mariadb.com"]
     resources: ["mariadbs"]
     verbs: ["get", "list"]
+  # RESET_PASSWORD of a MariaDB database has mariadb-operator sign in with the new password.
+  - apiGroups: ["k8s.mariadb.com"]
+    resources: ["connections"]
+    verbs: ["list", "create", "patch"]
   # Backup objects the operators produce (LIST_BACKUPS reads them live, never cached): the
   # CNPG Backup (barman-cloud plugin runs), the Percona backup and the mariadb PhysicalBackup.
   - apiGroups: ["postgresql.cnpg.io"]
