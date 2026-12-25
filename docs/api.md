@@ -569,7 +569,42 @@ and `disabled`. The SOA is left out. It needs `project:cloud_resource:read` or `
 action `LIST_RECORDS` answers the same below `result`, as the MCP tool does, and needs the second, like every action.
 `404` for a resource that is no DNS zone, `409` when the server does not hold the zone for this project, `502` when it
 does not answer. A project has at most 50 zones: past that `POST /api/v1/project/{id}/dns-ownership` and the create of a
-`DNS_ZONE` answer `409`.
+`DNS_ZONE` answer `409`. A set with values that the portal wrote, or relies on, for something else in the project also has
+`managed`: a list of `{nameId, owner, values}`, where `owner` is for example `app/<id>`.
+
+**Changing a record of a DNS zone.** The actions `SET_RECORD` and `DELETE_RECORD` replace or delete what the caller has at one
+name and type. From v0.18.0 they keep what the portal wrote there, and what it found there and relies on:
+
+- TXT, CAA and SRV: the portal's values stay beside the ones sent, and `result.kept` names those that were not in the list. In
+  an SPF line of the caller's the portal's senders stay. Deleting a set in which everything is needed by something in the project
+  is a `409`. A value of the caller's own that something relies on, and that he leaves out, is in `kept` too: it goes when nothing
+  needs it any more, also when a later list has it again. To keep it after that, add it again then.
+- A, AAAA, CNAME, MX and PTR, and a TXT text of which there may be one at a name (DMARC, TLS reporting, MTA-STS): `409`, with
+  `errors.details` `{owner, nameId}`. Change it at the owner.
+- A record that is switched off on the DNS server (`disabled`) stays off when a list with it is saved. Delete the set and add it
+  again to switch it on.
+- `409` too when the change cannot start within 10 seconds, because another change of the same zone runs or the portal is busy with
+  other DNS changes. Nothing was written then. Who changes many records of a zone sends them one after another, or tries again on
+  `409`.
+
+**DNS names.** The records the portal writes for the things of a project (from v0.18.0). Nothing writes any yet, so the list
+is empty; certificates and apps will.
+
+- `GET /api/v1/project/{id}/dns-names` (`project:cloud_resource:read`): a list of `id`, `name`, `type`, `owner`, `wanted` (the
+  values), `ttl`, `state`, `message`, `checkedAt`, and `title` and `values` (`[{label, value}]`) to show to a person: what to add,
+  and what stands there now. `replace`, when there is one, are the values that somebody can agree to replace. `state` is
+  `READY`, `WAITING` (the domain is served elsewhere: add the record there, the portal looks for it), `CONFLICT` (something else
+  stands there, and was not touched) or `ERROR` (the DNS server did not answer; tried again every minute). `replaced` is what
+  stood there before, when somebody agreed to replace it.
+- `POST .../dns-names/{nameId}/put-back` (`project:cloud_resource:manage`) writes `replaced` again and takes the portal's record
+  away, with every other record of the same `owner` at that name that cannot stand beside what comes back: when a CNAME comes back,
+  an A, an AAAA and a TXT record. `409`, and nothing is changed, when nothing was replaced, when the record is not the portal's any
+  more, or when a record of somebody else is in the way, which the message names. An IPv4 and an IPv6 address that replaced one
+  CNAME are put back together, at the record that has `replaced`.
+- `POST /api/v1/project/{id}/dns-lookup` with `{"name": "shop.example.org"}` (`project:cloud_resource:read`) says who serves a
+  name in public: `{name, zone, nameServers, provider, signed, alias, addresses, pointer, here}`. `provider` is `cloudflare` or
+  absent, `signed` says that the registry has a DS record, `here` is the zone of this project that holds the name. `502` when no
+  resolver answers, `429` past 20 a minute for a project, over all API replicas.
 
 **Deleting a resource of one type (`?type=`).**
 `DELETE /api/v1/project/{id}/cloud/{resourceId}` deletes whatever resource the id
@@ -714,12 +749,13 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     the load balancers with a listener that names it), `status` (`ACTIVE`; `ISSUING` and `WAITING` are kept for
     certificates the portal gets by itself, which nothing makes yet), `generation` (1 after the upload, one more with
     each new content), `updatedAt` (of the last new content) and `places`. **No route returns the private key.**
-  - `places` says for each of those load balancers what was **seen** there: `kind` (`load-balancer`), `ref` (the id of
-    its cloud resource), `name`, `state` and `reason`. `CURRENT`: every appliance is up and was seen to serve the
+  - `places` says for each of those load balancers what was **seen** there: `kind` (`load-balancer`; other kinds of places
+    will follow, and `usedBy` names them too), `ref` (the id of its cloud resource), `name`, `state` and `reason`. `CURRENT`: every appliance is up and was seen to serve the
     configuration with the certificate as it is now, since its last new content. `PARTIAL`: some of them were; `reason`
     says how many, and whether the one that holds the address is behind. `UPDATING`: a change of the last minutes is on
     its way. `BEHIND`: no appliance was seen so, with the reason; also in a project that is not active, whatever was seen
-    before. `WAITING`: the certificate has no content yet. It is the whole configuration that is compared: another change
+    before. `WAITING`: the certificate has no content yet, or, for a place that is no load balancer, none that is valid
+    for the names it is served under. For a load balancer, it is the whole configuration that is compared: another change
     of the load balancer that waits there gives `PARTIAL` or `BEHIND` too, and `reason` says what it is.
   - `POST /api/v1/project/{id}/certificates` with `name` (as a load balancer's), `certificate` (PEM: the server's
     certificate first, then each intermediate that signed the one before it; at most 5) and `privateKey` (PEM,
@@ -729,7 +765,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     `409` for a name the project has or past 50 certificates. An expired certificate, one not valid yet and one
     that names no host are taken, and the answer carries `warnings`. The answer is the certificate as `GET` gives
     it.
-  - `DELETE .../certificates/{certId}`: `409` naming the load balancer while a listener names it.
+  - `DELETE .../certificates/{certId}`: `409` naming the load balancer while a listener names it, or another place that
+    uses it.
   - `PUT .../certificates/{certId}` with `certificate` and `privateKey`: new content under the same id. No listener is
     edited: each load balancer that names the certificate gets it in the background, in one reload per appliance that
     closes no open connection, the standby first; `places` says how far it is. Checked as an upload is, and more
@@ -738,9 +775,9 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     until the request says `acceptLostNames: true` and that `generation`: when the certificate got other content
     meanwhile, the `409` comes again with the names of now. A wildcard covers the names below it. `409` too in a suspended
     project. A push that an appliance cannot take, a reload that fails and an appliance that had to be started are tried
-    again for two minutes. The same content again changes nothing on the certificate (`generation` stays) and asks its
-    load balancers once more: one that is not `CURRENT` is tried for another two minutes, also on a site without the
-    scheduled services sync. A saved change of the load balancer (`UPDATE_CONFIG`) does the same.
+    again for two minutes, and after that about every five minutes by a [maintenance job](jobs-scheduling.md#maintenance-jobs),
+    unless the operator turned those off, until each appliance was seen with it. The same content again changes nothing on the certificate (`generation` stays)
+    and asks its load balancers at once: one that is not `CURRENT` is tried for another two minutes. A saved change of the load balancer (`UPDATE_CONFIG`) does the same.
   - A listener may name a certificate that is still being issued: it is left out until it has content, the other
     listeners are served, and `GET_HEALTH` lists a listener with no other certificate as `waitingForCertificate`.
     `UPDATE_CONFIG` answers `409` when such a certificate would take the place of one that is served, come before the
@@ -1496,6 +1533,14 @@ its instances, and also takes the size the database has already, when an earlier
 40 GiB is stored, and not every volume of this database was enlarged to it yet. If the disk is still full in a few
 minutes, send 40 GiB again".
 
+From v0.18.0 the row of a postgresql, ferretdb or mariadb database has `database.disk`, read every five minutes: `{state, message, used_percent,
+instances: [{name, used_percent}], read_at, grown_at}`. `state` is `ok`, `almost_full` (an instance is at 85 % or more), `full` (writes that need
+room fail, also while the database is `READY`; `message`, or `disk_full`, says from what that is known) or `unknown`. `message` is the sentence the consoles show, absent when there is
+nothing to do, and with `disk_full`, whose `status_message` says it. `used_percent` is the fullest instance, absent while the state is `unknown` or nothing measures the disk. `instances` lists
+the ones that were measured. `grown_at` is there for 25 minutes after the storage grew; in the first 10 the state is `ok` or `unknown` only. A reading that is older than
+20 minutes, or of another storage size or number of instances than the row has now, is answered as `unknown`. A row that was not read yet has no `disk`: take that as `unknown`
+([managed-dbaas.md](managed-dbaas.md#how-full-the-disk-is)).
+
 From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_HA` (v0.17.0), `SET_FIXED_NODES_ANNOUNCE` (v0.18.0), `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
 and the operator's) run one at a time: a change waits up to 30 s for another change of the same cluster, then answers
 `409 Another change of this cluster is running. Try again in a moment.` and changes nothing (the load balancer
@@ -1513,12 +1558,14 @@ It ends when Kamaji has gone through the other control plane's new settings and 
 that keeps the cluster's chart waits for nobody, nor does the clean-up after a CSI gateway switch. The operator's bump of all
 clusters (`POST /api/v1/admin/service/{id}/k8s-clusters/bump-chart`) answers `{"chartVersion", "bumped", "waiting", "errors"}`: `waiting` counts
 the clusters whose turn has not come. Send it again, every 15 seconds for example, until it is 0. Send the version with it,
-`{"chartVersion": "0.3.1"}`: when the provider's is another one by then the answer is a `409` and no cluster is moved. Without a
+`{"chartVersion": "0.3.2"}`: when the provider's is another one by then the answer is a `409` and no cluster is moved. Without a
 body it moves them to whatever the provider pins at that moment
 ([managed-k8s.md](managed-k8s.md#cpu-of-a-hosted-control-plane)).
 `APPLY_PLATFORM_UPDATE` and the operator's bump answer a `409` that names the chart version needed when the provider's
 chart lacks a controller the cluster runs: block volumes through the gateway (0.1.7), NGINX Gateway Fabric (0.1.10), the
-load balancer controller (0.1.17).
+load balancer controller (0.1.17). From v0.18.0 so does a cluster with block volumes on chart 0.3.2 or later when the provider's chart is an older one, whose
+[storage driver can format a disk](managed-k8s.md#a-storage-driver-that-can-format-a-disk). The load balancer controller enable and the CSI gateway switch
+answer the same, before they replace a credential.
 
 `/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/worker-firewall` is the Proxmox VM firewall of one cluster's
 workers ([managed-k8s.md](managed-k8s.md#worker-firewall); Protect verified on one worker only). `GET` (`admin:service:read`) reports
@@ -1578,7 +1625,9 @@ on `POST /api/v1/project/{pid}/cloud/{id}/action`: `{"result": {"storageClasses"
 a `409` that names what the customer can change and otherwise sends them to the operator, or a `404` when the cluster is
 gone or being deleted. The cluster list (`GET /api/v1/admin/service/{id}/k8s-clusters`) says per cluster `blockVolumes`
 (`gateway`, `tenant` for the older controller, `shared` for the operator's own controller where the provider runs shared
-workers, or `""`), `storageClasses` and `rwx`. From v0.18.0 the answer also has `spreadClusters`, `{"<clusterId>": ["pve1",
+workers, or `""`), `storageClasses` and `rwx`, and from v0.18.0 `diskFormatRisk: true` for a cluster with block volumes on a
+cluster chart before 0.3.2, whose storage driver can format a disk that holds data; absent otherwise. It goes by the chart the cluster is pinned to, not by the driver that runs
+([managed-k8s.md](managed-k8s.md#a-storage-driver-that-can-format-a-disk)). From v0.18.0 the answer also has `spreadClusters`, `{"<clusterId>": ["pve1",
 "pve3"]}`: the clusters whose workers are on several Proxmox nodes that a `simple` zone does not connect
 ([managed-k8s.md](managed-k8s.md#one-proxmox-node-in-a-simple-zone)), and `spreadError`, a text, when not every worker could
 be looked up and a cluster may be missing.
@@ -2172,7 +2221,13 @@ are several, `errors.details.problems`.
   queued run resumed by this build without the approval stops before provisioning or deleting resources. Use a
   build that supports the full lifecycle; do not clear the stored settings or volume inventory to retry.
 - `GET|PUT /installations/{id}`: the PUT replaces `name` and `spec`, names
-  the `rev` it read (`409 rev_conflict` otherwise), and may carry `deleteData: "delete the data"`
+  the `rev` it read (`409 rev_conflict` otherwise), may carry `registryPrice` (a body of `POST /price-plan/rule` with
+  `resourceType: registry`, on a PUT whose settings have the container registry on; it needs `admin:price_plan:manage`, and
+  both are stored in one transaction: a refused save writes neither. It is one hourly price of `size_gb` with one tier that
+  has only a `value` of 0 or more, without filters and modifiers: `400` for any other, for another type, for a registry that
+  is off and on the POST of a new installation. `404` for an unknown plan, `409` when the plan does not bill the registry
+  (disabled, not public, or for other providers) or when any enabled public plan that does has a rule for `registry` already),
+  and may carry `deleteData: "delete the data"`
   (`400 invalid_delete_data` for any other value) to turn the block of a built store off. A PUT without
   `spec.objectStore` takes a block no run built back, and is `409 object_store_preserved` for any other. It is refused during a run
   (`409 run_active`) and for a fixed field (`409 fixed_fields`): `serviceId`

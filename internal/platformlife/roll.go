@@ -862,8 +862,8 @@ func (x *acq) unitState(ctx context.Context, seed *kamajik8s.Client, units []rol
 			if slices.Contains(rollOf(x.in).DeleteFirst, cur.Key) {
 				still = "Its unit deletes the old machine first, so what ran on it stays away until a Retry succeeds."
 			}
-			failed = permanent(CodeMachineFailed, "Machine %s (%s) of %s failed: %s. CAPMOX does not try this machine again: correct the cause, delete the Machine on "+
-				"the seed (kubectl -n %s delete machine %s; Cluster API makes a new one), then Retry. %s", name, vmText(vmids[name]), cur.Name, clip(msg), ClusterName, name, still)
+			failed = permanent(CodeMachineFailed, "Machine %s (%s) of %s failed: %s. CAPMOX does not try this machine again: %s, delete the Machine on "+
+				"the seed (kubectl -n %s delete machine %s; Cluster API makes a new one), then Retry. %s", name, vmText(vmids[name]), cur.Name, clip(msg), gaveUpCause(msg), ClusterName, name, still)
 		}
 	}
 	done = settled && mine == want && atTarget == want

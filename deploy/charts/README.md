@@ -300,8 +300,8 @@ Published charts:
 
   0.2.2 is published (`proxmox-kamaji-cluster-v0.2.2`), but no release pins it. It gives each container of a hosted control plane a
   CPU request. When a cluster moved to it from 0.2.1, the starting pods requested CPU and the serving ones did not, and on three of
-  seven test sites its API failed for 10 to 56 seconds ([more](../../docs/managed-k8s.md#cpu-of-a-hosted-control-plane)). 0.3.0
-  and the source here, 0.3.1, have the request too, so no BOM may pin them either before
+  seven test sites its API failed for 10 to 56 seconds ([more](../../docs/managed-k8s.md#cpu-of-a-hosted-control-plane)). 0.3.0,
+  0.3.1 and the source here, 0.3.2, have the request too, so no BOM may pin them either before
   [a test site has shown the move](../../docs/managed-k8s.md#cpu-of-a-hosted-control-plane). The request is the default of `kamajiControlPlane.resources`: 30m for the
   API server, 10m for the controller manager, 5m each for the scheduler and the konnectivity server (a new key, `konnectivity`). Kamaji
   requests nothing, and a pod without a request is the first to wait on a busy machine. The portal's own requests, where the machines
@@ -336,7 +336,21 @@ Published charts:
     Ready, then the next.
   - **What it restarts:** the one pod of a hosted control plane with a single replica, once. With several replicas nothing coming from 0.2.2 or 0.3.0, and
     from an older chart what those restart. No machine and no add-on changes. The platform's own
-    cluster (kubeadm) renders the same bytes. Not published yet, and no platform BOM pins it: a test site measures it first.
+    cluster (kubeadm) renders the same bytes. It is published (`proxmox-kamaji-cluster-v0.3.1`), and no platform BOM pins it.
+
+  0.3.2 is a data loss fix. Every chart before it installs proxmox-csi v0.22.0 (chart 0.5.15) in a customer cluster, whose node plugin can format a
+  volume that holds data when it was attached a moment ago and cannot be read yet
+  ([what to do](../../docs/managed-k8s.md#a-storage-driver-that-can-format-a-disk)).
+  - **proxmox-csi 0.5.16**, driver v0.22.1, with the controller on the services cluster (`csiController.images.controller`) at the same version, by digest. Not
+    0.5.17 (v0.23.0), which the platform's own cluster runs: it reads a store by a call the portal's CSI gateway refuses.
+  - **cert-manager v1.20.5** (was v1.20.2) for a cluster with that add-on: CVE-2026-62290, and it no longer trusts the root certificates "emSign ECC Root
+    CA - G3" and "AAA Certificate Services". The cluster's `edit` role loses `create` on ACME Challenges, and `create`, `patch` and `update` on Orders.
+  - **Everything else renders as in 0.3.1**, and the platform's own cluster (kubeadm) the same bytes.
+  - **What it restarts, from 0.3.1:** the driver's node pod, one node after the other, and its controller, once with a gap in which no volume is attached,
+    detached, made or resized; cert-manager's three pods where the cluster has it. Mounted volumes stay mounted. The API servers go on: only the
+    version on their Deployment changes. **From 0.2.1** also the pods of the hosted control plane, once, for the CPU request of 0.2.2, with the
+    failure described there. No machine is replaced, from any published chart. The portal's platform update can also move the load balancer
+    controller's image (above). Not run on a test site. Not published yet, and no platform BOM pins it.
 
   0.6.2 of `database-cluster` annotates the pods of a database that has one instance, or whose operator makes no
   disruption budget (MySQL and OpenSearch, at every size), with `cluster-autoscaler.kubernetes.io/safe-to-evict:
@@ -402,7 +416,7 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag. The current source versions are database `0.6.4`, Kubernetes `0.3.1`, platform
+the matching tag. The current source versions are database `0.6.4`, Kubernetes `0.3.2`, platform
 `0.1.7`, sandbox `0.2.7`, services gateway `0.4.0` and registry `0.1.0`. Services gateway `0.4.0` can serve
 pages from buckets without cookies, off by default; `0.3.3` finishes the uploads and
 downloads it holds when a pod is replaced, for up to 295 seconds; `0.3.2` takes the chunked uploads of current AWS

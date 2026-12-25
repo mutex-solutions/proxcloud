@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
@@ -284,7 +285,13 @@ func (h *Handler) zoneDelete(ctx context.Context, es *externalservice.ExternalSe
 	if err != nil {
 		return err
 	}
-	if err := ds.Delete(ctx, proj.ID, cr.ExternalID); err != nil {
+	place, err := h.zonePlace(ctx, proj, cr)
+	if err != nil {
+		return err
+	}
+	// Under the zone's lock, so that no record is written into a zone that goes. What the portal looked after there becomes a
+	// to-do for wherever the domain is served then.
+	if err := h.dnsNames.Disconnect(ctx, place, proj.ID, func(ctx context.Context) error { return ds.Delete(ctx, proj.ID, cr.ExternalID) }); err != nil {
 		return zoneErr(err)
 	}
 	return nil
@@ -332,12 +339,25 @@ func (h *Handler) zoneRecords(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, upstreamErr("DNS server", err))
 		return
 	}
-	rows, err := ds.Records(r.Context(), proj.ID, cr.ExternalID)
+	rows, err := h.markedRecords(r.Context(), ds, proj, cr)
 	if err != nil {
-		h.fail(w, zoneErr(err))
+		h.fail(w, err)
 		return
 	}
 	httpx.OK(w, rows)
+}
+
+// markedRecords are the records of a zone, with what the portal looks after in them.
+func (h *Handler) markedRecords(ctx context.Context, ds *powerdns.Service, proj *Project, cr *cloud.CloudResource) ([]dnsnames.Set, error) {
+	rows, err := ds.Records(ctx, proj.ID, cr.ExternalID)
+	if err != nil {
+		return nil, zoneErr(err)
+	}
+	place, err := h.zonePlace(ctx, proj, cr)
+	if err != nil {
+		return nil, err
+	}
+	return h.dnsNames.Mark(ctx, place, rows)
 }
 
 // zoneAction: LIST_RECORDS, SET_RECORD {name, type, ttl?, records[]} replaces one name and type, DELETE_RECORD {name, type}.
@@ -348,11 +368,31 @@ func (h *Handler) zoneAction(w http.ResponseWriter, r *http.Request, u *user.Use
 		return true
 	}
 	ctx := r.Context()
-	switch action {
-	case "LIST_RECORDS":
-		rows, err := ds.Records(ctx, proj.ID, cr.ExternalID)
+	// An edit runs under the zone's lock and keeps what the portal wrote there (dnsnames.Engine.Edit). kept names the values
+	// that stayed although they were not sent.
+	edit := func(contents []string, write func(ctx context.Context, merge powerdns.Merge) error) {
+		place, err := h.zonePlace(ctx, proj, cr)
+		if err != nil {
+			h.fail(w, err)
+			return
+		}
+		kept, err := h.dnsNames.Edit(ctx, place, proj.ID, write)
 		if err != nil {
 			h.fail(w, zoneErr(err))
+			return
+		}
+		h.audit.LogAsync(newZoneRecordEvent(u, proj, action, cr, data, contents))
+		result := map[string]any{}
+		if len(kept) > 0 {
+			result["kept"] = kept
+		}
+		httpx.OK(w, map[string]any{"result": result})
+	}
+	switch action {
+	case "LIST_RECORDS":
+		rows, err := h.markedRecords(ctx, ds, proj, cr)
+		if err != nil {
+			h.fail(w, err)
 			return true
 		}
 		httpx.OK(w, map[string]any{"result": rows})
@@ -365,19 +405,13 @@ func (h *Handler) zoneAction(w http.ResponseWriter, r *http.Request, u *user.Use
 				}
 			}
 		}
-		if err := ds.SetRecord(ctx, proj.ID, cr.ExternalID, strAny(data["name"]), strAny(data["type"]), intAny(data["ttl"]), contents); err != nil {
-			h.fail(w, zoneErr(err))
-			return true
-		}
-		h.audit.LogAsync(newZoneRecordEvent(u, proj, action, cr, data, contents))
-		httpx.OK(w, map[string]any{"result": map[string]any{}})
+		edit(contents, func(ctx context.Context, merge powerdns.Merge) error {
+			return ds.SetRecord(ctx, proj.ID, cr.ExternalID, strAny(data["name"]), strAny(data["type"]), intAny(data["ttl"]), contents, merge)
+		})
 	case "DELETE_RECORD":
-		if err := ds.DeleteRecord(ctx, proj.ID, cr.ExternalID, strAny(data["name"]), strAny(data["type"])); err != nil {
-			h.fail(w, zoneErr(err))
-			return true
-		}
-		h.audit.LogAsync(newZoneRecordEvent(u, proj, action, cr, data, nil))
-		httpx.OK(w, map[string]any{"result": map[string]any{}})
+		edit(nil, func(ctx context.Context, merge powerdns.Merge) error {
+			return ds.DeleteRecord(ctx, proj.ID, cr.ExternalID, strAny(data["name"]), strAny(data["type"]), merge)
+		})
 	default:
 		return false
 	}

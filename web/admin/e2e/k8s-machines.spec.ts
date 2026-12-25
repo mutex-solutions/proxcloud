@@ -175,6 +175,57 @@ test("a cluster spread over nodes its network does not connect is shown with wha
   await expect(page.getByRole("row", { name: /staging/ })).toContainText("workers on 2 unconnected nodes")
 })
 
+// A driver before cluster chart 0.3.2 can format a disk with data: the clusters it concerns are named, no other.
+test("clusters whose storage driver can format a disk with data are named with what to do", async ({ page }) => {
+  await page.goto("/system/cloud-providers")
+  await expect(page.getByRole("button", { name: "Add provider" })).toBeVisible()
+  const list = { providerChartVersion: "0.3.2", clusters: [
+    { id: "pc-c-old", name: "shop", projectId: "prj-1", chartVersion: "0.2.1", blockVolumes: "gateway", storageClasses: ["std"], diskFormatRisk: true },
+    { id: "pc-c-new", name: "blog", projectId: "prj-1", chartVersion: "0.3.2", blockVolumes: "gateway", storageClasses: ["std"] },
+    { id: "pc-c-nas", name: "media", projectId: "prj-1", chartVersion: "0.2.1", blockVolumes: "", storageClasses: [], rwx: true },
+  ] }
+  await recordCalls(page, { "GET /admin/service/svc-k8s-01": svc, "GET /admin/service/svc-k8s-01/k8s-clusters": list })
+  await navigate(page, "/system/cloud-providers/svc-k8s-01")
+  const alert = page.getByTestId("disk-format-risk")
+  // With its id: two projects can each have a cluster "shop".
+  await expect(alert.getByText("Update these clusters soon: shop (pc-c-old)", { exact: true })).toBeVisible()
+  await expect(alert).toContainText("can format a block volume that holds data")
+  await expect(alert).toContainText("Until then replace no node of theirs")
+  await expect(alert).toContainText("every platform run sets the pin to the version of its release, also back to an older one")
+  // The list goes by the pin, so the notice says where to see that the driver itself has arrived.
+  await expect(alert).toContainText("A bump only asks for the update")
+  await expect(alert).toContainText("kubectl -n csi-proxmox get daemonset -o wide")
+})
+
+// The steps of that notice on one page: raise the provider's chart version, then bump. The list has to follow the save.
+test("Bump all goes to the chart version that was just saved", async ({ page }) => {
+  await page.goto("/system/cloud-providers")
+  await expect(page.getByRole("button", { name: "Add provider" })).toBeVisible()
+  const at = (pin: string) => ({
+    "GET /admin/service/svc-k8s-01": { ...svc, config: { ...svc.config, argocd: { ...svc.config.argocd, chartVersion: pin } } },
+    "GET /admin/service/svc-k8s-01/k8s-clusters": { providerChartVersion: pin, clusters: [
+      { id: "pc-c-old", name: "shop", projectId: "prj-1", chartVersion: "0.2.1", blockVolumes: "gateway", storageClasses: ["std"], diskFormatRisk: true },
+    ] },
+  })
+  await recordCalls(page, at("0.2.1"))
+  await navigate(page, "/system/cloud-providers/svc-k8s-01")
+  await expect(page.getByRole("button", { name: "Bump all to 0.2.1" })).toBeDisabled()
+  const refused = "The cluster cannot move."
+  await recordCalls(page, {
+    ...at("0.3.2"),
+    "PUT /admin/service/svc-k8s-01": at("0.3.2")["GET /admin/service/svc-k8s-01"],
+    "POST /admin/service/svc-k8s-01/k8s-clusters/bump-chart": { chartVersion: "0.3.2", bumped: 0, waiting: 0, errors: { "pc-c-old": refused } },
+  })
+  await page.getByLabel("Chart version (pinned)").fill("0.3.2")
+  await page.getByRole("button", { name: "Save", exact: true }).click()
+  const all = page.getByRole("button", { name: "Bump all to 0.3.2" })
+  await expect(all).toBeEnabled()
+  await all.click()
+  await expect.poll(async () => (await calls(page, "POST", "/admin/service/svc-k8s-01/k8s-clusters/bump-chart")).map((c) => c.body)).toEqual([{ chartVersion: "0.3.2" }])
+  // A cluster that is refused says why.
+  await expect(page.getByText(`0 re-pinned, 1 failed: ${refused}`)).toBeVisible()
+})
+
 test("while Proxmox cannot be read the list says that spread clusters are not known", async ({ page }) => {
   await page.goto("/system/cloud-providers")
   await expect(page.getByRole("button", { name: "Add provider" })).toBeVisible()
@@ -183,4 +234,5 @@ test("while Proxmox cannot be read the list says that spread clusters are not kn
   await navigate(page, "/system/cloud-providers/svc-k8s-01")
   await expect(page.getByText(spreadError)).toBeVisible()
   await expect(page.getByTestId("spread-clusters")).toHaveCount(0)
+  await expect(page.getByTestId("disk-format-risk")).toHaveCount(0)
 })

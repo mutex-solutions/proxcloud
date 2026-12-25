@@ -44,7 +44,10 @@ type dbKube struct {
 	lbDown          string // the database whose load balancer Service cannot be read; "" = none
 	asked           int    // lists of the Applications since the last change
 	appReads        []string
-	createWrites    int // includes setup writes that precede ApplyApplication
+	createWrites    int              // includes setup writes that precede ApplyApplication
+	clusters        []map[string]any // the CloudNativePG Clusters; none = they cannot be read
+	log             string           // the log of every instance; "" = it cannot be read
+	readFor         time.Duration    // the longest that a read of them was given, -1 = without an end
 }
 
 func (k *dbKube) EnsureNamespace(context.Context, string, map[string]string, map[string]string) error {
@@ -132,9 +135,27 @@ func (k *dbKube) GetService(_ context.Context, _, name string) (map[string]any, 
 func (k *dbKube) ListPods(context.Context, string, string) ([]map[string]any, error) {
 	return nil, nil
 }
-func (k *dbKube) ListCRs(_ context.Context, _, _, plural, _, _ string) ([]map[string]any, error) {
+func (k *dbKube) PodLogs(context.Context, string, string, string, int) (string, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.log != "" {
+		return k.log, nil
+	}
+	return "", errors.New("the log cannot be read")
+}
+func (k *dbKube) ListCRs(ctx context.Context, _, _, plural, _, _ string) ([]map[string]any, error) {
 	if plural != "clusters" {
 		return nil, nil
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if end, ok := ctx.Deadline(); !ok {
+		k.readFor = -1
+	} else if k.readFor >= 0 {
+		k.readFor = max(k.readFor, time.Until(end))
+	}
+	if k.clusters != nil {
+		return k.clusters, nil
 	}
 	return nil, errors.New("the Clusters cannot be read") // best effort: no row may be lost for it
 }

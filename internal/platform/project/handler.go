@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/mutex-solutions/proxcloud/internal/acme"
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/cephcred"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
@@ -185,6 +186,18 @@ type Handler struct {
 	dnsOwnership *pgdoc.Store
 	// dnsCreds keeps the projects' DNS tokens (SetDNSCredentials; nil = none is taken, 503).
 	dnsCreds *dnsnames.Credentials
+	// dnsNames writes DNS records for the project's things, and holds the lock of every write to a zone (cloud_dns_names.go).
+	dnsNames   *dnsnames.Engine
+	dnsLookups *pgdoc.Store // how many lookups a project made in this minute
+	dnsServers *pgdoc.Store // the names of the PowerDNS servers (dnsServerNames)
+	// certWriters brings certificates to the places of each kind that are no load balancers (SetCertificateWriter), and
+	// certOrders is the engine that orders certificates (SetCertificateOrders; nil = none).
+	certWriters map[string]CertificateWriter
+	certOrders  *acme.Engine
+	// certTried is when DeliverCertificates last tried each load balancer that is behind, by its external id.
+	// ponytail: each replica counts for itself, so with three of them one may be tried three times in five minutes.
+	certTriedMu sync.Mutex
+	certTried   map[string]time.Time
 	// inviteCleanup deletes a project's invitations and cancels their queued mail (SetInviteCleanup; nil = teardown leaves
 	// them).
 	inviteCleanup func(ctx context.Context, projectID string) error
@@ -248,7 +261,12 @@ func (h *Handler) SetDownloads(d *cloud.DownloadRepo, apiBaseURL string) {
 }
 
 func NewHandler(svc *Service, policy *Policy, orgSvc *org.Service, users *user.Repo, a *audit.Service, billingRepo *billing.Repo, cloudRepo *cloud.Repo, esSvc *externalservice.Service, pricingRepo *pricing.Repo, metadata *InstanceMetadataReader, defaultRegion string) *Handler {
-	return &Handler{svc: svc, policy: policy, orgSvc: orgSvc, users: users, audit: a, billing: billingRepo, cloud: cloudRepo, esSvc: esSvc, pricing: pricingRepo, engine: pricing.NewEngine(nil), metadata: metadata, defaultRegion: defaultRegion}
+	h := &Handler{svc: svc, policy: policy, orgSvc: orgSvc, users: users, audit: a, billing: billingRepo, cloud: cloudRepo, esSvc: esSvc, pricing: pricingRepo, engine: pricing.NewEngine(nil), metadata: metadata, defaultRegion: defaultRegion}
+	if cloudRepo != nil {
+		h.dnsNames = dnsnames.NewEngine(cloudRepo.DB().C("dns_name"), h.dnsPlaces, h.dnsResolvers)
+		h.dnsLookups, h.dnsServers = cloudRepo.DB().C("dns_lookup"), cloudRepo.DB().C("dns_server")
+	}
+	return h
 }
 
 // projectAudit emits a PROJECT event from a client (clientUser) action.
@@ -454,6 +472,10 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/project/{id}/dns-ownership/{ownershipId}", h.dnsOwnershipStatus)
 	r.Post("/project/{id}/dns-ownership/{ownershipId}/verify", h.dnsOwnershipVerify)
 	r.Delete("/project/{id}/dns-ownership/{ownershipId}", h.dnsOwnershipCancel)
+	// Records the portal writes for the project's things (cloud_dns_names.go).
+	r.Post("/project/{id}/dns-lookup", h.dnsLookup)
+	r.Get("/project/{id}/dns-names", h.dnsNamesList)
+	r.Post("/project/{id}/dns-names/{nameId}/put-back", h.dnsNamePutBack)
 	// DNS tokens of the project (cloud_dns_credentials.go).
 	dnsnames.Routes(r, "/project/{id}", h.dnsCredentialGate)
 	r.Delete("/project/{id}/cloud/{resourceId}", h.cloudDelete)
