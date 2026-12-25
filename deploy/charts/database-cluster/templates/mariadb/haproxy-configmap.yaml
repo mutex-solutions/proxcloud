@@ -17,7 +17,8 @@ data:
   haproxy.cfg: |
     global
       log stdout format raw local0
-      maxconn 1024
+      # The most that max_connections can be set to.
+      maxconn 5000
 
     defaults
       mode tcp

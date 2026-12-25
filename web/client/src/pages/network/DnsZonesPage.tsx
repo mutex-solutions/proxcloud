@@ -30,7 +30,21 @@ const HOSTED_STATUS: Record<string, string> = {
   NO_ACCESS: "Cloudflare, but the token does not work",
 }
 const servedBy = (r: CloudResource) => (hosted(r) ? HOSTED_STATUS[zone(r).status as string] ?? "Cloudflare" : "This cloud")
-type RRSet = { name: string; type: string; ttl?: number; records: Array<{ content: string; proxied?: boolean }> }
+// managed: the values here that the portal wrote or relies on, and for whom. A save and a delete leave them.
+type RRSet = {
+  name: string; type: string; ttl?: number; records: Array<{ content: string; proxied?: boolean }>
+  managed?: Array<{ owner: string; values: string[] }>
+}
+// What a save or a delete answers: the values that stayed although they were not in the list.
+type Edited = { kept?: string[] } | null
+const keptText = (of: { name: string; type: string }, r?: { result: Edited }) =>
+  r?.result?.kept?.length ? ` ${of.name} ${of.type} keeps the values the portal needs: ${r.result.kept.join(", ")}` : ""
+// The owners the API names (docs/api.md, "DNS names"), in words.
+const managedFor = (owner: string) =>
+  owner === "another project" ? "somebody else on this cloud" : owner.startsWith("cert/") ? "a certificate" : "something in this project"
+const Managed = ({ set }: { set?: RRSet | null }) => set?.managed?.map((m, i) => (
+  <p key={i} className="text-xs text-muted-foreground">The portal needs this for {managedFor(m.owner)}: {m.values.join(", ")}</p>
+))
 type Ownership = {
   id: string; serviceId: string; name: string; state: string; recordName: string;
   recordValue?: string; expiresAt: string; verifiedUntil?: string; nextVerifyAt?: string;
@@ -137,24 +151,25 @@ export default function DnsZonesPage() {
     },
   })
   const save = useMutation({
-    mutationFn: () =>
-      action(open!, "SET_RECORD", {
-        name: record.name.trim(),
-        type: record.type,
-        ttl: Number(record.ttl),
-        records: record.content.split("\n").map((l) => l.trim()).filter(Boolean),
+    mutationFn: (draft: typeof emptyRecord) =>
+      action<Edited>(open!, "SET_RECORD", {
+        name: draft.name.trim(),
+        type: draft.type,
+        ttl: Number(draft.ttl),
+        records: draft.content.split("\n").map((l) => l.trim()).filter(Boolean),
       }),
-    onSuccess: () => {
-      toast.success("Record saved")
-      setRecord(emptyRecord)
+    onSuccess: (r, draft) => {
+      toast.success(`Record saved.${keptText(draft, r)}`)
+      setRecord((now) => (now === draft ? emptyRecord : now)) // a late answer must not take what was typed since
       void records.refetch()
     },
     onError: (e: Error) => toast.error(e.message),
   })
   const removeRecord = useMutation({
-    mutationFn: (r: RRSet) => action(open!, "DELETE_RECORD", { name: r.name, type: r.type }),
-    onSuccess: () => {
-      setDeletingRecord(null)
+    mutationFn: (r: RRSet) => action<Edited>(open!, "DELETE_RECORD", { name: r.name, type: r.type }),
+    onSuccess: (r, set) => {
+      toast.success(`Records deleted.${keptText(set, r)}`)
+      setDeletingRecord((now) => (now === set ? null : now))
       void records.refetch()
     },
     onError: (e: Error) => toast.error(e.message),
@@ -271,7 +286,7 @@ export default function DnsZonesPage() {
         <DialogContent className="sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>{open ? zone(open).name : ""}</DialogTitle>
-            <DialogDescription>Saving a name and type replaces all its records.</DialogDescription>
+            <DialogDescription>Saving a name and type replaces all its records, but for the values the portal needs.</DialogDescription>
           </DialogHeader>
           {records.isError ? (
             <p className="text-sm text-destructive">{(records.error as Error).message}</p>
@@ -288,7 +303,7 @@ export default function DnsZonesPage() {
                     <td className="py-1 break-all">{r.name}</td>
                     <td>{r.type}</td>
                     <td>{open && hosted(open) && r.ttl === 1 ? "Auto" : r.ttl}</td>
-                    <td className="break-all">{r.records.map((x) => (x.proxied ? `${x.content} (proxied)` : x.content)).join(", ")}</td>
+                    <td className="break-all">{r.records.map((x) => (x.proxied ? `${x.content} (proxied)` : x.content)).join(", ")}<Managed set={r} /></td>
                     <td className="text-right">
                       {apexNS(r) ? null : (
                         <Button variant="ghost" size="sm" aria-label={`Delete ${r.name} ${r.type}`} onClick={() => setDeletingRecord(r)}>
@@ -330,7 +345,7 @@ export default function DnsZonesPage() {
             />
           </div>
           <DialogFooter>
-            <Button disabled={save.isPending || !record.content.trim()} onClick={() => save.mutate()}>Save record</Button>
+            <Button disabled={save.isPending || !record.content.trim()} onClick={() => save.mutate(record)}>Save record</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -340,9 +355,10 @@ export default function DnsZonesPage() {
           <DialogHeader>
             <DialogTitle>Delete {deletingRecord?.type} records of {deletingRecord?.name}?</DialogTitle>
             <DialogDescription>
-              All of them go, and this cannot be undone: {deletingRecord?.records.map((x) => x.content).join(", ")}
+              All of them go, but for the values the portal needs, and this cannot be undone: {deletingRecord?.records.map((x) => x.content).join(", ")}
             </DialogDescription>
           </DialogHeader>
+          <Managed set={deletingRecord} />
           <DialogFooter>
             <Button variant="outline" onClick={() => setDeletingRecord(null)}>Cancel</Button>
             <Button variant="destructive" disabled={removeRecord.isPending} onClick={() => removeRecord.mutate(deletingRecord!)}>Delete records</Button>

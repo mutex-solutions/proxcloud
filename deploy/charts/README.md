@@ -397,6 +397,15 @@ Published charts:
   [when the disk is full](../../docs/managed-dbaas.md#when-the-disk-is-full). It also lets the volumes of a MySQL database
   grow with its storage (`enableVolumeExpansion`). See [a larger disk for mysql](../../docs/managed-dbaas.md#a-larger-disk-for-mysql).
 
+  0.7.0 of `database-cluster` makes MariaDB ready to be sold; every other engine renders what 0.6.4 did. A MariaDB gets limits for
+  the copies its backups make on a machine's disk (`mariadb.stagingGi`), users and a proxy that `max_connections` alone limits,
+  a buffer pool of half its memory, the upgrade of its system tables, and newer images pinned by digest. A restore goes to a
+  machine that has room for the database, and the backup jobs take `scheduling.tolerations`. With several instances
+  and backups its binary logs expire, and a replica that cannot follow is made again. The chart update restarts a MariaDB,
+  replaces its proxies, and takes one full backup where it has backups. One with several instances needs 0.6.2, 0.6.3 or 0.6.4 fully applied
+  and every instance ready before. See
+  [a MariaDB database from chart 0.7.0](../../docs/managed-dbaas.md#a-mariadb-database-from-chart-070).
+
 ## Publishing
 
 `.github/workflows/helm.yml` gives each chart its own tag-driven release, because their
@@ -421,7 +430,7 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.6.4`, Kubernetes `0.3.2`, platform
+the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.7.0`, Kubernetes `0.3.2`, platform
 `0.1.8`, sandbox `0.2.8`, services gateway `0.4.1` and registry `0.1.0`. Services gateway `0.4.1` takes a newer build of the
 HAProxy image, the same HAProxy 3.2.29; `0.4.0` can serve
 pages from buckets without cookies, off by default; `0.3.3` finishes the uploads and
@@ -431,6 +440,7 @@ password of a MariaDB database; `0.1.7` lets the Database provider enlarge a vol
 needs; `0.1.6` lets the Database provider delete a pod and a volume claim, which the rebuild of a database
 instance needs; `0.1.5` names the machines that answer for the load balancer addresses
 (`platform.metallb.nodeSelectors`; empty renders what `0.1.4` rendered).
+Database `0.7.0` makes MariaDB ready to be sold and changes no other engine.
 Database `0.6.4` lets the backup schedule of a MariaDB change, limits the log that a PostgreSQL or
 FerretDB database keeps for an instance that does not read it, and lets the volumes of a MySQL database grow. Database `0.6.3` turns TCP keepalive on. Database `0.6.2` keeps the machine of a database that an eviction would stop, and restarts a PostgreSQL or
 FerretDB database of several instances through a switchover, and with three instances confirms its writes once a replica

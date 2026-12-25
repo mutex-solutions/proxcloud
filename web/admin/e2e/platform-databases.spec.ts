@@ -40,6 +40,9 @@ test("the form's rules: which release sells MariaDB, what is sent, the ceiling a
       onAgain: sent(true, { engines: ["mariadb", "later"], offer: ["later"] }),
       read: [undefined, { engines: ["mariadb"] }, { engines: ["mariadb"], offer: ["mariadb"] }].map((databases) => m.specToForm("lab", { databases }).mariadb),
       ceiling: ["40", "160", "320", ""].map(m.mariadbCeiling),
+      ownRoom: [undefined, {}, { mariadbStagingGi: 80, mariadbStagingGiByRun: 80 }, { mariadbStagingGi: 60, mariadbStagingGiByRun: 80 }, { mariadbStagingGi: 60 }, { mariadbStagingGi: 0, mariadbStagingGiByRun: 80 }]
+        .map((database) => m.mariadbOwnRoom(database && { config: { database } })),
+      tooLarge: [[60, "40"], [60, "160"], [20, "40"], [21, "40"], [0, "40"], [60, ""]].map(([own, disk]) => m.mariadbRoomTooLarge(own, disk)),
       presets: [["standard", true], ["standard", false], ["homelab", true]].map(([p, on]) => size(preset(p as string, on as boolean))),
       after: size(m.sellMariaDB(preset("standard", false), true, "standard")),
       back: size(m.sellMariaDB(preset("standard", true), false, "standard")),
@@ -53,7 +56,7 @@ test("the form's rules: which release sells MariaDB, what is sent, the ceiling a
     on: { engines: ["mariadb"], offer: ["mariadb"] }, off: { engines: ["mariadb"], offer: [] },
     kept: [{ engines: ["mariadb"] }, { engines: ["mariadb"], offer: ["mariadb"] }],
     onAgain: { engines: ["later", "mariadb"], offer: ["later", "mariadb"] },
-    read: [false, false, true], ceiling: [4, 16, 32, 0], presets: ["160", "40", "40"], after: "160", back: "40", homelab: "40", custom: "40", own: "100",
+    read: [false, false, true], ceiling: [4, 16, 32, 0], ownRoom: [0, 0, 0, 60, 60, 0], tooLarge: [true, false, false, true, false, false], presets: ["160", "40", "40"], after: "160", back: "40", homelab: "40", custom: "40", own: "100",
   })
 })
 
@@ -113,6 +116,7 @@ test("a new installation sells MariaDB: what it needs stands beside the tick, an
   await expect(needs(page)).toContainText("up to about 16 GiB of data")
   await expect(needs(page)).toContainText("Without object storage (Managed S3 below) MariaDB databases have no backups.")
   await expect(needs(page)).not.toContainText("tight")
+  await expect(needs(page)).toContainText("can leave the database read-only until you act")
   await disk(page).fill("80")
   await expect(needs(page)).toContainText("up to about 8 GiB of data")
   await page.getByRole("checkbox", { name: "Enable the tenant and internal stores together" }).check()
@@ -166,6 +170,42 @@ test("an installed platform: the tick puts MariaDB on sale and takes it off agai
   await apply.click()
   await expect(off).toBeVisible({ timeout: 40_000 })
   await state(false, false)
+})
+
+test("a figure for the backups that was set by hand: it counts, and one too large for the disk is a warning in the place of a ceiling", async ({ page }) => {
+  await open(page, "enginesready")
+  await page.evaluate(async (path) => {
+    const { db } = await import(/* @vite-ignore */ path)
+    const provider = db.services.find((s: { config?: { provider?: string; platformInstallationId?: string } }) => s.config?.provider === "dbaas" && s.config.platformInstallationId)
+    Object.assign(provider.config.database, { mariadbStagingGi: 60, mariadbStagingGiByRun: 80 })
+  }, "/src/mocks/db.ts")
+  await navigate(page, "/system/price-plans")
+  await expect(page.getByRole("heading", { name: "Managed services", exact: true })).toHaveCount(0)
+  await navigate(page, "/platform")
+  await sell(page).check()
+  await expect(disk(page)).toHaveValue("40")
+  await expect(needs(page)).toContainText("mariadbStagingGi of 60 GiB, set by hand, and an apply leaves it")
+  await expect(needs(page)).toContainText("Set the figure to 20 or less through the API, or to 0 before the apply")
+  await expect(needs(page)).toContainText("Send the whole database block back with this one key changed") // a PUT replaces it
+  await expect(needs(page)).not.toContainText("Backups work up to")
+  await expectAccessible(page)
+  await disk(page).fill("160")
+  await expect(needs(page)).toContainText("Backups work up to about 12 GiB of data")
+  await expect(needs(page)).not.toContainText("Backups may not run at all")
+})
+
+test("saving the databases provider sends neither figure, so a page that was open across an apply takes nothing back", async ({ page }) => {
+  await open(page)
+  const sent = await page.evaluate(async (path) => {
+    const m = await import(/* @vite-ignore */ path)
+    const backup = { endpoint: "https://s3.platform.internal", bucket: "db", platformManaged: true, storeNamespace: "rustfs", adminApiUrl: "https://admin.platform.internal", caCert: "pem" }
+    const database = { limits: { maxCpu: 8 }, backup, mariadbStagingGi: 80, mariadbStagingGiByRun: 80, engines: { postgresql: { versions: ["17"], default: "17" } } }
+    return m.dbaasConfigBlocks(m.dbaasFormFromService({ name: "lab Databases", config: { database } })).database
+  }, "/src/pages/system/dbaasForm.ts")
+  expect(sent).toMatchObject({ limits: { maxCpu: 8 }, engines: { postgresql: { versions: ["17"], default: "17" } } })
+  expect(Object.keys(sent).filter((k) => k.startsWith("mariadb"))).toEqual([])
+  // What the run wrote for its own backup store stays: without it the API refuses the store.
+  expect(sent.backup).toMatchObject({ endpoint: "https://s3.platform.internal", platformManaged: true, storeNamespace: "rustfs", adminApiUrl: "https://admin.platform.internal", caCert: "pem" })
 })
 
 test("a refusal of the server is shown, and a release that cannot sell MariaDB says so instead of offering the tick", async ({ page }) => {

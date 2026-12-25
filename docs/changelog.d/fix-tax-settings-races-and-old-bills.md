@@ -4,9 +4,10 @@
   tax rates it is shown and charged with at that moment; no amount changes. If you edited such a rate or the customer's
   country after the bill was issued, the bill already follows that edit: correct it before the upgrade. If the rates
   cannot be stored, the API log says so (`tax rates of bills issued before 0.17 not stored`) and the next start tries
-  again: until then end a rate and add a new one instead of editing it. The API starts to answer when this is done: a
-  few seconds for some thousand customers with such bills. With tens of thousands Kubernetes can restart the new pod
-  before that. Each start goes on where the last one stopped, and the old pod serves until the new one is ready.
+  again: until then end a rate and add a new one instead of editing it. The API starts to answer when this is done: at
+  once for most sites, and in a test with 20,000 such bills of 110 kB each after 2 minutes 13 seconds. On Kubernetes the old
+  pod serves meanwhile, and the new one has 30 minutes. With Compose the portal is away for that time.
+  A `helm --wait` that gives up earlier does not stop the work: give it `--timeout 30m` when you have that many bills.
 - **A payment for an order charges the total of the order** (API only, #1235). `orderId` on a deposit
   (`add-funds`) or a card charge of an unpaid order of the same billing profile now sets the amount: an `amount` sent
   with it is ignored and can be left out, and the minimum deposit does not apply. Before, the amount was charged with

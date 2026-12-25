@@ -775,7 +775,7 @@ The single per-deployment config the UI bootstraps from. The active doc has
 | `projectProvisioningQuota` | object | `{enabled, limit}` platform-default project cap |
 | `loginConfiguration` | object | login/IdP UI config |
 | `mailGatewayId`, `contactIntegrationId`, `segmentIntegrationId` | string FK → `thirdPartyIntegration` | wired integrations |
-| `hiddenServices` | string[] | service slugs (e.g. `kubernetes`, `database`, `object-store`) dropped from every tenant's `/init` menu; providers keep syncing |
+| `hiddenServices` | string[] | service slugs (e.g. `kubernetes`, `database`, `object-store`, `registry`) dropped from every tenant's `/init` menu; providers keep syncing |
 
 ### `auditEvent`
 The audit log; written asynchronously after a successful mutation, and after a cloud resource create that was refused or failed (`CLOUD_RESOURCE_CREATE`, outcome `FAILURE`). A Proxmox server create that answered `202` writes its `CLOUD_RESOURCE_CREATE` event when its job ends: `SUCCESS` under the vmid, or `FAILURE` with the reason.

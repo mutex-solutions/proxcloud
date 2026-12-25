@@ -22,6 +22,9 @@ export type RegistryForm = {
   price?: string // per GB-month, as typed; undefined: not touched, the page shows priceShown
 }
 
+// The Cloudflare token of the registry is stored for a saved installation, and the registry goes on only with a token.
+export const TOKEN_ORDER = "Leave the registry off and save, store the token here, then switch the registry on and save again."
+
 const DEFAULT_QUOTA_GIB = 10 // platformlife.registryQuotaGiB
 
 export function specToRegistryForm(s?: RegistrySpec): RegistryForm {

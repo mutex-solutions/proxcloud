@@ -13,6 +13,7 @@ type Fixture = {
   version?: string
   replicas?: number
   chart?: string // the database's own chart, and the one its location offers
+  growthRestarts?: boolean // what the server says of a larger disk
   offered?: string
   mariadb?: Record<string, unknown> | null // what its location says of MariaDB beside the version; null = nothing
   maxNew?: number // the most instances of a new database there
@@ -66,7 +67,7 @@ async function open(page: Page, fixture: Fixture) {
       id, type: "DATABASE_CLUSTER", ...scope, projectId: "prj-aurora", externalId: `pc-d-${id}`,
       data: { database: {
         id: `pc-d-${id}`, name: `database-${id}`, engine: fixture.engine ?? "postgresql", version: fixture.version ?? "17", replicas: fixture.replicas ?? 1,
-        chart_version: fixture.chart ?? "0.6.1", shutdown_wait_seconds: fixture.wait,
+        chart_version: fixture.chart ?? "0.6.1", shutdown_wait_seconds: fixture.wait, storage_restarts: fixture.growthRestarts,
         databases: fixture.databases, status: "READY", sync_status: "Synced", backup: structuredClone(fixture.backup),
         created_at: ["recreated", "lost-created", "refresh-recreated"].includes(fixture.change ?? "") ? "2026-12-01T01:00:00Z" : undefined,
       } },
@@ -245,6 +246,17 @@ test("a MariaDB database with an hourly schedule from before the limit can keep 
   await dialog.getByRole("button", { name: "Apply" }).click()
   await expect(dialog).toHaveCount(0)
   expect(await writes(page)).toEqual(sent({ schedule: "0 * * * *", retentionDays: 3 }))
+})
+
+test("backups that are not turned on because a MariaDB instance is away say so, and a concurrent edit still says refresh", async ({ page }) => {
+  const message = "Only 2 of the 3 instances of this MariaDB database are ready, and this change restarts them."
+  for (const because of [{ message, reason: "mariadb_not_ready" }, undefined]) {
+    await open(page, { servicePolicy: managed, backup: { policy: managed, enabled: false }, engine: "mariadb", version: "11.8", replicas: 3, chart: "0.7.0", refuse: 409, because })
+    await page.getByRole("button", { name: "Turn on backups" }).click()
+    await page.getByRole("dialog").getByRole("button", { name: /Turn on|Apply/ }).click()
+    await expect(page.getByText(message)).toHaveCount(because ? 1 : 0)
+    await expect(page.getByText("Backup settings changed. Refresh and review them")).toHaveCount(because ? 0 : 1)
+  }
 })
 
 test("a refused MariaDB backup says why", async ({ page }) => {
@@ -736,6 +748,25 @@ for (const [wait, seconds] of [[5, 5], [180, 180], [undefined, 180]] as const) {
     await expect(page.getByRole("dialog", { name: "Restart database" })).toContainText(`Open connections are closed after ${seconds} seconds`)
   })
 }
+
+test("the storage dialog says which databases restart for a larger disk", async ({ page }) => {
+  const mariadb = { ...platform, engine: "mariadb", version: "11.8", replicas: 3, chart: "0.7.0", growthRestarts: true }
+  const restarts = "restart one after another for it, the one that takes the writes last"
+  for (const [fixture, says] of [
+    [mariadb, restarts], [{ ...mariadb, growthRestarts: undefined }, ""],
+    // Its location got another store: the settings cannot be read as the owner's, and the database restarts all the same.
+    [{ ...mariadb, backup: { enabled: false, policy: "unavailable" } }, restarts],
+    [{ ...platform, engine: "mysql", version: "8.4" }, "can restart one after another for it"], [{ ...platform, replicas: 3 }, ""],
+  ] as [Fixture, string][]) {
+    await open(page, fixture)
+    await page.getByRole("tab", { name: "Overview" }).click()
+    await page.getByRole("button", { name: "Resize storage" }).click()
+    const dialog = page.getByRole("dialog", { name: "Resize storage" })
+    await expect(dialog).toContainText("Grows the database volume online")
+    if (says) await expect(dialog).toContainText(says)
+    else await expect(dialog).not.toContainText("restart")
+  }
+})
 
 test("managed schedule changes retain the server's latest window and refresh a settled row", async ({ page }) => {
   await open(page, { ...platform, change: "server-update" })

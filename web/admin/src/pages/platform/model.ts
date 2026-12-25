@@ -20,7 +20,7 @@ export type Spec = {
   seed: { mode?: string; pool?: string; node: string; address: string; cores: number; memoryMiB: number; diskGiB: number; sshKeys?: string[]; apiSources: string[] }
   clusters: { name?: string; roles?: string[]; endpoint: string; nodeRange: string; metallbRange: string; controlPlane: Machine; nodeGroups: NodeGroup[]; etcdMembers?: number }[]
   nodeImage?: { mode?: string; templates?: Record<string, number> }
-  // Who gets the two providers; a spec without it means "none". Applied by a run when it differs from status.tenantsAttach.
+  // Who gets the providers; a spec without it means "none". Applied by a run when it differs from status.tenantsAttach (the registry: registryAttach).
   tenants?: { attach?: Attach }
   // Optional: the address the platform cluster's ArgoCD answers at over HTTPS, and the networks let in. May be set,
   // changed and cleared on an installed platform; the next apply makes it so.
@@ -83,6 +83,7 @@ export type Installation = {
       autoscale?: BuiltAutoscale // the same for the separate sandbox cluster; count is then the maximum
       functions?: { portalURL: string; portalCA?: string; tokenVersion: string } }
     tenantsAttach?: Attach // the choice the last run applied
+    registryAttach?: Attach // the same for the registry's provider, which can come with a later run
     argocdUrl?: string // where the platform cluster's ArgoCD answers, once a run saw its Service hold the address
     argocdSources?: string[] // the networks let in there, as the last run applied them (not the saved settings)
     // What a run built for spec.objectStore.tls (platformlife.ObjectStoreStatus): the mode it applied and, for
@@ -189,7 +190,7 @@ export const bomOffersFunctions = (bom?: BOM) => chartAtLeast(bom?.components.fi
 const MARIADB_CHART = [0, 7, 0], MARIADB_PLATFORM_CHART = [0, 1, 8]
 export const bomSellsMariaDB = (bom?: BOM) => !!bom?.components.some((c) => c.feature === "db-mariadb") && chartAtLeast(bom.tenantCharts?.database?.version ?? "", MARIADB_CHART) &&
   chartAtLeast(bom.components.find((c) => c.name === "platform")?.chart.version ?? "", MARIADB_PLATFORM_CHART)
-// Whether a release can build the container registry: its BOM has the chart. None has so far.
+// Whether a release can build the container registry: its BOM has the chart, from 0.18.0 on.
 export const bomOffersRegistry = (bom?: BOM) => !!bom?.components.some((c) => c.feature === "registry")
 // One gate of POST /admin/service/{id}/sandbox/release-check.
 export type SandboxGate = { name: string; ok: boolean; detail: string }
@@ -442,9 +443,19 @@ export function sellMariaDB(f: Form, on: boolean, preset: Preset): Form {
   const follows = preset !== "custom" && dbaas.diskGiB === dbaasDisk(preset, f.mariadb)
   return { ...f, mariadb: on, groups: { ...f.groups, dbaas: { ...dbaas, diskGiB: follows ? dbaasDisk(preset, on) : dbaas.diskGiB } } }
 }
-// The data in GiB a MariaDB database can have for its backups and restores to fit for certain, also when nothing
-// compresses: half of the system disk is for their copies, and a restore holds the data twice beside the backup.
+// How much data in GiB a MariaDB database can have for its backups and restores to fit, also when nothing compresses:
+// half of the system disk is for their copies, and a restore holds the data twice beside the backup. Each run writes that
+// half to the databases provider (mariaDBStaging in internal/platformlife/databases.go).
 export const mariadbCeiling = (diskGiB: string) => Math.floor((num(diskGiB) || 0) / 10)
+// The room for those copies that somebody set by hand on the databases provider, which a run leaves alone. 0: there is
+// none, or a run wrote it. A stored 0 is none too, and the next run writes its own.
+export function mariadbOwnRoom(provider: DatabasesProvider | undefined): number {
+  const db = provider?.config?.database, own = Math.floor(Number(db?.mariadbStagingGi) || 0)
+  return own > 0 && own !== Number(db?.mariadbStagingGiByRun) ? own : 0
+}
+// Whether such a figure is more than half of the disk in the settings. A job asks for all of it, and a machine that has less
+// free never runs one, whatever the size of the database.
+export const mariadbRoomTooLarge = (own: number, diskGiB: string) => own * 2 > (num(diskGiB) || Infinity)
 
 // The memory in MiB the form places on each node, as the Check's capacity row counts it (Installation.PlannedMemoryMiB):
 // `run` is what the machines take; `need` adds the one more machine a rolling update of the control plane makes, which

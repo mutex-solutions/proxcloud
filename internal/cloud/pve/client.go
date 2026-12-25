@@ -172,6 +172,7 @@ func New(cfg Config) (*Client, error) {
 			Timeout: timeout,
 			Transport: &http.Transport{
 				TLSClientConfig: TLSConfigFor(cfg),
+				IdleConnTimeout: 90 * time.Second,
 				// A dead node never refuses: without a short dial timeout failover would take the whole call timeout.
 				DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
 			},

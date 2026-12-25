@@ -1,6 +1,6 @@
 // What a resource's row says about its state reaches the operator, in the list and on its page, as it reaches its owner.
 import { expect, test } from "@playwright/test"
-import { navigate, recordCalls } from "../e2e/mock-calls.ts"
+import { calls, navigate, recordCalls } from "../e2e/mock-calls.ts"
 
 test("a database whose disk is full says so to the operator", async ({ page }) => {
   await page.goto("/clients/projects")
@@ -42,4 +42,25 @@ test("a database whose disk is almost full says so to the operator, beside what 
   await navigate(page, "/clients/cloud-resources/db-1")
   await expect(page.getByRole("status").filter({ hasText: warning })).toBeVisible()
   await expect(page.locator("dd", { hasText: /^91 %$/ })).toBeVisible()
+})
+
+// The row of what a project has in the container registry is flat, and its external id is the project's.
+test("what a project stores in the container registry has its name and size, and the filter finds it", async ({ page }) => {
+  await page.goto("/clients/projects")
+  await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible()
+  const registry = { id: "reg-1", type: "REGISTRY", externalId: "p-1", projectId: "p-1", project: { id: "p-1", name: "shop" }, data: { name: "Container registry", usedBytes: 1288490189, measuredAt: "2026-12-20T09:00:00Z", sizes: [{ at: "2026-12-20T09:00:00Z", gb: 1.2 }] } }
+  const fn = { id: "fn-1", type: "FUNCTION", externalId: "pc-fn-1", projectId: "p-1", project: { id: "p-1", name: "shop" }, data: { name: "resize", status: "READY" } }
+  await recordCalls(page, { "GET /admin/cloud-resource": [registry, fn], "GET /admin/cloud-resource/reg-1": registry })
+  await navigate(page, "/clients/cloud-resources")
+  const row = page.locator("table").getByRole("row").filter({ has: page.getByRole("link", { name: "Container registry", exact: true }) })
+  await expect(row).toContainText("1.2 GiB stored")
+  await expect(row).not.toContainText("unknown")
+  await expect(page.locator("table").getByRole("row").filter({ has: page.getByRole("link", { name: "resize", exact: true }) })).toContainText(/ready/i) // flat too
+  await page.getByRole("combobox", { name: "Filter by type" }).click()
+  for (const name of ["sandbox", "kubernetes cluster", "database cluster", "function"]) await expect(page.getByRole("option", { name, exact: true })).toBeVisible()
+  await page.getByRole("option", { name: "registry", exact: true }).click()
+  await expect.poll(async () => (await calls(page, "GET", /^\/admin\/cloud-resource\?.*type=REGISTRY/)).length).toBe(1)
+  await navigate(page, "/clients/cloud-resources/reg-1")
+  await expect(page.getByRole("heading", { level: 1, name: "Container registry" })).toBeVisible()
+  await expect(page.locator("dl")).toContainText("Stored1.2 GiB")
 })

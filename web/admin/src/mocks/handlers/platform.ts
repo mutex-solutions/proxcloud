@@ -18,7 +18,7 @@
 // functions (nothing saved, and this release's BOM pins sandbox chart 0.2.0, the first with the function objects: the settings offer the Functions tick under Sandboxes; under every other preset the pin is 0.1.0 and nothing of functions is offered or accepted) |
 // engines (nothing saved, and this release's BOM can sell MariaDB: it has the operator and database chart 0.7.0; under every other preset the tick is off and says so) |
 // enginesready (ready on that BOM, with the operator installed through the API as a 0.17 site can have it: installed, not on sale) |
-// registry (ready, and this release's BOM has the container registry, as no release so far: the settings offer it; under every other preset the switch is off and says so) |
+// registry (ready, and this release's BOM has the container registry, as from 0.18.0 on: the settings offer it; under every other preset the switch is off and says so) |
 // functionsready (sandboxready on that BOM, with Functions ticked and built and one function in a project: the provider's page shows the Functions group, switched off; the first check finds no sandbox-proxy report, the second finds every function gate holding and warns that no price rule exists; taking the tick away is refused while the function exists (functions_exist), and sandboxes off with the tick set is accepted, the provider being disabled) |
 // functionssaved (sandboxready on that BOM with the Functions tick saved and not applied yet: no run built functions, so status.sandbox has no functions) |
 // functionson (the same as functionsready, with functions switched on on the provider and project prj-0001 attached to it: its Quota tab shows the function quota; taking the tick away is refused as functions_block_on) |
@@ -229,7 +229,7 @@ const SELF_API_URL = "https://cloud.example.org"
 const SANDBOX_SPEC = { placement: "shared", nodes: ["pve1"], count: 1, cores: 2, memoryMiB: 4096, diskGiB: 40, nodeRange: "10.90.0.64/28", proxyAddress: "10.90.0.140", domain: "sbx.example.org", tls: { mode: "selfsigned" } }
 if (preset === "onenode") db.proxmoxAuthResult.nodes = [{ node: "pve1", status: "online", maxmem: 40 * 2 ** 30, mem: 8 * 2 ** 30 }]
 
-const SCHEDULER_NOTE = "The job scheduler is off. Until it is on, a tenant cannot delete a project, the state of clusters, databases and servers is refreshed only when an operator runs a provider sync, and no usage is charged or billed. Turn it on where ProxCloud is installed: ./proxcloud-up.sh install --scheduler on a Compose install, PROXCLOUD_JOBS_SCHEDULER_ENABLED=true for the API elsewhere. It starts charging usage on a timer, so set the prices first."
+const SCHEDULER_NOTE = "The job scheduler is off. Until it is on, a tenant cannot delete a project, the state of clusters, databases and servers is refreshed only when an operator runs a provider sync, what projects store in the container registry is not measured, a delete of an image that failed there is not tried again, and no usage is charged or billed. Turn it on where ProxCloud is installed: ./proxcloud-up.sh install --scheduler on a Compose install, PROXCLOUD_JOBS_SCHEDULER_ENABLED=true for the API elsewhere. It starts charging usage on a timer, so set the prices first."
 
 const find = (id: string) => {
   if (!mockPlatform.enabled) throw fail(404, "platform_disabled", "Managed services are off on this site: set PROXCLOUD_PLATFORM_ENABLED=true")
@@ -406,6 +406,12 @@ function ready(in_: Doc) {
   const reg = in_.spec.registry
   if (reg?.enabled) {
     in_.status.providers.registry = provider("registry", "Registry")
+    const row = db.services.find((s) => s.id === in_.status.providers.registry)!
+    Object.assign(row.config, { region: "az1", registry: { host: reg.host, defaultQuotaGiB: reg.defaultQuotaGiB || 10, functions: false } })
+    if (choice !== (in_.status.registryAttach ?? "none")) { // applied to it alone, as a later run brings it
+      row.config.attachToNewProjects = choice !== "none"
+      in_.status.registryAttach = choice
+    }
     in_.status.registry = { host: reg.host, address: reg.address, sizeGiB: reg.sizeGiB, defaultQuotaGiB: reg.defaultQuotaGiB || 10, tlsMode: reg.tls?.mode || "acme-dns-cloudflare", portalURL: reg.portalURL, applied: true }
     in_.status.volumes = [...(in_.status.volumes ?? []).filter((v: Doc) => v.component !== "registry"), { component: "registry", pvc: "registry/registry-data", handle: "lab/pve1/local-zfs/vm-9999-pvc-9" }]
   }

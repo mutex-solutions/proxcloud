@@ -105,9 +105,103 @@ s3:
     {{- end }}
 {{- end }}
 
-{{/* The name of a mariadb PhysicalBackup: <id>-b-<hash> of the two fields the
-     operator's webhook holds immutable, schedule.cron and storage. Anything
-     else in the hash would take a full backup whenever it changes. */}}
+{{/* The room a mariadb backup or restore has for its copies. They are on the
+     system disk of the machine the job runs on, which the databases there need
+     too, so nothing may take more than mariadb.stagingGi. A backup stages the
+     data and its compressed file, a restore the file and the data twice
+     (measured: 2.2 and 3.4 times data that does not compress). So a backup gets
+     45 % of it, and one that fits can be restored. A volume would not do: the
+     job runs beside the instance it reads, and ours cannot follow it to another
+     machine. Called with (dict "root" . "percent" 45). */}}
+{{- define "database-cluster.mariadbStagingStorage" -}}
+volume:
+  emptyDir:
+    sizeLimit: {{ div (mul (int .root.Values.mariadb.stagingGi) 1024 (int .percent)) 100 }}Mi
+{{- end }}
+
+{{/* The resources of a mariadb backup job, and of the job that lays a backup
+     on the volume of a replica. Each asks for all of mariadb.stagingGi. The provider sets it to half of a machine's system disk
+     (20 fits 40 GiB): the scheduler then lets one run after the other on a
+     machine. Over the limit the kubelet stops the job once it measures, and not
+     a database beside it. */}}
+{{- define "database-cluster.mariadbJobResources" -}}
+requests:
+  cpu: 50m
+  memory: 128Mi
+  ephemeral-storage: {{ int .Values.mariadb.stagingGi }}Gi
+limits:
+  cpu: "1"
+  memory: 1Gi
+  ephemeral-storage: {{ int .Values.mariadb.stagingGi }}Gi
+{{- end }}
+
+{{/* The resources of the job that lays a backup on the volume of a new mariadb:
+     the same room for the copies, and the CPU and memory of the database. That
+     job is the first pod that uses the volume. On storage that a machine holds
+     the volume is made where the job runs, and the database can run nowhere
+     else: with less to ask for, the job went to a machine that had no room for
+     the database, which then waited for ever. Only resources are here: the
+     operator (26.10.2, BuildPhysicalBackupRestoreJob) gives this job the node
+     selector, the tolerations and the affinity of the MariaDB, and does not
+     read the ones that restoreJob can have.
+     Not for a replica that is made again: its volume and its pod are on their
+     machine already, the pod keeps its room there while it waits for the job,
+     and a job of that size beside it would need the room twice. */}}
+{{- define "database-cluster.mariadbRestoreResources" -}}
+{{- $resources := fromYaml (include "database-cluster.resources" .) -}}
+{{- range $r := $resources }}
+{{- $_ := set $r "ephemeral-storage" (printf "%dGi" (int $.Values.mariadb.stagingGi)) }}
+{{- end }}
+{{- toYaml $resources }}
+{{- end }}
+
+{{/* What the two PhysicalBackups of a mariadb have in common.
+     Called with (dict "root" . "percent" 45). */}}
+{{- define "database-cluster.mariadbBackupSpec" -}}
+mariaDbRef:
+  name: {{ include "database-cluster.name" .root }}
+{{/*
+target defaults to "Replica" — "physical backups will only be taken in ready
+replicas". A single-instance database HAS no replica, so the default would
+quietly never produce a backup. PreferReplica keeps the load off the primary
+when a replica exists and falls back to it when one does not.
+*/ -}}
+target: PreferReplica
+{{/* gzip, not bzip2: the enum offers none|bzip2|gzip and bzip2 costs several
+     times the CPU for a few percent of size — the wrong trade for something
+     that runs unattended and is read under pressure. */ -}}
+compression: gzip
+{{- with include "database-cluster.backupRetentionHours" .root }}
+{{- /* Go duration — days are not a unit here, see the helper. */}}
+maxRetention: {{ . }}
+{{- end }}
+{{- /* From the moment the job is made, so the wait for a machine with room counts. The default, one hour, stops the copy
+     of a large database. */}}
+timeout: 12h
+{{- with .root.Values.scheduling.tolerations }}
+{{- /* The job runs on the machine of the instance it reads, so it needs what lets the instance onto it. The operator takes
+     them from here alone, also for the backup that a replica is made again from. */}}
+tolerations:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+resources:
+  {{- include "database-cluster.mariadbJobResources" .root | nindent 2 }}
+stagingStorage:
+  {{- include "database-cluster.mariadbStagingStorage" . | nindent 2 }}
+storage:
+  {{- include "database-cluster.mariadbBackupStorage" .root | nindent 2 }}
+{{- end }}
+
+{{/* The names of the two PhysicalBackups of a mariadb: <id>-b-<hash>, which
+     takes the backups, and <id>-r-<hash>, the template for the copy of a
+     replica. The hash is of the fields the operator's webhook holds immutable:
+     schedule.cron (the template has none), storage and stagingStorage. Anything
+     else in it would take a full backup whenever it changes. */}}
 {{- define "database-cluster.mariadbBackupName" -}}
-{{- printf "%s-b-%s" (include "database-cluster.name" .) (printf "%s\n%s" .Values.backup.schedule (include "database-cluster.mariadbBackupStorage" .) | sha256sum | trunc 8) -}}
+{{- $held := printf "%s\n%s" (include "database-cluster.mariadbBackupStorage" .) (include "database-cluster.mariadbStagingStorage" (dict "root" . "percent" 45)) -}}
+{{- printf "%s-b-%s" (include "database-cluster.name" .) (printf "%s\n%s" .Values.backup.schedule $held | sha256sum | trunc 8) -}}
+{{- end }}
+{{- define "database-cluster.mariadbReplicaTemplateName" -}}
+{{- $held := printf "%s\n%s" (include "database-cluster.mariadbBackupStorage" .) (include "database-cluster.mariadbStagingStorage" (dict "root" . "percent" 100)) -}}
+{{- printf "%s-r-%s" (include "database-cluster.name" .) ($held | sha256sum | trunc 8) -}}
 {{- end }}

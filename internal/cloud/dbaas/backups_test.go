@@ -437,29 +437,42 @@ func TestMariaDBScheduleOnAnOlderChart(t *testing.T) {
 	}
 }
 
-// The operator's webhook refuses a change of spec.schedule.cron and spec.storage. An object with another one must have
-// another name, and nothing else may change it: each new object takes a full backup.
+// The operator's webhook refuses a change of spec.schedule.cron, spec.storage and spec.stagingStorage. An object with
+// another one must have another name, and nothing else may change it: each new object takes a full backup. The template for
+// a replica's copy has a name of its own, by the same rule, and the database refers to it by that name.
 func TestChartMariaDBBackupObject(t *testing.T) {
 	spec := chartSpec(EngineMariaDB, 3)
-	render := func(change func(backup map[string]any)) (name, held, prefix string) {
+	staging := 20
+	render := func(change func(backup map[string]any)) (name, held, prefix, template, templateHeld string) {
 		cfg := testConfig()
 		cfg.Backup = BackupConfig{Endpoint: "https://s3.example.com", Bucket: "backups", Prefix: "db"}
 		values := BuildValues(cfg, spec)
 		change(values["backup"].(map[string]any))
+		values["mariadb"] = map[string]any{"stagingGi": staging}
+		ref := ""
 		for _, doc := range renderChart(t, values) {
 			switch doc["kind"] {
 			case "PhysicalBackup":
-				name, prefix = digStr(doc, "metadata", "name"), digStr(doc, "spec", "storage", "s3", "prefix")
-				held = asJSON(t, []any{dig(doc, "spec", "schedule", "cron"), dig(doc, "spec", "storage")})
+				fields := asJSON(t, []any{dig(doc, "spec", "schedule", "cron"), dig(doc, "spec", "storage"), dig(doc, "spec", "stagingStorage")})
+				if dig(doc, "spec", "schedule", "suspend") == true {
+					template, templateHeld = digStr(doc, "metadata", "name"), fields
+					continue
+				}
+				name, prefix, held = digStr(doc, "metadata", "name"), digStr(doc, "spec", "storage", "s3", "prefix"), fields
 			case "PointInTimeRecovery":
 				if ref := digStr(doc, "spec", "physicalBackupRef", "name"); ref != name && name != "" {
 					t.Errorf("the recovery names the backup %q, not %q", ref, name)
 				}
+			case "MariaDB":
+				ref = digStr(doc, "spec", "replication", "replica", "bootstrapFrom", "physicalBackupTemplateRef", "name")
 			}
 		}
-		return name, held, prefix
+		if ref != template || !strings.HasPrefix(template, spec.ID+"-r-") {
+			t.Errorf("the database refers to the template %q, which is named %q", ref, template)
+		}
+		return name, held, prefix, template, templateHeld
 	}
-	name, held, prefix := render(func(map[string]any) {})
+	name, held, prefix, template, templateHeld := render(func(map[string]any) {})
 	if !strings.HasPrefix(name, spec.ID+"-b-") || len(name) != len(spec.ID)+11 {
 		t.Fatalf("the backup object is named %q", name)
 	}
@@ -476,14 +489,18 @@ func TestChartMariaDBBackupObject(t *testing.T) {
 		"retention":       func(b map[string]any) { b["retentionDays"] = 3 },
 		"a run by hand":   func(b map[string]any) { b["runAt"] = "20261224-020000" },
 		"path addressing": func(b map[string]any) { b["s3"].(map[string]any)["pathStyle"] = false },
+		"staging":         func(map[string]any) { staging = 80 },
 	} {
-		n, h, _ := render(change)
-		if (n == name) != (h == held) {
-			t.Errorf("%s: the object is named %s then %s, the fields the webhook holds are %s then %s", what, name, n, held, h)
+		staging = 20
+		change(map[string]any{"s3": map[string]any{}})
+		n, h, _, r, rh := render(change)
+		if (n == name) != (h == held) || (r == template) != (rh == templateHeld) {
+			t.Errorf("%s: the object is named %s then %s, the fields the webhook holds are %s then %s; the template %s then %s, %s then %s", what, name, n, held, h, template, r, templateHeld, rh)
 		}
 	}
+	staging = 20
 	// Without a prefix, as on the platform's own store, both sides use the same folder.
-	_, _, prefix = render(func(b map[string]any) { delete(b["s3"].(map[string]any), "prefix") })
+	_, _, prefix, _, _ = render(func(b map[string]any) { delete(b["s3"].(map[string]any), "prefix") })
 	if prefix+"/" != mariaDBBackupFolder(Config{}, "p1", spec.ID) {
 		t.Errorf("without a prefix the chart writes to %q", prefix)
 	}

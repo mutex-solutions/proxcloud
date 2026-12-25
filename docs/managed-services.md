@@ -140,6 +140,9 @@ With it off:
   scheduled; such a project stays scheduled, and can be cancelled, until the scheduler runs);
 - the state of tenant clusters, databases and servers is refreshed only when an operator runs a
   provider sync;
+- what a project stores in the [container registry](#container-registry) is not measured, and a delete of an image that
+  failed there is not tried again: such an image goes with the registry's own clean-up, once its push is more than seven days
+  ago. The quota holds, because the registry itself keeps it;
 - no usage is charged and no bill is made.
 
 It does not block an install, and nothing on this page turns it on, because it also starts charging
@@ -2653,6 +2656,12 @@ newer, and a platform chart of 0.1.8 or newer, without which every new password 
   on the platform cluster before a run took the engine on, the run stops (`component_unhealthy`) before it applies any
   component of the platform cluster: ArgoCD would overwrite the objects of an operator installed by hand, and two
   operators would work on the same databases.
+- **The room for the copies of a backup.** MariaDB's backups and restores are copied to the system disk of a `dbaas` machine
+  first. Each run writes half of the disk that the settings give these machines to the databases provider
+  (`config.database.mariadbStagingGi`), so the largest database that the settings page names, a tenth of the disk, is right for
+  every size. A figure set by hand stays, and so does every database until its backups or its chart change
+  ([managed-dbaas.md](managed-dbaas.md#provider-registration)). A platform that does not run MariaDB gets no such key, and an
+  update of ProxCloud without an apply writes nothing.
 - **It stays.** `status.databaseEngines` names the engines a run took on, written before the first Application. A save
   that drops one of them is `409 fixed_fields`: this release has no step that removes an operator, and deleting its
   CRDs would delete every database of the engine. A PUT without `spec.databases` keeps the stored engines.
@@ -2700,7 +2709,8 @@ when a Remove left that provider disabled: delete it under Cloud providers first
 - **The certificate has to be publicly trusted.** Laptops, CI machines and the nodes of every cluster pull here, and each
   would need a private CA. `acme-dns-cloudflare` renews by itself and works for a private address too. It uses the Cloudflare
   token stored for the registry (`PUT …/store-acme-token` with `use: "registry"`), else the one of the S3 gateway. A token of
-  the registry's own can be replaced, not taken away again.
+  the registry's own can be replaced, not taken away again. A token is stored for an installation that is saved. So on a first install leave the
+  registry off and save, store the token, then switch the registry on and save again.
 - **With `upload` no token is needed.** Save the block with its `host` and `enabled: false`, store the certificate
   (`PUT …/certificates/registry`; one of a private CA is refused), then save it with `enabled: true`. You upload each
   renewal, and the next apply writes it. On a change to `upload` the run deletes the objects that renewed the certificate before it writes yours: ArgoCD
@@ -2730,6 +2740,12 @@ when a Remove left that provider disabled: delete it under Cloud providers first
 - **There is no copy of the images outside the host.** Object storage and its deletion do not touch them: switching object
   storage off with the delete-data approval leaves the registry's volume, record and certificate as they are.
 
+- **Who gets it.** The run applies the choice of `spec.tenants.attach` to the registry's provider once, when it registers it, also on a platform that
+  runs already (`status.registryAttach`). `all` starts a bulk attach of the projects that exist and lack it. `new` starts none: a project is
+  attached at its first set-up, when somebody opens it for the first time, also one that was made before the registry; one that was set up
+  before is not. With `none` or no setting no project gets it by itself, and one that has it keeps it. A project without it has the entry in its
+  menu all the same, because the menu is the site's, and the page says that the registry is not available in this project. The finished card names the
+  provider, says when it is disabled or did not take the choice, and its **Projects** tab attaches projects.
 - **The price is set with the switch.** The page shows the price per GB-month beside it. The rules for `registry` in the
   enabled public plans are shown and kept, all of them, because the charge adds up every one that matches; so are those of
   plans for single billing profiles (`SCOPED`). Where no public plan has one the page proposes 0.10, on a site that bills in
@@ -2760,9 +2776,21 @@ has ended. No save and no apply passes then until you upload a new one or change
 | `registry-copy` | Always a **warning**: no copy outside the host |
 
 **A platform run installed the registry on two test sites**, from a test build. Push, pull, a push to another project's place
-(refused), the quota of 1 GiB and a token that may only pull worked. Not measured: many clients that push at once, and the loss
-of its machine. By hand, on a Proxmox VE 9.3 test site, a claim of `std-registry` was bound and mounted, a second pod was
+(refused), the quota of 1 GiB and a token that may only pull worked. By hand, on a Proxmox VE 9.3 test site, a claim of `std-registry` was bound and mounted, a second pod was
 refused, and the speed limit was on the disk.
+
+**When a machine is lost.** The registry is one pod with one volume, on a `system` machine. On two test sites an image of 6 MB was
+pushed and an older one pulled every few seconds for 40 minutes, while the machines lost their power one after the other for
+about 160 seconds each:
+
+| The machine that lost its power | How long pushes and pulls failed |
+|---|---|
+| The one with the registry, of two `system` machines | 172 seconds: [the pod moves to the other one](#a-system-machine-that-is-off) |
+| The only `system` machine | 346 and 467 seconds: until the machine was back, and some minutes more |
+| A control plane machine, a `kamaji` or a `dbaas` machine | A minute and a half at most |
+
+Every image whose push had been confirmed was there afterwards with the right content: 332, on the two sites 164 and 168. Containers that run do not
+need the registry; one that starts on a node without its image waits. Not measured: many clients that push at once.
 
 #### The isolation check and the provider sync
 
@@ -2967,8 +2995,8 @@ last (`status.tenantsAttach`). So an apply never attaches again a project you de
 turns back on a policy you turned off; to have a run act again, change the setting. The choice is
 recorded only when **both** providers took it. When one did and the other could not (a warning, see
 below), the next apply applies it to both again: with `all`, a project you detached from the first
-provider in between is attached again by that apply. The object storage provider has a record of its
-own (`status.objectStoreAttach`): enabling object storage on a platform that runs attaches that
+provider in between is attached again by that apply. The registry's provider has a record of its own
+(`status.registryAttach`), and so has the object storage provider (`status.objectStoreAttach`): enabling object storage on a platform that runs attaches that
 provider alone, by the same choice.
 
 Saving `all` needs the permission `admin:project:update` besides `admin:service:manage`, as the bulk
@@ -3845,7 +3873,7 @@ A physical server can need longer to start. Restart one node at a time, and the 
 | The only Proxmox node of the platform | Everything on the platform: every customer cluster's API, every database, object storage and sandboxes, also those with several replicas |
 | The only `kamaji` machine | The API of every customer cluster, also with three control plane replicas: they and all members of etcd are on it. Nodes and workloads of the clusters keep running when they are on another Proxmox node |
 | The only `dbaas` machine | Every database, also with several instances |
-| The only `system` machine | Object storage, access to sandboxes and functions, and the platform's operators: no database fails over and nothing can be created or changed. Customer APIs and databases on other machines are expected to go on, while a machine of another group [answers for their addresses](#which-machines-answer-for-the-addresses). Once a run has named `system` alone (`kamaji` and `dbaas` both autoscale), none does: no customer API and no database is reached |
+| The only `system` machine | Object storage, the container registry, access to sandboxes and functions, and the platform's operators: no database fails over and nothing can be created or changed. Customer APIs and databases on other machines are expected to go on, while a machine of another group [answers for their addresses](#which-machines-answer-for-the-addresses). Once a run has named `system` alone (`kamaji` and `dbaas` both autoscale), none does: no customer API and no database is reached |
 | The only control plane machine | The platform cluster's API: nothing is created, changed, repaired or failed over. Customer APIs and databases went on answering while it was away for 65 seconds in a replacement (lab) |
 
 **With several machines in a group**, when one of them stops. Measured on a test site of three Proxmox nodes, themselves VMs, under constant load.
@@ -3859,7 +3887,7 @@ lost, and that is most of each time:
 | One of three `dbaas` machines, a database of three instances whose primary ran on it | 66 to 74 seconds without writes, until another instance is the primary (two cuts, two databases) |
 | The same, a database of one instance on it | Away until the machine is back, and up to 90 seconds more |
 | The same, a database that had no primary on it | Up to 10 seconds, and again when the machine comes back: its load balancer address moves |
-| One of two `system` machines | Object storage was away for 5 to 6 minutes when its pod ran there: each store is one pod, with one volume. From the 0.18.0 platform release on the pod can move sooner ([below](#a-system-machine-that-is-off), not measured yet). Clusters and databases went on |
+| One of two `system` machines | Object storage was away for 5 to 6 minutes when its pod ran there: each store is one pod, with one volume. From the 0.18.0 platform release on the pod can move sooner ([below](#a-system-machine-that-is-off)): it was away for 121 and 123 seconds, and the container registry for 172. Clusters and databases went on |
 | The only control plane machine | Nothing. No request to a customer's API or database failed in the two and a half minutes |
 | A whole Proxmox node, with the only control plane machine on it | Services with several replicas were away for 90 to 145 seconds: nothing fails over until the platform's API is back |
 
@@ -3883,8 +3911,8 @@ asks it, every 15 seconds, when a `system` machine is lost.
 
 When Proxmox says that the VM is stopped, the portal sets the taint Kubernetes has for this,
 `node.kubernetes.io/out-of-service=proxcloud:NoExecute`. Kubernetes then deletes the machine's pods and takes their volumes from the VM at once, and the
-pods start on another `system` machine. For object storage about one and a half to two and a half minutes are expected in all: this is
-added up from the waits that are left, and not measured. When the VM runs again the portal takes the taint away. Both are written to the audit log, on
+pods start on another `system` machine. On a test site object storage was away for 121 and 123 seconds, against 10 minutes without this, and the
+[container registry](#container-registry) for 172. When the VM runs again the portal takes the taint away. Both are written to the audit log, on
 the installation; an entry can be missing when the portal stopped or lost the platform's answer in that moment.
 Nothing moves back by itself: the pods stay on the second machine, and the loss of that one then takes all of them.
 
@@ -3921,11 +3949,12 @@ restarts nothing while the machines run. A taint that the portal set is taken aw
 kubectl taint node <node> node.kubernetes.io/out-of-service-
 ```
 
-**Controllers that leave a lost machine sooner.** The operators of PostgreSQL, FerretDB and MariaDB, the backup plugin and the controller that attaches
-volumes are one pod each. Without them no database fails over and no volume follows a pod. From the 0.18.0 platform release on they
+**Controllers that leave a lost machine sooner.** The operator of PostgreSQL and FerretDB, its backup plugin and the controller that attaches
+volumes are one pod each. MariaDB's operator is one pod with a single `dbaas` machine and
+[a pair with two or more](#database-engines-beyond-postgresql). Without them no database fails over and no volume follows a pod. From the 0.18.0 platform release on they
 leave a lost machine after 30 seconds and not after 300 (the plan of the upgrade names them in the row `evictAfterSeconds`), also when nobody can say that it is off, as with a whole Proxmox node. They
-have no volume. The old pod of one can run beside the new one for a moment when its machine was only cut off, as in every update of it; all but
-the MariaDB operator elect a leader.
+have no volume. The old pod of one can run beside the new one for a moment when its machine was only cut off, as in every update of it. They elect a
+leader; MariaDB's operator does so only as a pair.
 A machine that is silent for about 80 seconds and comes back has lost these pods to another one. etcd, the object stores, the API servers of
 customer clusters and the other controllers wait 300 seconds as before.
 

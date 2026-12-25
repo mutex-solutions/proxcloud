@@ -345,7 +345,7 @@ export type SandboxLimits = {
 export type SandboxApiKey = { id: string; name: string; hint: string; createdAt: string; lastUsedAt?: string }
 
 // The project's container registry (GET /project/{id}/registry). prefix is the project's part of every image name:
-// <host>/<prefix>/<repository>. usedBytes is the last count of the stored bytes, taken at measuredAt.
+// <host>/<prefix>/<repository>. usedBytes is the last count of the stored bytes, taken at measuredAt; without that the portal has no count.
 export type Registry = {
   host: string
   prefix: string

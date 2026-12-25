@@ -1,4 +1,30 @@
 {{- if eq .Values.engine "mariadb" }}
+{{- $name := include "database-cluster.name" . }}
+{{/*
+The operator makes this User for spec.username of the MariaDB CR when it is
+missing, with 20 connections at most, and never looks at it again. Here it is
+under the operator's own name, so that max_connections is the only limit. name
+and host cannot change, so they are the operator's.
+*/}}
+apiVersion: k8s.mariadb.com/v1alpha1
+kind: User
+metadata:
+  name: {{ $name }}-user
+  labels:
+    {{- include "database-cluster.labels" . | nindent 4 }}
+  annotations:
+    # Wave 1, like every other access CR (below).
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  mariaDbRef:
+    name: {{ $name }}
+  name: app
+  host: "%"
+  passwordSecretKeyRef:
+    name: {{ $name }}-auth
+    key: password
+  maxUserConnections: 0
+---
 {{/*
 The exposed account's global privileges.
 
@@ -27,7 +53,6 @@ is reconciled from `<id>-auth` continuously, so password rotation keeps working.
 host "%" matches the User CR — a client arriving through the LB has a node
 source address, never a stable one.
 */}}
-{{- $name := include "database-cluster.name" . }}
 apiVersion: k8s.mariadb.com/v1alpha1
 kind: Grant
 metadata:

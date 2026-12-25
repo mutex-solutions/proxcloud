@@ -577,6 +577,15 @@ func TestDbaasActionsAreHeld(t *testing.T) {
 		if w := callReadInvariantAction(t, h, p, es, cr, action, data); w.Code != http.StatusOK || a.applies != 1 {
 			t.Errorf("%s on chart 0.6.2: %d %s", action, w.Code, w.Body)
 		}
+		v := readInvariantValues(a.app) // so that each action changes something
+		v["resources"], v["restartedAt"], v["mariadb"] = nil, nil, map[string]any{"parameters": map[string]any{"max_connections": "300"}}
+		markDatabaseApplied(a.app)
+		a.mariadb = map[string]any{"metadata": map[string]any{"name": a.app["metadata"].(map[string]any)["name"]},
+			"spec":   map[string]any{"replication": map[string]any{"replica": map[string]any{"recovery": map[string]any{"enabled": true}}}},
+			"status": map[string]any{"replication": map[string]any{"replicas": map[string]any{"x-2": map[string]any{"lastSQLErrno": 1062}}}}}
+		if w := callReadInvariantAction(t, h, p, es, cr, action, data); w.Code != http.StatusConflict || a.applies != 1 || !strings.Contains(w.Body.String(), "cannot follow the primary") {
+			t.Errorf("%s with a replica whose repair has not begun: %d %s", action, w.Code, w.Body)
+		}
 	}
 	h, a, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 3, false)
 	svc, _ := h.dbaasFor(es)
