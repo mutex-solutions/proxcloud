@@ -614,6 +614,9 @@ def three(which):
     db.fill(100)
     logs = db.sql("SELECT @@binlog_expire_logs_seconds, @@max_binlog_total_size")
     judge(which, "D8", logs != f"259200\t{(2 * 1024 // 5) << 20}", f"binlog_expire_logs_seconds, max_binlog_total_size: {logs}")
+    if which == "tree":
+        flush = [db.sql("SELECT @@sync_binlog, @@innodb_flush_log_at_trx_commit", i) for i in range(3)]
+        say(flush == ["1\t1"] * 3, f"tree a commit is on the disk before it is answered, on every instance: sync_binlog, innodb_flush_log_at_trx_commit {flush}")
 
     before = db.back_up_now()
     job = next(j for j in get("jobs")["items"] if j["metadata"]["name"].startswith(db.id))

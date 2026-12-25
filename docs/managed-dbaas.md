@@ -813,7 +813,7 @@ everything to the replicas.
 | postgresql, ferretdb, chart before 0.6.2 | 3 | the last ones, as with 2 |
 | postgresql, ferretdb, chart 0.6.2 or later | 3 | none when one machine fails while both replicas follow; the exceptions are below |
 | mysql | 3 | none when one machine fails: the group's majority has a write before it is confirmed. Seen only on a repaired copy of the chart: [do not offer it](#what-was-tried-of-the-other-engines) |
-| mariadb | 2 or more | none while a replica answers. After 10 seconds without an answer the primary confirms alone |
+| mariadb | 2 or more | none while a replica answers. After 10 seconds without an answer the primary confirms alone, and from chart 0.7.2 on it has the write on its disk before it does. Before, the last write or two went with a power cut of that machine |
 | valkey | 1 | the writes since the last snapshot, when its process dies |
 | valkey | 2 or more | nothing takes over: nobody can write until the primary is back. When only its process died, 24 of 117 confirmed writes were lost in one run |
 | opensearch | 3 | none for an index with a replica shard, which is OpenSearch's default. An index without one is away with its node |
