@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
+	"strconv"
 
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -43,7 +45,7 @@ func (s *Service) PatchDatabaseAction(ctx context.Context, dbID, action string, 
 	})
 }
 
-// mariaDBBackupChart is the first chart that gives a changed MariaDB backup schedule or store a new object.
+// mariaDBBackupChart is the first chart that names a MariaDB's backup object after its schedule and its store.
 // TestMariaDBBackupChartIsTheCharts holds it against the chart.
 var mariaDBBackupChart = []int{0, 6, 4}
 
@@ -59,27 +61,53 @@ func backupBlockThere(app map[string]any) map[string]any {
 	return nil
 }
 
-// backupIdentity is what a MariaDB backup object is made for, its schedule and its store.
-func backupIdentity(block map[string]any) any {
-	return plainJSON([]any{digStr(block, "schedule"), block["s3"]})
+// mariaDBSchedule is the backup schedule the cluster has for a MariaDB database. Before mariaDBBackupChart that is the one
+// of its backup object, because a database whose schedule was changed right after the create may never have had a sync
+// that succeeded; one without the object yet is about to get it with the schedule it has now.
+func (s *Service) mariaDBSchedule(ctx context.Context, app map[string]any) (string, error) {
+	has := digStr(backupBlockThere(app), "schedule")
+	if mariaDBBackupFree(app) {
+		return has, nil
+	}
+	plural, group, version := BackupCRFor(EngineMariaDB)
+	objects, err := s.api.ListCRs(ctx, group, version, plural, digStr(app, "spec", "destination", "namespace"), "")
+	for _, o := range objects {
+		if digStr(o, "metadata", "name") == digStr(app, "metadata", "name")+"-backup" {
+			has = digStr(o, "spec", "schedule", "cron")
+		}
+	}
+	return has, err
 }
 
-// holdMariaDBBackup runs change and refuses its result when the cluster would: mariadb-operator takes no other schedule
-// and no other store on a backup object that is there, a chart before mariaDBBackupChart keeps the object, and every
-// later change of the database would then wait behind the refused one. The first backup settings of a database pass, and
-// so do another retention and the settings that were applied last, which take a refused change back.
-func holdMariaDBBackup(app map[string]any, change func(values map[string]any) error) error {
-	values, there := appValues(app), backupBlockThere(app)
-	was := backupIdentity(there) // before change, which can write into the same block
-	if err := change(values); err != nil {
-		return err
-	}
-	next, _ := values["backup"].(map[string]any)
-	if digStr(values, "engine") != EngineMariaDB || there == nil || chartAtLeast(digStr(app, "spec", "source", "targetRevision"), mariaDBBackupChart) ||
-		reflect.DeepEqual(was, backupIdentity(next)) {
+// mariaDBBackupFree reports a database whose backup schedule and store can change: every one that is not a MariaDB with
+// backups on a chart before mariaDBBackupChart.
+func mariaDBBackupFree(app map[string]any) bool {
+	return digStr(appValues(app), "engine") != EngineMariaDB || backupBlockThere(app) == nil ||
+		chartAtLeast(digStr(app, "spec", "source", "targetRevision"), mariaDBBackupChart)
+}
+
+// mariaDBBackupHeld refuses another schedule or another store on an older chart. mariadb-operator does not let either
+// change on the object that chart keeps for good, and a refused change stops every later one of the database. The schedule
+// that object has is always taken: that is how a database gets free on which such a change was written before.
+func (s *Service) mariaDBBackupHeld(ctx context.Context, app map[string]any, schedule string, store map[string]any) error {
+	if mariaDBBackupFree(app) {
 		return nil
 	}
-	return mariaDBRefusal(http.StatusConflict, "The backup schedule and the backup store of this MariaDB database cannot change on its database chart, and one of them would. Ask your platform operator to move the database to chart 0.6.4 or later first")
+	has, err := s.mariaDBSchedule(ctx, app)
+	if err != nil {
+		return err
+	}
+	if !sameStore(wiredStore(app), store) {
+		return mariaDBRefusal(http.StatusConflict, "The backup store of this location has changed, and this database cannot follow before your platform operator moves it to database chart 0.6.4 or later. Until then its backup settings stay as they are, and its backups go to the store it has")
+	}
+	if has == schedule {
+		return nil
+	}
+	keeps := "with the schedule " + strconv.Quote(has)
+	if has == "" {
+		keeps = "and no schedule (on demand only)"
+	}
+	return mariaDBRefusal(http.StatusConflict, "The backup schedule of this database cannot change before your platform operator moves it to database chart 0.6.4 or later. Until then only the retention can, "+keeps)
 }
 
 func conflict(msg string) error {
@@ -130,6 +158,52 @@ func changeApplied(app map[string]any) bool {
 	}
 	return digStr(app, "status", "sync", "status") == "Synced" && isSource("status", "sync", "comparedTo", "source") ||
 		digStr(app, "status", "operationState", "phase") == "Succeeded" && isSource("status", "operationState", "syncResult", "source")
+}
+
+// imageWaits reports that a version or a chart was stored, either of which can bring another image, and the cluster has not
+// got it yet. That is asked of the CloudNativePG Cluster alone: a sync also waits until the database is healthy, and one
+// with a full disk is not. With full, a sync that was tried and failed holds nothing: waiting does not help there, and the
+// disk has to grow.
+func imageWaits(app map[string]any, full bool) bool {
+	image := func(source map[string]any) [3]string {
+		values, _ := dig(source, "helm", "valuesObject").(map[string]any)
+		return [3]string{digStr(source, "targetRevision"), digStr(values, "engineVersion"), digStr(values, "postgresql", "osBase")}
+	}
+	source, _ := dig(app, "spec", "source").(map[string]any)
+	applied := lastApplied(app)
+	if applied == nil || image(applied) == image(source) || changeApplied(app) {
+		return false
+	}
+	now := plainJSON(source)
+	if reflect.DeepEqual(now, plainJSON(dig(app, "status", "sync", "comparedTo", "source"))) {
+		resources, _ := dig(app, "status", "resources").([]any)
+		for _, raw := range resources {
+			if r, _ := raw.(map[string]any); digStr(r, "group") == "postgresql.cnpg.io" && digStr(r, "kind") == "Cluster" && digStr(r, "status") == "Synced" {
+				return false
+			}
+		}
+	}
+	failed := slices.Contains([]string{"Failed", "Error"}, digStr(app, "status", "operationState", "phase")) &&
+		reflect.DeepEqual(now, plainJSON(dig(app, "status", "operationState", "syncResult", "source")))
+	return !full || !failed
+}
+
+// holdForImage is called before a change of app, and what it returns after it: a refusal when the change moves the limit of
+// the log (chartSlotLimit: the storage, a second instance, backups turned on) or the chart while a new image has not
+// reached the cluster. See changeApplied for why the two must not arrive together. Not when one instance is left, which
+// CloudNativePG restarts without a switchover.
+func holdForImage(app map[string]any, full bool) func() error {
+	parameters := func() [2]string {
+		return [2]string{chartSlotLimit(app), digStr(app, "spec", "source", "targetRevision")}
+	}
+	waits, was := imageWaits(app, full), parameters()
+	return func() error {
+		if waits && parameters() != was && intAt(appValues(app), "instances") > 1 {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, "A new version of this database is not applied yet. Wait until it is, then try again").
+				WithDetails(map[string]any{"reason": "version_waits"}) // the Backups tab shows the sentence of a refusal with a reason
+		}
+		return nil
+	}
 }
 
 // parametersOf is the parameters in an Application source, empty when it has none.

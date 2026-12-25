@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -273,6 +274,37 @@ func TestAccessThatCannotBeReadIs503(t *testing.T) {
 	}
 }
 
+// sweepAccessReads repeats a request that answers answer, each time with another read of the tables of an access failing:
+// every time it answers an error, or 200 and for a GET the whole page. accessReads limits the reads of one path and table.
+func sweepAccessReads(t *testing.T, do func(sub, method, path, body string) (int, string), fault *readFault, accessReads map[string]int,
+	sub, method, path, body string, answer int) {
+	t.Helper()
+	code, whole := do(sub, method, path, body)
+	if code != answer {
+		t.Fatalf("%s %s: %d %s, want %d", method, path, code, whole, answer)
+	}
+	reads := 0
+	for _, table := range []string{"users", "organization_members", "roleDefinition", "project", "billingProfile", "cloudResource"} {
+		for n := 1; ; n++ {
+			if last, some := accessReads[path+" "+table]; some && n > last {
+				break
+			}
+			var got string
+			if !fault.during(table, n, func() { code, got = do(sub, method, path, body) }) {
+				break
+			}
+			reads++
+			// 500 is a list that was allowed and could not be read.
+			if code < http.StatusInternalServerError && (code != http.StatusOK || (method == http.MethodGet && got != whole)) {
+				t.Errorf("%s %s, read %d of %s fails: %d %s\nwant an error or %s", method, path, n, table, code, got, whole)
+			}
+		}
+	}
+	if reads < 3 {
+		t.Fatalf("%s %s: only %d reads: the test proves too little", method, path, reads)
+	}
+}
+
 // Whichever of its looks at the access fails, first or last, a page answers an error or the whole page, never a refusal
 // and never a page with less in it, and a write answers an error or is done.
 func TestAnyAccessReadThatFailsIs503(t *testing.T) {
@@ -304,30 +336,7 @@ func TestAnyAccessReadThatFailsIs503(t *testing.T) {
 	accessReads := map[string]int{"/organizations/" + o + "/members users": 1, "/project/p1/cost-info billingProfile": 0}
 	sweep := func(sub, method, path, body string, answer int) {
 		t.Helper()
-		code, whole := f.do(sub, method, path, body)
-		if code != answer {
-			t.Fatalf("%s %s: %d %s, want %d", method, path, code, whole, answer)
-		}
-		reads := 0
-		for _, table := range []string{"users", "organization_members", "roleDefinition", "project", "billingProfile", "cloudResource"} {
-			for n := 1; ; n++ {
-				if last, some := accessReads[path+" "+table]; some && n > last {
-					break
-				}
-				var got string
-				if !fault.during(table, n, func() { code, got = f.do(sub, method, path, body) }) {
-					break
-				}
-				reads++
-				// 500 is a list that was allowed and could not be read.
-				if code < http.StatusInternalServerError && (code != http.StatusOK || (method == http.MethodGet && got != whole)) {
-					t.Errorf("%s %s, read %d of %s fails: %d %s\nwant an error or %s", method, path, n, table, code, got, whole)
-				}
-			}
-		}
-		if reads < 3 {
-			t.Fatalf("%s %s: only %d reads: the test proves too little", method, path, reads)
-		}
+		sweepAccessReads(t, f.do, fault, accessReads, sub, method, path, body, answer)
 	}
 	// What these pages leave out for somebody without the right is there, so a right read as "no" would show.
 	for path, shown := range map[string]string{"/project/p1/resource-types": "s3.example.invalid", "/project/p1/functions": "blue", "/search/p1": "bill1",
@@ -354,6 +363,91 @@ func TestAnyAccessReadThatFailsIs503(t *testing.T) {
 			t.Errorf("delete, read %d fails: %d %s", n, code, body)
 		}
 	}); n++ {
+	}
+}
+
+type registryStub func(path string) string
+
+func (s registryStub) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(s(r.URL.Path))), Request: r}, nil
+}
+
+// The same for the container registry: its pages, its access tokens, "Use in cluster", and the logins of its clients. A
+// client that is told 401 or 403 takes its token for a dead one, so the token service says 503 when it could not look.
+func TestRegistryAccessThatCannotBeRead(t *testing.T) {
+	f := newClusterFixture(t)
+	f.h.SetRegistryHTTPForTest(&http.Client{Transport: registryStub(func(path string) string {
+		if path == "/v2/_catalog" {
+			return `{"repositories":["pa/app"]}`
+		}
+		return `{"tags":[]}`
+	})})
+	for sub, role := range map[string]string{"sue": "ALL", "reader": "READER", "otto": "ALL"} {
+		mustInsert(t, f.db, "users", pgdoc.M{"sub": sub, "email": sub + "@example.org"})
+		mustInsert(t, f.db, "organization_members", pgdoc.M{"organizationId": "oa", "sub": sub, "roles": []string{role}})
+		if sub == "otto" {
+			continue // in the organization, not in the project
+		}
+		if _, err := f.db.C("project").PushToArray(t.Context(), pgdoc.M{"_id": "pa"}, "memberships", pgdoc.M{"sub": sub, "role": project.RoleMember}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustInsert(t, f.db, "roleDefinition", pgdoc.M{"organizationId": "oa", "name": "ALL", "permissions": []string{"*"}})
+	mustInsert(t, f.db, "roleDefinition", pgdoc.M{"organizationId": "oa", "name": "READER", "permissions": []string{rbac.ProjectCloudResourceRead}})
+	_, token := f.mint("sue", "pa", `{"name":"laptop"}`)
+	fault := faultReads(t, f.db)
+
+	const reg = "/project/pa/registry"
+	for _, c := range []struct {
+		method, path, body string
+		answer             int
+		missing            string // the permission a reader lacks for it, "" for none
+	}{
+		{http.MethodGet, reg, "", 200, ""},
+		{http.MethodGet, reg + "/repositories", "", 200, ""},
+		{http.MethodGet, reg + "/tags?repository=app", "", 200, ""},
+		{http.MethodDelete, reg + "/tags?repository=app&tag=nope", "", 404, rbac.ProjectCloudResourceManage},
+		{http.MethodGet, reg + "/tokens", "", 200, rbac.ProjectCloudResourceAPIAcc},
+		{http.MethodDelete, reg + "/tokens/nope", "", 404, rbac.ProjectCloudResourceAPIAcc},
+		{http.MethodPost, reg + "/cluster-access", `{"clusterId":"c-b","namespace":"shop"}`, 404, rbac.ProjectCloudResourceManage},
+		{http.MethodPost, reg + "/cluster-access", `{"clusterId":"c-a","namespace":"shop"}`, 200, rbac.ProjectCloudResourceManage},
+		{http.MethodPost, reg + "/tokens", `{"name":"x"}`, 200, rbac.ProjectCloudResourceAPIAcc},
+	} {
+		sweepAccessReads(t, f.do, fault, nil, "sue", c.method, c.path, c.body, c.answer)
+		code, body := f.do("reader", c.method, c.path, c.body)
+		if want := `"code":"permission_missing","permission":"` + c.missing + `"`; c.missing == "" && code != c.answer ||
+			c.missing != "" && (code != http.StatusForbidden || !strings.Contains(body, want)) {
+			t.Errorf("%s %s as a reader: %d %s, want %s", c.method, c.path, code, body, want)
+		}
+		for _, sub := range []string{sbxB, "otto"} {
+			if code, body := f.do(sub, c.method, c.path, c.body); code != http.StatusNotFound || strings.Contains(body, "details") {
+				t.Errorf("%s %s as %s: %d %s, want the 404 of a project that is not there", c.method, c.path, sub, code, body)
+			}
+		}
+	}
+
+	login := func() (int, string) {
+		code, _, msg, _ := f.pass("x", token, regHost, scopeOf("pa/app", "pull"))
+		return code, msg
+	}
+	if code, msg := login(); code != http.StatusOK {
+		t.Fatalf("fixture: %d %s", code, msg)
+	}
+	for _, table := range []string{"registry_tokens", "users", "organization_members", "roleDefinition", "project"} {
+		n := 1
+		for ; ; n++ {
+			var code int
+			var msg string
+			if !fault.during(table, n, func() { code, msg = login() }) {
+				break
+			}
+			if code != http.StatusServiceUnavailable {
+				t.Errorf("login, read %d of %s fails: %d %s, want 503", n, table, code, msg)
+			}
+		}
+		if n == 1 {
+			t.Errorf("the login reads nothing of %s: the test proves too little", table)
+		}
 	}
 }
 

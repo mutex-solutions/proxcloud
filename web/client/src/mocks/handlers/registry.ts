@@ -2,7 +2,8 @@
 // attached to the site's registry, so its menu has the entry (the menu is the site's). Every call of both is a 404.
 // The secret of a token is in the answer to its create only.
 import { ApiError } from "@/lib/api"
-import type { Registry, RegistryTag, RegistryToken } from "@/lib/types"
+import type { Registry, RegistryTag, RegistryTagDeleted, RegistryToken } from "@/lib/types"
+import { db } from "../db"
 import { PID } from "../fixtures/platform"
 import { on } from "../router"
 
@@ -54,13 +55,19 @@ on("GET /project/:pid/registry/repositories", ({ params, query }) => {
   return { data: page, paging: { limit: 3, offset: 0, total: names.length, ...(rest.length > 3 ? { nextMarker: page[2] } : {}) } }
 })
 on("GET /project/:pid/registry/tags", ({ params, query }) => ({ data: structuredClone(tagsOf(params.pid, query.get("repository"))) }))
+// __mockTagDeleted (a spec's hook): laid over the answer.
 on("DELETE /project/:pid/registry/tags", ({ params, query }) => {
   const tags = tagsOf(params.pid, query.get("repository"))
   const i = tags.findIndex((t) => t.name === query.get("tag"))
   if (i < 0) throw new ApiError(404, 404, "Tag not found")
   if (tags[i].usedBy?.length) throw new ApiError(409, 409, `Function ${tags[i].usedBy[0]} needs this image`)
   tags.splice(i, 1)
-  return { data: {} }
+  return {
+    data: {
+      imageDeleted: true, cleanupPending: false,
+      ...(globalThis as { __mockTagDeleted?: Partial<RegistryTagDeleted> }).__mockTagDeleted,
+    } satisfies RegistryTagDeleted,
+  }
 })
 
 on("GET /project/:pid/registry/tokens", ({ params }) => {
@@ -78,6 +85,17 @@ on("POST /project/:pid/registry/tokens", ({ params, opts }) => {
   }
   tokens = [row, ...tokens]
   return { data: { ...row, token: `pcr_${hex}` } }
+})
+on("POST /project/:pid/registry/cluster-access", ({ params, opts }) => {
+  offered(params.pid)
+  const { clusterId, namespace } = opts.body as { clusterId: string; namespace: string }
+  const cluster = db.cloud.find((r) => r.id === clusterId && r.type === "KUBERNETES_CLUSTER")
+  if (!cluster) throw new ApiError(404, 404, "Kubernetes cluster not found")
+  if (namespace !== "default") throw new ApiError(409, 409, `The cluster has no namespace ${namespace}. Create it first`)
+  const name = `${cluster.data?.cluster?.name} / ${namespace}`
+  const id = "c".repeat(64)
+  tokens = [{ id, name, hint: "pcr_5e5e…c1c1", push: false, refId: cluster.externalId, createdAt: new Date().toISOString() }, ...tokens.filter((t) => t.id !== id)]
+  return { data: { namespace, secretName: "proxcloud-registry", tokenId: id, tokenName: name } }
 })
 on("DELETE /project/:pid/registry/tokens/:id", ({ params }) => {
   offered(params.pid)

@@ -35,7 +35,7 @@ A restart, a new size or a new version of a PostgreSQL or FerretDB database lose
 
 ### If writes hang
 
-PostgreSQL and FerretDB with three instances normally confirm a write only when a second instance has it. If both others fail, writes wait and mostly go on by themselves after some minutes. **From then on the first instance confirms them alone: they can be lost if it fails too before another one has caught up.** If one fails while the other does not follow the first one, writes wait until one of them follows again. Ask your operator when writes hang for longer.
+PostgreSQL and FerretDB with three instances normally confirm a write only when a second instance has it. If both others fail, writes wait and mostly go on by themselves after some minutes. **From then on the first instance confirms them alone: they can be lost if it fails too before another one has caught up.** If one fails while the other does not follow the first one, writes wait until one of them follows again. If the page names instances that do not follow, rebuild one of them. Ask your operator when writes hang for longer.
 
 ### An instance that does not follow
 
@@ -43,20 +43,41 @@ After a sudden power loss one instance of a PostgreSQL or FerretDB database can 
 
 Press **Rebuild** next to it to replace that one instance with a new copy of the first one. Writes that only the old copy has are lost. The other instances keep serving. The first instance is never rebuilt, and nothing is deleted while it is not ready.
 
+**With backups**, the first instance keeps its recent changes for one that is behind, but not without end. An instance that falls too far behind reads them from your backups, some minutes behind the first one. The page names it, and **Rebuild** makes it a full copy again. If you use a replication slot of your own, for example to copy changes to another system, the same limit holds on a database with several instances: keep its reader running.
+
+**Without backups**, the first instance keeps every change until the other one has it, so the disk can fill while an instance does not follow. Rebuild the instance, or grow the storage. Once backups are on, the first instance keeps less.
+
 ### If you prefer faster writes
 
 On PostgreSQL with three instances, `SET synchronous_commit = local` in a session, or `ALTER ROLE <your user> SET synchronous_commit = local` for a user, confirms its writes before a second instance has them. A failover can then lose the last ones.
+
+## When the disk is full
+
+A PostgreSQL or FerretDB database stops when its disk is full. Its page then says so, with the button **Grow storage** beside it. Enter a larger size: the database goes on by itself, usually within a few minutes, and nothing that was confirmed is lost. You pay for the larger size from then on, and storage cannot be made smaller again.
+
+If the page still says that the disk is full some minutes later, open the dialog again. It takes the same size once more when the first try did not reach every disk; otherwise it tells you to choose a larger one. If growing is refused, the message says why, and the size you pay for stays as it was, unless the message says that the new size is stored.
+
+To grow before that happens, turn on **Autoscale** with a largest storage size, where your location measures the disks.
+
+The storage of a MySQL database can grow too. Its instances can restart one after another for it, so a database with one instance can be away for a moment. If the console answers that its volumes cannot grow on its database chart, ask your operator to update the database first; until then nothing changes and you pay nothing more.
 
 ## MariaDB
 
 Some things work differently for a MariaDB database:
 
 - **Backups are full copies, and nothing between two of them is saved.** What you write after the last backup is not in any. A new database is backed up every day at 02:00 and keeps backups for 7 days. On most locations a schedule runs once a day at most and backups are kept for 7 days at most. There, **Back up now** takes one backup at a time, and none while three backups from the last 24 hours are there, scheduled ones included. When a request is refused, the page says why and from when on you can try again.
-- **The number of instances cannot be changed.** Take a backup, press **Restore** next to it and choose more instances for the new database. It has a new address, and it lacks what was written after the backup. Move your application, then delete the old database: until then you pay for both.
-- **The version cannot be changed.** To move to another one, copy your data into a new database.
-- **Take a backup before you remove a logical database**, and wait until it is completed. Removing deletes the data. For other engines the page can start the backup together with the change; for MariaDB such a backup would run too late.
+- **You cannot restore a backup yourself for now.** **Restore** is switched off next to a backup and in the form for a new database, because the new database would not start. Your backups are kept as usual. Ask your operator if you need one back, and keep a dump of your own of data you cannot lose.
+- **The number of instances cannot be changed.** Choose it when you create the database. To get more later, create a new database with more instances and copy your data into it with a dump, for example with `mariadb-dump`. It has a new address, and it lacks what is written after the dump. Move your application, then delete the old database: until then you pay for both.
+- **The version cannot be changed.** To move to another one, copy your data into a new database the same way.
+- **Make a copy before you remove a logical database**: a dump, or a backup that is completed before you remove it. Removing deletes the data. For other engines the page can start the backup together with the change; for MariaDB such a backup would run too late.
 
-If your operator no longer offers MariaDB, you cannot create a new empty database. The ones you have go on, with their backups and restores.
+The **Backups** tab lists the backups that are in the store. The name of each has the time (UTC) at which the copy started. A run that is still going, or that failed, stands above them.
+
+- **A new schedule takes one backup at once.** The backups you have stay until they are older than the days you chose.
+- If the console says that the schedule cannot change yet, your operator has to update the database's platform version first. You can still take backups and change how long they are kept.
+- If the list cannot be loaded, the store does not answer at the moment. That does not mean that your backups are gone.
+
+If your operator no longer offers MariaDB, you cannot create a new database of it. The ones you have go on, with their backups.
 
 ## Connections that are silent for long
 

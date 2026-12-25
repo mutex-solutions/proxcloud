@@ -9,6 +9,7 @@ type Hooks = {
   __mockLatency?: (call: string) => number | undefined
   __mockRegistry?: object
   __mockNoImages?: boolean
+  __mockTagDeleted?: object
 }
 const calls = (page: Page) => page.evaluate(() => (globalThis as Hooks).__mockCalls ?? [])
 const fail = (page: Page, call: string) => page.addInitScript((c) => {
@@ -97,7 +98,7 @@ test("deletes a tag after a warning; one a function needs is refused with its na
   await page.getByRole("button", { name: "Delete tag stable" }).click()
   await expect(dialog).toContainText("The portal does not know which clusters or servers use the image.")
   await expect(dialog).toContainText("Only space that no other tag or image uses comes back")
-  await expect(dialog).toContainText("once their push is more than 7 days old")
+  await expect(dialog).toContainText("The images inside a multi-platform image are deleted with it")
   await dialog.getByRole("button", { name: "Delete tag" }).click()
   await expect(dialog.getByRole("alert")).toHaveText("Function hello-api needs this image")
   await dialog.getByRole("button", { name: "Cancel" }).click()
@@ -108,7 +109,26 @@ test("deletes a tag after a warning; one a function needs is refused with its na
   await expect(dialog).toHaveCount(0)
   await expect(page.getByRole("heading", { name: "1.4.0" })).toHaveCount(0)
   expect(await calls(page)).toContain("DELETE /project/prj-aurora/registry/tags?repository=apps%2Fapi&tag=1.4.0")
+  await expect(page.getByText("Tag and image deleted", { exact: true })).toBeVisible()
 })
+
+for (const [what, answer, title, text] of [
+  ["the image stays", { imageDeleted: false }, "Tag deleted", "The image stays: another tag, another image or a function needs it."],
+  ["the image is still to be deleted", { imageDeleted: false, cleanupPending: true }, "Tag deleted, its image is not yet", /goes on by itself.*Until then the image can still be pulled/],
+  ["one inside it is still to be deleted", { cleanupPending: true }, "Tag and image deleted, one inside it is not yet", /goes on by itself.*Until then the image that was inside can still be pulled/],
+] as const) {
+  test(`deletes a tag and says what became of the image: ${what}`, async ({ page }) => {
+    await page.addInitScript((a) => { (globalThis as Hooks).__mockTagDeleted = a }, answer)
+    await page.goto(path)
+    await repository(page, "apps/api").click()
+    await page.getByRole("button", { name: "Delete tag 1.4.0" }).click()
+    await page.getByRole("dialog", { name: "Delete tag?" }).getByRole("button", { name: "Delete tag" }).click()
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+    await expect(page.getByText(title, { exact: true })).toBeVisible()
+    await expect(page.getByText(text)).toBeVisible()
+    await expect(page.getByText("Tag and image deleted", { exact: true })).toHaveCount(0)
+  })
+}
 
 // Closed while its request runs, a dialog would close the next one or lose what the request answers.
 async function staysOpen(page: Page, dialog: Locator) {
@@ -336,6 +356,44 @@ test("a new token is shown once, with its login line, and kept nowhere", async (
   await expect(form.getByLabel("Access", { exact: true })).toHaveText("Pull only")
 })
 
+test("use in cluster: a refusal stays in the dialog, then the pod's lines and the token of the cluster in the list", async ({ page }) => {
+  await page.goto(path)
+  await page.getByRole("tab", { name: "Access tokens" }).click()
+  await page.getByRole("button", { name: "Use in cluster" }).click()
+  const form = page.getByRole("dialog", { name: "Use in cluster" })
+  const give = form.getByRole("button", { name: "Give access" })
+  await expect(give).toBeDisabled() // several clusters: none is chosen for the member
+  await form.getByLabel("Cluster", { exact: true }).click()
+  await page.getByRole("option", { name: "prod (pc-c-healthy)", exact: true }).click()
+  await form.getByLabel("Namespace", { exact: true }).fill("shop")
+  await give.click()
+  await expect(form.getByRole("alert")).toHaveText("The cluster has no namespace shop. Create it first")
+
+  await form.getByLabel("Namespace", { exact: true }).fill("default")
+  await slow(page, "POST")
+  await give.click()
+  await staysOpen(page, form)
+  const made = page.getByRole("dialog", { name: "The cluster can pull" })
+  await expect(made.getByRole("region", { name: "pod settings" })).toHaveText("spec:\n  imagePullSecrets:\n    - name: proxcloud-registry")
+  await made.getByRole("button", { name: "Done" }).click()
+  await expect(made).toHaveCount(0)
+  const row = page.getByRole("row").filter({ hasText: "prod / default" })
+  await expect(row).toContainText("Pull only")
+  await expect(row.getByRole("button", { name: "Revoke access token prod / default (pc-c-healthy)" })).toBeVisible()
+})
+
+test("use in cluster: the clusters cannot be read", async ({ page }) => {
+  await page.goto(path)
+  await page.getByRole("tab", { name: "Access tokens" }).click()
+  await page.evaluate(() => { (globalThis as Hooks).__mockFail = (call) => (call.includes("type=KUBERNETES_CLUSTER") ? 503 : undefined) })
+  await page.getByRole("button", { name: "Use in cluster" }).click()
+  await expect(page.getByRole("alert")).toContainText("Could not load clusters")
+  await answer(page)
+  await page.getByRole("button", { name: "Retry clusters" }).click()
+  await expect(page.getByRole("alert")).toHaveCount(0)
+  await expect(page.getByLabel("Cluster", { exact: true })).toBeEnabled()
+})
+
 test("revokes a token after a warning, and marks an expired one", async ({ page }) => {
   await page.goto(path)
   await page.getByRole("tab", { name: "Access tokens" }).click()
@@ -378,6 +436,14 @@ for (const theme of ["light", "dark"]) {
     await check()
     await page.getByRole("button", { name: "Create token" }).click()
     await expect(page.getByRole("dialog", { name: "Access token created" })).toBeVisible()
+    await check()
+    await page.getByRole("button", { name: "Done" }).click()
+    await page.getByRole("button", { name: "Use in cluster" }).click()
+    await page.getByLabel("Cluster", { exact: true }).click()
+    await page.getByRole("option", { name: "prod (pc-c-healthy)", exact: true }).click()
+    await check()
+    await page.getByRole("button", { name: "Give access" }).click()
+    await expect(page.getByRole("dialog", { name: "The cluster can pull" })).toBeVisible()
     await check()
   })
 }

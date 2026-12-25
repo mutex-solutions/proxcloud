@@ -6,8 +6,8 @@
   project and whether they may do something there. `org.Policy`, `project.Policy` and `project.Service.CanAccess` only read
   the facts and ask it. `rbac.Refusal` is the `errors.details` of the 403.
 - The checks return an error next to their yes or no. A membership, role, account or project that cannot be read is a 503
-  (`httpx.AccessUnchecked`) in the customer API, the E2B API, the event stream and the operator console's gate, and
-  `sso_unavailable` in the SSO rules.
+  (`httpx.AccessUnchecked`) in the customer API, the E2B API, the token service of the container registry, the event
+  stream and the operator console's gate, and `sso_unavailable` in the SSO rules.
 
 **Why:** the rules stood in three functions, and each took a failed read for "no", so an answer to "why was I refused"
 could be wrong and a member could look like somebody who left. With one pure function every rule is tested on every role

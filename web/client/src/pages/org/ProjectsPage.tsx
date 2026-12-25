@@ -5,7 +5,8 @@ import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { ArrowRightLeft, CreditCard, FolderKanban, MoreHorizontal, Pencil, Plus, Trash2, Undo2 } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
-import { DataTable, sortableHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { StatusBadge } from "@/components/status-badge"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -26,7 +27,7 @@ import { apiFetch } from "@/lib/api"
 import { useProjectId, useProjects } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
 import type { BillingSummary, Organization, Project } from "@/lib/types"
-import { useOrg } from "./MembersPage"
+import { useOrg } from "./useOrg"
 
 export default function ProjectsPage() {
   const pid = useProjectId()

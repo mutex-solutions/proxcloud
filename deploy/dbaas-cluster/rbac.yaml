@@ -15,11 +15,15 @@
 #                                    (connection-info reads use get)
 #   GetService                       services: get/list (LB IP read-back — the
 #                                    endpoint proxcloud serves to customers)
-#   ListPods / PodLogs               pods: get/list, pods/log: get (GET_LOGS, and why an
-#                                    instance does not follow its primary)
+#   ListPods / PodLogs               pods: get/list, pods/log: get (GET_LOGS, why an instance
+#                                    does not follow its primary, and the last backup run of a
+#                                    MariaDB database)
 #   GetCore / DeleteCoreUID          persistentvolumeclaims: get/delete, pods: delete
 #                                    (REBUILD_INSTANCE of a CloudNativePG database)
-#   ListCRs                          the backup CRs below: list (LIST_BACKUPS)
+#   MergePatchCore                   persistentvolumeclaims: patch (RESIZE_STORAGE of a
+#                                    CloudNativePG database whose disk is full)
+#   ListCRs                          the backup CRs below: list (LIST_BACKUPS; for MariaDB only
+#                                    when the last run was, its backups are read from the store)
 #   Apply/Get/List/DeleteApplication applications.argoproj.io (argocd ns only)
 #   engine CR status reads           the operator CRDs below: get/list
 #
@@ -77,7 +81,7 @@ rules:
     verbs: ["get", "list", "delete"]
   - apiGroups: [""]
     resources: ["persistentvolumeclaims"]
-    verbs: ["get", "delete"]
+    verbs: ["get", "patch", "delete"]
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]
