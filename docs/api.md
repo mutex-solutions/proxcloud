@@ -901,9 +901,10 @@ several findings puts one on each line of `message`. Rows after `connect` or
 | `cidr-pool` | Stored provider: `cidrPool` is an IPv4 range of /24 or larger; `warn` when it overlaps a management network of the nodes, or when a node's networks could not be read (that node was not compared) | `fail` |
 | `storage-profile` | Stored provider: a default storage profile is configured and exists | `fail` |
 | `frr` | Stored provider with an EVPN zone: `frr-pythontools` is installed on every online node | `warn` |
+| `tenant-dns` | Stored provider whose tenant networks have no DHCP (absent otherwise): no DNS server of an online node, which servers and load balancers there are given when neither they nor their OS template have a `nameserver`, is in a management network of the nodes, `blockedCidrs`, `sandboxCidrs` or `cidrPool`, or is a loopback address, which makes a server ask itself. The message names the DNS server, the node and the network. `warn` too when a node has no IPv4 DNS server, or when its DNS servers or a node's networks could not be read. `ok` does not mean that the DNS servers answer: nothing is asked. On a VLAN zone the site's router decides whether a management network is reached, so the row can warn where names resolve. A `nameserver` set on a server or an OS template is not read: the row can warn where every template has one that is reached, and be `ok` where a template has one that is not ([DNS servers of customer servers](cloud-integration.md#dns-servers-of-customer-servers)) | `warn` |
 | `other-clusters` | Only with another Proxmox provider: this cluster is not registered twice. Stored provider: also its region, address ranges, VLAN tags and ASN are its own, the ASN as Proxmox has it ([Several Proxmox clusters](cloud-integration.md#several-proxmox-clusters)). It is in `warnings` too | `warn` |
 
-The rows from `version` to `frr` exist only in `checks`: they never turn the default
+The rows from `version` to `tenant-dns` exist only in `checks`: they never turn the default
 call into a `400` and never add to `warnings`.
 
 **After the save, the same two reads run on every services sync.** A site passes `firewall-datacenter` and
@@ -1365,6 +1366,9 @@ From v0.17.0 some actions of a managed database answer `409` and change nothing
 | `CREATE_BACKUP` (v0.18.0) | a MariaDB database on the platform's store with three backups that began in the last 24 hours, or while the backup asked for last is not completed (for an hour at most) |
 | any change (v0.18.0 on every provider, before only with the platform's backup store) | the database changed while this one ran, by another request or, rarely, by ArgoCD writing its state; read the database again and repeat it |
 | `SCALE_REPLICAS` | more instances than the location has database machines, on a database that stays on a chart older than 0.6.2 ([managed-dbaas.md](managed-dbaas.md#several-instances-on-a-small-site)) |
+| `RESIZE_STORAGE` (v0.18.0) | the disk of a postgresql or ferretdb database is full, and its volumes cannot grow (the storage class, or the location's access rules), cannot all be read, or are at the size asked for already |
+| `RESIZE_STORAGE` (v0.18.0) | a mysql database on a database chart older than 0.6.4, whose volumes would not grow ([managed-dbaas.md](managed-dbaas.md#a-larger-disk-for-mysql)) |
+| `RESIZE_STORAGE`, `SCALE_REPLICAS`, `SET_BACKUP` that turns backups on (v0.18.0) | a new version of a postgresql or ferretdb database with several instances is not applied yet (`errors.details.reason` = `version_waits`) |
 | `REBUILD_INSTANCE` (v0.18.0) | the instance is the primary, is not there, or nothing says that it cannot follow; the primary changes or is not ready; the location's access rules do not allow it yet |
 
 From v0.18.0 a MariaDB database answers `400` to `SCALE_REPLICAS`, `UPGRADE`, `MANAGE_ACCESS` with `backupFirst: true`, and on the
@@ -1388,6 +1392,13 @@ error}`) and, on a restored one, `database.restored_from` (`{id, backup_at}`, wi
 `name` of a file as `backupName`, or a `targetTime`, not both, and refuses one that is not text (`400`). It answers `409` when there is no such backup and
 `503` when the store does not answer, and then nothing was created
 ([managed-dbaas.md](managed-dbaas.md#the-backups-of-a-mariadb-database)).
+
+From v0.18.0 the row of a postgresql or ferretdb database whose disk is full has `database.disk_full: true`, absent
+otherwise, and `database.status_message` says what to do. `RESIZE_STORAGE {"storageGiB"}` then enlarges the volumes of all
+its instances, and also takes the size the database has already, when an earlier growth did not reach them; at any other time that is a `400`
+([managed-dbaas.md](managed-dbaas.md#when-the-disk-is-full)). One `409` of it does change something, and says so: "The new size of
+40 GiB is stored, and not every volume of this database was enlarged to it yet. If the disk is still full in a few
+minutes, send 40 GiB again".
 
 From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_HA` (v0.17.0), `SET_FIXED_NODES_ANNOUNCE` (v0.18.0), `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
 and the operator's) run one at a time: a change waits up to 30 s for another change of the same cluster, then answers
@@ -1817,7 +1828,7 @@ does not block go-live.
   a read-only caller, every row as an item with the row's id (`ok` is `done`,
   `warn` is `attention`, `fail` is `todo`); the nodes with an active `import`
   store; the published OS images; and the imported templates by lifecycle
-  state. `zone`, `cidr-pool`, `frr`, `public-networks`, `store-reach` and `other-clusters` go to
+  state. `zone`, `cidr-pool`, `frr`, `public-networks`, `store-reach`, `other-clusters` and `tenant-dns` go to
   `network`, `storage-profile`, `import-store`, `boot-iso` and `csi-vmid` to `storage`,
   every other row to `connect`. A row that asks what a database item asks
   takes that item's place and id: `zone` the item `zone`, `cidr-pool` the item `cidrPool`,
