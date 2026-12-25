@@ -1,5 +1,6 @@
-// Package dnsnames holds what the portal writes into DNS on somebody's behalf. Today: the DNS tokens of projects and of
-// the site (credentials.go) and the small client of Cloudflare's API that checks them (cloudflare.go).
+// Package dnsnames holds what the portal writes into DNS on somebody's behalf: the names engine (engine.go), with the rules of
+// what may be written where something stands (rules.go) and the questions to the public DNS (lookup.go); the DNS tokens of
+// projects and of the site (credentials.go) and the small client of Cloudflare's API that checks them (cloudflare.go).
 package dnsnames
 
 import (

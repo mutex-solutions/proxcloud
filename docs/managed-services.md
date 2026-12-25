@@ -5001,7 +5001,8 @@ images and the version labels differ, nothing is added or removed, and the four 
   pod is replaced with a gap: until the new one leads, no volume is created, attached, detached, resized or deleted. The
   node plugin is replaced one node at a time: none is mounted or unmounted there meanwhile. A pod that needs it waits.
 
-A tenant cluster keeps its driver: it comes from the tenant's cluster chart.
+A tenant cluster keeps its driver: it comes from the tenant's cluster chart, and before chart 0.3.2 that driver has the same fault.
+Move the clusters: [A storage driver that can format a disk](managed-k8s.md#a-storage-driver-that-can-format-a-disk).
 
 #### A Kamaji and etcd move
 

@@ -1883,6 +1883,38 @@ until a sync shows the zone, or until the server says that there is none. A proj
 reads the server's list of zones once in a run for all projects of the provider, because the API gives the whole list only. When
 that read fails, or its answer is not a list, the cached zones stay until the next run.
 
+### Who writes a zone
+
+Every write of records goes through one place, `internal/cloud/dnsnames/engine.go`: the customer's editor and MCP tools today, and
+what the portal writes for certificates and apps later. A write of one name and type sends the whole set, so two writers that
+do not know of each other lose values. The rules (`rules.go`):
+
+- **One lock per zone**, over all API replicas and over two providers of the same server. A change of an owner's list also locks the
+  owner. It takes all its locks or none: whoever waits holds no database connection, and gets `409` after 10 seconds. The locks have
+  up to four database connections per replica of their own, so a long command in a sandbox does not hold up an edit. Somebody who
+  edits on the server itself is not covered by the lock.
+- **A zone keeps its lock and its rows** when a second provider of the same server is added or its zones are found first, and when the
+  address in the provider changes (table `dns_server`).
+- **The table `dns_name` says what the portal wrote**, stored before it is written. Only that is ever changed or taken out, and
+  only while it still is what was written. A value that stood there before stays when the portal does not need it any more, and so
+  does one that the customer put there himself after the portal had failed to write it.
+- **A, AAAA, CNAME, MX and PTR have one owner.** Something else at the name is a conflict, and stays until a person agreed to
+  replace the values he saw. The set counts as a whole: when somebody took out one of two addresses, that is a conflict too. What was
+  replaced can be put back while the owner wants that record, or one that took its place. When an alias comes back, all that this
+  owner has at the name goes in the same request.
+- **An owner's list is stored whole or not at all**, before anything is written. MX changes last, when all others stand. What is no
+  longer in the list goes only when what takes its place stands: an address that becomes an alias (both in one request to the
+  server), a name that moves into a zone added below, and all old addresses of an owner whose MX does not stand yet, because one of
+  them can be that of the old mail host. Until then it is left as it stands and never written, and what was agreed to for it is void.
+- **TXT, CAA and SRV are shared.** Every other record of the set stays, with its TTL, and off when it was off. SPF, DMARC, TLS
+  reporting and MTA-STS texts can stand only once at a name: another one is a conflict. For SPF, agreeing means that the
+  portal's senders are added to the line that is there, and later only they are taken out.
+- **A zone the portal cannot write** makes a to-do with the exact record. It is looked for at the provider's `ownershipResolvers`,
+  or at the public ones when the project has no DNS provider.
+- The [maintenance job](jobs-scheduling.md#maintenance-jobs) `dnsNames` goes on with what does not stand yet.
+
+Deleting a zone deletes everything in it; names that something still needs become to-dos.
+
 ### Ownership proof before creating a zone
 
 Every **new** zone requires a fresh TXT proof before any authoritative zone is created. The console guides the flow;
