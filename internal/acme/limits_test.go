@@ -143,7 +143,7 @@ func TestExplain(t *testing.T) {
 }
 
 func TestCleanNames(t *testing.T) {
-	names, domains, err := cleanNames([]string{" B.Example.org. ", "*.example.co.uk", "bücher.example.org", "b.example.org"})
+	names, domains, err := CleanNames([]string{" B.Example.org. ", "*.example.co.uk", "bücher.example.org", "b.example.org"})
 	if err != nil || !slices.Equal(names, []string{"*.example.co.uk", "b.example.org", "xn--bcher-kva.example.org"}) || !slices.Equal(domains, []string{"example.co.uk", "example.org"}) {
 		t.Fatal(names, domains, err)
 	}
@@ -151,21 +151,21 @@ func TestCleanNames(t *testing.T) {
 	for i := range many {
 		many[i] = fmt.Sprintf("n%d.example.org", i)
 	}
-	if _, _, err := cleanNames(many[:20]); err != nil {
+	if _, _, err := CleanNames(many[:20]); err != nil {
 		t.Fatal(err)
 	}
 	for _, ip := range []string{"192.0.2.1", "2001:db8::1"} {
-		if _, _, err := cleanNames([]string{ip}); err == nil || !strings.Contains(err.Error(), "Enter domain names") {
+		if _, _, err := CleanNames([]string{ip}); err == nil || !strings.Contains(err.Error(), "Enter domain names") {
 			t.Errorf("%s: %v", ip, err)
 		}
 	}
 	for _, bad := range [][]string{nil, many, {""}, {"localhost"}, {"co.uk"}, {"*.co.uk"}, {"*"}, {"*.*.example.org"}, {"a.*.example.org"},
 		{"example.org:443"}, {"a_b.example.org"}, {"example.org/x"}, {"*.example.org", "www.example.org"}, {strings.Repeat(strings.Repeat("a", 60)+".", 4) + "example.org"}} {
-		if _, _, err := cleanNames(bad); err == nil {
+		if _, _, err := CleanNames(bad); err == nil {
 			t.Errorf("%v was taken", bad)
 		}
 	}
-	if _, _, err := cleanNames([]string{"*.example.org", "example.org", "a.b.example.org"}); err != nil {
+	if _, _, err := CleanNames([]string{"*.example.org", "example.org", "a.b.example.org"}); err != nil {
 		t.Error(err)
 	}
 }

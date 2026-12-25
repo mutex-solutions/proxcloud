@@ -18,7 +18,7 @@ rule; the rest holds only while our own files do not open a way around it. This 
    Where the workflow also runs in the merge queue, the condition must be false there too;
 4. a workflow with a self-hosted runner is not one of the three in SELF_HOSTED, or starts on anything but
    workflow_dispatch, schedule and the one push filter in SELF_HOSTED_PUSH (a push in any form for the two
-   workflows that have no filter there);
+   workflows that have no filter there), or one of its self-hosted jobs does not ask for the branch main in its `if`;
 5. in any workflow, a job names an action or a called workflow by a tag or a branch instead of a full commit hash, or
    a checkout leaves the job's token on the disk (`persist-credentials: false` is missing) in a job that runs no
    `git push`. The owner of an action can move its tags, and the moved code would run here. A read-only token is no
@@ -33,9 +33,10 @@ rule; the rest holds only while our own files do not open a way around it. This 
    the release lines, or has no time limit or one over OWN_LIMIT minutes. RunnerChoiceTests evaluates the expression: a
    fork, a tag and an unset variable get GitHub's machines;
 8. a job whose token may write takes anything from a job that may run on our own runners, because whoever controls such a
-   machine decides what that job hands on: a cache (any job of a run of main can write main's), an artifact, or an
-   output outside its own `if` (FROM_OUR_OWN_RUNNERS lists the one job that may, and what). In the `if` an output can
-   only skip the job: the conditions of KEPT_OFF read no output, and each of them must hold too.
+   machine decides what that job hands on: a cache (any job of a run of main can write main's), an artifact (when such
+   a job can be in the same run: meets_our_own_runners), or an output outside its own `if` (FROM_OUR_OWN_RUNNERS lists
+   the one job that may, and what). In the `if` an output can only skip the job: the conditions of KEPT_OFF read no
+   output, and each of them must hold too.
 
 What this test is not: a pull request runs the workflow files and this test as the pull request has them, so a
 pull request from a fork can change its own copy of both. The test protects against OUR mistakes. A change made in
@@ -97,19 +98,25 @@ KEPT_OFF = {
     ("clusterctl.yml", "publish"): "github.event_name == 'push'",
     # On a pull request and in the queue `build-check` builds.
     ("docker.yml", "build"): "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')",
+    ("docker.yml", "attest"): "github.ref_type == 'tag'",
+    ("docker.yml", "tag-images"): "github.ref_type == 'tag'",
     ("docker.yml", "release"): "github.ref_type == 'tag'",
     # `release` runs for a push of a tag only (the line above), so on a pull request and in the queue it is skipped.
     ("docker.yml", "release-issues"): "needs.release.result == 'success'",
     # The same, and no checkout: it only starts publish-update.yml.
     ("docker.yml", "publish-update"): "needs.release.result == 'success'",
     ("helm.yml", "publish"): "github.event_name == 'push'",
+    ("helm.yml", "attest-chart"): "github.event_name == 'push'",
     ("helm.yml", "publish-k8s-chart"): "github.event_name == 'push'",
     ("helm.yml", "publish-db-chart"): "github.event_name == 'push'",
     ("helm.yml", "publish-platform-chart"): "github.event_name == 'push'",
     ("helm.yml", "publish-sandbox-chart"): "github.event_name == 'push'",
     ("helm.yml", "publish-gateway-chart"): "github.event_name == 'push'",
     ("helm.yml", "publish-registry-chart"): "github.event_name == 'push'",
-    ("sandbox-templates.yml", "build"): "github.event_name != 'pull_request'",
+    # Merged code only. The ref of a pull request is refs/pull/..., that of a queue run refs/heads/gh-readonly-queue/...
+    ("sandbox-templates.yml", "build"):
+        "(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/v'))",
+    ("sandbox-templates.yml", "pin"): "github.ref == 'refs/heads/main'",
     # The ref of a pull request is refs/pull/..., that of a queue run refs/heads/gh-readonly-queue/...: neither.
     ("security-scan.yml", "full-scan-issue"):
         "(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))",
@@ -173,6 +180,17 @@ def writes(job, flow):
     if permissions is None:
         return None
     return "write" in (permissions if isinstance(permissions, str) else " ".join(map(str, permissions.values())))
+
+
+def meets_our_own_runners(job, jobs):
+    """True when a job on our own runners can be in the same run as `job`. An artifact belongs to its run, and any job of
+    the run can upload one under any name."""
+    asks, movers = conjuncts(job.get("if", "")), [other for other in jobs.values() if chooses(other)]
+    if "github.ref_type == 'tag'" in asks:
+        return False  # OWN_OR_HOSTED asks for a branch: every job of a run of a tag is on a hosted runner
+    if "github.ref == 'refs/heads/main'" in asks:  # the ref of a pull request is refs/pull/...
+        movers = [other for other in movers if "github.event_name == 'pull_request'" not in conjuncts(other.get("if", ""))]
+    return bool(movers)
 
 
 def pushes(job):
@@ -254,6 +272,9 @@ def problems(name, text):
             found.append(f"{name}: has a self-hosted runner and is not one of {sorted(SELF_HOSTED)}")
         found += [f"{name}: has a self-hosted runner and the trigger {event}"
                   for event in sorted(set(events) & EVENTS - SELF_HOSTED_EVENTS)]
+        found += [f"{name}, job {job_name}: has a self-hosted runner and does not ask for main in its `if`"
+                  for job_name, job in jobs.items() if "runs-on" in job and not hosted(job)
+                  and "github.ref == 'refs/heads/main'" not in conjuncts(job.get("if", ""))]
         if "push" in events and (name not in SELF_HOSTED_PUSH or events["push"] != SELF_HOSTED_PUSH[name]):
             found.append(f"{name}: has a self-hosted runner and a push filter other than {SELF_HOSTED_PUSH.get(name)}")
     outside = {"the workflow itself": {key: value for key, value in flow.items() if key != "jobs"}}
@@ -285,7 +306,7 @@ def problems(name, text):
                 if CACHE_ACTIONS.match(str(step.get("uses"))) or step.get("with", {}).get("cache-from", "") not in (
                         "", NO_CACHE_OFF_PULL_REQUESTS):
                     found.append(f"{where} restores a cache")
-                if "download-artifact" in str(step) and any(map(chooses, jobs.values())):
+                if "download-artifact" in str(step) and meets_our_own_runners(job, jobs):
                     found.append(f"{where} downloads an artifact of a run with jobs on our own runners")
             for expression in expressions({key: value for key, value in job.items() if key != "if"}):
                 for read in re.finditer(r"\bneeds\b(?:\.([\w-]+)(?:\.result\b|(\.outputs\.[\w-]+))?)?", expression):
@@ -340,7 +361,8 @@ class WorkflowFilesTests(unittest.TestCase):
         for name, gate in (("test.yml", "test-gate"), ("docker.yml", "docker-gate"), ("security-scan.yml", "security-gate")):
             jobs = load(real(name))[1]["jobs"]
             self.assertEqual({job for job in [gate, *jobs[gate]["needs"]] if (name, job) not in choosing},
-                             {"docker.yml": {"build", "release"}, "security-scan.yml": {"base-images"}}.get(name, set()), name)
+                             {"docker.yml": {"build", "attest", "tag-images", "release"}, "security-scan.yml": {"base-images"}}
+                             .get(name, set()), name)
         self.assertLessEqual(set(SELF_HOSTED_PUSH), SELF_HOSTED)
 
     def test_one_job_pushes_with_git_and_every_hash_names_its_version(self):
@@ -514,7 +536,8 @@ class RuleTests(unittest.TestCase):
         self.refused("fixture.yml", text, runner, runner + "    env:\n      RUNNER: proxcloud-ci\n",
                      "names the self-hosted runner label proxcloud-ci")
         # The jobs that publish, sign or write, moved by mistake.
-        for name, job in (("docker.yml", "build"), ("docker.yml", "release"), ("helm.yml", "publish"),
+        for name, job in (("docker.yml", "build"), ("docker.yml", "attest"), ("docker.yml", "tag-images"),
+                          ("docker.yml", "release"), ("helm.yml", "publish"), ("helm.yml", "attest-chart"), ("sandbox-templates.yml", "pin"),
                           ("vm-catalog.yml", "catalog"), ("publish-update.yml", "publish"), ("disarm.yml", "disarm")):
             with self.subTest(workflow=name, job=job):
                 before, after = real(name).split(f"\n  {job}:\n", 1)
@@ -533,6 +556,19 @@ class RuleTests(unittest.TestCase):
         self.refused("docker.yml", docker, step, "      - uses: actions/setup-go" + pin + step, said + "restores a cache")
         self.refused("docker.yml", docker, step, "      - uses: actions/download-artifact" + pin + step,
                      said + "downloads an artifact")
+        # `attest` and `pin` download one, because no job of their runs is on our own runners: the first runs for a tag only,
+        # the second on main only, beside a job for pull requests only.
+        templates, late = real("sandbox-templates.yml"), "its token may write and it downloads an artifact"
+        tag, main = "github.ref_type == 'tag' && needs.changes.outputs.attest", "    if: github.ref == 'refs/heads/main'\n"
+        self.refused("docker.yml", docker, tag, "needs.changes.outputs.attest", "job attest: " + late)
+        self.refused("docker.yml", docker, tag, "(github.ref_type == 'tag' || github.actor == 'x') && needs.changes.outputs.attest",
+                     "job attest: " + late)
+        self.refused("sandbox-templates.yml", templates, main, main.replace("main'", "main' || true"), "job pin: " + late)
+        self.refused("sandbox-templates.yml", templates, "    if: github.event_name == 'pull_request'\n", "", "job pin: " + late)
+        # The list of `attest`, as `changes` hands it on.
+        images = re.search(r"          IMAGES: (.*)\n", docker)[1]
+        self.refused("docker.yml", docker, "IMAGES: " + images, "IMAGES: ${{ needs.changes.outputs.images }}",
+                     "job attest: its token may write and it reads needs.changes.outputs.images")
         # The matrix as it was: the image name and the build context came from `changes`.
         listed = re.search(r"        include:\n(?:          - \{image: .*\n){5}", docker)[0]
         self.refused("docker.yml", docker, listed, "        include: ${{ fromJSON(needs.changes.outputs.images) }}\n",
@@ -632,15 +668,13 @@ class RuleTests(unittest.TestCase):
         scan, fork = real("security-scan.yml"), " && github.event.pull_request.head.repo.full_name == github.repository\n"
         self.refused("security-scan.yml", scan, fork, "\n", "lost its condition")
         self.refused("security-scan.yml", scan, fork, fork[:-1] + " || true\n", "lost its condition")
-        templates, event = real("sandbox-templates.yml"), "    if: github.event_name != 'pull_request'\n"
-        self.refused("sandbox-templates.yml", templates, event, "", "lost its condition")
-        self.refused("sandbox-templates.yml", templates, event,
-                     "    if: (github.event_name != 'pull_request' || github.actor == 'x')\n", "lost its condition")
+        templates, merged = real("sandbox-templates.yml"), KEPT_OFF["sandbox-templates.yml", "build"]
+        self.refused("sandbox-templates.yml", templates, " && " + merged, "", "lost its condition")
+        self.refused("sandbox-templates.yml", templates, merged, merged[:-1] + " || github.actor == 'x')", "lost its condition")
+        self.refused("sandbox-templates.yml", templates, "    if: github.ref == 'refs/heads/main'\n", "", "job pin: has a write token")
         # The merge queue: a condition that only says "not a pull request" is true there.
-        for name in ("sandbox-templates.yml", "vm-export-tools.yml"):
-            with self.subTest(workflow=name):
-                self.refused(name, real(name), "  pull_request:\n", "  merge_group:\n  pull_request:\n",
-                             "is true in the merge queue")
+        self.refused("vm-export-tools.yml", real("vm-export-tools.yml"), "  pull_request:\n",
+                     "  merge_group:\n  pull_request:\n", "is true in the merge queue")
         # security-scan.yml runs in the queue today: the branch part of the condition keeps its issue job out.
         self.refused("security-scan.yml", scan, " && " + KEPT_OFF["security-scan.yml", "full-scan-issue"], "",
                      "lost its condition")
@@ -667,6 +701,12 @@ class RuleTests(unittest.TestCase):
             for new in (block + "  push:\n", "on: push\n", "on: [push, workflow_dispatch]\n"):
                 with self.subTest(workflow=name, trigger=new[-30:]):
                     self.refused(name, text, block, new, "a push filter other than")
+        # A dispatch on another branch would run that branch's image code on the runner.
+        for name in sorted(SELF_HOSTED):
+            with self.subTest(workflow=name):
+                self.refused(name, real(name), " && github.ref == 'refs/heads/main'\n", "\n", "does not ask for main")
+                self.refused(name, real(name), " && github.ref == 'refs/heads/main'\n",
+                             " || github.ref == 'refs/heads/main'\n", "does not ask for main")
         other = FIXTURE.replace("  pull_request:\n    branches: [main]\n", "  workflow_dispatch:\n")
         self.assertEqual(problems("fixture.yml", other), [])
         self.refused("fixture.yml", other, "    runs-on: ubuntu-latest\n",

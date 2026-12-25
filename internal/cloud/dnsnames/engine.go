@@ -118,10 +118,11 @@ type LabelValue struct {
 	Value string `json:"value"`
 }
 
-// Item is what a person has to know, or do, about one record.
+// Item is what a person has to know, do or wait for before something works, such as a record he adds at his DNS provider.
+// Names, certificates and apps all answer it in this form, and the consoles show them in one place.
 type Item struct {
 	ID        string       `json:"id"`
-	Kind      string       `json:"kind"` // "dns"
+	Kind      string       `json:"kind"` // "dns", "certificate"
 	Required  bool         `json:"required"`
 	Title     string       `json:"title"`
 	Values    []LabelValue `json:"values"`

@@ -1497,7 +1497,7 @@ func run() error {
 	}
 	// The maintenance jobs have a scheduler of their own, because turning the other one on also starts billing.
 	maintenance := scheduler.New(lock.New(pg))
-	registerMaintenance(maintenance, dnsCreds, projectH.DNSNames(), lostMachines, log)
+	registerMaintenance(maintenance, maintenanceJobs(dnsCreds, projectH.DNSNames(), projectH, lostMachines), log)
 	adminH.SetDNSCredentials(dnsCreds)
 	adminH.SetMaintenanceOff(cfg.Jobs.MaintenanceOff)
 	startTimers(cfg, sched, maintenance, log)
@@ -1915,20 +1915,22 @@ func drainTimers(ctx context.Context, log *slog.Logger, timers ...*scheduler.Sch
 	wg.Wait()
 }
 
-// registerMaintenance wires the maintenance jobs: the portal's own upkeep, which every site needs. A job belongs here
-// only when it charges nothing and starts no charge. lostMachines is nil on a portal without managed services.
-func registerMaintenance(s *scheduler.Scheduler, dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, lostMachines *platformlife.LostMachines, log *slog.Logger) {
-	for _, j := range maintenanceJobs(dnsCreds, dnsNames, lostMachines) {
+// registerMaintenance puts the maintenance jobs on their scheduler.
+func registerMaintenance(s *scheduler.Scheduler, jobs []scheduler.Job, log *slog.Logger) {
+	for _, j := range jobs {
 		if err := s.Register(j); err != nil {
 			log.Error("register maintenance job", "name", j.Name, "err", err)
 		}
 	}
 }
 
-func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, lostMachines *platformlife.LostMachines) []scheduler.Job {
+// maintenanceJobs are the portal's own upkeep, which every site needs. A job belongs here only when it charges nothing and
+// starts no charge. lostMachines is nil on a portal without managed services.
+func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, projectH *project.Handler, lostMachines *platformlife.LostMachines) []scheduler.Job {
 	jobs := []scheduler.Job{
 		{Name: "dnsTokenCleanup", Spec: scheduler.DNSTokenCleanupSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: dnsCreds.Sweep},
 		{Name: "dnsNames", Spec: scheduler.DNSNamesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: dnsNames.Sweep},
+		{Name: "certificatePlaces", Spec: scheduler.CertificatePlacesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.DeliverCertificates},
 	}
 	if lostMachines != nil {
 		jobs = append(jobs, scheduler.Job{Name: "platformLostMachines", Spec: scheduler.LostMachinesSpec, AtMostFor: time.Minute, AtLeastFor: 10 * time.Second, Fn: lostMachines.Pass})

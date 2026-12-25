@@ -234,8 +234,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("uses: " + action, export)
         self.assertIn("          subject-name: ${{ env.PACKAGE }}\n          subject-digest: ${{ needs.publish.outputs.digest }}\n"
                       "          push-to-registry: true\n", self.attest)
-        verify = ('gh attestation verify "oci://$PACKAGE@$DIGEST" --repo mutex-solutions/proxcloud --signer-workflow '
-                  'mutex-solutions/proxcloud/.github/workflows/capmox.yml --source-ref "$GITHUB_REF" ')
+        # One command, run here and printed for everybody: the exact identity and the tag, never a prefix pattern.
+        verify = ('verify="gh attestation verify oci://$PACKAGE@$DIGEST --repo mutex-solutions/proxcloud --cert-identity '
+                  'https://github.com/mutex-solutions/proxcloud/.github/workflows/capmox.yml@$GITHUB_REF '
+                  '--source-ref $GITHUB_REF"\n          $verify > /dev/null\n')
+        self.assertIn('echo "\\`$verify\\`"', self.attest)
+        self.assertNotIn("--signer-workflow mutex", self.attest)
         order = ['[[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]', "docker login ghcr.io", "uses: " + action, verify, "docker logout ghcr.io"]
         positions = [self.attest.index(item) for item in order]
         self.assertEqual(positions, sorted(positions))

@@ -37,6 +37,7 @@ ask for them:
 go test -tags=integration ./test/integration/... ./cmd/api/...
 go test -tags=integration ./internal/platform/project -run '^TestBuildArchiveSurvivesCleanupAndRestart$'
 go test -race -tags=integration ./internal/platform/project -run '^TestFunction'
+go test -race -tags=integration ./internal/platform/project -run '^Test(LB)?Certificate'
 # make test-integration runs the test/integration package subset
 ```
 
