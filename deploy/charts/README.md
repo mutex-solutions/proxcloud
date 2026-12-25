@@ -403,7 +403,8 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
 the matching tag. The current source versions are database `0.6.4`, Kubernetes `0.3.1`, platform
-`0.1.7`, sandbox `0.2.7`, services gateway `0.3.3` and registry `0.1.0`. Services gateway `0.3.3` finishes the uploads and
+`0.1.7`, sandbox `0.2.7`, services gateway `0.4.0` and registry `0.1.0`. Services gateway `0.4.0` can serve
+pages from buckets without cookies, off by default; `0.3.3` finishes the uploads and
 downloads it holds when a pod is replaced, for up to 295 seconds; `0.3.2` takes the chunked uploads of current AWS
 clients. Platform `0.1.7` lets the Database provider enlarge a volume claim, which the growth of a full database disk
 needs; `0.1.6` lets the Database provider delete a pod and a volume claim, which the rebuild of a database

@@ -685,3 +685,32 @@ func TestGetAbsentOnA404Alone(t *testing.T) {
 		}
 	}
 }
+
+// The pods of one node are asked for by the field the API server filters by: a site can have more pods than one answer
+// of this client holds.
+func TestListPodsOnNode(t *testing.T) {
+	asked, answer := "", `{"items":[{"metadata":{"name":"a"}}]}`
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = r.URL.Path + "?" + r.URL.Query().Get("fieldSelector")
+		_, _ = w.Write([]byte(answer))
+	}))
+	t.Cleanup(ts.Close)
+	kc, err := BuildKubeconfig("x", ts.URL, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ts.Certificate().Raw}), "token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := New(kc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pods, err := c.ListPodsOnNode(context.Background(), "n1"); err != nil || len(pods) != 1 || asked != "/api/v1/pods?spec.nodeName=n1" {
+		t.Fatalf("%v, %v, asked %s", pods, err, asked)
+	}
+	// A 2xx that holds no list is not an empty node.
+	for body, ok := range map[string]bool{`{"items":[]}`: true, `{"items":null}`: true, ``: false, `null`: false, `{}`: false, `{"items":{}}`: false} {
+		answer = body
+		if pods, err := c.ListPodsOnNode(context.Background(), "n1"); (err == nil) != ok || len(pods) != 0 {
+			t.Errorf("%q: %v, %v", body, pods, err)
+		}
+	}
+}

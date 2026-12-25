@@ -26,6 +26,7 @@ export type ManagedS3Form = {
   tlsSecret: string // the gateway's TLS Secret name; empty = the platform's fixed s3-gateway-tls
   tlsMode: S3TLSMode // the certificate source
   acmeEmail: string // ACME account contact email, acme-dns-cloudflare only
+  pagesWithoutCookies: boolean // on for a new pair, off for a stored one that does not say it
 }
 export type S3Problem = { field: string; message: string }
 
@@ -39,6 +40,7 @@ export type ManagedS3Spec = {
   host?: string // s3.<site>, addressed by path
   pathStyle?: true
   tls?: { mode?: string; acmeEmail?: string }
+  pagesWithoutCookies?: boolean // absent: off
 }
 
 export const NO_OFF_HOST_COPY = "Both stores are kept on this platform's own storage. There is no copy outside the host: if that storage is lost, so are they. Keep a copy elsewhere if you need one."
@@ -51,7 +53,7 @@ const RESERVED_TLS_SECRETS = new Set(["objectstore-root", "objectstore-internal-
 
 export const emptyManagedS3Form = (): ManagedS3Form => ({
   enabled: false, tenantSizeGiB: DEFAULT_TENANT_GIB, internalCapacityGiB: "", storageProfile: SUPPORTED_PROFILE, gatewayIP: "", tlsSecret: "",
-  tlsMode: "internal", acmeEmail: "",
+  tlsMode: "internal", acmeEmail: "", pagesWithoutCookies: true,
 })
 
 // The stored settings as a form. Disabled values are kept, so switching on again brings them back.
@@ -67,6 +69,7 @@ export function specToManagedS3Form(spec?: ManagedS3Spec): ManagedS3Form {
     tlsSecret: spec.tlsSecretRef ?? "",
     tlsMode: (TLS_MODES as readonly string[]).includes(spec.tls?.mode ?? "") ? (spec.tls?.mode as S3TLSMode) : "internal",
     acmeEmail: spec.tls?.acmeEmail ?? "",
+    pagesWithoutCookies: spec.pagesWithoutCookies === true || !spec.enabled,
   }
 }
 
@@ -141,7 +144,7 @@ export function validateManagedS3(f: ManagedS3Form, site: string, free = false):
 // Server problems of a save (errors.details.problems with the spec.objectStore prefix) on the form fields.
 const S3_FIELD: Record<string, string> = {
   enabled: "s3-enabled", tenantSizeGiB: "s3-tenant-size", internalCapacityGiB: "s3-internal-capacity", storageProfile: "s3-profile",
-  gatewayIP: "s3-gateway", tlsSecretRef: "s3-tls", host: "s3-site", pathStyle: "s3-site", tls: "s3-tls-mode",
+  gatewayIP: "s3-gateway", tlsSecretRef: "s3-tls", host: "s3-site", pathStyle: "s3-site", tls: "s3-tls-mode", pagesWithoutCookies: "s3-pages",
 }
 export function serverS3Problems(problems: string[]): S3Problem[] {
   const out: S3Problem[] = []
@@ -158,8 +161,9 @@ export function serverS3Problems(problems: string[]): S3Problem[] {
 
 // The parent must check problems before saving. With no problems, undefined means omit
 // an absent block, or take back a stored one that is switched off (free). While off, preserve the exact previous
-// settings, not draft values.
-export function managedS3FormToSpec(f: ManagedS3Form, site: string, free = false): ManagedS3Spec | undefined {
+// settings, not draft values. pagesOffered: whether the release has pagesWithoutCookies (bomServesPages). false leaves it
+// out. While it is not known what the form shows is sent, never a silent off: the API refuses it where the release has not.
+export function managedS3FormToSpec(f: ManagedS3Form, site: string, free = false, pagesOffered?: boolean): ManagedS3Spec | undefined {
   if (validateManagedS3(f, site, free).length) return undefined
   if (!f.enabled) return f.stored && !f.stored.enabled ? { ...f.stored } : undefined
   return {
@@ -173,6 +177,7 @@ export function managedS3FormToSpec(f: ManagedS3Form, site: string, free = false
     host: s3Host(site),
     pathStyle: true,
     tls: { mode: f.tlsMode, ...(f.tlsMode === "acme-dns-cloudflare" ? { acmeEmail: f.acmeEmail.trim() } : {}) },
+    pagesWithoutCookies: (f.pagesWithoutCookies && (pagesOffered !== false || f.stored?.pagesWithoutCookies)) || undefined,
   }
 }
 

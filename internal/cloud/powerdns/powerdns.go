@@ -6,12 +6,15 @@ package powerdns
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -39,6 +42,7 @@ type Service struct {
 	URL, ServerID, APIKey string
 	Nameservers           []string // the NS records of a new zone, fully qualified
 	HTTP                  *http.Client
+	DNSPort               string // where Test asks the name servers; "" is 53
 }
 
 // New builds a service; serverID defaults to localhost, PowerDNS's only server id in practice.
@@ -60,6 +64,19 @@ func New(url, serverID, apiKey string, nameservers []string) (*Service, error) {
 		HTTP: &http.Client{Timeout: 30 * time.Second}}, nil
 }
 
+// Server names the server behind the client: two providers with the same one show the same zones.
+func (s *Service) Server() string {
+	u, err := url.Parse(s.URL)
+	if err != nil {
+		return s.URL + " " + s.ServerID
+	}
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"https": "443"}[u.Scheme]
+	}
+	return net.JoinHostPort(strings.TrimSuffix(strings.ToLower(u.Hostname()), "."), cmp.Or(port, "80")) + u.Path + " " + s.ServerID
+}
+
 // Zone is one tenant zone.
 type Zone struct {
 	ID      string  `json:"id"`
@@ -68,6 +85,8 @@ type Zone struct {
 	Account string  `json:"account"`
 	Serial  int64   `json:"serial,omitempty"`
 	RRSets  []RRSet `json:"rrsets,omitempty"`
+	// EditedSerial is the serial the server gives in DNS answers: SOA-EDIT makes it differ from Serial.
+	EditedSerial int64 `json:"edited_serial,omitempty"`
 }
 
 // RRSet is all records of one name and type.
@@ -92,6 +111,8 @@ type apiError struct {
 
 func (e *apiError) Error() string { return fmt.Sprintf("powerdns: %d: %s", e.Status, e.Msg) }
 
+// do makes one call. With out it wants a JSON document: an answer that has none, or null, or that breaks off, is an error
+// and never an empty result, because the sync removes rows on the word of an empty list.
 func (s *Service) do(ctx context.Context, method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {
@@ -112,7 +133,7 @@ func (s *Service) do(ctx context.Context, method, path string, in, out any) erro
 		return err
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(resp.Body)
+	data, readErr := io.ReadAll(resp.Body)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		var e struct {
 			Error string `json:"error"`
@@ -123,8 +144,17 @@ func (s *Service) do(ctx context.Context, method, path string, in, out any) erro
 		}
 		return &apiError{Status: resp.StatusCode, Msg: e.Error}
 	}
-	if out != nil && len(data) > 0 {
-		return json.Unmarshal(data, out)
+	if out == nil {
+		return nil
+	}
+	if readErr != nil {
+		return fmt.Errorf("powerdns: the answer broke off: %w", readErr)
+	}
+	if d := bytes.TrimSpace(data); len(d) == 0 || string(d) == "null" {
+		return fmt.Errorf("powerdns: HTTP %d without the data that was asked for", resp.StatusCode)
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("powerdns: HTTP %d with an answer that is not from its API: %w", resp.StatusCode, err)
 	}
 	return nil
 }
@@ -134,27 +164,38 @@ func NormalizeZone(name string) string {
 	return strings.TrimRight(strings.ToLower(strings.TrimSpace(name)), ".") + "."
 }
 
-// List returns the project's zones. The API cannot filter by account.
-func (s *Service) List(ctx context.Context, projectID string) ([]Zone, error) {
+// All returns every zone of the server: its API cannot filter by account.
+func (s *Service) All(ctx context.Context) ([]Zone, error) {
 	var all []Zone
-	if err := s.do(ctx, http.MethodGet, "/zones", nil, &all); err != nil {
-		return nil, err
-	}
+	err := s.do(ctx, http.MethodGet, "/zones", nil, &all)
+	return all, err
+}
+
+func ownedBy(all []Zone, projectID string) []Zone {
 	out := []Zone{}
 	for _, z := range all {
 		if z.Account == accountPrefix+projectID {
 			out = append(out, z)
 		}
 	}
-	return out, nil
+	return out
+}
+
+// List returns the project's zones.
+func (s *Service) List(ctx context.Context, projectID string) ([]Zone, error) {
+	all, err := s.All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return ownedBy(all, projectID), nil
 }
 
 // checkOverlap refuses a name equal to, above or below anything the project does not own. The server answers from the
 // longest matching zone with no delegation step, so a child zone would take over its parent's names at once, and a parent
 // zone everything its child does not hold. The name server hosts count too: they are not the tenant's to answer for.
 func (s *Service) checkOverlap(ctx context.Context, projectID, name string) error {
-	var all []Zone
-	if err := s.do(ctx, http.MethodGet, "/zones", nil, &all); err != nil {
+	all, err := s.All(ctx)
+	if err != nil {
 		return err
 	}
 	foreign := slices.Clone(s.Nameservers)
@@ -200,15 +241,22 @@ func (s *Service) create(ctx context.Context, projectID, name string, authorize 
 	if err := s.CheckAvailable(ctx, projectID, name); err != nil {
 		return nil, err
 	}
+	body := map[string]any{"name": name, "kind": "Native", "account": accountPrefix + projectID, "nameservers": s.Nameservers}
+	soa, err := s.defaultSOA(ctx)
+	if err != nil && !settingsHidden(err) { // before the proof is spent: a later try gets the operator's own SOA
+		return nil, err
+	}
+	if placeholderSOA(soa) {
+		body["rrsets"] = []RRSet{{Name: name, Type: "SOA", TTL: 3600, Records: []Record{
+			{Content: s.Nameservers[0] + " hostmaster." + name + " 0 10800 3600 604800 3600"}}}}
+	}
 	if authorize != nil {
 		if err := authorize(); err != nil {
 			return nil, err
 		}
 	}
 	var z Zone
-	err = s.do(ctx, http.MethodPost, "/zones", map[string]any{
-		"name": name, "kind": "Native", "account": accountPrefix + projectID, "nameservers": s.Nameservers,
-	}, &z)
+	err = s.do(ctx, http.MethodPost, "/zones", body, &z)
 	var ae *apiError
 	if errors.As(err, &ae) && ae.Status == http.StatusConflict {
 		return nil, zonef("zone %s is already taken", name)
@@ -228,6 +276,34 @@ func (s *Service) create(ctx context.Context, projectID, name string, authorize 
 		return nil, err
 	}
 	return &z, nil
+}
+
+// defaultSOA is the server's default-soa-content: the SOA of a zone made without one.
+func (s *Service) defaultSOA(ctx context.Context) (string, error) {
+	var settings []struct{ Name, Value string }
+	if err := s.do(ctx, http.MethodGet, "/config", nil, &settings); err != nil {
+		return "", err
+	}
+	for _, c := range settings {
+		if c.Name == "default-soa-content" {
+			return c.Value, nil
+		}
+	}
+	return "", nil
+}
+
+// settingsHidden reports that the server, or a proxy before it, does not give out its settings: asking again changes
+// nothing. A create then goes on without them. Any other error may be over in a minute.
+func settingsHidden(err error) bool {
+	var ae *apiError
+	return errors.As(err, &ae) && slices.Contains([]int{http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented}, ae.Status)
+}
+
+// placeholderSOA reports a default that must not reach a zone: PowerDNS ships one that names a server
+// "a.misconfigured...". What the operator set instead is used as it is, and a server that does not say counts as unset.
+func placeholderSOA(content string) bool {
+	content = strings.TrimSpace(content)
+	return content == "" || strings.HasPrefix(content, "a.misconfigured.")
 }
 
 // get reads a zone and proves the project owns it. A zone of another project looks absent.
@@ -377,27 +453,30 @@ func anyStrings(in []string) []any {
 	return out
 }
 
-// ZoneSyncProvider lists a project's zones for the periodic sync (providers.Provider + ProjectScoped).
+// ZoneSyncProvider gives the periodic sync a project's zones (providers.Provider + ProjectScoped + VanishGrace).
 type ZoneSyncProvider struct {
 	svc               *Service
 	region, projectID string
+	all               []Zone
 }
 
-// ZoneSyncProvider builds the sync provider of one project.
-func (s *Service) ZoneSyncProvider(region, projectID string) *ZoneSyncProvider {
-	return &ZoneSyncProvider{svc: s, region: region, projectID: projectID}
+// ZoneSyncProvider builds the sync provider of one project from a list of the whole server (All): a run of the sync
+// reads that list once for all projects. Reconcile against the time the list was read.
+func (s *Service) ZoneSyncProvider(region, projectID string, all []Zone) *ZoneSyncProvider {
+	return &ZoneSyncProvider{svc: s, region: region, projectID: projectID, all: all}
 }
 
 func (p *ZoneSyncProvider) Type() string          { return cloud.TypeDNSZone }
 func (p *ZoneSyncProvider) ProjectID() string     { return p.projectID }
 func (p *ZoneSyncProvider) CompareKeys() []string { return []string{} }
 
-// List reads the server's zones of the project.
-func (p *ZoneSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, error) {
-	list, err := p.svc.List(ctx, p.projectID)
-	if err != nil {
-		return nil, err
-	}
+// VanishGrace keeps the row of a zone made after the list was read, and does not bring back one deleted since. The minute
+// is for the clocks of two API replicas.
+func (p *ZoneSyncProvider) VanishGrace() time.Duration { return time.Minute }
+
+// List is the project's part of the list.
+func (p *ZoneSyncProvider) List(context.Context) ([]cloud.CloudResource, error) {
+	list := ownedBy(p.all, p.projectID)
 	out := make([]cloud.CloudResource, 0, len(list))
 	for i := range list {
 		out = append(out, cloud.CloudResource{

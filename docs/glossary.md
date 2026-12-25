@@ -89,9 +89,10 @@ the organization's billing profile.
 - **Sandbox** (`SANDBOX`) — a short-lived gVisor container on the platform's own
   sandbox cluster, created per project through the sandbox provider, billed per
   minute while running. See [managed-sandbox.md](managed-sandbox.md).
-- **Sandbox API key** (`sandbox_api_keys`) — an `e2b_…` key of one project for the
-  E2B-compatible API under `/e2b` ([e2b-compat.md](e2b-compat.md)); only its
-  SHA-256 is stored and it acts with its creator's project rights.
+- **Sandbox API key** (`sandbox_api_keys`) — an `e2b_…` key of one project, on one of
+  its sandbox providers, for the E2B-compatible API under `/e2b`
+  ([e2b-compat.md](e2b-compat.md)); only its SHA-256 is stored and it acts with its
+  creator's project rights.
 
 - **Registry token** (`registry_tokens`) — a `pcr_…` password for `docker login` at the
   platform's container registry, for one project, to pull or to pull and push; only its

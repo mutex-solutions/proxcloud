@@ -299,7 +299,7 @@ func TestUpgradeFromTheLastReleaseBuildsNoSandbox(t *testing.T) {
 		classes["/tenantCharts.database"] != ClassRecordOnly || classes["workload/barman-cloud"] != ClassAdded ||
 		classes["workload/objectstore"] != ClassAdded || classes["workload/objectstore-internal"] != ClassAdded || classes["workload/services-gateway"] != ClassAdded || classes["workload/mariadb-operator"] != ClassAdded ||
 		classes["seed/cert-manager"] != ClassChart || classes["workload/cert-manager"] != ClassChart || classes["workload/cilium"] != ClassChart || classes["workload/proxmox-csi"] != ClassChart ||
-		classes["workload/cnpg"] != ClassChart || classes["workload/kamaji-crds"] != ClassChart || classes["workload/kamaji-etcd"] != ClassChart || classes["workload/kamaji"] != ClassChart || len(classes) != 23 {
+		classes["workload/cnpg"] != ClassChart || classes["workload/kamaji-crds"] != ClassChart || classes["workload/kamaji-etcd"] != ClassChart || classes["workload/kamaji"] != ClassChart || classes[ClusterName+"/"+evictRow] != ClassChart || len(classes) != 24 {
 		t.Fatalf("the rows of the move: %v", classes)
 	}
 

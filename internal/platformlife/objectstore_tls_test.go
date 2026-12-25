@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -155,8 +156,9 @@ func TestValidateObjectStoreTLS(t *testing.T) {
 	}
 }
 
-// Only the tls sub-object may change on the block of a store a run built; every other diff stays ErrObjectStorePreserved.
-func TestObjectStorePreserveAllowsOnlyTLSChange(t *testing.T) {
+// Only the tls sub-object and pagesWithoutCookies may change on the block of a store a run built; every other diff stays
+// ErrObjectStorePreserved.
+func TestObjectStorePreserveAllowsOnlyGatewayChanges(t *testing.T) {
 	stored := &ObjectStoreSpec{Enabled: true, TenantSizeGiB: 100, InternalCapacityGiB: 50, Host: "s3.example.invalid", GatewayIP: "10.200.200.205", PathStyle: true}
 	next := &Spec{ObjectStore: stored.clone()}
 	next.ObjectStore.TLS = &StoreTLS{Mode: StoreTLSACMEDnsCF, ACMEEmail: "ops@example.org"}
@@ -165,6 +167,13 @@ func TestObjectStorePreserveAllowsOnlyTLSChange(t *testing.T) {
 	}
 	if next.ObjectStore.TLS == nil || next.ObjectStore.TLS.Mode != StoreTLSACMEDnsCF {
 		t.Fatal("tls change not kept")
+	}
+	for _, on := range []bool{true, false} {
+		old, req := stored.clone(), &Spec{ObjectStore: stored.clone()}
+		old.PagesWithoutCookies, req.ObjectStore.PagesWithoutCookies = !on, on
+		if err := req.PreserveObjectStore(&Spec{ObjectStore: old}, built, false); err != nil || req.ObjectStore.PagesWithoutCookies != on {
+			t.Fatalf("pagesWithoutCookies to %v: %v", on, err)
+		}
 	}
 	for name, edit := range map[string]func(*ObjectStoreSpec){
 		"size":    func(s *ObjectStoreSpec) { s.TenantSizeGiB = 101 },
@@ -175,7 +184,7 @@ func TestObjectStorePreserveAllowsOnlyTLSChange(t *testing.T) {
 		"admin":   func(s *ObjectStoreSpec) { s.AdminSources = []string{"10.0.0.0/24"} },
 	} {
 		req := &Spec{ObjectStore: stored.clone()}
-		req.ObjectStore.TLS = &StoreTLS{Mode: StoreTLSUpload}
+		req.ObjectStore.TLS, req.ObjectStore.PagesWithoutCookies = &StoreTLS{Mode: StoreTLSUpload}, true
 		edit(req.ObjectStore)
 		if err := req.PreserveObjectStore(&Spec{ObjectStore: stored}, built, false); !errors.Is(err, ErrObjectStorePreserved) {
 			t.Errorf("%s: %v", name, err)
@@ -322,74 +331,84 @@ func decodeB64(v string) (string, error) {
 	return string(raw), err
 }
 
+// storeTLSPlatform is a platform on the BOM b before its first run, with the store pair, tls and what it needs in the
+// settings, whose cluster answers what the store's stages read.
+func storeTLSPlatform(t *testing.T, b *BOM, tls *StoreTLS, cert *OperatorCertificate, token string) *platform {
+	t.Helper()
+	now := time.Now()
+	overrideCurrent(t, Embedded{SHA256: "store-bom", BOM: b})
+	p := newPlatform(t, RunApply)
+	p.r.CertificateKeys = testCertKeys(t)
+	p.r.CheckAdmin = func(context.Context, client.ObjectStoreConfig) error {
+		return nil
+	}
+	p.mutate(func(r *Run, in *Installation, sec *Secrets) {
+		in.Spec.ObjectStore = storeRunInstallation(t).Spec.ObjectStore
+		in.Spec.ObjectStore.TLS = tls
+		in.Spec.ObjectStore.PagesWithoutCookies = tls.Mode == StoreTLSUpload
+		r.BOM.SHA256 = "store-bom"
+		r.ID, in.LastRunID = "pr-0123456789abcdef", "pr-0123456789abcdef"
+		if cert != nil {
+			if sec.Certificates == nil {
+				sec.Certificates = map[string]*OperatorCertificate{}
+			}
+			sec.Certificates[CertStore] = cert
+		}
+		if token != "" {
+			sec.StoreACME = &StoreACME{Provider: "cloudflare", CloudflareToken: token}
+		}
+	})
+	// A fresh cluster, as TestStoreRunStages: the CiliumNetworkPolicy CRD and the std StorageClass exist only once
+	// Cilium's and proxmox-csi's Application synced, and the gateway's Application is Healthy only while its TLS
+	// Secret is on the cluster (the Deployment mounts it): in upload mode that Secret must be written before the
+	// gateway's wave, not by the post-sync rewrite.
+	mode := ""
+	if tls != nil {
+		mode = tls.Mode
+	}
+	p.seed.argo = func(app map[string]any) map[string]map[string]any {
+		switch str(app, "spec", "source", "chart") {
+		case "cilium":
+			p.wl.put("/apis/apiextensions.k8s.io/v1/customresourcedefinitions/ciliumnetworkpolicies.cilium.io", map[string]any{
+				"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition", "metadata": map[string]any{"name": "ciliumnetworkpolicies.cilium.io"}})
+		case "proxmox-csi-plugin":
+			p.wl.put("/apis/storage.k8s.io/v1/storageclasses/std", stdStorageClass("rv-1"))
+		case servicesGatewayChart:
+			switch {
+			case mode == StoreTLSUpload:
+				if p.wl.obj("/api/v1/namespaces/platform-edge/secrets/edge.tls") == nil {
+					app["status"].(map[string]any)["health"] = map[string]any{"status": "Progressing"}
+				}
+			default: // cert-manager issues the serving Certificate's Secret
+				p.wl.put("/api/v1/namespaces/platform-edge/secrets/edge.tls", map[string]any{"type": "kubernetes.io/tls", "data": map[string]any{
+					"tls.crt": b64("-----BEGIN CERTIFICATE-----\nGATEWAY\n-----END CERTIFICATE-----\n"), "tls.key": b64("-----BEGIN PRIVATE KEY-----\nKEY\n-----END PRIVATE KEY-----\n")}})
+			}
+		}
+		return nil
+	}
+	for _, path := range []string{"/api/v1/namespaces/store-green/persistentvolumeclaims", "/api/v1/namespaces/store-blue/persistentvolumeclaims", "/api/v1/persistentvolumes"} {
+		kind := "PersistentVolumeClaimList"
+		if strings.HasSuffix(path, "persistentvolumes") {
+			kind = "PersistentVolumeList"
+		}
+		p.wl.put(path, map[string]any{"apiVersion": "v1", "kind": kind, "metadata": map[string]any{"resourceVersion": "rv-1"}, "items": []any{}})
+	}
+	p.wl.put("/apis/cert-manager.io/v1/namespaces/platform-edge/certificates/s3-gateway", map[string]any{
+		"apiVersion": "cert-manager.io/v1", "kind": "Certificate", "metadata": map[string]any{"name": "s3-gateway", "namespace": "platform-edge"},
+		"status": map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}, "notAfter": now.AddDate(0, 6, 0).Format(time.RFC3339)}})
+	p.wl.put("/api/v1/namespaces/platform-edge/secrets/s3-ca", map[string]any{"data": map[string]any{
+		"tls.crt": b64("-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----\n")}})
+	return p
+}
+
 // Run: upload writes the operator's stored certificate as the gateway's TLS Secret; internal records the CA; acme
 // writes the solver token before the sync; leaving acme deletes the solver Secret.
 func TestStoreTLSRunWrites(t *testing.T) {
 	now := time.Now()
 	runStage := func(t *testing.T, tls *StoreTLS, cert *OperatorCertificate, token string) (*platform, *Installation, *Secrets) {
 		t.Helper()
-		overrideCurrent(t, Embedded{SHA256: "store-bom", BOM: storeRunFixture(t)})
-		p := newPlatform(t, RunApply)
-		p.r.CertificateKeys = testCertKeys(t)
-		p.r.CheckAdmin = func(context.Context, client.ObjectStoreConfig) error {
-			return nil
-		}
-		p.mutate(func(r *Run, in *Installation, sec *Secrets) {
-			in.Spec.ObjectStore = storeRunInstallation(t).Spec.ObjectStore
-			in.Spec.ObjectStore.TLS = tls
-			r.BOM.SHA256 = "store-bom"
-			r.ID, in.LastRunID = "pr-0123456789abcdef", "pr-0123456789abcdef"
-			if cert != nil {
-				if sec.Certificates == nil {
-					sec.Certificates = map[string]*OperatorCertificate{}
-				}
-				sec.Certificates[CertStore] = cert
-			}
-			if token != "" {
-				sec.StoreACME = &StoreACME{Provider: "cloudflare", CloudflareToken: token}
-			}
-		})
+		p := storeTLSPlatform(t, storeRunFixture(t), tls, cert, token)
 		p.upTo(stageWorkloadPlatform)
-		// A fresh cluster, as TestStoreRunStages: the CiliumNetworkPolicy CRD and the std StorageClass exist only once
-		// Cilium's and proxmox-csi's Application synced, and the gateway's Application is Healthy only while its TLS
-		// Secret is on the cluster (the Deployment mounts it): in upload mode that Secret must be written before the
-		// gateway's wave, not by the post-sync rewrite.
-		mode := ""
-		if tls != nil {
-			mode = tls.Mode
-		}
-		p.seed.argo = func(app map[string]any) map[string]map[string]any {
-			switch str(app, "spec", "source", "chart") {
-			case "cilium":
-				p.wl.put("/apis/apiextensions.k8s.io/v1/customresourcedefinitions/ciliumnetworkpolicies.cilium.io", map[string]any{
-					"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition", "metadata": map[string]any{"name": "ciliumnetworkpolicies.cilium.io"}})
-			case "proxmox-csi-plugin":
-				p.wl.put("/apis/storage.k8s.io/v1/storageclasses/std", stdStorageClass("rv-1"))
-			case servicesGatewayChart:
-				switch {
-				case mode == StoreTLSUpload:
-					if p.wl.obj("/api/v1/namespaces/platform-edge/secrets/edge.tls") == nil {
-						app["status"].(map[string]any)["health"] = map[string]any{"status": "Progressing"}
-					}
-				default: // cert-manager issues the serving Certificate's Secret
-					p.wl.put("/api/v1/namespaces/platform-edge/secrets/edge.tls", map[string]any{"type": "kubernetes.io/tls", "data": map[string]any{
-						"tls.crt": b64("-----BEGIN CERTIFICATE-----\nGATEWAY\n-----END CERTIFICATE-----\n"), "tls.key": b64("-----BEGIN PRIVATE KEY-----\nKEY\n-----END PRIVATE KEY-----\n")}})
-				}
-			}
-			return nil
-		}
-		for _, path := range []string{"/api/v1/namespaces/store-green/persistentvolumeclaims", "/api/v1/namespaces/store-blue/persistentvolumeclaims", "/api/v1/persistentvolumes"} {
-			kind := "PersistentVolumeClaimList"
-			if strings.HasSuffix(path, "persistentvolumes") {
-				kind = "PersistentVolumeList"
-			}
-			p.wl.put(path, map[string]any{"apiVersion": "v1", "kind": kind, "metadata": map[string]any{"resourceVersion": "rv-1"}, "items": []any{}})
-		}
-		p.wl.put("/apis/cert-manager.io/v1/namespaces/platform-edge/certificates/s3-gateway", map[string]any{
-			"apiVersion": "cert-manager.io/v1", "kind": "Certificate", "metadata": map[string]any{"name": "s3-gateway", "namespace": "platform-edge"},
-			"status": map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}, "notAfter": now.AddDate(0, 6, 0).Format(time.RFC3339)}})
-		p.wl.put("/api/v1/namespaces/platform-edge/secrets/s3-ca", map[string]any{"data": map[string]any{
-			"tls.crt": b64("-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----\n")}})
 		end := ""
 		for range 30 {
 			end = p.once()
@@ -428,7 +447,7 @@ func TestStoreTLSRunWrites(t *testing.T) {
 			t.Fatal("TLS Secret does not hold the certificate and key")
 		}
 		p.leaks(t, key)
-		if in.Status.ObjectStore == nil || in.Status.ObjectStore.TLSMode != StoreTLSUpload || in.Status.ObjectStore.TLSCA != "" {
+		if in.Status.ObjectStore == nil || in.Status.ObjectStore.TLSMode != StoreTLSUpload || in.Status.ObjectStore.TLSCA != "" || !in.Status.ObjectStore.PagesWithoutCookies {
 			t.Fatalf("status after upload: %+v", in.Status.ObjectStore)
 		}
 		if sec.Certificates[CertStore] == nil {
@@ -447,7 +466,7 @@ func TestStoreTLSRunWrites(t *testing.T) {
 			t.Fatal("solver Secret does not hold the token")
 		}
 		p.leaks(t, tok)
-		if in.Status.ObjectStore == nil || in.Status.ObjectStore.TLSMode != StoreTLSACMEDnsCF {
+		if in.Status.ObjectStore == nil || in.Status.ObjectStore.TLSMode != StoreTLSACMEDnsCF || in.Status.ObjectStore.PagesWithoutCookies {
 			t.Fatalf("status after acme: %+v", in.Status.ObjectStore)
 		}
 	})
@@ -514,6 +533,119 @@ func TestStoreTLSPlanRow(t *testing.T) {
 	in.Status.ObjectStore = &ObjectStoreStatus{TLSMode: StoreTLSInternal}
 	if rows := in.storeTLSChanges(); len(rows) != 1 || rows[0].To != "internal CA" {
 		t.Fatalf("missing CA row: %+v", rows)
+	}
+}
+
+// The switch for pages from buckets is a plan row while the gateway was not given it, in both directions. A store from
+// before the field has no row.
+func TestStorePagesPlanRow(t *testing.T) {
+	in := storeRunInstallation(t)
+	if rows := in.storePagesChanges(); rows != nil {
+		t.Fatalf("a store that was never built: %+v", rows)
+	}
+	in.Status.ObjectStore = &ObjectStoreStatus{TLSMode: StoreTLSInternal, TLSCA: "RECORDED"}
+	if rows := in.storePagesChanges(); rows != nil {
+		t.Fatalf("a store from before the field: %+v", rows)
+	}
+	in.Status.ObjectStore.PagesChanging = true
+	if rows := in.storePagesChanges(); len(rows) != 1 || rows[0].From != "not known" || rows[0].To != "with cookies" || !strings.Contains(rows[0].Impact, "has not finished with the gateway") {
+		t.Fatalf("a run ended before the gateway settled: %+v", rows)
+	}
+	in.Status.ObjectStore.PagesChanging = false
+	for _, on := range []bool{true, false} {
+		in.Spec.ObjectStore.PagesWithoutCookies, in.Status.ObjectStore.PagesWithoutCookies = on, !on
+		rows, to := in.storePagesChanges(), "with cookies"
+		if on {
+			to = "without cookies"
+		}
+		if len(rows) != 1 || rows[0].Name != "object-store-pages" || rows[0].To != to || !strings.Contains(rows[0].Impact, "one after the other") {
+			t.Fatalf("to %v: %+v", on, rows)
+		}
+	}
+}
+
+// What the gateway has is recorded with the gateway's own wave: a run that ends later leaves the record right, and one that
+// ends before the gateway settled leaves "not known". So the settings taken back are a row of the plan either way, and the
+// next apply gives the gateway the old value again.
+func TestStorePagesRecordedWithTheGateway(t *testing.T) {
+	b := storeRunFixture(t)
+	last := *comp(t, b, ClusterWorkload, "mariadb-operator") // in a wave after the gateway's, as in the BOM
+	last.Wave = comp(t, b, ClusterWorkload, servicesGateway).Wave + 1
+	b.Components = append(slices.DeleteFunc(b.Components, func(c Component) bool { return c.Name == last.Name }), last)
+	comp(t, b, ClusterWorkload, servicesGateway).Chart.Version = storePagesChart
+	p := storeTLSPlatform(t, b, &StoreTLS{Mode: StoreTLSInternal}, nil, "")
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Spec.Databases = withMariaDB() })
+	held, argo := "", p.seed.argo
+	p.seed.argo = func(app map[string]any) map[string]map[string]any {
+		if str(app, "metadata", "name") == ClusterName+"-"+held {
+			app["status"].(map[string]any)["health"] = map[string]any{"status": "Progressing"}
+		}
+		return argo(app)
+	}
+	complete := func(what string) {
+		t.Helper()
+		p.upTo(stageWorkloadPlatform)
+		if end := p.until(30); end != "complete" {
+			t.Fatalf("%s: %s: %+v", what, end, p.stage(stageWorkloadPlatform))
+		}
+	}
+	live := func() any {
+		return dig(p.seed.obj(appsPath+ClusterName+"-"+servicesGateway), "spec", "source", "helm", "valuesObject", "s3", "pagesWithoutCookies")
+	}
+	row := func() *PlanChange {
+		t.Helper()
+		_, in, _ := p.state.snapshot()
+		plan, err := PlanFor(in, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range plan.Changes {
+			if c.Name == "object-store-pages" {
+				return &c
+			}
+		}
+		return nil
+	}
+	set := func(on bool) {
+		p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Spec.ObjectStore.PagesWithoutCookies = on })
+	}
+	complete("the first apply")
+	if row() != nil {
+		t.Fatalf("a row for a store that agrees: %+v", row())
+	}
+	for _, tc := range []struct {
+		held, from string
+		recorded   ObjectStoreStatus
+	}{
+		{last.Name, "without cookies", ObjectStoreStatus{PagesWithoutCookies: true}},
+		{servicesGateway, "not known", ObjectStoreStatus{PagesChanging: true}},
+	} {
+		set(true)
+		held = tc.held
+		p.start(t, "", "")
+		p.upTo(stageWorkloadPlatform)
+		for range 10 {
+			p.once()
+		}
+		if s := p.stage(stageWorkloadPlatform); !strings.Contains(s.Message, "Waiting for "+ClusterName+"-"+tc.held) || live() != true {
+			t.Fatalf("%s held: the gateway has %v, stage %+v", tc.held, live(), s)
+		}
+		p.mutate(func(run *Run, _ *Installation, _ *Secrets) { run.CancelRequested = true })
+		p.once()
+		_, in, _ := p.state.snapshot()
+		if got := in.Status.ObjectStore; got == nil || got.PagesWithoutCookies != tc.recorded.PagesWithoutCookies || got.PagesChanging != tc.recorded.PagesChanging {
+			t.Fatalf("%s held, cancelled: recorded %+v", tc.held, got)
+		}
+		set(false)
+		if r := row(); r == nil || r.From != tc.from || r.To != "with cookies" {
+			t.Fatalf("%s held, cancelled, set back: the plan's row %+v", tc.held, r)
+		}
+		held = ""
+		p.start(t, "", "")
+		complete("the apply after " + tc.held)
+		if live() != nil || row() != nil {
+			t.Fatalf("after the apply the gateway has %v, the plan %+v", live(), row())
+		}
 	}
 }
 

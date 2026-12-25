@@ -304,6 +304,7 @@ export default function FunctionsPage() {
   const qc = useQueryClient()
   const services = useProjectServices(pid)
   const limits = functionLimits(services.data)
+  const serviceId = services.data?.find((s) => s.functions)?.id // the location the limits are of: a new function goes there
   const list = useQuery({
     queryKey: ["functions", pid],
     queryFn: () => apiFetch<CloudFunction[]>(`/project/${pid}/functions`),
@@ -480,6 +481,7 @@ export default function FunctionsPage() {
           onClose={() => { setCreateOpen(false); setEditId(null) }}
           pid={pid}
           limits={limits}
+          serviceId={serviceId}
           fn={editing}
           onSaved={invalidate}
         />
@@ -520,12 +522,13 @@ export default function FunctionsPage() {
 // Create (no fn) or deploy a new version (fn). An update sends only what changed: image, size,
 // port or environment roll out as a new deployment, scale settings apply without one.
 function FunctionDialog({
-  open, onClose, pid, limits, fn, onSaved,
+  open, onClose, pid, limits, serviceId, fn, onSaved,
 }: {
   open: boolean
   onClose: () => void
   pid: string
   limits: FunctionLimits
+  serviceId?: string
   fn?: CloudFunction
   onSaved: () => void
 }) {
@@ -573,7 +576,7 @@ function FunctionDialog({
       const changed: Record<string, unknown> = Object.keys(secrets).length ? { secrets } : {}
       // null removes the stored credentials; left out, they are kept.
       if (registry !== undefined) changed.registryAuth = registry && registryBody(registry)
-      if (!fn) return apiFetch(`/project/${pid}/functions`, { method: "POST", body: { name, ...body, ...changed } })
+      if (!fn) return apiFetch(`/project/${pid}/functions`, { method: "POST", body: { name, ...body, ...changed }, headers: serviceId ? { "x-service-id": serviceId } : {} })
       if (followed !== undefined) delete body.image
       const was: Record<string, unknown> = { ...fn, env: fn.env ?? {} }
       for (const k of Object.keys(body)) {

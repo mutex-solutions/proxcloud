@@ -203,7 +203,7 @@ func TestImportPortConcurrentAliasesTerminalBindingAndUnknownHold(t *testing.T) 
 		t.Fatal(err)
 	}
 	restarted := &Handler{sbTemplates: db.C("sandbox_templates"), sbBuildPinsDB: db}
-	fresh, err := restarted.loadTemplate(ctx, project, doc.ID)
+	fresh, err := restarted.loadTemplate(ctx, caller.templates(), doc.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +216,7 @@ func TestImportPortConcurrentAliasesTerminalBindingAndUnknownHold(t *testing.T) 
 	if _, err := db.Pool.Exec(ctx, `DROP TRIGGER fail_import_finish ON sandbox_templates`); err != nil {
 		t.Fatal(err)
 	}
-	fresh, err = restarted.loadTemplate(ctx, project, doc.ID)
+	fresh, err = restarted.loadTemplate(ctx, caller.templates(), doc.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +239,7 @@ func TestImportPortConcurrentAliasesTerminalBindingAndUnknownHold(t *testing.T) 
 	if err := h.saveTemplate(ctx, &stale); err != nil {
 		t.Fatal(err)
 	}
-	got, _ := h.loadTemplate(ctx, project, "alias5")
+	got, _ := h.loadTemplate(ctx, caller.templates(), "alias5")
 	if got == nil {
 		t.Fatal("stale build save removed aliases")
 	}
@@ -253,7 +253,7 @@ func TestImportPortConcurrentAliasesTerminalBindingAndUnknownHold(t *testing.T) 
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body)
 	}
-	if got, _ := h.loadTemplate(ctx, project, doc.ID); got == nil {
+	if got, _ := h.loadTemplate(ctx, caller.templates(), doc.ID); got == nil {
 		t.Fatal("alias cleanup removed artifact")
 	}
 	// Barrier race on a previously absent name: alias attachment and snapshot
@@ -294,7 +294,7 @@ func TestImportPortConcurrentAliasesTerminalBindingAndUnknownHold(t *testing.T) 
 		t.Fatalf("absent-name race needs one winner: snapshot=%v alias=%d", snapshotErr, aliasCode)
 	}
 	if snapshotErr == nil {
-		if reserved, _ := h.loadTemplate(ctx, project, "name-race"); reserved != nil {
+		if reserved, _ := h.loadTemplate(ctx, caller.templates(), "name-race"); reserved != nil {
 			_, _ = h.sbTemplates.DeleteByID(ctx, reserved.ID)
 		}
 	}
@@ -310,7 +310,7 @@ func TestImportPortConcurrentAliasesTerminalBindingAndUnknownHold(t *testing.T) 
 	if w.Code != 503 {
 		t.Fatalf("ambiguous import=%d %s", w.Code, w.Body)
 	}
-	unknown, _ := h.loadTemplate(ctx, project, "uncertain")
+	unknown, _ := h.loadTemplate(ctx, caller.templates(), "uncertain")
 	if unknown == nil || unknown.Builds[0].Import.Registry.State != buildPinUnknown {
 		t.Fatal("ambiguous operation was not held")
 	}

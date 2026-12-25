@@ -86,7 +86,9 @@ func (p *Plan) NeedKamajiCPU(ctx context.Context, in *Installation, capi *pve.Cl
 	var moves []*Upgrade
 	for _, u := range []*Upgrade{p.Upgrade, p.Replacement} {
 		if u != nil && !u.InProgress && len(u.Effects) > 0 &&
-			slices.ContainsFunc(u.Changes, func(c PlanChange) bool { return c.Cluster != ClusterSeed && c.Class == ClassChart }) {
+			slices.ContainsFunc(u.Changes, func(c PlanChange) bool {
+				return c.Cluster != ClusterSeed && c.Class == ClassChart && c.Name != evictRow // four controllers, none on a kamaji machine
+			}) {
 			moves = append(moves, u)
 		}
 	}

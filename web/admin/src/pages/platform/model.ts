@@ -121,6 +121,10 @@ export const STORE_ACTION = "ProxCloud keeps stores it cannot account for: a dis
 // Whether a release can build the two stores: its BOM has them. A platform installed by a release before 0.16.0 is on a
 // BOM without them until its upgrade.
 export const bomOffersStore = (bom?: BOM) => !!bom?.components.some((c) => c.feature === "objectstore")
+// The first gateway chart that serves pages from buckets without cookies (platformlife.storePagesChart), and whether the
+// release an install runs with has it; undefined while its contents are not read.
+const PAGES_CHART = [0, 4, 0]
+export const bomServesPages = (bom?: BOM) => bom && chartAtLeast(bom.components.find((c) => c.name === "services-gateway")?.chart.version ?? "", PAGES_CHART)
 // Why no apply can pass because of the stores ("" when none is known). plan.blocking does not name an enabled pair on a
 // BOM without the stores: there the server's preflight fails (row object-store), for an upgrade too, because it reads
 // the installed BOM. A run that fails in it marks a platform that was ready as failed, so none is offered.
@@ -489,14 +493,15 @@ export function s3Changed(f: Form, prev?: Spec): boolean {
 }
 
 // s3Free: no run built the stored S3 pair (validateManagedS3), so switching it off sends no block, which takes it back.
-export function formToSpec(f: Form, prev?: Spec, site = "", s3Free = false): Spec {
+// s3Pages: whether the release has pagesWithoutCookies (bomServesPages).
+export function formToSpec(f: Form, prev?: Spec, site = "", s3Free = false, s3Pages?: boolean): Spec {
   const mtu = f.mtu.trim() ? num(f.mtu) : undefined
   // The mode is sent only when routed, and the tag only with a bridge: a spec stored before either field stays as it is.
   const routed = f.networkMode === "routed"
   const vlan = !routed && f.vlan.trim() ? num(f.vlan) : undefined
   // An S3 form that was not touched sends the stored block as it is (also fields unknown to this console). When it was
   // changed, send the spec it maps to (managedS3FormToSpec); undefined sends no key, which takes the block back.
-  const objectStore = s3Changed(f, prev) ? managedS3FormToSpec(f.s3, site, s3Free) : prev?.objectStore
+  const objectStore = s3Changed(f, prev) ? managedS3FormToSpec(f.s3, site, s3Free, s3Pages) : prev?.objectStore
   return {
     ...prev,
     pveApiUrl: f.pveApiUrl.trim(),

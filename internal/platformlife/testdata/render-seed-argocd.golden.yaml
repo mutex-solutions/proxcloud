@@ -627,6 +627,15 @@ applications:
             config:
               data:
                 ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES: "true"
+            tolerations:
+              - effect: NoExecute
+                key: node.kubernetes.io/not-ready
+                operator: Exists
+                tolerationSeconds: 30
+              - effect: NoExecute
+                key: node.kubernetes.io/unreachable
+                operator: Exists
+                tolerationSeconds: 30
         repoURL: ghcr.io/mutex-solutions/charts-mirror
         targetRevision: 0.29.2
       syncPolicy:
@@ -664,6 +673,16 @@ applications:
         chart: plugin-barman-cloud
         helm:
           releaseName: barman-cloud
+          valuesObject:
+            tolerations:
+              - effect: NoExecute
+                key: node.kubernetes.io/not-ready
+                operator: Exists
+                tolerationSeconds: 30
+              - effect: NoExecute
+                key: node.kubernetes.io/unreachable
+                operator: Exists
+                tolerationSeconds: 30
         repoURL: ghcr.io/mutex-solutions/charts-mirror
         targetRevision: 0.8.1
       syncPolicy:
@@ -712,6 +731,15 @@ applications:
                 name: std
                 reclaimPolicy: Delete
                 storage: local-zfs
+            tolerations:
+              - effect: NoExecute
+                key: node.kubernetes.io/not-ready
+                operator: Exists
+                tolerationSeconds: 30
+              - effect: NoExecute
+                key: node.kubernetes.io/unreachable
+                operator: Exists
+                tolerationSeconds: 30
         repoURL: ghcr.io/mutex-solutions/charts-mirror
         targetRevision: 0.5.17
       syncPolicy:

@@ -1,6 +1,6 @@
 # Managed-services gateway: S3
 
-Chart 0.3.3 is **off by default**. `enabled: false` renders no objects. A tag `proxcloud-services-gateway-v<version>`
+Chart 0.4.0 is **off by default**. `enabled: false` renders no objects. A tag `proxcloud-services-gateway-v<version>`
 publishes it via `.github/workflows/helm.yml` to the same OCI repository as the other charts. The platform BOM pins one
 published version, and a run enables it with `spec.objectStore`. Installing the chart by hand is not supported.
 
@@ -56,6 +56,8 @@ provenance or availability:
 - `s3.adminSources` (required when enabled): one to 16 CIDRs allowed to reach the admin ports. The admin Service puts
   them in `loadBalancerSourceRanges` and HAProxy denies every other source with a `src` ACL, at both layers. The
   admin frontends speak TLS with the same certificate and SNI host as the tenant frontend.
+- `s3.pagesWithoutCookies` (`false` by default, from chart 0.4.0): pages opened from buckets run without cookies
+  ([Pages from buckets](#pages-from-buckets)). While it is false the chart renders what 0.3.3 rendered, byte for byte.
 
 The tenant upstream is HTTP `objectstore-svc.<tenant namespace>.svc.cluster.local:9000`; the internal admin frontend
 (9444) reaches `objectstore-internal-svc.<internal namespace>.svc.cluster.local:9000` and nothing else does. The
@@ -94,6 +96,23 @@ checks its listener, not S3 availability.
   per replica, not a global or per-tenant quota. Each pod allows 1,024 connections. Downloads are limited to 10 MiB/s
   per stream. JSON access logs to stdout record the validated host, bucket, method, status and bytes sent, never the
   object key, query or authorization headers. These are not billing records.
+
+## Pages from buckets
+
+All buckets of all customers share one host below the site's domain, so a page in a bucket could plant a cookie for that
+domain. With `s3.pagesWithoutCookies: true` the backend `tenant_s3` sets `Content-Security-Policy: sandbox allow-scripts
+allow-forms allow-popups allow-downloads` on the store's answers, in place of one the store sent. A browser gives such a
+page no cookies and no storage.
+
+- **Not by a list of types.** The uploader and a signed link choose the type, and Chromium reads a file with no type or
+  `unknown/unknown` as HTML when it looks like it.
+- **Without the header: one type, exactly `application/pdf`.** Not every browser shows a PDF in such a page, and none reads this
+  type as HTML. Two type headers, a list or a parameter get the header.
+- **Without the header: a 304 without a type.** A browser takes the headers of a 304 over into the copy it has, and that
+  copy can be a PDF. A page it kept already has the header from its first answer, unless it is from before the switch.
+- **No `X-Content-Type-Options: nosniff`.** It adds nothing here, and browsers would refuse scripts and styles that were
+  stored with a wrong type.
+- The admin ports, and what the gateway itself refuses, do not have it: there is nothing of a customer in them.
 
 ## Stopping a pod
 
@@ -138,7 +157,7 @@ helm lint --strict deploy/charts/proxcloud-services-gateway
 helm template review deploy/charts/proxcloud-services-gateway  # no manifests
 python3 -B deploy/charts/proxcloud-services-gateway/tests/test_render.py -v
 go test ./internal/platformlife -run '^TestServicesGateway'
-# With Docker and boto3: the rendered config on the pinned images, about 95 s.
+# With Docker and boto3: the rendered config on the pinned images, about 105 s and the pull of a browser image.
 python3 -B deploy/charts/proxcloud-services-gateway/tests/test_runtime.py -v
 ```
 
@@ -150,7 +169,8 @@ and the reload sidecar. They pull no image and send no request.
 `test_runtime.py` starts the rendered config on the chart's HAProxy image in front of the RustFS image of the platform
 BOM. It uploads with boto3 on its default settings (single, multipart, a pipe, zero bytes, the largest request), and
 sends over raw sockets what no client does: ambiguous framing, wrong sizes, endless bodies and checksums that do not
-match. It also stops a gateway in the middle of a slow upload, which must finish. CI runs both on a pull request that changes a chart or the BOM, so a new pin of either image is held to the
+match. It also stops a gateway in the middle of a slow upload, which must finish, and opens pages from a bucket in Chromium
+(Playwright's image, pinned by digest), with `pagesWithoutCookies` and without it. CI runs both on a pull request that changes a chart or the BOM, so a new pin of either image is held to the
 same checks.
 
 ## Image pin
