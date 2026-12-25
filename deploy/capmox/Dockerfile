@@ -1,6 +1,6 @@
 # proxcloud-capmox: the Cluster API provider for Proxmox (ionos-cloud/cluster-api-provider-proxmox) v0.9.2, built from
-# the upstream source of its release tag with go-proxmox v0.12.0 (upstream pull request #978, two commits) and a check
-# of the VM's identity before it is deleted.
+# the upstream source of its release tag with go-proxmox v0.12.0 (upstream pull request #978, two commits), a check
+# of the VM's identity before it is deleted, and another try for a clone that found its storage locked.
 # Built, scanned, published and attested only by .github/workflows/capmox.yml, on a proxcloud-capmox-v* tag.
 #
 # Why: the v0.9.2 release links go-proxmox v0.8.2, whose Cluster.CheckID reads a taken VM ID only from the message
@@ -23,6 +23,14 @@
 #                                           name) first and again on the last read before the delete, sends no delete
 #                                           while Proxmox runs a task on the VM, and never deletes VM 9999, whose
 #                                           number the CSI disks carry. The cases are in the head of the patch.
+#   capmox-v0.9.2-clone-retry.patch         ours, from v0.9.2-pc.3: taskservice's look at a failed task, vmservice's
+#                                           ReconcileVM and DeleteVM, MachineScope.HasFailed and their tests. Proxmox
+#                                           ends a clone that waits 10 seconds for the lock of its storage, which
+#                                           several clones at once on a shared storage reach, and v0.9.2 gives such a
+#                                           machine up for good. The patch gives up only the VM ID, deletes nothing and
+#                                           clones again a minute later, ten times at most. Every other failed task is
+#                                           final, and a VM without a name is never deleted as the machine's. Why that
+#                                           is safe is in the head of the patch.
 # -mod=readonly makes the build fail instead of editing go.mod or go.sum, so every module download is verified against
 # the go.sum lines of upstream and of the patches. GitHub generates the source archive on request (the release has no
 # source asset): if its bytes ever change, the build fails on the sha256 and the pin is recomputed from the tag's
@@ -39,17 +47,18 @@ ENV CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local GOWORK=off GOFLAGS="
 
 ADD --checksum=sha256:2cd6493a1f5c4eb17c50b203546bde60e72e3ecc6790697a1cbfeec4dccab006 \
     https://github.com/ionos-cloud/cluster-api-provider-proxmox/archive/refs/tags/v0.9.2.tar.gz /src/capmox.tar.gz
-COPY patches/capmox-v0.9.2-go-proxmox-v0.12.0.patch patches/capmox-v0.9.2-modules.patch patches/capmox-v0.9.2-delete-identity.patch /src/
+COPY patches/capmox-v0.9.2-go-proxmox-v0.12.0.patch patches/capmox-v0.9.2-modules.patch patches/capmox-v0.9.2-delete-identity.patch patches/capmox-v0.9.2-clone-retry.patch /src/
 # The package and the flags are upstream's (Dockerfile of the tag: go build -o manager cmd/main.go, no -X); the tests
 # are those of the packages the patches touch, the upstream regression test for both messages among them.
 RUN set -eu; cd /src; \
     echo "a6cfa3380cfc3e8af74580383eed68608b82b6f8b9a28c7ddfbb3af209e79b7d  capmox-v0.9.2-go-proxmox-v0.12.0.patch" | sha256sum -c -; \
     echo "17f5629c256ccdc4e6154c7091a3bd012082c415c69e05a06b1be1304a319f8d  capmox-v0.9.2-modules.patch" | sha256sum -c -; \
     echo "b06890527a2d480419b4798336f684ae984eef4df3e39ede1d944b1402a654c6  capmox-v0.9.2-delete-identity.patch" | sha256sum -c -; \
+    echo "51eb39c45c8bd53853a11d68b253ca4032887ee308b33bde3e741d0fb7b7779f  capmox-v0.9.2-clone-retry.patch" | sha256sum -c -; \
     mkdir capmox; cd capmox; tar -xzf ../capmox.tar.gz --strip-components=1; \
     git apply ../capmox-v0.9.2-go-proxmox-v0.12.0.patch; git apply ../capmox-v0.9.2-modules.patch; \
-    git apply ../capmox-v0.9.2-delete-identity.patch; \
-    go test ./internal/inject/... ./internal/service/vmservice/... ./pkg/proxmox/...; \
+    git apply ../capmox-v0.9.2-delete-identity.patch; git apply ../capmox-v0.9.2-clone-retry.patch; \
+    go test ./internal/inject/... ./internal/service/... ./pkg/proxmox/... ./pkg/scope/...; \
     go build -o /out/manager -ldflags "-s -w" ./cmd/main.go; \
     go version -m /out/manager > /out/manager.modules; \
     grep -q "github.com/luthermonson/go-proxmox[[:space:]]$GO_PROXMOX[[:space:]]" /out/manager.modules; \
@@ -67,6 +76,6 @@ ENTRYPOINT ["/manager"]
 
 ARG REVISION=unknown
 LABEL org.opencontainers.image.source="https://github.com/mutex-solutions/proxcloud" \
-      org.opencontainers.image.description="ProxCloud CAPMOX: cluster-api-provider-proxmox v0.9.2 built from source with go-proxmox v0.12.0 (upstream pull request 978), deletes only the machine's own VM" \
-      org.opencontainers.image.version="v0.9.2-pc.2" \
+      org.opencontainers.image.description="ProxCloud CAPMOX: cluster-api-provider-proxmox v0.9.2 built from source with go-proxmox v0.12.0 (upstream pull request 978), deletes only the machine's own VM, clones again when the storage was locked" \
+      org.opencontainers.image.version="v0.9.2-pc.3" \
       org.opencontainers.image.revision="$REVISION"

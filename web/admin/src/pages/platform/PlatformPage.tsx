@@ -24,7 +24,7 @@ import { cn } from "@/lib/utils"
 import { CopyBlock, ErrorNote, LINK } from "@/pages/setup/common"
 import { errMsg, setupStatusQuery } from "@/pages/setup/shared"
 import { CheckStep, IdentitiesStep, ReviewStep, SettingsStep } from "./InstallSteps"
-import { ATTACH_LABEL, DELETE_DATA, GATE_LABEL, GROUPS, PLATFORM_KEY, STAGE_TITLE, STORE_PRESERVED, codeAction, errCode, hasStoreResources, isConflict, isFunctionGate, isFunctionWarning, rolling, runActive, sizeVaries, stageNumbers, storeReason, type BOM, type Installation, type Plan, type Run, type SandboxGate, type Stage } from "./model"
+import { ATTACH_LABEL, DELETE_DATA, GATE_LABEL, GROUPS, PLATFORM_KEY, STAGE_TITLE, REGISTRY_PRESERVED, STORE_PRESERVED, codeAction, errCode, hasRegistry, hasStoreResources, isConflict, isFunctionGate, isFunctionWarning, rolling, runActive, sizeVaries, stageNumbers, storeReason, type BOM, type Installation, type Plan, type Run, type SandboxGate, type Stage } from "./model"
 import { BlockVolumeProviders } from "@/pages/system/BlockVolumes"
 import { useBlockVolumes } from "@/pages/system/useBlockVolumes"
 import { KubernetesVersion } from "./Tenants"
@@ -650,8 +650,10 @@ function Ready({ installation, blocked, live, loading, error, canManage, provide
 
 // ── Seed access and removal ───────────────────────────────────────────────────
 
-function RemoveDialog({ installation, stores: known, open, onClose, onRemove, pending, error }: {
-  installation: Installation; stores: boolean; open: boolean; onClose: () => void; onRemove: (force: boolean, deleteData: boolean) => void; pending: boolean; error: unknown
+// ask: open the field for the approval at once. Where a registry is recorded the server's refusal opens it, because that
+// answer names the functions that run its images.
+function RemoveDialog({ installation, stores: known, registry: knownRegistry, ask: askNow, open, onClose, onRemove, pending, error }: {
+  installation: Installation; stores: boolean; registry: boolean; ask: boolean; open: boolean; onClose: () => void; onRemove: (force: boolean, deleteData: boolean) => void; pending: boolean; error: unknown
 }) {
   const [typed, setTyped] = useState("")
   const [force, setForce] = useState(false)
@@ -659,6 +661,8 @@ function RemoveDialog({ installation, stores: known, open, onClose, onRemove, pe
   // Recorded stores go with the platform, so the server wants its own approval. It also decides when this page's copy
   // knows of no store yet: its refusal opens the same field.
   const stores = known || errCode(error) === STORE_PRESERVED
+  const registry = knownRegistry || errCode(error) === REGISTRY_PRESERVED
+  const ask = askNow || [STORE_PRESERVED, REGISTRY_PRESERVED].includes(errCode(error) ?? "")
   const [approval, setApproval] = useState("")
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
@@ -675,14 +679,34 @@ function RemoveDialog({ installation, stores: known, open, onClose, onRemove, pe
             <Label htmlFor="remove-confirm">Type <span className="font-mono">{want}</span> to confirm</Label>
             <Input id="remove-confirm" className="font-mono" autoComplete="off" value={typed} onChange={(e) => setTyped(e.target.value)} />
           </div>
-          {stores ? (
+          {stores || registry ? (
             <div className="grid grid-cols-1 gap-1.5">
-              <p id="remove-data-hint" className="text-sm">
-                <strong>Both managed S3 stores are deleted with all their data</strong>: the tenants&apos; buckets and objects, and the database
-                backups in the internal store. ProxCloud keeps no copy. Copy what you need to another place first.
-              </p>
-              <Label htmlFor="remove-data">Type <span className="font-mono">{DELETE_DATA}</span> to approve it</Label>
-              <Input id="remove-data" className="font-mono" autoComplete="off" aria-describedby="remove-data-hint" value={approval} onChange={(e) => setApproval(e.target.value)} />
+              <div id="remove-data-hint" className="grid gap-1.5 text-sm">
+                {stores ? (
+                  <p>
+                    <strong>Both managed S3 stores are deleted with all their data</strong>: the tenants&apos; buckets and objects, and the database
+                    backups in the internal store. ProxCloud keeps no copy. Copy what you need to another place first.
+                  </p>
+                ) : null}
+                {registry ? (
+                  <p>
+                    <strong>The container registry is deleted with every image of every project.</strong> ProxCloud keeps no copy. Clusters and functions
+                    that use these images cannot pull them again.
+                  </p>
+                ) : null}
+                {ask ? (
+                  <p>
+                    The approval is for all data the platform holds when the removal runs, also what this window does not list yet: the S3 stores with
+                    the database backups, and every image of a container registry.
+                  </p>
+                ) : <p>The first press of Remove deletes nothing: the answer names the functions that run these images, and the approval is asked for here.</p>}
+              </div>
+              {ask ? (
+                <>
+                  <Label htmlFor="remove-data">Type <span className="font-mono">{DELETE_DATA}</span> to approve it</Label>
+                  <Input id="remove-data" className="font-mono" autoComplete="off" aria-describedby="remove-data-hint" value={approval} onChange={(e) => setApproval(e.target.value)} />
+                </>
+              ) : null}
             </div>
           ) : null}
           <div className="flex items-start gap-2">
@@ -696,7 +720,7 @@ function RemoveDialog({ installation, stores: known, open, onClose, onRemove, pe
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Keep it</Button>
-          <Button variant="destructive" disabled={typed !== want || (stores && approval !== DELETE_DATA) || pending} onClick={() => onRemove(force, stores)}>{pending ? "Starting…" : "Remove"}</Button>
+          <Button variant="destructive" disabled={typed !== want || (ask && approval !== DELETE_DATA) || pending} onClick={() => onRemove(force, ask)}>{pending ? "Starting…" : "Remove"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -704,8 +728,8 @@ function RemoveDialog({ installation, stores: known, open, onClose, onRemove, pe
 }
 
 // active: a run is going on. locked: the API still holds the installation for a run (going on, or ended unsettled).
-function SeedAccess({ installation, stores, canManage, active, locked, onRemove }: {
-  installation: Installation; stores: boolean; canManage: boolean; active: boolean; locked: boolean; onRemove: () => void
+function SeedAccess({ installation, stores, registry, canManage, active, locked, onRemove }: {
+  installation: Installation; stores: boolean; registry: boolean; canManage: boolean; active: boolean; locked: boolean; onRemove: () => void
 }) {
   const qc = useQueryClient()
   const download = useKubeconfig(installation, "seed")
@@ -740,7 +764,7 @@ function SeedAccess({ installation, stores, canManage, active, locked, onRemove 
       {phase !== "draft" && phase !== "removed" ? (
         <div className="grid grid-cols-1 gap-1.5 text-sm">
           <div><Button variant="destructive" disabled={!canManage || active} onClick={onRemove}>Remove managed services</Button></div>
-          <p className="text-muted-foreground">Asks you to type the installation's name{stores ? `, and “${DELETE_DATA}” for the managed S3 stores` : ""}. Not possible during a run: cancel it first.</p>
+          <p className="text-muted-foreground">Asks you to type the installation's name{stores || registry ? `, and “${DELETE_DATA}” for ${[stores && "the managed S3 stores", registry && "the images of the container registry"].filter(Boolean).join(" and ")}` : ""}. Not possible during a run: cancel it first.</p>
         </div>
       ) : null}
     </Section>
@@ -829,6 +853,7 @@ export default function PlatformPage() {
   // Whether a Remove needs the approval for the stores' data. A run that failed over them found a disk that no record
   // names, so its code counts like a record: without the approval every further Remove would fail the same way.
   const stores = !!stored && (hasStoreResources(stored.status) || run.data?.code === STORE_PRESERVED)
+  const registry = !!stored && (hasRegistry(stored.status) || run.data?.code === REGISTRY_PRESERVED)
   // The installation and the providers are read again once when its run ends, for the phase and the status the run left.
   const runEnded = !!run.data && !runActive(run.data)
   const runId = run.data?.id
@@ -917,12 +942,14 @@ export default function PlatformPage() {
             )}
           </>
         ) : null}
-        {stored ? <SeedAccess installation={stored} stores={stores} canManage={canManage} active={active} locked={locked} onRemove={() => setRemoving(true)} /> : null}
+        {stored ? <SeedAccess installation={stored} stores={stores} registry={registry} canManage={canManage} active={active} locked={locked} onRemove={() => setRemoving(true)} /> : null}
         {stored ? (
           <RemoveDialog
             key={String(removing)}
             installation={stored}
             stores={stores}
+            registry={registry}
+            ask={run.data?.code === REGISTRY_PRESERVED || (stores && !hasRegistry(stored.status))}
             open={removing}
             onClose={() => setRemoving(false)}
             pending={start.isPending}

@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { fmtDate } from "@/lib/format"
 import { INTERNAL_STORE_NOTE, NO_OFF_HOST_COPY, SWITCH_OFF_LOCKED, TENANT_STORE_NOTE, TLS_MODES, TLS_MODE_LABEL, s3Host, type ManagedS3Form, type OperatorCertView, type S3Problem, type S3TLSMode } from "./managedS3Form"
 
-function Field({ id, label, hint, problems, value, onChange, readOnly, inputMode, placeholder }: {
+export function Field({ id, label, hint, problems, value, onChange, readOnly, inputMode, placeholder }: {
   id: string; label: string; hint?: string; problems: S3Problem[]; value: string; onChange: (v: string) => void
   readOnly?: boolean; inputMode?: "numeric" | "text"; placeholder?: string
 }) {
@@ -195,7 +195,8 @@ function CertificateSource({ value, set, host, readOnly, problems, storedCert, c
 }
 
 // WriteOnlyToken is the Cloudflare API token (PUT …/store-acme-token): sent once, cleared after, never in form state.
-function WriteOnlyToken({ stored, readOnly, onToken }: { stored?: boolean; readOnly: boolean; onToken?: (token: string) => Promise<void> }) {
+// id starts the ids of its inputs, note says which token is used now; both are the gateway's without them.
+export function WriteOnlyToken({ id = "s3", note, stored, readOnly, onToken }: { id?: string; note?: string; stored?: boolean; readOnly: boolean; onToken?: (token: string) => Promise<void> }) {
   const [token, setToken] = useState("")
   const [sending, setSending] = useState(false)
   const send = async () => {
@@ -212,22 +213,23 @@ function WriteOnlyToken({ stored, readOnly, onToken }: { stored?: boolean; readO
   }
   return (
     <div className="grid gap-1.5">
-      <Label htmlFor="s3-acme-token">Cloudflare API token (write-only)</Label>
+      <Label htmlFor={`${id}-acme-token`}>Cloudflare API token (write-only)</Label>
       <div className="flex flex-wrap gap-2">
-        <Input id="s3-acme-token" className="min-w-0 flex-1 font-mono" type="password" autoComplete="off" spellCheck={false} readOnly={readOnly}
+        <Input id={`${id}-acme-token`} className="min-w-0 flex-1 font-mono" type="password" autoComplete="off" spellCheck={false} readOnly={readOnly}
           placeholder={stored ? "Stored: enter a new token to replace it" : "Cloudflare API token with DNS edit"} value={token}
-          onChange={(e) => setToken(e.target.value)} aria-describedby="s3-acme-token-hint" />
+          onChange={(e) => setToken(e.target.value)} aria-describedby={`${id}-acme-token-hint`} />
         <Button type="button" variant="outline" disabled={readOnly || sending || !onToken || !token.trim()} onClick={() => void send()}>Save token</Button>
       </div>
-      <p id="s3-acme-token-hint" className="text-xs text-muted-foreground">
-        {stored ? "A Cloudflare token is stored (its value is never shown)." : "No Cloudflare token is stored yet."} Sent once to its own endpoint, sealed, and never returned.
+      <p id={`${id}-acme-token-hint`} className="text-xs text-muted-foreground">
+        {note ?? (stored ? "A Cloudflare token is stored (its value is never shown)." : "No Cloudflare token is stored yet.")} Sent once to its own endpoint, sealed, and never returned.
       </p>
     </div>
   )
 }
 
-// CertificateUpload is the operator's certificate for the gateway (PUT …/certificates/s3-gateway), sent once.
-function CertificateUpload({ readOnly, onCert }: { readOnly: boolean; onCert?: (certificate: string, privateKey: string) => Promise<void> }) {
+// CertificateUpload is the operator's certificate for the gateway (PUT …/certificates/s3-gateway) or, with another id and
+// title, for the registry: sent once.
+export function CertificateUpload({ id = "s3", title = "Upload a gateway certificate", readOnly, onCert }: { id?: string; title?: string; readOnly: boolean; onCert?: (certificate: string, privateKey: string) => Promise<void> }) {
   const [certificate, setCertificate] = useState("")
   const [privateKey, setPrivateKey] = useState("")
   const [sending, setSending] = useState(false)
@@ -246,16 +248,16 @@ function CertificateUpload({ readOnly, onCert }: { readOnly: boolean; onCert?: (
   }
   return (
     <details className="text-sm">
-      <summary className="cursor-pointer">Upload a gateway certificate</summary>
+      <summary className="cursor-pointer">{title}</summary>
       <div className="mt-2 grid gap-3">
         <div className="grid content-start gap-1.5">
-          <Label htmlFor="s3-cert-chain">Certificate chain (PEM)</Label>
-          <textarea id="s3-cert-chain" rows={4} spellCheck={false} value={certificate} readOnly={readOnly} onChange={(e) => setCertificate(e.target.value)}
+          <Label htmlFor={`${id}-cert-chain`}>Certificate chain (PEM)</Label>
+          <textarea id={`${id}-cert-chain`} rows={4} spellCheck={false} value={certificate} readOnly={readOnly} onChange={(e) => setCertificate(e.target.value)}
             className="min-h-16 rounded-md border border-input bg-transparent p-2 font-mono text-xs" placeholder="-----BEGIN CERTIFICATE-----" />
         </div>
         <div className="grid content-start gap-1.5">
-          <Label htmlFor="s3-cert-key">Private key (PEM, no passphrase)</Label>
-          <textarea id="s3-cert-key" rows={4} spellCheck={false} autoComplete="off" data-1p-ignore data-lpignore="true" value={privateKey} readOnly={readOnly}
+          <Label htmlFor={`${id}-cert-key`}>Private key (PEM, no passphrase)</Label>
+          <textarea id={`${id}-cert-key`} rows={4} spellCheck={false} autoComplete="off" data-1p-ignore data-lpignore="true" value={privateKey} readOnly={readOnly}
             onChange={(e) => setPrivateKey(e.target.value)} className="min-h-16 rounded-md border border-input bg-transparent p-2 font-mono text-xs" placeholder="-----BEGIN PRIVATE KEY-----" />
         </div>
         <div>

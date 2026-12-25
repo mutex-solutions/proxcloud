@@ -2231,7 +2231,13 @@ are several, `errors.details.problems`.
   queued run resumed by this build without the approval stops before provisioning or deleting resources. Use a
   build that supports the full lifecycle; do not clear the stored settings or volume inventory to retry.
 - `GET|PUT /installations/{id}`: the PUT replaces `name` and `spec`, names
-  the `rev` it read (`409 rev_conflict` otherwise), and may carry `deleteData: "delete the data"`
+  the `rev` it read (`409 rev_conflict` otherwise), may carry `registryPrice` (a body of `POST /price-plan/rule` with
+  `resourceType: registry`, on a PUT whose settings have the container registry on; it needs `admin:price_plan:manage`, and
+  both are stored in one transaction: a refused save writes neither. It is one hourly price of `size_gb` with one tier that
+  has only a `value` of 0 or more, without filters and modifiers: `400` for any other, for another type, for a registry that
+  is off and on the POST of a new installation. `404` for an unknown plan, `409` when the plan does not bill the registry
+  (disabled, not public, or for other providers) or when any enabled public plan that does has a rule for `registry` already),
+  and may carry `deleteData: "delete the data"`
   (`400 invalid_delete_data` for any other value) to turn the block of a built store off. A PUT without
   `spec.objectStore` takes a block no run built back, and is `409 object_store_preserved` for any other. It is refused during a run
   (`409 run_active`) and for a fixed field (`409 fixed_fields`): `serviceId`

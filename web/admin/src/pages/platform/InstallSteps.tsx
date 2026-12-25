@@ -14,20 +14,22 @@ import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
-import { apiFetch } from "@/lib/api"
+import { ApiError, apiFetch } from "@/lib/api"
 import { fmtDate } from "@/lib/format"
 import { useAdminList } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
 import { CheckRows, CopyBlock, ErrorNote, LINK, StepCard } from "@/pages/setup/common"
 import { errMsg, fetchText, readProvider, setupStatusQuery, useClusterInfo } from "@/pages/setup/shared"
 import {
-  AUTOSCALE_HINT, CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomAutoscales, bomBuildsThree, bomServesPages, bomOffersFunctions, bomOffersSandboxes, bomSellsMariaDB, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, mariadbCeiling, mariadbNow, plannedMemory, sandboxRoom, sellMariaDB, sizeVaries, specToForm, switchAutoscale, validate,
+  AUTOSCALE_HINT, CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomAutoscales, bomBuildsThree, bomServesPages, bomOffersFunctions, bomOffersRegistry, bomOffersSandboxes, bomSellsMariaDB, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, mariadbCeiling, mariadbNow, plannedMemory, sandboxRoom, sellMariaDB, sizeVaries, specToForm, switchAutoscale, validate,
   STORE_PRESERVED, bomOffersStore, type BOM, type Check, type Form, type GroupForm, type Installation, type MachineForm, type OperatorCertificate, type Plan, type Preset, type Problem, type SandboxForm, type SiteNode, type TenantProbe, type Upgrade, type UpgradePart,
 } from "./model"
 import { AttachChoice } from "./Tenants"
 import { ManagedS3Settings } from "./ManagedS3Settings"
+import { RegistrySettings } from "./RegistrySettings"
 import { UpgradeEffects } from "./UpgradeEffects"
 import { specToManagedS3Form, validateManagedS3, serverS3Problems, siteDomainFromUrl } from "./managedS3Form"
+import { priceOK, priceShown, readRegistryPrice, registryPriceRule, serverRegistryProblems } from "./registryForm"
 
 const base = (id: string) => `/admin/platform/installations/${id}`
 const SITE_KEY = ["platform-site-changes"]
@@ -424,6 +426,10 @@ function DatabaseEngines({ form, onChange, bom, installation, unpriced, canManag
   )
 }
 
+// Whether the API answered a failed request with a refusal. A lost connection and an error of the server or of a proxy before
+// it leave open what was stored.
+const answered = (e: unknown) => e instanceof ApiError && e.status >= 400 && e.status < 500
+
 // The page mounts this form anew (by key) when the stored settings changed, so it always starts from what is stored.
 // locked: a run that ended without being settled still holds the installation, and the API refuses a save until then.
 // conflict: the last Save was refused because someone else had saved first; the page keeps that across the remount.
@@ -433,12 +439,12 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
   conflict: boolean; onConflict: (conflict: boolean) => void; onDirty: (dirty: boolean) => void
 }) {
   const qc = useQueryClient()
-  // The two write-only gateway actions (token, certificate): each posts to its own endpoint, never through the
-  // settings save, and refreshes the platform query so the stored certificate / token presence refreshes.
-  const storeAcmeToken = async (token: string): Promise<void> => {
+  // The write-only actions of the gateway and of the registry (token, certificate): each posts to its own endpoint, never
+  // through the settings save, and refreshes the platform query so the stored certificate / token presence refreshes.
+  const storeAcmeToken = async (token: string, use?: "registry"): Promise<void> => {
     if (!installation) return
     try {
-      await apiFetch(`${base(installation.id)}/store-acme-token`, { method: "PUT", body: { provider: "cloudflare", token } })
+      await apiFetch(`${base(installation.id)}/store-acme-token`, { method: "PUT", body: { provider: "cloudflare", token, ...(use ? { use } : {}) } })
     } catch (e) {
       // Shown here; rethrown so the field keeps what the operator typed.
       toast.error(errMsg(e))
@@ -447,16 +453,16 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
     toast.success("Cloudflare token stored. The next apply writes the ACME solver.")
     await qc.invalidateQueries({ queryKey: PLATFORM_KEY })
   }
-  const uploadGatewayCert = async (certificate: string, privateKey: string): Promise<void> => {
+  const uploadCert = async (use: "s3-gateway" | "registry", certificate: string, privateKey: string): Promise<void> => {
     if (!installation) return
     try {
-      await apiFetch(`${base(installation.id)}/certificates/s3-gateway`, { method: "PUT", body: { certificate, privateKey } })
+      await apiFetch(`${base(installation.id)}/certificates/${use}`, { method: "PUT", body: { certificate, privateKey } })
     } catch (e) {
       // Shown here; rethrown so the field keeps what the operator typed.
       toast.error(errMsg(e))
       throw e
     }
-    toast.success("Gateway certificate stored. The next apply serves it.")
+    toast.success(`${use === "registry" ? "Registry" : "Gateway"} certificate stored. The next apply serves it.`)
     await qc.invalidateQueries({ queryKey: PLATFORM_KEY })
   }
   const cluster = useClusterInfo(serviceId)
@@ -479,7 +485,27 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
   const set = (k: keyof Form) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setForm({ ...form, [k]: e.target.value })
   const installed = !!installation?.status.bom
   const fixed = installed || !canManage // an input the API would refuse to change
-  const all = validate(form)
+  // The container registry: its price is read only while the switch is on, so a site without one asks nothing more.
+  const reg = form.registry, turnsOn = reg.enabled && !installation?.spec.registry?.enabled
+  const registryId = installation?.status.providers?.registry
+  const regPrice = useQuery({ queryKey: [...PLATFORM_KEY, "registry-price", registryId], queryFn: () => readRegistryPrice(apiFetch, registryId), enabled: reg.enabled, retry: false })
+  const priceInfo = regPrice.error ? undefined : regPrice.data
+  const newPrice = reg.enabled && priceInfo?.planId && !priceInfo.rules.length ? priceShown(reg, turnsOn, priceInfo).trim() : undefined
+  // Nobody switches it on, or sets a price, without having seen what customers pay now.
+  const needsPrice = reg.enabled && (turnsOn || reg.price !== undefined)
+  // As the S3 form: checked while it was changed. An untouched one sends the stored block and never blocks a save.
+  const regDirty = JSON.stringify(reg) !== JSON.stringify(stored.registry)
+  const regProblems: Problem[] = []
+  if (reg.enabled) {
+    // Whether a stored certificate serves the name is the API's to say (a wildcard does).
+    if (reg.tlsMode === "upload" ? !installation?.certificates?.registry : !installation?.registryAcme?.stored && !installation?.storeAcme?.stored) {
+      regProblems.push({ field: "registry-tls", message: reg.tlsMode === "upload" ? "Registry certificate: none is stored. Save the name with the registry off, upload the certificate, then switch the registry on."
+        : "Registry certificate: no Cloudflare token is stored. Store one below first, or upload a certificate." })
+    }
+    if (needsPrice && !priceInfo) regProblems.push({ field: "registry-price", message: "Registry price: the price plans were not read, so what customers pay is not known. Read them again, then save." })
+    if (newPrice !== undefined && (newPrice === "" ? turnsOn : !priceOK(newPrice))) regProblems.push({ field: "registry-price", message: "Registry price: an amount per GB-month with at most four decimals. 0 gives the storage away." })
+  }
+  const all = [...validate(form), ...regProblems].filter((p) => regDirty || !p.field.startsWith("registry-"))
   const problems = shown ? all : []
   // The S3 form checks only while it was changed: an untouched form sends the stored block and never blocks a save.
   const s3Blocking = s3Dirty ? s3Problems : []
@@ -494,6 +520,14 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
   const s3TooEarly = !installed || bomOffersStore(bom.data) ? undefined
     : bom.data ? `The platform runs release ${bom.data.release}, which has no object storage. Upgrade the platform in step 4 first, then enable the stores here and apply.`
       : "The contents of the installed release were not read, so whether it has object storage is not known."
+  // Why there is no registry to switch on, by the contents of the two releases: the one the platform is on, and this one's.
+  const lacksRegistry = !!bom.data && !bomOffersRegistry(bom.data)
+  const newest = useQuery({ queryKey: ["platform-bom", ""], queryFn: () => apiFetch<BOM>("/admin/platform/bom"), enabled: lacksRegistry && !!bomSha, retry: false, staleTime: 300_000 })
+  const noRegistry = bom.isLoading || (lacksRegistry && newest.isLoading) ? "Reading what the release has…" : !bom.data ? "The contents of the release this platform runs or installs were not read, so whether it has a container registry is not known."
+    : !lacksRegistry ? undefined
+      : newest.error ? `The platform runs release ${bom.data.release}, which has no container registry. Whether this ProxCloud's newest release has one was not read.`
+      : bomOffersRegistry(newest.data) ? `The platform runs release ${bom.data.release}, which has no container registry. Upgrade it to release ${newest.data!.release} in step 4 first, then switch the registry on here and apply.`
+        : `Release ${bom.data.release}, which this platform runs or installs, has no container registry, so there is nothing to switch on yet.`
   const [preset, setPreset] = useState<Preset>("custom")
   const [notes, setNotes] = useState<string[]>([])
   const pick = (p: Preset) => {
@@ -512,7 +546,7 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
 
   const save = useMutation({
     mutationFn: () => installation
-      ? apiFetch<Installation>(base(installation.id), { method: "PUT", body: { name: form.name, spec: spec(installation.spec), rev: installation.rev } })
+      ? apiFetch<Installation>(base(installation.id), { method: "PUT", body: { name: form.name, spec: spec(installation.spec), rev: installation.rev, ...(newPrice ? { registryPrice: registryPriceRule(priceInfo!.planId!, newPrice) } : {}) } })
       : apiFetch<Installation>("/admin/platform/installations", { method: "POST", body: { name: form.name, serviceId, layout: "shared", spec: spec() } }),
     onSuccess: (saved) => {
       toast.success("Settings saved")
@@ -521,15 +555,19 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
       onConflict(false)
       return qc.invalidateQueries({ queryKey: PLATFORM_KEY })
     },
-    // Refused because the page's copy is behind: read the installation again, which shows the other save or the run.
+    // Refused because the page's copy is behind (a plan that is gone answers 404): read the installation and the prices
+    // again, which shows the other save or the run. Without a clear answer the save may have been stored, so the same: the
+    // toast outlives this form, which the page mounts anew when it was.
     onError: (e) => {
-      if (!isConflict(e)) return
+      if (!answered(e)) toast.error("No clear answer to the save came back. The settings are read again: check what the page shows now.")
+      else if (!isConflict(e) && !(e instanceof ApiError && e.status === 404)) return
       if (errCode(e) === "rev_conflict") onConflict(true)
       void qc.invalidateQueries({ queryKey: PLATFORM_KEY })
     },
   })
   const refused = errProblems(save.error)
   const refusedS3 = serverS3Problems(refused)
+  const refusedRegistry = serverRegistryProblems(refused)
   // What the last save changed on the provider, so that nobody has to (blocked networks, the tenant zone). Kept in
   // the query cache, not in state: the page mounts this step anew after every save.
   const site = useQuery<Installation["siteChanges"] | null>({ queryKey: SITE_KEY, queryFn: () => null, enabled: false, staleTime: Infinity }).data
@@ -718,8 +756,8 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
       <H3>Managed S3</H3>
       <ManagedS3Settings value={form.s3} free={!heldBy} heldBy={heldBy} tooEarly={s3TooEarly} pagesOffered={bomServesPages(bom.data)} onChange={(s3) => setForm({ ...form, s3 })} site={siteDomain} problems={shown || s3Dirty ? [...s3Problems, ...refusedS3] : []} readOnly={!canManage}
         storedCert={installation?.certificates?.["s3-gateway"]} caSum={installation?.status.objectStore?.tlsCaSum} tokenStored={installation?.storeAcme?.stored}
-        onToken={installation ? storeAcmeToken : undefined}
-        onCert={installation ? uploadGatewayCert : undefined}
+        onToken={installation ? (token) => storeAcmeToken(token) : undefined}
+        onCert={installation ? (certificate, key) => uploadCert("s3-gateway", certificate, key) : undefined}
         onDownloadCA={installation?.status.objectStore?.tlsCa ? () => downloadGatewayCA(installation.name, installation.status.objectStore!.tlsCa!) : undefined} />
       {s3Blocking.length && !shown ? (
         <Alert variant="destructive" role="alert">
@@ -727,6 +765,10 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
           <AlertDescription><ul className="list-disc pl-5">{s3Blocking.map((p) => <li key={p.field + p.message}>{p.message}</li>)}</ul></AlertDescription>
         </Alert>
       ) : null}
+      <H3>Container registry</H3>
+      <RegistrySettings value={reg} onChange={(registry) => setForm({ ...form, registry })} installation={installation} unavailable={noRegistry} site={siteDomain} canManage={canManage}
+        problems={[...problems, ...refusedRegistry]} price={{ info: priceInfo, loading: regPrice.isLoading || (!!regPrice.error && regPrice.isFetching), error: regPrice.error, onRetry: () => void regPrice.refetch() }}
+        onToken={installation ? (token) => storeAcmeToken(token, "registry") : undefined} onCert={installation ? (certificate, key) => uploadCert("registry", certificate, key) : undefined} />
       {shown && all.length ? (
         <Alert variant="destructive" role="alert">
           <AlertTitle>{all.length === 1 ? "One setting needs correcting" : `${all.length} settings need correcting`}</AlertTitle>
@@ -741,7 +783,7 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
       ) : null}
       {save.error && errCode(save.error) !== "rev_conflict" ? (
         <Alert variant="destructive" role="alert">
-          <AlertTitle>The settings were not saved</AlertTitle>
+          <AlertTitle>{answered(save.error) ? "The settings were not saved" : "It is not known whether the settings were saved"}</AlertTitle>
           <AlertDescription>
             <p>{errMsg(save.error)}</p>
             {refused.length ? <ul className="list-disc pl-5">{refused.map((p) => <li key={p}>{p}</li>)}</ul> : null}
@@ -763,7 +805,7 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
       ) : null}
       <div className="flex flex-wrap items-center gap-3">
         <Button
-          disabled={!canManage || save.isPending || !serviceId || locked}
+          disabled={!canManage || save.isPending || !serviceId || locked || (needsPrice && regPrice.isFetching)}
           onClick={() => {
             setShown(true)
             if (!all.length && !s3Blocking.length) save.mutate()
