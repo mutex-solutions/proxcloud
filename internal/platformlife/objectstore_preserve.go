@@ -30,6 +30,9 @@ type ObjectStoreSpec struct {
 	CACert string `json:"caCert,omitempty"`
 	// TLS is the certificate source of the services gateway (s3.<site>). Absent or empty mode = internal.
 	TLS *StoreTLS `json:"tls,omitempty"`
+	// PagesWithoutCookies makes the gateway answer the customers with a Content-Security-Policy that lets a page opened
+	// from a bucket run without cookies and storage. Absent is off, so a store from before the field answers as it did.
+	PagesWithoutCookies bool `json:"pagesWithoutCookies,omitempty"`
 }
 
 // adminSources returns the CIDRs allowed to reach the store admin ports: AdminSources, or the seed's API sources
@@ -205,14 +208,15 @@ func (s *ObjectStoreSpec) equal(other *ObjectStoreSpec) bool {
 	return reflect.DeepEqual(s, other)
 }
 
-// equalWithoutTLS compares two enabled store blocks with the TLS sub-object blanked: the one field a save of an
-// enabled store may change (the certificate source).
-func (s *ObjectStoreSpec) equalWithoutTLS(other *ObjectStoreSpec) bool {
+// sameStores compares two enabled store blocks without the settings of the gateway that a save of an enabled store may
+// change: the certificate source and PagesWithoutCookies.
+func (s *ObjectStoreSpec) sameStores(other *ObjectStoreSpec) bool {
 	if s == nil || other == nil {
 		return false
 	}
 	a, b := s.clone(), other.clone()
 	a.TLS, b.TLS = nil, nil
+	a.PagesWithoutCookies, b.PagesWithoutCookies = false, false
 	return a.equal(b)
 }
 
@@ -305,9 +309,9 @@ func (s *Spec) PreserveObjectStore(stored *Spec, heldBy []string, approveDelete 
 		}
 		return storeHeld(heldBy, "")
 	case old.Enabled && !old.equal(request):
-		// The certificate source (the tls sub-object) is the one field an enabled store block may change; every other
-		// field diff stays refused.
-		if !old.equalWithoutTLS(request) {
+		// The certificate source (the tls sub-object) and pagesWithoutCookies are what an enabled store block may change;
+		// every other field diff stays refused.
+		if !old.sameStores(request) {
 			return storeHeld(heldBy, "")
 		}
 		s.ObjectStore = request.clone()

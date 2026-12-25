@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -31,7 +32,17 @@ func (s *Service) PatchDatabaseAction(ctx context.Context, dbID, action string, 
 		}
 		waits := !changeApplied(app)
 		if waits && action == "UPGRADE" {
-			return conflict("An earlier change of this database is not applied yet. Wait until it is, then try again")
+			return conflict(notAppliedYet)
+		}
+		if action == "UPGRADE" {
+			// Applied is not followed: pg_upgrade must not start while an instance still runs the old system image.
+			updates, err := s.systemImageUpdates(ctx, app)
+			if err != nil {
+				return err
+			}
+			if updates {
+				return conflict("The system image of this database is still being updated, or its primary instance is away. Wait until the database is ready, then try again")
+			}
 		}
 		if err := mutate(values); err != nil {
 			return err
@@ -39,7 +50,7 @@ func (s *Service) PatchDatabaseAction(ctx context.Context, dbID, action string, 
 		// Parameters the operator refuses are never applied, and nothing but this action takes them back.
 		if applied := parametersOf(lastApplied(app)); waits && action == "SET_PARAMETERS" && !reflect.DeepEqual(parametersOf(dig(app, "spec", "source")), applied) {
 			text, _ := json.Marshal(applied)
-			return conflict("An earlier change of this database is not applied yet. Wait until it is, then try again. Until then you can only set back the parameters that were applied last: " + string(text))
+			return conflict(notAppliedYet + ". Until then you can only set back the parameters that were applied last: " + string(text))
 		}
 		return nil
 	})
@@ -204,6 +215,29 @@ func holdForImage(app map[string]any, full bool) func() error {
 		}
 		return nil
 	}
+}
+
+// parametersArrive reports that another chart brings a PostgreSQL parameter to a database of several instances, or another
+// value of one, that its Cluster c does not have yet: such a chart must not arrive together with a new image either
+// (changeApplied). bump-chart brings them first, and the upgrade of a platform writes them on every Cluster it finds
+// (platformlife, shortDatabaseStops). What the database sets itself is there: the caller has asked changeApplied.
+func parametersArrive(app, c map[string]any, chart string) bool {
+	if intAt(appValues(app), "instances") < 2 {
+		return false
+	}
+	next, _ := plainJSON(app).(map[string]any)
+	dig(next, "spec", "source").(map[string]any)["targetRevision"] = chart
+	brings := map[string]string{slotLimitParam: chartSlotLimit(next)}
+	if chartAtLeast(chart, keepaliveChart) {
+		maps.Copy(brings, Keepalive)
+	}
+	own := parametersOf(dig(app, "spec", "source"))
+	for name, value := range brings {
+		if value != "" && own[name] == nil && digStr(c, "spec", "postgresql", "parameters", name) != value {
+			return true
+		}
+	}
+	return false
 }
 
 // parametersOf is the parameters in an Application source, empty when it has none.

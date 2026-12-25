@@ -1843,14 +1843,45 @@ cannot reach (TrueNAS also advertises its Docker bridges) makes `iscsiadm` log a
 
 The API key goes in `secret.apiKey`. The server needs `api=yes`, a backend that stores zones, and its API reachable
 from ProxCloud only. Zones are `Native`, so the operator replicates them (database replication or a second backend).
+The integration tests run against PowerDNS 4.9.18 (Debian 13) and 4.8.5.
+
+**SOA of a new zone.** PowerDNS gives a zone made without an SOA its setting `default-soa-content`, and until you set it that
+names the server `a.misconfigured.dns.server.invalid`. ProxCloud reads the setting before each create. While it is that
+placeholder, or the server does not give out its settings (`403`, `404`, `405`, `501`), the new zone gets `<first name
+server> hostmaster.<zone> 0 10800 3600 604800 3600` instead (the server fills in the serial). A value you set yourself is
+used as it is. Any other error of that read refuses the create, with the ownership proof unspent. Zones that exist are never
+changed. To find those from before v0.18.0, run this on the server:
+
+```bash
+for z in $(pdnsutil list-all-zones); do pdnsutil list-zone "$z" | grep -q 'SOA.a\.misconfigured\.' && echo "$z"; done
+```
+
+To repair one, run `pdnsutil edit-zone example.org`, replace the name `a.misconfigured.dns.server.invalid` in its SOA by your
+first name server and apply, then run `pdnsutil increase-serial example.org`: the edit alone leaves the serial as it was.
+
+**Test connection** on the provider's page (`POST /api/v1/admin/service/{id}/test-dns`) uses the stored key and changes nothing:
+
+| Row | What it says |
+|---|---|
+| `api` | The API answers, accepts the key and knows the server id; the version. When it does not, the test ends there with the reason |
+| `soa-default` | `warn` while `default-soa-content` is the placeholder: zones you make by hand still get it. `warn` also when the server does not give out its settings; `fail` when it does not answer for them, which refuses creates too |
+| `name-server:<host>` | The portal asks each configured name server over TCP port 53 for the serial of the customers' zone with the highest serial. `ok`: the same serial as the server has. `warn`: another serial, no address, or no answer from where the portal runs. `fail`: the name server answers but does not serve the zone |
+| `name-servers` | `warn`: no customer has a zone yet, so there is nothing to ask for |
 
 A zone belongs to the project in its `account` field (`proxcloud:<projectId>`). Every read and write checks it first,
 and another project's zone looks absent. Names are global on the server: a taken name answers `409`. So does a name above
 or below a zone the project does not own, including zones the operator made by hand (empty `account`) and the name server
 hosts, because the server answers from the longest matching zone with no delegation step. New names use strict IDNA
 A-label canonicalization (lowercase, one final dot); public suffixes, private suffixes (`github.io`), unknown/internal
-suffixes, wildcards and malformed labels are refused. Tenants may not write the SOA or apex NS. Zones are not billed and
-have no zone-count quota yet; ownership challenges have their own bounded quota below.
+suffixes, wildcards and malformed labels are refused. Tenants may not write the SOA or apex NS. Zones are not billed. A
+project has at most **50 zones**, over all its providers: a challenge and a create past that answer `409`, and the proof is
+not spent. A zone that two providers with the same API URL and server id show counts once. A create whose answer was lost counts
+until a sync shows the zone, or until the server says that there is none. A project that has more keeps them all and can edit and delete them. Ownership challenges have their own quota below.
+
+`GET /api/v1/project/{id}/cloud/{resourceId}/records` lists the records of a zone; `project:cloud_resource:read` or
+`project:cloud_resource:manage` is enough. The action `LIST_RECORDS` answers the same and needs the second. The services sync
+reads the server's list of zones once in a run for all projects of the provider, because the API gives the whole list only. When
+that read fails, or its answer is not a list, the cached zones stay until the next run.
 
 ### Ownership proof before creating a zone
 
@@ -1874,7 +1905,8 @@ verified proof. Maximum10live challenges and20new challenges/hour **per project 
 consumption do not reset the hourly budget. Attempts are at least10seconds apart; simultaneous project requests get429
 rather than holding shared lock-pool connections. Pending and even verified challenges are **nonexclusive**: they never
 reserve a name or block another project's challenge. Expired rows cannot grant access; challenge history older than24h
-is opportunistically pruned for that project on its next challenge, retaining no permanent reservation.
+is opportunistically pruned for that project on its next challenge, retaining no permanent reservation. Only a create whose
+answer was lost stays, for the count of the project's zones.
 
 A PostgreSQL session advisory lock serializes actual creates across every provider/alias in this database; busy returns409
 without consuming the proof. The complete create request has a10second deadline. A durable60second create-attempt

@@ -97,7 +97,7 @@ func Query(ctx context.Context, endpoint, name string, typ dnsmessage.Type) ([]d
 	return m.Answers, err
 }
 
-// exchange sends one question over TCP. ctx needs a deadline.
+// exchange sends one question over TCP and returns the raw answer with the id it must carry. ctx needs a deadline.
 func exchange(ctx context.Context, endpoint, name string, typ dnsmessage.Type) ([]byte, uint16, error) {
 	n, err := dnsmessage.NewName(name)
 	if err != nil {

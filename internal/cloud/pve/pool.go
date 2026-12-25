@@ -16,6 +16,7 @@ type PoolMember struct {
 	ID      string `json:"id"`   // "qemu/101" | "storage/pve1/local-zfs"
 	Type    string `json:"type"` // "qemu" | "lxc" | "storage"
 	VMID    int    `json:"vmid"`
+	Name    string `json:"name"` // of a VM; empty while Proxmox has no status of it
 	Node    string `json:"node"`
 	Storage string `json:"storage"`
 	// Template is 1 for a VM template. A pool also holds what was cloned into it or moved there by hand.

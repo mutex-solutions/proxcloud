@@ -5,8 +5,9 @@ Each release has its own key: HMAC-SHA256(UPDATE_CHECK_MASTER, the version witho
 secret of the environment `release` that only this file reads; the image build gets the key of its one release.
 
   update_check_key.py derive FILE   writes the key of the tag GITHUB_REF_NAME to FILE, hides it in the log and names it
-                                    in the step output `secret`. Without UPDATE_CHECK_MASTER: a warning and no output,
-                                    and the release never asks for updates.
+                                    in the step output `secret`. Without UPDATE_CHECK_MASTER it fails in our repository:
+                                    that release would never ask for updates, and nothing would say so. In a fork: a
+                                    warning and no output.
   update_check_key.py check IMAGE   asks the built image, because BuildKit does not put a secret in its cache key, so a
                                     cache can hand out a build without the key or one with another. With
                                     UPDATE_CHECK_MASTER the image must sign as the tag's version with the tag's key,
@@ -25,6 +26,8 @@ import sys
 import tarfile
 import tempfile
 
+# A release of this repository has a key, or it is not built. A fork has no key to give.
+REPOSITORY = "mutex-solutions/proxcloud"
 # In every image of the API: the address of the receiver in the binary, and the configuration with the history. A search
 # that does not find them is blind.
 CONTROLS = {"the binary": b"https://updates.mutex.solutions/v1/proxcloud/check", "the image configuration": b'"Entrypoint"'}
@@ -99,8 +102,10 @@ def main(command, target):
     if command != "derive":
         raise SystemExit(__doc__)
     if not master.strip():
-        print("::warning::no UPDATE_CHECK_MASTER secret: this release never asks for updates and is not counted")
-        return 0
+        ours = os.environ.get("GITHUB_REPOSITORY") == REPOSITORY
+        print(f"::{'error' if ours else 'warning'}::no UPDATE_CHECK_MASTER in the environment `release`: this release "
+              "would never ask for updates and would not be counted")
+        return 1 if ours else 0
     key = release_key(master, tag.removeprefix("v")).hex()
     print(f"::add-mask::{key}")
     path = Path(target)

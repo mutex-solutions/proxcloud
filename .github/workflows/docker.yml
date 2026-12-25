@@ -99,9 +99,10 @@ jobs:
       release: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
       reason: ${{ steps.classify.outputs.reason }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - id: classify
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -137,7 +138,7 @@ jobs:
       pull-requests: read
     steps:
       # Full history: the tag gate below asks whether the tagged commit is on origin/release/vX.Y.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -206,6 +207,8 @@ jobs:
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - &buildx
         name: Set up Docker Buildx
@@ -266,7 +269,8 @@ jobs:
           # whole proxcloud-sandbox-runtime image across builds, v0.13.0-rc.1 included: an OpenSSL with two fixed
           # HIGH CVEs (CVE-2026-124709, CVE-2026-107494) that security-scan.yml, which builds with --pull and no
           # cache, never saw. Only proxcloud-sandbox-runtime (mode=max below) can still take its build stages from the
-          # cache; the four mode=min images cached nothing but their final stage, so they now build every stage.
+          # cache, in `build-check`; the four mode=min images cached nothing but their final stage, so they now build
+          # every stage.
           pull: true
           no-cache-filters: runtime
           # The BuildKit layer cache, in the repository's Actions cache (10 GB, least recently used evicted
@@ -274,18 +278,18 @@ jobs:
           # product images"):
           # - One scope per image. The legs of this matrix shared the default scope, and a scope holds the
           #   entry of its last writer, so a leg mostly found the layers of another image.
-          # - Only a run on main writes. Pull requests and the merge queue read main's entries; what a
-          #   pull request or a tag writes can be read by that pull request or that tag alone, and those
-          #   writes (0.5 GB a run for the three Go images) filled the 10 GB and evicted every entry within
-          #   hours, main's with them.
+          # - Only a run on main writes. What a pull request or a tag writes can be read by that pull request
+          #   or that tag alone, and those writes (0.5 GB a run for the three Go images) filled the 10 GB and
+          #   evicted every entry within hours, main's with them.
           #   An empty cache-to writes nothing; a pull request from a fork or from Dependabot builds the same.
           # - mode=max (every stage's layers) only for proxcloud-sandbox-runtime, whose envd stage (a clone
           #   and a build of a pinned commit, 46 seconds) no source of ours changes. The four others write
           #   mode=min (the layers of the final image): what mode=max adds for them is the Go module and npm
           #   downloads (137 to 201 MB each), which take as long to fetch from the cache as to download
           #   again, and the compile, which every source change rebuilds.
-          # - What is pushed reads nothing: any job of a run of main can write main's entries, also one on a machine that
-          #   is not GitHub's (docs/ci-release.md, "Our own runners"). So only `build-check` has a cache-from.
+          # - Only a pull request and the merge queue read; in `build` the cache-from is empty. What is pushed takes nothing
+          #   from there: any job of a run of main can write main's entries, also one on a machine that is not
+          #   GitHub's (docs/ci-release.md, "Our own runners"). It costs proxcloud-sandbox-runtime the 46 seconds above.
           cache-from: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && format('type=gha,scope={0}', matrix.image) || '' }}
           cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,mode={0},scope={1}', matrix.image == 'proxcloud-sandbox-runtime' && 'max' || 'min', matrix.image) || '' }}
 
@@ -433,6 +437,8 @@ jobs:
       contents: write   # create the release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Validate app release tag and compute policy
         id: policy
@@ -519,7 +525,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Require every job that had to run, and say what was not applicable

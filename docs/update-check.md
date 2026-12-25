@@ -175,6 +175,8 @@ below, and answers with the newest version. This is all it keeps about installat
   for every site it serves.
 - **Backup.** The database is copied to private storage of the project at Cloudflare (R2). A deleted row can be in that copy
   for about 8 days more.
+- **Only a published release is announced.** Before the project announces a version, it checks that its stable release is
+  published on GitHub, also when it goes back to a lower one (`.github/workflows/publish-update.yml`).
 - Only the project can read the numbers. The receiver has no public page with them.
 
 ## Look at the request yourself

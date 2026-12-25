@@ -82,6 +82,16 @@ on("POST /pricing/:pid/service/:serviceId/types", ({ opts }) => ({
   data: ((opts.body as { billingResources?: BillingResource[] })?.billingResources ?? []).map(mockPrice),
 }))
 
+on("GET /project/:pid/cloud/:resourceId/records", ({ params }) => {
+  const name = db.cloud.find((x) => x.id === params.resourceId)?.data?.zone?.name
+  return {
+    data: [
+      { name, type: "NS", ttl: 3600, records: [{ content: "ns1.example.net.", disabled: false }] },
+      { name: `www.${name}`, type: "A", ttl: 300, records: [{ content: "203.0.113.10", disabled: false }] },
+    ],
+  }
+})
+
 on("GET /project/:pid/cloud/:resourceId", ({ params }) => {
   const r = db.cloud.find((x) => x.id === params.resourceId)
   // __mockServerGpu: a spec's stand-in for data.server.gpu.
@@ -295,6 +305,7 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
       case "RESET_PASSWORD": return ok({ password: "mock-new-password-2" })
       case "RESIZE": d.cpu = data?.cpu; d.memory_gib = data?.memoryGiB; return ok()
       case "UPGRADE": d.version = data?.version; d.status = "PROGRESSING"; return ok("UPGRADING")
+      case "UPDATE_SYSTEM_IMAGE": delete d.notice; delete d.system_image_update; return ok("UPDATING")
       case "RESIZE_STORAGE":
         d.storage_gib = data?.storageGiB
         if (d.disk_full) { delete d.disk_full; delete d.status_message }

@@ -122,8 +122,11 @@ type Component struct {
 	// Feature groups optional components under one setting. An empty feature is always rendered
 	// except for the services gateway, which follows the services it fronts.
 	// Declaring a feature does not by itself enable it for any installation (For) or upgrade (Classify).
-	Feature string         `yaml:"feature,omitempty" json:"feature,omitempty"`
-	Values  map[string]any `yaml:"values,omitempty" json:"values,omitempty"` // Helm values the component always gets
+	Feature string `yaml:"feature,omitempty" json:"feature,omitempty"`
+	// EvictAfterSeconds is how long the component's pods stay on a machine that Kubernetes has called lost, in place of
+	// the 300 seconds it gives every pod. Only for the components of evictable: single pods without a volume.
+	EvictAfterSeconds int            `yaml:"evictAfterSeconds,omitempty" json:"evictAfterSeconds,omitempty"`
+	Values            map[string]any `yaml:"values,omitempty" json:"values,omitempty"` // Helm values the component always gets
 }
 
 const (
@@ -451,6 +454,9 @@ func (b *BOM) Validate() error {
 			}
 		case c.Feature != "":
 			bad("%s: unsupported feature %q for this component", field, c.Feature)
+		}
+		if n := c.EvictAfterSeconds; n != 0 && (c.Cluster != ClusterWorkload || !slices.Contains(evictable, c.Name) || n < 10 || n > 300) {
+			bad("%s: evictAfterSeconds %d: 10 to 300, and only for %s on the workload cluster", field, n, strings.Join(evictable, ", "))
 		}
 		chart(field, c.Chart)
 		for _, v := range c.UpgradeFrom {

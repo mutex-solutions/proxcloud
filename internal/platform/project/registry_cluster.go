@@ -77,8 +77,12 @@ func (h *Handler) registryClusterAccess(w http.ResponseWriter, r *http.Request) 
 		h.fail(w, httpx.BadRequest("The name of a namespace has 1 to 63 lowercase letters, digits and hyphens, and no hyphen at its start or end"))
 		return
 	}
-	cr, ok := h.ownedResource(r.Context(), req.ClusterID, p)
-	if !ok || cr.Type != cloud.TypeKubernetesCluster {
+	cr, err := h.ownedResource(r.Context(), req.ClusterID, p)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	if cr == nil || cr.Type != cloud.TypeKubernetesCluster {
 		h.fail(w, errNoSuchCluster)
 		return
 	}

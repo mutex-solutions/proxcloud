@@ -61,7 +61,7 @@ jobs:
       not_run: ${{ steps.classify.outputs.not_run }}
       reason: ${{ steps.classify.outputs.reason }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
@@ -102,7 +102,7 @@ jobs:
       BUILD_CONTEXT: ${{ matrix.context }}
       APP: ${{ matrix.app }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
@@ -205,7 +205,7 @@ jobs:
             "security-scan:${SOURCE_SHA}"
 
       # Owner policy: fixed HIGH/CRITICAL and EOL block; unfixed are tracked until
-      # UNFIXED_REVIEW_BY in check_scan_report.py; one owner-approved, expiring VEX (OWNER_VEX).
+      # UNFIXED_REVIEW_BY in check_scan_report.py. No exception for any finding.
       - name: Fail closed on malformed reports, stale DB, EOL, or fixable HIGH/CRITICAL
         run: |
           set -euo pipefail
@@ -237,7 +237,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
@@ -254,7 +254,7 @@ jobs:
           python3 -m unittest discover -s .github/scripts/tests -p test_template_scan.py -v
 
       - name: Set up Docker Buildx for local template dependencies
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver: docker
 
@@ -308,7 +308,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
@@ -325,7 +325,7 @@ jobs:
           python3 -m unittest discover -s .github/scripts/tests -p test_base_scan.py -v
 
       - name: Set up Buildx for registry manifest inspection only
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver: docker
 
@@ -375,7 +375,7 @@ jobs:
     runs-on: *runner
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
@@ -406,7 +406,9 @@ jobs:
         run: |
           set -euo pipefail
           body="The full scan of \`${GITHUB_REF_NAME}\` failed: ${RUN_URL} (event \`${GITHUB_EVENT_NAME}\`, commit ${GITHUB_SHA})."
-          number="$(gh issue list --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // empty')"
+          # The bot's own issue with exactly this title: anybody can open one with the same words in it.
+          number="$(gh issue list --state open --app github-actions --search "in:title \"${TITLE}\"" --json number,title \
+            | jq -r --arg title "$TITLE" 'map(select(.title == $title))[0].number // empty')"
           if [ -n "$number" ]; then
             gh issue comment "$number" --body "$body"
           else
@@ -458,7 +460,7 @@ jobs:
     outputs:
       body: ${{ steps.render.outputs.body }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
@@ -573,7 +575,7 @@ jobs:
             const fallback = [marker, `## Security scan: ${status}`, '',
               `Source commit: \`${sha}\``,
               `Scan matrix result: **${scan}**; template-images result: **${templates}**; base-images result: **${bases}**; required gate: **${gate}**.`,  '',
-              'Policy: on final shipped targets any HIGH or CRITICAL with a fixed version, or an EOL OS, fails the gate; unfixed HIGH/CRITICAL are tracked until the re-review date, then block again. Raw upstream bases are report-only. One owner-approved, expiring VEX (CVE-2025-47273 in the pip 26.3 vendored SBOM) is listed in the reports. Scanner errors, stale DB, malformed or missing reports also fail.', '',
+              'Policy: on final shipped targets any HIGH or CRITICAL with a fixed version, or an EOL OS, fails the gate; unfixed HIGH/CRITICAL are tracked until the re-review date, then block again. Raw upstream bases are report-only. There is no exception for any finding. Scanner errors, stale DB, malformed or missing reports also fail.', '',
               `[Open this run and its report artifacts](${url})`, '', coverage, '',
               'Coverage jobs of a full run: source lockfiles, six product final images, one explicitly nondefault controlled-base prototype, eleven locally built non-GPU template outputs and thirteen upstream bases (including builder/donor/external Python inputs), registry blobs only. Raw base findings are not final installed-package evidence. GPU/CUDA remains SOURCE_ONLY/HOLD. When detailed rendering is unavailable, base details remain in the base-images artifact.',
               'Counts, package versions and advisory details are in the JSON reports. This comment reports overall job status; it does not invent counts or claim zero vulnerabilities outside that coverage.'

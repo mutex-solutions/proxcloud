@@ -14,7 +14,7 @@ import (
 func (h *Handler) e2bPrepareTemplate(w http.ResponseWriter, r *http.Request) {
 	c := e2bFrom(r)
 	ref := chi.URLParam(r, "templateID")
-	t, _, err := h.resolveCustomTemplate(r.Context(), c.proj.ID, ref)
+	t, _, err := h.resolveCustomTemplate(r.Context(), c.templates(), ref)
 	if err != nil {
 		if errors.Is(err, sandbox.ErrBadTemplate) {
 			e2bErr(w, http.StatusConflict, "template has no ready artifact; wait for its build/import status before preparing")
