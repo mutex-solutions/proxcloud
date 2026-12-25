@@ -347,6 +347,9 @@ func run() error {
 		return fmt.Errorf("DNS token store: %w", err)
 	}
 	projectH.SetDNSCredentials(dnsCreds)
+	if err := projectH.DNSNames().EnsureTable(ctx); err != nil {
+		return fmt.Errorf("DNS names store: %w", err)
+	}
 	projectH.SetCustomMenu(project.NewCustomMenuReader(pg))
 	// Ceph RGW (S3) per-project credentials — enables ceph-s3 provisioning + bucket writes.
 	cephCredRepo := cephcred.New(pg, enc)
@@ -450,6 +453,7 @@ func run() error {
 	projectH.SetProxmox(pveWithHolderLock)
 	warnInsecureProxmoxTLS(esSvc, log)
 	fillProviders(esSvc, auditSvc, cfg.DefaultRegion, log)
+	stampSandboxRecords(projectH.StampSandboxRecords, log)
 	// Proxmox flavor catalog (pgdoc `flavor`) — the admin-curated flavors PVE servers
 	// are created from (Proxmox itself has no flavor concept).
 	pveFlavorRepo := pveflavor.New(pg)
@@ -545,7 +549,7 @@ func run() error {
 	// Gate stream subscription on real project membership: a user may only subscribe to a project's
 	// stream if they are a member of that project (memberships.sub == user) who still belongs to
 	// the project's organization (org members are propagated as project memberships on create).
-	sseH.SetMembership(func(userID, projectID string) bool {
+	sseH.SetMembership(func(userID, projectID string) (bool, error) {
 		return projectSvc.IsProjectMember(context.Background(), projectID, userID)
 	})
 
@@ -793,7 +797,9 @@ func run() error {
 			return &csigw.VolumeRows{Reg: csiStore, ServiceID: es.ID, Project: projectID, Region: region, GW: gwPVE,
 				ProfileOf: es.PVEVolumeProfileFunc()}
 		}).
-		WithSandboxFactory(sandboxServiceFor)
+		WithSandboxFactory(sandboxServiceFor).
+		// Also with the platform switched off: what it installed still runs.
+		WithPlatformVolumes(platformlife.NewStore(pg, enc).DatabaseVolumes)
 	// Sandbox release gates (docs/managed-sandbox.md §3): read through the Proxmox provider that fences the workers.
 	projectH.SetSandboxGates(syncJob.SandboxReleaseGates)
 	adminH.SetSandboxGates(syncJob.SandboxReleaseGates)
@@ -820,7 +826,7 @@ func run() error {
 	suspensionJob.SetNotifier(mailSvc)
 	suspensionJob.SetAudit(auditSvc) // writes a system audit trail for CREATE/NOTIFY/SUSPEND/UNSUSPEND
 	cloudSuspender := billingCloudSuspender{orgs: orgRepo, projects: projectRepo, cloud: cloudRepo, services: esSvc, log: log, allowsEnabled: projectSvc.BillingAllowsEnabled,
-		deleteSandboxes: projectH.DeleteProjectSandboxes, kamajiFor: kamajiFactory}
+		deleteSandboxes: projectH.DeleteProjectSandboxes, waitForLoadBalancers: projectH.WaitForLoadBalancers, kamajiFor: kamajiFactory}
 	suspensionJob.SetCloudSuspender(cloudSuspender)
 	// ActivationService (billing/activation): the DIRECT activate/suspend/resume driven by
 	// the admin status transitions + the public Admin API. Activating a profile provisions
@@ -1173,7 +1179,7 @@ func run() error {
 		reader.Run(readerCtx)
 		defer func() { stopCatalog(); <-reader.Done() }() // cancel, then join the worker
 	}
-	defer startUpdateCheck(ctx, pg, cfg, sched, adminH, log)()
+	defer startUpdateCheck(ctx, pg, updatecheck.New(pg, cfg.UpdateCheck.Mode, cfg.UpdateCheck.Method, log), sched, adminH, log)()
 	// Create the receipt, smoke, blocklist and sandbox receipt tables up front: the enqueues read them
 	// inside their transaction (no auto-create there).
 	if err := tuSvc.Receipts.Ensure(ctx); err != nil {
@@ -1199,6 +1205,7 @@ func run() error {
 	// its runner (applies and removes) only with PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED
 	// too, since stage 2 imports the platform images through Template updates. Without the runner POST …/runs answers
 	// 409 platform_disabled.
+	var lostMachines *platformlife.LostMachines
 	if cfg.Jobs.PlatformEnabled {
 		platformStore := platformlife.NewStore(pg, enc)
 		// The operator's certificates (sandbox-proxy's with tls.mode secret), sealed with the portal's blob key; nil
@@ -1223,6 +1230,18 @@ func run() error {
 			run, err := platformStore.ActiveRun(ctx, installationID)
 			return run != nil, err
 		})
+		lostMachines = &platformlife.LostMachines{Store: platformStore, Provider: esSvc.Get, Log: log,
+			OnChange: func(in *platformlife.Installation, node string, off bool) {
+				ev := audit.SystemEvent()
+				ev.Action, ev.ResourceType, ev.ResourceID, ev.ResourceDisplayName = audit.ActionUpdate, "PLATFORM_INSTALLATION", in.ID, in.Name
+				ev.Outcome = audit.OutcomeSuccess
+				state := "in service"
+				if off {
+					state = "out of service: Proxmox says that the machine is off"
+				}
+				ev.Changes = []audit.PropertyChange{{Field: "node", NewValue: node}, {Field: "state", NewValue: state}}
+				auditSvc.LogAsync(ev)
+			}}
 		if cfg.Jobs.TemplateUpdatesVM {
 			adminH.SetPlatformRuns(jobStore)
 			prRunner := &platformlife.Runner{
@@ -1239,6 +1258,18 @@ func run() error {
 				PlaceLock:         projectH.PlaceLock,
 				Capacity:          adminH.PlatformCapacity,
 				ProjectName:       adminH.PlatformProjectName,
+				// Under the name of the timed sync, whose pass would rebuild what this one has half made.
+				FenceSandbox: func(ctx context.Context, serviceID string) error {
+					work, release, acquired, err := lock.New(pg).HoldWork(ctx, servicesSyncLock, 30*time.Second, 20*time.Second)
+					if err != nil {
+						return err
+					}
+					if !acquired {
+						return errors.New("a provider sync is running, and the machines are changed after it")
+					}
+					defer release()
+					return syncJob.FenceSandbox(work, serviceID)
+				},
 				Provider: func(ctx context.Context, id string) (*externalservice.ExternalService, error) {
 					es, err := esSvc.Get(ctx, id)
 					if errors.Is(err, externalservice.ErrNotFound) {
@@ -1271,6 +1302,7 @@ func run() error {
 				},
 			}
 			wireFunctionRecords(prRunner, adminH.SetPlatformFunctions, projectH)
+			adminH.SetRegistryFunctions(projectH.FunctionsOfRegistry)
 			prCtx, stopPR := context.WithCancel(ctx)
 			prDone := make(chan struct{})
 			go func() { defer close(prDone); prRunner.Run(prCtx) }()
@@ -1465,7 +1497,7 @@ func run() error {
 	}
 	// The maintenance jobs have a scheduler of their own, because turning the other one on also starts billing.
 	maintenance := scheduler.New(lock.New(pg))
-	registerMaintenance(maintenance, dnsCreds, log)
+	registerMaintenance(maintenance, maintenanceJobs(dnsCreds, projectH.DNSNames(), projectH, lostMachines), log)
 	adminH.SetDNSCredentials(dnsCreds)
 	adminH.SetMaintenanceOff(cfg.Jobs.MaintenanceOff)
 	startTimers(cfg, sched, maintenance, log)
@@ -1818,29 +1850,35 @@ func run() error {
 	return nil
 }
 
-// startUpdateCheck runs the daily update check (docs/update-check.md) and returns its stop. It never stops the start:
-// without its table there is no request, and the console has no switch to show.
-func startUpdateCheck(ctx context.Context, pg *pgdoc.DB, cfg *config.Config, sched *scheduler.Scheduler, adminH *admin.Handler, log *slog.Logger) func() {
-	uc := updatecheck.New(pg, cfg.UpdateCheck.Mode, cfg.UpdateCheck.Method, log)
-	err := uc.Ensure(ctx)
-	var st updatecheck.Status
-	if err == nil {
-		st, err = uc.Status(ctx)
-	}
-	if err != nil {
-		log.Warn("update check: off, its state could not be read", "err", err)
-		return func() {}
-	}
-	if st.State == updatecheck.StateOn {
-		log.Info("update check: on, once a day; turn it off in the admin console (System, Platform) or with PROXCLOUD_UPDATE_CHECK=off",
-			"noRequestBefore", st.NextAt, "docs", "docs/update-check.md")
-	} else {
-		log.Info("update check: nothing is sent", "state", st.State)
-	}
-	adminH.SetUpdateCheck(uc)
-	ucCtx, stop := context.WithCancel(ctx)
+// startUpdateCheck runs the daily update check (docs/update-check.md) and returns its stop. All of it, its table included,
+// is in a goroutine of its own: neither the database nor the first request, which a new installation sends now, holds the
+// start up or stops it. Without its table there is no request, and the console has no switch to show.
+func startUpdateCheck(ctx context.Context, pg *pgdoc.DB, uc *updatecheck.Checker, sched *scheduler.Scheduler, adminH *admin.Handler, log *slog.Logger) func() {
+	ctx, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
-	go func() { defer close(done); uc.Run(ucCtx, sched, lock.New(pg).Now) }()
+	go func() {
+		defer close(done)
+		err := uc.Ensure(ctx)
+		var st updatecheck.Status
+		if err == nil {
+			st, err = uc.Status(ctx)
+		}
+		if ctx.Err() != nil {
+			return // the process is stopping
+		}
+		if err != nil {
+			log.Warn("update check: off, its state could not be read", "err", err)
+			return
+		}
+		if st.State == updatecheck.StateOn {
+			log.Info("update check: on, once a day; turn it off in the admin console (System, Platform) or with PROXCLOUD_UPDATE_CHECK=off",
+				"nextRequest", st.NextAt, "docs", "docs/update-check.md")
+		} else {
+			log.Info("update check: nothing is sent", "state", st.State)
+		}
+		adminH.SetUpdateCheck(uc)
+		uc.Run(ctx, sched, lock.New(pg).Now)
+	}()
 	return func() { stop(); <-done }
 }
 
@@ -1877,16 +1915,27 @@ func drainTimers(ctx context.Context, log *slog.Logger, timers ...*scheduler.Sch
 	wg.Wait()
 }
 
-// registerMaintenance wires the maintenance jobs: the portal's own upkeep, which every site needs. A job belongs here
-// only when it charges nothing and starts no charge.
-func registerMaintenance(s *scheduler.Scheduler, dnsCreds *dnsnames.Credentials, log *slog.Logger) {
-	for _, j := range []scheduler.Job{
-		{Name: "dnsTokenCleanup", Spec: scheduler.DNSTokenCleanupSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: dnsCreds.Sweep},
-	} {
+// registerMaintenance puts the maintenance jobs on their scheduler.
+func registerMaintenance(s *scheduler.Scheduler, jobs []scheduler.Job, log *slog.Logger) {
+	for _, j := range jobs {
 		if err := s.Register(j); err != nil {
 			log.Error("register maintenance job", "name", j.Name, "err", err)
 		}
 	}
+}
+
+// maintenanceJobs are the portal's own upkeep, which every site needs. A job belongs here only when it charges nothing and
+// starts no charge. lostMachines is nil on a portal without managed services.
+func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, projectH *project.Handler, lostMachines *platformlife.LostMachines) []scheduler.Job {
+	jobs := []scheduler.Job{
+		{Name: "dnsTokenCleanup", Spec: scheduler.DNSTokenCleanupSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: dnsCreds.Sweep},
+		{Name: "dnsNames", Spec: scheduler.DNSNamesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: dnsNames.Sweep},
+		{Name: "certificatePlaces", Spec: scheduler.CertificatePlacesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.DeliverCertificates},
+	}
+	if lostMachines != nil {
+		jobs = append(jobs, scheduler.Job{Name: "platformLostMachines", Spec: scheduler.LostMachinesSpec, AtMostFor: time.Minute, AtLeastFor: 10 * time.Second, Fn: lostMachines.Pass})
+	}
+	return jobs
 }
 
 // registerJobs wires the charge cron (minutely/hourly/monthly) + the usage metrics job
@@ -1985,11 +2034,17 @@ func registerJobs(sched *scheduler.Scheduler, billingProvider string, chargeDisp
 				log.Info("bills collected via card", "paid", n)
 			}
 		}},
-		{Name: "servicesSync", Spec: scheduler.ServicesSyncSpec, AtMostFor: 14 * time.Minute, AtLeastFor: 30 * time.Second, Fn: func(ctx context.Context) {
+		{Name: servicesSyncLock, Spec: scheduler.ServicesSyncSpec, AtMostFor: 14 * time.Minute, AtLeastFor: 30 * time.Second, Fn: func(ctx context.Context) {
 			if n, err := sync.Run(ctx); err != nil {
 				log.Error("services sync job", "err", err)
 			} else if n > 0 {
 				log.Info("cloud resources synced", "count", n)
+			}
+		}},
+		// How full the disk of each managed database is (no database: one query per provider).
+		{Name: "databaseDisks", Spec: scheduler.DatabaseDiskSpec, AtMostFor: 4 * time.Minute, AtLeastFor: 30 * time.Second, Fn: func(ctx context.Context) {
+			if err := sync.RunDatabaseDisks(ctx); err != nil {
+				log.Error("database disks job", "err", err)
 			}
 		}},
 		{Name: "pveStateSync", Spec: scheduler.PVEStateSyncSpec, AtMostFor: 2 * time.Minute, AtLeastFor: 30 * time.Second, Fn: func(ctx context.Context) {
@@ -2114,6 +2169,9 @@ type billingCloudSuspender struct {
 	// deleteSandboxes ends a project's running sandboxes (D9: a suspension deletes them, keeps snapshots, and a resume
 	// brings none back). Nil: sandboxes are left alone.
 	deleteSandboxes func(ctx context.Context, p *project.Project) (int, error)
+	// waitForLoadBalancers returns when no change of the project's load balancers that began before the suspension is at
+	// work any more: one may be starting a stopped VM. Nil: nothing is waited for.
+	waitForLoadBalancers func(ctx context.Context, p *project.Project) error
 	// kamajiFor reaches the project's Kubernetes clusters, whose autoscalers a suspension stops before it pauses the
 	// workers. Nil: they are left alone.
 	kamajiFor func(*externalservice.ExternalService) (*kamaji.Service, error)
@@ -2228,6 +2286,13 @@ func (s billingCloudSuspender) pauseProjectServers(ctx context.Context, p *proje
 	}
 	if pause {
 		s.pauseAutoscalers(ctx, p)
+	}
+	// Only once the project is stored as not enabled: before that a change may begin at any time (an operator's disable walks
+	// again after the status).
+	if pause && s.waitForLoadBalancers != nil && !p.IsEnabled() {
+		if err := s.waitForLoadBalancers(ctx, p); err != nil {
+			s.log.Error("suspender: a load balancer may still be changing, the servers are paused anyway", "project", p.ID, "err", err)
+		}
 	}
 	for _, serviceID := range p.ServiceIDs() {
 		es, err := s.services.Get(ctx, serviceID)
@@ -2419,6 +2484,9 @@ type functionRecords interface {
 	ForgetFunctionTokens()
 }
 
+// servicesSyncLock is the name of the timed provider sync, and of its lock.
+const servicesSyncLock = "servicesSync"
+
 // wireFunctionRecords gives a platform run the read and the end of function records (functions off, sandboxes off,
 // Remove: a run that finds them nil refuses), and the admin handler the same read for the save of functions off and
 // the drop of the cached wake tokens after a run stored a new one.
@@ -2481,6 +2549,16 @@ func warnInsecureProxmoxTLS(services *externalservice.Service, log *slog.Logger)
 			log.Warn("SECURITY: Proxmox provider is reached WITHOUT TLS certificate verification (insecureTls): its API token and its servers' passwords are exposed to anyone who can intercept the connection. Set the cluster's CA certificate or a fingerprint pin on the provider and turn insecureTls off",
 				"serviceId", es.ID, "name", es.Name, "apiUrl", es.PVEConfig().APIURL)
 		}
+	}
+}
+
+// stampSandboxRecords says which sandbox provider the API keys and templates of an older release are on. A failure is logged
+// and stops nothing: a record that names none works as before, and the job sandboxBuildSync tries again every minute.
+func stampSandboxRecords(stamp func(context.Context) error, log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := stamp(ctx); err != nil {
+		log.Warn("startup: could not write the sandbox provider into the API keys and templates that name none", "err", err)
 	}
 }
 

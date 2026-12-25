@@ -122,8 +122,11 @@ type Component struct {
 	// Feature groups optional components under one setting. An empty feature is always rendered
 	// except for the services gateway, which follows the services it fronts.
 	// Declaring a feature does not by itself enable it for any installation (For) or upgrade (Classify).
-	Feature string         `yaml:"feature,omitempty" json:"feature,omitempty"`
-	Values  map[string]any `yaml:"values,omitempty" json:"values,omitempty"` // Helm values the component always gets
+	Feature string `yaml:"feature,omitempty" json:"feature,omitempty"`
+	// EvictAfterSeconds is how long the component's pods stay on a machine that Kubernetes has called lost, in place of
+	// the 300 seconds it gives every pod. Only for the components of evictable: single pods without a volume.
+	EvictAfterSeconds int            `yaml:"evictAfterSeconds,omitempty" json:"evictAfterSeconds,omitempty"`
+	Values            map[string]any `yaml:"values,omitempty" json:"values,omitempty"` // Helm values the component always gets
 }
 
 const (
@@ -164,8 +167,8 @@ func (b *BOM) Feature(name string) *Component {
 }
 
 // enabledFeatures are the optional features the installation settings ask for, from the closed list of
-// Component.Feature: shared sandboxes select "sandbox", an enabled object store block selects "objectstore", and each
-// database engine of spec.databases selects its operator (databases.go).
+// Component.Feature: shared sandboxes select "sandbox", an enabled object store block selects "objectstore", each
+// database engine of spec.databases selects its operator (databases.go), and an enabled registry selects "registry".
 // Features the BOM does not declare have no components to keep.
 func (s Spec) enabledFeatures() []string {
 	var out []string
@@ -179,6 +182,9 @@ func (s Spec) enabledFeatures() []string {
 		if e := databaseEngineOf(name); e != nil {
 			out = append(out, e.feature)
 		}
+	}
+	if s.Registry.enabled() {
+		out = append(out, FeatureRegistry)
 	}
 	return out
 }
@@ -429,12 +435,28 @@ func (b *BOM) Validate() error {
 			for _, p := range databaseOperatorOf(&c).problems(&c) {
 				bad("%s: %s", field, p)
 			}
+		// By the names as well as the feature: an entry without it would be a registry on every platform.
+		case c.Feature == FeatureRegistry || c.Name == FeatureRegistry || c.Chart.Name == registryChart:
+			if c.Feature != FeatureRegistry || c.Name != FeatureRegistry || c.Namespace != FeatureRegistry || !workloadApp || c.Group != GroupSystem || !c.Stateful {
+				bad("%s: the registry is the stateful workload application %s with that feature, in group system and namespace %s, the only one its chart runs in", field, FeatureRegistry, FeatureRegistry)
+			}
+			if c.Chart.Name != registryChart || c.Chart.Repo != ownRepo+"charts" || movingZero.MatchString(c.Chart.Version) {
+				bad("%s: requires the pinned %s chart from our chart repository", field, registryChart)
+			}
+			for _, before := range b.Components {
+				if before.Cluster == ClusterWorkload && slices.Contains([]string{"cert-manager", "proxmox-csi", platformComponent}, before.Name) && before.Wave >= c.Wave {
+					bad("%s: wave %d must follow %s (wave %d): the registry needs its certificate, its volume and an address of the MetalLB pool", field, c.Wave, before.Name, before.Wave)
+				}
+			}
 		case c.Feature == FeatureSandbox:
 			if !ownPackage(c.Chart.Repo) || !workloadApp || c.Group != "" || c.Stateful {
 				bad("%s: feature %q requires a workload application of our own chart, without a group and not stateful", field, c.Feature)
 			}
 		case c.Feature != "":
 			bad("%s: unsupported feature %q for this component", field, c.Feature)
+		}
+		if n := c.EvictAfterSeconds; n != 0 && (c.Cluster != ClusterWorkload || !slices.Contains(evictable, c.Name) || n < 10 || n > 300) {
+			bad("%s: evictAfterSeconds %d: 10 to 300, and only for %s on the workload cluster", field, n, strings.Join(evictable, ", "))
 		}
 		chart(field, c.Chart)
 		for _, v := range c.UpgradeFrom {
@@ -478,9 +500,10 @@ func (b *BOM) Validate() error {
 			}
 		}
 	}
-	// A run takes the operator's namespace as its own (databaseOperators), so no other component may bring it.
+	// A run takes the namespace of an operator and of the registry as its own (databaseOperators, registryPrepare), so no
+	// other component may bring it.
 	for _, op := range b.Components {
-		if op.Cluster != ClusterWorkload || databaseOperatorOf(&op) == nil {
+		if op.Cluster != ClusterWorkload || databaseOperatorOf(&op) == nil && op.Feature != FeatureRegistry {
 			continue
 		}
 		for _, c := range b.Components {

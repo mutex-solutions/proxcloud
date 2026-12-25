@@ -51,6 +51,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
@@ -155,6 +156,8 @@ func platformStoreErr(w http.ResponseWriter, err error) bool {
 		platformErr(w, http.StatusConflict, "run_active", err.Error(), nil)
 	case errors.Is(err, platformlife.ErrObjectStorePreserved):
 		platformErr(w, http.StatusConflict, platformlife.CodeObjectStorePreserved, err.Error(), nil)
+	case errors.Is(err, platformlife.ErrRegistryPreserved):
+		platformErr(w, http.StatusConflict, platformlife.CodeRegistryPreserved, err.Error(), nil)
 	case errors.Is(err, platformlife.ErrNoEncryptionKey):
 		platformErr(w, http.StatusConflict, "no_encryption_key", err.Error(), nil)
 	case errors.Is(err, platformlife.ErrBadConfirm):
@@ -217,6 +220,8 @@ type installationView struct {
 	ObjectStoreHeldBy []string `json:"objectStoreHeldBy,omitempty"`
 	// StoreACME names whether an ACME solver token is stored (provider only, never the token).
 	StoreACME *storeACMEView `json:"storeAcme,omitempty"`
+	// RegistryACME is the same for the registry's own token; without one the registry uses the gateway's.
+	RegistryACME *storeACMEView `json:"registryAcme,omitempty"`
 	// Live is set with ?live=1 only: read from the seed at request time, never stored.
 	Live *platformlife.LiveState `json:"live,omitempty"`
 	// SchedulerNote is platformlife.SchedulerOffNote while the job scheduler is off, else absent.
@@ -264,6 +269,9 @@ func (h *Handler) platformView(r *http.Request, in *platformlife.Installation) (
 	}
 	if sec.StoreACME != nil && sec.StoreACME.CloudflareToken != "" {
 		v.StoreACME = &storeACMEView{Provider: sec.StoreACME.Provider, Stored: true}
+	}
+	if sec.Registry != nil && sec.Registry.CloudflareToken != "" {
+		v.RegistryACME = &storeACMEView{Provider: "cloudflare", Stored: true}
 	}
 	return v, nil
 }
@@ -328,10 +336,14 @@ type installationRequest struct {
 	// DeleteData is the operator's approval to delete a stateful feature's data: "delete the data" only. On an update
 	// it lets a save turn an enabled store pair off; any other value is refused.
 	DeleteData string `json:"deleteData"`
+	// RegistryPrice is the price rule of the container registry, a body of POST /admin/price-plan/rule. An update whose
+	// settings have the registry on stores it in the transaction of the save: one that is refused writes neither.
+	RegistryPrice *pricePlanRuleReq `json:"registryPrice"`
 }
 
-// siteDefaults is platformSiteDefaults for a saved installation, with its audit record.
-func (h *Handler) siteDefaults(r *http.Request, in *platformlife.Installation, before map[string]any) *siteChanges {
+// siteDefaults is platformSiteDefaults for a saved installation, with its audit record. price is the price rule the save
+// stored with it, or nil.
+func (h *Handler) siteDefaults(r *http.Request, in *platformlife.Installation, before map[string]any, price pgdoc.M) *siteChanges {
 	var ch *siteChanges
 	// The save is stored: its audit record is written whether or not the provider can be read.
 	if es, err := h.esSvc.Get(r.Context(), in.ServiceID); err == nil && es != nil {
@@ -340,6 +352,9 @@ func (h *Handler) siteDefaults(r *http.Request, in *platformlife.Installation, b
 	after := asSnapshot(in)
 	if ch != nil && (len(ch.BlockedCIDRs) > 0 || len(ch.BlockedCIDRsRemoved) > 0 || ch.ZoneWithoutDHCP != "") {
 		after["providerNetwork"] = map[string]any{"blockedCidrsAdded": ch.BlockedCIDRs, "blockedCidrsRemoved": ch.BlockedCIDRsRemoved, "zoneWithoutDhcp": ch.ZoneWithoutDHCP}
+	}
+	if price != nil {
+		after["registryPrice"] = price
 	}
 	audit.RecordSnapshots(r.Context(), before, after)
 	return ch
@@ -382,13 +397,25 @@ func (h *Handler) checked(r *http.Request, in *platformlife.Installation, preset
 	problems = append(problems, in.ControlPlaneCountProblems()...)
 	problems = append(problems, in.SandboxProblems()...)
 	problems = append(problems, in.DatabaseProblems()...)
+	problems = append(problems, in.RegistryProblems()...)
 	problems = append(problems, in.AutoscaleProblems()...)
+	problems = append(problems, in.StorePagesProblems()...)
 	// tls.mode secret: a certificate stored for this installation that serves the domain (none before its first save).
 	if sec == nil {
 		sec = &platformlife.Secrets{}
 	}
 	problems = append(problems, in.SandboxTLSProblems(sec.Certificates, time.Now())...)
 	problems = append(problems, in.ObjectStoreTLSProblems(sec, time.Now())...)
+	problems = append(problems, in.RegistryTLSProblems(sec, time.Now())...)
+	if in.Spec.Registry != nil && in.Spec.Registry.Enabled {
+		rows, err := h.repo.ListRaw(r.Context(), externalServiceCollection)
+		if err != nil {
+			return err
+		}
+		if why := platformlife.RegistryHostTaken(rows, in.ID, in.Spec.Registry.Host); why != "" {
+			problems = append(problems, "spec.registry.host: "+why)
+		}
+	}
 	problems = append(problems, in.SiteProblems(platformlife.SiteOf(es))...)
 	// One TLS connection to the portal while functions are asked for: refused when sandbox-proxy could not verify it.
 	problems = append(problems, in.Spec.FunctionsPortalRefusal(r.Context())...)
@@ -410,12 +437,7 @@ func installationPerms(spec platformlife.Spec) []string {
 
 // installationGate checks installationPerms; false = the 403 went out.
 func (h *Handler) installationGate(w http.ResponseWriter, r *http.Request, spec platformlife.Spec) bool {
-	_, granted, _ := h.adminContext(r)
-	if missing := missingPerm(granted, installationPerms(spec)); missing != "" {
-		httpx.WriteError(w, httpx.Forbidden("Attaching the providers to all projects (spec.tenants.attach: all) needs the permission: "+missing))
-		return false
-	}
-	return true
+	return h.gate(w, r, "Attaching the providers to all projects (spec.tenants.attach: all) needs the permission: ", installationPerms(spec)...)
 }
 
 func (h *Handler) platformCreate(w http.ResponseWriter, r *http.Request) {
@@ -430,6 +452,10 @@ func (h *Handler) platformCreate(w http.ResponseWriter, r *http.Request) {
 		platformErr(w, http.StatusBadRequest, "invalid_delete_data", err.Error(), nil)
 		return
 	}
+	if req.RegistryPrice != nil {
+		platformErr(w, http.StatusBadRequest, "invalid_installation", "registryPrice goes with a save that has the container registry on, and a new installation has no certificate for one yet: save the installation first", nil)
+		return
+	}
 	if h.esSvc == nil {
 		httpx.WriteError(w, serviceNotFoundErr(req.ServiceID))
 		return
@@ -440,7 +466,7 @@ func (h *Handler) platformCreate(w http.ResponseWriter, r *http.Request) {
 	if platformStoreErr(w, h.checked(r, in, req.Preset, nil, false)) || platformStoreErr(w, h.platform.Create(r.Context(), in)) {
 		return
 	}
-	httpx.OK(w, &installationView{Installation: in, SiteChanges: h.siteDefaults(r, in, asSnapshot(in))})
+	httpx.OK(w, &installationView{Installation: in, SiteChanges: h.siteDefaults(r, in, asSnapshot(in), nil)})
 }
 
 func (h *Handler) platformUpdate(w http.ResponseWriter, r *http.Request) {
@@ -456,7 +482,18 @@ func (h *Handler) platformUpdate(w http.ResponseWriter, r *http.Request) {
 		platformErr(w, http.StatusBadRequest, "invalid_delete_data", err.Error(), nil)
 		return
 	}
-	before, after, err := h.platform.Update(r.Context(), chi.URLParam(r, "id"), req.Rev, approveDelete, func(old platformlife.Installation) (*platformlife.Installation, error) {
+	if req.RegistryPrice != nil {
+		if !h.require(w, r, pricePlanManagePerm) {
+			return
+		}
+		// Inside a transaction a statement on a missing table fails the transaction, so the tables come first.
+		for _, c := range []string{pricePlanCollection, pricePlanRuleCollection} {
+			if httpx.WriteError(w, h.repo.c(c).Ensure(r.Context())) {
+				return
+			}
+		}
+	}
+	change := func(old platformlife.Installation) (*platformlife.Installation, error) {
 		next := old
 		next.Name, next.Spec = req.Name, req.Spec
 		if req.ServiceID != "" {
@@ -482,6 +519,7 @@ func (h *Handler) platformUpdate(w http.ResponseWriter, r *http.Request) {
 			platformlife.KeepMachines(&old.Spec, &next.Spec)
 			platformlife.KeepSandbox(&old.Spec, &next.Spec)
 			platformlife.KeepDatabases(&old.Spec, &next.Spec)
+			platformlife.KeepRegistry(&old.Spec, &next.Spec)
 			platformlife.KeepAutoscale(&old.Spec, &next.Spec)
 		}
 		if why := h.sandboxOffRefused(r.Context(), &old, &next); why != "" {
@@ -501,16 +539,24 @@ func (h *Handler) platformUpdate(w http.ResponseWriter, r *http.Request) {
 				msg: "These fields cannot change once the platform was installed (serviceId never): " + strings.Join(fixed, ", "), problems: fixed}
 		}
 		return &next, nil
+	}
+	var before, after *platformlife.Installation
+	var price pgdoc.M
+	var v *installationView
+	err = h.platform.DB.WithTx(r.Context(), func(ctx context.Context) (err error) {
+		before, after, err = h.platform.Update(ctx, chi.URLParam(r, "id"), req.Rev, approveDelete, change)
+		if err == nil && req.RegistryPrice != nil {
+			price, err = h.saveRegistryPrice(ctx, req.RegistryPrice, after)
+		}
+		if err == nil { // read before the commit: an error after it would say that nothing was saved
+			v, err = h.platformView(r.WithContext(ctx), after)
+		}
+		return err
 	})
 	if platformStoreErr(w, err) {
 		return
 	}
-	changes := h.siteDefaults(r, after, asSnapshot(before))
-	v, err := h.platformView(r, after)
-	if httpx.WriteError(w, err) {
-		return
-	}
-	v.SiteChanges = changes
+	v.SiteChanges = h.siteDefaults(r, after, asSnapshot(before), price)
 	httpx.OK(w, v)
 }
 
@@ -748,7 +794,7 @@ func (h *Handler) PlatformPreflight(ctx context.Context, in *platformlife.Instal
 	if sec == nil {
 		sec = &platformlife.Secrets{}
 	}
-	pf := platformlife.Preflight{Installation: in, Site: platformlife.SiteOf(es), Allow: es.PVESandboxEndpoints(), Certificates: sec.Certificates, StoreACME: sec.StoreACME,
+	pf := platformlife.Preflight{Installation: in, Site: platformlife.SiteOf(es), Allow: es.PVESandboxEndpoints(), Certificates: sec.Certificates, StoreACME: sec.StoreACME, Registry: sec.Registry,
 		Portal: portal, ProviderDisabled: es.IsDisabled(),
 		TemplateUpdatesVM: h.templateUpdates != nil && h.templateUpdates.VMEnabled, SchedulerOff: !h.jobsScheduler}
 	pf.MintStores, pf.MintZones = platformlife.MintScopeOf(es)
@@ -1018,7 +1064,7 @@ func (h *Handler) platformRunStart(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	run, err := h.platform.StartRun(r.Context(), h.platformJobs, chi.URLParam(r, "id"), req.Kind, adminActor(r), req.Confirm, req.TargetBOM, req.Part, backup, roll, req.RotateFunctionWakeToken, deleteData)
-	if platformStoreErr(w, err) {
+	if platformStoreErr(w, h.namesRegistryFunctions(r.Context(), chi.URLParam(r, "id"), err)) {
 		return
 	}
 	before, after := map[string]any{}, map[string]any{}
@@ -1264,6 +1310,12 @@ func (h *Handler) PlatformRegister(ctx context.Context, body map[string]any) (id
 				return err
 			}
 		}
+		// Two installations that register one registry host at once: the second sees the row of the first.
+		if reg, _ := cfg["registry"].(map[string]any); reg != nil {
+			if err := h.repo.db.LockXact(ctx, fmt.Sprint("registry-host:", reg["host"])); err != nil {
+				return err
+			}
+		}
 		rows, err := h.repo.ListRaw(ctx, externalServiceCollection)
 		if err != nil {
 			return err
@@ -1299,7 +1351,7 @@ func (h *Handler) PlatformRegister(ctx context.Context, body map[string]any) (id
 		// credential follows the same rule. A body without config.database.backup (object storage off, or before its
 		// credential exists) clears the backup secret keys along with the block: an adopted row must not keep a
 		// stale backup credential.
-		keys := []string{"adminAccessKey", "adminSecretKey", "backupAccessKey", "backupSecretKey"}
+		keys := []string{"adminAccessKey", "adminSecretKey", "backupAccessKey", "backupSecretKey", "signingKey", "pullKey"}
 		bodyCfg, _ := body["config"].(map[string]any)
 		bodyDB, _ := bodyCfg["database"].(map[string]any)
 		if _, has := bodyDB["backup"].(map[string]any); has {

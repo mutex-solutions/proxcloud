@@ -9,7 +9,9 @@ package project
 //     a finite scan/recheck alone cannot prevent concurrent reference acquisition.
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -30,26 +32,31 @@ import (
 )
 
 // SyncSandboxBuilds folds finished build pods into their templates and drops fork snapshots past their reuse window
-// (scheduled every minute).
+// (scheduled every minute). It says first whose the records are that an API of an older release wrote since the last run
+// (StampSandboxRecords).
 func (h *Handler) SyncSandboxBuilds(ctx context.Context) {
 	if h.sbTemplates == nil || h.sandboxFor == nil {
 		return
+	}
+	if err := h.StampSandboxRecords(ctx); err != nil {
+		slog.Warn("build sync: write the sandbox provider into keys and templates", "err", err)
 	}
 	var all []sandboxTemplateDoc
 	if err := h.sbTemplates.Find(ctx, pgdoc.M{}, &all); err != nil {
 		slog.Warn("build sync: list templates", "err", err)
 		return
 	}
-	callers := map[string]*e2bCaller{}
-	callerOf := func(projectID string) *e2bCaller {
-		if c, ok := callers[projectID]; ok {
+	callers := map[[2]string]*e2bCaller{}
+	callerOf := func(t *sandboxTemplateDoc) *e2bCaller {
+		k := [2]string{t.ProjectID, t.ServiceID}
+		if c, ok := callers[k]; ok {
 			return c
 		}
 		var c *e2bCaller
-		if proj, err := h.svc.repo.FindByID(ctx, projectID); err == nil && proj != nil {
-			c, _, _ = h.e2bCallerFor(ctx, nil, proj)
+		if proj, err := h.svc.repo.FindByID(ctx, t.ProjectID); err == nil && proj != nil {
+			c, _, _ = h.e2bCallerFor(ctx, nil, proj, t.ServiceID)
 		}
-		callers[projectID] = c
+		callers[k] = c
 		return c
 	}
 	for i := range all {
@@ -60,7 +67,7 @@ func (h *Handler) SyncSandboxBuilds(ctx context.Context) {
 			continue
 		}
 		if len(t.RetiredBuilds) > 0 {
-			if c := callerOf(t.ProjectID); c != nil {
+			if c := callerOf(t); c != nil {
 				if err := h.cleanupRetiredPins(ctx, c.ss, t); err != nil {
 					slog.Warn("build sync: retired reference hold", "template", t.ID)
 				}
@@ -68,12 +75,12 @@ func (h *Handler) SyncSandboxBuilds(ctx context.Context) {
 		}
 		if t.ForkUntil != nil && time.Now().After(*t.ForkUntil) { // a fork's snapshot no retry took
 			if t.Internal && t.Kind == "snapshot" {
-				c := callerOf(t.ProjectID)
+				c := callerOf(t)
 				if c == nil || !sandbox.SavedLifecycleAvailable(c.ss.Config()) {
 					continue
 				}
 			}
-			if c := callerOf(t.ProjectID); c != nil {
+			if c := callerOf(t); c != nil {
 				if err := h.deleteTemplate(ctx, c.ss, t); err != nil {
 					slog.Warn("build sync: drop fork snapshot", "template", t.ID, "err", err)
 				}
@@ -83,7 +90,7 @@ func (h *Handler) SyncSandboxBuilds(ctx context.Context) {
 		for j := range t.Builds {
 			bl := &t.Builds[j]
 			if bl.Registry != nil {
-				if c := callerOf(t.ProjectID); c != nil {
+				if c := callerOf(t); c != nil {
 					h.syncBuildPod(ctx, c, t, bl, false)
 				}
 				continue
@@ -91,7 +98,7 @@ func (h *Handler) SyncSandboxBuilds(ctx context.Context) {
 			if !buildNeedsSync(bl) {
 				continue
 			}
-			c := callerOf(t.ProjectID)
+			c := callerOf(t)
 			if c == nil {
 				continue
 			}
@@ -236,9 +243,16 @@ const manifestAccept = "application/vnd.oci.image.manifest.v1+json, application/
 	"application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json"
 
 func (o *ociRegistry) do(ctx context.Context, method, path, accept string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, o.base+path, nil)
+	return o.send(ctx, method, path, accept, "", nil)
+}
+
+func (o *ociRegistry) send(ctx context.Context, method, path, accept, contentType string, body io.Reader) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, o.base+path, body)
 	if err != nil {
 		return nil, err
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	if o.pass != "" {
 		req.Header.Set("Authorization", "Bearer "+o.pass)
@@ -355,6 +369,36 @@ func (o *ociRegistry) delete(ctx context.Context, a registryArtifact) error {
 func (o *ociRegistry) remove(ctx context.Context, repo, ref string) error {
 	if _, err := o.head(ctx, http.MethodDelete, "/v2/"+repo+"/manifests/"+ref); err != nil && !isOCIStatus(err, http.StatusNotFound) {
 		return err
+	}
+	return nil
+}
+
+// tagImage puts tag on the image with this digest: its manifest is written once more, and no layer moves.
+func (o *ociRegistry) tagImage(ctx context.Context, repo, digest, tag string) error {
+	path := "/v2/" + repo + "/manifests/"
+	res, err := o.do(ctx, http.MethodGet, path+digest, manifestAccept)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return ociStatus{"GET " + path + digest, res.StatusCode}
+	}
+	manifest, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
+	if err != nil {
+		return err
+	}
+	if got := fmt.Sprintf("sha256:%x", sha256.Sum256(manifest)); got != digest { // cut off, or another one
+		return fmt.Errorf("registry: the manifest of %s@%s has the digest %s", repo, digest, got)
+	}
+	put, err := o.send(ctx, http.MethodPut, path+tag, "", res.Header.Get("Content-Type"), bytes.NewReader(manifest))
+	if err != nil {
+		return err
+	}
+	defer put.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(put.Body, 1<<20))
+	if put.StatusCode != http.StatusCreated {
+		return ociStatus{"PUT " + path + tag, put.StatusCode}
 	}
 	return nil
 }

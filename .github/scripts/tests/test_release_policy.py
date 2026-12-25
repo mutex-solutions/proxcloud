@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -63,8 +64,8 @@ def judge(runs=(), comments=(), total=None):
     return policy.check_nightly("o/r", answers(runs, comments, total), LINE, SHA)
 
 
-def comment(body, association="MEMBER", user_type="User"):
-    return {"body": body, "author_association": association, "user": {"type": user_type}}
+def comment(body, login="hiento09"):
+    return {"body": body, "author_association": "MEMBER", "user": {"login": login, "type": "User"}}
 
 
 class NightlyGateTests(unittest.TestCase):
@@ -132,15 +133,21 @@ class NightlyGateTests(unittest.TestCase):
                 self.assertIn("no triage verdict names it", judge([run]))
                 self.assertIsNone(policy.nightly_verdict(run, [comment("Looked at it.\n" + verdict)]))
         run = nightly_run()
-        for refused in (comment(verdict, association="CONTRIBUTOR"), comment(verdict, association="NONE"),
-                        comment(verdict, user_type="Bot"),
+        for refused in (comment(verdict, login="a-member-who-may-only-read"), comment(verdict, login="github-actions[bot]"),
+                        {**comment(verdict), "user": None},                  # the account is deleted
                         comment("triage-verdict: 4712 another run"),         # names another run
                         comment("triage-verdict: 4711"),                     # no verdict after the id
                         comment("> " + verdict),                             # a quote of someone's verdict
                         comment("see `triage-verdict: 4711 x` in the issue"),  # not at the start of a line
                         comment("triage-verdict: 47110 a longer id")):
-            with self.subTest(body=refused["body"], who=refused["author_association"]):
+            with self.subTest(body=refused["body"], who=refused["user"]):
                 self.assertIsNotNone(policy.nightly_verdict(run, [refused]))
+
+    def test_a_verdict_counts_from_the_owners_of_github_in_codeowners(self):
+        owners = re.findall(r"(?m)^/\.github/ (.+)$", (ROOT / ".github/CODEOWNERS").read_text(encoding="utf-8"))
+        self.assertEqual([line.split() for line in owners], [["@" + login for login in policy.MAINTAINERS]])
+        for login in policy.MAINTAINERS:
+            self.assertIsNone(policy.nightly_verdict(nightly_run(), [comment("triage-verdict: 4711 a mirror", login)]))
 
     def test_comments_are_read_since_the_run_on_every_page(self):
         pages = {1: [comment("x")] * 100, 2: [comment("triage-verdict: 4711 test defect, fixed in #700")]}
@@ -356,6 +363,42 @@ class TagOnItsLineTests(LineRepository):
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(policy.main(), code)
                 check.assert_called_once_with("v0.14.1")
+
+
+class ChartOnMergedCodeTests(LineRepository):
+    """A managed chart is tagged on main or on a release branch, never on a commit that nobody merged."""
+
+    def chart(self):
+        return subprocess.run([sys.executable, str(self.root / ".github/scripts/release_policy.py"), "chart"],
+                              capture_output=True, text=True, env={"PATH": os.environ["PATH"]})
+
+    def test_a_commit_of_main_or_of_a_release_branch_passes_and_any_other_is_refused(self):
+        self.install_scripts()
+        self.assertEqual(self.chart().returncode, 0, self.chart().stderr)  # the head of main
+        self.commit()
+        self.assertEqual(self.chart().returncode, 1)  # not on origin yet
+        self.publish()
+        git(self.root, "switch", "--quiet", "--detach", "HEAD~1")
+        self.assertEqual(self.chart().returncode, 0)  # an older commit of main, as a tag checks it out
+        self.switch("release/v0.14")
+        self.commit()
+        self.assertEqual(self.chart().returncode, 1)
+        self.publish()
+        self.assertEqual(self.chart().returncode, 0)
+        for branch in ("feat/chart", "release/next", "main-2"):
+            with self.subTest(branch=branch):
+                self.switch(branch, "main")
+                self.commit()
+                self.publish()
+                result = self.chart()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("::error::the tagged commit is neither on origin/main nor on a release branch", result.stderr)
+
+    def test_a_checkout_without_the_branches_is_refused(self):
+        self.install_scripts()
+        for branch in ("main", "release/v0.14"):
+            git(self.root, "update-ref", "-d", "refs/remotes/origin/" + branch)
+        self.assertEqual(self.chart().returncode, 1)
 
 
 class BaseCheckTests(LineRepository):
@@ -1238,9 +1281,9 @@ class ReleaseContractTests(unittest.TestCase):
 
     def test_managed_chart_versions_stay_independent(self):
         self.assertEqual(read_yaml("deploy/charts/database-cluster/Chart.yaml")["version"], "0.6.4")
-        self.assertEqual(read_yaml("deploy/charts/proxmox-kamaji-cluster/Chart.yaml")["version"], "0.3.1")
+        self.assertEqual(read_yaml("deploy/charts/proxmox-kamaji-cluster/Chart.yaml")["version"], "0.3.2")
         self.assertEqual(read_yaml("deploy/charts/proxcloud-sandbox/Chart.yaml")["version"], "0.2.7")
-        self.assertEqual(read_yaml("deploy/charts/proxcloud-services-gateway/Chart.yaml")["version"], "0.3.3")
+        self.assertEqual(read_yaml("deploy/charts/proxcloud-services-gateway/Chart.yaml")["version"], "0.4.0")
         self.assertEqual(read_yaml("deploy/charts/proxcloud-registry/Chart.yaml")["version"], "0.1.0")
 
     def test_charts_readme_names_the_source_versions(self):
@@ -1316,7 +1359,9 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertLess(names.index(scan), names.index(gate))
         self.assertLess(names.index(gate), login)
         self.assertLess(login, push)
-        self.assertEqual(steps[push]["run"], 'docker push "$LOCAL_IMAGE"')
+        # What goes up is the scanned image, on a branch as on a tag (test_ci_gates.py runs the step).
+        self.assertEqual(re.findall(r"docker (?:push|tag) .+", steps[push]["run"]),
+                         ['docker push "$LOCAL_IMAGE"', 'docker tag "$LOCAL_IMAGE" "$pushed"', 'docker push "$pushed" | tee push.log'])
 
     def test_only_the_api_image_is_stamped_and_checked_before_the_push(self):
         steps = read_yaml(".github/workflows/docker.yml")["jobs"]["build"]["steps"]
@@ -1357,6 +1402,66 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertLess(names.index("Record the built image"), check)  # it sets LOCAL_IMAGE
         self.assertLess(check, names.index("Push the scanned image"))
 
+    def test_our_own_runs_never_count_as_installations(self):
+        """The API image of a tag has the key of the update check, and its first start asks (docs/update-check.md): whatever
+        a workflow starts has no network or has the check off, on the command line itself. A variable of the job or the
+        step does not reach the API: Docker and Helm do not hand it on, and proxcloud-up.sh drops UPDATE_CHECK. The one
+        exception starts other images."""
+        shell = r"\bDO_NOT_TRACK=1 (\w+=\S+ |bash )*"  # the one variable that passes through Compose and the script
+        starts = {  # a command that starts something: what must be on its line
+            r"\bdocker (container )?(run|create)\b":
+                r" --network[ =]none\b| (-e|--env)[ =]\"?(PROXCLOUD_UPDATE_CHECK=off|DO_NOT_TRACK=1)\b",
+            r"\bhelm (install|upgrade)\b": r" --set(-string)?[ =]\"?(\S+,)?api\.updateCheck=off\b",
+            r"\bdocker[ -]compose\b.*\b(up|run|create)\b": shell + r"docker[ -]compose\b",
+            r"\bproxcloud-up\.sh( install\b| upgrade\b| -|\s*$)": shell + r"\S*proxcloud-up\.sh\b",
+        }
+        others = {'docker run --rm "$image" cat /etc/proxcloud-lb-test-image'}
+
+        def counted(workflow):
+            found = []
+            for job in workflow["jobs"].values():
+                images = [service["image"] for service in job.get("services", {}).values()] + [str(job.get("container", ""))]
+                found += [image for image in images if "proxcloud-api" in image]
+                for step in job.get("steps", []):
+                    script = re.sub(r"\\\n\s*", " ", step.get("run", ""))
+                    for command in re.split(r"\n|&&|\|\||;", re.sub(r"(?m)(^|\s)#.*$", "", script)):
+                        if any(re.search(start, command) and not re.search(off, command) for start, off in starts.items()):
+                            found.append(command.strip())
+            return [command for command in found if command not in others]
+
+        def scan(directory):
+            files = sorted(path for path in directory.iterdir() if path.suffix in (".yml", ".yaml"))
+            return {path.name: found for path in files if (found := counted(yaml.safe_load(path.read_text())))}
+        self.assertEqual(scan(ROOT / ".github/workflows"), {})
+
+        def step(run, **env):
+            return {"jobs": {"a": {"env": env, "steps": [{"run": run, "env": env}]}}}
+        for run, off in (
+                ('docker run --rm "$LOCAL_IMAGE"', 'docker run --rm --network none "$LOCAL_IMAGE"'),
+                ("docker run -d \\\n  -p 8080:8080 \\\n  ghcr.io/mutex-solutions/proxcloud-api:v1.2.3",
+                 "docker run -d \\\n  -e PROXCLOUD_UPDATE_CHECK=off \\\n  ghcr.io/mutex-solutions/proxcloud-api:v1.2.3"),
+                ("docker create x", "docker create --env=DO_NOT_TRACK=1 x"),
+                ("docker compose -p x up -d", "DO_NOT_TRACK=1 docker compose -p x up -d"),
+                ("helm upgrade --install proxcloud deploy/charts/proxcloud",
+                 "helm upgrade --install proxcloud deploy/charts/proxcloud --set-string api.updateCheck=off"),
+                ("cd deploy/compose && ./proxcloud-up.sh", "cd deploy/compose && DO_NOT_TRACK=1 ./proxcloud-up.sh"),
+                ("./proxcloud-up.sh install --tls internal", "DO_NOT_TRACK=1 bash proxcloud-up.sh install --tls internal"),
+                # What the command does not hand on to the API.
+                ("PROXCLOUD_UPDATE_CHECK=off docker run x", "docker run --network=none x"),
+                ("UPDATE_CHECK=off ./proxcloud-up.sh install", "DO_NOT_TRACK=1 UPDATE_CHECK=on ./proxcloud-up.sh install"),
+                ("docker run --network none x; docker run x # --network none", "docker run --network none x # docker run x")):
+            self.assertEqual(len(counted(step(run))), 1, run)
+            self.assertEqual(len(counted(step(run, PROXCLOUD_UPDATE_CHECK="off", UPDATE_CHECK="off", DO_NOT_TRACK="1"))), 1, run)
+            self.assertEqual(counted(step(off)), [], off)
+        self.assertEqual(counted({"jobs": {"a": {"services": {"api": {"image": "ghcr.io/mutex-solutions/proxcloud-api:v1.2.3"}}}}}),
+                         ["ghcr.io/mutex-solutions/proxcloud-api:v1.2.3"])
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "a.yaml").write_text(yaml.safe_dump(step("docker run x")))
+            self.assertEqual(scan(Path(directory)), {"a.yaml": ["docker run x"]})
+        # The one script that starts the API: DRILL_API_BIN may name the binary of a release, and Compose turns the check on.
+        api = read_yaml("test/sso-drill/compose.yaml")["services"]["api"]
+        self.assertEqual(api["environment"]["PROXCLOUD_UPDATE_CHECK"], "off")
+
     def test_images_and_release_wait_for_the_bom_gate(self):
         jobs = read_yaml(".github/workflows/docker.yml")["jobs"]
         gate = jobs["bom-verify"]
@@ -1371,7 +1476,9 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertEqual(previous["if"], "github.ref_type == 'tag'")
         self.assertIn('bom_verify.py --release --bom "$bom"', previous["run"])
         self.assertIn("bom-verify", jobs["build"]["needs"])
-        self.assertEqual(jobs["release"]["needs"], ["changes", "build"])
+        # The Release waits for the tags, the tags for the attestation, and that for every image.
+        self.assertEqual([jobs[job]["needs"] for job in ("release", "tag-images", "attest")],
+                         [["changes", "tag-images"], ["changes", "attest"], ["changes", "build"]])
         self.assertNotIn("secrets.", str(gate))
         # helm.yml is a separate workflow: its app chart publication runs the same gate before it logs in or pushes.
         publish = read_yaml(".github/workflows/helm.yml")["jobs"]["publish"]["steps"]
@@ -1445,6 +1552,7 @@ class ReleaseContractTests(unittest.TestCase):
         installer = next(step for step in test_steps if step.get("name") == "Check the installer")
         self.assertIn(".venv/bin/python ../.github/scripts/tests/test_release_policy.py", installer["run"])
         self.assertIn(".venv/bin/python ../.github/scripts/tests/test_release_notes.py", installer["run"])
+        self.assertIn(".venv/bin/python ../.github/scripts/tests/test_release_images.py", installer["run"])
 
 
 if __name__ == "__main__":

@@ -579,6 +579,10 @@ func (in *Installation) functionsStop() string {
 		"is gone. The function records stay, and the portal deploys them again when sandboxes are built again with functions."
 }
 
+// rollsGateway reports whether a chart row of the services gateway replaces its pods. From 0.3.3 to 0.4.0 it does not: with
+// pagesWithoutCookies off, which it is on 0.3.3, the two render the same (TestServicesGatewayMoveChangesOnlyTheConfig).
+func rollsGateway(row PlanChange) bool { return row.From != "0.3.3" || row.To != storePagesChart }
+
 // featureRows makes the rows Classify gave for the components of a feature say what the move does to this
 // installation. Classify compares the two BOMs as they are, and a feature's component is rendered for some
 // installations only (BOM.For): the sandbox chart is an Application of the platform cluster with placement shared, an
@@ -597,6 +601,9 @@ func (in *Installation) featureRows(changes []PlanChange, to *BOM) []PlanChange 
 				row.Impact = "The object storage gateway moves to the new chart version. Its two pods are replaced one after the other: new requests go to the pod " +
 					"that serves, and a transfer still open when its pod stops after 30 seconds is cut and must be repeated by the client. The address, the certificate " +
 					"and the stores do not change unless the release notes say so."
+				if !rollsGateway(row) {
+					row.Impact = "The object storage gateway moves to the new chart version, which renders the same objects: no pod is replaced and no transfer is cut."
+				}
 				out = append(out, row)
 			}
 			continue // without object storage nothing of the chart runs (BOM.For)

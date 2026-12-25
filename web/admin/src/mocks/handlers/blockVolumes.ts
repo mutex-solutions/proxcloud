@@ -11,12 +11,12 @@ export const mockBlockVolumes = {
   gateway: true,
   url: "https://10.90.0.2:8444",
   clusters: [
-    { id: "pc-c-block", name: "shop", projectId: "prj-0001", chartVersion: "0.1.20", blockVolumes: "gateway", storageClasses: ["std"], rwx: false },
+    { id: "pc-c-block", name: "shop", projectId: "prj-0001", chartVersion: "0.1.20", blockVolumes: "gateway", storageClasses: ["std"], rwx: false, diskFormatRisk: true },
     { id: "pc-c-none", name: "tools", projectId: "prj-0001", chartVersion: "0.1.9", blockVolumes: "", storageClasses: [], rwx: false },
     { id: "pc-c-behind", name: "early", projectId: "prj-0001", chartVersion: "0.1.6", blockVolumes: "", storageClasses: [], rwx: false },
     { id: "pc-c-nfs", name: "media", projectId: "prj-0001", chartVersion: "0.1.20", blockVolumes: "", storageClasses: [], rwx: true },
-    { id: "pc-c-older", name: "archive", projectId: "prj-0001", chartVersion: "0.1.4", blockVolumes: "tenant", storageClasses: ["std"], rwx: false },
-    { id: "pc-c-shared", name: "lab", projectId: "prj-0001", chartVersion: "0.1.20", blockVolumes: "shared", storageClasses: ["std"], rwx: false },
+    { id: "pc-c-older", name: "archive", projectId: "prj-0001", chartVersion: "0.1.4", blockVolumes: "tenant", storageClasses: ["std"], rwx: false, diskFormatRisk: true },
+    { id: "pc-c-shared", name: "lab", projectId: "prj-0001", chartVersion: "0.1.20", blockVolumes: "shared", storageClasses: ["std"], rwx: false, diskFormatRisk: true },
     { id: "pc-c-closed", name: "vault", projectId: "prj-0001", chartVersion: "0.1.20", blockVolumes: "", storageClasses: [], rwx: false },
   ] as Doc[],
   // The clusters whose API allowlist leaves the portal out: they cannot be read.

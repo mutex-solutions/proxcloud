@@ -1,8 +1,9 @@
 name: security-scan
 
 # Inventory and gate the exact PR head (not GitHub's synthetic merge commit).
-# Builds are disposable, local-only hosted-runner images: no login, push, PVE,
-# VM build, deployment, secrets, or persistent/self-hosted runner access.
+# Builds are disposable, local-only images: no login, push, PVE, VM build, deployment,
+# secrets or persistent runner; a run of our own code may use our own runners, one new
+# VM for each job (docs/ci-release.md, "Our own runners").
 # Covers lockfiles, six product finals, eleven non-GPU template outputs and
 # thirteen deduplicated upstream bases (registry blobs only, no base execution).
 # GPU/CUDA remains SOURCE_ONLY/HOLD; raw bases are not final package evidence.
@@ -50,7 +51,8 @@ jobs:
   # Which scans this event runs. No job below runs when this one fails, and then security-gate fails.
   changes:
     name: changes
-    runs-on: ubuntu-latest
+    # Our own runners or GitHub's: docs/ci-release.md, "Our own runners". Every job that may move has this line.
+    runs-on: &runner ${{ vars.CI_OWN_RUNNERS == 'on' && github.ref_type == 'branch' && (contains(fromJSON('["push","merge_group","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","proxcloud-ci"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       scan: ${{ steps.classify.outputs.scan }}
@@ -59,7 +61,7 @@ jobs:
       not_run: ${{ steps.classify.outputs.not_run }}
       reason: ${{ steps.classify.outputs.reason }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
@@ -82,7 +84,7 @@ jobs:
     name: scan-${{ matrix.image }}
     needs: changes
     if: needs.changes.outputs.scan != '[]'
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -100,7 +102,7 @@ jobs:
       BUILD_CONTEXT: ${{ matrix.context }}
       APP: ${{ matrix.app }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
@@ -203,7 +205,7 @@ jobs:
             "security-scan:${SOURCE_SHA}"
 
       # Owner policy: fixed HIGH/CRITICAL and EOL block; unfixed are tracked until
-      # UNFIXED_REVIEW_BY in check_scan_report.py; one owner-approved, expiring VEX (OWNER_VEX).
+      # UNFIXED_REVIEW_BY in check_scan_report.py. No exception for any finding.
       - name: Fail closed on malformed reports, stale DB, EOL, or fixable HIGH/CRITICAL
         run: |
           set -euo pipefail
@@ -229,13 +231,13 @@ jobs:
     name: template-images
     needs: changes
     if: needs.changes.outputs.template_images == 'true'
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 120
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
@@ -252,7 +254,7 @@ jobs:
           python3 -m unittest discover -s .github/scripts/tests -p test_template_scan.py -v
 
       - name: Set up Docker Buildx for local template dependencies
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver: docker
 
@@ -296,6 +298,8 @@ jobs:
     name: base-images
     needs: changes
     if: needs.changes.outputs.base_images == 'true'
+    # Always GitHub's machine: it reads the manifests of ten Docker Hub images without a login and past every mirror, and only
+    # GitHub's addresses are free of Docker Hub's limit for each address.
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -304,7 +308,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
@@ -321,7 +325,7 @@ jobs:
           python3 -m unittest discover -s .github/scripts/tests -p test_base_scan.py -v
 
       - name: Set up Buildx for registry manifest inspection only
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver: docker
 
@@ -368,10 +372,10 @@ jobs:
     name: security-gate
     if: always()
     needs: [changes, scan, template-images, base-images]
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
@@ -402,7 +406,9 @@ jobs:
         run: |
           set -euo pipefail
           body="The full scan of \`${GITHUB_REF_NAME}\` failed: ${RUN_URL} (event \`${GITHUB_EVENT_NAME}\`, commit ${GITHUB_SHA})."
-          number="$(gh issue list --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // empty')"
+          # The bot's own issue with exactly this title: anybody can open one with the same words in it.
+          number="$(gh issue list --state open --app github-actions --search "in:title \"${TITLE}\"" --json number,title \
+            | jq -r --arg title "$TITLE" 'map(select(.title == $title))[0].number // empty')"
           if [ -n "$number" ]; then
             gh issue comment "$number" --body "$body"
           else
@@ -446,7 +452,7 @@ jobs:
     name: security-summary
     if: always() && github.event_name == 'pull_request'
     needs: [changes, scan, template-images, base-images, security-gate]
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 10
     permissions:
       contents: read
@@ -454,7 +460,7 @@ jobs:
     outputs:
       body: ${{ steps.render.outputs.body }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
@@ -569,7 +575,7 @@ jobs:
             const fallback = [marker, `## Security scan: ${status}`, '',
               `Source commit: \`${sha}\``,
               `Scan matrix result: **${scan}**; template-images result: **${templates}**; base-images result: **${bases}**; required gate: **${gate}**.`,  '',
-              'Policy: on final shipped targets any HIGH or CRITICAL with a fixed version, or an EOL OS, fails the gate; unfixed HIGH/CRITICAL are tracked until the re-review date, then block again. Raw upstream bases are report-only. One owner-approved, expiring VEX (CVE-2025-47273 in the pip 26.3 vendored SBOM) is listed in the reports. Scanner errors, stale DB, malformed or missing reports also fail.', '',
+              'Policy: on final shipped targets any HIGH or CRITICAL with a fixed version, or an EOL OS, fails the gate; unfixed HIGH/CRITICAL are tracked until the re-review date, then block again. Raw upstream bases are report-only. There is no exception for any finding. Scanner errors, stale DB, malformed or missing reports also fail.', '',
               `[Open this run and its report artifacts](${url})`, '', coverage, '',
               'Coverage jobs of a full run: source lockfiles, six product final images, one explicitly nondefault controlled-base prototype, eleven locally built non-GPU template outputs and thirteen upstream bases (including builder/donor/external Python inputs), registry blobs only. Raw base findings are not final installed-package evidence. GPU/CUDA remains SOURCE_ONLY/HOLD. When detailed rendering is unavailable, base details remain in the base-images artifact.',
               'Counts, package versions and advisory details are in the JSON reports. This comment reports overall job status; it does not invent counts or claim zero vulnerabilities outside that coverage.'

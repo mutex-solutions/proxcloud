@@ -563,6 +563,49 @@ a database that is gone from its cluster is archived by that read and answers `4
 (`Resource not found`), once its row is two minutes old. Every other type answers the cached
 row. A resource of another project answers `404` before any provider is asked.
 
+**Records of a DNS zone.** `GET /api/v1/project/{id}/cloud/{resourceId}/records` (from v0.18.0, the MCP tool
+`list_dns_records`) reads them from the DNS server: a list of `name`, `type`, `ttl` and `records`, each with `content`
+and `disabled`. The SOA is left out. It needs `project:cloud_resource:read` or `project:cloud_resource:manage`. The
+action `LIST_RECORDS` answers the same below `result`, as the MCP tool does, and needs the second, like every action.
+`404` for a resource that is no DNS zone, `409` when the server does not hold the zone for this project, `502` when it
+does not answer. A project has at most 50 zones: past that `POST /api/v1/project/{id}/dns-ownership` and the create of a
+`DNS_ZONE` answer `409`. A set with values that the portal wrote, or relies on, for something else in the project also has
+`managed`: a list of `{nameId, owner, values}`, where `owner` is for example `app/<id>`.
+
+**Changing a record of a DNS zone.** The actions `SET_RECORD` and `DELETE_RECORD` replace or delete what the caller has at one
+name and type. From v0.18.0 they keep what the portal wrote there, and what it found there and relies on:
+
+- TXT, CAA and SRV: the portal's values stay beside the ones sent, and `result.kept` names those that were not in the list. In
+  an SPF line of the caller's the portal's senders stay. Deleting a set in which everything is needed by something in the project
+  is a `409`. A value of the caller's own that something relies on, and that he leaves out, is in `kept` too: it goes when nothing
+  needs it any more, also when a later list has it again. To keep it after that, add it again then.
+- A, AAAA, CNAME, MX and PTR, and a TXT text of which there may be one at a name (DMARC, TLS reporting, MTA-STS): `409`, with
+  `errors.details` `{owner, nameId}`. Change it at the owner.
+- A record that is switched off on the DNS server (`disabled`) stays off when a list with it is saved. Delete the set and add it
+  again to switch it on.
+- `409` too when the change cannot start within 10 seconds, because another change of the same zone runs or the portal is busy with
+  other DNS changes. Nothing was written then. Who changes many records of a zone sends them one after another, or tries again on
+  `409`.
+
+**DNS names.** The records the portal writes for the things of a project (from v0.18.0). Nothing writes any yet, so the list
+is empty; certificates and apps will.
+
+- `GET /api/v1/project/{id}/dns-names` (`project:cloud_resource:read`): a list of `id`, `name`, `type`, `owner`, `wanted` (the
+  values), `ttl`, `state`, `message`, `checkedAt`, and `title` and `values` (`[{label, value}]`) to show to a person: what to add,
+  and what stands there now. `replace`, when there is one, are the values that somebody can agree to replace. `state` is
+  `READY`, `WAITING` (the domain is served elsewhere: add the record there, the portal looks for it), `CONFLICT` (something else
+  stands there, and was not touched) or `ERROR` (the DNS server did not answer; tried again every minute). `replaced` is what
+  stood there before, when somebody agreed to replace it.
+- `POST .../dns-names/{nameId}/put-back` (`project:cloud_resource:manage`) writes `replaced` again and takes the portal's record
+  away, with every other record of the same `owner` at that name that cannot stand beside what comes back: when a CNAME comes back,
+  an A, an AAAA and a TXT record. `409`, and nothing is changed, when nothing was replaced, when the record is not the portal's any
+  more, or when a record of somebody else is in the way, which the message names. An IPv4 and an IPv6 address that replaced one
+  CNAME are put back together, at the record that has `replaced`.
+- `POST /api/v1/project/{id}/dns-lookup` with `{"name": "shop.example.org"}` (`project:cloud_resource:read`) says who serves a
+  name in public: `{name, zone, nameServers, provider, signed, alias, addresses, pointer, here}`. `provider` is `cloudflare` or
+  absent, `signed` says that the registry has a DS record, `here` is the zone of this project that holds the name. `502` when no
+  resolver answers, `429` past 20 a minute for a project, over all API replicas.
+
 **Deleting a resource of one type (`?type=`).**
 `DELETE /api/v1/project/{id}/cloud/{resourceId}` deletes whatever resource the id
 names. With the optional query parameter `type` (a resource type, such as `SERVER`
@@ -702,8 +745,18 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   - `GET /api/v1/project/{id}/certificates` and `GET .../certificates/{certId}`: `id`, `name`, `subject`, `issuer`,
     `dnsNames` (the subject alternative names, IP addresses among them), `notBefore`, `notAfter`, `fingerprint`
     (SHA-256 of the server's certificate, hexadecimal), `keyType` (`RSA 2048`, `ECDSA P-256`), `chainLength`,
-    `file` (the name of its file on an appliance: the SHA-256 of the chain), `createdAt` and `usedBy` (the names of
-    the load balancers with a listener that names it). **No route returns the private key.**
+    `file` (the name of its file on an appliance: the SHA-256 of the chain), `createdAt`, `usedBy` (the names of
+    the load balancers with a listener that names it), `status` (`ACTIVE`; `ISSUING` and `WAITING` are kept for
+    certificates the portal gets by itself, which nothing makes yet), `generation` (1 after the upload, one more with
+    each new content), `updatedAt` (of the last new content) and `places`. **No route returns the private key.**
+  - `places` says for each of those load balancers what was **seen** there: `kind` (`load-balancer`; other kinds of places
+    will follow, and `usedBy` names them too), `ref` (the id of its cloud resource), `name`, `state` and `reason`. `CURRENT`: every appliance is up and was seen to serve the
+    configuration with the certificate as it is now, since its last new content. `PARTIAL`: some of them were; `reason`
+    says how many, and whether the one that holds the address is behind. `UPDATING`: a change of the last minutes is on
+    its way. `BEHIND`: no appliance was seen so, with the reason; also in a project that is not active, whatever was seen
+    before. `WAITING`: the certificate has no content yet, or, for a place that is no load balancer, none that is valid
+    for the names it is served under. For a load balancer, it is the whole configuration that is compared: another change
+    of the load balancer that waits there gives `PARTIAL` or `BEHIND` too, and `reason` says what it is.
   - `POST /api/v1/project/{id}/certificates` with `name` (as a load balancer's), `certificate` (PEM: the server's
     certificate first, then each intermediate that signed the one before it; at most 5) and `privateKey` (PEM,
     PKCS #8, PKCS #1 or SEC 1, **without a passphrase**). Checked: the key belongs to the first certificate; the
@@ -712,9 +765,23 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     `409` for a name the project has or past 50 certificates. An expired certificate, one not valid yet and one
     that names no host are taken, and the answer carries `warnings`. The answer is the certificate as `GET` gives
     it.
-  - `DELETE .../certificates/{certId}`: `409` naming the load balancer while a listener names it.
-  - There is no update: to replace a certificate, upload the new one, name it on the listeners with
-    `UPDATE_CONFIG` and delete the old one. The appliances take it in one reload, which closes no open connection.
+  - `DELETE .../certificates/{certId}`: `409` naming the load balancer while a listener names it, or another place that
+    uses it.
+  - `PUT .../certificates/{certId}` with `certificate` and `privateKey`: new content under the same id. No listener is
+    edited: each load balancer that names the certificate gets it in the background, in one reload per appliance that
+    closes no open connection, the standby first; `places` says how far it is. Checked as an upload is, and more
+    strictly: an expired certificate, one not valid yet and a certificate authority's own are a `400`. A name the
+    certificate had and the new one has not is a `409` with `errors.details.lostNames` and `errors.details.generation`,
+    until the request says `acceptLostNames: true` and that `generation`: when the certificate got other content
+    meanwhile, the `409` comes again with the names of now. A wildcard covers the names below it. `409` too in a suspended
+    project. A push that an appliance cannot take, a reload that fails and an appliance that had to be started are tried
+    again for two minutes, and after that about every five minutes by a [maintenance job](jobs-scheduling.md#maintenance-jobs),
+    unless the operator turned those off, until each appliance was seen with it. The same content again changes nothing on the certificate (`generation` stays)
+    and asks its load balancers at once: one that is not `CURRENT` is tried for another two minutes. A saved change of the load balancer (`UPDATE_CONFIG`) does the same.
+  - A listener may name a certificate that is still being issued: it is left out until it has content, the other
+    listeners are served, and `GET_HEALTH` lists a listener with no other certificate as `waitingForCertificate`.
+    `UPDATE_CONFIG` answers `409` when such a certificate would take the place of one that is served, come before the
+    listener's first certificate that is served (its default), or turn a listener without TLS into one with it.
   - The chain and the key are stored as one blob encrypted with the portal's encryption key (AES-256-GCM, bound to
     the project and the certificate id). `POST` answers `503` on a portal whose encryption key is missing or
     shorter than 32 characters, and nothing is stored. A project's certificates are deleted with the project.
@@ -757,7 +824,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   IPVS table holds it: `UP` in the table, `DOWN` taken out by its check; for a pair, the appliance holding the
   address) and, for a pair, `appliances` as just read. A member the stored configuration holds and the running
   HAProxy does not has `status` `NOT LOADED`; the answer then also has `notLoaded` (the listeners HAProxy does not
-  run, each as `port` or `address:port`) and `message`. A member whose server left has `status` `""`.
+  run, each as `port` or `address:port`) and `message`; a listener that waits for its certificate is in
+  `waitingForCertificate` instead. A member whose server left has `status` `""`.
 
 Project invitations (`/api/v1/project-invites`, customer realm):
 
@@ -1095,6 +1163,20 @@ reserved, not measured: `cpuMillis` and `memoryMi` times `maxInstances` of every
 ([managed-functions.md](managed-functions.md#quota)). Absent where the service offers no functions and holds none
 of the project.
 
+**Several sandbox locations** (from v0.18.0). A project can be on more than one sandbox service. What makes something new,
+`POST /project/{id}/cloud` with type `SANDBOX`, `POST /project/{id}/sandbox-api-keys`, `POST /project/{id}/functions`,
+`GET /project/{id}/sandbox-templates/capabilities` and `POST .../sandbox-templates/import`, then has to name the service with
+`x-service-id` or `?serviceId=`; without it the answer is `400` with the ids. A service that is switched off counts. For
+functions only the services with functions on count. With one service nothing has to be named, as before. The other
+template routes run where the template in the path is; a name or alias that two locations have is a `400` unless the
+request names the service. A template request that names a sandbox service, `GET /project/{id}/sandbox-templates` too,
+lists and finds the templates of that one only; any other template is a `404`, and a service the project is not attached
+to a `400`. Keys, templates and functions carry `serviceId` in the answers. The lists `GET /project/{id}/functions` and
+`GET /project/{id}/sandbox-templates` answer all locations, or with `?location=<id of a Proxmox service of the project>`
+leave out what is known to be in another one (`400` for any other id). What is on a sandbox service that is switched off,
+or that names no Proxmox service, stays in both. The lists of keys and of functions ignore a named service: go by the
+`serviceId` of each entry ([managed-sandbox.md](managed-sandbox.md#51-keys)).
+
 Functions: `/api/v1/project/{id}/functions` (list, create), `/functions/{fn}` (get, `PATCH`, `DELETE`),
 `/functions/{fn}/deployments`, `/functions/{fn}/rollback` (`{deploymentId, registryAuth?}`),
 `/functions/{fn}/action` (`{action: suspend|resume}`), `/functions/{fn}/logs?tail=` and `POST
@@ -1115,7 +1197,10 @@ rules of a function that has its policy is refused, `400`, where the cluster no 
 as `0` (`400` both), the
 write-only `secrets` and `registryAuth` (`503` and nothing stored without the portal's encryption key), the tag a function
 follows (`imageFollow {tag, paused}` or `null`, on `PATCH` only: `400` for an image outside `docker.io`, `ghcr.io` and `quay.io`,
-with registry credentials, or when following starts together with a change that deploys; `409` during a deployment and before one has worked), the quota (`429`) and the off states are in
+with registry credentials, or when following starts together with a change that deploys; `409` during a deployment and before one has worked),
+an `image` of the project's own container registry (deployed by the digest its tag names, without `registryAuth`: `400` with it,
+for another project's image and for one that is not there; `503` while the registry does not answer, also for any other deployment of
+such a function), the quota (`429`) and the off states are in
 [managed-functions.md](managed-functions.md). The operator sets a project's function quota with
 `PUT /api/v1/admin/project/{id}/function-quota` (`{functions, vcpus, ramMb}`, each a non-negative integer and
 optional, at most 10000, 100000 and 1073741824 (`400` above); an empty body removes it; `ADMIN_PROJECT_UPDATE`). It is a document of its own:
@@ -1184,7 +1269,7 @@ is attached to none, and answers `503` while the registry does not answer (`GET 
 
 | Route on `/api/v1/project/{id}` | Right | Answer |
 |---|---|---|
-| `GET /registry` | `project:cloud_resource:read` | `{host, prefix, state, usedBytes, measuredAt?, quotaGiB}`. An image is `<host>/<prefix>/<repository>:<tag>`. `state` is `READY` or `UNAVAILABLE`, asked at each call. `usedBytes` is the last measurement, at most about 10 minutes old while the registry answers; a project that has stored nothing yet has `0` and no `measuredAt` |
+| `GET /registry` | `project:cloud_resource:read` | `{host, prefix, state, usedBytes, measuredAt?, quotaGiB, functions}`. `functions`: the project's functions can run its images. An image is `<host>/<prefix>/<repository>:<tag>`. `state` is `READY` or `UNAVAILABLE`, asked at each call. `usedBytes` is the last measurement, at most about 10 minutes old while the registry answers; a project that has stored nothing yet has `0` and no `measuredAt` |
 | `GET /registry/repositories?after=&limit=` | the same | The names without the prefix, sorted; `limit` 50, 200 at most. `paging.nextMarker` is the `after` of the next page and `paging.total` counts all |
 | `GET /registry/tags?repository=` | the same | Every tag of one repository: `{name, digest, sizeBytes, createdAt, usedBy?}`. `sizeBytes` adds up the configuration and layers of every platform, a shared layer once; `createdAt` is the date in the image, not that of the push. Either is `null` when the image does not say. `usedBy` names the project's functions that need the image |
 | `DELETE /registry/tags?repository=&tag=` | `project:cloud_resource:manage` | `{imageDeleted, cleanupPending}`, below. Deletes the tag, and the image with everything inside it when no other tag names it. `409` with the name of a function that needs the image (`usedBy`), also when another tag names it too. `403` for what the platform writes: `functions/` and tags that begin with `proxcloud-`. `404` for a repository or a tag that is not there |
@@ -1394,15 +1479,33 @@ From v0.17.0 some actions of a managed database answer `409` and change nothing
 | Action | When |
 |---|---|
 | `UPGRADE`, `SET_PARAMETERS` | an earlier change of the database is not applied yet; `SET_PARAMETERS` still takes the parameters that were applied last, which the refusal names (not on the MariaDB databases of the next row) |
+| `UPGRADE` (v0.18.0) | the system image of the database is still being updated, or no primary instance runs on a database whose image was updated |
 | `RESTART`, `RESIZE`, `SET_PARAMETERS` | a MariaDB database with several instances on which database chart 0.6.2 or later is not fully applied |
 | `SET_BACKUP` (v0.18.0) | another schedule for a MariaDB database on a chart older than 0.6.4; the refusal names the one it has, with which the retention can change. Any change of its backups after the provider was given another store ([managed-dbaas.md](managed-dbaas.md#the-backups-of-a-mariadb-database)) |
 | `CREATE_BACKUP` (v0.18.0) | a MariaDB database on the platform's store with three backups that began in the last 24 hours, or while the backup asked for last is not completed (for an hour at most) |
 | any change (v0.18.0 on every provider, before only with the platform's backup store) | the database changed while this one ran, by another request or, rarely, by ArgoCD writing its state; read the database again and repeat it |
 | `SCALE_REPLICAS` | more instances than the location has database machines, on a database that stays on a chart older than 0.6.2 ([managed-dbaas.md](managed-dbaas.md#several-instances-on-a-small-site)) |
+| every action that changes the database | something else changed it at the same moment: `database or backup settings changed; refresh before trying again` |
 | `RESIZE_STORAGE` (v0.18.0) | the disk of a postgresql or ferretdb database is full, and its volumes cannot grow (the storage class, or the location's access rules), cannot all be read, or are at the size asked for already |
 | `RESIZE_STORAGE` (v0.18.0) | a mysql database on a database chart older than 0.6.4, whose volumes would not grow ([managed-dbaas.md](managed-dbaas.md#a-larger-disk-for-mysql)) |
-| `RESIZE_STORAGE`, `SCALE_REPLICAS`, `SET_BACKUP` that turns backups on (v0.18.0) | a new version of a postgresql or ferretdb database with several instances is not applied yet (`errors.details.reason` = `version_waits`) |
+| `RESIZE_STORAGE`, `SCALE_REPLICAS`, `SET_BACKUP` that turns backups on (v0.18.0) | a new version, chart or system image of a postgresql or ferretdb database with several instances is not applied yet (`errors.details.reason` = `version_waits`) |
 | `REBUILD_INSTANCE` (v0.18.0) | the instance is the primary, is not there, or nothing says that it cannot follow; the primary changes or is not ready; the location's access rules do not allow it yet |
+
+From v0.18.0 `{"action": "UPDATE_SYSTEM_IMAGE"}` moves a PostgreSQL database made on Debian 11 to the image on Debian 13, same
+major version, in place. It takes no `data` and answers `{"result": "UPDATING"}`. It first looks into every logical database,
+which can take 30 seconds. The row has `database.system_image_update: true` while the action is for this database, and
+`database.system_image_updating: true` until no instance runs the old image and the primary runs the new one. Another engine answers `400`.
+Every `409` has changed nothing
+([what is checked, and what to do](managed-postgresql-version-baseline.md#update-in-place-the-owner)):
+
+| HTTP | Text begins with |
+|---|---|
+| 409 | `Nothing was changed. The new image sorts text by other rules`: the objects and settings that depend on that, or cannot be judged, are named |
+| 409 | `ProxCloud could not look into this database`: often Allowed CIDRs without the address ProxCloud comes from |
+| 409 | `This database already has the newer system image, or is moving to it` |
+| 409 | `The disk of this database is full`: grow the storage first |
+| 409 | `The backup … is not complete`, `The system image is updated only while the database is ready`, `An earlier change of this database is not applied yet`, `This database was changed while ProxCloud looked into it` |
+| 409 | `PostgreSQL 14 is out of support`, `Your platform operator has no newer system image`, `This database is on a database chart that has no newer system image` |
 
 From v0.18.0 a MariaDB database answers `400` to `SCALE_REPLICAS`, `UPGRADE`, `MANAGE_ACCESS` with `backupFirst: true`, and on the
 platform's store to a schedule that can run more than once a day and a retention over 7 days
@@ -1428,12 +1531,27 @@ error}`) and, on a restored one, `database.restored_from` (`{id, backup_at}`, wi
 `503` when the store does not answer, and then nothing was created
 ([managed-dbaas.md](managed-dbaas.md#the-backups-of-a-mariadb-database)).
 
+A MariaDB database is restored with the `root` password of its source. A create with `restoreFrom` of a database that is not in the project any more
+answers `400`; for a MariaDB database it works until the periodic sweep has removed that password, some minutes after the delete, and answers `409` from then on.
+A backup that was taken while the database had one instance, or of which that is not known, goes into one instance only: its entry in
+`LIST_BACKUPS` has `restoreMaxReplicas: 1`, and a create with `restoreFrom` and more `replicas` answers `400` with the reason.
+`database.restore_max_replicas` says the same of the newest backup, which a restore without a choice takes. Both are absent where there is no limit
+([managed-dbaas.md](managed-dbaas.md#what-a-mariadb-restore-needs-of-its-source)).
+
 From v0.18.0 the row of a postgresql or ferretdb database whose disk is full has `database.disk_full: true`, absent
 otherwise, and `database.status_message` says what to do. `RESIZE_STORAGE {"storageGiB"}` then enlarges the volumes of all
 its instances, and also takes the size the database has already, when an earlier growth did not reach them; at any other time that is a `400`
 ([managed-dbaas.md](managed-dbaas.md#when-the-disk-is-full)). One `409` of it does change something, and says so: "The new size of
 40 GiB is stored, and not every volume of this database was enlarged to it yet. If the disk is still full in a few
 minutes, send 40 GiB again".
+
+From v0.18.0 the row of a postgresql, ferretdb or mariadb database has `database.disk`, read every five minutes: `{state, message, used_percent,
+instances: [{name, used_percent}], read_at, grown_at}`. `state` is `ok`, `almost_full` (an instance is at 85 % or more), `full` (writes that need
+room fail, also while the database is `READY`; `message`, or `disk_full`, says from what that is known) or `unknown`. `message` is the sentence the consoles show, absent when there is
+nothing to do, and with `disk_full`, whose `status_message` says it. `used_percent` is the fullest instance, absent while the state is `unknown` or nothing measures the disk. `instances` lists
+the ones that were measured. `grown_at` is there for 25 minutes after the storage grew; in the first 10 the state is `ok` or `unknown` only. A reading that is older than
+20 minutes, or of another storage size or number of instances than the row has now, is answered as `unknown`. A row that was not read yet has no `disk`: take that as `unknown`
+([managed-dbaas.md](managed-dbaas.md#how-full-the-disk-is)).
 
 From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_HA` (v0.17.0), `SET_FIXED_NODES_ANNOUNCE` (v0.18.0), `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
 and the operator's) run one at a time: a change waits up to 30 s for another change of the same cluster, then answers
@@ -1452,12 +1570,14 @@ It ends when Kamaji has gone through the other control plane's new settings and 
 that keeps the cluster's chart waits for nobody, nor does the clean-up after a CSI gateway switch. The operator's bump of all
 clusters (`POST /api/v1/admin/service/{id}/k8s-clusters/bump-chart`) answers `{"chartVersion", "bumped", "waiting", "errors"}`: `waiting` counts
 the clusters whose turn has not come. Send it again, every 15 seconds for example, until it is 0. Send the version with it,
-`{"chartVersion": "0.3.1"}`: when the provider's is another one by then the answer is a `409` and no cluster is moved. Without a
+`{"chartVersion": "0.3.2"}`: when the provider's is another one by then the answer is a `409` and no cluster is moved. Without a
 body it moves them to whatever the provider pins at that moment
 ([managed-k8s.md](managed-k8s.md#cpu-of-a-hosted-control-plane)).
 `APPLY_PLATFORM_UPDATE` and the operator's bump answer a `409` that names the chart version needed when the provider's
 chart lacks a controller the cluster runs: block volumes through the gateway (0.1.7), NGINX Gateway Fabric (0.1.10), the
-load balancer controller (0.1.17).
+load balancer controller (0.1.17). From v0.18.0 so does a cluster with block volumes on chart 0.3.2 or later when the provider's chart is an older one, whose
+[storage driver can format a disk](managed-k8s.md#a-storage-driver-that-can-format-a-disk). The load balancer controller enable and the CSI gateway switch
+answer the same, before they replace a credential.
 
 `/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/worker-firewall` is the Proxmox VM firewall of one cluster's
 workers ([managed-k8s.md](managed-k8s.md#worker-firewall); Protect verified on one worker only). `GET` (`admin:service:read`) reports
@@ -1517,7 +1637,9 @@ on `POST /api/v1/project/{pid}/cloud/{id}/action`: `{"result": {"storageClasses"
 a `409` that names what the customer can change and otherwise sends them to the operator, or a `404` when the cluster is
 gone or being deleted. The cluster list (`GET /api/v1/admin/service/{id}/k8s-clusters`) says per cluster `blockVolumes`
 (`gateway`, `tenant` for the older controller, `shared` for the operator's own controller where the provider runs shared
-workers, or `""`), `storageClasses` and `rwx`. From v0.18.0 the answer also has `spreadClusters`, `{"<clusterId>": ["pve1",
+workers, or `""`), `storageClasses` and `rwx`, and from v0.18.0 `diskFormatRisk: true` for a cluster with block volumes on a
+cluster chart before 0.3.2, whose storage driver can format a disk that holds data; absent otherwise. It goes by the chart the cluster is pinned to, not by the driver that runs
+([managed-k8s.md](managed-k8s.md#a-storage-driver-that-can-format-a-disk)). From v0.18.0 the answer also has `spreadClusters`, `{"<clusterId>": ["pve1",
 "pve3"]}`: the clusters whose workers are on several Proxmox nodes that a `simple` zone does not connect
 ([managed-k8s.md](managed-k8s.md#one-proxmox-node-in-a-simple-zone)), and `spreadError`, a text, when not every worker could
 be looked up and a cluster may be missing.
@@ -1711,6 +1833,11 @@ Until then, changing `config.services` can change the effective region. The firs
 service enabled wins: `compute` for Proxmox, `kubernetes` for Kamaji, `database` for managed databases,
 `object-store` for Ceph S3 and RustFS, `shares` for TrueNAS and `dns` for PowerDNS. Sandbox accepts any enabled
 service. If none qualifies, the provider uses the first region by name.
+
+**A PowerDNS provider** is tested with `POST /api/v1/admin/service/{id}/test-dns` (`admin:service:manage`, from v0.18.0), with
+its stored key. It changes nothing and is not in the audit log. The answer is `version` and `checks`, a list of `id`,
+`status` (`ok`, `warn`, `fail`) and `message` ([the rows](cloud-integration.md#powerdns-zones)). `400` with the reason when
+the API does not answer, refuses the key or has no server of that id, and for a provider of another kind.
 
 **A Proxmox provider** has one region, set once, and is compared with the other Proxmox providers at a save
 ([the rules](cloud-integration.md#several-proxmox-clusters)). `POST /api/v1/admin/service` and
@@ -2043,6 +2170,16 @@ are several, `errors.details.problems`.
   platform without the block keeps the stored one; `{}` empties it. `status.databaseEngines` lists the engines a run
   took on; a save that drops one of them is `409 fixed_fields`. The databases provider still offers PostgreSQL only
   ([managed-services.md](managed-services.md#database-engines-beyond-postgresql)).
+- `spec.registry {enabled, host, address, sizeGiB, defaultQuotaGiB, portalURL, portalCA, tls {mode, acmeEmail}}` asks for the
+  platform's container registry ([managed-services.md](managed-services.md#container-registry)). It is `400
+  invalid_installation` while the installed release's BOM has no registry, which is every release so far. `tls.mode` is
+  `acme-dns-cloudflare` (also when absent) or `upload`; an empty `portalURL` is filled in with `PROXCLOUD_SELF_API_BASE_URL`.
+  A PUT of an installed platform without the block keeps the stored one. `status.registry {host, address, sizeGiB, storage,
+  diskMBps, diskIOPS, tlsMode, defaultQuotaGiB, portalURL, portalCA, applied, sandboxes}` is what a run built or began to
+  (`portalCA` as its sha256; `sandboxes`: the firewall of every sandbox machine opens it; `defaultQuotaGiB`: what its provider
+  was given, 0 before it is registered). While it is there a save that switches the registry off is `409 fixed_fields`. So is
+  another `sizeGiB` once the volume is recorded, and another `host` or `address` once the provider is registered. A `host`
+  that the registry provider of another installation has is `400 invalid_installation`, also when that provider is disabled. `status.registryAttach` is the attach choice applied to its provider.
 - `spec.objectStore` is reserved for the paired tenant and internal stores. Optional `adminSources` (CIDRs that may
   reach the gateway admin ports 9443/9444, default `spec.seed.apiSources`; refused when a CIDR is malformed or
   overlaps the tenant pool, a sandbox or a public network) and `caCert` (PEM bundle for the gateway certificate when
@@ -2051,8 +2188,9 @@ are several, `errors.details.problems`.
   `component_unhealthy` and `object-store-admin` stays a warning
   ([managed-object-storage.md](managed-object-storage.md#network-and-dns)).
   `tlsSecretRef` is optional: empty uses the fixed gateway Secret name `s3-gateway-tls`; when set it must be a
-  separate Secret name (never a store's `-root` Secret). `tls` picks the gateway's certificate source (the only field
-  a save may change once a run built the stores; any other diff is then `409 object_store_preserved`):
+  separate Secret name (never a store's `-root` Secret). `tls` picks the gateway's certificate source (with
+  `pagesWithoutCookies` the only field a save may change once a run built the stores; any other diff is then `409
+  object_store_preserved`):
   - `{"mode": "internal"}` (default; absent or empty `mode` means internal): the chart mints a self-signed CA and a
     serving certificate for `s3.<site>`; `acmeEmail` must be absent.
   - `{"mode": "upload"}`: the operator's stored certificate for use `s3-gateway` (`PUT …/certificates/s3-gateway`),
@@ -2064,7 +2202,12 @@ are several, `errors.details.problems`.
   - `acme-http` is refused (`400 invalid_installation`): the gateway address is inside the site's private load
     balancer pool, the chart has no port 80 listener and a LAN site has no public route. Other modes and an email
     outside `acme-dns-cloudflare` are refused. No other DNS provider exists yet: a future one adds an
-    `acme-dns-<provider>` mode and one chart branch. `gatewayIP` must not be the
+    `acme-dns-<provider>` mode and one chart branch.
+
+  `pagesWithoutCookies` (boolean, absent is `false`) makes a web page that is opened from a bucket run without cookies
+  and local storage ([managed-object-storage.md](managed-object-storage.md#pages-from-buckets)). `true` is `400
+  invalid_installation` while the platform's BOM names a gateway chart before 0.4.0 or none. A block without the field switches it
+  off, so send the block as you read it. `gatewayIP` must not be the
   address of `access.argocd` or `sandbox.proxyAddress` (`400 invalid_installation`, whichever of them the save changes),
   nor, when it is new, one a run last gave to either. While no run built a store, the
   saved block is free: leaving it out of a PUT or sending `null` takes it back, `{"enabled": false}` switches it off
@@ -2072,7 +2215,7 @@ are several, `errors.details.problems`.
   the answer of `GET /installations/{id}` lists it in `objectStoreHeldBy` (strings; absent otherwise): the claim journal,
   a store component or volume in the status, `status.storeBootstrapDone`, `status.objectStore`, the object storage
   provider, or the root credentials a run seals in stage `workload-platform`. From then on a PUT without the block,
-  one that enables or disables it and any diff but `tls` is refused with `409 object_store_preserved`, whose message
+  one that enables or disables it and any diff but `tls` and `pagesWithoutCookies` is refused with `409 object_store_preserved`, whose message
   names what holds the block; it is never a `200` that keeps the block. Send the block as you read it. A disabled block
   keeps the stored settings while disabled; if none exist only `enabled: false` is saved. A TLS reference is a Secret name, not its contents. Never send keys here.
   If the pair is not enabled and either store has a recorded component or volume or the claim journal is present, or
@@ -2090,7 +2233,13 @@ are several, `errors.details.problems`.
   queued run resumed by this build without the approval stops before provisioning or deleting resources. Use a
   build that supports the full lifecycle; do not clear the stored settings or volume inventory to retry.
 - `GET|PUT /installations/{id}`: the PUT replaces `name` and `spec`, names
-  the `rev` it read (`409 rev_conflict` otherwise), and may carry `deleteData: "delete the data"`
+  the `rev` it read (`409 rev_conflict` otherwise), may carry `registryPrice` (a body of `POST /price-plan/rule` with
+  `resourceType: registry`, on a PUT whose settings have the container registry on; it needs `admin:price_plan:manage`, and
+  both are stored in one transaction: a refused save writes neither. It is one hourly price of `size_gb` with one tier that
+  has only a `value` of 0 or more, without filters and modifiers: `400` for any other, for another type, for a registry that
+  is off and on the POST of a new installation. `404` for an unknown plan, `409` when the plan does not bill the registry
+  (disabled, not public, or for other providers) or when any enabled public plan that does has a rule for `registry` already),
+  and may carry `deleteData: "delete the data"`
   (`400 invalid_delete_data` for any other value) to turn the block of a built store off. A PUT without
   `spec.objectStore` takes a block no run built back, and is `409 object_store_preserved` for any other. It is refused during a run
   (`409 run_active`) and for a fixed field (`409 fixed_fields`): `serviceId`
@@ -2144,16 +2293,22 @@ are several, `errors.details.problems`.
   characters); the answer is the installation, whose `certificates.sandbox` says what it holds (`subject`, `issuer`,
   `dnsNames`, `notBefore`, `notAfter`, `fingerprint`, `keyType`, `chainLength`). No route returns the key; the audit
   entry holds the fingerprints. With `tls.mode: secret` the next apply writes it into sandbox-proxy's Secret. The
-  other use is `s3-gateway` below; any other use is a `404`.
+  other uses are `s3-gateway` and `registry` below; any other use is a `404`.
 - `PUT /installations/{id}/certificates/s3-gateway`: the same body and checks, for the services gateway's host: the
   first certificate must name exactly `spec.objectStore.host` (`400 invalid_certificate` otherwise), and the
   installation must have an object store block with a host (`409 no_store_host`). With `spec.objectStore.tls.mode:
   upload` the next apply writes it into the gateway's TLS Secret; the answer's `certificates.s3-gateway` says what it
   holds. No route returns the key.
-- `PUT /installations/{id}/store-acme-token`: `{provider: "cloudflare", token}`, write-only: the Cloudflare API token
+- `PUT /installations/{id}/certificates/registry`: the same for the container registry: the first certificate names exactly
+  `spec.registry.host` (`409 no_registry_host` without a valid one; a block saved with `enabled: false` has one too, and
+  that is the way to a first certificate: the save that enables `tls.mode: upload` needs it stored), and it has to be publicly trusted, with its intermediates:
+  one of a private CA is `400 invalid_certificate`. With `spec.registry.tls.mode: upload` the next apply writes it.
+- `PUT /installations/{id}/store-acme-token`: `{provider: "cloudflare", token, use?}`, write-only: the Cloudflare API token
   the `acme-dns-cloudflare` mode's DNS-01 solver uses, sealed with the data key and never returned (the installation
-  answers `storeAcme.stored`); `400 invalid_token` for a missing or too short token, `404` for another provider,
-  `409 no_encryption_key` as above.
+  answers `storeAcme.stored`); `400 invalid_token` for a missing or too short token, `404` for another provider or use,
+  `409 no_encryption_key` as above. `use` is `s3-gateway` (also when absent) or `registry`: a token of the container
+  registry's own (`registryAcme.stored`), for a name in a zone the gateway's token does not reach. Without one the registry
+  uses the gateway's.
 - `GET /installations/{id}/object-store-ca`: `{ca, sum}`, the public certificate of the gateway's internal CA
   (`status.objectStore.tlsCa`) and its sha256, for the clients of `https://s3.<site>` to trust in `internal` mode;
   `404` until a run recorded it.
@@ -2180,7 +2335,11 @@ are several, `errors.details.problems`.
   and the CA secret `s3-ca` and prints the CA sha256 short sum; `upload` reads the stored `s3-gateway` certificate
   and warns within 30 days of expiry or once expired; `acme-dns-cloudflare` prints the certificate's state; a read
   failure warns, never fails), and in `acme-dns-cloudflare` mode `object-store-tls-acme` (`warn` with the
-  Certificate's Ready reason and message verbatim, pointing at `kubectl describe challenge` when empty). `argocd-access` is present while the spec has
+  Certificate's Ready reason and message verbatim, pointing at `kubectl describe challenge` when empty). While
+  `spec.registry` is enabled: `registry-copy`, `registry-namespace`, `registry-address`, `registry-dns`,
+  `registry-space`, `registry-tls`, `registry-ready` and `registry-volume`
+  ([managed-services.md](managed-services.md#container-registry)); only the namespace, the address and the space can be
+  `fail`, and only before the registry is built. `argocd-access` is present while the spec has
   `access.argocd`: `fail` on an address or sources the spec check refuses, `warn` when a source range contains the
   address of a Proxmox node (where tenant traffic leaves under that address, tenants then reach the ArgoCD login
   page), the nodes' networks could not be read or a stored source has host bits (a save refuses a new one: Kubernetes
@@ -2322,7 +2481,9 @@ are several, `errors.details.problems`.
   stage: "workload-platform", impact, blocking}` while the run would give the tenants' etcd more members; what stands against it
   (no room, a certificate, a volume left over) is in `blocking` beside it as `etcd.members: ...`. `upgrade.changes` holds
   `{cluster: "pc-platform", name: "etcd.cpu", to: "50m", class: "chart", stage: "workload-platform", impact}` when the move replaces the
-  members for a CPU request alone, which no BOM of a release does. `upgrade.changes` holds `{cluster: "pc-platform", name: "controlPlane.memory", from: "4 GiB",
+  members for a CPU request alone, which no BOM of a release does. It holds `{cluster: "pc-platform", name: "evictAfterSeconds",
+  to: "<components>", class: "chart", stage: "workload-platform", impact}` when the move replaces the pods of these components once because
+  they leave a lost machine sooner ([managed-services.md](managed-services.md#a-system-machine-that-is-off)). `upgrade.changes` holds `{cluster: "pc-platform", name: "controlPlane.memory", from: "4 GiB",
   to: "6 GiB or more", class: "refused", blocking}` while a control plane machine, in the settings or as it runs, has less than an
   upgrade needs; the same text is in `upgrade.blocking` as `controlPlane.memory: ...` and is the reason of the
   `409 upgrade_refused` of a run with `targetBom` ([managed-services.md](managed-services.md#memory-of-the-control-plane)). `changes` holds
@@ -2473,7 +2634,8 @@ are several, `errors.details.problems`.
   (`rotateFunctionWakeToken`) and as a change line in the audit entry.
   `deleteData: "delete the data"` is the operator's approval to delete the data of a stateful feature this run
   removes or switches off (without it `409 object_store_preserved` answers a Remove while anything is recorded of a
-  store, and an apply whose settings no longer enable a recorded pair);
+  store, and an apply whose settings no longer enable a recorded pair; `409 registry_preserved`, with the names of the
+  functions that run its images, a Remove while a container registry is recorded);
   recorded on the run (`deleteData`) and as a change line in the audit entry. It changes nothing for an apply whose
   settings keep the store pair enabled; a Remove with the approval deletes the data.
   `part: "seed"` makes the apply the first of the two actions of an upgrade that replaces machines (the plan's
@@ -2751,10 +2913,11 @@ keep-alive is sent on the stream, so an edge with an idle timeout ends it.
 `GET /api/v1/admin/update-check` (`admin:platform_config:read`) answers the state of the daily
 [update check](update-check.md): `state` (`on`, `off`, or, set by the deployment or the build, `env_off`, `log`, `no_key`),
 `endpoint` and `headers` (the exact request, with a new time, request id and token on each read), `nextAt`, `lastAt`,
-`lastResult` (`ok`, `unreachable`, `http_<status>`, `bad_answer`), `noticeDismissed`, and, when a newer stable release is
+`lastResult` (`ok`, `unreachable`, `http_<status>`, `bad_answer`; missing while there is no result of the check at `lastAt`), `noticeDismissed`, and, when a newer stable release is
 known, `newerVersion` and `newerUrl`. `PUT` on the same path (`admin:platform_config:update`) takes
 `{"enabled": bool, "noticeDismissed": bool}`, each optional but not both missing, and answers the new state. In the states
-`env_off`, `log` and `no_key` it answers `409` with what sets them. The audit event holds the two switches, not the
+`env_off`, `log` and `no_key` it answers `409` with what sets them. A `PUT` waits for a request that is on its way, about 10
+seconds at most. Both answer `503` until the API has read the state of the check, which it does right after its start. The audit event holds the two switches, not the
 installation's id.
 
 `GET /api/v1/admin/mcp/reach` (`admin:hmac_key:manage`; the console's API keys
@@ -2785,17 +2948,45 @@ resource of one type" under [Route groups](#route-groups)).
 |--------|---------|
 | `400` | Bad request — malformed body, invalid query param, or a rejected argument. |
 | `401` | Not authenticated — missing/invalid token (empty body, `WWW-Authenticate: Bearer`). On `/mcp` a refused credential gets the reason in `errors.message`, and only a request without one gets the RFC 9728 challenge ([auth.md](auth.md#rfc-9728-discovery-mcp-oauth)). |
-| `403` | Authenticated but not authorized — e.g. wrong realm at the Admin API gate, or an MCP principal whose realm has no toolset. |
+| `403` | Authenticated but not authorized — e.g. wrong realm at the Admin API gate, or an MCP principal whose realm has no toolset. For a missing permission `errors.details` says which one ([below](#a-missing-permission)). |
 | `404` | Resource not found. Also the answer, with or without a credential, for a path no route serves under any method (`not_found`; `NOT_FOUND` under `/admin-api/v1`); a path a route serves answers `401` without a credential, whatever the method. |
 | `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. An operation on a server still being built answers `The server is still being created. Try again in a moment`. During control plane creation, `GET_KUBECONFIG` and `ROTATE_KUBECONFIG` answer `The control plane is still being created. Try again in a moment.` if the control plane or its Secret is missing. Both answers include `Retry-After: 10`: repeat the request after 10 seconds while that header is present. See [when to stop retrying a kubeconfig download or rotation](managed-k8s.md#downloading-the-kubeconfig). Missing or foreign projects, servers and clusters answer `404`. |
 | `413` | The request body is larger than the route accepts (1 MiB unless the route has its own bound, see [configuration.md](configuration.md#server)). |
 | `422` | An `Idempotency-Key` was sent again with a different request body. |
 | `429` | Too many mutating requests from this principal; `Retry-After` and the message say how many seconds to wait. The resource list (`POST /api/v1/project/{id}/resource`) and a call of `/mcp` itself are not counted; an MCP tool call is counted as the request it runs, and its `429` is the tool's error text ([configuration.md](configuration.md#server)). |
 | `501` | The endpoint exists but the capability is **not enabled / not configured in this deployment** — the code path drives a subsystem (cloud orchestration, an external provider) that this deployment has not wired up. It is a deliberate "not implemented here" response, not a runtime error. |
+| `503` | Something the answer depends on does not answer now. `Your access could not be checked right now. Try again in a moment.` means that the account, the membership, the role or the project could not be read: it is no refusal, what was asked for was not done, and the same request can be sent again. An attempt that a limit counts was made all the same: after a DNS verification or a DNS zone create that ended this way the next one waits for its cooldown (`429`), and the ownership proof stays usable. |
 
 The customer API error envelope is `{"errors": {"code", "message"}}`; an error a
 client can act on may also carry `errors.details` (an object, e.g. the project
 `/init` 409 above). Clients must ignore details they do not know.
+
+### A missing permission
+
+A `403` for a missing permission keeps its message and carries in `errors.details` (`rbac.Refusal`, the schema
+`PermissionRefusal` of `/openapi.json`):
+
+```json
+{"errors": {"code": 403,
+  "message": "You do not have permission to perform this action on this project: Delete projects",
+  "details": {"code": "permission_missing", "permission": "project:delete", "description": "Delete projects",
+    "project": {"id": "…", "name": "shop"}, "organization": {"id": "…", "name": "Example Ltd"},
+    "role": "MEMBER", "roleIn": "organization", "grantedBy": ["OWNER", "ADMIN"]}}}
+```
+
+| Field | Meaning |
+|---|---|
+| `code` | `permission_missing`: the caller's role does not hold the permission. `not_a_member`: the caller does not see the place, be it as a stranger or as a member of the organization who is not in the project. |
+| `permission`, `description` | The missing key, and the key in words. Where a role would hold more than the caller's own (writing, giving, changing or removing it), the first key the caller lacks. |
+| `project`, `organization` | Where it is missing. `project` is absent for an action on the organization itself. |
+| `role`, `roleIn` | The caller's own role, and where they have it: `organization`, `project` (a project `OWNER`) or `platform` (an operator, on `/api/v1/admin/**`). |
+| `grantedBy` | The built-in roles of the organization whose holders can give the caller a role with the permission. `ADMIN` is left out when it does not hold the permission, or does not hold all that the caller's role does: only an `OWNER` changes that role. |
+
+The details say which roles can help and never who holds them. The name of a project or an organization is the one its
+members read everywhere, whatever its owner called it. A caller who may not see the project gets the same `404` as for one that does not exist; on
+the few routes that answer such a caller `403`, only `code`, `permission` and `description` are there. MCP tools return
+the same body as their error text. An SSO refusal (`sso_*`), a refused operator job, the E2B API and a caller of
+`/api/v1/admin/**` who is no operator get no such details.
 
 Unmatched routes and disallowed methods on the customer API still return the
 `CustomHttpResponse` error envelope via `NotFoundHandler` / `MethodNotAllowedHandler`.

@@ -685,3 +685,53 @@ func TestGetAbsentOnA404Alone(t *testing.T) {
 		}
 	}
 }
+
+// The pods of one node are asked for by the field the API server filters by: a site can have more pods than one answer
+// of this client holds.
+func TestListPodsOnNode(t *testing.T) {
+	asked, answer := "", `{"items":[{"metadata":{"name":"a"}}]}`
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = r.URL.Path + "?" + r.URL.Query().Get("fieldSelector")
+		_, _ = w.Write([]byte(answer))
+	}))
+	t.Cleanup(ts.Close)
+	kc, err := BuildKubeconfig("x", ts.URL, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ts.Certificate().Raw}), "token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := New(kc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pods, err := c.ListPodsOnNode(context.Background(), "n1"); err != nil || len(pods) != 1 || asked != "/api/v1/pods?spec.nodeName=n1" {
+		t.Fatalf("%v, %v, asked %s", pods, err, asked)
+	}
+	// A 2xx that holds no list is not an empty node.
+	for body, ok := range map[string]bool{`{"items":[]}`: true, `{"items":null}`: true, ``: false, `null`: false, `{}`: false, `{"items":{}}`: false} {
+		answer = body
+		if pods, err := c.ListPodsOnNode(context.Background(), "n1"); (err == nil) != ok || len(pods) != 0 {
+			t.Errorf("%q: %v, %v", body, pods, err)
+		}
+	}
+}
+
+// The kubelet's summary has a volume of a pod that is no claim, and one it could not measure: neither is a reading.
+func TestNodeClaims(t *testing.T) {
+	c := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/nodes/db-1/proxy/stats/summary" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(`{"node":{"nodeName":"db-1"},"pods":[{"podRef":{"name":"pc-d-1-1"},"volume":[
+			{"name":"pgdata","time":"2026-12-25T10:00:00Z","availableBytes":100,"capacityBytes":1000,"usedBytes":900,"inodes":5,"pvcRef":{"name":"pc-d-1-1","namespace":"pc-db-p1"}},
+			{"name":"shm","availableBytes":7,"capacityBytes":7,"usedBytes":0},
+			{"name":"pgdata","pvcRef":{"name":"pc-d-2-1","namespace":"pc-db-p1"}}]},{"podRef":{"name":"none"}}]}`))
+	})
+	got, err := c.NodeClaims(t.Context(), "db-1")
+	if err != nil || len(got) != 1 || got[0] != (ClaimUse{Namespace: "pc-db-p1", Claim: "pc-d-1-1", Used: 900, Free: 100, At: time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)}) {
+		t.Errorf("%+v, %v", got, err)
+	}
+	if got, err := c.NodeClaims(t.Context(), "db-2"); err == nil || got != nil {
+		t.Errorf("a refusal: %+v, %v", got, err)
+	}
+}

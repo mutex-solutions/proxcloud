@@ -20,12 +20,13 @@ concurrency:
 jobs:
   build:
     name: experimental-gh-source
-    runs-on: ubuntu-latest
+    # Our own runners or GitHub's: docs/ci-release.md, "Our own runners". Every job that may move has this line.
+    runs-on: ${{ vars.CI_OWN_RUNNERS == 'on' && github.ref_type == 'branch' && (contains(fromJSON('["push","merge_group","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","proxcloud-ci"]') || 'ubuntu-latest' }}
     timeout-minutes: 40
     env:
       SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
@@ -37,7 +38,7 @@ jobs:
           mkdir -p result
           printf '%s\n' "$SOURCE_SHA" > result/source-sha.txt
           python3 -m unittest discover -s images/tests -p test_gh_source_build.py -v
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build candidate binary without installation or publication
         shell: bash
         run: |

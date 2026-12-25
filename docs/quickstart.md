@@ -265,6 +265,7 @@ VM. Then follow [After any install](#5-after-any-install).
    | `network.kind` | `evpn` | `evpn` (needs FRR), `simple` (one node), `vlan` (`network.bridge`, `vlan_min`, `vlan_max`) |
    | `network.cidr_pool` | `10.100.0.0/16` | Tenant subnets are carved from it; must not overlap your networks |
    | `provider.quota` | 20 servers, 80 vCPU, 100 GiB RAM, 2000 GB disk | Default quota of each new project |
+   | `update_check` | `on` | With published images the portal asks the project for the newest version at its first start and then once a day, which counts installations. `off`: no request ([update check](update-check.md)) |
 
 5. Install:
 
@@ -492,6 +493,9 @@ retain runbook](postgres-jobs-migration.md); do not let Helm/Argo prune the old 
 
    Keep the encryption key: stored provider secrets cannot be read without it.
 
+   The API asks the project for the newest version when it first starts and then once a day, which lets the project
+   count installations. For no request, add `--set-string api.updateCheck=off` here ([update check](update-check.md)).
+
 4. Register a Proxmox provider, then seed the customer basics from any machine that reaches the API:
 
    ```sh
@@ -535,6 +539,9 @@ pointing at the host (`app.`, `admin.`, `api.` and `id.` under your domain, or a
    | `acme-http` | Let's Encrypt, HTTP-01 | Public DNS records and port 80 reachable from the internet |
    | `acme-dns-cloudflare` | Let's Encrypt, DNS-01 | The zone on Cloudflare and an API token; the host may be private |
    | `internal` | A certificate from the site's own CA (`deploy/compose/portal-ca.crt`, made once) | Clients trust `portal-ca.crt`; until then browsers warn. For a LAN |
+
+   The portal asks the project for the newest version when it first starts and then once a day, which lets the project
+   count installations. For no request, run `echo UPDATE_CHECK=off >> .env` first ([update check](update-check.md)).
 
 2. **Success** is the script printing the four URLs. It generated every secret into `deploy/compose/.env`
    (mode 600) and wrote the first operator's temporary password to `deploy/compose/operator-password`; Keycloak
@@ -607,7 +614,7 @@ keeps `object_store.mode: vm` and adds Ceph RGW for tenants in the console: Add 
 | Add-on | What to do | Read |
 |---|---|---|
 | GPUs | Create one PCI resource mapping per card in PVE (Datacenter → Resource Mappings), run `installer/playbooks/files/gpu-scan.py --apply` as root on each GPU node, list the mappings in the provider's `gpus` block (`{"<mapping-id>": {"alias": "nvidia-a6000"}}`), add a GPU flavor (System → Flavors (Proxmox)) and a price rule on `gpu_model`. The installer already grants `/mapping/pci` | Operator manual `/docs` → Connect a cloud → GPU |
-| DNS zones | A PowerDNS server with `api=yes`, then Add provider → PowerDNS (API URL, server id, name servers, API key) | [cloud-integration.md § PowerDNS](cloud-integration.md#powerdns-zones) |
+| DNS zones | A PowerDNS server with `api=yes`, then Add provider → PowerDNS (API URL, name servers, API key), then **Test connection** on its page | [cloud-integration.md § PowerDNS](cloud-integration.md#powerdns-zones) |
 | Load balancers | Built into the Proxmox provider: an HAProxy VM per balancer. Needs `network.public` and a Debian-family image (`lbImage`, default `debian-13`) | [cloud-integration.md § Load balancers](cloud-integration.md#load-balancers-haproxy-appliance) |
 | Server backups | With a NAS: `nas.exports.backup`, then `make install` sets `backupStorage`. Otherwise, in **Platform setup → Storage**, choose a shared store with `backup` content (NFS, CephFS, PBS) that is active on at least one node. Refresh storage detection after changing the store in Proxmox; setup status warns if the configured store cannot take new server backups. | [cloud-integration.md](cloud-integration.md#the-proxmox-provider-document) |
 | Per-organization SSO | On by default with the installer. Restrict Keycloak's egress before you let tenants use it. Helm: `auth.sso.enabled`, `auth.sso.clientSecret`, `keycloakConfigCli.enabled` | [install.md § Per-organization SSO](install.md#per-organization-sso-restrict-keycloaks-egress), [auth.md](auth.md) |

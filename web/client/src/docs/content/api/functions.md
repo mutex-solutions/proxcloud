@@ -17,7 +17,7 @@ Functions are offered only where the operator has enabled them. A function runs 
 
 | Route | Purpose |
 |---|---|
-| `GET /project/{id}/functions` | list |
+| `GET /project/{id}/functions` | list; with `?location=` and the id of a compute service, without the functions of another location |
 | `POST /project/{id}/functions` | create and deploy |
 | `GET /project/{id}/functions/{fn}` | get one, with what an unfinished rollout is waiting for |
 | `PATCH /project/{id}/functions/{fn}` | change it |
@@ -50,6 +50,7 @@ Where functions are not offered, every route that creates or changes something a
 ```json
 {
   "id": "fn-3b1f0c9a7d2e4f60",
+  "serviceId": "<id of the sandbox service it runs on>",
   "name": "hello-api",
   "image": "registry.example.com/acme/hello@sha256:<64 hexadecimal digits>",
   "port": 8080,
@@ -75,7 +76,7 @@ Where functions are not offered, every route that creates or changes something a
 ```
 
 - `name`: `^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$`, unique in the project, never changed. The host is the name, `-`, six hexadecimal digits and the location's domain. A host is never given out twice.
-- `image`: any reference the platform's machines can pull. The registry must be a DNS name, not an IP address and not `localhost`.
+- `image`: any reference the platform's machines can pull. The registry must be a DNS name, not an IP address and not `localhost`. An image of the project's own container registry comes back with the digest its tag named when it was deployed: `<host>/<project id>/<repository>:<tag>@sha256:…`.
 - `cpuMillis`: `250`, `500`, `1000`, `2000`, then whole vCPUs, up to the location's limit. `memoryMi`: `256` up to the limit.
 - `env`: values are blank for a caller who may not manage the project's resources. `PORT` is reserved: it is set from `port`.
 - `maxInstances`: `1` unless the request sets it. `concurrency` is the number of requests in flight one instance is meant to take: a scaling target, not a limit.
@@ -100,6 +101,8 @@ A request body that cannot be read is refused without being echoed, because it m
 
 `registryAuth` is `{ "server", "username", "password" }`. `server` is optional and defaults to the registry of the image. The password is write-only and is needed whenever `registryAuth` is sent. `null` removes the stored credentials; leaving the field out keeps them. The function object returns `server`, `username` and `setAt`, never the password.
 
+An image of the project's own container registry needs no `registryAuth`: the platform pulls it with a login of its own, and a request that sends an object with it is refused with **400**. So is an image of another project there, and one that does not exist. Stored credentials for another registry are removed once such a deployment works. A later rollback to the image they were for needs `registryAuth`: the credentials again, or `null`. Each new deployment of such an image needs the registry: **503** while it does not answer.
+
 The credentials must be for the registry of the image. A request that changes the image to another registry must replace or remove them in the same request, or it is refused. The platform does not verify the credentials: a deployment that cannot pull fails, and says so with a fixed sentence.
 
 ### Following a tag
@@ -120,6 +123,8 @@ The platform deploys the function with the image the tag names, by digest: withi
 - Whoever can push to the repository decides what the function runs, with its secrets.
 
 ## Create
+
+In a project that has functions in several locations, name the sandbox service of the new one with the header `x-service-id` or `?serviceId=`; without it the answer is **400** with the ids to choose from. In every other project there is nothing to send.
 
 `POST /project/{id}/functions` takes `name` and `image`, and optionally `port` (8080), `cpuMillis` (250), `memoryMi` (256), `env`, `secrets`, `registryAuth`, `idleSeconds`, `minInstances` (0), `maxInstances` (1) and `concurrency`. A number that is left out gets its default. A number sent as `0` is refused with its range, not read as the default (`minInstances` takes `0`). It answers the function object with `status` `DEPLOYING`; poll the function until the status changes. Every few seconds is often enough: the platform looks at a rollout every 2 seconds. A deployment that cannot start is `FAILED` after about two minutes; until then `reason` says what it is waiting for.
 

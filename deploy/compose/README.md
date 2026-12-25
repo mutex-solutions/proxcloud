@@ -392,7 +392,7 @@ With `proxcloud-up.sh`, an exported shell variable of the same name does not rea
 ### Update check
 
 Once a day the API asks the ProxCloud project for the newest version, and the request lets the project count
-installations. It is on by default, and the first request leaves 24 hours after the first start at the earliest.
+installations. It is on by default, and the first request leaves when the API first starts.
 [The update check](../../docs/update-check.md) names every field. To turn it off, use the switch in the operator
 console (System, Platform) or write one of these to `.env` and run `docker compose up -d api` in this directory
 (`docker compose restart api` keeps the old setting):
@@ -401,6 +401,11 @@ console (System, Platform) or write one of these to `.env` and run `docker compo
 UPDATE_CHECK=off      # no request at all; "log" prints the request to the API's log and sends nothing
 DO_NOT_TRACK=1        # the same as off
 ```
+
+For no request at all, write the line before the first start: `echo UPDATE_CHECK=off >> .env`, then `./proxcloud-up.sh`. The
+script adds its own lines to that file and keeps yours. The same goes for an update from a version before `v0.17.1`:
+write it before `./proxcloud-up.sh upgrade`. `DO_NOT_TRACK=1` exported in the shell that runs either command does the same: the
+script writes it to `.env`.
 
 An API that reaches the internet only through a proxy needs `HTTPS_PROXY` in its environment (a Compose override file).
 
@@ -457,8 +462,12 @@ To start a restored database without new timed jobs, end with `./proxcloud-up.sh
 (`install --scheduler --maintenance`; leave out `--scheduler` if it was off before). The maintenance
 jobs are the portal's own upkeep: they charge nothing, run with the scheduler off too, and are on
 unless `--no-maintenance` turned them off; until they are on again every page of the operator console
-says so in red. Today they do one thing: remove test records that a check of a DNS token left behind
-([maintenance jobs](../../docs/jobs-scheduling.md#maintenance-jobs)). This is not a
+says so in red. Today there are two ([maintenance jobs](../../docs/jobs-scheduling.md#maintenance-jobs)).
+One removes test records that a check of a DNS token left behind. The other brings customers' certificates
+to the load balancers that were not seen with them: it reloads HAProxy there, and starts a load balancer VM
+that is stopped. In a copy that was taken while a load balancer still waited for a new certificate, that
+is the certificate of then, and it replaces a newer one that came after the copy. So restore an older copy with
+`--no-maintenance`, and compare the certificates and replace the outdated ones before you turn the jobs on. This is not a
 start without billing writes: billing work already queued in the database is still processed by
 the API's job worker when it starts, and a backup taken while the scheduler was on (every
 `upgrade` takes one) can hold such work. To read the data before anything is written, query the

@@ -606,6 +606,48 @@ func TestCAPMOXMachineConditions(t *testing.T) {
 		}
 		p.leaks(t)
 	}
+	// A clone that waited too long for the storage's lock: the message says that nothing has to be corrected, and names the
+	// way without kubectl that a machine of a node group has.
+	for msg, busy := range map[string]bool{
+		"qmclone: clone failed: cfs-lock 'storage-nas-vms' error: got lock request timeout (clone 11 of this machine)":      true,
+		"qmclone: clone failed: can't lock file '/var/lock/pve-manager/pve-storage-local' - got timeout":                    true,
+		"qmclone: clone failed: cfs-lock 'file-user_cfg' error: got lock request timeout":                                   false,
+		"qmclone: clone failed: unable to create image: No space left on device (storage-nas-vms, no lock request timeout)": false,
+	} {
+		p := newPlatform(t, RunApply)
+		p.only(stageCluster)
+		set(p, "TaskFailed", msg)
+		if end := p.once(); end != "fail:"+CodeMachineFailed {
+			t.Fatalf("%s: end %s", msg, end)
+		}
+		s := p.stage(stageCluster).Message
+		for _, want := range []string{"nothing is wrong with the machine", "Machines on a shared storage", "Without kubectl: give its group another size"} {
+			if strings.Contains(s, want) != busy {
+				t.Errorf("%s: %q in the message, want %v: %s", msg, want, busy, s)
+			}
+		}
+		if strings.Contains(s, "correct the cause") == busy || !strings.Contains(s, "delete machine pc-platform-kamaji-pve2-x") || !strings.Contains(s, strings.Split(msg, " (")[0]) {
+			t.Errorf("%s: message %s", msg, s)
+		}
+	}
+	// Another size is no way out for a control plane machine.
+	locked := map[string]any{"metadata": map[string]any{"name": "infra"}, "status": map[string]any{"conditions": []any{map[string]any{"type": vmProvisioned, "status": "False",
+		"reason": "TaskFailed", "message": "qmclone: clone failed: cfs-lock 'storage-nas-vms' error: got lock request timeout"}}}}
+	cp := map[string]any{"metadata": map[string]any{"name": "pc-platform-cp-x", "labels": map[string]any{"cluster.x-k8s.io/control-plane": ""}},
+		"spec": map[string]any{"infrastructureRef": map[string]any{"name": "infra"}}}
+	if out := (machineLook{cluster: ClusterName, on: "the seed", synced: true, machines: []map[string]any{cp}, infra: []map[string]any{locked}}).read(); out.failed == nil ||
+		!strings.Contains(out.failed.Error(), "nothing is wrong with the machine") || strings.Contains(out.failed.Error(), "Without kubectl") {
+		t.Errorf("a control plane machine: %v", out.failed)
+	}
+	// Nor for any machine during an upgrade: its next try refuses groups of another size (TestUnappliedMachinesHoldAnUpgrade).
+	up, _ := oneMember(t)
+	up.only(stageCluster)
+	up.again(stageCluster)
+	set(up, "TaskFailed", "qmclone: clone failed: cfs-lock 'storage-nas-vms' error: got lock request timeout")
+	if end, s := up.until(5), up.stage(stageCluster).Message; end != "fail:"+CodeMachineFailed || !strings.Contains(s, "nothing is wrong with the machine") ||
+		!strings.Contains(s, "delete machine pc-platform-kamaji-pve2-x") || strings.Contains(s, "Without kubectl") {
+		t.Errorf("during an upgrade: %s: %s", end, s)
+	}
 	p := newPlatform(t, RunApply)
 	p.only(stageCluster)
 	set(p, "CloningFailed", "500 clone failed: can't lock file")

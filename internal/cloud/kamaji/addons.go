@@ -135,8 +135,9 @@ func MergeAddonValues(chartVersion string, current map[string]any, picks map[str
 	return out, nil
 }
 
-// validateAddonChartTransition refuses to move a cluster onto a chart that does not carry a controller it runs: a 409
-// that names the chart it needs, which the customer reads after APPLY_PLATFORM_UPDATE too.
+// validateAddonChartTransition refuses to move a cluster onto a chart that does not carry a controller it runs, or back onto
+// one whose storage driver can format its volumes: a 409 that names the chart it needs, which the customer reads after
+// APPLY_PLATFORM_UPDATE too.
 func validateAddonChartTransition(app map[string]any, target string) error {
 	refuse := func(needs, chart string) error {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict,
@@ -150,8 +151,16 @@ func validateAddonChartTransition(app map[string]any, target string) error {
 	if digStr(app, "spec", "source", "helm", "valuesObject", "proxmox", "csi", "gateway", "secretName") != "" && !ChartHasGatewayCSI(target) {
 		return refuse("block volumes need", GatewayChartVersion)
 	}
+	// A provider can pin an older chart than the cluster has: a platform run sets the pin to that of its BOM. From one chart with
+	// the fault to another the move goes on, which makes nothing worse.
+	values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
+	if classes, _ := storageOf(values); len(classes) > 0 && ChartHasSafeFormat(digStr(app, "spec", "source", "targetRevision")) && !ChartHasSafeFormat(target) {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict,
+			"The cluster cannot go back to platform chart "+target+": before chart "+SafeFormatChartVersion+" the driver of its block volumes can format a disk that holds data. "+
+				"The operator has to set the provider's chart version to "+SafeFormatChartVersion+" or later first.")
+	}
 	// An older chart fails the whole render, and with it the pause of a suspension.
-	if values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any); Autoscales(values) && !ChartHasAutoscale(target) {
+	if Autoscales(values) && !ChartHasAutoscale(target) {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict,
 			"A node group of this cluster autoscales, which needs platform version "+AutoscaleChartVersion+" or later. Give the group a fixed size first.")
 	}

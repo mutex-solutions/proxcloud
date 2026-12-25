@@ -99,6 +99,17 @@ const (
 	LabelManagedBy        = "app.kubernetes.io/managed-by"
 	ManagedByValue        = "proxcloud"
 	AnnotationDisplayName = "proxcloud.io/display-name"
+	// AnnotationDeleteRequested on a database's marker: when the portal was asked to delete it (DeleteDatabase).
+	AnnotationDeleteRequested = "proxcloud.io/delete-requested-at"
+	// AnnotationEngine on a database's marker: its engine. A marker from before v0.18.0 has none before the delete.
+	AnnotationEngine = "proxcloud.io/engine"
+	// AnnotationInstances on the Application of a MariaDB database: with how many instances it was made. A database from
+	// before v0.18.0 has none, and its number may have changed (mariaDBRestoreLimit).
+	AnnotationInstances = "proxcloud.io/instances-at-create"
+	// markerApplication is the key of a marker under which DeleteDatabase keeps the Application (restoreSource).
+	markerApplication = "application"
+	// labelMariaDBWatch makes mariadb-operator follow a change of a Secret (passwordLabels).
+	labelMariaDBWatch = "k8s.mariadb.com/watch"
 )
 
 // managedBy reports whether obj carries the proxcloud ownership marker.

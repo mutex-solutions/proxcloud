@@ -423,14 +423,24 @@ var clientManagedTools = []toolDef{
 		params: []param{projectID, serviceIDParam("DNS"), {name: "type", in: "body", fixed: "DNS_ZONE"},
 			dataParam("{\"name\": string, \"ownershipId\": string} (both required; id from a fresh verified challenge).", true)},
 	},
-	action("list_dns_records", "List a DNS zone's records.", "LIST_RECORDS", "DNS zone resource id."),
-	destructive(action("set_dns_record", "Create or replace the records of one name and type in a DNS zone (the old records of that name and type are dropped).", "SET_RECORD", "DNS zone resource id.",
+	{
+		name:   "list_dns_records",
+		desc:   "List a DNS zone's records: {result: [{name, type, ttl, records: [{content, disabled}]}]}. A set with values that the portal wrote or relies on for something else in the project also has managed: [{nameId, owner, values}]. The SOA is left out. The permission to read the project's cloud resources is enough.",
+		method: "GET",
+		path:   "/api/v1/project/{id}/cloud/{resourceId}/records",
+		params: []param{projectID, resourceID("DNS zone resource id.")},
+		result: true,
+	},
+	destructive(action("set_dns_record", "Create or replace the records of one name and type in a DNS zone (the old records of that name and type are dropped). Values that the portal wrote there for something else in the project stay: result.kept names them. An A, AAAA, CNAME, MX or PTR record that belongs to such a thing is refused (409, with its owner).", "SET_RECORD", "DNS zone resource id.",
 		dataParam("{\"name\": string (required), \"type\": string (required, e.g. A, AAAA, CNAME, MX, TXT), \"ttl\": integer, \"records\": [string] (required)}.", true))),
-	action("delete_dns_record", "Delete the records of one name and type from a DNS zone.", "DELETE_RECORD", "DNS zone resource id.",
+	action("delete_dns_record", "Delete the records of one name and type from a DNS zone. Values that the portal wrote there for something else in the project stay, and a set that is all the portal's is refused (409).", "DELETE_RECORD", "DNS zone resource id.",
 		dataParam("{\"name\": string, \"type\": string} (both required).", true)),
 	deleteOf("delete_dns_zone", "Delete a DNS zone. Irreversible: the zone and every record still in it are deleted at once, and the name servers stop answering for the domain. Creating the zone again needs a new verified ownership challenge. An id that is not a DNS zone is refused (409).", "DNS_ZONE",
 		"DNS zone resource id (from list_dns_zones)."),
 }
+
+// sandboxServiceParam is where a new sandbox or function goes. The API refuses a project with several that names none.
+var sandboxServiceParam = param{name: "serviceId", typ: "string", desc: "Id of the project's sandbox service (from list_project_services) to make it on. Needed only when the project has several: without it the call then answers 400.", in: "query"}
 
 // Sandboxes (gVisor sandboxes for running code; docs/managed-sandbox.md §3).
 var clientSandboxTools = []toolDef{
@@ -448,7 +458,7 @@ var clientSandboxTools = []toolDef{
 		method: "POST",
 		path:   "/api/v1/project/{id}/cloud",
 		params: []param{
-			projectID,
+			projectID, sandboxServiceParam,
 			{name: "type", in: "body", fixed: "SANDBOX"},
 			dataParam("Sandbox spec: {\"template\": string (required), \"name\": string, \"cpu\": integer, \"memoryGiB\": integer, \"gpu\": {\"model\": string, \"count\": integer}, \"timeoutSeconds\": integer (1 to maxTimeoutSeconds, default defaultTimeoutSeconds), \"env\": {string: string}, \"metadata\": {string: string} (not secret), \"network\": {\"allowInternet\": boolean (false = no internet except allowOut), \"allowOut\": [IPv4 address, CIDR or domain such as example.com or *.example.com], \"denyOut\": [IPv4 address or CIDR]} (outbound rules; omitted = open internet; an unknown field is refused; a domain rule allows the addresses the name resolved to, and DNS answers every name, so an allow list does not stop data leaving through DNS), \"allowPublicTraffic\": boolean (default true: whoever knows the sandbox's host name reaches its ports; false: they need the trafficAccessToken of get_sandbox_access), \"autoPause\": boolean (currently held with 403, or 400 where the location stores no snapshots; do not request), \"autoResume\": boolean (currently held with 403; existing invalid combination/configuration checks still return 400)}.", true),
 		},
@@ -512,7 +522,7 @@ var clientFunctionTools = []toolDef{
 		path:   "/api/v1/project/{id}/functions",
 		strict: true,
 		params: []param{
-			projectID,
+			projectID, sandboxServiceParam,
 			{name: "name", typ: "string", desc: "1-40 lowercase letters, digits or '-', starting with a letter and ending with a letter or digit; unique in the project. It is the first part of the URL.", required: true, in: "body"},
 			{name: "image", typ: "string", desc: "Container image reference, from any registry with a DNS name the platform's machines reach (no IP address, no localhost). Name it by digest (repo@sha256:…) to always run the same bits: an instance of a tag that is started later pulls whatever the tag points at then.", required: true, in: "body"},
 			registryAuthParam,
@@ -538,7 +548,7 @@ var clientFunctionTools = []toolDef{
 		strict: true,
 		params: []param{
 			projectID, functionID,
-			{name: "image", typ: "string", desc: "Container image reference. An image in another registry than the stored registry credentials are for is refused: send registryAuth for that registry, or removeRegistryAuth, with it. So is any other image while the function follows a tag: send imageFollow with paused true with it.", in: "body"},
+			{name: "image", typ: "string", desc: "Container image reference. An image in another registry than the stored registry credentials are for is refused: send registryAuth for that registry, or removeRegistryAuth, with it. An image of the project's own container registry needs neither: the platform pulls it with a login of its own, and the stored credentials go. Refused is also any other image while the function follows a tag: send imageFollow with paused true with it.", in: "body"},
 			{name: "imageFollow", typ: "object", desc: "Follow a tag of the image's repository: {tag: string, paused: boolean}. The function is deployed with the image the tag names, by digest, soon after the choice and whenever the tag moves, at most every 5 minutes. paused true switches that off and keeps the tag: to stop at once, send it in a call of its own, because with another change it is refused when that change is. Only for an image that names docker.io, ghcr.io or quay.io as its registry and is public. Start following in a call of its own, without a change that deploys. Whoever can push to that repository then decides what the function runs, with its secrets. A rollback pauses it. The call itself deploys nothing.", in: "body"},
 			registryAuthParam, removeRegistryAuthParam,
 			{name: "port", typ: "integer", desc: "Port the container listens on for HTTP.", in: "body"},

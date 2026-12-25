@@ -19,6 +19,16 @@ const repositories: Record<string, RegistryTag[]> = {
   jobs: [],
   [`tools/${"x".repeat(120)}`]: [{ name: "v".repeat(128), digest: `sha512:${"a".repeat(128)}`, sizeBytes: null, createdAt: null }],
 }
+// The digest an image of the project's own registry names now; undefined for any other image.
+export function ownDigest(pid: string, image: string) {
+  const own = `registry.example.com/${pid}/`
+  if (!image.startsWith(own)) return undefined
+  const [name, digest] = image.slice(own.length).split("@")
+  const [repository, tag] = name.split(":")
+  const found = digest ?? repositories[repository]?.find((t) => t.name === (tag ?? "latest"))?.digest
+  if (!found) throw new ApiError(400, 400, `image: the project's container registry has no ${repository} ${tag ?? "latest"}`)
+  return found
+}
 let tokens: RegistryToken[] = [
   { id: "f".repeat(64), name: "ci-runner", hint: "pcr_12ab…9f0e", push: true, createdAt: "2026-11-02T09:00:00Z", lastUsedAt: "2026-11-15T16:20:00Z" },
   { id: "e".repeat(64), name: "laptop", hint: "pcr_77cd…01aa", push: false, createdAt: "2026-09-01T09:00:00Z", expiresAt: "2026-10-01T09:00:00Z" },
@@ -40,7 +50,7 @@ on("GET /project/:pid/registry", ({ params }) => {
   return {
     data: {
       host: "registry.example.com", prefix: params.pid, state: "READY", usedBytes: GIB,
-      measuredAt: new Date(Date.now() - 3 * 60_000).toISOString(), quotaGiB: 4,
+      measuredAt: new Date(Date.now() - 3 * 60_000).toISOString(), quotaGiB: 4, functions: true,
       ...(globalThis as { __mockRegistry?: Partial<Registry> }).__mockRegistry,
     } satisfies Registry,
   }

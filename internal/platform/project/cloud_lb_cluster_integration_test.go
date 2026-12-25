@@ -1040,6 +1040,20 @@ func TestLBControllerEnable(t *testing.T) {
 		t.Fatal("out of turn: the Secret changed or the token in use stopped")
 	}
 
+	// So does a provider whose chart would bring back a storage driver that can format the cluster's volumes.
+	app := kube.apps["pc-c-1"]["spec"].(map[string]any)["source"].(map[string]any)
+	rev, vals := app["targetRevision"], app["helm"].(map[string]any)["valuesObject"].(map[string]any)
+	had := vals["proxmox"].(map[string]any)["csi"]
+	app["targetRevision"], vals["proxmox"].(map[string]any)["csi"] = kamaji.SafeFormatChartVersion, map[string]any{"storageClasses": []any{map[string]any{"name": "std", "storage": "local-zfs"}}}
+	es, ks = kamajiFor("k8s", "ghcr.io/mutex-solutions/proxcloud-api:v0.11.2")
+	if _, err = h.EnableClusterLB(ctx, es, ks, "pc-c-1"); !errors.As(err, new(*httpx.HTTPError)) || !strings.Contains(err.Error(), "can format a disk that holds data") {
+		t.Fatalf("back to an older storage driver: %v", err)
+	}
+	if kube.secrets[secretKey]["token"] != second["token"] || put(second["token"]) != http.StatusOK {
+		t.Fatal("back to an older storage driver: the Secret changed or the token in use stopped")
+	}
+	app["targetRevision"], vals["proxmox"].(map[string]any)["csi"] = rev, had
+
 	// A gate that does not hold is named and changes nothing.
 	refused := func(id, image, want string) {
 		t.Helper()

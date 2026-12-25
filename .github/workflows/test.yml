@@ -41,7 +41,8 @@ concurrency:
 jobs:
   # Which jobs this event runs. If this job fails, every job below runs.
   changes:
-    runs-on: ubuntu-latest
+    # Our own runners or GitHub's: docs/ci-release.md, "Our own runners". Every job that may move has this line.
+    runs-on: &runner ${{ vars.CI_OWN_RUNNERS == 'on' && github.ref_type == 'branch' && (contains(fromJSON('["push","merge_group","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","proxcloud-ci"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     # One output per job of test-gate's `needs` (ci_changes.py gate): whether that job had to run.
     outputs:
@@ -56,7 +57,7 @@ jobs:
       base_check: 'true'
       reason: ${{ steps.classify.outputs.reason }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -78,8 +79,8 @@ jobs:
   go-test:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_test == 'true') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: *runner
+    timeout-minutes: 40
     services:
       postgres:
         image: postgres:17-alpine
@@ -96,10 +97,12 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # The cache key hashes both modules' go.sum: the job also builds test/policy (its own module, k8s.io/apiserver),
       # and a key of its own keeps this job's module and build cache from being the one another Go job saved first.
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.5'
           cache: true
@@ -107,7 +110,7 @@ jobs:
             go.sum
             test/policy/go.sum
       # The Helm the chart goldens are made with (goldenHelm in internal/cloud/kamaji/chart_golden_test.go).
-      - uses: azure/setup-helm@v5
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v3.21.4
       - name: gofmt
@@ -119,7 +122,7 @@ jobs:
       # The published charts the platform tests render (internal/platformlife/chartcache_test.go): files named by
       # their sha256, hashed against the BOM's digest at every use, so a restored file is trusted no more than a
       # pulled one. The key is the BOMs; a changed BOM restores the newest cache and pulls only what it added.
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/proxcloud-test-charts
           key: proxcloud-test-charts-${{ hashFiles('deploy/platform/**/*.yaml') }}
@@ -132,7 +135,7 @@ jobs:
           CI: "1"
           PROXCLOUD_TEST_CHART_CACHE: ${{ runner.temp }}/proxcloud-test-charts
           TEMPLATEUPDATES_TEST_POSTGRES: postgresql://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
-        run: go test -json ./... 2>&1 | python3 .github/scripts/go_test_report.py
+        run: go test -json -timeout 35m ./... 2>&1 | python3 .github/scripts/go_test_report.py
       # Standard library only. Helm renders the realm and seed files from the chart; the Compose
       # plugin of the runner renders the model and its shellcheck reads the script (all three are
       # required under CI). No container is started.
@@ -151,20 +154,22 @@ jobs:
   go-integration:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_integration == 'true') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: *runner
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # The cache of go-platform and go-guest: go.sum alone.
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.5'
           cache: true
       - name: Integration tests (testcontainers PostgreSQL, no guest)
-        run: go test -json -tags=integration -timeout 17m ./test/integration/... ./cmd/api/... 2>&1 | python3 .github/scripts/go_test_report.py
+        run: go test -json -tags=integration -timeout 35m ./test/integration/... ./cmd/api/... 2>&1 | python3 .github/scripts/go_test_report.py
 
   # The nine real-guest load balancer tests (build tag `guest`): privileged systemd guests, one test at a time, in
   # five shards on five runners. The -run / -skip patterns partition the names that start with TestLB by
@@ -192,8 +197,8 @@ jobs:
     name: go-guest (${{ matrix.shard }}${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && format(' {0}/4', matrix.rep) || '' }})
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_guest == 'true') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 100 || 20 }}
+    runs-on: *runner
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 100 || 40 }}
     strategy:
       fail-fast: false
       max-parallel: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 10 || 20 }}
@@ -225,13 +230,15 @@ jobs:
     env:
       LB_UDP_REQUIRE_IPVS: "1"
       COUNT: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 5 || 1 }}
-      GO_TIMEOUT: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '90m' || '17m' }}
+      GO_TIMEOUT: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '90m' || '35m' }}
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.5'
           cache: true
@@ -254,13 +261,13 @@ jobs:
       # before main moved, a pull request that changes the Dockerfiles) installs from the mirror, about 70 seconds for
       # the two appliance images. The package step tries three times; its failure says "mirror", and then no test has
       # run.
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Week of the appliance test images
         id: lb-images
         run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
       - name: Appliance test image (Debian 13)
         id: lb-image-debian
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           DOCKER_BUILD_SUMMARY: "false"
           DOCKER_BUILD_RECORD_UPLOAD: "false"
@@ -276,7 +283,7 @@ jobs:
           cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'other-b' && 'type=gha,mode=max,scope=lb-test-debian-trixie' || '' }}
       - name: Appliance test image (Ubuntu 26.04)
         id: lb-image-ubuntu
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           DOCKER_BUILD_SUMMARY: "false"
           DOCKER_BUILD_RECORD_UPLOAD: "false"
@@ -292,7 +299,7 @@ jobs:
           cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'other-b' && 'type=gha,mode=max,scope=lb-test-ubuntu-26.04' || '' }}
       - name: Install test image (Debian 13)
         id: lb-install-image-debian
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           DOCKER_BUILD_SUMMARY: "false"
           DOCKER_BUILD_RECORD_UPLOAD: "false"
@@ -309,7 +316,7 @@ jobs:
           cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'other-b' && 'type=gha,mode=max,scope=lb-test-install-debian-trixie' || '' }}
       - name: Install test image (Ubuntu 26.04)
         id: lb-install-image-ubuntu
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           DOCKER_BUILD_SUMMARY: "false"
           DOCKER_BUILD_RECORD_UPLOAD: "false"
@@ -345,30 +352,34 @@ jobs:
           EXPECT: ${{ matrix.expect }}
         run: go test -json -count="$COUNT" -tags=integration,guest -timeout "$GO_TIMEOUT" -run "$RUN" -skip "$SKIP" ./test/integration 2>&1 | python3 .github/scripts/go_test_report.py --expect "$EXPECT"
 
-  # Platform integration tests: one PostgreSQL per test, and the function tests under the race
+  # Platform integration tests: one PostgreSQL per test, and the function and certificate tests under the race
   # detector (its build is about 90 seconds of this job).
   go-platform:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_platform == 'true') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: *runner
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.5'
           cache: true
       - name: Platform integration tests (testcontainers PostgreSQL)
         run: |
-          go test -json -tags=integration ./internal/platform/project -run '^(TestGPUCreateWithoutVisibleMappings|TestBucketRefreshKeepsLaterChanges|TestLBClusterImageMissing|TestServerCreatePlacesGPUs|TestRestoreKeepsTheServersGPUs|TestBuildArchiveSurvivesCleanupAndRestart|TestPVESubnetRefreshFollowsTheLiveZone|TestPricePreviewReadsOnlyTheProjectsOwnServer|TestPVEServerRefreshKeepsTheRowIdentity|TestPVEServerRefreshEndsAddonsOnlyOnAGoodRead|TestPVEServerLateRowWriteEndsNoSnapshot|TestLBPairApplyOrderAndStatus|TestLBCertificatesReachThePair|TestLBClusterStateConverges|TestLBClusterBuildsItsPair|TestLBClusterBuildThatFails|TestLBClusterQuotaForOneAppliance|TestLBClusterReplaceWaitsForABuild|TestLBClusterReleaseWaitsForAReplace|TestLBClusterBuildAfterAStop|TestLBClusterAddressAfterAStop|TestLBClusterDiskQuota|TestLBClusterPanicStaysInItsWork|TestLBClusterPairGoesToItsWorkers|TestLBClusterApplianceWithoutARow|TestLBClusterApplianceThatIsRemovedLater|TestLBClusterLeftApplianceGoesWithoutAPlace|TestLBClusterFailedBuildLeavesTheServerWithItsNumber|TestLBDeletedVMLeavesTheNextServerOfItsNumber|TestLBClusterBuildBesideAutoscaling|TestLBLeftApplianceGoesWhenItsNodeIsBack|TestLBTwoClustersOneAddress|TestLBPairOfAPersonAtTheLimit|TestLBControllerEnable|TestLBTenantAddressRows|TestPVEQuotaReservationHoldsParallelCreates|TestCreateIdempotencyKey|TestSandboxSetNetworkAction|TestCreateStillWantedReadsTheProjectNow|TestServerEgressRecordAndStamp|TestServerCreateForgetsAStaleEgressRecord|TestServerCreateJobResumesAfterTheProcessStops|TestServerCreateJobFailures|TestServerCreateJobTakesAFreshVMIDWhenAnotherCreateTookIt|TestServerCreateThatFailsLeavesTheNextServerOfItsVMIDAlone|TestServerCreateSeedStaysOffTheNextServerOfItsVMID|TestServerCreateJobLeaseAndStop|TestServerPowerActionAnswersAtAcceptanceAndJobShowsFailure|TestServerPowerActionWithoutJobsKeepsTheTimeout409|TestServerPowerActionStaleFaultIsIgnored|TestServerPowerActionTaskWriteFailureFallsBackToTheRequest|TestServerPowerActionUnreadableTaskPastLifetimeWritesOutcomeUnknown)$' 2>&1 | python3 .github/scripts/go_test_report.py
-          go test -json -race -tags=integration ./internal/platform/project -run '^TestFunction' 2>&1 | python3 .github/scripts/go_test_report.py
-          go test -json -tags=integration ./internal/platform/admin -run '^TestProviderSaveHandsOverTheFunctionFloors$' 2>&1 | python3 .github/scripts/go_test_report.py
-          go test -json -tags=integration ./internal/cloud/syncjob -run '^TestSweptBuildAddressesFreedRightAfterTheDestroy$' 2>&1 | python3 .github/scripts/go_test_report.py
-          go test -json -tags=integration ./internal/cloud/dbaascred 2>&1 | python3 .github/scripts/go_test_report.py
-          go test -json -tags=integration ./internal/platform/project -run '^TestDatabaseStorageClassOfItsOwnLocation$' 2>&1 | python3 .github/scripts/go_test_report.py
+          go test -json -tags=integration -timeout 35m ./internal/platform/project -run '^(TestGPUCreateWithoutVisibleMappings|TestBucketRefreshKeepsLaterChanges|TestLBClusterImageMissing|TestServerCreatePlacesGPUs|TestRestoreKeepsTheServersGPUs|TestBuildArchiveSurvivesCleanupAndRestart|TestPVESubnetRefreshFollowsTheLiveZone|TestPricePreviewReadsOnlyTheProjectsOwnServer|TestPVEServerRefreshKeepsTheRowIdentity|TestPVEServerRefreshEndsAddonsOnlyOnAGoodRead|TestPVEServerLateRowWriteEndsNoSnapshot|TestLBPairApplyOrderAndStatus|TestLBClusterStateConverges|TestLBClusterBuildsItsPair|TestLBClusterBuildThatFails|TestLBClusterQuotaForOneAppliance|TestLBClusterReplaceWaitsForABuild|TestLBClusterReleaseWaitsForAReplace|TestLBClusterBuildAfterAStop|TestLBClusterAddressAfterAStop|TestLBClusterDiskQuota|TestLBClusterPanicStaysInItsWork|TestLBClusterPairGoesToItsWorkers|TestLBClusterApplianceWithoutARow|TestLBClusterApplianceThatIsRemovedLater|TestLBClusterLeftApplianceGoesWithoutAPlace|TestLBClusterFailedBuildLeavesTheServerWithItsNumber|TestLBDeletedVMLeavesTheNextServerOfItsNumber|TestLBClusterBuildBesideAutoscaling|TestLBLeftApplianceGoesWhenItsNodeIsBack|TestLBTwoClustersOneAddress|TestLBPairOfAPersonAtTheLimit|TestLBControllerEnable|TestLBTenantAddressRows|TestPVEQuotaReservationHoldsParallelCreates|TestCreateIdempotencyKey|TestSandboxSetNetworkAction|TestCreateStillWantedReadsTheProjectNow|TestServerEgressRecordAndStamp|TestServerCreateForgetsAStaleEgressRecord|TestServerCreateJobResumesAfterTheProcessStops|TestServerCreateJobFailures|TestServerCreateJobTakesAFreshVMIDWhenAnotherCreateTookIt|TestServerCreateThatFailsLeavesTheNextServerOfItsVMIDAlone|TestServerCreateSeedStaysOffTheNextServerOfItsVMID|TestServerCreateJobLeaseAndStop|TestServerPowerActionAnswersAtAcceptanceAndJobShowsFailure|TestServerPowerActionWithoutJobsKeepsTheTimeout409|TestServerPowerActionStaleFaultIsIgnored|TestServerPowerActionTaskWriteFailureFallsBackToTheRequest|TestServerPowerActionUnreadableTaskPastLifetimeWritesOutcomeUnknown)$' 2>&1 | python3 .github/scripts/go_test_report.py
+          go test -json -race -tags=integration -timeout 35m ./internal/platform/project -run '^TestFunction' 2>&1 | python3 .github/scripts/go_test_report.py
+          go test -json -race -tags=integration -timeout 35m ./internal/platform/project -run '^Test(LB)?Certificate' 2>&1 | python3 .github/scripts/go_test_report.py
+          go test -json -tags=integration -timeout 35m ./internal/platform/admin -run '^TestProviderSaveHandsOverTheFunctionFloors$' 2>&1 | python3 .github/scripts/go_test_report.py
+          go test -json -tags=integration -timeout 35m ./internal/cloud/syncjob -run '^TestSweptBuildAddressesFreedRightAfterTheDestroy$' 2>&1 | python3 .github/scripts/go_test_report.py
+          go test -json -race -tags=integration -timeout 35m ./internal/cloud/pve -run '^TestFenceGateReadsAMixAgain$' 2>&1 | python3 .github/scripts/go_test_report.py
+          go test -json -tags=integration -timeout 35m ./internal/cloud/dbaascred 2>&1 | python3 .github/scripts/go_test_report.py
+          go test -json -tags=integration -timeout 35m ./internal/platform/project -run '^TestDatabaseStorageClassOfItsOwnLocation$' 2>&1 | python3 .github/scripts/go_test_report.py
 
   # The sign-in drill (test/sso-drill; docs/ci-release.md, "The sign-in drill"): the Compose install's Keycloak, realm
   # job and seed, the API of this tree and fake identity providers, then every sign-in scenario and two races looped 50
@@ -377,13 +388,13 @@ jobs:
   sso-drill:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.sso_drill == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.5'
           cache: true
@@ -394,7 +405,7 @@ jobs:
   spa-smoke:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.spa_smoke != '[]') }}
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -404,8 +415,10 @@ jobs:
       run:
         working-directory: web/${{ matrix.app }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.22.2"
           cache: npm
@@ -422,11 +435,13 @@ jobs:
   installer:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.installer == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-      - uses: hashicorp/setup-packer@ce93c3c08a6c2ff2275bf4b54ff0d9a75f6c9789 # v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-packer@ce93c3c08a6c2ff2275bf4b54ff0d9a75f6c9789 # v3.4.0
         with:
           version: "1.16.2"
       - name: Validate Packer expressions and plugin configuration (no VM build)
@@ -442,6 +457,7 @@ jobs:
           .venv/bin/python ../web/tests/test_runtime_baseline.py
           .venv/bin/python ../.github/scripts/tests/test_release_policy.py
           .venv/bin/python ../.github/scripts/tests/test_release_notes.py
+          .venv/bin/python ../.github/scripts/tests/test_release_images.py
           .venv/bin/python ../.github/scripts/tests/test_release_issue_comments.py
           .venv/bin/python ../.github/scripts/tests/test_ci_changes.py
           .venv/bin/python ../.github/scripts/tests/test_go_test_split.py
@@ -473,12 +489,12 @@ jobs:
   # It searches with git grep, which the runner has: no package is installed, so no package mirror can fail it.
   # It also checks the change log fragments, which needs the pull request's history.
   rebrand-gate:
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 20
     env:
       REBRAND_PATTERN: 's[t]ratos|m[e]nlo|o[s]ie|a[c]vile|kamaji-s[y]sadmin'
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -528,10 +544,10 @@ jobs:
   # release branch runs the second one: the job always runs (seconds).
   # A change of the base (the event `edited`) starts no run of this workflow: release-base.yml runs the check then.
   base-check:
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -556,10 +572,10 @@ jobs:
     name: test-gate
     if: always()
     needs: [changes, go-test, go-integration, go-guest, go-platform, sso-drill, spa-smoke, installer, rebrand-gate, base-check]
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Require every job that had to run, and say what was not applicable
@@ -577,10 +593,10 @@ jobs:
     if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
     needs: test-gate
     continue-on-error: true
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -613,8 +629,10 @@ jobs:
           set -euo pipefail
           body="The nightly run ${RUN_ID} of \`${GITHUB_REF_NAME}\` failed: ${RUN_URL} (commit ${GITHUB_SHA}). The job summary of \`test-gate\` names the failed job.
 
-          A maintainer triages this run and writes, here or on the pull request of the fix, a comment with a line \`triage-verdict: ${RUN_ID} <what it was and why the tag may go on>\`. On a release line a \`v*\` tag on this commit is refused until that comment exists. A run started by hand never clears a red one: a failed test is a finding, never a rerun (docs/ci-release.md, \"The nightly run\")."
-          number="$(gh issue list --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // empty')"
+          A maintainer (an owner of \`/.github/\` in CODEOWNERS) triages this run and writes, here or on the pull request of the fix, a comment with a line \`triage-verdict: ${RUN_ID} <what it was and why the tag may go on>\`. On a release line a \`v*\` tag on this commit is refused until that comment exists. A run started by hand never clears a red one: a failed test is a finding, never a rerun (docs/ci-release.md, \"The nightly run\")."
+          # The bot's own issue with exactly this title: anybody can open one with the same words in it.
+          number="$(gh issue list --state open --app github-actions --search "in:title \"${TITLE}\"" --json number,title \
+            | jq -r --arg title "$TITLE" 'map(select(.title == $title))[0].number // empty')"
           if [ -n "$number" ]; then
             gh issue comment "$number" --body "$body"
           else

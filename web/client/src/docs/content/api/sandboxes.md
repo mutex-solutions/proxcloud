@@ -10,9 +10,15 @@ Every route below, **including GET**, requires a signed-in session and project c
 
 Responses use the normal ProxCloud data envelope. References below describe its `data` value. Errors do not include registry credentials.
 
+## Several sandbox locations
+
+A project can have more than one sandbox service (`GET /project/{pid}/service`). **GET `/capabilities`** and **POST `/import`** then need to know which one: send its id as `x-service-id` or `?serviceId=`, or the answer is **400** with the ids to choose from. With one service there is nothing to send. Every other route runs where the template in its path is. Two locations can each have a template of one name: use the ID, or name the service. When you name one, only its templates are listed and found; any other answers **404**, and a service that is not one of the project's **400**.
+
+The same goes for a new sandbox (`POST /project/{pid}/cloud`), a new API key (`POST /project/{pid}/sandbox-api-keys`) and a new [function](/docs/api/functions). A location that is switched off still counts as one: nothing is moved to another without a word.
+
 ## List and capabilities
 
-- **GET** the root lists this project's safe template and named-snapshot records: ID, primary name, aliases, kind/mode, runtime CPU/memory/GPU, readiness and build history. Internal pause/fork records and other projects are not returned.
+- **GET** the root lists this project's safe template and named-snapshot records, of every location, of one sandbox service with `?serviceId=`, or without those of another location with `?location=` and the id of a compute service: ID, `serviceId` (the sandbox service it is on), primary name, aliases, kind/mode, runtime CPU/memory/GPU, readiness and build history. Internal pause/fork records and other projects are not returned.
 - **GET `/capabilities`** returns:
 
 ```json
@@ -58,7 +64,7 @@ Registry credentials are used for this request only. They are not stored and do 
 
 ## Aliases
 
-**POST** or **DELETE `/{templateID}/aliases`** takes `{"aliases":["my-agent-stable"]}` and returns `{aliases:[primaryName,...extraNames]}`. The console changes one alias at a time with confirmation. Names have 1–63 lowercase letters, digits, dots, underscores or hyphens, beginning with a letter or digit. The canonical name is immutable; up to 19 additional names are allowed and must be unique within the project, without colliding with built-ins. Aliases are not tags.
+**POST** or **DELETE `/{templateID}/aliases`** takes `{"aliases":["my-agent-stable"]}` and returns `{aliases:[primaryName,...extraNames]}`. The console changes one alias at a time with confirmation. Names have 1–63 lowercase letters, digits, dots, underscores or hyphens, beginning with a letter or digit. The canonical name is immutable; up to 19 additional names are allowed and must be unique within the project and location, without colliding with built-ins. Aliases are not tags.
 
 ## Prepare an image
 

@@ -30,6 +30,8 @@ import { timeAgo } from "@/lib/format"
 import { useAdminGet } from "@/lib/hooks"
 import { SNAT_SOURCES_HELP, type CloudProvider } from "./CloudProvidersPage"
 import { parseSNATSources } from "./parseSNATSources"
+import { CheckRows } from "@/pages/setup/common"
+import { type PVECheck } from "@/pages/setup/shared"
 import { ProviderProjectsTab } from "./ProviderProjectsTab"
 import { BlockVolumesCard, ClusterStorageCell, EnableBlockVolumesDialog, type ClusterStorage } from "./BlockVolumes"
 import { KamajiProviderForm } from "./kamajiProvider"
@@ -150,7 +152,9 @@ function TrueNASSNATSources({ id, provider }: TabProps) {
 // pastes a new kubeconfig.
 function KamajiConnectionTab({ id, provider }: TabProps) {
   const [form, setForm] = useState<KamajiFormState>(() => kamajiFormFromService(provider))
-  const save = useEsSave(id)
+  const qc = useQueryClient()
+  // The clusters' list below says the provider's chart version, and Bump all goes by it.
+  const save = useEsSave(id, () => void qc.invalidateQueries({ queryKey: ["admin-get", `/admin/service/${id}/k8s-clusters`] }))
   const submit = () => {
     const blocks = kamajiConfigBlocks(form)
     save.mutate({
@@ -403,6 +407,7 @@ function KamajiClustersCard({ id }: { id: string }) {
   // Behind the pin: by its chart, or by its load balancer controller's image alone (a release that changed only the
   // controller). "Bump all" moves both kinds.
   const behind = clusters.filter((c) => pin && (c.chartVersion !== pin || c.lbControllerBehind))
+  const formatRisk = clusters.filter((c) => c.diskFormatRisk)
   const spread = q.data?.spreadClusters ?? {}
   const [machinesOf, setMachinesOf] = useState<{ id: string; name?: string } | null>(null)
   const [firewallOf, setFirewallOf] = useState<{ id: string; name?: string } | null>(null)
@@ -439,15 +444,15 @@ function KamajiClustersCard({ id }: { id: string }) {
         bumped += d?.bumped ?? 0
         const left = d?.waiting ?? 0
         setWaiting(left)
-        if (!left) return { bumped, left, failed: Object.keys(d?.errors ?? {}).length }
+        if (!left) return { bumped, left, failed: Object.values(d?.errors ?? {}) }
         invalidate()
         await new Promise((next) => setTimeout(next, 15_000))
-        if (!here.current) return { bumped, left, failed: 0 }
+        if (!here.current) return { bumped, left, failed: [] }
       }
     },
     onSuccess: ({ bumped, left, failed }, chartVersion) => {
       if (left) toast.warning(`${bumped} re-pinned to ${chartVersion}, ${left} not: the page was left`)
-      else if (failed) toast.warning(`${bumped} re-pinned, ${failed} failed`)
+      else if (failed.length) toast.warning(`${bumped} re-pinned, ${failed.length} failed: ${failed[0]}`)
       else toast.success(`${bumped} cluster(s) re-pinned to ${chartVersion}`)
     },
     onError: (e: Error) => toast.error(e.message),
@@ -491,6 +496,25 @@ function KamajiClustersCard({ id }: { id: string }) {
             time, so that the APIs of the others keep answering. Stay on this page: leaving it stops after the cluster under
             way. You can press Bump all again later.
           </p>
+        ) : null}
+        {formatRisk.length > 0 ? (
+          <div role="alert" className="grid gap-2 border border-warning/40 bg-warning/5 p-3 text-sm" data-testid="disk-format-risk">
+            <p className="font-medium">Update these clusters soon: {formatRisk.map((c) => (c.name ? `${c.name} (${c.id})` : c.id)).join(", ")}</p>
+            <p>
+              Their storage driver can format a block volume that holds data, when the volume was just attached to a node and
+              does not answer yet. Cluster chart 0.3.2 or later ends that. Until then replace no node of theirs, as a Kubernetes
+              upgrade or a smaller node group does.
+            </p>
+            <p>
+              Bump them once the provider pin above is 0.3.2 or later. With Managed services every platform run sets the pin to
+              the version of its release, also back to an older one.
+            </p>
+            <p>
+              A bump only asks for the update, and a cluster leaves this list with it. Before you replace a node, look in the
+              cluster whether the new driver runs on every node: <code>kubectl -n csi-proxmox get daemonset -o wide</code> shows
+              v0.22.1 or later, and as many pods up to date and ready as there are nodes.
+            </p>
+          </div>
         ) : null}
         {Object.keys(spread).length > 0 ? (
           <div role="alert" className="grid gap-2 border border-warning/40 bg-warning/5 p-3 text-sm" data-testid="spread-clusters">
@@ -1108,6 +1132,7 @@ function ConnectionTab({ id, provider }: TabProps) {
           <Row label="Ownership verification resolvers (TCP)" value={Array.isArray(c.ownershipResolvers) ? c.ownershipResolvers.join(", ") : "1.1.1.1:53, 8.8.8.8:53 (public defaults)"} />
           <Row label="Region" value={str(c.region)} />
           <p className="mt-4 text-sm text-muted-foreground">New tenant zones require a short-lived TXT ownership proof before creation. Existing zones remain manageable. Verification never uses the tenant's server or the API host's system DNS. Advanced config ownershipResolvers is an operator trust override: only use independent trusted recursive resolvers in production; a private authoritative lab resolver proves controlled drill data, not public ownership.</p>
+          <PowerDNSTest id={id} />
         </CardContent>
       </Card>
     )
@@ -1148,6 +1173,25 @@ function ObjectStoreTest({ id }: { id: string }) {
       </Button>
       {test.isSuccess ? <span className="text-xs text-success-text">Connection OK</span> : null}
       {test.isError ? <span className="text-xs text-destructive">{test.error.message}</span> : null}
+    </div>
+  )
+}
+
+// Test connection for a stored PowerDNS row: the API with the stored key, then every name server. The API answers one row
+// for each check; an API that cannot be used is an error.
+function PowerDNSTest({ id }: { id: string }) {
+  const test = useMutation({
+    mutationFn: () => apiFetch<{ version: string; checks: PVECheck[] }>(`/admin/service/${id}/test-dns`, { method: "POST" }),
+  })
+  return (
+    <div className="mt-4 grid gap-3">
+      <div className="flex flex-wrap items-center gap-3">
+        <Button variant="outline" size="sm" onClick={() => test.mutate()} disabled={test.isPending}>
+          {test.isPending ? "Testing…" : "Test connection"}
+        </Button>
+        {test.isError ? <span role="alert" className="text-xs text-destructive">{test.error.message}</span> : null}
+      </div>
+      {test.isSuccess ? <CheckRows checks={test.data.checks} /> : null}
     </div>
   )
 }
@@ -1378,7 +1422,7 @@ function FirewallFileCard({ id }: { id: string }) {
 // ── 6b. GPU (PVE resource-mapping capacity + unpriced-flavor guard) ─────────────────────
 type GpuCard = {
   node: string; address: string; mapping: string; model: string; socket: number | null; switch?: string; group?: string
-  link?: string; free: boolean; holders: Array<{ vmid: number; name: string }>; problems: string[]
+  link?: string; free: boolean; holders: Array<{ vmid: number; name: string; untilStop?: boolean }>; problems: string[]
 }
 type GpuRegionCapacity = {
   region: string; gpus: Array<{ name: string; total: number; inUse: number }>; cards?: GpuCard[]; problems?: string[]
@@ -1559,8 +1603,13 @@ function GpuCards({ id, regions }: { id: string; regions: GpuRegionCapacity[] })
                     <TableCell className="text-xs">{c.link || "unknown"}</TableCell>
                     <TableCell className="text-sm">
                       {c.holders.length === 0 ? (c.free ? "free" : "—") : c.holders.map((h) => (
-                        <div key={`${h.vmid}-${h.name}`} className="flex items-center gap-2">
-                          {h.vmid ? `${h.name} (${h.vmid})` : h.name}
+                        <div key={`${h.vmid}-${h.name}`} className="flex flex-wrap items-center gap-2">
+                          <span>
+                            {h.vmid ? `${h.name} (${h.vmid})` : h.name}
+                            {h.untilStop ? (
+                              <span className="ml-1.5 text-xs text-muted-foreground">in use until the server stops</span>
+                            ) : null}
+                          </span>
                           {h.vmid && cardsOf(h.vmid).length > 1 && cardsOf(h.vmid)[0] === c ? (
                             <Button
                               variant="outline" size="sm" disabled={sort.isPending} onClick={() => sort.mutate(h.vmid)}
@@ -2075,7 +2124,8 @@ export default function CloudProviderDetailPage() {
           <p>
             The servers of these projects cannot be verified in Proxmox now. Each is billed at its last known state for 30
             minutes, then not billed until it can be verified again. Other projects are not affected. To end the wait,
-            clear the cause named here: bring the node back, or unlock a VM whose lock no running task holds.
+            clear the cause named here: bring the node back, unlock a VM whose lock no running task holds, or end a
+            pending change of a server: stop the server (start it if it is off) to apply it, or revert it in Proxmox.
           </p>
           <ul className="mt-2 space-y-1">
             {p.meteringWaits.map((w) => (

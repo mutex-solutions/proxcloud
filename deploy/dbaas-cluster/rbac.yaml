@@ -19,9 +19,11 @@
 #                                    does not follow its primary, and the last backup run of a
 #                                    MariaDB database)
 #   GetCore / DeleteCoreUID          persistentvolumeclaims: get/delete, pods: delete
-#                                    (REBUILD_INSTANCE of a CloudNativePG database)
+#                                    (REBUILD_INSTANCE of a CloudNativePG database; the volumes
+#                                    of a MariaDB database that was deleted)
 #   MergePatchCore                   persistentvolumeclaims: patch (RESIZE_STORAGE of a
-#                                    CloudNativePG database whose disk is full)
+#                                    CloudNativePG database whose disk is full); secrets: patch
+#                                    (RESET_PASSWORD of a MariaDB database, the note of a delete)
 #   ListCRs                          the backup CRs below: list (LIST_BACKUPS; for MariaDB only
 #                                    when the last run was, its backups are read from the store)
 #   Apply/Get/List/DeleteApplication applications.argoproj.io (argocd ns only)

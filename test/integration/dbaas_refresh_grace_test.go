@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
@@ -44,7 +46,16 @@ type dbKube struct {
 	lbDown          string // the database whose load balancer Service cannot be read; "" = none
 	asked           int    // lists of the Applications since the last change
 	appReads        []string
-	createWrites    int // includes setup writes that precede ApplyApplication
+	createWrites    int                  // includes setup writes that precede ApplyApplication
+	secrets         map[string]*dbSecret // by namespace/name
+	clusters        []map[string]any     // the CloudNativePG Clusters; none = they cannot be read
+	log             string               // the log of every instance; "" = it cannot be read
+	readFor         time.Duration        // the longest that a read of them was given, -1 = without an end
+}
+
+type dbSecret struct {
+	data                map[string][]byte
+	labels, annotations map[string]any
 }
 
 func (k *dbKube) EnsureNamespace(context.Context, string, map[string]string, map[string]string) error {
@@ -59,10 +70,82 @@ func (k *dbKube) ApplyNetworkPolicy(context.Context, map[string]any) error {
 	k.createWrites++
 	return nil
 }
-func (k *dbKube) ApplySecret(context.Context, string, string, map[string]string, map[string]string, map[string]string) error {
+func (k *dbKube) ApplySecret(_ context.Context, ns, name string, data, labels, annotations map[string]string) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.createWrites++
+	secret := &dbSecret{data: map[string][]byte{}, labels: map[string]any{}, annotations: map[string]any{}}
+	for key, v := range data {
+		secret.data[key] = []byte(v)
+	}
+	for key, v := range labels {
+		secret.labels[key] = v
+	}
+	for key, v := range annotations {
+		secret.annotations[key] = v
+	}
+	if k.secrets == nil {
+		k.secrets = map[string]*dbSecret{}
+	}
+	k.secrets[ns+"/"+name] = secret
+	return nil
+}
+func (k *dbKube) GetSecretData(_ context.Context, ns, name string) (map[string][]byte, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if secret := k.secrets[ns+"/"+name]; secret != nil {
+		return maps.Clone(secret.data), nil
+	}
+	return nil, nil
+}
+func (k *dbKube) ListSecrets(_ context.Context, ns, _ string) ([]map[string]any, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	var out []map[string]any
+	for at, secret := range k.secrets {
+		if name, ok := strings.CutPrefix(at, ns+"/"); ok {
+			out = append(out, map[string]any{"metadata": map[string]any{"name": name, "namespace": ns, "labels": secret.labels, "annotations": secret.annotations}})
+		}
+	}
+	return out, nil
+}
+func (k *dbKube) DeleteSecret(_ context.Context, ns, name string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	delete(k.secrets, ns+"/"+name)
+	return nil
+}
+
+// MergePatchCore adds annotations and data to a Secret that is there.
+func (k *dbKube) MergePatchCore(_ context.Context, plural, ns, name string, patch map[string]any) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	secret := k.secrets[ns+"/"+name]
+	if plural != "secrets" || secret == nil {
+		return &kamajik8s.APIError{Status: http.StatusNotFound}
+	}
+	meta, _ := patch["metadata"].(map[string]any)
+	notes, _ := meta["annotations"].(map[string]any)
+	maps.Copy(secret.annotations, notes)
+	data, _ := patch["stringData"].(map[string]any)
+	for key, v := range data {
+		secret.data[key] = []byte(v.(string))
+	}
+	return nil
+}
+
+// GetCore finds no volume claim, and no namespace is one of the portal's.
+func (k *dbKube) GetCore(context.Context, string, string, string) (map[string]any, error) {
+	return nil, nil
+}
+func (k *dbKube) GetNamespace(context.Context, string) (map[string]any, error) { return nil, nil }
+func (k *dbKube) MergePatchCR(context.Context, string, string, string, string, string, map[string]any) (map[string]any, error) {
+	return nil, nil
+}
+func (k *dbKube) DeleteApplication(_ context.Context, _, name string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	delete(k.apps, name)
 	return nil
 }
 func (k *dbKube) ApplyApplication(_ context.Context, app map[string]any) error {
@@ -132,9 +215,27 @@ func (k *dbKube) GetService(_ context.Context, _, name string) (map[string]any, 
 func (k *dbKube) ListPods(context.Context, string, string) ([]map[string]any, error) {
 	return nil, nil
 }
-func (k *dbKube) ListCRs(_ context.Context, _, _, plural, _, _ string) ([]map[string]any, error) {
+func (k *dbKube) PodLogs(context.Context, string, string, string, int) (string, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.log != "" {
+		return k.log, nil
+	}
+	return "", errors.New("the log cannot be read")
+}
+func (k *dbKube) ListCRs(ctx context.Context, _, _, plural, _, _ string) ([]map[string]any, error) {
 	if plural != "clusters" {
 		return nil, nil
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if end, ok := ctx.Deadline(); !ok {
+		k.readFor = -1
+	} else if k.readFor >= 0 {
+		k.readFor = max(k.readFor, time.Until(end))
+	}
+	if k.clusters != nil {
+		return k.clusters, nil
 	}
 	return nil, errors.New("the Clusters cannot be read") // best effort: no row may be lost for it
 }

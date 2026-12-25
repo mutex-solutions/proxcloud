@@ -341,6 +341,100 @@ const other = (page: Page, method: string, sub: string, body?: unknown) => page.
   (await import(api as string)).apiFetch(`/project/prj-aurora/functions${sub}?other`, { method, body }), ["/src/lib/api.ts", method, sub, body])
 const settled = async (page: Page) => { for (let i = 0; i < 2; i++) await other(page, "GET", "") }
 
+test("a function runs an image of the project's own registry, without credentials and by digest", async ({ page }) => {
+  test.slow() // three rollouts, each settling on a 5 s poll
+  await page.goto(path)
+  await page.getByRole("button", { name: "New function", exact: true }).click()
+  const form = page.getByRole("dialog", { name: "New function", exact: true })
+  const image = form.getByLabel("Image", { exact: true })
+  const credentials = form.getByRole("group", { name: "Private registry", exact: true })
+  await form.getByLabel("Name", { exact: true }).fill("own")
+  await image.fill("ghcr.io/acme/private-api:1")
+  await form.getByLabel("Registry username", { exact: true }).fill("bot")
+  await form.getByLabel("Registry password", { exact: true }).fill("right")
+  await form.getByRole("button", { name: "Create function", exact: true }).click()
+  const row = page.getByRole("row").filter({ hasText: "own-" })
+  await expect(row.getByText("ready", { exact: true })).toBeVisible({ timeout: 15_000 })
+
+  // The list comes in pages, and the platform's own tags are not offered.
+  const edit = async () => {
+    await page.getByRole("button", { name: "Actions for own", exact: true }).click()
+    await page.getByRole("menuitem", { name: "Deploy new version", exact: true }).click()
+    return page.getByRole("dialog", { name: "Deploy new version of own", exact: true })
+  }
+  const next = await edit()
+  await expect(next.getByLabel("Tag", { exact: true })).toBeDisabled()
+  await next.getByRole("button", { name: "Load more repositories", exact: true }).click()
+  await expect(next.getByRole("button", { name: "Load more repositories", exact: true })).toHaveCount(0)
+  await next.getByLabel("Repository", { exact: true }).click()
+  await page.getByRole("option", { name: "apps/api", exact: true }).click()
+  await next.getByLabel("Tag", { exact: true }).click()
+  await expect(page.getByRole("option")).toHaveText(["stable", "1.4.0"])
+  await page.getByRole("option", { name: "stable", exact: true }).click()
+  await expect(next.getByLabel("Image", { exact: true })).toHaveValue("registry.example.com/prj-aurora/apps/api:stable")
+  await expect(next.getByRole("group", { name: "Private registry", exact: true })).toHaveCount(0)
+  await expect(next).toContainText("The stored registry credentials (ghcr.io) are not used for this image")
+  await next.getByRole("button", { name: "Deploy", exact: true }).click()
+  await expect(next).not.toBeVisible()
+  await expect(row.getByText(/#2/)).toBeVisible({ timeout: 15_000 })
+
+  // By the digest the tag names, and the credentials of before are gone.
+  await page.getByRole("button", { name: "Actions for own", exact: true }).click()
+  await page.getByRole("menuitem", { name: "Details and deployments", exact: true }).click()
+  const detail = page.getByRole("dialog", { name: "own", exact: true })
+  await expect(detail).toContainText(`registry.example.com/prj-aurora/apps/api:stable@sha256:${"0123456789abcdef".repeat(4)}`)
+  await detail.getByRole("tab", { name: "Deployments", exact: true }).click()
+  await expect(detail).toContainText("The credentials it pulled with (ghcr.io) are not kept")
+  await expect(detail.getByRole("button", { name: "Roll back to deployment 1 without registry credentials", exact: true })).toBeEnabled()
+  await detail.getByRole("button", { name: "Close", exact: true }).first().click()
+
+  // The same tag can be chosen again: it may name another image by now.
+  const again = await edit()
+  await expect(again.getByLabel("Repository", { exact: true })).toHaveText("apps/api")
+  await expect(again.getByLabel("Tag", { exact: true })).toHaveText("Choose a tag")
+  await again.getByLabel("Tag", { exact: true }).click()
+  await page.getByRole("option", { name: "stable", exact: true }).click()
+  await expect(again.getByLabel("Image", { exact: true })).toHaveValue("registry.example.com/prj-aurora/apps/api:stable")
+  await again.getByRole("button", { name: "Cancel", exact: true }).click()
+
+  // Any other image has the credentials' fields.
+  await page.getByRole("button", { name: "New function", exact: true }).click()
+  await expect(credentials).toBeVisible()
+  await image.fill("registry.example.com/prj-aurora/apps/api:stable")
+  await expect(credentials).toHaveCount(0)
+  await image.fill("registry.example.com/prj-other/apps/api:stable")
+  await expect(credentials).toBeVisible()
+})
+
+test("no image is offered from a registry that the functions cannot reach", async ({ page }) => {
+  await page.addInitScript(() => { (globalThis as { __mockRegistry?: object }).__mockRegistry = { functions: false } })
+  await page.goto(path)
+  await page.getByRole("button", { name: "New function", exact: true }).click()
+  const form = page.getByRole("dialog", { name: "New function", exact: true })
+  await expect(form.getByRole("group", { name: "Private registry", exact: true })).toBeVisible()
+  await page.waitForLoadState("networkidle")
+  await expect(form.getByRole("group", { name: "From my registry", exact: true })).toHaveCount(0)
+  await form.getByLabel("Image", { exact: true }).fill("registry.example.com/prj-aurora/apps/api:stable")
+  await expect(form).toContainText("Functions cannot run images of this project's container registry here yet. Ask your platform operator.")
+  await expect(form).not.toContainText("a login of its own")
+})
+
+test("the tags of the image that runs are offered before the page of its repository is loaded", async ({ page }) => {
+  const repository = `tools/${"x".repeat(120)}`, tag = "v".repeat(128) // on the second page of the list
+  await page.goto(path)
+  await expect(page.getByRole("button", { name: "New function", exact: true })).toBeVisible()
+  await other(page, "POST", "", { name: "paged", image: `registry.example.com/prj-aurora/${repository}:${tag}` })
+  await settled(page)
+  await page.getByRole("button", { name: "Actions for paged", exact: true }).click({ timeout: 15_000 })
+  await page.getByRole("menuitem", { name: "Deploy new version", exact: true }).click()
+  const form = page.getByRole("dialog", { name: "Deploy new version of paged", exact: true })
+  await expect(form.getByRole("button", { name: "Load more repositories", exact: true })).toBeVisible()
+  await expect(form.getByLabel("Repository", { exact: true })).toHaveText(repository)
+  await form.getByLabel("Tag", { exact: true }).click()
+  await page.getByRole("option", { name: tag, exact: true }).click()
+  await expect(form.getByLabel("Image", { exact: true })).toHaveValue(`registry.example.com/prj-aurora/${repository}:${tag}`)
+})
+
 test("a function follows a tag of a public image until it is switched off or rolled back", async ({ page }) => {
   test.slow() // three rollouts
   await page.goto(path)

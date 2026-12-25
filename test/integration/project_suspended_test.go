@@ -39,6 +39,8 @@ type suspendedFixture struct {
 	svc    *project.Service
 	h      *project.Handler
 	router chi.Router
+	// replica answers the same routes from a handler of its own, as another API pod does.
+	replica func() chi.Router
 }
 
 // newSuspendedFixture is the real client handler on Postgres: an owner, org o1 on ACTIVE bp-cur, org o2 on NEW bp-new, and one
@@ -54,11 +56,15 @@ func newSuspendedFixture(t *testing.T) *suspendedFixture {
 	users := user.NewRepo(db)
 	svc := project.NewService(repo, orgRepo, billingRepo, users, nil)
 	esSvc := externalservice.NewService(externalservice.NewRepo(db), enc)
-	h := project.NewHandler(svc, project.NewPolicy(org.NewPolicy(orgRepo)), org.NewService(orgRepo, billingRepo, nil), users,
-		audit.NewService(audit.NewRepo(db), slog.Default()), billingRepo, cloud.NewRepo(db), esSvc, nil, nil, "r1")
-	h.SetCephCreds(cephcred.New(db, enc), cephcred.NewKeyRepo(db, enc))
-	router := chi.NewRouter()
-	h.Routes(router)
+	build := func() (*project.Handler, chi.Router) {
+		h := project.NewHandler(svc, project.NewPolicy(org.NewPolicy(orgRepo)), org.NewService(orgRepo, billingRepo, nil), users,
+			audit.NewService(audit.NewRepo(db), slog.Default()), billingRepo, cloud.NewRepo(db), esSvc, nil, nil, "r1")
+		h.SetCephCreds(cephcred.New(db, enc), cephcred.NewKeyRepo(db, enc))
+		router := chi.NewRouter()
+		h.Routes(router)
+		return h, router
+	}
+	h, router := build()
 	for coll, doc := range map[string]pgdoc.M{
 		"users":           {"sub": suspendedSub, "email": "o@example.org"},
 		"externalService": {"_id": "dns", "name": "dns", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic, "config": pgdoc.M{"provider": "powerdns", "apiUrl": "http://127.0.0.1:1", "region": "r1"}},
@@ -78,7 +84,7 @@ func newSuspendedFixture(t *testing.T) *suspendedFixture {
 	if _, err := db.C("billingConfiguration").InsertOne(ctx, pgdoc.M{"_id": "default", "baseCurrency": "USD"}); err != nil {
 		t.Fatal(err)
 	}
-	return &suspendedFixture{db: db, repo: repo, svc: svc, h: h, router: router}
+	return &suspendedFixture{db: db, repo: repo, svc: svc, h: h, router: router, replica: func() chi.Router { _, r := build(); return r }}
 }
 
 func (f *suspendedFixture) seed(t *testing.T, doc pgdoc.M) {

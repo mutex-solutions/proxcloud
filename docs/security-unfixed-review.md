@@ -10,6 +10,12 @@ from 2026-12-12 to **2027-03-12**. Nothing else in the gate changes: no ignore l
 new VEX. The single owner VEX (CVE-2025-47273, expires 2026-12-31) is not part of this decision and
 did not move; see [The VEX date](#the-vex-date-not-part-of-this-decision).
 
+**Update of 2026-12-25.** That VEX is gone, before its date. The installed pip 26.3 that it was for no longer holds
+the setuptools 70.3.0 code: `deploy/templates/common/pip-vendored-setuptools.py` replaces it with the one of setuptools
+81.0.0 when an image is built, and the gate has no exception for any finding. Other copies of pip in the images, which
+the scan does not list, are unchanged ([SECURITY.md](../SECURITY.md) names them). What this file says about the VEX
+below is the state of 2026-11-15.
+
 This review records what an outsider's data can reach. It is not a claim that any image is free of
 exploitable flaws.
 
@@ -322,4 +328,4 @@ Not checked:
    1:1.3.dfsg+really1.3.1-1+deb13u1 or later, and put that digest under the blocking gate (or build it
    like the other templates), so that its findings can block.
 7. Add the result here as a new dated section. `UNFIXED_REVIEW_BY` moves only by a new owner
-   decision. The VEX needs its own decision before 2026-12-31.
+   decision. (The VEX, which needed its own decision before 2026-12-31, is gone since 2026-12-25.)

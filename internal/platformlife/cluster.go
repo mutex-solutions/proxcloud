@@ -76,6 +76,23 @@ func capmoxGaveUp(c map[string]any) bool {
 	return str(c, "status") == "False" && (str(c, "reason") == "VMProvisionFailed" || str(c, "reason") == "TaskFailed")
 }
 
+// storageLocked tells how Proxmox ends a clone that waited 10 seconds for the lock of its storage (cfs_lock in
+// PVE/Cluster.pm for a shared one, lock_file in PVE/Tools.pm for one of a node). It is over when the other clones have
+// their disks. CAPMOX builds from -pc.3 on clone such a machine again (deploy/capmox), and give it up after eleven clones.
+func storageLocked(msg string) bool {
+	return strings.Contains(msg, "clone failed: cfs-lock 'storage-") && strings.Contains(msg, "got lock request timeout") ||
+		strings.Contains(msg, "clone failed: can't lock file '/var/lock/pve-manager/pve-storage-") && strings.Contains(msg, "got timeout")
+}
+
+// gaveUpCause is what to do about msg, the text of a machine CAPMOX gave up, before its Machine is deleted.
+func gaveUpCause(msg string) string {
+	if storageLocked(msg) {
+		return "nothing is wrong with the machine: Proxmox makes the disks on a storage one after the other, and this clone waited too long for its turn " +
+			"(docs/managed-services.md, \"Machines on a shared storage\"). When no other clone runs on that storage"
+	}
+	return "correct the cause"
+}
+
 // clusterStall is the deadline of stage cluster. It starts again whenever a change of the machines' size has replaced one
 // more (machinesLeft), so a site with many machines does not run out of it.
 const clusterStall = 60 * time.Minute
@@ -191,7 +208,7 @@ func (x *acq) renderInput() RenderInput {
 		store = sp.ObjectStore.clone()
 		store.AdminSources = store.adminSources(sp.Seed.APISources)
 	}
-	in := RenderInput{Etcd: x.in.renderEtcd(), ObjectStore: store, ArgoCD: sp.Access.ArgoCD, ID: x.in.ID, ServiceID: x.in.ServiceID, Name: x.in.Name, Region: region, RegionName: str(x.es.Config, "regions", region, "displayName"),
+	in := RenderInput{Etcd: x.in.renderEtcd(), Registry: x.in.renderRegistry(x.sec), ObjectStore: store, ArgoCD: sp.Access.ArgoCD, ID: x.in.ID, ServiceID: x.in.ServiceID, Name: x.in.Name, Region: region, RegionName: str(x.es.Config, "regions", region, "displayName"),
 		PVEAPIURL: sp.PVEAPIURL, BootStorage: sp.Storage.Boot, SeedAddress: sp.Seed.Address, SSHKeys: sp.Seed.SSHKeys, SeedAPISources: sp.Seed.APISources, NetworkPrefix: sp.Network.Prefix, Templates: templates, WorkerMTU: mtu,
 		Network: RenderNetwork{Bridge: sp.Network.Bridge, VLAN: sp.Network.VLAN, Gateway: sp.Network.Gateway, Prefix: prefix.Bits(), DNS: sp.Network.DNS, MTU: sp.Network.MTU},
 		Cluster: RenderCluster{Endpoint: c.Endpoint, NodeRange: []string{c.NodeRange}, MetalLBRange: c.MetalLBRange,
@@ -212,7 +229,7 @@ func (x *acq) renderInput() RenderInput {
 		}
 	}
 	if sb := sp.Sandbox; sp.sandboxMode() != "" {
-		rs := &RenderSandbox{Mode: sb.Placement, NodeRange: sb.NodeRange, PlatformPrefix: prefix.String(), DNS: sb.DNS, ProxyAddress: sb.ProxyAddress, Domain: sb.Domain}
+		rs := &RenderSandbox{Mode: sb.Placement, NodeRange: sb.NodeRange, PlatformPrefix: prefix.String(), DNS: sb.DNS, ProxyAddress: sb.ProxyAddress, Domain: sb.Domain, Registry: x.in.registryOpening()}
 		if len(rs.DNS) == 0 {
 			rs.DNS = sp.Network.DNS
 		}
@@ -1662,7 +1679,7 @@ func (x *acq) cluster(ctx context.Context) error {
 		return classify(CodeSeedAPIUnreachable, err)
 	}
 	look := machineLook{cluster: ClusterName, on: "the seed", groups: c.NodeGroups, rendered: rendered, mds: mds, kcps: kcps,
-		machines: machines, infra: infra, vmids: vmids, synced: synced}.read()
+		machines: machines, infra: infra, vmids: vmids, synced: synced, upgrade: x.from != nil}.read()
 	total, items, left := look.total+c.ControlPlane.Count(), append(append(slices.Clone(templates), keptItems(x.run.Stages[x.si].Items)...), look.items...), look.left
 	before := 0
 	known, _ := fmt.Sscanf(x.run.Stages[x.si].Progress, machinesLeft, &before)
@@ -1731,6 +1748,8 @@ type platformVM struct {
 	node, name      string
 	vmid            int
 	running, onboot bool
+	off             bool   // Proxmox says stopped and nothing holds the VM: a migration or a suspend to disk does
+	uuid            string // of its firmware, which the Node's provider id names
 	err             error
 }
 
@@ -1739,6 +1758,12 @@ type platformVM struct {
 // (stage 3 tags the seed, CAPMOX the machines: machineTags), in VMID order. A member that cannot be read is in the
 // answer with its err and does not hide the others.
 func platformVMs(ctx context.Context, capi *pve.Client, in *Installation) ([]platformVM, error) {
+	return platformVMsNamed(ctx, capi, in, "")
+}
+
+// platformVMsNamed is platformVMs of the members with that name ("": all), without a read of the others. A member that
+// the pool lists without a name is read too.
+func platformVMsNamed(ctx context.Context, capi *pve.Client, in *Installation, only string) ([]platformVM, error) {
 	var out []platformVM
 	pools := []string{pve.SeedPool, pve.SystemPool}
 	if st := in.Status.Sandbox; st != nil && st.Placement == SandboxShared {
@@ -1752,7 +1777,7 @@ func platformVMs(ctx context.Context, capi *pve.Client, in *Installation) ([]pla
 		}
 		for i := 0; pool != nil && i < len(pool.Members); i++ {
 			m := pool.Members[i]
-			if m.Type != "qemu" {
+			if m.Type != "qemu" || (only != "" && m.Name != "" && m.Name != only) {
 				continue
 			}
 			cfg, err := capi.GetVMConfig(ctx, m.Node, m.VMID)
@@ -1768,11 +1793,22 @@ func platformVMs(ctx context.Context, capi *pve.Client, in *Installation) ([]pla
 				out = append(out, platformVM{node: m.Node, name: cfg.Str("name"), vmid: m.VMID, err: err})
 				continue
 			}
-			out = append(out, platformVM{node: m.Node, name: cfg.Str("name"), vmid: m.VMID, running: st.Status == "running", onboot: cfg.Int("onboot") == 1})
+			out = append(out, platformVM{node: m.Node, name: cfg.Str("name"), vmid: m.VMID, running: st.Status == "running", onboot: cfg.Int("onboot") == 1,
+				off: st.Status == "stopped" && st.Lock == "" && cfg.Str("lock") == "", uuid: vmUUID(cfg)})
 		}
 	}
 	slices.SortFunc(out, func(a, b platformVM) int { return a.vmid - b.vmid })
 	return out, nil
+}
+
+// vmUUID is the uuid of a VM's smbios1 option, in lower case ("" when it has none).
+func vmUUID(cfg pve.VMConfig) string {
+	for _, o := range strings.Split(cfg.Str("smbios1"), ",") {
+		if v, ok := strings.CutPrefix(o, "uuid="); ok {
+			return strings.ToLower(v)
+		}
+	}
+	return ""
 }
 
 // startAtBoot is the end of stage 7: onboot on every machine of the platform that lacks it, so that a node that
@@ -2004,6 +2040,9 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 	if err := x.storeMintRoots(ctx); err != nil {
 		return err
 	}
+	if err := x.registryKeys(ctx); err != nil {
+		return err
+	}
 	if err := x.keepAnnouncers(ctx, seed); err != nil {
 		return err
 	}
@@ -2034,7 +2073,7 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 	}
 	// Also at every look, not only once the stateful wave is Healthy: a run that fails inside that wave has made the
 	// volume already, and a Remove that cannot ask the cluster deletes only what is recorded.
-	if vols, err := platformVolumes(ctx, x.bom, wl); err != nil {
+	if vols, err := platformVolumes(ctx, x.bom, x.in, wl); err != nil {
 		return classify(CodeWorkloadUnreachable, err)
 	} else if len(vols) > 0 && !slices.Equal(vols, x.in.Status.Volumes) {
 		if err := x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Volumes = vols }); err != nil {
@@ -2050,6 +2089,9 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 		}
 	}
 	if err := x.databaseOperators(ctx, wl); err != nil {
+		return err
+	}
+	if err := x.registryPrepare(ctx, seed, wl); err != nil {
 		return err
 	}
 	if err := x.sandboxCertificate(ctx, wl); err != nil {
@@ -2068,7 +2110,7 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 	// The stores' prerequisites, each once its provider has synced: the fence needs Cilium's CRD, the claims need
 	// proxmox-csi's std StorageClass, and the root Secrets the charts read must be there before the store wave. The
 	// callback of waves runs after a wave's Applications are Synced and Healthy.
-	csiWave, ciliumWave, storeWave := -1, -1, -1
+	csiWave, ciliumWave, storeWave, gatewayWave := -1, -1, -1, -1
 	if x.in.Spec.ObjectStore.enabled() {
 		for _, a := range apps {
 			switch a.c.Name {
@@ -2079,6 +2121,9 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 			case objectStoreTenant, objectStoreInternal, servicesGateway:
 				if storeWave < 0 || a.c.Wave < storeWave {
 					storeWave = a.c.Wave
+				}
+				if a.c.Name == servicesGateway {
+					gatewayWave = a.c.Wave
 				}
 			}
 		}
@@ -2101,6 +2146,14 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 					return err
 				}
 				if err := x.storeTLSPreSync(ctx, wl); err != nil {
+					return err
+				}
+				if err := x.storePages(ctx, false); err != nil {
+					return err
+				}
+			}
+			if wave == gatewayWave {
+				if err := x.storePages(ctx, true); err != nil {
 					return err
 				}
 			}
@@ -2131,7 +2184,7 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 		if wave != stateful {
 			return nil
 		}
-		vols, err := platformVolumes(ctx, x.bom, wl)
+		vols, err := platformVolumes(ctx, x.bom, x.in, wl)
 		if err != nil {
 			return classify(CodeWorkloadUnreachable, err)
 		}
@@ -2140,6 +2193,9 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 		}
 		return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Volumes = vols })
 	})
+	if err == nil {
+		err = x.registryApplied(ctx, wl)
+	}
 	if err == nil && x.in.Spec.ObjectStore.enabled() {
 		err = x.storeTLSPostSync(ctx, wl)
 	}
@@ -2157,7 +2213,7 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 			return aerr
 		}
 	}
-	return err
+	return x.registryWait(ctx, wl, err)
 }
 
 // keepAnnouncers has stage 9 render the machines that answer for the load balancer addresses as the live Application names
@@ -2668,8 +2724,10 @@ func (x *acq) nodes(ctx context.Context, seed, wl *kamajik8s.Client) error {
 }
 
 // platformVolumes are the proxmox-csi volumes bound to claims in the namespaces of the workload's own components
-// (tenant claims live in tenant namespaces), each with the component that owns its namespace, the stateful one first.
-func platformVolumes(ctx context.Context, b *BOM, wl *kamajik8s.Client) ([]Volume, error) {
+// (tenant claims live in tenant namespaces), each with the component that owns its namespace, the stateful one first. Of
+// the registry's namespace only the volume that is proven to be the platform's (registryVolume): a Remove deletes what is
+// listed here.
+func platformVolumes(ctx context.Context, b *BOM, in *Installation, wl *kamajik8s.Client) ([]Volume, error) {
 	pvs, err := wl.ListPersistentVolumes(ctx)
 	if err != nil {
 		return nil, err
@@ -2684,7 +2742,15 @@ func platformVolumes(ctx context.Context, b *BOM, wl *kamajik8s.Client) ([]Volum
 	for _, pv := range pvs {
 		ns := str(pv, "spec", "claimRef", "namespace")
 		if handle := str(pv, "spec", "csi", "volumeHandle"); owner[ns] != "" && handle != "" && str(pv, "spec", "csi", "driver") == csiDriver {
-			out = append(out, Volume{Handle: handle, Component: owner[ns], PVC: ns + "/" + str(pv, "spec", "claimRef", "name")})
+			v := Volume{Handle: handle, Component: owner[ns], PVC: ns + "/" + str(pv, "spec", "claimRef", "name")}
+			if v.Component == FeatureRegistry && !slices.Contains(in.Status.Volumes, v) {
+				if ours, err := in.registryVolume(ctx, wl, pv); err != nil {
+					return nil, err
+				} else if !ours {
+					continue
+				}
+			}
+			out = append(out, v)
 		}
 	}
 	slices.SortFunc(out, func(a, b Volume) int { return strings.Compare(a.Handle, b.Handle) })
@@ -2722,6 +2788,7 @@ func (x *acq) register(ctx context.Context) error {
 	var ids ProviderIDs
 	if p := x.in.Status.Providers; p != nil {
 		ids.Sandbox = p.Sandbox // kept while sandboxes are off: the row is adopted again when they come back
+		ids.Registry = p.Registry
 	}
 	var items []StageItem
 	// A node image is offered only where it is published; a cluster that cannot be read offers none in this run. A
@@ -2794,11 +2861,7 @@ func (x *acq) register(ctx context.Context) error {
 		}
 		items = append(items, it)
 	}
-	choice, applied := x.in.Spec.Tenants.AttachChoice(), x.in.Status.TenantsAttach
-	actor := x.run.RequestedBy
-	if actor == "" {
-		actor = templateupdates.PlatformRunActor + x.run.ID
-	}
+	choice, applied, actor := x.in.Spec.Tenants.AttachChoice(), x.in.Status.TenantsAttach, x.actor()
 	// The same choice for the sandbox provider, recorded apart (Status.SandboxAttach): it is disabled until the
 	// operator sets it live, so "every project" waits there, and that wait must not make the next apply attach the two
 	// other providers again.
@@ -2849,13 +2912,21 @@ func (x *acq) register(ctx context.Context) error {
 	if err := x.saveStage(ctx, func(s *Stage) { s.Items = items }); err != nil {
 		return err
 	}
-	return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) {
+	if err := x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) {
 		in.Status.Providers, in.Status.TenantsAttach, in.Status.SandboxAttach = &ids, applied, sandboxApplied
 		in.Status.ObjectStoreAttach = storeApplied
 		if v := x.bom.Kubernetes.Version; offered && !slices.Contains(in.Status.KubernetesOffered, v) {
 			in.Status.KubernetesOffered = append(in.Status.KubernetesOffered, v)
 		}
-	})
+	}); err != nil {
+		return err
+	}
+	return x.registerRegistry(ctx)
+}
+
+// actor is who the run acts for: the operator who started it, else the run itself.
+func (x *acq) actor() string {
+	return cmp.Or(x.run.RequestedBy, templateupdates.PlatformRunActor+x.run.ID)
 }
 
 // done is stage 11: what was applied, and the BOM it came from. An upgrade ends here: only now, with every stage
@@ -2922,11 +2993,13 @@ var providerOwned = [][]string{{"argocd"}, {"namespacePlacement"}, {"cluster", "
 	{"database", "engines", "postgresql", "replicas"}, // [1] before 0.17 where the dbaas group spans fewer than three PVE nodes
 	// Each key by itself: the operator's nodeSelector and tolerations are in the same block.
 	{"database", "scheduling", "zoneKey"}, {"database", "scheduling", "antiAffinity"}, {"database", "scheduling", "machines"},
-	{"sandbox", "mode"}, {"sandbox", "domain"}}
+	{"sandbox", "mode"}, {"sandbox", "domain"},
+	{"registry", "host"}, {"registry", "defaultQuotaGiB"}, {"registry", "functions"}}
 
 // AdoptProvider finds among the stored provider rows the one a stage 10 body adopts, the row of the body's
 // config.provider that carries its marker, and rewrites the owned keys on it. nil = there is none: create it. Two rows
-// with the marker, or a row without it under the body's name, are ErrProviderConflict. A row a Remove disabled gets
+// with the marker, or a row without it under the body's name, are ErrProviderConflict, and so is another registry of the
+// same host. A row a Remove disabled gets
 // the status it had before. The caller stores the row and the body's secret.
 func AdoptProvider(rows []map[string]any, body map[string]any) (map[string]any, error) {
 	var found map[string]any
@@ -2941,6 +3014,11 @@ func AdoptProvider(rows []map[string]any, body map[string]any) (map[string]any, 
 		case str(row, "name") == str(body, "name"):
 			return nil, fmt.Errorf("%w: a provider named %q exists and is not this installation's: rename it or the installation",
 				ErrProviderConflict, str(body, "name"))
+		}
+	}
+	if str(body, "config", "provider") == "registry" {
+		if why := RegistryHostTaken(rows, str(body, "config", ProviderMarker), str(body, "config", "registry", "host")); why != "" {
+			return nil, fmt.Errorf("%w: %s", ErrProviderConflict, why)
 		}
 	}
 	if found == nil {

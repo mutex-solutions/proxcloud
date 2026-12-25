@@ -63,6 +63,8 @@ type RenderInput struct {
 	// a pod annotation of the store chart, so a changed credential rolls the store's pod, which reads it only at start.
 	// Never the credential itself.
 	StoreRootSums map[string]string
+	// Registry is spec.registry with what was built of it; nil: the settings ask for none.
+	Registry *RenderRegistry
 	// Etcd is what the tenants' etcd is rendered with. Not read below chart etcdChart of kamaji-etcd.
 	Etcd RenderEtcd
 }
@@ -577,7 +579,7 @@ func Applications(b *BOM, in RenderInput) ([]map[string]any, error) {
 
 // renderApplication builds the ArgoCD object once componentPart has supplied the site's chart values.
 func renderApplication(b *BOM, in RenderInput, c Component, p part, ownsMetadata map[string]bool) (map[string]any, error) {
-	values, err := mergeValues(c.Values, p.values)
+	values, err := mergeValues(c.Values, evictAfter(c, p.values))
 	if err != nil {
 		return nil, fmt.Errorf("platform: %s/%s: %w", c.Cluster, c.Name, err)
 	}
@@ -619,6 +621,41 @@ func renderApplication(b *BOM, in RenderInput, c Component, p part, ownsMetadata
 	app["metadata"].(map[string]any)["labels"] = labels(b, in, c.Name)
 	app["spec"] = spec
 	return app, nil
+}
+
+// evictable are the components that may leave a lost machine early (Component.EvictAfterSeconds): one pod each, without a
+// volume, which the recovery of a customer's service waits for. No database fails over without its operator, nor, with
+// backups on, without the backup plugin (CloudNativePG stops its reconcile when it cannot reach it), and no volume follows
+// a pod without the CSI controller. The old pod can still run beside the new one for a while, as in every update of
+// these Deployments; all but the MariaDB operator elect a leader. Never one with a volume: Kubernetes leaves the volume on
+// the lost machine until the pod has ended there, so the pod would leave and could start nowhere (lostmachine.go).
+var evictable = []string{"cnpg", barmanCloud, "mariadb-operator", "proxmox-csi"}
+
+// evictAfter adds c's EvictAfterSeconds to its chart values as tolerations. It must be in the pod: the namespace's
+// default tolerations cannot shorten the 300 seconds, because DefaultTolerationSeconds runs before
+// PodTolerationRestriction, which then drops the shorter one as covered by the longer.
+func evictAfter(c Component, values map[string]any) map[string]any {
+	if c.EvictAfterSeconds == 0 {
+		return values
+	}
+	add := func(v map[string]any) map[string]any {
+		out := maps.Clone(v)
+		if out == nil {
+			out = map[string]any{}
+		}
+		have, _ := out["tolerations"].([]any)
+		have = slices.Clone(have)
+		for _, key := range []string{"node.kubernetes.io/not-ready", "node.kubernetes.io/unreachable"} {
+			have = append(have, map[string]any{"key": key, "operator": "Exists", "effect": "NoExecute", "tolerationSeconds": c.EvictAfterSeconds})
+		}
+		out["tolerations"] = have
+		return out
+	}
+	out := add(values)
+	if webhook, ok := out["webhook"].(map[string]any); ok && c.Name == "mariadb-operator" {
+		out["webhook"] = add(webhook) // a Deployment of its own, which every change of a MariaDB passes
+	}
+	return out
 }
 
 // applicationName is the name of a component's Application on the seed.
@@ -809,6 +846,11 @@ func componentPart(b *BOM, c Component, in RenderInput) (part, error) {
 		}
 		v, err := gatewayChartValues(b, c, in)
 		return part{values: v}, err
+	case "workload/" + FeatureRegistry:
+		if in.Registry == nil {
+			return part{}, fmt.Errorf("platform: component %s/%s is rendered only with spec.registry enabled", c.Cluster, c.Name)
+		}
+		return part{values: registryChartValues(in.Registry), pin: group}, nil
 	case "workload/" + platformComponent:
 		metallb := map[string]any{"addresses": []any{in.Cluster.MetalLBRange}}
 		// Never sent to a chart that would drop it without a word.
