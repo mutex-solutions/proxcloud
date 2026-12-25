@@ -36,7 +36,8 @@ refuse them while the portal's certificate at `portalURL` does not verify with t
   domain or under the public zone, whatever domain the label was issued under.
 - From an image the customer names, in a registry the sandbox machines reach. The registry's host must be a DNS
   name (the pull is made by the machine itself, outside every pod network policy). Every start asks the
-  registry, for a tag and for a digest.
+  registry, for a tag and for a digest, but for an image of the project's own container registry
+  ([below](#images-of-the-projects-own-registry)).
 - **Not offered**, and refused by name with `400` rather than taken and ignored: a GPU (`gpu`), a build from a
   repository (`source`), a hostname of its own (`domains`). Their routes do not exist. A public endpoint
   (`exposure: public`, `publicRateLimit`) is refused the same way while the provider's public block is off by
@@ -129,7 +130,7 @@ reads, `project:cloud_resource:manage` for everything else. No new permission.
 | `GET /functions/{fn}` | One, with what an unfinished rollout or start is waiting for (`reason`) |
 | `PATCH /functions/{fn}` | Change it. `image`, `port`, `cpuMillis`, `memoryMi`, `env`, `command`, `args`, `network`, `secrets`, `registryAuth`: a new deployment. `minInstances`, `maxInstances`, `idleSeconds`, `concurrency`, `exposure`, `auth`, `publicRateLimit`: no deployment. `imageFollow` `{tag, paused}` or `null`: no deployment by itself, the job starts one soon after the choice and whenever the tag moves ([Functions that follow a tag](#functions-that-follow-a-tag)) |
 | `DELETE /functions/{fn}` | Stop it and remove it (`202`) |
-| `GET /functions/{fn}/deployments` | Its deployments, newest first. Ten are kept, and the one that serves |
+| `GET /functions/{fn}/deployments` | Its deployments, newest first. Ten are kept, whatever they came to, and the one that serves. The one that a rollback goes back to stays until the next deployment, so a rollback that failed can be sent again |
 | `POST /functions/{fn}/rollback` | `{deploymentId, registryAuth?}`: roll back to a deployment that once served |
 | `POST /functions/{fn}/action` | `{action: "suspend" \| "resume"}`. While it is suspended, a `PATCH` that makes a new deployment and a rollback answer `409` "the function is suspended: resume it first" (at zero instances a rollout would finish without running and serve); the scale settings may still change |
 | `GET /functions/{fn}/logs?tail=` | The newest log lines of its instances (200 by default, 5000 at most) |
@@ -163,11 +164,50 @@ provider's per-function limits of today: one to a deployment whose
 `cpuMillis` or `memoryMi` is above them answers `400`. A LATER instance of the CURRENT deployment under a tag may still pull a tag that moved: name a digest
 where that matters.
 
-**A failed start is explained in one of nine fixed sentences** (`reason`, `lastError`, a deployment's
+**A failed start is explained in one of ten fixed sentences** (`reason`, `lastError`, a deployment's
 `message`): for example "image pull failed: check the image reference and that the registry allows anonymous
 pulls". What the cluster itself said (the kubelet's message of a failed pull, the scheduler's of a pod without a
 machine) names machines and internal addresses; it goes to the portal's log for the operator (`function: rollout
-failed`, with `detail`) and into no answer, record or audit event.
+failed`, with `detail`) and into no answer, record or audit event. A deployment that was never applied says "the rollout
+could not be started", with the portal's own reason when the container registry was the cause.
+
+### Images of the project's own registry
+
+Where the platform has a container registry (no release offers one yet), a function runs `<registry host>/<project id>/<repository>:<tag>`
+without `registryAuth`. This is for images whose host is a registry of this platform; every other image is handled as before.
+
+- **Its own project only.** Another project's path answers `400`, and so does a tag or a digest that the registry does not
+  have. `409` while the sandbox machines do not reach the registry (`config.registry.functions` of its provider, which a
+  platform run sets once the firewall of each machine is open), `503` while the registry does not answer.
+- **The platform's login.** Each function has one of its own (`fn.<id>`, [auth.md](auth.md#container-registry-logins)), in a
+  second pull Secret, `<id>-platform-registry`. It pulls the project's images and nothing else, and ends with the function's
+  record. `registryAuth` sent with such an image answers `400`.
+- **One digest per deployment.** The portal asks the registry once what the tag names and deploys
+  `<repository>:<tag>@sha256:...`, for a multi-platform image the index. The function and the deployment show that
+  reference. A tag that moves changes nothing until `image` is sent again; the same tag and the same digest deploy nothing.
+- **A start does not need the registry when the machine has the image** (`imagePullPolicy: IfNotPresent`), because no
+  other project can name it. A machine without the image does: while the registry is away such a start fails, and works
+  again by itself afterwards.
+- **The image is kept.** The registry deletes an image without a tag once its push is 7 days old. So the portal puts the
+  tag `proxcloud-<deployment id>` on the image before it applies the deployment, also when it starts a rollout again after a
+  restart. Without that tag nothing is applied: the deployment is `FAILED` and the old one serves. So every new deployment of
+  such an image, also one that changes only `env`, needs the registry. The job `registryUsage` takes the tag away within
+  about 5 minutes after the deployment failed, was pushed out of the ten that are kept, or went with its function, and tries
+  again for as long as the registry fails. A failed deployment stays in the list; the other two are neither listed nor
+  rolled back to from that moment on. What is kept counts for the project's quota.
+
+**Changing between a login of the customer's and the platform's:**
+
+| Change | What happens |
+|---|---|
+| From an external image with `registryAuth` to an own image | The new deployment has no credentials. The function and the cluster keep them until it works, so an instance of the old one can still start; then both forget them |
+| That deployment fails | The old image serves with its credentials |
+| Rollback to the external image while the own one serves | `400`: its credentials were not kept. Send `registryAuth` with the rollback, or `null` to pull without. After a later change to any other image the rollback pulls without credentials, as it always did |
+| Rollback from an external image with `registryAuth` to an own image | Works as it is, as in the first row |
+
+**Going back to a release before v0.18**: nothing there answers the registry's question who may pull, so such a function
+can no longer pull. Its instances run on, a start on a machine without the image fails, and so does its next deployment.
+Move the functions to other images first.
 
 ### Where functions are off
 
@@ -315,7 +355,8 @@ function without the mark, a host nobody has and a sandbox host all get the same
   the route spells it ("`env`: invalid value"), never the value or the name of a variable or secret. `env` values
   are shown to those who may change the function; others see the names.
 - **On the cluster** the values are in two plain Secrets per function (`<id>` and `<id>-registry`), owned by the
-  Deployment. A Secret is not encrypted at rest by anything this product configures, and in a platform with its
+  Deployment. A function on an image of the project's own registry has a third, `<id>-platform-registry`, with the
+  platform's login: it stays until the function goes, and pulls nothing but the project's images. A Secret is not encrypted at rest by anything this product configures, and in a platform with its
   own sandbox cluster that cluster's datastore is on the platform cluster. A kubelet reads the Secrets of the pods
   on its machine: code that escapes gVisor on a sandbox machine reads the secrets and registry passwords of every
   function with an instance there, other projects' too.
@@ -524,7 +565,8 @@ one serves until the new one is ready, and a function at zero instances is warme
   tag decides.
 - **Where it connects.** To `registry-1.docker.io` and `auth.docker.io`, `ghcr.io`, and `quay.io`, over HTTPS on port
   443, from the API replicas, directly: `HTTPS_PROXY` is not used. Nothing else: a redirect is not followed and the
-  token server a registry names in a challenge is not asked. An image on any other host is not followed.
+  token server a registry names in a challenge is not asked. An image on any other host is not followed, one of the
+  project's own registry neither.
 - **Without credentials.** Tags are read with the anonymous token anybody gets, so only public images can be
   followed. A function with `registryAuth` never is, and its password is not used for it.
 - **The digest is the tag's own.** For a multi-platform image that is the index, and each machine pulls its platform
@@ -677,7 +719,9 @@ console sends when nothing changed, answers `200` and changes nothing.
   stop stamps it first when the cluster shows a ready instance then): it leaves no `runningSince` and no
   `stoppedAt` on the row, and no entry in `endedIntervals`.
 - **The record and its row change in one transaction**, at every boundary of a running interval, at every
-  change of the size that is billed, and when `readyAt` is stamped. One function (`scale`) writes the instance
+  change of the size that is billed, and when `readyAt` is stamped. While a deployment replaces another one that is the
+  larger of the two sizes: from its apply (not while its image is still being kept in the project's registry) until it
+  serves, or until the old one is back after it failed. One function (`scale`) writes the instance
   count, under the record's lock: of two writers of the same start or stop exactly one makes a boundary.
 - **A delete archives the row at once**, marked `DELETED` with `stoppedAt` set when the function was running a
   start that served; a running start nobody saw serve leaves no `runningSince` and no `stoppedAt` there (void, as

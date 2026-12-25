@@ -56,6 +56,8 @@ type fnCluster struct {
 	patched map[string]bool
 	// registry holds the private registries: host -> the password it takes.
 	registry map[string]string
+	// pulls asks the platform's registry (fnRegHost) whether a login pulls an image; nil: the site has none.
+	pulls func(image, user, password string) bool
 	// cached are the images the node has pulled: it starts those without asking the registry.
 	cached map[string]bool
 	// moved are the tags that point at other bits than when they were first pulled: tag -> what they point at now.
@@ -92,6 +94,8 @@ type fnCluster struct {
 	// beforePolicy, when set, runs once when the next policy write arrives, before it is taken and outside the lock:
 	// what else may happen between a writer's decision and its write.
 	beforePolicy func()
+	// beforeSecretPatch is the same for the next patch of a Secret.
+	beforeSecretPatch func()
 	// siteWide answers the read of the site-wide internet allow (nil: it is there, as with every chart of this
 	// release).
 	siteWide func(context.Context) (map[string]any, error)
@@ -131,6 +135,7 @@ func (c *fnCluster) pullError(dep map[string]any) string {
 	}
 	host, _, _ := strings.Cut(image, "/")
 	want, private := c.registry[host]
+	private = private || c.pulls != nil && host == fnRegHost
 	if !private {
 		return ""
 	}
@@ -145,14 +150,14 @@ func (c *fnCluster) pullError(dep map[string]any) string {
 		raw, _ := data[".dockerconfigjson"].(string)
 		b, _ := base64.StdEncoding.DecodeString(raw)
 		var cfg struct {
-			Auths map[string]struct{ Password string }
+			Auths map[string]struct{ Username, Password string }
 		}
 		if sec["type"] != "kubernetes.io/dockerconfigjson" || json.Unmarshal(b, &cfg) != nil {
 			continue
 		}
 		for server, auth := range cfg.Auths {
 			server, _, _ = strings.Cut(strings.TrimPrefix(server, "https://"), "/")
-			if server == host && auth.Password == want {
+			if server == host && (auth.Password == want && want != "" || host == fnRegHost && c.pulls != nil && c.pulls(image, auth.Username, auth.Password)) {
 				return ""
 			}
 		}
@@ -510,6 +515,12 @@ func (c *fnCluster) ApplyCore(_ context.Context, plural string, obj map[string]a
 }
 func (c *fnCluster) MergePatchCore(_ context.Context, _, ns, name string, patch map[string]any) error {
 	c.mu.Lock()
+	if before := c.beforeSecretPatch; before != nil {
+		c.beforeSecretPatch = nil
+		c.mu.Unlock()
+		before()
+		c.mu.Lock()
+	}
 	defer c.mu.Unlock()
 	if err := c.called("MergePatchCore"); err != nil {
 		return err
@@ -924,6 +935,25 @@ func TestFunctionKeepsWhatRan(t *testing.T) {
 	}
 	if deps := e.deployments(other); len(deps) != keepDeployments || deps[0].Seq != 13 || deps[0].ID != e.fn(other).CurrentDeploymentID {
 		t.Fatalf("%d deployment records kept, newest seq %d", len(deps), deps[0].Seq)
+	}
+	// A rollback that the cluster refuses can be asked for again, also to the oldest one that is listed. That one goes
+	// with the next deployment.
+	target := e.deployments(other)[keepDeployments-1]
+	again := `{"deploymentId":"` + target.ID + `"}`
+	for range 2 {
+		e.cluster.failOnce = map[string]error{"ApplyCR": &kamajik8s.APIError{Status: http.StatusInternalServerError, Message: "etcd is down"}}
+		if code, _ := e.call("owner-p", "POST", path+"/"+other+"/rollback", again); code != 503 {
+			t.Fatalf("a rollback that the cluster refuses: %d", code)
+		}
+	}
+	if code, _ := e.call("owner-p", "POST", path+"/"+other+"/rollback", again); code != 200 || !e.settle(other, false) || e.fn(other).Env["N"] != target.Env["N"] {
+		t.Fatalf("the rollback asked for again: %d", code)
+	}
+	if code, _ := e.call("owner-p", "PATCH", path+"/"+other, `{"env":{"N":"last"}}`); code != 200 || !e.settle(other, false) {
+		t.Fatalf("the deployment after it: %d", code)
+	}
+	if deps := e.deployments(other); len(deps) != keepDeployments {
+		t.Fatalf("%d deployment records kept after a rollback and another deployment", len(deps))
 	}
 }
 
