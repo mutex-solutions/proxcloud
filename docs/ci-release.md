@@ -329,7 +329,7 @@ about 41 minutes, 30 of them the nine real-guest load balancer tests):
 | `go-test` | `gofmt`, `govulncheck` (with the release toolchain), the unit tests (`go test ./...`), the Compose install test and the prepull policy module |
 | `go-integration` | the integration tests of `test/integration` that start no load balancer guest, with `cmd/api`. One of them, `TestNodeLeg` (`node_leg_test.go`), runs the node leg command in a privileged container and builds its image, `test/integration/images/node-leg.Dockerfile`, in every run: it needs the Debian mirror and `download.proxmox.com`. When one of them does not answer in three tries the job is red and the build says `mirror:`. The test takes about 1 to 2 minutes |
 | `go-guest (udp-stop-start)`, `go-guest (udp-a)`, `go-guest (udp-b)`, `go-guest (other-a)`, `go-guest (other-b)` | the nine real-guest load balancer tests (build tags `integration && guest`), each shard on its own runner, with the four guest images (below) |
-| `go-platform` | integration tests of `internal/platform/project` (function tests under `-race`), `internal/platform/admin`, `internal/cloud/syncjob` and `internal/cloud/dbaascred` (including backup credential repair and concurrent creation); one PostgreSQL per test |
+| `go-platform` | integration tests of `internal/platform/project` (function and certificate tests under `-race`), `internal/platform/admin`, `internal/cloud/syncjob` and `internal/cloud/dbaascred` (including backup credential repair and concurrent creation); one PostgreSQL per test |
 
 - **Every guest test runs in exactly one shard, by construction.** The shards are `-run` / `-skip`
   pairs over the names that start with `TestLB`:

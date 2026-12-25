@@ -508,6 +508,13 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 		slog.Error("teardown: container registry", "project", p.ID, "err", registryErr)
 	}
 
+	// Before the DNS tokens and before DELETED: what a certificate left outside the portal goes first, then its row.
+	certsLeft := false
+	if err := h.teardownCertPlaces(ctx, p.ID); err != nil {
+		slog.Error("teardown: certificates in use", "project", p.ID, "err", err)
+		certsLeft = true
+	}
+
 	// DNS tokens, after the test records they may have left at a provider: the row is all that names those.
 	dnsTokensLeft := false
 	if h.dnsCreds != nil {
@@ -521,7 +528,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	// could wedge the job's sweep forever. Report them and move on: the project's document then stays, DELETED, until a
 	// delete through the Admin API asks for another pass (DeletionJob.deleteProject, DeleteNowIdempotent).
 	expect := p.Status
-	teardownOutcome(p, invitesLeft || registryErr != nil || dnsTokensLeft || cephRevokeFailed || dbaasCredFailed || pveTeardownFailed || zonesLeft || sandboxesLeft || functionsLeft || kamajiPending > 0 || dbaasPending > 0)
+	teardownOutcome(p, invitesLeft || registryErr != nil || certsLeft || dnsTokensLeft || cephRevokeFailed || dbaasCredFailed || pveTeardownFailed || zonesLeft || sandboxesLeft || functionsLeft || kamajiPending > 0 || dbaasPending > 0)
 	if _, err := h.svc.SaveIfStatus(ctx, p, expect); err != nil {
 		return err
 	}
@@ -533,6 +540,9 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	}
 	if registryErr != nil {
 		return fmt.Errorf("teardown has not ended with the project's container registry; the deletion job retries: %w", registryErr)
+	}
+	if certsLeft {
+		return fmt.Errorf("teardown could not take the project's certificates away from every place that uses them; the deletion job retries")
 	}
 	if dnsTokensLeft {
 		return fmt.Errorf("teardown could not remove the project's DNS tokens or a test record they left at the provider; the deletion job retries")

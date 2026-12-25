@@ -12,7 +12,7 @@
 // Rows are the receipts of those limits, which hold for all projects together: they stay when a certificate or its project
 // is deleted (Cancel ends what is open), and Sweep removes them when nothing asks for them any more.
 //
-// The engine has no DNS client (TXT), does not know where certificates are kept (Publish), and nobody calls it yet.
+// The engine has no DNS client (TXT), does not know where certificates are kept (Publish), and nobody starts an order yet.
 package acme
 
 import (
@@ -208,7 +208,7 @@ func (e *Engine) clock(ctx context.Context) (now time.Time, err error) {
 // else is cancelled. Start joins the caller's transaction; call it before the transaction locks the certificate's own row,
 // which Publish locks later than this.
 func (e *Engine) Start(ctx context.Context, ask Ask) (*Order, error) {
-	names, domains, err := cleanNames(ask.Names)
+	names, domains, err := CleanNames(ask.Names)
 	if err != nil {
 		return nil, err
 	}
@@ -270,6 +270,34 @@ func (e *Engine) Start(ctx context.Context, ask Ask) (*Order, error) {
 	return o, nil
 }
 
+// Look says what a certificate waits for, as the Reason, Message, Records and NextTryAt of the answer, and changes nothing:
+// what its open order says, or without one, when ask has names, what the limits would say to an order for them now.
+func (e *Engine) Look(ctx context.Context, ask Ask) (*Order, error) {
+	o := &Order{}
+	if found, err := e.orders().FindOne(ctx, openOrder(ask.CertificateID), o); err != nil || found || len(ask.Names) == 0 {
+		return o, err
+	}
+	names, domains, err := CleanNames(ask.Names)
+	if err != nil {
+		return nil, err
+	}
+	site, err := e.Site(ctx)
+	if err != nil {
+		return nil, err
+	}
+	*o = Order{ID: pgdoc.NewID(), CertificateID: ask.CertificateID, Owner: ask.Owner, Authority: ask.Authority, Names: names, Domains: domains, Try: 1}
+	return o, e.DB.WithTx(ctx, func(tc context.Context) error {
+		if o.CreatedAt, err = e.clock(tc); err != nil {
+			return err
+		}
+		h, err := e.limit(tc, o, site, o.CreatedAt)
+		if err == nil && h != nil {
+			o.hold(*h, false, o.CreatedAt)
+		}
+		return err
+	})
+}
+
 func openOrder(certificateID string) pgdoc.M {
 	return pgdoc.M{"certificateId": certificateID, "result": pgdoc.M{"$exists": false}}
 }
@@ -299,8 +327,8 @@ func (e *Engine) Cancel(ctx context.Context, certificateID string) error {
 	})
 }
 
-// cleanNames checks the names of a certificate and answers them in the form of the row, with their registered domains.
-func cleanNames(in []string) (names, domains []string, err error) {
+// CleanNames checks the names of a certificate and answers them in the form of the row, with their registered domains.
+func CleanNames(in []string) (names, domains []string, err error) {
 	for _, raw := range in {
 		name := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
 		bare, wildcard := strings.CutPrefix(name, "*.")

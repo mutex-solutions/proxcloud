@@ -1,8 +1,9 @@
 ### Upgrade notes
 
 - **A site that updates and does nothing keeps its bills, its load balancers and its DNS as they are.** One new kind of
-  timed job runs, also where the job scheduler is off: the portal's own upkeep, which charges nothing. Today it removes
-  test records that a check of a DNS token left behind, so without a DNS token it does nothing.
+  timed job runs, also where the job scheduler is off: the portal's own upkeep, which charges nothing. It removes test
+  records that a check of a DNS token left behind, and brings a certificate that was added or replaced since the update
+  to the load balancers that miss it. With neither, it does nothing.
 - **To start a restored database without new timed jobs, turn off two switches**:
   `./proxcloud-up.sh install --no-scheduler --no-maintenance`, `api.jobs.schedulerEnabled: false` and
   `api.jobs.maintenanceEnabled: false` in the chart, or `jobs.scheduler_enabled: false` and
