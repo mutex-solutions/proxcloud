@@ -7,6 +7,7 @@
   again: until then end a rate and add a new one instead of editing it. The API starts to answer when this is done: at
   once for most sites, and in a test with 20,000 such bills of 110 kB each after 2 minutes 13 seconds. On Kubernetes the old
   pod serves meanwhile, and the new one has 30 minutes. With Compose the portal is away for that time.
+  A `helm --wait` that gives up earlier does not stop the work: give it `--timeout 30m` when you have that many bills.
 - **A payment for an order charges the total of the order** (API only, #1235). `orderId` on a deposit
   (`add-funds`) or a card charge of an unpaid order of the same billing profile now sets the amount: an `amount` sent
   with it is ignored and can be left out, and the minimum deposit does not apply. Before, the amount was charged with
