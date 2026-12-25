@@ -192,6 +192,7 @@ locks:
 | Job (lock name) | Cron spec | Cadence | atMostFor / atLeastFor | What it does |
 |---|---|---|---|---|
 | `dnsTokenCleanup` | `50 * * * * *` | every minute at :50 | 5m / 10s | Removes, by its exact value, a test record that the check of a DNS token wrote and could not remove (a crash, Cloudflare away). When the answer to the write was lost, it looks for the value for five minutes before it takes it for never written. After five refusals of one record it stops trying that one and the list of tokens names it as `leftover`; an outage or a missing encryption key is no refusal |
+| `platformLostMachines` | `*/15 * * * * *` | every 15 seconds | 1m / 10s | Only with `PROXCLOUD_PLATFORM_ENABLED`. When a `system` machine of a managed platform from release 0.18.0 on is lost and Proxmox says that its VM is stopped, lets Kubernetes move its pods and volumes at once, and takes that back when the VM runs again ([managed-services.md](managed-services.md#a-system-machine-that-is-off)). While all machines answer it reads the platform cluster's kubeconfig from the seed and its list of nodes, and asks Proxmox nothing. The platforms are looked at side by side, 20 seconds each at most: one that does not answer holds up no other |
 
 - **It always starts**, with `PROXCLOUD_JOBS_SCHEDULER_ENABLED` on or off, and at a stop its runs get the same
   30 seconds as those of the other one. A job belongs here only if it charges nothing and starts no charge.

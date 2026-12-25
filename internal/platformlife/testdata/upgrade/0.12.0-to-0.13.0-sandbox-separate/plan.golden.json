@@ -138,6 +138,14 @@
       "class": "chart",
       "stage": "workload-platform",
       "impact": "The sandbox chart is an add-on of the cluster pc-sandbox: the run writes the new version into that cluster's Application on the seed (addonCharts.sandbox.version), and the add-on controller of the platform cluster upgrades the release inside pc-sandbox in place. Where the new chart changes sandbox-proxy (its image or its settings), its replicas are replaced one at a time, and a connection open through the replaced replica, to a sandbox or to a function, is cut once. Where it changes node-setup (the sandbox runtime), node-setup's pods are replaced one node at a time. Where it changes the CiliumNetworkPolicy sandbox-warming-deny-all (0.2.6: one empty ingress and one empty egress rule, which Cilium accepts), ArgoCD updates the policy in place and no pod is restarted. Running sandboxes stay, and no machine is replaced."
+    },
+    {
+      "cluster": "pc-platform",
+      "name": "evictAfterSeconds",
+      "to": "cnpg, proxmox-csi",
+      "class": "chart",
+      "stage": "workload-platform",
+      "impact": "These controllers start on another machine sooner when theirs is lost. Each of their pods is replaced once for it (mariadb-operator only where MariaDB is on). No database, no customer API server, no object store and no machine restarts. For some seconds no database is created, changed or failed over, no backup starts, and no volume is attached or made."
     }
   ],
   "blocking": [],

@@ -28,6 +28,14 @@ application:
               key: proxcloud.io/node-group
               operator: Equal
               value: dbaas
+            - effect: NoExecute
+              key: node.kubernetes.io/not-ready
+              operator: Exists
+              tolerationSeconds: 30
+            - effect: NoExecute
+              key: node.kubernetes.io/unreachable
+              operator: Exists
+              tolerationSeconds: 30
           webhook:
             cert:
               certManager:
@@ -39,6 +47,14 @@ application:
                 key: proxcloud.io/node-group
                 operator: Equal
                 value: dbaas
+              - effect: NoExecute
+                key: node.kubernetes.io/not-ready
+                operator: Exists
+                tolerationSeconds: 30
+              - effect: NoExecute
+                key: node.kubernetes.io/unreachable
+                operator: Exists
+                tolerationSeconds: 30
       repoURL: https://helm.mariadb.com/mariadb-operator
       targetRevision: 26.10.2
     syncPolicy:

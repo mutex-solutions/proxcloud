@@ -3723,7 +3723,7 @@ lost, and that is most of each time:
 | One of three `dbaas` machines, a database of three instances whose primary ran on it | 66 to 74 seconds without writes, until another instance is the primary (two cuts, two databases) |
 | The same, a database of one instance on it | Away until the machine is back, and up to 90 seconds more |
 | The same, a database that had no primary on it | Up to 10 seconds, and again when the machine comes back: its load balancer address moves |
-| One of two `system` machines | Object storage was away for 5 to 6 minutes when its pod ran there: each store is one pod, and Kubernetes waits five minutes before it moves it. Clusters and databases went on |
+| One of two `system` machines | Object storage was away for 5 to 6 minutes when its pod ran there: each store is one pod, with one volume. From the 0.18.0 platform release on the pod can move sooner ([below](#a-system-machine-that-is-off), not measured yet). Clusters and databases went on |
 | The only control plane machine | Nothing. No request to a customer's API or database failed in the two and a half minutes |
 | A whole Proxmox node, with the only control plane machine on it | Services with several replicas were away for 90 to 145 seconds: nothing fails over until the platform's API is back |
 
@@ -3737,6 +3737,61 @@ After the cuts every write that had been acknowledged was there: about 890,000 i
 - The load balancer addresses that the machine answered for move to another one that answers. Open connections through it are cut.
 - etcd needs two of its three members. Never stop two `kamaji` machines at the same time, and look first which members are where and that
   all three run: `kubectl -n kamaji-system get pods -o wide`. The loss of a machine with two members stops every customer API.
+
+#### A `system` machine that is off
+
+Kubernetes cannot tell a machine that is off from one that is only slow or cut off from the network and still writes to its disk. So it
+waits: 40 to 50 seconds until it calls the machine lost and 300 seconds more until it deletes the machine's pods. The volume of such a pod stays
+with the machine until that is back, or until somebody deletes the pod by force, and then 6 minutes more. Proxmox can tell. On a platform of release 0.18.0 or newer the portal
+asks it, every 15 seconds, when a `system` machine is lost.
+
+When Proxmox says that the VM is stopped, the portal sets the taint Kubernetes has for this,
+`node.kubernetes.io/out-of-service=proxcloud:NoExecute`. Kubernetes then deletes the machine's pods and takes their volumes from the VM at once, and the
+pods start on another `system` machine. For object storage about one and a half to two and a half minutes are expected in all: this is
+added up from the waits that are left, and not measured. When the VM runs again the portal takes the taint away. Both are written to the audit log, on
+the installation; an entry can be missing when the portal stopped or lost the platform's answer in that moment.
+Nothing moves back by itself: the pods stay on the second machine, and the loss of that one then takes all of them.
+
+It does this only when all of the following holds. Otherwise everything stays as it was up to v0.17, and the portal's log says once why
+(`a machine is lost and left as it is`):
+
+- **The platform was upgraded to release 0.18.0 or newer, and that upgrade has finished.** An upgrade of the portal alone changes nothing here. The
+  volume driver up to platform release 0.16.1 could format a disk that had just been attached ([A proxmox-csi move](#a-proxmox-csi-move)), so
+  the portal attaches none elsewhere on such a platform.
+- **Proxmox itself says `stopped`**, for the VM with the name and the firmware uuid of the machine, and no migration or suspend holds the VM.
+  A machine that is slow or cut off from the network runs, so it is never touched. **When a whole Proxmox node is away, nobody can say
+  that its VMs are off**, and the portal does nothing.
+- **Everything on the machine has another one to go to**: another `system` machine that is Ready and takes pods, and that the storage of
+  each pod's volume reaches. A volume on a **shared** storage (Ceph RBD, NFS, iSCSI) reaches the machines on every Proxmox node that has the
+  storage. One on a local storage (LVM-thin, ZFS, a directory) reaches the machines on its own Proxmox node only: with two `system` machines on
+  that node the store moves to the other one, with the second machine on another node the store comes back with its machine, as before.
+  When one volume on the machine cannot move, nothing on it is moved.
+- The portal, the seed and the platform cluster's API answer. The one control plane machine must not be the thing that is away.
+
+**The other machine needs room.** The portal does not check it: a store asks for 250m CPU and 512 MiB of memory, and there are two. A pod
+that finds no room waits, until there is some or the first machine is back.
+
+Two pods never write to one volume, also when the VM starts again in the middle of the move. Kubernetes attaches the volume to the second machine
+only after the CSI driver has reported it detached from the first VM. The driver takes the disk out of that VM in Proxmox and reports it only when the VM has it
+no more, neither running nor as a pending change. A VM that starts too early either starts without the disk, or keeps it, and then the volume goes
+nowhere until it is free.
+
+A VM that you shut down yourself for longer than about a minute counts too. Its pods then leave, also when none of them has a volume: a machine that is
+off for one to five minutes comes back without the pods it would have kept before. The other groups are not looked at: etcd and databases
+have replicas of their own. It is a [maintenance job](jobs-scheduling.md#maintenance-jobs), on without a setting once the platform is on 0.18.0, and it
+restarts nothing while the machines run. A taint that the portal set is taken away on every release. To take a taint away by hand, for example after you switched these jobs off:
+
+```
+kubectl taint node <node> node.kubernetes.io/out-of-service-
+```
+
+**Controllers that leave a lost machine sooner.** The operators of PostgreSQL, FerretDB and MariaDB, the backup plugin and the controller that attaches
+volumes are one pod each. Without them no database fails over and no volume follows a pod. From the 0.18.0 platform release on they
+leave a lost machine after 30 seconds and not after 300 (the plan of the upgrade names them in the row `evictAfterSeconds`), also when nobody can say that it is off, as with a whole Proxmox node. They
+have no volume. The old pod of one can run beside the new one for a moment when its machine was only cut off, as in every update of it; all but
+the MariaDB operator elect a leader.
+A machine that is silent for about 80 seconds and comes back has lost these pods to another one. etcd, the object stores, the API servers of
+customer clusters and the other controllers wait 300 seconds as before.
 
 ### After a Proxmox node reboots
 
@@ -4810,7 +4865,9 @@ wrote stays in the installed entry, and the next hop's row may replace it), a `n
 an installed key, and a map merges key by key, at any depth (`resources.limits.cpu`, `telemetry.disabled`).
 Two moves have a row today, `kamaji` and `kamaji-etcd` ([A Kamaji and etcd move](#a-kamaji-and-etcd-move));
 [A Cilium move](#a-cilium-move) says why Cilium needs none. A move with no row changes no values; any value the
-row does not name, in the installed entry or in the target, is refused. The
+row does not name, in the installed entry or in the target, is refused. One thing is outside this rule: `evictAfterSeconds` of a
+component adds tolerations to its pods, also when its chart stays, and has a row of its own in the plan
+([Controllers that leave a lost machine sooner](#a-system-machine-that-is-off)). The
 release that moves a chart writes the delta in the same pull request as its `upgradeFrom`.
 
 A third-party chart moves only in an upgrade that changes no k3s, Kubernetes version or node image.
@@ -6514,6 +6571,11 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
 - **No per-namespace RBAC for the providers' service account** on the shared cluster.
 
 ## Not verified on a lab yet
+
+**A `system` machine that is off** ([what the portal does](#a-system-machine-that-is-off)): the taint, the refusals and the pods' tolerations
+are checked by tests, what Kubernetes 1.36 and the CSI driver do with the taint was read in their source. A lab must still show how long object
+storage and a database's operator are away, on a shared and on a local storage, that a machine cut off from the network keeps its pods, and
+what happens to the volume when the VM starts again in the middle of the move.
 
 **The machines that answer for the load balancer addresses** (platform chart 0.1.5): the chart ran on test sites as part
 of the upgrade from 0.16.1, which names no machines. Which machine answers was
