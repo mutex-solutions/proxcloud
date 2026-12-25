@@ -21,7 +21,6 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
-	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
@@ -259,8 +258,13 @@ func (h *Handler) sandboxCreate(w http.ResponseWriter, r *http.Request, u *user.
 		h.fail(w, httpx.BadRequest(err.Error()))
 		return
 	}
-	// A project's own template (E2B-built) by name, name:tag or id; anything else is a built-in.
-	custom, customName, source, err := h.resolveRuntimeCreateTemplate(r.Context(), proj.ID, spec.Template)
+	// A template of the project on this provider (E2B-built) by name, name:tag or id; anything else is a built-in.
+	c, err := h.callerOn(r.Context(), u, proj, es, ss)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	custom, customName, source, err := h.resolveRuntimeCreateTemplate(r.Context(), c.templates(), spec.Template)
 	if errors.Is(err, sandbox.ErrBadTemplate) {
 		h.fail(w, httpx.BadRequest(err.Error()))
 		return
@@ -286,7 +290,6 @@ func (h *Handler) sandboxCreate(w http.ResponseWriter, r *http.Request, u *user.
 		h.sandboxFail(w, err)
 		return
 	}
-	c := &e2bCaller{user: u, proj: proj, es: es, ss: ss}
 	if err := h.waitRuntimeCreateReady(ctx, c, saved, &spec); err != nil {
 		h.cleanupFailedStartup(ctx, c, saved)
 		// Every start that did not succeed answers 503 with its phase, also one whose sandbox went while it started
@@ -833,7 +836,7 @@ func (h *Handler) teardownSandboxes(ctx context.Context, p *Project, rows []clou
 			err = ss.DeleteProjectNamespace(ctx, p.ID)
 		}
 		if err == nil {
-			err = h.teardownTemplates(ctx, ss, p.ID) // custom templates and snapshots, paused sandboxes' ones too
+			err = h.teardownTemplates(ctx, ss, p) // custom templates and snapshots, paused sandboxes' ones too
 		}
 		if err == nil {
 			err = h.deleteProjectPaused(ctx, p.ID, svcID)
@@ -846,44 +849,27 @@ func (h *Handler) teardownSandboxes(ctx context.Context, p *Project, rows []clou
 	return left, failed
 }
 
-// teardownTemplates removes the project's custom templates: their build pods, contexts and records, then the
-// project's images in the template registry (the prune never touches them: it treats a repo of an unknown project as
+// teardownTemplates removes the project's custom templates on one provider: their build pods, contexts and records, then
+// the project's images in the template registry (the prune never touches them: it treats a repo of an unknown project as
 // another portal's).
-func (h *Handler) teardownTemplates(ctx context.Context, ss *sandbox.Service, projectID string) error {
+func (h *Handler) teardownTemplates(ctx context.Context, ss *sandbox.Service, p *Project) error {
 	if h.sbTemplates == nil {
 		return nil
 	}
+	several, err := h.stampSeveral(ctx, p)
+	if err != nil {
+		return err
+	}
 	var ts []sandboxTemplateDoc
-	if err := h.sbTemplates.Find(ctx, pgdoc.M{"projectId": projectID}, &ts); err != nil {
+	if err := h.sbTemplates.Find(ctx, ofLocation(p.ID, ss.ServiceID(), several), &ts); err != nil {
 		return err
 	}
 	var errs []error
 	for i := range ts {
 		errs = append(errs, h.deleteTemplate(ctx, ss, &ts[i]))
 	}
-	errs = append(errs, deleteProjectImages(ctx, ss.Config(), projectID))
+	errs = append(errs, deleteProjectImages(ctx, ss.Config(), p.ID))
 	return errors.Join(errs...)
-}
-
-// sandboxServiceOf returns the id of the project's first sandbox service ("" if none), a live one before a DISABLED
-// one. A SANDBOX create that names no service goes there instead of the project's default (Proxmox) one, so API and
-// MCP callers do not have to look the id up. A DISABLED one still counts, so its create is refused as unavailable
-// (503) rather than handed to Proxmox, which answers that it cannot run sandboxes at all.
-func (h *Handler) sandboxServiceOf(ctx context.Context, p *Project) string {
-	disabled := ""
-	for _, id := range p.ServiceIDs() {
-		es, err := h.esSvc.Get(ctx, id)
-		if err != nil || es == nil || !es.IsSandbox() {
-			continue
-		}
-		if !es.IsDisabled() {
-			return id
-		}
-		if disabled == "" {
-			disabled = id
-		}
-	}
-	return disabled
 }
 
 // refreshSandboxes live-reconciles the project's SANDBOX cache off the sandbox cluster: the

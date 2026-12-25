@@ -185,6 +185,7 @@ func TestClientSandboxTools(t *testing.T) {
 		{"get_sandbox_access", pr, sent{"POST", actionURI, map[string]any{"action": "GET_ACCESS"}}},
 		{"exec_in_sandbox", with(pr, "data", map[string]any{"cmd": "id"}), sent{"POST", actionURI, map[string]any{"action": "EXEC", "data": map[string]any{"cmd": "id"}}}},
 		{"create_sandbox", map[string]any{"id": "p1", "data": map[string]any{"template": "base"}}, sent{"POST", "/api/v1/project/p1/cloud", map[string]any{"type": "SANDBOX", "data": map[string]any{"template": "base"}}}},
+		{"create_sandbox", map[string]any{"id": "p1", "serviceId": "s2", "data": map[string]any{"template": "base"}}, sent{"POST", "/api/v1/project/p1/cloud?serviceId=s2", map[string]any{"type": "SANDBOX", "data": map[string]any{"template": "base"}}}},
 	})
 }
 
@@ -272,6 +273,7 @@ func TestClientFunctionTools(t *testing.T) {
 		{"get_function", fn, sent{"GET", fnURI, nil}},
 		{"create_function", map[string]any{"id": "p1", "name": "api", "image": "nginx:1", "maxInstances": float64(2), "secrets": map[string]any{"TOKEN": "t"}},
 			sent{"POST", "/api/v1/project/p1/functions", map[string]any{"name": "api", "image": "nginx:1", "maxInstances": float64(2), "secrets": map[string]any{"TOKEN": "t"}}}},
+		{"create_function", map[string]any{"id": "p1", "serviceId": "s2", "name": "api", "image": "nginx:1"}, sent{"POST", "/api/v1/project/p1/functions?serviceId=s2", map[string]any{"name": "api", "image": "nginx:1"}}},
 		{"update_function", with(fn, "image", "nginx:2", "secrets", map[string]any{"OLD": nil}), sent{"PATCH", fnURI, map[string]any{"image": "nginx:2", "secrets": map[string]any{"OLD": nil}}}},
 		{"update_function", with(fn, "registryAuth", auth), sent{"PATCH", fnURI, map[string]any{"registryAuth": auth}}},
 		{"update_function", with(fn, "removeRegistryAuth", true), sent{"PATCH", fnURI, map[string]any{"registryAuth": nil}}},

@@ -985,8 +985,8 @@ func TestFunctionSuspendedDeploysNothing(t *testing.T) {
 	// A suspend that read the function before a rollout claimed it does not land on that rollout.
 	build, calls := e.h.functionFor, 0
 	e.h.functionFor = func(es *externalservice.ExternalService) (*function.Service, error) {
-		// The first call resolves the caller's location, the second follows functionOf's read of the function.
-		if calls++; calls == 2 {
+		// The first call follows functionOf's read of the function.
+		if calls++; calls == 1 {
 			if _, err := e.h.fns.SetByID(e.ctx, id, pgdoc.M{"deployingId": "claimed"}, nil); err != nil {
 				t.Error(err)
 			}
@@ -995,7 +995,7 @@ func TestFunctionSuspendedDeploysNothing(t *testing.T) {
 	}
 	code, body := e.raw("owner-p", "POST", base+id+"/action", `{"action":"suspend"}`)
 	e.h.functionFor = build
-	if calls != 2 {
+	if calls != 1 {
 		t.Fatalf("the claim was not taken between the read and the suspend (%d builds)", calls)
 	}
 	if fn := e.fn(id); code != 409 || !strings.Contains(body, "already in progress") || fn.Suspended {

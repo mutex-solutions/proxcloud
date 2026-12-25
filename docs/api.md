@@ -1126,6 +1126,20 @@ reserved, not measured: `cpuMillis` and `memoryMi` times `maxInstances` of every
 ([managed-functions.md](managed-functions.md#quota)). Absent where the service offers no functions and holds none
 of the project.
 
+**Several sandbox locations** (from v0.18.0). A project can be on more than one sandbox service. What makes something new,
+`POST /project/{id}/cloud` with type `SANDBOX`, `POST /project/{id}/sandbox-api-keys`, `POST /project/{id}/functions`,
+`GET /project/{id}/sandbox-templates/capabilities` and `POST .../sandbox-templates/import`, then has to name the service with
+`x-service-id` or `?serviceId=`; without it the answer is `400` with the ids. A service that is switched off counts. For
+functions only the services with functions on count. With one service nothing has to be named, as before. The other
+template routes run where the template in the path is; a name or alias that two locations have is a `400` unless the
+request names the service. A template request that names a sandbox service, `GET /project/{id}/sandbox-templates` too,
+lists and finds the templates of that one only; any other template is a `404`, and a service the project is not attached
+to a `400`. Keys, templates and functions carry `serviceId` in the answers. The lists `GET /project/{id}/functions` and
+`GET /project/{id}/sandbox-templates` answer all locations, or with `?location=<id of a Proxmox service of the project>`
+leave out what is known to be in another one (`400` for any other id). What is on a sandbox service that is switched off,
+or that names no Proxmox service, stays in both. The lists of keys and of functions ignore a named service: go by the
+`serviceId` of each entry ([managed-sandbox.md](managed-sandbox.md#51-keys)).
+
 Functions: `/api/v1/project/{id}/functions` (list, create), `/functions/{fn}` (get, `PATCH`, `DELETE`),
 `/functions/{fn}/deployments`, `/functions/{fn}/rollback` (`{deploymentId, registryAuth?}`),
 `/functions/{fn}/action` (`{action: suspend|resume}`), `/functions/{fn}/logs?tail=` and `POST
