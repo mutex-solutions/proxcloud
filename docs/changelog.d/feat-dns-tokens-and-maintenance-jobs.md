@@ -12,7 +12,7 @@
 
 ### Added
 
-- **A project can store a DNS token of Cloudflare** (API only, no page yet): `/api/v1/project/{id}/dns-credentials`. The
+- **A project can store a DNS token of Cloudflare** (over the API): `/api/v1/project/{id}/dns-credentials`. The
   token is checked before it is stored, encrypted at rest, and in no answer, log line or audit event. The list shows
   every domain the token sees, and apart from that the ones where writing was proved: *check* writes a random TXT value
   at the name a certificate would need, and removes it. A value that is not removed yet is listed as `pending`, and the
