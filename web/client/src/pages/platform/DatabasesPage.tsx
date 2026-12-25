@@ -42,13 +42,16 @@ import {
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { apiFetch, type CloudScope } from "@/lib/api"
-import { timeAgo } from "@/lib/format"
+import { fmtDateTime, timeAgo } from "@/lib/format"
 import { DatabaseBackups } from "./DatabaseBackups"
 import { backupLocation, closesConnections } from "./backupPolicy"
 import { useLocations, useProjectId, useProjectServices } from "@/lib/hooks"
 import type { CloudResource, DatabaseEngineOffer, DatabaseLimits, Location, ProjectService } from "@/lib/types"
 
 type Db = Record<string, any>
+
+// An instance that does not follow its primary, as the row names it (dbaas/instances.go).
+type StuckInstance = { name: string; since: string; reason: string; rebuild: boolean }
 
 // The engine display catalog — keys mirror the backend's dbaas engine slugs (the offered set
 // per provider comes from the service DTO's databaseEngines; unknown keys render as-is).
@@ -67,7 +70,9 @@ const engineLabel = (e: string) => ENGINES[e]?.label ?? e
 // (internal/cloud/dbaas/engines.go); actions absent here are engine-agnostic. Unknown engines
 // show everything and let the server refuse.
 const HIDDEN_ACTIONS: Record<string, Set<string>> = {
-  UPGRADE: new Set(["valkey"]),
+  UPGRADE: new Set(["valkey", "mariadb"]),
+  // The operator does not copy the data of a MariaDB database to added instances.
+  SCALE_REPLICAS: new Set(["mariadb"]),
   RESTART: new Set(["mysql", "valkey", "opensearch", "kafka"]),
   RESIZE_STORAGE: new Set(["valkey", "opensearch"]),
   RESET_PASSWORD: new Set(["valkey", "opensearch"]),
@@ -588,7 +593,9 @@ export function DatabaseClusterDetailPage() {
           resource={resource}
           engines={enginesFor(rowServiceId(resource))}
           limits={serviceFor(rowServiceId(resource))?.databaseLimits}
+          maxNewReplicas={serviceFor(rowServiceId(resource))?.databaseMaxNewReplicas}
           placementNote={serviceFor(rowServiceId(resource))?.databasePlacementNote}
+          autoscaleRefusal={serviceFor(rowServiceId(resource))?.databaseAutoscaleRefusal}
           platformVersion={platformVersionFor(rowServiceId(resource))}
           backupService={backupService}
           backupScope={backupScope}
@@ -646,10 +653,6 @@ function DatabaseFormDialog({
   onClose: () => void
   onSubmit: (body: Record<string, any>) => Promise<void>
 }) {
-  const engineKeys = Object.keys(engines).filter((e) => {
-    const versions = engines[e]?.versions
-    return Array.isArray(versions) && versions.length > 0
-  })
   const [name, setName] = useState("")
   // Keep the intent even if the query fails or a refetch drops the row. A later
   // row with the same external id must not silently redirect an existing draft.
@@ -663,6 +666,11 @@ function DatabaseFormDialog({
   const restoreSource = picked && restoreSources.find((s) => sameRestoreSource(s, picked))
   if (picked && !checkingRestore && !restoreSource) setPicked(null)
 
+  // A closed engine takes no new empty database; a restore into a new one goes on.
+  const engineKeys = Object.keys(engines).filter((e) => {
+    const versions = engines[e]?.versions
+    return Array.isArray(versions) && versions.length > 0 && (restoring || !engines[e].closed)
+  })
   const [engineSel, setEngineSel] = useState("")
   const engine = restoring ? restoreSource?.engine ?? "" : engineKeys.includes(engineSel) ? engineSel : engineKeys[0] ?? ""
   const offer = engines[engine] ?? {}
@@ -687,6 +695,8 @@ function DatabaseFormDialog({
   const restoreCandidates = restoreSources.filter((c) => c.engine === engine)
   // mysql restores by NAMING a backup object; the other engines find their own base backup.
   const needsBackupPick = !!restoreSource && engine === "mysql"
+  // A mariadb backup picked in the history is a file, which the server checks and restores as it is.
+  const pickedFile = engine === "mariadb" && !!initialRestore?.backupName
   const [restoreBackup, setRestoreBackup] = useState(initialRestore?.backupName ?? "")
   const sourceBackups = useQuery({
     queryKey: ["restore-backups", pid, restoreSource],
@@ -921,8 +931,8 @@ function DatabaseFormDialog({
                   ))}
                 </SelectContent>
               </Select>
-              {needsBackupPick && initialRestore?.backupName && (
-                <p className="text-xs text-muted-foreground">Backup to restore: {initialRestore.backupName}</p>
+              {(needsBackupPick || pickedFile) && initialRestore?.backupName && (
+                <p className="text-xs text-muted-foreground">Backup to restore: {initialRestore.backupName}{pickedFile && ". Changes made after it are not included."}</p>
               )}
               {restoreSource && needsBackupPick && !initialRestore?.backupName ? (
                 <div className="grid gap-1">
@@ -949,7 +959,7 @@ function DatabaseFormDialog({
               {needsBackupPick && (sourceBackups.isError || (initialRestore?.backupName && sourceBackups.isSuccess && !namedBackupOK && !sourceBackups.isFetching)) && (
                 <p role="alert" className="text-sm text-destructive">Could not confirm a completed backup for this database.</p>
               )}
-              {restoreSource && !needsBackupPick ? (
+              {restoreSource && !needsBackupPick && !pickedFile ? (
                 <div className="grid gap-1">
                   <Label htmlFor="rs-time" className="text-xs">Recover to (optional)</Label>
                   <Input id="rs-time" type="datetime-local" value={restoreTime} onChange={(e) => setRestoreTime(e.target.value)} />
@@ -994,6 +1004,13 @@ function DatabaseFormDialog({
             </div>
           </div>
           {replicas > 1 && placementNote ? <p role="note" className="text-xs text-muted-foreground">{placementNote}</p> : null}
+          {replicas === 1 ? (
+            <p className="text-xs text-muted-foreground" data-testid="db-one-replica">
+              With 1 replica the database is away while it restarts, when its platform machine stops, and when a platform upgrade
+              replaces that machine (75 seconds and about 4 minutes in two tests).{" "}
+              <Link to="/docs/guides/high-availability" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">What stops when</Link>
+            </p>
+          ) : null}
 
           {engine === "opensearch" ? (
             <div className="flex items-center justify-between border p-3">
@@ -1140,14 +1157,16 @@ type ConnectionInfo = {
 }
 
 function DatabaseDetail({
-  pid, scope, resource, engines, limits, placementNote, platformVersion, backupService, backupScope, paramCatalog, onDeleted, onPatch,
+  pid, scope, resource, engines, limits, maxNewReplicas, placementNote, autoscaleRefusal, platformVersion, backupService, backupScope, paramCatalog, onDeleted, onPatch,
 }: {
   pid: string
   scope: CloudScope | undefined
   resource: CloudResource
   engines: Record<string, DatabaseEngineOffer>
   limits?: DatabaseLimits
+  maxNewReplicas?: number // databaseMaxNewReplicas
   placementNote?: string
+  autoscaleRefusal?: string
   platformVersion: string
   backupService?: ProjectService
   backupScope?: CloudScope
@@ -1164,21 +1183,28 @@ function DatabaseDetail({
   const engine = String(d.engine ?? "")
   const endpoint = endpointOf(d)
   const busy = !dbSettled(d)
-  const allowedReplicas = engines[engine]?.replicas?.length ? engines[engine].replicas! : [1, 3]
+  const offer = engines[engine]
+  const allowedReplicas = offer?.replicas?.length ? offer.replicas : [1, 3]
+  // Whether the create form of this location can make a database of this engine with several instances.
+  const newWithSeveral = Array.isArray(offer?.versions) && offer.versions.length > 0 && !offer.closed
+    && allowedReplicas.some((n) => n > 1 && (!maxNewReplicas || n <= maxNewReplicas))
   const replicas = Number(d.replicas ?? 1)
   const ready = fewerReady(d)
   const growing = replicas > 1 && ready != null
+  const stuck = (d.stuck_instances as StuckInstance[] | undefined) ?? []
 
   const [resizeOpen, setResizeOpen] = useState(false)
   const [storageOpen, setStorageOpen] = useState(false)
   const [upgradeOpen, setUpgradeOpen] = useState(false)
   const [replicasOpen, setReplicasOpen] = useState(false)
   const [restartOpen, setRestartOpen] = useState(false)
+  const [rebuilding, setRebuilding] = useState<string | null>(null)
   const [resetOpen, setResetOpen] = useState(false)
   const [cidrsOpen, setCidrsOpen] = useState(false)
   const [ssoOpen, setSsoOpen] = useState(false)
   const [domainOpen, setDomainOpen] = useState(false)
   const [autoscaleOpen, setAutoscaleOpen] = useState(false)
+  const autoscaleOn = Number(d.autoscale_enabled) === 1
   const [accessOpen, setAccessOpen] = useState(false)
   const backupConfigured = backupService?.databaseBackupConfigured === true
   const [paramsOpen, setParamsOpen] = useState(false)
@@ -1215,6 +1241,16 @@ function DatabaseDetail({
       onPatch({ status: "PROGRESSING" })
       toast.success("Restart started")
       setRestartOpen(false)
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
+
+  const rebuild = useMutation({
+    mutationFn: (instance: string) => act("REBUILD_INSTANCE", { instance }),
+    onSuccess: (_, instance) => {
+      onPatch({ status: "PROGRESSING", stuck_instances: stuck.filter((i) => i.name !== instance) })
+      toast.success("Rebuild started")
+      setRebuilding(null)
     },
     onError: (e: Error) => toast.error(e.message),
   })
@@ -1265,6 +1301,17 @@ function DatabaseDetail({
             {d.status_message}
           </div>
         )}
+
+        {stuck.map((i) => (
+          <div key={i.name} className="flex flex-wrap items-center justify-between gap-3 border border-warning/40 bg-warning/10 p-3 text-sm" role="status">
+            <p className="min-w-0 flex-1 basis-64">
+              Instance <span className="font-mono text-xs">{i.name}</span> has not followed the primary since {fmtDateTime(i.since)}. {i.reason}
+            </p>
+            {i.rebuild && (
+              <Button size="sm" variant="outline" aria-label={`Rebuild ${i.name}`} onClick={() => setRebuilding(i.name)}>Rebuild</Button>
+            )}
+          </div>
+        ))}
 
         {busy && (
           <div className="flex items-center gap-2 border bg-card p-4">
@@ -1319,7 +1366,10 @@ function DatabaseDetail({
                 {(growing ? ready === 1 : replicas === 1 && allowedReplicas.some((n) => n > 1)) ? (
                   <p className="basis-full text-sm text-muted-foreground" data-testid="db-single-instance">
                     This database has one instance{growing ? " that is ready" : ""}: it is away while it restarts, and while the machine that runs it does.{" "}
-                    {growing ? "This ends when the others are ready." : "For a database you depend on we recommend several instances (Scale replicas)."}{" "}
+                    {growing ? "This ends when the others are ready."
+                      : supports(engine, "SCALE_REPLICAS") ? "For a database you depend on we recommend several instances (Scale replicas)."
+                        : newWithSeveral ? `For a database you depend on we recommend several instances: create a new ${engineLabel(engine)} database with more and copy your data into it with a dump.`
+                          : `For a database you depend on we recommend several instances, but this location offers no new ${engineLabel(engine)} database with more. Ask your operator.`}{" "}
                     <Link to="/docs/guides/high-availability" className="underline underline-offset-4">What stops when</Link>
                   </p>
                 ) : null}
@@ -1327,13 +1377,23 @@ function DatabaseDetail({
                 {supports(engine, "RESIZE_STORAGE") && (
                   <Button size="sm" variant="outline" onClick={() => setStorageOpen(true)}>Resize storage</Button>
                 )}
-                <Button size="sm" variant="outline" onClick={() => setReplicasOpen(true)}>Scale replicas</Button>
-                <Button size="sm" variant="outline" onClick={() => setAutoscaleOpen(true)}>Autoscale</Button>
+                {supports(engine, "SCALE_REPLICAS") && (
+                  <Button size="sm" variant="outline" onClick={() => setReplicasOpen(true)}>Scale replicas</Button>
+                )}
+                {(!autoscaleRefusal || autoscaleOn) && (
+                  <Button size="sm" variant="outline" onClick={() => setAutoscaleOpen(true)}>{autoscaleRefusal ? "Turn off autoscale" : "Autoscale"}</Button>
+                )}
                 {supports(engine, "UPGRADE") && (
                   <Button size="sm" variant="outline" onClick={() => setUpgradeOpen(true)}>Upgrade version</Button>
                 )}
                 {supports(engine, "RESTART") && (
                   <Button size="sm" variant="outline" onClick={() => setRestartOpen(true)}>Restart</Button>
+                )}
+                {autoscaleRefusal && (
+                  <p className={`basis-full text-sm ${autoscaleOn ? "text-warning-text" : "text-muted-foreground"}`} data-testid="db-autoscale-message">
+                    {autoscaleRefusal}
+                    {autoscaleOn && " It is still on for this database: it costs a fee and can keep other changes from taking effect. Turn it off."}
+                  </p>
                 )}
               </CardContent>
             </Card>
@@ -1568,6 +1628,7 @@ function DatabaseDetail({
           engine={engine}
           d={d}
           limits={limits}
+          refusal={autoscaleRefusal}
           onClose={() => setAutoscaleOpen(false)}
           onSubmit={async (data) => {
             await act("SET_AUTOSCALE", data)
@@ -1730,6 +1791,26 @@ function DatabaseDetail({
             <Button variant="outline" onClick={() => setRestartOpen(false)}>Cancel</Button>
             <Button onClick={() => restart.mutate()} disabled={restart.isPending}>
               {restart.isPending ? "Restarting…" : "Restart"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Rebuild an instance — deletes its copy, so confirm */}
+      <Dialog open={rebuilding !== null} onOpenChange={(o) => !o && setRebuilding(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Rebuild instance</DialogTitle>
+            <DialogDescription>
+              Deletes the instance {rebuilding} with its copy of the data and makes a new one from the primary, under a new name.
+              Writes that only this instance has are lost. The primary and the other instances keep serving. How long it takes
+              depends on the size of the database.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRebuilding(null)}>Cancel</Button>
+            <Button variant="destructive" onClick={() => rebuilding && rebuild.mutate(rebuilding)} disabled={rebuild.isPending}>
+              {rebuild.isPending ? "Starting…" : "Rebuild"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -2109,12 +2190,14 @@ function CidrsDialog({
 // All engines — opt-in vertical autoscale (SET_AUTOSCALE) with customer-set ceilings.
 // Ceilings sit in [current size, provider databaseLimits]; the disk leg only exists where
 // RESIZE_STORAGE does (valkey/opensearch hide it), and 0/empty storage = disk leg off.
+// With a refusal (the location cannot autoscale) all it does is turn autoscale off.
 function AutoscaleDialog({
-  engine, d, limits, onClose, onSubmit,
+  engine, d, limits, refusal, onClose, onSubmit,
 }: {
   engine: string
   d: Db
   limits?: DatabaseLimits
+  refusal?: string
   onClose: () => void
   onSubmit: (data: { enabled: boolean; maxCpu: number; maxMemoryGiB: number; maxStorageGiB: number }) => Promise<void>
 }) {
@@ -2126,7 +2209,9 @@ function AutoscaleDialog({
   const capStorage = limits?.maxStorageGiB || 0
   const hasDisk = supports(engine, "RESIZE_STORAGE")
 
-  const [enabled, setEnabled] = useState(Number(d.autoscale_enabled) === 1)
+  // The refusal can arrive with the service list while the dialog is open, so it is read on every render.
+  const [wanted, setWanted] = useState(Number(d.autoscale_enabled) === 1)
+  const enabled = wanted && !refusal
   const [maxCpu, setMaxCpu] = useState(String(Number(d.autoscale_max_cpu) || curCpu))
   const [maxMemory, setMaxMemory] = useState(String(Number(d.autoscale_max_memory_gib) || curMemory))
   const [maxStorage, setMaxStorage] = useState(Number(d.autoscale_max_storage_gib) ? String(d.autoscale_max_storage_gib) : "")
@@ -2142,18 +2227,26 @@ function AutoscaleDialog({
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Autoscale</DialogTitle>
+          <DialogTitle>{refusal ? "Turn off autoscale" : "Autoscale"}</DialogTitle>
           <DialogDescription>
-            Scales up automatically within your limits (VPA-guided, never scales down; storage
-            grows at 80% full). Billed at the size actually scaled to, plus a small hourly fee
-            while enabled.
+            {refusal ? (
+              "The hourly fee for autoscale ends. Changes that waited, such as a new size, take effect now and can restart the database. Autoscale cannot be turned on again at this location."
+            ) : (
+              <>
+                Scales up automatically within your limits (VPA-guided, never scales down; storage
+                grows at 80% full). Billed at the size actually scaled to, plus a small hourly fee
+                while enabled.
+              </>
+            )}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-4 py-2">
-          <div className="flex items-center justify-between">
-            <Label htmlFor="as-enabled">Enable autoscale</Label>
-            <Switch id="as-enabled" checked={enabled} onCheckedChange={setEnabled} />
-          </div>
+          {!refusal && (
+            <div className="flex items-center justify-between">
+              <Label htmlFor="as-enabled">Enable autoscale</Label>
+              <Switch id="as-enabled" checked={enabled} onCheckedChange={setWanted} />
+            </div>
+          )}
           {enabled && (
             <>
               <div className="grid grid-cols-2 gap-3">
@@ -2219,7 +2312,7 @@ function AutoscaleDialog({
             }}
             disabled={!valid || pending}
           >
-            {pending ? "Applying…" : "Apply"}
+            {pending ? "Applying…" : refusal ? "Turn off" : "Apply"}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -2281,6 +2374,8 @@ function AccessDialog({
   const [newRoleActions, setNewRoleActions] = useState<string[]>(["read"])
   const [pending, setPending] = useState(false)
   const [backupFirst, setBackupFirst] = useState(true)
+  // MariaDB ships no log: a backup asked for together with the change would run after it, and the API refuses the pair.
+  const canBackupFirst = backupsOn && engine !== "mariadb"
 
   const existing = new Set(users.map((u) => u.name))
   // Removing a database DROPS it — that is the only shape of this change that loses data, so
@@ -2470,8 +2565,15 @@ function AccessDialog({
             </div>
           </div>
 
-          {backupsOn && removesData ? (
+          {canBackupFirst && removesData ? (
             <BackupFirstToggle on={backupFirst} setOn={setBackupFirst} what="the change" />
+          ) : null}
+          {removesData && engine === "mariadb" ? (
+            <p role="note" className="border p-3 text-sm">
+              This deletes the data of the databases you removed. {backupsOn
+                ? "To keep a copy, cancel and make a dump of them first, or press Back up now under Backups and wait until the backup is completed. Only your operator can get data back from a backup for now. A backup that is started now would run after the change."
+                : "This database has no backups."}
+            </p>
           ) : null}
 
           <p className="text-xs text-muted-foreground">
@@ -2490,7 +2592,7 @@ function AccessDialog({
               const payload = {
                 databases: isSearch || usersOnly ? [] : dbs,
                 roles: isSearch ? rs : [],
-                ...(backupsOn && removesData && backupFirst ? { backupFirst: true } : {}),
+                ...(canBackupFirst && removesData && backupFirst ? { backupFirst: true } : {}),
                 users: us.map((u) => ({
                   name: u.name,
                   // valkey users carry neither grants nor roles — the server rejects both.
@@ -2590,7 +2692,7 @@ function BackupFirstToggle({
 // clicking Restore on a database that is still running wants. A specific point in time stays
 // available as an explicit choice in the form.
 //
-// backupName is for mysql, the one engine that recovers by naming a backup object.
+// backupName is for mysql, which recovers by naming a backup object, and for mariadb, whose backups are files.
 type InitialRestore = { sourceId: string; backupName?: string; snapshot?: RestoreSource | null }
 
 // One definition row, matching the server detail page's layout.

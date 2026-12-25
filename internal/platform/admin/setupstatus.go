@@ -18,10 +18,12 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/platformconfig"
+	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 	"github.com/mutex-solutions/proxcloud/internal/templateupdates"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -52,6 +54,7 @@ type setupSnapshot struct {
 	Provider      *externalservice.ExternalService // the Proxmox provider looked at (nil = none is saved)
 	Flavors       int                              // flavors in the catalog
 	Unpriced      []UnpricedFlavor                 // those no rule of an enabled public plan prices (needs Provider)
+	UnpricedDBs   []string                         // unpricedDatabaseEngines; nil = not checked
 	PublicPlans   int                              // enabled PUBLIC price plans that apply to Provider (all without one)
 	InstanceRules int                              // their rules for resource type instance
 	Regions       []platformconfig.RegionDisplayConfig
@@ -61,8 +64,13 @@ type setupSnapshot struct {
 	Live          *setupLive // nil = database only
 	// PlatformOn is PROXCLOUD_PLATFORM_ENABLED; Installation is the provider's managed-services installation (nil =
 	// none). Only stepManaged reads them.
-	PlatformOn   bool
-	Installation *platformlife.Installation
+	PlatformOn        bool
+	Installation      *platformlife.Installation
+	UnpricedProviders []setupProviderPrice
+}
+
+type setupProviderPrice struct {
+	ID, Name, ResourceType, Region string
 }
 
 // setupLive is what only the cluster and the running API know.
@@ -111,6 +119,7 @@ var checkSteps = map[string]struct{ step, replaces string }{
 	"zone":            {stepNetwork, "zone"},
 	"cidr-pool":       {stepNetwork, "cidrPool"},
 	"frr":             {stepNetwork, ""},
+	"other-clusters":  {stepNetwork, ""},
 	"public-networks": {stepNetwork, ""},
 	"store-reach":     {stepNetwork, ""},
 	"tenant-dns":      {stepNetwork, ""},
@@ -220,6 +229,9 @@ func networkStep(s setupSnapshot) setupStep {
 	// As the services sync last found it; no item while changes go through.
 	if st, known := s.Provider.PVENetworkChanges(); known && !st.OK {
 		items = append(items, setupItem{ID: "networkChanges", State: stateAttention, Message: "Network changes are paused: " + st.Reason})
+	}
+	if st := s.Provider.PVETenantPath(); len(st.Nodes) > 0 {
+		items = append(items, setupItem{ID: "tenantPath", State: stateAttention, Message: "Tenants may be cut off from the platform: " + st.Reason})
 	}
 	return newStep(stepNetwork, "Project networks use zone "+n.DefaultZone+" and "+n.CIDRPool, withChecks(stepNetwork, items, s.Live)...)
 }
@@ -359,6 +371,11 @@ func catalogStep(s setupSnapshot) setupStep {
 		}
 		items = append(items, setupItem{ID: "unpricedFlavors", State: stateAttention, Message: "Flavors that match no price rule (or no GPU rule) are billed as zero: " + strings.Join(names, ", ")})
 	}
+	for _, provider := range s.UnpricedProviders {
+		items = append(items, setupItem{ID: "unpriced:" + provider.ID, State: stateAttention,
+			Message: fmt.Sprintf("%s has no price rule for %s in an enabled public plan. Usage is free on public plans; private plans may already cover it. "+
+				"In System → Price plans, add a rule at 0 if intentionally free. A paid rule added later also charges matching earlier usage in the open billing cycle.", provider.Name, provider.ResourceType)})
+	}
 	if p == nil {
 		items = append(items, setupItem{ID: "quota", State: stateBlocked, Message: "Needs a saved Proxmox provider"}, setupItem{ID: "region", State: stateBlocked, Message: "Needs a saved Proxmox provider"})
 	} else {
@@ -425,7 +442,7 @@ func goLiveStep(s setupSnapshot, steps []setupStep) setupStep {
 
 // setupProvider is the provider the status looks at: the one named, else the first Proxmox provider by name. A named
 // provider that does not exist is a 404; none at all is not an error.
-func (h *Handler) setupProvider(ctx context.Context, serviceID string) (*externalservice.ExternalService, error) {
+func (h *Handler) setupProvider(ctx context.Context, serviceID string, cloud []externalservice.ExternalService) (*externalservice.ExternalService, error) {
 	if serviceID != "" {
 		if h.esSvc == nil {
 			return nil, serviceNotFoundErr(serviceID)
@@ -439,26 +456,80 @@ func (h *Handler) setupProvider(ctx context.Context, serviceID string) (*externa
 		}
 		return es, nil
 	}
-	if h.esSvc == nil {
-		return nil, nil
+	for i := range cloud {
+		if cloud[i].IsProxmox() {
+			return &cloud[i], nil
+		}
 	}
-	all, err := h.esSvc.ListByType(ctx, externalservice.TypeCloud)
+	return nil, nil
+}
+
+// Published services are site-wide, including object stores outside a managed installation.
+func readSetupPrices(ctx context.Context, cloud []externalservice.ExternalService, prices *pricing.Repo, s *setupSnapshot) error {
+	var candidates []setupProviderPrice
+	for _, es := range cloud {
+		if es.IsDisabled() {
+			continue
+		}
+		var typ, region string
+		switch {
+		case es.IsKamaji():
+			typ, region = "kubernetes_cluster", es.KamajiRegion()
+		case es.IsDbaas():
+			typ, region = "database_cluster", es.DbaasRegion()
+		case es.IsObjectStore():
+			typ, region = "bucket", es.CephRegion()
+		default:
+			continue
+		}
+		candidates = append(candidates, setupProviderPrice{es.ID, es.Name, typ, region})
+	}
+	catalog := pricing.FromAPIResourceTypes(billingresource.Catalog())
+	plans, err := prices.PublicPricePlans(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	all = slices.DeleteFunc(all, func(es externalservice.ExternalService) bool { return !es.IsProxmox() })
-	if len(all) == 0 {
-		return nil, nil
+	engine := pricing.NewEngine(nil)
+	for _, plan := range plans {
+		coversPVE := s.Provider == nil || plan.IsServiceProviderScoped(s.Provider.ID)
+		if coversPVE {
+			s.PublicPlans++
+		} else if !slices.ContainsFunc(candidates, func(p setupProviderPrice) bool { return plan.IsServiceProviderScoped(p.ID) }) {
+			continue
+		}
+		for _, tu := range pricePlanTimeUnits {
+			rules, err := prices.RulesByPricePlanIDAndTimeUnit(ctx, plan.ID, tu)
+			if err != nil {
+				return err
+			}
+			for _, r := range rules {
+				if coversPVE && strings.EqualFold(r.ResourceType, "instance") {
+					s.InstanceRules++
+				}
+				candidates = slices.DeleteFunc(candidates, func(p setupProviderPrice) bool {
+					return strings.EqualFold(r.ResourceType, p.ResourceType) && plan.IsServiceProviderScoped(p.ID) &&
+						engine.HasServicePrice(r, p.ID, p.Region, catalog)
+				})
+			}
+		}
 	}
-	sort.Slice(all, func(i, j int) bool { return all[i].Name+"\x00"+all[i].ID < all[j].Name+"\x00"+all[j].ID })
-	return &all[0], nil
+	s.UnpricedProviders = candidates
+	return nil
 }
 
 // readSetupSnapshot reads the snapshot from the database, and from the cluster when live.
 func (h *Handler) readSetupSnapshot(ctx context.Context, serviceID string, live bool) (setupSnapshot, error) {
 	s := setupSnapshot{Scheduler: h.jobsScheduler, APIBaseURL: h.apiBaseURL}
 	var err error
-	if s.Provider, err = h.setupProvider(ctx, serviceID); err != nil {
+	var cloud []externalservice.ExternalService
+	if h.esSvc != nil {
+		cloud, err = h.esSvc.ListByType(ctx, externalservice.TypeCloud)
+		if err != nil {
+			return s, err
+		}
+		sort.Slice(cloud, func(i, j int) bool { return cloud[i].Name+"\x00"+cloud[i].ID < cloud[j].Name+"\x00"+cloud[j].ID })
+	}
+	if s.Provider, err = h.setupProvider(ctx, serviceID, cloud); err != nil {
 		return s, err
 	}
 	if h.pveFlavors != nil {
@@ -469,27 +540,8 @@ func (h *Handler) readSetupSnapshot(ctx context.Context, serviceID string, live 
 		s.Flavors = len(fls)
 	}
 	if h.pricing != nil {
-		plans, err := h.pricing.PublicPricePlans(ctx)
-		if err != nil {
+		if err := readSetupPrices(ctx, cloud, h.pricing, &s); err != nil {
 			return s, err
-		}
-		for _, plan := range plans {
-			// A plan scoped to other providers bills nothing here (pricing.SelectPricePlansForService).
-			if s.Provider != nil && !plan.IsServiceProviderScoped(s.Provider.ID) {
-				continue
-			}
-			s.PublicPlans++
-			for _, tu := range pricePlanTimeUnits {
-				rules, err := h.pricing.RulesByPricePlanIDAndTimeUnit(ctx, plan.ID, tu)
-				if err != nil {
-					return s, err
-				}
-				for _, r := range rules {
-					if strings.EqualFold(r.ResourceType, "instance") {
-						s.InstanceRules++
-					}
-				}
-			}
 		}
 		if s.Provider != nil {
 			s.Unpriced = h.unpricedFlavorsOf(ctx, s.Provider)
@@ -514,6 +566,13 @@ func (h *Handler) readSetupSnapshot(ctx context.Context, serviceID string, live 
 			}
 		}
 	}
+	databases := ""
+	if s.Installation != nil && s.Installation.Status.Providers != nil {
+		databases = s.Installation.Status.Providers.Database
+	}
+	if s.UnpricedDBs, err = h.unpricedDatabaseEngines(ctx, databases); err != nil {
+		return s, err
+	}
 	if live && s.Provider != nil {
 		s.Live = h.readSetupLive(ctx, s.Provider)
 	}
@@ -530,6 +589,9 @@ func (h *Handler) readSetupLive(ctx context.Context, es *externalservice.Externa
 	// may only read: the stored connection, every check. With all, a failed check is a row, never an error.
 	test, _ := pveConnectionTest(ctx, es.PVEConfig(), es, true, false)
 	l.Checks = test.Checks
+	if test.Version != "" {
+		l.Checks = append(l.Checks, h.otherClustersCheck(ctx, es.PVEConfig(), es)...)
+	}
 	if h.pveFor == nil {
 		l.ImportErr = "Proxmox access is not wired in this API"
 		return l
@@ -569,12 +631,14 @@ func (h *Handler) readSetupLive(ctx context.Context, es *externalservice.Externa
 }
 
 // setupStatusResponse is the answer: the provider the steps were computed for ("" = none is saved), whether the
-// cluster was asked, where a URL seed is fetched from ("" = nowhere: seeds go on an ISO), and the steps.
+// cluster was asked, where a URL seed is fetched from ("" = nowhere: seeds go on an ISO), the steps, and the database
+// engines the managed services can sell whose databases no price rule prices (null = not checked).
 type setupStatusResponse struct {
 	ServiceID string      `json:"serviceId"`
 	Live      bool        `json:"live"`
 	SeedURL   string      `json:"seedUrl"`
 	Steps     []setupStep `json:"steps"`
+	Unpriced  []string    `json:"unpricedDatabaseEngines"`
 }
 
 // SetJobsScheduler records whether the job scheduler runs (PROXCLOUD_JOBS_SCHEDULER_ENABLED); the go live step warns
@@ -597,7 +661,7 @@ func (h *Handler) setupStatusGet(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
-	out := setupStatusResponse{Live: s.Live != nil, SeedURL: s.APIBaseURL, Steps: setupStatus(s)}
+	out := setupStatusResponse{Live: s.Live != nil, SeedURL: s.APIBaseURL, Steps: setupStatus(s), Unpriced: s.UnpricedDBs}
 	if s.Provider != nil {
 		out.ServiceID, out.SeedURL = s.Provider.ID, seedBase(s.Provider, s.APIBaseURL)
 	}

@@ -67,7 +67,7 @@ func (h *Handler) blockVolumesState(ctx context.Context, es *externalservice.Ext
 }
 
 // blockVolumesOf is the answer for es: a Proxmox provider answers for itself, a Kubernetes provider for the Proxmox
-// provider it names, or for every enabled one, and is available when one of them is.
+// provider it names and those that list its Proxmox address, or for every enabled one, and is available when one of them is.
 func (h *Handler) blockVolumesOf(ctx context.Context, es *externalservice.ExternalService) (*blockVolumesView, error) {
 	v := &blockVolumesView{Providers: []blockVolumesProvider{}}
 	if h.gatewayTokens != nil {
@@ -82,8 +82,7 @@ func (h *Handler) blockVolumesOf(ctx context.Context, es *externalservice.Extern
 			return nil, err
 		}
 		for _, p := range all {
-			named := cfg.Defaults.ProxmoxServiceID
-			if p.IsProxmox() && (p.ID == named || named == "" && p.IsNotDisabled()) {
+			if p.MayHoldWorkers(cfg.Defaults) && (p.ID == cfg.Defaults.ProxmoxServiceID || p.IsNotDisabled()) {
 				computes = append(computes, p)
 			}
 		}
@@ -210,17 +209,19 @@ func (h *Handler) kamajiClusterBlockVolumes(w http.ResponseWriter, r *http.Reque
 func (h *Handler) platformBlockVolumesCheck(ctx context.Context, in *platformlife.Installation, es *externalservice.ExternalService) platformlife.Check {
 	s := h.blockVolumesState(ctx, es, "", false)
 	c := platformlife.Check{ID: "block-volumes", Status: platformlife.CheckWarn, Message: s.Message}
+	from, _, _ := in.APIAccess()
+	// The clusters' controllers run on the platform cluster: the seed calls Proxmox, never the gateway.
+	from = slices.DeleteFunc(from, func(c string) bool { return c == in.Spec.Seed.Address+"/32" })
+	calls := " The platform's nodes call it from " + strings.Join(from, ", ") + ". On a routed platform network the calls arrive from the Proxmox node's address."
 	switch {
 	case s.Code == csigw.CodeOK:
 		c.Status = platformlife.CheckOK
 	case s.Code == csigw.CodeNoToken && !in.Installed():
-		c.Status, c.Message = platformlife.CheckOK, "The gateway listener is on at "+h.gatewayTokens.Endpoint.URL+". The install makes its Proxmox token."
+		c.Status, c.Message = platformlife.CheckOK, "The gateway listener is on at "+h.gatewayTokens.Endpoint.URL+". The install makes its Proxmox token."+calls
 	case s.Code == csigw.CodeGatewayOff:
-		from, _, _ := in.APIAccess()
-		// The clusters' controllers run on the platform cluster: the seed calls Proxmox, never the gateway.
-		from = slices.DeleteFunc(from, func(c string) bool { return c == in.Spec.Seed.Address+"/32" })
-		c.Message += " The platform's nodes call it from " + strings.Join(from, ", ") + ". On a routed platform network the calls arrive from the Proxmox node's address. " +
-			"The install and databases do not need it. A new cluster also gets a load balancer controller when the Kubernetes provider has a load balancer network and flavor saved."
+		c.Message += calls + " The install and databases do not need it. A new cluster also gets a load balancer controller when the Kubernetes provider has a load balancer network and flavor saved."
+	case s.Code == csigw.CodeNotCalled:
+		c.Message += calls
 	}
 	return c
 }

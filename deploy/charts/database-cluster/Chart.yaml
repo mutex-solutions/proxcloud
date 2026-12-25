@@ -89,4 +89,16 @@ type: application
 # has it (spec.postgresql.synchronous: any 1, preferred). A running database takes it
 # with a reload; each write then waits for the network and the disk of a replica. Two
 # instances stay as they were: _helpers.tpl, database-cluster.cnpgSynchronous.
-version: 0.6.2
+#
+# 0.6.3 turns TCP keepalive on (idle 60 s, three probes 10 s apart): as PostgreSQL parameters on every CloudNativePG
+# Cluster (postgresql, and the backend of ferretdb) and in the HAProxy of mariadb. An existing database takes it by a
+# chart bump: a reload for the first two, no restart; the proxies of a mariadb are replaced, as by every bump. It names
+# the images of 0.6.2. A later chart that changes a PostgreSQL image must find the parameters on the Cluster already
+# (_helpers.tpl, database-cluster.cnpgParameters).
+#
+# 0.6.4 names the PhysicalBackup of a mariadb after its schedule and its store (<id>-b-<hash>, before <id>-backup). The
+# operator's webhook refuses a change of either on an existing object, and ArgoCD never got past such a change: the
+# database stayed out of sync and took no later one. An existing mariadb with backups takes one full backup with the chart
+# bump, under the new name, and keeps its files; its proxies are replaced, as by every bump, and the database does not
+# restart. Every other engine renders what 0.6.3 did. test/mariadb/drill.py runs both charts against the real operator.
+version: 0.6.4

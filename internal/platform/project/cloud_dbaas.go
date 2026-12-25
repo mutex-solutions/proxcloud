@@ -69,7 +69,7 @@ func (h *Handler) dbaasCreate(w http.ResponseWriter, r *http.Request, u *user.Us
 		h.fail(w, httpx.BadRequest(err.Error()))
 		return
 	}
-	if msg := h.dbaasStorageRefusal(r.Context(), spec.StorageClass); msg != "" {
+	if msg := h.dbaasStorageRefusal(r.Context(), es, spec.StorageClass); msg != "" {
 		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, msg))
 		return
 	}
@@ -110,9 +110,10 @@ func (h *Handler) dbaasCreate(w http.ResponseWriter, r *http.Request, u *user.Us
 // dbaasStorageRefusal refuses a database on a storage class that is a Proxmox storage profile
 // closed to databases (plan S18/S7: never on "capacity" HDD). Kubernetes storage classes on
 // Proxmox are named after the storage profile they provision on (proxmox-csi, one class per
-// profile), so the class name is looked up as a profile slug on every Proxmox provider. "" (the
-// DB cluster's default class) and classes that are no profile pass.
-func (h *Handler) dbaasStorageRefusal(ctx context.Context, storageClass string) string {
+// profile), so the class name is looked up as a profile slug on the Proxmox provider the database provider belongs to:
+// another cluster may have a profile of that name on other disks. A provider that belongs to none known is looked up on
+// every one. "" (the DB cluster's default class) and classes that are no profile pass.
+func (h *Handler) dbaasStorageRefusal(ctx context.Context, db *externalservice.ExternalService, storageClass string) string {
 	if storageClass == "" || h.esSvc == nil {
 		return ""
 	}
@@ -120,8 +121,12 @@ func (h *Handler) dbaasStorageRefusal(ctx context.Context, storageClass string) 
 	if err != nil {
 		return ""
 	}
+	at, err := h.esSvc.LocationOf(ctx, db)
+	if err != nil || !slices.ContainsFunc(services, func(e externalservice.ExternalService) bool { return e.IsProxmox() && e.ID == at }) {
+		at = "" // also when it names a provider that is gone
+	}
 	for i := range services {
-		if !services[i].IsProxmox() {
+		if !services[i].IsProxmox() || at != "" && services[i].ID != at {
 			continue
 		}
 		if msg := dbaasProfileRefusal(services[i].PVEStorageProfiles(), storageClass); msg != "" {
@@ -172,6 +177,8 @@ func (h *Handler) dbaasDelete(ctx context.Context, es *externalservice.ExternalS
 //   - UPGRADE {version}        → engine version bump (catalog-gated, upward-only vs LIVE
 //     values); the operator rolls the pods, the LB ingress IP never changes
 //   - RESTART {}               → stamps values.restartedAt; the chart maps it per engine
+//   - REBUILD_INSTANCE {instance} → postgresql/ferretdb: builds one instance that cannot follow its primary again
+//     (dbaas.Service.RebuildInstance, which refuses every other instance with 409)
 //   - RESET_PASSWORD {}        → server-generated, applied to the engine secret, returned once
 //   - SET_ALLOWED_CIDRS {allowedCidrs} → LB source ranges (loadBalancerSourceRanges)
 //   - MANAGE_ACCESS {databases,users,roles?} → declarative logical databases / users (new
@@ -214,7 +221,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 	// GetApplication per action — cheap, and it removes the stale-cache class of bug entirely.
 	engine, err := h.dbaasLiveEngine(r.Context(), ds, cr.ExternalID)
 	if err != nil {
-		h.fail(w, backupActionError(err))
+		h.fail(w, err)
 		return true
 	}
 	known, gated := dbaas.Capabilities[engine]
@@ -224,9 +231,9 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 	}
 
 	switch action {
-	case "RESIZE", "RESIZE_STORAGE", "SCALE_REPLICAS", "RESTART", "RESET_PASSWORD", "UPGRADE", "SET_SSO", "SET_CUSTOM_DOMAIN", "SET_AUTOSCALE", "MANAGE_ACCESS", "SET_INDEX_POLICIES", "SET_READ_ENDPOINT", "SET_PARAMETERS":
-		if !known[action] {
-			h.fail(w, httpx.BadRequest(fmt.Sprintf("engine %s does not support %s", engine, action)))
+	case "RESIZE", "RESIZE_STORAGE", "SCALE_REPLICAS", "RESTART", "RESET_PASSWORD", "UPGRADE", "SET_SSO", "SET_CUSTOM_DOMAIN", "SET_AUTOSCALE", "MANAGE_ACCESS", "SET_INDEX_POLICIES", "SET_READ_ENDPOINT", "SET_PARAMETERS", "REBUILD_INSTANCE":
+		if msg := dbaas.ActionRefusal(engine, action); msg != "" {
+			h.fail(w, httpx.BadRequest(msg))
 			return true
 		}
 	case "SET_BACKUP", "CREATE_BACKUP", "LIST_BACKUPS":
@@ -257,7 +264,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 	cfg := ds.Config()
 	switch action {
 	case "RESIZE":
-		cpu, memory := intAny(data["cpu"]), intAny(data["memoryGiB"])
+		cpu, memory := dbaasWhole(data["cpu"]), dbaasWhole(data["memoryGiB"])
 		if cpu < 1 || (cfg.Limits.MaxCPU > 0 && cpu > cfg.Limits.MaxCPU) {
 			h.fail(w, httpx.BadRequest(dbaas.LimitText("cpu", 1, cfg.Limits.MaxCPU)))
 			return true
@@ -278,7 +285,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 		return true
 
 	case "RESIZE_STORAGE":
-		size := intAny(data["storageGiB"])
+		size := dbaasWhole(data["storageGiB"])
 		if size < 1 || (cfg.Limits.MaxStorageGiB > 0 && size > cfg.Limits.MaxStorageGiB) {
 			h.fail(w, httpx.BadRequest(dbaas.LimitText("storageGiB", 1, cfg.Limits.MaxStorageGiB)))
 			return true
@@ -304,13 +311,17 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 		return true
 
 	case "SCALE_REPLICAS":
-		replicas := intAny(data["replicas"])
+		replicas := dbaasWhole(data["replicas"])
+		if replicas < 1 {
+			h.fail(w, httpx.BadRequest(dbaas.LimitText("replicas", 1, 0)))
+			return true
+		}
 		err := ds.SetInstances(r.Context(), cr.ExternalID, replicas, func(values map[string]any) error {
 			// The initial engine read and cache may already be stale. Recheck the
 			// CURRENT callback's engine, offer and reader policy before any mutation.
 			current, _ := values["engine"].(string)
-			if !dbaas.Capabilities[current]["SCALE_REPLICAS"] {
-				return httpx.BadRequest(fmt.Sprintf("engine %s does not support SCALE_REPLICAS", current))
+			if msg := dbaas.ActionRefusal(current, "SCALE_REPLICAS"); msg != "" {
+				return httpx.BadRequest(msg)
 			}
 			offer, ok := cfg.Engines[current]
 			if !ok {
@@ -385,6 +396,19 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 		httpx.OK(w, map[string]any{"result": "RESTARTING"})
 		return true
 
+	case "REBUILD_INSTANCE":
+		instance, _ := data["instance"].(string)
+		if instance == "" {
+			h.fail(w, httpx.BadRequest("instance is required"))
+			return true
+		}
+		if err := ds.RebuildInstance(r.Context(), proj.ID, cr.ExternalID, engine, instance); err != nil {
+			h.fail(w, err)
+			return true
+		}
+		httpx.OK(w, map[string]any{"result": "REBUILDING"})
+		return true
+
 	case "RESET_PASSWORD":
 		password, err := ds.ResetPassword(r.Context(), proj.ID, cr.ExternalID, engine)
 		if err != nil {
@@ -419,8 +443,13 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			}
 			enabled = b
 		}
-		maxCPU, maxMem, maxStorage := intAny(data["maxCpu"]), intAny(data["maxMemoryGiB"]), intAny(data["maxStorageGiB"])
+		maxCPU, maxMem, maxStorage := dbaasWhole(data["maxCpu"]), dbaasWhole(data["maxMemoryGiB"]), dbaasWhole(data["maxStorageGiB"])
 		if enabled {
+			// Turning it off stays possible: that is what frees a database that has it on.
+			if msg := es.DbaasAutoscaleRefusal(); msg != "" {
+				h.fail(w, httpx.BadRequest(msg))
+				return true
+			}
 			if maxCPU < 1 || (cfg.Limits.MaxCPU > 0 && maxCPU > cfg.Limits.MaxCPU) {
 				h.fail(w, httpx.BadRequest(dbaas.LimitText("maxCpu", 1, cfg.Limits.MaxCPU)))
 				return true
@@ -519,6 +548,11 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 		}
 		// Removing a database DROPS it (the reclaim policy is delete), so the same safety
 		// backup applies here — this is the other action that can lose data outright.
+		// Not for mariadb: it ships no log, and its backup would run after the drop.
+		if engine == dbaas.EngineMariaDB && dbaasWantsBackupFirst(data) {
+			h.fail(w, httpx.BadRequest("a backup of a MariaDB database that is asked for together with a change runs after it. Make a dump first, or take a backup and wait until it is completed, then make the change without backupFirst"))
+			return true
+		}
 		backedUp := false
 		if dbaasWantsBackupFirst(data) {
 			if err := ds.PatchDatabaseValues(r.Context(), cr.ExternalID, func(values map[string]any) error {
@@ -648,6 +682,10 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			}
 			if raw, present := data["retentionDays"]; present {
 				days, err := dbaas.PlatformRetentionDays(raw)
+				if err != nil && engine == dbaas.EngineMariaDB {
+					h.fail(w, dbaas.ErrMariaDBRetention)
+					return true
+				}
 				if err != nil {
 					h.fail(w, httpx.BadRequest(err.Error()))
 					return true
@@ -681,7 +719,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			return true
 		}
 		if err := ds.SetBackup(r.Context(), proj.ID, cr.ExternalID, spec); err != nil {
-			h.fail(w, backupActionError(err))
+			h.fail(w, err)
 			return true
 		}
 		httpx.OK(w, map[string]any{"result": "UPDATING"})
@@ -691,7 +729,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 		// Declarative "back up now": stamp a timestamp the chart turns into one extra run. Same
 		// path as every other change, so it survives a restart mid-flight.
 		if err := ds.TriggerProjectBackup(r.Context(), proj.ID, cr.ExternalID, dbaasBackupStamp()); err != nil {
-			h.fail(w, backupActionError(err))
+			h.fail(w, err)
 			return true
 		}
 		httpx.OK(w, map[string]any{"result": "BACKING_UP"})
@@ -818,15 +856,6 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 	return false
 }
 
-func backupActionError(err error) error {
-	for _, known := range []error{dbaas.ErrBackupConflict, dbaas.ErrBackupOff} {
-		if errors.Is(err, known) {
-			return httpx.NewError(http.StatusConflict, http.StatusConflict, known.Error())
-		}
-	}
-	return err
-}
-
 // dbaasLiveEngine reads the database's engine off the live Application values.
 func (h *Handler) dbaasLiveEngine(ctx context.Context, ds *dbaas.Service, dbID string) (string, error) {
 	engine := ""
@@ -846,15 +875,30 @@ func (h *Handler) dbaasLiveEngine(ctx context.Context, ds *dbaas.Service, dbID s
 // errDbaasReadOnly aborts a PatchDatabaseApp walk that only wanted to read.
 var errDbaasReadOnly = fmt.Errorf("dbaas: read-only")
 
+// dbaasWhole reads a size or an instance count of a request: 0 when absent, -1 when it is not a whole number (1.5, "2"),
+// which every range check refuses. 2.0 is 2.
+func dbaasWhole(v any) int {
+	switch n := v.(type) {
+	case nil:
+		return 0
+	case int:
+		return n
+	case float64:
+		if n == float64(int(n)) {
+			return int(n)
+		}
+	}
+	return -1
+}
+
 // dbaasSpecFromData maps the client create body → DatabaseSpec. Body shape:
 //
 //	{name, engine, version, replicas, cpu, memoryGiB, storageGiB, storageClass?,
 //	 allowedCidrs:[...], beta?, readEndpoint?, dashboards?, sso?,
 //	 restoreFrom?: {sourceDatabaseId, targetTime?, backupName?}}
 //
-// Strict on what it reads (numbers must be numbers — intAny's zero would otherwise turn a typo
-// into "replicas 0" and a confusing catalog error); unknown keys are ignored like every other
-// create body.
+// Strict on what it reads (numbers must be whole numbers; the sizes' range is DatabaseSpec.Validate's); unknown keys
+// are ignored like every other create body.
 func dbaasSpecFromData(projectID string, d map[string]any) (dbaas.DatabaseSpec, error) {
 	name, nerr := displayName(d["name"], "database")
 	spec := dbaas.DatabaseSpec{
@@ -879,13 +923,13 @@ func dbaasSpecFromData(projectID string, d map[string]any) (dbaas.DatabaseSpec, 
 		if !has || v == nil {
 			return spec, fmt.Errorf("%s is required", key)
 		}
-		n := intAny(v)
-		if n == 0 {
-			if _, isNum := v.(float64); !isNum {
-				return spec, fmt.Errorf("%s must be a number", key)
-			}
+		if _, isNum := v.(float64); !isNum {
+			return spec, fmt.Errorf("%s must be a number", key)
 		}
-		*dst = n
+		*dst = dbaasWhole(v)
+	}
+	if spec.Replicas < 1 {
+		return spec, errors.New(dbaas.LimitText("replicas", 1, 0))
 	}
 	if cidrs, has := d["allowedCidrs"]; has && cidrs != nil {
 		list, err := dbaasCIDRsStrings(cidrs)
@@ -922,13 +966,17 @@ func dbaasSpecFromData(projectID string, d map[string]any) (dbaas.DatabaseSpec, 
 		if !ok {
 			return spec, fmt.Errorf("restoreFrom must be an object")
 		}
-		if spec.Engine == dbaas.EnginePostgreSQL {
-			// Do not silently turn a malformed recovery target into "latest".
-			if raw, present := obj["targetTime"]; present {
-				if text, ok := raw.(string); !ok || (text != "" && strings.TrimSpace(text) == "") {
-					return spec, fmt.Errorf("restore: targetTime must be an RFC3339 timestamp")
-				}
-			}
+		// Do not silently turn a malformed recovery target into "latest".
+		malformed := func(key string) bool {
+			raw, present := obj[key]
+			text, ok := raw.(string)
+			return present && (!ok || text != "" && strings.TrimSpace(text) == "")
+		}
+		if (spec.Engine == dbaas.EnginePostgreSQL || spec.Engine == dbaas.EngineMariaDB) && malformed("targetTime") {
+			return spec, fmt.Errorf("restore: targetTime must be an RFC3339 timestamp")
+		}
+		if spec.Engine == dbaas.EngineMariaDB && malformed("backupName") {
+			return spec, fmt.Errorf("restore: backupName must be the name of a backup from LIST_BACKUPS")
 		}
 		spec.RestoreFrom = &dbaas.RestoreSource{
 			SourceID:   strings.TrimSpace(strAny(obj["sourceDatabaseId"])),

@@ -17,6 +17,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/cephcred"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaascred"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/lbgw"
@@ -165,6 +166,9 @@ type Handler struct {
 	lbCertKeys *textcrypt.BlobKeys
 	// sbKeys holds the sandbox API keys, SHA-256 only (SetSandboxKeys; nil = the E2B API refuses every key).
 	sbKeys *pgdoc.Store
+	// regTokens holds the container registry's tokens, SHA-256 only (SetRegistryTokens; nil = the token service refuses
+	// every login).
+	regTokens *pgdoc.Store
 	// sbTemplates holds the projects' custom templates and their builds (SetSandboxTemplates; nil = off).
 	sbTemplates   *pgdoc.Store
 	sbBuildPinsDB *pgdoc.DB
@@ -175,6 +179,8 @@ type Handler struct {
 	sbNotifier sandboxNotifier
 	// dnsOwnership holds short-lived, nonexclusive TXT proofs for new zones only.
 	dnsOwnership *pgdoc.Store
+	// dnsCreds keeps the projects' DNS tokens (SetDNSCredentials; nil = none is taken, 503).
+	dnsCreds *dnsnames.Credentials
 	// inviteCleanup deletes a project's invitations and cancels their queued mail (SetInviteCleanup; nil = teardown leaves
 	// them).
 	inviteCleanup func(ctx context.Context, projectID string) error
@@ -346,6 +352,7 @@ func (h *Handler) Routes(r chi.Router) {
 	// route is registered first: "activity" is no function id.
 	r.Post("/internal/functions/activity", h.functionActivity)
 	r.Post("/internal/functions/{functionID}/wake", h.functionWake)
+	r.Get("/internal/registry/token", h.registryPass) // the container registry's token service: the Basic login is the auth
 	r.Get("/project", h.list)
 	r.Post("/project", h.create)
 	r.Get("/project/{id}", h.get)
@@ -391,6 +398,11 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/project/{id}/sandbox-api-keys", h.sandboxKeyList)
 	r.Post("/project/{id}/sandbox-api-keys", h.sandboxKeyCreate)
 	r.Delete("/project/{id}/sandbox-api-keys/{keyId}", h.sandboxKeyDelete)
+	// Tokens of the project's container registry (registry_tokens.go).
+	r.Get("/project/{id}/registry/tokens", h.registryTokenList)
+	r.Post("/project/{id}/registry/tokens", h.registryTokenCreate)
+	r.Delete("/project/{id}/registry/tokens/{tokenId}", h.registryTokenDelete)
+	r.Post("/project/{id}/registry/cluster-access", h.registryClusterAccess) // registry_cluster.go
 	r.Get("/project/{id}/sandbox-templates", h.consoleTemplateList)
 	r.Get("/project/{id}/sandbox-templates/capabilities", h.consoleTemplateCapabilities)
 	r.Post("/project/{id}/sandbox-templates/import", h.consoleTemplateImport)
@@ -431,6 +443,8 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/project/{id}/dns-ownership/{ownershipId}", h.dnsOwnershipStatus)
 	r.Post("/project/{id}/dns-ownership/{ownershipId}/verify", h.dnsOwnershipVerify)
 	r.Delete("/project/{id}/dns-ownership/{ownershipId}", h.dnsOwnershipCancel)
+	// DNS tokens of the project (cloud_dns_credentials.go).
+	dnsnames.Routes(r, "/project/{id}", h.dnsCredentialGate)
 	r.Delete("/project/{id}/cloud/{resourceId}", h.cloudDelete)
 	r.Post("/project/{id}/cloud/{resourceId}/action", h.cloudAction)
 	// POST /{id}/cloud/{resourceId}/upload-bucket-file
@@ -503,7 +517,7 @@ func (h *Handler) billingSummary(w http.ResponseWriter, r *http.Request) {
 // getBillingProfile(sub,id) read gate (bp 404 → org 404 → BILLING_PROFILE_READ 403). Then the
 // project status is synced (NEW → DISABLED) + the billingProfileId swap.
 // A move to a profile that cannot pay disables the project, and is refused while it holds anything billable (holdForProfile), so
-// there is nothing to suspend here.
+// there is nothing to suspend here. A project on its way out is refused (409).
 func (h *Handler) changeBillingProfile(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
@@ -795,7 +809,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	httpx.List(w, views)
+	httpx.List(w, r, views)
 }
 
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
@@ -1047,7 +1061,7 @@ func (h *Handler) getMembers(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	httpx.List(w, members)
+	httpx.List(w, r, members)
 }
 
 func (h *Handler) addUserToProject(w http.ResponseWriter, r *http.Request) {

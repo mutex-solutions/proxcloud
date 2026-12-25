@@ -80,6 +80,7 @@ var publicExact = map[string]bool{
 	"/error":                                 true,
 	"/livez":                                 true, // liveness probe of the API port (cmd/api/main.go): static, no data
 	"/api/v1/platform-configuration/default": true,
+	"/api/v1/internal/registry/token":        true, // the container registry's token service — a registry token or a function's pull login (Basic) is the auth
 	// MCP + its OAuth discovery doc: Enforce passes through (still pre-validating
 	// any valid JWT into the RequestContext); the MCP handler does its own
 	// dual-scheme gate (JWT realm or `Bearer pk.sk` api key) and emits the
@@ -254,8 +255,8 @@ func (a *Authenticator) verifyJWT(r *http.Request, raw string) (*httpx.RequestCo
 	// The /mcp resource is accessed by OAuth clients that register THEMSELVES (dynamic
 	// client registration, or a dedicated MCP client), so their azp never matches the SPA
 	// clientId. Skip the azp binding there — the token is still fully validated (signature,
-	// issuer, expiry) and the MCP handler's issuer→toolset mapping is the real gate. Every
-	// other path keeps the SPA/API azp binding.
+	// issuer, expiry) and the MCP handler's gate decides: issuer→toolset, and the MCP
+	// audience of a customer's token. Every other path keeps the SPA/API azp binding.
 	skipAzp := azpExempt(r)
 	for _, realm := range realms {
 		if realm.Verifier == nil {
@@ -299,6 +300,7 @@ func (a *Authenticator) verifyJWT(r *http.Request, raw string) (*httpx.RequestCo
 			FamilyName:    claims.FamilyName,
 			Issuer:        realm.IssuerURI,
 			Azp:           claims.Azp,
+			Audience:      tok.Audience,
 			IdP:           claims.IdP,
 			IdPGroups:     stringList(claims.IdPGroups),
 			SSOScope:      slices.Contains(strings.Fields(claims.Scope), ssoScope),

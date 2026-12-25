@@ -96,7 +96,7 @@ function S3Endpoints({ pid, locations }: { pid: string; locations: Location[] })
           <span className="font-medium">S3 endpoint</span>
           <code className="min-w-0 select-all wrap-anywhere text-xs">{store.s3Endpoint}</code>
           <span className="wrap-anywhere text-muted-foreground">
-            {store.serviceName || store.serviceId} · Region: {store.region}
+            {store.serviceName || store.serviceId} · Region: {store.s3Region ?? store.region}
           </span>
         </div>
       ))}
@@ -261,7 +261,6 @@ export function DashboardPage() {
           <StatCard
             label="Balance"
             value="—"
-            // Not from the billing summary, which sends 0 for a figure it could not read.
             numericValue={cost?.balance}
             format={{ style: "currency", currency }}
             hint={`Account credit ${fmtMoney(cost?.accountCredit, currency)} · Promo ${fmtMoney(cost?.promotionalCredits, currency)}`}

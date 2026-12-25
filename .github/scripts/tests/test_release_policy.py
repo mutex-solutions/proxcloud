@@ -1204,7 +1204,7 @@ class InstallerReleaseFloorTests(unittest.TestCase):
             ("jobs", "worker_concurrency", True), ("jobs", "poll_interval", "99ms"),
             ("jobs", "poll_interval", "61s"), ("jobs", "lease_duration", "9s"),
             ("jobs", "lease_duration", "11m"), ("jobs", "scheduler_enabled", "false"),
-            ("jobs", "debug_triggers", "true"), ("database", "instances", 0),
+            ("jobs", "maintenance_enabled", "false"), ("jobs", "debug_triggers", "true"), ("database", "instances", 0),
             ("database", "status_read_replica", True), ("images", "build", "false"),
         ]
         for section, key, value in cases:
@@ -1218,8 +1218,8 @@ class ReleaseContractTests(unittest.TestCase):
     def test_chart_images_and_installer_pin_exact_same_stable_release(self):
         chart = read_yaml("deploy/charts/proxcloud/Chart.yaml")
         versions = read_yaml("installer/playbooks/group_vars/all/versions.yml")["pc_versions"]
-        self.assertEqual(chart["version"], "0.16.1")
-        self.assertEqual(chart["appVersion"], "v0.16.1")
+        self.assertEqual(chart["version"], "0.17.1")
+        self.assertEqual(chart["appVersion"], "v0.17.1")
         self.assertEqual(versions["proxcloud"], chart["appVersion"])
         pinned = policy.release_policy(versions["proxcloud"])
         self.assertEqual(pinned["version"], chart["version"])
@@ -1237,10 +1237,11 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertIs(defaults["jobs"]["debug_triggers"], False)
 
     def test_managed_chart_versions_stay_independent(self):
-        self.assertEqual(read_yaml("deploy/charts/database-cluster/Chart.yaml")["version"], "0.6.2")
-        self.assertEqual(read_yaml("deploy/charts/proxmox-kamaji-cluster/Chart.yaml")["version"], "0.2.1")
+        self.assertEqual(read_yaml("deploy/charts/database-cluster/Chart.yaml")["version"], "0.6.4")
+        self.assertEqual(read_yaml("deploy/charts/proxmox-kamaji-cluster/Chart.yaml")["version"], "0.3.0")
         self.assertEqual(read_yaml("deploy/charts/proxcloud-sandbox/Chart.yaml")["version"], "0.2.7")
         self.assertEqual(read_yaml("deploy/charts/proxcloud-services-gateway/Chart.yaml")["version"], "0.3.3")
+        self.assertEqual(read_yaml("deploy/charts/proxcloud-registry/Chart.yaml")["version"], "0.1.0")
 
     def test_charts_readme_names_the_source_versions(self):
         # deploy/charts/README.md's "current source versions" sentence is the operator's reading of Chart.yaml.
@@ -1248,7 +1249,7 @@ class ReleaseContractTests(unittest.TestCase):
         sentence = readme[readme.index("The current source versions are"):][:200]
         for name, chart in [("database", "database-cluster"), ("Kubernetes", "proxmox-kamaji-cluster"),
                             ("platform", "proxcloud-platform"), ("sandbox", "proxcloud-sandbox"),
-                            ("services gateway", "proxcloud-services-gateway")]:
+                            ("services gateway", "proxcloud-services-gateway"), ("registry", "proxcloud-registry")]:
             version = read_yaml(f"deploy/charts/{chart}/Chart.yaml")["version"]
             self.assertIn(f"{name} `{version}`", sentence)
 

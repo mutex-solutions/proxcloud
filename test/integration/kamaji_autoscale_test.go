@@ -76,11 +76,15 @@ type scaleRig struct {
 	// that follows one of the nodes.
 	usedGiB int64
 	onVMs   func()
+	proxmox func(*externalservice.ExternalService) (*pve.Service, error)
 	nodes   atomic.Bool
 	// pve2 adds a second node with room and the node image 9201, pve3 a third with 9202.
 	pve2, pve3 bool
-	// zone is the type of the zone of the network v1, evpn when empty; "unreadable": Proxmox answers 500 for the zones.
+	// zone is the type of the zone of the network v1, evpn when empty; "unreadable": Proxmox answers 500 for the zones;
+	// "unlisted": it lists none.
 	zone string
+	// vms are more rows of /cluster/resources, each with a comma before it.
+	vms string
 }
 
 func newScaleRig(t *testing.T, quota pgdoc.M) *scaleRig {
@@ -115,11 +119,17 @@ func newScaleRig(t *testing.T, quota pgdoc.M) *scaleRig {
 				data[path] = strings.TrimSuffix(data[path], "]") + s
 			}
 		}
+		if path == "/cluster/resources" {
+			data[path] = strings.TrimSuffix(data[path], "]") + r.vms + "]"
+		}
 		if vms := path == "/cluster/resources" && req.URL.Query().Get("type") == "vm"; path == "/nodes" {
 			r.nodes.Store(true)
 		} else if f := r.onVMs; vms && r.nodes.Swap(false) && f != nil {
 			r.onVMs = nil
 			f()
+		}
+		if r.zone == "unlisted" {
+			data["/cluster/sdn/zones"] = "[]"
 		}
 		switch body, ok := data[path]; {
 		case r.zone == "unreadable" && path == "/cluster/sdn/zones":
@@ -135,9 +145,10 @@ func newScaleRig(t *testing.T, quota pgdoc.M) *scaleRig {
 		}
 	}))
 	t.Cleanup(proxmox.Close)
-	r.h.SetProxmox(func(es *externalservice.ExternalService) (*pve.Service, error) {
+	r.proxmox = func(es *externalservice.ExternalService) (*pve.Service, error) {
 		return pve.NewService(pve.Config{APIURL: proxmox.URL, TokenID: pve.DefaultPlatformTokenID, Secret: "s", ReservedPlatformMemory: es.PVEConfig().ReservedPlatformMemory}, "pve", "pc-")
-	})
+	}
+	r.h.SetProxmox(r.proxmox)
 	r.h.SetKamaji(func(es *externalservice.ExternalService) (*kamaji.Service, error) {
 		return kamaji.NewWithAPI(r.kube, es.KamajiConfig(), es.ID), nil
 	})

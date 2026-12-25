@@ -206,7 +206,7 @@ func (h *Handler) cloudResourceList(w http.ResponseWriter, r *http.Request) {
 				out = append(out, cr)
 			}
 		}
-		httpx.List(w, out)
+		httpx.List(w, r, out)
 		return
 	}
 	pg, ok := paging.FromRequest(w, r)
@@ -236,7 +236,7 @@ func (h *Handler) cloudResourceList(w http.ResponseWriter, r *http.Request) {
 		out = append(out, cr)
 	}
 	h.stampServerEgress(r.Context(), proj.ID, stampRows(out))
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // resourceOwnedBy is the project-scoped ownership gate (§5/§7): a cloudResource is usable by a
@@ -372,8 +372,8 @@ func (h *Handler) tryTenantClient(ctx context.Context, p *Project, svcID string)
 var ErrProjectDeleting = httpx.NewError(http.StatusConflict, http.StatusConflict, "This project is being deleted")
 
 // errProjectDisabled refuses what would add usage to a DISABLED project: metering, the sync and rating cover only ENABLED ones,
-// so anything started here would run free. It says who can lift it: billing resumes the project once the balance is paid, an
-// operator's disable only the operator lifts.
+// so anything started here would run free. An operator's disable only the operator lifts. The other sentence has to be true
+// for every other cause (a profile that is suspended, not active yet or missing, or nothing any more), so it claims no debt.
 func errProjectDisabled(p *Project) error {
 	const keep = " You can still read, stop and delete its resources."
 	if p.DisabledByOperator {
@@ -381,7 +381,7 @@ func errProjectDisabled(p *Project) error {
 			"This project was suspended by your platform operator: nothing can be created or started until they enable it again. Contact your operator."+keep)
 	}
 	return httpx.NewError(http.StatusConflict, http.StatusConflict,
-		"This project is suspended for an unpaid balance: nothing can be created or started until it is paid. Add funds or pay the open bills under Billing and the project resumes, or contact your platform operator."+keep)
+		"This project is suspended or not active: nothing can be created or started until it is active. Open or reload the project in the console and check Billing for missing billing details, a missing payment method, unpaid bills or a low balance, or contact your platform operator."+keep)
 }
 
 // refuseNewUsage is the gate of whatever adds to a project: a create, an upload, a new key.
@@ -532,6 +532,11 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 				svcID = id
 			}
 		}
+	}
+	// A volume or an image of a server is made on that server's provider, whatever service the request names: its quota
+	// and its volume types count, and another Proxmox has another server under the same VM number.
+	if id := h.serviceOfNamedServer(r.Context(), proj, head); id != "" {
+		svcID = id
 	}
 	// sandbox: SANDBOX creates go through the sandbox service (a Sandbox CR on the sandbox cluster).
 	if es, err := h.esSvc.Get(r.Context(), svcID); err == nil && es != nil && es.IsSandbox() {
@@ -1485,9 +1490,14 @@ func (h *Handler) refreshBucketCache(ctx context.Context, cc *client.Client, cr 
 	if err != nil || b == nil {
 		return
 	}
-	client.KeepLastUsage(cr.Data, b)
-	cr.Data = b
-	if saved, err := h.cloud.Insert(ctx, cr); err == nil {
+	h.storeBucket(ctx, cr, b)
+}
+
+// storeBucket writes the bucket as read just now over its row as it is now, and not over the one the caller read: an
+// upload can last long, and a sync or another request may have recorded a size since.
+func (h *Handler) storeBucket(ctx context.Context, cr *cloud.CloudResource, fresh map[string]any) {
+	cr.Data = fresh
+	if saved, err := h.cloud.Upsert(ctx, cr, client.KeepLastUsage); err == nil {
 		*cr = *saved
 	}
 }

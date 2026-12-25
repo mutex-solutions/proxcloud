@@ -47,7 +47,7 @@ async function serve(page: Page, service: object, row: { type: string; data: obj
     }
     if (path === "/project/p1/cloud/x1/action") {
       const body = request.postDataJSON() as Sent
-      if (!["SET_HA", "SCALE_REPLICAS", "UPGRADE"].includes(body.action)) return ok({ result: null })
+      if (!["SET_HA", "SCALE_REPLICAS", "UPGRADE", "REBUILD_INSTANCE", "SET_AUTOSCALE"].includes(body.action)) return ok({ result: null })
       sent.push(body)
       const { status, message, warning } = answer(body)
       return status ? refuse(status, message ?? "") : ok({ result: "UPDATING", warning })
@@ -123,7 +123,12 @@ test("what the portal cannot tell is said before the click, and a refusal stays 
   await page.getByRole("button", { name: "All clusters" }).click()
   await page.getByRole("button", { name: "Create cluster" }).first().click()
   await expect(dialog.getByTestId("k8s-ha-message")).toHaveCount(0)
+  // What the choice means is beside it, without a request, and the guide opens next to the filled form.
+  const one = dialog.getByTestId("k8s-one-replica")
+  await expect(one).toContainText("With 1 replica the cluster's API is away when its platform machine stops, and when a platform upgrade replaces that machine")
+  await expect(one.getByRole("link", { name: "What stops when" })).toHaveAttribute("target", "_blank")
   await dialog.getByRole("switch", { name: "High availability" }).click()
+  await expect(one).toHaveCount(0)
   await expect(dialog.getByTestId("k8s-ha-message")).toHaveText(UNKNOWN)
 })
 
@@ -210,8 +215,12 @@ test("a database that grows to three instances: the dialog says what they do not
 
   await page.goto("/p/p1/databases")
   await page.getByRole("button", { name: "Create database" }).first().click()
+  const one = page.getByRole("dialog").getByTestId("db-one-replica")
+  await expect(one).toContainText("With 1 replica the database is away while it restarts, when its platform machine stops, and when a platform upgrade replaces that machine")
+  await expect(one.getByRole("link", { name: "What stops when" })).toHaveAttribute("href", /\/docs\/guides\/high-availability$/)
   await page.getByRole("dialog").getByRole("combobox").filter({ hasText: "single node" }).click()
   await page.getByRole("option", { name: "3 — high availability" }).click()
+  await expect(one).toHaveCount(0)
   await expect(page.getByRole("dialog").getByRole("note")).toHaveText(NOTE)
 })
 
@@ -219,6 +228,59 @@ const grown = (extra: object = {}) => [
   { provider: "dbaas", databasePlatformVersion: "0.6.2", databaseEngines: { postgresql: { versions: ["17"], replicas: [1, 3, 5] } } },
   { type: "DATABASE_CLUSTER", data: { database: { id: "pc-x-1", name: "orders", engine: "postgresql", version: "17", chart_version: "0.6.2", replicas: 1, status: "READY", sync_status: "Synced", ...extra } as Record<string, unknown> } },
 ] as const
+
+test("autoscale of a database: not offered where it cannot work, and one that has it on can only turn it off", async ({ page }) => {
+  const WHY = "Autoscale is not offered at this location."
+  const message = page.getByTestId("db-autoscale-message"), button = page.getByRole("button", { name: /autoscale/i })
+  const [service, row] = grown({ cpu: 2, memory_gib: 4, storage_gib: 20 })
+  const { sent } = await serve(page, { ...service, databaseAutoscaleRefusal: WHY }, row, () => { row.data.database.autoscale_enabled = 0; return {} })
+  await page.goto("/p/p1/databases/x1")
+  await expect(message).toHaveText(WHY)
+  await expect(button).toHaveCount(0)
+
+  Object.assign(row.data.database, { autoscale_enabled: 1, autoscale_max_cpu: 4, autoscale_max_memory_gib: 8 })
+  await page.reload()
+  await expect(message).toContainText("It is still on for this database")
+  await expect(page.getByRole("button", { name: "Resize", exact: true })).toBeEnabled()
+  await button.click()
+  const dialog = page.getByRole("dialog", { name: "Turn off autoscale" })
+  await expect(dialog.getByRole("switch")).toHaveCount(0)
+  await expect(dialog).toContainText("Changes that waited, such as a new size, take effect now and can restart the database.")
+  expect(sent).toEqual([])
+  await dialog.getByRole("button", { name: "Turn off", exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(sent).toEqual([{ action: "SET_AUTOSCALE", data: expect.objectContaining({ enabled: false }) }])
+  await expect(message).toHaveText(WHY)
+  await expect(button).toHaveCount(0)
+
+  // Everywhere else the button and its switch are as before.
+  await page.unrouteAll()
+  await serve(page, service, row)
+  await page.reload()
+  await expect(message).toHaveCount(0)
+  await button.click()
+  await expect(page.getByRole("dialog", { name: "Autoscale" }).getByRole("switch", { name: "Enable autoscale" })).toBeEnabled()
+})
+
+test("autoscale of a database: a refusal that arrives while the dialog is open leaves only turning it off", async ({ page }) => {
+  const [service, row] = grown({ cpu: 2, memory_gib: 4, storage_gib: 20, autoscale_enabled: 1, autoscale_max_cpu: 4, autoscale_max_memory_gib: 8 })
+  const { sent } = await serve(page, { ...service, databaseAutoscaleRefusal: "Autoscale is not offered at this location." }, row)
+  let arrive = () => {}
+  const late = new Promise<void>((resolve) => { arrive = resolve })
+  await page.route(`${API}/project/p1/service`, async (route) => { await late; await route.fallback() })
+  await page.goto("/p/p1/databases/x1")
+  await page.getByRole("button", { name: "Autoscale", exact: true }).click()
+  await expect(page.getByRole("dialog", { name: "Autoscale", exact: true }).getByRole("switch")).toBeChecked()
+
+  arrive()
+  const dialog = page.getByRole("dialog", { name: "Turn off autoscale" })
+  await expect(dialog.getByRole("switch")).toHaveCount(0)
+  await expect(dialog.getByRole("spinbutton")).toHaveCount(0)
+  await dialog.getByRole("button", { name: "Turn off", exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(sent).toEqual([{ action: "SET_AUTOSCALE", data: expect.objectContaining({ enabled: false }) }])
+})
+
 const instances = (page: Page) => page.locator("dt", { hasText: /^Instances$/ }).locator("xpath=following-sibling::dd[1]")
 
 test("a database that grows says how many instances are ready, also while its status reads READY", async ({ page }) => {
@@ -249,6 +311,34 @@ test("a database that grows says how many instances are ready, also while its st
   await page.clock.runFor(16_000)
   await expect(instances(page)).toHaveText("3")
   await expect(note).toHaveCount(0)
+})
+
+test("an instance that does not follow is named with the reason, and rebuilt only after a confirmation", async ({ page }) => {
+  const since = "2026-12-23T10:00:00Z"
+  const [service, row] = grown({ replicas: 3, replicas_ready: 1, status: "PROGRESSING", stuck_instances: [
+    { name: "pc-x-1-1", since, reason: "Its data went another way than the primary's.", rebuild: true },
+    { name: "pc-x-1-3", since, reason: "It is not ready, and its log does not say why.", rebuild: false },
+  ] })
+  const { sent } = await serve(page, service, row, ({ data }) => {
+    row.data.database.stuck_instances = (row.data.database.stuck_instances as { name: string }[]).filter((i) => i.name !== (data as { instance: string }).instance)
+    return {}
+  })
+  await page.goto("/p/p1/databases/x1")
+  const one = page.getByRole("status").filter({ hasText: "pc-x-1-1" })
+  await expect(one).toContainText("has not followed the primary since")
+  await expect(one).toContainText("Its data went another way than the primary's.")
+  await expect(page.getByRole("status").filter({ hasText: "pc-x-1-3" })).toContainText("its log does not say why")
+  await expect(page.getByRole("button", { name: /^Rebuild/ })).toHaveCount(1)
+  const dialog = page.getByRole("dialog", { name: "Rebuild instance" })
+  await page.getByRole("button", { name: "Rebuild pc-x-1-1" }).click()
+  await expect(dialog).toContainText("The primary and the other instances keep serving.")
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  expect(sent).toEqual([])
+  await page.getByRole("button", { name: "Rebuild pc-x-1-1" }).click()
+  await dialog.getByRole("button", { name: "Rebuild" }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(sent).toEqual([{ action: "REBUILD_INSTANCE", data: { instance: "pc-x-1-1" } }])
+  await expect(one).toHaveCount(0)
 })
 
 test("a choice that the scale dialog stops offering while it is open is not sent", async ({ page }) => {

@@ -10,8 +10,9 @@ package admin
 //	POST /object-store/test   = check an object-store endpoint and admin key, storing nothing
 //	POST /{id}/object-store/test = the same check on a stored row, with its stored key
 //	create(es)                = persist the operator-supplied doc (secret encrypted). Live validation only for a
-//	                            PUBLIC ceph-s3 row; for others the Connection tab's Test button probes the provider
-//	update(id,es)             = look up → merge connection fields → save (same check when the connection changed)
+//	                            PUBLIC ceph-s3 row and for a further Proxmox provider (proxmoxproviders.go); for others
+//	                            the Connection tab's Test button probes the provider
+//	update(id,es)             = look up → merge connection fields → save (same checks when the connection changed)
 //	delete(id)                = in-use guards (project/user/cloudResource → exact 400s)
 //	                            THEN look up (404 if absent) → delete
 //	PUT /{id}/update          = look up (404 if absent) → same merge → save
@@ -48,7 +49,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
-
+	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -116,6 +117,12 @@ func kamajiClusterErr(cfg map[string]any, storedCluster any) *httpx.HTTPError {
 	if err := externalservice.KamajiAllowedCIDRsErr(cfg, storedCluster); err != nil {
 		return httpx.BadRequest(err.Error())
 	}
+	cl, _ := cfg["cluster"].(map[string]any)
+	if v, ok := cl["proxmoxServiceId"]; ok {
+		if _, text := v.(string); !text {
+			return httpx.BadRequest(`config.cluster.proxmoxServiceId must be the id of a Proxmox provider, or "" for none`)
+		}
+	}
 	return nil
 }
 
@@ -144,7 +151,14 @@ func (h *Handler) kamajiLoadBalancerErr(ctx context.Context, cfg map[string]any,
 		return nil
 	}
 	var computes []externalservice.ExternalService
-	if id := str(cl["proxmoxServiceId"]); id != "" {
+	id := str(cl["proxmoxServiceId"])
+	if old != nil && id == str(old["proxmoxServiceId"]) { // the save may change it by the address
+		var err error
+		if id, _, err = h.movedKamajiCompute(ctx, map[string]any{"cluster": old}, cfg); err != nil {
+			return bad("the providers cannot be read: " + err.Error())
+		}
+	}
+	if id != "" {
 		es, err := h.esSvc.Get(ctx, id)
 		if err != nil {
 			return bad("the compute provider " + id + " cannot be read: " + err.Error())
@@ -191,6 +205,66 @@ func (h *Handler) kamajiLoadBalancerErr(ctx context.Context, cfg map[string]any,
 	return nil
 }
 
+// kamajiCompute is config.cluster.proxmoxServiceId of a provider's config.
+func kamajiCompute(cfg map[string]any) string {
+	cl, _ := cfg["cluster"].(map[string]any)
+	return str(cl[externalservice.ProxmoxServiceIDKey])
+}
+
+// kamajiComputeErr refuses a config.cluster.proxmoxServiceId that names no Proxmox provider. Only under
+// externalservice.PVEProvidersLock.
+func (h *Handler) kamajiComputeErr(ctx context.Context, cfg map[string]any) error {
+	id := kamajiCompute(cfg)
+	if cfg["provider"] != "kamaji" || id == "" || h.esSvc == nil {
+		return nil
+	}
+	es, err := h.esSvc.Get(ctx, id)
+	if err != nil {
+		return httpx.BadRequest("config.cluster.proxmoxServiceId: the provider " + id + " cannot be read: " + err.Error())
+	}
+	if !es.IsProxmox() {
+		return httpx.BadRequest("config.cluster.proxmoxServiceId: " + es.Name + " is not a Proxmox provider")
+	}
+	return nil
+}
+
+// movedKamajiCompute is the Proxmox provider of the Kubernetes provider config cfg that is about to replace stored and says
+// nothing about it: the one stored names, or where the Proxmox API address changes (moved) the one that has the new address,
+// "" when that cannot be told. A name that outlived its address would give a cluster tokens of one Proxmox and the address
+// of another.
+func (h *Handler) movedKamajiCompute(ctx context.Context, stored, cfg map[string]any) (id string, moved bool, err error) {
+	id = kamajiCompute(stored)
+	was, _ := stored["cluster"].(map[string]any)
+	block, _ := cfg["cluster"].(map[string]any)
+	if cfg["provider"] != "kamaji" || h.esSvc == nil || externalservice.SamePVEAddress(str(was["pveApiUrl"]), str(block["pveApiUrl"])) {
+		return id, false, nil
+	}
+	id, err = h.esSvc.KamajiComputeMoved(ctx, &externalservice.ExternalService{Config: cfg}, id)
+	return id, true, err
+}
+
+// newKubernetes returns how to store a new Kubernetes provider: the Proxmox provider it belongs to goes in with it when it
+// names none and that can be told, and one that it names is there when it is stored.
+func (h *Handler) newKubernetes(cfg map[string]any, insert func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		return h.compared(ctx, func(ctx context.Context) error {
+			if cl, _ := cfg["cluster"].(map[string]any); cl != nil && kamajiCompute(cfg) == "" {
+				id, err := h.esSvc.KamajiComputeFor(ctx, &externalservice.ExternalService{Config: cfg})
+				if err != nil {
+					return err
+				}
+				if id != "" {
+					cl[externalservice.ProxmoxServiceIDKey] = id
+				}
+			}
+			if err := h.kamajiComputeErr(ctx, cfg); err != nil {
+				return err
+			}
+			return insert(ctx)
+		})
+	}
+}
+
 // externalServiceCreate persists the operator-supplied doc (secret encrypted). Only a PUBLIC ceph-s3 row is checked
 // live (checkPublicCeph); others are exercised by the detail page's Test connection and the live provider reads.
 func (h *Handler) externalServiceCreate(w http.ResponseWriter, r *http.Request) {
@@ -200,6 +274,10 @@ func (h *Handler) externalServiceCreate(w http.ResponseWriter, r *http.Request) 
 	var body map[string]any
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
+		return
+	}
+	if cfg, _ := body["config"].(map[string]any); cfg[platformlife.ProviderMarker] != nil && cfg[platformlife.ProviderMarker] != "" {
+		httpx.WriteError(w, httpx.BadRequest("config."+platformlife.ProviderMarker+" is set by a managed-services run only"))
 		return
 	}
 	doc, err := h.createExternalService(r.Context(), body)
@@ -252,8 +330,12 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 	if _, ok := doc["status"]; !ok {
 		doc["status"] = "PUBLIC"
 	}
+	answers := takeAnswers(doc)
 	cfg, _ := doc["config"].(map[string]any)
 	if herr := providerRegionErr(cfg, nil); herr != nil {
+		return nil, herr
+	}
+	if herr := h.locationErr(ctx, cfg); herr != nil {
 		return nil, herr
 	}
 	if cfg["provider"] == "truenas" {
@@ -283,6 +365,17 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 	if err := externalservice.ValidateAttachPolicy(cfg); err != nil {
 		return nil, httpx.BadRequest(err.Error())
 	}
+	insert := func(ctx context.Context) error { return h.repo.InsertDocKeepID(ctx, externalServiceCollection, doc) }
+	switch {
+	case h.esSvc == nil:
+	case cfg["provider"] == "kamaji":
+		insert = h.newKubernetes(cfg, insert)
+	case cfg["provider"] == "proxmox":
+		var herr *httpx.HTTPError
+		if insert, herr = h.newProxmox(ctx, doc, answers, insert); herr != nil { // before the secret is encrypted: it asks the cluster
+			return nil, herr
+		}
+	}
 	// Stable string _id (String-id convention — same shape as the seeded provider docs;
 	// projects reference the service by this id string).
 	doc["_id"] = pgdoc.NewID()
@@ -298,7 +391,7 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 	if herr := h.checkSandboxGoLive(ctx, doc); herr != nil {
 		return nil, herr
 	}
-	if err := h.repo.InsertDocKeepID(ctx, externalServiceCollection, doc); err != nil {
+	if err := insert(ctx); err != nil {
 		return nil, err
 	}
 	return doc, nil
@@ -405,7 +498,8 @@ func objectStoreConnection(doc pgdoc.M) string {
 }
 
 // externalServiceUpdate is the update path (PUT /service/{id} — the Connection-tab Save): persist
-// the edited connection fields (name/status/defaultPricePlan/config/secret); no live validation.
+// the edited connection fields (name/status/defaultPricePlan/config/secret). Live validation only for an object store
+// whose connection changed or that is turned on, and for a new address of a Proxmox provider beside another one.
 func (h *Handler) externalServiceUpdate(w http.ResponseWriter, r *http.Request) {
 	// TODO(audit): UPDATE PLATFORM audit event
 	h.serviceFieldSet(w, r, h.applyServiceConnectionBody)
@@ -428,6 +522,19 @@ func (h *Handler) applyServiceConnectionBody(req *http.Request, doc pgdoc.M) *ht
 	stored, _ := doc["config"].(map[string]any)
 	if herr := providerRegionErr(c, stored); herr != nil {
 		return herr
+	}
+	if herr := h.locationErr(req.Context(), c); herr != nil {
+		return herr
+	}
+	if herr := kindChangeErr(c, stored); herr != nil {
+		return herr
+	}
+	delete(c, platformlife.ProviderMarker) // the console sends it back as it read it; only a run sets it
+	keepOmittedLocation(c, stored)
+	for _, k := range answerKeys { // for serviceFieldSet, which takes them out of the doc again
+		if v, ok := body[k]; ok {
+			doc[k] = v
+		}
 	}
 	for _, k := range []string{"name", "status", "defaultPricePlan"} {
 		if v, ok := body[k]; ok {
@@ -536,16 +643,30 @@ func (h *Handler) externalServiceDelete(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteError(w, httpx.BadRequest("External service is in use for some cloud resources"))
 		return
 	}
-	// Look up by id (404 if absent), then delete (pure datastore, faithful).
-	existing, err := h.repo.FindDoc(r.Context(), externalServiceCollection, id)
+	err = h.compared(r.Context(), func(ctx context.Context) error {
+		// In use if another provider belongs to this Proxmox cluster: its link would name nothing. A disabled one counts too.
+		if h.esSvc != nil {
+			names, err := h.esSvc.NamedBy(ctx, id)
+			if err != nil {
+				return err
+			}
+			if len(names) > 0 {
+				return httpx.BadRequest("External service is in use for some providers: " + strings.Join(names, ", ") +
+					". Delete them first, or save another id, or an empty one, as their proxmoxServiceId")
+			}
+		}
+		// Look up by id (404 if absent), then delete (pure datastore, faithful).
+		existing, err := h.repo.FindDoc(ctx, externalServiceCollection, id)
+		if err != nil {
+			return err
+		}
+		if existing == nil {
+			return serviceNotFoundErr(id)
+		}
+		_, err = h.repo.DeleteDoc(ctx, externalServiceCollection, id)
+		return err
+	})
 	if httpx.WriteError(w, err) {
-		return
-	}
-	if existing == nil {
-		httpx.WriteError(w, serviceNotFoundErr(id))
-		return
-	}
-	if _, err := h.repo.DeleteDoc(r.Context(), externalServiceCollection, id); httpx.WriteError(w, err) {
 		return
 	}
 	// TODO(audit): DELETE PLATFORM audit event
@@ -849,12 +970,13 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 		return
 	}
 	connection, status := objectStoreConnection(doc), doc["status"]
-	token := gatewayToken(doc)
+	was := readOf(doc)
 	wasFunctions, _ := functionsBlock(doc) // a struct: apply may change the doc's maps in place
 	if aerr := apply(r, doc); aerr != nil {
 		httpx.WriteError(w, aerr)
 		return
 	}
+	answers := takeAnswers(doc)
 	// Turning a service off must work with the store down; turning one on proves it, as its connection may predate the check.
 	newConnection := objectStoreConnection(doc) != connection
 	if newConnection || (doc["status"] != status && doc["status"] != externalservice.StatusDisabled) {
@@ -871,9 +993,19 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 		httpx.WriteError(w, herr)
 		return
 	}
-	if err := h.writeProvider(r.Context(), id, doc, gatewayToken(doc) != token, func(ctx context.Context) error {
-		return h.repo.ReplaceDoc(ctx, externalServiceCollection, id, doc)
-	}); httpx.WriteError(w, err) {
+	save := func(ctx context.Context) error {
+		return h.writeProvider(ctx, id, doc, was, func(ctx context.Context) error {
+			return h.repo.ReplaceDoc(ctx, externalServiceCollection, id, doc)
+		})
+	}
+	if es := (&externalservice.ExternalService{Config: ensureConfig(doc)}); es.IsProxmox() && h.esSvc != nil {
+		var herr *httpx.HTTPError
+		if save, herr = h.changedProxmox(r.Context(), id, doc, answers, was, save); herr != nil {
+			httpx.WriteError(w, herr)
+			return
+		}
+	}
+	if httpx.WriteError(w, save(r.Context())) {
 		return
 	}
 	// A lower floor lets the reaper stop functions the old one held: their stops are dated from now, not before.
@@ -896,16 +1028,88 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 
 // runOwnedConfig are the keys of a provider's config that a platform run alone writes, for its autoscaled groups: the
 // memory every placement keeps free, the requests of new control planes and how many sandbox machines there may be. The
-// console sends a config block back as it read it, which may have been before the run.
-var runOwnedConfig = [][]string{{"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}}
+// console sends a config block back as it read it, which may have been before the run. The same goes for the last two,
+// written at a network apply and by the state sync after it: without them nobody looks for the tenants' path any more.
+var runOwnedConfig = [][]string{{"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}, {"networkApplied"}, {"tenantPath"}}
+
+// filledConfig are the keys the API writes by itself into a provider that has none, once (externalservice.FillRegions and
+// FillLocations).
+var filledConfig = [][]string{{"region"}, {externalservice.ProxmoxServiceIDKey}, {"cluster", externalservice.ProxmoxServiceIDKey}, {"sandbox", externalservice.ProxmoxServiceIDKey}}
+
+// providerRead is what a save found in the row it read, taken before the change is applied: a value that the change left
+// alone gives way to the one the row has when it is written (writeProvider).
+type providerRead struct {
+	token     [2]string // gatewayToken
+	filled    []string  // the values of filledConfig
+	compute   string    // kamajiCompute
+	endpoints []string  // of a Proxmox provider
+}
+
+func readOf(doc pgdoc.M) providerRead {
+	cfg, _ := doc["config"].(map[string]any)
+	was := providerRead{token: gatewayToken(doc), compute: kamajiCompute(cfg), endpoints: (&externalservice.ExternalService{Config: cfg}).PVEConfig().Endpoints()}
+	for _, path := range filledConfig {
+		block, _ := configBlock(cfg, path)
+		was.filled = append(was.filled, str(block[path[len(path)-1]]))
+	}
+	return was
+}
+
+// configBlock is the map of cfg that holds the last key of path, which has one or two.
+func configBlock(cfg map[string]any, path []string) (map[string]any, bool) {
+	if len(path) == 1 {
+		return cfg, cfg != nil
+	}
+	m, ok := cfg[path[0]].(map[string]any)
+	return m, ok
+}
+
+// keepOmittedLocation puts the stored link to a Proxmox provider into a cluster or sandbox block of a body that does not
+// name the key. The block replaces the stored one, and a page opened before the API wrote the link does not know it. An
+// empty value takes the link away.
+func keepOmittedLocation(c, stored map[string]any) {
+	for _, path := range filledConfig {
+		if len(path) == 1 {
+			continue // merged by itself: a body without the key keeps it
+		}
+		from, _ := configBlock(stored, path)
+		to, ok := configBlock(c, path)
+		key := path[len(path)-1]
+		if _, named := to[key]; ok && !named && from[key] != nil {
+			to[key] = from[key]
+		}
+	}
+}
+
+// kindChangeErr refuses a save that turns a Proxmox provider into another kind or another kind into one: the rules
+// between the clusters are checked when a Proxmox provider is added, and projects and resources are bound by kind.
+func kindChangeErr(c, stored map[string]any) *httpx.HTTPError {
+	next, sent := c["provider"]
+	if !sent {
+		return nil
+	}
+	is, _ := next.(string)
+	if was, _ := stored["provider"].(string); is != was && (is == "proxmox" || was == "proxmox") {
+		return httpx.BadRequest(fmt.Sprintf("config.provider cannot change from %q to %q: add a new provider", was, is))
+	}
+	return nil
+}
 
 // writeProvider runs write, the write of an operator's change of a provider, with the run's keys in doc as they are stored
 // at that moment. The row is locked until then, so a run's own write (PlatformSandboxSite, PlatformRegister) comes before
 // or after: doc was read earlier, with live checks in between, and would take back what a run wrote since. The same holds
 // for the CSI gateway's token, which may have been minted or replaced meanwhile (csigw.Tokens.Ensure): the pair the row
-// holds now goes into doc too, unless this change is about it (setsToken). write stores doc, as a whole or in part.
-func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, setsToken bool, write func(ctx context.Context) error) error {
-	return h.repo.db.WithTx(ctx, func(ctx context.Context) error {
+// holds now goes into doc too, unless this change is about it (was is the row as this change read it). And for the keys
+// the API fills in by itself (filledConfig). A Proxmox provider that this change gives a Kubernetes provider is checked here,
+// where nobody can delete it before the write; a change of the provider's Proxmox API address that says nothing about it has
+// it decided again here, by the address the row holds now (movedKamajiCompute). write stores doc, as a whole or in part.
+func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was providerRead, write func(ctx context.Context) error) error {
+	cfg := ensureConfig(doc)
+	run := h.repo.db.WithTx
+	if cfg["provider"] == "kamaji" {
+		run = h.compared
+	}
+	return run(ctx, func(ctx context.Context) error {
 		var now pgdoc.M
 		found, err := h.repo.c(externalServiceCollection).GetForUpdate(ctx, id, &now)
 		if err != nil {
@@ -915,8 +1119,17 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, set
 			return serviceNotFoundErr(id)
 		}
 		stored, _ := now["config"].(map[string]any)
-		keepRunOwned(stored, ensureConfig(doc))
-		if pair := gatewayToken(now); !setsToken && pair != gatewayToken(doc) {
+		chosen := kamajiCompute(cfg) != was.compute
+		keepRunOwned(stored, cfg)
+		keepFilled(stored, cfg, was.filled)
+		if chosen {
+			if err := h.kamajiComputeErr(ctx, cfg); err != nil {
+				return err
+			}
+		} else if err := h.moveKamajiCompute(ctx, id, str(doc["name"]), stored, cfg); err != nil {
+			return err
+		}
+		if pair := gatewayToken(now); gatewayToken(doc) == was.token && pair != gatewayToken(doc) {
 			for i, at := range []struct{ block, key string }{{"config", "csiGatewayTokenId"}, {"secret", "csiGatewaySecret"}} {
 				if m := ensureMap(doc, at.block); pair[i] == "" {
 					delete(m, at.key)
@@ -927,6 +1140,42 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, set
 		}
 		return write(ctx)
 	})
+}
+
+// moveKamajiCompute writes what movedKamajiCompute answers into cfg, about to replace stored, with its audit event.
+func (h *Handler) moveKamajiCompute(ctx context.Context, id, name string, stored, cfg map[string]any) error {
+	block, ok := cfg["cluster"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	at, moved, err := h.movedKamajiCompute(ctx, stored, cfg)
+	was := kamajiCompute(stored)
+	if err != nil || !moved || at == was {
+		return err
+	}
+	block[externalservice.ProxmoxServiceIDKey] = at
+	if h.audit == nil {
+		return nil
+	}
+	return h.audit.Log(ctx, externalservice.Filled{ServiceID: id, Name: name, Field: "config.cluster." + externalservice.ProxmoxServiceIDKey, Value: at, Was: was}.AuditEvent())
+}
+
+// keepFilled gives cfg the filledConfig keys of stored, but for those the change set: was are the values it read. No value
+// and an empty one are the same.
+func keepFilled(stored, cfg map[string]any, was []string) {
+	for i, path := range filledConfig {
+		from, _ := configBlock(stored, path)
+		to, ok := configBlock(cfg, path)
+		key := path[len(path)-1]
+		if !ok || str(to[key]) != was[i] {
+			continue
+		}
+		if v, has := from[key]; has {
+			to[key] = v
+		} else {
+			delete(to, key)
+		}
+	}
 }
 
 // keepRunOwned gives cfg the runOwnedConfig keys of stored, and takes away those that stored does not have.

@@ -52,6 +52,7 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 	ns := NamespaceFor(p.projectID)
 	var pods []map[string]any              // the namespace's, read when the first database is not ready
 	var clusters map[string]map[string]any // by name, read when the first database is on CloudNativePG
+	var mariadbs map[string]map[string]any // the same for mariadb-operator
 	out := make([]cloud.CloudResource, 0, len(apps))
 	for _, app := range apps {
 		id := digStr(app, "metadata", "name")
@@ -98,23 +99,45 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 		// for. Best effort, once per project: absent means not known.
 		if engine == EnginePostgreSQL || engine == EngineFerretDB {
 			if clusters == nil {
-				clusters = map[string]map[string]any{}
-				list, _ := s.api.ListCRs(ctx, "postgresql.cnpg.io", "v1", "clusters", ns, "")
-				for _, c := range list {
-					clusters[digStr(c, "metadata", "name")] = c
-				}
+				clusters = s.crsByName(ctx, "postgresql.cnpg.io", "v1", "clusters", ns)
 			}
-			c := clusters[id]
-			if c == nil {
-				c = clusters[id+"-pg"] // ferretdb's
-			}
-			if c != nil {
+			if c := clusters[cnpgClusterName(engine, id)]; c != nil {
 				d := data["database"].(map[string]any)
 				if v := dig(c, "spec", "smartShutdownTimeout"); v != nil {
 					d["shutdown_wait_seconds"] = v
 				}
 				ready, _ := dig(c, "status", "readyInstances").(float64) // left out while it is 0
 				d["replicas_ready"] = ready
+				if mayNotFollow(c) {
+					if pods == nil {
+						pods, _ = s.api.ListPods(ctx, ns, "")
+						pods = append([]map[string]any{}, pods...)
+					}
+					if stuck := s.notFollowing(ctx, ns, c, pods, time.Now()); len(stuck) > 0 {
+						d["stuck_instances"] = stuck
+					}
+				}
+			}
+		}
+		if engine == EngineMariaDB {
+			d := data["database"].(map[string]any)
+			if dig(values, "backup", "enabled") == true {
+				d["last_backup"] = s.syncedMariaDBBackup(ctx, p.projectID, id, wiredStore(app), time.Now())
+			}
+			if mariadbs == nil {
+				mariadbs = s.crsByName(ctx, "k8s.mariadb.com", "v1alpha1", "mariadbs", ns)
+			}
+			if m := mariadbs[id]; m != nil {
+				ready, _ := dig(m, "status", "replicas").(float64) // the operator writes the ready ones there, and leaves 0 out
+				d["replicas_ready"] = ready
+				if d["status"] != "READY" && d["status_message"] == nil {
+					// The operator only waits for a file that is lost, so that comes before its own words.
+					if msg := s.lostRestoreFile(ctx, p.projectID, m, values, time.Now()); msg != "" {
+						d["status_message"] = msg
+					} else if msg := readyMessage(m); msg != "" {
+						d["status_message"] = "The database operator says: " + msg
+					}
+				}
 			}
 		}
 		out = append(out, cloud.CloudResource{
@@ -128,10 +151,39 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 	return out, nil
 }
 
+// crsByName lists the custom resources of one kind in a namespace by name, best effort: none when they cannot be read.
+func (s *Service) crsByName(ctx context.Context, group, version, plural, ns string) map[string]map[string]any {
+	out := map[string]map[string]any{}
+	list, _ := s.api.ListCRs(ctx, group, version, plural, ns, "")
+	for _, c := range list {
+		out[digStr(c, "metadata", "name")] = c
+	}
+	return out
+}
+
+// readyMessage is the sentence of an object's Ready condition while it is not true, "" otherwise.
+func readyMessage(obj map[string]any) string {
+	conds, _ := dig(obj, "status", "conditions").([]any)
+	for _, c := range conds {
+		if c, _ := c.(map[string]any); digStr(c, "type") == "Ready" && digStr(c, "status") != "True" {
+			msg := strings.TrimSpace(digStr(c, "message"))
+			if len(msg) > 300 {
+				msg = strings.ToValidUTF8(msg[:300], "")
+			}
+			return msg
+		}
+	}
+	return ""
+}
+
 // unschedulable is the scheduler's word on the first pod named prefix-… that it cannot place ("" when every pod of
 // the database has a node): "0/4 nodes are available: 1 Insufficient cpu, …", without the preemption part.
 // ponytail: the text is the scheduler's, node counts included, and nothing checks the room before a create; a
 // capacity check at create (as the Kubernetes provider has) is the upgrade path.
+//
+// Whether the group of the database nodes grows for this pod, or has no more room on the one Proxmox node the instance
+// needs, is in the pod's events and on the seed. The provider's token may read neither (deploy/dbaas-cluster/rbac.yaml),
+// so the text holds in both cases.
 func unschedulable(pods []map[string]any, prefix string) string {
 	names, found := []string{}, map[string]string{}
 	for _, pod := range pods {
@@ -155,7 +207,8 @@ func unschedulable(pods []map[string]any, prefix string) string {
 	}
 	slices.Sort(names)
 	return "Waiting for room on the database nodes: pod " + names[0] + " cannot be scheduled (" + strings.TrimSpace(found[names[0]]) + "). " +
-		"It starts by itself when room is free; a smaller size, or deleting a database that is not needed, frees it."
+		"It starts by itself once a node it can run on has room. If this location adds nodes by itself, one may be on its way, which takes some minutes. " +
+		"If it keeps waiting, a smaller size or deleting a database that is not needed can make room; if that does not help, ask your operator."
 }
 
 // databaseSource binds a fresh projection to its caller's provider and project,
@@ -264,6 +317,15 @@ func databaseData(app map[string]any, source *databaseSource) map[string]any {
 		if notice := postgresNotice(app, source.svc.cfg.ChartVersion); notice != "" {
 			d["notice"] = notice
 		}
+	}
+	// A restored MariaDB is its source as of one backup, which MariaDBRestorePoint named. Before that only a time was
+	// written, the one the customer asked for: which backup it led to is not known.
+	if source := digStr(values, "restore", "sourceId"); engine == EngineMariaDB && source != "" {
+		from := map[string]any{"id": source}
+		if at, ok := mariaDBFileTime(digStr(values, "restore", "backupName")); ok {
+			from["backup_at"] = at.Format(time.RFC3339)
+		}
+		d["restored_from"] = from
 	}
 	if sc := digStr(values, "storage", "storageClassName"); sc != "" {
 		d["storage_class"] = sc

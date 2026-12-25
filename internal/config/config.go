@@ -103,6 +103,9 @@ type Config struct {
 		// AllowSharedRealm (PROXCLOUD_AUTH_ALLOW_SHARED_REALM) lets the operator realms be the
 		// customer realm. Development only: see Validate.
 		AllowSharedRealm bool
+		// MCPRequireAudience (PROXCLOUD_AUTH_MCP_REQUIRE_AUDIENCE) refuses a customer's sign-in token on /mcp
+		// whose audience is not proxcloud-mcp. Off, such a token's client is logged.
+		MCPRequireAudience bool
 	}
 	// SSO is per-organization single sign-on. An empty ClientSecret leaves the feature off: it needs
 	// a Keycloak service account in the customer realm to create identity providers.
@@ -111,6 +114,7 @@ type Config struct {
 		ClientSecret    string
 		ReservedDomains []string // never claimable by an organization
 		AllowInternal   bool     // development only: IdPs on http and on private addresses
+		ManageMail      bool     // the customer realm is in the Keycloak ProxCloud installs: give it the portal's mail server
 	}
 	// DefaultRegion is the region assumed when a provider doc names none
 	// (PROXCLOUD_DEFAULT_REGION / proxcloud.default-region, default "default").
@@ -120,6 +124,9 @@ type Config struct {
 	// PROXCLOUD_JOBS_SCHEDULER_ENABLED=true (so deploys never charge bills unexpectedly).
 	Jobs struct {
 		SchedulerEnabled bool // auto-start the charge/metrics crons (charges bills on a timer)
+		// MaintenanceOff stops the maintenance jobs (PROXCLOUD_JOBS_MAINTENANCE_ENABLED=false): the portal's own
+		// upkeep, which charges nothing and runs with the scheduler off too. For a look at a restored database.
+		MaintenanceOff bool
 		// DebugTriggers exposes the on-demand mgmt triggers (POST /debug/run-{sync,metrics,charge},
 		// gen-hmac-key, ...) WITHOUT auto-starting the crons. They have no authentication, so this
 		// flag alone mounts them (SchedulerEnabled does not) and belongs on development and lab
@@ -290,6 +297,7 @@ func Load() (*Config, error) {
 	c.SSO.ClientSecret = os.Getenv("PROXCLOUD_SSO_KC_CLIENT_SECRET")
 	c.SSO.ReservedDomains = strings.Split(os.Getenv("PROXCLOUD_SSO_RESERVED_DOMAINS"), ",")
 	c.SSO.AllowInternal = os.Getenv("PROXCLOUD_SSO_ALLOW_INTERNAL_IDP") == "true"
+	c.SSO.ManageMail = os.Getenv("PROXCLOUD_SSO_KC_MANAGE_MAIL") == "true"
 
 	// Self URLs.
 	c.Self.BaseURL = envOr("PROXCLOUD_SELF_BASE_URL", k.String("proxcloud.self.base-url"))
@@ -304,11 +312,19 @@ func Load() (*Config, error) {
 	c.Auth.Admin = realmEnv(k, "auth.admin.oauth2", "AUTH_ADMIN_OAUTH2")
 	c.Auth.AdminAPI = realmEnv(k, "auth.admin-api.oauth2", "AUTH_ADMIN_API_OAUTH2")
 	c.Auth.AllowSharedRealm = boolEnv("PROXCLOUD_AUTH_ALLOW_SHARED_REALM") || k.Bool("auth.allow-shared-realm")
+	c.Auth.MCPRequireAudience = boolEnv("PROXCLOUD_AUTH_MCP_REQUIRE_AUDIENCE") || k.Bool("auth.mcp-require-audience")
 
 	c.DefaultRegion = firstNonEmpty(envOr("PROXCLOUD_DEFAULT_REGION", k.String("proxcloud.default-region")), "default")
 
 	// Scheduled jobs (charge cron + cloud metrics) — OFF unless explicitly enabled.
 	c.Jobs.SchedulerEnabled = boolEnv("PROXCLOUD_JOBS_SCHEDULER_ENABLED") || k.Bool("proxcloud.jobs.scheduler-enabled")
+	switch v := strings.ToLower(envOr("PROXCLOUD_JOBS_MAINTENANCE_ENABLED", k.String("proxcloud.jobs.maintenance-enabled"))); v {
+	case "", "true":
+	case "false":
+		c.Jobs.MaintenanceOff = true
+	default: // a misspelt switch must not start what somebody meant to stop
+		return nil, fmt.Errorf("invalid PROXCLOUD_JOBS_MAINTENANCE_ENABLED: use true or false")
+	}
 	c.Jobs.DebugTriggers = boolEnv("PROXCLOUD_JOBS_DEBUG_TRIGGERS") || k.Bool("proxcloud.jobs.debug-triggers")
 	c.Jobs.RabbitFanout = boolEnv("PROXCLOUD_JOBS_RABBIT_FANOUT") || k.Bool("proxcloud.jobs.rabbit-fanout")
 	c.Jobs.TemplateUpdatesVM = boolEnv("PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED") || k.Bool("proxcloud.template-updates.vm-enabled")

@@ -135,6 +135,7 @@ separate; fixture tests never power off a real node or call external mail.
 | `Worker.Run` | Bounded concurrency/poll, SQL-only handler deadline and cancellation; final expiry rolls back all effects, retry jitter/attempt bounds/dead letters. |
 | `Cycle`, `WithChargeReceipt`, `ChargeBillingResources` | Frozen original cadence/cutoff, one existing profile money lock and joined whole-profile transaction across all services. Retained receipt prevents business-commit-before-ACK duplicate money/units; issued cycles never reopen. The closing pass never opens a bill: a gone bill of a cycle a pass inside it charged (it has a receipt) requires reconciliation, a cycle nothing charged has nothing to close and the pass succeeds. |
 | `Engine.At`, `advanceWatermark`, `getTimeUnitsDiff` | Per-call original clock (no shared engine mutation), no accrual past cutoff/deletion or watermark rewind. Current cache/pricing are not historical snapshots. A resource that reports the start of its running interval (`ChargeFrom`) is counted from the later of the watermark and that start, so idle time between two intervals is not accrued. |
+| `ChargeResource` | Units before a change of a resource's values (`Past`) that no charge has closed are charged at the values of that time, also at zero, before the rest at the values now. |
 | `BillSendService.SetChargeBacklog` | Under primary profile money lock defer on original-cycle pending/running/dead jobs; a post-issuance late publish requires reconciliation instead of invoice mutation. |
 | Admin durable status/replay | Existing primary RBAC first; history only may use read pool, always marked lag-tolerant. Replay validates fixed original payload and atomically writes operator audit; no arbitrary code/payload editing. |
 
@@ -293,7 +294,7 @@ not after leaving a moving mark or stopping a server.
 |---|---|
 | `ExtendVolume`, `diskSizeBytes`, `volumeTargetBytes` | Required provider headroom; bounded positive integer GiB target and exact live byte size. Current=1 config agrees with current=0 and has no pending edits/lock. Missing, malformed or overflowing sizes refuse409, never zero/full-target guesses. |
 | `checkVolumeGrowth` | Same provider token reads the disk's storage definition and node capacity. Active images storage, present bounded total/used metrics and only `target-current` bytes through `StorageHasRoom`; shared/thin storage keeps the existing conservative headroom policy. No cached size, read replica, root fallback or tenant headroom override. |
-| `ResizeServer` | Root growth joins the project holder session and uses `ExtendVolume` before power/flavor writes. A smaller/equal flavor retains the live disk; growth failure propagates instead of silently changing the flavor. |
+| `ResizeServer` | A flavor with another GPU model or count is refused before anything changes. Root growth joins the project holder session and uses `ExtendVolume` before power/flavor writes. A smaller/equal flavor retains the live disk; growth failure propagates instead of silently changing the flavor. |
 | `RebuildServer` | Holds the project holder lease for the whole run, so a server delete (`RetireServer`) waits. After the donor clone the config is read again: a different SMBIOS UUID or `pc-c-` stamp is 409 before any stop, detach or disk move on that vmid; only the donor is destroyed. |
 | `CheckRetypeVolumeSnapshots`, `checkRetypeSnapshots` | API checks before `MarkMoving`; service repeats under `beginHolders` before the move intent/POST. Ignore only the `current` pseudo-entry, reject ANY real VM snapshot. Null/malformed/permission-failed inventory is unknown409, not snapshot-free evidence. |
 
@@ -436,9 +437,10 @@ sequenceDiagram
 | `Service.deleteClusterRule` | `network.go` | Deletes a rule by identity: fresh position, sent with the list's digest, so a list edited in between can never cost another rule |
 | `Job.reconcileIsolation` | `internal/cloud/syncjob/job.go` | Per sync cycle and project, under the `sdn-apply` lock; a busy lock skips to the next cycle |
 | `Client.ManagementCIDRs` | `internal/cloud/pve/cluster.go` | The networks of the bridges carrying a node's own IP or gateway; always blocked |
-| `Service.ApplyAndWait` | `network.go` | `BeforeApply`, then `PUT /cluster/sdn` and wait for the task, 10 minutes at most |
+| `Service.ApplyAndWait` | `network.go` | `BeforeApply`, then `Applying` (writes `config.networkApplied`), `PUT /cluster/sdn` and wait for the task, 10 minutes at most |
 | `Service.BeforeApply`, `Service.LegStates`, `ApplyRefused` | `internal/cloud/pve/applyguard.go` | Refuses an apply while a node has a hand-made leg on the platform bridge of any provider's installation where a node may need one (`LegBridges`, the condition of the node leg command) or could not say so, has an unapplied network edit or cannot be read, and while an SDN edit that is not ProxCloud's is staged; `config.network.applyGuard: "off"` switches it off |
 | `Job.checkNetworkChanges` | `internal/cloud/syncjob/job.go` | Per sync cycle and provider: stores the guard's answer as `config.networkChanges`, one alert and audit row per change |
+| `Job.checkTenantPath`, `lostPaths` | `internal/cloud/syncjob/tenantpath.go` | Every minute for 12 minutes after an apply, and while the path is lost: the Proxmox nodes on which no worker of a tenant cluster reports to its API server any more, as `config.tenantPath`, one alert and audit row when a node is lost, one audit row when none is left |
 | `pveDeleteNetwork` | `cloud_network_pve.go` | Refuses while a pool VM NIC uses the vnet; deletes, re-reconciles, stages an empty project zone for removal, applies once (PVE accepts both in one apply) |
 | `Client.AddClusterFirewallRule`, `DeleteClusterFirewallRule` | `internal/cloud/pve/firewall.go` | Cluster firewall REST calls |
 
@@ -597,14 +599,14 @@ Invariants:
 
 | Symbol | Location | Role |
 |---|---|---|
-| `Handler.pveCreateLoadBalancer`, `lbPlugPublic` | `internal/platform/project/cloud_lb_pve.go` | Row first, then a server build with no group and no seed; public NIC before first boot, and the address's `FLOATING_IP` row with its allocation (`lbOwnAddressRows`; `lbGiveBack` releases the address and archives the row; every pass writes a row that is missing) |
+| `Handler.pveCreateLoadBalancer`, `lbPlugPublic` | `internal/platform/project/cloud_lb_pve.go` | Row first, then a server build with no group and no seed; public NIC before first boot, and the address's `FLOATING_IP` row with its allocation (`lbOwnAddressRows`; a failed build releases the address (`releaseBuild`) and `lbDropAddressRows` archives the row of each address that is no longer allocated; every pass writes a row that is missing) |
 | `Handler.pveBuildServer` | `internal/platform/project/cloud_writes_pve.go` | The server create shared with `pveCreateServer`; `pveAppliance` is what only the platform can set |
 | `Handler.pveLBApply`, `lbApplyLocked` | `cloud_lb_pve.go` | One balancer in line with its row: members re-resolved, config hash compared, pushed when it differs |
 | `Handler.ReconcileLoadBalancers` | `cloud_lb_pve.go`, via `syncjob.WithLoadBalancers` | The pass on every sync; a stopped appliance is started here |
 | `Handler.lbMemberAddress` | `cloud_lb_pve.go` | The ownership check of a member: pool, stamp, allocation on the balancer's network and subnet |
 | `Handler.pveApplianceGuard`, `lbOwnerOf` | `cloud_lb_pve.go` | 409 on a tenant's direct action on the VM, its disk or its address; the VM's own tag decides, the balancer's record when it has no row yet |
 | `refuseAppliance` | `lb.go`, in `AddVolume`, `AttachVolume`, `AttachTargets`, `CreateImage` | A request cannot name the appliance as a target |
-| `Service.undoCreate`, `VMLeftError` | `internal/cloud/pve/write.go` | A failed create destroys its VM; its addresses go back only when PVE confirms it is gone. Every server create |
+| `Service.undoBuild`, `VMLeftError` | `internal/cloud/pve/write.go` | A failed create destroys its VM, only while it has the build's uuid (its build name before the uuid is known) and the job its lease; its addresses go back only when PVE confirms it is gone. Every server create |
 | `CheckLBCertificate`, `lbBindTLS`, `haproxyTLS`, `Service.pushCertificates`, `lbCertPrune`, `lbCertStateFn`, `lbCertFaults` | `internal/cloud/pve/lbtls.go` | TLS on an appliance: the checks of an upload (key belongs to the first certificate, chain order, no SHA-1, MD5, MD2 or RIPEMD-160 signature but a certificate's own, RSA 2048 to 8192 or ECDSA P-256 / P-384, no passphrase, 5 certificates, 16 KiB) and the file it makes; the `ssl crt ... [alpn]` of a bind line and the three policy lines of `global`; the delivery before the config (directory made 0700 and proven, the files the appliance does not hold already written inside it, 0600 proven, moved in place) and the removal of files no served config names; what the certificate directory and its files are on an appliance (`certstate`: modes, owners and each file's SHA-256) and which of a config's files are missing, other bytes or not root's alone |
 | `Handler.lbCertCreate`, `lbCertList`, `lbCertGet`, `lbCertDelete`, `lbCertStore`, `lbCertOpen`, `lbResolveCerts`, `lbApplyCerts` | `internal/platform/project/cloud_lb_certs.go` | A project's certificates (`lb_certificates`): the four routes, the blob sealed with `textcrypt.BlobKeys` and bound to project and id, the 409 while a listener names one, the listener's certificate ids resolved to file names at `UPDATE_CONFIG` and opened at an apply; a certificate that cannot be resolved stops the push and is named in the row |
 | `LBSpec.Validate`, `lbPoolProtocolOf`, `lbFamily`, `lbFrontendMode` | `internal/cloud/pve/lb.go` | The listener's protocol (`tcp`, `udp`, `tls`, `http`, `https`) and the pool protocol it needs; `tls` and `https` served by HAProxy with certificates (`lbtls.go`), `udp` served on a pair (`LBSpec.HasUDP`, `lblvs.go`) with its own checks (`udp-connect` with `payload` and `requireReply`, `tcp`, `http`, `none`); one listener per (transport, port); no HAProxy frontend for a protocol HAProxy does not serve; the ranges of the layer 4 options (connection limit, timeouts, persistence, PROXY version, health check type and figures) |
@@ -617,7 +619,7 @@ Invariants:
 | `Handler.lbApplyPair`, `lbPairStatus`, `lbPushOrder`, `lbVMUnseen` | `cloud_lb_pair_pve.go`, `cloud_lb_pve.go` | An appliance missing from the VM list is gone only when its VMID is free (else `down`, out of sight); firewall and ip filter on both before keepalived; each appliance asked what it runs, both at once; keepalived, then HAProxy and the UDP service at once, per appliance, the standby first and an appliance keepalived never ran on last (it gets none in a pass in which an appliance keepalived runs on refused its keepalived push), each when its hash differs or the service does not run its config (a stopped one is started); an appliance with no peer gets keepalived all the same and serves alone; HAProxy never before keepalived; a config an appliance refused goes to no other one in that pass and is logged without the guest's words; a paused appliance holds nothing; state read again after a push; a replace's planned switch waits for the peer's UDP members (`lbPlannedSwitch`, 30 s at most); an appliance that cannot take a push now holds it, the ones after it in the order wait with it for `lbHoldWindow` (`heldSince`), and the platform tries again by itself (`lbRetry`, also for a balancer on one VM and for a cluster's pair: six times, 20 s apart, which the row says in `lbRetrySays`, and one WARN line when they end with the change still waiting); one INFO line per push taken and one WARN per push held or refused, with the reason's class; `ACTIVE` (also while an appliance that serves waits for a change: `up` with the reason, `lbAppWaits`), `DEGRADED` (one up, or both holding the address; the message names the cause and its remedy), `DOWN` (never while an appliance serves) |
 | `Handler.lbPairHealth`, `lbCorrectRoles` | `cloud_lb_pair_pve.go` | `GET_HEALTH` of a pair: each appliance's role read at the call, an appliance that cannot be read listed as unreachable, the members asked of the appliance that holds the address now (of one that answers while none does), and the row's roles corrected by that read when they differ; the read's own mark "it cannot be reached", and the pass's two marks for an appliance it could not read ("its VM is stopped; starting it", "it does not answer"), are taken back by a later read that reaches the appliance and finds it serving (`lbUnreachable`; a pass's mark stays on an appliance that is behind a change), and a read that reaches none writes nothing |
 | `Handler.pveLBReplace`, `lbReplace`, `lbReplaceStep`, `lbTakeOut`, `lbPutIn` | `cloud_lb_pair_pve.go` | `REPLACE_APPLIANCES`: per old appliance, the standby first, a planned switch (keepalived stopped), the VM destroyed, a new one built and waited for; the row's status stated again whenever an appliance leaves or joins it |
-| `Handler.lbDestroy`, `lbDestroyVM` | `cloud_lb_pve.go`, `cloud_lb_pair_pve.go` | Delete of either kind: every VM tagged `pc-lb-<id>`, then the addresses (the VM's, or owner `lb:<id>`) and their `FLOATING_IP` rows |
+| `Handler.lbDestroy`, `lbDestroyVM` | `cloud_lb_pve.go`, `cloud_lb_pair_pve.go` | Delete of either kind: every VM tagged `pc-lb-<id>`, then the addresses (the VM's, or owner `lb:<id>`) and their `FLOATING_IP` rows. While the VM of a failed build (`left` in the row, `lbLeftUnseen`) is neither listed nor its VMID free, the delete answers `409` and gives nothing back |
 | `RenderHAProxyOn`, `LBListenerRules`, `LBVRRPRule`, `Service.SetLBRules` | `internal/cloud/pve/lb.go` | Binds on the VIPs; per listener `maxconn` and `timeout client`, per pool the health check and its figures, source-IP `stick-table`, PROXY v1 or v2 and the member timeouts; listener rules per (address, transport, source list) with at most 15 ports and 512 characters, plus the `vrrp` rule; the writer touches only its own comments |
 | `RenderKeepalived`, `Service.PushKeepalived`, `PushPairHAProxy`, `ReadVRRPState`, `StopKeepalived`, `LBIfaces`, `SDNZoneOf` | `internal/cloud/pve/lbpair.go` | keepalived 2.3.x config and its files (sysctl, link-up drop-in, track and notify scripts), with the peer's address or, for an appliance that has none, a loopback one (`lbNoPeer`: its own master, its adverts reach no other appliance); the pair's own install line; state, HAProxy and VIP read back, with what the appliance's three config files hash to, whether its UDP service serves and, when the config has a TLS listener, whether its certificate files are in place; the planned switch; NIC names by MAC; a bridge's zone |
 | `RenderLVS`, `lvsFiles`, `LVSHash`, `Service.PushLVS`, `RemoveLVS`, `LVSHealth`, `ParseLVSTable` | `internal/cloud/pve/lblvs.go` | UDP listeners of a pair: the config of a second keepalived (`--check`, unit `proxcloud-lvs.service`) that fills the kernel's IPVS table in NAT mode (`alpha`, `UDP_CHECK` with `PING_CHECK`, payload and required reply, `persistence_timeout`, `uthreshold`); the nftables table (UDP masquerade on the tenant NIC, a forward chain with policy drop, an input chain that drops a first UDP datagram IPVS did not take before its connection entry is confirmed, no tracking of TCP), the `vs.*` sysctls and the script that switches forwarding on only after the table is loaded and, when it found no table before (a start of the unit), empties the kernel's connection table right after the load; an apply that writes the files that differ (`lvsHave`), edits what the kernel's table holds differently from the config after the reload (`lvsset()`: keepalived writes no changed connection limit to a member that stays) and records a hash only when the IPVS table holds every virtual server as the config has it (`lvsdrift()`: scheduler, persistence, weight, limit); a member's first check at once (`warmup 0`); a drop-in that makes the unit part of `nftables.service`; removal with the last UDP listener; members' health from `/proc/net/ip_vs` |
@@ -683,6 +685,8 @@ Invariants:
 | `Handler.enforcePVEGPUQuota` | `cloud_writes_pve.go:605` | GPU quota per model; a resize frees the replaced flavor's GPUs first |
 | `kamajiEnforceQuota` / `kamajiSiblingGap` | `internal/platform/project/cloud_kamaji_create.go` | Kubernetes worker quota: rows and `prev`, plus the sibling clusters' requested workers (`ListClusterValues` less their worker rows), read and written under `kamajiPlaceLock` |
 | `kamajiApplyPlacement` / `kamajiOneNode` | `internal/platform/project/cloud_kamaji_placement.go` | Where a cluster's workers go: spread over the nodes with room, or all on one node when the zone of its network is `simple` |
+| `Handler.SpreadClusters` | `internal/platform/project/cloud_kamaji_placement.go` | The clusters whose workers are on several nodes of a `simple` zone, for the operator's cluster list |
+| `kamaji.Announcers` / `Service.SetFixedNodesAnnounce` | `internal/cloud/kamaji/values.go`, `service.go` | The node groups that answer for a customer cluster's own MetalLB addresses, when its owner chose the fixed ones |
 | `BootstrapProxmoxOnto` | `internal/platform/project/bootstrap.go` | Pool, default security group, binding; writes no quota (`pveQuotaLimits` applies the provider default live to a project without its own) |
 
 Keys: `servers`, `vcpus`, `ramMb`, `diskGb`, `networks`, `floatingIps`, plus the
@@ -899,25 +903,38 @@ sequenceDiagram
   H->>H: local template or local profile storage: pin to the template node (409 when the profile is not active there)
   H->>PVE: nodes, cluster resources (vm)
   H->>R: the provider's queued creates (pveServerBuild) whose VM is not listed yet: counted on their node
-  H->>H: PickNode (capacity, allowed nodes, free GPUs, profile storage free >= disk + headroom)
+  opt GPU flavor, under the same place lock
+    H->>R: GPUHolds: the mappings of servers being built
+    H->>PVE: PCI mappings, then the configs of the VMs on nodes with cards
+    H->>H: GPUCards.Sets: the closest free cards per node (409 when gpuSameSocket and none share a socket)
+  end
+  H->>H: PickNode (capacity, allowed nodes, a set of GPUs, profile storage free >= disk + headroom)
+  H->>R: pvePlaced: node and GPU mappings on the reservation (503 when it is gone)
   H->>PS: ServerSecurityGroups (ensure default group)
   H->>R: one transaction: row in BUILD (externalId pc-build-…), job pve.server.create/v1, its record (pveServerBuild)
   H-->>SPA: 202 the row (the idempotency record keeps its id and the job's)
   J->>R: claim the job (lease renewed every third of it, each renewal bounded by a third; the build is cancelled 2/3 of a lease after the last renewal that held, or at a lost lease)
   opt a run that stopped left something
     J->>PS: RemoveBuild: its clone still under the build name is destroyed (locked or node down: Defer 15 s), address, seed and egress record freed
-    J->>PS: ResumedServer: its vmid already holds the server's name: started if needed and StillWanted passes, read back, no new clone (node down: Defer 15 s)
+    J->>PS: ResumedServer: its vmid holds the VM of the recorded uuid under the server's name: started if needed and StillWanted passes, read back, no new clone (node down: Defer 15 s)
   end
-  J->>PVE: the image resolved again: same vmid and node, still a template (otherwise ERROR "Image … is no longer available")
   J->>R: Checkpoint: the run's build name
   J->>PS: CreateServer
-  PS->>PVE: NextID, full clone (target node, profile storage) into project pool under the build name, wait (lost polls retried); a vmid taken meanwhile or the template's clone lock: again after a jittered wait doubling to 15 s, until the create's 15 minutes end
-  PS->>J: Cloned: Checkpoint the vmid
-  alt clone failed or its wait was lost
+  loop until a clone is done, within the create's 15 minutes
+    PS->>PVE: NextID, one create of the provider at a time (takeVMID)
+    PS->>PVE: SourceOK: the image resolved again: same vmid and node, still a template (otherwise ERROR "Image … is no longer available")
+    PS->>PVE: full clone (target node, profile storage) into project pool under the build name (refused for a taken vmid or a lock: again)
+    PS->>J: Cloned: Checkpoint the vmid, no uuid yet
+    PS->>PVE: wait for the clone's task (lost polls retried, another create has the vmid: again)
+    Note over PS,PVE: again = NextID and the clone once more, after a jittered wait doubling to 15 s
+  end
+  alt clone failed for another reason or its wait was lost
     PS->>PVE: stop the task, wait for it, destroy the VM only if it has this build name
     PS-->>J: error (VMLeftError while the task is not known to have stopped)
   end
   PS->>PVE: read config
+  PS->>J: Cloned: Checkpoint the vmid with the VM's SMBIOS uuid
+  Note over PS,PVE: from here a step that fails destroys the VM only if it still has this uuid, asked before its stop and again before the destroy (undoBuild), a lost lease leaves it to the next run
   PS->>PVE: set config: cores, memory, tags, net0 on vnet with firewall=1, drop extra NICs
   PS->>PVE: grow boot disk when it is smaller than asked
   PS->>PVE: add security group rules
@@ -929,7 +946,7 @@ sequenceDiagram
   PS->>J: StillWanted: the project's gate read again (deleting, suspended, gone)
   alt refused
     PS->>PVE: destroy VM
-    PS-->>J: the gate's error: J releases address, seed and egress record (also after a lost lease), the row shows ERROR
+    PS-->>J: the gate's error: J releases the address, seed and egress record made before the destroy (a younger one is another create's, which took the freed vmid), the row shows ERROR
   end
   PS->>PVE: set config: name (the build is whole)
   PS->>PVE: start VM (a failed start keeps the server, createWarning on the row)

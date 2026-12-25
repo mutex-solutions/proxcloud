@@ -16,6 +16,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -238,13 +239,19 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 		return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox client not ready")
 	}
 	tpl, herr := h.pveResolveTemplate(ctx, es, proj, strAny(data["imageId"]))
+	if herr != nil && ap != nil { // the provider's setting names this image, not the tenant
+		herr = lbImageErr(ctx, ps, es)
+	}
 	if herr != nil {
 		return nil, nil, nil, herr
 	}
 	// A server must sit on one of the project's vnets: the template's own NIC is an
 	// admin bridge with no anti-spoof set, so ipfilter would leave it dead (and
 	// without ipfilter it would be an open L2 foothold).
-	bridge := h.pveResolveBridge(ctx, es, proj, data)
+	bridge, herr := h.pveResolveBridge(ctx, es, proj, data)
+	if herr != nil {
+		return nil, nil, nil, herr
+	}
 	if bridge == "" {
 		return nil, nil, nil, httpx.BadRequest("Select one of this project's networks for the server")
 	}
@@ -296,22 +303,17 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 			return nil, nil, nil, qerr
 		}
 	}
-	// GPU: build the alias's device inventory (every mapping carrying it) and its
-	// free slots per node — both feed the scheduler and, after placement, the exact
-	// mappings this VM reserves. An unmapped GPU flavor fails honestly.
-	var gpuInv *pve.GPUInventory
-	var gpuFree map[string]int
-	if fl.GPUCount > 0 {
-		alias := cloud.NormalizeGPUAlias(fl.GPUModel)
-		mappings := es.PVEGPUMappingsFor(alias)
-		if len(mappings) == 0 {
-			return nil, nil, nil, httpx.BadRequest(fmt.Sprintf("GPU model %q has no PCI mapping on this provider", fl.GPUModel))
+	// An unmapped GPU flavor fails honestly.
+	gpuAlias, sameSocket := cloud.NormalizeGPUAlias(fl.GPUModel), false
+	gpuMappings := es.PVEGPUMappingsFor(gpuAlias)
+	if v, asked := data["gpuSameSocket"]; asked {
+		var isBool bool
+		if sameSocket, isBool = v.(bool); !isBool {
+			return nil, nil, nil, httpx.BadRequest("gpuSameSocket must be true or false")
 		}
-		inv, ierr := ps.GPUInventoryFor(ctx, alias, mappings)
-		if ierr != nil {
-			return nil, nil, nil, upstreamErr(computeBackend, ierr)
-		}
-		gpuInv, gpuFree = inv, inv.FreeCountByNode()
+	}
+	if fl.GPUCount > 0 && len(gpuMappings) == 0 {
+		return nil, nil, nil, httpx.BadRequest(fmt.Sprintf("GPU model %q has no PCI mapping on this provider", fl.GPUModel))
 	}
 	// Placement inputs: live storage capabilities give the profile's storage per node (node
 	// restriction + free space) and tell whether the template can be cloned off its node.
@@ -321,7 +323,7 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	}
 	tplCfg, terr := ps.C.GetVMConfig(ctx, tpl.Node, tpl.VMID)
 	if terr != nil {
-		return nil, nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("Image %q is not available right now", tpl.Name)).WithCause(terr)
+		return nil, nil, nil, imageUnavailableErr(tpl.Name, terr)
 	}
 	// The boot volume type the user picked, else the flavor's profile, else the provider default.
 	profiles := es.PVEStorageProfiles()
@@ -348,7 +350,7 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	}
 	// Scheduler: capacity-ranked node pick over the live cluster snapshot, one decision at a time on the provider: from
 	// this read to the node on the reservation, which the next one counts.
-	unlock, lerr := h.placeLockFresh(ctx, es, ps)
+	work, unlock, lerr := h.placeLockFresh(ctx, es, ps)
 	if lerr != nil {
 		return nil, nil, nil, lerr
 	}
@@ -357,7 +359,7 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	// What is decided and may have no VM yet, before the VMs: the servers being made, and the workers of clusters, those the
 	// maximum of an autoscaled node group holds the room for among them.
 	// ponytail: their memory and vCPUs; their disks are not taken off a storage's free space here.
-	locked := kamajiReadOnce(ctx)
+	locked := kamajiReadOnce(work)
 	pending, cerr := h.PendingVMs(locked, es)
 	if cerr != nil {
 		return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Free capacity cannot be checked right now. Try again in a moment.").WithCause(cerr)
@@ -367,12 +369,30 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 			return nil, nil, nil, qerr
 		}
 	}
-	nodes, nerr := ps.C.Nodes(ctx)
-	vms, verr := ps.C.ClusterResources(ctx, "vm")
+	// GPUs: the best set of free cards on each node. The node and its cards are one decision, under the one lock.
+	var gpuSets map[string]pve.GPUSet
+	if fl.GPUCount > 0 {
+		cards, gerr := h.gpuCards(locked, ps, es, gpuAlias)
+		if gerr != nil {
+			return nil, nil, nil, upstreamErr(computeBackend, gerr)
+		}
+		if total, _ := cards.Count(gpuAlias); total == 0 { // not "no capacity": waiting or another size does not help
+			return nil, nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf(
+				"GPU model %q is not set up correctly on this site, so no server can use it. Ask your operator to check it, or choose a flavor without this GPU.", fl.GPUModel)).
+				WithCause(errors.New(pve.PCIMappingsHidden(gpuMappings)))
+		}
+		gpuSets = cards.Sets(gpuAlias, fl.GPUCount, sameSocket)
+		if sameSocket && len(gpuSets) == 0 && len(cards.Sets(gpuAlias, fl.GPUCount, false)) > 0 {
+			return nil, nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict,
+				fmt.Sprintf("No host has %d free %s GPUs that are known to share one CPU socket. Create the server without gpuSameSocket to use GPUs on two sockets", fl.GPUCount, gpuAlias))
+		}
+	}
+	nodes, nerr := ps.C.Nodes(locked)
+	vms, verr := ps.C.ClusterResources(locked, "vm")
 	if nerr != nil || verr != nil {
 		return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox cluster unavailable").WithCause(errors.Join(nerr, verr))
 	}
-	reserve, rerr := ps.ReserveMem(ctx, vms)
+	reserve, rerr := ps.ReserveMem(locked, vms)
 	if rerr != nil {
 		return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox cluster unavailable").WithCause(rerr)
 	}
@@ -386,7 +406,7 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	}
 	target, serr := pve.PickNode(nodes, vms, pve.SchedReq{
 		VCPUs: fl.VCPUs, RAMMb: int64(fl.RAMMb), OvercommitCPU: es.PVEOvercommitCPU(),
-		AllowedNodes: pl.allowed, GPUs: fl.GPUCount, GPUFree: gpuFree,
+		AllowedNodes: pl.allowed, GPUSets: gpuSets,
 		Storage: pl.storage, DiskBytes: int64(diskGb) << 30, HeadroomPct: es.PVEStorageHeadroomPct(),
 		ReserveMem: reserve,
 		SpreadPool: ps.PoolFor(proj.ID), SpreadGroup: spreadGroup, SpreadStrict: strictSpread,
@@ -403,8 +423,9 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 		}
 		return nil, nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict, msg)
 	}
-	if perr := h.pvePlaced(ctx, reservation, target); perr != nil {
-		slog.Error("pve create: record the node of a server", "project", proj.ID, "serviceId", es.ID, "err", perr)
+	gpus := gpuSets[target]
+	if perr := h.pvePlaced(locked, reservation, target, gpus.MappingIDs()); perr != nil {
+		slog.Error("pve create: record the place of a server", "project", proj.ID, "serviceId", es.ID, "err", perr)
 		return nil, nil, nil, errQuotaUsageUnavailable()
 	}
 	unlock()
@@ -415,21 +436,6 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	}
 	// "" (no profile) = full clone onto the template's storage on the target.
 	cloneStorage := profiles[profileSlug].StorageFor(target)
-	// Reserve the concrete mappings on the chosen node (distinct ids — two hostpci
-	// entries on one mapping resolve to the same card and the VM refuses to start).
-	var gpuMappings []string
-	if gpuInv != nil {
-		picked, perr := h.reservePVEGPUSlots(ctx, es, reservation, gpuInv, target, fl.GPUCount)
-		var taken *gpuSlotsTaken
-		if errors.As(perr, &taken) || (perr != nil && reservation == "") {
-			return nil, nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict, perr.Error())
-		}
-		if perr != nil {
-			slog.Error("pve create: reserve gpu slots", "project", proj.ID, "serviceId", es.ID, "err", perr)
-			return nil, nil, nil, errQuotaUsageUnavailable()
-		}
-		gpuMappings = picked
-	}
 	// SSH key (cloud-init): resolve the user's stored KEYPAIR by name.
 	sshKeys := ""
 	if kn := strAny(data["keyName"]); kn != "" {
@@ -516,7 +522,8 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 		TargetNode:     target,
 		Storage:        cloneStorage,
 		Bridge:         bridge,
-		GPUMappingIDs:  gpuMappings,
+		GPUMappingIDs:  gpus.MappingIDs(),
+		GPU:            pve.GPURow(gpus.Slots),
 		SSHKeys:        sshKeys,
 		Password:       passwordHash,
 		RootDiskGiB:    rootGiB,
@@ -528,24 +535,33 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 }
 
 // pveRunPlan builds the planned server: the clone and all that follows, minutes. What it allocated for a server that
-// is not made (its address, its seed, its egress record) is given back, even once ctx ended (a job's lost lease): the
-// next run allocates again. A VM that may still be there keeps them (VMLeftError).
+// is not made (its address, its seed, its egress record) is given back, even once ctx ended (a stop of its process): the
+// next run allocates again. A VM that may still be there keeps them (VMLeftError), and so does one whose job lost its
+// lease: the next run gives them back. They are found by vmid, and the VM is gone by then: only what is from before its
+// destroy is this create's (releaseBuild).
 func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, plan *pveServerPlan, ap *pveAppliance) (*cloud.CloudResource, error) {
 	req := plan.Req
 	req.StillWanted = h.stillWanted(proj.ID)
-	allocatedVMID, seededVMID, egressVMID := "", 0, 0
+	if req.SourceOK == nil {
+		req.SourceOK = h.cloneSourceOK(ps, es, proj, plan.Req)
+	}
+	holder, last := 0, time.Time{} // the vmid something was allocated under, and when the last of it was
+	// The database compares times by the microsecond: a millisecond on top puts what was just made before last.
+	held := func() { last = time.Now().UTC().Add(time.Millisecond) }
 	if req.EgressDeny {
 		record := h.egressCreateStep(es, proj, &user.User{Sub: plan.By})
 		req.RecordEgress = func(ctx context.Context, vmid int, uuid string) error {
-			egressVMID = vmid
+			holder = vmid
+			defer held()
 			return record(ctx, vmid, uuid)
 		}
 	}
 	if plan.Pool != nil {
 		pool := *plan.Pool
 		req.AssignIP = func(ctx context.Context, vmid int) (string, int, string, error) {
-			allocatedVMID = strconv.Itoa(vmid)
-			a, err := h.publicIPs.Allocate(ctx, es.ID, proj.ID, allocatedVMID, "net0", pool)
+			holder = vmid
+			defer held()
+			a, err := h.publicIPs.Allocate(ctx, es.ID, proj.ID, strconv.Itoa(vmid), "net0", pool)
 			if err != nil {
 				return "", 0, "", err
 			}
@@ -553,19 +569,26 @@ func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externals
 		}
 	}
 	if plan.Seed != nil {
-		write := h.pveSeedStep(ps, es, proj, *plan.Seed, plan.StaticSeed)
-		req.Seed = func(ctx context.Context, node string, vmid int) error {
-			seededVMID = vmid
+		write := h.pveSeedStep(ps, es, proj, *plan.Seed, plan.StaticSeed, held)
+		req.Seed = func(ctx context.Context, node string, vmid int, uuid string) error {
+			holder = vmid
 			if ap != nil {
-				if err := ap.beforeBoot(ctx, ps, node, vmid); err != nil {
+				err := ap.beforeBoot(ctx, ps, node, vmid)
+				held()
+				if err != nil {
 					return err
 				}
 			}
-			// Not cut half way by a job's stop: the write holds the provider's seed claim, which it removes as it ends.
-			return write(context.WithoutCancel(ctx), node, vmid)
+			if ctx.Err() != nil { // write waits past the end of ctx, to start nothing then
+				return context.Cause(ctx)
+			}
+			return write(ctx, node, vmid, uuid)
 		}
 	} else if ap != nil {
-		req.Seed = func(ctx context.Context, node string, vmid int) error { return ap.beforeBoot(ctx, ps, node, vmid) }
+		req.Seed = func(ctx context.Context, node string, vmid int, _ string) error {
+			defer held()
+			return ap.beforeBoot(ctx, ps, node, vmid)
+		}
 	}
 	cr, cerr := ps.CreateServer(ctx, req)
 	if cerr != nil {
@@ -575,19 +598,8 @@ func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externals
 			if ap != nil {
 				ap.left = left
 			}
-		} else {
-			rctx := context.WithoutCancel(ctx)
-			if allocatedVMID != "" {
-				if err := h.publicIPs.ReleaseNIC(rctx, es.ID, allocatedVMID, "net0"); err != nil {
-					slog.Error("pve create: release the address of a server that was not made", "project", proj.ID, "vmid", allocatedVMID, "err", err)
-				}
-			}
-			if seededVMID != 0 {
-				h.pveReleaseSeed(rctx, ps, es.ID, strconv.Itoa(seededVMID))
-			}
-			if egressVMID != 0 {
-				h.forgetEgress(rctx, es.ID, strconv.Itoa(egressVMID))
-			}
+		} else if holder != 0 {
+			h.releaseBuild(context.WithoutCancel(ctx), ps, es, proj.ID, plan, holder, last)
 		}
 		var he *httpx.HTTPError
 		if errors.As(cerr, &he) { // the pool ran out
@@ -618,13 +630,13 @@ func (h *Handler) stillWanted(projectID string) func(context.Context) error {
 // pveImageCatalog is the provider's public images: tagged templates read live from the cluster plus
 // config.templates. A cluster that cannot be read leaves only the configured pins.
 func (h *Handler) pveImageCatalog(ctx context.Context, es *externalservice.ExternalService) []externalservice.PVETemplate {
-	var found []pve.DiscoveredTemplate
+	var rows []pve.ClusterResource
 	if ps, err := h.pveFor(es); err == nil {
-		if found, err = ps.C.Templates(ctx); err != nil {
+		if rows, err = ps.C.ClusterResources(ctx, "vm"); err != nil {
 			slog.Warn("template discovery failed", "service", es.ID, "err", err)
 		}
 	}
-	return es.PVEImageCatalog(found)
+	return es.PVEImages(rows)
 }
 
 // pveArchiveStaleRow archives a row still sitting on a vmid PVE just handed out to a new object (the
@@ -644,12 +656,30 @@ func (h *Handler) pveArchiveStaleRow(ctx context.Context, cr *cloud.CloudResourc
 // pveResolveTemplate maps imageId → a clone source: an admin catalog slug, or a
 // project-owned template (numeric vmid whose cached IMAGE row proves ownership).
 func (h *Handler) pveResolveTemplate(ctx context.Context, es *externalservice.ExternalService, proj *Project, imageID string) (*externalservice.PVETemplate, *httpx.HTTPError) {
+	return h.pveResolveTemplateIn(ctx, es, proj, imageID, h.pveImageCatalog(ctx, es))
+}
+
+// pveResolveTemplateIn is pveResolveTemplate over a catalog the caller read.
+func (h *Handler) pveResolveTemplateIn(ctx context.Context, es *externalservice.ExternalService, proj *Project, imageID string, catalog []externalservice.PVETemplate) (*externalservice.PVETemplate, *httpx.HTTPError) {
 	if imageID == "" {
 		return nil, httpx.BadRequest("imageId is required")
 	}
-	for _, t := range h.pveImageCatalog(ctx, es) {
+	for _, t := range catalog {
 		if t.Slug == imageID {
 			tpl := t
+			if tpl.Copies == nil {
+				// The catalog knows a pin's own disk only while the cluster lists the template. The quota counts it, so
+				// here its config has to say.
+				ps, err := h.pveFor(es)
+				if err != nil {
+					return nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox client not ready").WithCause(err)
+				}
+				cfg, err := ps.C.GetVMConfig(ctx, tpl.Node, tpl.VMID)
+				if err != nil {
+					return nil, imageUnavailableErr(tpl.Name, err)
+				}
+				tpl.MinDiskGb = max(tpl.MinDiskGb, pve.BootDiskGiB(cfg))
+			}
 			return &tpl, nil
 		}
 	}
@@ -674,6 +704,11 @@ func (h *Handler) pveResolveTemplate(ctx context.Context, es *externalservice.Ex
 		}
 	}
 	return nil, httpx.BadRequest("Unknown image")
+}
+
+// imageUnavailableErr is the answer when the template behind an image cannot be read.
+func imageUnavailableErr(name string, cause error) *httpx.HTTPError {
+	return httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("Image %q is not available right now", name)).WithCause(cause)
 }
 
 // pvePlan is a create's placement input for pve.PickNode.
@@ -750,8 +785,9 @@ func pveCapacityDisk(cfg pve.VMConfig, classOf func(storage string) string) *pve
 }
 
 // pveResolveBridge maps the wizard's first network interface (the row's external id, the vnet;
-// the API also takes the cache id) to the project's vnet ("" = not one of its networks).
-func (h *Handler) pveResolveBridge(ctx context.Context, es *externalservice.ExternalService, proj *Project, data map[string]any) string {
+// the API also takes the cache id) to the project's vnet ("" = not one of its networks). The row of a network on
+// another provider is refused (otherLocationErr).
+func (h *Handler) pveResolveBridge(ctx context.Context, es *externalservice.ExternalService, proj *Project, data map[string]any) (string, *httpx.HTTPError) {
 	var netID string
 	if ifs, ok := data["networkInterfaces"].([]any); ok && len(ifs) > 0 {
 		if m, ok := ifs[0].(map[string]any); ok {
@@ -764,19 +800,22 @@ func (h *Handler) pveResolveBridge(ctx context.Context, es *externalservice.Exte
 		}
 	}
 	if netID == "" {
-		return ""
+		return "", nil
 	}
 	cr, err := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, netID)
 	if err != nil || cr == nil {
 		cr, err = h.cloud.FindByID(ctx, netID)
 	}
 	if err != nil || cr == nil || cr.ProjectID != proj.ID || cr.Type != cloud.TypeNetwork {
-		return ""
+		return "", nil
+	}
+	if herr := h.otherLocationErr(ctx, proj, es, cr); herr != nil {
+		return "", herr
 	}
 	if net, ok := cr.Data["network"].(map[string]any); ok {
-		return strAny(net["vnet"])
+		return strAny(net["vnet"]), nil
 	}
-	return ""
+	return "", nil
 }
 
 // pveWantedSubnet is the subnet the wizard picked for the first NIC ("" = the network's first one).
@@ -890,17 +929,26 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		marked := map[string]*keptMark{}
 		defer h.pveUnmarkKept(ctx, proj, marked) // on every way out, a panic included
 		var kept []pve.KeptVolume
+		// The number is free once the VM is gone, and what is made under it from began on can be the next server's.
+		var began time.Time
 		retire := func(ctx context.Context) error {
+			began = time.Now().UTC()
 			// Marked here, with the seed lock held: a mark set before would hold the project's sync back for that wait too.
 			if !deleteVolumes {
-				h.pveMarkKept(ctx, es, proj, cr.ExternalID, marked)
+				h.pveMarkKept(ctx, ps, es, proj, cr.ExternalID, marked)
 			}
 			var err error
 			if kept, err = ps.RetireServer(ctx, proj.ID, cr.ExternalID, es.PVEBackupStorage(), !deleteVolumes); err != nil {
 				return err
 			}
-			h.pveReleaseSeed(ctx, ps, es.ID, cr.ExternalID)
-			h.forgetEgress(ctx, es.ID, cr.ExternalID)
+			h.pveReleaseSeed(ctx, ps, es.ID, cr.ExternalID, began)
+			h.forgetStaleEgress(ctx, es.ID, cr.ExternalID, began)
+			if h.pveReservations != nil {
+				// What a failed restore held. A server that has the number by now is not built yet, so it restores nothing.
+				if _, err := h.pveReservations.col.DeleteMany(context.WithoutCancel(ctx), gpuHolds(es.ID, cr.ExternalID)); err != nil {
+					slog.Warn("release the GPUs of a deleted server", "server", cr.ExternalID, "err", err)
+				}
+			}
 			return nil
 		}
 		if h.seeds != nil {
@@ -917,7 +965,7 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		// failure only leaks the address (teardown frees it), so it never fails the
 		// delete of a VM that is already destroyed.
 		if h.publicIPs != nil {
-			if err := h.publicIPs.ReleaseServer(ctx, es.ID, cr.ExternalID); err != nil {
+			if err := h.publicIPs.ReleaseServerBefore(ctx, es.ID, proj.ID, cr.ExternalID, began); err != nil {
 				slog.Error("pve delete: release public IPs", "project", proj.ID, "server", cr.ExternalID, "err", err)
 			}
 		}
@@ -1041,16 +1089,28 @@ type keptMark struct {
 // row is archived with the server's), and past MoveKeepFor also when it fails after this marking (it took the mark
 // over). With no retry the mark stays until the repair in that document. Have the reconcile take a mark past
 // MoveKeepFor for none, as providers.Reconcile does, when that happens on a site.
-func (h *Handler) pveMarkKept(ctx context.Context, es *externalservice.ExternalService, proj *Project, serverExtID string, marked map[string]*keptMark) {
+func (h *Handler) pveMarkKept(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, serverExtID string, marked map[string]*keptMark) {
 	rows, err := h.cloud.FindByServiceProjectAndType(ctx, es.ID, proj.ID, cloud.TypeVolume)
 	if err != nil {
 		slog.Warn("pve delete: mark the kept volumes' rows", "project", proj.ID, "server", serverExtID, "err", err)
 		return
 	}
+	// The boot disk as KeepServerVolumes will read it, not the row's bootable: that is as old as the last sync, and says
+	// something else after the VM's boot order was changed. With no answer every row is marked: a mark too many is cleared.
+	boot := ""
+	if vm, err := ps.ResolveVM(ctx, proj.ID, serverExtID); err == nil && vm != nil {
+		if cfg, err := ps.C.GetVMConfig(ctx, vm.Node, vm.VMID); err == nil {
+			for _, d := range pve.ParseDisks(cfg) {
+				if d.Boot {
+					boot = d.VolID
+				}
+			}
+		}
+	}
 	now := time.Now().UTC()
 	for i := range rows {
 		vol, _ := rows[i].Data["volume"].(map[string]any)
-		if strconv.Itoa(intAny(vol["vmid"])) != serverExtID || vol["bootable"] == true || rows[i].Moving(now) {
+		if strconv.Itoa(intAny(vol["vmid"])) != serverExtID || rows[i].ExternalID == boot || rows[i].Moving(now) {
 			continue
 		}
 		ok, err := h.cloud.MarkMovingIfUnchanged(ctx, &rows[i], &now)
@@ -1291,7 +1351,7 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 		if err := ps.ResizeServer(ctx, proj.ID, cr.ExternalID, pve.ServerSpec{
 			Slug: fl.Slug, VCPUs: fl.VCPUs, RAMMb: fl.RAMMb, DiskGb: fl.DiskGb,
 			StorageProfile: fl.StorageProfile, GPUModel: fl.GPUModel, GPUCount: fl.GPUCount,
-		}, es.PVEStorageHeadroomPct()); err != nil {
+		}, es.PVEStorageHeadroomPct(), es.PVEGPUAliasOf); err != nil {
 			h.fail(w, pveVolumeErr(err))
 			return true
 		}
@@ -1343,17 +1403,17 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 		return true
 
 	case "REBUILD":
-		tpl, herr := h.pveResolveTemplate(ctx, es, proj, strAny(data["imageId"]))
-		if herr != nil {
-			h.fail(w, herr)
-			return true
-		}
 		vm, verr := ps.ResolveVM(ctx, proj.ID, cr.ExternalID)
 		if verr != nil || vm == nil {
 			h.fail(w, serverLookupErr(verr))
 			return true
 		}
-		if tpl.MinDiskGb > 0 && int64(tpl.MinDiskGb) > vm.MaxDisk>>30 {
+		tpl, herr := h.pveResolveTemplate(ctx, es, proj, strAny(data["imageId"]))
+		if herr != nil {
+			h.fail(w, herr)
+			return true
+		}
+		if tpl.MinDiskGb > gibUp(vm.MaxDisk) { // both rounded up: a server fits the image it was made from
 			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("Image %q needs a disk of at least %d GB", tpl.Name, tpl.MinDiskGb)))
 			return true
 		}
@@ -1362,6 +1422,7 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 			srcNode, srcID = vm.Node, id
 		}
 		req := pve.RebuildReq{ProjectID: proj.ID, ServerID: cr.ExternalID, TemplateVMID: srcID, TemplateNode: srcNode, ImageSlug: tpl.Slug}
+		req.SourceOK = h.cloneSourceOK(ps, es, proj, pve.CreateServerReq{ImageSlug: tpl.Slug, TemplateVMID: srcID, TemplateNode: srcNode, TargetNode: vm.Node})
 		// Delivered again with a new instance-id: the new disk's cloud-init runs everything once.
 		if h.seeds != nil {
 			if seed, err := h.seeds.ForServer(ctx, es.ID, proj.ID, cr.ExternalID); err == nil && seed != nil {
@@ -1390,7 +1451,11 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 			}
 		}
 		if err != nil {
-			h.fail(w, pveVolumeErr(err))
+			var he *httpx.HTTPError
+			if !errors.As(err, &he) { // the image went away while its clone waited
+				he = pveVolumeErr(err)
+			}
+			h.fail(w, he)
 			return true
 		}
 		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
@@ -1714,7 +1779,7 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		h.fail(w, zerr)
 		return
 	}
-	serverExt, herr := h.pveServerRef(ctx, proj, serverRef)
+	serverExt, herr := h.pveServerRef(r, proj, es, serverRef)
 	if herr != nil {
 		h.fail(w, herr)
 		return
@@ -1831,17 +1896,110 @@ func displayName(v any, what string) (string, *httpx.HTTPError) {
 	return name, nil
 }
 
-// pveServerRef is the vmid of the server a request names by its row's id (of this project) or by its vmid. The row of a
-// server still being created, or whose create failed, answers its 409 (pendingServerErr): it has no VM yet.
-func (h *Handler) pveServerRef(ctx context.Context, proj *Project, ref string) (string, *httpx.HTTPError) {
-	cr, err := h.cloud.FindByID(ctx, ref)
-	if err != nil || cr == nil || cr.Type != cloud.TypeServer || cr.ProjectID != proj.ID {
-		return ref, nil
+// pveServerRef is the vmid on es of the server a request names by its row's id (of this project) or by its vmid. Every
+// Proxmox cluster numbers its VMs from 100, so the row of a server on another provider is refused (otherLocationErr),
+// and so is a vmid whose provider is not known (ambiguousVMID). The row of a server still being created, or whose
+// create failed, answers its 409 (pendingServerErr): it has no VM yet.
+func (h *Handler) pveServerRef(r *http.Request, proj *Project, es *externalservice.ExternalService, ref string) (string, *httpx.HTTPError) {
+	ctx := r.Context()
+	cr := h.projectRow(ctx, proj, cloud.TypeServer, ref)
+	if cr == nil {
+		return ref, h.ambiguousVMID(r, proj, es, ref)
+	}
+	if cr.ServiceID == "" { // stored without a provider: it says no more than its number
+		if herr := h.ambiguousVMID(r, proj, es, cr.ExternalID); herr != nil {
+			return "", herr
+		}
+	}
+	if herr := h.otherLocationErr(ctx, proj, es, cr); herr != nil {
+		return "", herr
 	}
 	if cr.PendingCreate() {
 		return "", pendingServerErr(cr, false)
 	}
 	return cr.ExternalID, nil
+}
+
+// projectRow is the row ref names by its id when it is one of this type and project, nil otherwise.
+func (h *Handler) projectRow(ctx context.Context, proj *Project, typ, ref string) *cloud.CloudResource {
+	cr, err := h.cloud.FindByID(ctx, ref)
+	if err != nil || cr == nil || cr.Type != typ || cr.ProjectID != proj.ID {
+		return nil
+	}
+	return cr
+}
+
+// serviceOfNamedServer is the provider of the server that a VOLUME or IMAGE create names by its row's id, "" when it
+// names none that way (or the project is not attached to that provider: pveServerRef then refuses it).
+func (h *Handler) serviceOfNamedServer(ctx context.Context, proj *Project, body []byte) string {
+	var req providers.CreateRequest
+	if json.Unmarshal(body, &req) != nil || (req.Type != cloud.TypeVolume && req.Type != cloud.TypeImage) || strAny(req.Data["url"]) != "" {
+		return ""
+	}
+	ref := strAny(req.Data["serverId"])
+	if ref == "" {
+		return ""
+	}
+	if cr := h.projectRow(ctx, proj, cloud.TypeServer, ref); cr != nil && proj.HasService(cr.ServiceID) {
+		return cr.ServiceID
+	}
+	return ""
+}
+
+// otherLocationErr refuses a row of another provider than es, whose external id means nothing on es, or another
+// resource. A row stored without a provider passes.
+func (h *Handler) otherLocationErr(ctx context.Context, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource) *httpx.HTTPError {
+	if cr.ServiceID == "" || cr.ServiceID == es.ID {
+		return nil
+	}
+	what, key := "Server", "server"
+	switch cr.Type {
+	case cloud.TypeNetwork:
+		what, key = "Network", "network"
+	case cloud.TypeSecurityGroup:
+		what, key = "Security group", "securityGroup"
+	}
+	data, _ := cr.Data[key].(map[string]any)
+	theirs := cr.Region
+	if other, err := h.esSvc.Get(ctx, cr.ServiceID); err == nil && other != nil {
+		theirs = h.pveLocationName(proj, other)
+	}
+	return httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("%s %s is in another location (%s). Choose one in %s",
+		what, cmp.Or(strAny(data["name"]), cr.ExternalID), theirs, h.pveLocationName(proj, es)))
+}
+
+// pveLocationName is the name customers see for a provider's location.
+func (h *Handler) pveLocationName(proj *Project, es *externalservice.ExternalService) string {
+	region := h.pveRegion(proj, es)
+	regions, _ := es.Config["regions"].(map[string]any)
+	cfg, _ := regions[region].(map[string]any)
+	return cmp.Or(strAny(cfg["displayName"]), region)
+}
+
+// ambiguousVMID refuses a bare VM number in a project with several Proxmox providers, unless the request names es as
+// its service: the same number is another server on the other one. With one provider every number is fine. A provider that
+// cannot be read may be a Proxmox, so it is a 503; one that was removed is not (ErrNotFound).
+func (h *Handler) ambiguousVMID(r *http.Request, proj *Project, es *externalservice.ExternalService, ref string) *httpx.HTTPError {
+	if _, err := strconv.Atoi(ref); err != nil || cmp.Or(r.Header.Get("x-service-id"), r.URL.Query().Get("serviceId")) == es.ID {
+		return nil
+	}
+	for _, id := range proj.ServiceIDs() {
+		if kind := proj.ServiceProvider(id); id == es.ID || (kind != "" && kind != "proxmox") {
+			continue
+		}
+		other, err := h.esSvc.Get(r.Context(), id)
+		if errors.Is(err, externalservice.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "The locations of this project cannot be read right now. Try again in a moment")
+		}
+		if other.IsProxmox() {
+			return httpx.BadRequest("This project is in more than one location, and serverId does not say which one the server is in. " +
+				"Send the id of the server, or name the location with x-service-id: the server's, or for ATTACH and DETACH the volume's")
+		}
+	}
+	return nil
 }
 
 // serverIDOf reads the server a request names: "" when it has no serverId.
@@ -2168,6 +2326,17 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 		}
 		aerr = ps.ExtendVolume(ctx, proj.ID, vmid, cr.ExternalID, size, es.PVEStorageHeadroomPct())
 	case "DETACH":
+		// The volume's row says which server has it. A server the request names must be of the same cluster.
+		if ref := strAny(data["serverId"]); ref != "" {
+			herr := h.ambiguousVMID(r, proj, es, ref)
+			if srv := h.projectRow(ctx, proj, cloud.TypeServer, ref); srv != nil {
+				herr = h.otherLocationErr(ctx, proj, es, srv)
+			}
+			if herr != nil {
+				h.fail(w, herr)
+				return true
+			}
+		}
 		aerr = ps.DetachVolume(ctx, proj.ID, vmid, cr.ExternalID)
 	case "ATTACH":
 		target, terr := serverIDOf(data)
@@ -2182,7 +2351,7 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 		}
 		if target != "" {
 			var herr *httpx.HTTPError
-			if target, herr = h.pveServerRef(ctx, proj, target); herr != nil {
+			if target, herr = h.pveServerRef(r, proj, es, target); herr != nil {
 				h.fail(w, herr)
 				return true
 			}
@@ -2200,7 +2369,8 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 		for _, vm := range vms {
 			ext := strconv.Itoa(vm.VMID)
 			id := ""
-			if scr, _ := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, ext); scr != nil {
+			// A row of another project is what is left of a server that had the number before: an attach by its id is a 404.
+			if scr, _ := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, ext); scr != nil && scr.Type == cloud.TypeServer && scr.ProjectID == proj.ID {
 				id = scr.ID
 			}
 			out = append(out, map[string]any{"id": id, "externalId": ext, "name": vm.Name, "node": vm.Node})
@@ -2371,7 +2541,7 @@ func (h *Handler) pveCreateImage(w http.ResponseWriter, r *http.Request, u *user
 		h.fail(w, herr)
 		return
 	}
-	serverExt, herr := h.pveServerRef(ctx, proj, serverRef)
+	serverExt, herr := h.pveServerRef(r, proj, es, serverRef)
 	if herr != nil {
 		h.fail(w, herr)
 		return
@@ -2466,7 +2636,11 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 			groupID = strAny(data["securityGroupName"])
 		}
 		// Accept the cache id too.
-		if g, err := h.cloud.FindByID(ctx, groupID); err == nil && g != nil && g.Type == cloud.TypeSecurityGroup && g.ProjectID == proj.ID {
+		if g := h.projectRow(ctx, proj, cloud.TypeSecurityGroup, groupID); g != nil {
+			if herr := h.otherLocationErr(ctx, proj, es, g); herr != nil {
+				h.fail(w, herr)
+				return true
+			}
 			groupID = g.ExternalID
 		}
 		// The console names the group by its display name.
@@ -2514,7 +2688,10 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 			h.fail(w, herr)
 			return true
 		}
-		h.sgRemoteGroupByRow(ctx, proj, &rule)
+		if herr := h.sgRemoteGroupByRow(ctx, proj, es, &rule); herr != nil {
+			h.fail(w, herr)
+			return true
+		}
 		refused, err := h.securityGroupLimited(ctx, proj, es, ps, "securityGroupRules", cr.ExternalID, 1, func() error {
 			return ps.SGAddRule(ctx, proj.ID, cr.ExternalID, rule)
 		})
@@ -2549,7 +2726,10 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 			h.fail(w, herr)
 			return true
 		}
-		h.sgRemoteGroupByRow(ctx, proj, &rule)
+		if herr := h.sgRemoteGroupByRow(ctx, proj, es, &rule); herr != nil {
+			h.fail(w, herr)
+			return true
+		}
 		refused, err := h.securityGroupLimited(ctx, proj, es, ps, "securityGroupRules", cr.ExternalID, 0, func() error {
 			return ps.SGReplaceRule(ctx, proj.ID, cr.ExternalID, ruleID, rule)
 		})
@@ -2603,19 +2783,23 @@ var sgGroupRef = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 
 // sgRemoteGroupByRow lets remoteGroupId be the id of the group's row, as ADD_SECURITY_GROUP takes it: the rule then
 // names the group that row stands for. Whether the group is the project's is decided against Proxmox when the rule
-// is written (pve.SGAddRule), not here.
-func (h *Handler) sgRemoteGroupByRow(ctx context.Context, proj *Project, rule *pve.FirewallRule) {
+// is written (pve.SGAddRule), not here; the row of a group on another provider is refused (otherLocationErr).
+func (h *Handler) sgRemoteGroupByRow(ctx context.Context, proj *Project, es *externalservice.ExternalService, rule *pve.FirewallRule) *httpx.HTTPError {
 	remote := &rule.Source
 	if rule.Type == "out" {
 		remote = &rule.Dest
 	}
 	ref := pve.RemoteGroupOf(*remote)
 	if ref == "" {
-		return
+		return nil
 	}
-	if g, err := h.cloud.FindByID(ctx, ref); err == nil && g != nil && g.Type == cloud.TypeSecurityGroup && g.ProjectID == proj.ID {
+	if g := h.projectRow(ctx, proj, cloud.TypeSecurityGroup, ref); g != nil {
+		if herr := h.otherLocationErr(ctx, proj, es, g); herr != nil {
+			return herr
+		}
 		*remote = pve.RemoteGroupRef(g.ExternalID)
 	}
+	return nil
 }
 
 // sgProtocols are the protocols a rule takes, each with its number; a rule may give the name or the number (as

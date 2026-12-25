@@ -2,6 +2,14 @@
 
 A Kubernetes provider's page (**System → Cloud providers**, the provider, **Connection**) lists every cluster it manages under **Managed clusters**, with the platform (chart) version each one is pinned to.
 
+## Which Proxmox the workers are on
+
+A Kubernetes provider with a Proxmox API address of its own belongs to one Proxmox provider, stored as `config.cluster.proxmoxServiceId`. ProxCloud fills it in by itself where the address, or a platform installed by **Managed services**, says which one it is, and on a site with one Proxmox provider. Otherwise the provider's page shows a note, and a project attached to several Proxmox providers gets an error (409) when it creates a cluster. When you change that address (**PVE API for CAPMOX**), ProxCloud decides the key again by the new address. A note also appears when another Proxmox provider than the one named has the address: new clusters then go on the one that has it. Another note says that none of your Proxmox providers has it: a project without the one named can then create no cluster. If two of them are one Proxmox cluster (**Test connection** says so), add the address to both. Set the key through the API; ProxCloud's `docs/managed-k8s.md`, "Which Proxmox a cluster is on", has the command and what changes with it.
+
+A Kubernetes provider without that address serves every Proxmox provider: a new cluster goes on the first one attached to its project.
+
+A cluster stays on the Proxmox it was created on: upgrades, node group changes and the actions on this page go there, also after the key is changed. A Proxmox provider that a Kubernetes provider names cannot be deleted.
+
 ## Why a cluster is not there yet
 
 A tenant sees a short reason per node group while a cluster is built, and an amber **Needs attention** chip when a node group or the control plane made no progress for a bounded time or hit an error that is not retried. The tenant gets a fixed text per reason code and never the provider's own message, which names nodes, VMIDs and storage.
@@ -30,7 +38,7 @@ A worker runs `kubeadm join` once, at its first boot. When that fails the VM kee
 - A cluster made on an older chart gets the health check when you **Bump** it onto 0.1.14 or later, and it then acts at once on machines already past the timeout.
 - The provider's two keys are the setting of every cluster on chart 0.1.14 or later: ProxCloud writes them into a cluster at every change it makes to that cluster, over what the cluster had. After you change them, **Apply settings** on a cluster's row (shown when the cluster is already on the provider's chart) writes them to that cluster now. There is no per-cluster setting.
 
-A replacement by the health check has not run on a lab: the lab saw only its guard refuse when every worker of a group had failed. Cluster chart 0.1.14 or later (this release pins 0.1.20 for new clusters) and platform chart 0.1.3 (which lets the portal delete a Machine and read the health checks) come with a managed-services platform installed from this release. Until the provider's chart version is 0.1.14 no cluster has a health check, and on a managed-services platform installed from an earlier release Replace answers that the service account cannot delete Machines, until the platform is upgraded to this release.
+A replacement by the health check has not run on a lab: the lab saw only its guard refuse when every worker of a group had failed. Cluster chart 0.1.14 or later and platform chart 0.1.3 or later (which lets the portal delete a Machine and read the health checks) come with a managed-services platform installed from this release. Until the provider's chart version is 0.1.14 no cluster has a health check, and on a managed-services platform installed from an earlier release Replace answers that the service account cannot delete Machines, until the platform is upgraded to this release.
 
 | Code | Usual cause | What to do |
 |---|---|---|
@@ -91,9 +99,14 @@ From cluster chart 0.1.13 ProxCloud decides how many workers of a group each nod
 
 Things to know:
 
+- **A network in a simple zone keeps a cluster on one node**, because such a zone does not connect Proxmox nodes. More workers, a larger flavor of an autoscaled group, another image variant and an upgrade are refused when that node has no room or not the image: publish a version, and each variant of it, on every node that held the one before.
+- **Taking a node out of Kubernetes versions stops upgrades of the clusters on it.** In a simple zone every upgrade of such a cluster, every new node group and every change to an image variant that is not on the node is then refused, and ProxCloud does not move a cluster to another node. Other node group edits go on while the template is on the node, because a group keeps its image. Before you retire a node, have its clusters made new on another one.
+- **Clusters whose workers cannot all reach each other** are listed above the clusters: workers on several nodes of a simple zone, from before that rule. Pods, DNS and Services fail between them while the cluster reads READY. ProxCloud does not move these workers, and from cluster chart 0.1.13 refuses more of them. With the cluster's owner, create a new cluster and move the workloads. Or bring it to one node: **Bump** it if its chart is before 0.1.13, save the data of the volumes on local storage, give an autoscaled group a fixed size, lower the node groups until one node has all workers, wait until the others are gone, and raise them again. With shared workers the list can miss a cluster, because the portal may not see their VMs.
 - **Existing clusters keep the even split** until you set the provider's chart version to 0.1.13 and **Bump** each cluster. After the bump nothing moves until the cluster's node groups change.
-- **A version published on fewer nodes moves workers.** At a cluster's next upgrade or node group edit, the workers on a node that no longer holds the image are deleted at once and rebuilt on the other nodes. Room for them is checked first.
-- **A template that is gone.** A node whose template was removed gets no new worker even while **Kubernetes versions** still names it; when no node holds the image the request is refused with *no node still holds this version's image*. Correct the versions line.
+- **A version published on fewer nodes moves workers.** At a cluster's upgrade to it, the workers on a node that does not hold the image are rebuilt on the other nodes and deleted once those are ready. Room for them is checked first. In a simple zone the upgrade is refused instead.
+- **A new image for a version replaces nothing.** When you change the image in **Kubernetes versions**, the node groups that run keep theirs, also when a tenant edits them. New node groups and upgrades take the new image. Keep the old templates while a group uses them.
+- **A wrong image after an upgrade.** When no new machine comes up from it, correct **Kubernetes versions** and let the tenant save the node groups once more: the groups then take the corrected image.
+- **A template that is gone.** A node whose template was removed gets no new worker even while **Kubernetes versions** still names it; when no node holds the image the request is refused with *no node still holds the group's image*. For a new group correct the versions line. A group that already runs needs an upgrade of the cluster, or a new node group in its place.
 - **One storage name per cluster.** A node where the cluster's worker storage is not active gets no worker.
 - **Local volumes are not followed.** A tenant who scales a group below the number of nodes it runs on is warned in the console; ProxCloud does not read PersistentVolumes.
 
@@ -101,7 +114,7 @@ Things to know:
 
 With block volumes a cluster has one StorageClass per storage profile of the Proxmox provider that holds boot disks, and one of them is its default: a PersistentVolumeClaim becomes a disk on Proxmox. Three things have to be there, and the card **Block volumes of tenant Kubernetes clusters** on the **Connection** tab of the Proxmox provider and of the Kubernetes provider says which one is missing.
 
-1. **The gateway listener** of the portal, at an address the platform's nodes reach. The clusters' storage controllers run on the platform cluster and call the portal through it; the portal calls Proxmox. No Proxmox credential enters a tenant cluster. On the one-host install: `./proxcloud-up.sh install --cluster-gateway <address>` on the portal's host, which restarts the API. With Helm: `api.csiGateway.enabled`, `api.csiGateway.url` and `api.csiGateway.allowedCIDRs`, with cert-manager.
+1. **The gateway listener** of the portal, at an address the platform's nodes reach. The clusters' storage controllers run on the platform cluster and call the portal through it; the portal calls Proxmox. No Proxmox credential enters a tenant cluster. On the one-host install: `./proxcloud-up.sh install --cluster-gateway <address>` on the portal's host, which restarts the API. With Helm, set three values (cert-manager must be there): `api.csiGateway.enabled` to `true`, `api.csiGateway.service.loadBalancerIP` to a free address of your load balancer that the platform's nodes reach, and `api.csiGateway.allowedCIDRs` to the addresses of those nodes. The row `block-volumes` of the platform's Check lists them.
 2. **The gateway token** on the Proxmox provider. The first managed-services install makes it when the listener is on. On a site that ran before, press **Turn on block volumes** on the Proxmox provider's page.
 3. **Cluster chart 0.1.7 or later** on the Kubernetes provider.
 

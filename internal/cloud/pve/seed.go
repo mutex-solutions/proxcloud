@@ -14,9 +14,11 @@ package pve
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"mime/multipart"
@@ -27,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // SeedISOPrefix names a platform-written seed CD on storage.
@@ -298,6 +301,20 @@ func cloudInitSlot(cfg VMConfig) string {
 	return ""
 }
 
+// freeSeedSlot is the slot a seed drive goes on when the VM has none (cloudInitSlot): ide2, in place of another CD too,
+// else the first empty slot cloudInitSlot looks at. scsi1 is left to volumes. A disk is never replaced: "" = no room.
+func freeSeedSlot(cfg VMConfig) string {
+	if strings.Contains(cfg.Str("ide2"), "media=cdrom") {
+		return "ide2"
+	}
+	for _, slot := range []string{"ide2", "ide0", "ide1", "ide3", "sata0", "scsi30"} {
+		if cfg.Str(slot) == "" {
+			return slot
+		}
+	}
+	return ""
+}
+
 // seedVolOf returns the volid of a VM's seed CD ("" = none).
 func seedVolOf(cfg VMConfig) string {
 	v := cfg.Str(cloudInitSlot(cfg))
@@ -361,8 +378,25 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 	if err != nil {
 		return err
 	}
-	cfg, err := s.C.GetVMConfig(ctx, node, vmid)
-	if err != nil {
+	// The VM's config, and the slot for the CD: that of its cloud-init drive, else a free one. Both are asked again once the
+	// CD is uploaded: another server can have taken the number by then, or a disk the slot. No write to that VM was asked
+	// for, so the outcome is known: the artifact does not keep a later seed of the number waiting for an operator.
+	// freed is the slot a dropped cloud-init drive left, which can be one freeSeedSlot does not offer (scsi1).
+	current := func(freed string) (cfg VMConfig, slot string, err error) {
+		if cfg, err = s.VMConfigOf(ctx, node, vmid, artifact.VMUUID); err == nil {
+			if slot = freed; slot == "" || cfg.Str(slot) != "" {
+				slot = cmp.Or(cloudInitSlot(cfg), freeSeedSlot(cfg))
+			}
+			if slot == "" {
+				err = errNoSeedSlot
+			}
+		}
+		if errors.Is(err, ErrOtherVM) || errors.Is(err, errNoSeedSlot) {
+			err = errors.Join(err, s.SeedArtifacts.mutation(ctx, artifact, false))
+		}
+		return cfg, slot, err
+	}
+	if _, _, err := current(""); err != nil {
 		return err
 	}
 	_, name, _, _, _ := ownedSeedVolume(artifact.Volume)
@@ -379,10 +413,12 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 	if err := s.SeedArtifacts.status(ctx, artifact, "uploaded", "", nil); err != nil {
 		return err
 	}
-	old, slot := seedVolOf(cfg), cloudInitSlot(cfg)
-	if slot == "" {
-		slot = "ide2"
-	} else if old == "" {
+	cfg, slot, err := current("")
+	if err != nil {
+		return err
+	}
+	old := seedVolOf(cfg)
+	if cloudInitSlot(cfg) != "" && old == "" {
 		up, err := s.C.SetVMConfig(ctx, node, vmid, map[string]string{"digest": cfg.Str("digest")}, slot)
 		if err == nil {
 			err = seedTaskID(up, node)
@@ -393,7 +429,7 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 		if err != nil {
 			return fmt.Errorf("pve seed: drop cloud-init drive: %w", err)
 		}
-		cfg, err = s.C.GetVMConfig(ctx, node, vmid)
+		cfg, slot, err = current(slot)
 		if err != nil {
 			return err
 		}
@@ -421,6 +457,8 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 	return nil
 }
 
+var errNoSeedSlot = conflictf("The server has a disk on every slot its start-up data could go on. Move a disk from an ide or sata slot to a scsi slot in Proxmox first")
+
 // dropUnattachedSeed requests cleanup of a superseded CD. Its independent
 // artifact journal survives a failed active-seed save and the sync retries it.
 func (s *Service) dropUnattachedSeed(ctx context.Context, node, volid string) {
@@ -429,13 +467,26 @@ func (s *Service) dropUnattachedSeed(ctx context.Context, node, volid string) {
 	}
 }
 
-// SetSeedURL points the VM's smbios1 serial at a URL seed and drops PVE's drive, whose user-data the
-// URL seed replaces anyway.
-func (s *Service) SetSeedURL(ctx context.Context, node string, vmid int, seedURL string) error {
+// ErrOtherVM: the vmid holds another VM than the one asked for.
+var ErrOtherVM = errors.New("pve: the vmid holds another VM now")
+
+// VMConfigOf is the config of vmid while it holds the VM of the SMBIOS uuid ("" = whichever it holds), and ErrOtherVM
+// once it holds another one. A write that sends the config's digest with it changes no other VM.
+func (s *Service) VMConfigOf(ctx context.Context, node string, vmid int, uuid string) (VMConfig, error) {
+	cfg, err := s.C.GetVMConfig(ctx, node, vmid)
+	if err == nil && uuid != "" && vmConfigUUID(cfg) != uuid {
+		return nil, ErrOtherVM
+	}
+	return cfg, err
+}
+
+// SetSeedURL points the smbios1 serial of the VM of uuid ("" = not checked) at a URL seed and drops PVE's drive, whose
+// user-data the URL seed replaces anyway.
+func (s *Service) SetSeedURL(ctx context.Context, node string, vmid int, uuid, seedURL string) error {
 	if u, err := url.Parse(seedURL); err != nil || u.Host == "" {
 		return fmt.Errorf("pve seed: invalid url %q", seedURL)
 	}
-	cfg, err := s.C.GetVMConfig(ctx, node, vmid)
+	cfg, err := s.VMConfigOf(ctx, node, vmid, uuid)
 	if err != nil {
 		return err
 	}
@@ -445,6 +496,7 @@ func (s *Service) SetSeedURL(ctx context.Context, node string, vmid int, seedURL
 	}
 	up, err := s.C.SetVMConfig(ctx, node, vmid, map[string]string{
 		"smbios1": smbiosWithSerial(cfg.Str("smbios1"), SeedSerial(seedURL)),
+		"digest":  cfg.Str("digest"),
 	}, del...)
 	if err != nil {
 		return err
@@ -610,7 +662,8 @@ func seedUploadTaskID(up UPID) error {
 	return nil
 }
 
-// NodeDNS lists the DNS servers the node resolves through: what PVE's own drive tells a guest.
+// NodeDNS lists the DNS servers the node resolves through: what PVE's own drive tells a guest
+// whose VM sets none.
 func (c *Client) NodeDNS(ctx context.Context, node string) ([]string, error) {
 	var d struct {
 		DNS1 string `json:"dns1"`
@@ -627,6 +680,26 @@ func (c *Client) NodeDNS(ctx context.Context, node string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// GuestDNS lists the DNS servers a server's cloud-init is given: the VM's own nameserver, which a clone takes over from
+// its template, else the node's. In the order set: a guest asks its first DNS server first. Proxmox's own drive splits
+// at spaces only, but the field also takes commas and semicolons, and a seed must not carry "a,b" as one address.
+func (c *Client) GuestDNS(ctx context.Context, node string, cfg VMConfig) ([]string, error) {
+	own := strings.FieldsFunc(cfg.Str("nameserver"), func(r rune) bool { return unicode.IsSpace(r) || r == ',' || r == ';' })
+	if len(own) > 0 {
+		return own, nil
+	}
+	return c.NodeDNS(ctx, node)
+}
+
+// SeedDNS lists the DNS servers for a server's seed. With DHCP on the first NIC the VM's own nameserver is left out, so
+// that it does not compete with the lease.
+func (c *Client) SeedDNS(ctx context.Context, node string, cfg VMConfig) ([]string, error) {
+	if addr, _ := ipconfigStatic(cfg.Str("ipconfig0")); addr == "" {
+		return c.NodeDNS(ctx, node)
+	}
+	return c.GuestDNS(ctx, node, cfg)
 }
 
 // UploadISO stores a file on an iso-capable storage (POST .../upload, multipart). Needs

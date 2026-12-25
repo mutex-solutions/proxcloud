@@ -421,6 +421,25 @@ func (c *Client) GetSecretData(ctx context.Context, ns, name string) (map[string
 	return out, nil
 }
 
+// SecretAnnotations reads the annotations of one Secret by its name, and hands on nothing of what it holds. nil when there
+// is no such Secret, or it has none.
+func (c *Client) SecretAnnotations(ctx context.Context, ns, name string) (map[string]string, error) {
+	obj, err := c.get(ctx, fmt.Sprintf(pathSecrets, ns), name)
+	if err != nil || obj == nil {
+		return nil, err
+	}
+	meta, _ := obj["metadata"].(map[string]any)
+	raw, _ := meta["annotations"].(map[string]any)
+	var out map[string]string
+	for k, v := range raw {
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[k] = strValue(v)
+	}
+	return out, nil
+}
+
 // GetSecret reads one Secret by its name: its type and its base64-decoded .data. found is false when there is none.
 // It is the load balancer controller's one read of a Secret (cmd/lb-controller): a GET of a name, never a list.
 func (c *Client) GetSecret(ctx context.Context, ns, name string) (typ string, data map[string][]byte, found bool, err error) {
@@ -689,12 +708,22 @@ func (c *Client) SetScale(ctx context.Context, group, version, plural, ns, name 
 	return err
 }
 
-// SetContainerImage sets the image of one container of an apps/v1 Deployment, as `kubectl set image` does: a
-// strategic merge patch, which merges spec.template.spec.containers by name, so every other container and every other
-// field of this one stay. A Deployment that is not there answers NotFound.
+// SetContainerImage sets the image of one container of an apps/v1 Deployment, as `kubectl set image` does. A
+// Deployment that is not there answers NotFound.
 func (c *Client) SetContainerImage(ctx context.Context, ns, name, container, image string) error {
-	patch := map[string]any{"spec": map[string]any{"template": map[string]any{"spec": map[string]any{
-		"containers": []any{map[string]any{"name": container, "image": image}}}}}}
+	return c.patchContainer(ctx, ns, name, map[string]any{"name": container, "image": image})
+}
+
+// SetMemoryLimit sets the memory limit of one container of an apps/v1 Deployment, as `kubectl set resources` does. A
+// Deployment that is not there answers NotFound.
+func (c *Client) SetMemoryLimit(ctx context.Context, ns, name, container, limit string) error {
+	return c.patchContainer(ctx, ns, name, map[string]any{"name": container, "resources": map[string]any{"limits": map[string]any{"memory": limit}}})
+}
+
+// patchContainer is a strategic merge patch, which merges spec.template.spec.containers by name, so every other
+// container and every other field of this one stay.
+func (c *Client) patchContainer(ctx context.Context, ns, name string, container map[string]any) error {
+	patch := map[string]any{"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": []any{container}}}}}
 	_, err := c.do(ctx, http.MethodPatch, crPath("apps", "v1", "deployments", ns)+"/"+url.PathEscape(name), nil, patch, "application/strategic-merge-patch+json")
 	return err
 }

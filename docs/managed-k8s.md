@@ -70,8 +70,8 @@ One-time, per management cluster (apply order:
 Building a Kubernetes node image does **not** require DHCP as a Kubernetes
 prerequisite. The manual `k8s-node-templates` Actions workflow defaults to
 `network_mode=static`: existing `BUILD_IP` (host CIDR), `BUILD_GATEWAY`,
-`BUILD_NAMESERVER` and optional build VLAN Repository Secrets generate a private
-local NoCloud `cidata` ISO. The live installer and installed build OS receive the
+`BUILD_NAMESERVER` and optional build VLAN secrets of the GitHub environment
+`pve-build-1` generate a private local NoCloud `cidata` ISO. The live installer and installed build OS receive the
 same fixed-MAC Netplan configuration; Packer has an explicit SSH address, with no
 guest-to-runner HTTP seed route. Direct script use still defaults to legacy DHCP,
 so set `PVE_BUILD_NETWORK_MODE=static` explicitly.
@@ -106,6 +106,7 @@ Seed-file twin of the form: `deploy/seed/external-service-dev.json`
 | DNS zone | `config.cluster.dnsZone` | Optional. API FQDN = `<clusterId>.<zone>`. Cluster ids (`pc-c-<8hex>`) never change, and a cluster made before this format keeps the id it has; nothing reads the prefix. |
 | Version → image matrix | `config.cluster.versions` | Curated map `k8s version → node image id`: the only versions offered to customers. Textarea grammar: `1.35.4=<image-id>` per line. |
 | Image variants | `config.cluster.imageVariants` | Alternative node-image builds of the same version, e.g. a GPU build. Grammar: `1.35.4@nvidia=<image-id>`. |
+| Proxmox provider of the workers | `config.cluster.proxmoxServiceId` | The id of one Proxmox provider: new clusters get their workers there. Needed only with `pveApiUrl` and several Proxmox providers. ProxCloud writes it where it is certain; else set it through the API. See [Which Proxmox a cluster is on](#which-proxmox-a-cluster-is-on). |
 | Worker firewall for new clusters | `config.cluster.workerFirewall` | Optional, API only, default `false`. A JSON boolean: the save answers 400 to any other value. `true`: every new cluster's workers go behind the Proxmox VM firewall. **Not verified on a lab**; see [Worker firewall](#worker-firewall). |
 | RWX dataset size | `config.cluster.rwxGiB` | Optional, API or installer (`services.kamaji.rwx_gib`). See [section 9](#9-how-a-cluster-lands-on-proxmox). |
 | Block volumes for tenants | — | Through the CSI gateway only, with no credential in the tenant ([section 9](#9-how-a-cluster-lands-on-proxmox)). `csiSharedStores` and `pveCsiUrl` were removed: the API answers 400 to a `cluster` block that still has one, and the form drops them on save. |
@@ -113,8 +114,93 @@ Seed-file twin of the form: `deploy/seed/external-service-dev.json`
 | Flavors allowlist | `config.cluster.flavors` | Flavor ids offered for node groups. Empty = no restriction. |
 | Node startup timeout | `config.cluster.nodeStartupTimeoutSeconds` | API only (the form keeps the key). Seconds a worker may run without a Node before Cluster API replaces it; absent = 1800, `0` = never. `0` or a whole number from 900 to 86400: the save answers 400 to anything else ([Values the save refuses](#values-the-save-refuses)). Read by cluster chart 0.1.14 and later. See [A worker that does not join](#a-worker-that-does-not-join). |
 | Repair guard | `config.cluster.repairMaxUnhealthy` | API only. Machines of a node group that may be without a Node while one is still replaced; absent = 1. A whole number of 1 or more, never a percentage: the save answers 400 to anything else. |
-| Control plane requests | `config.cluster.controlPlaneRequests` | Written by a managed platform whose `kamaji` node group autoscales, not by hand. A save of the provider keeps it, also from a page that was opened before the run. `true`: the control plane of a new cluster states the CPU and memory it needs (135m and 640Mi per replica), so that a machine more is added when none has room. Read by cluster chart 0.2.0 and later. |
+| Control plane requests | `config.cluster.controlPlaneRequests` | Written by a managed platform whose `kamaji` node group autoscales, not by hand. A save of the provider keeps it, also from a page that was opened before the run. `true`: the control plane of a new cluster states the CPU and memory it needs (135m and 640Mi per replica, and from cluster chart 0.2.2 5m for the konnectivity server), so that a machine more is added when none has room. Read by cluster chart 0.2.0 and later. |
 | Namespace placement | `config.namespacePlacement` | Optional, API only: `{nodeSelector, tolerations}`. A `pc-*` namespace gets the `scheduler.alpha.kubernetes.io/node-selector` and `…/defaultTolerations` annotations and the label `proxcloud.io/platform-role: kamaji`, so the API server puts new tenant control-plane pods there on that node group. They are stamped when the namespace is next ensured: a project's first attach to the provider, or a new cluster create. Nothing in the sync ensures a namespace again, so a project attached before the key was set keeps its namespace as it is until then, and pods already running are not moved. Needs the `PodNodeSelector` and `PodTolerationRestriction` admission plugins on the management cluster's API server; without them the annotations do nothing. Absent: nothing is stamped. A selector that is not label keys and values, or a toleration the API server would refuse, is refused when the provider is built: the API server checks the annotation on every pod create, so it would refuse every pod there. |
+
+### Which Proxmox a cluster is on
+
+A Kubernetes provider with `config.cluster.pveApiUrl` holds one Proxmox API address, so its clusters have their workers on
+one Proxmox cluster, and `config.cluster.proxmoxServiceId` names it. A provider without that address takes the address of the
+Proxmox provider each cluster is put on, so it may serve several and needs no name. Not run on a lab with two Proxmox clusters.
+
+**New clusters** go on the provider named there. When another Proxmox provider lists `pveApiUrl` in its `apiUrl` or `apiUrls` and
+the named one does not, they go on the one that lists it, and a project without that one gets `400`; the provider's page then
+shows a note. The one exception is the Proxmox provider of the managed-services installation that registered the Kubernetes
+provider. When the key is empty they go on the project's only Proxmox provider, with the same `400` when only a provider outside the
+project lists the address. In a project with several:
+
+- with `pveApiUrl`: on the one that has this address in its `apiUrl` or `apiUrls`. When none has it, a create answers `409` and
+  changes nothing, because a guess gave the cluster tokens of one Proxmox and the address of the other;
+- without `pveApiUrl`: on the first one attached to the project.
+
+**One Proxmox cluster registered twice.** ProxCloud refuses a second registration when it is made
+([Several Proxmox clusters](cloud-integration.md#several-proxmox-clusters)), but one from before that check stays, and
+`differentCluster: true` lets one through. **Test connection** on the provider says whether you have one. A cluster create does not ask the
+clusters for their nodes. It goes by the addresses the two list:
+
+- both list `pveApiUrl`: a project that has only one of them gets its clusters there, whichever is named; a project with both gets
+  them on the named one;
+- one lists it: a project that has only the other one gets `400` when it creates a cluster, unless the other one is the named one
+  and the installation's;
+- none lists it, for example because it is a name or a forwarded port that only the management cluster uses: a project that does not
+  have the named one gets the same `400`. With managed services installed the first start of v0.18.0 names the installation's. The
+  Kubernetes provider's page shows a note.
+
+In the last two cases add the address to `apiUrls` of the registration that does not list it, in the last one to both unless the
+named one is the installation's. Do it **before the update** to v0.18.0, and no create is refused. Afterwards it works too: a save of
+an address that leads to a cluster registered twice is accepted while one of the provider's stored addresses answers.
+
+A create also answers `409` when the operator names another provider while it waits for its turn; try again.
+
+**Who sets it.** The installer and a managed-services run write it with the provider. For any other Kubernetes provider with
+`pveApiUrl` ProxCloud fills an empty key when the API starts, when a further Proxmox provider is stored, and when the
+Kubernetes provider is created. The first rule that answers counts:
+
+1. the Proxmox provider of the managed-services installation that registered it;
+2. the only Proxmox provider that has `pveApiUrl` among its addresses. One that is `DISABLED` does not count while another one is
+   enabled;
+3. when none has it, a disabled one included, the only Proxmox provider there is.
+
+Equal regions do not count: the installer and the provider form use the same region key by default.
+
+It never replaces a value there. **A save that changes `pveApiUrl`** and not the key has the key decided again, because the old name
+was about the old address: the Proxmox provider that lists the new address, else rules 1 and 3, else empty. The provider form is such
+a save, and so is a block sent back with the key as it was read. To choose the name yourself, send it in a second save, or send
+another one than the stored one together with the address.
+
+A key filled in, changed or emptied by ProxCloud on a stored provider is in the audit log as an `UPDATE` of the provider by the
+system, with the old and the new value of `config.cluster.proxmoxServiceId`; the two are stored together or not at all.
+When no rule answers, nothing is written, the API log has a warning at each start, and the provider's page shows a note. Then set it yourself. A save replaces the whole `cluster` block, so send the stored block with the
+key added:
+
+```bash
+# AUTH='Authorization: Bearer <operator token>', API=<api url>/api/v1, ID=<Kubernetes provider id>, PVE=<Proxmox provider id>
+curl -fsS -H "$AUTH" "$API/admin/service/$ID" \
+  | jq --arg pve "$PVE" '{config: {cluster: (.data.config.cluster + {proxmoxServiceId: $pve})}}' \
+  | curl -fsS -X PUT -H "$AUTH" -H 'Content-Type: application/json' -d @- "$API/admin/service/$ID"
+```
+
+Naming one takes the Kubernetes service away from the projects that have only other Proxmox providers, unless one of them lists
+`pveApiUrl`: a create there answers `400`. For a provider without `pveApiUrl` leave the key empty unless you want that.
+
+Anything that is not the id of a Proxmox provider answers `400`. A save without the key that leaves the address as it is keeps the
+stored value, also one that somebody else stored meanwhile, and so does the provider form, which has no field for it. `""` clears it;
+where a rule above answers it is filled again at the next start of the API. On a provider of a managed-services installation the next run writes the
+installation's Proxmox provider back. A Proxmox provider that is named here cannot be deleted (`400`), also while the Kubernetes
+provider is disabled: delete the Kubernetes provider first, name another one, or save `""` and delete it before the API starts again.
+
+**Existing clusters keep theirs.** The provider is recorded at a cluster's create, on two Secrets of its namespace on the
+management cluster (its cloud secret and its marker). An upgrade, a node group edit, block volumes, the load balancer
+controller and the worker firewall go by that record, whatever the Kubernetes provider names by now and whichever Proxmox
+provider the project got first. One of the two Secrets is enough. While the record cannot be read these answer `502`, and
+`409` when the two do not agree or the recorded provider is not registered any more; nothing is changed. A cluster with no
+record at all follows the rule for new clusters.
+
+**Before you name another one, or change the address,** while clusters exist: some counts go by the key and the address and not by the
+record, so the clusters made before are no longer seen there on their own Proxmox, unless it lists `pveApiUrl`. These are the room
+that autoscaled clusters may still grow into (in the quota of a server or a volume), the workers still to be built when another
+cluster or server is placed, the list of what uses a node image before it is deleted, and the notice about clusters spread over
+nodes that share no network. While the key is empty, that quota room is held on the Proxmox provider a new cluster would go on, or on the first one attached when a create is refused.
 
 ### Values the save refuses
 
@@ -239,6 +325,19 @@ the download returns `200` with the kubeconfig.
 `ROTATE_KUBECONFIG` follows the same retry rules when either object is missing. Once both exist, Kamaji can
 accept the request even while the control plane is starting. The action returns `200` with `ROTATING` on acceptance,
 including when a rotation is already pending.
+
+### The Secret of the container registry
+
+A customer can give a namespace of a cluster a pull login of the project's container registry (console: **Container
+registry → Access tokens → Use in cluster**; `internal/platform/project/registry_cluster.go`). The portal then writes the
+Secret `proxcloud-registry` into that namespace, over the control plane's address on the services network and with the
+cluster's admin kubeconfig, as it reads StorageClasses. It writes on that request only, touches no other object, and never
+a Secret of that name without the label `app.kubernetes.io/managed-by: proxcloud`.
+
+- An API allowlist that leaves the portal out makes the request fail after 10 seconds, with a message that says so.
+- The nodes pull from the registry's own address: they need to resolve its host name and to reach it on port 443.
+- Deleting the cluster ends the login at once. Deleting the Secret in the cluster does not: the token stays in the project's
+  list until it is revoked, or until the next request for that namespace.
 
 ### Deletion and orphan finalization
 
@@ -424,7 +523,7 @@ group leaves the row at once as well. From v0.14.1 the portal deletes its Machin
 ([a node group that is removed](#a-node-group-that-is-removed)); up to v0.14.0 nothing deleted them, and the group's
 workers stayed. While a group moves to other Proxmox nodes (an upgrade or an edit that puts it on an image those
 nodes hold), its old workers stay until the new ones are ready, and the group's `replicas` and `ready_replicas`
-count both: they can read up to twice the `count`, and `replicas` equals `count` again once the old workers are
+count both: they can read as much as the old count plus the new one, and `replicas` equals `count` again once the old workers are
 gone.
 
 **READY after a change of a node group.** On a production site (2026-11-18) the row read PROGRESSING for 1 min 46 s
@@ -577,7 +676,8 @@ machine that did not join, and **Replace** per machine ([A worker that does not 
 
 **RBAC.** The sync needs `get` and `list` on `machines.cluster.x-k8s.io` and on `proxmoxmachines` and
 `proxmoxclusters.infrastructure.cluster.x-k8s.io`. `deploy/mgmt-cluster/rbac.yaml` and chart `proxcloud-platform`
-0.1.2 and later grant them (the platform BOM names 0.1.5, so a new managed-services install has them). On an install with the older ClusterRole nothing breaks: the sync leaves `progress` and `attention`
+0.1.2 and later grant them; a managed-services platform installed from this release has them.
+On an install with the older ClusterRole nothing breaks: the sync leaves `progress` and `attention`
 out (a 403 or 404 on the read), and the Machines dialog answers "The ProxCloud service account cannot read Machines:
 re-apply deploy/mgmt-cluster/rbac.yaml". That advice holds on an installer-built site; on a managed-services platform
 installed from an earlier BOM the `platform` Application reverts a hand-applied ClusterRole (self-heal), and the access
@@ -586,8 +686,8 @@ keeps its last state instead of losing the flag.
 
 Replacing a machine needs `delete` on `machines.cluster.x-k8s.io`, and the Machines view reads
 `machinehealthchecks.cluster.x-k8s.io` (`get`, `list`). `deploy/mgmt-cluster/rbac.yaml` and chart
-`proxcloud-platform` 0.1.3 and later grant both. The platform BOM names 0.1.5: a managed-services
-platform installed from this release has both. **A platform on an earlier BOM (0.8.x) keeps chart 0.1.2** until it is
+`proxcloud-platform` 0.1.3 and later grant both. A managed-services platform installed from
+this release has both. **A platform on an earlier BOM (0.8.x) keeps chart 0.1.2** until it is
 upgraded to this release's BOM ([managed-services.md](managed-services.md#upgrade-between-boms)): it has neither, the
 replace action answers `502` there, and the
 Machines view shows no health check (the rest of the view works). An installer-built site gets them by applying
@@ -653,6 +753,37 @@ recommends the change while the cluster has one replica.
 
 In the console the button is **Turn on high availability** on the cluster's page. The MCP tool is
 `enable_kubernetes_ha`. The action ran on a test site, from one replica to three.
+
+### CPU of a hosted control plane
+
+On a managed platform a hosted control plane requests no CPU, unless the `kamaji` machines of the platform [autoscale](managed-services.md#node-autoscaling)
+(then 135m for each replica). A pod without a request gets what the others leave when its machine is busy, so the control planes
+get slow first. On test sites with two cores of 2.0 GHz for each `kamaji` machine, a cluster with one API server was away for up
+to 79 seconds while the platform's network agent was replaced beside it.
+
+- **What to do.** Give the group `kamaji` more machines or more cores when the Check row `kamaji-cpu` warns
+  ([before an upgrade](managed-services.md#how-to-upgrade)).
+- **Cluster chart 0.2.2 is published, but no release pins it.** It gives each container a small CPU request. When a running cluster
+  moved to it from 0.2.1, the starting pods had a request and the serving ones had none, and on three of seven test sites its API
+  failed for 10 to 56 seconds, with three replicas too. Do not set it as a provider's `chartVersion`.
+- **The chart source, 0.3.0, has the request too**, and no platform BOM pins it: the API server requests 30m, the controller manager
+  10m, the scheduler and the konnectivity server 5m each, 50m for one replica. A site of the installer registers the chart of its
+  checkout, and `make install` moves its own sandbox cluster to that chart. Give an etcd that runs there
+  [a request of its own](install.md#a-cpu-request-for-an-etcd-that-runs) first, and expect the same failure when a running cluster moves.
+- **Why so little.** A pod whose request does not fit does not start, which is worse than a slow one. A control plane uses about
+  0.6 GiB of memory, so on a machine with up to about 11 GiB for each core the memory runs out first. For one machine that also holds
+  Kamaji and three members of etcd:
+
+  | Machine | CPU left for control planes | Control planes by CPU | By memory | Clusters with one replica |
+  |---|---|---|---|---|
+  | 2 cores, 4 GiB (Homelab) | 1750m | 35 | 3 | 2 |
+  | 4 cores, 8 GiB (Standard) | 3750m | 75 | 9 | 8 |
+  | 2 cores, 16 GiB | 1750m | 35 | 21 | 20 |
+  | 2 cores, 32 GiB | 1750m | 35 | 44 | 34 |
+
+  By memory is as the portal counts it: nine tenths of the machine, 640 MiB for each control plane, and etcd as two of them. For the
+  clusters count each replica, and those of the largest cluster twice: an update starts the new pods beside the old ones. Where they do
+  not fit the old ones go on serving, and the cluster stays in progress until the group has more cores or machines.
 
 ### Autoscaling a node group
 
@@ -751,6 +882,34 @@ when it has as many ready nodes as its MachineDeployments ask for.
   at the minimum ([A worker that does not join](#a-worker-that-does-not-join)), whose guard for such a group is its
   maximum minus one.
 
+**The addresses of the cluster's own MetalLB.** A worker that joins announces every address of it for a moment, and some then
+stay on it: connections to addresses that move are cut (#1206). The autoscaler adds workers without anybody doing anything.
+Services on the ProxCloud load balancer are not affected. From cluster chart 0.3.0 the owner can choose that only nodes of
+groups with a fixed size announce: the switch **Only fixed node groups answer for load balancer addresses** on the
+cluster's page, or
+
+```json
+{"action": "SET_FIXED_NODES_ANNOUNCE", "data": {"enabled": true}}
+```
+
+- **It is off, for a new cluster too.** With it on, no node answers for a Service with `externalTrafficPolicy: Local` whose
+  pods run only on autoscaled nodes, although `kubectl` still shows its address: NGINX Gateway Fabric makes such Services.
+  That is worse than what it prevents, and only the owner knows where the pods run. Keep them on a
+  fixed group (`nodeSelector` on `proxcloud.io/node-group`) before you turn it on.
+- **When it is in effect.** It starts when one group autoscales and the fixed ones have two machines or more, two of them
+  Ready. After that one Ready node is enough. A fixed group with a `NoSchedule` or `NoExecute` taint does not count:
+  MetalLB does not run there. A new or renamed group is named once it has a Ready node, by the services sync or a read of
+  the cluster. The cluster's row says it: `fixed_nodes_announce` is the choice, `announcing_groups` the
+  groups that answer (empty: all nodes).
+- **When all nodes of the fixed groups are down, no address answers**, although autoscaled nodes run: they take the addresses
+  over only when the portal notices, at the next services sync (every 15 minutes) or read of the cluster, and ArgoCD has
+  applied it. Without the choice MetalLB moves the addresses by itself. Have fixed nodes on more than one Proxmox node where the
+  network's zone allows it ([one node in a `simple` zone](#one-proxmox-node-in-a-simple-zone)).
+- **Turning it on or off can move addresses once**, and so can an edit that changes the fixed groups. A worker that joins a
+  fixed group still disturbs them.
+- **How:** the portal writes `proxmox.metallb.nodeSelectors`, which the chart renders into the cluster's
+  `L2Advertisement`. A cluster on an older chart answers 409, and its page does not show the switch. Not run on a lab yet.
+
 **Quota.** A group counts at its maximum: at a create, at an edit, and for the other clusters of the project. The room
 between the workers that exist and the maximum is held, also for a cluster on another Kubernetes provider over the same
 Proxmox: a server, a resize, a volume, an image, a restore or a
@@ -833,13 +992,14 @@ What follows from keeping the old workers:
 - **Nothing bounds the wait.** When the replacements never become ready (no room on the new nodes, an image that
   does not boot, a worker that does not join), the old workers stay, serve and are billed until someone acts: the
   group's `progress` names what a new machine waits for once that machine exists, and [a worker that does not
-  join](#a-worker-that-does-not-join) or one more edit is the way on. While no new machine exists at all (the sync
+  join](#a-worker-that-does-not-join) or one more edit is the way on. For a wrong image the operator first corrects the
+  version's line, and the next edit takes it ([a node group keeps its image](#a-node-group-keeps-its-image)). While no new machine exists at all (the sync
   controller has not applied the values), the group has no `progress`: every machine it has is ready, and its
   `replicas` equals `count`, because only the old MachineDeployments exist. The cluster's row shows nothing then:
   only a look at the MachineDeployments shows that the move is not done. `replicas` above `count` comes later, when
   new workers exist beside the old ones. The portal does not give up for the tenant.
 - **Old and new workers exist together for a time**, and each is a server of the project and billed while its VM
-  exists: a group of `count` workers holds up to twice that until the old ones are drained. The project's usage
+  exists: a group holds as much as its old count plus the new one until the old ones are drained. The project's usage
   counts them all ([quota](#4-billing)): no request is refused for it at the move, another create in the project can
   answer 409 meanwhile, and the project can stand over a limit until the old workers are gone.
 - **A MachineDeployment that a v0.14.0 upgrade or edit left on a node its group no longer uses** is deleted by the
@@ -855,6 +1015,7 @@ templates and its MachineHealthCheck, which select nothing and go with the clust
 **Two changes of one cluster.** Every change of a cluster reads its Application and writes all of it back. From
 v0.15.0 the read and the write are one step under a lock of the cluster (`k8s-app-<provider id>-<cluster id>`, a row of
 the `shedLock` table, so it holds across API replicas): `UPGRADE`, `SET_NODE_GROUPS`, `SET_HA`, `SET_OIDC`, `SET_ADDONS`,
+`SET_FIXED_NODES_ANNOUNCE`,
 `APPLY_PLATFORM_UPDATE`, the operator's bump of the chart, the switch to the CSI gateway and the load balancer
 controller's enable of one cluster run one after the other, and none writes back values that another one changed after its read. A change waits up to 30 s
 for the one that runs, then answers `409 Another change of this cluster is running. Try again in a moment.` and
@@ -1028,10 +1189,37 @@ The placement rule (`kamajiPlaceGroups`, `pve.PlaceReplicas`, `pve.RemoveReplica
    loses: **which machine of that node goes is Cluster API's choice** (the MachineDeployment's deletion order,
    `Random` by default; the chart does not set it). On the lab a scale-down removed the older, original worker
    of the node and kept the one added last. "A running worker never moves" holds per node, not per machine.
-5. **The image string changes** (an UPGRADE to a version published on other nodes, or the operator edited
-   `config.cluster.versions` and the next node group edit picks it up): replicas on nodes that still hold the image
-   stay, a new node starts at 0, and the replicas of a node that no longer holds it are placed as new ones, by rule 2.
+5. **The image string changes** (an UPGRADE to a version published on other nodes, or an edit that gives the group
+   another `imageVariant`): replicas on nodes that still hold the image stay, a new node starts at 0, and the replicas
+   of a node that no longer holds it are placed as new ones, by rule 2. After a change of `config.cluster.versions`
+   alone [a group keeps the image it runs](#a-node-group-keeps-its-image).
 6. **In a `simple` zone all workers go to one Proxmox node** (from v0.17.0), see the next section.
+
+#### A node group keeps its image
+
+After the operator has given a version another image in `config.cluster.versions`, an edit (`SET_NODE_GROUPS`) leaves every
+group on the image it runs, and new workers of the group are cloned from that one too. A new node group, a group whose
+`imageVariant` the edit changes and an `UPGRADE` take the provider's image of that moment. Up to v0.17.0 an edit of one group
+put all groups of the cluster on the new image, which replaced their workers.
+
+- **Nodes that are added to the line** are used by the next edit, on a cluster with chart 0.1.13 or later, when the line still
+  names every template the group runs (`pve1=9210,pve2=9211` becomes `pve1=9210,pve2=9211,pve3=9212`). No worker is
+  replaced for that. A cluster on an older chart uses them after its platform update or an upgrade.
+- **A node that is taken out of the line** still gets new workers of the groups that run its template, as long as the
+  template is there.
+- **A wrong image is repaired by an edit.** When an upgrade or a create went to an image from which no machine came up, correct
+  the line and edit the node groups (the same counts will do): a group moves to the corrected line when at least one of its
+  templates has made a machine and none of them joined. The line must still name every template from which a machine did join,
+  so no worker that ever joined is replaced. On a chart before 0.1.13 this works only while no machine joined from any
+  template of the group's image. When the Machines cannot be read, the groups keep their image and the API log says so
+  (`kamaji: Machines not read, the node groups keep their images`).
+- **Keep the old templates** while a group uses them.
+  [Delete](template-updates.md#delete-a-withdrawn-template) refuses to remove a template that a node group names. When one
+  was removed in Proxmox by hand, its node gets no new worker of the group on chart 0.1.13 or later. Not checked are a larger
+  flavor for the same workers and, on an older chart, more workers: such an edit is accepted and its new machines cannot be
+  cloned, while the old workers stay. The way out is an upgrade, or a new group in place of the old one.
+- **To bring a group to the new image on the same Kubernetes version**, add a node group, move the workload to it and remove
+  the old group.
 
 #### One Proxmox node in a `simple` zone
 
@@ -1043,15 +1231,35 @@ therefore reads the zone of the cluster's network when a request asks for room, 
   autoscales at its maximum. When there is none it answers 409.
 - **More workers, a new node group or a higher maximum** go to the node that has the cluster's workers. When that node has no
   room, or not the image, the edit answers 409. A node group with another name is made again, so it goes to that node too.
-- **A cluster that is on several nodes already** (made before v0.17.0) gets no more workers: such an edit answers 409.
-  ProxCloud does not move its workers. Create a new cluster, or lower the node groups until one node has all workers.
-  Fewer workers, a removed group, another name for a group, labels and an upgrade work as before.
-- **While the zone cannot be read**, these requests answer 503. A scale-down, a larger flavor and an upgrade do not read it.
+- **An upgrade, a new node group or another `imageVariant`** whose image is not on that node answers 409 (an upgrade and
+  another variant from v0.18.0; before, the workers moved to the nodes that have the image, which could be several). Publish
+  a version, and each variant of it, on every node that held the one before. After a node is taken out of the provider's
+  versions, these are refused for the clusters on it. Other edits go on while the template is on the node:
+  [a group keeps its image](#a-node-group-keeps-its-image). ProxCloud moves no cluster to another node: to
+  retire a node, its clusters have to be made new on another one first.
+- **A larger flavor of a group that autoscales** places its maximum again, on that node (from v0.18.0; before, on any).
+  While it is checked the room at the old size still counts, so it can be refused where it would just fit: lower the
+  maximum first.
+- **A cluster that is on several nodes already** (made before v0.17.0, or moved there by an upgrade before v0.18.0) gets
+  no more workers: such an edit answers 409. Fewer workers, a removed group, another name for a group, labels, a larger
+  flavor and an upgrade work as before, and can use several nodes.
+- **While the zone cannot be read**, a request that needs a place answers 503. One that places nothing does not read it: a
+  scale-down, and an upgrade whose image is on the nodes the workers are on.
 
-An upgrade follows rule 5 alone: when the new version's image is not on the cluster's node, the workers move to the nodes
-that have it, which can be several. Publish a version on every node that held the one before. A larger flavor of a group
-that autoscales places its maximum again by rule 2 alone, which can be on several nodes. The nodes a zone is limited
-to (`nodes` of the zone in Proxmox) are not read, in no type of zone.
+**To find the clusters that are spread already:** from v0.18.0 the Kubernetes provider's page lists them above its
+clusters, with their Proxmox nodes (`spreadClusters` in `GET /api/v1/admin/service/{id}/k8s-clusters`). A node counts when
+a worker's VM is on it, or when an autoscaled group may make one there. With shared workers
+(`cluster.shared`) the list can miss a cluster: their VMs may be in a pool that the portal cannot read. ProxCloud moves no
+worker of a cluster on the list. What to do, with the cluster's owner:
+
+1. Create a new cluster, which gets one node, or one that spans several on a network of an EVPN or a VLAN zone, and move
+   the workloads. This is the way without a loss.
+2. Or bring the cluster to one node: remove or lower the node groups until all workers are on one Proxmox node (one group
+   with one worker is, and a group that autoscales needs a fixed size first), wait until the others are gone, and raise
+   them again. **Bump** a cluster on a chart before 0.1.13 first, or its workers are spread again. Pods whose volume is on
+   the local storage of a node that lost its workers cannot start elsewhere: save that data first.
+
+The nodes a zone is limited to (`nodes` of the zone in Proxmox) are not read, in no type of zone.
 
 A plain bridge, a VLAN, EVPN, QinQ or VXLAN zone and a site with one Proxmox node: rules 1 to 5 alone. A cluster on a
 chart before 0.1.13 is not placed by ProxCloud at all.
@@ -1066,9 +1274,9 @@ Refusals are all or nothing and happen before anything is reserved, minted or wr
 | `409 Node group "G": only K of N new workers fit for its maximum of M (flavor F: X vCPU, Y MB, Z GiB disk). The room for the maximum is held from the start. Lower the maximum, choose a smaller flavor, or contact the operator.` | The nodes have no room for the maximum of a group that autoscales |
 | `409 Node group "G": this version's image is not on the Proxmox nodes of K of its workers. Moving them needs N free worker addresses and the cluster has M. Every group counts at its maximum, and so do the nodes the workers leave. Reduce the groups and their maxima first, wait until a move that is under way has ended, or ask the operator to put the image on those nodes.` | A group that autoscales would move, or moves already, and the cluster's 16 worker addresses do not hold every group at its maximum beside the most the old nodes may still have |
 | `409 Node group "G": no node that holds this version's image has the cluster's storage. Contact the operator.` | The cluster's storage is active on none of the image's nodes |
-| `409 Node group "G": no node still holds this version's image. Contact the operator.` | The template of the image string is gone from every node that has the cluster's storage (removed or moved after the provider's versions were set) |
+| `409 Node group "G": no node still holds the group's image. Contact the operator.` | The template of the group's image string is gone from every node that has the cluster's storage (removed or moved after the provider's versions were set). For a new group correct `config.cluster.versions`. A group that runs [keeps its image](#a-node-group-keeps-its-image): upgrade the cluster, or add a new group in its place |
 | `409 The network of this cluster does not connect Proxmox nodes, so all its workers must run on the same node, and no node has this version's image and room for all of them. …` | A create in a `simple` zone |
-| `409 Node group "G": … All workers of this cluster must run on the same Proxmox node, because its network does not connect the nodes.` | The node of a cluster in a `simple` zone has no room, or not the image or the storage |
+| `409 Node group "G": … All workers of this cluster must run on the same Proxmox node, because its network does not connect the nodes.` | The node of a cluster in a `simple` zone has no room, or not the image or the storage: more workers, a larger flavor of a group that autoscales, or an upgrade |
 | `409 The workers of this cluster are on several Proxmox nodes and its network does not connect those nodes, so the workers cannot all reach each other. It cannot get more workers. …` | More workers, a new group or a higher maximum for a cluster in a `simple` zone that is on several nodes |
 | `503 proxmox cluster unavailable` | Nodes, VMs, storage or the zone of the cluster's network could not be read |
 | `409 Another change is being placed on this provider. Try again in a moment.` | The lock was held for 30 s. A server create and turning on protection of a server take it too |
@@ -1084,7 +1292,8 @@ What it does not do:
   replacements are built first, then the old workers are drained and deleted, at the next services sync or read of
   the cluster. Up to v0.14.0 nothing deleted it (ArgoCD does not prune it), and those workers stayed. Room for the
   replacements is checked before the edit is written. Publishing a version on fewer nodes than the current one
-  therefore moves workers at each cluster's next upgrade or node group edit.
+  therefore moves workers at each cluster's upgrade to it. A node group edit does not
+  ([a node group keeps its image](#a-node-group-keeps-its-image)).
 - **Nodes whose storage has another name.** One storage name per cluster: a node where it is not active gets no
   replica.
 - **No capacity check** for a flavor changed in place (every worker of the group is replaced where it is) or for the
@@ -1093,8 +1302,10 @@ What it does not do:
 - **Existing clusters are untouched** until an operator sets the provider's `chartVersion` to 0.1.13 and bumps each
   cluster (**Bump** on the provider page, or the tenant's *Apply platform update*). A cluster on an older chart gets
   no `machinePlacement` and no check, exactly as before. After the bump its render is the same until its node groups
-  change. The platform BOM pins chart 0.2.1 for tenant clusters, which keeps the placement of 0.1.13: a managed-services platform
-  installed from this release registers its Kubernetes provider with `chartVersion` 0.2.1, and an installer-built
+  change. Later charts keep the placement of 0.1.13. The platform BOM names the chart for tenant clusters
+  (`tenantCharts.kubernetes` in `deploy/platform/platform-bom.yaml`, or `GET /api/v1/admin/platform/bom` on a running
+  portal): a managed-services platform installed from this
+  release registers its Kubernetes provider with that version as `chartVersion`, and an installer-built
   site registers the chart's source version. A platform installed from an earlier BOM keeps the `chartVersion` it
   was registered with until the operator sets it on the provider, or until an upgrade to this release's BOM writes
   the new one (an apply on a platform of a BOM this build does not carry is refused, `bom_unsupported`).
@@ -1139,8 +1350,8 @@ connection dropped:
 | 60s, tunnel idle 9 to 53 s before the fault | 10 | 27 to 71 s |
 
 - **What the platform update of an existing cluster restarts for it:** the pods of the hosted control plane, once, which
-  chart 0.2.0 replaces in any case. The agents get the same value from Kamaji 26.12.4-edge, which the platform BOM pins, as
-  soon as the platform runs it. The chart also gives them `--sync-forever=true`: an agent goes on looking for API servers,
+  chart 0.2.0 replaces in any case. The agents get the same value from Kamaji 26.12.4-edge, as soon as
+  the platform runs it. The chart also gives them `--sync-forever=true`: an agent goes on looking for API servers,
   so new ones have a tunnel before the old ones stop. A platform upgrade that replaced the cluster's API servers has written
   it already; otherwise the update also replaces the agents, once.
 - **How the agents are replaced:** one worker at a time. An agent that is told to stop goes on serving for the 30 seconds
@@ -1261,7 +1472,10 @@ attached).
 - Once a deleted cluster's workers are gone, the release revokes the credential, then deletes every disk the registry
   still holds for it, `Retain` PersistentVolumes included: with the cluster gone nothing can mount them. A disk PVE
   refuses to delete (still in use) keeps the cluster's marker, and the sweep tries again; the cluster's PVE tokens,
-  addresses and dataset are released in the meantime.
+  addresses and dataset are released in the meantime. The release does not look which VM a disk is attached to: one that
+  somebody attached to another VM by hand is deleted too, so copy the data you want to keep. Before each delete the API log
+  has `csi gateway: deleting a disk of a deleted cluster` (level `INFO`, so not with
+  `logging.level.root` at `WARN` or `ERROR`) with `cluster`, `project` and `volume`.
 
 Deployments: the chart's `api.csiGateway` (its own port, a Service with `externalTrafficPolicy: Local`, a certificate from
 a CA made with cert-manager, a NetworkPolicy that admits the port from `allowedCIDRs` only); `make install` in split mode
@@ -1274,12 +1488,31 @@ listener is `--cluster-gateway`, which `install` asks for when it turns managed 
 **Turning block volumes on.** Two things, in this order (from v0.17.0):
 
 1. **The listener**, at an address of the portal that the platform's nodes reach: Compose
-   `./proxcloud-up.sh install --cluster-gateway <address>` (it restarts the API, for some seconds), Helm
-   `api.csiGateway.enabled`, `.url` and `.allowedCIDRs` (needs cert-manager).
+   `./proxcloud-up.sh install --cluster-gateway <address>` (it restarts the API, for some seconds), Helm the values
+   below.
 2. **The Proxmox token.** The first install of managed services makes it by itself. On a platform that runs already,
    press **Turn on block volumes** on the Proxmox provider's page (`POST /api/v1/admin/service/{id}/block-volumes`).
    Nothing has to run as root: the portal token makes it with the rights the managed-services script gave it. The
    installer (split mode) writes its own token, which is used as it is.
+
+**With Helm** the chart cannot know which address is free and which nodes may call, so the listener is off until you
+give both. It needs cert-manager in the portal's cluster:
+
+```yaml
+api:
+  csiGateway:
+    enabled: true
+    service:
+      loadBalancerIP: 192.0.2.50      # a free address of that cluster's load balancer, reached by the platform's nodes
+    allowedCIDRs: [192.0.2.16/28]     # the platform's nodes: the row block-volumes of the Check lists them
+```
+
+- The gateway's URL is made from that address and `port` (8443). Set `url` (`https://<host>:<port>`) instead for a DNS
+  name, a `NodePort`, or an address that an annotation gives.
+- Without an address the chart refuses to render. Without `allowedCIDRs` the listener refuses every call, and the notes of
+  `helm upgrade` say so. The rule is a NetworkPolicy: the network of the portal's cluster must enforce those.
+- The Check lists the addresses once the settings of managed services are saved: read the row, set the values, then
+  install. On a routed platform network the calls arrive from the Proxmox node's address: allow that one.
 
 New clusters have a default StorageClass from then on. **Nothing turns on by itself**: a portal upgraded from v0.16.x
 without a listener, or with one and no token, makes clusters as it did, and says so in the Check (row `block-volumes`),
@@ -1484,6 +1717,9 @@ call for its own cluster, and minting it again rotates it.
   work as on any pair, and project teardown deletes it. When the cluster is released (`kamaji.OnClusterGone`, with or
   without a controller), the credential is revoked first, then the appliances, the addresses with their `FLOATING_IP`
   rows, the row and the state go.
+- Each appliance the platform builds this way is an audit event of the project: `CLOUD_RESOURCE_CREATE` on the load
+  balancer, by the actor `System`, with the cluster (`clusterId`) and the VM (`serverId`). A build that fails is one
+  with outcome `FAILURE`, once for a reason and not at every retry; the backend's own words are for the operator alone.
 - What the tenant pays: the two appliances are `SERVER` rows of the project with their `VOLUME` rows, billed from the
   first Service until the cluster is deleted, and each address is a billed `FLOATING_IP`. The pass that allocates an
   address writes that row, billed from the allocation on, and the pass that gives the address back archives it: a
@@ -1656,7 +1892,8 @@ second one of the `proxcloud-api` image: no image, tag or workflow of its own.
   `AnnotationNotSupported`, `InvalidAnnotation`, `LoadBalancerLbMethodUnknown`, `LoadBalancerIPIgnored`,
   `KeepAddressLimit`, each once while it stands.
   `LoadBalancerNotReady` (Warning) says why a Service is still building when the cluster's balancer reads `ERROR`: an
-  appliance that could not be built, with the reason where the tenant can act on it (a quota, no capacity) and that
+  appliance that could not be built, with the reason where the tenant can act on it (a quota, no capacity) or ask
+  for it (the image of `config.lbImage` is missing) and that
   the portal tries again every five minutes, or appliances that did not become ready or refused the config, in the
   words of the balancer's `statusMessage`. The API log has the whole reason: `load balancer: an appliance could
   not be built`, with `err` and `cause`. A build that goes well is the two lines `building an appliance` and

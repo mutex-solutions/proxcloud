@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -153,6 +154,42 @@ func md(cluster, group string, want, have, ready float64) map[string]any {
 			"labels": map[string]any{labelClusterName: cluster, labelNodeGroup: group}},
 		"spec":   map[string]any{"replicas": want},
 		"status": map[string]any{"replicas": have, "readyReplicas": ready, "upToDateReplicas": have, "phase": "ScalingUp"},
+	}
+}
+
+// Which templates the machines of a cluster were made from, and whether one of each came up as a node.
+func TestBuiltTemplates(t *testing.T) {
+	from := func(name, node string, vmid float64) map[string]any {
+		pm := pmachine(name, "True", "", "")
+		pm["spec"] = map[string]any{"sourceNode": node, "templateID": vmid}
+		return pm
+	}
+	joined := func(m map[string]any) map[string]any {
+		m["status"].(map[string]any)["nodeRef"] = map[string]any{"name": "node"}
+		return m
+	}
+	api := newFakeAPI()
+	svc := NewWithAPI(api, testCfg(), "svc-1")
+	api.crs = map[string][]map[string]any{
+		"machines": {
+			joined(machine("pc-c-a", "workers", "old", "Running", 60)), machine("pc-c-a", "workers", "new", "Provisioned", 40),
+			joined(machine("pc-c-a", "workers", "up", "Running", 60)), machine("pc-c-a", "workers", "joining", "Provisioned", 1),
+			machine("pc-c-a", "workers", "pending", "Pending", 1), joined(machine("pc-c-b", "workers", "other", "Running", 60)),
+		},
+		"proxmoxmachines": {from("old", "pve1", 9201), from("new", "pve1", 9998), from("up", "pve2", 9202), from("joining", "pve2", 9202), from("other", "pve3", 9203)},
+	}
+	got, err := svc.BuiltTemplates(context.Background(), "p1", "pc-c-a")
+	if want := map[string]bool{"pve1=9201": true, "pve1=9998": false, "pve2=9202": true}; err != nil || !maps.Equal(got, want) {
+		t.Errorf("BuiltTemplates = %v, %v, want %v", got, err, want)
+	}
+	// A node whose template cannot be told: no answer, so that no group is moved by a guess.
+	api.crs["proxmoxmachines"] = api.crs["proxmoxmachines"][1:]
+	if got, err := svc.BuiltTemplates(context.Background(), "p1", "pc-c-a"); err == nil || got != nil {
+		t.Errorf("a node of an unknown template: %v, %v", got, err)
+	}
+	api.crsErrFor = map[string]error{"proxmoxmachines": &kamajik8s.APIError{Status: 403, Message: "forbidden"}}
+	if got, err := svc.BuiltTemplates(context.Background(), "p1", "pc-c-a"); err == nil || got != nil {
+		t.Errorf("a forbidden read: %v, %v", got, err)
 	}
 }
 
@@ -655,5 +692,41 @@ func TestReplaceMachineError(t *testing.T) {
 	plain := errors.New("dial tcp: connection refused")
 	if ReplaceMachineError(plain) != plain || ReplaceMachineError(nil) != nil {
 		t.Error("any other error, and nil, must come back as they are")
+	}
+}
+
+// Which workers report to their API server, from what Cluster API copies off the Node.
+func TestWorkers(t *testing.T) {
+	joined := func(name string, cond map[string]any) map[string]any {
+		m := machine("c", "w", name, "Running", 60, cond)
+		m["status"].(map[string]any)["nodeRef"] = map[string]any{"name": name}
+		return m
+	}
+	leaving := joined("leaving", condition("NodeReady", "Unknown", "NodeReadyUnknown", 1))
+	leaving["metadata"].(map[string]any)["deletionTimestamp"] = ago(1)
+	sandbox := joined("sandbox", condition("NodeReady", "True", "NodeReady", 50))
+	sandbox["metadata"].(map[string]any)["namespace"] = SandboxNamespace
+	api := newFakeAPI()
+	api.crs = map[string][]map[string]any{"machines": {
+		sandbox,
+		joined("ready", condition("NodeReady", "True", "NodeReady", 50)),
+		joined("disk-full", condition("NodeReady", "False", "NodeNotReady", 3)),
+		joined("silent", condition("NodeReady", "Unknown", "NodeReadyUnknown", 2)),
+		joined("not-read", condition("NodeReady", "Unknown", "ConnectionDown", 2)),
+		leaving,
+		machine("c", "w", "new", "Provisioned", 4, condition("NodeReady", "Unknown", reasonNodeNotExist, 4)),
+	}}
+	got, err := NewWithAPI(api, testCfg(), "svc-1").Workers(t.Context())
+	if err != nil || len(got) != 6 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	for i, want := range []Worker{{Name: "ready", Reports: true}, {Name: "disk-full", Reports: true}, {Name: "silent", Silent: true}, {Name: "not-read"}, {Name: "leaving"}, {Name: "new"}} {
+		if got[i].Name != want.Name || got[i].Silent != want.Silent || got[i].Reports != want.Reports || got[i].Since.IsZero() {
+			t.Errorf("%+v, want %+v", got[i], want)
+		}
+	}
+	api.crsErr = errors.New("boom")
+	if _, err := NewWithAPI(api, testCfg(), "svc-1").Workers(t.Context()); err == nil {
+		t.Error("a list that failed reads as no worker")
 	}
 }

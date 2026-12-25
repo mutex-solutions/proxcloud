@@ -33,6 +33,7 @@ type K8sAPI interface {
 	ApplySecret(ctx context.Context, ns, name string, stringData map[string]string, labels, annotations map[string]string) error
 	ApplyResourceSetSecret(ctx context.Context, ns, name string, stringData, labels map[string]string) error
 	GetSecretData(ctx context.Context, ns, name string) (map[string][]byte, error)
+	SecretAnnotations(ctx context.Context, ns, name string) (map[string]string, error)
 	ListSecrets(ctx context.Context, ns, labelSelector string) ([]map[string]any, error)
 	ListSecretsAllNamespaces(ctx context.Context, labelSelector string) ([]map[string]any, error)
 	AnnotateSecret(ctx context.Context, ns, name string, annotations map[string]string) error
@@ -149,8 +150,31 @@ type ClusterSecrets struct {
 	ComputeServiceID string
 }
 
-// annotationComputeService records ClusterSecrets.ComputeServiceID on the cloud secret.
+// annotationComputeService records ClusterSecrets.ComputeServiceID on the cloud secret and on the marker.
 const annotationComputeService = "proxcloud.io/compute-service"
+
+// computeRecord is the Proxmox provider recorded at the cluster's create, "" when neither of its two Secrets names one. One
+// of them is enough: losing the other must not send the cluster to whatever provider is named by now. Each is read by its
+// name, because a list of the namespace's Secrets can be longer than the client reads.
+func (s *Service) computeRecord(ctx context.Context, ns, clusterID string) (string, error) {
+	recorded := ""
+	for _, name := range []string{CloudSecretName(clusterID), MarkerSecretName(clusterID)} {
+		annotations, err := s.api.SecretAnnotations(ctx, ns, name)
+		if err != nil {
+			return "", err
+		}
+		at := annotations[annotationComputeService]
+		if at != "" && recorded != "" && at != recorded {
+			return "", httpx.NewError(http.StatusConflict, http.StatusConflict,
+				"The two records of the cluster's Proxmox provider do not agree, so nothing was changed. Contact the operator.").
+				WithCause(fmt.Errorf("kamaji: cluster %s: secret %s names %s, secret %s names %s", clusterID, CloudSecretName(clusterID), recorded, name, at))
+		}
+		if at != "" {
+			recorded = at
+		}
+	}
+	return recorded, nil
+}
 
 // New builds a live Service from the provider config.
 func New(cfg Config, serviceID string) (*Service, error) {
@@ -927,6 +951,42 @@ func (s *Service) UnreadyReplicas(ctx context.Context, projectID, clusterID stri
 	return out, nil
 }
 
+// BuiltTemplates are the node templates the cluster's worker machines were made from, as "<node>=<vmid>", and whether a
+// machine of each ever came up as a node (Cluster API does not take a Machine's nodeRef away again). It is an error when
+// the template of a machine that did cannot be told.
+func (s *Service) BuiltTemplates(ctx context.Context, projectID, clusterID string) (map[string]bool, error) {
+	ns := NamespaceFor(projectID)
+	machines, err := s.api.ListCRs(ctx, capiGroup, capiVersion, "machines", ns, labelClusterName+"="+clusterID)
+	if err != nil {
+		return nil, err
+	}
+	infra, err := s.api.ListCRs(ctx, infraGroup, infraVersion, "proxmoxmachines", ns, "")
+	if err != nil {
+		return nil, err
+	}
+	pins := map[string]string{}
+	for _, pm := range infra {
+		node := digStr(pm, "spec", "sourceNode")
+		if vmid, ok := intAt(pm, "spec", "templateID"); ok && node != "" {
+			pins[digStr(pm, "metadata", "name")] = fmt.Sprintf("%s=%d", node, vmid)
+		}
+	}
+	out := map[string]bool{}
+	for _, m := range machines {
+		if digStr(m, "metadata", "labels", labelClusterName) != clusterID {
+			continue
+		}
+		pin, up := pins[digStr(m, "spec", "infrastructureRef", "name")], digStr(m, "status", "nodeRef", "name") != ""
+		switch {
+		case pin != "":
+			out[pin] = out[pin] || up
+		case up:
+			return nil, fmt.Errorf("machine %s: the template it was made from is not known", digStr(m, "metadata", "name"))
+		}
+	}
+	return out, nil
+}
+
 // MachineDeployment is one node group object of a cluster as the API server has it now: <cluster>-<group>-<node>.
 type MachineDeployment struct {
 	Name, NodeGroup string
@@ -1114,11 +1174,12 @@ var errSettled = errors.New("kamaji: nothing to settle")
 // settleAutoscale is the later pass of a cluster whose node groups autoscale, run after pruneReplaced and like it: with
 // no request of the tenant, best effort, not waiting for a change that runs. In one write, and only when something
 // differs, it brings the groups' shares back to normal (settledGroups) and starts an autoscaler again that a suspension
-// paused (unpausable). app and mds are the pass's own reads and only say whether there is something to do.
+// paused (unpausable), and names the node groups that announce MetalLB's addresses (Announcers). app and mds are the
+// pass's own reads and only say whether there is something to do.
 func (s *Service) settleAutoscale(ctx context.Context, projectID, clusterID string, app map[string]any, mds []map[string]any) {
 	values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
 	paused := dig(values, "autoscaler", "paused") == true && time.Since(parseTime(digStr(app, "metadata", "annotations", AnnotationChangedAt))) >= pauseHolds
-	if _, changed := settledGroups(clusterID, values, mds); !changed && !paused {
+	if _, changed := settledGroups(clusterID, values, mds); !changed && !paused && slices.Equal(Announcers(values, readyNodes(clusterID, mds)), Announcing(values)) {
 		return
 	}
 	release, acquired, err := s.lockApp(ctx, clusterID, 0)
@@ -1135,6 +1196,7 @@ func (s *Service) settleAutoscale(ctx context.Context, projectID, clusterID stri
 			if changed {
 				values["nodeGroups"] = groups
 			}
+			changed = SettleAnnouncers(values, readyNodes(clusterID, mds)) || changed
 			if paused && dig(values, "autoscaler", "paused") == true && s.unpausable(ctx, projectID, clusterID, mds) {
 				autoscalerBlock(values)["paused"] = false
 				changed, unpaused = true, true
@@ -1152,6 +1214,42 @@ func (s *Service) settleAutoscale(ctx context.Context, projectID, clusterID stri
 	case err != nil && !errors.Is(err, errSettled):
 		slog.Warn("kamaji: the autoscaling shares of a cluster were not settled, the next sync or read of the cluster tries again", "cluster", clusterID, "err", err)
 	}
+}
+
+// errAnnounceChart refuses FixedNodesAnnounce on a cluster chart that would ignore it.
+var errAnnounceChart = httpx.NewError(http.StatusConflict, http.StatusConflict,
+	"This choice needs a newer platform version of this cluster. Apply the platform update on the cluster page, then turn it on. Without one on offer, contact the operator.")
+
+// SetFixedNodesAnnounce writes the choice of FixedNodesAnnounce, and the node groups that announce by the nodes that are
+// Ready now. settleAutoscale names them later where they are not Ready yet.
+func (s *Service) SetFixedNodesAnnounce(ctx context.Context, projectID, clusterID string, on bool) error {
+	mds, err := s.api.ListMachineDeployments(ctx, NamespaceFor(projectID), labelClusterName+"="+clusterID)
+	if err != nil {
+		return err
+	}
+	return s.PatchClusterChartValues(ctx, clusterID, func(values map[string]any, chartVersion string) error {
+		if on && !ChartHasAnnouncers(chartVersion) {
+			return errAnnounceChart
+		}
+		metallb, _ := dig(values, "proxmox", "metallb").(map[string]any)
+		if metallb == nil {
+			return fmt.Errorf("kamaji: cluster %s: the values carry no MetalLB", clusterID)
+		}
+		metallb["fixedNodesAnnounce"] = on
+		SettleAnnouncers(values, readyNodes(clusterID, mds))
+		return nil
+	})
+}
+
+// readyNodes is how many nodes of each node group are Ready.
+func readyNodes(clusterID string, mds []map[string]any) map[string]int {
+	out := map[string]int{}
+	for _, md := range mds {
+		group, _ := groupNode(clusterID, md)
+		n, _ := intAt(md, "status", "readyReplicas")
+		out[group] += n
+	}
+	return out
 }
 
 // settledGroups is values' nodeGroups with the shares of every group that autoscales brought back to normal, and

@@ -6,7 +6,7 @@
 //   SET_PASSWORD{password} · RESCUE (result = generated password) / UNRESCUE ·
 //   REMOTECONTROL (result = remote_console map with .url) ·
 //   ADD/REMOVE_SECURITY_GROUP{name} · ATTACH_PORT/DETACH_PORT{portId} ·
-//   volume ATTACH/DETACH act on the VOLUME resource with data{serverId: <server externalId>}.
+//   volume ATTACH/DETACH act on the VOLUME resource with data{serverId: <server row id>}.
 import { useEffect, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -39,16 +39,17 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { apiFetch, type CloudScope } from "@/lib/api"
+import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import { isValidServerName, SERVER_NAME_RULE } from "@/lib/server-name"
 import { fmtBytes, fmtDateTime, fmtGiB, fmtMiB, fmtMoney, fmtRate, timeAgo } from "@/lib/format"
-import { useCloudFeatures, useCloudList, useCloudResource, useCloudScope, useFirewallNotEnforcing, useProjectId, usePublicNetworks } from "@/lib/hooks"
+import { sameGpus } from "@/lib/quota"
+import { sameService, useCloudFeatures, useCloudList, useCloudResource, useCloudScope, useFirewallNotEnforcing, useProjectId, usePublicNetworks, useServiceScope } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
 import { ServerProtection } from "./ServerProtection"
 import { ServerDeleteVolumes } from "./ServersPage"
 import {
-  HOURS_PER_MONTH, monthlyPrice, projectImages, serverAddresses, serverBuilding, serverFault, serverFlavorParts, serverName,
-  serverStatus, type PricePreview, type ServerAddress,
+  HOURS_PER_MONTH, monthlyPrice, projectImages, serverAddresses, serverBuilding, serverFault, serverFlavorParts, serverGpu,
+  serverName, serverStatus, type PricePreview, type ServerAddress,
 } from "./serverFields"
 
 const ACTION_LABELS: Record<string, string> = {
@@ -61,7 +62,7 @@ type FormDialog = "rename" | "resize" | "rebuild" | "password" | "delete" | null
 
 type Flavor = {
   externalId?: string
-  data?: { id?: string; name?: string; vcpus?: number; ram?: number; disk?: number }
+  data?: { id?: string; name?: string; vcpus?: number; ram?: number; disk?: number; extra_specs?: Record<string, unknown> }
 }
 type TemplateImage = Record<string, any>
 
@@ -84,11 +85,12 @@ export function ServerDetailPage() {
   const pid = useProjectId()
   const { resourceId = "" } = useParams()
   const navigate = useNavigate()
-  const scope = useCloudScope(pid)
   // Rebuild / rescue / set password / ports / snapshots show only when the provider serves them.
   const features = useCloudFeatures(pid)
   const qc = useQueryClient()
-  const { data: server, isLoading } = useCloudResource(pid, resourceId, serverBuilding)
+  const { data: server, isLoading, error } = useCloudResource(pid, resourceId, serverBuilding)
+  // The server's own location: its images and public networks are not those of another one.
+  const scope = useServiceScope(pid, server?.serviceId)
   const [pending, setPending] = useState<PendingAction>(null)
   const [dialog, setDialog] = useState<FormDialog>(null)
   const [renameVal, setRenameVal] = useState("")
@@ -172,10 +174,10 @@ export function ServerDetailPage() {
     enabled: !!pid && !!scope && dialog === "rebuild",
     select: (d) => d?.result ?? [],
   })
-  // Rebuild offers what Create offers: the public catalog and the project's own images.
-  const ownImages = projectImages(useCloudList(pid, "IMAGE").data).filter((im) => !!im.id)
+  // Rebuild offers what Create offers: the public catalog and the project's own images in this location.
+  const ownImages = projectImages(useCloudList(pid, "IMAGE").data?.filter((im) => sameService(im, server))).filter((im) => !!im.id)
 
-  if (isLoading || !server) {
+  if (isLoading || (!server && !error)) {
     return (
       <>
         <PageHeader title="Server" eyebrow="Compute" />
@@ -191,11 +193,25 @@ export function ServerDetailPage() {
     )
   }
 
+  // A loaded page gives way only to a 404: any other failed refresh must not take it, and what is typed on it, away.
+  if (!server || (error instanceof ApiError && error.status === 404)) {
+    return (
+      <>
+        <PageHeader title="Server" eyebrow="Compute" />
+        <div className="border bg-card p-6 text-sm text-muted-foreground">
+          {error?.message}
+        </div>
+      </>
+    )
+  }
+
   const s = server.data?.server ?? {}
   const status = serverStatus(server)
   const ext = server.externalId ?? ""
   const name = serverName(server)
   const flavor = serverFlavorParts(server)
+  const flavorSpecs = (s.flavor as { extra_specs?: Record<string, unknown> } | undefined)?.extra_specs
+  const gpu = serverGpu(server)
   const imageName = ((s.image as { name?: string; id?: string } | undefined)?.name ??
     (s.image as { id?: string } | undefined)?.id ??
     "") as string
@@ -412,6 +428,14 @@ export function ServerDetailPage() {
                   {flavor.name || "—"}
                   {flavor.spec ? <span className="text-muted-foreground"> · {flavor.spec}</span> : null}
                 </DetailItem>
+                {gpu ? (
+                  <DetailItem label="GPUs">
+                    {gpu.label}
+                    <span className="block text-xs text-muted-foreground">
+                      {gpu.place} A stopped server keeps its GPUs and is billed for them.
+                    </span>
+                  </DetailItem>
+                ) : null}
                 {imageName ? <DetailItem label="Image">{imageName}</DetailItem> : null}
                 <DetailItem label={privateAddrs.length > 1 ? "Private IPs" : "Private IP"} mono={privateAddrs.length > 0}>
                   <AddressLines addrs={privateAddrs} />
@@ -463,7 +487,7 @@ export function ServerDetailPage() {
         </TabsContent>
 
         <TabsContent value="volumes" className="mt-4">
-          <VolumesTab pid={pid} ext={ext} scope={scope} />
+          <VolumesTab pid={pid} server={server} scope={scope} />
         </TabsContent>
 
         <TabsContent value="events" className="mt-4">
@@ -484,7 +508,7 @@ export function ServerDetailPage() {
 
         {features.has("serverSnapshots") && (
           <TabsContent value="snapshots" className="mt-4">
-            <SnapshotsTab pid={pid} resourceId={resourceId} ext={ext} scope={scope} />
+            <SnapshotsTab pid={pid} server={server} scope={scope} />
           </TabsContent>
         )}
 
@@ -556,7 +580,8 @@ export function ServerDetailPage() {
           <DialogHeader>
             <DialogTitle>Resize server</DialogTitle>
             <DialogDescription>
-              Pick a new flavor. A running server restarts to apply it. A disk can grow but never shrink.
+              Pick a new flavor. A running server restarts to apply it. A disk can grow but never shrink. A resize keeps the
+              server's GPUs, so only flavors with the same GPUs are listed.
             </DialogDescription>
           </DialogHeader>
           {flavors.isLoading ? (
@@ -568,7 +593,7 @@ export function ServerDetailPage() {
               </SelectTrigger>
               <SelectContent>
                 {(flavors.data ?? [])
-                  .filter((f) => !!f.externalId)
+                  .filter((f) => !!f.externalId && sameGpus(f.data?.extra_specs, flavorSpecs))
                   .map((f) => (
                     <SelectItem key={f.externalId} value={f.externalId!}>
                       {f.data?.name ?? f.externalId} · {f.data?.vcpus ?? "?"} vCPU ·{" "}
@@ -1108,8 +1133,8 @@ function SecurityTab({
   )
 }
 
-// ── Volumes tab: VOLUME cache list filtered to this server's attachments; ATTACH/DETACH act on the
-// VOLUME resource with data{serverId: <server externalId>} (providers/write.go TypeVolume). ──
+// ── Volumes tab: VOLUME cache list of the server's location, filtered to its attachments; ATTACH/DETACH act on the
+// VOLUME resource with data{serverId: <server row id>}. ──
 function volumeAttachedTo(v: CloudResource, ext: string): boolean {
   const cacheAtts = (v.data?.attachments as Array<Record<string, any>>) ?? []
   if (cacheAtts.some((a) => a?.serverId === ext || a?.server_id === ext)) return true
@@ -1122,7 +1147,7 @@ function volumeIsFree(v: CloudResource): boolean {
   return cacheAtts.length === 0 && volAtts.length === 0
 }
 
-function VolumesTab({ pid, ext, scope }: { pid: string; ext: string; scope?: CloudScope }) {
+function VolumesTab({ pid, server, scope }: { pid: string; server: CloudResource; scope?: CloudScope }) {
   const qc = useQueryClient()
   const volumes = useCloudList(pid, "VOLUME")
   const [attachId, setAttachId] = useState("")
@@ -1132,7 +1157,7 @@ function VolumesTab({ pid, ext, scope }: { pid: string; ext: string; scope?: Clo
 
   const volAct = useMutation({
     mutationFn: (p: { volumeId: string; action: "ATTACH" | "DETACH" }) =>
-      actionFetch(pid, p.volumeId, scope, p.action, { serverId: ext }),
+      actionFetch(pid, p.volumeId, scope, p.action, { serverId: server.id }),
     onSuccess: (_d, p) => {
       toast.success(p.action === "ATTACH" ? "Volume attach requested" : "Volume detach requested")
       setAttachId("")
@@ -1142,8 +1167,9 @@ function VolumesTab({ pid, ext, scope }: { pid: string; ext: string; scope?: Clo
   })
 
   const volName = (v: CloudResource) => (v.data?.volume?.name as string) || v.name || v.id
-  const attachedVols = (volumes.data ?? []).filter((v) => volumeAttachedTo(v, ext))
-  const freeVols = (volumes.data ?? []).filter(volumeIsFree)
+  const here = (volumes.data ?? []).filter((v) => sameService(v, server))
+  const attachedVols = here.filter((v) => volumeAttachedTo(v, server.externalId ?? ""))
+  const freeVols = here.filter(volumeIsFree)
 
   return (
     <div className="grid gap-4">
@@ -1663,8 +1689,9 @@ function DiskSnapshotsTab({ pid, resourceId, scope }: { pid: string; resourceId:
 // ── Images tab: IMAGE list scoped by dataAssociatedTo=<server externalId> (listImages) + create
 // image = POST /cloud {type:IMAGE, data:{name, serverId:<cache id>, imageType:snapshot}}. ──
 function SnapshotsTab({
-  pid, resourceId, ext, scope,
-}: { pid: string; resourceId: string; ext: string; scope?: CloudScope }) {
+  pid, server, scope,
+}: { pid: string; server: CloudResource; scope?: CloudScope }) {
+  const ext = server.externalId ?? ""
   const qc = useQueryClient()
   const snaps = useCloudList(pid, "IMAGE", `&dataAssociatedTo=${ext}`)
   const [open, setOpen] = useState(false)
@@ -1677,7 +1704,7 @@ function SnapshotsTab({
         cloud: scope,
         body: {
           type: "IMAGE",
-          data: { name: snapName.trim(), serverId: resourceId, imageType: "snapshot" },
+          data: { name: snapName.trim(), serverId: server.id, imageType: "snapshot" },
         },
       }),
     onSuccess: () => {
@@ -1691,7 +1718,7 @@ function SnapshotsTab({
 
   const rows = (snaps.data ?? []).filter((im) => {
     const iu = im.data?.image?.instance_uuid as string | undefined
-    return !iu || iu === ext
+    return sameService(im, server) && (!iu || iu === ext)
   })
 
   return (

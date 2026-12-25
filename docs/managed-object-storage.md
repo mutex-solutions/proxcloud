@@ -10,8 +10,8 @@ it from a release without it, and what the research read at the pinned RustFS.
 store components: `objectstore` and `objectstore-internal` (the `rustfs` chart 1.0.7, pinned to its upstream
 repository and index digest and listed in `deploy/platform/charts-mirror.yaml`, with the RustFS server image
 `ghcr.io/rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c` pinned by
-`images.rustfs`) and `services-gateway` (`proxcloud-services-gateway` 0.3.3). They belong to the `objectstore`
-feature, so a platform whose settings do not enable `spec.objectStore` renders none of them. Nothing here has run
+`images.rustfs`) and `services-gateway` (the `proxcloud-services-gateway` chart;
+`deploy/platform/platform-bom.yaml` has its version). They belong to the `objectstore` feature, so a platform whose settings do not enable `spec.objectStore` renders none of them. Nothing here has run
 on a lab yet; what was verified is unit, render and runner tests only.
 
 ## What an operator enables
@@ -85,7 +85,9 @@ reason) ([managed-services.md](managed-services.md#optional-stateful-components-
 The run registers a `rustfs` object-store provider named `<installation> Object Storage`, with `s3Endpoint`
 `https://s3.<site>` and `adminApiUrl` `https://s3.<site>:9443`, and attaches it to projects per
 `spec.tenants.attach`, also when object storage is enabled on a platform that already runs. The choice is applied to
-this provider once and recorded apart (`status.objectStoreAttach`), so the other providers are not attached again. On the provider its services are `object-store`, region `us-east-1`.
+this provider once and recorded apart (`status.objectStoreAttach`), so the other providers are not attached again. The provider's
+`config.region` is `us-east-1`, the region S3 requests are signed with. Its place, and the switch `object-store` on the
+Services tab, are under the region key of the Proxmox provider (`config.regions`, `config.services`).
 
 - **Endpoint**: `https://s3.<site>` (or `<gatewayIP>` where DNS is local). **Path-style only** in this release:
   `https://s3.<site>/<bucket>/<key>`. Working settings for the AWS CLI, boto3 and rclone are in the customer guide
@@ -96,11 +98,14 @@ this provider once and recorded apart (`status.objectStoreAttach`), so the other
   denies `s3:CreateBucket` and `s3:DeleteBucket`.
 - **Keys**: per project an IAM user with a generated key pair; extra keys are users with no identity policy,
   granted only by a bucket policy; rotation gives a new secret with the access key unchanged (`create_s3_key`
-  makes a key). The tenant store's root key is never given to a tenant.
+  makes a key, `list_s3_keys` lists the extra keys without their secrets, `delete_s3_key` deletes one). The tenant store's root key is never given to a tenant.
 - **Quotas**: a project quota (sum of bucket quotas, enforced by the API) and a per-bucket HARD quota, bytes only
   (objects are not counted). The store enforces a bucket quota fail-open for a few seconds after a bucket is
   created and it is never a billing guarantee; see `docs/cloud-integration.md`.
-- **Usage and billing**: the store's usage scanner is delayed; an unknown usage keeps the last value. A bucket
+- **Usage and billing**: the services sync runs every 15 minutes and reads the size of every bucket. A run can fail or
+  end at its time limit, and the store's usage scanner is delayed; until a size is read the last one stays. The sync
+  does not write to the store: the name of a bucket deleted past the portal stays in the project's policy until a bucket
+  of that name is created through the portal. One made by hand with the root key before that is open to this project. A bucket
   bills on `size_gb` (used, rounded up to whole GB) at 0.0000274 per GB-hour (0.02 per GB-month), storage only.
 
 ### Clients

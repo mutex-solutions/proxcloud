@@ -106,7 +106,7 @@ func (c *Client) Nodes(ctx context.Context) ([]Node, error) {
 }
 
 // NextID reserves nothing — it just returns the lowest free VMID. Racy by nature;
-// creation retries on "already exists" with a fresh id.
+// a server's create and a rebuild ask again when another create took the id (cloneRefused, vmidTaken).
 func (c *Client) NextID(ctx context.Context) (int, error) {
 	// PVE returns the id as a JSON string.
 	var s string
@@ -303,6 +303,16 @@ func (c *Client) managementIfaces(ctx context.Context, nodes ...string) ([]mgmtI
 		out = append(out, mgmt...)
 	}
 	return out, nil
+}
+
+// Members are the nodes of the cluster and the address each has in it; a machine that stands alone is its only member.
+// None is an error: the token cannot see them.
+func (c *Client) Members(ctx context.Context) (map[string]string, error) {
+	members, err := c.clusterNodeIPs(ctx)
+	if err == nil && len(members) == 0 {
+		err = errors.New("Proxmox names no node in /cluster/status")
+	}
+	return members, err
 }
 
 func (c *Client) clusterNodeIPs(ctx context.Context) (map[string]string, error) {

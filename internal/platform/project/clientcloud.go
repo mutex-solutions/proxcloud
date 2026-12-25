@@ -19,6 +19,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/feature"
@@ -97,7 +98,8 @@ func cloudFeatures(es *externalservice.ExternalService) []string {
 			out = append(out, "serverBackupCreate")
 		}
 	}
-	if es.PVEImportStorage() != "" {
+	// An attached ESXi host is read-only (pve.StorageCapability.HasContent): each import to it would be refused.
+	if store := es.PVEImportStorage(); store != "" && es.PVECapabilities().Storages[store].Type != pve.TypeESXi {
 		out = append(out, "imageImport")
 	}
 	// RETYPE moves a disk to another storage profile, so it needs a second one.
@@ -129,7 +131,7 @@ func (h *Handler) uiMenuItems(r *http.Request) map[string]any {
 		// AND dbaas (database only) all contribute menu items — a ceph-only project must still
 		// get its Object Storage entry, and the kamaji/dbaas slugs are what un-hide the client
 		// Kubernetes/Databases nav (AppShell gates on menu.items).
-		if es.IsDisabled() || (!es.IsObjectStore() && !es.IsKamaji() && !es.IsDbaas() && !es.IsProxmox() && !es.IsTrueNAS() && !es.IsPowerDNS() && !es.IsSandbox()) {
+		if es.IsDisabled() || (!es.IsObjectStore() && !es.IsKamaji() && !es.IsDbaas() && !es.IsProxmox() && !es.IsTrueNAS() && !es.IsPowerDNS() && !es.IsSandbox() && !es.IsRegistry()) {
 			continue
 		}
 		svcMap, _ := es.Config["services"].(map[string]any)
@@ -188,7 +190,7 @@ func (h *Handler) projectServices(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, dto)
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // serviceOfProject loads an external service that must be ATTACHED to the project: an unknown or
@@ -413,7 +415,7 @@ func (h *Handler) projectLocations(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // instanceMetadataOptions returns the admin-configured metadata options the client create-form
@@ -424,7 +426,7 @@ func (h *Handler) instanceMetadataOptions(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if h.metadata == nil {
-		httpx.List(w, []any{})
+		httpx.List(w, r, []any{})
 		return
 	}
 	opts, err := h.metadata.AvailableOptions(r.Context(), r.Header.Get("x-service-id"), r.Header.Get("x-region-id"))
@@ -432,7 +434,7 @@ func (h *Handler) instanceMetadataOptions(w http.ResponseWriter, r *http.Request
 		h.fail(w, err)
 		return
 	}
-	httpx.List(w, opts)
+	httpx.List(w, r, opts)
 }
 
 // pricingSingle / pricingTypes live in clientpricing.go — they rate the FE's
@@ -544,7 +546,7 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }
 
 // searchValuesForResource returns the per-type searchable flat fields the FE Fuse.js filters on,
@@ -754,15 +756,15 @@ func externalServiceDto(es *externalservice.ExternalService) map[string]any {
 		dcfg := es.DbaasConfig()
 		engines := map[string]any{}
 		for name, offer := range dcfg.Engines {
-			// versions is what a new database can have. A retired version is listed apart: its existing databases
-			// still take backups and restore into a new one.
+			// versions is what a new database can have. A version it cannot have any more is listed apart: its existing
+			// databases still take backups and restore into a new one.
 			versions := slices.DeleteFunc(slices.Clone(offer.Versions), func(v string) bool { return dbaas.VersionRetired(name, v) })
 			entry := map[string]any{"versions": versions}
 			if slices.Contains(versions, offer.Default) {
 				entry["default"] = offer.Default
 			}
-			if retired := dbaas.RetiredVersions(name); len(retired) > 0 {
-				entry["retiredVersions"] = retired
+			if kept := dbaas.KeptVersions(name, offer.Versions); len(kept) > 0 {
+				entry["retiredVersions"] = kept
 			}
 			replicas := []any{}
 			for _, n := range offer.ReplicaChoices() {
@@ -771,6 +773,9 @@ func externalServiceDto(es *externalservice.ExternalService) map[string]any {
 			entry["replicas"] = replicas
 			if offer.Beta {
 				entry["beta"] = true
+			}
+			if offer.Closed {
+				entry["closed"] = true
 			}
 			engines[name] = entry
 		}
@@ -787,6 +792,9 @@ func externalServiceDto(es *externalservice.ExternalService) map[string]any {
 		}
 		if note := dcfg.PlacementNote(); note != "" {
 			dto["databasePlacementNote"] = note
+		}
+		if msg := es.DbaasAutoscaleRefusal(); msg != "" {
+			dto["databaseAutoscaleRefusal"] = msg
 		}
 		projectDatabaseBackup(dto, dcfg)
 		// The tunable catalog per engine — the client renders the form from this rather than

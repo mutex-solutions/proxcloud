@@ -104,6 +104,13 @@ const LBControllerChartVersion = "0.1.17"
 // ChartHasLBController reports whether chart version v renders the load balancer controller.
 func ChartHasLBController(v string) bool { return chartAtLeast(v, LBControllerChartVersion) }
 
+// AnnouncersChartVersion is the first cluster chart that reads proxmox.metallb.nodeSelectors: the nodes that announce the
+// addresses of the cluster's own MetalLB. An older chart ignores the key and every node announces.
+const AnnouncersChartVersion = "0.3.0"
+
+// ChartHasAnnouncers reports whether chart version v can hold MetalLB's announcements to some nodes.
+func ChartHasAnnouncers(v string) bool { return chartAtLeast(v, AnnouncersChartVersion) }
+
 // LBGatewaySecretName is the Secret of the cluster's load balancer controller on the services cluster: its gateway
 // credential (token) and the gateway's CA. Management side only.
 func LBGatewaySecretName(clusterID string) string { return clusterID + "-lb-gateway" }
@@ -125,9 +132,20 @@ const AutoscaleChartVersion = "0.2.0"
 // ChartHasAutoscale reports whether chart version v can scale a node group on its own.
 func ChartHasAutoscale(v string) bool { return chartAtLeast(v, AutoscaleChartVersion) }
 
-// ControlPlaneRequests is the chart's kamajiControlPlane.resources: what the containers of a hosted control plane
-// request. Without requests its pods fit every machine and a group that holds control planes never grows. The memory is
-// the measured use of an idle control plane (0.57 to 0.63 GiB). A new map each time: the caller may write it into values.
+// ControlPlaneCPUChartVersion is the first cluster chart whose hosted control planes request CPU without being asked
+// (its default kamajiControlPlane.resources). No BOM pins it or a later one: when a running cluster moves to it the starting
+// pods request CPU and the serving ones do not, and on test sites the API was away for 10 to 56 seconds. Under a BOM that
+// pins it the etcd beside them requests CPU too: it would get almost nothing of a busy machine otherwise, and every API
+// server waits for it.
+const ControlPlaneCPUChartVersion = "0.2.2"
+
+// ChartHasControlPlaneCPU reports whether the hosted control planes of chart version v request CPU by default.
+func ChartHasControlPlaneCPU(v string) bool { return chartAtLeast(v, ControlPlaneCPUChartVersion) }
+
+// ControlPlaneRequests is the chart's kamajiControlPlane.resources where the machines autoscale: what the containers of a
+// hosted control plane request. Without a memory request its pods fit every machine and a group that holds control planes
+// never grows. The memory is the measured use of an idle control plane (0.57 to 0.63 GiB). It is laid over the chart's
+// defaults, which from chart 0.2.2 give the konnectivity server its CPU. A new map each time: the caller may write it into values.
 func ControlPlaneRequests() map[string]any {
 	req := func(cpu, memory string) map[string]any {
 		return map[string]any{"requests": map[string]any{"cpu": cpu, "memory": memory}}
@@ -297,9 +315,11 @@ type ClusterDefaults struct {
 	DNSServers []string
 	// NodeGroupMTU is the worker NIC MTU on a tenant vnet (EVPN: the vnet's own, 1450).
 	NodeGroupMTU int
-	// ProxmoxServiceID names the compute provider whose PVE cluster hosts the workers. Empty: the
-	// project's only proxmox service.
+	// ProxmoxServiceID names the compute provider whose PVE cluster hosts the workers of new clusters. Empty: the
+	// project's only proxmox service, or see project.Handler.kamajiCompute. An existing cluster goes by its own record.
 	ProxmoxServiceID string
+	// PlatformInstallationID is the managed-services installation that registered the provider, "" for none.
+	PlatformInstallationID string
 	// NodeStartupTimeoutSeconds is how long a worker may run without registering a Node before Cluster API replaces
 	// it (chart machineHealthCheck, from MachineHealthCheckChartVersion). 0: no automatic replacement. The provider
 	// parser fills DefaultNodeStartupTimeoutSeconds when config.cluster.nodeStartupTimeoutSeconds is absent.

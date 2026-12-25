@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strconv"
 
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -41,6 +42,71 @@ func (s *Service) PatchDatabaseAction(ctx context.Context, dbID, action string, 
 		}
 		return nil
 	})
+}
+
+// mariaDBBackupChart is the first chart that names a MariaDB's backup object after its schedule and its store.
+// TestMariaDBBackupChartIsTheCharts holds it against the chart.
+var mariaDBBackupChart = []int{0, 6, 4}
+
+// backupBlockThere is the backup block the cluster has: of the last sync that succeeded, else the stored one; nil
+// without backups.
+func backupBlockThere(app map[string]any) map[string]any {
+	applied, _ := dig(lastApplied(app), "helm", "valuesObject").(map[string]any)
+	for _, values := range []map[string]any{applied, appValues(app)} {
+		if b, _ := values["backup"].(map[string]any); b["enabled"] == true {
+			return b
+		}
+	}
+	return nil
+}
+
+// mariaDBSchedule is the backup schedule the cluster has for a MariaDB database. Before mariaDBBackupChart that is the one
+// of its backup object, because a database whose schedule was changed right after the create may never have had a sync
+// that succeeded; one without the object yet is about to get it with the schedule it has now.
+func (s *Service) mariaDBSchedule(ctx context.Context, app map[string]any) (string, error) {
+	has := digStr(backupBlockThere(app), "schedule")
+	if mariaDBBackupFree(app) {
+		return has, nil
+	}
+	plural, group, version := BackupCRFor(EngineMariaDB)
+	objects, err := s.api.ListCRs(ctx, group, version, plural, digStr(app, "spec", "destination", "namespace"), "")
+	for _, o := range objects {
+		if digStr(o, "metadata", "name") == digStr(app, "metadata", "name")+"-backup" {
+			has = digStr(o, "spec", "schedule", "cron")
+		}
+	}
+	return has, err
+}
+
+// mariaDBBackupFree reports a database whose backup schedule and store can change: every one that is not a MariaDB with
+// backups on a chart before mariaDBBackupChart.
+func mariaDBBackupFree(app map[string]any) bool {
+	return digStr(appValues(app), "engine") != EngineMariaDB || backupBlockThere(app) == nil ||
+		chartAtLeast(digStr(app, "spec", "source", "targetRevision"), mariaDBBackupChart)
+}
+
+// mariaDBBackupHeld refuses another schedule or another store on an older chart. mariadb-operator does not let either
+// change on the object that chart keeps for good, and a refused change stops every later one of the database. The schedule
+// that object has is always taken: that is how a database gets free on which such a change was written before.
+func (s *Service) mariaDBBackupHeld(ctx context.Context, app map[string]any, schedule string, store map[string]any) error {
+	if mariaDBBackupFree(app) {
+		return nil
+	}
+	has, err := s.mariaDBSchedule(ctx, app)
+	if err != nil {
+		return err
+	}
+	if !sameStore(wiredStore(app), store) {
+		return mariaDBRefusal(http.StatusConflict, "The backup store of this location has changed, and this database cannot follow before your platform operator moves it to database chart 0.6.4 or later. Until then its backup settings stay as they are, and its backups go to the store it has")
+	}
+	if has == schedule {
+		return nil
+	}
+	keeps := "with the schedule " + strconv.Quote(has)
+	if has == "" {
+		keeps = "and no schedule (on demand only)"
+	}
+	return mariaDBRefusal(http.StatusConflict, "The backup schedule of this database cannot change before your platform operator moves it to database chart 0.6.4 or later. Until then only the retention can, "+keeps)
 }
 
 func conflict(msg string) error {

@@ -38,7 +38,7 @@ Servers on a network without DHCP always get an ISO. **Save server seeds** chang
 
 ## 4. Storage
 
-**Detect** lists the cluster's storages with a proposed storage profile for each. Confirm the profiles, pick the default, the store for image imports (it needs the `import` content type) and the store for server backups. New backup store choices must be shared, allow `backup` content, and be active on at least one node. The page explains how to add NAS stores to Proxmox and how to connect TrueNAS for tenant file shares.
+**Detect** lists the cluster's storages with a proposed storage profile for each. Confirm the profiles, pick the default, the store for image imports (it needs the `import` content type; only a store that holds files can take it, such as a directory, NFS, CIFS or CephFS, and an attached ESXi host is read-only and not offered) and the store for server backups. New backup store choices must be shared, allow `backup` content, and be active on at least one node. The page explains how to add NAS stores to Proxmox and how to connect TrueNAS for tenant file shares.
 
 ## 5. OS templates
 
@@ -47,6 +47,8 @@ Done as soon as the cluster has at least one published OS template, for example 
 ## 6. Catalog and pricing
 
 Shows the default flavors, quota and price rules before anything is created. **Apply** asks you to confirm the rates: they become invoices. Only missing items are created; an existing public price plan is never replaced. The step also lists flavors that no price rule matches, which would be billed as zero.
+
+The step warns for each live Kubernetes, database or object storage provider without a price rule in an enabled public plan. One filtered rule clears the warning, so check every engine you offer. Private plans may already cover usage. Review **System → Price plans** before adding a paid rule: it also charges matching earlier usage in the open billing cycle. A price of 0 marks a deliberately free service. The warning does not block go-live.
 
 ## 7. Go live
 

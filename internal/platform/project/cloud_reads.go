@@ -174,7 +174,7 @@ func (h *Handler) resourceTypes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p.Status != "ENABLED" || h.esSvc == nil {
-		httpx.List(w, []any{})
+		httpx.List(w, r, []any{})
 		return
 	}
 	// Look up the extra permission at most once, and only for projects with an S3 location.
@@ -231,35 +231,44 @@ func (h *Handler) resourceTypes(w http.ResponseWriter, r *http.Request) {
 				"provider":      es.Provider(),
 				"resourceTypes": types,
 			}
-			if endpoint := s3LocationEndpoint(es, p, h.defaultRegion, regionName, types, canShowS3); endpoint != "" {
-				location["s3Endpoint"] = endpoint
+			if endpoint, signing := s3LocationEndpoint(es, p, h.defaultRegion, regionName, types, canShowS3); endpoint != "" {
+				location["s3Endpoint"], location["s3Region"] = endpoint, signing
+			}
+			if es.IsKamaji() {
+				// The Proxmox of the workers: sizes, quota and networks of a cluster belong to it. Left out when the
+				// project has none for it, or several and nothing names one: a create is refused then.
+				if compute, err := h.kamajiCompute(r.Context(), p, es.KamajiConfig().Defaults); err == nil {
+					location["computeServiceId"] = compute.ID
+				}
 			}
 			out = append(out, location)
 		}
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
-// Use the signing region of tryTenantClient and CephConfig. A location never
-// needs the project's access keys, the provider's admin URL or website URL.
-func s3LocationEndpoint(es *externalservice.ExternalService, p *Project, fallback, region string, types []string, allowed func() bool) string {
+// s3LocationEndpoint returns the S3 endpoint of a location and the region its requests are signed with: the one of
+// tryTenantClient and CephConfig, which can differ from the location's key (ObjectStoreEnabled). With several regions
+// on the row only the location that carries the signing region gets the endpoint; with one there is no doubt. A location
+// never needs the project's access keys, the provider's admin URL or website URL.
+func s3LocationEndpoint(es *externalservice.ExternalService, p *Project, fallback, region string, types []string, allowed func() bool) (endpoint, signing string) {
 	if !es.IsObjectStore() || !slices.Contains(types, cloud.TypeBucket) || !allowed() {
-		return ""
+		return "", ""
 	}
-	signing := p.ServiceRegion(es.ID)
+	signing = p.ServiceRegion(es.ID)
 	if signing == "" {
 		signing = fallback
 	}
 	if signing == "" {
 		signing = es.CephRegion()
 	}
-	if signing == "" || signing != region {
-		return ""
+	if signing == "" || (signing != region && len(es.RegionNames()) != 1) {
+		return "", ""
 	}
-	endpoint := strings.TrimRight(es.S3Endpoint(), "/")
+	endpoint = strings.TrimRight(es.S3Endpoint(), "/")
 	u, err := url.Parse(endpoint)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || strings.ContainsAny(endpoint, "?#") {
-		return ""
+		return "", ""
 	}
-	return endpoint
+	return endpoint, signing
 }

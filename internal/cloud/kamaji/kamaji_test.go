@@ -461,9 +461,12 @@ func (f *fakeAPI) ListCRs(_ context.Context, _, _, plural, _, _ string) ([]map[s
 	return f.crs[plural], f.crsErr
 }
 
-// ListCRsAllNamespaces answers the MachineDeployments alone, the one kind the package lists that way.
+// ListCRsAllNamespaces answers the MachineDeployments and the Machines, the kinds the package lists that way.
 func (f *fakeAPI) ListCRsAllNamespaces(_ context.Context, _, _, plural, _ string) ([]map[string]any, error) {
 	f.listed = append(f.listed, "all "+plural)
+	if plural == "machines" {
+		return f.crs[plural], f.crsErr
+	}
 	return f.mds, f.crsErr
 }
 
@@ -529,6 +532,14 @@ func (f *fakeAPI) ApplySecret(_ context.Context, ns, name string, sd map[string]
 	}
 	f.secretObjs[ns+"/"+name] = map[string]any{"metadata": meta}
 	return nil
+}
+func (f *fakeAPI) SecretAnnotations(_ context.Context, ns, name string) (map[string]string, error) {
+	out := map[string]string{}
+	annotations, _ := dig(f.secretObjs[ns+"/"+name], "metadata", "annotations").(map[string]any)
+	for k, v := range annotations {
+		out[k], _ = v.(string)
+	}
+	return out, nil
 }
 func (f *fakeAPI) ListSecrets(_ context.Context, ns, labelSelector string) ([]map[string]any, error) {
 	var out []map[string]any

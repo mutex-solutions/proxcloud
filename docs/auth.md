@@ -18,8 +18,8 @@ A realm that did not answer is asked again after 1, 2 and 4 seconds, then every 
 seconds for two minutes, then after 8 and 16 seconds and every 30 seconds from
 there on (each wait up to a fifth shorter, so that replicas do not ask together).
 A realm found starts the short waits again for the ones still missing, and is not
-asked again itself. The log has one `oidc issuer discovery failed` line per realm
-and cause, not one per try, and one `oidc realm discovered` line per realm.
+asked again itself. The log has one `oidc issuer discovery failed` line each time
+the error of a realm changes, not one per try, and one `oidc realm discovered` line per realm.
 See `internal/oidc/oidc.go` (`DiscoverUntilFound`) and `pkg/auth/auth.go` (`SetRealms`).
 
 Token validation enforces **issuer + signature + expiry**. The client-ID check is
@@ -133,7 +133,9 @@ The MCP endpoint (`internal/platform/mcp/mcp.go`) accepts either scheme:
   `clients` realm → client tools, anything else → `403`. MCP clients obtain the
   token through the standard MCP OAuth flow (see RFC 9728 discovery below). The
   `azp` binding is skipped on `/mcp` and on the tool calls it dispatches (see
-  In-process tool dispatch), because an MCP client is its own OAuth client.
+  In-process tool dispatch), because an MCP client is its own OAuth client. What binds
+  a customer's token to `/mcp` is its audience `proxcloud-mcp`
+  ([Tokens issued for `/mcp`](#tokens-issued-for-mcp)).
 - **Key** — `Authorization: Bearer <pk>.<sk>`, matching
   `^(pk[0-9a-f]{32})\.(sk[0-9a-f]{40})$`. A client personal access token is resolved
   by `Enforce` as its user (next section) and gets the **client** toolset. Otherwise
@@ -180,6 +182,31 @@ or `Authorization: Bearer <key>` (`internal/platform/project/e2b.go`, `e2bAuth`)
 `sandbox_api_keys` table keeps only its SHA-256. The key acts in its project only, and
 its creator must still hold cloud-resource rights there on every call: removing the
 member stops their keys.
+
+## Container registry logins
+
+The registry asks for a pass on every pull and push. The portal is its token service
+(`internal/platform/project/registry_tokens.go`, `GET /api/v1/internal/registry/token`, a public path): the client sends
+its login in the Basic header, and the login is the only proof, whoever passes it on. No release builds the registry yet;
+only the first two logins below can be made, and only once a registry exists. There are four logins:
+
+| Login | Who | May |
+|---|---|---|
+| A `pcr_` token as the password, any user name | Made by a member (`POST /api/v1/project/{id}/registry/tokens`) | Pull in its project, and push when it was made with `push` |
+| The same, written by the portal into a Secret of a customer's cluster (`POST /api/v1/project/{id}/registry/cluster-access`, `registry_cluster.go`) | The nodes of that cluster | Pull in its project, as long as the project has the cluster. It hangs on no member. Whoever may read Secrets in the namespace has it |
+| The same, made by the platform for one build attempt (`IssueRegistryToken`) | A function's build (nothing asks for one yet) | Pull and push one repository. The pass names the one tag its image is meant for; the registry does not hold that by itself. It ends with the attempt |
+| User `fn.<function id>`, a password derived from the provider's pull key (`secret.pullKey`) | A function's instances | Pull in its project, as long as the function's record exists |
+
+A member's token acts as that member: for every pass the member must still have `project:cloud_resource:api_access` in
+the project, as when the token was made. Nothing counts the attempts. The logins hold at least 160 bits, one of the wrong
+shape is refused before anything is read, and one address often stands for many innocent clients.
+
+The pass is a JWT signed with the provider's Ed25519 key (`secret.signingKey`, `alg: EdDSA`). It names `proxcloud` as its
+issuer and the registry's host as its audience, and holds for 5 minutes from the moment the login is read, or until its
+login ends if that is sooner. So **a revoked token or a lost right still counts for up to 5 minutes**, and a transfer
+that has begun is not cut. `iat` is a minute in the past, because the registry refuses a pass from its future and its clock is another one. Besides `access`,
+which the registry reads, the claim `proxcloud` holds `project`, `kind` (`user`, `cluster`, `build`, `function`),
+`quotaBytes` (what the project may store) and, for a build, `tag`.
 
 ## Organization roles and what follows them
 
@@ -264,7 +291,7 @@ second organization as well, or has moved the owner organization to another prof
 of the profile still asks only the profile's own organization (its `organizationId`;
 `GetOrganizationForBillingProfile`): its bills and transactions, its `cost-info`, credits, cards,
 bank transfers, savings and every change of it answer a member of the owner organization under
-the role held there, the read of the profile answers any member of it (below), and a person who
+the role held there. Only the read of the profile itself reads no role: it answers any member of it (below). A person who
 is a member only of another organization that pays with the profile gets the profile's `404`,
 whatever their role. The profile list (`GET /billing-profile`) shows the profiles that the
 caller's organizations pay with now, each where the caller holds `billing_profile:read` in its
@@ -404,6 +431,11 @@ alone, never from the provider's name. The realm job (`files/keycloak-sso.json`)
 two flows for these providers: `proxcloud first login` links an address that already
 has an account only after a sign-in to that account (no automatic link, no mail link,
 no profile page), and `proxcloud post login` asks for the account's one-time code.
+While the realm has a mail server the page of that sign-in offers "Forgot password?",
+and a reset finished in the same browser counts as the sign-in. The third flow,
+`proxcloud reset password`, asks for the account's one-time code between the mail and the
+new password, where Keycloak's own reset flow sets up a new one without it. The job puts
+the realm on it (`resetCredentialsFlow`) in the Keycloak ProxCloud installs only.
 Organizations' providers get `proxcloud first login` too (`orgFirstLogin` in
 `service.go`): on every save, and in the reconcile for an instance made before the
 realm had it. Without the flow they get Keycloak's stock `first broker login`, logged;
@@ -434,6 +466,25 @@ its `reason` distinguishes a missing endpoint, timeout, cancellation, or another
 request failure. Only `flow list read successfully but expected flows are missing`
 means Keycloak returned a list without the expected aliases named in `missing`.
 These messages do not change how provider bindings are reconciled.
+
+**Mail server of the customer realm** (`realmmail.go` in `internal/platform/sso`). Only
+with `PROXCLOUD_SSO_KC_MANAGE_MAIL=true`, which the Compose install and the chart
+(`keycloakx.enabled` with `auth.sso.enabled`) set for the Keycloak they run, together with
+the role `manage-realm` of the service account in the customer realm. The bundled Keycloak
+of a chart with `auth.sso.enabled` off is not touched. `SyncMail` brings the realm's `smtpServer`
+to the portal's mail settings (`mail.Gateway`) at API start, in the 5-minute reconcile
+and after an integration is saved or deleted, under an advisory lock so that one replica
+writes at a time. It turns `resetPasswordAllowed` on with the first server and off
+without one. `sso_realm_mail` holds what ProxCloud wrote last, the password encrypted: a
+server in the realm that differs from it was set by hand and is left alone, and a password
+changed in the portal is found there. Keycloak masks its own, so one changed only in
+Keycloak is not seen, and the portal's next change overwrites it. No first server is set
+while an organization's provider is on Keycloak's stock first-login flow; the link is then
+off too. A write also sends back, as just read, the realm's `attributes` and its two device
+code settings, which Keycloak otherwise puts back to its defaults (`KCAdmin.UpdateRealm`).
+Each write is audited (`sso.realm_mail_updated`) without the password. The operators' realm is not touched:
+`manage-realm` there would reach all of Keycloak. The steps for operators are in
+[Password reset mail](../web/client/src/docs/content/self-hosting/sso.md#password-reset-mail).
 
 **Provisioning** (`Service.Provision` in `internal/platform/sso/service.go`). With
 `autoProvision` on, the first sign-in through an organization's IdP of someone not yet in
@@ -489,6 +540,7 @@ vary by auth), but no credential is required.
 | `/error` | Error rendering |
 | `/livez` | Liveness target of the API port (`cmd/api/main.go`); static `ok` |
 | `/api/v1/platform-configuration/default` | Bootstrap config for the login page |
+| `/api/v1/internal/registry/token` | The container registry's token service (a registry token or a function's pull login in the Basic header is the auth, see [Container registry logins](#container-registry-logins)) |
 | `/.well-known/oauth-protected-resource` | RFC 9728 resource metadata for MCP |
 | `/.well-known/oauth-protected-resource/mcp` | The same document, at the RFC 9728 form with the resource's path |
 | `/api/v1/admin/billing/configuration/countries` | Public reference data |
@@ -598,6 +650,23 @@ advertised: an admin-realm token from an MCP client does not drive the admin
 toolset, because the admin routes still require `azp` = the admin console client
 (`adminContext`) and the Admin API `azp` = the admin-api client, so operators use
 an API key, and a client offered two realms takes the first.
+
+### Tokens issued for `/mcp`
+
+The gate takes a customer's sign-in token as issued for `/mcp` when its `aud` holds
+`proxcloud-mcp` or its `azp` is `proxcloud-mcp` (`bound` in `mcp.go`). The realm job gives
+the client `proxcloud-mcp` an audience mapper, so its tokens hold both; the `azp` alone
+is for a realm where the job has not run since. A personal access token is made for
+agents and always passes. A token of the operator realm is not checked: the admin tools
+need the console client's `azp` anyway.
+
+A token of another client is let in by default, and the client is named in the log once
+per start (`mcp: a client signs customers in with tokens that are not issued for /mcp`).
+With `PROXCLOUD_AUTH_MCP_REQUIRE_AUDIENCE=true` it is answered `401` with the reason and
+no pointer to the sign-in. The switch is off by default because agents may use clients
+the platform does not know (made by hand, or registered by themselves), and only the
+realm's operator can give those the audience. The steps are in the
+[MCP reference](../web/admin/src/docs/content/reference/mcp-server.md#only-tokens-issued-for-this-server).
 
 ### In-process tool dispatch
 

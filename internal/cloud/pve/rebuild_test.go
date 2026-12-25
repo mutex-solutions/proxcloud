@@ -194,6 +194,55 @@ func TestRebuildWaitsForTheCloneLock(t *testing.T) {
 	}
 }
 
+// A rebuild's donor is cloned as a server is: a vmid another create took costs it a second clone, not the rebuild. Any
+// other failure of the clone ends the rebuild before the server is touched.
+func TestRebuildTakesAFreshVMIDWhenItsCloneTaskLostIt(t *testing.T) {
+	shortCloneBackoff(t)
+	run := func(t *testing.T, exit string) (gone string, err error, asked, stopped []string, writes []url.Values) {
+		var clones askedVMIDs
+		routes := loseClones(rebuildRoutes(t, "running", `{"name":"current"}`, false, &writes, &stopped), 1, 199, exit, &clones)
+		_, c := fakePVE(t, routes)
+		gone, err = (&Service{C: c, PoolPrefix: "tp-"}).RebuildServer(context.Background(), rebuildReq)
+		return gone, err, clones.list(), stopped, writes
+	}
+	for name, exit := range takenVMID(199) {
+		t.Run(name, func(t *testing.T) {
+			gone, err, asked, stopped, _ := run(t, exit)
+			if err != nil || gone != "local-zfs:vm-101-disk-0" || !slices.Equal(asked, []string{"199", "200"}) {
+				t.Fatalf("destroyed %q, err %v after clones under %v; want the rebuild done with a donor under 200", gone, err, asked)
+			}
+			if slices.Contains(stopped, "199") {
+				t.Fatalf("stops %v: 199 is another create's", stopped)
+			}
+		})
+	}
+	t.Run("the image went away meanwhile", func(t *testing.T) {
+		gone := errors.New("the image is no longer available")
+		var clones askedVMIDs
+		var writes []url.Values
+		var stopped []string
+		_, c := fakePVE(t, loseClones(rebuildRoutes(t, "running", `{"name":"current"}`, false, &writes, &stopped), 1, 199, takenVMID(199)["its clone runs"], &clones))
+		req := rebuildReq
+		checks := 0
+		req.SourceOK = func(context.Context) error {
+			if checks++; checks == 2 {
+				return gone
+			}
+			return nil
+		}
+		_, err := (&Service{C: c, PoolPrefix: "tp-"}).RebuildServer(context.Background(), req)
+		if !errors.Is(err, gone) || len(clones.list()) != 1 || len(stopped) != 0 || len(writes) != 0 {
+			t.Fatalf("err %v, clones under %v, stops %v, writes %v; want one clone and the server untouched", err, clones.list(), stopped, writes)
+		}
+	})
+	t.Run("clone failed", func(t *testing.T) {
+		_, err, asked, stopped, writes := run(t, "clone failed: storage full")
+		if err == nil || len(asked) != 1 || len(stopped) != 0 || len(writes) != 0 {
+			t.Fatalf("err %v, clones under %v, stops %v, writes %v; want one clone and the server untouched", err, asked, stopped, writes)
+		}
+	})
+}
+
 // A delete of the server, then a create that PVE gives the freed vmid, land while the donor is cloned (minutes for a
 // large image). The new VM may be another project's: the rebuild must not stop it, write its config or move a disk in.
 // Either mark alone tells the VMs apart: a VM made before the created stamp has only its uuid.
@@ -247,6 +296,89 @@ func rebuildAfterTheVMIDChangedHands(t *testing.T, other string) {
 	}
 	if !slices.Equal(stopped, []string{"200"}) {
 		t.Fatalf("only the donor may be stopped and destroyed: %v", stopped)
+	}
+}
+
+// The project's lease does not hold off an edit in Proxmox. When the VM no longer boots from the disk the rebuild chose,
+// the rebuild must leave that disk alone: it is data now. The edit can land while the donor is cloned or while the
+// server stops, and the detach carries the digest of the config it was decided on, for one still later.
+func TestRebuildStopsWhenTheBootDiskChanged(t *testing.T) {
+	const before = `"sata0":"local-zfs:vm-101-disk-0,size=8G","scsi0":"local-zfs:vm-101-disk-1,size=8G","digest":"d1","smbios1":"uuid=x","tags":"proxcloud"`
+	const clonePath, stopPath, cfgPath = "POST /api2/json/nodes/pve1/qemu/9000/clone", "POST /api2/json/nodes/pve1/qemu/101/status/stop", "/api2/json/nodes/pve1/qemu/101/config"
+	for _, tt := range []struct {
+		name, at, after string
+		refuseDetach    bool
+		stops, starts   int
+	}{
+		{"the boot order, during the clone", clonePath, `"boot":"order=scsi0;sata0",` + before, false, 0, 0},
+		{"the disk, during the clone", clonePath, `"boot":"order=sata0;scsi0",` + strings.Replace(before, "disk-0", "disk-7", 1), false, 0, 0},
+		{"the boot order, during the stop", stopPath, `"boot":"order=scsi0;sata0",` + before, false, 1, 1},
+		{"after the last look: Proxmox refuses the detach by its digest", "", "", true, 1, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var writes []url.Values
+			var stopped []string
+			var starts int
+			routes := rebuildRoutes(t, "running", `{"name":"current"}`, false, &writes, &stopped)
+			cfg := `"boot":"order=sata0;scsi0",` + before
+			routes["GET "+cfgPath] = func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"data":{`+cfg+`}}`) }
+			if edit := routes[tt.at]; edit != nil {
+				routes[tt.at] = func(w http.ResponseWriter, r *http.Request) {
+					cfg = tt.after
+					edit(w, r)
+				}
+			}
+			if tt.refuseDetach {
+				routes["POST "+cfgPath] = func(w http.ResponseWriter, r *http.Request) {
+					if _ = r.ParseForm(); r.PostForm.Get("delete") != "sata0" || r.PostForm.Get("digest") != "d1" {
+						t.Errorf("write %v, want the detach of sata0 with the digest d1", r.PostForm)
+					}
+					w.WriteHeader(http.StatusInternalServerError)
+					fmt.Fprint(w, `{"message":"detected modified configuration - file changed by other user? Try again."}`)
+				}
+			}
+			start := routes["POST /api2/json/nodes/pve1/qemu/101/status/start"]
+			routes["POST /api2/json/nodes/pve1/qemu/101/status/start"] = func(w http.ResponseWriter, r *http.Request) {
+				starts++
+				start(w, r)
+			}
+			_, c := fakePVE(t, routes)
+			gone, err := (&Service{C: c, PoolPrefix: "tp-"}).RebuildServer(context.Background(), rebuildReq)
+			if err == nil || gone != "" || len(writes) != 0 {
+				t.Fatalf("destroyed %q, err %v, writes %v: want an error and the server's config untouched", gone, err, writes)
+			}
+			var ce *ConflictError
+			if !tt.refuseDetach && !errors.As(err, &ce) {
+				t.Errorf("err %v, want ConflictError", err)
+			}
+			stops := 0
+			for _, id := range stopped {
+				if id == "101" {
+					stops++
+				}
+			}
+			if stops != tt.stops || starts != tt.starts {
+				t.Errorf("stopped %d and started %d times, want %d and %d", stops, starts, tt.stops, tt.starts)
+			}
+		})
+	}
+}
+
+// Proxmox takes a detached disk out of the boot order and does not put it back with the disk. Without the order a server
+// whose rebuild failed would not boot, and its boot disk would count as data.
+func TestRebuildPutsTheBootOrderBack(t *testing.T) {
+	var writes []url.Values
+	var stopped []string
+	routes := rebuildRoutes(t, "running", `{"name":"current"}`, true, &writes, &stopped)
+	routes["GET /api2/json/nodes/pve1/qemu/101/config"] = func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"data":{"boot":"order=scsi0;ide2","scsi0":"local-zfs:vm-101-disk-0,size=8G","ide2":"nas:iso/x.iso,media=cdrom"}}`)
+	}
+	_, c := fakePVE(t, routes)
+	if _, err := (&Service{C: c, PoolPrefix: "tp-"}).RebuildServer(context.Background(), rebuildReq); err == nil {
+		t.Fatal("want the move's error")
+	}
+	if n := len(writes); n != 3 || writes[1].Get("scsi0") != "local-zfs:vm-101-disk-0,size=8G" || writes[2].Get("boot") != "order=scsi0;ide2" {
+		t.Fatalf("writes %v, want the detach, the disk and then the order", writes)
 	}
 }
 
@@ -359,8 +491,8 @@ func TestSnapshotGuards(t *testing.T) {
 	if err := s.DeleteServerSnapshot(ctx, "p1", "101", "__replicate_x"); !errors.As(err, &ce) {
 		t.Fatalf("a replication snapshot must be refused, got %v", err)
 	}
-	// A snapshot the server does not have is not found, before PVE is asked: its delete task would fail, and that
-	// reads as a failing backend (no delete or rollback route in this fake).
+	// A snapshot the server does not have is not found after one read, before PVE is asked to delete it: that
+	// task would fail, and it reads as a failing backend (no delete or rollback route in this fake).
 	var nf *NotFoundError
 	if err := s.DeleteServerSnapshot(ctx, "p1", "101", "gone"); !errors.As(err, &nf) {
 		t.Fatalf("deleting a missing snapshot: want not found, got %v", err)
@@ -401,6 +533,67 @@ func TestDeleteServerSnapshotMissingIsNotFound(t *testing.T) {
 		if err := s.DeleteServerSnapshot(context.Background(), "p1", "101", name); !errors.As(err, &nf) || deletes != 0 {
 			t.Errorf("deleting the missing snapshot %q: want not found and no DELETE at PVE, got %v after %d", name, err, deletes)
 		}
+	}
+}
+
+// PVE refuses to delete a snapshot until the VM's replication job has run, and while it runs, before it changed anything:
+// a conflict that names the wait. Without a job that will run (being removed, or a move holds the lock) the server is
+// busy. Any other failed task stays PVE's failure. None is asked again.
+func TestDeleteServerSnapshotNeededByReplication(t *testing.T) {
+	const (
+		upid = "UPID:pve1:0:0:0:qmdelsnapshot:101:u:"
+		// PVE 9's own sentences, the first with this fixture's names.
+		needed  = "snapshot 'before-upgrade' needed by replication job '101-0' - run replication first"
+		running = "Failed to obtain guest migration lock - replication running?"
+		live    = `{"data":[{"id":"101-0","guest":101,"target":"pve2"}]}`
+		removed = `{"data":[{"id":"101-0","guest":101,"target":"pve2","remove_job":"full"}]}`
+		others  = `{"data":[{"id":"200-0","guest":200,"target":"pve2"}]}`
+
+		wait = "Snapshot before-upgrade cannot be deleted until the server's next copy to the second node is done. See Protection for its state"
+		busy = "The server is busy with another operation. Try again in a moment"
+	)
+	for _, tt := range []struct {
+		name, exit, jobs, conflict string
+	}{
+		{"not replicated yet", needed, live, wait},
+		{"the copy is running", running, live, wait},
+		{"the job is being removed", needed, removed, busy},
+		{"the replica is being removed", running, removed, busy},
+		{"a move holds the lock", running, others, busy},
+		{"the jobs cannot be read", running, "", busy},
+		// Made up: the refusals' words in another failure.
+		{"another failure", "zfs error: dataset is busy, guest migration, replication job or lock left it so", live, ""},
+		{"a locked config", "VM is locked (snapshot-delete)", live, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var writes []url.Values
+			var stopped []string
+			deletes := 0
+			routes := rebuildRoutes(t, "running", `{"name":"current","parent":"before-upgrade"},{"name":"before-upgrade","snaptime":1}`, false, &writes, &stopped)
+			routes["DELETE /api2/json/nodes/pve1/qemu/101/snapshot/before-upgrade"] = func(w http.ResponseWriter, _ *http.Request) {
+				deletes++
+				fmt.Fprintf(w, `{"data":%q}`, upid)
+			}
+			routes["GET /api2/json/nodes/pve1/tasks/"+upid+"/status"] = func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"data":{"status":"stopped","exitstatus":%q}}`, tt.exit)
+			}
+			if tt.jobs != "" {
+				routes["GET /api2/json/cluster/replication"] = func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, tt.jobs) }
+			}
+			_, c := fakePVE(t, routes)
+			err := (&Service{C: c, PoolPrefix: "tp-"}).DeleteServerSnapshot(context.Background(), "p1", "101", "before-upgrade")
+			var ce *ConflictError
+			var tf *TaskFailedError
+			if tt.conflict != "" && (!errors.As(err, &ce) || ce.Msg != tt.conflict) {
+				t.Errorf("want the conflict %q, got %v", tt.conflict, err)
+			}
+			if tt.conflict == "" && (!errors.As(err, &tf) || tf.ExitStatus != tt.exit) {
+				t.Errorf("want the failed task, got %v", err)
+			}
+			if deletes != 1 {
+				t.Errorf("%d deletes at PVE, want 1", deletes)
+			}
+		})
 	}
 }
 

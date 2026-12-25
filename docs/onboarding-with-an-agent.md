@@ -109,8 +109,8 @@ Each step: who does it, the exact command or call, the check after it, our time.
 
 **Reading the setup status.** `GET $API/admin/setup/status?live=1&serviceId=<id>` also runs the connection test, and
 every row of it becomes an item of the step it is about: `zone`, `cidr-pool`, `frr`, `public-networks`,
-`store-reach` and `tenant-dns` go to `network`; `storage-profile`, `import-store`, `boot-iso` and `csi-vmid` to
-`storage`; every other row, `token` and `privileges:…` among them, to `connect`
+`store-reach`, `other-clusters` and `tenant-dns` go to `network`; `storage-profile`, `import-store`, `boot-iso` and
+`csi-vmid` to `storage`; every other row, `token` and `privileges:…` among them, to `connect`
 ([api.md, Platform setup](api.md#platform-setup--apiv1adminsetup)). A row keeps its id, except `zone`, `cidr-pool`
 and `storage-profile`, which take the place and the id of the items `zone`, `cidrPool` and `defaultProfile`. A `warn`
 row is an item in state `attention` and makes its step `attention`; a `fail` row is an item in state `todo`. So a
@@ -224,7 +224,8 @@ runs the `pvesm set` of 5.4, then the checks run again); the other warnings are 
 `attention` from `privileges:/mapping/pci`).
 
 **DNS servers of customer servers.** On a tenant network without DHCP (EVPN, VLAN, or a simple zone with `dhcp: false`)
-a server and a load balancer are given the DNS servers of their Proxmox node. The tenant networks must reach these:
+a server and a load balancer are given the DNS servers of their Proxmox node, unless their OS template sets some in
+Proxmox (those ProxCloud builds set none). The tenant networks must reach the ones they are given:
 ProxCloud keeps tenant networks out of the nodes' management networks and the networks you block; on a VLAN zone the
 site's router decides, which no check can read. The public network must reach them too: a single load balancer asks
 from its public address. Otherwise names do not resolve and load balancers stay in `BUILD`. A loopback address

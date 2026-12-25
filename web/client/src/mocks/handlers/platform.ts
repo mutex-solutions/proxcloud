@@ -92,7 +92,7 @@ on("GET /project/:pid/service", ({ params }) => ({
       databaseEngines: {
         postgresql: { versions: ["16", "17", "18"], default: "17", replicas: [1, 3] },
         mysql: { versions: ["8.4"], replicas: [1, 3] },
-        mariadb: { versions: ["11.4"], replicas: [1, 3] },
+        mariadb: { versions: ["11.8"], retiredVersions: ["10.6", "10.11", "11.4"], replicas: [1, 3] },
         valkey: { versions: ["8"], replicas: [1, 3], beta: true },
         ferretdb: { versions: ["2"], replicas: [1, 3] },
         opensearch: { versions: ["3.3.0"], default: "3.3.0", replicas: [1, 3] },
@@ -200,8 +200,9 @@ on("DELETE /project-invites/project/:pid/:inviteId", ({ params }) => {
 // uiMenu + an admin Custom Menu item so /p/:pid/more/status-page renders the
 // embedded-iframe chrome in dev (same-origin docs page stands in for the
 // operator's status page; exercises {{project.id}} substitution).
-// prj-staging is a site that serves less: no object storage and no volume snapshots, so its menu hides those
-// pages and their URLs answer "not available" (e2e/acceptance-defects.spec.ts).
+// prj-staging is a site that serves less: no object storage, no volume snapshots and no container registry, so its
+// menu hides those pages and their URLs answer "not available" (e2e/acceptance-defects.spec.ts, e2e/registry.spec.ts).
+// Its registry entry is what a custom menu item called "Registry" leaves there on a site that has no registry.
 on("GET /init/:pid", ({ params }) => ({
   data: {
     ...uiMenu,
@@ -215,7 +216,10 @@ on("GET /init/:pid", ({ params }) => ({
       ...uiMenu.menu,
       items: {
         ...uiMenu.menu.items,
-        ...(params.pid === "prj-staging" ? { "object-store": { enabled: false } } : {}),
+        ...(params.pid === "prj-staging" ? {
+          "object-store": { enabled: false },
+          registry: { enabled: true, newMenuItem: true, displayName: "Registry", order: 2, renderMode: "IFRAME", url: `${window.location.origin}/docs` },
+        } : {}),
         "status-page": {
           enabled: true,
           newMenuItem: true,

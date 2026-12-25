@@ -53,11 +53,18 @@ kamajiControlPlane:
     # certSANs: [cluster.example.com]
     # serviceAnnotations: {}
   # -- From chart 0.2.0. ResourceRequirements of the control plane's containers, {apiServer, controllerManager,
-  # scheduler}. Kamaji sets none: the pods then request nothing, and the node group they run on never grows and always
-  # looks unused to an autoscaler. With it the pods also keep their machine from being removed by an autoscaler
-  # (safe-to-evict "false").
+  # scheduler} and from 0.2.2 konnectivity (the server beside the API server). Kamaji sets none. With it the pods also
+  # keep their machine from being removed by an autoscaler (safe-to-evict "false").
+  # From chart 0.2.2 each requests some CPU: a pod that requests none is the first to wait when a machine is busy. 50m in
+  # all, less than a control plane uses, so that 2 cores still take over 30 of them and memory runs out first. No memory
+  # is requested here, and a node group grows only for pods that do not fit: the portal adds memory, and more CPU, where
+  # the machines autoscale. All four need a request: a container without one gets almost nothing beside those that have.
   # Setting or changing it replaces the control plane's pods once.
-  resources: {}
+  resources:
+    apiServer: {requests: {cpu: 30m}}
+    controllerManager: {requests: {cpu: 10m}}
+    scheduler: {requests: {cpu: 5m}}
+    konnectivity: {requests: {cpu: 5m}}
 
 # -- From chart 0.2.0. The cluster autoscaler (templates/autoscaler.yaml): adds a machine to a group with autoscale: true
 # when pods do not fit, removes one that is not needed. Rendered while a group autoscales or enabled is true.
@@ -180,6 +187,12 @@ proxmox:
   metallb:
     # -- LoadBalancer addresses inside the tenant cluster, carved from the same subnet.
     addresses: ["192.0.2.216-192.0.2.231"]
+    # -- From chart 0.3.0. The nodes that announce these addresses, a list of label selectors of which a node must match one,
+    # for example {matchLabels: {proxcloud.io/node-group: workers}}. Empty: every node, as before. A node that joins
+    # announces every address for a moment, which cuts connections, so the portal names the fixed node groups when the
+    # customer chose that and another group autoscales. While none of the named nodes is up, no address answers, and none
+    # answers for a Service with externalTrafficPolicy Local whose pods run on no node named here.
+    nodeSelectors: []
     # -- Taints MetalLB's speaker tolerates on top of its defaults: a node group whose taint keeps other pods off but
     # that runs a LoadBalancer's endpoints (externalTrafficPolicy Local) needs its speaker there. Empty for tenants.
     speakerTolerations: []

@@ -33,8 +33,9 @@ you pass `--version`.
   or, for Kubernetes and databases, a platform the operator console builds on your Proxmox VE
   cluster once you install with `--managed-services` (v0.8.0 or later,
   [Optional features](#optional-features), [managed-services.md](../../docs/managed-services.md)).
-- **No mail.** Customers register without email verification until you add an SMTP integration
-  (operator console, System, Integrations) and a mail server in Keycloak.
+- **No mail server.** Add yours as an SMTP integration (operator console, System, Integrations). The portal's
+  mails and Keycloak's password reset mail go through it. Until then nothing is sent and the customers' sign-in
+  page has no "Forgot password?". Customers register without email verification, with or without a mail server.
 - **No high availability and no off-host backup.** One host, one database. `backup` writes to this
   host: copy the files elsewhere.
 - **No object storage, no monitoring.**
@@ -328,7 +329,7 @@ What the scheduler needs on this one host, and what it adds:
   sync, collect, savings expiry, reminder and transaction scan jobs on demand. The other jobs,
   among them the bills, dunning and project deletion, have no admin endpoint and run only on the
   scheduler's timer here, and `send-test-mail` is not available on this stack.
-- **Mail.** Bills and reminders are sent through the SMTP integration; this stack has none until
+- **Mail.** Bills, reminders and password resets are sent through the SMTP integration; this stack has none until
   you add it ([What is not included](#what-is-not-included)).
 - **Keep the host clock synchronised** (NTP): job times and lock expiry use it.
 
@@ -452,7 +453,12 @@ gunzip -c backups/proxcloud-<UTC time>.sql.gz | docker compose exec -T postgres 
 ```
 
 To start a restored database without new timed jobs, end with `./proxcloud-up.sh install
---no-scheduler`, and turn the scheduler on again when you have checked the data. That is not a
+--no-scheduler --no-maintenance`, and turn both on again when you have checked the data
+(`install --scheduler --maintenance`; leave out `--scheduler` if it was off before). The maintenance
+jobs are the portal's own upkeep: they charge nothing, run with the scheduler off too, and are on
+unless `--no-maintenance` turned them off; until they are on again every page of the operator console
+says so in red. Today they do one thing: remove test records that a check of a DNS token left behind
+([maintenance jobs](../../docs/jobs-scheduling.md#maintenance-jobs)). This is not a
 start without billing writes: billing work already queued in the database is still processed by
 the API's job worker when it starts, and a backup taken while the scheduler was on (every
 `upgrade` takes one) can hold such work. To read the data before anything is written, query the
@@ -578,6 +584,7 @@ Written by the script; change them by re-running `install` with flags.
 | `OPERATOR_EMAIL` | The first operator, once created |
 | `TEMPLATE_UPDATES_VM_ENABLED` | `true` or `false`: VM template updates (`--template-updates`, `--no-template-updates`) |
 | `JOBS_SCHEDULER_ENABLED` | `true` or `false`: the job scheduler (`--scheduler`, `--no-scheduler`) |
+| `JOBS_MAINTENANCE_ENABLED` | `true` (also when absent) or `false`: the maintenance jobs (`--maintenance`, `--no-maintenance`; [Restore](#restore)) |
 | `PLATFORM_ENABLED` | `true` or `false`: managed services (`--managed-services`, `--no-managed-services`) |
 | `TEMPLATE_UPDATES_CATALOG`, `TEMPLATE_UPDATES_CATALOG_DIGEST`, `TEMPLATE_UPDATES_CATALOG_REGISTRY` | Optional, written by hand: the [VM catalog mode](#vm-catalog-mode) (`follow` when absent), the pin of `pinned`, and the v0.15.3 catalog mirror host (empty = `ghcr.io`) |
 | `UPDATE_CHECK`, `DO_NOT_TRACK` | Optional, written by hand: the [update check](#update-check) (`on` when absent) |

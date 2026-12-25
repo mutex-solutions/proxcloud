@@ -174,12 +174,18 @@ issuer: every customer account could then act as an operator
 (file: `auth.allow-shared-realm`; no helm value) starts it anyway, for a development
 machine only. The root `docker-compose.yml` sets it; nothing else does.
 
+`PROXCLOUD_AUTH_MCP_REQUIRE_AUDIENCE=true` (file: `auth.mcp-require-audience`; helm: through
+`api.extraEnv`) refuses a customer's sign-in token on `/mcp` that was not issued for it: neither
+the audience nor the client is `proxcloud-mcp`. Off by default; such a client is then named in the
+log. How a client is moved: [auth.md](auth.md#tokens-issued-for-mcp).
+
 ### Per-organization SSO
 
 | Concern | env | helm | Default | Meaning |
 |---------|-----|------|---------|---------|
 | Keycloak client | `PROXCLOUD_SSO_KC_CLIENT_ID` | — | `proxcloud-idp-admin` | Service-account client the API uses to manage organizations' identity providers. |
 | Client secret | `PROXCLOUD_SSO_KC_CLIENT_SECRET` | `auth.sso.clientSecret` (or `sso-client-secret` in `api.existingSecret`) | — | Its secret. The chart sets the SSO env only with `auth.sso.enabled`. |
+| Realm mail | `PROXCLOUD_SSO_KC_MANAGE_MAIL` | set with `keycloakx.enabled` and `auth.sso.enabled` | `false` | `true` for the Keycloak ProxCloud installs: the API sets the portal's mail server and "Forgot password" in the customer realm ([auth.md](auth.md#per-organization-sso-guard)). Needs `manage-realm`. |
 | Reserved domains | `PROXCLOUD_SSO_RESERVED_DOMAINS` | `auth.sso.reservedDomains` | — | Email domains no organization may claim (comma list); the self URL domains are always reserved. |
 | Internal IdPs | `PROXCLOUD_SSO_ALLOW_INTERNAL_IDP` | `auth.sso.allowInternalIdp` | `false` | Development only: allows a customer IdP on http or a private address. |
 
@@ -193,7 +199,7 @@ read from env:
 
 | Concern | env | file | Default | Meaning |
 |---------|-----|------|---------|---------|
-| Default region | `PROXCLOUD_DEFAULT_REGION` | `proxcloud.default-region` | `default` | Region stamped on a provider binding when the provider sets none (`project/bootstrap.go`), and the admin handlers' region fallback. |
+| Default region | `PROXCLOUD_DEFAULT_REGION` | `proxcloud.default-region` | `default` | Region stamped on a provider binding when the provider sets none (`project/bootstrap.go`), and the admin handlers' region fallback. A Proxmox provider without a region gets it written at the next start of the API, so a later change does not move it ([Several Proxmox clusters](cloud-integration.md#several-proxmox-clusters)). |
 | CSI gateway address | `PROXCLOUD_CSI_GATEWAY_ADDR` | `proxcloud.csi-gateway.addr` | — (off) | Listener for tenant clusters' proxmox-csi controllers (e.g. `:8443`), see [managed-k8s.md](managed-k8s.md). Separate from `:8080` and `:8081` on purpose. |
 | CSI gateway certificate | `PROXCLOUD_CSI_GATEWAY_TLS_CERT`, `PROXCLOUD_CSI_GATEWAY_TLS_KEY` | `proxcloud.csi-gateway.tls-cert`, `.tls-key` | — | PEM files. The listener serves TLS only; an address without both fails startup. Read again a minute after the last handshake, so a renewal in place needs no restart. |
 | CSI gateway URL and CA | `PROXCLOUD_CSI_GATEWAY_URL`, `PROXCLOUD_CSI_GATEWAY_CA_FILE` | `proxcloud.csi-gateway.url`, `.ca-file` | — (off) | `https://<host>:<port>` as the services cluster reaches the gateway, and the PEM CA that signs its certificate. Set, new Kubernetes clusters run their proxmox-csi controller on the services cluster against the gateway; empty, they get no proxmox-csi (except on `sharedWorkers`). Required together. When the certificate file is on this replica and is not for the host of the URL, no cluster gets block volumes and the operator reads why (`gateway_certificate`), until the file is replaced: no restart is needed. Independent of the address: the replica that creates a cluster need not serve the gateway. The listener also answers `PUT /lb/v1/state`, the call of a cluster's load balancer controller ([managed-k8s.md](managed-k8s.md)). |
@@ -201,7 +207,7 @@ read from env:
 | CSI gateway self-signed certificate | `PROXCLOUD_CSI_GATEWAY_SELF_SIGNED` | `proxcloud.csi-gateway.self-signed` | `false` | `true`: on start, when the certificate file does not exist, the API writes an ECDSA P-256 key and a self-signed certificate (ten years, SAN = the host of the URL) to the two files, and the certificate is the CA (`CA_FILE` defaults to the certificate). When both files exist and the certificate does not cover the host of the URL (the address changed), the same key signs a new one for the earlier hosts and this one, and the file becomes that certificate followed by the first, which the clusters go on trusting (from v0.17.0; before, the old one stayed). A pair the API did not make is left as it is, with a warning in the log. A certificate without its key stops the start. Needs the URL and both paths. For a site with no certificate of its own: Docker Compose sets it with `--cluster-gateway`. Keep the files: the clusters trust that certificate. |
 
 In Helm the gateway rows come from `api.csiGateway.*`: `enabled` sets the address from
-`port` (default `8443`), `url` the URL, and the certificate, key and CA are a cert-manager
+`port` (default `8443`), `url` the URL (empty: made from `service.loadBalancerIP` and `port`), and the certificate, key and CA are a cert-manager
 certificate the chart mounts; `service.*` and `allowedCIDRs` expose the port to the
 services cluster's nodes only.
 
@@ -222,6 +228,7 @@ pause, and there is no `QUEUE_ENABLED` setting.
 | Concern | env | file | Default | Meaning |
 |---------|-----|------|---------|---------|
 | Scheduler | `PROXCLOUD_JOBS_SCHEDULER_ENABLED` | `proxcloud.jobs.scheduler-enabled` | `false` | Auto-start the charge/metrics crons (charges bills on a timer). |
+| Maintenance jobs | `PROXCLOUD_JOBS_MAINTENANCE_ENABLED` | `proxcloud.jobs.maintenance-enabled` | `true` | The portal's own upkeep, with a scheduler of its own: it charges nothing and runs with the scheduler off too ([maintenance jobs](jobs-scheduling.md#maintenance-jobs)). `false` only to [start a restored database without new timed jobs](jobs-scheduling.md#maintenance-jobs); every page of the operator console then says so. Any other word refuses startup. |
 | Debug triggers | `PROXCLOUD_JOBS_DEBUG_TRIGGERS` | `proxcloud.jobs.debug-triggers` | `false` | Expose the unauthenticated on-demand `POST :8081/debug/*` triggers **without** starting the crons — for deterministic, manual runs on a development or lab install. The scheduler does not expose them. |
 | Worker concurrency | `PROXCLOUD_JOBS_WORKER_CONCURRENCY` | — (env only) | `2` | `1..16` bounded workers per API pod (`api.jobs.workerConcurrency`). Always active, using the writable primary. |
 | Poll interval | `PROXCLOUD_JOBS_POLL_INTERVAL` | — (env only) | `1s` | Go duration, `100ms..1m` (`api.jobs.pollInterval`). |
@@ -239,7 +246,7 @@ keys live in the provider's `config` (full shape and behaviour:
 | `capabilities` | capability detection (sync cycle, Storage tab Re-detect, profile save) | absent until first detection | `{detectedAt, storages}`. Never hand-edited. |
 | `storageClasses.<storage>` | Storage tab class select / `PUT /api/v1/admin/service/{id}/storage-classes`; installer | — | `class` = admin override (`performance` / `standard` / `capacity`, wins over the detected class); `suggestedClass` = installer fio result, shown only. |
 | `backupStorage` | installer (stage 60, with a NAS `backup` export); **Platform setup → Storage**; `PUT /api/v1/admin/service/{id}` (`{"config":{"backupStorage":"nas-backup"}}`) | none | The shared store server backups go to (NFS, CephFS or PBS, with `backup` content). Setup status warns when the store was not detected as shared, accepting `backup` content, and active on at least one node. With no store, `LIST_BACKUPS` answers an empty list and `CREATE_BACKUP`, `RESTORE_BACKUP` and `DELETE_BACKUP` answer `409`. Creation checks live storage. |
-| `importStorage` | installer (stage 60, with a NAS `templates` export); **Platform setup → Storage**; `PUT /api/v1/admin/service/{id}` (`{"config":{"importStorage":"nas-templates"}}`) | none | The store with `import` content the portal streams customer images to. Absent: the customer console offers no image import. Test connection warns when the token cannot delete files there. |
+| `importStorage` | installer (stage 60, with a NAS `templates` export); **Platform setup → Storage**; `PUT /api/v1/admin/service/{id}` (`{"config":{"importStorage":"nas-templates"}}`) | none | The store with `import` content the portal streams customer images to. An attached ESXi host (storage type `esxi`) lists that content too, but is read-only and cannot be used. Absent, or an ESXi host: the customer console offers no image import. Test connection warns when the token cannot delete files there. |
 | `importUnknownSizeMaxGiB` | `PUT /api/v1/admin/service/{id}` (`{"config":{"importUnknownSizeMaxGiB":20}}`); no UI field yet | none | A URL whose server states no size is refused unless this is set. Such an image is spooled to the portal's temporary directory up to this limit, so size that disk for it. |
 | `storageHeadroomPct` | `PUT /api/v1/admin/service/{id}` (`{"config":{"storageHeadroomPct":15}}`); no UI field yet | `10` | Percent of a storage's total size that must stay free after placing a disk (server create, add volume, retype). `0` is allowed; a value that is not a number or outside 0–99 falls back to 10. |
 | `isoStorage` | `PUT /api/v1/admin/service/{id}`; no UI field yet | `local` | Node-local store where a Kubernetes node's bootstrap ISO (its kubeadm join token) lands. Never a shared store; keep it in line with the installer's `services.iso_storage`, see [managed-k8s.md](managed-k8s.md). |
@@ -315,6 +322,9 @@ console (Admin → Integrations, stored in the database) wins; otherwise the
 `PROXCLOUD_MAIL_*` **environment variables** below (`internal/platform/mail/mail.go`)
 are the fallback. With neither (no integration and `PROXCLOUD_MAIL_SMTP_HOST`
 unset) the service uses a no-op mailer and email side-effects silently do nothing.
+In the Keycloak ProxCloud installs, the customer realm gets the same mail server
+(password reset mails); with the chart this needs `keycloakx.enabled` and
+`auth.sso.enabled`.
 
 | Concern | env | Default | Meaning |
 |---------|-----|---------|---------|

@@ -390,6 +390,8 @@ func TestKamajiClusterSettingsValidatedOnSave(t *testing.T) {
 		`{"nodeStartupTimeoutSeconds":-5}`: "config.cluster.nodeStartupTimeoutSeconds must be 0",
 		`{"repairMaxUnhealthy":"40%"}`:     "config.cluster.repairMaxUnhealthy must be a whole number",
 		`{"workerFirewall":"yes"}`:         "config.cluster.workerFirewall must be true or false",
+		`{"proxmoxServiceId":5}`:           "config.cluster.proxmoxServiceId must be the id of a Proxmox provider",
+		`{"proxmoxServiceId":null}`:        "config.cluster.proxmoxServiceId must be the id of a Proxmox provider",
 	} {
 		rec := httptest.NewRecorder()
 		h.externalServiceCreate(rec, httptest.NewRequest(http.MethodPost, "/service",
@@ -586,5 +588,36 @@ func TestProviderAPIRefusesTheFunctionWakeToken(t *testing.T) {
 	doc := stored()
 	if herr := h.applyServiceConnectionBody(httptest.NewRequest(http.MethodPut, "/service/s1", strings.NewReader(`{"secret":{"kubeconfig":"k2"}}`)), doc); herr != nil || doc["secret"].(map[string]any)["kubeconfig"] != "k2" {
 		t.Fatalf("an update without the token: %#v %v", herr, doc["secret"])
+	}
+}
+
+// A save that read its row before the API wrote the link to the Proxmox provider keeps the link, whatever block holds
+// it, unless the save is about it. A link that is gone meanwhile does not come back.
+func TestKeepFilled(t *testing.T) {
+	at := func(block string, v any) map[string]any {
+		m := map[string]any{"proxmoxServiceId": v}
+		if v == nil {
+			m = map[string]any{}
+		}
+		if block == "" {
+			return m
+		}
+		return map[string]any{block: m}
+	}
+	for _, block := range []string{"", "cluster", "sandbox"} {
+		for _, tc := range []struct{ read, saved, stored, want any }{
+			{nil, nil, "a", "a"},
+			{"a", "a", "b", "b"},
+			{"a", "a", nil, nil},
+			{"a", "c", "b", "c"},
+			{"a", "", "a", ""},
+			{nil, "c", "a", "c"},
+		} {
+			was, doc := readOf(pgdoc.M{"config": at(block, tc.read)}), at(block, tc.saved)
+			keepFilled(at(block, tc.stored), doc, was.filled)
+			if got := fmt.Sprint(doc); got != fmt.Sprint(at(block, tc.want)) {
+				t.Errorf("%q, read %v, saved %v, stored %v: %s, want %v", block, tc.read, tc.saved, tc.stored, got, tc.want)
+			}
+		}
 	}
 }

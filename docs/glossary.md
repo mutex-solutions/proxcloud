@@ -57,7 +57,8 @@ the organization's billing profile.
   `config.provider` (`proxmox`, `ceph-s3`, `kamaji` or `dbaas`) and regions define
   where resources are created.
 - **Region** — a named location within a cloud external service (from its config).
-  One Proxmox cluster is one region. Resources, sync, and pricing scope are
+  One Proxmox cluster is one region. Its key is set once and never changes; its
+  display name and country can. Resources, sync, and pricing scope are
   addressed per region.
 - **Cloud resource** (`cloudResource`) — a locally cached record of one real
   cloud object (server, volume, network, security group, bucket, …), keyed by
@@ -91,6 +92,13 @@ the organization's billing profile.
 - **Sandbox API key** (`sandbox_api_keys`) — an `e2b_…` key of one project for the
   E2B-compatible API under `/e2b` ([e2b-compat.md](e2b-compat.md)); only its
   SHA-256 is stored and it acts with its creator's project rights.
+
+- **Registry token** (`registry_tokens`) — a `pcr_…` password for `docker login` at the
+  platform's container registry, for one project, to pull or to pull and push; only its
+  SHA-256 is stored and it acts with its creator's project rights. One made for a
+  Kubernetes cluster ("Use in cluster") may only pull and ends with the cluster.
+- **Registry pass** — the 5-minute signed answer of the portal's token service that lets one
+  client pull or push in the repositories it names ([auth.md](auth.md#container-registry-logins)).
 
 ## Pricing and billing
 

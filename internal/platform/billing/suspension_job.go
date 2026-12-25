@@ -7,6 +7,7 @@ import (
 
 	"github.com/shopspring/decimal"
 
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 )
@@ -90,10 +91,7 @@ func (j *SuspensionJob) auditEvent(action, procID string, profile *BillingProfil
 // A malformed override authorizes neither suspension nor automatic resume. Never
 // silently substitute a possibly stricter platform policy for it.
 func (j *SuspensionJob) suspensionConfigFor(global *pricing.BillingAutomaticSuspensionConfig, profile *BillingProfile) *pricing.BillingAutomaticSuspensionConfig {
-	if !profile.OverwriteSuspension {
-		return global
-	}
-	cfg, err := ParseSuspensionOverride(profile.SuspensionConfiguration)
+	cfg, err := SuspensionPolicy(global, profile)
 	if err != nil {
 		j.log.Warn("invalid suspension override; correct or clear it on the billing profile", "id", profile.ID, "err", err)
 		return nil
@@ -357,7 +355,7 @@ func (j *SuspensionJob) suspend(ctx context.Context, proc *SuspensionProcess, pr
 		return err
 	}
 	profile.Status = StatusSuspended
-	if _, err := j.repo.Update(ctx, profile); err != nil {
+	if err := j.repo.setFields(ctx, profile, pgdoc.M{"status": profile.Status}); err != nil {
 		return err
 	}
 	suspendClouds(ctx, j.repo, j.clouds, profile.ID, j.log)
@@ -374,7 +372,7 @@ func (j *SuspensionJob) suspend(ctx context.Context, proc *SuspensionProcess, pr
 // The live cloud resume runs through CloudSuspender (nil-safe).
 func (j *SuspensionJob) resume(ctx context.Context, profile *BillingProfile) error {
 	profile.Status = StatusActive
-	if _, err := j.repo.Update(ctx, profile); err != nil {
+	if err := j.repo.setFields(ctx, profile, pgdoc.M{"status": profile.Status}); err != nil {
 		return err
 	}
 	// unsuspendBillingProfile: status flip first, then the live cloud resume (UNPAUSE +

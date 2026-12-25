@@ -16,6 +16,7 @@ package admin
 // a storageProfiles save is validated against a fresh detection (validatePVEStorageProfiles).
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,6 +32,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
@@ -109,7 +111,18 @@ func (h *Handler) proxmoxAuth(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("apiUrl, tokenId and tokenSecret are required"))
 		return
 	}
-	out, herr := pveConnectionTest(ctx, cfg, es, r.URL.Query().Get("checks") == "all", manage)
+	all := r.URL.Query().Get("checks") == "all"
+	out, herr := pveConnectionTest(ctx, cfg, es, all, manage)
+	if herr == nil && out.Version != "" {
+		for _, c := range h.otherClustersCheck(ctx, cfg, es) {
+			if all {
+				out.Checks = append(out.Checks, c)
+			}
+			if c.Status != checkOK {
+				out.Warnings = append(out.Warnings, c.Message)
+			}
+		}
+	}
 	if ev, ok := pveAuthAuditEvent(r, req, es, cfg, herr); ok && h.audit != nil {
 		h.logAuditNow(r, ev)
 	}
@@ -226,8 +239,12 @@ func pveConnectionTest(ctx context.Context, cfg pve.Config, es *externalservice.
 	if zoneErr == nil {
 		out.SDNZones = zs
 	}
-	if ms, err := cc.ListPCIMappings(ctx); err == nil {
+	ms, mappingErr := cc.ListPCIMappings(ctx)
+	if mappingErr == nil {
 		out.PCIMappings = ms
+	}
+	if es != nil && len(es.PVEGPUAliases()) > 0 {
+		out.Warnings = append(out.Warnings, warn("gpu-mappings", "The token sees PCI mappings of config.gpus.", gpuMappingWarnings(es, ms, mappingErr))...)
 	}
 	if !all {
 		return out, nil
@@ -358,11 +375,11 @@ func frrCheck(ctx context.Context, cc *pve.Client) PVECheck {
 	return PVECheck{ID: "frr", Status: checkOK, Message: "frr-pythontools is installed on every online node."}
 }
 
-// tenantDNSCheck: on a network without DHCP a server, a load balancer's included, is given its node's DNS servers
-// (pve.Service.EgressResolvers). One in a network the isolation rules drop tenant traffic to answers none of them, and
-// a loopback address, which Proxmox hands on as it is, makes the server ask itself. No row where networks have DHCP:
-// servers there ask their gateway. Never a failure: whether names resolve also depends on the site's router and on a
-// nameserver set on the OS template, which this does not read.
+// tenantDNSCheck: on a network without DHCP a server, a load balancer's included, is given its node's DNS servers when
+// neither it nor its OS template has a nameserver (pve.Client.GuestDNS). One in a network the isolation rules drop
+// tenant traffic to answers none of them, and a loopback address, which Proxmox hands on as it is, makes the server ask
+// itself. No row where networks have DHCP: servers there ask their gateway. Never a failure: whether names resolve also
+// depends on the site's router and on those nameservers, which this does not read.
 func tenantDNSCheck(ctx context.Context, cc *pve.Client, netCfg externalservice.PVENetwork, mgmt []string, complete bool, mgmtErr error) []PVECheck {
 	zone, ok := netCfg.Zones[netCfg.DefaultZone]
 	if !ok { // the row zone says so
@@ -382,7 +399,7 @@ func tenantDNSCheck(ctx context.Context, cc *pve.Client, netCfg externalservice.
 	}
 	nodes, err := cc.Nodes(ctx)
 	if err != nil {
-		return row(checkWarn, "Could not read the nodes, whose DNS servers tenant servers get: "+err.Error())
+		return row(checkWarn, "Could not read the nodes, whose DNS servers tenant servers can get: "+err.Error())
 	}
 	if mgmtErr != nil {
 		return row(checkWarn, "Could not read the node networks to compare the nodes' DNS servers with them: "+mgmtErr.Error())
@@ -395,7 +412,7 @@ func tenantDNSCheck(ctx context.Context, cc *pve.Client, netCfg externalservice.
 		}
 		dns, err := cc.NodeDNS(ctx, n.Node)
 		if err != nil {
-			found = append(found, "Could not read the DNS servers of node "+n.Node+", which servers there get: "+err.Error())
+			found = append(found, "Could not read the DNS servers of node "+n.Node+", which servers there can get: "+err.Error())
 			continue
 		}
 		var loopback, others []string
@@ -441,7 +458,7 @@ func tenantDNSCheck(ctx context.Context, cc *pve.Client, netCfg externalservice.
 		for _, b := range blocked {
 			if i := slices.IndexFunc(b.nets, func(p netip.Prefix) bool { return p.Contains(a) }); i >= 0 {
 				repair = true
-				found = append(found, fmt.Sprintf("DNS server %s is inside %s (%s), which tenant networks may not reach. Tenant servers and load balancers on that node are given it, so names may not resolve there.", who, b.nets[i], b.name))
+				found = append(found, fmt.Sprintf("DNS server %s is inside %s (%s), which tenant networks may not reach. Tenant servers and load balancers on that node are given it unless they or their OS template set others, so names may not resolve there.", who, b.nets[i], b.name))
 				break
 			}
 		}
@@ -449,7 +466,7 @@ func tenantDNSCheck(ctx context.Context, cc *pve.Client, netCfg externalservice.
 	if repair {
 		found = append(found, "Set DNS servers that tenant networks reach. The public network must reach them too: a single load balancer asks from its public address. "+
 			"Set them on the nodes (System > DNS) or on the OS templates (Cloud-Init > DNS servers). "+
-			"On the templates they help only new load balancers and servers without a platform seed. This warning then stays. A seed comes with a password, user-data, metadata or the provider's vendorData. "+
+			"On the templates they help new servers and load balancers only, and this warning then stays: it reads the nodes only. "+
 			"Read docs/cloud-integration.md, \"DNS servers of customer servers\", first.")
 	}
 	if !complete {
@@ -458,15 +475,16 @@ func tenantDNSCheck(ctx context.Context, cc *pve.Client, netCfg externalservice.
 	if len(found) > 0 {
 		return row(checkWarn, found...)
 	}
-	return row(checkOK, "Tenant servers on a network without DHCP, and load balancers, are given the DNS servers of their node: "+strings.Join(given, ", ")+
-		". None is in a network that tenant networks may not reach. Whether they answer from there is not checked.")
+	return row(checkOK, "Tenant servers on a network without DHCP, and load balancers, are given the DNS servers of their node unless they or their OS template set others: "+strings.Join(given, ", ")+
+		". None of the nodes' is in a network that tenant networks may not reach. Whether they answer from there is not checked, and those set on a server or a template are not read.")
 }
 
 // importContentProblems: template import and customer image import write to a storage with import content, which no
-// stock storage has. importStorage is the provider's configured one ("" = none yet).
+// stock storage has. An ESXi host attached as a storage lists that content too, but it is read-only. importStorage is
+// the provider's configured one ("" = none yet).
 func importContentProblems(defs []pve.StorageDef, importStorage string) []string {
 	takes := func(d pve.StorageDef) bool {
-		return d.Disable != 1 && slices.Contains(strings.Split(d.Content, ","), "import")
+		return d.Disable != 1 && d.Type != pve.TypeESXi && slices.Contains(strings.Split(d.Content, ","), "import")
 	}
 	if importStorage == "" {
 		if slices.ContainsFunc(defs, takes) {
@@ -478,6 +496,8 @@ func importContentProblems(defs []pve.StorageDef, importStorage string) []string
 	switch {
 	case i < 0:
 		return []string{"importStorage " + importStorage + " is not a storage of this cluster."}
+	case defs[i].Type == pve.TypeESXi:
+		return []string{"importStorage " + importStorage + " is an ESXi host: Proxmox reads VMs from it and cannot store a file there. Choose a file storage that takes import content (Platform setup, Storage)."}
 	case !takes(defs[i]):
 		return []string{"importStorage " + importStorage + " does not take import content: `pvesm set " + importStorage + " --content " + defs[i].Content + ",import`."}
 	}
@@ -707,6 +727,23 @@ func importStoreWarnings(ctx context.Context, cc *pve.Client, store string) []st
 		out = append(out, "Token lacks "+m+": image import needs it, or uploaded files stay on the store (see docs/proxmox-permissions.md)")
 	}
 	return out
+}
+
+// gpuMappingWarnings says when the token sees none of the PCI mappings the provider offers as GPUs: every create of a GPU
+// server is refused then.
+func gpuMappingWarnings(es *externalservice.ExternalService, seen []pve.PCIMapping, err error) []string {
+	if err != nil {
+		return []string{"Could not read the PCI mappings to check config.gpus: " + err.Error()}
+	}
+	if slices.ContainsFunc(seen, func(m pve.PCIMapping) bool { return es.PVEGPUAliasOf(m.ID) != "" }) {
+		return nil
+	}
+	var ids []string
+	for _, mappings := range es.PVEGPUAliases() {
+		ids = append(ids, mappings...)
+	}
+	slices.Sort(ids)
+	return []string{pve.PCIMappingsHidden(ids)}
 }
 
 // bootISOWarnings says when the provider's Kubernetes bootstrap ISO store is unfit. A create refuses it, but clusters made
@@ -953,6 +990,42 @@ func (h *Handler) proxmoxMigrateServer(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, map[string]any{"target": req.Target})
 }
 
+// proxmoxSortGPUs gives a stopped server its GPUs in the order of their places (pve.Service.SortGPUs):
+// POST /service/{id}/server/{vmid}/sort-gpus. sorted is false when they were in order already. Operator only: a tenant may
+// have chosen devices by number in the guest.
+func (h *Handler) proxmoxSortGPUs(w http.ResponseWriter, r *http.Request) {
+	if !h.require(w, r, externalServiceManagePerm) {
+		return
+	}
+	es, ok := h.loadServiceOr(w, r, chi.URLParam(r, "id"))
+	if !ok {
+		return
+	}
+	vmid, err := strconv.Atoi(chi.URLParam(r, "vmid"))
+	if err != nil || !es.IsProxmox() || h.pveFor == nil {
+		httpx.WriteError(w, httpx.BadRequest("Sorting GPUs needs a Proxmox VE provider and a numeric vmid"))
+		return
+	}
+	ps, err := h.pveFor(es)
+	if err != nil {
+		httpx.WriteError(w, httpx.BadRequest("Proxmox connection failed: "+err.Error()))
+		return
+	}
+	sorted, err := ps.SortGPUs(r.Context(), vmid, es.PVEGPUAliasOf)
+	var refused *pve.ConflictError
+	var missing *pve.NotFoundError
+	switch {
+	case errors.As(err, &refused):
+		httpx.WriteError(w, httpx.NewError(http.StatusConflict, http.StatusConflict, refused.Msg))
+	case errors.As(err, &missing):
+		httpx.WriteError(w, httpx.NotFound(missing.Msg))
+	case err != nil:
+		httpx.WriteError(w, httpx.NewError(http.StatusBadGateway, http.StatusBadGateway, err.Error()))
+	default:
+		httpx.OK(w, map[string]any{"sorted": sorted})
+	}
+}
+
 // proxmoxDetectStorage is the admin "Re-detect capabilities" action: detect every cluster
 // storage now and persist config.capabilities. The answer is what was stored plus proposedProfiles,
 // the storage profiles pve.ProposeProfiles suggests for those storages under the provider's class overrides; nothing of the proposal is
@@ -1067,4 +1140,31 @@ func (h *Handler) validatePVEStorageProfiles(req *http.Request, cfg pgdoc.M, raw
 	}
 	cfg["capabilities"] = externalservice.PVECapabilities{DetectedAt: time.Now().UTC(), Storages: caps}
 	return nil
+}
+
+// meteringWait is one project of a Proxmox provider whose metering waits (cloud.UnprovedProject).
+type meteringWait struct {
+	ProjectID      string    `json:"projectId"`
+	Project        string    `json:"project"`
+	LastOKAt       time.Time `json:"lastOkAt"`
+	Reason         string    `json:"reason"`
+	BillingStopped bool      `json:"billingStopped"`
+}
+
+// meteringWaits lists the projects the last sample could not prove, by name. One the sampler no longer asks for (it
+// was disabled or deleted meanwhile) stays in the state and is not listed: its last failure is older than that sample.
+func meteringWaits(m *cloud.MeterState, now time.Time) []meteringWait {
+	var out []meteringWait
+	if m == nil {
+		return nil
+	}
+	for id, u := range m.Unproved {
+		if m.LastOKAt == nil || !u.At.Before(*m.LastOKAt) {
+			out = append(out, meteringWait{ProjectID: id, Project: u.Name, LastOKAt: u.LastOKAt, Reason: u.Reason, BillingStopped: m.ProjectStale(id, now)})
+		}
+	}
+	slices.SortFunc(out, func(a, b meteringWait) int {
+		return cmp.Or(strings.Compare(a.Project, b.Project), strings.Compare(a.ProjectID, b.ProjectID))
+	})
+	return out
 }

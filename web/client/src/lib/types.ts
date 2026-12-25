@@ -21,7 +21,9 @@ export type Project = {
 export type GpuCapacityUsage = {
   visible: boolean
   region?: string
-  capacity: Array<{ model: string; available: number; total: number }>
+  // maxPerServer: the most one new server can get, since free GPUs can be on several hosts. maxOnOneSocket: the same when
+  // they must share a CPU socket (gpuSameSocket).
+  capacity: Array<{ model: string; available: number; total: number; maxPerServer?: number; maxOnOneSocket?: number }>
   warnings: string[]
 }
 
@@ -38,6 +40,7 @@ export type BillingSummary = {
   id?: string
   status?: string
   currency?: string
+  // The four figures below are left out when they could not be read: unknown, not zero.
   balance?: number
   accountCredit?: number
   promotionalCredit?: number
@@ -139,6 +142,8 @@ export type ProjectService = {
   databaseMaxNewReplicas?: number
   // What several instances of a database do not survive at this location; absent when each has a zone of its own.
   databasePlacementNote?: string
+  // Why autoscale cannot be turned on for a database of this location; absent when it can.
+  databaseAutoscaleRefusal?: string
   // Whether the location has an S3 backup store (the whole backup surface hides otherwise) and
   // the server-side tunable catalog per engine (the configuration form renders from it).
   databaseBackupConfigured?: boolean
@@ -156,12 +161,15 @@ export type DatabaseLimits = {
 
 export type DatabaseEngineOffer = {
   versions?: string[]
-  // Out of support: no new database, but an existing one still takes backups and restores into a new one.
+  // Not for a new database (out of support, or no longer offered), but an existing one still takes backups and restores
+  // into a new one.
   retiredVersions?: string[]
   default?: string
   // Allowed replica counts (e.g. [1, 3]); absent = 1 or 3.
   replicas?: number[]
   beta?: boolean
+  // Off sale: no new empty database. What an existing one takes goes on, a restore into a new one included.
+  closed?: boolean
 }
 
 // Live quota values. `reserved` is capacity promised to in-flight
@@ -225,6 +233,8 @@ export type ProjectQuotaUsage = {
 export type Location = {
   /** Only supplied on an enabled S3 location for callers with API access. */
   s3Endpoint?: string
+  /** The region S3 requests are signed with, sent with s3Endpoint. It can differ from `region`. */
+  s3Region?: string
   serviceId?: string
   region?: string
   displayName?: string
@@ -331,6 +341,32 @@ export type SandboxLimits = {
 
 // A sandbox API key as listed: the key itself is shown once, at create.
 export type SandboxApiKey = { id: string; name: string; hint: string; createdAt: string; lastUsedAt?: string }
+
+// The project's container registry (GET /project/{id}/registry). prefix is the project's part of every image name:
+// <host>/<prefix>/<repository>. usedBytes is the last count of the stored bytes, taken at measuredAt.
+export type Registry = {
+  host: string
+  prefix: string
+  state: "READY" | "UNAVAILABLE"
+  usedBytes: number
+  measuredAt?: string
+  quotaGiB: number
+}
+// GET /project/{id}/registry/repositories answers pages of repository names without the prefix.
+// GET /project/{id}/registry/tags?repository= answers these. createdAt is the date in the image, not that of the push.
+// usedBy: the functions that keep the image.
+export type RegistryTag = { name: string; digest: string; sizeBytes: number | null; createdAt: string | null; usedBy?: string[] }
+// A registry token as listed. The secret comes once, as `token` in the answer to the create.
+export type RegistryToken = {
+  id: string
+  name: string
+  hint: string
+  push: boolean
+  refId?: string // the id of the cluster it was made for; two clusters can have one name
+  createdAt: string
+  expiresAt?: string
+  lastUsedAt?: string
+}
 
 // Session-authenticated console defaults and limits, selected by the project location.
 export type SandboxTemplateCapabilities = {
@@ -456,6 +492,8 @@ export type CloudFunction = {
   secretsSetAt?: Record<string, string>
   /** Credentials of the private registry the image is pulled from. The password is write-only: never returned. */
   registryAuth?: { server: string; username: string; setAt?: string }
+  /** The tag the function follows: it is deployed again when the tag names another image. A rollback pauses it. */
+  imageFollow?: { tag: string; paused: boolean }
   minInstances: number
   idleSeconds: number
   /** The most instances the function is scaled to on load. */

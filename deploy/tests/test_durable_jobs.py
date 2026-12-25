@@ -77,6 +77,14 @@ class ChartTests(unittest.TestCase):
         self.assertEqual(env["PROXCLOUD_JOBS_WORKER_CONCURRENCY"]["value"], "2")
         self.assertEqual(env["PROXCLOUD_JOBS_POLL_INTERVAL"]["value"], "1s")
         self.assertEqual(env["PROXCLOUD_JOBS_LEASE_DURATION"]["value"], "1m")
+        # Maintenance jobs: silent means on, also for values saved before the key existed (helm upgrade --reuse-values).
+        self.assertNotIn("PROXCLOUD_JOBS_MAINTENANCE_ENABLED", env)
+        self.assertNotIn("PROXCLOUD_JOBS_MAINTENANCE_ENABLED", api_env(render({"api": {"jobs": {"maintenanceEnabled": None}}})))
+        for off in (False, "false"):
+            self.assertEqual(api_env(render({"api": {"jobs": {"maintenanceEnabled": off}}}))["PROXCLOUD_JOBS_MAINTENANCE_ENABLED"]["value"], "false")
+        for word in ("flase", "False", "off", 0, ""):  # never silently on
+            with self.subTest(word=word):
+                render({"api": {"jobs": {"maintenanceEnabled": word}}}, error="api.jobs.maintenanceEnabled must be true or false")
         secret = api_secret(docs)
         self.assertIn("@regression-proxcloud-pg-rw:", secret["db-url"])
         self.assertNotIn("db-read-url", secret)
@@ -132,6 +140,56 @@ class ChartTests(unittest.TestCase):
                 env = api_env(render(values))
                 self.assertEqual(env["PROXCLOUD_UPDATE_CHECK"]["value"], want)
                 self.assertEqual(env["PROXCLOUD_INSTALL_METHOD"]["value"], "helm")
+
+    def test_csi_gateway_is_off_and_takes_its_url_from_the_address(self):
+        gateway = lambda docs: [d["kind"] for d in docs if "csi-gateway" in d["metadata"]["name"]]
+        docs = render()
+        self.assertEqual(gateway(docs), [])
+        self.assertNotIn("PROXCLOUD_CSI_GATEWAY_ADDR", api_env(docs))
+        # An address or sources alone open nothing: a site that has them and not `enabled` is not exposed by an upgrade.
+        self.assertEqual(gateway(render({"api": {"csiGateway": {"url": "https://192.0.2.50:8443", "allowedCIDRs": ["192.0.2.16/28"],
+                                                                "service": {"loadBalancerIP": "192.0.2.50"}}}})), [])
+        for values, url, sources in (
+                ({"service": {"loadBalancerIP": "192.0.2.50"}, "allowedCIDRs": ["192.0.2.16/28"]}, "https://192.0.2.50:8443", ["192.0.2.16/28"]),
+                ({"service": {"loadBalancerIP": "192.0.2.50"}, "port": 9443}, "https://192.0.2.50:9443", None),
+                ({"service": {"loadBalancerIP": "192.0.2.50"}, "url": "https://gw.example.test:8443"}, "https://gw.example.test:8443", None)):
+            with self.subTest(values=values):
+                docs = render({"api": {"csiGateway": {"enabled": True, **values}}})
+                self.assertEqual(api_env(docs)["PROXCLOUD_CSI_GATEWAY_URL"]["value"], url)
+                leaf = next(d for d in docs if d["kind"] == "Certificate" and d["metadata"]["name"].endswith("-csi-gateway"))["spec"]
+                host = url.split("/")[2].split(":")[0]
+                self.assertEqual(leaf.get("ipAddresses") or leaf.get("dnsNames"), [host])
+                policy = next(d for d in docs if d["kind"] == "NetworkPolicy" and d["metadata"]["name"].endswith("-csi-gateway"))
+                rules = [r for r in policy["spec"]["ingress"] if "from" in r]
+                self.assertEqual([s["ipBlock"]["cidr"] for r in rules for s in r["from"]] or None, sources)
+                port = values.get("port", 8443)  # without sources nobody is let in
+                self.assertFalse(any(p["port"] == port for r in policy["spec"]["ingress"] if "from" not in r for p in r["ports"]))
+        for service in ({}, {"type": "NodePort", "loadBalancerIP": "192.0.2.50"}):
+            render({"api": {"csiGateway": {"enabled": True, "service": service}}}, error="set api.csiGateway.service.loadBalancerIP")
+
+    def test_notes_ask_for_what_the_csi_gateway_needs(self):
+        def notes(**gateway):
+            # `helm template` leaves NOTES.txt out and `helm install --dry-run` asks a cluster: render it as an object.
+            with tempfile.TemporaryDirectory(prefix="pc-notes-chart-") as directory:
+                chart = Path(shutil.copytree(CHART, Path(directory) / "proxcloud"))
+                text = (chart / "templates/NOTES.txt").read_text()
+                (chart / "templates/notes.yaml").write_text(
+                    '{{- define "notes" -}}' + text + '{{- end -}}\nkind: Notes\ntext: {{ include "notes" . | toJson }}\n')
+                path = Path(directory) / "values.yaml"
+                path.write_text(yaml.safe_dump({"api": {"encryptionKey": "validation-only", "csiGateway": gateway},
+                                                "postgresql": {"auth": {"password": "validation-only"}}}))
+                result = run(["helm", "template", "regression", str(chart), "-n", "pc-test", "-s", "templates/notes.yaml", "-f", str(path)])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return yaml.safe_load(result.stdout)["text"]
+        off = notes()
+        for value in ("enabled: true", "loadBalancerIP:", "allowedCIDRs:", "cert-manager"):
+            self.assertIn(value, off)
+        on = {"enabled": True, "service": {"loadBalancerIP": "192.0.2.50"}}
+        self.assertIn("allowedCIDRs is empty", notes(**on))
+        text = notes(**on, allowedCIDRs=["192.0.2.16/28"])
+        self.assertIn("https://192.0.2.50:8443", text)
+        self.assertNotIn("allowedCIDRs is empty", text)
+        self.assertNotIn("no block volumes yet", text)
 
     def test_legacy_retained_cr_annotations_and_exact_spec(self):
         spec = {"replicas": 3, "image": "rabbitmq:3-management", "persistence": {"storage": "20Gi"},
@@ -208,6 +266,11 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(values["rabbitmq"]["enabled"])
         self.assertFalse(values["api"]["jobs"]["schedulerEnabled"])
         self.assertFalse(values["api"]["jobs"]["debugTriggers"])
+        self.assertIs(values["api"]["jobs"]["maintenanceEnabled"], True)
+        looking = copy.deepcopy(DEFAULTS)
+        looking["jobs"]["maintenance_enabled"] = False
+        app = self.template("app-proxcloud.yml.j2", looking)[0]
+        self.assertIs(app["spec"]["source"]["helm"]["valuesObject"]["api"]["jobs"]["maintenanceEnabled"], False)
         self.assertEqual(values["api"]["jobs"]["workerConcurrency"], 2)
         docs = self.template("secrets.yml.j2")
         secret = next(doc for doc in docs if doc["metadata"]["name"] == "proxcloud-secrets")
@@ -279,6 +342,7 @@ else:
             ({"jobs": {"worker_concurrency": 0}}, "worker_concurrency"),
             ({"jobs": {"worker_concurrency": 17}}, "worker_concurrency"),
             ({"jobs": {"worker_concurrency": True}}, "worker_concurrency"),
+            ({"jobs": {"maintenance_enabled": "false"}}, "maintenance_enabled"),
             ({"jobs": {"poll_interval": "99ms"}}, "poll_interval"),
             ({"jobs": {"poll_interval": "61s"}}, "poll_interval"),
             ({"jobs": {"lease_duration": "9s"}}, "lease_duration"),

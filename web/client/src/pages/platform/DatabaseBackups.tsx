@@ -11,10 +11,10 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
-import { timeAgo } from "@/lib/format"
+import { fmtBytes, timeAgo } from "@/lib/format"
 import type { CloudResource, Location, ProjectService } from "@/lib/types"
-import { backupEdit, backupLocation, backupPolicy, closesConnections, firstBackupWaits, type BackupEdit, type BackupPolicy } from "./backupPolicy"
-import { isCompletedBackup, ownsMySQLBackup, restoreIdentity } from "./databaseRestore"
+import { backupEdit, backupLocation, backupPolicy, closesConnections, firstBackupWaits, scheduleAllowed, type BackupEdit, type BackupPolicy } from "./backupPolicy"
+import { isCompletedBackup, ownsMySQLBackup, restorableEngines, restoreIdentity } from "./databaseRestore"
 
 const schedules = [
   { value: "0 2 * * 0", label: "Weekly (Sunday 02:00)" },
@@ -23,7 +23,9 @@ const schedules = [
 ]
 const scheduleLabel = (cron: string) => schedules.find((s) => s.value === cron)?.label ?? (cron || "On demand only")
 
-type BackupRun = { name: string; phase?: string; createdAt?: string; startedAt?: string; finishedAt?: string; error?: string }
+type BackupRun = { name: string; phase?: string; createdAt?: string; startedAt?: string; finishedAt?: string; error?: string; sizeBytes?: number }
+// One run has one start, whatever its line is called: a mariadb run becomes a file.
+const runKey = (b: BackupRun) => b.createdAt || b.name
 type Props = { pid: string; resource: CloudResource; scope?: CloudScope; service?: ProjectService }
 
 export function DatabaseBackups({ pid, resource, scope, service }: Props) {
@@ -50,14 +52,21 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
   const key = [...mutationKey, resource.data?.database?.created_at]
   const db = resource.data?.database
   const engine = db?.engine
-  const firstComes = !!policy?.enabled && !!policy.schedule && firstBackupWaits(engine, db?.chart_version)
+  const firstComes = !!policy?.enabled && !!policy.schedule && (engine === "mariadb" || firstBackupWaits(engine, db?.chart_version))
   // Turning backups on also moves the database to the location's chart, if that is newer.
   const turnOnWaits = [db?.chart_version, service?.databasePlatformVersion].some((chart) => firstBackupWaits(engine, chart))
+  // The runs that were there when a backup was asked for. The new one shows once the cluster took the request, so the
+  // history is read until it does, for ten minutes at most.
+  const asked = useRef<{ known: Set<string>; until: number } | null>(null)
   const history = useQuery({
     queryKey: key, enabled: !!scope, retry: false, staleTime: 0, gcTime: 0,
-    // Until the first or the newest run has ended. A mariadb run reports no phase.
-    refetchInterval: ({ state: { data } }) => data && (data.length
-      ? engine !== "mariadb" && !/^(completed|succeeded|failed|error)$/i.test(data[0].phase ?? "") : firstComes) ? 15_000 : false,
+    // Until the first, the newest or the requested run has ended.
+    refetchInterval: ({ state: { data } }) => {
+      const { known, until } = asked.current ?? {}
+      if (known && (Date.now() > until! || data?.some((b) => !known.has(runKey(b))))) asked.current = null
+      return asked.current || (data && (data.length
+        ? !/^(completed|succeeded|failed|error)$/i.test(data[0].phase ?? "") : firstComes)) ? 15_000 : false
+    },
     queryFn: async () => {
       const data = await apiFetch<{ result: BackupRun[] }>(`${path}/action`, {
         method: "POST", body: { action: "LIST_BACKUPS", data: {} }, cloud: scope,
@@ -108,13 +117,16 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
         // With no cached data, invalidation alone can reuse the initial
         // in-flight request and display history from before the ACK.
         await qc.cancelQueries({ queryKey: key, exact: true })
+        const before = qc.getQueryData<BackupRun[]>(key)
+        if (before) asked.current = { known: new Set(before.map(runKey)), until: Date.now() + 600_000 }
         void qc.invalidateQueries({ queryKey: key, exact: true })
       }
     },
     onError: (error) => {
       if (mounted.current) {
         setEditing(false)
-        toast.error(error instanceof ApiError && error.status === 409
+        toast.error(error instanceof ApiError && (error.details as { reason?: string } | undefined)?.reason === "mariadb_backup"
+          ? error.message : error instanceof ApiError && error.status === 409
           ? "Backup settings changed. Refresh and review them before trying again."
           : "Could not confirm the request. Check the backup settings and history before trying again.")
       }
@@ -132,7 +144,7 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
   const turnOn = !!policy?.managed && !policy.enabled
   // Retention may be read-only during a rollout. A completed backup can
   // still open the existing restore form if the source remains enabled.
-  const canRestore = !!scope && !!resource.externalId && resource.data?.database?.backup?.enabled === true &&
+  const canRestore = restorableEngines.includes(engine ?? "") && !!scope && !!resource.externalId && resource.data?.database?.backup?.enabled === true &&
     (!resource.projectId || resource.projectId === pid) && service?.status !== "DISABLED" &&
     (service?.provider === undefined || service.provider === "dbaas")
   const retention = policy?.enabled ? (policy.days ? `${policy.days} ${policy.days === 1 ? "day" : "days"}` : "Kept forever") : "—"
@@ -169,6 +181,7 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
                   <div key={b.name} className="flex flex-wrap items-center justify-between gap-3 border p-2 text-xs">
                     <span className="truncate font-mono">{b.name}</span>
                     <span className="flex items-center gap-3">
+                      {typeof b.sizeBytes === "number" && <span className="text-muted-foreground">{fmtBytes(b.sizeBytes)}</span>}
                       <span className="text-muted-foreground">{timeAgo(b.finishedAt || b.startedAt || b.createdAt)}</span>
                       <StatusBadge status={b.phase} />
                       <Button size="sm" variant="outline" disabled={!canRestore || pending || !isCompletedBackup(engine, b.phase) ||
@@ -186,7 +199,9 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
                   </div>
                 ))}
         </div>
-        <p className="text-xs text-muted-foreground">Restore creates a new database and leaves this one running.</p>
+        <p className="text-xs text-muted-foreground">{engine === "mariadb"
+          ? "Restoring a MariaDB backup here is not possible yet. Ask your operator if you need one back."
+          : "Restore creates a new database and leaves this one running."}</p>
         {editing && policy && (
           <BackupDialog policy={policy} turnOn={turnOn} engine={engine} instances={Number(db?.replicas ?? 1)} firstWaits={turnOnWaits} shutdownWait={turnOnWaits ? 5 : db?.shutdown_wait_seconds} pending={pending} onClose={() => { closed.current = true; setEditing(false) }} onSubmit={request} />
         )}
@@ -199,11 +214,14 @@ function BackupDialog({ policy, turnOn, engine, instances, firstWaits, shutdownW
   policy: BackupPolicy; turnOn: boolean; engine?: string; instances: number; firstWaits: boolean; shutdownWait: unknown; pending: boolean; onClose: () => void; onSubmit: (edit: BackupEdit) => void
 }) {
   const [scheduled, setScheduled] = useState(turnOn || !!policy.schedule)
-  const [schedule, setSchedule] = useState(policy.schedule || schedules[0].value)
+  const offered = schedules.filter((s) => scheduleAllowed(engine, policy.managed, s.value))
+  // MariaDB ships no log between two backups, so it starts with the daily one. A stored schedule that is no longer
+  // offered stays: the location keeps it, and on an older database chart takes no other.
+  const [schedule, setSchedule] = useState(policy.schedule || schedules[engine === "mariadb" ? 1 : 0].value)
   const [retention, setRetention] = useState(String(policy.days))
   const edit = backupEdit(policy, scheduled, schedule, retention)
-  const custom = policy.schedule && !schedules.some((s) => s.value === policy.schedule)
-  const range = policy.managed ? "1–30" : "0–3650"
+  const custom = policy.schedule && !offered.some((s) => s.value === policy.schedule)
+  const range = `${policy.managed ? 1 : 0}–${policy.maxDays}`
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
       <DialogContent className="max-h-[85vh] overflow-y-auto">
@@ -237,23 +255,26 @@ function BackupDialog({ policy, turnOn, engine, instances, firstWaits, shutdownW
                 <SelectTrigger id="bk-schedule" className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {custom && <SelectItem value={policy.schedule}>Custom ({policy.schedule})</SelectItem>}
-                  {schedules.map((s) => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}
+                  {offered.map((s) => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}
                 </SelectContent>
               </Select>
-              <p className="text-xs text-muted-foreground">More frequent backups use more storage.</p>
+              <p className="text-xs text-muted-foreground">
+                {engine === "mariadb" ? "Each backup is a full copy. What is written after the last one is not in any backup." : "More frequent backups use more storage."}
+              </p>
             </div>
             <div className="grid gap-2">
               <Label htmlFor="bk-ret">Keep for (days)</Label>
               <Input id="bk-ret" value={retention} onChange={(e) => setRetention(e.target.value)} inputMode="numeric"
                 disabled={pending} aria-invalid={!edit} aria-describedby="bk-hint" />
               <p id="bk-hint" className="text-xs text-muted-foreground">
-                {policy.managed ? "1–30 days. New databases default to 7 days." : "0 keeps backups forever. Maximum: 3650 days."}
+                {policy.managed ? `1–${policy.maxDays} days. New databases default to 7 days.` : "0 keeps backups forever. Maximum: 3650 days."}
               </p>
               {!edit && <p role="alert" className="text-sm text-destructive">Enter a whole number of days ({range}).</p>}
             </div>
           </>
         ) : (
-          <p className="text-sm">On demand only. Retention: {policy.days ? `${policy.days} ${policy.days === 1 ? "day" : "days"}` : "kept forever"}.</p>
+          <p className="text-sm">On demand only. Retention: {policy.days ? `${policy.days} ${policy.days === 1 ? "day" : "days"}` : "kept forever"}.
+            {!edit && ` At most ${policy.maxDays} days can be kept: set them with the schedule on first.`}</p>
         )}
         {pending && <p role="status" className="text-xs text-muted-foreground">Closing stops a pending check, not an update already sent.</p>}
         <DialogFooter>

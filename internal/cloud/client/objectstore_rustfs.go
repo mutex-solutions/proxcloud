@@ -26,6 +26,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -196,6 +197,31 @@ func EnsureProjectBackupUser(ctx context.Context, cfg ObjectStoreConfig, baseBuc
 	return r.putUserPolicy(ctx, user, ProjectBackupPolicy(baseBucket, projectID))
 }
 
+// ListProjectBackupFiles lists the object names under prefix in a project's backup bucket on the internal store, with
+// the store's root key. A bucket that is not there is an error: a database that backs up into it had it made first.
+func ListProjectBackupFiles(ctx context.Context, cfg ObjectStoreConfig, baseBucket, projectID, prefix string) ([]string, error) {
+	bucket := BackupProjectBucket(baseBucket, projectID)
+	if projectID == "" || prefix == "" || !ValidBucketName(bucket) {
+		return nil, errors.New("rustfs: invalid backup listing request")
+	}
+	r, err := internalAdmin(ctx, &cfg)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	pages := s3.NewListObjectsV2Paginator(r.adminS3, &s3.ListObjectsV2Input{Bucket: &bucket, Prefix: &prefix})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("rustfs: list %s in %s: %w", prefix, bucket, err)
+		}
+		for _, o := range page.Contents {
+			names = append(names, awsv2.ToString(o.Key))
+		}
+	}
+	return names, nil
+}
+
 // RemoveProjectBackupUser removes one project's limited backup user and its canned policy from the internal store
 // (project teardown, after every database of the project is gone). The project's bucket and the backup data in it
 // remain, as with the shared bucket before it. Already-absent user or policy is not an error.
@@ -215,6 +241,50 @@ func RemoveProjectBackupUser(ctx context.Context, cfg ObjectStoreConfig, project
 		return fmt.Errorf("rustfs: remove policy %s: %w", user, err)
 	}
 	return nil
+}
+
+// StoredObject is one object of a listing.
+type StoredObject struct {
+	Key      string
+	Size     int64
+	Modified time.Time
+}
+
+// ErrStoreRefused says that the store answered a listing and refused it (4xx), as with a key that was revoked.
+var ErrStoreRefused = errors.New("the store refused")
+
+// ListFolder lists the objects under prefix with the ProjectAccessKey of cfg, on any S3 store. A bucket that does not
+// exist holds none.
+func ListFolder(ctx context.Context, cfg ObjectStoreConfig, pathStyle bool, bucket, prefix string) ([]StoredObject, error) {
+	b, err := newCephBackend(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.needS3(); err != nil {
+		return nil, err
+	}
+	if cfg.CABundle != "" { // a transport of its own, made for this call; without one it is the process's, which others use
+		defer b.http.CloseIdleConnections()
+	}
+	pages := s3.NewListObjectsV2Paginator(b.s3, &s3.ListObjectsV2Input{Bucket: &bucket, Prefix: &prefix})
+	var out []StoredObject
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx, func(o *s3.Options) { o.UsePathStyle = pathStyle })
+		if notFound(err, "NoSuchBucket") {
+			return nil, nil
+		}
+		if err != nil {
+			var answer *smithyhttp.ResponseError
+			if errors.As(err, &answer) && answer.HTTPStatusCode()/100 == 4 {
+				err = fmt.Errorf("%w: %w", ErrStoreRefused, err)
+			}
+			return nil, fmt.Errorf("s3: list %s/%s: %w", bucket, prefix, err)
+		}
+		for _, o := range page.Contents {
+			out = append(out, StoredObject{Key: awsv2.ToString(o.Key), Size: awsv2.ToInt64(o.Size), Modified: awsv2.ToTime(o.LastModified)})
+		}
+	}
+	return out, nil
 }
 
 func internalAdmin(ctx context.Context, cfg *ObjectStoreConfig) (*rustfsBackend, error) {
@@ -469,6 +539,10 @@ func (r *rustfsBackend) projectBuckets(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("rustfs: read policy %s: %w", r.uid, err)
 	}
+	// A project without buckets still has the Deny statement (projectPolicyDoc).
+	if info.Policy.Statement == nil {
+		return nil, fmt.Errorf("rustfs: read policy %s: the answer holds no policy", r.uid)
+	}
 	return policyBuckets(info.Policy.Statement), nil
 }
 
@@ -566,6 +640,8 @@ func (r *rustfsBackend) CreateBucket(ctx context.Context, o CreateBucketOpts) (m
 	}
 	err = r.stripFromOtherPolicies(ctx, o.Name)
 	if err == nil {
+		// The name is still in the policy when its last bucket was deleted past the portal.
+		names = slices.DeleteFunc(names, func(n string) bool { return n == o.Name })
 		err = r.putProjectPolicy(ctx, append(names, o.Name))
 	}
 	if err == nil && quota > 0 {
@@ -625,7 +701,9 @@ func (r *rustfsBackend) GetBucket(ctx context.Context, name string) (map[string]
 }
 
 // ListBuckets is the sync/billing read. A bucket whose quota cannot be read still lists, with its usage flagged
-// unknown; the row must not vanish on a transient error. One that is really gone is dropped from the policy.
+// unknown; the row must not vanish on a transient error. One that is really gone is left out. It only reads: a policy
+// written from this list would take away a bucket created since. A gone bucket's ARN stays in the policy until its name
+// is created again (stripFromOtherPolicies, CreateBucket).
 func (r *rustfsBackend) ListBuckets(ctx context.Context) ([]map[string]any, error) {
 	names, err := r.projectBuckets(ctx)
 	if err != nil {
@@ -633,25 +711,16 @@ func (r *rustfsBackend) ListBuckets(ctx context.Context) ([]map[string]any, erro
 	}
 	use := r.usage(ctx)
 	out := make([]map[string]any, 0, len(names))
-	live := make([]string, 0, len(names))
 	for _, name := range names {
 		quota, err := r.bucketQuota(ctx, name)
 		if isAdminNotFound(err) {
 			continue
 		}
-		live = append(live, name)
 		d := r.data(name, use, quota)
 		if err != nil {
 			d["usageUnknown"] = true
 		}
 		out = append(out, d)
-	}
-	if len(live) != len(names) {
-		rustfsPolicyMu.Lock()
-		defer rustfsPolicyMu.Unlock()
-		if err := r.putProjectPolicy(ctx, live); err != nil {
-			return nil, err
-		}
 	}
 	return out, nil
 }

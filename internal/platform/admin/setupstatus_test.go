@@ -187,7 +187,8 @@ func TestSetupStatus(t *testing.T) {
 		{"no store takes import content", func() setupSnapshot {
 			s := ready(setupPinned)
 			s.Provider.Config["capabilities"] = map[string]any{"detectedAt": "2026-11-01T00:00:00Z", "storages": map[string]any{
-				"local-zfs": map[string]any{"storage": "local-zfs", "type": "zfspool", "content": []any{"images"}}}}
+				"local-zfs": map[string]any{"storage": "local-zfs", "type": "zfspool", "content": []any{"images"}},
+				"esx-1":     map[string]any{"storage": "esx-1", "type": "esxi", "content": []any{"import"}}}} // an attached ESXi host is read-only
 			return s
 		}(), map[string]string{stepStorage: stateAttention, stepGoLive: stateTodo}, map[string]string{"storage/importStore": stateAttention}},
 		{"live: no node has an active import store", withLive(ready(), &setupLive{Images: 1, Nodes: 2}),
@@ -198,6 +199,10 @@ func TestSetupStatus(t *testing.T) {
 			map[string]string{stepNetwork: stateAttention}, map[string]string{"network/networkChanges": stateAttention}},
 		{"network changes go through", ready(setupPinned, map[string]any{"networkChanges": map[string]any{"ok": true, "at": "2026-12-22T10:00:00Z"}}),
 			map[string]string{stepNetwork: stateDone}, map[string]string{"network/networkChanges": ""}},
+		{"tenants lost the path", ready(setupPinned, map[string]any{"tenantPath": map[string]any{"ok": false, "nodes": []any{"pve1"}, "reason": "a leg", "at": "2026-12-24T10:00:00Z"}}),
+			map[string]string{stepNetwork: stateAttention}, map[string]string{"network/tenantPath": stateAttention}},
+		{"tenants reach the platform", ready(setupPinned, map[string]any{"tenantPath": map[string]any{"ok": true, "at": "2026-12-24T10:00:00Z"}}),
+			map[string]string{stepNetwork: stateDone}, map[string]string{"network/tenantPath": ""}},
 		// No seed choice is a warning in network and holds nothing back.
 		{"no seed choice warns and blocks nothing", withLive(ready(map[string]any{"metadata": map[string]any{"vendorData": "#cloud-config\n"}}), liveOK()),
 			map[string]string{stepNetwork: stateAttention, stepGoLive: stateTodo}, map[string]string{"network/seeds": stateAttention}},

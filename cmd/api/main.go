@@ -24,6 +24,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/csigw"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaascred"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/lbgw"
@@ -188,6 +189,12 @@ func run() error {
 	// Billing-profile read endpoints (BillingSummary) + the billing-domain list endpoints
 	// (bill/promo/savings/collect → typed DTOs; pricingRepo supplies tax rates for BillDto gross).
 	pricingRepo := pricing.NewRepo(pg)
+	// Before anything can edit a tax rate: bills issued before 0.17 hold none and would follow the edit.
+	if n, err := billingRepo.KeepIssuedTaxRates(ctx, pricingRepo); err != nil {
+		log.Error("tax rates of bills issued before 0.17 not stored: until the next start, do not edit a tax rate or a customer's country", "stored", n, "err", err)
+	} else if n > 0 {
+		log.Info("stored the tax rates of bills issued before 0.17", "bills", n)
+	}
 	// mail + message templates: seed the 18 system templates (idempotent) + build the mail.Service.
 	// The gateway is resolved per-send: the admin-configured SMTP integration (DB) wins, else the
 	// PROXCLOUD_MAIL_* env gateway; NoopMailer when neither is configured → email side-effects no-op.
@@ -334,6 +341,12 @@ func run() error {
 		return fmt.Errorf("DNS ownership index: %w", err)
 	}
 	projectH.SetDNSOwnership(dnsOwnership)
+	// DNS tokens of the projects and of the site, sealed with the portal's encryption key (blobKeys nil: 503).
+	dnsCreds := dnsnames.NewCredentials(pg.C("dnsCredential"), blobKeys)
+	if err := dnsCreds.Store.Ensure(ctx); err != nil {
+		return fmt.Errorf("DNS token store: %w", err)
+	}
+	projectH.SetDNSCredentials(dnsCreds)
 	projectH.SetCustomMenu(project.NewCustomMenuReader(pg))
 	// Ceph RGW (S3) per-project credentials — enables ceph-s3 provisioning + bucket writes.
 	cephCredRepo := cephcred.New(pg, enc)
@@ -351,6 +364,8 @@ func run() error {
 	projectH.SetE2BConsoleURL(cfg.Self.UIBaseURL)
 	// Sandbox API keys (SHA-256 only) for the E2B-compatible API at /e2b.
 	projectH.SetSandboxKeys(pg.C("sandbox_api_keys"))
+	// Tokens of the container registry (SHA-256 only). Without a registry provider none can be made.
+	projectH.SetRegistryTokens(pg.C("registry_tokens"))
 	// TLS certificates of load balancers, sealed with the portal's encryption key. blobKeys is nil when the key is
 	// missing or shorter than 32 characters: uploads then answer 503 and nothing is stored in clear.
 	projectH.SetLBCertificates(pg.C("lb_certificates"), blobKeys)
@@ -394,6 +409,12 @@ func run() error {
 	}
 	// Public-NIC IP allocations (pgdoc `pvePublicIp`).
 	publicIPRepo := project.NewPublicIPRepo(pg)
+	// After each network apply the state sync looks whether tenants still reach the platform (syncjob/tenantpath.go).
+	noteApply := func(ctx context.Context, serviceID string) {
+		if err := esSvc.NotePVENetworkApply(ctx, serviceID, time.Now().UTC()); err != nil {
+			log.Error("note a network apply: nothing will look whether tenants still reach the platform after it", "serviceId", serviceID, "err", err)
+		}
+	}
 	pveWithHolderLock := func(es *externalservice.ExternalService) (*pve.Service, error) {
 		s, err := pve.NewService(es.PVEConfig(), es.ID, es.PVEPoolPrefix())
 		if err != nil {
@@ -420,6 +441,7 @@ func run() error {
 		// installed still runs.
 		s.ApplyGuardOff = es.PVENetworkConfig().ApplyGuardOff
 		s.LegBridges = platformlife.NewStore(pg, enc).LegBridges
+		s.Applying = func(ctx context.Context) { noteApply(ctx, es.ID) }
 		s.PendingVMs = func(ctx context.Context) (func([]pve.ClusterResource) []pve.ClusterResource, error) {
 			return projectH.PendingVMs(ctx, es)
 		}
@@ -427,6 +449,7 @@ func run() error {
 	}
 	projectH.SetProxmox(pveWithHolderLock)
 	warnInsecureProxmoxTLS(esSvc, log)
+	fillProviders(esSvc, auditSvc, cfg.DefaultRegion, log)
 	// Proxmox flavor catalog (pgdoc `flavor`) — the admin-curated flavors PVE servers
 	// are created from (Proxmox itself has no flavor concept).
 	pveFlavorRepo := pveflavor.New(pg)
@@ -635,6 +658,7 @@ func run() error {
 	})
 	adminH.SetLBEnabler(projectH.EnableClusterLB)
 	adminH.SetLBViewer(projectH.ClusterLBView)
+	adminH.SetSpreadFinder(projectH.SpreadClusters)
 	adminH.SetWorkerFirewall(func(ctx context.Context, ks *kamaji.Service, clusterID, method string) (any, error) {
 		switch method {
 		case http.MethodPost:
@@ -653,6 +677,7 @@ func run() error {
 	// answer empty — live-caught: /admin/service/{id}/gpu-info returned [] with four
 	// mapped cards present.
 	adminH.SetProxmox(pveWithHolderLock)
+	adminH.SetGPUHolds(projectH.GPUHolds)
 	// Public Admin API (/admin-api/v1 — SigV4 hmac_keys or the admin-api OIDC realm).
 	// Per-organization SSO: on when a Keycloak service account for the customer realm is configured.
 	var ssoH *sso.Handler
@@ -677,13 +702,26 @@ func run() error {
 		if err := ssoRepo.EnsureIndexes(ctx); err != nil {
 			return fmt.Errorf("sso indexes: %w", err)
 		}
+		ssoOpt := sso.Options{
+			MainIssuer:      cfg.Auth.Main.IssuerURI,
+			OperatorClients: []string{cfg.Auth.Admin.ClientID, cfg.Auth.AdminAPI.ClientID},
+			ReservedDomains: append(sso.ReservedFromURLs(cfg.Self.UIBaseURL, cfg.Self.AdminBaseURL, cfg.Self.APIBaseURL), cfg.SSO.ReservedDomains...),
+			AllowInternal:   cfg.SSO.AllowInternal,
+		}
+		if cfg.SSO.ManageMail { // the Keycloak ProxCloud installs: its customer realm gets the portal's mail server
+			ssoOpt.Mail = func(ctx context.Context) (mail.Config, string, bool, error) {
+				return mail.Gateway(ctx, integrationStore, enc)
+			}
+		}
 		ssoSvc = sso.NewService(ssoRepo, kc, textcrypt.New(cfg.Encryption.DefaultKey), orgRepo, orgPolicy, users, auditSvc,
-			pg.C("client_api_keys"), projectSvc, log, sso.Options{
-				MainIssuer:      cfg.Auth.Main.IssuerURI,
-				OperatorClients: []string{cfg.Auth.Admin.ClientID, cfg.Auth.AdminAPI.ClientID},
-				ReservedDomains: append(sso.ReservedFromURLs(cfg.Self.UIBaseURL, cfg.Self.AdminBaseURL, cfg.Self.APIBaseURL), cfg.SSO.ReservedDomains...),
-				AllowInternal:   cfg.SSO.AllowInternal,
-			})
+			pg.C("client_api_keys"), projectSvc, log, ssoOpt)
+		adminH.SetIntegrationsChanged(func() {
+			go func() {
+				if err := ssoSvc.SyncMail(ctx); err != nil {
+					log.Warn("sso: the mail server of the customer realm; tried again within 5 minutes", "err", err)
+				}
+			}()
+		})
 		ssoH = sso.NewHandler(ssoSvc, orgPolicy, users, cfg.Auth.Main.IssuerURI, adminH.Require)
 		authn.SetGuard(ssoSvc.Guard)
 		inviteH.SetSSORule(ssoSvc.OutsideRequiredSSO)
@@ -699,6 +737,7 @@ func run() error {
 	// admin-realm JWTs or `Bearer pk.sk` hmac api keys. Tools dispatch in-process
 	// through the app router (root wired in server.AppRouter).
 	mcpH := mcpsrv.New(log, hmacLookup, cfg.Auth.Main.IssuerURI, cfg.Auth.Admin.IssuerURI, cfg.Self.APIBaseURL)
+	mcpH.SetRequireAudience(cfg.Auth.MCPRequireAudience)
 	metricsRepo := metrics.NewRepo(pg)
 	chargeJob := billingjob.New(billingjob.Deps{
 		DB:               pg,
@@ -940,12 +979,14 @@ func run() error {
 	// order PAID flip, and the deposit-targets-a-bill settle leg.
 	addFundsSvc.SetReviewer(suspensionJob)
 	addFundsSvc.SetOrderStatusUpdater(bindOrderPaid)
+	addFundsSvc.SetOrderTotal(orderRepo.Owed)
 	addFundsSvc.SetBillPayer(func(ctx context.Context, profile *billing.BillingProfile, billID string) error {
 		_, err := payService.PayBillWithCredits(ctx, profile, billID, time.Now().UTC())
 		return err
 	})
 	collectSvc.SetReviewer(suspensionJob)
 	collectSvc.SetOrderStatusUpdater(bindOrderPaid)
+	collectSvc.SetOrderTotal(orderRepo.Owed)
 	// Monthly bill finalization: finalize each profile's previous-month OPEN bill (OPEN→SENT/PAID) so
 	// the collect + dunning crons have SENT bills to act on.
 	billSendSvc := billing.NewBillSendService(billingRepo, pricingRepo)
@@ -1194,8 +1235,10 @@ func run() error {
 				FunctionWakeToken: adminH.PlatformFunctionWakeToken,
 				SandboxOff:        adminH.PlatformSandboxOffRun,
 				SDNLock:           sdnLock,
+				SDNApplying:       noteApply,
 				PlaceLock:         projectH.PlaceLock,
 				Capacity:          adminH.PlatformCapacity,
+				ProjectName:       adminH.PlatformProjectName,
 				Provider: func(ctx context.Context, id string) (*externalservice.ExternalService, error) {
 					es, err := esSvc.Get(ctx, id)
 					if errors.Is(err, externalservice.ErrNotFound) {
@@ -1420,13 +1463,14 @@ func run() error {
 		defer func() { stopTU(); <-tuDone }()
 		log.Warn("template updates: VM import + smoke test runner ENABLED")
 	}
-	if cfg.Jobs.SchedulerEnabled {
-		log.Warn("scheduled jobs ENABLED (charge cron + cloud metrics) — bills will be charged on a timer")
-		sched.Start()
-		defer sched.Stop() // an error return; a signal goes through sched.Shutdown below
-	} else {
-		log.Info("scheduled jobs are wired but NOT started (set PROXCLOUD_JOBS_SCHEDULER_ENABLED=true to enable)")
-	}
+	// The maintenance jobs have a scheduler of their own, because turning the other one on also starts billing.
+	maintenance := scheduler.New(lock.New(pg))
+	registerMaintenance(maintenance, dnsCreds, log)
+	adminH.SetDNSCredentials(dnsCreds)
+	adminH.SetMaintenanceOff(cfg.Jobs.MaintenanceOff)
+	startTimers(cfg, sched, maintenance, log)
+	defer sched.Stop() // an error return; a signal goes through drainTimers below
+	defer maintenance.Stop()
 	// On-demand triggers (mgmt port) for development and lab drills — deterministic instead of
 	// cron-timed: run-sync (populate the cache) → run-metrics (ingest usage metrics) → run-charge.
 	// Debug triggers only, never the scheduler: see debugTriggers.
@@ -1711,8 +1755,8 @@ func run() error {
 	//  2. the platform runner hands its job back, and the server create runner cancels its builds;
 	//  3. within ONE budget, side by side: the HTTP servers stop taking connections and let the requests that run
 	//     finish (a server create is not one: it builds in a durable job that the next process resumes), the
-	//     server create runner waits for its cancelled builds to undo what they made, and the scheduler stops firing,
-	//     lets its runs finish for a while, then cancels them;
+	//     server create runner waits for its cancelled builds to undo what they made, and the two schedulers stop firing,
+	//     let their runs finish for a while, then cancel them;
 	//  4. the deferred stops (job worker, runners) and the database close follow as run returns.
 	// A second signal ends the wait at once.
 	h.Drain()
@@ -1758,19 +1802,13 @@ func run() error {
 	if csiSrv != nil {
 		shut("csi-gateway", csiSrv)
 	}
-	if cfg.Jobs.SchedulerEnabled {
-		drain.Add(1)
-		go func() {
-			defer drain.Done()
-			// Scheduled jobs are sweeps that pick up where they left off: they get a short time to finish, not the
-			// whole grace, then their contexts are cancelled.
-			jctx, jcancel := context.WithTimeout(sctx, min(cfg.Server.ShutdownGrace, schedulerDrain))
-			defer jcancel()
-			if !sched.Shutdown(jctx) {
-				log.Warn("shutdown: a scheduled job did not return after it was cancelled")
-			}
-		}()
-	}
+	drain.Go(func() {
+		// Scheduled jobs are sweeps that pick up where they left off: they get a short time to finish, not the
+		// whole grace, then their contexts are cancelled.
+		jctx, jcancel := context.WithTimeout(sctx, min(cfg.Server.ShutdownGrace, schedulerDrain))
+		defer jcancel()
+		drainTimers(jctx, log, sched, maintenance)
+	})
 	drain.Wait()
 	// Last: the probes answer until the work is drained, so the kubelet sees a live pod throughout.
 	mctx, mcancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1808,6 +1846,48 @@ func startUpdateCheck(ctx context.Context, pg *pgdoc.DB, cfg *config.Config, sch
 
 // schedulerDrain is how long running scheduled jobs get to finish at shutdown before they are cancelled.
 const schedulerDrain = 30 * time.Second
+
+// startTimers starts the two schedulers, each behind its own switch: the scheduled jobs, which charge, are off unless
+// the operator turned them on; the maintenance jobs are on unless he turned them off.
+func startTimers(cfg *config.Config, sched, maintenance *scheduler.Scheduler, log *slog.Logger) {
+	if cfg.Jobs.SchedulerEnabled {
+		log.Warn("scheduled jobs ENABLED (charge cron + cloud metrics) — bills will be charged on a timer")
+		sched.Start()
+	} else {
+		log.Info("scheduled jobs are wired but NOT started (set PROXCLOUD_JOBS_SCHEDULER_ENABLED=true to enable)")
+	}
+	if cfg.Jobs.MaintenanceOff {
+		log.Warn("maintenance jobs are OFF (PROXCLOUD_JOBS_MAINTENANCE_ENABLED=false): the portal does no upkeep of its own until they are on again")
+	} else {
+		maintenance.Start()
+	}
+}
+
+// drainTimers stops the schedulers side by side: no new run, and those in progress may finish until ctx ends. One that
+// was never started has nothing to wait for.
+func drainTimers(ctx context.Context, log *slog.Logger, timers ...*scheduler.Scheduler) {
+	var wg sync.WaitGroup
+	for _, s := range timers {
+		wg.Go(func() {
+			if !s.Shutdown(ctx) {
+				log.Warn("shutdown: a scheduled job did not return after it was cancelled")
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// registerMaintenance wires the maintenance jobs: the portal's own upkeep, which every site needs. A job belongs here
+// only when it charges nothing and starts no charge.
+func registerMaintenance(s *scheduler.Scheduler, dnsCreds *dnsnames.Credentials, log *slog.Logger) {
+	for _, j := range []scheduler.Job{
+		{Name: "dnsTokenCleanup", Spec: scheduler.DNSTokenCleanupSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: dnsCreds.Sweep},
+	} {
+		if err := s.Register(j); err != nil {
+			log.Error("register maintenance job", "name", j.Name, "err", err)
+		}
+	}
+}
 
 // registerJobs wires the charge cron (minutely/hourly/monthly) + the usage metrics job
 // with the verified cron specs + lock names/durations. The charge crons
@@ -1935,8 +2015,8 @@ func registerJobs(sched *scheduler.Scheduler, billingProvider string, chargeDisp
 		{Name: "functionReaper", Spec: scheduler.FunctionReaperSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: sandboxes.ReapFunctions},
 		// Functions: rollouts whose poller died, records against rows and the cluster, starts that serve nothing.
 		{Name: "functionDeploySync", Spec: scheduler.FunctionDeploySyncSpec, AtMostFor: 10 * time.Minute, AtLeastFor: 20 * time.Second, Fn: sandboxes.SyncFunctionDeployments},
-		// Functions that follow an image tag (no route sets one yet: a run is then one query). A run takes up work for
-		// a minute at most; the rest of the lock's time is for the rollout it is in.
+		// Functions that follow an image tag (none: a run is one query). A run takes up work for a minute at most; the
+		// rest of the lock's time is for the rollout it is in.
 		{Name: "functionFollow", Spec: scheduler.FunctionFollowSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: sandboxes.NewFunctionFollowScan(function.NewRegistryResolver()).Run},
 		// Unreferenced template images (off unless a sandbox provider sets registryPrune).
 		{Name: "sandboxRegistryPrune", Spec: scheduler.SandboxRegistryPruneSpec, AtMostFor: 30 * time.Minute, AtLeastFor: 5 * time.Minute, Fn: sandboxes.PruneSandboxRegistry},
@@ -2398,5 +2478,30 @@ func warnInsecureProxmoxTLS(services *externalservice.Service, log *slog.Logger)
 			log.Warn("SECURITY: Proxmox provider is reached WITHOUT TLS certificate verification (insecureTls): its API token and its servers' passwords are exposed to anyone who can intercept the connection. Set the cluster's CA certificate or a fingerprint pin on the provider and turn insecureTls off",
 				"serviceId", es.ID, "name", es.Name, "apiUrl", es.PVEConfig().APIURL)
 		}
+	}
+}
+
+// fillProviders writes, once, what the provider rows of an older release leave open and what is certain: the region of a
+// Proxmox provider that names none, and the Proxmox provider each other row belongs to (externalservice/location.go).
+// A failure is logged and stops nothing: the rows are as before, and the next start tries again.
+func fillProviders(services *externalservice.Service, auditSvc *audit.Service, defaultRegion string, log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	regions, moved, err := services.FillRegions(ctx, defaultRegion, auditSvc.Log)
+	if err != nil {
+		log.Warn("startup: could not write the region of the Proxmox providers that name none", "err", err)
+	}
+	for _, m := range moved {
+		log.Warn("startup: a Proxmox provider names no region, and it cannot be told which: set config.region to the one its resources carry", "provider", m)
+	}
+	locations, open, err := services.FillLocations(ctx, defaultRegion, nil, auditSvc.Log)
+	if err != nil {
+		log.Warn("startup: could not write which Proxmox provider the other providers belong to", "err", err)
+	}
+	if len(open) > 0 {
+		log.Warn("startup: with several Proxmox providers it cannot be told which one these providers belong to (docs/cloud-integration.md, Several Proxmox clusters)", "providers", open)
+	}
+	for _, f := range append(regions, locations...) {
+		log.Info("startup: provider field written", "serviceId", f.ServiceID, "name", f.Name, "field", f.Field, "value", f.Value)
 	}
 }

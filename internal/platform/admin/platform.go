@@ -52,6 +52,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 	"github.com/mutex-solutions/proxcloud/internal/templateupdates"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -283,7 +284,7 @@ func (h *Handler) platformList(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, v)
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 func (h *Handler) platformGet(w http.ResponseWriter, r *http.Request) {
@@ -827,16 +828,18 @@ func (h *Handler) platformPlan(w http.ResponseWriter, r *http.Request) {
 			seed, workload := platformlife.RollClients(r.Context(), in, sec)
 			return platformlife.ReadAutoscale(r.Context(), in, seed, workload)
 		})
-		// Which machines answer for the load balancer addresses, when this apply or move changes it: read from the cluster's
-		// Application on the seed, as stage 7 of the run reads it again.
-		plan.NeedAnnouncers(in, func() ([]string, error) {
+		// Which machines answer for the load balancer addresses, when this apply or move changes it: read from the Applications
+		// on the seed, as stage 7 of the run reads them again.
+		plan.NeedAnnouncers(in, func() (platformlife.AnnouncersRead, error) {
 			sec, _ := h.platform.Secrets(r.Context(), in.ID)
-			return platformlife.ReadChangedGroups(r.Context(), in, sec)
+			return platformlife.ReadAnnouncers(r.Context(), in, sec)
 		})
 		// The members of the tenants' etcd: whether the run adds two, and the room for them, as stage 1 reads it again.
 		plan.NeedEtcd(in, func(b *platformlife.BOM) platformlife.EtcdRead {
 			return platformlife.ReadEtcd(r.Context(), in, b, h.rollSite(r.Context(), in, portal))
 		})
+		// Whether the machines of the customers' control planes have CPU to spare, by what they used in the last hour.
+		plan.NeedKamajiCPU(r.Context(), in, h.rollSite(r.Context(), in, portal).CAPI)
 	}
 	httpx.OK(w, plan)
 }
@@ -916,7 +919,19 @@ func (h *Handler) rollSite(ctx context.Context, in *platformlife.Installation, p
 		}
 	}
 	site.Seed, site.Workload = platformlife.RollClients(ctx, in, sec)
+	site.ProjectName = h.PlatformProjectName
 	return site
+}
+
+// PlatformProjectName is a project's name for a message to the operator, "" when it could not be read
+// (platformlife.Runner.ProjectName).
+func (h *Handler) PlatformProjectName(ctx context.Context, id string) string {
+	if h.repo == nil {
+		return ""
+	}
+	doc, _ := h.repo.projectByID(ctx, id)
+	name, _ := doc["name"].(string)
+	return name
 }
 
 // seedBackup is the seed-backup row for the plan and the run start, where a move needs the backup: a warning unless
@@ -1035,7 +1050,7 @@ func (h *Handler) platformRuns(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	httpx.List(w, runs)
+	httpx.List(w, r, runs)
 }
 
 func (h *Handler) platformRun(w http.ResponseWriter, r *http.Request) {
@@ -1244,6 +1259,11 @@ func (h *Handler) PlatformRegister(ctx context.Context, body map[string]any) (id
 		if err := h.repo.db.LockXact(ctx, "platform-run:"+installation); err != nil {
 			return err
 		}
+		if cfg["provider"] == "kamaji" { // it names the installation's Proxmox provider, which must stay until this commits
+			if err := h.repo.db.LockXact(ctx, externalservice.PVEProvidersLock); err != nil {
+				return err
+			}
+		}
 		rows, err := h.repo.ListRaw(ctx, externalServiceCollection)
 		if err != nil {
 			return err
@@ -1251,6 +1271,12 @@ func (h *Handler) PlatformRegister(ctx context.Context, body map[string]any) (id
 		row, err := platformlife.AdoptProvider(rows, body)
 		if err != nil {
 			return err
+		}
+		if row != nil {
+			rowCfg, _ := row["config"].(map[string]any)
+			if err := h.kamajiComputeErr(ctx, rowCfg); err != nil {
+				return fmt.Errorf("%w: %v", platformlife.ErrProviderConflict, err)
+			}
 		}
 		if row == nil {
 			row, err = h.createExternalService(ctx, body)

@@ -448,7 +448,7 @@ Nothing enforces one bill per profile and cycle except that lock.
 | `appliedAccountCredits` | array | `accountCreditId → accountCredit` applications |
 | `appliedPromotionalCredits` | array | `promotionalCreditId → promotionalCredit` |
 | `collectedAmounts` | array | `collectTransactionId → collectTransaction` |
-| `taxRates` | array | the `taxRate`s the bill was issued with, `[]` for no tax; absent on an open bill and on one issued before 0.17 |
+| `taxRates` | array | the `taxRate`s the bill was issued with, `[]` for no tax; absent on an open bill. A bill issued before 0.17 gets them at the first start of 0.18 |
 | `dueAt`, `sentAt` | time | lifecycle timestamps (older rows may also carry an unread `lockedAt`) |
 
 ### `accountCredit`
@@ -660,12 +660,17 @@ encrypted at rest.
 | `type` | string | `CLOUD` / `CPANEL` / `PAYMENT` |
 | `status` | string | `PUBLIC` / `PRIVATE` / `DISABLED` |
 | `defaultPricePlan` | string | default plan for the service |
-| `config` | object | provider document; `config.provider` ∈ `proxmox` / `ceph-s3` / `rustfs` / `truenas` / `powerdns` / `kamaji` / `dbaas` / `sandbox`. Proxmox: `region`, `regions`, `services{compute,network,volumev3,image}`, `apiUrl`, `tokenId`, `fingerprint`, `insecureTls`, `poolPrefix`, `network{defaultZone, zones, publicNetworks, cidrPool, blockedCidrs, isolation, evpnController, applyGuard}`, `networkChanges{ok, reason, at}`, `storageProfiles`, `defaultStorageProfile`, `capabilities{detectedAt, storages}`, `storageClasses{<storage>: {class, suggestedClass}}`, `storageHeadroomPct`, `backupStorage`, `importStorage`, `templates`, `gpus`, `overcommit`, `reservedPlatformMemory{<node>: MiB}` (written by a platform run only), `metrics{source}`, `provisioning.quota{…}` (full shape: [cloud-integration.md](cloud-integration.md#the-proxmox-provider-document)) |
-| `secret` | object (encrypted) | Proxmox: `tokenSecret`; ceph-s3: `adminAccessKey`, `adminSecretKey`; Prometheus credentials when configured |
+| `config` | object | provider document; `config.provider` ∈ `proxmox` / `ceph-s3` / `rustfs` / `truenas` / `powerdns` / `kamaji` / `dbaas` / `sandbox` / `registry`. Registry: `region`, `regions`, `services{registry}`, `registry{host, defaultQuotaGiB}` (one provider per host). Proxmox: `region`, `regions`, `services{compute,network,volumev3,image}`, `apiUrl`, `tokenId`, `fingerprint`, `insecureTls`, `poolPrefix`, `network{defaultZone, zones, publicNetworks, cidrPool, blockedCidrs, isolation, evpnController, applyGuard}`, `networkChanges{ok, reason, at}`, `networkApplied{since, at}`, `tenantPath{ok, nodes, reason, at}`, `storageProfiles`, `defaultStorageProfile`, `capabilities{detectedAt, storages}`, `storageClasses{<storage>: {class, suggestedClass}}`, `storageHeadroomPct`, `backupStorage`, `importStorage`, `templates`, `gpus`, `overcommit`, `reservedPlatformMemory{<node>: MiB}` (written by a platform run only), `metrics{source}`, `provisioning.quota{…}` (full shape: [cloud-integration.md](cloud-integration.md#the-proxmox-provider-document)) |
+| `secret` | object (encrypted) | Proxmox: `tokenSecret`; ceph-s3: `adminAccessKey`, `adminSecretKey`; registry: `signingKey` (Ed25519, PKCS#8 PEM), `pullKey` (32 random bytes, base64); Prometheus credentials when configured |
 
 Referenced by `cloudResource.serviceId`, `cloudDownload.serviceId`,
 `externalResourceProvider.externalServiceId`, `pricePlan.serviceProviders[]`,
 `project.services[].serviceId`, `pvePublicIp.serviceId`.
+
+`region` of a Proxmox provider is set once. The other kinds, except `powerdns`, name the Proxmox provider they belong to:
+`config.cluster.proxmoxServiceId` (`kamaji`), `config.sandbox.proxmoxServiceId` (`sandbox`) or
+`config.proxmoxServiceId` (the rest); a `kamaji` row without `config.cluster.pveApiUrl` may serve every one and name none; a row of another kind that a managed-services installation registered belongs to the
+installation's ([Several Proxmox clusters](cloud-integration.md#several-proxmox-clusters)).
 
 ### `cloudResource`
 The cache mirroring one Proxmox (or RGW / Kamaji / DBaaS) resource. `data` is
@@ -721,7 +726,9 @@ read.
 One allocated public address on a Proxmox public network
 (`internal/platform/project/publicip_pve.go`). The primary key
 `serviceId/networkId/ip` is the race guard: two concurrent attaches cannot claim
-the same address.
+the same address. The row is written with the provider's row locked, and only for an
+address its config still offers. As long as it is there, no other Proxmox provider can be
+given the address ([Several Proxmox clusters](cloud-integration.md#several-proxmox-clusters)).
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -837,25 +844,28 @@ inferred from read/write usage.
 | `builtInInvoice` | runtime | A generated built-in invoice record: `{invoiceGatewayId → thirdPartyIntegration, createdAt, …}`. |
 | `client_api_keys` | runtime | A customer's personal access token: `{_id: "pk…", secretHash (SHA-256 of the secret half), sub → users, description, scope (full/read), expiresAt}` (`pkg/auth/clientkey.go`). Separate from `hmac_keys`. |
 | `userCredential` | runtime | Local password credential of a user (bcrypt), from the admin reset-password path; logins themselves go through Keycloak. |
-| `billingProfileValidation` | runtime | A billing profile's validation request that the admin Validations queue approves or rejects. |
+| `billingProfileValidation` | runtime | A billing profile's validation request that the admin Validations queue approves or rejects: `{billingProfileId, status (PENDING/APPROVED/REJECTED)}`. Made when a customer saves the billing details while the validation constraint is set. |
 | `counters` | runtime | Per-year sequence docs; one atomic upsert mints the next invoice number. |
 | `pdfTemplate` | runtime | Admin-editable PDF (invoice, statement) templates. |
 | `org_identity_provider` | yes | An organization's SSO identity provider (its Keycloak IdP alias and settings) (`internal/platform/sso`). |
 | `org_sso_domain` | yes | A verified email domain bound to an organization for SSO. |
+| `sso_realm_mail` | yes | One document (`_id` = `customer`): the mail server ProxCloud wrote last to the customer realm of the Keycloak it installs, `{server, before}`, the password encrypted. A server in the realm that differs from it was set by hand (`internal/platform/sso/realmmail.go`). |
 | `cephRgwCredential` | yes | A project's RGW user and S3 key on a Ceph object store: `{serviceId → externalService, rgwUid, accessKey, secretKey (encrypted)}` (`internal/cloud/cephcred`). |
 | `kamajiAutoscale` | (no doc struct) | One document per Kubernetes provider on which a node group was ever set to autoscale: `{id → externalService}`. Written before the first such group, never deleted. Placements and quota checks read the management clusters of these providers only ([managed-k8s.md](managed-k8s.md#autoscaling-a-node-group)). |
 | `pveServerSeed` | yes | A server's cloud-init seed (user-data, metadata, network config; secrets encrypted), served at `/api/v1/nocloud/` (`project/nocloud_pve.go`). |
-| `meterState` | yes | One provider's metering heartbeat (`_id` = serviceId) for the staleness alert (`internal/cloud/meter.go`). |
+| `meterState` | yes | One provider's metering heartbeat (`_id` = serviceId) for the staleness alert, and in `unproved` the projects whose VMs the last samples could not prove, each with its own last good sample and the cause, and in `unobserved` the stale times of the last two months that are over (`internal/cloud/meter.go`). |
 | `vmTaskEvent` | yes | One finished Proxmox task on a VM (`_id` = UPID): what `LIST_EVENTS` and the task-poll audit read. |
 | `nicCounter` | yes | One public NIC's byte counters between samples, so a QEMU restart loses little (`internal/cloud/metrics/pve.go`). |
 | `csiVolume` | yes | The CSI gateway's registry: which tenant cluster each disk belongs to (written before the disk) (`internal/cloud/csigw`). |
 | `csiGatewayCredential` | yes | A tenant cluster's CSI gateway credential (`csi@proxcloud!<clusterId>`): project, compute provider, pool, stores, the secret's SHA-256, `createdAt`, `revokedAt`, and `lastSeenAt`, the last authenticated call, written at most once a minute. |
 | `csiTask` | yes | A PVE task the CSI gateway started for a cluster, so only that cluster may read its UPID. |
 | `lb_certificates` | yes | A project's TLS certificate for its load balancers' `tls` and `https` listeners: `{id, projectId → project, name, subject, issuer, dnsNames, notBefore, notAfter, fingerprint, keyType, chainLength, file, createdBy → users, keyId, sealed}`. `sealed` is the PEM chain and private key encrypted with the portal's encryption key and bound to `projectId` and `id`; no API returns it. Deleted with the project. A certificate of a Kubernetes cluster's Service (taken from the `kubernetes.io/tls` Secret the Service names) is a row of the same collection that belongs to no project: `projectId` is `lbc:<clusterId>`, `id` a SHA-256 of the cluster id and `secretHash`, `name` the Secret as `namespace/name`, `secretHash` the SHA-256 of the Secret's certificate and key; a Secret the upload check refused is a row with `refused` (the reason) and no blob. No project route reads or deletes such a row; it is deleted when no state of the cluster names its hash any more, and with the cluster. |
+| `dnsCredential` | yes | A DNS token of a project, or of the site itself (`projectId` is `site`, which no project id can be): `{id, projectId → project, name, provider, keyId, sealed, zones [{name, zoneId, active, editable, checkedAt}], problem, createdAt, createdBy → users, checkedAt, probes, busyUntil}` (`internal/cloud/dnsnames`). `sealed` is the token encrypted with the portal's encryption key and bound to `projectId` and `id`; no API returns it. `probes` are test records `{zoneId, name, value, tries, at}`, stored before they are written and dropped once they are known to be gone; `busyUntil` (database time) is set while a check, a change or a cleanup runs and ends by itself after a crash, and `claim` names that run, so that one that outlived its time writes nothing. Deleted with the project, after its test records. |
 | `sandbox_api_keys` | yes | A project's E2B sandbox API key: `{id: sha256(key), projectId → project, sub (its creator) → users, name, hint, lastUsedAt}` (the key itself is shown once). |
+| `registry_tokens` | yes | A login of the container registry: `{id: sha256(token), projectId → project, kind (user, cluster, build), name, hint, push, sub (the member who made a user token) → users, repository, tag (a build's only), serviceId (a cluster's only) → externalService, refId (a build's attempt, or a cluster's external id), namespace (a cluster's only), createdAt, expiresAt, lastUsedAt}` (the token itself is shown once; a cluster's is only in that cluster, in the Secret `proxcloud-registry`). Deleted with the project, a cluster's also when a member deletes the cluster. The row of a cluster that a sync found gone stays until somebody revokes it; the token service refuses its token. |
 | `sandbox_templates` | yes | A project's custom sandbox template and its builds (the E2B template API), and its snapshots (`kind: snapshot`). |
 | `sandbox_paused` | yes | A paused sandbox: its saved custom resource and the snapshot it resumes from (E2B pause, autoPause, autoResume). |
-| `functions` | yes | A serverless function ([managed-functions.md](managed-functions.md)): `{id: fn-<16 hex>, projectId → project, serviceId → externalService, region, name, host, image, port, cpuMillis, memoryMi, env, command, args, secretNames, secretsVersion, registryAuth {server, username, version}, minInstances, maxInstances, idleSeconds, concurrency, currentDeploymentId, deployingId, deploySeq, lastError, suspended, instances, lastInstances, lastActiveAt, runningSince, stoppedAt, endedIntervals}`, plus the sealed values `secrets` and `pendingSecrets` (`{keyId, sealed, setAt}` per name) and `registryPassword`, `pendingRegistryPassword`: each sealed with the portal's key and bound to project, function and name, and never part of an answer. Unique indexes on `(projectId, name)` and on `host`. Each function has one `cloudResource` row of type `FUNCTION`, written in the same transaction as the record. |
+| `functions` | yes | A serverless function ([managed-functions.md](managed-functions.md)): `{id: fn-<16 hex>, projectId → project, serviceId → externalService, region, name, host, image, port, cpuMillis, memoryMi, env, command, args, secretNames, secretsVersion, registryAuth {server, username, version}, imageFollow {tag, paused, revision}, minInstances, maxInstances, idleSeconds, concurrency, currentDeploymentId, deployingId, resumedId (the rollout in progress, once the deploy sync has started it again), deploySeq, lastError, suspended, instances, lastInstances, lastActiveAt, runningSince, stoppedAt, endedIntervals}`, plus the sealed values `secrets` and `pendingSecrets` (`{keyId, sealed, setAt}` per name) and `registryPassword`, `pendingRegistryPassword`: each sealed with the portal's key and bound to project, function and name, and never part of an answer. Unique indexes on `(projectId, name)` and on `host`. Each function has one `cloudResource` row of type `FUNCTION`, written in the same transaction as the record. |
 | `function_deployments` | yes | One rollout of a function: `{id, functionId → functions, projectId, seq, the snapshot it ran (image, port, size, env, command, args, secretNames, secretsVersion, registryAuth), imageDigest (what its instances ran, for a rollback), rollbackOf, state (DEPLOYING, ACTIVE, SUPERSEDED, FAILED), message, createdAt, finishedAt}`. No value of a secret. Ten are kept per function, and the one that serves. Index on `functionId`. |
 | `function_hosts` | yes | Every function host ever issued: `{id: the host, functionId, projectId, createdAt}`. Never deleted, so a URL is not handed to another function. |
 | `shedLock` | (lock pkg) | Cross-fleet job lock so a scheduled job runs once across pods: `{_id: lock name (the id column), lockUntil, lockedAt, lockedBy}`. Claimed in one statement — `INSERT … ON CONFLICT (id) DO UPDATE … WHERE lockUntil ≤ now` (a live lock fails the WHERE guard → 0 rows → not acquired). |

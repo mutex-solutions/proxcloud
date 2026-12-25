@@ -112,7 +112,7 @@ Project-scoped rows the teardown did **not** remove (the first five below are wh
 - `server_egress_policies` (`cloud_egress_pve.go`, `serverEgressCollection`): one
   document per server asked to filter its outbound traffic (`projectId`,
   `_id = <serviceId>/<vmid>`). Only an explicit server delete or a failed create
-  calls `forgetEgress`; no teardown leg does. `ReconcileServerEgress` runs only for
+  calls `forgetStaleEgress`; no teardown leg does. `ReconcileServerEgress` runs only for
   `ENABLED` projects (`syncjob` walks `AllEnabled`), so after the project doc is gone
   nothing reads or removes them.
 - `sandbox_safety` abuse rows (`abuse:<serviceId>:<projectId>:<sandboxId>`,
@@ -131,7 +131,8 @@ Project-scoped rows the teardown did **not** remove (the first five below are wh
   live `cloudResource` row), so the rows are inert history for a deleted project.
 
 Rows that go without teardown, or are provider- or cluster-scoped: `pveQuotaReservation` (expires
-by itself; `active` drops expired rows), `pveServerBuild` (removed when the create
+by itself; `active` drops expired rows; the GPU hold of a failed restore, a row with `vmid`, does not expire and goes with
+its server's delete), `pveServerBuild` (removed when the create
 ends, `endServerBuild`, or by the runner's `CleanupDead`), `providerAttachItem`
 (pruned after `ItemRetention` by the `providerattach` runner), `vmTaskEvent` (pruned
 after 90 days, `PruneTaskEvents`), `pveServerSeed` (retired and dropped by
@@ -555,7 +556,7 @@ older release finishes under the same sweep.
   `internal/platform/project` `TestDeleteNowRefusedWithoutDeletionJob`-style status
   checks that hold no DB.
 - Database-backed tests, all in `test/integration` (build tag `integration`, real
-  PostgreSQL via `freshPG`, run by the `go-test` job's
+  PostgreSQL via `freshPG`, run by the `go-integration` job's
   `go test -tags=integration ./test/integration/... ./cmd/api/...` — see
   `.github/workflows/test.yml:148`). Nothing here goes in a plain unit file of
   `internal/platform/org` or `internal/platform/adminapi`: those packages hold no

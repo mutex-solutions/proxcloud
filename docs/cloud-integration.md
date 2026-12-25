@@ -137,7 +137,7 @@ The shape is documented in the header of `proxmox.go`:
   "name": "Proxmox Lab", "type": "CLOUD", "status": "PUBLIC",
   "config": {
     "provider": "proxmox",
-    "region":   "pve",                                   // 1 cluster = 1 region
+    "region":   "pve",                                   // 1 cluster = 1 region; set once, never changes
     "regions":  {"pve": {"displayName": "Homelab"}},
     "services": {"compute": {"pve": true}, "network": {"pve": true},
                  "volumev3": {"pve": true}, "image": {"pve": true}},
@@ -217,6 +217,8 @@ block does not have already: the console sends the stored block back with every
 Connection tab save, and a block saved before this check may work (a zone that
 exists in Proxmox is used as it is), so it must not lock the provider. A new
 problem, or a wrong value changed to another wrong value, is still refused.
+With another Proxmox provider on the site it is compared with that one too
+([Several Proxmox clusters](#several-proxmox-clusters)).
 
 Typed accessors used by the rest of the code:
 
@@ -236,12 +238,121 @@ Typed accessors used by the rest of the code:
 | `PVEImportStorage()` | `importStorage` | store with `import` content customer images are streamed to; absent = no image import offered |
 | `PVEImportUnknownSizeMaxGiB()` | `importUnknownSizeMaxGiB` | how large an image whose server states no size may get, spooled on the portal; absent = such a URL is refused |
 | `PVEVolumeProfileFunc()` | `storageProfiles`, `capabilities`, `storageClasses` | resolves each synced disk's own profile and storage class |
-| `PVETemplates()`, `PVEImageCatalog()` | `templates` | OS templates servers are cloned from: discovered from cluster tags ([images/README.md](../images/README.md)); an entry with `vmid` + `node` pins one, any other entry overlays `name`, `osDistro`, `minDiskGb` |
+| `PVETemplates()`, `PVEImageCatalog()`, `PVEImages()` | `templates` | OS templates servers are cloned from: discovered from cluster tags ([images/README.md](../images/README.md)); an entry with `vmid` + `node` pins one, any other entry overlays `name`, `osDistro`, `minDiskGb`. `minDiskGb` can ask for more than the template's own disk, never for less: a clone is at least that large, so the image list states it as the minimum (`PVEImages`) and a create counts it in the quota (a pin's is read again at the create) |
 | `PVEGPUAliases()` / `PVEGPUMappingsFor(alias)` | `gpus` | PCI mapping ids per GPU alias |
 | `PVEOvercommitCPU()` | `overcommit.cpu` (default 4) | scheduler CPU overcommit |
 | `PVEDefaultQuota()` | `provisioning.quota` | quota of every project without its own (applied live) |
 | `MetricsSource()` | `metrics.source` | `pve` (the Proxmox default), `prometheus` or `none` |
 | `ServiceEnabledInRegion(slug, region)` | `services[slug][region]` | per-service toggle (below) |
+
+### Several Proxmox clusters
+
+One Proxmox cluster, or one machine that stands alone, is one provider and one
+region. Nodes that join a cluster need no provider of their own. A further
+cluster is a further provider, with these rules
+(`externalservice/clusters.go`, `admin/proxmoxproviders.go`). With one Proxmox
+provider only the rules about `region` and `config.provider` apply, and no save
+asks a cluster anything.
+
+| Rule | Answer |
+|---|---|
+| `config.region` is a key that is set once. A new provider has one key in `regions`, equal to `region` and to the switches in `services`, and no other Proxmox provider has it. A provider that names none is in `PROXCLOUD_DEFAULT_REGION` | `400` at the create |
+| It never changes, directly or through `regions`, and no key is added there or to a switch in `services`; a key with a blank more or less is another key. `displayName` and `country` in `regions.<key>` can change at any time, and a save without `regions` keeps them. A wrong key on a cluster nobody uses: delete the provider and add it again | `409`, `details.reason: region` |
+| One provider per cluster: a new one that has a node in common with a stored one, by name **and** address (`GET /cluster/status`), is refused. So is a new address (`apiUrl`, `apiUrls`) of a stored provider that leads to the cluster of another. Every new address is asked by itself, not only the first that answers. A create is also held when a cluster or one of its own addresses does not answer, because then nobody can tell; a new address of a stored provider that does not answer is taken, as it may be a node that is down | `409`, `same_cluster` |
+| `apiUrl` and `apiUrls` are nodes of one cluster | `400` |
+| `config.provider` does not change to or from `proxmox` | `400` |
+| No public address is handed out by two clusters: ranges less `exclude` and the gateway are compared. An address that a server or balancer of the other cluster still has counts too, also after its range was narrowed: release it first. No two clusters share a part of `cidrPool` | `400` |
+| VLAN tag ranges of two `vlan` zones, the ASN of two `evpn` zones (65000 when none is set) and private addresses in two public networks (RFC 1918 and `100.64.0.0/10`) | `409`, `overlap` |
+
+**The two questions.** Whether equal VLAN tags or an equal ASN do harm depends on
+the wiring, which the portal cannot see. On one switch the first tenant network of
+each cluster would get the same VLAN and two customers one segment; EVPN clusters
+that peer with each other or with one route reflector import each other's routes.
+Give every cluster a VLAN range and an ASN of its own. When the clusters share no
+switch and no route reflector, send the same save again with
+`"acknowledgeOverlap": true` beside `config`. Two sites behind address translation
+can have nodes of the same name and address: `"differentCluster": true` says that
+they are two. Both answers are for one save, are not stored, and are in the audit
+log with the operator (`resourceMetadata.operation`), written with the save or not
+at all. The operator console has no
+button for them yet: use the API.
+
+**Only a new problem is asked about.** A save that sends back what is stored
+passes, and so does one that makes an overlap smaller. A cluster that was
+registered twice before there was a check stays so, and its addresses can be
+changed: the save compares them with where the stored ones lead. If none of the
+stored ones answers, that cannot be told, and `differentCluster: true` is the
+answer there too. A save during which another provider is added or gets other
+addresses is a `409` without a reason: send it again. For what a site has already,
+Test connection has the row `other-clusters`: equal regions, several regions in one
+provider, a cluster that is registered twice, a cluster that could not be compared,
+every overlap, and an EVPN controller whose ASN in Proxmox is not the one in the
+config (ProxCloud never changes a controller that exists). The ASNs compared are
+those the controllers of both clusters have; when they cannot be read, the row says
+so and the config counts.
+
+**A further provider is held back.** Stored without `attachToNewProjects`, it gets
+`false`: new projects come to it when the operator turns the policy on or attaches
+them.
+
+**A file server and two clusters of one range.** The portal writes every subnet of a
+project to every file server of the project. If two clusters cut tenant networks
+from the same range, that opens a share to another customer's network on the other
+cluster. A project is therefore not attached to the last of the three (file server,
+first cluster, second cluster), in whatever order, before anything is made there. By
+hand it is a `409` with `details.reason: shared_tenant_range` and what to change; in
+a bulk attach the project fails with the code `shared_tenant_range`; when a project
+is first opened it gets the others, and the reason is on the page of the provider it
+did not get. `cidrPool` and the networks that were
+made outside it are compared. A project that has all three keeps them. A new
+`cidrPool` only counts for networks made after it, so change it on the cluster that
+has none.
+
+**Which cluster the other providers belong to** (`Service.LocationOf`; for the workers of a
+Kubernetes provider `Handler.kamajiComputes`):
+
+| Provider | Belongs to |
+|---|---|
+| Registered by a managed-services installation, but for `kamaji` | the installation's Proxmox provider, whatever the row says |
+| `kamaji` with `config.cluster.pveApiUrl` | `config.cluster.proxmoxServiceId` ([managed-k8s.md](managed-k8s.md#which-proxmox-a-cluster-is-on)) |
+| `kamaji` without it | all of them, unless the key names one |
+| `sandbox` | `config.sandbox.proxmoxServiceId` |
+| `dbaas`, `ceph-s3`, `rustfs`, `truenas` | `config.proxmoxServiceId`, the id of a Proxmox provider (`400` for anything else) |
+| `powerdns` | all of them |
+
+A save that does not name the link keeps it, but for a Kubernetes provider whose
+`pveApiUrl` the save changes; an empty value takes it away. Nobody but
+a managed-services run sets `config.platformInstallationId`: a create with it is a
+`400`, and an update leaves it as it is. A Proxmox provider that another provider
+names cannot be deleted (`400`, with the names). To delete the only one, save an empty
+value in the providers that name it and delete it before the API starts again: a start
+writes the value into those that have none.
+
+The workers of a Kubernetes provider go by `config.cluster.proxmoxServiceId` and
+`pveApiUrl`, also when an installation registered it; the installation's next run writes its
+own Proxmox provider back ([managed-k8s.md](managed-k8s.md#which-proxmox-a-cluster-is-on)).
+Of the other kinds one thing reads the link today: a new database is held to the storage
+profile of its own cluster, and to those of all clusters when its provider names
+none. The API writes a missing value at its start and before a second Proxmox
+provider is stored, never over one that is there, each field together with its
+audit event:
+
+- a **Kubernetes** provider with a `pveApiUrl` gets the installation's, else the one that
+  lists this address, else the only one there is. One without the address is left alone,
+  and no warning names it ([the rules](managed-k8s.md#which-proxmox-a-cluster-is-on));
+- with **one** Proxmox provider, database and sandbox providers get it.
+  An object store or a file server gets it when a key of its `regions` is that
+  provider's region; `config.region` of a store is its signing region and never
+  counts;
+- with **several**, these get the one Proxmox provider whose region is a key
+  of their `regions`. What stays empty is named by a warning at the start: set the
+  value yourself.
+
+At the same time a Proxmox provider without a region gets the one in effect written,
+so that another `PROXCLOUD_DEFAULT_REGION` cannot move it. If its projects or
+resources carry another region, nothing is written and the start warns; set
+`config.region` to the one they carry, which is the one change of region a save
+takes.
 
 ### Credentials
 
@@ -288,8 +399,10 @@ everything enabled):
 Public IPs have no page of their own: they are a server action
 (`ATTACH_PUBLIC_NETWORK`), see [api.md](api.md).
 
-A service with `Status == "DISABLED"` contributes no menu items and is skipped
-by sync and the charge loop.
+A service with `Status == "DISABLED"` contributes no menu items. Its resources go on being billed as last known. A
+store installed by Managed services is not read while its provider is DISABLED; an object store whose `object-store`
+switch is under its own signing region (`config.region`) is, also one of Managed services on a site whose region key is
+`us-east-1`.
 
 ---
 
@@ -381,10 +494,10 @@ by sync and the charge loop.
   `deny` create replaced any older record with its own and forgets nothing.
   Not covered: a list read in the seconds between the build getting its name
   and the create writing its row can still show `deny`; until that create
-  ends, the answer of an
-  outbound rule of a group the new server uses can count it as enforced, and a
-  VM that takes the vmid without a server create (an image, a worker of a
-  Kubernetes cluster) keeps the record until a pass sees the other uuid.
+  ends, the answer of an outbound rule of a group the new server uses can
+  count it as enforced, and a VM that takes the vmid without a server create
+  (an image, a worker of a Kubernetes cluster) keeps the record until a pass
+  sees the other uuid.
   A project whose inventory is not trusted in that pass (a VM id with an
   unknown seed record, [server-seed-safety.md](server-seed-safety.md)) returns
   from the pass before this check, so its recorded servers are neither read nor
@@ -392,7 +505,7 @@ by sync and the charge loop.
   and `deny` while `firewallEnforced` is not ok.
 - **Scheduler** (`scheduler.go`, `PickNode`) — capacity-ranked node choice with
   CPU overcommit, storage-profile node restriction, free space on the profile's
-  storage (minus headroom) and free GPU slots. Memory taken on a node is the
+  storage (minus headroom) and a free set of GPUs (`gputopology.go`, below). Memory taken on a node is the
   larger of the configured memory of the running VMs the token may audit and the
   node's own used memory, plus the VMs that do not run (`CommittedMem`), so VMs
   hidden from the token still take room; their vCPUs are not counted. On top come the memory kept for failovers and for
@@ -465,7 +578,8 @@ active / total / avail. A node outside the storage's `nodes` list is ignored and
   that does not exist, gets one answer, 404 "Server not found", as a volume created on such a server does; so does
   an id that is not a number, also one that reads like a Proxmox lock message (before v0.15.0 that was 409 "busy"). A
   server of the project that cannot be used for another reason keeps its own answer. `serverId` is a JSON string:
-  the id of the server's row, or its VM number written as one (`"113"`). An attach, a volume create and an image
+  the id of the server's row, or its VM number written as one (`"113"`; in a project on several Proxmox providers see
+  "Naming a server" in `docs/api.md`). An attach, a volume create and an image
   made from a server refuse any other type, `null` included, with 400 `serverId must be a string`, and change
   nothing (before v0.15.0 such a value was read as no server named: the attach went to the volume's own server and
   the volume create made a standalone volume). A volume create reads its `type`, `name` and `availabilityZone` as
@@ -492,6 +606,13 @@ active / total / avail. A node outside the storage's `nodes` list is ignored and
   `DELETE` destroys a detached disk and is 409 for an attached one. A server
   snapshot (image) is 409 while an attached disk sits on capacity storage. Typed
   refusals are `pve.ConflictError`, mapped to 409 by `pveVolumeErr`.
+- **Boot disk.** The first disk in the VM's boot order (`boot: order=…`; CD drives and network cards are passed over).
+  A VM with no order: the disk of the old `bootdisk` key, else the first of `scsi0`, `virtio0`, `sata0` and `ide0`
+  (`pve.bootSlot`). Servers made from ProxCloud's images boot from `scsi0`; a VM made by hand may not. Detach refuses
+  this disk, resize grows it, rebuild replaces it, a server delete destroys it and keeps the others, and its volume row
+  says `bootable`. An order that names none of the VM's disks (a VM that boots over the network) means that it has no
+  boot disk: every disk counts as data, can be detached and is kept by a delete that keeps volumes, and a rebuild and a
+  resize to a flavor with a disk answer 409. To give such a VM a boot disk, put the disk into its boot order in Proxmox.
 - **DBaaS.** A database create whose storage class is named after a profile closed
   to databases on any Proxmox provider is 409.
 - **Billing.** The volume sync stamps each disk's own `profile` and `storage_class`
@@ -500,10 +621,10 @@ active / total / avail. A node outside the storage's `nodes` list is ignored and
 
 ### Server seeds
 
-A server with user-data, instance metadata or a provider `vendorData` gets a NoCloud seed from the
-platform (`pve/seed.go`, `project/nocloud_pve.go`). Any other server stays on PVE's own cloud-init
-drive. PVE's drive cannot carry them: its only input is cicustom snippets, and the API cannot upload a
-snippet.
+A server with a create password, user-data, instance metadata or a provider `vendorData` gets a NoCloud seed
+from the platform (`pve/seed.go`, `project/nocloud_pve.go`). Any other server stays on PVE's own cloud-init
+drive. PVE's drive sets a password but does not allow it over SSH, and it cannot carry the other three: its only
+input for them is cicustom snippets, and the API cannot upload a snippet.
 
 | Vnet | Seed | Why |
 |---|---|---|
@@ -529,7 +650,9 @@ Both carry the same files. `meta-data` holds the instance id, hostname and tenan
 (`cloud-init query ds.meta_data.meta`), so a tenant key can never set `instance-id`, `dsmode` or
 `seedfrom`. `user-data` is the tenant's, passed through. `vendor-data` is the platform's cloud-config
 (a bcrypt hash of the create password, SSH keys) joined with the operator's: a tenant's user-data wins on
-the same key. `network-config` is rendered from `ipconfigN` and is absent for plain DHCP.
+the same key. `network-config` is rendered from `ipconfigN` and is absent for plain DHCP. Its DNS servers are the
+VM's cloud-init `nameserver`, which a clone takes over from its template, in the order set there, else the node's; with
+DHCP on the first NIC always the node's.
 
 - **Token.** Per VM, 256 bits, only its hash is stored (`pveServerSeed`). It is the only credential of
   `GET /api/v1/nocloud/{token}/{meta-data,user-data,vendor-data,network-config}`. Deleting the server or
@@ -571,6 +694,8 @@ the same key. `network-config` is rendered from `ipconfigN` and is absent for pl
 - **Later changes.** Attaching or detaching a public NIC re-delivers the seed with the same instance id
   and the seed asks cloud-init to re-read the network at each boot (`updates.network.when: [boot]`), so
   user-data does not run again. Rebuild delivers it with a new instance id: the new disk runs it once.
+- **Slot of the CD.** The one that has the cloud-init drive or an earlier seed CD, else `ide2`, else the first empty one
+  of `ide0`, `ide1`, `ide3`, `sata0` and `scsi30`. A disk is never replaced: with a disk on each of them the answer is 409.
 - **Reachability.** A URL seed needs a route from tenant vnets to `metadata.url` that `blockedCidrs` does
   not cover.
 
@@ -581,20 +706,20 @@ No setting of the provider names them. What a server is given depends on its net
 | Machine | DNS servers it is given |
 |---|---|
 | Server on a network with DHCP (simple zone) | the network's gateway, where the node's DHCP server answers; with a platform seed and a public address, its seed also names those of its Proxmox node |
-| Server on a network without DHCP (EVPN, VLAN, or a simple zone with `dhcp: false`), on PVE's own cloud-init drive | the VM's cloud-init `nameserver`, which a clone takes over from its OS template, else those of its Proxmox node |
-| The same, with a platform seed (above) | those of its Proxmox node, also when the VM has a `nameserver` |
-| A load balancer's appliance | as a server without DHCP; with a platform seed when the provider sets `vendorData` |
+| Server on a network without DHCP (EVPN, VLAN, or a simple zone with `dhcp: false`) | the VM's cloud-init `nameserver`, which a clone takes over from its OS template, else those of its Proxmox node; the same on PVE's own cloud-init drive and, from v0.17.1, with a platform seed (above) |
+| A load balancer's appliance | as a server without DHCP |
 
-Kubernetes workers, sandbox machines and the smoke-test VM have DNS settings of their own.
+The templates ProxCloud builds have no `nameserver`, so without a change by the operator it is the node's. Kubernetes
+workers, sandbox machines and the smoke-test VM have DNS settings of their own.
 
-**The nodes' DNS servers must be reachable from tenant networks.** The isolation rules drop what tenant networks send
-to the nodes' management networks and to `blockedCidrs`, DNS included, wherever a node routes it (EVPN and simple
-zones). So a node there that resolves through a router in its own management network gives customer servers a DNS
-server that does not answer them: they reach the internet by address and resolve no name. On a VLAN zone the site's
-router decides whether that DNS server answers, and the check below cannot know: it warns either way. The public
-network needs a way to the DNS servers too: a single load balancer asks from its public address, a pair's appliances
-ask through the tenant network at first boot. An appliance that resolves no name cannot install its packages, and the
-load balancer stays in `BUILD`.
+**The DNS servers a server is given must be reachable from tenant networks.** The isolation rules drop what tenant
+networks send to the nodes' management networks and to `blockedCidrs`, DNS included, wherever a node routes it (EVPN and
+simple zones). So a node there that resolves through a router in its own management network gives customer servers
+without a `nameserver` a DNS server that does not answer them: they reach the internet by address and resolve no name.
+On a VLAN zone the site's router decides whether that DNS server answers, and the check below cannot know: it warns
+either way. The public network needs a way to the DNS servers too: a single load balancer asks from its public address,
+a pair's appliances ask through the tenant network at first boot. An appliance that resolves no name cannot install its
+packages, and the load balancer stays in `BUILD`.
 
 **A loopback DNS server on a node** (`127.0.0.1`, a local cache for example) is no use to a customer server. PVE hands
 on the first three DNS servers of the node as they are, and the server then asks itself. With another DNS server beside
@@ -606,7 +731,7 @@ can do today:
 
 - **Change the DNS servers of the nodes** (node, System, DNS) to ones that tenant networks and the public network
   reach. This changes what the node itself resolves with, so the new ones must know every name the node needs. New
-  servers and load balancers get them. Existing ones do not change at once:
+  servers and load balancers get them. One with a `nameserver` keeps that. The other existing ones do not change at once:
   - On PVE's own drive a server gets them at its next cold start. PVE builds the drive again there, with a new instance
     id, so cloud-init runs its first-boot steps again: new SSH host keys, for example. That is read in PVE's
     source; not tried on a lab.
@@ -615,12 +740,14 @@ can do today:
   - On a server with the outbound filter on `deny`, the next provider sync opens port 53 to the new ones and closes it
     to the old ones, whichever the guest still uses.
 - **Set DNS servers on the OS templates** (the template, Cloud-Init, DNS servers), on each node's copy. New
-  servers and load balancers on PVE's own drive get them, and nothing about the nodes changes. Not tried on a lab.
-  - One with a platform seed still gets the node's: a server with a password, user-data or metadata, and every server
-    and load balancer when the provider sets `vendorData`.
-    With the outbound filter on `deny`, port 53 is then open to the template's DNS servers and closed to the node's, so
-    it resolves no name when the two differ.
-  - The next version of the template does not have the setting, and the warning stays: the row reads the nodes only.
+  servers and load balancers on a network without DHCP get them, and nothing about the nodes changes. Not tried on a
+  lab.
+  - Existing servers do not get them, also not at a rebuild: a server has the setting on its own Cloud-Init tab.
+  - A server with a platform seed that was made before v0.17.1 has the node's DNS servers in its seed, also when it has a
+    `nameserver`, until the seed is written again. With the outbound filter on `deny`, port 53 is open to its
+    `nameserver` only, so it resolves no name when the two differ.
+  - The next version of the template does not have the setting, and the warning stays: the row reads the nodes only. For
+    the same reason it does not warn about a DNS server on a template that tenant networks do not reach.
 
 ### Server power actions
 
@@ -669,7 +796,10 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   A rebuild holds the project's lease for its whole run, as a resize does: a delete of the server or a volume
   change in the project started meanwhile waits for it (409 after a minute). After the donor clone it reads the
   server again: if its smbios uuid or created stamp changed (PVE gave the vmid to another VM), it answers 409
-  before any change to that VM and destroys only the donor.
+  before any change to that VM and destroys only the donor. The same when the server no longer boots from the disk the
+  rebuild began with, since the lease does not hold off an edit in Proxmox. It looks once more after the stop, and the
+  detach carries the config's `digest`, so Proxmox refuses it after a still later edit; the server is started again.
+  When the new disk cannot be moved in, the old one goes back into its slot and into the boot order.
   The new boot disk is a new volume with a row of its own, and the row of the destroyed one is archived in
   the same request, also when the rebuild fails after the swap. The same reconcile of the project's VOLUME
   rows ends a snapshot rollback and a restore, so the rows equal the disks without waiting for the
@@ -703,6 +833,16 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   rollback task and for the start task, so what held the lock was not found in the code; it has to be read off a
   node (`qm` tasks and `/var/lock/qemu-server/lock-<vmid>.conf` right after a rollback). With Proxmox's own wait the
   delete now waits up to about 30 s and then answers 409 busy as before. Tested against a fake Proxmox API only.
+  On a protected server with replication, Proxmox refuses to delete a snapshot at two moments: until the replication
+  job has run (after protection is turned on, and again after a rollback that removed the replication snapshot;
+  `snapshot '...' needed by replication job '...' - run replication first`), and while the job runs (`Failed to obtain
+  guest migration lock - replication running?`, after a wait of 10 s). The delete answers 409 for both and says that
+  the snapshot cannot be deleted until the next copy is done and that Protection shows its state (before v0.17.1, 502).
+  When the server has no replication job, or one that is being removed, the same refusals answer 409 busy: a migration
+  or a rollback holds the lock too. A protected server that is being moved keeps its job, so a delete then gets the
+  sentence about the next copy as well. The first refusal was seen on a site before the first copy (4 of 4 deletes, and
+  0 of 3 after it). The second, and what a rollback does, are read from Proxmox's source and tested against a fake
+  Proxmox API only.
 - **Console state** (`GET_CONSOLE_STATE` on a SERVER, v0.8.2): `{status, uptime, serialDisplay}` from the VM's
   status and config. `serialDisplay` is true when `vga` is a serial port in the values in effect (`current=1`, so a
   `vga: std` an operator set by hand on a running VM does not count before its next stop and start; the portal
@@ -719,15 +859,21 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   (NFS, CephFS or PBS), and active on at least one node. Backups the console can list still have restore and delete
   actions when creation is unavailable. With no store, `LIST_BACKUPS` answers an empty list and the other three
   actions answer `409`. Creation runs vzdump in snapshot mode, zstd, with the store's retention left out so it
-  cannot remove a tenant's archive. `notes-template` stamps each archive with the project, and every action lists the
-  store and goes on only with an archive carrying this project's stamp, so a volid from elsewhere is 404. At most 7
+  cannot remove a tenant's archive. `notes-template` stamps each archive with the project and the provider
+  (`proxcloud project=<id> service=<id> server=<name>`), and every action lists the store and goes on only with an
+  archive carrying this project's stamp and not another provider's, so a volid from elsewhere is 404. An archive made
+  before v0.17.1 names no provider and counts as this one's: on a store that two Proxmox clusters share, both list
+  it for their server of that VM number, and deleting either server deletes it. Give each cluster a store, or a
+  Proxmox Backup Server namespace, of its own. A cluster that is removed and added again is a new provider: the
+  portal neither lists nor deletes the archives that name the old one. At most 7
   per server; 409 when the store lacks room for the server's provisioned disks plus `storageHeadroomPct`. Restore runs
   in place: PVE destroys the VM's disks and rebuilds them and the config from the archive, and a running server comes
   back running. 409 up front, with nothing stopped, on a protected server, when the token lacks the privilege, when a
   volume (a detached one too) is not in the archive, when what the restore would produce breaks the project's quota
-  (vCPUs, RAM, disk, GPUs), or when the NICs changed since the backup. A volume counts as in the archive when the archive
+  (vCPUs, RAM, disk, GPUs), when another server has a GPU of the archive by now, or when the NICs changed since the backup. A volume counts as in the archive when the archive
   names its volid and its VOLUME row is older than the backup: PVE reuses disk names, so a disk added after another left
-  can carry that one's name. The boot disk always counts, so a restore can roll back a rebuild. A disk with no row before
+  can carry that one's name. The boot disk always counts when the archive holds a boot disk for the same slot, so a
+  restore can roll back a rebuild; one with `backup=0` is not in the archive. A disk with no row before
   a restore dates from that backup (`dataSince` on the row), so the same archive can restore it again. A retype keeps the
   row but dates its name from the move (`externalIdSince`), since the move can land on the name of a disk that left: a backup
   older than that does not hold it. A disk that left and came back, or was retyped and back, is refused too, though the
@@ -767,6 +913,27 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
 - **Spread groups** (`spreadGroup`, `spreadStrict` on create): a `grp-<name>` tag on the VM. The scheduler
   prefers the node with the fewest members of the group in the project; strict refuses a node that has one.
   At create time only: nothing moves a member later. PVE 9's own affinity rules are HA-only, and strict.
+- **GPUs** (`gpuSameSocket` on create; `gputopology.go`). One PCI mapping stands for one card on a node. The node and its
+  cards are one decision, under the provider's place lock, and go into the reservation in one write (`pvePlaced`). On a
+  node the cheapest set of free cards wins: fewest CPU sockets, then even shares per socket, then whole PCIe switches,
+  then the other socket left whole, then the lowest addresses. The guest gets them in the order of socket and PCI
+  address, so that the default order of devices crosses between sockets as little as possible. A set on two sockets is
+  created and shown on the server (`data.server.gpu`: `{model, count, sockets, groups}`, where `groups: [[0,1,2],[3]]`
+  lists the guest's device numbers per socket, and is null when it is not known); `gpuSameSocket: true` answers 409
+  instead. A free card is one that no VM the token sees names, by node and PCI address and through any mapping, one outside `gpus` too, that no
+  server being built or restored holds, and whose IOMMU group is free too; a group only goes to one server as a whole. The cards of a node
+  that Proxmox lists as offline, or that does not answer a read of a VM's config within 10 seconds, are not free, and the
+  node is not asked again for that request. Where a card
+  sits is not in the Proxmox API: `installer/playbooks/files/gpu-scan.py`, run as root on each GPU node, writes it into
+  the mapping's description ([Connect a cloud](../web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#gpu-capacity-and-quotas)).
+  Without it the cards are used in the order of their addresses and `gpuSameSocket` is refused for two or more. A server
+  that runs is never changed; `POST /admin/service/{id}/server/{vmid}/sort-gpus` gives a stopped one the same cards in
+  order. A resize to a flavor with another GPU model or count, and a rollback or restore to a card that another server
+  has by now, are refused with 409; a server whose restore failed keeps its cards for the next one. A server made from an image never takes the `hostpciN` and `numaN` of the image.
+  A server's GPUs, for billing, quota, a resize and a restore, are its `hostpciN` entries on a mapping in `gpus`. When
+  they are fewer than its `g-<model>x<n>` tag says, its other passed-through devices count too, up to that number
+  (`gpuDevs`): a mapping can leave `gpus` while a server still uses it. They count as the tag's model, or, when the
+  model was renamed in `gpus` since, as the one of the server's GPUs that are still there.
 - **Subnets** (`ADD_SUBNET {cidr?, snat?}`, `REMOVE_SUBNET {cidr}`, `SET_SNAT {cidr, snat}` on a NETWORK): a vnet
   holds several subnets, from the same `cidrPool` with the same overlap check, and the project's isolation
   ACCEPT covers them all. A server picks one with `networkInterfaces[0].subnet`. A subnet with an allocated
@@ -811,7 +978,8 @@ point (`proxmox.go` header):
   `applyguard.go`) while a node has a leg on the platform bridge that was added by hand (looked for only where a node may
   need one, `platformlife.Store.LegBridges`), a node or the SDN configuration has an edit that nobody applied, or a node
   cannot be read; a caller asks `BeforeApply` before it stages anything. The services sync stores the answer as
-  `config.networkChanges` ([api.md](api.md)).
+  `config.networkChanges` ([api.md](api.md)). After each apply the state sync looks whether the workers of tenant clusters
+  still report to their API servers (`syncjob.checkTenantPath`) and stores `config.tenantPath`.
 - With `config.sandbox`, the sync puts every VM of that pool behind its own VM firewall (both policies DROP, address
   pinned, only its control plane, DNS, the other workers and the internet allowed) and takes the
   `proxcloud.io/unsecured` taint off a worker once that is in place:
@@ -1037,7 +1205,7 @@ How it runs (`internal/providerattach`):
   `failed` and *Retry failed projects* picks up what it did not finish. A dead
   bulk attach job is not replayed from the durable-jobs replay endpoint (`409`).
 - **Fixed codes only.** An item ends `attached`, `skipped` (`already_attached`,
-  `deleting`, `not_found`), `failed` (`provider_error`, `timeout`,
+  `deleting`, `not_found`), `failed` (`provider_error`, `shared_tenant_range`, `timeout`,
   `provider_missing`, `provider_disabled`, `provider_unsupported`,
   `attempts_exhausted`) or `cancelled`. The provider's error text is never stored or returned: it is
   logged with the project id only, and the project's own provision failure is
@@ -1177,14 +1345,19 @@ idempotent per `cloudResourceId` and copies only
 `cloudResourceId/region/serviceId/type/data/createdAt/externalId/projectId +
 deletedAt`. History backs the recreate guard above.
 
+A row that was written while the cloud's list was being read is newer than the list. `Reconcile` archives only rows it
+read before the list and, for a type without a proof or an unread rule of its own, only if they have not changed since.
+A resource created during a sync so keeps its row, its id and its line on the bill.
+
 ### The sync job
 
 `internal/cloud/syncjob/job.go`:
 
 - `Run(ctx)` — every **ENABLED** project → each attached CLOUD service → the
   provider-kind leg: `syncProxmoxService` (servers, volumes, templates, networks,
-  security groups; gated on the `compute` toggle), `syncCephService` (buckets;
-  `object-store`), `syncKamajiService` (`kubernetes`), `syncDbaasService`
+  security groups; gated on the `compute` toggle), `syncCephService` (buckets of Ceph RGW and RustFS;
+  `object-store` on in any region of the row, because `config.region` is the signing region and can differ from the
+  region key of the toggle; `ObjectStoreEnabled`), `syncKamajiService` (`kubernetes`), `syncDbaasService`
   (`database`). Per-project and per-service failures are logged and skipped.
   Each cycle also re-detects the storage capabilities of every non-disabled
   Proxmox provider (`detectProxmoxCapabilities`).
@@ -1366,10 +1539,34 @@ server behind (`internal/cloud/pve/building.go`):
   are compared in bytes, so a `3584M` disk is grown to a 4 GiB request. A server
   that does not start is still created: it stays, stopped, its row says `SHUTOFF`, and the answer carries
   `data.createWarning`.
-- **The template's clone lock.** Proxmox clones one template at a time; a clone asked for meanwhile is refused with
-  `can't lock file`. A create (and a rebuild's clone) asks again, as it does when another create took its vmid, after
-  a wait that doubles from 0.5 s up to 15 s, drawn between half and all of it so a burst of creates does not ask in
-  step, until the create's 15 minutes run out (`retryClone`). Up to v0.13.0 it asked three times within about 3
+- **A vmid another create took.** Proxmox hands out the lowest free vmid of the whole cluster and reserves nothing. The
+  portal's creates take theirs in turn (`takeVMID`), but Cluster API's provider or a person in Proxmox can ask for the same
+  one, and so can the portal's own while that lock cannot be had. The one that comes second is refused at once, or
+  its clone is accepted and the clone's task ends before it made anything, with one of these (`vmidTaken`):
+  - `can't lock file '/var/lock/qemu-server/lock-<vmid>.conf' - got timeout`: the first clone runs on the same node
+    and holds the lock while it copies the disk (the lock is each node's own);
+  - `unable to create VM <vmid>: config file already exists`: the VM is there already, on the same node;
+  - `VM <vmid> already exists`, with `on node '<node>'` or without, and the same for `CT` (qemu-server 9.2.16 and
+    later): a VM or container of the cluster has it;
+  - `close (rename) atomic file '/etc/pve/nodes/<node>/qemu-server/<vmid>.conf' failed: File exists`: a VM on another
+    node has it, as qemu-server before 9.2.16 says it.
+
+  Either way a create (and a rebuild's clone) asks for a fresh vmid and clones again, after a wait that doubles from
+  0.5 s up to 15 s, drawn between half and all of it so a burst of creates does not ask in step. The row stays in
+  `BUILD`. When the create's 15 minutes run out first, the row shows `ERROR`, with "The server is busy with another
+  operation. Try again in a moment" when a lock was the last answer. A clone's task that ends for any other reason
+  (`clone failed: ...`, the template's lock) is not tried again. The API logs one warning for each attempt that is made
+  again, with the lost vmid and what Proxmox said (`cloneAgain`): that is why a create can stay in `BUILD`.
+- **A create that failed gives back what it held before its VM was destroyed.** Its address, seed and egress record are
+  found by vmid, and from the destroy on another create may have that vmid. What was made after the failed create's own
+  last allocation is that one's and stays (`releaseBuild`). A server's delete and a load balancer's give back in the same
+  way only what is older than the delete.
+- **A seed waits for its turn.** The seeds of a provider are written one at a time, and a started write is not cut
+  short. A build whose time or lease is over when its turn comes starts none. A write that has its turn compares the VM's
+  SMBIOS uuid with the one the create read, before it stores the seed and before each write to the VM, which also carries
+  the config's digest (`VMConfigOf`): a vmid that went to another server meanwhile is left alone (`ErrOtherVM`).
+- **The template's clone lock.** A clone Proxmox refuses with `can't lock file` is asked for again in the same way,
+  until the create's 15 minutes run out (`cloneRefused`). Up to v0.13.0 it was asked for three times within about 3
   seconds, so the fourth create of a burst on one template failed while the first clone still copied its disk.
 - **A project that starts its deletion during a create.** The project's gate (deleting, or suspended) is asked once
   at the request and once more just before the build gets its name (`CreateServerReq.StillWanted`). A project that
@@ -1378,26 +1575,42 @@ server behind (`internal/cloud/pve/building.go`):
   create that finished after the teardown had read the pool left a server in a project on its way out.
 
 **A create job resumes** (`cloud_server_job_pve.go`, `durablejobs.ServerCreate`). The job records each run's build
-name before the clone and the clone's vmid once PVE accepted it. The process that runs it renews its lease while it
+name before the clone, the clone's vmid once PVE accepted it, and the VM's SMBIOS uuid once the clone's task is done
+(until then the vmid can still turn out to be another create's). For placement the create counts on its node beside
+whatever VM is listed under that number, until its own VM is listed with its created stamp, and with it its spread
+group; what the listed VM lacks of the server's CPU and memory counts beside it. Those two can lag the stamp in the list
+by one status round (about 10 seconds): a create whose job ends within it leaves its node looking emptier than it is for
+the rest of that time. The process that runs it renews its lease while it
 builds (each renewal bounded by a third of the lease), and stops the build two thirds of a lease after the last
 renewal that held, or as soon as one finds the lease lost: before another process may take the job. At a stop the
-process cancels its builds and waits for them to undo what they made, within the shutdown grace. Once the lease has
-run out (`PROXCLOUD_JOBS_LEASE_DURATION`, a minute), another process takes the job and looks at what the stopped run
+process cancels its builds and waits for them to undo what they made, within the shutdown grace. A build that lost its
+lease destroys nothing, it only stops its own clone task if that still runs: its VM and what that holds are the next
+run's to remove, and the vmid can be a third create's by then. Every other undo destroys only the VM of the build's own
+uuid, and asks for lease and uuid again after the VM's stop, which can take minutes, right before the destroy
+(`undoBuild`). A lease that is lost after the build had stopped for another reason, such as the process's stop, counts
+the same (`durablejobs.LeaseLost`): the next run may have taken the server by then. A VM the undo cannot read is left,
+and a load balancer's build removes such a VM only when it has that balancer's tag. Once the lease has run out (`PROXCLOUD_JOBS_LEASE_DURATION`, a minute), another process takes the job and looks at what the stopped run
 left:
 
 - a VM of the pool under the run's build name: still locked (PVE goes on with a clone task whatever became of the
   process) the job waits, 15 s at a time, for up to an hour; then the VM is destroyed with its address, seed and egress record
   (`RemoveBuild`), and the build runs again under a new build name;
-- the vmid holding the server's name with the `proxcloud` tag (the run stopped after the rename): that server is
-  taken as it is, started if it is not running and the project still takes new usage (a project suspended or being
+- the vmid holding the VM of the recorded uuid, under the server's name with the `proxcloud` tag (the run stopped after
+  the rename): that server is taken as it is, started if it is not running and the project still takes new usage (a project suspended or being
   deleted since keeps it stopped; `ResumedServer`); no second clone is made. A vmid on a node that is down is waited
   for, 15 s at a time, as a locked clone is: whether it holds the server cannot be told;
+- no uuid on record, because an earlier release ran the build (an upgrade in the middle of a create), and the vmid
+  holding a server of that name with the tag: it can be this create's or another create's of the same name, so it is left
+  as it is and nothing is built. The row shows `ERROR` and asks the tenant to look for the server in the list first
+  (`build_unproven`); if the server was this create's, the sync gives it a row of its own;
 - nothing: the build runs again.
 
-Before each clone the run resolves the image again and clones only if it still names the same vmid on the same node
-and that VM is a template (`pveCloneSourceErr`). The request resolved the image minutes or an hour before; an image
+Right before each clone, the first and each one made again, the image is resolved again (`SourceOK`): it must still name
+the same vmid on the same node, and that VM must be a template (`pveCloneSourceErr`). The request resolved the image minutes or an hour before; an image
 deleted since leaves its vmid free, and PVE hands it to the next VM, maybe another project's. Otherwise the create
-fails: its row shows `ERROR` with "Image … is no longer available".
+fails: its row shows `ERROR` with "Image … is no longer available". A rebuild whose image went meanwhile answers 409
+with the server untouched. A cluster that does not answer is not an image that is gone: the job tries again later, with a
+new 15 minutes. A check during which the create's own 15 minutes end is neither: the create ends in `ERROR`.
 
 The row the create answered with becomes the server's in every case, so its id does not change. A build that fails is
 not run again: its row shows `ERROR` with the reason, the reservation is released and the `Idempotency-Key` is free.
@@ -1426,9 +1639,13 @@ of a cluster's balancer is run again until the build or the replace has ended. A
 cannot be written is removed and its build fails; the quota would not count it. While it cannot be removed, its
 reservation stands, and goes with it when a later try removes it. A server's disk counts from its own row until its
 `VOLUME` rows are there (`pveUsageOf`): Proxmox lists a new server under its build name for some seconds, and its
-disks are read only after that. A GPU create also records the PCI mappings it picked, under a lock per provider, and no other create
-picks them meanwhile (`reservePVEGPUSlots`): the free devices are read off the VMs' configs, and a server that is
-still being cloned has none in its config yet. A check reads the reservations first, then the rows, then what the project's
+disks are read only after that. A GPU create also records the PCI mappings it picked (`pvePlaced`, under the place lock), and no other create
+picks them meanwhile (`GPUHolds`, read before the VMs): the free devices are read off the VMs' configs, and a server that
+is still being cloned has none in its config yet. A restore or a rollback to a config with GPUs holds them the same way
+(`holdGPUsBack`, one row per request with the server's `vmid`, no quota amounts): while a restore runs, and for good after a failed
+one, the VM's config is cut down to `{memory: 128}` and names no card. The row goes when the action ended and the config
+names the cards again (`settleGPUHold`, which also takes the rows of failed attempts before it), or with the server; after 25 minutes it only counts while the config is cut
+down. A check reads the reservations first, then the rows, then what the project's
 clusters may grow into: a create that ends in between has its row by then. The server create of a project whose clusters
 may grow is checked later than any other: under the place lock, with the one read of the management clusters that its
 placement needs too, and that read is not made while the quota's lock is held. Every other check of the same quota (a volume, a resize, a restore, a
@@ -1816,7 +2033,8 @@ Quirks handled: `GET /quota/<bucket>` answers `503 "authoritative bucket usage i
 the scanner has seen a new bucket (waited out for decisions, flagged unknown in sync, `503` to the user if it
 lasts); `list-canned-policies` needs `bucket=` next to `format=json`. Any bucket's ARN is removed from other
 project policies when that name is created, so an owner who deleted a bucket directly through a key granted
-by a custom policy cannot reach the next owner's bucket.
+by a custom policy cannot reach the next owner's bucket. The sync leaves such a bucket out of its list and does not
+write the policy: a policy written from a list that is a moment old would take away a bucket created since.
 
 Bucket billing rules choose their basis through the priced attribute: `size_gb` (used, the default in the
 seed) or `quota_gb` (allocated; the used size for a bucket without a quota). Both backends fill it.
@@ -1951,7 +2169,9 @@ all funnel through it. Cached `ProjectID` is **not** proof of live ownership.
 - **Sync** (`syncjob.go: syncCephService`) — admin-keyed client, `uid`-scoped
   bucket list with stats → the `BUCKET` cache carries
   `{objectCount, sizeInBytes, sizeInGb}`, which the `"bucket"` pricing rules
-  rate. The `uid` filter IS the leak-guard.
+  rate, and `pastUsage`, what they were before the last changes
+  ([billing.md](billing.md#resources-whose-values-change)). The `uid` filter IS the leak-guard.
+  The sync only reads the store. An answer that is cut off or holds no list is an error, never "no buckets".
 - **Teardown** (`project/teardown.go`) — force-delete this project's buckets via
   Admin Ops `purge-objects` (owner-checked), purge each child-key user then the
   parent user, and drop the stored credentials. **Fail closed:** a local
@@ -1994,7 +2214,7 @@ without one), cross-zone replication (single-zone cluster), MFA delete.
 A `LOAD_BALANCER` row (`internal/platform/project/cloud_lb_pve.go`) is what a tenant configured: listeners, pools, members. A new balancer runs on two appliances by default ([High availability](#high-availability-a-pair-of-appliances)); this section first describes a single appliance, the path of every balancer made before v0.11.0. Everything that runs and bills is an ordinary object in the project's pool: a VM tagged `pc-lb-<id>` with a SERVER row, its disk with a VOLUME row, its public address with a FLOATING_IP row. So the charge job, quota, sync, project suspension and teardown need nothing new. A tenant's direct action on those rows answers 409 (`pveApplianceGuard`), and **Servers** hides the VM. So do requests that name the VM as a target: a new volume on it, moving a disk onto it (`refuseAppliance` in `pve/lb.go`), and an image of it. It is not offered as an attach target, or as a member of another balancer.
 
 - **Create.** `POST /project/{id}/cloud`, `type: LOAD_BALANCER`, data `name`, `networkId`, `publicNetworkId`, `flavorId`. The row goes in first, so a crash during the build leaves something to find the VM by. The build is a server create with no security group and no seed: before first boot `net1` is plugged on the public network, pinned by ipfilter, with the default route on it, and `net0` gives up its gateway, so no reboot is needed. A network with DHCP is refused, because a DHCP `net0` keeps its gateway and replies would leave through the overlay. Neither NIC takes DHCP, so the VM's firewall options say `dhcp: 0` (a server's say `dhcp: 1`) and its ip filter sets hold no `0.0.0.0`. A build that fails destroys the VM and gives the addresses back only once PVE says the VM is gone, which holds for an ordinary server too (`pve.VMLeftError`). If it cannot say, the addresses stay held and the row stays in `ERROR`, so the tenant can delete it.
-- **Image.** `config.lbImage` (`PUT /admin/service/{id}/update`), default `debian-13`: a Debian-family image with the guest agent and cloud-init. A stock image gets `haproxy`, `socat` and `iproute2` through apt over the public NIC; a site with no egress bakes them into the image. The appliance is ready for a config when dpkg reports every package `install ok installed` and the units exist (`lbReadyScript`). That the binaries exist is not enough: they do while dpkg still configures the package and starts its service. "Installed" is asked before "a package manager runs": an appliance whose packages are installed takes a config while the image's own `apt` runs, and waits only while dpkg is at work on a package the appliance itself runs ("A change while the package manager runs", under High availability). `sshd` is masked by the install and by every apply (`lbNoSSH`): nobody logs in to an appliance.
+- **Image.** `config.lbImage` (`PUT /admin/service/{id}/update`), default `debian-13`: a Debian-family image with the guest agent and cloud-init. When the catalog does not have it, the tenant reads that the image is missing and only the operator can add it, and the API log names the image and the setting (`lbImageErr`). A stock image gets `haproxy`, `socat` and `iproute2` through apt over the public NIC; a site with no egress bakes them into the image. The appliance is ready for a config when dpkg reports every package `install ok installed` and the units exist (`lbReadyScript`). That the binaries exist is not enough: they do while dpkg still configures the package and starts its service. "Installed" is asked before "a package manager runs": an appliance whose packages are installed takes a config while the image's own `apt` runs, and waits only while dpkg is at work on a package the appliance itself runs ("A change while the package manager runs", under High availability). `sshd` is masked by the install and by every apply (`lbNoSSH`): nobody logs in to an appliance.
 - **Config.** `pveLBApply` renders the row with `pve.RenderHAProxy` and compares the hash with the last one applied. On a difference it opens the listener ports on the VM's firewall, writes the file through the guest agent, and runs `haproxy -c` before moving it in, so a refused config leaves the old one running. The apply then makes HAProxy run that file and proves it before the hash is recorded: HAProxy is started when it does not run, **and reloaded in every case** through its master socket (a start that was already under way, as the package's own at install, has read the file that was there before, and `systemctl start` only joins it); the master must answer `Success=1`; and every TCP `bind` line of the file must be a socket HAProxy listens on (`ss`, tried for 5 seconds). `systemctl reload` reports a reload HAProxy gave up on as done, which is why the master socket is asked; it needs HAProxy 2.7 or newer in the image. If any step fails, as on a port something else holds, the old file goes back and is loaded again, the row says `ERROR` with the reason, **no hash is recorded** and the next pass pushes again. The guest agent creates files with mode 0666, so the apply sets `haproxy.cfg` to root, 0644, and checks it. A change the VM cannot take now (its guest agent does not answer, or dpkg is at work on HAProxy's own package) leaves the last config served: the row keeps its status, `statusMessage` says "A change waits for the load balancer's VM" with the reason, and the platform tries again by itself, 20 s later and for two minutes (`lbRetry`), then at every sync. The log has one INFO line for a push taken and one WARN for a push held or refused, with the class of the reason (`package-manager`, `installing`, `guest-agent`, `refused`). **A recorded hash is checked on every pass**: a balancer in line is asked once whether HAProxy runs and listens on every bind of its config (`HAProxyServing`), whether the file is the one applied and, with a TLS listener, whether the certificate files the config names are in place ("The files are proven on every pass", below); one that does not is `DOWN` with the reason and is pushed again in that pass, which starts a stopped HAProxy. A balancer that is in line is not pushed. A config over `pve.LBMaxConfig` (45 KiB) answers 400, since the guest agent could not write it. HAProxy binds as root and drops to user `haproxy` in a chroot. It runs after each change, every 10 seconds until a new balancer is active, and on every sync, which also starts a stopped appliance. All of it holds the lock `lb-<externalId>`.
 - **Tenant input.** Names never reach the config: it uses generated ids, numbers, parsed addresses and values from fixed lists, and the renderer enforces that again on stored rows.
 - **Members.** `UPDATE_CONFIG` takes servers, never addresses. `lbMemberAddress` wants a VM in this project's pool, not a template, with a platform allocation on the balancer's network and inside its subnet, and answers the same 400 for a vmid of another project and one that does not exist. The identity stamp is kept, so a reused vmid stays out: the member is marked `missing` and leaves the config at the next sync.
@@ -2008,7 +2228,8 @@ Suspension: the VM is paused with the project's other VMs and the sync leaves it
 **Listener protocols and layer 4 options** (v0.11.1, both kinds; `LBSpec` in `pve/lb.go`). The protocol clients are spoken to in sits on the listener: `tcp`, `udp`, `tls` (TLS ends on the balancer, TCP inside), `http`, `https` (TLS ends on the balancer, HTTP inside). The pool keeps the protocol its members are spoken to in (`tcp`, `http`, `udp`), and `lbPoolProtocolOf` is the matrix between them: `tcp` and `tls` need a `tcp` pool, `http` and `https` an `http` pool, `udp` a `udp` pool. It holds one pool protocol per listener protocol, so a pool serves listeners of one family (the table it was cut from is named in the C4 change log, 2026-11-22). A listener's key is (family, port), family being `tcp` or `udp` (`lbFamily`): in the validation ("Port N has two listeners") and in the firewall, where `LBListenerRules` writes one set of rules per family with the family as the rule's protocol.
 
 - **What is served today: `tcp`, `tls`, `http`, `https`, and `udp` (on a pair only)** (next paragraph but one, "UDP listeners"). `tls` and `https` end TLS on the load balancer, on one VM and on a pair, and speak plain to the servers (`internal/cloud/pve/lbtls.go`; a `tls` listener needs a `tcp` pool and an `https` listener an `http` pool, `lbPoolProtocolOf`). HAProxy balances no generic UDP, so `lbFrontendMode` gives a `udp` listener no frontend and `RenderLVS` serves it. A listener's `certificates` (a list of the project's certificates, the first one the default) go with `tls` and `https` alone; the rules and the fixed TLS policy are in [api.md](api.md).
-- **Rows from before.** A stored listener without `protocol` reads its pool's (`lbFrontendMode`), `healthCheck` absent stays the TCP check, `proxyProtocol: true` without a version stays v2, and a field at its default writes no line: the three goldens of before (`lb-legacy.cfg`, `lb-pair.cfg`, `lb-cluster.cfg`) are unchanged, so this change pushes no existing balancer again. `Validate` writes each listener's protocol out when the tenant next saves; the config's bytes stay the same (`TestOldRowsKeepTheirConfig`).
+- **Rows from before.** A stored listener without `protocol` reads its pool's (`lbFrontendMode`), `healthCheck` absent stays the TCP check, `proxyProtocol: true` without a version stays v2, and a field at its default writes no line: the three goldens of before (`lb-legacy.cfg`, `lb-pair.cfg`, `lb-cluster.cfg`) were unchanged by v0.11.1, so it pushed no existing balancer again (v0.18.0 does, once: the keepalive lines below). `Validate` writes each listener's protocol out when the tenant next saves; the config's bytes stay the same (`TestOldRowsKeepTheirConfig`).
+- **TCP keepalive (v0.18.0).** The defaults of every config carry `option clitcpka` and `option srvtcpka` with `-idle 60s`, `-intvl 10s` and `-cnt 3`: a silent connection to a client or a member that is gone is closed after 90 s, and the other side with it. Probes are no traffic to HAProxy, so the idle timeouts hold as before. The config's bytes change, so the first sync after the portal's upgrade reloads HAProxy once on each existing appliance: open connections finish on the old process, a source-address persistence table starts empty. A client whose appliance died, or whose address moved to the other one of a pair, hears nothing: it needs a keepalive of its own. `haproxy -c` of 2.8 and 3.0 takes the config; not measured on a lab.
 - **What each option renders** (HAProxy 3.0 `doc/configuration.txt` at `v3.0.0`, line of each keyword in brackets). In the listener's frontend: `connectionLimit` is `maxconn <n>` [8453], at most 20000, the appliance's global `maxconn`, which a frontend's "should not exceed"; `timeoutClientData` is `timeout client <n>ms` [13551]. In the pool's backend: `timeoutMemberConnect` and `timeoutMemberData` are `timeout connect` [13640] and `timeout server` [13792]; `sessionPersistence {type: source_ip, timeout}` is `stick-table type ip size 100k expire <timeout>s` [12229] with `stick on src` [12099], 10800 s when no time is named (Kubernetes' default for `sessionAffinity: ClientIP`, `k8s.io/api` `core/v1/types.go`); `proxyProtocol` with `proxyVersion: 1` is `send-proxy` [17790] on each member, else `send-proxy-v2` [17810], never `check-send-proxy`. What a member receives on its checks follows from HAProxy's rule for that keyword ("the PROXY protocol is enabled for health checks if it is already enabled for normal traffic and if no `port` nor `addr` directive is present"): with `proxyProtocol` on, a check on the member's own port carries the PROXY header (version 2: a `LOCAL` header; version 1: a line with the appliance's own addresses), so a member that accepts connections only with the header is checked correctly, and a check with `healthCheck.port` (`check port <n>`) carries none, also when `<n>` is the member's own port, so what answers there must take a plain connection. Seen on HAProxy 3.0.11 in a container (the first bytes of an HTTP check: the PROXY signature or `PROXY TCP4` without `port`, the request line with `port`) and, for the checks without a port, on 3.2.25 by drill Q3 of v0.11.1-rc.1. Health: `http` and `https` write `option httpchk GET <path>` [9559], `https` adds `check-ssl verify none` [17011, 18078] to each member (the check alone speaks TLS; no certificate is verified), `tls-hello` writes `option ssl-hello-chk` [10464], `none` leaves `check` off the members and writes `load-server-state-from-file none` in the backend (a member that was down when its check was taken away is read back as down from the saved state, and with no check nothing raises it again, at that reload or any later one: seen on HAProxy 3.0.11 and 3.2.25, so a pool without a check starts every member up); `timeout` is `timeout check <n>s` [13514], the time the answer may take once the check is connected: with the line present a check's connection must come within `min(timeout connect, inter)`, without it connection and answer share `inter` (measured against an address that drops packets, `inter 10s`: 10 s without the line, 2 s with `timeout check 5s`, 7 s with `timeout connect 7000ms` beside it), so on a `tcp` check the figure only shortens the wait; `interval`, `fall` and `rise` are one `default-server inter <n>s fall <n> rise <n>` line in the backend [6412, 17216, 17132, 17702], all three written whenever one is set, the others at the balancer's own 3 s, 2 and 2.
 - **Limits of what was built, said plainly.** The stick table is each HAProxy process's own: it starts empty after a reload (every change of the balancer, and for a cluster every change of its nodes or Services) and on the other appliance after a switch; a `peers` section would carry it and is not written. A TLS hello check takes any TLS answer for healthy, a handshake record or an alert (`src/tcpcheck.c`:4195 at `v3.0.0` expects a first byte of `0x15` or `0x16`): it tells a TLS server from a plain one, not a good certificate from a bad one. `none` means HAProxy never takes a member out; the connect retry on another member (`option redispatch 1`) still applies. A cluster's balancer takes the options from its Services only when the gateway maps them (not in this change): its listeners still carry no protocol and read their pool's.
 - **Layer 7 later.** Nothing here has to move for host and path rules: the protocol is on the listener and `pool` is its default pool; one frontend per listener, named by its port and never by its pool, ends in `default_backend`, so a rule is a line above it; certificates are a list on the listener; persistence and the health check are typed, so a cookie or an expected status code is a new value, not a new shape; no field takes HAProxy text.
@@ -2124,7 +2345,9 @@ from the Application and the objects it owns. Billing:
 Read, sync and delete work today, and so does **creating a database**: its
 endpoint is a MetalLB address from `config.database.lbAddressPool`, no tenant
 network is involved. **Creating a cluster** resolves the workers' pool, vnet,
-addresses and per-cluster PVE tokens in `project/cloud_kamaji_create.go`. See
+addresses and per-cluster PVE tokens in `project/cloud_kamaji_create.go`, on the Proxmox
+provider that `config.cluster.proxmoxServiceId` names; later changes go by the one
+recorded on the cluster ([managed-k8s.md](managed-k8s.md#which-proxmox-a-cluster-is-on)). See
 [C3e](architecture/c4/c3-components.md#c3e-managed-services-and-object-storage).
 
 Operator guides: [managed-k8s.md](managed-k8s.md),

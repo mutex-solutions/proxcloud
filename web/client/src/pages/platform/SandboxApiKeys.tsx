@@ -18,7 +18,7 @@ import { config } from "@/lib/config"
 import { timeAgo } from "@/lib/format"
 import type { SandboxApiKey } from "@/lib/types"
 
-async function copy(label: string, value: string) {
+export async function copy(label: string, value: string) {
   try {
     await navigator.clipboard.writeText(value)
     toast.success(`${label} copied`)
@@ -27,10 +27,11 @@ async function copy(label: string, value: string) {
   }
 }
 
-function Snippet({ label, text }: { label: string; text: string }) {
+export function Snippet({ label, text }: { label: string; text: string }) {
   return (
     <div className="relative">
-      <pre className="overflow-auto bg-muted p-3 pr-12 font-mono text-xs">{text}</pre>
+      {/* A long line scrolls: the keyboard has to reach it. */}
+      <pre role="region" aria-label={label} tabIndex={0} className="overflow-auto bg-muted p-3 pr-12 font-mono text-xs">{text}</pre>
       <Button variant="ghost" size="icon-sm" className="absolute top-1.5 right-1.5" onClick={() => void copy(label, text)} aria-label={`Copy ${label}`}>
         <Copy className="size-4" aria-hidden="true" />
       </Button>
@@ -78,7 +79,7 @@ export function ApiKeysTab({ pid, e2b }: { pid: string; e2b: boolean }) {
       { id: "created", accessorFn: (k) => k.createdAt, header: sortableHeader("Created"), cell: ({ getValue }) => <span className="text-sm text-muted-foreground">{timeAgo(getValue())}</span> },
       { id: "lastUsed", accessorFn: (k) => k.lastUsedAt ?? "", header: sortableHeader("Last used"), cell: ({ getValue }) => <span className="text-sm text-muted-foreground">{getValue() ? timeAgo(getValue()) : "Never"}</span> },
       {
-        id: "actions", header: () => null, enableSorting: false,
+        id: "actions", header: () => null, enableSorting: false, meta: { width: "w-28" },
         cell: ({ row }) => (
           <div className="flex justify-end">
             <Button variant="ghost" size="sm" onClick={() => setToRevoke(row.original)} aria-label={`Revoke API key ${row.original.name || row.original.hint}`}>

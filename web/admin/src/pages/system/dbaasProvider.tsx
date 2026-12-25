@@ -323,6 +323,9 @@ export function DbaasProviderForm({
           <div className="grid gap-2">
             <Label htmlFor="db-bkendpoint">S3 endpoint</Label>
             <Input id="db-bkendpoint" className="font-mono" value={form.backupEndpoint} onChange={(e) => setForm({ ...form, backupEndpoint: e.target.value })} placeholder="https://s3.example.com" autoComplete="off" />
+            <p className="text-xs text-muted-foreground">
+              Must be reachable from the databases and, for MariaDB, from this portal, which lists the backups there.
+            </p>
           </div>
           <div className="grid gap-2">
             <Label htmlFor="db-bkbucket">Bucket</Label>
@@ -379,7 +382,7 @@ export function DbaasProviderForm({
           className="min-h-20 font-mono text-xs"
           value={form.engines}
           onChange={(e) => setForm({ ...form, engines: e.target.value })}
-          placeholder={"postgresql=16,17,18@1,3\nmysql=8.4\nmariadb=11.4\nferretdb=2.5\nkafka=4.3.0@3"}
+          placeholder={"postgresql=16,17,18@1,3\nmysql=8.4\nmariadb=11.8\nferretdb=2.5\nkafka=4.3.0@3"}
         />
         <p className="text-xs text-muted-foreground">
           One line per engine, versions comma-separated. Known engines:{" "}

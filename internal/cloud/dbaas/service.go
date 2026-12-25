@@ -9,11 +9,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/big"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/mod/semver"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -43,6 +47,8 @@ type K8sAPI interface {
 	ListCRs(ctx context.Context, group, version, plural, ns, labelSelector string) ([]map[string]any, error)
 	ListPods(ctx context.Context, ns, labelSelector string) ([]map[string]any, error)
 	PodLogs(ctx context.Context, ns, pod, container string, tailLines int) (string, error)
+	GetCore(ctx context.Context, plural, ns, name string) (map[string]any, error)
+	DeleteCoreUID(ctx context.Context, plural, ns, name, uid string) error
 }
 
 // defaultFinalizeGrace: a marker secret younger than this is never treated as an orphan. Closes
@@ -211,13 +217,25 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 		return nil, err
 	}
 	if spec.Engine == EnginePostgreSQL && spec.RestoreFrom != nil {
-		base, err := s.restoreOSBase(ctx, spec.RestoreFrom.SourceID)
+		base, maxConnections, err := s.restoreSourceSettings(ctx, spec.RestoreFrom.SourceID)
 		if err != nil {
 			return nil, err
 		}
 		from := *spec.RestoreFrom
-		from.OSBase = base
+		from.OSBase, from.MaxConnections = base, maxConnections
 		spec.RestoreFrom = &from
+	}
+	// The platform's store is asked to make the project's backup user here, before anything is written: a store that is
+	// away then leaves nothing behind.
+	var backupAccess, backupSecret string
+	if s.cfg.BacksUp(spec.Engine) {
+		var err error
+		if backupAccess, backupSecret, err = s.backupKeys(ctx, spec.ProjectID); err != nil {
+			if spec.RestoreFrom != nil {
+				return nil, restoreStoreAway().WithCause(err)
+			}
+			return nil, err
+		}
 	}
 	ns := NamespaceFor(spec.ProjectID)
 	if err := s.EnsureProjectNamespace(ctx, spec.ProjectID); err != nil {
@@ -251,7 +269,7 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 	// silently, from the moment the database comes up. A restoring database also reads the
 	// object store during BOOTSTRAP, so this has to land before the Application does.
 	if s.cfg.BacksUp(spec.Engine) {
-		if err := s.applyBackupSecret(ctx, spec.ProjectID, spec.ID); err != nil {
+		if err := s.writeBackupSecret(ctx, spec.ProjectID, spec.ID, backupAccess, backupSecret); err != nil {
 			return nil, err
 		}
 	}
@@ -263,21 +281,32 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 	return databaseData(app, &databaseSource{svc: s, projectID: spec.ProjectID, dbID: spec.ID}), nil
 }
 
-// restoreOSBase reads the OS base a restored database must run on: the source's (PostgresOSBase). Without the answer
-// nothing is created, because a guess could open the copy with another sort order.
-func (s *Service) restoreOSBase(ctx context.Context, sourceID string) (string, error) {
+// restoreSourceSettings reads what a restored database must share with its source: the OS base (PostgresOSBase) and
+// max_connections. Without the answer nothing is created, because a guess could open the copy with another sort order.
+//
+// Of the settings PostgreSQL compares during recovery ("Hot Standby", Administrator's Overview), max_connections is the
+// only one a customer can change (engineParams). It is the value set last: the log may hold a higher one that was
+// lowered again since the base backup, and recovery then still pauses.
+func (s *Service) restoreSourceSettings(ctx context.Context, sourceID string) (osBase, maxConnections string, err error) {
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, sourceID)
 	if err != nil {
-		return "", fmt.Errorf("dbaas: read the source database: %w", err)
+		return "", "", fmt.Errorf("dbaas: read the source database: %w", err)
 	}
 	if app == nil {
-		return "", httpx.NewError(http.StatusConflict, http.StatusConflict, "restore: the source database is gone")
+		return "", "", httpx.NewError(http.StatusConflict, http.StatusConflict, "restore: the source database is gone")
 	}
 	base := postgresOSBase(app)
 	if base != "" && !chartReadsOSBase(s.cfg.ChartVersion) {
-		return "", errChartWithoutOSBase
+		return "", "", errChartWithoutOSBase
 	}
-	return base, nil
+	// Never below the default: without a value of the copy, recovery runs with the one in the base backup, which can be
+	// lower than what the log asks for. Absent or plain digits, never less than PostgreSQL reads: the portal stored 200.0
+	// and 2e2 before v0.15.0, and CloudNativePG fails a restore on them.
+	stored := digStr(app, "spec", "source", "helm", "valuesObject", "postgresql", "parameters", "max_connections")
+	if n, err := strconv.ParseFloat(strings.TrimSpace(stored), 64); err == nil && n <= postgresMaxConnections {
+		maxConnections = strconv.Itoa(int(max(math.Ceil(n), postgresDefaultMaxConnections)))
+	}
+	return base, maxConnections, nil
 }
 
 // errChartWithoutOSBase refuses to render a database on Debian 13 with a chart that only knows Debian 11 images.
@@ -821,20 +850,26 @@ func (s *Service) SetBackup(ctx context.Context, projectID, dbID string, spec Ba
 	// exactly that: on-demand backups still work and point-in-time recovery still reaches back
 	// as far as the archive goes.
 	spec.Enabled = true
-	if err := s.applyBackupSecret(ctx, projectID, dbID); err != nil {
-		return err
-	}
-	return s.PatchDatabaseValues(ctx, dbID, func(values map[string]any) error {
+	return s.PatchDatabaseApp(ctx, dbID, func(app map[string]any) error {
+		values := appValues(app)
+		if values == nil {
+			return fmt.Errorf("dbaas: database %s: application carries no values", dbID)
+		}
 		// Preserve any pending on-demand stamp: a schedule change must not cancel a backup the
 		// customer started seconds earlier.
 		prev, _ := values["backup"].(map[string]any)
 		engine, _ := values["engine"].(string)
 		next := backupValues(s.cfg, engine, dbID, projectID, spec)
+		if err := s.mariaDBBackupHeld(ctx, app, spec.Schedule, s.providerStore(projectID)); err != nil {
+			return err
+		}
 		if runAt, _ := prev["runAt"].(string); runAt != "" {
 			next["runAt"] = runAt
 		}
 		values["backup"] = next
-		return nil
+		s.cfg.setStaging(values)
+		// Only now: the credentials belong to the store in these values, and a refused change keeps the one it has.
+		return s.applyBackupSecret(ctx, projectID, dbID)
 	})
 }
 
@@ -847,7 +882,8 @@ func (s *Service) SetBackup(ctx context.Context, projectID, dbID string, spec Ba
 // the dangerous version: gating on completion would mean a stuck backup silently blocks every
 // later change to the database. The real guarantee is continuous archiving — with WAL/binlog
 // shipping on, recovery can land on the second BEFORE the change regardless of when the base
-// backup completed. The extra base backup just shortens the replay.
+// backup completed. The extra base backup just shortens the replay. MariaDB ships no log, so its
+// backup would run after the change it is meant to undo: MANAGE_ACCESS refuses the pair.
 func StampBackupRun(values map[string]any, stamp string) bool {
 	block, _ := values["backup"].(map[string]any)
 	if block == nil || block["enabled"] != true {
@@ -874,6 +910,7 @@ func (s *Service) TriggerBackup(ctx context.Context, dbID, stamp string) error {
 		}
 		block["runAt"] = stamp
 		values["backup"] = block
+		s.cfg.setStaging(values)
 		return nil
 	})
 }
@@ -894,7 +931,12 @@ func (s *Service) TriggerBackup(ctx context.Context, dbID, stamp string) error {
 // the namespace is per project, ids are proxcloud-generated, and nothing outside proxcloud and the
 // operators can write there. Percona names its scheduled runs `cron-<cluster>-…`, so a mysql backup
 // is recognised by the cluster it names (spec.clusterName) as well.
+//
+// MariaDB's come from the store: its operator has no object per run (backups.go).
 func (s *Service) ListBackups(ctx context.Context, projectID, dbID, engine string) ([]map[string]any, error) {
+	if engine == EngineMariaDB {
+		return s.listMariaDBBackups(ctx, projectID, dbID)
+	}
 	plural, group, version := BackupCRFor(engine)
 	if plural == "" {
 		return nil, fmt.Errorf("dbaas: engine %q does not support backups", engine)
@@ -970,6 +1012,10 @@ func (s *Service) applyBackupSecret(ctx context.Context, projectID, dbID string)
 	if err != nil {
 		return err
 	}
+	return s.writeBackupSecret(ctx, projectID, dbID, access, secret)
+}
+
+func (s *Service) writeBackupSecret(ctx context.Context, projectID, dbID, access, secret string) error {
 	if err := s.api.ApplySecret(ctx, NamespaceFor(projectID), BackupSecretName(dbID), map[string]string{
 		BackupCredKeys.CNPGAccess: access,
 		BackupCredKeys.CNPGSecret: secret,
@@ -1048,18 +1094,21 @@ func (s *Service) PatchDatabaseApp(ctx context.Context, dbID string, mutate func
 		"name":      dbID,
 		"namespace": s.cfg.ArgoNamespace,
 	}
-	// An unrelated update (autoscale, version pin, etc.) must not put a
-	// stale backup policy or on-demand stamp back. Keep the full SSA shape
-	// and require the same object and revision for all of this provider's
-	// post-create edits. Never replay a callback with external effects.
+	// The whole spec is written back, so a change over a stale read would undo
+	// another one made since: an autoscale tick a backup policy, a resize a
+	// newer chart. Keep the full SSA shape and require the same object and
+	// revision for every post-create edit, with or without a backup store.
+	// Never replay a callback with external effects.
+	uid, rv := digStr(app, "metadata", "uid"), digStr(app, "metadata", "resourceVersion")
+	if uid != "" && rv != "" {
+		meta["uid"], meta["resourceVersion"] = uid, rv
+	}
 	if s.cfg.Backup.PlatformManaged {
-		uid, rv := digStr(app, "metadata", "uid"), digStr(app, "metadata", "resourceVersion")
 		if strings.TrimSpace(uid) == "" || strings.TrimSpace(rv) == "" || rv == "0" || s.serviceID == "" ||
 			digStr(app, "metadata", "name") != dbID || digStr(app, "metadata", "namespace") != s.cfg.ArgoNamespace ||
 			digStr(app, "metadata", "labels", LabelService) != s.serviceID {
 			return ErrBackupConflict
 		}
-		meta["uid"], meta["resourceVersion"] = uid, rv
 	}
 	before, err := json.Marshal(app["spec"])
 	if err != nil {
@@ -1085,7 +1134,7 @@ func (s *Service) PatchDatabaseApp(ctx context.Context, dbID string, mutate func
 	}
 	err = s.api.ApplyApplication(ctx, patch)
 	var apiErr *kamajik8s.APIError
-	if s.cfg.Backup.PlatformManaged && errors.As(err, &apiErr) && apiErr.Status == 409 {
+	if errors.As(err, &apiErr) && apiErr.Status == 409 {
 		return ErrBackupConflict
 	}
 	if err != nil {
@@ -1110,7 +1159,9 @@ func (s *Service) PatchDatabaseValues(ctx context.Context, dbID string, mutate f
 }
 
 // SetChartVersion re-pins the database's Application onto a chart version (the "platform
-// update"). ArgoCD re-renders the SAME desired state with the new chart.
+// update"). ArgoCD re-renders the SAME desired state with the new chart. Never an older one: that chart may not know
+// what the newer one made. So the target is one exact version; a database whose pin is a range or a name counts as on
+// the version ArgoCD resolved that pin to, and is not moved while that is not known.
 func (s *Service) SetChartVersion(ctx context.Context, dbID, version string) error {
 	if version == "" {
 		return fmt.Errorf("dbaas: chart version is required")
@@ -1123,9 +1174,33 @@ func (s *Service) SetChartVersion(ctx context.Context, dbID, version string) err
 		if postgresOSBase(app) != "" && !chartReadsOSBase(version) {
 			return errChartWithoutOSBase
 		}
+		next, pin := exactChart(version), digStr(src, "targetRevision")
+		if next == "" {
+			return conflict(fmt.Sprintf("the provider's chart version %q is not one exact version, such as 0.6.3, so nothing says that it is not older than the one this database has", version))
+		}
+		has := exactChart(pin)
+		if has == "" && digStr(app, "status", "sync", "comparedTo", "source", "targetRevision") == pin {
+			has = exactChart(digStr(app, "status", "sync", "revision"))
+		}
+		if has == "" {
+			return conflict(fmt.Sprintf("this database's chart version %q is not one exact version, and ArgoCD does not say which chart it runs. Wait until it does, then try again", pin))
+		}
+		if semver.Compare(next, has) < 0 {
+			return conflict(fmt.Sprintf("this database is on chart %s, and a database does not go back to an older chart (%s)", has[1:], next[1:]))
+		}
 		src["targetRevision"] = version
+		s.cfg.setStaging(appValues(app))
 		return nil
 	})
+}
+
+// exactChart is a chart version as semver compares it ("v0.6.3"), "" for a range ("0.6", "0.6.x") or a name.
+func exactChart(version string) string {
+	v := "v" + strings.TrimPrefix(version, "v")
+	if !semver.IsValid(v) || semver.Canonical(v)+semver.Build(v) != v {
+		return ""
+	}
+	return v
 }
 
 // DatabasePin is one managed database's chart pin — the admin bump surface's row.

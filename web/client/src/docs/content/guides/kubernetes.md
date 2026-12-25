@@ -16,6 +16,8 @@ A first cluster needs two things from you: a **name** and, for its node group, a
 
 The network needs a way to the internet (the default of a new network), and the nodes must reach the cluster's own API address, which your operator provides.
 
+When the create is refused because your project has several Proxmox locations and the Kubernetes service does not say which one holds the worker nodes, or because it has none that can hold them, nothing was made. Only your operator can settle that.
+
 ## Status while a cluster is built
 
 A new cluster reads **Pending**, then **Progressing**, then **Ready**. While it is being built, the cluster page shows a checklist: the control plane, one line per node group and the configuration sync. Each node group line says how many nodes are ready and what the platform is doing for the others:
@@ -75,6 +77,7 @@ Turn on **Autoscale** for a node group and set a minimum and a maximum, in the c
 - A node that stopped answering is not removed, and you pay for it. Replace it on the cluster page.
 - A cluster without a single ready node does not grow.
 - Control plane nodes are not autoscaled.
+- A node that joins can cut connections to Services with a private address ([Which nodes answer](#which-nodes-answer-for-a-private-address)).
 
 **Turning it on for a group that runs** keeps the nodes it has, and adds some only when the minimum is higher. **Turning it off** gives the group the number of nodes you enter: the form starts from the number that runs now, so nothing changes unless you lower it.
 
@@ -121,6 +124,28 @@ A cluster made before its location had block volumes does not get them by itself
 - A claim that already waits without a class gets a volume as soon as the class appears, and it is billed from then.
 - A cluster on an old platform version is refused: apply **Platform update available** on its page first. That can replace its nodes one after another, and requests to the cluster's API can fail for some seconds.
 
+## Images from your container registry
+
+Where your operator offers the container registry, a cluster can pull your project's private images:
+
+1. Open **Platform → Container registry → Access tokens** and press **Use in cluster**.
+2. Choose the cluster and a namespace. The namespace has to exist.
+3. Add the lines the console shows to every pod that uses such an image. In a Deployment they go under `spec.template`:
+
+```yaml
+spec:
+  imagePullSecrets:
+    - name: proxcloud-registry
+```
+
+The platform writes a login that can only pull into the namespace, as the Secret `proxcloud-registry`. Repeat it for each namespace.
+
+- **The login belongs to the cluster, not to you**: it goes on when you leave the project. Whoever may read Secrets in the namespace can read it, and pull every image of the project with it.
+- **To end it, revoke its access token.** The list names it after the cluster and the namespace, with the cluster's ID below for clusters of the same name. You need the right to manage API credentials to see the list and to revoke. New pulls then fail within 5 minutes; pods that run go on. Deleting the cluster ends it too. Deleting the Secret alone does not.
+- **Pressing it again for a namespace makes a new login and ends the old one.** A copy of the Secret you made in another namespace stops working then. If the console says that the old login could not be ended, press it once more.
+- **A Secret of that name that you made yourself is left as it is**, and the console says so. Rename or delete yours first.
+- If you limited the API with **Allowed API CIDRs**, the platform may not be able to reach the cluster. Then make a token that may only pull yourself and create the Secret with `kubectl create secret docker-registry`.
+
 ## Load balancer addresses
 
 A Service of type `LoadBalancer` gets an address. Which kind depends on the cluster, and the cluster page says it under **Load balancer**:
@@ -136,6 +161,18 @@ The cluster page shows the load balancer once it exists: its two VMs and which o
 Your project's dashboard lists every public address in use under **Quota & usage**, with what holds it: each Service by its name and cluster, each address a cluster keeps, each load balancer and each server with a public IP. That is the list to read when a Service is refused with `QuotaExceeded`.
 
 The address shows in `kubectl get service` once it is ready, and `kubectl describe service` lists Events: a Service the platform refuses says why there, for example `QuotaExceeded` (no public address left in your quota), `ProtocolNotSupported` (an SCTP port), `NoNodePort` or `TooManySourceRanges`. Idle connections are closed after an hour unless you set a timeout. A Service deleted gives its address back at once, unless it asks to keep it.
+
+### Which nodes answer for a private address
+
+A private address is answered by one of your nodes. A node that joins answers for all of them for a moment, and connections to addresses that move are cut. With autoscaling that can happen at any time. Public addresses of the platform's load balancer are not affected.
+
+When a node group autoscales, the cluster page has the switch **Only fixed node groups answer for load balancer addresses**. With it on, nodes that the autoscaler adds leave the addresses alone. It is off until you turn it on:
+
+- A Service with `externalTrafficPolicy: Local` is only answered by a node that runs one of its pods. If its pods run only on autoscaled nodes, its address **does not answer** while the switch is on, although `kubectl` still shows it. NGINX Gateway Fabric makes such Services. Put those pods on a fixed node group first, with a `nodeSelector` on the label `proxcloud.io/node-group`.
+- It takes effect once the groups with a fixed size have two ready nodes together. A group with a `NoSchedule` or `NoExecute` taint does not count. Until then all nodes answer, and the page says so. After that one ready node is enough.
+- When **all** nodes of the fixed groups are down, no private address answers, even while autoscaled nodes run. ProxCloud then lets all nodes answer again, but notices it only after up to about 15 minutes, or sooner when somebody opens the cluster page. With the switch off, another node takes the addresses over by itself. So keep two or more fixed nodes, and ask your operator whether your network lets a cluster use several hosts.
+- Turning it on or off can move addresses once. So can a node that joins a fixed group.
+- The switch shows from platform version 0.3.0 of the cluster. Without it, apply the **Platform update** on the cluster page first. If the page offers none, ask your operator.
 
 ### A cluster made before v0.11.1
 

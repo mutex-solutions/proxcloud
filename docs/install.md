@@ -14,10 +14,10 @@ The stages are designed for convergent re-runs, but `make install` is **not** a 
 
 **Back up `inventory/mysite/generated/`.** It holds the encryption key, database passwords and Proxmox token secrets. The encryption key cannot be recovered, and without it the stored provider secrets are lost. The directory is gitignored.
 
-The BOM pins the broker-free chart/API at the stable release **v0.16.1** (after the
+The BOM pins the broker-free chart/API at the stable release **v0.17.1** (after the
 first stable `v0.4.0`); its tag publishes the images and app chart. Use
 `images.build: true` (default) from a checkout containing the new core, or set
-`images.build: false` once you have verified the `v0.16.1` chart and images are
+`images.build: false` once you have verified the `v0.17.1` chart and images are
 pullable from your site.
 `images.build: false` with an older Rabbit-dependent release is refused before
 stage 40 writes secrets; the pin itself is not proof that images/packages exist.
@@ -104,7 +104,10 @@ changed and the pre-flight check to make first. **No drill covers this path.**
 - **Kamaji** (`kamaji_image`) moves at the next `make install`, with more CPU and memory for the controller and no reports to
   the vendor ([managed-services.md](managed-services.md#a-kamaji-and-etcd-move)).
 - **A new services cluster gets an etcd of three members** (`kamaji_etcd_chart`, `kamaji_etcd_image_tag`): 8 GiB of
-  storage and 256 MiB of requested memory each, on different nodes where there are enough, and a defragmentation on Sundays.
+  storage, 50 thousandths of a core and 256 MiB of requested memory each, on different nodes where there are enough, and a defragmentation on Sundays.
+- **An etcd of three members that is there keeps the CPU request it has**, also none, and stage 50 says so when it has none. A
+  new request replaces all three members, and nothing in the installer checks one before the next goes. Give it one
+  [by hand](#a-cpu-request-for-an-etcd-that-runs) before a cluster takes cluster chart 0.2.2 or later.
 - **An etcd with one member stays as it is**, at the chart and the image it has, and stage 50 says so. Its
   restart would stop the API of every tenant cluster, some for minutes, and the installer does not grow it. Tenant
   clusters with three control planes go on as before. What such a site misses:
@@ -128,6 +131,35 @@ each of these databases (`smartShutdownTimeout`, 180 to 5 seconds, without a res
 minute and not over three. A stage goes on when that fails: stage 40 shows an ignored error, stage 50 a line with
 `WARNING`. **No drill covers this path.**
 
+### A CPU request for an etcd that runs
+
+From cluster chart 0.2.2 the control planes of tenant clusters request CPU
+([why](managed-k8s.md#cpu-of-a-hosted-control-plane)). An etcd beside them that requests none is served last on a busy machine, and
+every API server waits for it. The installer's own sandbox cluster takes the chart of the checkout at the next `make install`, so do
+this **before** that one. A later `make install` keeps the request. On the first management host, for three members:
+
+```bash
+export KUBECONFIG=/root/services.kubeconfig
+healthy() {   # every member answers and sees a majority
+  for member in 0 1 2; do
+    kubectl get --raw "/api/v1/namespaces/kamaji-system/pods/kamaji-etcd-$member:2381/proxy/health" | grep -q '"health":"true"' || return 1
+  done
+}
+hold() { kubectl -n kamaji-system patch statefulset kamaji-etcd -p '{"spec":{"updateStrategy":{"type":"RollingUpdate","rollingUpdate":{"partition":'"$1"'}}}}'; }
+
+hold 3 &&     # no member is replaced yet
+kubectl -n kamaji-system set resources statefulset kamaji-etcd -c etcd --requests=cpu=50m &&
+for n in 2 1 0; do
+  until healthy; do sleep 5; done
+  hold "$n" && kubectl -n kamaji-system rollout status statefulset kamaji-etcd --timeout=10m || break
+done
+until healthy; do sleep 5; done
+```
+
+When it waits for longer than some minutes, a member does not come back: stop it, and repair that member before you go on. For an etcd with
+one member the line with `set resources` is enough. It restarts the member, and the API of every tenant cluster is away for that,
+of some for minutes. **No drill covers these commands.**
+
 ## Options
 
 [`installer/playbooks/group_vars/all/defaults.yml`](../installer/playbooks/group_vars/all/defaults.yml) documents every option; [`versions.yml`](../installer/playbooks/group_vars/all/versions.yml) pins every version. Override them under `proxcloud:` in the site's `group_vars`; the two are deep-merged. The ones most sites touch:
@@ -144,6 +176,7 @@ minute and not over three. A stage goes on when that fails: stage 40 shows an ig
 | `templates.per_node` | `auto` | `auto`: a copy per node unless the default profile is on shared storage |
 | `storage_profiles`, `storage_classes` | detected | Override detection; confirm a fio suggestion |
 | `jobs.scheduler_enabled`, `jobs.debug_triggers` | `false`, `false` | Gates for new scheduled work/debug routes, **not** a pause of existing durable jobs. Enable scheduling deliberately after cutover. `debug_triggers` alone mounts the unauthenticated `POST :8081/debug/*` job triggers: lab installs only. On demand, use the authenticated `/api/v1/admin/job/*` endpoints ([jobs-scheduling.md](jobs-scheduling.md#manual-triggers)). |
+| `jobs.maintenance_enabled` | `true` | The portal's own upkeep ([maintenance jobs](jobs-scheduling.md#maintenance-jobs)); it charges nothing and runs with the scheduler off too. `false`, with `scheduler_enabled: false`, starts a restored database without new timed jobs; work already queued in it still runs. |
 | `jobs.worker_concurrency`, `jobs.poll_interval`, `jobs.lease_duration` | `2`, `1s`, `1m` | Per-pod worker bounds: `1..16`, `100ms..1m`, `10s..10m`. |
 | `database.instances`, `database.status_read_replica` | `1`, `false` | Replica opt-in for history/metrics only, requires at least two instances. Queue/finance use `-rw`. |
 | `jobs_migration.*` | unset | Existing-site explicit retain/cutover, old producers/consumers stopped, drain/reconciliation and snapshot evidence; [runbook](postgres-jobs-migration.md). |
@@ -270,7 +303,7 @@ Not automated yet: the off-site copy, OTLP metrics, and pointing CloudNativePG a
 | `make templates` | Build new template versions now. Keeps two per OS and node. |
 | `make storage-rebench` | Re-run fio. Never changes the class of a live volume. |
 | `make add-node NODE=pve4` | Checks the node (version, empty, chrony, latency) and, before the join, that an SDN apply harms nobody: no edit that nobody applied, and no leg added by hand on `services.network.bridge` ([a leg on another bridge is not seen](managed-services.md#the-path-from-tenants-to-the-platform)), drops the QDevice when the member count turns odd, joins, FRR, SDN apply, its template copies, fio, re-detect. Safe to re-run on a member. |
-| `make remove-node NODE=pve3` | Refuses while guests remain, destroys the node's template copies; a second run with `ARGS='-e pc_node_is_off=true'` deletes the member. |
+| `make remove-node NODE=pve3` | [Takes a node out of the cluster](#remove-a-node), one that runs or a dead one. Stops while the node has a guest or a template that is not proven to be on another node too; changes nothing before the node is off. |
 | `make mgmt-scale` | After adding servers to the inventory or raising `mgmt.vm.servers`: joins them to etcd. |
 | `make rustfs-upgrade VERSION=x.y.z` | Read the release notes and advisories first, and add the release digest to `versions.yml`. Stops RustFS, takes a VM snapshot, installs the pinned binary, verifies. |
 | `make rustfs-rollback` | Rolls the VM back to that snapshot, binary and data together. Anything written since is lost. |
@@ -278,6 +311,56 @@ Not automated yet: the off-site copy, OTLP metrics, and pointing CloudNativePG a
 `add-node` needs SSH from the node to an existing member (`pvecm add --use_ssh`). On a 2-node cluster it does not set up the QDevice for you: it needs a machine outside the cluster.
 It also tries the [gateway MAC workaround](cloud-integration.md#gateway-mac-changes-on-simple-zones) on the new node when
 applicable, including on retries; if it cannot verify the setting, it warns and continues.
+
+### Remove a node
+
+It needs root SSH to another member that is online, in the inventory group `pve` under the name that it has in Proxmox.
+`pve.api_url` must not be the address of the node that goes.
+
+1. Run `make remove-node NODE=pve3`. It changes nothing. It stops with a list of every server, container and template that
+   it cannot prove to be on another node too, with the pool and the storage of each, and says how to move them. A template
+   outside pool `pc-templates` may be a customer's private image. Proxmox does not move a template that linked clones still
+   use: move the disks of those servers to another storage first, or delete them.
+2. Move what the list names, or delete what nobody needs, and run the command again. **Proxmox does not move every machine:**
+   it refuses a machine that has a disk `vm-9999-pvc-…` on the node's own storage, because that is the volume of a cluster and
+   not the machine's own. These are workers with volumes, and machines of the [managed platform](managed-services.md) with databases,
+   etcd or object storage. Such volumes stay behind and are lost with the node:
+   - Make sure first that nothing has its only copy there. A database of three instances goes on with the other two, but the
+     lost one does not come back by itself: its volume was on that node. A database of one instance comes back from its backup only, so
+     take a new backup and check it. The same holds for any other service with one copy.
+   - Never take two members of the customers' etcd away at once
+     ([which members are where](managed-services.md#when-a-machine-or-a-proxmox-node-stops)).
+   - Then take the node out of the group's nodes in the platform's settings and apply, while the node still runs. The platform
+     builds the group's machines on the nodes that are left and deletes the one here. The node of the platform's control plane
+     cannot be changed.
+   - The platform does not replace a lost machine by itself. With the seed's kubeconfig,
+     `kubectl -n pc-platform delete machine NAME` makes Cluster API build a new one
+     ([more](managed-services.md#failure-retry-cancel-and-remove)). It builds it on the same Proxmox node, so for a node that is gone
+     change the settings first. Do not delete a control plane machine that way.
+
+   The last two points were not run on a site. They are for the managed platform that the portal installs. The services cluster of an
+   installer in split mode has its own machines: read there first what runs on the node.
+
+   The command counts a template as a copy only when both were imported from the same artifact by [Template updates](template-updates.md) (same name and tags, `pc-src-`
+   among them), the other node is online, and the disks are on the node's own storage. A template that the installer or a
+   pipeline built has no such proof: delete it on the node yourself (`qm destroy ID --purge`) when the other nodes have
+   their own build of that image.
+3. When the list is empty, the command asks you to power the node off. Do it, then run
+   `make remove-node NODE=pve3 ARGS='-e pc_node_is_off=true'`. It refuses until Proxmox reports the node as offline and the
+   member that does the work does not see it either; a node with status `unknown` may still run. Then it takes the entries
+   of the proven copies out of Proxmox and removes the member. The disks of the node are not erased. Never start the node
+   again in that network with its old installation.
+
+The list has no ISO files, backups, snippets or disks without an owner on the node's own storage. Copy what you need before
+you power the node off. If the last step fails half way, a copy can be left with pool `none` and the next run stops at it: put
+it back with `pvesh set /pools/pc-templates --vms ID` on another member and run the command again.
+
+**A dead node** goes the same way: nothing is asked of it. What HA protects moves to another node by itself. For the rest the
+command says how to move a guest's configuration file to another member. The guest works again there if its disks are on
+shared storage. What had its disks only on the dead node must come from a backup. Delete a template of pool
+`pc-templates` that lost its disks right after you moved its file (`qm destroy ID --purge`): the portal offers it until
+then. In a cluster of two nodes without a QDevice the member that is left has no quorum and the command stops: run
+`pvecm expected 1` there first.
 
 ## Per-organization SSO: restrict Keycloak's egress
 
@@ -299,7 +382,7 @@ a CNI that enforces policies. The installer does not apply one, since the ranges
 
 `proxcloud.mode: split` adds stage 50: Cluster API and CAPMOX on the mgmt cluster build a kubeadm **services cluster** of PVE VMs, which then runs Kamaji, its own Cluster API, ArgoCD, MetalLB, proxmox-csi and the database operators. ArgoCD's `default` project is locked there (no source, no destination): every Application on that cluster belongs to `proxcloud-k8s` or `proxcloud-dbaas`. While one there is still in `default`, stage 50 names it and stops before the lock: locked, it would stop syncing, and deleting it would delete nothing it created (on a tenant cluster, its control plane and VMs would stay). A Kubernetes provider whose ArgoCD AppProject is `default` (Admin → Cloud providers, or `config.argocd.project`) puts its tenant clusters there: set it to `proxcloud-k8s`, move its clusters' Applications, then run stage 50 again. Stage 60 registers the Kubernetes and database providers. Tenant clusters get persistent volumes from `services.kamaji.rwx_gib` (a NAS dataset per cluster) and from proxmox-csi through the CSI gateway, which stage 40 turns on in split mode: see [managed-k8s.md](managed-k8s.md#9-how-a-cluster-lands-on-proxmox). Stage 60 only registers these two providers when they do not exist yet, so `services.kamaji.*` and the chart version count at the first registration, and a re-run changes nothing on them. To change one later, see "Changing a setting later" in [managed-k8s.md](managed-k8s.md#2-provider-setup-admin--cloud-providers--add-provider--kubernetes). `services.iso_storage` (default `local`) receives each new node's kubeadm join token until the node joins: preflight refuses a shared store there, and on an install from before this rule `make upgrade` re-runs stage 10, which narrows the services token to that store and then checks with PVE that it is the only ISO store the token sees (`make identity-check` shows the changes first), see "Bootstrap ISOs" in [managed-k8s.md](managed-k8s.md#9-how-a-cluster-lands-on-proxmox).
 
-1. Build the node templates **separately** (`images/k8s-node-template.sh`, see [images/README.md](../images/README.md#kubernetes-node-templates) and the [static quickstart](quickstart.md#d-managed-kubernetes-databases-and-sandboxes-split)). The GitHub workflow defaults `network_mode=static` and reads cluster values from Repository Secrets; direct script use must explicitly set `PVE_BUILD_NETWORK_MODE=static` or it selects legacy DHCP. Static mode uses a private NoCloud seed ISO, `BUILD_IP`/gateway/DNS and an explicit SSH host; it needs xorriso/OpenSSL and scoped ISO upload/delete access, not a DHCP server or inbound runner HTTP route. Use separate `PVE_TEMPLATE_STORAGE` (`images`) and `PVE_ISO_STORAGE` (`iso`) when needed. Stage 50 only consumes the resulting template IDs; it does not run this builder or consume its Actions Secrets. The static path still requires real ISO/reboot/Goss acceptance for the selected Kubernetes version.
+1. Build the node templates **separately** (`images/k8s-node-template.sh`, see [images/README.md](../images/README.md#kubernetes-node-templates) and the [static quickstart](quickstart.md#d-managed-kubernetes-databases-and-sandboxes-split)). The GitHub workflow defaults `network_mode=static` and reads cluster values from the secrets of the GitHub environment `pve-build-1`; direct script use must explicitly set `PVE_BUILD_NETWORK_MODE=static` or it selects legacy DHCP. Static mode uses a private NoCloud seed ISO, `BUILD_IP`/gateway/DNS and an explicit SSH host; it needs xorriso/OpenSSL and scoped ISO upload/delete access, not a DHCP server or inbound runner HTTP route. Use separate `PVE_TEMPLATE_STORAGE` (`images`) and `PVE_ISO_STORAGE` (`iso`) when needed. Stage 50 only consumes the resulting template IDs; it does not run this builder or consume its Actions Secrets. The static path still requires real ISO/reboot/Goss acceptance for the selected Kubernetes version.
 2. Set `proxcloud.services` in the site's group_vars ([defaults.yml](../installer/playbooks/group_vars/all/defaults.yml) documents it): the network, `templates`, `control_plane`, one `workers` entry per PVE node a zone should exist on, and `kamaji.version_images`. A database with replicas needs a worker per replica, on different nodes. `object_store.mode` must be `vm` or `truenas-app`, because database backups go to the installer's own bucket. Preflight checks all of this.
 3. `make install`.
 
@@ -403,7 +486,7 @@ that reads its own images and the built-in ones only ([managed-sandbox.md §6](m
 The registry sync invokes `sandbox-proxy registry-users`, so its image must contain that subcommand; an
 older incompatible image stops with "unknown subcommand". The Docker workflow now builds five images, including
 `proxcloud-sandbox-proxy` and `proxcloud-sandbox-runtime`, and development tags are public. **Stage 35 still builds
-only API/web/admin**, and the BOM selects the stable release `v0.16.1`; this source pin does not prove its sandbox images were published or are pullable. On a source-build site,
+only API/web/admin**, and the BOM selects the stable release `v0.17.1`; this source pin does not prove its sandbox images were published or are pullable. On a source-build site,
 explicitly pin `sandbox.proxy.image` and `sandbox.runtime_image` to compatible, pullable development tags or digests;
 do not assume `<images.registry>/…:<release>` exists. A complete split/sandbox installation from coordinated public
 release artifacts has not been accepted yet.

@@ -99,7 +99,7 @@ export const services: Doc[] = [
         engines: {
           postgresql: { versions: ["16", "17", "18"], default: "17", replicas: [1, 3] },
           mysql: { versions: ["8.4"], default: "8.4", replicas: [1, 3] },
-          mariadb: { versions: ["11.4"], default: "11.4", replicas: [1, 3] },
+          mariadb: { versions: ["11.8"], default: "11.8", replicas: [1, 3] },
           valkey: { versions: ["8"], default: "8", replicas: [1, 3], beta: true },
           ferretdb: { versions: ["2"], default: "2", replicas: [1, 3] },
         },
@@ -117,6 +117,12 @@ export const gpuInfoByService: Record<string, Doc[]> = {
         { name: "nvidia-a100-80gb", total: 16, inUse: 9 },
         { name: "nvidia-l40s", total: 24, inUse: 6 },
       ],
+      cards: [
+        { node: "pve1", address: "0000:16:00.0", mapping: "gpu1", model: "nvidia-l40s", socket: 0, group: "27", link: "16.0 GT/s x16", free: false, holders: [{ vmid: 131, name: "train-1" }], problems: [] },
+        { node: "pve1", address: "0000:86:00.0", mapping: "gpu2", model: "nvidia-l40s", socket: 1, group: "61", link: "5.0 GT/s x16", free: false, holders: [{ vmid: 131, name: "train-1" }], problems: [] },
+        { node: "pve2", address: "0000:41:00.0", mapping: "gpu3", model: "nvidia-l40s", socket: null, group: "12", free: true, holders: [], problems: ["Not scanned: its place in the machine is unknown. Run gpu-scan.py on the node"] },
+      ],
+      problems: [],
     },
     {
       region: "eu-west-1",

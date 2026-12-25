@@ -72,13 +72,19 @@ func BuildValues(cfg Config, spec DatabaseSpec) map[string]any {
 			values["opensearch"] = osBlock
 		}
 	}
-	if spec.Engine == EnginePostgreSQL && chartReadsOSBase(cfg.ChartVersion) {
-		base := PostgresOSBase
+	if spec.Engine == EnginePostgreSQL {
+		pg, base := map[string]any{}, PostgresOSBase
 		if spec.RestoreFrom != nil {
 			base = spec.RestoreFrom.OSBase
+			if spec.RestoreFrom.MaxConnections != "" {
+				pg["parameters"] = map[string]any{"max_connections": spec.RestoreFrom.MaxConnections}
+			}
 		}
-		if base != "" {
-			values["postgresql"] = map[string]any{"osBase": base}
+		if base != "" && chartReadsOSBase(cfg.ChartVersion) {
+			pg["osBase"] = base
+		}
+		if len(pg) > 0 {
+			values["postgresql"] = pg
 		}
 	}
 	if spec.RestoreFrom != nil {
@@ -96,10 +102,11 @@ func BuildValues(cfg Config, spec DatabaseSpec) map[string]any {
 	if cfg.BacksUp(spec.Engine) {
 		values["backup"] = backupValues(cfg, spec.Engine, spec.ID, spec.ProjectID, BackupSpec{
 			Enabled:       true,
-			Schedule:      DefaultBackupSchedule,
-			RetentionDays: cfg.Backup.defaultRetentionDays(),
+			Schedule:      defaultBackupSchedule(spec.Engine),
+			RetentionDays: cfg.Backup.defaultRetentionDays(spec.Engine),
 		})
 	}
+	cfg.setStaging(values)
 	return values
 }
 
@@ -133,10 +140,22 @@ func restoreValues(cfg Config, dbID, projectID string, src RestoreSource) map[st
 	if src.BackupName != "" {
 		out["backupName"] = src.BackupName
 	}
-	if src.PITR {
-		out["pitr"] = true
-	}
 	return out
+}
+
+// setStaging writes what the location's machines leave a MariaDB backup or restore for its copies (mariadb.stagingGi):
+// at create, and again with each change of the backups and each move to another chart, because the machines may have
+// got another disk since.
+func (c Config) setStaging(values map[string]any) {
+	if c.MariaDBStagingGi <= 0 || digStr(values, "engine") != EngineMariaDB {
+		return
+	}
+	block, _ := values["mariadb"].(map[string]any)
+	if block == nil {
+		block = map[string]any{}
+		values["mariadb"] = block
+	}
+	block["stagingGi"] = c.MariaDBStagingGi
 }
 
 // backupValues renders the chart's backup block. The object store comes from the PROVIDER, the

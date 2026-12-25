@@ -85,6 +85,14 @@ it.
 The services sync also bounds each project (`PROXCLOUD_JOBS_SYNC_PROJECT_TIMEOUT`, 5 minutes) and starts its walk
 one project further at every run, so the projects a short run leaves out are the first of the next.
 
+A Proxmox cluster that does not answer costs a run one wait, not one for each project on it: at the first use of a
+provider, before the time limit of the project it comes with starts, the run reads `/version` once, with the client's
+own limits (5 seconds to connect, 30 for an answer, for each API address). When no address answers, the provider is
+left out for the rest of the run, one error is logged and its rows stay as they are. A refusal is an answer. The next
+run asks again. The minutely state sample (`pveStateSync`) makes the same read first, so a dead cluster costs it half
+of what it did; the provider's incident reads unreachable as before, and its metering goes stale after 30 minutes
+([billing.md](billing.md#metering-staleness)).
+
 `RunLocked` is exported with an injected `now` so the lock guard is
 deterministically testable without waiting on the cron clock.
 
@@ -151,14 +159,14 @@ cron specs from `scheduler.go`. All specs are 6-field seconds-first, UTC.
 | `monthlyBill` | `0 30 0 * * *` | daily 00:30 | 1h / 30s | Finalize each profile's previous-month OPEN bill (OPEN → SENT/PAID) so it becomes collectable + dunnable; after the passes that bill the month's last hour and minute onto it |
 | `monthlyCollect` | `0 0 7 1,5,9,13,16 * *` | 07:00 on the 1st/5th/9th/13th/16th | 1h / 30s | Collect SENT bills via the stored card |
 | `servicesSync` | `0 */15 * * * *` | every 15 minutes | 14m / 30s | Sync every ENABLED project's cloud resources into the cache |
-| `pveStateSync` | `15 * * * * *` | every minute at :15 | 2m / 30s | Proxmox: SERVER, IMAGE and FLOATING_IP rows of every project off one `/cluster/resources` page per provider; heartbeat and staleness alert |
+| `pveStateSync` | `15 * * * * *` | every minute at :15 | 2m / 30s | Proxmox: SERVER, IMAGE and FLOATING_IP rows of every project off one `/cluster/resources` page per provider; heartbeat and staleness alert; for some minutes after a network apply, whether the workers of tenant clusters still report to their API servers (`config.tenantPath`) |
 | `sandboxStateSync` | `10 * * * * *` | every minute at :10 | 2m / 30s | Sandboxes: every enabled project's SANDBOX rows off the sandbox cluster before the minutely charge (pins each start, ends each vanished row). A disabled provider is read for the projects that still have a row on it. On a provider with no placement (sandboxes switched off) the rows that are left are ended and no cluster is asked. A failing read is one log line per provider and run |
 | `sandboxTemplateAdopt` | `0 */5 * * * *` | every 5 minutes | 10m / 1m | Sandboxes: a built-in template moves to the digest the prepull DaemonSet runs once every Ready node has pulled it; only for providers with `imageAdoption` `on` (`dry-run` logs) (docs/managed-sandbox.md §6) |
 | `sandboxBuildSync` | `40 * * * * *` | every minute at :40 | 10m / 20s | Sandboxes: record the result of custom template builds nobody polls, before the build pod is cleaned up |
 | `sandboxAutoPause` | `5 * * * * *` | every minute at :05 | 30m / 20s | Registered, but skips managed saved-lifecycle work while the fixed capability is false; no AutoPause enable flag |
 | `functionReaper` | `*/15 * * * * *` | every 15 seconds | 5m / 10s | Functions: an idle function goes down to its floor (usually zero), one below its floor up to it, and every function of a provider that no longer offers functions, or of a project that cannot be billed, to zero. An idle function is ended at the moment its idle time ran out, not at the moment of the run; the first run after a gap of 45 seconds or more stops nothing for being idle. A stop of a start nobody has stamped ready asks the cluster first: with a ready instance it is billed, with none it is void and bills nothing. The lock is held 10 seconds at least, under the 15 second period ([managed-functions.md](managed-functions.md)) |
-| `functionDeploySync` | `20 * * * * *` | every minute at :20 | 10m / 20s | Functions, after the sandbox read at :10 and before the charge at :30: settles a rollout whose API process ended; rewrites a cloud row that no longer says what its record says and archives one whose record is gone; scales a Deployment to the recorded count, deletes one without a record and applies one that is missing again; stamps `readyAt` on a running interval with a ready instance and ends one that has none on two runs in a row; deletes a function namespace nothing on record needs; forgets `sandbox-proxy` replicas not heard from for 90 seconds; stamps the provider's meter heartbeat after a good list of its Deployments |
-| `functionFollow` | `25,55 * * * * *` | every 30 seconds, at :25 and :55 | 5m / 10s | Functions that follow an image tag (not offered yet: no route sets one, and a run is then one query): reads the followed tags on `docker.io`, `ghcr.io` and `quay.io` without credentials and rolls a function out when its tag moved. At most 100 functions, 20 images and 20 seconds per registry and run; a registry that answers 429 or 5xx is left alone from 1 minute up to 30, or as long as it asks, an hour at most ([managed-functions.md](managed-functions.md)) |
+| `functionDeploySync` | `20 * * * * *` | every minute at :20 | 10m / 20s | Functions, after the sandbox read at :10 and before the charge at :30: settles a rollout whose API process ended, or starts it again once when the cluster does not have it; rewrites a cloud row that no longer says what its record says and archives one whose record is gone; scales a Deployment to the recorded count, deletes one without a record and applies one that is missing again; stamps `readyAt` on a running interval with a ready instance and ends one that has none on two runs in a row; deletes a function namespace nothing on record needs; forgets `sandbox-proxy` replicas not heard from for 90 seconds; stamps the provider's meter heartbeat after a good list of its Deployments |
+| `functionFollow` | `25,55 * * * * *` | every 30 seconds, at :25 and :55 | 5m / 10s | Functions that follow an image tag (none until a member chooses one with `imageFollow`, and a run is then one query): reads the followed tags on `docker.io`, `ghcr.io` and `quay.io` without credentials and rolls a function out when its image is not the one the tag names. At most 100 functions, 20 images and 20 seconds per registry and run; a registry that answers 429 or 5xx is left alone from 1 minute up to 30, or as long as it asks, an hour at most ([managed-functions.md](managed-functions.md)) |
 | `sandboxRegistryPrune` | `0 17 * * * *` | every hour at :17 | 30m / 5m | `dry-run` previews old unreferenced candidates; configured `on` returns physical-delete HOLD, including project teardown |
 | `pveTaskPoll` | `*/20 * * * * *` | every 20 seconds | 1m / 10s | Proxmox: finished VM tasks past each node's cursor; records them (`LIST_EVENTS`), audits the ones the platform did not run, re-syncs their project |
 | `pveTrafficSample` | `45 * * * * *` | every minute at :45 | 2m / 30s | Proxmox: public-NIC counters of the VMs holding a public IP into `usageMetrics` |
@@ -173,6 +181,27 @@ Notes:
   suspend is heavier and should not re-fire back-to-back.
 - Every job body logs-and-continues on error; the scheduler never crashes on a
   job failure.
+
+### Maintenance jobs
+
+The scheduler above is off after an install, because turning it on also starts billing. What a site needs
+whether it bills or not is registered in `registerMaintenance` instead, on a second scheduler with the same
+locks:
+
+| Job (lock name) | Cron spec | Cadence | atMostFor / atLeastFor | What it does |
+|---|---|---|---|---|
+| `dnsTokenCleanup` | `50 * * * * *` | every minute at :50 | 5m / 10s | Removes, by its exact value, a test record that the check of a DNS token wrote and could not remove (a crash, Cloudflare away). When the answer to the write was lost, it looks for the value for five minutes before it takes it for never written. After five refusals of one record it stops trying that one and the list of tokens names it as `leftover`; an outage or a missing encryption key is no refusal |
+
+- **It always starts**, with `PROXCLOUD_JOBS_SCHEDULER_ENABLED` on or off, and at a stop its runs get the same
+  30 seconds as those of the other one. A job belongs here only if it charges nothing and starts no charge.
+- **One switch turns it off**: `PROXCLOUD_JOBS_MAINTENANCE_ENABLED=false` (`./proxcloud-up.sh install
+  --no-maintenance`, `api.jobs.maintenanceEnabled: false` in the chart, `jobs.maintenance_enabled: false` in the
+  installer's configuration). Every page of the operator console says so in red until it is on again.
+- **A restored database without new timed jobs** needs both switches off, this one and the scheduler's. That is not a
+  read-only start: the API's job worker and its runners take up what is already queued in the database, so bills can be
+  written and server builds go on. To read the data before anything is written, keep the API stopped and query the
+  database. Afterwards turn this switch on again, and the scheduler too if it was on before the restore.
+- The update check is not one of them; it has [a switch of its own](update-check.md).
 
 ### The charge job specifically
 
@@ -322,11 +351,14 @@ accepted durable jobs, even with the scheduler off; a new empty deployment produ
 no timed billing work:
 
 ```go
+// startTimers
 if cfg.Jobs.SchedulerEnabled {   // PROXCLOUD_JOBS_SCHEDULER_ENABLED
     sched.Start()                // crons begin firing
-    defer sched.Stop()
 } else {
     // wired but dormant
+}
+if !cfg.Jobs.MaintenanceOff {    // PROXCLOUD_JOBS_MAINTENANCE_ENABLED, on by default
+    maintenance.Start()
 }
 ```
 
@@ -335,6 +367,7 @@ The runtime settings (`internal/config/config.go`):
 | Env var | Default / effect |
 |---|---|
 | `PROXCLOUD_JOBS_SCHEDULER_ENABLED` | false; starts timed cron producers |
+| `PROXCLOUD_JOBS_MAINTENANCE_ENABLED` | true; the [maintenance jobs](#maintenance-jobs), which charge nothing |
 | `PROXCLOUD_JOBS_DEBUG_TRIGGERS` | false; expose the unauthenticated management debug triggers (development and lab only) |
 | `PROXCLOUD_JOBS_WORKER_CONCURRENCY` | 2 per API replica; 1..16 |
 | `PROXCLOUD_JOBS_POLL_INTERVAL` | 1s; 100ms..1m, jittered empty/error polling |
