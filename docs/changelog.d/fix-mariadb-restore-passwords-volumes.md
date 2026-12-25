@@ -7,7 +7,7 @@
   secrets and the project's namespace. The API's log says so, and each sync tries again.
 - **Volumes of MariaDB databases that were deleted before this version stay** while the project has a database. The guide has the
   [commands that list them](docs/managed-dbaas.md#the-volumes-of-a-deleted-mariadb-database).
-- **A MariaDB copy that was restored through the API before this version and never started is not repaired by the upgrade.** Leave copies
+- **A MariaDB copy that was restored from the console or through the API before this version and never started is not repaired by the upgrade.** Leave copies
   that run alone. Restore again and look at the new copy before you delete a failed one, because its volumes now go with it. If the
   source or the backup is gone, keep the failed copy
   ([details](docs/managed-dbaas.md#what-a-mariadb-restore-needs-of-its-source)).

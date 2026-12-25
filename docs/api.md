@@ -1484,6 +1484,7 @@ From v0.17.0 some actions of a managed database answer `409` and change nothing
 | `SET_BACKUP` (v0.18.0) | another schedule for a MariaDB database on a chart older than 0.6.4; the refusal names the one it has, with which the retention can change. Any change of its backups after the provider was given another store ([managed-dbaas.md](managed-dbaas.md#the-backups-of-a-mariadb-database)) |
 | `CREATE_BACKUP` (v0.18.0) | a MariaDB database on the platform's store with three backups that began in the last 24 hours, or while the backup asked for last is not completed (for an hour at most) |
 | any change (v0.18.0 on every provider, before only with the platform's backup store) | the database changed while this one ran, by another request or, rarely, by ArgoCD writing its state; read the database again and repeat it |
+| `MANAGE_ACCESS` with `expected` (v0.18.0) | the databases, the users or what they may use are not the ones in `expected` any more |
 | `SCALE_REPLICAS` | more instances than the location has database machines, on a database that stays on a chart older than 0.6.2 ([managed-dbaas.md](managed-dbaas.md#several-instances-on-a-small-site)) |
 | every action that changes the database | something else changed it at the same moment: `database or backup settings changed; refresh before trying again` |
 | `RESIZE_STORAGE` (v0.18.0) | the disk of a postgresql or ferretdb database is full, and its volumes cannot grow (the storage class, or the location's access rules), cannot all be read, or are at the size asked for already |
@@ -1523,6 +1524,14 @@ primary. It answers `{"result": "REBUILDING"}`. The database's row names such in
 with `rebuild: true`
 ([managed-dbaas.md](managed-dbaas.md#an-instance-that-does-not-follow-its-primary)).
 
+The lists of `MANAGE_ACCESS` are the whole new state: a database that is not in them is dropped with its data, also one that
+another request added after you read them. From v0.18.0 `data.expected` guards against that: `{"databases": [{"name"}], "users":
+[{"name", "databases", "roles"}]}`, as `database.databases` and `database.users` of the row had them. They are compared with what is in place when the change is
+written, in any order and without the owners. Without `expected` nothing is compared, as before. The customer's console always sends it.
+
+From v0.18.0 `CREATE_BACKUP` of a database answers `{"result": "BACKING_UP", "requestedAt": "2026-12-24T12:00:00Z"}`. The run you asked for has a
+`createdAt` in `LIST_BACKUPS` that is not before it. An earlier run may still be on its way and end after your request.
+
 From v0.18.0 the backups of a MariaDB database are read from the store. `LIST_BACKUPS` answers one entry for each file, with
 `sizeBytes`, and before them the last run while that left none (`phase` `running`, `pending` or `failed`, with `error`). It
 answers `503` when the store does not. The database's row has `database.last_backup` (`{phase, started_at, completed_at,
@@ -1535,7 +1544,8 @@ A MariaDB database is restored with the `root` password of its source. A create 
 answers `400`; for a MariaDB database it works until the periodic sweep has removed that password, some minutes after the delete, and answers `409` from then on.
 A backup that was taken while the database had one instance, or of which that is not known, goes into one instance only: its entry in
 `LIST_BACKUPS` has `restoreMaxReplicas: 1`, and a create with `restoreFrom` and more `replicas` answers `400` with the reason.
-`database.restore_max_replicas` says the same of the newest backup, which a restore without a choice takes. Both are absent where there is no limit
+`database.restore_max_replicas` says the same of the newest backup, which a restore without a choice takes. Both are absent where there is no limit.
+An entry with `restorable: false` is a file that no create at this location takes, whatever the number of instances
 ([managed-dbaas.md](managed-dbaas.md#what-a-mariadb-restore-needs-of-its-source)).
 
 From v0.18.0 the row of a postgresql or ferretdb database whose disk is full has `database.disk_full: true`, absent

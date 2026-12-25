@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import {
-  completedMySQLBackups, confirmRestoreSource, restoreIdentity, restoreSourcesFor,
+  completedBackups, confirmRestoreSource, offeredReplicas, restoreIdentity, restoreSourcesFor,
   sameRestoreSource, type RestoreSource,
 } from "./databaseRestore"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -42,7 +42,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
-import { apiFetch, type CloudScope } from "@/lib/api"
+import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import { fmtDateTime, timeAgo } from "@/lib/format"
 import { DatabaseBackups, LastGoodBackup } from "./DatabaseBackups"
 import { backupCeiling, backupLocation, closesConnections } from "./backupPolicy"
@@ -85,7 +85,7 @@ const ENGINES: Record<string, { label: string; hint?: string }> = {
 }
 const engineLabel = (e: string) => ENGINES[e]?.label ?? e
 // What a deletion does to the backups of an engine whose backups are files of the store.
-const NO_RESTORE_AFTER_DELETE = "Its backups cannot be restored from this console after that. If you may need the data, make a dump first."
+const NO_RESTORE_AFTER_DELETE = "Its backups cannot be restored from this console after that. If you may need the data, restore one into a new database first, or make a dump."
 
 // Per-action engine deny-sets — mirrors the FALSE entries of dbaas.Capabilities server-side
 // (internal/cloud/dbaas/engines.go); actions absent here are engine-agnostic. Unknown engines
@@ -716,11 +716,6 @@ function DatabaseFormDialog({
   const version = preferredVersion && versions.includes(preferredVersion)
     ? preferredVersion
     : offer.default && versions.includes(offer.default) ? offer.default : versions[0] ?? ""
-  const offered = offer.replicas?.length ? offer.replicas : [1, 3]
-  const fitting = offered.filter((n) => !maxReplicas || n <= maxReplicas)
-  const allowedReplicas = fitting.length ? fitting : offered // none fits: the API says why
-  const [replicasSel, setReplicasSel] = useState("")
-  const replicas = allowedReplicas.includes(Number(replicasSel)) ? Number(replicasSel) : allowedReplicas[0]
   // OpenSearch only: deploy Dashboards (own private endpoint). Ignored for other engines.
   const [dashboards, setDashboards] = useState(false)
   // Restore-from-backup. A recovered database is a NEW one: these engines take physical
@@ -728,21 +723,29 @@ function DatabaseFormDialog({
   // untouched until the customer is satisfied with the replacement.
   const [restoreTime, setRestoreTime] = useState("")
   const restoreCandidates = restoreSources.filter((c) => c.engine === engine)
-  // mysql restores by NAMING a backup object; the other engines find their own base backup.
-  const needsBackupPick = !!restoreSource && engine === "mysql"
-  // A mariadb backup picked in the history is a file, which the server checks and restores as it is.
-  const pickedFile = engine === "mariadb" && !!initialRestore?.backupName
+  // mysql restores by NAMING a backup object and mariadb one file; the other engines find their own base backup.
+  const needsBackupPick = !!restoreSource && (engine === "mysql" || engine === "mariadb")
   const [restoreBackup, setRestoreBackup] = useState(initialRestore?.backupName ?? "")
   const sourceBackups = useQuery({
     queryKey: ["restore-backups", pid, restoreSource],
     enabled: needsBackupPick && !checkingRestore, retry: false, gcTime: 0, staleTime: 0,
     queryFn: async () => {
       if (!restoreSource) throw new Error("No restore source")
-      return completedMySQLBackups(pid, restoreSource)
+      return completedBackups(pid, restoreSource)
     },
   })
   const backupChoices = sourceBackups.data ?? []
-  const namedBackupOK = sourceBackups.isSuccess && !sourceBackups.isFetching && backupChoices.some((b) => b.name === restoreBackup)
+  const chosenBackup = backupChoices.find((b) => b.name === restoreBackup)
+  const namedBackupOK = sourceBackups.isSuccess && !sourceBackups.isFetching && !!chosenBackup
+  // A backup of one MariaDB instance starts one instance only, and the API refuses more. Until a file is chosen the row
+  // says it of the newest one.
+  const restoreLimit = restoreSource ? (chosenBackup ? chosenBackup.restoreMaxReplicas : restoreSource.maxReplicas) : undefined
+  const restoringFile = !!restoreSource && engine === "mariadb"
+  const fitting = offeredReplicas(offer, maxReplicas, restoreLimit)
+  // None fits: the API says why, and for a MariaDB backup the form does.
+  const allowedReplicas = fitting.length || restoringFile ? fitting : offeredReplicas(offer)
+  const [replicasSel, setReplicasSel] = useState("")
+  const replicas = allowedReplicas.includes(Number(replicasSel)) ? Number(replicasSel) : allowedReplicas[0]
   // Dashboards OIDC, offered up front so SSO does not need a second trip through the actions
   // menu. Same fields (and same server-side rule) as the post-create SSO dialog.
   const [ssoConnectUrl, setSsoConnectUrl] = useState("")
@@ -777,7 +780,7 @@ function DatabaseFormDialog({
   const storageOk = Number(storage) >= 1 && (!maxStorage || Number(storage) <= maxStorage)
   const restoreOk = !restoring || (!checkingRestore && !!restoreSource && !!scope &&
     scope.serviceId === restoreSource.location.serviceId && scope.region === restoreSource.location.region &&
-    version === restoreSource.version && (!needsBackupPick || namedBackupOK))
+    version === restoreSource.version && !!replicas && (!needsBackupPick || (namedBackupOK && chosenBackup.restorable !== false)))
   const valid = !!scope && !!name.trim() && !!engine && !!version && cpuOk && memoryOk && storageOk && restoreOk
   // A closed or invalidated form cannot dispatch after its reads finish.
   useLayoutEffect(() => () => { activeRead.current = null }, [picked, checkingRestore])
@@ -799,7 +802,12 @@ function DatabaseFormDialog({
         if (needsBackupPick) {
           const answer = await sourceBackups.refetch({ throwOnError: true })
           if (activeRead.current !== read) return setInterrupted(true)
-          if (!answer.data?.some((b) => b.name === restoreBackup)) throw new Error("Backup no longer available")
+          const file = answer.data?.find((b) => b.name === restoreBackup)
+          if (!file || file.restorable === false) throw new Error("Backup no longer available")
+          // The form shows the new limit by now. The customer decides whether the smaller database will do.
+          if (!offeredReplicas(offer, file.restoreMaxReplicas).includes(replicas)) {
+            throw new Error(`This backup can be restored into ${file.restoreMaxReplicas} instance only by now. Nothing was created. Look at the number of replicas, then try again.`)
+          }
         }
       }
       await onSubmit({
@@ -966,8 +974,8 @@ function DatabaseFormDialog({
                   ))}
                 </SelectContent>
               </Select>
-              {(needsBackupPick || pickedFile) && initialRestore?.backupName && (
-                <p className="text-xs text-muted-foreground">Backup to restore: {initialRestore.backupName}{pickedFile && ". Changes made after it are not included."}</p>
+              {needsBackupPick && initialRestore?.backupName && (
+                <p className="text-xs text-muted-foreground">Backup to restore: {initialRestore.backupName}</p>
               )}
               {restoreSource && needsBackupPick && !initialRestore?.backupName ? (
                 <div className="grid gap-1">
@@ -992,16 +1000,31 @@ function DatabaseFormDialog({
                 </div>
               ) : null}
               {needsBackupPick && (sourceBackups.isError || (initialRestore?.backupName && sourceBackups.isSuccess && !namedBackupOK && !sourceBackups.isFetching)) && (
-                <p role="alert" className="text-sm text-destructive">Could not confirm a completed backup for this database.</p>
+                <div className="flex flex-wrap items-center gap-3">
+                  <p role="alert" className="text-sm text-destructive">{sourceBackups.error instanceof ApiError && sourceBackups.error.status === 503
+                    ? "The backups cannot be read at the moment. That does not mean that they are gone."
+                    : "Could not confirm a completed backup for this database."}</p>
+                  {sourceBackups.isError && <Button type="button" size="sm" variant="outline" onClick={() => void sourceBackups.refetch()}>Try again</Button>}
+                </div>
               )}
-              {restoreSource && !needsBackupPick && !pickedFile ? (
+              {chosenBackup?.restorable === false ? (
+                <p role="alert" className="text-sm text-destructive">
+                  This backup cannot be restored at this location any more. Its data is still in the database: make a dump, or ask your operator.
+                </p>
+              ) : null}
+              {restoringFile ? (
+                <p role="note" className="text-xs text-muted-foreground">
+                  Changes made after the backup are not included. The other database users of the source come along with the passwords
+                  they had then, also users that were removed since. Only <code>app</code> gets a new password.
+                </p>
+              ) : null}
+              {restoreSource && !needsBackupPick ? (
                 <div className="grid gap-1">
                   <Label htmlFor="rs-time" className="text-xs">Recover to (optional)</Label>
                   <Input id="rs-time" type="datetime-local" value={restoreTime} onChange={(e) => setRestoreTime(e.target.value)} />
                   <p className="text-xs text-muted-foreground">
-                    {engine === "mariadb"
-                      ? "Leave empty to restore the newest backup. Set a time to restore the last backup taken before it. Changes made after that backup are not included."
-                      : "Leave empty to recover everything the archive holds — the backup plus every change made after it. Set a time only to deliberately go back to that instant."}
+                    Leave empty to recover everything the archive holds — the backup plus every change made after it. Set a
+                    time only to deliberately go back to that instant.
                   </p>
                 </div>
               ) : null}
@@ -1023,9 +1046,9 @@ function DatabaseFormDialog({
               </Select>
             </div>
             <div className="grid gap-2">
-              <Label>Replicas</Label>
-              <Select value={String(replicas)} onValueChange={setReplicasSel}>
-                <SelectTrigger>
+              <Label htmlFor="db-replicas">Replicas</Label>
+              <Select value={String(replicas ?? "")} onValueChange={setReplicasSel}>
+                <SelectTrigger id="db-replicas">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -1038,6 +1061,17 @@ function DatabaseFormDialog({
               </Select>
             </div>
           </div>
+          {restoringFile && (restoreLimit || !replicas) ? (
+            <p role="note" className="text-xs text-muted-foreground" data-testid="db-restore-limit">
+              {restoreLimit ? <>
+                {chosenBackup ? "This" : "The newest"} backup can be restored into {restoreLimit} instance only: the database had one when
+                it was taken, or it is not known that it had more.{" "}
+              </> : null}
+              {!replicas ? "This location cannot make such a database now, so the backup cannot be restored here. Ask your operator."
+                : !offer.closed && offeredReplicas(offer, maxReplicas).length > allowedReplicas.length
+                  ? "For more instances create an empty database and copy the data into it with a dump." : null}
+            </p>
+          ) : null}
           {replicas > 1 && placementNote ? <p role="note" className="text-xs text-muted-foreground">{placementNote}</p> : null}
           {replicas === 1 ? (
             <p className="text-xs text-muted-foreground" data-testid="db-one-replica">
@@ -2482,6 +2516,11 @@ type IndexPolicy = {
 // index permission costume.
 const OPENSEARCH_ACTIONS = ["read", "search", "write", "crud", "create_index", "delete", "manage"]
 type AccessUser = { name: string; login?: string; databases?: string[]; roles?: string[] }
+type AccessChange = {
+  databases: AccessDatabase[]; users: AccessUser[]; roles: AccessRole[]; backupFirst?: boolean
+  // The lists as this window found them: the API refuses to replace others, which somebody changed since.
+  expected: { databases: AccessDatabase[]; users: AccessUser[] }
+}
 
 // Built-in OpenSearch roles a customer may bind — mirrors the server-side allowlist in
 // internal/cloud/dbaas/config.go openSearchRoles. Kept short: these are the ones that mean
@@ -2508,12 +2547,14 @@ function AccessDialog({
   roles: AccessRole[]
   onClose: () => void
   backupsOn: boolean
-  onSubmit: (body: { databases: AccessDatabase[]; users: AccessUser[]; roles: AccessRole[]; backupFirst?: boolean }) => Promise<void>
+  onSubmit: (body: AccessChange) => Promise<void>
   onRotate: (username: string) => Promise<void>
 }) {
   const isSearch = engine === "opensearch"
   // valkey: ACL users only — one keyspace, nothing to grant per database and no roles.
   const usersOnly = engine === "valkey"
+  const qc = useQueryClient()
+  const [expected] = useState({ databases, users })
   const [dbs, setDbs] = useState<AccessDatabase[]>(databases)
   const [us, setUs] = useState<AccessUser[]>(users)
   const [rs, setRs] = useState<AccessRole[]>(roles)
@@ -2530,37 +2571,45 @@ function AccessDialog({
   const existing = new Set(users.map((u) => u.name))
   // Removing a database DROPS it — that is the only shape of this change that loses data, so
   // the safety backup is offered exactly then rather than on every rename.
-  const removed = databases.filter((d) => !dbs.find((x) => x.name === d.name)).map((d) => d.name)
+  const removed = expected.databases.filter((d) => !dbs.find((x) => x.name === d.name)).map((d) => d.name)
   const removesData = removed.length > 0
   // So there the console waits for the backup, and sends the change only then.
   const backUpBefore = removesData && backupsOn && engine === "mariadb"
-  const [opened] = useState(resource) // what the change is made against
   const [step, setStep] = useState("") // how far that backup is, "" without one
+  const [refusal, setRefusal] = useState("") // why nothing was removed after it: a wait of minutes outlasts a toast
   const wait = useRef<AbortController>(undefined)
   useEffect(() => () => wait.current?.abort(), [])
   const apply = async (before: boolean) => {
     const payload = {
-      databases: isSearch || usersOnly ? [] : dbs,
+      expected,
+      // MariaDB has no owners. The API notes the first user there, and refuses one that is not in the list any more.
+      databases: isSearch || usersOnly ? [] : engine === "mariadb" ? dbs.map((d) => us.some((u) => u.name === d.owner) ? d : { name: d.name }) : dbs,
       roles: isSearch ? rs : [],
       ...(canBackupFirst && removesData && backupFirst ? { backupFirst: true } : {}),
       users: us.map((u) => ({
         name: u.name,
         // valkey users carry neither grants nor roles — the server rejects both.
-        ...(usersOnly ? {} : isSearch ? { roles: u.roles ?? [] } : { databases: u.databases ?? [] }),
+        // A database that goes takes its grants along: the API refuses a grant on one that is not in the list.
+        ...(usersOnly ? {} : isSearch ? { roles: u.roles ?? [] } : { databases: (u.databases ?? []).filter((name) => dbs.some((d) => d.name === name)) }),
       })),
     }
     setPending(true)
+    setRefusal("")
     try {
       if (before) {
         wait.current = new AbortController()
         const say = (text: string) => setStep(`${text} Keep this window open. If you close it before the backup is completed, nothing is removed.`)
         say("Asking for a backup.")
-        await backUpFirst(pid, opened, scope, say, wait.current.signal)
+        await backUpFirst(pid, resource.id, scope, say, wait.current.signal)
         setStep("The backup is completed.")
       }
       await onSubmit(payload)
     } catch (e) {
-      if ((e as Error).name !== "AbortError") toast.error((e as Error).message)
+      const { name, message } = e as Error
+      if (name === "AbortError") return
+      void qc.invalidateQueries({ queryKey: ["cloud", pid, "DATABASE_CLUSTER"] }) // refused over old lists: open the next window with new ones
+      if (before) setRefusal(message)
+      else toast.error(message)
     } finally {
       setPending(false)
       setStep("")
@@ -2758,8 +2807,8 @@ function AccessDialog({
               This deletes the data of {removed.join(", ")}.{" "}
               {backupsOn ? <>
                 Last good backup: <LastGoodBackup db={database(resource)} />. <b>Back up, then remove</b> takes a new backup and
-                removes nothing before it is completed. Only your operator can get data back from a backup for now: if you may
-                need the data yourself, make a dump first.
+                removes nothing before it is completed. To get the data back, restore that backup into a new database, as long
+                as it is kept and this database exists.
               </> : "This database has no backups. If you may need the data, make a dump first."}
             </p>
           ) : null}
@@ -2771,6 +2820,7 @@ function AccessDialog({
           </p>
         </fieldset>
         {step && <p role="status" className="text-sm">{step}</p>}
+        {refusal && <p role="alert" className="text-sm text-destructive">{refusal}</p>}
 
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
