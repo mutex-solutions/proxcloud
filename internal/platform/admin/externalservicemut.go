@@ -1089,9 +1089,12 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 
 // runOwnedConfig are the keys of a provider's config that a platform run alone writes, for its autoscaled groups: the
 // memory every placement keeps free, the requests of new control planes and how many sandbox machines there may be. The
-// console sends a config block back as it read it, which may have been before the run. The same goes for the last two,
-// written at a network apply and by the state sync after it: without them nobody looks for the tenants' path any more.
-var runOwnedConfig = [][]string{{"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}, {"networkApplied"}, {"tenantPath"}}
+// console sends a config block back as it read it, which may have been before the run. The same goes for
+// networkApplied and tenantPath, written at a network apply and by the state sync after it: without them nobody looks for the
+// tenants' path any more. And for the room for a MariaDB backup that a run wrote, by which the next one knows its own figure
+// (keepStaging).
+var runOwnedConfig = [][]string{{"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}, {"networkApplied"}, {"tenantPath"},
+	{"database", platformlife.StagingRunKey}}
 
 // filledConfig are the keys the API writes by itself into a provider that has none, once (externalservice.FillRegions and
 // FillLocations).
@@ -1185,6 +1188,7 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 			return err
 		}
 		chosen := kamajiCompute(cfg) != was.compute
+		keepStaging(stored, cfg)
 		keepRunOwned(stored, cfg)
 		keepFilled(stored, cfg, was.filled)
 		if chosen {
@@ -1240,6 +1244,32 @@ func keepFilled(stored, cfg map[string]any, was []string) {
 		} else {
 			delete(to, key)
 		}
+	}
+}
+
+// keepStaging gives cfg the room for a MariaDB backup that stored has, unless the save is about it. A save that leaves the
+// key out is not: the console never sends it. Nor is one that sends the figure of a run back with that run's own note
+// beside it, when another run has written since: it was read before. 0 and null take the figure away. Before keepRunOwned,
+// which puts the stored note in the place of the one that was sent.
+func keepStaging(stored, cfg map[string]any) {
+	to, ok := cfg["database"].(map[string]any)
+	if !ok {
+		return
+	}
+	gi, sent := to[platformlife.StagingKey]
+	if sent && (gi == nil || gi == float64(0)) {
+		delete(to, platformlife.StagingKey)
+		return
+	}
+	from, _ := stored["database"].(map[string]any)
+	note := fmt.Sprint(to[platformlife.StagingRunKey])
+	if sent && (fmt.Sprint(gi) != note || note == fmt.Sprint(from[platformlife.StagingRunKey])) {
+		return
+	}
+	if gi, has := from[platformlife.StagingKey]; has {
+		to[platformlife.StagingKey] = gi
+	} else {
+		delete(to, platformlife.StagingKey)
 	}
 }
 

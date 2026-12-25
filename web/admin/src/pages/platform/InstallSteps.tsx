@@ -21,7 +21,7 @@ import { cn } from "@/lib/utils"
 import { CheckRows, CopyBlock, ErrorNote, LINK, StepCard } from "@/pages/setup/common"
 import { errMsg, fetchText, readProvider, setupStatusQuery, useClusterInfo } from "@/pages/setup/shared"
 import {
-  AUTOSCALE_HINT, CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomAutoscales, bomBuildsThree, bomServesPages, bomOffersFunctions, bomOffersRegistry, bomOffersSandboxes, bomSellsMariaDB, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, mariadbCeiling, mariadbNow, plannedMemory, sandboxRoom, sellMariaDB, sizeVaries, specToForm, switchAutoscale, validate,
+  AUTOSCALE_HINT, CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomAutoscales, bomBuildsThree, bomServesPages, bomOffersFunctions, bomOffersRegistry, bomOffersSandboxes, bomSellsMariaDB, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, mariadbCeiling, mariadbNow, mariadbOwnRoom, mariadbRoomTooLarge, plannedMemory, sandboxRoom, sellMariaDB, sizeVaries, specToForm, switchAutoscale, validate,
   STORE_PRESERVED, bomOffersStore, type BOM, type Check, type Form, type GroupForm, type Installation, type MachineForm, type OperatorCertificate, type Plan, type Preset, type Problem, type SandboxForm, type SiteNode, type TenantProbe, type Upgrade, type UpgradePart,
 } from "./model"
 import { AttachChoice } from "./Tenants"
@@ -384,7 +384,8 @@ function DatabaseEngines({ form, onChange, bom, installation, unpriced, canManag
   const now = provider.isLoading ? "" : mariadbNow(installation?.status, provider.error ? undefined : provider.data, form.mariadb)
   const free = unpriced?.includes("mariadb")
   const plans = <Link to="/system/price-plans" className="underline underline-offset-4">Price plans</Link>
-  const room = mariadbCeiling(dbaas.diskGiB)
+  const own = mariadbOwnRoom(provider.data)
+  const room = own ? Math.floor(own / 5) : mariadbCeiling(dbaas.diskGiB)
   const small = Number(dbaas.cores) < 4 || Number(dbaas.memoryGiB) < 8
   return (
     <>
@@ -408,14 +409,26 @@ function DatabaseEngines({ form, onChange, bom, installation, unpriced, canManag
         </div>
         {form.mariadb ? (
           <ul aria-label="What MariaDB needs" className="grid list-disc gap-1 pl-5 text-sm">
-            <li>
+            {mariadbRoomTooLarge(own, dbaas.diskGiB) ? <li className="font-medium text-destructive">
+              Backups may not run at all. The databases provider has its own figure for the room of their copies, mariadbStagingGi of {own} GiB, set by hand, and an apply leaves it.
+              That is more than half of the {dbaas.diskGiB} GiB that the system disk of a dbaas machine has in these settings. Where no machine has that much free, every backup and restore waits, also of an empty
+              database, and a backup fails after 12 hours. Set the figure to {Math.floor(Number(dbaas.diskGiB) / 2)} or less through the API, or to 0 before the apply, which then writes half of the disk. Send
+              the whole database block back with this one key changed: a request with this key alone deletes the engines on offer and the backup store (the command is in docs/managed-dbaas.md, &quot;One key of the
+              database block&quot;). Only after that give the figure to the databases that exist (&quot;A new figure for the databases that exist&quot; there).
+            </li> : <li>
               Backups work up to about {room} GiB of data in one database here. They are copied to the system disk of a dbaas machine first,
               which has {dbaas.diskGiB || "?"} GiB in these settings. A database with more keeps running and has no backup.
+              {own ? ` The databases provider has its own figure for that room, mariadbStagingGi of ${own} GiB, set by hand: an apply leaves it, whatever the disk is.` : ""}
               {installation?.status.bom ? " A larger disk replaces the dbaas machines one by one, and a database with one instance is away while its machine is replaced." : ""}
-            </li>
+            </li>}
             {form.s3.enabled
               ? <li>Each backup is a full copy in the internal store, which has {form.s3.internalCapacityGiB || "?"} GiB and also takes the log archive of every PostgreSQL database. Plan 8 times the data of all MariaDB databases together, or 24 times if each takes three backups a day.</li>
               : <li>Without object storage (Managed S3 below) MariaDB databases have no backups.</li>}
+            <li>
+              A database with several instances goes on with another one, as a rule within about half a minute, when the one that takes the writes stops and all others are healthy.
+              When it goes away while another instance has an error or is being repaired, mariadb-operator 26.10.2 can leave the database read-only until you act.
+              The operator guide (docs/managed-dbaas.md, &quot;A primary that goes away while a replica is broken&quot;) has the command.
+            </li>
             {free ? null : unpriced ? <li>A price rule matches MariaDB databases ({plans}).</li>
               : <li>Whether a price rule matches MariaDB databases was not checked. Look under {plans}: usage that matches no rule is billed as zero.</li>}
             {small ? <li>dbaas machines with less than 4 cores and 8 GiB of memory are tight for a second engine.</li> : null}

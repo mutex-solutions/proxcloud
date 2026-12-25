@@ -90,9 +90,13 @@ func chartReadsOSBase(chartVersion string) bool {
 	return chartAtLeast(chartVersion, postgresOSBaseChart)
 }
 
-// chartAtLeast compares a chart version with a release; one that cannot be read is older than any.
+// chartAtLeast compares a chart version with a release; one that cannot be read is older than any. "0.7.0-rc.1" and
+// "0.7.0+build.2" count as 0.7.0.
 func chartAtLeast(chartVersion string, release []int) bool {
-	numbers, _, _ := strings.Cut(strings.TrimPrefix(chartVersion, "v"), "-")
+	numbers := strings.TrimPrefix(chartVersion, "v")
+	if i := strings.IndexAny(numbers, "-+"); i >= 0 {
+		numbers = numbers[:i]
+	}
 	v, err := parseVersion(numbers)
 	return err == nil && slices.Compare(v, release) >= 0
 }

@@ -39,7 +39,7 @@ func newFetcher(allowInternal bool) *fetcher {
 	f := &fetcher{allowInternal: allowInternal}
 	f.client = &http.Client{
 		Timeout:   10 * time.Second,
-		Transport: &http.Transport{DialContext: dialer.DialContext, TLSHandshakeTimeout: 5 * time.Second},
+		Transport: &http.Transport{DialContext: dialer.DialContext, TLSHandshakeTimeout: 5 * time.Second, IdleConnTimeout: 90 * time.Second},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 3 {
 				return errors.New("too many redirects")

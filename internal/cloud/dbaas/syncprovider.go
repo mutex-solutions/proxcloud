@@ -349,6 +349,9 @@ func databaseData(app map[string]any, source *databaseSource) map[string]any {
 	}
 	if engine == EngineMariaDB {
 		setRestoreLimit(d, app, time.Now())
+		if growthRestarts(app) {
+			d["storage_restarts"] = true
+		}
 	}
 	if sc := digStr(values, "storage", "storageClassName"); sc != "" {
 		d["storage_class"] = sc

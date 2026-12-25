@@ -985,7 +985,8 @@ func storeInternalService(namespace string) string {
 // fence, the platform's internal backup store when spec.objectStore is enabled and the run has the limited
 // internal store's root credential (in.StoreBackupAdmin; sealed in the row secret for the portal to create each
 // project's limited user; never in config or any answer), no backup store otherwise, PostgreSQL with one instance or
-// three, placed by the machines of the dbaas group, held back from new projects, and the marker that adopts a row at the next run. kubeconfig
+// three, placed by the machines of the dbaas group, the room for the copies of a MariaDB backup where the platform runs
+// MariaDB (mariaDBStaging), held back from new projects, and the marker that adopts a row at the next run. kubeconfig
 // is the workload's proxcloud service account (provider secret).
 func ProviderBodies(b *BOM, in RenderInput, kubeconfig string) (kubernetes, database map[string]any) {
 	regions := map[string]any{in.Region: map[string]any{"displayName": in.RegionName}}
@@ -1033,6 +1034,9 @@ func ProviderBodies(b *BOM, in RenderInput, kubeconfig string) (kubernetes, data
 	databaseConfig := map[string]any{
 		"lbAddressPool": "services", "storageClasses": []any{"std"}, "egressFence": true, "scheduling": scheduling,
 		"engines": map[string]any{"postgresql": map[string]any{"versions": []any{"17", "18"}, "default": "18", "replicas": []any{1, 3}}},
+	}
+	if gi := mariaDBStaging(b, in); gi > 0 {
+		databaseConfig[StagingKey], databaseConfig[StagingRunKey] = gi, gi
 	}
 	dbSecret := map[string]any{"kubeconfig": kubeconfig}
 	// The platform's internal store, when the run holds its root credential and the BOM names the store. Without

@@ -86,6 +86,41 @@ func operatorPair(v map[string]any, name string) {
 		"topologyKey": "kubernetes.io/hostname", "labelSelector": map[string]any{"matchLabels": map[string]any{"app.kubernetes.io/name": name}}}}}}
 }
 
+// StagingKey is the key of config.database on the databases provider that says how many GiB of a database machine's system
+// disk one backup or restore of a MariaDB may use for its copies (dbaas.Config.MariaDBStagingGi). StagingRunKey beside it
+// is the figure the last run wrote there, so that the next one can tell its own from one somebody set by hand.
+const StagingKey, StagingRunKey = "mariadbStagingGi", "mariadbStagingGiByRun"
+
+// mariaDBStaging is the figure for the installation: half of the system disk of a dbaas machine, with which the settings
+// page counts too (mariadbCeiling in web/admin/src/pages/platform/model.ts). 0 for a platform that does not run MariaDB.
+func mariaDBStaging(b *BOM, in RenderInput) int {
+	if b.Feature(databaseEngineOf(dbaas.EngineMariaDB).feature) == nil {
+		return 0
+	}
+	for _, g := range in.Cluster.NodeGroups {
+		if g.Name == GroupDBaaS {
+			return g.DiskGiB / 2
+		}
+	}
+	return 0
+}
+
+// adoptStaging writes the body's figure on the row of the databases provider when the row has none, or the one a run wrote:
+// it follows the disk of the machines. Another figure was set by hand and stays. 0 is none, as for the portal, which takes the
+// chart's default then (dbaas.Config.setStaging).
+func adoptStaging(row, body map[string]any) {
+	gi := dig(body, "config", "database", StagingKey)
+	db, _ := dig(row, "config", "database").(map[string]any)
+	if gi == nil || db == nil {
+		return
+	}
+	// The row was read from the store, where every number is a float64.
+	has := db[StagingKey]
+	if n, number := has.(float64); has == nil || number && n < 1 || fmt.Sprint(has) == fmt.Sprint(db[StagingRunKey]) {
+		db[StagingKey], db[StagingRunKey] = gi, gi
+	}
+}
+
 // problems is what BOM.Validate refuses of c as e's operator.
 func (e *databaseEngine) problems(c *Component) []string {
 	var out []string

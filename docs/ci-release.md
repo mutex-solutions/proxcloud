@@ -432,7 +432,7 @@ starts the API (whose reconcile pins them) and signs in with a scripted browser 
 
 `python3 test/mariadb/drill.py` runs the chart `database-cluster` against the real mariadb-operator with its webhook, the
 Cilium and the operator that the platform BOM pins, and a RustFS store, in kind with three machines whose volumes cannot
-move. No workflow runs it: run it by hand when the chart's MariaDB part or the operator's version changes, and before a lab
+move, and a fourth for one of the steps. No workflow runs it: run it by hand when the chart's MariaDB part or the operator's version changes, and before a lab
 run. It needs Docker, kind, kubectl, helm, Go and curl, about 12 GiB of memory and half an hour. It works in a directory
 of its own below `DRILL_DIR` (or the temporary directory) with a cluster whose name it makes up, and removes only these.
 `test/mariadb/test_drill.py` checks that without a cluster, in the `installer` job.
@@ -442,17 +442,26 @@ of its own below `DRILL_DIR` (or the temporary directory) with a cluster whose n
   takes it out.
 - **A restore of an older backup**, by its time, with the rows counted: into one instance, and from three into three with the
   rows of each.
-- **The update**: databases made on 0.6.2 take the chart of the tree. One had a schedule change that was refused, one is a
-  restored one, one runs 10.11 with three instances.
+- **The update**: databases made on 0.6.2 and on 0.6.4 take the chart of the tree, one sync wave after the other as ArgoCD
+  applies it. One had a schedule change, which 0.6.2 refuses, one is a restored one, one is a restore that asked for a replay
+  of the logs, and one runs 10.11 with three instances, of which one lost its place and was made again by hand before, as the
+  guide has it.
+- **A replica that cannot follow** on the chart of the tree: alone, and while a sync renames the template of its backup.
+- **An outage**: a replica is away while the primary writes more than its logs may take. Without backups the logs stay and it
+  follows again; once backups were turned on the logs go and it is made again.
+- **A replica with an error** that is not a missing log: the numbers that the portal reads are in the status, the repair begins
+  after five minutes, and a restart asked for after that ends. The job of the repair runs beside the replica's own pod.
+- **A machine without room for the database**, for a restore: on 0.6.4 the volume is made there and the database never starts;
+  on the chart of the tree the job waits, and goes to a machine that has the room. The jobs of the other instances ask for as much.
 - **The portal's part**, which a chart alone cannot do: `drill.py portal` runs the portal's own code
   (`TestMariaDBDrillPortal`) as the service account of `deploy/dbaas-cluster/rbac.yaml`. It makes databases with one and with
   three instances, and one as v0.17 left it, and restores them, also after they were deleted. It resets passwords, and deletes databases with and
   without the right on volume claims. When `app` cannot sign in, it prints the operator's users and grants; `drill.py up portal` leaves the
   cluster up to look at.
-- `drill.py big` measures the staging space of a backup and a restore of data that does not compress, in about 25 minutes,
-  and fails when it is more than half of a 40 GiB system disk; the other half is for the system, its images and logs.
-  5 GiB took 10.9 GiB at most in the backup and 16.7 GiB in the restore.
-- **Not in it**: ArgoCD (helm merges, prunes and stops at a refusal as its sync does), Proxmox storage, a load balancer.
+- `drill.py big` measures the staging space of a backup and a restore of 4 GiB that do not compress, in about 25 minutes, and
+  fails when it is more than the chart allows on a machine with a system disk of 40 GiB. The backup took 8.6 of its 9 GiB,
+  the restore 13.3 of its 20 GiB.
+- **Not in it**: ArgoCD itself (helm merges, prunes and stops at a refusal as its sync does), Proxmox storage, a load balancer.
 
 ### The nightly run
 

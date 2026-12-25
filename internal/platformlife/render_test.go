@@ -561,7 +561,7 @@ func TestProviderBodiesCarryStage60Keys(t *testing.T) {
 	if len(loop) != 2 {
 		t.Fatalf("stage 60's provider loop has %d items, want 2", len(loop))
 	}
-	k8s, db := ProviderBodies(embedded(t), renderInput(), plantKubeconfig)
+	k8s, db := ProviderBodies(embedded(t).For(Spec{}), renderInput(), plantKubeconfig)
 	for i, c := range []struct {
 		body           map[string]any
 		added, removed []string

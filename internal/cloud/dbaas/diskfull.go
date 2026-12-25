@@ -73,12 +73,24 @@ func ArchivesWAL(c map[string]any) bool {
 // slotLimitChart is the first database chart that sets max_slot_wal_keep_size (cnpgParameters).
 var slotLimitChart = []int{0, 6, 4}
 
+// chartBacksUp reports that the chart renders the backups of a database (database-cluster.backupEnabled).
+func chartBacksUp(values map[string]any) bool {
+	return dig(values, "backup", "enabled") == true && digStr(values, "backup", "s3", "bucket") != "" && digStr(values, "backup", "s3", "endpoint") != ""
+}
+
+// growthRestarts reports a MariaDB whose instances restart for a larger disk: the chart limits its binary logs by the
+// size of the disk where it has several instances and backups. Read from what the chart gets, not from the backup policy
+// that the customer sees, which reads as off while the database has another store than its location.
+func growthRestarts(app map[string]any) bool {
+	values := appValues(app)
+	return digStr(values, "engine") == EngineMariaDB && intAt(values, "instances") > 1 && chartBacksUp(values) &&
+		chartAtLeast(chartOf(app), mariaDBSettingsChart)
+}
+
 // chartSlotLimit is the max_slot_wal_keep_size that the chart renders for a database, "" when it renders none.
 func chartSlotLimit(app map[string]any) string {
 	values := appValues(app)
-	backup, _ := values["backup"].(map[string]any)
-	backsUp := backup["enabled"] == true && digStr(backup, "s3", "bucket") != "" && digStr(backup, "s3", "endpoint") != "" // database-cluster.backupEnabled
-	if engine := digStr(values, "engine"); engine != EnginePostgreSQL && engine != EngineFerretDB || intAt(values, "instances") < 2 || !backsUp ||
+	if engine := digStr(values, "engine"); engine != EnginePostgreSQL && engine != EngineFerretDB || intAt(values, "instances") < 2 || !chartBacksUp(values) ||
 		!chartAtLeast(digStr(app, "spec", "source", "targetRevision"), slotLimitChart) {
 		return ""
 	}

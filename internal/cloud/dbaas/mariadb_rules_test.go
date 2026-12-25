@@ -385,7 +385,8 @@ func TestMariaDBKeepsItsStoreWithItsCredentials(t *testing.T) {
 }
 
 // The room for the staging copy is written at create and again with each change of the backups and of the chart, beside
-// the customer's parameters. Without the provider's figure, and for the other engines, there is no key.
+// the customer's parameters. Without the provider's figure, and for the other engines, there is no key, and one from before
+// the figure was taken away goes: the chart's default of 20 GiB holds then, also in what is rendered.
 func TestMariaDBStaging(t *testing.T) {
 	room := func(n int) func(cfg *Config) { return func(cfg *Config) { cfg.MariaDBStagingGi = n } }
 	svc, _, spec, values := mariaDB(t, "0.7.0", room(20))
@@ -408,6 +409,28 @@ func TestMariaDBStaging(t *testing.T) {
 		}
 		if got := values()["mariadb"]; !reflect.DeepEqual(plainJSON(got), plainJSON(map[string]any{"stagingGi": 80 + i, "parameters": map[string]any{"max_connections": "300"}})) {
 			t.Errorf("change %d: %v", i, got)
+		}
+	}
+	for i, change := range []func() error{
+		func() error {
+			return svc.SetBackup(t.Context(), spec.ProjectID, spec.ID, BackupSpec{Enabled: true, Schedule: "0 6 * * *"})
+		},
+		func() error { return svc.TriggerProjectBackup(t.Context(), spec.ProjectID, spec.ID, "20261225-120000") },
+		func() error { return svc.SetChartVersion(t.Context(), spec.ID, "0.7.2") },
+	} {
+		svc.cfg.MariaDBStagingGi = 0
+		values()["mariadb"].(map[string]any)["stagingGi"] = 80
+		if err := change(); err != nil {
+			t.Fatal(err)
+		}
+		if got := values()["mariadb"]; !reflect.DeepEqual(plainJSON(got), plainJSON(map[string]any{"parameters": map[string]any{"max_connections": "300"}})) {
+			t.Errorf("change %d after the figure was taken away: %v", i, got)
+		}
+	}
+	for _, doc := range renderChart(t, values()) {
+		if doc["kind"] == "PhysicalBackup" && (digStr(doc, "spec", "resources", "requests", "ephemeral-storage") != "20Gi" ||
+			digStr(doc, "spec", "stagingStorage", "volume", "emptyDir", "sizeLimit") != "9216Mi") {
+			t.Errorf("after the figure was taken away a backup asks for %v and may use %v", dig(doc, "spec", "resources"), dig(doc, "spec", "stagingStorage"))
 		}
 	}
 	// On an operator's own store, and where backups are turned on.

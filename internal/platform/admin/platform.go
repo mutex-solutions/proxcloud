@@ -1295,7 +1295,8 @@ func (h *Handler) platformSeedRotate(w http.ResponseWriter, r *http.Request) {
 // answers its id. A row is the installation's by config.provider plus config.platformInstallationId; on an adopted
 // row only the keys stage 10 owns, the kubeconfig and the object store's admin keys (when the body carries them, as
 // a re-apply after a Remove mints new root keys) are rewritten. The list and the insert run in one transaction
-// under the installation's run lock, so two runners cannot both find no row and both create one. A body the provider
+// under the installation's run lock, so two runners cannot both find no row and both create one. The row it adopts is
+// locked and read again, so a save of an operator (writeProvider) comes before or after, and is kept. A body the provider
 // validation refuses is ErrProviderConflict: no retry changes it. An object-store row refused by its live connection
 // check is ErrObjectStoreUnavailable instead: the store may answer at the next look.
 func (h *Handler) PlatformRegister(ctx context.Context, body map[string]any) (id string, err error) {
@@ -1319,6 +1320,16 @@ func (h *Handler) PlatformRegister(ctx context.Context, body map[string]any) (id
 		rows, err := h.repo.ListRaw(ctx, externalServiceCollection)
 		if err != nil {
 			return err
+		}
+		for i, row := range rows {
+			if c, _ := row["config"].(map[string]any); c["provider"] != cfg["provider"] || c[platformlife.ProviderMarker] != installation {
+				continue
+			}
+			var now pgdoc.M // stays empty for a row that was deleted meanwhile, which no body adopts
+			if _, err := h.repo.c(externalServiceCollection).GetForUpdate(ctx, str(row["_id"]), &now); err != nil {
+				return err
+			}
+			rows[i] = now
 		}
 		row, err := platformlife.AdoptProvider(rows, body)
 		if err != nil {

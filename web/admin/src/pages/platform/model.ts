@@ -443,9 +443,19 @@ export function sellMariaDB(f: Form, on: boolean, preset: Preset): Form {
   const follows = preset !== "custom" && dbaas.diskGiB === dbaasDisk(preset, f.mariadb)
   return { ...f, mariadb: on, groups: { ...f.groups, dbaas: { ...dbaas, diskGiB: follows ? dbaasDisk(preset, on) : dbaas.diskGiB } } }
 }
-// The data in GiB a MariaDB database can have for its backups and restores to fit for certain, also when nothing
-// compresses: half of the system disk is for their copies, and a restore holds the data twice beside the backup.
+// How much data in GiB a MariaDB database can have for its backups and restores to fit, also when nothing compresses:
+// half of the system disk is for their copies, and a restore holds the data twice beside the backup. Each run writes that
+// half to the databases provider (mariaDBStaging in internal/platformlife/databases.go).
 export const mariadbCeiling = (diskGiB: string) => Math.floor((num(diskGiB) || 0) / 10)
+// The room for those copies that somebody set by hand on the databases provider, which a run leaves alone. 0: there is
+// none, or a run wrote it. A stored 0 is none too, and the next run writes its own.
+export function mariadbOwnRoom(provider: DatabasesProvider | undefined): number {
+  const db = provider?.config?.database, own = Math.floor(Number(db?.mariadbStagingGi) || 0)
+  return own > 0 && own !== Number(db?.mariadbStagingGiByRun) ? own : 0
+}
+// Whether such a figure is more than half of the disk in the settings. A job asks for all of it, and a machine that has less
+// free never runs one, whatever the size of the database.
+export const mariadbRoomTooLarge = (own: number, diskGiB: string) => own * 2 > (num(diskGiB) || Infinity)
 
 // The memory in MiB the form places on each node, as the Check's capacity row counts it (Installation.PlannedMemoryMiB):
 // `run` is what the machines take; `need` adds the one more machine a rolling update of the control plane makes, which

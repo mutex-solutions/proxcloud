@@ -2656,6 +2656,12 @@ newer, and a platform chart of 0.1.8 or newer, without which every new password 
   on the platform cluster before a run took the engine on, the run stops (`component_unhealthy`) before it applies any
   component of the platform cluster: ArgoCD would overwrite the objects of an operator installed by hand, and two
   operators would work on the same databases.
+- **The room for the copies of a backup.** MariaDB's backups and restores are copied to the system disk of a `dbaas` machine
+  first. Each run writes half of the disk that the settings give these machines to the databases provider
+  (`config.database.mariadbStagingGi`), so the largest database that the settings page names, a tenth of the disk, is right for
+  every size. A figure set by hand stays, and so does every database until its backups or its chart change
+  ([managed-dbaas.md](managed-dbaas.md#provider-registration)). A platform that does not run MariaDB gets no such key, and an
+  update of ProxCloud without an apply writes nothing.
 - **It stays.** `status.databaseEngines` names the engines a run took on, written before the first Application. A save
   that drops one of them is `409 fixed_fields`: this release has no step that removes an operator, and deleting its
   CRDs would delete every database of the engine. A PUT without `spec.databases` keeps the stored engines.

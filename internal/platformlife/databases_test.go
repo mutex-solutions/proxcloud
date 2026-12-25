@@ -3,6 +3,7 @@ package platformlife
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -105,8 +106,8 @@ func TestValidateDatabases(t *testing.T) {
 }
 
 // A spec that asks for no engine renders the bytes it rendered before the BOM had one, on the BOM and on the site, and
-// one that asks for MariaDB gets the operator's Application, its chart repository in the project, and nothing else: the
-// two provider bodies stay the ones of every installation, PostgreSQL alone.
+// one that asks for MariaDB gets the operator's Application, its chart repository in the project, the room for the copies of
+// a backup on the databases provider, and nothing else: the providers offer PostgreSQL alone, as on every installation.
 func TestDatabaseEngineRender(t *testing.T) {
 	full := embedded(t)
 	without := copyBOM(full)
@@ -130,6 +131,15 @@ func TestDatabaseEngineRender(t *testing.T) {
 	}
 	repos := dig(got.projects[0], "spec", "sourceRepos")
 	golden(t, "render-databases-mariadb.golden.yaml", yamlDoc(t, map[string]any{"application": added[0], "sourceRepos": repos}))
+	// The provider gets the room for the copies of a backup, half of a dbaas machine's disk, and offers what it did.
+	db := dig(got.dbBd, "config", "database").(map[string]any)
+	for _, g := range renderInput().Cluster.NodeGroups {
+		if g.Name == GroupDBaaS && (g.DiskGiB < 2 || db[StagingKey] != g.DiskGiB/2 || db[StagingRunKey] != g.DiskGiB/2) {
+			t.Errorf("with a disk of %d GiB the provider says %v, written by the run: %v", g.DiskGiB, db[StagingKey], db[StagingRunKey])
+		}
+	}
+	delete(db, StagingKey)
+	delete(db, StagingRunKey)
 	// Everything but the Application and the project's repository is what it was.
 	got.apps = slices.DeleteFunc(got.apps, func(a map[string]any) bool { return str(a, "metadata", "name") == ClusterName+"-mariadb-operator" })
 	got.projects[0]["spec"].(map[string]any)["sourceRepos"] = dig(base.projects[0], "spec", "sourceRepos")
@@ -142,6 +152,49 @@ func TestDatabaseEngineRender(t *testing.T) {
 	}
 	if !bytes.Equal(yamlDoc(t, map[string]any{"kubernetes": got.k8sBody, "database": got.dbBd}), providers) {
 		t.Error("the engine changed what the providers offer")
+	}
+}
+
+// The room for the copies of a MariaDB backup follows the disk of the dbaas machines on an adopted provider, as long as a run
+// wrote the figure that is there. One set by hand stays, and one that was taken away is written again. A platform without
+// MariaDB writes nothing.
+func TestMariaDBStagingFollowsTheDisk(t *testing.T) {
+	full, err := Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := func(disk int, engines *DatabasesSpec) map[string]any {
+		_, db := ProviderBodies(full.BOM.For(Spec{Databases: engines}), RenderInput{ID: inID, Name: "lab", Region: "r1",
+			Cluster: RenderCluster{NodeGroups: []RenderNodeGroup{{Name: GroupSystem, DiskGiB: 500}, {Name: GroupDBaaS, Count: 2, DiskGiB: disk}}}}, "KUBECONFIG")
+		return db
+	}
+	for _, tc := range []struct {
+		name    string
+		has     string // config.database as the store has it
+		disk    int
+		engines *DatabasesSpec
+		want    string
+	}{
+		{"never written", `{}`, 160, withMariaDB(), "80 80"},
+		{"the smallest disk", `{}`, 20, withMariaDB(), "10 10"},
+		{"by the run before, the disk grew", `{"mariadbStagingGi":20,"mariadbStagingGiByRun":20}`, 160, withMariaDB(), "80 80"},
+		{"by hand, before any run wrote it", `{"mariadbStagingGi":60}`, 160, withMariaDB(), "60 <nil>"},
+		{"by hand, after a run", `{"mariadbStagingGi":60,"mariadbStagingGiByRun":80}`, 320, withMariaDB(), "60 80"},
+		{"taken away", `{"mariadbStagingGiByRun":80}`, 160, withMariaDB(), "80 80"},
+		{"set to 0", `{"mariadbStagingGi":0,"mariadbStagingGiByRun":80}`, 40, withMariaDB(), "20 20"},
+		{"no MariaDB", `{}`, 160, nil, "<nil> <nil>"},
+	} {
+		var db map[string]any
+		if err := json.Unmarshal([]byte(tc.has), &db); err != nil {
+			t.Fatal(err)
+		}
+		row, err := AdoptProvider([]map[string]any{{"_id": "svc-1", "config": map[string]any{"provider": "dbaas", ProviderMarker: inID, "database": db}}}, body(tc.disk, tc.engines))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprint(dig(row, "config", "database", StagingKey), " ", dig(row, "config", "database", StagingRunKey)); got != tc.want {
+			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)
+		}
 	}
 }
 
