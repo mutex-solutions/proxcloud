@@ -1237,9 +1237,9 @@ which `DELETE` takes, never the token). `sub` is the member who made it. `expire
 It needs a `name` of 1 to 100 characters, refuses a key it does not know and an `expiresAt` that is over (`400`), a
 suspended project, one that is being deleted and a registry the operator disabled (`409`), and a project without a
 container registry (`404`). `GET` lists the same fields without `token`, and `lastUsedAt`; it works without a registry
-too, and leaves out the logins of the platform's own builds. `DELETE` of an unknown id is a `404`. **No release can
-build the registry yet**: until a provider of the kind `registry` exists and the project is attached to it, no token can
-be made and the token service refuses every login.
+too, and leaves out the logins of the platform's own builds. `DELETE` of an unknown id is a `404`. Until the
+operator has switched the registry on ([managed-services.md](managed-services.md#container-registry)) and the project is attached
+to its provider, no token can be made and the token service refuses every login.
 
 Use in cluster: `POST /api/v1/project/{id}/registry/cluster-access` `{clusterId, namespace}`, with
 `project:cloud_resource:manage`, gives one namespace of the project's Kubernetes cluster a pull login. `clusterId` is the `id`
@@ -1567,7 +1567,8 @@ controller enable and the CSI gateway switch answer
 It ends when Kamaji has gone through the other control plane's new settings and reports it `Ready`, or after 15 minutes. A change
 that keeps the cluster's chart waits for nobody, nor does the clean-up after a CSI gateway switch. The operator's bump of all
 clusters (`POST /api/v1/admin/service/{id}/k8s-clusters/bump-chart`) answers `{"chartVersion", "bumped", "waiting", "errors"}`: `waiting` counts
-the clusters whose turn has not come. Send it again, every 15 seconds for example, until it is 0. Send the version with it,
+the clusters whose turn has not come. Send it again, every 15 seconds for example, until it is 0. `errors` has a text for each cluster that was not moved. A cluster with one
+API server that could not be moved to such a chart holds back those with several: they are in `errors` too, and nothing was changed on them. Send the version with it,
 `{"chartVersion": "0.3.2"}`: when the provider's is another one by then the answer is a `409` and no cluster is moved. Without a
 body it moves them to whatever the provider pins at that moment
 ([managed-k8s.md](managed-k8s.md#cpu-of-a-hosted-control-plane)).
@@ -2170,7 +2171,7 @@ are several, `errors.details.problems`.
   ([managed-services.md](managed-services.md#database-engines-beyond-postgresql)).
 - `spec.registry {enabled, host, address, sizeGiB, defaultQuotaGiB, portalURL, portalCA, tls {mode, acmeEmail}}` asks for the
   platform's container registry ([managed-services.md](managed-services.md#container-registry)). It is `400
-  invalid_installation` while the installed release's BOM has no registry, which is every release so far. `tls.mode` is
+  invalid_installation` while the installed release's BOM has no registry: every release before 0.18.0. `tls.mode` is
   `acme-dns-cloudflare` (also when absent) or `upload`; an empty `portalURL` is filled in with `PROXCLOUD_SELF_API_BASE_URL`.
   A PUT of an installed platform without the block keeps the stored one. `status.registry {host, address, sizeGiB, storage,
   diskMBps, diskIOPS, tlsMode, defaultQuotaGiB, portalURL, portalCA, applied, sandboxes}` is what a run built or began to
@@ -2458,7 +2459,8 @@ are several, `errors.details.problems`.
   (`installed`, `target`, `newer`, `changes`, `blocking`, `upgrade`). `upgrade.effects` holds
   `{service, interrupts, what}` for each service customers use: `what` is what they notice of the upgrade, `interrupts`
   says to tell them first. It is absent when the upgrade replaces machines: the rows `roll/...` say it then. With the row `announcers` in
-  `upgrade.changes` it has a line for the addresses of clusters and databases. While the row `kamaji-cpu` of the Check warns of busy machines, the line
+  `upgrade.changes` it has a line for the addresses of clusters and databases. When new clusters start to request CPU it has the line
+  `Kubernetes clusters, afterwards`, which asks the operator for a bump of all clusters ([managed-k8s.md](managed-k8s.md#cpu-of-a-hosted-control-plane)). While the row `kamaji-cpu` of the Check warns of busy machines, the line
   `Kubernetes clusters` of an upgrade that restarts something on the platform cluster says so, with `interrupts` true; that blocks nothing. `target` is
   the BOM an apply without `targetBom` runs with: this release's for a new
   installation (`changes` then lists every component), the installed one for an
@@ -2477,9 +2479,10 @@ are several, `errors.details.problems`.
   image, sandbox DNS or nodes of a node group without an apply that has done it. `changes`, or `upgrade.changes`
   when only the upgrade does it, holds `{cluster: "pc-platform", name: "etcd.members", from: "1", to: "3", class: "chart",
   stage: "workload-platform", impact, blocking}` while the run would give the tenants' etcd more members; what stands against it
-  (no room, a certificate, a volume left over) is in `blocking` beside it as `etcd.members: ...`. `upgrade.changes` holds
+  (no room, a certificate, a volume left over) is in `blocking` beside it as `etcd.members: ...`, which also says, without that row, that a member finds no
+  machine with room for its CPU request ([managed-services.md](managed-services.md#three-members-of-etcd)). A row without `to` says that the platform cluster could not be read. `upgrade.changes` holds
   `{cluster: "pc-platform", name: "etcd.cpu", to: "50m", class: "chart", stage: "workload-platform", impact}` when the move replaces the
-  members for a CPU request alone, which no BOM of a release does. It holds `{cluster: "pc-platform", name: "evictAfterSeconds",
+  members for a CPU request alone, as the one from 0.17.x to 0.18.0 does. It holds `{cluster: "pc-platform", name: "evictAfterSeconds",
   to: "<components>", class: "chart", stage: "workload-platform", impact}` when the move replaces the pods of these components once because
   they leave a lost machine sooner ([managed-services.md](managed-services.md#a-system-machine-that-is-off)). `upgrade.changes` holds `{cluster: "pc-platform", name: "controlPlane.memory", from: "4 GiB",
   to: "6 GiB or more", class: "refused", blocking}` while a control plane machine, in the settings or as it runs, has less than an

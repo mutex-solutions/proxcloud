@@ -255,14 +255,16 @@ func TestServicesGatewayMoveInThePlan(t *testing.T) {
 	}
 }
 
-// The move to storePagesChart as a release pins it: from 0.3.3 the chart renders the same, so the plan keeps the version
+// The move to storePagesChart as this BOM pins it: from 0.3.3 the chart renders the same, so the plan keeps the version
 // row and announces no interruption. From the versions before it the pods are replaced.
 func TestServicesGatewayMoveThatRendersTheSame(t *testing.T) {
 	old, cur, in := copyBOM(embedded(t)), copyBOM(embedded(t)), storeRunInstallation(t)
 	c := comp(t, cur, ClusterWorkload, servicesGateway)
-	c.Chart.Version, c.Chart.Digest, c.UpgradeFrom = storePagesChart, "sha256:"+strings.Repeat("f", 64), []string{"0.3.1", "0.3.2", "0.3.3"}
+	if c.Chart.Version != storePagesChart || !slices.Equal(c.UpgradeFrom, []string{"0.3.1", "0.3.2", "0.3.3"}) {
+		t.Fatalf("the BOM pins gateway chart %s, upgradeFrom %v", c.Chart.Version, c.UpgradeFrom)
+	}
 	for _, from := range c.UpgradeFrom {
-		comp(t, old, ClusterWorkload, servicesGateway).Chart.Version = from
+		comp(t, old, ClusterWorkload, servicesGateway).Chart = Chart{Repo: c.Chart.Repo, Name: c.Chart.Name, Version: from, Digest: "sha256:" + strings.Repeat("f", 64)}
 		rows, rolls := in.featureRows(Classify(old, cur), cur), from != "0.3.3"
 		if len(rows) != 1 || rows[0].From != from || rows[0].To != storePagesChart || rows[0].Class != ClassChart || rows[0].Blocking != "" ||
 			strings.Contains(rows[0].Impact, "30 seconds") != rolls || strings.Contains(rows[0].Impact, "no pod is replaced") == rolls {

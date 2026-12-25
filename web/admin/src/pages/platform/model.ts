@@ -172,7 +172,7 @@ export type BOM = {
 // Whether the release an install runs with can build sandboxes: its BOM has the sandbox chart.
 export const bomOffersSandboxes = (bom?: BOM) => !!bom?.components.some((c) => c.feature === "sandbox")
 // Whether chart version v (1.2.3, v1.2.3, 1.2.3-rc.1) is at least want; false for anything that is not three numbers.
-function chartAtLeast(v: string, want: number[]): boolean {
+export function chartAtLeast(v: string, want: number[]): boolean {
   const p = v.replace(/^v/, "").split(/[-+]/)[0].split(".").map(Number)
   if (p.length !== 3 || p.some(Number.isNaN)) return false
   for (let i = 0; i < 3; i++) if (p[i] !== want[i]) return p[i] > want[i]

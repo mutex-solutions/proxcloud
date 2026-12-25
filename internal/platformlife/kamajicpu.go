@@ -2,15 +2,20 @@ package platformlife
 
 // kamajicpu.go: whether the machines that run the customers' control planes have CPU to spare. During an upgrade Cilium
 // restarts there and API servers start beside the ones they replace, and what is short then is taken from the API servers
-// that serve.
+// that serve. And whether they have room for the CPU that the members of etcd request (etcdRoom).
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 )
 
 const (
@@ -106,4 +111,157 @@ func (p *Plan) NeedKamajiCPU(ctx context.Context, in *Installation, capi *pve.Cl
 // hasTag reports that a VM's tags, as Proxmox lists them, name tag.
 func hasTag(tags, tag string) bool {
 	return slices.Contains(strings.FieldsFunc(tags, func(c rune) bool { return c == ';' || c == ',' || c == ' ' }), tag)
+}
+
+// etcdMemberRequests is the CPU and the memory b's render requests for a member of a store of so many (etcdValues).
+func etcdMemberRequests(b *BOM, members int) (cpu, memory int64) {
+	v, _ := etcdValues(RenderEtcd{Members: max(members, 1), CPU: kamaji.ChartHasControlPlaneCPU(b.TenantCharts.Kubernetes.Version)})
+	cpu, _ = sandbox.ParseCPUMilli(dig(v, "resources", "requests", "cpu"))
+	memory, _ = sandbox.ParseMemBytes(dig(v, "resources", "requests", "memory"))
+	return cpu, memory
+}
+
+// etcdRoom is why a member of etcd that joins, or is replaced for a larger request, would find no machine that takes it ("":
+// each finds one, or none asks for more). A pod that finds none stays Pending, and with one member every tenant API server is
+// away for that long. joins are the members the store does not have yet, in the order they come, and ordinals those that run, in
+// the order they are replaced after that: the one before holds its room already. Counted
+// is what the pods of a machine request, not what they use, as the scheduler does; one that is on its way out still counts. A member
+// that has no machine now is passed over: it is down already, and to refuse helps nobody.
+func etcdRoom(ctx context.Context, wl *kamajik8s.Client, b *BOM, ns string, members int, joins, ordinals []int) (string, error) {
+	needCPU, needMemory := etcdMemberRequests(b, members)
+	if needCPU == 0 {
+		return "", nil
+	}
+	pods, err := wl.ListPodsAllNamespaces(ctx, "")
+	if err != nil {
+		return "", err
+	}
+	type room struct{ cpu, memory int64 }
+	taken := map[string]room{}
+	member := map[int]map[string]any{}
+	holds := map[string]int{} // the members on a machine
+	for _, p := range pods {
+		if phase := str(p, "status", "phase"); phase == "Succeeded" || phase == "Failed" {
+			continue
+		}
+		node := str(p, "spec", "nodeName")
+		cpu, memory := sandbox.PodRequests(p)
+		taken[node] = room{taken[node].cpu + cpu, taken[node].memory + memory}
+		for i := range etcdThree {
+			if node == "" || str(p, "metadata", "namespace") != ns || str(p, "metadata", "name") != etcdPod(i) {
+				continue
+			}
+			if holds[node]++; slices.Contains(ordinals, i) && (cpu < needCPU || memory < needMemory) {
+				member[i] = p
+			}
+		}
+	}
+	if len(member)+len(joins) == 0 {
+		return "", nil
+	}
+	nodes, err := wl.ListNodes(ctx)
+	if err != nil {
+		return "", err
+	}
+	free, machine := map[string]room{}, map[string]map[string]any{}
+	for _, n := range nodes {
+		name := str(n, "metadata", "name")
+		machine[name] = n
+		cpu, okCPU := sandbox.ParseCPUMilli(dig(n, "status", "allocatable", "cpu"))
+		memory, okMemory := sandbox.ParseMemBytes(dig(n, "status", "allocatable", "memory"))
+		if okCPU && okMemory && takesKamaji(n) {
+			free[name] = room{cpu - taken[name].cpu, memory - taken[name].memory}
+		}
+	}
+	since, beside := " from this release on", ""
+	if len(joins) > 0 {
+		since, beside = "", " when the members before it run"
+	}
+	for n, i := range slices.Concat(joins, ordinals) {
+		p := member[i]
+		if p == nil && n >= len(joins) {
+			continue
+		}
+		own := str(p, "spec", "nodeName") // "" of a member that joins
+		if f, ok := free[own]; ok {
+			// Its pod goes first.
+			cpu, memory := sandbox.PodRequests(p)
+			free[own] = room{f.cpu + cpu, f.memory + memory}
+			holds[own]--
+		}
+		volume, err := claimVolume(ctx, wl, ns, "data-"+etcdPod(i))
+		if err != nil {
+			return "", err
+		}
+		at, left := "", []string{}
+		// Its own machine first: there it takes no memory from others. Then as the scheduler prefers: the fewest members
+		// (etcdValues), the most room.
+		names := slices.SortedFunc(maps.Keys(free), func(a, b string) int {
+			return cmp.Or(cmp.Compare(holds[a], holds[b]), cmp.Compare(free[b].cpu, free[a].cpu), cmp.Compare(a, b))
+		})
+		names = slices.DeleteFunc(names, func(name string) bool { return name == own })
+		for _, name := range append([]string{own}, names...) {
+			f, ok := free[name]
+			if !ok || !volumeReaches(volume, machine[name]) {
+				continue
+			}
+			if f.cpu >= needCPU && f.memory >= needMemory {
+				at = name
+				break
+			}
+			left = append(left, fmt.Sprintf("%s has %dm and %d MiB", name, max(f.cpu, 0), max(f.memory, 0)>>20))
+		}
+		if at != "" {
+			free[at] = room{free[at].cpu - needCPU, free[at].memory - needMemory}
+			holds[at]++
+			continue
+		}
+		where := "no machine of the group kamaji that is Ready takes pods and can hold its volume"
+		if len(left) > 0 {
+			where = "of the machines that can hold its volume " + strings.Join(left, ", ") + " left that no pod requests" + beside
+		}
+		on := ""
+		if zone := str(machine[own], "metadata", "labels", "topology.kubernetes.io/zone"); zone != "" && dig(volume, "spec", "nodeAffinity") != nil {
+			on = " on the Proxmox node " + zone
+		}
+		size := fmt.Sprintf("%dm of CPU", needCPU)
+		if needMemory > 0 {
+			size += fmt.Sprintf(" and %d MiB of memory", needMemory>>20)
+		}
+		again := ""
+		if p != nil {
+			again = " again"
+		}
+		return fmt.Sprintf("%s requests %s%s, and %s. It would not start%s. Add a machine to the group%s (a higher minimum when it autoscales).",
+			etcdPod(i), size, since, where, again, on), nil
+	}
+	return "", nil
+}
+
+// addsKamaji: the settings ask for more machines of the group kamaji than there are.
+func (in *Installation) addsKamaji(ctx context.Context, wl *kamajik8s.Client) (bool, error) {
+	nodes, err := wl.ListNodes(ctx)
+	have := 0
+	for _, n := range nodes {
+		if str(n, "metadata", "labels", GroupLabel) == groupKamaji {
+			have++
+		}
+	}
+	return slices.ContainsFunc(in.Spec.platformCluster().NodeGroups, func(g NodeGroup) bool { return g.Name == groupKamaji && g.floor() > have }), err
+}
+
+// takesKamaji: the scheduler can put a pod of the group kamaji on node n.
+func takesKamaji(n map[string]any) bool {
+	taints, _ := dig(n, "spec", "taints").([]any)
+	return str(n, "metadata", "labels", GroupLabel) == groupKamaji && condition(n, "Ready") == "True" && dig(n, "spec", "unschedulable") != true &&
+		!slices.ContainsFunc(taints, func(t any) bool { return dig(t, "effect") != "PreferNoSchedule" && dig(t, "key") != GroupTaintKey })
+}
+
+// claimVolume is the volume of claim ns/name, nil while it has none.
+func claimVolume(ctx context.Context, wl *kamajik8s.Client, ns, name string) (map[string]any, error) {
+	claim, err := wl.GetCore(ctx, "persistentvolumeclaims", ns, name)
+	if err != nil || str(claim, "spec", "volumeName") == "" {
+		return nil, err
+	}
+	return wl.GetClusterScoped(ctx, "", "v1", "persistentvolumes", str(claim, "spec", "volumeName"))
 }

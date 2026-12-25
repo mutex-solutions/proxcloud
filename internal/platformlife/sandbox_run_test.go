@@ -297,9 +297,9 @@ func TestUpgradeFromTheLastReleaseBuildsNoSandbox(t *testing.T) {
 		classes["/tenantCharts.kubernetes"] != ClassRecordOnly || classes["seed/capi"] != ClassChart || classes["workload/capi-tenant"] != ClassChart ||
 		classes["workload/platform"] != ClassChart || classes["/images.capmox"] != ClassProviderImage || classes["/images.clusterctl"] != ClassProviderImage ||
 		classes["/tenantCharts.database"] != ClassRecordOnly || classes["workload/barman-cloud"] != ClassAdded ||
-		classes["workload/objectstore"] != ClassAdded || classes["workload/objectstore-internal"] != ClassAdded || classes["workload/services-gateway"] != ClassAdded || classes["workload/mariadb-operator"] != ClassAdded ||
+		classes["workload/objectstore"] != ClassAdded || classes["workload/objectstore-internal"] != ClassAdded || classes["workload/services-gateway"] != ClassAdded || classes["workload/registry"] != ClassAdded || classes["workload/mariadb-operator"] != ClassAdded ||
 		classes["seed/cert-manager"] != ClassChart || classes["workload/cert-manager"] != ClassChart || classes["workload/cilium"] != ClassChart || classes["workload/proxmox-csi"] != ClassChart ||
-		classes["workload/cnpg"] != ClassChart || classes["workload/kamaji-crds"] != ClassChart || classes["workload/kamaji-etcd"] != ClassChart || classes["workload/kamaji"] != ClassChart || classes[ClusterName+"/"+evictRow] != ClassChart || len(classes) != 24 {
+		classes["workload/cnpg"] != ClassChart || classes["workload/kamaji-crds"] != ClassChart || classes["workload/kamaji-etcd"] != ClassChart || classes["workload/kamaji"] != ClassChart || classes[ClusterName+"/"+evictRow] != ClassChart || len(classes) != 25 {
 		t.Fatalf("the rows of the move: %v", classes)
 	}
 
