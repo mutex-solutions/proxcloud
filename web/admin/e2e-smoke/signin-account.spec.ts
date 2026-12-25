@@ -57,6 +57,7 @@ test("another account than last time is asked about before the console runs, the
   await inConsole(page)
   await expect(question(page)).toHaveCount(0)
 
+  await page.goto("/theme-init.js") // the console of before is gone, and its last calls with it
   seen.api = []
   await signedInAs(page, "mallory")
   await expect(question(page).getByRole("heading")).toHaveText("You are now signed in as mallory@example.com")

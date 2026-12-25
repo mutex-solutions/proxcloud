@@ -7,13 +7,16 @@ package project
 // cluster. On real PostgreSQL with the cluster faked (fnEnv).
 
 import (
+	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
@@ -790,3 +793,72 @@ func TestFunctionSweepAndCreateCross(t *testing.T) {
 }
 
 // lockedBuffer collects log output from any goroutine.
+
+// The end of a deployment takes no session of the pool for advisory locks: sandbox commands hold one each for as long
+// as they run, and eight of them fill it.
+func TestFunctionFinishesWhileLockSessionsAreTaken(t *testing.T) {
+	e := newFnEnv(t)
+	id := e.ready(`{"name":"api","image":"nginx:1"}`)
+	path := "/project/p/functions/" + id
+	for n := range 8 {
+		release, ok, err := e.db.TryAdvisoryLock(e.ctx, fmt.Sprint("sandbox-capture:", n))
+		if err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		defer release()
+	}
+	ctx, cancel := context.WithTimeout(e.ctx, 300*time.Millisecond)
+	defer cancel()
+	if _, _, err := e.db.TryAdvisoryLock(ctx, "one more"); err == nil {
+		t.Fatal("the pool has room: this test proves nothing")
+	}
+
+	all := e.ctx
+	e.ctx, cancel = context.WithTimeout(all, 10*time.Second)
+	defer cancel()
+	if code, _ := e.call("owner-p", "PATCH", path, `{"image":"nginx:2"}`); code != 200 || !e.settle(id, false) {
+		t.Fatalf("a deployment: %d", code)
+	}
+	if fn := e.fn(id); fn.DeployingID != "" || fn.Image != "nginx:2" || fn.FinishingUntil != nil {
+		t.Fatalf("not adopted: %+v", fn)
+	}
+	e.cluster.failOnce = map[string]error{"ApplyCR": &kamajik8s.APIError{Status: http.StatusInternalServerError, Message: "etcd is down"}}
+	if code, _ := e.call("owner-p", "PATCH", path, `{"image":"nginx:3"}`); code != 503 || e.fn(id).DeployingID != "" {
+		t.Fatalf("a deployment that the cluster refuses: %d, claim %q", code, e.fn(id).DeployingID)
+	}
+	if code, _ := e.call("owner-p", "PATCH", path, `{"image":"nginx:4"}`); code != 200 {
+		t.Fatalf("the next deployment: %d", code)
+	}
+	e.backstop(id)
+	if fn := e.fn(id); fn.DeployingID != "" || fn.Image != "nginx:4" {
+		t.Fatalf("after the deploy sync: %+v", fn)
+	}
+}
+
+// A function whose settled deployment somebody is bringing in line is left to them, until they must be dead. One that
+// fails at it lets the next caller go on at once.
+func TestFunctionFinishAfterACrash(t *testing.T) {
+	e := newFnEnv(t)
+	id := e.ready(`{"name":"api","image":"nginx:1"}`)
+	path := "/project/p/functions/" + id
+	if code, _ := e.call("owner-p", "PATCH", path, `{"image":"bad:2"}`); code != 200 {
+		t.Fatalf("patch: %d", code)
+	}
+	e.cluster.fail = map[string]error{"ApplyCR": &kamajik8s.APIError{Status: http.StatusInternalServerError, Message: "etcd is down"}}
+	e.settle(id, true)
+	if fn := e.fn(id); fn.DeployingID == "" || fn.FinishingUntil != nil {
+		t.Fatalf("after a restore that failed: claim %q, mark %v", fn.DeployingID, fn.FinishingUntil)
+	}
+	e.cluster.fail = nil
+	applies := e.cluster.calls["ApplyCR"]
+	e.seenAgo(id, "finishingUntil", -time.Minute)
+	e.backstop(id)
+	if fn := e.fn(id); fn.DeployingID == "" || e.cluster.calls["ApplyCR"] != applies {
+		t.Fatal("two callers bring the function in line at once")
+	}
+	e.seenAgo(id, "finishingUntil", time.Second)
+	e.backstop(id)
+	if fn := e.fn(id); fn.DeployingID != "" || fn.FinishingUntil != nil || fn.Image != "nginx:1" || depImage(e.cluster.get("fn-p", id)) != "nginx:1" {
+		t.Fatalf("after the time of a dead one: %+v", fn)
+	}
+}

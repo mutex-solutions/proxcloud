@@ -34,6 +34,9 @@ A release is tagged on its release line: vX.Y.Z and vX.Y.Z-rc.N on the branch re
                              the BOM pins was then current, or held back with a dated reason. The push run of the
                              release commit counts, and one started by hand; the daily run of main does not (its
                              commit is another). Reads the GitHub API with GH_TOKEN.
+  release_policy.py chart    exit 1 unless the checked-out commit is on origin/main or on a release branch
+                             origin/release/vX.Y: a managed chart (helm.yml) is tagged on reviewed commits only.
+                             Needs the full history and origin's branches.
   release_policy.py base     exit 1 when a pull request into a release line (BASE_REF release/*, BASE_SHA,
                              HEAD_SHA) holds commits of main the line lacks: every merge base of its head with
                              origin/main must be on the line. Any other event passes.
@@ -149,6 +152,17 @@ def lines_ahead(root=ROOT, older_than=None):
         if int(count.stdout):
             found.append((minor, match[0], int(count.stdout)))
     return [(line, n) for _, line, n in sorted(found)]
+
+
+def check_chart(root=ROOT):
+    """None when the commit checked out in `root` is on main or on a release branch of origin, else why not."""
+    prefix = "refs/remotes/origin/"
+    listed = _git(root, "for-each-ref", "--contains", "HEAD", "--format=%(refname)", prefix + "main", prefix + "release")
+    branches = [ref[len(prefix):] for ref in listed.stdout.split()] if listed.returncode == 0 else []
+    if any(branch == "main" or _LINE.fullmatch(branch) for branch in branches):
+        return None
+    return ("the tagged commit is neither on origin/main nor on a release branch release/vX.Y (or they are not "
+            "fetched): merge the chart first, then tag the merged commit")
 
 
 def _commits(n):
@@ -325,6 +339,8 @@ def _check(mode, env):
         return (check_upstream(env["GITHUB_REPOSITORY"], github_get, release_line(tag), head_commit(),
                                bom_upstream.holds_of(ROOT)),
                 "the upstream versions were checked at this commit within the last %d hours" % UPSTREAM_HOURS)
+    if mode == "chart":
+        return check_chart(), "the tagged commit is on main or on a release branch"
     return (check_nightly(env["GITHUB_REPOSITORY"], github_get, release_line(tag), head_commit()),
             "every nightly run judged is green on its first attempt, or a triage verdict names it")
 
@@ -332,7 +348,7 @@ def _check(mode, env):
 def main():
     if sys.argv[1:] == ["notice"]:
         return notice(os.environ)
-    if sys.argv[1:] in (["line"], ["nightly"], ["base"], ["older"], ["upstream"]):
+    if sys.argv[1:] in (["line"], ["nightly"], ["base"], ["older"], ["upstream"], ["chart"]):
         try:
             why, passed = _check(sys.argv[1], os.environ)
         except Exception as error:  # fail closed: a tag never goes on because the check could not run

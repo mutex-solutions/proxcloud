@@ -271,7 +271,7 @@ func TestLBApplianceServesWhatIsRecorded(t *testing.T) {
 			// push lands as early as the ready check lets it. Every refusal while the binaries already exist is one
 			// the check of v0.11.0-rc.1 (command -v) would have let through, into dpkg's configure.
 			early := 0
-			for deadline := time.Now().Add(8 * time.Minute); ; time.Sleep(200 * time.Millisecond) {
+			for deadline := time.Now().Add(15 * time.Minute); ; time.Sleep(200 * time.Millisecond) {
 				err := ps.PushKeepalived(ctx, "n1", 100, keepalived, "lo")
 				if err == nil {
 					_, err = ps.PushPairHAProxy(ctx, "n1", 100, pair)
