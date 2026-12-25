@@ -320,7 +320,7 @@ func (h *Handler) certItems(ctx context.Context, projectID string, c *lbCertific
 		return nil, err
 	}
 	item := dnsnames.Item{ID: "certificate/" + o.Reason, Kind: "certificate", Title: "Certificate for " + strings.Join(ask.Names, ", "),
-		State: dnsnames.ItemWaiting, Message: o.Message, Required: true}
+		State: dnsnames.Waiting, Message: o.Message, Required: true}
 	if o.NextTryAt != nil && len(o.Records) == 0 {
 		item.Message += ". The next try is expected on " + o.NextTryAt.UTC().Format("2 January 2006, 15:04") + " UTC"
 	}
