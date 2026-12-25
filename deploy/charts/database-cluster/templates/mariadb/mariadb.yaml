@@ -78,6 +78,10 @@ spec:
   {{- if gt (int .Values.instances) 1 }}
   replication:
     enabled: true
+    # The binary log is on the disk before a commit is answered. MariaDB's default, 0, leaves that to the operating system, and a power
+    # cut takes the end of the log. The server then takes back the last commit of a connection, also an answered one, and gives
+    # the numbers of the lost part out again: replicas skip the writes that get them, without an error (measured: thousands of rows).
+    syncBinlog: 1
     {{- if include "database-cluster.backupEnabled" . }}
     # A replica that cannot follow the primary any more (the log it needs is gone, or an error stays for five minutes) is
     # emptied and made again from a backup that is taken for it. The primary is never touched.

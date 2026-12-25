@@ -1,5 +1,9 @@
 ### Upgrade notes
 
+- **Before you move a MariaDB database with several instances to the new chart, compare its instances** if the machine of its primary ever
+  stopped hard, by a power cut or a forced stop. On the charts before, replicas could miss writes after that without an error, and the
+  update makes one of them the primary ([how](docs/managed-dbaas.md#a-mariadb-whose-replicas-lack-rows)). A managed-services platform has not sold MariaDB
+  before this release.
 - **A site that updates and does nothing keeps every database as it is.** An existing MariaDB database keeps its chart, and no
   other engine changes with the new one. The consoles sell MariaDB only where the release's own database chart is 0.7.0 or later.
 - **Moving a MariaDB database to `database-cluster` 0.7.0 restarts it** (`bump-chart`). One instance is away while it starts;
@@ -28,7 +32,10 @@
 ### Added
 
 - **Database chart `database-cluster` 0.7.0 makes MariaDB ready to be sold.** Every other engine renders what 0.6.4 did. The release has it as
-  0.7.1, whose backup jobs also run on a machine that databases have filled, and leave the replica that they read running.
+  0.7.2, whose backup jobs also run on a machine that databases have filled, and leave the replica that they read running.
+  - With several instances a commit is on the disk of the primary before it is answered (`sync_binlog=1`). Before, a power cut of its
+    machine could take the last answered commit, and replicas could miss later writes without an error. It costs one more flush of the
+    disk: in a test a single writer got half as many commits a second, and 16 writers 30 to 45 % fewer.
   - A replica that can no longer follow the primary is made again from a backup, in a database with several instances and backups.
     Turning backups on later brings this too, and restarts the instances one after the other.
   - The copy that a backup or a restore makes on a machine's system disk has a limit, and with half of the disk as the limit the
