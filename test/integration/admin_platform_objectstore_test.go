@@ -725,6 +725,63 @@ func TestPlatformObjectStoreClaimSettingsBoundaries(t *testing.T) {
 			t.Fatal("preflight did not name the invalid claim setting or changed the saved record", err)
 		}
 	})
+	t.Run("pagesWithoutCookies on a built store", func(t *testing.T) {
+		saved := platformlife.Current
+		t.Cleanup(func() { platformlife.Current = saved })
+		cur, err := saved()
+		if err != nil {
+			t.Fatal(err)
+		}
+		withChart := func(version string) { // "": a release before the gateway
+			b := *cur.BOM
+			b.Components = slices.Clone(b.Components)
+			for i := range b.Components {
+				if b.Components[i].Name == "services-gateway" {
+					b.Components[i].Chart.Version = version
+				}
+			}
+			if version == "" {
+				b.Components = slices.DeleteFunc(b.Components, func(c platformlife.Component) bool { return c.Name == "services-gateway" })
+			}
+			platformlife.Current = func() (platformlife.Embedded, error) {
+				return platformlife.Embedded{SHA256: cur.SHA256, BOM: &b}, nil
+			}
+		}
+		var pairBlock pgdoc.M
+		if err := json.Unmarshal([]byte(pair), &pairBlock); err != nil {
+			t.Fatal(err)
+		}
+		on := strings.TrimSuffix(pair, "}") + `,"pagesWithoutCookies":true}`
+		before := seed(t, pairBlock)
+		for _, version := range []string{"", "0.3.3"} {
+			withChart(version)
+			call(t, http.MethodPut, one, platformObjectStoreBody(before.Rev, on), http.StatusBadRequest, invalid)
+			if !reflect.DeepEqual(before, get(t)) {
+				t.Fatalf("a refused save changed the record (gateway chart %q)", version)
+			}
+		}
+		call(t, http.MethodPut, one, platformObjectStoreBody(before.Rev, pair), http.StatusOK, "")
+		withChart("0.4.0")
+		call(t, http.MethodPut, one, platformObjectStoreBody(get(t).Rev, on), http.StatusOK, "")
+		if !get(t).Spec.ObjectStore.PagesWithoutCookies {
+			t.Fatal("not switched on")
+		}
+		// The Check asks too: a record can name an older release than the one the setting was saved with.
+		withChart("0.3.3")
+		var reply struct {
+			Checks []platformlife.Check `json:"checks"`
+		}
+		if err := json.Unmarshal(call(t, http.MethodPost, one+"/preflight", "", http.StatusOK, ""), &reply); err != nil || !slices.ContainsFunc(reply.Checks, func(c platformlife.Check) bool {
+			return c.ID == "spec" && c.Status == platformlife.CheckFail && strings.Contains(c.Message, "spec.objectStore.pagesWithoutCookies")
+		}) {
+			t.Fatal("the Check does not name the setting on an older gateway chart", err)
+		}
+		withChart("0.4.0")
+		call(t, http.MethodPut, one, platformObjectStoreBody(get(t).Rev, pair), http.StatusOK, "")
+		if get(t).Spec.ObjectStore.PagesWithoutCookies {
+			t.Fatal("a block without the field did not switch it off")
+		}
+	})
 	t.Run("forbidden changes leave the record intact", func(t *testing.T) {
 		before := seed(t, legacyBlock)
 		call(t, http.MethodPut, one, platformObjectStoreBody(before.Rev, withTLS("acme-http")), http.StatusBadRequest, invalid)

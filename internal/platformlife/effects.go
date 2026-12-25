@@ -52,7 +52,9 @@ func (in *Installation) effects(changes []PlanChange) []Effect {
 		out = append(out, Effect{Service: "Addresses of clusters and databases", Interrupts: true, What: "A platform machine that joins during this run, because the settings change or a group autoscales, can answer for " +
 			"these addresses: all of them can then fail for some seconds, and an open connection can be cut, with several replicas too."})
 	}
-	if moves(servicesGateway) {
+	if slices.ContainsFunc(changes, func(c PlanChange) bool {
+		return c.Cluster != ClusterSeed && c.Name == servicesGateway && c.Class == ClassChart && rollsGateway(c)
+	}) {
 		out = append(out, Effect{Service: "Object storage", Interrupts: true, What: "The stores keep running. The two pods of the gateway are replaced one after the other: an upload or a " +
 			"download that is still open 30 seconds later is cut and must be repeated, and new requests can fail for some seconds: 1.8 to 17 seconds in upgrades on test sites."})
 	}

@@ -2497,8 +2497,8 @@ The chart's `cert-reload` sidecar runs the same digest-pinned HAProxy image (che
 `sleep`, `pidof`, `kill`), shares the process namespace and mounts, checksums `server.pem`, `server.pem.key` and
 `haproxy.cfg` every 30 s and sends `SIGUSR2` to the HAProxy master process (master-worker mode `-W`) on a change, so
 a cert-manager renewal or an operator upload is picked up without a restart. A mode change is allowed on an enabled
-store block (once a run built the stores only the `tls` sub-object may change; every other field diff is
-`object_store_preserved`): the
+store block (once a run built the stores only the `tls` sub-object and `pagesWithoutCookies` may change; every other
+field diff is `object_store_preserved`): the
 plan has an `object-store-tls` row `old mode → new mode`; returning to `internal` after another mode mints a new CA,
 so clients that pinned the old one must re-import it. The `object-store-tls` Check row reports the mode and state
 (warn-only, like `certificates`), and `object-store-tls-acme` in acme mode shows a solver failure's reason and

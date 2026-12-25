@@ -391,6 +391,7 @@ func (h *Handler) checked(r *http.Request, in *platformlife.Installation, preset
 	problems = append(problems, in.DatabaseProblems()...)
 	problems = append(problems, in.RegistryProblems()...)
 	problems = append(problems, in.AutoscaleProblems()...)
+	problems = append(problems, in.StorePagesProblems()...)
 	// tls.mode secret: a certificate stored for this installation that serves the domain (none before its first save).
 	if sec == nil {
 		sec = &platformlife.Secrets{}
