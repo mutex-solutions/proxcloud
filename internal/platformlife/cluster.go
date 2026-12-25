@@ -2093,7 +2093,7 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 	// The stores' prerequisites, each once its provider has synced: the fence needs Cilium's CRD, the claims need
 	// proxmox-csi's std StorageClass, and the root Secrets the charts read must be there before the store wave. The
 	// callback of waves runs after a wave's Applications are Synced and Healthy.
-	csiWave, ciliumWave, storeWave := -1, -1, -1
+	csiWave, ciliumWave, storeWave, gatewayWave := -1, -1, -1, -1
 	if x.in.Spec.ObjectStore.enabled() {
 		for _, a := range apps {
 			switch a.c.Name {
@@ -2104,6 +2104,9 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 			case objectStoreTenant, objectStoreInternal, servicesGateway:
 				if storeWave < 0 || a.c.Wave < storeWave {
 					storeWave = a.c.Wave
+				}
+				if a.c.Name == servicesGateway {
+					gatewayWave = a.c.Wave
 				}
 			}
 		}
@@ -2126,6 +2129,14 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 					return err
 				}
 				if err := x.storeTLSPreSync(ctx, wl); err != nil {
+					return err
+				}
+				if err := x.storePages(ctx, false); err != nil {
+					return err
+				}
+			}
+			if wave == gatewayWave {
+				if err := x.storePages(ctx, true); err != nil {
 					return err
 				}
 			}

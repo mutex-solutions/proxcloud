@@ -40,7 +40,7 @@ func seedHeldPause(t *testing.T, f *sbxFixture, pc *pauseCluster, id, state stri
 	build := uuid.NewString()
 	now := time.Now().UTC()
 	image := "192.0.2.226/t/pa/" + tpl + "@sha256:" + strings.Repeat("a", 64)
-	doc := pgdoc.M{"_id": tpl, "projectId": "pa", "name": "historical-held-copy", "kind": "snapshot", "internal": true, "sourceSandbox": id, "cpu": 1, "memoryGiB": 1, "tags": pgdoc.M{"default": build}, "uploadToken": "historical-secret", "createdAt": now, "updatedAt": now, "builds": []any{pgdoc.M{"buildID": build, "status": sandbox.BuildReady, "image": image, "sizeBytes": int64(1 << 20), "createdAt": now, "finishedAt": now, "tags": []string{"default"}, "diagnostics": pgdoc.M{"archivedAt": now, "cleanedAt": now}}}}
+	doc := pgdoc.M{"_id": tpl, "projectId": "pa", "serviceId": "sbx", "name": "historical-held-copy", "kind": "snapshot", "internal": true, "sourceSandbox": id, "cpu": 1, "memoryGiB": 1, "tags": pgdoc.M{"default": build}, "uploadToken": "historical-secret", "createdAt": now, "updatedAt": now, "builds": []any{pgdoc.M{"buildID": build, "status": sandbox.BuildReady, "image": image, "sizeBytes": int64(1 << 20), "createdAt": now, "finishedAt": now, "tags": []string{"default"}, "diagnostics": pgdoc.M{"archivedAt": now, "cleanedAt": now}}}}
 	if e = f.db.C("sandbox_templates").Upsert(ctx, tpl, doc); e != nil {
 		t.Fatal(e)
 	}

@@ -299,15 +299,22 @@ func (h *Handler) zoneRecords(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	proj, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id"))
-	if err == nil && !h.policy.HasProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectCloudResourceManage) {
-		err = h.policy.RequireProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectCloudResourceRead)
+	if err == nil {
+		var manage bool
+		if manage, err = h.policy.HasProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectCloudResourceManage); err == nil && !manage {
+			err = h.policy.RequireProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectCloudResourceRead)
+		}
 	}
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	cr, ok := h.ownedResource(r.Context(), chi.URLParam(r, "resourceId"), proj)
-	if !ok || cr.Type != cloud.TypeDNSZone {
+	cr, err := h.ownedResource(r.Context(), chi.URLParam(r, "resourceId"), proj)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	if cr == nil || cr.Type != cloud.TypeDNSZone {
 		h.fail(w, httpx.NotFound("DNS zone not found"))
 		return
 	}
