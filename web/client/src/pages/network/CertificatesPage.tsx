@@ -8,7 +8,8 @@ import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { Plus, RefreshCw, Replace, ShieldCheck, Trash2 } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
-import { DataTable, sortableHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -21,18 +22,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { ApiError, apiFetch } from "@/lib/api"
 import { fmtDate } from "@/lib/format"
 import { useProjectId } from "@/lib/hooks"
-
-// A load balancer that names the certificate, and what was seen of it there.
-export type CertificatePlace = { kind: string; ref: string; name: string; state: "WAITING" | "UPDATING" | "CURRENT" | "PARTIAL" | "BEHIND"; reason?: string }
-
-export type LBCertificate = {
-  id: string; name: string; createdAt?: string
-  subject: string; issuer: string; dnsNames: string[]; notBefore: string; notAfter: string
-  fingerprint: string; keyType: string; chainLength: number
-  usedBy: string[]; warnings?: string[]
-  generation?: number
-  places?: CertificatePlace[]
-}
+import { type CertificatePlace, type LBCertificate, certificatesKey, fetchCertificates } from "./certificates"
 
 // Nothing is said of a load balancer that serves the certificate as it is now. A place says what was confirmed, not more:
 // another change of the load balancer that waits holds it back too, and the reason names what it is.
@@ -40,11 +30,8 @@ const PLACE_TEXT: Record<CertificatePlace["state"], string> = {
   WAITING: "Waits for the certificate", UPDATING: "Being loaded", CURRENT: "", PARTIAL: "Confirmed on some appliances", BEHIND: "Not confirmed",
 }
 
-export const certificatesKey = (pid: string) => ["lb-certificates", pid]
-export const fetchCertificates = (pid: string) => apiFetch<LBCertificate[]>(`/project/${pid}/certificates`)
-
 // What a certificate's dates mean today: "" while it has more than 30 days left.
-export function certificateExpiry(c: Pick<LBCertificate, "notAfter" | "notBefore">, now = Date.now()): { kind: "error" | "warn" | ""; text: string } {
+function certificateExpiry(c: Pick<LBCertificate, "notAfter" | "notBefore">, now = Date.now()): { kind: "error" | "warn" | ""; text: string } {
   const days = Math.floor((new Date(c.notAfter).getTime() - now) / 86_400_000)
   if (days < 0) return { kind: "error", text: "Expired" }
   if (new Date(c.notBefore).getTime() > now) return { kind: "warn", text: "Not valid yet" }
