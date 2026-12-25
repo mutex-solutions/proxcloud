@@ -116,8 +116,8 @@ func TestServicesGatewayPreviewValues(t *testing.T) {
 // From the chart of every previous BOM to the chart in the tree, with the values a run writes, the ConfigMap changes and
 // the Deployment changes in the annotation that rolls its pods and, from 0.3.3, in how a pod stops (a preStop sleep and
 // the grace period), and nothing else: the Services with the site's address,
-// the certificates and the issuers stay as they are. A previous BOM that pins the version in the tree (0.17.0-rc.1,
-// 0.17.0 and 0.17.1) changes nothing.
+// the certificates and the issuers stay as they are. From 0.3.3 on nothing changes at all while pagesWithoutCookies is
+// off: the config stays byte for byte, so an update restarts no pod.
 func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 	helm := helmBin(t)
 	b, in, ri := storeRunFixture(t), storeRunInstallation(t), storeRenderInput()
@@ -128,10 +128,6 @@ func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	const local = "../../deploy/charts/proxcloud-services-gateway"
-	meta, err := os.ReadFile(local + "/Chart.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
 	prev, err := Previous()
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +140,7 @@ func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 			}
 			seen[o.Chart.Version] = true
 			was, is := byKindName(t, helm, pinnedChart(t, o.Chart), c.Name, c.Namespace, values), byKindName(t, helm, local, c.Name, c.Namespace, values)
-			if strings.Contains(string(meta), "\nversion: "+o.Chart.Version+"\n") {
+			if versionAtLeast(o.Chart.Version, "0.3.3") {
 				if diff := differing(was, is); len(diff) != 0 || len(is) != len(was) {
 					t.Errorf("chart %s as published and in the tree differ in %v (%d and %d objects)", o.Chart.Version, diff, len(was), len(is))
 				}
@@ -171,8 +167,62 @@ func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 			}
 		}
 	}
-	if !seen["0.3.1"] {
-		t.Fatal("no previous BOM pins gateway chart 0.3.1")
+	if !seen["0.3.1"] || !seen["0.3.3"] {
+		t.Fatalf("the previous BOMs pin gateway charts %v, not 0.3.1 and 0.3.3", seen)
+	}
+}
+
+// The chart takes the value a run sends for pagesWithoutCookies from storePagesChart on. The pinned chart before it refuses
+// the key, so the settings are refused with a BOM that names one, and a store without the field is never held up.
+func TestServicesGatewayPagesWithoutCookies(t *testing.T) {
+	helm := helmBin(t)
+	b, in, ri := storeRunFixture(t), storeRunInstallation(t), storeRenderInput()
+	in.Spec.ObjectStore.PagesWithoutCookies = true
+	ri.ObjectStore = in.Spec.ObjectStore
+	c := *comp(t, b, ClusterWorkload, servicesGateway)
+	values, err := gatewayChartValues(b, c, ri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const local = "../../deploy/charts/proxcloud-services-gateway"
+	raw, err := os.ReadFile(local + "/Chart.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta struct {
+		Version string `yaml:"version"`
+	}
+	if err := yaml.Unmarshal(raw, &meta); err != nil || !versionAtLeast(meta.Version, storePagesChart) {
+		t.Fatalf("the chart in the tree is %q, before %s: %v", meta.Version, storePagesChart, err)
+	}
+	cfg := str(byKindName(t, helm, local, c.Name, c.Namespace, values)["ConfigMap/gateway-"+c.Name], "data", "haproxy.cfg")
+	if strings.Count(cfg, "http-response set-header Content-Security-Policy") != 1 {
+		t.Fatalf("the header is not in the gateway's config:\n%s", cfg)
+	}
+
+	for _, version := range []string{"0.3.3", storePagesChart, ""} { // "": a release before the gateway
+		refused := version != storePagesChart
+		cur := withCurrentBOM(t, func(b *BOM) {
+			if comp(t, b, ClusterWorkload, servicesGateway).Chart.Version = version; version == "" {
+				b.Components = slices.DeleteFunc(b.Components, func(c Component) bool { return c.Name == servicesGateway })
+			}
+		})
+		names := "names gateway chart 0.3.3, "
+		if version == "" {
+			names = "names no gateway chart, "
+		}
+		ref := refOf(cur)
+		for _, installed := range []*BOMRef{nil, &ref} {
+			in.Status.BOM, in.Spec.ObjectStore.PagesWithoutCookies = installed, true
+			p := in.StorePagesProblems()
+			if (len(p) != 0) != refused || refused && (!strings.HasPrefix(p[0], "spec.objectStore.pagesWithoutCookies: ") || !strings.Contains(p[0], names)) {
+				t.Errorf("chart %s: %q", version, p)
+			}
+			in.Spec.ObjectStore.PagesWithoutCookies = false
+			if p := in.StorePagesProblems(); p != nil {
+				t.Errorf("chart %s, nothing asked for: %q", version, p)
+			}
+		}
 	}
 }
 
@@ -202,5 +252,24 @@ func TestServicesGatewayMoveInThePlan(t *testing.T) {
 	c.UpgradeFrom = nil
 	if r := row(validInstallation(t)); r == nil || r.Blocking == "" {
 		t.Errorf("a move the release did not check is not refused: %+v", r)
+	}
+}
+
+// The move to storePagesChart as a release pins it: from 0.3.3 the chart renders the same, so the plan keeps the version
+// row and announces no interruption. From the versions before it the pods are replaced.
+func TestServicesGatewayMoveThatRendersTheSame(t *testing.T) {
+	old, cur, in := copyBOM(embedded(t)), copyBOM(embedded(t)), storeRunInstallation(t)
+	c := comp(t, cur, ClusterWorkload, servicesGateway)
+	c.Chart.Version, c.Chart.Digest, c.UpgradeFrom = storePagesChart, "sha256:"+strings.Repeat("f", 64), []string{"0.3.1", "0.3.2", "0.3.3"}
+	for _, from := range c.UpgradeFrom {
+		comp(t, old, ClusterWorkload, servicesGateway).Chart.Version = from
+		rows, rolls := in.featureRows(Classify(old, cur), cur), from != "0.3.3"
+		if len(rows) != 1 || rows[0].From != from || rows[0].To != storePagesChart || rows[0].Class != ClassChart || rows[0].Blocking != "" ||
+			strings.Contains(rows[0].Impact, "30 seconds") != rolls || strings.Contains(rows[0].Impact, "no pod is replaced") == rolls {
+			t.Errorf("from %s: %+v", from, rows)
+		}
+		if e := in.effects(rows); slices.ContainsFunc(e, func(e Effect) bool { return e.Service == "Object storage" && e.Interrupts }) != rolls {
+			t.Errorf("from %s customers are told: %+v", from, e)
+		}
 	}
 }

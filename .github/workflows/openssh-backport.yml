@@ -27,7 +27,7 @@ jobs:
       SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
       DEBIAN_BASE: debian:trixie-slim@sha256:7378260c0a098d27ac206225db5e7d92b8c7c84ea7afccc86eeb513756bbd392
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
@@ -42,7 +42,7 @@ jobs:
           sh -n deploy/security/openssh/build-backport.sh
           python3 -m unittest discover -s images/tests -p test_openssh_backport_source.py -v
           python3 -m unittest discover -s images/tests -p test_ssh_client_regression_source.py -v
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build authenticated Debian client package without installing it
         shell: bash
         run: |

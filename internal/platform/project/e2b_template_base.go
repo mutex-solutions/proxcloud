@@ -173,7 +173,7 @@ func (h *Handler) resolveBase(ctx context.Context, c *e2bCaller, fromImage, from
 			return builtin(bt), nil
 		}
 		name, tag := splitNameTag(fromTemplate)
-		t, err := h.loadTemplate(ctx, c.proj.ID, name)
+		t, err := h.loadTemplate(ctx, c.templates(), name)
 		if err != nil {
 			return nil, err
 		}

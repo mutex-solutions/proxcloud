@@ -56,7 +56,7 @@ func TestSandboxHTTPError(t *testing.T) {
 
 // A create that names no template says so: the bare "template not usable" named no cause.
 func TestCreateWithoutATemplateSaysWhatIsMissing(t *testing.T) {
-	_, _, _, err := (&Handler{}).resolveRuntimeCreateTemplate(context.Background(), "p1", "")
+	_, _, _, err := (&Handler{}).resolveRuntimeCreateTemplate(context.Background(), nil, "")
 	if !errors.Is(err, sandbox.ErrBadTemplate) || err.Error() != "template not usable: a template name of 1 to 128 characters is required" {
 		t.Fatalf("no template: %v", err)
 	}

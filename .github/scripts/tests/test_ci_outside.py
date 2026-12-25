@@ -19,10 +19,11 @@ rule; the rest holds only while our own files do not open a way around it. This 
 4. a workflow with a self-hosted runner is not one of the three in SELF_HOSTED, or starts on anything but
    workflow_dispatch, schedule and the one push filter in SELF_HOSTED_PUSH (a push in any form for the two
    workflows that have no filter there);
-5. in any workflow, a job whose token may write (a write permission at either level, or no `permissions` at all, so
-   the repository's default decides) names an action or a called workflow by a tag or a branch instead of a full
-   commit hash. The owner of an action can move its tags, and the moved code would run with that token. A local
-   action or workflow (./) is exempt; a job with a read-only token may keep a tag;
+5. in any workflow, a job names an action or a called workflow by a tag or a branch instead of a full commit hash, or
+   a checkout leaves the job's token on the disk (`persist-credentials: false` is missing) in a job that runs no
+   `git push`. The owner of an action can move its tags, and the moved code would run here. A read-only token is no
+   exception: such a job still decides what is built and merged, and can write the cache. A local action or workflow
+   (./) is exempt;
 6. in any workflow, a secret other than GITHUB_TOKEN is read outside a job that names an environment, or all of them
    are passed on (`secrets: inherit`). No secret may live at repository level, where every branch's workflow can read
    it: each is in an environment that only the right branch or tag may use (docs/ci-release.md, "Permissions and
@@ -71,16 +72,17 @@ OWN_OR_HOSTED = {hosted: (
 OWN_LIMIT = 120
 # The actions that restore the Actions cache, by themselves or by default.
 CACHE_ACTIONS = re.compile(r"actions/(cache|setup-(go|node|python|java))\b")
-# The beginning and the end of the one cache-from that a job with a write token may have, which is empty wherever that job runs:
+# The one cache-from that a job with a write token may have, letter for letter. It is empty wherever that job runs:
 # docker.yml's `build` shares the step with `build-check`.
-NO_CACHE_OFF_PULL_REQUESTS = ("${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && ", " || '' }}")
+NO_CACHE_OFF_PULL_REQUESTS = ("${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && "
+                              "format('type=gha,scope={0}', matrix.image) || '' }}")
 # The image builds: the only workflows with a self-hosted runner, and the only push filter that starts one.
 # vm-catalog.yml is never added here: portals trust it as the only signer of the VM catalog because every job of it
 # runs on a hosted runner (docs/vm-catalog.md).
 SELF_HOSTED = {"k8s-node-templates.yml", "vm-artifact-export.yml", "vm-templates.yml"}
 SELF_HOSTED_EVENTS = {"workflow_dispatch", "schedule", "push"}
 SELF_HOSTED_PUSH = {"vm-templates.yml": {"branches": ["main"], "paths": ["images/packer/**", "images/build.py"]}}
-# The end of a `uses:` pinned to a commit: a full hash, which no one can move.
+# The end of a `uses:` pinned to a commit: a full hash, which no one can move. In the file its version stands after it.
 PINNED = re.compile(r"@[0-9a-f]{40}$")
 
 # Jobs with a write token in a workflow that also runs for a pull request, and the condition that keeps each one
@@ -171,6 +173,11 @@ def writes(job, flow):
     if permissions is None:
         return None
     return "write" in (permissions if isinstance(permissions, str) else " ".join(map(str, permissions.values())))
+
+
+def pushes(job):
+    """True when the job pushes with Git, so its checkout has to keep the token."""
+    return any("git push" in str(step.get("run")) for step in job.get("steps", []))
 
 
 def expressions(node, key=None):
@@ -275,9 +282,8 @@ def problems(name, text):
         elif writes(job, flow) is not False:
             where = f"{name}, job {job_name}: its token may write and it"
             for step in job.get("steps", []):
-                restores, (start, end) = str(step.get("with", {}).get("cache-from", "")), NO_CACHE_OFF_PULL_REQUESTS
-                if CACHE_ACTIONS.match(str(step.get("uses"))) or restores and not (
-                        restores.startswith(start) and restores.endswith(end)):
+                if CACHE_ACTIONS.match(str(step.get("uses"))) or step.get("with", {}).get("cache-from", "") not in (
+                        "", NO_CACHE_OFF_PULL_REQUESTS):
                     found.append(f"{where} restores a cache")
                 if "download-artifact" in str(step) and any(map(chooses, jobs.values())):
                     found.append(f"{where} downloads an artifact of a run with jobs on our own runners")
@@ -289,12 +295,14 @@ def problems(name, text):
                         continue
                     found.append(f"{where} reads {read[0]}, which our own runners may have made")
     for job_name, job in jobs.items():
-        if writes(job, flow) is not False:
-            # The actions of its steps, or the workflow the job calls.
-            uses = [str(step["uses"]) for step in job.get("steps", []) if "uses" in step]
-            uses += [str(job["uses"])] if "uses" in job else []
-            found += [f"{name}, job {job_name}: its token may write and it names {action} by a tag or a branch, not by "
-                      "a commit" for action in uses if not action.startswith("./") and not PINNED.search(action)]
+        # The actions of its steps, or the workflow the job calls.
+        steps = [step for step in job.get("steps", []) if "uses" in step]
+        found += [f"{name}, job {job_name}: names {action} by a tag or a branch, not by a commit"
+                  for action in [str(node["uses"]) for node in [*steps, job] if "uses" in node]
+                  if not action.startswith("./") and not PINNED.search(action)]
+        found += [f"{name}, job {job_name}: its checkout leaves the job's token on the disk" for step in steps
+                  if str(step["uses"]).startswith("actions/checkout@") and not pushes(job)
+                  and step.get("with", {}).get("persist-credentials") is not False]
     return found
 
 
@@ -334,6 +342,26 @@ class WorkflowFilesTests(unittest.TestCase):
             self.assertEqual({job for job in [gate, *jobs[gate]["needs"]] if (name, job) not in choosing},
                              {"docker.yml": {"build", "release"}, "security-scan.yml": {"base-images"}}.get(name, set()), name)
         self.assertLessEqual(set(SELF_HOSTED_PUSH), SELF_HOSTED)
+
+    def test_one_job_pushes_with_git_and_every_hash_names_its_version(self):
+        # The one checkout that keeps the token: the job that pushes the branch with the new template digests.
+        files = sorted(WORKFLOWS.glob("*.y*ml"))
+        self.assertEqual([path.name for path in files for job in load(real(path.name))[1]["jobs"].values() if pushes(job)],
+                         ["sandbox-templates.yml"])
+        # Nobody can review a bare hash, and Dependabot moves the version with it.
+        lines = [line for path in files for line in re.findall(r"(?m)^\s+(?:- )?uses: (?!\./)(.*)$", real(path.name))]
+        self.assertGreater(len(lines), 50)
+        self.assertEqual([line for line in lines if not re.search(r"@[0-9a-f]{40} # v\d+\.\d+\.\d+$", line)], [])
+
+    def test_dependabot_waits_before_it_proposes_a_new_version(self):
+        updates = yaml.safe_load((WORKFLOWS.parent / "dependabot.yml").read_text(encoding="utf-8"))["updates"]
+        self.assertGreaterEqual(len(updates), 6)
+        self.assertEqual([entry.get("cooldown") for entry in updates], [{"default-days": 7}] * len(updates))
+
+    def test_the_security_policy_says_where_the_secrets_are(self):
+        policy = (WORKFLOWS.parents[1] / "SECURITY.md").read_text(encoding="utf-8")
+        self.assertNotIn("repository Actions", policy)
+        self.assertIn("(docs/ci-release.md#permissions-and-secrets)", policy)
 
 
 def runner_of(expression, github, variables):
@@ -393,7 +421,9 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - run: make test
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -494,9 +524,11 @@ class RuleTests(unittest.TestCase):
 
     def test_a_job_that_publishes_takes_nothing_from_our_own_runners(self):
         docker, said = real("docker.yml"), "job build: its token may write and it "
-        reads = "cache-from: " + NO_CACHE_OFF_PULL_REQUESTS[0]
-        for new in ("cache-from: ${{ ", "cache-from: ${{ github.ref_type != 'tag' && "):
-            self.refused("docker.yml", docker, reads, new, said + "restores a cache")
+        reads = NO_CACHE_OFF_PULL_REQUESTS
+        condition = reads[len("${{ "):reads.index("format(")]
+        for new in (reads.replace(condition, ""), reads.replace(condition, "github.ref_type != 'tag' && "),
+                    reads.replace("|| ''", "|| 'type=gha' || ''")):
+            self.refused("docker.yml", docker, "cache-from: " + reads, "cache-from: " + new, said + "restores a cache")
         step, pin = "      - name: Push the scanned image\n", "@" + "a" * 40 + "\n"
         self.refused("docker.yml", docker, step, "      - uses: actions/setup-go" + pin + step, said + "restores a cache")
         self.refused("docker.yml", docker, step, "      - uses: actions/download-artifact" + pin + step,
@@ -587,6 +619,7 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(re.findall(r"\w[\w-]*: write", flow), ["id-token: write"])
         self.assertNotIn("${{", flow.split("        run: |\n", 1)[1])
         self.assertNotIn("uses:", flow)
+        # What the script does with a version that is no published stable release: PublishUpdateTests, test_ci_gates.py.
 
     def test_a_write_token_in_a_pull_request_workflow_needs_its_condition(self):
         read = "permissions:\n  contents: read\n"
@@ -649,39 +682,38 @@ class RuleTests(unittest.TestCase):
                      "  workflow_dispatch: {}\n  workflow_run:\n    workflows: [vm-artifact-export]\n",
                      "the trigger workflow_run")
 
-    def test_a_job_whose_token_may_write_names_its_actions_by_commit(self):
+    def test_every_job_names_its_actions_by_commit(self):
         tag, pin = "actions/checkout@v7", "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
-        # #717's rule: a job with a read-only token may keep a tag, for a pull request or not.
         manual = FIXTURE.replace("  pull_request:\n    branches: [main]\n", "  workflow_dispatch:\n")
-        for text in (FIXTURE, manual):
-            self.assertIn(tag, text)
-            self.assertEqual(problems("fixture.yml", text), [])
-        # A token that may write: a write permission at either level, or no permissions, so the default decides.
-        read = "permissions:\n  contents: read\n"
-        for old, new in ((read, "permissions:\n  contents: write\n"), (read, "permissions: write-all\n"), (read, ""),
-                         ("    runs-on: ubuntu-latest\n",
-                          "    runs-on: ubuntu-latest\n    permissions:\n      id-token: write\n")):
-            with self.subTest(permissions=new):
-                self.refused("fixture.yml", manual, old, new, f"may write and it names {tag} by a tag")
-                self.assertEqual(problems("fixture.yml", manual.replace(old, new, 1).replace(tag, pin)), [])
-        # A short hash and a branch are refused too; a local action is not.
-        writer = manual.replace(read, "permissions:\n  contents: write\n")
-        for new in ("actions/checkout@3d3c42e", "actions/checkout@main"):
-            with self.subTest(uses=new):
-                self.refused("fixture.yml", writer, tag, new, f"names {new} by a tag")
-        self.assertEqual(problems("fixture.yml", writer.replace(tag, "./.github/actions/checkout")), [])
+        self.assertEqual(problems("fixture.yml", manual), [])
+        # Whatever the token may do, and for a pull request or not. A short hash and a branch are refused too.
+        writer = manual.replace("permissions:\n  contents: read\n", "permissions:\n  contents: write\n")
+        for text in (FIXTURE, manual, writer):
+            for new in (tag, "actions/checkout@3d3c42e", "actions/checkout@main"):
+                with self.subTest(uses=new, text=text[:60]):
+                    self.refused("fixture.yml", text, pin, new, f"job check: names {new} by a tag")
+        self.assertEqual(problems("fixture.yml", manual.replace(pin, "./.github/actions/checkout")), [])
         # A job that calls a workflow of another repository by a tag; a workflow of this one passes.
-        job = writer[writer.index("    runs-on: ubuntu-latest\n"):]
+        job = manual[manual.index("    runs-on: ubuntu-latest\n"):]
         called = "octo/flows/.github/workflows/build.yml@v1"
-        self.refused("fixture.yml", writer, job, f"    uses: {called}\n", f"names {called} by a tag")
-        self.assertEqual(problems("fixture.yml", writer.replace(job, "    uses: ./.github/workflows/build.yml\n")), [])
-        # Forward 3's case: a merge brought the issue job of a release back with a tag, and once the job was
-        # listed in KEPT_OFF the tag passed, as no test checked the pin.
+        self.refused("fixture.yml", manual, job, f"    uses: {called}\n", f"names {called} by a tag")
+        self.assertEqual(problems("fixture.yml", manual.replace(job, "    uses: ./.github/workflows/build.yml\n")), [])
+        # Real files: the job that makes the build matrix, with a read-only token, and one that writes issues.
         docker = real("docker.yml")
-        issues = docker[docker.index("  release-issues:\n"):]
-        self.assertIn(pin, issues)
-        self.refused("docker.yml", docker, issues, issues.replace(pin, tag, 1),
-                     f"job release-issues: its token may write and it names {tag} by a tag")
+        for name, start in (("changes", "changes"), ("release-issues", "release-issues"),
+                            ("build-check", "build")):  # its checkout is an alias of the one of `build`
+            text = docker[docker.index(f"\n  {start}:\n"):]
+            self.assertIn(pin, text)
+            self.refused("docker.yml", docker, text, text.replace(pin, tag, 1), f"job {name}: names {tag} by a tag")
+
+    def test_a_checkout_leaves_no_token_on_the_disk(self):
+        said, keep = "its checkout leaves the job's token on the disk", "          persist-credentials: false\n"
+        for new in ("          fetch-depth: 0\n", "          persist-credentials: true\n"):
+            self.refused("fixture.yml", FIXTURE, keep, new, said)
+        self.refused("fixture.yml", FIXTURE, "        with:\n" + keep, "", said)
+        pushing = FIXTURE.replace("run: make test", "run: git push origin b")
+        self.assertEqual(problems("fixture.yml", pushing.replace("        with:\n" + keep, "")), [])
+        self.refused("helm.yml", real("helm.yml"), "        with:\n" + keep, "", "job lint: " + said)
 
 
 if __name__ == "__main__":

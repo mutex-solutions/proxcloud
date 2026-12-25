@@ -305,6 +305,9 @@ func (h *Handler) registryPass(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var no registryRefusal
 		if !errors.As(err, &no) {
+			if he := (*httpx.HTTPError)(nil); errors.As(err, &he) && he.Cause != nil {
+				err = he.Cause
+			}
 			slog.Error("registry token service", "err", err)
 			no = registryRefusal{http.StatusServiceUnavailable, "the registry's token service is not available, try again"}
 		}
@@ -443,10 +446,18 @@ func (h *Handler) registryLoginProject(ctx context.Context, tok *registryToken) 
 	if tok.Kind != registry.KindUser {
 		return proj, nil
 	}
-	if _, err := h.users.Require(ctx, tok.Sub); err != nil && !errors.As(err, &he) {
-		return nil, err
-	} else if err != nil || !h.svc.CanAccess(ctx, tok.Sub, proj) ||
-		!h.policy.HasProjectPermission(ctx, tok.Sub, proj, rbac.ProjectCloudResourceAPIAcc) {
+	_, err = h.users.Require(ctx, tok.Sub)
+	may := false
+	if err == nil {
+		may, err = h.svc.CanAccess(ctx, tok.Sub, proj)
+	}
+	if may {
+		may, err = h.policy.HasProjectPermission(ctx, tok.Sub, proj, rbac.ProjectCloudResourceAPIAcc)
+	}
+	if httpx.IsAccessUnchecked(err) {
+		return nil, err // the token service's 503: a 403 would say that the token is dead
+	}
+	if err != nil || !may {
 		return nil, registryDenied("the member who made this token may no longer use the project's registry: make a new token")
 	}
 	return proj, nil

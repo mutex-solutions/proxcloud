@@ -279,6 +279,37 @@ class PublishUpdateTests(unittest.TestCase):
         self.assertIn("gh workflow run publish-update.yml ", step["run"])
         self.assertIn(" --ref main ", step["run"])  # the service takes a version from this file on main only
 
+    def announce(self, version, release, rollback="false"):
+        (step,) = workflow("publish-update.yml")["jobs"]["publish"]["steps"]
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp, "log")
+            log.write_text("")
+            result = run_with_fakes(step["run"], {"curl": FAKE_CURL}, {
+                "FAKE_LOG": str(log), "FAKE_RELEASE": json.dumps(release) if release else "", "VERSION": version,
+                "CHANNEL": "stable", "ROLLBACK": rollback, "SERVICE": "https://service", "GH_TOKEN": "job-token",
+                "GITHUB_API_URL": "https://api", "GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "1",
+                "ACTIONS_ID_TOKEN_REQUEST_URL": "https://identity?x=1", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "t"})
+            return result, log.read_text().splitlines()
+
+    def test_only_a_published_stable_release_is_announced(self):
+        good = {"tag_name": "v1.4.0", "draft": False, "prerelease": False}
+        for rollback in ("false", "true"):
+            result, calls = self.announce("1.4.0", good, rollback)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(calls, ["https://api/repos/o/r/releases/tags/v1.4.0 Authorization: Bearer job-token",
+                                     "https://identity?x=1&audience=https://updates.mutex.solutions Authorization: bearer t",
+                                     "PUT https://service/release", "https://service/latest?channel=stable&run=1"])
+        for release in (None, {**good, "draft": True}, {**good, "prerelease": True}, {**good, "tag_name": "v1.4.1"}, {}, []):
+            with self.subTest(release=release):
+                result, calls = self.announce("1.4.0", release, "true")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("::error::v1.4.0 is not a published stable GitHub Release", result.stdout)
+                self.assertEqual(len(calls), 1, calls)  # no identity token is asked for, and nothing is sent
+        for version in ("1.4.0-rc.1", "v1.4.0", "1.4", "01.4.0", "1.4.0/../v1.3.0", "1.4.0\n", ""):
+            with self.subTest(version=version):
+                result, calls = self.announce(version, good)
+                self.assertEqual((result.returncode, calls), (1, []), result.stderr)
+
 
 class ReleaseLineTests(unittest.TestCase):
     def test_every_workflow_that_checks_pull_requests_into_main_checks_them_into_a_release_line(self):
@@ -318,6 +349,22 @@ class ReleaseLineTests(unittest.TestCase):
             self.assertIn("\\`${GITHUB_REF_NAME}\\` failed", step["run"])
             self.assertNotIn("${{", step["run"])
             self.assertNotIn("main", step["run"].replace("maintainer", ""))
+
+    def test_a_red_run_is_reported_only_in_the_bots_own_issue(self):
+        for name, job in (("test.yml", "nightly-issue"), ("security-scan.yml", "full-scan-issue")):
+            step, title = workflow(name)["jobs"][job]["steps"][0], "the run of main fails"
+            for found, wanted in (([{"number": 7, "title": title}], "comment 7"),
+                                  ([{"number": 8, "title": title + " again"}, {"number": 7, "title": title}], "comment 7"),
+                                  ([{"number": 8, "title": title + " again"}], "create --title"), ([], "create --title")):
+                with self.subTest(workflow=name, found=found), tempfile.TemporaryDirectory() as tmp:
+                    log = Path(tmp, "log")
+                    result = run_with_fakes(step["run"], {"gh": FAKE_GH_ISSUE}, {
+                        "FAKE_ISSUES": json.dumps(found), "FAKE_LOG": str(log), "TITLE": title, "RUN_URL": "u", "RUN_ID": "1",
+                        "GITHUB_REF_NAME": "main", "GITHUB_SHA": "a" * 40, "GITHUB_EVENT_NAME": "schedule"})
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    listed, written = log.read_text().splitlines()
+                    self.assertIn(" --app github-actions ", listed)  # an issue of anybody else is not even read
+                    self.assertTrue(written.startswith("issue " + wanted), written)
 
     def test_a_pull_request_into_a_line_is_refused_when_its_head_carries_commits_of_main(self):
         # The job of test-gate's `needs` (GateWiringTests) that runs release_policy.py base on every event, with the
@@ -460,6 +507,25 @@ def run_with_fakes(script, fakes, env, *args):
                               env={"PATH": bindir + ":/usr/bin:/bin", **env})
 
 
+# GitHub's release, the identity token and the update service, as publish-update.yml asks them; logs every call.
+FAKE_CURL = """import json, os, sys
+args = sys.argv[1:]
+url = next(arg for arg in args if arg.startswith("https://"))
+header = [args[at + 1] for at, arg in enumerate(args) if arg == "-H"]
+put = "PUT" in args
+open(os.environ["FAKE_LOG"], "a").write(" ".join(["PUT", url] if put else [url, *header]) + "\\n")
+if put:
+    print("204", end="")
+elif "/releases/tags/" in url:
+    if not os.environ["FAKE_RELEASE"]:
+        sys.exit(22)
+    print(os.environ["FAKE_RELEASE"])
+elif url.startswith("https://identity"):
+    print(json.dumps({"value": "identity"}))
+else:
+    print(json.dumps({"version": os.environ["VERSION"]}))
+"""
+
 # Prints the branch names the job's `gh api` query asks for, and logs a `gh workflow run`.
 FAKE_GH = """import os, sys
 if sys.argv[1] == "api":
@@ -468,6 +534,17 @@ elif sys.argv[1:3] == ["workflow", "run"]:
     open(os.environ["FAKE_LOG"], "a").write(" ".join(sys.argv[1:]) + "\\n")
 else:
     sys.exit("unexpected gh " + " ".join(sys.argv[1:]))
+"""
+
+
+# Lists the issues it is given, and logs every call, without the body.
+FAKE_GH_ISSUE = """import os, sys
+args = sys.argv[1:]
+if args[:2] == ["issue", "list"]:
+    print(os.environ["FAKE_ISSUES"])
+if "--body" in args:
+    args = args[:args.index("--body")]
+open(os.environ["FAKE_LOG"], "a").write(" ".join(args) + "\\n")
 """
 
 

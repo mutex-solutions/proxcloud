@@ -313,6 +313,7 @@ func PlanFor(in *Installation, target string) (Plan, error) {
 		}
 	}
 	p.Changes = append(p.Changes, in.storeTLSChanges()...)
+	p.Changes = append(p.Changes, in.storePagesChanges()...)
 	p.Changes = append(p.Changes, in.databaseChanges()...)
 	p.Changes = append(p.Changes, in.autoscaleChanges(nil)...) // NeedAutoscale adds what the site says
 	if _, ok := Lookup(in.Status.BOM.SHA256); !ok {

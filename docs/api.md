@@ -1163,6 +1163,20 @@ reserved, not measured: `cpuMillis` and `memoryMi` times `maxInstances` of every
 ([managed-functions.md](managed-functions.md#quota)). Absent where the service offers no functions and holds none
 of the project.
 
+**Several sandbox locations** (from v0.18.0). A project can be on more than one sandbox service. What makes something new,
+`POST /project/{id}/cloud` with type `SANDBOX`, `POST /project/{id}/sandbox-api-keys`, `POST /project/{id}/functions`,
+`GET /project/{id}/sandbox-templates/capabilities` and `POST .../sandbox-templates/import`, then has to name the service with
+`x-service-id` or `?serviceId=`; without it the answer is `400` with the ids. A service that is switched off counts. For
+functions only the services with functions on count. With one service nothing has to be named, as before. The other
+template routes run where the template in the path is; a name or alias that two locations have is a `400` unless the
+request names the service. A template request that names a sandbox service, `GET /project/{id}/sandbox-templates` too,
+lists and finds the templates of that one only; any other template is a `404`, and a service the project is not attached
+to a `400`. Keys, templates and functions carry `serviceId` in the answers. The lists `GET /project/{id}/functions` and
+`GET /project/{id}/sandbox-templates` answer all locations, or with `?location=<id of a Proxmox service of the project>`
+leave out what is known to be in another one (`400` for any other id). What is on a sandbox service that is switched off,
+or that names no Proxmox service, stays in both. The lists of keys and of functions ignore a named service: go by the
+`serviceId` of each entry ([managed-sandbox.md](managed-sandbox.md#51-keys)).
+
 Functions: `/api/v1/project/{id}/functions` (list, create), `/functions/{fn}` (get, `PATCH`, `DELETE`),
 `/functions/{fn}/deployments`, `/functions/{fn}/rollback` (`{deploymentId, registryAuth?}`),
 `/functions/{fn}/action` (`{action: suspend|resume}`), `/functions/{fn}/logs?tail=` and `POST
@@ -2150,8 +2164,9 @@ are several, `errors.details.problems`.
   `component_unhealthy` and `object-store-admin` stays a warning
   ([managed-object-storage.md](managed-object-storage.md#network-and-dns)).
   `tlsSecretRef` is optional: empty uses the fixed gateway Secret name `s3-gateway-tls`; when set it must be a
-  separate Secret name (never a store's `-root` Secret). `tls` picks the gateway's certificate source (the only field
-  a save may change once a run built the stores; any other diff is then `409 object_store_preserved`):
+  separate Secret name (never a store's `-root` Secret). `tls` picks the gateway's certificate source (with
+  `pagesWithoutCookies` the only field a save may change once a run built the stores; any other diff is then `409
+  object_store_preserved`):
   - `{"mode": "internal"}` (default; absent or empty `mode` means internal): the chart mints a self-signed CA and a
     serving certificate for `s3.<site>`; `acmeEmail` must be absent.
   - `{"mode": "upload"}`: the operator's stored certificate for use `s3-gateway` (`PUT …/certificates/s3-gateway`),
@@ -2163,7 +2178,12 @@ are several, `errors.details.problems`.
   - `acme-http` is refused (`400 invalid_installation`): the gateway address is inside the site's private load
     balancer pool, the chart has no port 80 listener and a LAN site has no public route. Other modes and an email
     outside `acme-dns-cloudflare` are refused. No other DNS provider exists yet: a future one adds an
-    `acme-dns-<provider>` mode and one chart branch. `gatewayIP` must not be the
+    `acme-dns-<provider>` mode and one chart branch.
+
+  `pagesWithoutCookies` (boolean, absent is `false`) makes a web page that is opened from a bucket run without cookies
+  and local storage ([managed-object-storage.md](managed-object-storage.md#pages-from-buckets)). `true` is `400
+  invalid_installation` while the platform's BOM names a gateway chart before 0.4.0 or none. A block without the field switches it
+  off, so send the block as you read it. `gatewayIP` must not be the
   address of `access.argocd` or `sandbox.proxyAddress` (`400 invalid_installation`, whichever of them the save changes),
   nor, when it is new, one a run last gave to either. While no run built a store, the
   saved block is free: leaving it out of a PUT or sending `null` takes it back, `{"enabled": false}` switches it off
@@ -2171,7 +2191,7 @@ are several, `errors.details.problems`.
   the answer of `GET /installations/{id}` lists it in `objectStoreHeldBy` (strings; absent otherwise): the claim journal,
   a store component or volume in the status, `status.storeBootstrapDone`, `status.objectStore`, the object storage
   provider, or the root credentials a run seals in stage `workload-platform`. From then on a PUT without the block,
-  one that enables or disables it and any diff but `tls` is refused with `409 object_store_preserved`, whose message
+  one that enables or disables it and any diff but `tls` and `pagesWithoutCookies` is refused with `409 object_store_preserved`, whose message
   names what holds the block; it is never a `200` that keeps the block. Send the block as you read it. A disabled block
   keeps the stored settings while disabled; if none exist only `enabled: false` is saved. A TLS reference is a Secret name, not its contents. Never send keys here.
   If the pair is not enabled and either store has a recorded component or volume or the claim journal is present, or
@@ -2898,17 +2918,45 @@ resource of one type" under [Route groups](#route-groups)).
 |--------|---------|
 | `400` | Bad request — malformed body, invalid query param, or a rejected argument. |
 | `401` | Not authenticated — missing/invalid token (empty body, `WWW-Authenticate: Bearer`). On `/mcp` a refused credential gets the reason in `errors.message`, and only a request without one gets the RFC 9728 challenge ([auth.md](auth.md#rfc-9728-discovery-mcp-oauth)). |
-| `403` | Authenticated but not authorized — e.g. wrong realm at the Admin API gate, or an MCP principal whose realm has no toolset. |
+| `403` | Authenticated but not authorized — e.g. wrong realm at the Admin API gate, or an MCP principal whose realm has no toolset. For a missing permission `errors.details` says which one ([below](#a-missing-permission)). |
 | `404` | Resource not found. Also the answer, with or without a credential, for a path no route serves under any method (`not_found`; `NOT_FOUND` under `/admin-api/v1`); a path a route serves answers `401` without a credential, whatever the method. |
 | `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. An operation on a server still being built answers `The server is still being created. Try again in a moment`. During control plane creation, `GET_KUBECONFIG` and `ROTATE_KUBECONFIG` answer `The control plane is still being created. Try again in a moment.` if the control plane or its Secret is missing. Both answers include `Retry-After: 10`: repeat the request after 10 seconds while that header is present. See [when to stop retrying a kubeconfig download or rotation](managed-k8s.md#downloading-the-kubeconfig). Missing or foreign projects, servers and clusters answer `404`. |
 | `413` | The request body is larger than the route accepts (1 MiB unless the route has its own bound, see [configuration.md](configuration.md#server)). |
 | `422` | An `Idempotency-Key` was sent again with a different request body. |
 | `429` | Too many mutating requests from this principal; `Retry-After` and the message say how many seconds to wait. The resource list (`POST /api/v1/project/{id}/resource`) and a call of `/mcp` itself are not counted; an MCP tool call is counted as the request it runs, and its `429` is the tool's error text ([configuration.md](configuration.md#server)). |
 | `501` | The endpoint exists but the capability is **not enabled / not configured in this deployment** — the code path drives a subsystem (cloud orchestration, an external provider) that this deployment has not wired up. It is a deliberate "not implemented here" response, not a runtime error. |
+| `503` | Something the answer depends on does not answer now. `Your access could not be checked right now. Try again in a moment.` means that the account, the membership, the role or the project could not be read: it is no refusal, what was asked for was not done, and the same request can be sent again. An attempt that a limit counts was made all the same: after a DNS verification or a DNS zone create that ended this way the next one waits for its cooldown (`429`), and the ownership proof stays usable. |
 
 The customer API error envelope is `{"errors": {"code", "message"}}`; an error a
 client can act on may also carry `errors.details` (an object, e.g. the project
 `/init` 409 above). Clients must ignore details they do not know.
+
+### A missing permission
+
+A `403` for a missing permission keeps its message and carries in `errors.details` (`rbac.Refusal`, the schema
+`PermissionRefusal` of `/openapi.json`):
+
+```json
+{"errors": {"code": 403,
+  "message": "You do not have permission to perform this action on this project: Delete projects",
+  "details": {"code": "permission_missing", "permission": "project:delete", "description": "Delete projects",
+    "project": {"id": "…", "name": "shop"}, "organization": {"id": "…", "name": "Example Ltd"},
+    "role": "MEMBER", "roleIn": "organization", "grantedBy": ["OWNER", "ADMIN"]}}}
+```
+
+| Field | Meaning |
+|---|---|
+| `code` | `permission_missing`: the caller's role does not hold the permission. `not_a_member`: the caller does not see the place, be it as a stranger or as a member of the organization who is not in the project. |
+| `permission`, `description` | The missing key, and the key in words. Where a role would hold more than the caller's own (writing, giving, changing or removing it), the first key the caller lacks. |
+| `project`, `organization` | Where it is missing. `project` is absent for an action on the organization itself. |
+| `role`, `roleIn` | The caller's own role, and where they have it: `organization`, `project` (a project `OWNER`) or `platform` (an operator, on `/api/v1/admin/**`). |
+| `grantedBy` | The built-in roles of the organization whose holders can give the caller a role with the permission. `ADMIN` is left out when it does not hold the permission, or does not hold all that the caller's role does: only an `OWNER` changes that role. |
+
+The details say which roles can help and never who holds them. The name of a project or an organization is the one its
+members read everywhere, whatever its owner called it. A caller who may not see the project gets the same `404` as for one that does not exist; on
+the few routes that answer such a caller `403`, only `code`, `permission` and `description` are there. MCP tools return
+the same body as their error text. An SSO refusal (`sso_*`), a refused operator job, the E2B API and a caller of
+`/api/v1/admin/**` who is no operator get no such details.
 
 Unmatched routes and disallowed methods on the customer API still return the
 `CustomHttpResponse` error envelope via `NotFoundHandler` / `MethodNotAllowedHandler`.

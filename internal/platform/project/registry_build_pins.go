@@ -348,7 +348,7 @@ func (h *Handler) finishPinnedBuild(ctx context.Context, c *e2bCaller, t *sandbo
 	if err != nil || store == nil {
 		return errBuildPinState
 	}
-	fresh, err := h.loadTemplate(ctx, t.ProjectID, t.ID)
+	fresh, err := h.loadTemplate(ctx, c.templates(), t.ID)
 	if err != nil || fresh == nil {
 		return errBuildPinState
 	}
@@ -401,7 +401,7 @@ func (h *Handler) finishPinnedBuild(ctx context.Context, c *e2bCaller, t *sandbo
 		}
 	}
 	// Re-observe PRIMARY owner data, not our request copy, before handoff.
-	fresh, err = h.loadTemplate(ctx, t.ProjectID, t.ID)
+	fresh, err = h.loadTemplate(ctx, c.templates(), t.ID)
 	if err != nil || fresh == nil {
 		return errBuildPinState
 	}
@@ -451,7 +451,7 @@ func (h *Handler) finishPinnedBuild(ctx context.Context, c *e2bCaller, t *sandbo
 		return nil
 	})
 	if err == nil {
-		ft, _ := h.loadTemplate(ctx, t.ProjectID, t.ID)
+		ft, _ := h.loadTemplate(ctx, c.templates(), t.ID)
 		adoptBuild(t, b, ft)
 	}
 	return err

@@ -112,7 +112,9 @@ See [release readiness](docs/release-readiness.md) for validation limits.
   SigV4-signed requests; treat HMAC key pairs and bearer credentials as secrets and
   rotate/revoke leaked credentials immediately.
 - Actions variables are not secret-masked. The privileged template workflows read
-  cluster settings from repository Actions **Secrets**; see the placeholder-only
+  cluster settings from the **secrets of a GitHub environment** that only `main` may use, and
+  no secret is kept at repository level ([permissions and secrets](docs/ci-release.md#permissions-and-secrets));
+  see the placeholder-only
   [.github/pve-actions.env.example](.github/pve-actions.env.example). Secrets masking
   is best-effort and does not sanitize artifact contents or transformed output.
 - Public-PR code must not run on a persistent runner with PVE credentials or

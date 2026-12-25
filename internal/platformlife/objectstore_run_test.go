@@ -190,6 +190,13 @@ func TestGatewayChartValues(t *testing.T) {
 		!reflect.DeepEqual(v["s3"], map[string]any{"hostname": "s3.example.invalid", "tenantNamespace": "store-green", "internalNamespace": "store-blue", "adminSources": []string{"192.168.50.0/24"}}) {
 		t.Fatalf("gateway values %v", v)
 	}
+	pages := *in.Spec.ObjectStore
+	pages.PagesWithoutCookies = true
+	riPages := ri
+	riPages.ObjectStore = &pages
+	if v, err := gatewayChartValues(b, *comp(t, b, ClusterWorkload, servicesGateway), riPages); err != nil || v["s3"].(map[string]any)["pagesWithoutCookies"] != true {
+		t.Fatalf("pages without cookies: %v %v", v, err)
+	}
 	// A separate adminSources list wins over the seed's API sources; a malformed one is refused.
 	s2 := *in.Spec.ObjectStore
 	s2.AdminSources = []string{"10.9.0.0/24"}

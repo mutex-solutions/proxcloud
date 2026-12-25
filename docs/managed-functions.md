@@ -124,8 +124,8 @@ reads, `project:cloud_resource:manage` for everything else. No new permission.
 
 | Route | What it does |
 |---|---|
-| `GET /functions` | The project's functions, with the live number of ready instances |
-| `POST /functions` | Create and deploy |
+| `GET /functions` | The project's functions, with the live number of ready instances. `?location=<Proxmox service id>`: without those of another location |
+| `POST /functions` | Create and deploy. In a project with functions on several sandbox providers, `x-service-id` or `?serviceId=` names the one, else `400` ([Keys](managed-sandbox.md#51-keys)) |
 | `GET /functions/{fn}` | One, with what an unfinished rollout or start is waiting for (`reason`) |
 | `PATCH /functions/{fn}` | Change it. `image`, `port`, `cpuMillis`, `memoryMi`, `env`, `command`, `args`, `network`, `secrets`, `registryAuth`: a new deployment. `minInstances`, `maxInstances`, `idleSeconds`, `concurrency`, `exposure`, `auth`, `publicRateLimit`: no deployment. `imageFollow` `{tag, paused}` or `null`: no deployment by itself, the job starts one soon after the choice and whenever the tag moves ([Functions that follow a tag](#functions-that-follow-a-tag)) |
 | `DELETE /functions/{fn}` | Stop it and remove it (`202`) |
