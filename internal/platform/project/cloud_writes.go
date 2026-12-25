@@ -730,7 +730,10 @@ func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	// Disconnecting a zone at Cloudflare needs the right that connecting it does (zoneConnect).
 	perm := rbac.ProjectCloudResourceManage
-	if cr, err := h.cloud.FindByID(r.Context(), chi.URLParam(r, "resourceId")); err == nil && resourceOwnedBy(cr, chi.URLParam(r, "id")) && isHostedZone(cr) {
+	if cr, err := h.cloud.FindByID(r.Context(), chi.URLParam(r, "resourceId")); err != nil {
+		h.fail(w, err)
+		return
+	} else if resourceOwnedBy(cr, chi.URLParam(r, "id")) && isHostedZone(cr) {
 		perm = rbac.ProjectCloudResourceAPIAcc
 	}
 	proj, ok := h.project(w, r, u, perm)
