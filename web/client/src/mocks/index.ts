@@ -8,6 +8,7 @@ import "./handlers/sandbox-templates"
 import "./handlers/functions"
 import "./handlers/registry"
 import "./handlers/cloud"
+import "./handlers/certificates"
 import "./handlers/billing"
 import "./handlers/people"
 
