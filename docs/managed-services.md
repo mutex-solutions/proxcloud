@@ -3868,27 +3868,31 @@ it restarts only the pod that fails. When the controller of the volume driver (`
 volume. As root on the Proxmox node of the VM, with the name of the pod that fails, or of all that fail there as `<pod>|<pod>`:
 
 ```
-qm guest exec <vmid> --timeout 120 -- sh -euc '
+qm guest exec <vmid> --timeout 400 -- sh -euc '
 export CONTAINER_RUNTIME_ENDPOINT=unix:///run/containerd/containerd.sock
 trap "systemctl start kubelet" EXIT
 systemctl stop kubelet
 pods=$(crictl pods -q --name "<pod>")
 [ -n "$pods" ]
-crictl rmp -f $pods
-crictl rmi --prune'
+crictl --timeout 5m rmp -f $pods
+leases=$(ctr -n k8s.io leases ls)
+for l in $(echo "$leases" | grep containerd.io/gc.expire | cut -d" " -f1); do ctr -n k8s.io leases rm $l; done
+crictl --timeout 5m rmi --prune'
 ```
 
-It takes the pod off the machine, then removes every image that no container uses. Both are needed: a container, also one that ended, keeps the broken files, and
-the next pull takes them over. The other pods go on. The kubelet is stopped meanwhile, for some seconds; from 40 seconds on Kubernetes can call the
-machine lost. The kubelet then starts the pod again and pulls the images, so the registries must answer.
-Tried on a test cluster with a program cut short by hand; on a machine of a platform the same two removals were done by hand, not yet through `qm guest exec`.
+It takes the pod off the machine, ends what a cut-off pull still holds, then removes every image that no container uses. All three are needed: a container, also
+one that ended, keeps the broken files, and so does the lease of a pull that the power loss cut off, for 24 hours. The next pull then takes the broken files over. The
+other pods go on. The kubelet is stopped meanwhile, for some seconds; from 40 seconds on Kubernetes can call the machine lost. The kubelet then starts the pod
+again and pulls the images, so the registries must answer.
+Tried on two test platforms whose machine had lost its power seconds after a pull began: the databases' pods were Ready within two minutes. On the second the command
+ran as it stands here and took 7 seconds.
 
 - The answer must say `"exitcode" : 0`. With another number a step failed, or the machine has no pod of that name: look at `err-data` and repeat it. The kubelet was started again.
   With only a `pid` it still runs: `qm guest exec-status <vmid> <pid>`.
 - **It is repaired when the pod is Ready and stays so**, which can take some minutes. The number alone does not say it: `crictl` passes over an image that it
-  could not remove.
+  could not remove, for example because it took too long.
 - **When the pod still ends the same way**, another container on the machine holds the same broken files: images share layers, and a layer is pulled again only when no
-  container there uses it. Repeat the command for every pod, with `.` as the name, and with `crictl ps -q | xargs -r -P 0 -n 1 crictl stop -t 30` on a line before `pods=`. Everything on the
+  container there uses it. Repeat the command for every pod, with `.` as the name, and with `crictl ps -q | xargs -r -P 0 -n 1 crictl --timeout 5m stop -t 30` on a line before `pods=`. Everything on the
   machine stops, like in a restart, and every image is pulled again. On the only control plane machine the platform's API is away until then, and does not come back while the
   registry does not answer: try a `crictl pull` of one of its images there first.
 
