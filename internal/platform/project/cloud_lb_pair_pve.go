@@ -152,20 +152,23 @@ func (h *Handler) pveCreateLBPair(w http.ResponseWriter, r *http.Request, u *use
 		h.fail(w, err)
 		return
 	}
-	lb.VIPs, lb.PublicIP = []string{vip.IP}, vip.IP
 	h.lbOwnAddressRows(ctx, es, proj, lb)
-	if err := h.lbSave(ctx, row, lb); err != nil {
+	if lb, err = h.lbEditRow(ctx, es, row, func(lb *loadBalancer) { lb.VIPs, lb.PublicIP = []string{vip.IP}, vip.IP }); err != nil {
 		h.fail(w, err)
 		return
 	}
 	for range 2 {
 		app, berr := h.lbBuildAppliance(work, u, proj, es, ps, lb)
 		if berr == nil {
-			lb.Appliances = append(lb.Appliances, *app)
-			if lb.ServerID == "" { // what the legacy fields name: the subnet members must be on, and "created"
-				lb.ServerID, lb.PrivateIP = app.ServerID, app.PrivateIP
+			// Not once the lock is lost: the row may be another builder's. What a pass or the tenant wrote into the row
+			// during the build stays.
+			var cur *loadBalancer
+			if cur, berr = h.lbEditRow(work, es, row, func(cur *loadBalancer) {
+				cur.PrivatePrefix = lb.PrivatePrefix // the appliance's network, read during its build
+				lbPutIn(cur, *app)
+			}); berr == nil {
+				lb = cur
 			}
-			berr = h.lbSave(work, row, lb) // not once the lock is lost: the row may be another builder's
 		}
 		if berr != nil {
 			h.lbAbandon(ctx, es, proj, row, lb)
@@ -304,6 +307,91 @@ func (h *Handler) lbSweepLeft(ctx context.Context, es *externalservice.ExternalS
 	return h.lbRemoveLeft(work, es, proj, ps, lb)
 }
 
+// lbTakeBack looks after the VMs of a tenant's balancer that its row does not name while the row lacks one. A VM with its
+// addresses goes back into the row, the second one of a pair only while it runs; any other is removed. A row can lose a VM
+// when the create stopped, or could not write, before the row named it, and up to v0.17.1 a pass beside the create of a
+// pair could write the second appliance out of the row: the VM ran on, billed and used by nobody. Such a VM is whole: a
+// build gives a VM its name last, when it has its NICs, its addresses and its filter sets. A cluster's pair is
+// lbClusterBuild's to complete.
+//
+// The caller has held lbLock since it read lb, and saves it. A build, in whichever replica, holds lbBuildLock until the row
+// names its VM, so a VM found with that lock held is no build's; and no replace begins before the caller has saved.
+// building: a build is at work, and nothing was looked at. An error leaves the VMs that are not in the row yet as they are.
+func (h *Handler) lbTakeBack(ctx context.Context, es *externalservice.ExternalService, proj *Project, ps *pve.Service, externalID string, lb *loadBalancer) (building bool, err error) {
+	work, release, ok, err := h.lbBuildLock(ctx, externalID)
+	if err != nil || !ok {
+		return err == nil, err
+	}
+	defer release()
+	vms, err := lbVMs(work, ps) // again: the last build may have ended, and removed its VM, since the caller's list
+	if err != nil {
+		return false, err
+	}
+	stays := lbLeftUnseen(work, ps, vms, lb)
+	for _, id := range lbLeft(vms, ps.PoolFor(proj.ID), lb) {
+		vm := vms[id]
+		if vm.NodeDown { // nothing can be told of it now
+			stays = true
+			continue
+		}
+		// The list lags a VM that was just started by seconds, so its node says whether it runs.
+		st, err := ps.C.GetVMStatus(work, vm.Node, vm.VMID)
+		if err != nil {
+			return false, err
+		}
+		held, err := h.publicIPs.ForServer(work, es.ID, id)
+		if err != nil {
+			return false, err
+		}
+		var private, public PublicIP
+		for _, a := range held {
+			switch {
+			case a.ProjectID != proj.ID:
+			case a.IsPublic():
+				public = a
+			case a.NIC == privateNIC:
+				private = a
+			}
+		}
+		switch {
+		case lb.HA && len(lb.Appliances) < 2 && st.Status != "stopped" && private.IP != "":
+			lb.PrivatePrefix = private.Prefix
+			lbPutIn(lb, lbAppliance{ServerID: id, Node: vm.Node, PrivateIP: private.IP, State: lbAppBuilding})
+		case !lb.HA && lb.ServerID == "" && private.IP != "" && public.IP != "":
+			lb.ServerID, lb.PrivateIP, lb.PrivatePrefix, lb.PublicIP = id, private.IP, private.Prefix, public.IP
+		default: // this one, as it was just read, and not every VM a later list may show
+			slog.Warn("load balancer: remove an appliance its balancer does not name", "project", proj.ID, "lb", lb.ID, "vm", id, "status", st.Status)
+			if err := h.lbDestroyVM(work, es, proj, id); err != nil {
+				return false, fmt.Errorf("remove appliance %s, which the balancer does not name: %w", id, err)
+			}
+			continue
+		}
+		slog.Warn("load balancer: take back an appliance its balancer does not name", "project", proj.ID, "lb", lb.ID, "vm", id)
+	}
+	if !stays {
+		h.lbDropHold(work, es, proj, lb.ID)
+	}
+	return false, nil
+}
+
+// lbFindVIP gives the row of a tenant's pair its public address back from the allocation, the truth of who holds it: the
+// write that lost an appliance could be of a row read before the address was in it. Only the one address the balancer
+// itself holds on its public network is its own.
+func (h *Handler) lbFindVIP(ctx context.Context, es *externalservice.ExternalService, proj *Project, lb *loadBalancer) error {
+	held, err := h.publicIPs.ForServer(ctx, es.ID, LBAddressOwner(lb.ID))
+	if err != nil {
+		return err
+	}
+	held = slices.DeleteFunc(held, func(a PublicIP) bool {
+		return !a.IsPublic() || a.ProjectID != proj.ID || a.NetworkID != lb.PublicNetworkID
+	})
+	if len(held) == 1 {
+		slog.Warn("load balancer: give a balancer the address back that its row lost", "project", proj.ID, "lb", lb.ID)
+		lb.VIPs, lb.PublicIP = []string{held[0].IP}, held[0].IP
+	}
+	return nil
+}
+
 // lbLeft are the ids of the whole VMs of the balancer that its row does not name.
 func lbLeft(vms map[string]pve.ClusterResource, pool string, lb *loadBalancer) (out []string) {
 	for id, vm := range vms {
@@ -393,8 +481,10 @@ func (h *Handler) lbAbandon(ctx context.Context, es *externalservice.ExternalSer
 	}
 	if err != nil {
 		slog.Error("load balancer: remove a pair that could not be built", "project", proj.ID, "lb", lb.ID, "err", err)
-		lb.Status, lb.StatusMessage = lbStatusError, "The load balancer could not be built and its VMs could not be removed. Delete this load balancer and create it again."
-		if serr := h.lbSave(ctx, row, lb); serr != nil {
+		if _, serr := h.lbEditRow(ctx, es, row, func(cur *loadBalancer) {
+			cur.Left = lb.Left
+			cur.Status, cur.StatusMessage = lbStatusError, "The load balancer could not be built and its VMs could not be removed. Delete this load balancer and create it again."
+		}); serr != nil {
 			slog.Error("load balancer: save row after a failed build", "project", proj.ID, "err", serr)
 		}
 		return
@@ -479,12 +569,27 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	}
 	lbLeftUnseen(ctx, ps, vms, lb)
 	pool := ps.PoolFor(proj.ID)
-	if len(lb.Appliances) >= 2 && slices.ContainsFunc(lbLeft(vms, pool, lb), func(id string) bool { return !vms[id].NodeDown }) {
-		defer func() { // after the appliances that serve
-			if err := h.lbSweepLeft(ctx, es, proj, ps, cr.ExternalID); err != nil {
-				slog.Warn("load balancer: remove what a build left", "project", proj.ID, "lb", lb.ID, "err", err)
+	if slices.ContainsFunc(lbLeft(vms, pool, lb), func(id string) bool { return !vms[id].NodeDown }) {
+		if len(lb.Appliances) >= 2 {
+			defer func() { // after the appliances that serve
+				if err := h.lbSweepLeft(ctx, es, proj, ps, cr.ExternalID); err != nil {
+					slog.Warn("load balancer: remove what a build left", "project", proj.ID, "lb", lb.ID, "err", err)
+				}
+			}()
+		} else if lb.Cluster == nil {
+			if _, err := h.lbTakeBack(ctx, es, proj, ps, cr.ExternalID, lb); err != nil {
+				slog.Warn("load balancer: take back or remove what its row does not name", "project", proj.ID, "lb", lb.ID, "err", err)
 			}
-		}()
+		}
+	}
+	if lb.Cluster == nil && len(lb.VIPs) == 0 { // a cluster's pair has none before its first Service
+		if err := h.lbFindVIP(ctx, es, proj, lb); err != nil {
+			return err
+		}
+		if len(lb.VIPs) == 0 && len(lb.Appliances) > 0 { // without it the appliances would serve nobody, and read ACTIVE
+			lb.Status, lb.StatusMessage = lbStatusError, "The platform does not find the public address of this load balancer. Delete this load balancer and create it again."
+			return nil
+		}
 	}
 	lb.waiting = false
 	var running []*lbAppliance
@@ -1299,7 +1404,7 @@ func (h *Handler) lbCorrectRoles(ctx context.Context, es *externalservice.Extern
 		return
 	}
 	ext := "lb-" + lb.ID
-	release, ok, err := h.lbLock(ctx, ext, 0)
+	ctx, release, ok, err := h.lbLock(ctx, ext, 0)
 	if err != nil || !ok {
 		return
 	}
@@ -1360,7 +1465,7 @@ func lbHealthNotLoaded(out map[string]any, spec pve.LBSpec, notLoaded []string) 
 // pveLBReplace starts REPLACE_APPLIANCES: new VMs from the current image, one at a time, the standby first, so the
 // address keeps being served.
 func (h *Handler) pveLBReplace(ctx context.Context, u *user.User, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource) *httpx.HTTPError {
-	release, ok, err := h.lbLock(ctx, cr.ExternalID, lbLockWait)
+	ctx, release, ok, err := h.lbLock(ctx, cr.ExternalID, lbLockWait)
 	if err != nil {
 		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Load balancers cannot be changed right now")
 	}
@@ -1403,10 +1508,19 @@ func (h *Handler) pveLBReplace(ctx context.Context, u *user.User, es *externalse
 	return nil
 }
 
-// lbEdit changes a pair's row under its lock; edit nil only reads it.
+// lbEditRow is lbEdit for a create, which answers with its row, or archives it: cr takes what was saved.
+func (h *Handler) lbEditRow(ctx context.Context, es *externalservice.ExternalService, cr *cloud.CloudResource, edit func(*loadBalancer)) (*loadBalancer, error) {
+	lb, err := h.lbEdit(ctx, es, cr.ExternalID, edit)
+	if err == nil {
+		err = setLBRow(cr, lb)
+	}
+	return lb, err
+}
+
+// lbEdit changes a balancer's row under its lock; edit nil only reads it.
 func (h *Handler) lbEdit(ctx context.Context, es *externalservice.ExternalService, externalID string, edit func(*loadBalancer)) (*loadBalancer, error) {
 	if edit != nil {
-		release, ok, err := h.lbLock(ctx, externalID, lbLockMaxFor)
+		work, release, ok, err := h.lbLock(ctx, externalID, lbLockMaxFor)
 		if err != nil {
 			return nil, err
 		}
@@ -1414,6 +1528,7 @@ func (h *Handler) lbEdit(ctx context.Context, es *externalservice.ExternalServic
 			return nil, fmt.Errorf("load balancer %s stayed locked", externalID)
 		}
 		defer release()
+		ctx = work
 	}
 	cr, err := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, externalID)
 	if err != nil || cr == nil {
@@ -1603,8 +1718,8 @@ func lbPlannedSwitch(ctx context.Context, ps *pve.Service, lb *loadBalancer, fro
 	}
 }
 
-// lbTakeOut removes an appliance from the row of a pair being replaced, and lbPutIn adds the one built in its
-// place. The row's status is of the appliances it lists, so both state it again: a row that said ACTIVE of two
+// lbTakeOut removes an appliance from the row of a pair being replaced, and lbPutIn adds one to a row: a new one, or
+// one taken back. The row's status is of the appliances it lists, so both state it again: a row that said ACTIVE of two
 // appliances does not keep saying it with one (drill N2-7).
 func lbTakeOut(lb *loadBalancer, serverID string) {
 	lb.Appliances = slices.DeleteFunc(lb.Appliances, func(a lbAppliance) bool { return a.ServerID == serverID })
@@ -1616,7 +1731,7 @@ func lbPutIn(lb *loadBalancer, app lbAppliance) {
 	app.Reason = "it is booting"
 	lb.Appliances = append(lb.Appliances, app)
 	lbPairLegacyFields(lb)
-	lb.Status, lb.StatusMessage = lbPairStatus(lb.Appliances, false, true)
+	lb.Status, lb.StatusMessage = lbPairStatus(lb.Appliances, false, lbReplacing(lb, time.Now().UTC()))
 }
 
 // lbPairLegacyFields keeps the single appliance's fields (ServerID, PrivateIP) on an appliance of the pair: a replace

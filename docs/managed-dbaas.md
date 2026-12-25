@@ -923,6 +923,46 @@ about six minutes. With no other `system` machine that has room, it starts when 
 
 This is read in the source of CloudNativePG 1.30.2 and in what the platform installs; it was not tried.
 
+### When a database machine is lost: mariadb
+
+Only mariadb-operator names a new primary, and it writes that on the `MariaDB` object, which the API server lets through
+only when the operator's webhook agrees. Both run on the `dbaas` machines, so the machine of a primary can take them
+along. A pod that has to be started on another machine first comes too late: the operator promotes only a replica that is
+ready, and the replicas stop being ready some half a minute after they notice that the primary is gone. From then on the database has no
+primary until the machine is back. So a second pod must be running already. That is needed for a takeover, and it is not
+enough for one in every case: **plan for a MariaDB database whose writes stop until the lost machine is back.**
+
+| `dbaas` machines of a managed-services platform | Operator and webhook | A MariaDB of several instances, when the machine of its primary is lost |
+|---|---|---|
+| 2 or more | two pods each, on different machines | another instance can take over by itself. It did in our two tries with a machine cut off at once, after 79 and 154 seconds, and did not in the cases under "What it does not cover" |
+| 1, or a minimum of 1 with autoscale | one pod each | with one machine it stops with it: all its instances are there. A group that grew from a minimum of one still has one pod each, and when the lost machine held a primary and one of them, no instance takes over until the machine is back. Choose a minimum of two |
+
+- **What the customer sees.** Open connections break and new ones fail until another instance takes the writes, at the same
+  address, or until the machine is back. Until the machine is back or replaced, the page shows how many instances are ready and what the operator says, and
+  the database takes no new password: the operator changes one only while every instance is ready, so the action answers `409`
+  ([a new password of a MariaDB database](#a-new-password-of-a-mariadb-database)).
+- **With two machines** the lost pods wait until the machine is back. Losing the second one meanwhile stops the operator. With three
+  they start on the third after about half a minute more.
+- **On a database cluster you run yourself** install the operator that way: `ha.enabled`, `webhook.ha.enabled`, a
+  `podAntiAffinity` on `kubernetes.io/hostname` for each, and with exactly as many replicas as machines a rollout that stops
+  a pod first (`strategy.rollingUpdate.maxSurge: 0`, `maxUnavailable: 1`).
+
+**Tried** on a local cluster of three machines with the platform's settings of operator 26.10.2 and three instances of MariaDB 11.8, the
+machine of the primary cut off without a goodbye. With the working operator pod and one webhook pod on it, a new primary was named
+after about 130 seconds and the first write went through after 154. With the working operator pod elsewhere the first write took 79
+seconds. With one pod of each, both on the lost machine, no write went through in four minutes. Kubernetes counts a machine as lost after 50 seconds; the rest is the replica that waits for the old primary for up to
+a minute, and requests to the lost webhook pod. These are single measurements, not a promise, and no Proxmox node was involved.
+
+**What it does not cover:**
+
+- **A primary that still closes its connections before its machine is gone.** The replicas then notice at once, and are no longer
+  ready when Kubernetes gives the machine up after 50 seconds. The operator promotes only a ready one, so no instance takes over
+  until the machine is back. This happened in one of two such tries, and two pods of the operator do not change it.
+- **A machine that hangs but still answers on the network.** The operator waits for the server on it without a limit. In one try nobody took over within
+  three minutes; the database went on when the machine did.
+- **The third instance after a takeover.** It can fail to follow the new primary (error 1236), and is then not ready. Until it is
+  repaired, one more loss can stop the database, and it takes no new password.
+
 ### Several instances on a small site
 
 Where the instances of a database go is the provider's setting, and which instance counts an engine offers is
@@ -1017,6 +1057,45 @@ These answer `400` and change nothing:
 New databases get the versions of the provider's catalog; MariaDB is offered in 11.8. Databases on 10.6, 10.11 and 11.4
 keep running and keep their backups, also where the catalog does not list their version. The row of a
 MariaDB database carries `replicas_ready` and, while it is not ready, what its operator says in `status_message`.
+
+### A new password of a MariaDB database
+
+`RESET_PASSWORD` and `RESET_USER_PASSWORD` answer with a password only when the server takes it, usually after a few
+seconds. mariadb-operator changes the account from the Secret, and says nowhere that it did. So the portal has the operator
+sign in with the new password (a `Connection` object, removed afterwards), sees that the operator tries it, writes the password
+into the database's Secret and waits for that login, until 35 seconds after the request. If it does not work by then, the portal puts the old
+password back and has the operator sign in with that one, too. The whole action ends within 55 seconds.
+
+| Answer | When | The old password |
+|---|---|---|
+| `200` with the password | the login worked | refused from now on; open connections stay |
+| `409` | an instance is not ready: the operator changes passwords only while all are | works, nothing was written |
+| `409` | the provider's credential may not make a `Connection`, or not read it | works, nothing was written |
+| `409` | another request is resetting this password | that request decides |
+| `503`, "nothing was changed" | the operator or its webhook does not answer | works, nothing was written |
+| `503`, "it was checked and works" | the server did not take the new one in time | is back, and a login with it worked |
+| `503`, "could not be checked yet" | the server did not take the new one in time, and the operator, an instance or the cluster went away meanwhile | is being put back. The server may have taken the new one, and then refuses the old one until the operator works and all instances are ready |
+
+- **After the last answer** the Secret has the annotation `proxcloud.io/password-reset` and the old password under the key
+  `previous-password`, both written together with the new one. As long as they are there, `GET_CONNECTION_INFO` answers `409` and shows no password.
+  From two minutes after the request on the next reset may take over, and the sync of the databases, which needs the job scheduler, puts the old one back,
+  checks it and ends the reset, also when the API was restarted in between. A customer who is refused with the old password resets it again once
+  all instances are ready.
+- **Two resets of one account at a time** cannot mix: each writes only over the Secret it has read, and the second gets `409`.
+- **The Secret needs the operator's label** `k8s.mariadb.com/watch`. Without it the operator looks at a changed Secret after
+  10 to 11 hours. A database from before v0.18.0 gets the label with its next reset.
+- **The right it needs:** `list`, `create` and `patch` on `connections.k8s.mariadb.com`. A managed-services platform gets it with
+  platform chart 0.1.8. On a database cluster you run yourself, apply [rbac.yaml](../deploy/dbaas-cluster/rbac.yaml) again.
+- **The other two passwords are the operator's.** It signs in with `<id>-root`, and nothing in ProxCloud changes that one. By hand: change the key `password` of that Secret while every instance is ready, and give it the label; the
+  operator then changes the server and its own copy, the Secret with the internal root password. Never change that copy: the operator could not
+  sign in any more. The password of the replication account (`<id>-repl-password`, several instances) is not watched at all:
+  the operator writes it to the primary and the replicas only when it sets replication up or moves the primary. Leave it.
+
+Read in the source of mariadb-operator 26.10.2 (`internal/controller/user_controller.go`, `connection_controller.go`,
+`mariadb_controller_root_password.go`, `pkg/controller/sql`, `pkg/controller/replication`). Tried on a
+local cluster with three instances: the answer came after about a second, the new password worked and the old one was refused; with an
+instance away and with the webhook away nothing changed. The check of the old password after it was put back, and what the sync does with a
+reset that stayed open, ran only in tests against a fake cluster.
 
 ## Vertical autoscale (opt-in, surcharge-priced)
 

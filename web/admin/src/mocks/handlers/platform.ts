@@ -212,11 +212,12 @@ const stores = (gateway: string) => [["objectstore", "1.0.7"], ["objectstore-int
   ...(name === "services-gateway" ? {} : { feature: "objectstore" }), chart: { version, digest: "sha256:99aabbccddeeff0011223344556677889900aabb1122cc33dd44ee55ff667788" } }))
 bom.components.splice(bom.components.length - 1, 0, ...stores("0.4.0"))
 if (asked === "upgradestore") previous.components.splice(previous.components.length - 1, 0, ...stores("0.3.3"))
-// MariaDB needs its operator and database chart 0.7.0 (bomSellsMariaDB): only the engine presets have the two.
+// MariaDB needs its operator, database chart 0.7.0 and platform chart 0.1.8 (bomSellsMariaDB): only the engine presets have them.
 const enginesOffered = preset === "engines" || preset === "enginesready"
 if (enginesOffered) {
   Object.assign(bom, { tenantCharts: { database: { version: "0.7.0" } } })
-  bom.components.splice(bom.components.length - 1, 0, { name: "mariadb-operator", cluster: "workload", wave: 2, group: "dbaas", feature: "db-mariadb", chart: { version: "26.10.2", digest: "sha256:aabbccddeeff0011223344556677889900aabb1122cc33dd44ee55ff66778899" } } as (typeof bom.components)[number])
+  bom.components.splice(bom.components.length - 1, 0, { name: "platform", cluster: "workload", wave: 3, group: "", chart: { version: "0.1.8", digest: "sha256:bbccddeeff0011223344556677889900aabb1122cc33dd44ee55ff66778899aa" } } as (typeof bom.components)[number],
+    { name: "mariadb-operator", cluster: "workload", wave: 2, group: "dbaas", feature: "db-mariadb", chart: { version: "26.10.2", digest: "sha256:aabbccddeeff0011223344556677889900aabb1122cc33dd44ee55ff66778899" } } as (typeof bom.components)[number])
 }
 const registryOffered = preset === "registry"
 if (registryOffered) {

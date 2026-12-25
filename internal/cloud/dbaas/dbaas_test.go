@@ -1166,12 +1166,12 @@ func TestResetPassword(t *testing.T) {
 	api := newFakeAPI()
 	s := NewWithAPI(api, testConfig(), "svc-dbaas")
 	ctx := context.Background()
-	spec := testSpec(EngineMariaDB, "11.8")
+	spec := testSpec(EngineKafka, "4.3.0")
 	if _, err := s.CreateDatabase(ctx, spec); err != nil {
 		t.Fatal(err)
 	}
 	before := string(api.secretData[key("pc-db-p1", AuthSecretName(spec.ID))]["password"])
-	pw, err := s.ResetPassword(ctx, "p1", spec.ID, EngineMariaDB)
+	pw, err := s.ResetPassword(ctx, "p1", spec.ID, EngineKafka)
 	if err != nil {
 		t.Fatal(err)
 	}

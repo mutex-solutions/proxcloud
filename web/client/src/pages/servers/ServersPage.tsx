@@ -25,7 +25,19 @@ import { timeAgo } from "@/lib/format"
 import type { CloudResource } from "@/lib/types"
 import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
-import { serverAddresses, serverBuilding, serverFlavor, serverFlavorParts, serverIPs, serverName, serverStatus } from "./serverFields"
+import {
+  serverAddresses, serverBuilding, serverFlavor, serverFlavorParts, serverIPs, serverName, serverStatus, useServerCluster, type ServerCluster,
+} from "./serverFields"
+
+// Whose machine a server is, with the way to the cluster's page. The API refuses to delete it there (409).
+export function ClusterMachine({ of }: { of: ServerCluster }) {
+  return (
+    <>
+      Machine of Kubernetes cluster{" "}
+      {of.page ? <Link className="underline underline-offset-4" to={of.page} onClick={(e) => e.stopPropagation()}>{of.name}</Link> : of.name}
+    </>
+  )
+}
 
 // Shown in every server delete dialog. Data volumes outlive the server and stay billed, unless ticked here.
 // Backups do not outlive it, which is easy to miss in a sentence, so they get their own warning.
@@ -80,10 +92,11 @@ export function ServersPage() {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const {
-    rows: all, isLoading, refetch, isFetching, error, hasNextPage, fetchNextPage, isFetchingNextPage,
+    rows: all, isLoading, refetch, isFetching, error, hasNextPage, fetchNextPage, isFetchingNextPage, dataUpdatedAt,
   } = useCloudCursorList(pid, "SERVER", "", serverBuilding)
   // A load balancer's VM is managed on its own page; it still bills and counts as a server.
   const data = useMemo(() => all.filter((r) => !r.data?.server?.loadBalancerId), [all])
+  const clusterOf = useServerCluster(pid, data, dataUpdatedAt)
   const [pending, setPending] = useState<PendingRow | null>(null)
 
   const invalidate = () =>
@@ -142,15 +155,21 @@ export function ServersPage() {
         id: "name",
         accessorFn: (r) => serverName(r),
         header: sortableHeader("Name"),
-        cell: ({ row, getValue }) => (
-          <Link
-            className="inline-block py-1 font-medium hover:underline"
-            to={`/p/${pid}/servers/${row.original.id}`}
-            onClick={(e) => e.stopPropagation()}
-          >
-            {getValue()}
-          </Link>
-        ),
+        cell: ({ row, getValue }) => {
+          const cluster = clusterOf(row.original)
+          return (
+            <>
+              <Link
+                className="inline-block py-1 font-medium hover:underline"
+                to={`/p/${pid}/servers/${row.original.id}`}
+                onClick={(e) => e.stopPropagation()}
+              >
+                {getValue()}
+              </Link>
+              {cluster ? <p className="text-xs text-muted-foreground"><ClusterMachine of={cluster} /></p> : null}
+            </>
+          )
+        },
       },
       {
         id: "status",
@@ -238,20 +257,24 @@ export function ServersPage() {
                   >
                     <RotateCw className="size-4" /> Reboot
                   </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    variant="destructive"
-                    onClick={() =>
-                      setPending({
-                        id: r.id,
-                        name,
-                        action: "DELETE",
-                        label: `delete "${name}" — this cannot be undone`,
-                      })
-                    }
-                  >
-                    <Trash2 className="size-4" /> Delete
-                  </DropdownMenuItem>
+                  {clusterOf(r) ? null : (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        variant="destructive"
+                        onClick={() =>
+                          setPending({
+                            id: r.id,
+                            name,
+                            action: "DELETE",
+                            label: `delete "${name}" — this cannot be undone`,
+                          })
+                        }
+                      >
+                        <Trash2 className="size-4" /> Delete
+                      </DropdownMenuItem>
+                    </>
+                  )}
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
@@ -260,7 +283,7 @@ export function ServersPage() {
       },
     ],
     // pid from route params is stable per mount; setters are stable.
-    [pid, deletingIds],
+    [pid, deletingIds, clusterOf],
   )
 
   return (
