@@ -54,3 +54,33 @@ export function markSigninTried() {
     // storage blocked: signinTried() says true already
   }
 }
+
+// Who signed in last in this browser: the account's id and the name to show, nothing that signs anybody in. It outlives
+// the tab on purpose. Another site below the same domain can plant a cookie that signs the person in to somebody
+// else's account; lib/auth-provider.tsx asks when the account is not the one of last time.
+const LAST_ACCOUNT = "proxcloud.lastAccount"
+export type Account = { sub: string; name: string }
+
+export function lastAccount(): Account | null {
+  try {
+    const a = JSON.parse(localStorage.getItem(LAST_ACCOUNT) ?? "null") as Partial<Account> | null
+    return typeof a?.sub === "string" && typeof a.name === "string" ? { sub: a.sub, name: a.name } : null
+  } catch {
+    return null // storage blocked, or not ours: as on the first sign-in
+  }
+}
+
+export function rememberAccount(a: Account) {
+  try {
+    localStorage.setItem(LAST_ACCOUNT, JSON.stringify(a))
+  } catch {
+    // storage blocked: every sign-in is the first one
+  }
+}
+
+// Where a planted sign-in cookie can lie: on the sign-in service's host or on a domain above it. No single domain is
+// named: whether co.uk or example.net is a site of its own cannot be told from the names.
+export function cookiePlaces(issuer: string): string {
+  const host = new URL(issuer, window.location.origin).hostname
+  return /^[\d.]+$|:|^[^.]+$/.test(host) ? host : `${host} and of the domains above it`
+}

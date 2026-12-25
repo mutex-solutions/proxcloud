@@ -47,7 +47,7 @@ async function serve(page: Page, service: object, row: { type: string; data: obj
     }
     if (path === "/project/p1/cloud/x1/action") {
       const body = request.postDataJSON() as Sent
-      if (!["SET_HA", "SCALE_REPLICAS", "UPGRADE", "REBUILD_INSTANCE", "SET_AUTOSCALE", "RESIZE_STORAGE"].includes(body.action)) return ok({ result: null })
+      if (!["SET_HA", "SCALE_REPLICAS", "UPGRADE", "UPDATE_SYSTEM_IMAGE", "REBUILD_INSTANCE", "SET_AUTOSCALE", "RESIZE_STORAGE"].includes(body.action)) return ok({ result: null })
       sent.push(body)
       const { status, message, warning } = answer(body)
       return status ? refuse(status, message ?? "") : ok({ result: "UPDATING", warning })
@@ -376,6 +376,81 @@ test("a database whose disk is not full has no such button, and takes only more 
   await expect(send).toBeEnabled()
 })
 
+test("a disk that is almost full is said before writes fail, with the growth beside it, and a use that is not known is said as that", async ({ page }) => {
+  const warning = "The disk of instance pc-x-1-2 is 91 % full. Grow the storage before writes fail."
+  const [service, row] = grown({ storage_gib: 20, replicas: 3, disk: { state: "almost_full", used_percent: 91, message: warning,
+    instances: [{ name: "pc-x-1-1", used_percent: 60 }, { name: "pc-x-1-2", used_percent: 91 }] } })
+  const { sent } = await serve(page, service, row, () => { row.data.database.disk = { state: "unknown" }; return {} })
+  await page.goto("/p/p1/databases/x1")
+  await expect(page.locator("dd", { hasText: "pc-x-1-1 60 %, pc-x-1-2 91 %, the others are not known" })).toHaveCount(1)
+  await page.getByRole("status").filter({ hasText: warning }).getByRole("button", { name: "Grow storage" }).click()
+  const dialog = page.getByRole("dialog", { name: "Resize storage" })
+  await expect(dialog.getByRole("spinbutton")).toHaveValue("20") // the database runs: only more storage is taken
+  await expect(dialog.getByRole("button", { name: "Resize storage" })).toBeDisabled()
+  await dialog.getByRole("spinbutton").fill("40")
+  await dialog.getByRole("button", { name: "Resize storage" }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(sent).toEqual([{ action: "RESIZE_STORAGE", data: { storageGiB: 40 } }])
+  await expect(page.getByText(warning)).toHaveCount(0)
+  await expect(page.locator("dd", { hasText: "Not known" })).toHaveCount(1)
+})
+
+test("a page that stays open shows a disk that fills, while the database stays READY", async ({ page }) => {
+  await page.clock.install()
+  const [service, row] = grown({ storage_gib: 20, disk: { state: "ok", used_percent: 40, instances: [{ name: "pc-x-1-1", used_percent: 40 }] } })
+  await serve(page, service, row)
+  await page.goto("/p/p1/databases/x1")
+  await expect(page.locator("dd", { hasText: "40 %" })).toHaveCount(1)
+  const said = "The disk is full: writes that need more room fail, reads still work. Grow the storage."
+  row.data.database.disk = { state: "full", used_percent: 100, message: said, instances: [{ name: "pc-x-1-1", used_percent: 100 }] }
+  await page.clock.runFor(61_000)
+  await expect(page.getByText(said)).toHaveCount(0) // not faster than the disk is read
+  await page.clock.runFor(250_000)
+  await expect(page.getByRole("status").filter({ hasText: said }).getByRole("button", { name: "Grow storage" })).toBeVisible()
+})
+
+test("a page that is open before the first reading of a new database's disk shows it, and one of an engine without a reading is not read again", async ({ page }) => {
+  await page.clock.install()
+  const [service, row] = grown({ storage_gib: 20, status: "PROGRESSING" })
+  let lists = 0
+  await serve(page, service, row)
+  await page.route(`${API}/project/p1/resource?type=DATABASE_CLUSTER`, (route) => { if (route.request().method() === "POST") lists++; return route.fallback() })
+  await page.goto("/p/p1/databases/x1")
+  await expect(page.getByText("Working on it")).toBeVisible()
+  row.data.database.status = "READY"
+  await page.clock.runFor(16_000)
+  await expect(page.getByText("Working on it")).toHaveCount(0)
+  const said = "The disk is full: writes that need more room fail, reads still work. Grow the storage."
+  row.data.database.disk = { state: "full", used_percent: 100, message: said, instances: [{ name: "pc-x-1-1", used_percent: 100 }] }
+  await page.clock.runFor(301_000)
+  await expect(page.getByRole("status").filter({ hasText: said })).toBeVisible()
+
+  delete row.data.database.disk
+  row.data.database.engine = "valkey"
+  await page.reload()
+  await expect(instances(page)).toHaveText("1")
+  const before = lists
+  expect(before).toBeGreaterThan(0)
+  await page.clock.runFor(301_000)
+  expect(lists).toBe(before)
+})
+
+test("a database that has stopped with a full disk shows one message, and one whose row says nothing of the disk shows no use", async ({ page }) => {
+  const said = "The disk is full: writes that need more room fail, reads still work. Grow the storage."
+  const [service, row] = grown({ storage_gib: 20, status: "PROGRESSING", disk_full: true, status_message: "The disk is full. Grow the storage.", disk: { state: "full", message: said } })
+  await serve(page, service, row)
+  await page.goto("/p/p1/databases/x1")
+  await expect(page.getByRole("button", { name: "Grow storage" })).toHaveCount(1)
+  await expect(page.getByText(said)).toHaveCount(0)
+  Object.assign(row.data.database, { status: "READY", disk_full: undefined, status_message: undefined })
+  await page.reload()
+  await expect(page.getByRole("status").filter({ hasText: said }).getByRole("button", { name: "Grow storage" })).toBeVisible()
+  delete row.data.database.disk
+  await page.reload()
+  await expect(instances(page)).toHaveText("1")
+  await expect(page.getByText("Disk in use")).toHaveCount(0)
+})
+
 test("a choice that the scale dialog stops offering while it is open is not sent", async ({ page }) => {
   await page.clock.install()
   const [service, row] = grown({ replicas: 3, status: "PROGRESSING" }) // no ready count yet
@@ -423,6 +498,49 @@ test("a database of an older release: the scale dialog names its long shutdown, 
   await dialog.getByRole("combobox").filter({ hasText: "single node" }).click()
   await expect(page.getByRole("option")).toHaveText(["1 — single node"])
   expect(sent).toEqual([])
+})
+
+test("an old system image: the dialog says what stops, a refusal stays in it, and the page follows the update", async ({ page }) => {
+  await page.clock.install()
+  const OLD = "This database runs an older system image that gets no more fixes. Use Update system image on the database's page to get them; the major version of PostgreSQL stays the same."
+  const UPDATING = "The system image is being updated. Do not create tables or indexes until this message is gone."
+  const why = "Nothing was changed. The new image sorts text by other rules, has other time zone data and rounds some mathematical functions differently. These depend on that, or ProxCloud cannot judge them: index public.i (collation en-x-icu) in app."
+  const [service, row] = grown({ notice: OLD, system_image_update: true })
+  let refuse = true
+  const { sent } = await serve(page, service, row, () => {
+    if (refuse) return { status: 409, message: why }
+    Object.assign(row.data.database, { notice: UPDATING, system_image_update: undefined, system_image_updating: true })
+    return {}
+  })
+  await page.goto("/p/p1/databases/x1")
+  const note = page.getByRole("note"), open = page.getByRole("button", { name: "Update system image" })
+  await expect(note).toHaveText(OLD)
+  await open.click()
+  const dialog = page.getByRole("dialog", { name: "Update system image" })
+  await expect(dialog).toContainText("The database is away while it restarts, and until the new image is downloaded.")
+  await expect(dialog).toContainText("This database has no backups.")
+  await expect(dialog).toContainText("old names of time zones, such as Asia/Saigon")
+  await expect(dialog).toContainText("cannot read values encrypted with bf, des or cast5")
+  await expect(dialog).not.toContainText(/\d seconds/) // nothing measured for one instance
+  expect(sent).toEqual([])
+  await dialog.getByRole("button", { name: "Check and update" }).click()
+  await expect(dialog.getByRole("alert")).toHaveText(why)
+  refuse = false
+  await dialog.getByRole("button", { name: "Check and update" }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(sent).toEqual([{ action: "UPDATE_SYSTEM_IMAGE", data: {} }, { action: "UPDATE_SYSTEM_IMAGE", data: {} }])
+  await expect(note).toHaveText(UPDATING)
+  await expect(open).toHaveCount(0)
+  Object.assign(row.data.database, { notice: undefined, system_image_updating: undefined })
+  await page.clock.runFor(16_000) // READY all the while: the page reads the row again because the update runs
+  await expect(note).toHaveCount(0)
+
+  row.data.database = { ...row.data.database, replicas: 3, notice: OLD, system_image_update: true, backup: { enabled: true } }
+  await page.reload()
+  await open.click()
+  await expect(dialog).toContainText("Where the database then hands over to one of them, nobody could write for 10 and 18 seconds on two test sites")
+  await expect(dialog).toContainText("Where it does not hand over yet, nobody can write until the primary is back")
+  await expect(dialog).toContainText("A restore to a time before the update opens on the old image")
 })
 
 test("the guide both pages link to opens", async ({ page }) => {

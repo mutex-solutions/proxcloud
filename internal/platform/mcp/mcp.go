@@ -388,6 +388,9 @@ type toolDef struct {
 	// the library does not check arguments against the schema). Without it such an argument is dropped, so a tool
 	// whose API refuses what is not offered would deploy as if nothing had been asked.
 	strict bool
+	// result puts the data of a good answer below "result", as an action answers: for a tool that was an action before and
+	// reads with a GET now.
+	result bool
 	// validate checks tool-specific input constraints before dispatch.
 	validate func(toolDef, map[string]any) error
 }
@@ -426,6 +429,15 @@ func (h *Handler) register(srv *sdk.Server, d toolDef) {
 			status, body, err := h.dispatch(ctx, d, args)
 			if err != nil {
 				return errResult(err.Error()), nil
+			}
+			if d.result && status < 400 {
+				var answer struct {
+					Data json.RawMessage `json:"data"`
+				}
+				if err := json.Unmarshal(body, &answer); err != nil {
+					return errResult(fmt.Sprintf("bad answer: %v", err)), nil
+				}
+				body, _ = json.Marshal(map[string]any{"data": map[string]any{"result": answer.Data}})
 			}
 			text := strings.TrimSpace(string(body))
 			if text == "" {

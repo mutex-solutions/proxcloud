@@ -66,10 +66,10 @@ export function ActorChip({ id, name }: { id?: string; name?: string }) {
 
 export default function AuditPage() {
   const pid = useProjectId()
-  const { org, isLoading: orgLoading } = useOrg(pid)
+  const { org, isLoading: orgLoading, error: orgError } = useOrg(pid)
 
   // Cursor-paged: GET /organizations/{orgId}/audit?limit=&after= → paging.nextMarker.
-  const { data, isLoading, error, fetchNextPage, hasNextPage, isFetchingNextPage } = useInfiniteQuery({
+  const { data, isLoading, error: eventsError, fetchNextPage, hasNextPage, isFetchingNextPage } = useInfiniteQuery({
     queryKey: ["org-audit", org?.id],
     queryFn: ({ pageParam }) =>
       apiFetchEnvelope<AuditEvent[]>(
@@ -80,6 +80,7 @@ export default function AuditPage() {
     enabled: !!org?.id,
   })
 
+  const error = (org ? null : orgError) ?? eventsError
   const events = data?.pages.flatMap((p) => p.data ?? []) ?? []
 
   // GET /organizations/{id}/audit/export → text/csv attachment (UTF-8 BOM, capped 10000 events).
@@ -89,7 +90,6 @@ export default function AuditPage() {
     setExporting(true)
     try {
       const resp = await apiFetch<Response>(`/organizations/${org.id}/audit/export`, { raw: true })
-      if (!resp.ok) throw new Error(`Export failed (${resp.status})`)
       const blob = await resp.blob()
       const url = URL.createObjectURL(blob)
       const a = document.createElement("a")

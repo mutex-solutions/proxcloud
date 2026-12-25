@@ -4,7 +4,9 @@ package project
 // E2B adapters reuse admission/lifecycle logic without minting or accepting keys.
 
 import (
+	"cmp"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,7 +16,10 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -55,6 +60,7 @@ type consoleBuild struct {
 
 type consoleTemplate struct {
 	ID            string              `json:"id"`
+	ServiceID     string              `json:"serviceId,omitempty"` // the sandbox provider it is on
 	Name          string              `json:"name"`
 	Aliases       []string            `json:"aliases"` // excludes the canonical name
 	Kind          string              `json:"kind"`
@@ -135,7 +141,7 @@ func consoleBuildView(t *sandboxTemplateDoc, b *templateBuild, tags []string) co
 }
 
 func consoleView(t *sandboxTemplateDoc) consoleTemplate {
-	v := consoleTemplate{ID: t.ID, Name: t.Name, Aliases: append([]string{}, t.Aliases...), Kind: "template", Mode: "build", CPU: t.CPU, MemoryGiB: t.MemoryGiB, GPU: t.GPU,
+	v := consoleTemplate{ID: t.ID, ServiceID: t.ServiceID, Name: t.Name, Aliases: append([]string{}, t.Aliases...), Kind: "template", Mode: "build", CPU: t.CPU, MemoryGiB: t.MemoryGiB, GPU: t.GPU,
 		SizeBytes: templateStoredSize(t), SourceSandbox: t.SourceSandbox, Status: "waiting", Ready: t.defaultBuild() != nil,
 		Builds: []consoleBuild{}, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt}
 	if t.Kind == "snapshot" {
@@ -161,26 +167,37 @@ func consoleView(t *sandboxTemplateDoc) consoleTemplate {
 	return v
 }
 
-// consoleCaller requires a session and project cloud-resource management rights.
+// consoleProject requires a session and project cloud-resource management rights.
 // Unlike API-key administration, template operations do not require a key store.
-func (h *Handler) consoleCaller(w http.ResponseWriter, r *http.Request) (*e2bCaller, bool) {
+func (h *Handler) consoleProject(w http.ResponseWriter, r *http.Request) (*user.User, *Project, bool) {
 	if rc := httpx.RC(r.Context()); rc == nil || rc.Sub == "" {
 		httpx.Err(w, http.StatusUnauthorized, http.StatusUnauthorized, "authentication required")
-		return nil, false
+		return nil, nil, false
 	}
 	if h.sbTemplates == nil {
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "sandbox templates are not configured")
-		return nil, false
+		return nil, nil, false
 	}
 	u, ok := h.principal(w, r)
 	if !ok {
-		return nil, false
+		return nil, nil, false
 	}
 	p, ok := h.project(w, r, u, rbac.ProjectCloudResourceManage)
+	return u, p, ok
+}
+
+// consoleCaller is the session's caller on the location the request is about (consoleLocation).
+func (h *Handler) consoleCaller(w http.ResponseWriter, r *http.Request) (*e2bCaller, bool) {
+	u, p, ok := h.consoleProject(w, r)
 	if !ok {
 		return nil, false
 	}
-	c, status, msg := h.e2bCallerFor(r.Context(), u, p)
+	at, err := h.consoleLocation(r, p)
+	if err != nil {
+		h.fail(w, err)
+		return nil, false
+	}
+	c, status, msg := h.e2bCallerFor(r.Context(), u, p, at)
 	if c == nil {
 		httpx.Err(w, status, status, msg)
 		return nil, false
@@ -188,14 +205,98 @@ func (h *Handler) consoleCaller(w http.ResponseWriter, r *http.Request) (*e2bCal
 	return c, true
 }
 
+// consoleLocation is the sandbox provider a template route is about: the one the request names, else the project's only
+// one, else the one the template in the path is on. A template of another provider than the named one is not found:
+// otherwise a repeated DELETE of a name takes the first location's after the second's. An id is one template's, but two
+// locations can have a template of one name: the request then has to name the location (sandboxPlace).
+func (h *Handler) consoleLocation(r *http.Request, p *Project) (string, error) {
+	named, err := namedService(r, p)
+	if err != nil {
+		return "", err
+	}
+	provs, err := h.sandboxProviders(r.Context(), p)
+	if err != nil {
+		return "", err
+	}
+	ref := chi.URLParam(r, "templateId")
+	if ref == "" || len(provs) < 2 || slices.ContainsFunc(provs, func(es *externalservice.ExternalService) bool { return es.ID == named }) {
+		return h.sandboxPlace(r, p, "sandboxes", nil)
+	}
+	if err := h.stamp(r.Context(), p.ID, provs); err != nil {
+		return "", err
+	}
+	var ts []sandboxTemplateDoc
+	if err := h.sbTemplates.Find(r.Context(), templateNamed(pgdoc.M{"projectId": p.ID}, ref), &ts); err != nil {
+		return "", err
+	}
+	switch len(ts) {
+	case 0:
+		return "", httpx.NotFound("template not found")
+	case 1:
+		return ts[0].ServiceID, nil
+	}
+	return h.sandboxPlace(r, p, "sandboxes", nil)
+}
+
+// consoleTemplateList is every location's templates, one location's (?location=, listLocation), or those of the sandbox
+// provider that the request names, as on the routes of one template (consoleLocation). It is refused when the project's
+// only sandbox provider does not offer templates; with several, when none of those that the list is about does.
 func (h *Handler) consoleTemplateList(w http.ResponseWriter, r *http.Request) {
-	c, ok := h.consoleCaller(w, r)
+	u, p, ok := h.consoleProject(w, r)
 	if !ok {
 		return
 	}
+	named, err := namedService(r, p)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	of, elsewhere, err := h.listLocation(r, p)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	provs, err := h.sandboxProviders(r.Context(), p)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	about, only := []string{""}, "" // the only one, or none
+	if len(provs) > 1 {
+		about = nil
+		if err := h.stamp(r.Context(), p.ID, provs); err != nil {
+			h.fail(w, err)
+			return
+		}
+		for _, es := range provs {
+			if !slices.Contains(elsewhere, es.ID) {
+				about = append(about, es.ID)
+			}
+			if es.ID == named {
+				only = named
+			}
+		}
+	}
+	if only != "" {
+		about = slices.DeleteFunc(about, func(id string) bool { return id != only })
+	}
+	offered, status, msg := len(about) == 0, 0, ""
+	for _, id := range about {
+		c, s, m := h.e2bCallerFor(r.Context(), u, p, id)
+		if offered = c != nil; offered {
+			break
+		}
+		status, msg = cmp.Or(status, s), cmp.Or(msg, m) // the first one's
+	}
+	if !offered {
+		httpx.Err(w, status, status, msg)
+		return
+	}
 	out := []consoleTemplate{}
-	for _, t := range h.projectTemplates(r.Context(), c.proj.ID) {
-		out = append(out, consoleView(&t))
+	for _, t := range h.projectTemplates(r.Context(), of) {
+		if only == "" || t.ServiceID == only {
+			out = append(out, consoleView(&t))
+		}
 	}
 	httpx.OK(w, out)
 }
@@ -203,7 +304,7 @@ func (h *Handler) consoleTemplateList(w http.ResponseWriter, r *http.Request) {
 // consoleTemplate resolves only visible records in the authorized project. Never
 // let internal pause/fork snapshots cross the console adapter boundary.
 func (h *Handler) consoleTemplate(w http.ResponseWriter, r *http.Request, c *e2bCaller) *sandboxTemplateDoc {
-	t, err := h.loadTemplate(r.Context(), c.proj.ID, chi.URLParam(r, "templateId"))
+	t, err := h.loadTemplate(r.Context(), c.templates(), chi.URLParam(r, "templateId"))
 	if err != nil || t == nil || t.Internal {
 		httpx.Err(w, http.StatusNotFound, http.StatusNotFound, "template not found")
 		return nil

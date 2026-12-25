@@ -148,6 +148,33 @@ func (in *Installation) ObjectStoreSourceProblems(site Site) []string {
 	return out
 }
 
+// storePagesChart is the first gateway chart with s3.pagesWithoutCookies.
+const storePagesChart = "0.4.0"
+
+// StorePagesProblems is why the installation's BOM cannot serve pages from buckets without cookies as the settings ask,
+// or nil. The record alone cannot say it: the save and the Check's spec row both ask here, as for AutoscaleProblems.
+func (in *Installation) StorePagesProblems() []string {
+	s := in.Spec.ObjectStore
+	if !s.enabled() || !s.PagesWithoutCookies {
+		return nil
+	}
+	bom, err := bomOf(in)
+	if err != nil {
+		return nil
+	}
+	has := "no gateway chart"
+	for _, c := range bom.Components {
+		if c.Cluster == ClusterWorkload && c.Name == servicesGateway {
+			if versionAtLeast(c.Chart.Version, storePagesChart) {
+				return nil
+			}
+			has = "gateway chart " + c.Chart.Version
+		}
+	}
+	return []string{fmt.Sprintf("spec.objectStore.pagesWithoutCookies: the platform's BOM (release %s) names %s, and this needs gateway chart %s or newer. "+
+		"Leave it off, upgrade the platform to a release that has it, then turn it on", bom.Release, has, storePagesChart)}
+}
+
 var (
 	storeSiteDomain = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+$`)
 	storeTLSName    = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
@@ -210,7 +237,6 @@ func storeGatewayValues(b *BOM, in *Installation, siteDomain, image string) (nam
 	}
 	return route.Namespace, map[string]any{
 		"image": image, "address": s.GatewayIP, "tlsSecretName": s.storeTLSSecretName(), "tls": storeGatewayTLSValues(s),
-		"s3": map[string]any{"hostname": s.Host, "tenantNamespace": route.Tenant, "internalNamespace": route.Internal,
-			"adminSources": adminSources},
+		"s3": storeGatewayS3Values(s, route, adminSources),
 	}, nil
 }

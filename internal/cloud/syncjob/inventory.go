@@ -5,7 +5,9 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
@@ -46,16 +48,58 @@ func inventoryFailed(ctx context.Context, serviceID, projectID string) bool {
 type runAnswersKey struct{}
 
 func withRunAnswers(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, runZonesKey{}, map[string]*zoneList{})
 	return context.WithValue(ctx, runAnswersKey{}, map[string]bool{})
 }
 
-// askClusters asks the Proxmox providers of p that this run has not used yet whether they answer. Run does it before a
-// project's time limit starts: the wait for a dead cluster is the run's, and must not leave the project's other
-// providers without time. What fails here is for syncProject to report.
-func (j *Job) askClusters(ctx context.Context, p *project.Project, esCache map[string]*externalservice.ExternalService) {
+// runZonesKey holds, for one run of the services sync, the zones of each PowerDNS provider as its first project read them:
+// the API gives the zones of the whole server only, however many projects ask. The same rules as for runAnswers.
+type runZonesKey struct{}
+
+type zoneList struct {
+	at    time.Time // before the read
+	zones []powerdns.Zone
+	err   error
+}
+
+// zonesOf reads the provider's zones once in a run, within the HTTP client's own time limit. A server that does not answer
+// is logged once, and what is stored of it stays for the run.
+func (j *Job) zonesOf(ctx context.Context, ds *powerdns.Service, es *externalservice.ExternalService) (*zoneList, error) {
+	lists, _ := ctx.Value(runZonesKey{}).(map[string]*zoneList)
+	if l := lists[es.ID]; l != nil {
+		return l, l.err
+	}
+	l := &zoneList{at: j.now()}
+	l.zones, l.err = ds.All(ctx)
+	if ctx.Err() != nil {
+		return l, ctx.Err() // cut off by a limit of the caller: nothing is known of the server
+	}
+	if l.err != nil {
+		j.log.Error("syncjob: the PowerDNS server does not list its zones; left out for the rest of this run, what is stored of it stays",
+			"serviceId", es.ID, "service", es.Name, "err", l.err)
+	}
+	if lists != nil {
+		lists[es.ID] = l
+	}
+	return l, l.err
+}
+
+// askProviders asks the Proxmox providers of p that this run has not used yet whether they answer, and the PowerDNS
+// providers for their zones. Run does it before a project's time limit starts: the wait for a dead cluster or a slow DNS
+// server is the run's, and must neither leave the project's other providers without time nor be made again for the next
+// project. What fails here is for syncProject to report.
+func (j *Job) askProviders(ctx context.Context, p *project.Project, esCache map[string]*externalservice.ExternalService) {
 	for _, id := range p.ServiceIDs() {
 		es, err := j.cachedService(ctx, id, esCache)
-		if err != nil || es.Type != externalservice.TypeCloud || !syncsProxmox(es) {
+		if err != nil || es.Type != externalservice.TypeCloud {
+			continue
+		}
+		if syncsPowerDNS(es) {
+			if ds, err := es.PowerDNSService(); err == nil {
+				_, _ = j.zonesOf(ctx, ds, es)
+			}
+		}
+		if !syncsProxmox(es) {
 			continue
 		}
 		if ps, err := j.pveFor(es); err == nil {

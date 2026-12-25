@@ -291,7 +291,7 @@ func newRuntimePGFixture(t *testing.T) *runtimePGFixture {
 }
 func (f *runtimePGFixture) spec(t *testing.T, ref string) sandbox.Spec {
 	t.Helper()
-	custom, name, source, err := f.h.resolveRuntimeCreateTemplate(context.Background(), f.c.proj.ID, ref)
+	custom, name, source, err := f.h.resolveRuntimeCreateTemplate(context.Background(), f.c.templates(), ref)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,11 +3,12 @@ package project
 // e2b_keys.go — sandbox API keys, the E2B_API_KEY of the E2B-compatible API (e2b.go):
 //
 //	GET    /api/v1/project/{id}/sandbox-api-keys        list the project's keys (no secrets)
-//	POST   /api/v1/project/{id}/sandbox-api-keys        mint a key {name?}; the key is returned ONCE
+//	POST   /api/v1/project/{id}/sandbox-api-keys        mint a key {name?}; the key is returned ONCE. With several
+//	                                                    sandbox providers x-service-id or ?serviceId= names the key's
 //	DELETE /api/v1/project/{id}/sandbox-api-keys/{keyId} revoke a key
 //
-// A key is bound to ONE project (E2B's keys are team-scoped and carry no project) and acts as the
-// member who created it, re-checked on every call. Only its SHA-256 is stored (sandbox_api_keys,
+// A key is bound to ONE project (E2B's keys are team-scoped and carry no project) and to one sandbox provider of it, and
+// acts as the member who created it, re-checked on every call. Only its SHA-256 is stored (sandbox_api_keys,
 // _id = hash), so a database read never yields a usable key. The `e2b_` prefix keeps older SDK
 // releases, which validated the prefix, working.
 
@@ -38,6 +39,7 @@ func (h *Handler) SetSandboxKeys(s *pgdoc.Store) { h.sbKeys = s }
 type sandboxKey struct {
 	ID         string     `json:"id"` // sha256(key), hex
 	ProjectID  string     `json:"projectId"`
+	ServiceID  string     `json:"serviceId,omitempty"` // the sandbox provider its sandboxes and templates are on
 	Sub        string     `json:"sub"`
 	Name       string     `json:"name"`
 	Hint       string     `json:"hint"` // e2b_1234…abcd
@@ -144,6 +146,11 @@ func (h *Handler) sandboxKeyCreate(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.BadRequest("name must be at most 100 characters"))
 		return
 	}
+	svcID, err := h.sandboxPlace(r, p, "sandboxes", nil)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
 	b := make([]byte, 20)
 	if _, err := rand.Read(b); err != nil {
 		h.fail(w, err)
@@ -156,12 +163,19 @@ func (h *Handler) sandboxKeyCreate(w http.ResponseWriter, r *http.Request) {
 		"_id": id, "projectId": p.ID, "sub": u.Sub, "name": req.Name,
 		"hint": key[:8] + "…" + key[len(key)-4:], "createdAt": now,
 	}
+	if svcID != "" { // none yet: the key is the first provider's that the project gets
+		doc["serviceId"] = svcID
+	}
 	if _, err := h.sbKeys.InsertOne(r.Context(), doc); err != nil {
 		h.fail(w, err)
 		return
 	}
 	h.sandboxKeyAudit(u, p, audit.ActionCreate, id, req.Name)
-	httpx.OK(w, map[string]any{"id": id, "key": key, "name": req.Name, "hint": doc["hint"], "createdAt": now})
+	out := map[string]any{"id": id, "key": key, "name": req.Name, "hint": doc["hint"], "createdAt": now}
+	if svcID != "" {
+		out["serviceId"] = svcID
+	}
+	httpx.OK(w, out)
 }
 
 func (h *Handler) sandboxKeyDelete(w http.ResponseWriter, r *http.Request) {

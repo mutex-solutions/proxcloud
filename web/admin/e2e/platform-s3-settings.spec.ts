@@ -13,7 +13,7 @@ const pair = {
   host: "s3.helium.example.com", gatewayIP: "192.0.2.40", tlsSecretRef: "old-gateway-tls", pathStyle: true,
 }
 
-async function open(page: Page, preset = "draft", spec?: unknown, volumes?: unknown) {
+async function open(page: Page, preset = "draft", spec?: unknown, volumes?: unknown, overrides?: Record<string, unknown>) {
   await page.goto(`/dashboard?mock-platform=${preset}`)
   await page.getByRole("link", { name: "Managed services", exact: true }).waitFor()
   if (spec !== undefined) {
@@ -23,7 +23,7 @@ async function open(page: Page, preset = "draft", spec?: unknown, volumes?: unkn
       if (volumes) mockPlatform.installations[0].status.volumes = volumes
     }, [spec, volumes])
   }
-  await recordCalls(page)
+  await recordCalls(page, overrides)
   await navigate(page, "/platform")
   await expect(form(page)).toBeVisible()
 }
@@ -47,8 +47,25 @@ test("the platform install settings show the managed S3 form and send an enabled
   expect(saves[0].body.spec.objectStore).toEqual({
     enabled: true, tenantSizeGiB: 100, internalCapacityGiB: 50, storageProfile: "std",
     gatewayIP: "192.0.2.40", tlsSecretRef: "s3-tls", host: "s3.helium.example.com", pathStyle: true,
-    tls: { mode: "internal" },
+    tls: { mode: "internal" }, pagesWithoutCookies: true,
   })
+})
+
+test("a release whose contents cannot be read does not switch the setting for pages off behind the operator's back", async ({ page }) => {
+  await open(page, "draft", undefined, undefined, { "GET /admin/platform/bom": { apiError: { status: 503, message: "no" } } })
+  const ui = form(page)
+  const pages = ui.getByRole("checkbox", { name: "Pages from buckets run without cookies" })
+  await ui.getByRole("checkbox", { name: switchName }).check()
+  await ui.getByLabel("Capacity (GiB)", { exact: true }).fill("50")
+  await ui.getByLabel("Gateway address (IPv4)", { exact: true }).fill("192.0.2.40")
+  await expect(pages).toBeChecked()
+  await expect(pages).toHaveAccessibleDescription(/^The contents of the release were not read, .* the save checks it\./)
+  await page.getByRole("button", { name: "Save settings" }).click()
+  await expect(page.getByText("Settings saved")).toBeVisible()
+  await expect(pages).toBeChecked()
+  await pages.uncheck() // the way on where the save is refused, because the release cannot do it
+  await page.getByRole("button", { name: "Save settings" }).click()
+  await expect.poll(async () => (await calls(page, "PUT", /\/admin\/platform\/installations\/pi-[0-9a-f]+$/)).map((c) => c.body.spec.objectStore.pagesWithoutCookies)).toEqual([true, undefined])
 })
 
 test("an invalid managed S3 field blocks the save and names the field", async ({ page }) => {
@@ -134,7 +151,7 @@ test("a stored disabled pair can be switched on again with its stored values and
   await page.getByRole("button", { name: "Save settings" }).click()
   await expect(page.getByText("Settings saved")).toBeVisible()
   const [saved] = await calls(page, "PUT", /\/admin\/platform\/installations\/pi-[0-9a-f]+$/)
-  expect(saved.body.spec.objectStore).toEqual({ ...pair, enabled: true, tls: { mode: "internal" } })
+  expect(saved.body.spec.objectStore).toEqual({ ...pair, enabled: true, tls: { mode: "internal" }, pagesWithoutCookies: true })
 })
 
 test("a read-only admin sees the managed S3 settings and cannot edit them", async ({ page }) => {

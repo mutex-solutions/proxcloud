@@ -83,7 +83,7 @@ const MACHINE: Shape = { node: true, nodes: true, replicas: true, cores: true, m
 const OBJECT_STORE: Shape = {
   enabled: true, tenantSizeGiB: true, internalCapacityGiB: true, storageProfile: true,
   gatewayIP: true, tlsSecretRef: true, host: true, pathStyle: true, adminSources: true, caCert: true,
-  tls: { mode: true, acmeEmail: true },
+  tls: { mode: true, acmeEmail: true }, pagesWithoutCookies: true,
 }
 const PRESERVED = "object_store_preserved"
 const STORE_MESSAGE = "managed object storage was left as it is: existing stores must be preserved"
@@ -114,21 +114,23 @@ function storeHeldBy(row: Doc): string[] {
 
 // As Spec.PreserveObjectStore. A block that nothing holds is taken back by a save without it, switched off or on, and
 // changed. A held one is never dropped, switched on or off (off takes an approval this page does not send), and only the
-// tls sub-object of an enabled one changes.
+// tls sub-object and pagesWithoutCookies of an enabled one change.
 function preserveStores(spec: Doc, row: Doc = { spec: {}, status: {} }) {
   const request = spec.objectStore, heldBy = storeHeldBy(row)
   const old = heldBy.length || (request && !request.enabled && !row.spec.objectStore?.enabled) ? row.spec.objectStore : undefined
   const refused = `${STORE_MESSAGE}. A run built the stores, or may have: ${heldBy.join("; ")}`
   if (old && !request) throw fail(409, PRESERVED, `${refused}. Leaving spec.objectStore out does not remove it: send it as it is stored, or, to give up what the stores hold, {"enabled": false} with deleteData "${DELETE_DATA}"`)
   if (old && request && (Boolean(old.enabled) !== Boolean(request.enabled) ||
-    (old.enabled && Object.keys(OBJECT_STORE).some((k) => k !== "tls" && old[k] !== request[k])))) {
+    (old.enabled && Object.keys(OBJECT_STORE).some((k) => k !== "tls" && k !== "pagesWithoutCookies" && (old[k] || undefined) !== (request[k] || undefined))))) {
     throw fail(409, PRESERVED, refused)
   }
   if (old) {
-    // Only the tls sub-object may change on an enabled block; every other field keeps the stored value.
+    // Only the tls sub-object and pagesWithoutCookies may change on an enabled block; every other field keeps the stored value.
     const tls = old.enabled && request?.tls ? structuredClone(request.tls) : undefined
     spec.objectStore = structuredClone(old)
     if (tls) spec.objectStore.tls = tls
+    if (old.enabled && request?.pagesWithoutCookies) spec.objectStore.pagesWithoutCookies = true
+    else if (old.enabled) delete spec.objectStore.pagesWithoutCookies
     return
   }
   if (!request) delete spec.objectStore
@@ -202,9 +204,11 @@ if (sandboxesOffered) {
 }
 // Object storage as in deploy/platform/platform-bom.yaml: this release's BOM has the stores and their gateway. A platform
 // on the BOM before it has them only after its upgrade, unless the preset says that release had them too.
-const STORES = [["objectstore", "1.0.7"], ["objectstore-internal", "1.0.7"], ["services-gateway", "0.1.0"]].map(([name, version]) => ({ name, cluster: "workload", wave: 2, group: "system",
+// Gateway chart 0.4.0 is the first that serves pages from buckets without cookies.
+const stores = (gateway: string) => [["objectstore", "1.0.7"], ["objectstore-internal", "1.0.7"], ["services-gateway", gateway]].map(([name, version]) => ({ name, cluster: "workload", wave: 2, group: "system",
   ...(name === "services-gateway" ? {} : { feature: "objectstore" }), chart: { version, digest: "sha256:99aabbccddeeff0011223344556677889900aabb1122cc33dd44ee55ff667788" } }))
-for (const b of asked === "upgradestore" ? [bom, previous] : [bom]) b.components.splice(b.components.length - 1, 0, ...STORES)
+bom.components.splice(bom.components.length - 1, 0, ...stores("0.4.0"))
+if (asked === "upgradestore") previous.components.splice(previous.components.length - 1, 0, ...stores("0.3.3"))
 // MariaDB needs its operator and database chart 0.7.0 (bomSellsMariaDB): only the engine presets have the two.
 const enginesOffered = preset === "engines" || preset === "enginesready"
 if (enginesOffered) {
@@ -385,7 +389,7 @@ function ready(in_: Doc) {
     phase: "ready", bom: in_.status.bom ?? bomRef, // an apply without a target stays on the installed release; tick moves an upgrade
     clusters: [{ name: "pc-platform", namespace: "pc-platform", endpoint: in_.spec.clusters[0].endpoint, kubernetesVersion: bom.kubernetes.version, ...(in_.spec.clusters[0].controlPlane.replicas > 1 ? { controlPlaneReplicas: in_.spec.clusters[0].controlPlane.replicas } : {}),
       ...builtNow(in_), argocdTokenExpiresAt: new Date(Date.now() + 365 * 86_400_000).toISOString() }],
-    components: bom.components.filter((c) => (in_.spec.objectStore?.enabled || !STORES.some((s) => s.name === c.name)) && (c.name !== "mariadb-operator" || asks.includes("mariadb"))).map((c) => ({ name: c.name, cluster: c.cluster, version: c.chart.version, managed: true })),
+    components: bom.components.filter((c) => (in_.spec.objectStore?.enabled || !stores("").some((s) => s.name === c.name)) && (c.name !== "mariadb-operator" || asks.includes("mariadb"))).map((c) => ({ name: c.name, cluster: c.cluster, version: c.chart.version, managed: true })),
     providers: { kubernetes: k8s, database: dbs },
   })
   if (in_.spec.objectStore?.enabled) storesBuilt(in_)
@@ -751,6 +755,11 @@ on("PUT /admin/platform/installations/:id", ({ params, opts }) => {
   // ObjectStoreTLSProblems: mode enum and email are checked on the pure side; upload needs a stored certificate,
   // acme-dns-cloudflare a stored Cloudflare token (both mock-only checks of the stored secrets).
   const storeTLS = b.spec.objectStore?.enabled ? b.spec.objectStore.tls : undefined
+  // StorePagesProblems: the installed release's gateway chart, else this one's.
+  const gateway = (in_.status.bom?.sha256 === previous.sha256 ? previous : bom).components.find((c) => c.name === "services-gateway")?.chart.version
+  if (b.spec.objectStore?.enabled && b.spec.objectStore.pagesWithoutCookies && gateway !== "0.4.0") {
+    throw fail(400, "invalid_installation", "The installation is not valid", { problems: [`spec.objectStore.pagesWithoutCookies: the platform's BOM names gateway chart ${gateway}, which cannot do it: it needs chart 0.4.0 or newer. Upgrade the platform to a release that has it, then turn it on`] })
+  }
   if (storeTLS?.mode === "upload" && !mockPlatform.secrets[in_.id]?.storeCert) {
     throw fail(400, "invalid_installation", "The installation is not valid", { problems: [`spec.objectStore.tls.mode upload: no certificate of yours is stored for the gateway. Upload one for ${b.spec.objectStore.host} (PUT …/certificates/s3-gateway), then save tls.mode upload`] })
   }

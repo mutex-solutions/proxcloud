@@ -621,3 +621,10 @@ func TestKeepFilled(t *testing.T) {
 		}
 	}
 }
+
+// The connection test of a PowerDNS provider changes nothing, so the audit log has no CREATE event of it.
+func TestDNSTestIsNotAudited(t *testing.T) {
+	if !auditSkip("/api/v1/admin/service/s/test-dns") {
+		t.Error("the PowerDNS connection test is audited as a change")
+	}
+}

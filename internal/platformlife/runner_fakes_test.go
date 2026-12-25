@@ -260,12 +260,13 @@ type fakePVE struct {
 	failOnce     map[string]string // "METHOD path" → an error body answered once with 500
 	keepISO      int               // deletes of an ISO that answer OK but leave the file
 	agent        bool
-	noMAC        bool           // a NIC set without a MAC address stays without one
-	pendCD       bool           // a config write to a running VM ends OK but stays pending
-	macs         int            // MAC addresses given so far
-	cloneBusy    bool           // a qmclone task is listed as running
-	poolLag      int            // pool reads that answer without members: a clone that joins its pool after them
-	onWrite      func(w string) // called with every recorded request
+	noMAC        bool              // a NIC set without a MAC address stays without one
+	pendCD       bool              // a config write to a running VM ends OK but stays pending
+	macs         int               // MAC addresses given so far
+	cloneBusy    bool              // a qmclone task is listed as running
+	poolLag      int               // pool reads that answer without members: a clone that joins its pool after them
+	onWrite      func(w string)    // called with every recorded request
+	onRead       func(path string) // called with every GET, under mu
 	cloneTags    string
 	uploads      [][]byte
 	disks        []string               // volumes on local-lvm (the names after "local-lvm:")
@@ -472,6 +473,8 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 		if f.onWrite != nil {
 			f.onWrite(r.Method + " " + path)
 		}
+	} else if f.onRead != nil {
+		f.onRead(path)
 	}
 	if body, ok := f.failOnce[r.Method+" "+path]; ok {
 		delete(f.failOnce, r.Method+" "+path)
@@ -534,7 +537,7 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 		var members []map[string]any
 		for id, vm := range f.vms {
 			if vm.system {
-				members = append(members, map[string]any{"id": fmt.Sprintf("qemu/%d", id), "vmid": id, "node": "pve1", "type": "qemu"})
+				members = append(members, map[string]any{"id": fmt.Sprintf("qemu/%d", id), "vmid": id, "name": vm.cfg["name"], "node": "pve1", "type": "qemu"})
 			}
 		}
 		data(map[string]any{"poolid": pve.SystemPool, "members": members})
@@ -1343,6 +1346,11 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 		if d, ok := f.refuse["PATCH "+path]; ok {
 			w.WriteHeader(d.status)
 			answer(map[string]any{"message": d.message})
+			return
+		}
+		if rv, have := str(body, "metadata", "resourceVersion"), str(cur, "metadata", "resourceVersion"); rv != "" && have != "" && rv != have {
+			w.WriteHeader(http.StatusConflict)
+			answer(map[string]any{"message": "the object has been modified; please apply your changes to the latest version and try again"})
 			return
 		}
 		for _, field := range []string{"annotations", "labels"} { // merged, and a null deletes, as the API server does

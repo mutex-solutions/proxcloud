@@ -24,6 +24,13 @@ var haChart = []int{0, 6, 2}
 // together with a parameter (tcp_keepalives_*, chart 0.6.3, and max_slot_wal_keep_size, 0.6.4).
 var postgresImagesChart = []int{0, 5, 1}
 
+// Keepalive is what the chart sets on every CloudNativePG Cluster from keepaliveChart on, unless the database names its
+// own (_helpers.tpl, database-cluster.cnpgParameters): PostgreSQL probes a connection that is silent for 60 seconds and
+// closes it after three probes without an answer.
+var Keepalive = map[string]string{"tcp_keepalives_idle": "60", "tcp_keepalives_interval": "10", "tcp_keepalives_count": "3"}
+
+var keepaliveChart = []int{0, 6, 3}
+
 // spreadValues makes how the instances spread, in a `scheduling` block, what the provider has now: a setting it no longer
 // has goes, and the chart's default is back. A chart that does not read antiAffinity gets no such key: its next version
 // would read it then, and move the instances.
@@ -64,9 +71,8 @@ func (c Config) placementRefusal(chartVersion string, n int) error {
 // would restart in place although a replica could take over, and the instances could not share a machine. So does one with
 // backups on a chart before slotLimitChart, where a new instance that stops following would fill the primary's disk: a
 // platform upgrade writes the limit on databases that have several instances then, not on one that gets them later. The bump restarts
-// neither engine. Not from a chart before postgresImagesChart, where it changes the image. Not with a store the operator configured, whose plugin a newer chart may not fit (backups turned on keep
-// the chart there too). The live backup block says which store it has, not the provider, whose store can have changed since,
-// and not the marker alone, which a change of the store leaves.
+// neither engine. Not from a chart before postgresImagesChart, where it changes the image. Not with a store the operator
+// configured (ownStore; backups turned on keep the chart there too).
 func (s *Service) SetInstances(ctx context.Context, dbID string, n int, check func(values map[string]any) error) error {
 	return s.PatchDatabaseApp(ctx, dbID, func(app map[string]any) error {
 		values, chartVersion := appValues(app), digStr(app, "spec", "source", "targetRevision")
@@ -80,12 +86,7 @@ func (s *Service) SetInstances(ctx context.Context, dbID string, n int, check fu
 		if n > intAt(values, "instances") {
 			engine, pin := digStr(values, "engine"), s.cfg.ChartVersion
 			brings := func(release []int) bool { return !chartAtLeast(chartVersion, release) && chartAtLeast(pin, release) }
-			ownStore := values["backup"] != nil
-			if ownStore && s.cfg.Backup.PlatformManaged {
-				_, err := s.platformBackupBlock(app, digStr(app, "metadata", "labels", LabelProject), dbID)
-				ownStore = err != nil
-			}
-			if (engine == EnginePostgreSQL || engine == EngineFerretDB) && !ownStore &&
+			if (engine == EnginePostgreSQL || engine == EngineFerretDB) && !s.ownStore(app, dbID) &&
 				chartAtLeast(chartVersion, postgresImagesChart) && (brings(haChart) || values["backup"] != nil && brings(slotLimitChart)) && ValidateUpgradePath(chartVersion, pin) == nil {
 				chartVersion = pin
 				dig(app, "spec", "source").(map[string]any)["targetRevision"] = pin
@@ -108,6 +109,20 @@ func (s *Service) SetInstances(ctx context.Context, dbID string, n int, check fu
 		values["instances"] = n
 		return held()
 	})
+}
+
+// ownStore reports a database that backs up to a store the operator configured, whose plugin a newer chart may not fit: no
+// action of a customer moves its chart. The live backup block says which store it has, not the provider, whose store can
+// have changed since, and not the marker alone, which a change of the store leaves.
+func (s *Service) ownStore(app map[string]any, dbID string) bool {
+	if appValues(app)["backup"] == nil {
+		return false
+	}
+	if !s.cfg.Backup.PlatformManaged {
+		return true
+	}
+	_, err := s.platformBackupBlock(app, digStr(app, "metadata", "labels", LabelProject), dbID)
+	return err != nil
 }
 
 // PlacementNote says what several instances do not survive at this location, for the customer; "" when each has a zone

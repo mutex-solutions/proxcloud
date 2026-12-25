@@ -203,17 +203,26 @@ func (c *Client) get(ctx context.Context, path, name string) (map[string]any, er
 	return out, err
 }
 
-// list returns .items of a collection GET (optionally label-filtered).
+// list returns .items of a collection GET (optionally label-filtered). A 2xx without items is an error, never taken for
+// an empty collection, as get does with an object.
 func (c *Client) list(ctx context.Context, path, labelSelector string) ([]map[string]any, error) {
 	var q url.Values
 	if labelSelector != "" {
 		q = url.Values{"labelSelector": {labelSelector}}
 	}
+	return c.listBy(ctx, path, q)
+}
+
+func (c *Client) listBy(ctx context.Context, path string, q url.Values) ([]map[string]any, error) {
 	out, err := c.do(ctx, http.MethodGet, path, q, nil, "")
 	if err != nil {
 		return nil, err
 	}
-	items, _ := out["items"].([]any)
+	raw, ok := out["items"]
+	items, isList := raw.([]any)
+	if !ok || (raw != nil && !isList) { // null is how Go writes an empty list
+		return nil, fmt.Errorf("kubernetes api: GET %s answered without a list", path)
+	}
 	res := make([]map[string]any, 0, len(items))
 	for _, it := range items {
 		if m, ok := it.(map[string]any); ok {
@@ -893,6 +902,11 @@ func (c *Client) ListPodsAllNamespaces(ctx context.Context, labelSelector string
 	return c.list(ctx, "/api/v1/pods", labelSelector)
 }
 
+// ListPodsOnNode lists the pods of every namespace that are bound to the node.
+func (c *Client) ListPodsOnNode(ctx context.Context, node string) ([]map[string]any, error) {
+	return c.listBy(ctx, "/api/v1/pods", url.Values{"fieldSelector": {"spec.nodeName=" + node}})
+}
+
 // ListServicesAllNamespaces lists the Services of every namespace.
 func (c *Client) ListServicesAllNamespaces(ctx context.Context) ([]map[string]any, error) {
 	return c.list(ctx, "/api/v1/services", "")
@@ -901,6 +915,43 @@ func (c *Client) ListServicesAllNamespaces(ctx context.Context) ([]map[string]an
 // ListNodes lists the cluster's nodes.
 func (c *Client) ListNodes(ctx context.Context) ([]map[string]any, error) {
 	return c.list(ctx, "/api/v1/nodes", "")
+}
+
+// ClaimUse is the use of one volume claim's file system, in bytes, as the kubelet of its machine measured it At.
+type ClaimUse struct {
+	Namespace, Claim string
+	Used, Free       int64
+	At               time.Time
+}
+
+// NodeClaims asks the kubelet of a node, through the API server, how full the volume claims are that its pods have mounted.
+// It needs nodes/proxy, which only a cluster's admin has. A claim that the kubelet could not measure is left out.
+func (c *Client) NodeClaims(ctx context.Context, node string) ([]ClaimUse, error) {
+	raw, err := c.raw(ctx, "/api/v1/nodes/"+url.PathEscape(node)+"/proxy/stats/summary")
+	if err != nil {
+		return nil, err
+	}
+	var summary struct {
+		Pods []struct {
+			Volume []struct {
+				PVCRef                    *struct{ Name, Namespace string }
+				UsedBytes, AvailableBytes *int64
+				Time                      time.Time
+			}
+		}
+	}
+	if err := json.Unmarshal(raw, &summary); err != nil {
+		return nil, fmt.Errorf("kubelet of %s: decode its summary: %w", node, err)
+	}
+	var out []ClaimUse
+	for _, p := range summary.Pods {
+		for _, v := range p.Volume {
+			if v.PVCRef != nil && v.UsedBytes != nil && v.AvailableBytes != nil {
+				out = append(out, ClaimUse{Namespace: v.PVCRef.Namespace, Claim: v.PVCRef.Name, Used: *v.UsedBytes, Free: *v.AvailableBytes, At: v.Time})
+			}
+		}
+	}
+	return out, nil
 }
 
 // DeleteNode deletes the Node name while its uid is still uid: a Node that was replaced under the same name since it

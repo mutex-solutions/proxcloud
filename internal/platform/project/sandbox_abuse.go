@@ -190,8 +190,11 @@ func (h *Handler) RunSandboxAbuse(ctx context.Context) {
 				guard := &abusePauseGuard{Sample: x, Policy: p, ConnectionHash: fmt.Sprintf("%x", sha256.Sum256([]byte(ss.Config().Kubeconfig)))}
 				ctx = context.WithValue(ctx, abuseGuardKey{}, guard)
 				err := h.authorizeAbuseAction(ctx, es.ID, guard)
+				var c *e2bCaller
 				if err == nil {
-					c := &e2bCaller{proj: proj, es: es, ss: ss}
+					c, err = h.callerOn(ctx, nil, proj, es, ss)
+				}
+				if err == nil {
 					// A pause/resume/capture in progress is never cancelled by this heuristic.
 					if h.loadPaused(ctx, proj.ID, x.SandboxID) != nil {
 						err = errSandboxBusy

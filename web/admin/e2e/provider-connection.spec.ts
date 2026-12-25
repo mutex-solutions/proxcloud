@@ -179,3 +179,29 @@ test("the Quota tab warns when the firewall file is above the line", async ({ pa
   await expect(page.getByText(/The shared firewall file of this site holds/)).toContainText("6,200 rules and set entries")
   await expect(page.getByRole("alert").filter({ hasText: "Above 5,000 a firewall change" })).toBeVisible()
 })
+
+// Test connection of a PowerDNS provider: a row for each check, and the reason when the API cannot be used at all.
+test("a PowerDNS provider is tested with its stored key, name servers included", async ({ page }) => {
+  const svc = { id: "svc-dns", name: "DNS", type: "CLOUD", status: "PUBLIC", config: { provider: "powerdns", apiUrl: "http://dns.example:8081", nameservers: ["ns1.example.net", "ns2.example.net"], region: "az1" } }
+  const checks = [
+    { id: "api", status: "ok", message: "PowerDNS 4.9.18 answers and accepts the key." },
+    { id: "name-server:ns1.example.net", status: "ok", message: "ns1.example.net answers for example.org. with serial 2026122501." },
+    { id: "name-server:ns2.example.net", status: "fail", message: "ns2.example.net does not serve example.org." },
+  ]
+  const open = async (answer: unknown) => {
+    await page.goto("/system/cloud-providers")
+    await expect(page.getByRole("button", { name: "Add provider" })).toBeVisible()
+    await recordCalls(page, { "GET /admin/service/svc-dns": svc, "POST /admin/service/svc-dns/test-dns": answer })
+    await navigate(page, "/system/cloud-providers/svc-dns")
+    await page.getByRole("button", { name: "Test connection" }).click()
+  }
+  await open({ version: "4.9.18", checks })
+  const rows = page.getByRole("list", { name: "Connection checks" }).getByRole("listitem")
+  await expect(rows).toHaveCount(3)
+  await expect(rows.nth(2)).toContainText("ns2.example.net does not serve example.org.")
+  expect(await calls(page, "POST", "/admin/service/svc-dns/test-dns")).toHaveLength(1)
+
+  await open({ apiError: { status: 400, message: "PowerDNS check failed: the server refuses the API key (HTTP 401)" } })
+  await expect(page.getByRole("alert").filter({ hasText: "refuses the API key" })).toBeVisible()
+  await expect(rows).toHaveCount(0)
+})

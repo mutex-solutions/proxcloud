@@ -81,12 +81,18 @@ as is, is scanned only as a report-only base: none of its findings blocks, with 
 without a fixed version, before or after that date (on 2026-11-15 it had 2 HIGH
 zlib findings with a fixed version and 47 without). The date moved from 2026-12-12
 after the [review of 2026-11-15](docs/security-unfixed-review.md), which records
-what was and was not checked. The gate has one owner-approved VEX entry,
-expiring on 2026-12-31: CVE-2025-47273 (setuptools listed only in pip's vendored
-SBOM). The entry for npm's own bundled `tar` 7.5.22 is gone: the sandbox templates
-and the controlled base prototype replace that copy with `tar` 8.1.3
-(`deploy/templates/common/npm-tar8/`) until an npm release bundles `tar` 8.0.2 or
-later ([#611](https://github.com/mutex-solutions/proxcloud/issues/611)).
+what was and was not checked. The gate has no exception for any finding. Two old
+parts are replaced when the sandbox templates and the controlled base prototype are
+built, until a release of pip or npm brings a fixed one: in each pip 26.3 that a
+Dockerfile there installs, the part of setuptools 70.3.0 (CVE-2025-47273) with the
+one of setuptools 81.0.0 (`deploy/templates/common/pip-vendored-setuptools.py`), and
+in npm, `tar` 7.5.22 with `tar` 8.1.3 (`deploy/templates/common/npm-tar8/`,
+[#611](https://github.com/mutex-solutions/proxcloud/issues/611)). Other copies of pip
+stay as their publishers made them, with the part of setuptools 70.3.0 or older, and
+the scan does not list it: the pip 25.0.1 of the `python` template, the pip of Ubuntu
+in `browser` and `desktop`, a package cache in `code-interpreter-gpu`, and the pip
+wheels that Python and virtualenv put into a new environment, also without a network.
+The vulnerable function is not in the part that pip bundles.
 
 See [release readiness](docs/release-readiness.md) for validation limits.
 
