@@ -21,10 +21,10 @@ func TestMaintenanceJobs(t *testing.T) {
 		t.Errorf("without managed services: %v", got)
 	}
 	jobs := maintenanceJobs(nil, nil, &platformlife.LostMachines{})
-	if got := names(jobs); !slices.Equal(got, []string{"dnsTokenCleanup", "platformLostMachines"}) {
+	if got := names(jobs); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames", "platformLostMachines"}) {
 		t.Fatalf("with managed services: %v", got)
 	}
-	if j := jobs[1]; j.Spec != scheduler.LostMachinesSpec || j.AtMostFor != time.Minute || j.AtLeastFor != 10*time.Second || j.Fn == nil {
+	if j := jobs[2]; j.Spec != scheduler.LostMachinesSpec || j.AtMostFor != time.Minute || j.AtLeastFor != 10*time.Second || j.Fn == nil {
 		t.Errorf("%+v", j)
 	}
 }
