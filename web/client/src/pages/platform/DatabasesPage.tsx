@@ -54,6 +54,23 @@ type Db = Record<string, any>
 // An instance that does not follow its primary, as the row names it (dbaas/instances.go).
 type StuckInstance = { name: string; since: string; reason: string; rebuild: boolean }
 
+// How full the disk of each instance is, as the row says it (dbaas/diskuse.go). An instance that is not listed is not known.
+type DiskUse = {
+  state: "ok" | "almost_full" | "full" | "unknown"
+  message?: string
+  instances?: { name: string; used_percent: number }[]
+}
+
+const DISK_READ_MS = 5 * 60_000 // the job databaseDisks
+const DISK_ENGINES = ["postgresql", "ferretdb", "mariadb"] // the engines it reads (dbaas.MeasuresDisk)
+
+function diskUseText(disk: DiskUse, replicas: number): string {
+  const each = disk.instances ?? []
+  if (each.length === 0) return disk.state === "full" ? "Full" : "Not known"
+  const list = replicas === 1 && each.length === 1 ? `${each[0].used_percent} %` : each.map((i) => `${i.name} ${i.used_percent} %`).join(", ")
+  return each.length < replicas ? `${list}, the others are not known` : list
+}
+
 // The engine display catalog — keys mirror the backend's dbaas engine slugs (the offered set
 // per provider comes from the service DTO's databaseEngines; unknown keys render as-is).
 const ENGINES: Record<string, { label: string; hint?: string }> = {
@@ -236,7 +253,14 @@ function useDatabasesData(pid: string) {
     queryFn: () =>
       apiFetch<CloudResource[]>(`/project/${pid}/resource?type=DATABASE_CLUSTER`, { method: "POST", cloud: dScope }),
     enabled: !!pid && !!dScope,
-    refetchInterval: (query) => ((query.state.data ?? []).some((r) => !dbSettled(database(r)) || fewerReady(database(r)) != null || database(r).system_image_updating === true) ? 15000 : false),
+    // A settled database whose disk is measured is read again as often as the disk is: it can fill, and writes can fail,
+    // while everything else on the page stays as it is. Also before the first reading, which comes minutes after a new
+    // database is READY. Only while the page is visible (the query's default).
+    refetchInterval: (query) => {
+      const rows = (query.state.data ?? []).map(database)
+      if (rows.some((d) => !dbSettled(d) || fewerReady(d) != null || d.system_image_updating === true)) return 15000
+      return rows.some((d) => DISK_ENGINES.includes(d.engine)) ? DISK_READ_MS : false
+    },
   })
 
   const invalidate = useCallback(
@@ -1194,6 +1218,7 @@ function DatabaseDetail({
   const growing = replicas > 1 && ready != null
   const stuck = (d.stuck_instances as StuckInstance[] | undefined) ?? []
   const diskFull = d.disk_full === true
+  const disk = d.disk as DiskUse | undefined
 
   const [resizeOpen, setResizeOpen] = useState(false)
   const [storageOpen, setStorageOpen] = useState(false)
@@ -1306,6 +1331,14 @@ function DatabaseDetail({
           </div>
         )}
 
+        {/* disk_full is the later state, in which the database has stopped: its own message is above. */}
+        {!diskFull && disk?.message && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border border-warning/40 bg-warning/10 p-3 text-sm" role="status">
+            <p className="min-w-0 flex-1 basis-64">{disk.message}</p>
+            <Button size="sm" variant="outline" onClick={() => setStorageOpen(true)}>Grow storage</Button>
+          </div>
+        )}
+
         {stuck.map((i) => (
           <div key={i.name} className="flex flex-wrap items-center justify-between gap-3 border border-warning/40 bg-warning/10 p-3 text-sm" role="status">
             <p className="min-w-0 flex-1 basis-64">
@@ -1362,6 +1395,7 @@ function DatabaseDetail({
                   <DbRow k="Instances" v={ready != null ? `${ready} of ${replicas} ready` : String(replicas)} />
                   <DbRow k="Compute" v={computeOf(d) || "\u2014"} />
                   <DbRow k="Storage" v={diskOf(d) || "\u2014"} />
+                  {disk && <DbRow k="Disk in use" v={diskUseText(disk, replicas)} />}
                   <DbRow k="Storage class" v={(d.storage_class as string) || "cluster default"} mono />
                   <DbRow k="Location" v={resource.region || "\u2014"} />
                   <DbRow k="Platform" v={`${(d.chart_version as string) || "\u2014"}${platformVersion && platformVersion !== d.chart_version ? ` (pin ${platformVersion})` : ""}`} mono />
@@ -1592,7 +1626,7 @@ function DatabaseDetail({
           onClose={() => setStorageOpen(false)}
           onSubmit={async (storageGiB) => {
             await act("RESIZE_STORAGE", { storageGiB })
-            onPatch({ storage_gib: storageGiB, status: "PROGRESSING" })
+            onPatch({ storage_gib: storageGiB, status: "PROGRESSING", ...(disk && { disk: { state: "unknown" } }) })
             toast.success("Storage resize started")
             setStorageOpen(false)
           }}

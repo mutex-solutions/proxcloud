@@ -347,6 +347,9 @@ func run() error {
 		return fmt.Errorf("DNS token store: %w", err)
 	}
 	projectH.SetDNSCredentials(dnsCreds)
+	if err := projectH.DNSNames().EnsureTable(ctx); err != nil {
+		return fmt.Errorf("DNS names store: %w", err)
+	}
 	projectH.SetCustomMenu(project.NewCustomMenuReader(pg))
 	// Ceph RGW (S3) per-project credentials — enables ceph-s3 provisioning + bucket writes.
 	cephCredRepo := cephcred.New(pg, enc)
@@ -546,7 +549,7 @@ func run() error {
 	// Gate stream subscription on real project membership: a user may only subscribe to a project's
 	// stream if they are a member of that project (memberships.sub == user) who still belongs to
 	// the project's organization (org members are propagated as project memberships on create).
-	sseH.SetMembership(func(userID, projectID string) bool {
+	sseH.SetMembership(func(userID, projectID string) (bool, error) {
 		return projectSvc.IsProjectMember(context.Background(), projectID, userID)
 	})
 
@@ -794,7 +797,9 @@ func run() error {
 			return &csigw.VolumeRows{Reg: csiStore, ServiceID: es.ID, Project: projectID, Region: region, GW: gwPVE,
 				ProfileOf: es.PVEVolumeProfileFunc()}
 		}).
-		WithSandboxFactory(sandboxServiceFor)
+		WithSandboxFactory(sandboxServiceFor).
+		// Also with the platform switched off: what it installed still runs.
+		WithPlatformVolumes(platformlife.NewStore(pg, enc).DatabaseVolumes)
 	// Sandbox release gates (docs/managed-sandbox.md §3): read through the Proxmox provider that fences the workers.
 	projectH.SetSandboxGates(syncJob.SandboxReleaseGates)
 	adminH.SetSandboxGates(syncJob.SandboxReleaseGates)
@@ -1492,7 +1497,7 @@ func run() error {
 	}
 	// The maintenance jobs have a scheduler of their own, because turning the other one on also starts billing.
 	maintenance := scheduler.New(lock.New(pg))
-	registerMaintenance(maintenance, dnsCreds, lostMachines, log)
+	registerMaintenance(maintenance, maintenanceJobs(dnsCreds, projectH.DNSNames(), projectH, lostMachines), log)
 	adminH.SetDNSCredentials(dnsCreds)
 	adminH.SetMaintenanceOff(cfg.Jobs.MaintenanceOff)
 	startTimers(cfg, sched, maintenance, log)
@@ -1910,19 +1915,22 @@ func drainTimers(ctx context.Context, log *slog.Logger, timers ...*scheduler.Sch
 	wg.Wait()
 }
 
-// registerMaintenance wires the maintenance jobs: the portal's own upkeep, which every site needs. A job belongs here
-// only when it charges nothing and starts no charge. lostMachines is nil on a portal without managed services.
-func registerMaintenance(s *scheduler.Scheduler, dnsCreds *dnsnames.Credentials, lostMachines *platformlife.LostMachines, log *slog.Logger) {
-	for _, j := range maintenanceJobs(dnsCreds, lostMachines) {
+// registerMaintenance puts the maintenance jobs on their scheduler.
+func registerMaintenance(s *scheduler.Scheduler, jobs []scheduler.Job, log *slog.Logger) {
+	for _, j := range jobs {
 		if err := s.Register(j); err != nil {
 			log.Error("register maintenance job", "name", j.Name, "err", err)
 		}
 	}
 }
 
-func maintenanceJobs(dnsCreds *dnsnames.Credentials, lostMachines *platformlife.LostMachines) []scheduler.Job {
+// maintenanceJobs are the portal's own upkeep, which every site needs. A job belongs here only when it charges nothing and
+// starts no charge. lostMachines is nil on a portal without managed services.
+func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, projectH *project.Handler, lostMachines *platformlife.LostMachines) []scheduler.Job {
 	jobs := []scheduler.Job{
 		{Name: "dnsTokenCleanup", Spec: scheduler.DNSTokenCleanupSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: dnsCreds.Sweep},
+		{Name: "dnsNames", Spec: scheduler.DNSNamesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: dnsNames.Sweep},
+		{Name: "certificatePlaces", Spec: scheduler.CertificatePlacesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.DeliverCertificates},
 	}
 	if lostMachines != nil {
 		jobs = append(jobs, scheduler.Job{Name: "platformLostMachines", Spec: scheduler.LostMachinesSpec, AtMostFor: time.Minute, AtLeastFor: 10 * time.Second, Fn: lostMachines.Pass})
@@ -2031,6 +2039,12 @@ func registerJobs(sched *scheduler.Scheduler, billingProvider string, chargeDisp
 				log.Error("services sync job", "err", err)
 			} else if n > 0 {
 				log.Info("cloud resources synced", "count", n)
+			}
+		}},
+		// How full the disk of each managed database is (no database: one query per provider).
+		{Name: "databaseDisks", Spec: scheduler.DatabaseDiskSpec, AtMostFor: 4 * time.Minute, AtLeastFor: 30 * time.Second, Fn: func(ctx context.Context) {
+			if err := sync.RunDatabaseDisks(ctx); err != nil {
+				log.Error("database disks job", "err", err)
 			}
 		}},
 		{Name: "pveStateSync", Spec: scheduler.PVEStateSyncSpec, AtMostFor: 2 * time.Minute, AtLeastFor: 30 * time.Second, Fn: func(ctx context.Context) {

@@ -705,6 +705,61 @@ platform gets them with platform chart 0.1.6. On a database cluster you run your
 [rbac.yaml](../deploy/dbaas-cluster/rbac.yaml) again. Until then the action answers `409` and says so.
 None of this has run on a lab.
 
+### How full the disk is
+
+The row of a postgresql, ferretdb or mariadb database has `database.disk` from v0.18.0 (See #1338). A PostgreSQL whose
+tables cannot grow goes on running: reads work, writes that need room fail, and CloudNativePG calls the cluster healthy.
+So `READY` alone says nothing about it, and `disk_full` ([below](#when-the-disk-is-full)) comes only when it has stopped.
+
+| `disk.state` | When | On the page |
+|---|---|---|
+| `ok` | Every instance the database has now was measured, and none is at the border | "Disk in use" with the percent of each instance |
+| `almost_full` | An instance is at 85 % or more. It ends under 82 %, so a database at the border does not come and go. A write that failed for lack of room in the last 15 minutes is named, when there is room for smaller ones now | The warning with **Grow storage** |
+| `full` | Writes fail: see below | The message with **Grow storage** |
+| `unknown` | An instance could not be measured, and nothing above is known | "Not known". Never "fine", never "full" |
+
+`full` needs one of these, and `message` says which:
+
+- The database has stopped for it. Then `disk_full` and `status_message` on the row say it, and `disk` has no message of its own.
+- The primary has not one page (8 KiB) left.
+- PostgreSQL logged in the last 15 minutes that a write found no room (SQLSTATE `53100`), and the primary has less than 16 MiB,
+  one log file, left, or its disk is not measured. In the second case the message says that how much is free now is not known.
+- It was `full`, and less than 64 MiB are free since: a checkpoint gives a little back, and the next writes take it.
+
+More about the states:
+
+- **Another instance without room is `almost_full`**: writes go to the primary. The same holds while the primary role moves.
+- **The percent is what a database can still write**, as `df` shows it: a reserve of the file system counts as used.
+- **For 10 minutes after the storage grew it is `ok` or `unknown`**, never `almost_full` or `full`. What is measured, and what writes
+  fail on, can still be the old volume, and storage that was grown twice cannot be made smaller again. A write that failed before
+  these minutes are over does not count later either. A database that has stopped still says so with `disk_full`.
+- **A reading is of one storage size and one number of instances.** When the row has others, or the reading is older than 20
+  minutes, every answer of the API says `unknown`, also when the database cluster cannot be read.
+- **The operator** sees `disk.message` and the use of each instance under **Clients → Cloud resources**, in the list and on the
+  resource's page.
+- **An open page** with a database of these engines reads the rows again every five minutes, also before the first reading of a new one.
+
+**Where the figures come from.** The job `databaseDisks` reads them every five minutes, beside the services sync and not in it:
+
+| Site | Source | What you do |
+|---|---|---|
+| A managed-services platform | The kubelets of the `dbaas` machines (`stats/summary`), through the platform cluster's API, with the admin credential that the portal runs the platform with. Also when the provider has a Prometheus | Nothing. No new right, no new component, no database restarts |
+| A database cluster you run, with a Prometheus on the provider (`config.metrics`) | `kubelet_volume_stats_used_bytes` and `kubelet_volume_stats_available_bytes`, as disk autoscale | Nothing, when disk autoscale works |
+| Any other | Only the log of the primary of a postgresql or ferretdb database, so a write that failed is said, and nothing before it | Set the provider's metrics source to Prometheus ([prerequisites](../deploy/dbaas-cluster/README.md)) |
+
+The volumes are read once per provider and run, in at most 20 seconds; a machine that does not answer within 8 leaves only
+its own instances `unknown`, and so does a kubelet's figure that is older than 10 minutes. The job lists the `Cluster` and
+`MariaDB` objects of each project once: they say which instances there are, and which one takes the writes. Without them the
+state is `unknown`. Only for a database that is nearly full or not known does it read the last 200 log lines of a PostgreSQL
+primary, each in at most 5 seconds. All reads for one provider end after a minute.
+
+- **It is no alarm by itself**: nothing is mailed, and a disk can fill within the five minutes.
+- **A write that failed is known from the log for 15 minutes.** Where nothing measures the disk, a full one is `unknown` again
+  when nobody writes for that long. A sort that ran out of room does not count: it gives the room back. A database user can raise
+  the error by hand, and changes only what is said of that database.
+- **mariadb** is measured the same way, and its log is not read. On a full disk a write can also wait instead of failing.
+- **mysql, valkey, opensearch and kafka** have no `disk` on their row.
+
 ### When the disk is full
 
 This is about postgresql and ferretdb. PostgreSQL stops when it has no room for its next log file. CloudNativePG then

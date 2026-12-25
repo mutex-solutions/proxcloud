@@ -107,6 +107,10 @@ class GateWiringTests(unittest.TestCase):
         self.assertEqual(outputs["release"], "${{ github.event_name == 'push' && github.ref_type == 'tag' }}")
         self.assertEqual(jobs["release"]["if"], "github.event_name == 'push' && github.ref_type == 'tag' && "
                                                 "needs.changes.outputs.release == 'true'")
+        for job in ("attest", "tag_images"):
+            self.assertEqual(outputs[job], outputs["release"])  # the same push of a tag, which the job names itself too
+            self.assertEqual(jobs[job.replace("_", "-")]["if"], "github.event_name == 'push' && github.ref_type == 'tag' && "
+                                                                f"needs.changes.outputs.{job} == 'true'")
         self.assertNotIn("if", jobs["bom-verify"])  # always runs: `build` needs it
 
     def test_a_pull_request_builds_and_scans_an_image_as_the_publishing_job_does(self):
@@ -124,7 +128,7 @@ class GateWiringTests(unittest.TestCase):
         self.assertEqual(check["permissions"], {"contents": "read"})
         ours = {"The built image has no update check key"}
         theirs = {"Derive the update check key of this release", "Check the update check key of the built image",
-                  "Log in to ghcr.io", "Push the scanned image"}
+                  "Log in to ghcr.io", "Push the scanned image", "Record the digest of the release image"}
         self.assertEqual([step for step in check["steps"] if step.get("name") not in ours],
                          [step for step in build["steps"] if step.get("name") not in theirs])
         self.assertEqual(len(build["steps"]) - len(check["steps"]), len(theirs) - len(ours))
@@ -134,14 +138,16 @@ class GateWiringTests(unittest.TestCase):
         out = ci.classify(["docs/install.md"])
         needs = {"changes": {"result": "success", "outputs": {"reason": out["reason"], "images": out["images"],
                                                               "bom_verify": "true", "build": "false", "build_check": "false",
-                                                              "release": "false"}},
+                                                              "attest": "false", "tag_images": "false", "release": "false"}},
                  "bom-verify": {"result": "success"}, "build": {"result": "skipped"},
-                 "build-check": {"result": "skipped"}, "release": {"result": "skipped"}}
+                 "build-check": {"result": "skipped"}, "attest": {"result": "skipped"},
+                 "tag-images": {"result": "skipped"}, "release": {"result": "skipped"}}
         self.assertTrue(ci.gate(needs)[0])
-        for job, result in (("build", "failure"), ("build-check", "failure"), ("bom-verify", "skipped"), ("release", "cancelled")):
+        for job, result in (("build", "failure"), ("build-check", "failure"), ("bom-verify", "skipped"), ("attest", "failure"),
+                            ("tag-images", "failure"), ("release", "cancelled")):
             bad = {**needs, job: {"result": result}}
             self.assertFalse(ci.gate(bad)[0], (job, result))
-        for job in ("build", "build_check"):  # an image to build, and the build was skipped
+        for job in ("build", "build_check", "attest", "tag_images"):  # it had to run, and it was skipped
             asked = {**needs["changes"], "outputs": {**needs["changes"]["outputs"], job: "true"}}
             self.assertFalse(ci.gate({**needs, "changes": asked})[0], job)
         # test.yml on a pull request that touches only internal/platform: go-guest runs with go-test, so a skipped
@@ -223,7 +229,7 @@ class MergeQueueTests(unittest.TestCase):
         for name in GATES:
             for job_name, job in workflow(name)["jobs"].items():
                 if "write" in str(job.get("permissions", {})):
-                    self.assertIn(job_name, {"nightly-issue", "build", "release", "release-issues", "publish-update",
+                    self.assertIn(job_name, {"nightly-issue", "build", "attest", "tag-images", "release", "release-issues", "publish-update",
                                              "full-scan-issue", "comment", "scan-release-line"},
                                   f"{name}: {job_name} writes; show here that a merge queue run cannot reach it")
 
@@ -608,12 +614,14 @@ if args[:2] == ["show", "chart"]:
 elif args[0] == "pull":
     with tarfile.open(published(args[1])) as tgz:
         tgz.extractall(args[args.index("--untardir") + 1])
+    print("Pulled: " + args[1].removeprefix("oci://") + os.environ["FAKE_DIGEST"] % ("1" * 64), file=sys.stderr)
 elif args[0] == "push":
     failures = os.path.join(registry, "failures")
     if os.path.exists(failures) and (left := open(failures).read().splitlines()):
         open(failures, "w").write("\\n".join(left[1:]))
         sys.exit(left[0])
     open(os.path.join(registry, "pushed"), "a").write(" ".join(args[1:]) + "\\n")
+    print("Pushed: ..." + os.environ["FAKE_DIGEST"] % ("2" * 64))
 else:
     sys.exit("unexpected helm " + " ".join(args))
 """
@@ -622,6 +630,7 @@ else:
 class ChartPublishTests(unittest.TestCase):
     """A chart version that exists is never replaced: the same content is skipped, other content fails."""
 
+    # One tag flow each; `attest-chart` signs what `publish` pushed and pushes nothing.
     JOBS = ("publish", "publish-k8s-chart", "publish-db-chart", "publish-platform-chart", "publish-sandbox-chart",
             "publish-gateway-chart", "publish-registry-chart")
 
@@ -661,7 +670,7 @@ class ChartPublishTests(unittest.TestCase):
             tgz.add(chart, arcname=name)
         return path
 
-    def publish(self, published_template, answer="", failures=()):
+    def publish(self, published_template, answer="", failures=(), digest="\nDigest: sha256:%s"):
         with tempfile.TemporaryDirectory() as tmp:
             registry = Path(tmp, "registry")
             registry.mkdir()
@@ -669,10 +678,12 @@ class ChartPublishTests(unittest.TestCase):
             if published_template is not None:
                 self.package(registry, "demo", published_template)
             built = self.package(Path(tmp, "built"), "demo", "kind: A\n")
+            output = Path(tmp, "output")
             result = run_with_fakes((ROOT / ".github/scripts/publish_chart.sh").read_text(encoding="utf-8"),
                                     {"helm": FAKE_HELM, "sleep": "import sys; print('slept', sys.argv[1])\n"},
-                                    {"FAKE_REGISTRY": str(registry), "FAKE_ANSWER": answer},
-                                    "oci://ghcr.io/o/charts", str(built))
+                                    {"FAKE_REGISTRY": str(registry), "FAKE_ANSWER": answer, "GITHUB_OUTPUT": str(output),
+                                     "FAKE_DIGEST": digest}, "oci://ghcr.io/o/charts", str(built))
+            self.handed_on = output.read_text() if output.exists() else ""
             pushed = Path(registry, "pushed")
             return result, (pushed.read_text().split() if pushed.exists() else [])
 
@@ -680,6 +691,7 @@ class ChartPublishTests(unittest.TestCase):
         result, pushed = self.publish(None)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(pushed[1:], ["oci://ghcr.io/o/charts"])
+        self.assertEqual(self.handed_on, "digest=sha256:" + "2" * 64 + "\n")  # of the push, for `attest-chart`
         # GHCR answers "denied" for a package that does not exist yet: the first version of a new chart.
         result, pushed = self.publish(None, "Error: ... response status code 403: denied: requested access to the "
                                             "resource is denied")
@@ -716,13 +728,303 @@ class ChartPublishTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("already published with the same content", result.stdout)
         self.assertEqual(pushed, [])
+        # A job that runs again after a push hands on the digest that is served, so the chart still gets its attestation.
+        self.assertEqual(self.handed_on, "digest=sha256:" + "1" * 64 + "\n")
+
+    def test_a_digest_that_helm_does_not_name_fails_the_job_that_can_run_again(self):
+        # Handing on nothing would leave this job green, and `attest-chart` red however often it runs.
+        for digest in ("%.0s", "\nDigest: sha256:%.9s", "\nDigest: sha256:%s\nDigest: sha256:" + "3" * 64):
+            for published in (None, "kind: A\n"):
+                with self.subTest(digest=digest, published=published):
+                    result, _ = self.publish(published, digest=digest)
+                    self.assertEqual((result.returncode, self.handed_on), (1, ""), result.stdout)
+                    self.assertIn("is published, but Helm did not name one digest: run the failed job again", result.stderr)
 
     def test_other_content_fails_and_pushes_nothing(self):
         result, pushed = self.publish("kind: B\n")
         self.assertEqual(result.returncode, 1)
         self.assertIn("::error::chart demo 1.2.3 is already published with other content", result.stderr)
         self.assertIn("< kind: B", result.stdout)  # the diff, published first
-        self.assertEqual(pushed, [])
+        self.assertEqual((pushed, self.handed_on), ([], ""))
+
+
+def step_of(name, job, step):
+    """The script of one named step."""
+    return next(s for s in workflow(name)["jobs"][job]["steps"] if s.get("name") == step)["run"]
+
+
+# docker: the pushes are logged and answered as Docker 28 and 29 answer them.
+FAKE_DOCKER = """import os, sys
+args = sys.argv[1:]
+open(os.environ["FAKE_LOG"], "a").write(" ".join(args[:3]) + "\\n")
+if args[0] == "push":
+    print("The push refers to repository [x]\\n0a1b2c3d4e5f: Pushed\\n" + args[1].rsplit(":", 1)[1] + ": digest: sha256:" + "a" * 64 + " size: 1813")
+"""
+
+
+class ReleaseImageTests(unittest.TestCase):
+    """An image of a release goes up under a tag of its run, is attested, and only then gets the release's tag
+    (release_images.py, test_release_images.py)."""
+
+    def test_the_release_waits_for_the_tags_the_tags_for_the_attestation_and_that_for_every_image(self):
+        jobs = workflow("docker.yml")["jobs"]
+        self.assertEqual([needs_of(jobs[job]) for job in ("attest", "tag-images", "release")],
+                         [["changes", "build"], ["changes", "attest"], ["changes", "tag-images"]])
+        attest, tag = jobs["attest"], jobs["tag-images"]
+        # The right to sign is in a job without a checkout and without a registry login, and in no other job.
+        self.assertEqual(attest["permissions"], {"id-token": "write", "attestations": "write"})
+        self.assertNotIn("checkout", str(attest["steps"]))
+        self.assertNotIn("login", str(attest["steps"]))
+        self.assertEqual([job for job, body in jobs.items() if "id-token" in body.get("permissions", {})], ["attest"])
+        self.assertEqual(attest["steps"][-1]["with"], {"subject-checksums": "SHA256SUMS"})
+        # Every image of the build, written out: `changes` may run on our own runners, so a job that signs reads no list of it.
+        self.assertEqual(attest["steps"][1]["env"]["IMAGES"].split(),
+                         [leg["image"] for leg in jobs["build"]["strategy"]["matrix"]["include"]])
+        self.assertEqual(tag["permissions"], {"contents": "read", "packages": "write", "attestations": "read"})
+        # What was attested is what is tagged, and what is tagged is what the Release names.
+        self.assertEqual(tag["steps"][-1]["env"]["DIGESTS"], "${{ needs.attest.outputs.digests }}")
+        self.assertEqual(tag["steps"][-1]["run"], "python3 .github/scripts/release_images.py tag")
+        notes = [step for step in jobs["release"]["steps"] if "release_images.py" in step.get("run", "")]
+        self.assertEqual([(step["env"], step["run"]) for step in notes], [
+            ({"DIGESTS": "${{ needs.tag-images.outputs.digests }}"},
+             "python3 .github/scripts/release_images.py notes >> /tmp/notes.md")])
+        names = [step.get("name") for step in jobs["release"]["steps"]]
+        self.assertLess(names.index("Assemble release notes"), jobs["release"]["steps"].index(notes[0]))
+        self.assertLess(jobs["release"]["steps"].index(notes[0]), names.index("Create GitHub Release"))
+        # The digest is handed on by the leg that pushed it, after the push, under one name for every attempt.
+        build = jobs["build"]["steps"]
+        self.assertEqual(build[-2]["name"], "Push the scanned image")
+        self.assertEqual((build[-1]["if"], build[-1]["with"]["name"], build[-1]["with"]["path"]),
+                         ("github.ref_type == 'tag'", "image-digest-${{ matrix.image }}", "digest/"))
+        self.assertEqual(attest["steps"][0]["with"], {"pattern": "image-digest-*", "path": "digests", "merge-multiple": True})
+
+    def push(self, tmp, **env):
+        log = Path(tmp, "log")
+        log.write_text("")
+        result = run_with_fakes(f"cd '{tmp}'\n" + step_of("docker.yml", "build", "Push the scanned image"),
+                                {"docker": FAKE_DOCKER}, {"FAKE_LOG": str(log), "IMAGE_REF": "ghcr.io/o/proxcloud-api",
+                                                          "GITHUB_RUN_ID": "4711", "GITHUB_RUN_ATTEMPT": "1", **env})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return [line for line in log.read_text().splitlines() if line.startswith("push")]
+
+    def test_a_leg_of_a_release_never_pushes_the_releases_tag_and_can_run_again(self):
+        release = {"GITHUB_REF_TYPE": "tag", "LOCAL_IMAGE": "ghcr.io/o/proxcloud-api:v0.18.0"}
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.push(tmp, **release), ["push ghcr.io/o/proxcloud-api:build-4711-1"])
+            self.assertEqual(self.push(tmp, **{**release, "GITHUB_RUN_ATTEMPT": "2"}),
+                             ["push ghcr.io/o/proxcloud-api:build-4711-2"])
+            self.assertEqual(Path(tmp, "digest/proxcloud-api.txt").read_text(), "a" * 64 + "  ghcr.io/o/proxcloud-api\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            branch = {"GITHUB_REF_TYPE": "branch", "LOCAL_IMAGE": "ghcr.io/o/proxcloud-api:dev-0a1b2c3"}
+            self.assertEqual(self.push(tmp, **branch), ["push ghcr.io/o/proxcloud-api:dev-0a1b2c3"])
+            self.assertFalse(Path(tmp, "digest").exists())
+
+    def test_the_attested_list_is_every_image_of_the_build_once(self):
+        images = "proxcloud-web proxcloud-api"
+        api, web = ("%s  ghcr.io/o/proxcloud-%s\n" % (hex_ * 64, name) for hex_, name in (("a", "api"), ("b", "web")))
+        for files, ok in (((web, api), True), ((api,), False), ((api, web, "c" * 64 + "  ghcr.io/o/other\n"), False),
+                          ((api, web, api), False), ((api, web.replace("b", "x", 1)), False), ((api, web + "END\n"), False)):
+            with self.subTest(files=files), tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, "digests").mkdir()
+                for number, text in enumerate(files):
+                    Path(tmp, "digests", f"{number}.txt").write_text(text)
+                script = step_of("docker.yml", "attest", "Require one digest of every image of the build, and nothing else")
+                result = run_with_fakes(f"cd '{tmp}'\n" + script, {}, {
+                    "IMAGES": images, "GITHUB_REPOSITORY_OWNER": "o", "GITHUB_OUTPUT": str(Path(tmp, "out"))})
+                self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
+                self.assertEqual(Path(tmp, "out").exists(), ok)
+                if ok:
+                    self.assertEqual(Path(tmp, "out").read_text(), f"digests<<END\n{api}{web}END\n")
+
+    def test_a_manual_tag_never_reads_like_a_commit(self):
+        # dev-<commit> is the image that the push of that commit published.
+        script = step_of("docker.yml", "build", "Compute tag")
+        for suffix, tag in (("", "dev-0a1b2c3"), ("test-metrics", "dev-test-metrics"), ("abc123", "dev-abc123"),
+                            ("test-0a1b2c3", "dev-test-0a1b2c3"), ("ABC123", "dev-ABC123"), ("0a1b2c3", None),
+                            ("20261225", None), ("ABCD123", None), ("aBcd123", None), ("F" * 40, None), ("f" * 41, "dev-" + "f" * 41),
+                            ("0a1b2c3d" * 5, None), ("a b", None)):
+            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp, "out")
+                result = run_with_fakes(script, {}, {"MANUAL_TAG": suffix, "GITHUB_REF_TYPE": "branch",
+                                                     "GITHUB_SHA": "0a1b2c3d" * 5, "GITHUB_OUTPUT": str(output)})
+                self.assertEqual(result.returncode, 0 if tag else 1, result.stdout)
+                self.assertEqual(output.read_text() if output.exists() else None, f"tag={tag}\n" if tag else None)
+
+
+# helm for the step that fetches the bundled charts: FAKE_CHARTS holds the archives "upstream" serves.
+FAKE_DEPENDENCY_HELM = """import os, shutil, sys
+if sys.argv[1:3] == ["dependency", "build"]:
+    shutil.copytree(os.environ["FAKE_CHARTS"], os.path.join(sys.argv[3], "charts"))
+"""
+
+
+class ChartInputTests(unittest.TestCase):
+    """What goes into a published chart: a merged commit, one known Helm release, and the archives that were reviewed."""
+
+    def test_every_publish_job_checks_the_commit_the_helm_binary_and_the_archives_before_the_login(self):
+        flow = workflow("helm.yml")
+        for name in ChartPublishTests.JOBS:
+            with self.subTest(job=name):
+                steps = flow["jobs"][name]["steps"]
+                runs = [step.get("run", "") for step in steps]
+                login = next(i for i, run in enumerate(runs) if "helm registry login" in run)
+                install = runs.index("bash .github/scripts/install_helm.sh")
+                commit = runs.index("python3 .github/scripts/release_policy.py " + ("line" if name == "publish" else "chart"))
+                self.assertLess(commit, install)
+                self.assertLess(install, login)
+                self.assertEqual(steps[0]["with"]["fetch-depth"], 0)
+                self.assertFalse([step for step in (steps[commit], steps[install]) if "if" in step or "continue-on-error" in step])
+        self.assertNotIn("setup-helm", str(flow))
+        fetch = "Fetch the bundled charts and compare them with the reviewed list"
+        names = [step.get("name") for step in flow["jobs"]["publish"]["steps"]]
+        self.assertLess(names.index("Install the pinned Helm release"), names.index(fetch))
+        self.assertLess(names.index(fetch), names.index("ghcr login"))
+        self.assertEqual(step_of("helm.yml", "publish", fetch), step_of("helm.yml", "lint", fetch))
+        for job in flow["jobs"].values():
+            self.assertLessEqual(str(job).count("helm dependency build"), 1)  # nothing fetches them again unchecked
+
+    def test_the_app_chart_is_attested_by_a_job_that_runs_nothing_of_the_repository(self):
+        jobs = workflow("helm.yml")["jobs"]
+        attest = jobs["attest-chart"]
+        self.assertEqual(attest["permissions"], {"id-token": "write", "attestations": "write"})
+        self.assertNotIn("checkout", str(attest))
+        self.assertEqual((attest["needs"], attest["if"]), ("publish", jobs["publish"]["if"]))
+        self.assertEqual(attest["env"]["DIGEST"], "${{ needs.publish.outputs.digest }}")
+        self.assertEqual(jobs["publish"]["outputs"], {"digest": "${{ steps.publish.outputs.digest }}"})
+        self.assertEqual(jobs["publish"]["steps"][-1]["id"], "publish")
+        self.assertEqual([job for job, body in jobs.items() if "id-token" in body.get("permissions", {})], ["attest-chart"])
+        verify = attest["steps"][-1]["run"]
+        for flag in ('/.github/workflows/helm.yml@$GITHUB_REF"', '--cert-identity "$identity"', '--source-ref "$GITHUB_REF"'):
+            self.assertIn(flag, verify)
+
+    def test_the_reviewed_list_names_the_locked_charts(self):
+        chart = ROOT / "deploy/charts/proxcloud"
+        lines = (chart / "charts.sha256").read_text(encoding="utf-8").splitlines()
+        lock = yaml.safe_load((chart / "Chart.lock").read_text(encoding="utf-8"))["dependencies"]
+        for line in lines:
+            self.assertRegex(line, r"^[0-9a-f]{64}  [a-z0-9.-]+\.tgz$")
+        self.assertEqual([line.split()[1] for line in lines], sorted("%(name)s-%(version)s.tgz" % entry for entry in lock),
+                         "a new version of a bundled chart needs its sha256 (docs/ci-release.md)")
+        self.assertIn("charts.sha256", (chart / ".helmignore").read_text(encoding="utf-8").splitlines())  # not in the package
+
+    def test_an_archive_that_is_not_the_reviewed_one_stops_the_job(self):
+        script = step_of("helm.yml", "publish", "Fetch the bundled charts and compare them with the reviewed list")
+        for change, ok in ((None, True), ("other content", False), ("one more", False), ("one missing", False)):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
+                served, chart = Path(tmp, "served"), Path(tmp, "chart")
+                served.mkdir()
+                chart.mkdir()
+                for name in ("a-1.tgz", "b-2.tgz"):
+                    Path(served, name).write_text(name)
+                listed = subprocess.run("sha256sum *.tgz", shell=True, cwd=served, capture_output=True, text=True, check=True)
+                Path(chart, "charts.sha256").write_text(listed.stdout)
+                if change == "other content":
+                    Path(served, "b-2.tgz").write_text("x")
+                elif change == "one more":
+                    Path(served, "c-3.tgz").write_text("x")
+                elif change:
+                    Path(served, "b-2.tgz").unlink()
+                result = run_with_fakes(script, {"helm": FAKE_DEPENDENCY_HELM}, {"CHART_DIR": str(chart), "FAKE_CHARTS": str(served)})
+                self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
+
+    def test_a_helm_archive_that_is_not_the_named_one_is_never_unpacked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "linux-amd64").mkdir()
+            Path(tmp, "linux-amd64/helm").write_text("helm")
+            archive = Path(tmp, "served.tar.gz")
+            with tarfile.open(archive, "w:gz") as tgz:
+                tgz.add(Path(tmp, "linux-amd64/helm"), arcname="linux-amd64/helm")
+            digest = subprocess.run(["sha256sum", str(archive)], capture_output=True, text=True, check=True).stdout.split()[0]
+            size = str(archive.stat().st_size)
+            curl = "import shutil, sys; shutil.copy(%r, sys.argv[sys.argv.index('--output') + 1])" % str(archive)
+            for number, (sha, length, ok) in enumerate(((digest, size, True), ("0" * 64, size, False), (digest, "1", False))):
+                with self.subTest(sha=sha, size=length):
+                    temp, path = Path(tmp, f"runner{number}"), Path(tmp, f"path{number}")
+                    result = run_with_fakes((ROOT / ".github/scripts/install_helm.sh").read_text(encoding="utf-8"), {"curl": curl}, {
+                        "HELM_VERSION": "9.9.9", "HELM_SHA256": sha, "HELM_SIZE": length, "RUNNER_TEMP": str(temp),
+                        "GITHUB_PATH": str(path)})
+                    self.assertEqual(result.returncode == 0, ok, result.stderr)
+                    self.assertEqual((Path(temp, "helm/helm").exists(), path.exists()), (ok, ok))
+
+
+class SandboxTemplatePinTests(unittest.TestCase):
+    """The build of the sandbox images cannot write to the repository; the job that can takes names and digests only."""
+    LINE = "base ghcr.io/mutex-solutions/sandbox-base:20261225-0a1b2c3@sha256:" + "a" * 64 + "\n"
+
+    def test_the_rights_are_apart(self):
+        jobs = workflow("sandbox-templates.yml")["jobs"]
+        self.assertEqual(jobs["build"]["permissions"], {"contents": "read", "packages": "write"})
+        self.assertEqual(jobs["build"]["steps"][0]["with"], {"persist-credentials": False})
+        self.assertEqual(jobs["pin"]["permissions"], {"contents": "write", "pull-requests": "write"})
+        self.assertEqual(jobs["pin"]["needs"], "build")
+        for item in ("build.sh", "docker", "secrets.", "packages"):
+            self.assertNotIn(item, str(jobs["pin"]).replace("secrets.GITHUB_TOKEN", ""))
+
+    def pin(self, repo, digests, open_request="", run="1"):
+        Path(repo, "digests").mkdir(exist_ok=True)
+        Path(repo, "digests/digests.txt").write_text(digests)
+        log = Path(repo, "../log")
+        log.write_text("")
+        gh = ("import os, sys\nopen(os.environ['FAKE_LOG'], 'a').write(' '.join(sys.argv[1:3]) + '\\n')\n"
+              "if sys.argv[1:3] == ['pr', 'list']: print(os.environ['FAKE_OPEN'])\n")
+        sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
+        result = run_with_fakes(f"cd '{repo}'\n" + step_of("sandbox-templates.yml", "pin", "Pin the new digests"), {"gh": gh}, {
+            "GITHUB_SHA": sha, "GITHUB_RUN_ID": run, "FAKE_LOG": str(log), "FAKE_OPEN": open_request, "HOME": str(repo)})
+        return result, log.read_text().splitlines()
+
+    def test_the_job_pins_can_run_again_and_takes_nothing_but_names_and_digests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=tmp,
+                                      check=True, capture_output=True, text=True).stdout
+            git("init", "--quiet", "--bare", "origin")
+            git("init", "--quiet", "-b", "main", "source")
+            Path(tmp, "source/deploy/templates").mkdir(parents=True)
+            Path(tmp, "source/deploy/templates/images.yaml").write_text("images:\n  base: old\n  node: kept\n")
+            git("-C", "source", "add", ".")
+            git("-C", "source", "commit", "--quiet", "-m", "x")
+            node = self.LINE.replace("base", "node")
+            newer, pinned = self.LINE.replace("a" * 64, "b" * 64), {}
+            for attempt, (run, digests, open_request, calls) in enumerate((
+                    ("1", self.LINE, "", ["pr list", "pr create"]),
+                    ("2", node, "", ["pr list", "pr create"]),  # another run of the same commit, with other templates
+                    ("1", self.LINE, "7", ["pr list"]),  # the job again: a new checkout, nothing to push
+                    ("1", self.LINE, "", ["pr list", "pr create"]),  # again, after a stop between the push and the request
+                    ("1", newer, "7", ["pr list"]))):  # every job again: new digests
+                with self.subTest(attempt=attempt):
+                    git("clone", "--quiet", "source", f"run{attempt}")
+                    git("-C", f"run{attempt}", "remote", "set-url", "origin", str(Path(tmp, "origin")))
+                    result, log = self.pin(Path(tmp, f"run{attempt}"), digests, open_request, run)
+                    self.assertEqual((result.returncode, log), (0, calls), result.stderr)
+                    before = dict(pinned)
+                    pinned = dict(line.split() for line in git("-C", "origin", "for-each-ref", "--format=%(refname:short) %(objectname)").splitlines())
+                    branch = next(name for name in pinned if name.endswith("-" + run))
+                    self.assertEqual({name: at for name, at in pinned.items() if name != branch},
+                                     {name: at for name, at in before.items() if name != branch})  # no other run's branch moves
+                    if attempt in (2, 3):
+                        self.assertEqual(pinned, before)
+                    base, other = (digests.split()[1], "kept") if run == "1" else ("old", digests.split()[1])
+                    self.assertEqual(git("-C", "origin", "show", branch + ":deploy/templates/images.yaml"),
+                                     f"images:\n  base: {base}\n  node: {other}\n")
+                    # A reviewer's commit on the branch survives the job that runs again.
+                    if attempt == 3:
+                        git("clone", "--quiet", "--branch", branch, "origin", "review")
+                        Path(tmp, "review/note").write_text("x")
+                        git("-C", "review", "add", ".")
+                        git("-C", "review", "commit", "--quiet", "-m", "x")
+                        git("-C", "review", "push", "--quiet", "origin", branch)
+                    if attempt == 4:
+                        self.assertEqual(git("-C", "origin", "show", branch + ":note"), "x")
+            self.assertEqual(len(pinned), 2)
+            git("clone", "--quiet", "source", "bad")
+            for number, digests in enumerate((
+                    "", self.LINE + "x\n", self.LINE.replace("mutex-solutions", "other"),
+                    self.LINE.replace("sandbox-base", "sandbox-node"), self.LINE.split("@")[0] + "\n",
+                    self.LINE.replace("base ", "base: x\\n  "))):
+                with self.subTest(digests=digests):
+                    result, log = self.pin(Path(tmp, "bad"), digests, run=f"bad{number}")
+                    self.assertEqual((result.returncode, log), (1, []))
+                    self.assertIn("::error::the list of the build", result.stderr)
 
 
 @unittest.skipUnless(shutil.which("node"), "Node.js required")

@@ -97,7 +97,7 @@ func TestZoneOwnership(t *testing.T) {
 	if _, err := s.Records(ctx, "p2", "example.org."); !errors.Is(err, ErrZone) {
 		t.Fatalf("foreign records: %v", err)
 	}
-	if err := s.SetRecord(ctx, "p2", "example.org.", "www", "A", 60, []string{"192.0.2.1"}); !errors.Is(err, ErrZone) {
+	if err := s.SetRecord(ctx, "p2", "example.org.", "www", "A", 60, []string{"192.0.2.1"}, nil); !errors.Is(err, ErrZone) {
 		t.Fatalf("foreign write: %v", err)
 	}
 	if err := s.Delete(ctx, "p2", "example.org."); err != nil {
@@ -113,10 +113,10 @@ func TestRecords(t *testing.T) {
 	if _, err := s.Create(ctx, "p1", "example.org"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetRecord(ctx, "p1", "example.org.", "www", "a", 0, []string{"192.0.2.1"}); err != nil {
+	if err := s.SetRecord(ctx, "p1", "example.org.", "www", "a", 0, []string{"192.0.2.1"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetRecord(ctx, "p1", "example.org.", "@", "TXT", 60, []string{"hello"}); err != nil {
+	if err := s.SetRecord(ctx, "p1", "example.org.", "@", "TXT", 60, []string{"hello"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := s.Records(ctx, "p1", "example.org.")
@@ -142,17 +142,17 @@ func TestRecords(t *testing.T) {
 		{"@", "NS", "ns.evil.example."},      // who serves the zone
 		{"www", "A", "bad"},                  // the server refuses the content
 	} {
-		if err := s.SetRecord(ctx, "p1", "example.org.", tt.name, tt.typ, 60, []string{tt.content}); !errors.Is(err, ErrZone) {
+		if err := s.SetRecord(ctx, "p1", "example.org.", tt.name, tt.typ, 60, []string{tt.content}, nil); !errors.Is(err, ErrZone) {
 			t.Fatalf("%s %s: %v", tt.name, tt.typ, err)
 		}
 	}
-	if err := s.SetRecord(ctx, "p1", "example.org.", "sub", "NS", 60, []string{"ns.sub.example."}); err != nil {
+	if err := s.SetRecord(ctx, "p1", "example.org.", "sub", "NS", 60, []string{"ns.sub.example."}, nil); err != nil {
 		t.Fatalf("a delegation below the apex: %v", err)
 	}
-	if err := s.DeleteRecord(ctx, "p1", "example.org.", "www", "A"); err != nil {
+	if err := s.DeleteRecord(ctx, "p1", "example.org.", "www", "A", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteRecord(ctx, "p1", "example.org.", "@", "NS"); !errors.Is(err, ErrZone) {
+	if err := s.DeleteRecord(ctx, "p1", "example.org.", "@", "NS", nil); !errors.Is(err, ErrZone) {
 		t.Fatalf("deleting the apex NS: %v", err)
 	}
 }

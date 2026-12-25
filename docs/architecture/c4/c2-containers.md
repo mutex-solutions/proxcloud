@@ -266,13 +266,13 @@ flowchart LR
   mgmt["Management cluster"]:::impl
   pve["Proxmox cluster"]:::impl
 
-  docker --> ghcr
-  sbxt --> ghcr
+  docker -->|"v* tag: push under a tag of the run, one attestation, then the release tag, never moved"| ghcr
+  sbxt -->|"main or a release branch only"| ghcr
   vmtools -->|"smoke, scan, one tag per commit"| ghcr
   capictl -->|"scan, one push per proxcloud-clusterctl-v* tag"| ghcr
   capmoximg -->|"scan, one push and one attestation per proxcloud-capmox-v* tag"| ghcr
   chartmirror -->|"charts-mirror: push on a charts-mirror-v* tag, a served version is not pushed over"| ghcr
-  helm --> ghcr
+  helm -->|"merged commit, pinned Helm, reviewed bundled charts; the app chart is attested"| ghcr
   chart --> helm
   dbchart --> helm
   k8schart --> helm
@@ -317,7 +317,8 @@ version the platform BOM names (v0.9.2), from the upstream source of its release
 commits of upstream pull request 978 (go-proxmox v0.12.0) as a patch pinned by sha256, because the
 upstream v0.9.2 image deletes no machine on pve-manager 9.2.30 and later. From `v0.9.2-pc.2` a patch of
 our own compares the VM's SMBIOS UUID (or its name) with the machine's before a delete, because Proxmox
-reuses VM numbers. On a `proxcloud-capmox-v*`
+reuses VM numbers. From `v0.9.2-pc.3` a second one makes a clone again that Proxmox ended because other clones held the
+storage's lock; it gives up the VM number and deletes nothing. On a `proxcloud-capmox-v*`
 tag that matches the image's version label and is on `main`, it scans the image with the Trivy gate,
 pushes it once and attests its build provenance. The BOM pins the digest as `images.capmox`; the
 provider manifest inside `proxcloud-clusterctl` names it for a new platform, and a platform run sets
@@ -478,7 +479,7 @@ boundaries rather than an unqualified `Implemented` component label.
 | Automation to admin API | AWS SigV4 with `hmac_keys`, or the admin-api realm | Implemented |
 | E2B SDK to `/e2b` | A project's `e2b_` sandbox API key (SHA-256 stored); its creator's project rights are checked on every call | Implemented |
 | Registry client (docker, a cluster node, a build) to the registry's token service | A `pcr_` token of one project or a function's derived pull login, in the Basic header. A member's token is checked against its member's rights for every pass. The pass is signed with the provider's Ed25519 key and names one registry, the repositories and the actions | Implemented (the portal's side, and the run that builds the registry) |
-| Portal to the container registry | HTTPS to the registry's public host, certificate checked against the system's roots, redirects refused. A pass of 5 minutes that the portal signs for itself (kind `portal`) names one repository with `pull` or `delete`, the list of all repositories, or nothing for the usage. The answer of the list is cut to the member's project | Implemented (run on two test sites) |
+| Portal to the container registry | HTTPS to the registry's public host, certificate checked against the system's roots, redirects refused. A pass of 5 minutes that the portal signs for itself (kind `portal`) names one repository with `pull`, `push` (only for the tag that keeps the image of a function's deployment) or `delete`, the list of all repositories, or nothing for the usage. The answer of the list is cut to the member's project | Implemented (run on two test sites) |
 | sandbox-proxy to the wake endpoint | The sandbox provider's `proxyWakeToken` (bearer) | Implemented |
 | sandbox-proxy to the function routes (wake, activity) | A token of its own, `PROXCLOUD_FUNCTION_WAKE_TOKEN` (bearer), never the sandbox wake token. The portal takes it as the provider's `secret.functionWakeToken` on `POST /api/v1/internal/functions/{id}/wake` and `/activity`: compared in constant time against every provider before any lookup, good for that provider's functions only, kept in memory for 3 seconds. Its holder can keep the provider's functions awake and at `maxInstances`, and write the report the functions gate reads; it reads nothing. From v0.15.0 the routes also take the public proxy's token (`secret.functionPublicWakeToken`, stored only by a platform run), for functions served on the public address only. The proxy's side is off (`FUNCTION_DOMAIN` unset) until the install settings tick functions: the platform run of that apply mints the token once, writes it as Secret `sandbox-system/sandbox-proxy-wake` and stores it on the provider, and a later apply keeps it (from 0.13.0, whose BOM pins the chart with the proxy's function mode) | Implemented (not run on a lab) |
 | The portal's sandbox identity in a function namespace (`fn-*`) | ClusterRole `proxcloud-function-namespace` of the sandbox chart: Deployments, their scale, Secrets write-only, pod lists, logs, the quota. Shared placement: a RoleBinding per namespace, which an admission policy holds to `fn-*` and to that role; separate placement: cluster-wide rules. Policy `proxcloud-function-objects` holds its Deployments, scales and Secrets to `fn-*` tenant namespaces in both. In the chart (0.2.0 and newer) behind `functions.enabled`; the platform BOM pins such a chart from 0.13.0, and a platform renders it only with `spec.sandbox.functions` ticked (placement `shared`). Not run on a lab | Implemented |

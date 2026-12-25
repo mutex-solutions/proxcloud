@@ -26,7 +26,7 @@ A new cluster reads **Pending**, then **Progressing**, then **Ready**. While it 
 |---|---|---|
 | Waiting for the control plane. | The workers start once the control plane is up. | Wait. |
 | Preparing the machine. / Creating the virtual machine. / Starting the virtual machine. | The normal steps. With many nodes on slow disks this takes a while. | Wait. |
-| Creating the virtual machine failed; retrying automatically. | A step failed and is tried again. | Wait. |
+| Creating the virtual machine failed; retrying automatically. | A step failed and is tried again, for example because many servers were being made at that moment. | Wait. |
 | The machine runs but has not joined the cluster yet. | The server is up and its node has not registered. In the first minutes this is a normal step. | Wait. |
 | The machine runs but has not joined the cluster: most likely it could not reach the cluster's endpoint. | After 15 minutes with **Needs attention**: the server did not join and does not try again by itself. The likely cause is that it did not reach the cluster's endpoint. The path between your network and the endpoint is the operator's; you cannot check it, and the server's own error is shown to the operator only. | Contact the operator. Once the cause is repaired, use **Replace** on that server in the cluster's instance list ([Replace a node](#replace-a-node)). |
 | The node joined but is not Ready. | The node registered and reports not Ready. | Check it with `kubectl describe node`. |

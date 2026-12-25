@@ -4,6 +4,7 @@
 // also checks what only it can read (the provider's networks), so this copy only saves a round trip.
 import { ApiError } from "@/lib/api"
 import { emptyManagedS3Form, managedS3FormToSpec, specToManagedS3Form, type ManagedS3Form, type ManagedS3Spec } from "./managedS3Form"
+import { registryFormToSpec, specToRegistryForm, type RegistryForm, type RegistrySpec, type RegistryStatus } from "./registryForm"
 
 // replicas: the control plane's machines, 1 or 3, all on node; a spec without it means 1.
 export type Machine = { node: string; replicas?: number; cores: number; memoryMiB: number; diskGiB: number }
@@ -31,6 +32,7 @@ export type Spec = {
   // Database engines beyond PostgreSQL (internal/platformlife/databases.go). engines: a run installs their operators, and
   // none is taken away again. offer: customers may create a database of them.
   databases?: { engines?: string[]; offer?: string[] }
+  registry?: RegistrySpec // the container registry; offered only by a release whose BOM has its chart (bomOffersRegistry)
 }
 export type SandboxMachines = { nodes: string[]; count: number; autoscale?: Autoscale; cores: number; memoryMiB: number; diskGiB: number }
 export type SandboxSpec = Partial<SandboxMachines> & {
@@ -71,7 +73,8 @@ export type Installation = {
     volumes?: { component: string }[]
     etcd?: { members?: number; machines?: number; nodes?: number } // machines, nodes: where the three members ran when a run last ended the step
     storeClaims?: unknown // the claim journal of the two stores: there from the first claim a run sent, before any volume is recorded
-    providers?: { kubernetes?: string; database?: string; sandbox?: string }
+    providers?: { kubernetes?: string; database?: string; sandbox?: string; registry?: string }
+    registry?: RegistryStatus // the container registry a run built or began to
     databaseEngines?: string[] // the engines whose operator a run began to install
     // What a run built for spec.sandbox; certificate is sandbox-proxy's self-signed one (PEM), for clients to trust.
     // functions: what a run built for spec.sandbox.functions (platformlife.FunctionsStatus), absent until the wake
@@ -97,6 +100,7 @@ export type Installation = {
   objectStoreHeldBy?: string[]
   // Whether a Cloudflare API token is stored for the gateway's ACME solver (never its value).
   storeAcme?: { provider: string; stored: boolean }
+  registryAcme?: { provider: string; stored: boolean } // the registry's own; without one it uses the gateway's
   // In the answer of a save only: what the save wrote into the provider's network settings.
   siteChanges?: { blockedCidrs?: string[]; blockedCidrsRemoved?: string[]; zoneWithoutDhcp?: string; problem?: string }
   // groups: how many machines each group has now, by its name, on a platform with an autoscaler; absent when not read
@@ -109,7 +113,10 @@ type BuiltAutoscale = Record<string, { min: number; max: number; ready?: boolean
 const isStore = (name: string) => name === "objectstore" || name === "objectstore-internal"
 export const hasStoreResources = (status: Installation["status"]) =>
   !!(status.components?.some((c) => isStore(c.name)) || status.volumes?.some((v) => isStore(v.component)) || status.storeClaims)
-// What the operator types, and the API takes as deleteData, to delete the stores' data (platformlife.DeleteDataApproval).
+// A run recorded a container registry or its volume: a Remove deletes the images and asks for the same approval.
+export const hasRegistry = (status: Installation["status"]) => !!(status.registry || status.volumes?.some((v) => v.component === "registry"))
+export const REGISTRY_PRESERVED = "registry_preserved"
+// What the operator types, and the API takes as deleteData, to delete the stores' data or the registry's images (platformlife.DeleteDataApproval).
 export const DELETE_DATA = "delete the data"
 // The code of the server's refusal: of a run start (409), of a Check row and in front of a line of plan.blocking.
 export const STORE_PRESERVED = "object_store_preserved"
@@ -180,6 +187,8 @@ export const bomOffersFunctions = (bom?: BOM) => chartAtLeast(bom?.components.fi
 // operator and pins that chart or a newer one.
 const MARIADB_CHART = [0, 7, 0]
 export const bomSellsMariaDB = (bom?: BOM) => !!bom?.components.some((c) => c.feature === "db-mariadb") && chartAtLeast(bom.tenantCharts?.database?.version ?? "", MARIADB_CHART)
+// Whether a release can build the container registry: its BOM has the chart. None has so far.
+export const bomOffersRegistry = (bom?: BOM) => !!bom?.components.some((c) => c.feature === "registry")
 // One gate of POST /admin/service/{id}/sandbox/release-check.
 export type SandboxGate = { name: string; ok: boolean; detail: string }
 // The rows the release check adds for functions (their names start with "function"): they decide whether
@@ -265,6 +274,7 @@ export type Form = {
   sandbox: SandboxForm
   mariadb: boolean // on sale: spec.databases.offer names it
   s3: ManagedS3Form // spec.objectStore; sent as stored unless the operator changed it (see s3Changed)
+  registry: RegistryForm // spec.registry; sent as stored unless the operator changed it (registryFormToSpec)
 }
 // What an uploaded certificate says (pve.LBCertificate): PUT /admin/platform/installations/{id}/certificates/{use}.
 export type OperatorCertificate = {
@@ -294,6 +304,7 @@ export const emptyForm: Form = {
   groups: { system: group("4", "8"), kamaji: group("4", "8"), dbaas: group("4", "8") },
   attach: "", argoAddress: "", argoSources: "",
   s3: emptyManagedS3Form(),
+  registry: specToRegistryForm(),
   mariadb: false,
   sandbox: {
     placement: "", machines: { ...group("4", "8"), diskGiB: "40" }, system: { ...group("2", "4"), diskGiB: "30" },
@@ -502,6 +513,7 @@ export function formToSpec(f: Form, prev?: Spec, site = "", s3Free = false, s3Pa
   // An S3 form that was not touched sends the stored block as it is (also fields unknown to this console). When it was
   // changed, send the spec it maps to (managedS3FormToSpec); undefined sends no key, which takes the block back.
   const objectStore = s3Changed(f, prev) ? managedS3FormToSpec(f.s3, site, s3Free, s3Pages) : prev?.objectStore
+  const registry = registryFormToSpec(f.registry, prev?.registry)
   return {
     ...prev,
     pveApiUrl: f.pveApiUrl.trim(),
@@ -522,6 +534,7 @@ export function formToSpec(f: Form, prev?: Spec, site = "", s3Free = false, s3Pa
     sandbox: sandboxSpec(f.sandbox),
     ...databasesSpec(f.mariadb, prev?.databases),
     objectStore,
+    ...(registry ? { registry } : {}),
   }
 }
 
@@ -575,6 +588,7 @@ export function specToForm(name: string, s: Spec): Form {
     sandbox: sandboxForm(s.sandbox),
     mariadb: !!s.databases?.offer?.includes("mariadb"),
     s3: specToManagedS3Form(s.objectStore),
+    registry: specToRegistryForm(s.registry),
   }
 }
 
@@ -790,6 +804,21 @@ export function validate(f: Form): Problem[] {
       if (ca && !/^-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----$/.test(ca)) bad("sbxFnCa", "Portal CA: one or more PEM certificates (-----BEGIN CERTIFICATE-----), or empty when the portal's certificate is publicly trusted.")
     }
   }
+
+  // The container registry (Installation.validateRegistry in internal/platformlife/registry.go). Which certificate and
+  // token are stored is the settings step's to say.
+  const reg = f.registry
+  if (reg.enabled) {
+    if (!DOMAIN.test(reg.host.trim().toLowerCase()) || reg.host.trim().length > 253) bad("registry-host", "Registry name: a DNS name such as registry.example.org.")
+    const a = ip4(reg.address), size = num(reg.sizeGiB), quota = num(reg.quotaGiB)
+    const other = ([["the ArgoCD address", f.argoAddress], ["the S3 gateway's address", f.s3.enabled ? f.s3.gatewayIP : ""], ["the sandbox proxy address", sb.placement === "shared" ? sb.proxyAddress : ""]] as const).find(([, v]) => ip4(v) === a)
+    if (Number.isNaN(a) || (lbs && (a < lbs.first || a > lbs.last))) bad("registry-address", "Registry address: one free IPv4 address inside the load balancer range.")
+    else if (other) bad("registry-address", `Registry address: it is ${other[0]}; each needs its own.`)
+    if (!(size >= 1 && size <= 65536)) bad("registry-size", "Registry size: a whole number of GiB from 1 to 65536.")
+    else if (!(quota >= 1 && 2 * quota <= size)) bad("registry-quota", `Quota of a project: from 1 GiB to half of the registry's ${size} GiB, or one project could stop the pushes of all others.`)
+    if (reg.tlsMode !== "upload" && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(reg.acmeEmail.trim())) bad("registry-email", "Registry contact email: Let's Encrypt needs a valid address for its account, such as ops@example.org.")
+    if (!portalURL(reg.portalURL)) bad("registry-portal", "Registry, portal URL: the https:// address the registry reaches this ProxCloud's API at, with no path, query or credentials; empty takes this API's own address.")
+  }
   return out
 }
 
@@ -875,6 +904,9 @@ const CHECK_ACTION: Record<string, string> = {
   placement: "Every node used needs the import store and the boot store. Change the nodes or the stores in step 1.",
   capacity: "A node has less memory than the settings place on it, counted with the one more machine an update of the control plane makes. In step 1 use smaller or fewer machines, one control plane machine in place of three, or other nodes; or free memory on the node in Proxmox (a stopped VM counts with its configured memory). Then save and press Check.",
   "object-store": "The installed release has no object storage: the page's section Managed S3 records says what to do.",
+  "registry-namespace": "Something in the platform cluster is in the registry's way; the message names it and says what to do. Nothing was changed. Or switch the registry off in step 1 and save.",
+  "registry-address": "Choose another free address of the load balancer range for the registry in step 1 and save, or free the one the message names.",
+  "registry-space": "Before the registry is built: choose a smaller size in step 1 and save, or make room on the boot store.",
   "object-store-claims": "The message names a claim or volume in the platform cluster that a store left or that a store's disk could take, or says that the volumes could not be read. Delete one only when nothing needs its data, then press Check. Or switch the stores off in step 1 and save: no run built them yet.",
   "block-volumes": "Nothing stops the install. Do what the message says; the button is on the Proxmox provider's page under Cloud providers. New clusters then get block volumes, and an existing one gets them with Enable block volumes on the Kubernetes provider's page.",
   images: "A platform image is blocked. For a new installation, install a newer ProxCloud release. An installed platform stays on its release's images: no release changes them yet.",
@@ -884,6 +916,7 @@ export const checkAction = (id: string) => CHECK_ACTION[id.split(":")[0]] ?? "Re
 const RETRY = "Press Retry. The time limits start again."
 // A failure code of a run or a stage (design §4.7 and internal/platformlife/run.go) → what the operator does.
 const CODE_ACTION: Record<string, string> = {
+  registry_preserved: "A Remove deletes the images of every project. Copy what is needed first, then start it again and approve that in its window.",
   object_store_preserved: STORE_ACTION,
   preflight_failed: "Open the failed checks of this stage. Run the identities script again or correct the settings, then press Check.",
   isolation_not_enforced: ISOLATION,
@@ -901,7 +934,7 @@ const CODE_ACTION: Record<string, string> = {
   seed_lost: "The seed VM is gone or is no longer this installation's. It is not built again on its own. Remove the installation with the option for a missing seed, then install again.",
   component_unhealthy: "The message names the component and what its sync failed on. Download the seed kubeconfig to look closer, then Retry.",
   capi_init_failed: "The cluster manager did not start on the seed. The message names what its sync failed on. Download the seed kubeconfig to look closer, then Retry.",
-  machine_failed: "Correct what the message names. The machine is not tried again on its own: download the seed kubeconfig, run the kubectl delete machine command of the message on the cluster it names, then Retry. If the message says a VM's name does not match, do not delete the machine. If it names a node template, run its qm set command on that node, then Retry.",
+  machine_failed: "Correct what the message names. The machine is not tried again on its own: download the seed kubeconfig, run the kubectl delete machine command of the message on the cluster it names, then Retry. If the message says a VM's name does not match, do not delete the machine. If it names a node template, run its qm set command on that node, then Retry. If it says that nothing is wrong with the machine, its storage was busy with other clones: correct nothing and go on as the message says.",
   capmox_auth_failed: `Proxmox refused ${CAPI_TOKEN}, or the seed cannot reach the Proxmox API URL of the settings. Check the URL as the platform network reaches it and paste the token secret again, then Retry.`,
   capmox_swap_failed: "The cluster manager's Proxmox provider did not start with this release's image before the time limit. No machine was replaced or deleted. Download the seed kubeconfig, look at kubectl -n capmox-system describe deploy/capmox-controller-manager (a pull that fails shows in the pod's events), correct what it names, then Retry. The upgrade plan's images.capmox row holds the way back.",
   workload_api_unreachable: "Add a route from the ProxCloud host to the API address, then Retry. When the message says the cluster's API refuses the credential: it does so for some seconds after it starts; if the run failed on it, Retry.",
