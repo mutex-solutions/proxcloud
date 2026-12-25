@@ -366,8 +366,9 @@ about 41 minutes, 30 of them the nine real-guest load balancer tests):
   package lines as before, the 20 slowest tests (by wall time, so a test with parallel subtests
   shows its real length), and in two collapsed groups the tests that passed and the tests and
   subtests that skipped, with their reason. A command in which no test passed fails.
-- **A time budget.** Every job of `test.yml` has `timeout-minutes` of 20 or less, and the Go
-  commands with the long tests stop at `-timeout 17m`, which prints the test still running. A
+- **A time budget.** Every job of `test.yml` has `timeout-minutes` of 40 or less, and the Go
+  commands with the long tests stop at `-timeout 35m`, which prints the test still running. The
+  jobs take 5 to 12 minutes on GitHub's machines and up to twice that on our own runners. A
   job that no longer fits gets another job or shard. A loop of a race test is never shortened to
   fit: `TestLBApplianceUDPStopStart` loops 120 stops and starts of the UDP service in each of two
   guests (about 10 minutes), and those cycles are the evidence for the fix of the stop/start race
