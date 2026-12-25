@@ -110,7 +110,8 @@ func TestMariaDBRestoreTakesTheRootPassword(t *testing.T) {
 	}
 }
 
-// The operator follows a password only in a Secret with its label; a database from before has none until the next reset.
+// The operator follows a password only in a Secret with its label. That a reset gives it to the Secret of a database from
+// before is in TestMariaDBPasswordReset.
 func TestMariaDBPasswordsAreFollowed(t *testing.T) {
 	svc, api, _, spec := mariaFixture(t, true, "0.6.4")
 	auth, user := AuthSecretName(spec.ID), UserSecretName(spec.ID, "shop")
@@ -119,17 +120,6 @@ func TestMariaDBPasswordsAreFollowed(t *testing.T) {
 	}
 	if !labelled(api, auth) || !labelled(api, user) || labelled(api, RootSecretName(spec.ID)) {
 		t.Errorf("at create: app %t, user %t, root %t", labelled(api, auth), labelled(api, user), labelled(api, RootSecretName(spec.ID)))
-	}
-	for _, name := range []string{auth, user} {
-		delete(api.secrets[key("pc-db-p1", name)]["metadata"].(map[string]any)["labels"].(map[string]any), labelMariaDBWatch)
-	}
-	password, err := svc.ResetPassword(t.Context(), "p1", spec.ID, EngineMariaDB)
-	if err != nil || string(api.secretData[key("pc-db-p1", auth)]["password"]) != password || !labelled(api, auth) {
-		t.Errorf("reset of app: %v, labelled %t", err, labelled(api, auth))
-	}
-	password, err = svc.ResetUserPassword(t.Context(), "p1", spec.ID, "shop")
-	if err != nil || string(api.secretData[key("pc-db-p1", user)]["password"]) != password || !labelled(api, user) {
-		t.Errorf("reset of a user: %v, labelled %t", err, labelled(api, user))
 	}
 	if _, err := svc.ResetPassword(t.Context(), "p1", "pc-d-0abc1234", EngineMariaDB); err == nil || !strings.Contains(err.Error(), "not ready yet") {
 		t.Errorf("without the Secret: %v", err)
