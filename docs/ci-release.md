@@ -435,12 +435,19 @@ of its own below `DRILL_DIR` (or the temporary directory) with a cluster whose n
   takes it out.
 - **A restore of an older backup**, by its time, with the rows counted: into one instance, and from three into three with the
   rows of each.
-- **The update**: databases made on 0.6.2 take the chart of the tree. One had a schedule change that was refused, one is a
-  restored one, one runs 10.11 with three instances.
-- `drill.py big` measures the staging space of a backup and a restore of data that does not compress, in about 25 minutes,
-  and fails when it is more than half of a 40 GiB system disk; the other half is for the system, its images and logs.
-  5 GiB took 10.9 GiB at most in the backup and 16.7 GiB in the restore.
-- **Not in it**: ArgoCD (helm merges, prunes and stops at a refusal as its sync does), Proxmox storage, a load balancer.
+- **The update**: databases made on 0.6.2 and on 0.6.4 take the chart of the tree, one sync wave after the other as ArgoCD
+  applies it. One had a schedule change, which 0.6.2 refuses, one is a restored one, one is a restore that asked for a replay
+  of the logs, and one runs 10.11 with three instances, of which one lost its place and was made again by hand before, as the
+  guide has it.
+- **A replica that cannot follow** on the chart of the tree: alone, and while a sync renames the template of its backup.
+- **An outage**: a replica is away while the primary writes more than its logs may take. Without backups the logs stay and it
+  follows again; once backups were turned on the logs go and it is made again.
+- **A replica with an error** that is not a missing log: the numbers that the portal reads are in the status, the repair begins
+  after five minutes, and a restart asked for after that ends.
+- `drill.py big` measures the staging space of a backup and a restore of 4 GiB that do not compress, in about 25 minutes, and
+  fails when it is more than the chart allows on a machine with a system disk of 40 GiB. The backup took 8.6 of its 9 GiB,
+  the restore 13.3 of its 20 GiB.
+- **Not in it**: ArgoCD itself (helm merges, prunes and stops at a refusal as its sync does), Proxmox storage, a load balancer.
 
 ### The nightly run
 

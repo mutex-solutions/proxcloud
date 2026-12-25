@@ -145,12 +145,16 @@ func restoreValues(cfg Config, dbID, projectID string, src RestoreSource) map[st
 
 // setStaging writes what the location's machines leave a MariaDB backup or restore for its copies (mariadb.stagingGi):
 // at create, and again with each change of the backups and each move to another chart, because the machines may have
-// got another disk since.
+// got another disk since. Without a figure on the provider the chart's default holds, so an older one goes.
 func (c Config) setStaging(values map[string]any) {
-	if c.MariaDBStagingGi <= 0 || digStr(values, "engine") != EngineMariaDB {
+	if digStr(values, "engine") != EngineMariaDB {
 		return
 	}
 	block, _ := values["mariadb"].(map[string]any)
+	if c.MariaDBStagingGi <= 0 {
+		delete(block, "stagingGi")
+		return
+	}
 	if block == nil {
 		block = map[string]any{}
 		values["mariadb"] = block

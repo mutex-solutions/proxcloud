@@ -1419,6 +1419,9 @@ From v0.17.0 some actions of a managed database answer `409` and change nothing
 | `UPGRADE`, `SET_PARAMETERS` | an earlier change of the database is not applied yet; `SET_PARAMETERS` still takes the parameters that were applied last, which the refusal names (not on the MariaDB databases of the next row) |
 | `RESTART`, `RESIZE`, `SET_PARAMETERS` | a MariaDB database with several instances on which database chart 0.6.2 or later is not fully applied |
 | `SET_BACKUP` (v0.18.0) | another schedule for a MariaDB database on a chart older than 0.6.4; the refusal names the one it has, with which the retention can change. Any change of its backups after the provider was given another store ([managed-dbaas.md](managed-dbaas.md#the-backups-of-a-mariadb-database)) |
+| `POST /api/v1/admin/service/{id}/db-clusters/{clusterId}/bump-chart` to chart 0.7.0 or later (v0.18.0) | a MariaDB database with several instances on which none of the charts 0.6.2 to 0.6.4 is fully applied, or of which an instance is not ready. `POST .../db-clusters/bump-chart` for all moves the others and lists this one under `errors` |
+| `SET_BACKUP` that turns backups on (v0.18.0) | a MariaDB database with several instances on chart 0.7.0 or later, of which one is not ready |
+| `RESTART`, `RESIZE`, `SET_PARAMETERS`, `RESIZE_STORAGE` and `bump-chart` (v0.18.0) | a MariaDB database with several instances and backups on chart 0.7.0 or later, of which a replica has an error and is not being repaired yet: about five minutes. Taken again once the repair has begun |
 | `CREATE_BACKUP` (v0.18.0) | a MariaDB database on the platform's store with three backups that began in the last 24 hours, or while the backup asked for last is not completed (for an hour at most) |
 | any change (v0.18.0 on every provider, before only with the platform's backup store) | the database changed while this one ran, by another request or, rarely, by ArgoCD writing its state; read the database again and repeat it |
 | `SCALE_REPLICAS` | more instances than the location has database machines, on a database that stays on a chart older than 0.6.2 ([managed-dbaas.md](managed-dbaas.md#several-instances-on-a-small-site)) |
@@ -1426,6 +1429,12 @@ From v0.17.0 some actions of a managed database answer `409` and change nothing
 | `RESIZE_STORAGE` (v0.18.0) | a mysql database on a database chart older than 0.6.4, whose volumes would not grow ([managed-dbaas.md](managed-dbaas.md#a-larger-disk-for-mysql)) |
 | `RESIZE_STORAGE`, `SCALE_REPLICAS`, `SET_BACKUP` that turns backups on (v0.18.0) | a new version of a postgresql or ferretdb database with several instances is not applied yet (`errors.details.reason` = `version_waits`) |
 | `REBUILD_INSTANCE` (v0.18.0) | the instance is the primary, is not there, or nothing says that it cannot follow; the primary changes or is not ready; the location's access rules do not allow it yet |
+
+From v0.18.0 the portal writes the provider's `config.database.mariadbStagingGi` (GiB, for the copies of one MariaDB backup or
+restore on a machine's disk) into a MariaDB database at create, with `SET_BACKUP`, `CREATE_BACKUP` and `bump-chart`. When the
+provider has no such key, or no longer, the same requests take the figure out of the database, and the chart's default of 20
+holds. From chart 0.7.0 on a changed figure makes a new backup object, which takes one full backup
+([managed-dbaas.md](managed-dbaas.md#a-mariadb-database-from-chart-070)).
 
 From v0.18.0 a MariaDB database answers `400` to `SCALE_REPLICAS`, `UPGRADE`, `MANAGE_ACCESS` with `backupFirst: true`, and on the
 platform's store to a schedule that can run more than once a day and a retention over 7 days

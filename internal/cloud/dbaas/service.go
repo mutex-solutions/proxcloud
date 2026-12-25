@@ -866,6 +866,11 @@ func (s *Service) SetBackup(ctx context.Context, projectID, dbID string, spec Ba
 		if err := s.mariaDBBackupHeld(ctx, app, spec.Schedule, s.providerStore(projectID)); err != nil {
 			return err
 		}
+		if prev["enabled"] != true && chartAtLeast(digStr(app, "spec", "source", "targetRevision"), mariaDBSettingsChart) {
+			if err := s.mariaDBNotWhole(ctx, app); err != nil {
+				return err
+			}
+		}
 		if runAt, _ := prev["runAt"].(string); runAt != "" {
 			next["runAt"] = runAt
 		}
@@ -1082,6 +1087,9 @@ func (s *Service) lbHost(ctx context.Context, ns, svcName string) (string, error
 // and while a sync waits for the database to be healthy ArgoCD does not read a newer spec. A size that fits would never
 // reach a database that is down because its size does not. Not for an unchanged spec: ArgoCD does not repeat an ended
 // sync of the same spec.
+//
+// Every change that restarts a MariaDB comes through here, so the one hold that is for all of them is here
+// (holdForRepair).
 func (s *Service) PatchDatabaseApp(ctx context.Context, dbID string, mutate func(app map[string]any) error) error {
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, dbID)
 	if err != nil {
@@ -1120,7 +1128,11 @@ func (s *Service) PatchDatabaseApp(ctx context.Context, dbID string, mutate func
 	if err != nil {
 		return err
 	}
+	held := s.holdForRepair(ctx, app)
 	if err := mutate(app); err != nil {
+		return err
+	}
+	if err := held(); err != nil {
 		return err
 	}
 	after, err := json.Marshal(app["spec"])
@@ -1167,7 +1179,8 @@ func (s *Service) PatchDatabaseValues(ctx context.Context, dbID string, mutate f
 // SetChartVersion re-pins the database's Application onto a chart version (the "platform
 // update"). ArgoCD re-renders the SAME desired state with the new chart. Never an older one: that chart may not know
 // what the newer one made. So the target is one exact version; a database whose pin is a range or a name counts as on
-// the version ArgoCD resolved that pin to, and is not moved while that is not known.
+// the version ArgoCD resolved that pin to, and is not moved while that is not known. And no MariaDB of several instances
+// that may still lose writes (mariaDBHeld), or that has an instance away (mariaDBNotWhole), to a chart that restarts it.
 func (s *Service) SetChartVersion(ctx context.Context, dbID, version string) error {
 	if version == "" {
 		return fmt.Errorf("dbaas: chart version is required")
@@ -1193,6 +1206,15 @@ func (s *Service) SetChartVersion(ctx context.Context, dbID, version string) err
 		}
 		if semver.Compare(next, has) < 0 {
 			return conflict(fmt.Sprintf("this database is on chart %s, and a database does not go back to an older chart (%s)", has[1:], next[1:]))
+		}
+		if chartAtLeast(version, mariaDBSettingsChart) && !chartAtLeast(has, mariaDBSettingsChart) && mariaDBHeld(app) {
+			return conflict(fmt.Sprintf("chart %s restarts this MariaDB database with several instances, which can lose writes until chart 0.6.2, 0.6.3 or 0.6.4 is fully applied. "+
+				"Put one of these on the provider first, move the database to it, and wait until that sync has succeeded", next[1:]))
+		}
+		if chartAtLeast(version, mariaDBSettingsChart) && !chartAtLeast(has, mariaDBSettingsChart) {
+			if err := s.mariaDBNotWhole(ctx, app); err != nil {
+				return err
+			}
 		}
 		src["targetRevision"] = version
 		s.cfg.setStaging(appValues(app))

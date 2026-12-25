@@ -214,10 +214,9 @@ restore:
   sourceId: ""
   # -- RFC3339 instant to recover to. Empty = replay everything available.
   targetTime: ""
-  # -- mariadb only, decided server-side: replay the source's archived binlogs
-  # to targetTime instead of landing on the nearest physical backup. Requires
-  # the SOURCE to have run replication, the only topology 26.6.0 archives
-  # binlogs on.
+  # -- mariadb only: what portals up to v0.16 wrote to ask for a replay of the
+  # source's binary logs. Nothing archives them. Only for the databases that
+  # have it, whose recovery source cannot change; do not set it.
   pitr: false
   # -- The specific backup object to restore from. Required for mysql, whose
   # restore CR names a backup rather than searching the object store. For
@@ -301,14 +300,21 @@ mysql:
     memoryGi: 1
 
 mariadb:
-  # -- my.cnf [mariadb] parameters (string map), rendered into MariaDB spec.myCnf.
+  # -- my.cnf [mariadb] parameters (string map), rendered into MariaDB spec.myCnf
+  # over the chart's own: a buffer pool of half the memory and, with several
+  # instances and backups, limits for the binary log
+  # (templates/mariadb/mariadb.yaml).
   parameters: {}
+  # -- GiB of a database machine's system disk that one backup or restore may
+  # use for its copies: half of that disk. Each asks for all of it, so a
+  # machine with less free never runs one. 20 fits a disk of 40 GiB.
+  stagingGi: 20
   # -- The CHART-OWNED HAProxy deployment (the operator's <id>-primary Service
   # is pod-name-pinned and not LB-selectable, so the chart runs its own TCP
   # proxy for the LB to target). Replicas forced to 1 when instances == 1.
   haproxy:
     replicas: 2
-    image: docker.io/library/haproxy:3.0-alpine
+    image: docker.io/library/haproxy:3.0.33-alpine@sha256:eec148bb95375dd4cc6392b0a6fa29923cbe176a617edbeda95aa65cf4886042
     cpu: "250m"
     memoryGi: 1
 

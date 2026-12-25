@@ -61,6 +61,8 @@ spec:
   passwordSecretKeyRef:
     name: {{ $name }}-u-{{ $user.name | replace "_" "-" }}
     key: password
+  # No limit of its own: max_connections holds. The operator's default is 10.
+  maxUserConnections: 0
   cleanupPolicy: Delete
 {{- range $db := $user.databases }}
 ---

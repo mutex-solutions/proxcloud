@@ -119,6 +119,10 @@ func appValues(app map[string]any) map[string]any {
 	return values
 }
 
+// mariaDBSettingsChart is the first chart whose own update restarts a MariaDB of several instances: it brings an image and
+// settings in the wave before the grant that haChart changes.
+var mariaDBSettingsChart = []int{0, 7, 0}
+
 // mariaDBHeld reports a MariaDB of several instances whose `app` user may still write on a read-only server. While its
 // operator moves the primary, such writes land on the old one and are lost. The chart that ends it (haChart) counts once
 // a sync with it succeeded, not when it is pinned: the same sync would restart the database before it changes the grant.
@@ -132,6 +136,83 @@ func mariaDBHeld(app map[string]any) bool {
 		return false
 	}
 	return !chartAtLeast(digStr(app, "spec", "source", "targetRevision"), haChart) || !chartAtLeast(digStr(applied, "targetRevision"), haChart)
+}
+
+// mariaDBNotWhole refuses the change that brings a MariaDB of several instances the repair of its replicas together with
+// new settings (the move to mariaDBSettingsChart, backups turned on there), while an instance of it is not ready. When the
+// new settings reach the StatefulSet before the operator has begun the repair, neither ends: the restart waits for that
+// instance, the repair for a backup, and the operator takes no backup while a restart is pending. On a local cluster six
+// of 47 such moves did not end.
+func (s *Service) mariaDBNotWhole(ctx context.Context, app map[string]any) error {
+	want := intAt(appValues(app), "instances")
+	if digStr(appValues(app), "engine") != EngineMariaDB || want < 2 {
+		return nil
+	}
+	object, err := s.mariaDBObject(ctx, app)
+	if err != nil {
+		return err
+	}
+	status, _ := object["status"].(map[string]any)
+	ready := intAt(status, "replicas") // the operator writes the ready ones there, and leaves 0 out
+	if ready < want {
+		return conflict(fmt.Sprintf("Only %d of the %d instances of this MariaDB database are ready, and this change restarts them. Wait until all are, or have the platform operator repair the one that is not, then try again", ready, want))
+	}
+	return nil
+}
+
+// mariaDBObject is the MariaDB of the database as its operator sees it, nil when there is none yet.
+func (s *Service) mariaDBObject(ctx context.Context, app map[string]any) (map[string]any, error) {
+	objects, err := s.api.ListCRs(ctx, "k8s.mariadb.com", "v1alpha1", "mariadbs", digStr(app, "spec", "destination", "namespace"), "")
+	for _, o := range objects {
+		if digStr(o, "metadata", "name") == digStr(app, "metadata", "name") {
+			object, _ := plainJSON(o).(map[string]any)
+			return object, err
+		}
+	}
+	return nil, err
+}
+
+// holdForRepair is called before a change of app, and what it returns after it: a refusal when the change restarts a
+// MariaDB, or grows its volumes, between the error of a replica and the start of its repair. mariadb-operator begins that
+// at once only when the primary no longer has the log (1236), and five minutes after any other error. A change it gets
+// before then waits until that replica is ready, the repair waits for a backup, and the operator takes none while a
+// change waits: on a local cluster five of five never ended. Once the repair has begun the operator keeps a change until
+// it is over, so nothing is refused then: the change can be the one that repairs the database. Nor while another change
+// waits or runs: the repair cannot begin before that is over, so a refusal would last, and a wrong parameter has to go back.
+// An error of the connection (2000 and up) holds nothing either: it goes when the primary answers again. A restart that
+// met the repair all the same is for the platform operator ("A repair that a restart stopped" in docs/managed-dbaas.md).
+func (s *Service) holdForRepair(ctx context.Context, app map[string]any) func() error {
+	restarts := func() string {
+		values := appValues(app)
+		raw, _ := json.Marshal([]any{dig(app, "spec", "source", "targetRevision"), values["resources"], values["storage"], values["restartedAt"], dig(values, "mariadb", "parameters")})
+		return string(raw)
+	}
+	was := restarts()
+	return func() error {
+		if digStr(appValues(app), "engine") != EngineMariaDB || intAt(appValues(app), "instances") < 2 || restarts() == was {
+			return nil
+		}
+		object, err := s.mariaDBObject(ctx, app)
+		if err != nil || dig(object, "spec", "replication", "replica", "recovery", "enabled") != true {
+			return err
+		}
+		conditions, _ := dig(object, "status", "conditions").([]any)
+		for _, raw := range conditions {
+			// The repair has begun, or a change is on its way to the instances.
+			if c, _ := raw.(map[string]any); c["status"] == "False" && (c["type"] == "ReplicaRecovered" || c["type"] == "Updated") {
+				return nil
+			}
+		}
+		replicas, _ := dig(object, "status", "replication", "replicas").(map[string]any)
+		for name, raw := range replicas {
+			replica, _ := raw.(map[string]any)
+			if io := intAt(replica, "lastIOErrno"); intAt(replica, "lastSQLErrno") != 0 || io != 0 && io < 2000 {
+				return conflict(fmt.Sprintf("The instance %s of this MariaDB database cannot follow the primary, and its repair begins by itself about five minutes after the error. This change restarts the instances, and before then it would stop the repair for good. "+
+					"Try again in a few minutes. If it is still refused after ten, ask your platform operator", name))
+			}
+		}
+		return nil
+	}
 }
 
 // lastApplied is the source of the last sync that succeeded, nil when none did.
