@@ -266,13 +266,13 @@ flowchart LR
   mgmt["Management cluster"]:::impl
   pve["Proxmox cluster"]:::impl
 
-  docker --> ghcr
-  sbxt --> ghcr
+  docker -->|"v* tag: push under a tag of the run, one attestation, then the release tag, never moved"| ghcr
+  sbxt -->|"main or a release branch only"| ghcr
   vmtools -->|"smoke, scan, one tag per commit"| ghcr
   capictl -->|"scan, one push per proxcloud-clusterctl-v* tag"| ghcr
   capmoximg -->|"scan, one push and one attestation per proxcloud-capmox-v* tag"| ghcr
   chartmirror -->|"charts-mirror: push on a charts-mirror-v* tag, a served version is not pushed over"| ghcr
-  helm --> ghcr
+  helm -->|"merged commit, pinned Helm, reviewed bundled charts; the app chart is attested"| ghcr
   chart --> helm
   dbchart --> helm
   k8schart --> helm

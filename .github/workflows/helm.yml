@@ -25,7 +25,8 @@ name: helm
 # is its own. For it the tag must MATCH Chart.yaml `version:` (the job fails on drift) —
 # bump Chart.yaml in the PR, then cut the matching tag to release. A published version is never
 # replaced (.github/scripts/publish_chart.sh): a version published with the same content is skipped
-# (a job run again), one published with other content fails the job.
+# (a job run again), one published with other content fails the job. The tagged commit must be on main or on a
+# release branch (release_policy.py chart; a v* tag: on the branch of its version).
 #
 on:
   push:
@@ -45,6 +46,7 @@ on:
       - 'deploy/charts/**'
       - 'deploy/platform/platform-bom.yaml'  # pins the RustFS image the services gateway is tested with
       - '.github/workflows/helm.yml'  # the registry chart's tests run its publish step
+      - '.github/scripts/install_helm.sh'
 
 # Two runs never publish the same tag side by side: a version is checked, then pushed.
 concurrency:
@@ -67,6 +69,10 @@ env:
   GATEWAY_CHART_NAME: proxcloud-services-gateway
   REGISTRY_CHART_DIR: deploy/charts/proxcloud-registry
   REGISTRY_CHART_NAME: proxcloud-registry
+  # The Helm release that packages and pushes every chart (install_helm.sh checks it by size and sha256).
+  HELM_VERSION: '4.3.3'
+  HELM_SHA256: 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
+  HELM_SIZE: '20379432'
 
 jobs:
   # ---- PR: sanity only ------------------------------------------------------
@@ -81,19 +87,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-        with:
-          token: ${{ github.token }}
+      - name: Install the pinned Helm release
+        run: bash .github/scripts/install_helm.sh
 
       # No registry login: the chart's dependencies come from Docker Hub and two https repositories, all read
       # anonymously, so this job needs nothing a pull request from a fork does not have.
-      - name: Lint + template
+      - name: Fetch the bundled charts and compare them with the reviewed list
         run: |
           set -euo pipefail
           # dependency build resolves the classic (non-OCI) repos only if they are configured
           helm repo add codecentric https://codecentric.github.io/helm-charts
           helm repo add cnpg https://cloudnative-pg.github.io/charts
           helm dependency build "$CHART_DIR"
+          # Chart.lock pins versions, not the archives: they go into our chart, so each must be the one that was reviewed.
+          cd "$CHART_DIR/charts"
+          sha256sum --check --strict ../charts.sha256
+          test "$(ls)" = "$(cut -d' ' -f3 ../charts.sha256)"
+
+      - name: Lint + template
+        run: |
+          set -euo pipefail
           helm lint "$CHART_DIR"
           helm template "$CHART_DIR" -f "$CHART_DIR/values-dev.yaml" >/dev/null
 
@@ -188,6 +201,8 @@ jobs:
       actions: read          # the nightly gate below reads runs,
       issues: read           # issue comments
       pull-requests: read    # and pull request comments
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
     steps:
       # Full history: the tag gate below asks whether the tagged commit is on origin/release/vX.Y.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -213,29 +228,71 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/release_policy.py nightly
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install the pinned Helm release
+        run: bash .github/scripts/install_helm.sh
+      # The gate of `lint` once more, before the login: the archives are fetched again here.
+      - name: Fetch the bundled charts and compare them with the reviewed list
+        run: |
+          set -euo pipefail
+          # dependency build resolves the classic (non-OCI) repos only if they are configured
+          helm repo add codecentric https://codecentric.github.io/helm-charts
+          helm repo add cnpg https://cloudnative-pg.github.io/charts
+          helm dependency build "$CHART_DIR"
+          # Chart.lock pins versions, not the archives: they go into our chart, so each must be the one that was reviewed.
+          cd "$CHART_DIR/charts"
+          sha256sum --check --strict ../charts.sha256
+          test "$(ls)" = "$(cut -d' ' -f3 ../charts.sha256)"
       - name: ghcr login
         run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       - name: Package + publish chart at the tag version
+        id: publish
         env:
           RELEASE_TAG: ${{ steps.policy.outputs.tag }}
           RELEASE_VERSION: ${{ steps.policy.outputs.version }}
         run: |
           set -euo pipefail
           version="$RELEASE_VERSION"
-          # dependency build resolves the classic (non-OCI) repos only if they are configured
-          helm repo add codecentric https://codecentric.github.io/helm-charts
-          helm repo add cnpg https://cloudnative-pg.github.io/charts
-          helm dependency build "$CHART_DIR"
           helm lint "$CHART_DIR"
           helm template "$CHART_DIR" -f "$CHART_DIR/values-dev.yaml" >/dev/null
           # app-version keeps the v prefix: it is the image tag the templates fall back to,
           # and the docker workflow tags images with the tag name verbatim (v0.1.0).
           helm package "$CHART_DIR" -d /tmp/pkg --version "$version" --app-version "$RELEASE_TAG"
           bash .github/scripts/publish_chart.sh "$OCI_REPO" "/tmp/pkg/$CHART_NAME-$version.tgz"
+
+  # ---- tag v*: sign where the app chart came from ------------------------------
+  # Like `attest` of docker.yml: no checkout, and the right to sign is in no other job. The platform BOM pins the other
+  # charts by digest, so they need none. When it fails, run the failed job again: the chart is published already.
+  attest-chart:
+    if: github.event_name == 'push' && startsWith(github.ref_name, 'v')
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    env:
+      DIGEST: ${{ needs.publish.outputs.digest }}
+      CHART: ghcr.io/${{ github.repository_owner }}/charts/proxcloud
+    steps:
+      - name: Require the digest of the published chart
+        shell: bash
+        run: '[[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]'
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.CHART }}
+          subject-digest: ${{ env.DIGEST }}
+      - name: Verify the attestation exactly as anyone can
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/helm.yml@$GITHUB_REF"
+          verify=(gh attestation verify "oci://$CHART@$DIGEST" --repo "$GITHUB_REPOSITORY" --cert-identity "$identity"
+            --source-ref "$GITHUB_REF")
+          "${verify[@]}" > /dev/null
+          printf 'Build provenance attested. Verify it with:\n\n`%s`\n' "${verify[*]}" >> "$GITHUB_STEP_SUMMARY"
 
   # ---- tag proxmox-kamaji-cluster-v*: the tenant cluster chart at its own version
   publish-k8s-chart:
@@ -247,10 +304,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Require the tagged commit on main or on a release branch
+        run: python3 .github/scripts/release_policy.py chart
+      - name: Install the pinned Helm release
+        run: bash .github/scripts/install_helm.sh
       - name: ghcr login
         run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
       - name: Publish at the Chart.yaml version (tag must match)
@@ -276,10 +335,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Require the tagged commit on main or on a release branch
+        run: python3 .github/scripts/release_policy.py chart
+      - name: Install the pinned Helm release
+        run: bash .github/scripts/install_helm.sh
       - name: ghcr login
         run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
 
@@ -311,10 +372,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Require the tagged commit on main or on a release branch
+        run: python3 .github/scripts/release_policy.py chart
+      - name: Install the pinned Helm release
+        run: bash .github/scripts/install_helm.sh
       - name: ghcr login
         run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
 
@@ -346,10 +409,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Require the tagged commit on main or on a release branch
+        run: python3 .github/scripts/release_policy.py chart
+      - name: Install the pinned Helm release
+        run: bash .github/scripts/install_helm.sh
       - name: ghcr login
         run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
 
@@ -385,10 +450,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Require the tagged commit on main or on a release branch
+        run: python3 .github/scripts/release_policy.py chart
+      - name: Install the pinned Helm release
+        run: bash .github/scripts/install_helm.sh
       - name: ghcr login
         run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
 
@@ -420,10 +487,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Require the tagged commit on main or on a release branch
+        run: python3 .github/scripts/release_policy.py chart
+      - name: Install the pinned Helm release
+        run: bash .github/scripts/install_helm.sh
       - name: ghcr login
         run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
 
