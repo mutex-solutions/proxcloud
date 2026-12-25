@@ -11,7 +11,7 @@
   after the other, and a clone that waits 10 seconds for its turn fails with `got lock request timeout`. With nine
   machines at once two failed so, the Cluster API provider for Proxmox never tried them again, and the platform run ended with
   `machine_failed`. The nodes of customers' clusters go the same way. `proxcloud-capmox` `v0.9.2-pc.3` (`deploy/capmox`)
-  clones such a machine again a minute later, up to ten times, under the next free VM ID. It deletes nothing, and every other
+  clones such a machine again a minute later, up to ten times, under a free VM ID. It deletes nothing, and every other
   failure stays a failure with Proxmox's text.
 - **A machine whose clone had to be made again is configured and started.** The provider left it at a step that every later one
   skips, and reported a VM without its settings as ready. A start that Proxmox refused is asked for again too.
