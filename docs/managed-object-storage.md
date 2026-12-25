@@ -208,7 +208,7 @@ not offered, path-style only). Two kinds of clients must get an answer:
 |---|---|---|
 | 443 | Tenant S3, `https://s3.<site>` | The S3 leg of the `rustfs` provider row's live connection check when the row is created (a `ListBuckets` with the store's root key), and the console's object reads and writes with a project's keys. |
 | 9443 | Tenant store admin, `https://s3.<site>:9443` (`/rustfs/admin/v3`) | The row check's admin leg; root-keyed bucket create, delete and versioning, quotas, IAM users, keys and bucket policies, and the usage read the bucket sync uses (the provider row's `adminApiUrl`). |
-| 9444 | Internal store admin, `https://s3.<site>:9444` (`/rustfs/admin/v3`) | The register stage's bootstrap check (`client.CheckRustFS`, recorded as `status.storeBootstrapDone`), and each project's backup bucket and limited user when a project's first database needs a backup. |
+| 9444 | Internal store admin, `https://s3.<site>:9444` (`/rustfs/admin/v3`) | The register stage's bootstrap check (`client.CheckRustFS`, recorded as `status.storeBootstrapDone`), each project's backup bucket and limited user when a project's first database needs a backup, and every 15 minutes the lifecycle rules of those buckets. |
 
 The source address the gateway sees must be in `spec.objectStore.adminSources` (one to 16 IPv4 CIDRs narrower
 than `/0`; empty uses `spec.seed.apiSources`, which already has to include the address the portal reaches the
@@ -276,7 +276,9 @@ name or certificate of its own and is reachable only in-cluster, through the adm
 fence for the database namespaces. The run creates no bucket on it and mints no shared user: each project gets its
 own versioned backup bucket `cnpg-backups-<projectId>` and one limited user `cnpg-backup-<projectId>`, created by
 the portal when the project's first database needs a backup, whose policy allows that bucket only (no shared
-prefix) and denies bucket create/delete and bucket-configuration writes. Backups land under
+prefix) and denies bucket create/delete and bucket-configuration writes. The portal's lifecycle rules on these buckets
+let deleted files go after one to two days, and the files of a deleted database after its retention
+([when backup files leave the store](managed-dbaas.md#when-backup-files-leave-the-store)). Backups land under
 `<databaseId>/` in the project's bucket, and the portal writes that pair (never the root key) into the database's
 backup Secret in the project's namespace. The database provider row holds the internal store's admin key, sealed,
 to create those buckets and users ([managed-dbaas.md](managed-dbaas.md#backups-and-restore)); a shared `cnpg-backups`

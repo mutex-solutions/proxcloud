@@ -103,6 +103,9 @@ const (
 	AnnotationDeleteRequested = "proxcloud.io/delete-requested-at"
 	// AnnotationEngine on a database's marker: its engine. A marker from before v0.18.0 has none before the delete.
 	AnnotationEngine = "proxcloud.io/engine"
+	// AnnotationBackupRetention on a database's marker: for how many days it kept its backups when it was deleted, noBackups
+	// for one without. Its files on the platform's own store stay that long after it (expireDeletedBackups).
+	AnnotationBackupRetention = "proxcloud.io/backup-retention-days"
 	// AnnotationInstances on the Application of a MariaDB database: with how many instances it was made. A database from
 	// before v0.18.0 has none, and its number may have changed (mariaDBRestoreLimit).
 	AnnotationInstances = "proxcloud.io/instances-at-create"
@@ -174,6 +177,10 @@ type Config struct {
 	BackupKey func(ctx context.Context, projectID string) (accessKey, secretKey string, err error)
 	// BackupFiles lists the object names under a prefix of one project's bucket on a platform-managed backup store.
 	BackupFiles func(ctx context.Context, projectID, prefix string) ([]string, error)
+	// BackupProjects and ExpireBackups are the expiry of files on a platform-managed backup store, nil on every other one:
+	// which projects have a bucket, and client.ExpireBackups for one of them.
+	BackupProjects func(ctx context.Context) ([]string, error)
+	ExpireBackups  func(ctx context.Context, projectID string, folders []string, at time.Time) error
 	// MariaDBStagingGi (config.database.mariadbStagingGi) is how much of a database machine's system disk one backup or
 	// restore of a MariaDB database may use for its copies (chart value mariadb.stagingGi). 0 = the chart's default.
 	MariaDBStagingGi int

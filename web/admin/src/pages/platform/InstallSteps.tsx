@@ -414,7 +414,7 @@ function DatabaseEngines({ form, onChange, bom, installation, unpriced, canManag
               {installation?.status.bom ? " A larger disk replaces the dbaas machines one by one, and a database with one instance is away while its machine is replaced." : ""}
             </li>
             {form.s3.enabled
-              ? <li>Each backup is a full copy in the internal store, which has {form.s3.internalCapacityGiB || "?"} GiB and also takes the log archive of every PostgreSQL database. Plan 8 times the data of all MariaDB databases together, or 24 times if each takes three backups a day.</li>
+              ? <li>Each backup is a full copy in the internal store, which has {form.s3.internalCapacityGiB || "?"} GiB and also takes the log archive of every PostgreSQL database. Plan 9 times the data of all MariaDB databases together, or 27 times if each takes three backups a day.</li>
               : <li>Without object storage (Managed S3 below) MariaDB databases have no backups.</li>}
             {free ? null : unpriced ? <li>A price rule matches MariaDB databases ({plans}).</li>
               : <li>Whether a price rule matches MariaDB databases was not checked. Look under {plans}: usage that matches no rule is billed as zero.</li>}

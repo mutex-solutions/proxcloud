@@ -361,9 +361,10 @@ func run() error {
 	projectH.SetDbaasCreds(dbaasCredRepo)
 	// Dbaas Managed Databases — enables dbaas provisioning + the DATABASE_CLUSTER write surface
 	// (Application CRs on the provider's DB cluster).
-	projectH.SetDbaas(func(es *externalservice.ExternalService) (*dbaas.Service, error) {
+	dbaasServiceFor := func(es *externalservice.ExternalService) (*dbaas.Service, error) {
 		return es.DbaasService(dbaasCredRepo)
-	})
+	}
+	projectH.SetDbaas(dbaasServiceFor)
 	// Sandboxes — enables sandbox provisioning and the SANDBOX surface (Sandbox CRs on the provider's sandbox cluster).
 	// The release gates are wired once the sync job exists, below.
 	projectH.SetSandbox(sandboxServiceFor)
@@ -681,9 +682,7 @@ func run() error {
 		}
 		return projectH.ClusterWorkerFirewall(ctx, ks, clusterID)
 	})
-	adminH.SetDbaas(func(es *externalservice.ExternalService) (*dbaas.Service, error) {
-		return es.DbaasService(dbaasCredRepo)
-	})
+	adminH.SetDbaas(dbaasServiceFor)
 	adminH.SetPVEFlavors(pveFlavorRepo)
 	adminH.SetSeedArtifacts(pve.NewSeedArtifactRepo(pg))
 	// Without this the cloud-admin live reads (gpu-info, provider probes) silently
@@ -794,6 +793,7 @@ func run() error {
 		WithPublicIPInventory(publicIPRepo).
 		WithProjectTimeout(cfg.Jobs.SyncProjectTimeout).
 		WithKamajiFactory(kamajiFactory).
+		WithDbaasFactory(dbaasServiceFor).
 		WithAudit(auditSvc).
 		WithPVEIncidents(incidentRepo).
 		WithProxmoxFactory(pveWithHolderLock).
@@ -1518,7 +1518,7 @@ func run() error {
 	}
 	// The maintenance jobs have a scheduler of their own, because turning the other one on also starts billing.
 	maintenance := scheduler.New(lock.New(pg))
-	registerMaintenance(maintenance, maintenanceJobs(dnsCreds, projectH.DNSNames(), projectH, lostMachines), log)
+	registerMaintenance(maintenance, maintenanceJobs(dnsCreds, projectH.DNSNames(), projectH, syncJob, lostMachines), log)
 	adminH.SetDNSCredentials(dnsCreds)
 	adminH.SetMaintenanceOff(cfg.Jobs.MaintenanceOff)
 	startTimers(cfg, sched, maintenance, log)
@@ -1995,12 +1995,14 @@ func registerMaintenance(s *scheduler.Scheduler, jobs []scheduler.Job, log *slog
 
 // maintenanceJobs are the portal's own upkeep, which every site needs. A job belongs here only when it charges nothing and
 // starts no charge. lostMachines is nil on a portal without managed services.
-func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, projectH *project.Handler, lostMachines *platformlife.LostMachines) []scheduler.Job {
+func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, projectH *project.Handler, databases *syncjob.Job, lostMachines *platformlife.LostMachines) []scheduler.Job {
 	jobs := []scheduler.Job{
 		{Name: "dnsTokenCleanup", Spec: scheduler.DNSTokenCleanupSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: dnsCreds.Sweep},
 		{Name: "dnsNames", Spec: scheduler.DNSNamesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: dnsNames.Sweep},
 		{Name: "certificates", Spec: scheduler.CertificatesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.RenewCertificates},
 		{Name: "certificatePlaces", Spec: scheduler.CertificatePlacesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.DeliverCertificates},
+		{Name: "databaseSweep", Spec: scheduler.DatabaseSweepSpec, AtMostFor: 14 * time.Minute, AtLeastFor: 30 * time.Second, Fn: databases.SweepDatabases},
+		{Name: "backupExpiry", Spec: scheduler.BackupExpirySpec, AtMostFor: 14 * time.Minute, AtLeastFor: 30 * time.Second, Fn: databases.ExpireBackups},
 	}
 	if lostMachines != nil {
 		jobs = append(jobs, scheduler.Job{Name: "platformLostMachines", Spec: scheduler.LostMachinesSpec, AtMostFor: time.Minute, AtLeastFor: 10 * time.Second, Fn: lostMachines.Pass})

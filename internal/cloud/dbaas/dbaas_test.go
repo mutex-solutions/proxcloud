@@ -286,8 +286,19 @@ func (f *fakeAPI) PodLogs(_ context.Context, ns, pod, container string, tail int
 	return fmt.Sprintf("log of %s/%s container=%s tail=%d", ns, pod, container, tail), nil
 }
 
-func (f *fakeAPI) GetCore(_ context.Context, _, ns, name string) (map[string]any, error) {
+func (f *fakeAPI) GetCore(_ context.Context, plural, ns, name string) (map[string]any, error) {
+	if plural == "secrets" {
+		return f.secrets[key(ns, name)], nil
+	}
 	return f.pvcs[key(ns, name)], f.refuseRead
+}
+
+// DeleteCoreRevision is the delete of a Secret as it was read.
+func (f *fakeAPI) DeleteCoreRevision(ctx context.Context, _, ns, name, revision string) error {
+	if obj := f.secrets[key(ns, name)]; obj != nil && digStr(obj, "metadata", "resourceVersion") != revision {
+		return &kamajik8s.APIError{Status: 409, Message: "the object has been modified"}
+	}
+	return f.DeleteSecret(ctx, ns, name)
 }
 
 // MergePatchCore grows a volume claim as the API server does: not over a revision that is not the current one.

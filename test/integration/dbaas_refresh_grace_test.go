@@ -134,9 +134,21 @@ func (k *dbKube) MergePatchCore(_ context.Context, plural, ns, name string, patc
 	return nil
 }
 
-// GetCore finds no volume claim, and no namespace is one of the portal's.
-func (k *dbKube) GetCore(context.Context, string, string, string) (map[string]any, error) {
-	return nil, nil
+// GetCore reads a Secret and finds no volume claim, and no namespace is one of the portal's.
+func (k *dbKube) GetCore(ctx context.Context, plural, ns, name string) (map[string]any, error) {
+	if plural != "secrets" {
+		return nil, nil
+	}
+	secrets, err := k.ListSecrets(ctx, ns, "")
+	for _, secret := range secrets {
+		if secret["metadata"].(map[string]any)["name"] == name {
+			return secret, err
+		}
+	}
+	return nil, err
+}
+func (k *dbKube) DeleteCoreRevision(ctx context.Context, _, ns, name, _ string) error {
+	return k.DeleteSecret(ctx, ns, name)
 }
 func (k *dbKube) GetNamespace(context.Context, string) (map[string]any, error) { return nil, nil }
 func (k *dbKube) MergePatchCR(context.Context, string, string, string, string, string, map[string]any) (map[string]any, error) {

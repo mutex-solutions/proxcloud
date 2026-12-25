@@ -114,6 +114,12 @@ func Forbidden(err error) bool {
 	return errors.As(err, &ae) && ae.Status == http.StatusForbidden
 }
 
+// Conflict reports whether err is a Kubernetes 409: the object changed since it was read, or is there already.
+func Conflict(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.Status == http.StatusConflict
+}
+
 // APIError is a non-2xx Kubernetes API response.
 type APIError struct {
 	Status  int
@@ -946,9 +952,20 @@ func (c *Client) DeleteCoreUID(ctx context.Context, plural, ns, name, uid string
 	if uid == "" {
 		return errors.New("delete core requires UID")
 	}
-	_, err := c.do(ctx, http.MethodDelete, corePath(plural, ns)+"/"+url.PathEscape(name), nil, map[string]any{"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": map[string]any{"uid": uid}}, "")
-	var ae *APIError
-	if errors.As(err, &ae) && ae.Status == 404 {
+	return c.deleteCoreIf(ctx, plural, ns, name, map[string]any{"uid": uid})
+}
+
+// DeleteCoreRevision deletes the object only as it was read: after any change since then the answer is a 409 (Conflict).
+func (c *Client) DeleteCoreRevision(ctx context.Context, plural, ns, name, revision string) error {
+	if revision == "" {
+		return errors.New("delete core requires resourceVersion")
+	}
+	return c.deleteCoreIf(ctx, plural, ns, name, map[string]any{"resourceVersion": revision})
+}
+
+func (c *Client) deleteCoreIf(ctx context.Context, plural, ns, name string, preconditions map[string]any) error {
+	_, err := c.do(ctx, http.MethodDelete, corePath(plural, ns)+"/"+url.PathEscape(name), nil, map[string]any{"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": preconditions}, "")
+	if NotFound(err) {
 		return nil
 	}
 	return err
