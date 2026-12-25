@@ -45,7 +45,7 @@ ProxCloud does some upkeep of its own, whether the job scheduler is on or not. I
 
 For that it reloads the load balancer, and starts one of its VMs that is stopped, also one that you stopped on Proxmox.
 
-To start a restored database without new timed jobs, turn off both this and the job scheduler. Do that for an older copy: a load balancer that still waited for a new certificate then would get the certificate of the copy, also over a newer one. Compare the certificates before you turn it on again.
+To start a restored database without new timed jobs, turn off both this and the job scheduler. Do that for an older copy: a load balancer that still waited for a new uploaded certificate then would get the certificate of the copy, also over a newer one. Compare the certificates before you turn it on again.
 
 | Installed with | Off | On again |
 |---|---|---|
@@ -56,6 +56,22 @@ To start a restored database without new timed jobs, turn off both this and the 
 If the job scheduler was on before the restore, turn it on again too (`--scheduler`, `api.jobs.schedulerEnabled: true`, `jobs.scheduler_enabled: true`): without it nothing is charged on a timer. While maintenance is off, every page shows **Maintenance jobs are off** in red.
 
 This is not a read-only start. Work that was already queued in the database, such as bills and server builds, goes on as soon as the API runs. To read the data before anything is written, keep the API stopped and query the database.
+
+### Certificates from Let's Encrypt
+
+Customers upload the certificates of their load balancers. You can also let them get certificates from Let's Encrypt through the portal, which then renews them, with the job scheduler off too:
+
+| Installed with | Setting |
+|---|---|
+| Docker Compose | `CERTIFICATES_LETSENCRYPT=true` in `.env`, then `./proxcloud-up.sh install` |
+| The Helm chart | `api.certificates.letsencrypt: true` |
+| The installer | `certificates.letsencrypt: true` |
+
+This accepts the subscriber agreement of Let's Encrypt, and the API has to reach `acme-v02.api.letsencrypt.org` and `api.cloudflare.com`. A customer proves a domain with a Cloudflare API token of his own. Set up a mail server too: the owners of a project are then told when a renewal fails or a certificate, an uploaded one as well, is about to end. The mail's text is the message template `certificate_alarm`.
+
+The log of the API names the authority when it starts, and the button on a project's page **Certificates** then reads **New certificate**.
+
+After a restore of a copy that is more than an hour old, or a stop of that length, the portal first asks the authority about each certificate it got before it brings it anywhere; an outdated one is renewed first, and one that the authority wants replaced at once, as it does with a revoked one, goes nowhere until the new one is there. While maintenance is off no certificate is renewed, and a load balancer that uses such a certificate takes no change. [All settings and limits](https://github.com/mutex-solutions/proxcloud/blob/main/docs/configuration.md#certificates-the-portal-gets).
 
 ### Look and settings
 

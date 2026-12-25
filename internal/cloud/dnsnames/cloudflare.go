@@ -135,23 +135,31 @@ func (c cloudflare) addTXT(ctx context.Context, zoneID, name, value string) (str
 	return rec.ID, err
 }
 
-// removeTXT deletes the one record with this name and exactly this value; every other value at the name stays.
-// found false: the list shows no such record. After a write whose answer was lost that may be too early to tell.
-func (c cloudflare) removeTXT(ctx context.Context, zoneID, name, value string) (found bool, err error) {
-	path := "/zones/" + url.PathEscape(zoneID) + "/dns_records"
+// txt lists the records with this name and exactly this value.
+func (c cloudflare) txt(ctx context.Context, zoneID, name, value string) (ids []string, err error) {
 	var recs []struct{ ID, Type, Name, Content string }
-	if _, err := c.do(ctx, http.MethodGet, path, url.Values{"type": {"TXT"}, "name": {name}, "per_page": {"1000"}}, nil, &recs); err != nil {
-		return false, err
+	if _, err := c.do(ctx, http.MethodGet, "/zones/"+url.PathEscape(zoneID)+"/dns_records", url.Values{"type": {"TXT"}, "name": {name}, "per_page": {"1000"}}, nil, &recs); err != nil {
+		return nil, err
 	}
 	for _, r := range recs {
 		if r.Type == "TXT" && strings.EqualFold(r.Name, name) && strings.Trim(r.Content, `"`) == value {
-			if err := c.deleteRecord(ctx, zoneID, r.ID); err != nil {
-				return true, err
-			}
-			found = true
+			ids = append(ids, r.ID)
 		}
 	}
-	return found, nil
+	return ids, nil
+}
+
+// removeTXT deletes the one record with this name and exactly this value; every other value at the name stays.
+// found false: the list shows no such record. After a write whose answer was lost that may be too early to tell.
+func (c cloudflare) removeTXT(ctx context.Context, zoneID, name, value string) (found bool, err error) {
+	ids, err := c.txt(ctx, zoneID, name, value)
+	for _, id := range ids {
+		if err := c.deleteRecord(ctx, zoneID, id); err != nil {
+			return true, err
+		}
+		found = true
+	}
+	return found, err
 }
 
 func (c cloudflare) deleteRecord(ctx context.Context, zoneID, id string) error {

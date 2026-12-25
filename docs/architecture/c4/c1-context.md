@@ -36,6 +36,7 @@ flowchart LR
     prom["Prometheus-compatible metrics"]:::impl
     dns["DNS and ACME"]:::impl
     cfdns["Cloudflare DNS API"]:::impl
+    acmeca["Certificate authority (ACME)"]:::impl
     reg["Container registry<br/>ghcr.io"]:::impl
     upd["Update receiver<br/>newest version, counts installations"]:::impl
     pubreg["Public image registries<br/>docker.io, ghcr.io, quay.io"]:::planned
@@ -59,7 +60,8 @@ flowchart LR
   pc -->|"exact-owner TXT over TCP, BEFORE create"| proof
   pc -->|"zones and records (new zone requires one-use proof); connection test: API and SOA over TCP 53"| pdns
   pc -->|"sandbox wildcard record, RFC2136 DNS-01 (installer, cert-manager)"| pdns
-  pc -->|"domains of a pasted token, one test record written and removed"| cfdns
+  pc -->|"domains of a pasted token, one test record written and removed, the proofs of certificates"| cfdns
+  pc -->|"orders of certificates, when to renew"| acmeca
   pc -->|"wildcard certificate for the sandbox domain (cert-manager)"| dns
   pc -->|"admin API and S3"| rustfs
   pc -->|"WebSocket API: shares"| nas
@@ -101,7 +103,8 @@ flowchart LR
 | Prometheus-compatible metrics | Optional per-provider source for per-VM network traffic counters, used to bill traffic. Proxmox providers default to their own public-NIC counters instead. | Implemented |
 | DNS and ACME | Hostnames and TLS certificates for the portal, the API and Keycloak, provided by the hosting cluster (the chart renders the routes, not the certificates). The sandbox domain's wildcard certificate comes from an ACME CA through cert-manager on the services cluster (or a Secret the operator provides). | Implemented |
 | PowerDNS Authoritative | Tenant DNS zones and records over its HTTP API, owned through the zone's account field. All writes to records go through one component that locks the zone (C3, "DNS names"). An operator's connection test also asks the provider's name servers for one zone's SOA over TCP 53. The sandbox domain's zone: installer stage 56 writes its wildcard record and a TSIG key that may update that zone alone, which cert-manager on the services cluster uses for the DNS-01 challenge (RFC2136). | Implemented |
-| Cloudflare DNS API | `api.cloudflare.com`, a fixed address: with an API token of a project (or of the site) ProxCloud lists the domains the token sees, and on a check writes one TXT value at `_acme-challenge.<name>` and removes it by its record id. It never replaces what stands at a name. Asked only when somebody stores or checks a token, and by the cleanup after a check that broke off. | Implemented |
+| Cloudflare DNS API | `api.cloudflare.com`, a fixed address: with an API token of a project (or of the site) ProxCloud lists the domains the token sees, and on a check writes one TXT value at `_acme-challenge.<name>` and removes it by its record id. It never replaces what stands at a name. Asked when somebody stores or checks a token, by the cleanup after a check that broke off, and for each order of a certificate: one TXT value per name, removed when the order ends. | Implemented |
+| Certificate authority (ACME) | Let's Encrypt at `acme-v02.api.letsencrypt.org`, and one test authority the operator names; none after an install. ProxCloud has one account there per project, orders certificates with DNS-01 proofs, and asks when they are to be renewed. | Implemented |
 | DNS TXT verification | Per-org SSO uses `_proxcloud-challenge.<domain>`. New tenant zones independently require scoped `_proxcloud-ownership.<zone>` proof through fixed public TCP recursors (operator-only literal-IP trust overrides for controlled labs). No tenant-selected resolver or create-first self-vouch; conventional DNS trust, not DNSSEC. | Implemented |
 | Container registry (ghcr.io) | CI has publication paths for five app images, built-in sandbox images and independently tagged Helm charts. Current public dev images do not imply any versioned chart/release or built-in image pin is available. The installer may mirror sandbox artifacts into its private registry; verify exact pins before deployment. | Implemented workflows; first versioned publication pending |
 | Update receiver | A service of the project, `updates.mutex.solutions`, that its apps share. Its code is private and not in this repository. `publish-update.yml` tells it the version of a stable release, with GitHub's identity token. A release asks it once a day for the newest version, with a random installation id, the version and the install method; the project counts installations by it. A copy of the counted requests goes to PostHog (US cloud) under a hash of the id. On by default, the first time at the first start, and off by a switch or, before that start, by a setting. What it gets, does and keeps: [update-check.md](../../update-check.md). | Implemented here (`internal/updatecheck`); the service is a separate project |

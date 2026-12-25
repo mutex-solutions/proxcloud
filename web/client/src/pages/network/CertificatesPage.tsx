@@ -21,7 +21,7 @@ import { useProjectId } from "@/lib/hooks"
 import { Snippet } from "@/pages/platform/SandboxApiKeys"
 import { CertificateDialog } from "./CertificateDialog"
 import {
-  type CertificateAlarm, type CertificatePlace, type LBCertificate, askedNames, certificateHosts, certificateNames, certificatesKey, fetchCertificates, hasContent, neededItems, openItems, useCertificateOptions, useDnsTokens,
+  type CertificateAlarm, type CertificateOptions, type CertificatePlace, type LBCertificate, askedNames, certificateHosts, certificateNames, certificatesKey, fetchCertificates, hasContent, neededItems, openItems, useCertificateOptions, useDnsTokens,
 } from "./certificates"
 import { DnsTokens, TokenField } from "./DnsTokens"
 import { TodoItems } from "./TodoItems"
@@ -40,9 +40,10 @@ function StatusNote({ cert: c, notTrusted }: { cert: LBCertificate; notTrusted: 
   const status = c.status ?? "ACTIVE"
   if (c.source !== "acme" && status === "ACTIVE") return null
   const serves = hasContent(c) ? ", the one in use still serves" : ""
+  const failed = hasContent(c) ? `Something is to be done${serves}` : "Could not be issued yet"
   const text = {
     ISSUING: `Being issued${serves}`, WAITING: `Waiting${serves}`, ACTIVE: c.renewAt ? `Renews by itself, about ${fmtDate(c.renewAt)}` : "Renews by itself",
-    RENEW_FAILED: `Renewal failed${serves}`, ACTION_NEEDED: `Something is to be done${serves}`, DELETING: "Being deleted",
+    RENEW_FAILED: `Renewal failed${serves}`, ACTION_NEEDED: failed, DELETING: "Being deleted",
   }[status]
   return (
     <div className="grid text-xs text-muted-foreground">
@@ -56,7 +57,7 @@ function StatusNote({ cert: c, notTrusted }: { cert: LBCertificate; notTrusted: 
 
 // The alarms of a certificate, whoever renews it. Nobody may have got the mail, so what became of it is said beside each.
 const MAIL_TEXT: Record<NonNullable<CertificateAlarm["mail"]>, string> = {
-  sent: "A mail about it was sent.", failed: "The mail about it could not be sent.", skipped: "No mail was sent: this site has no mail server.",
+  sent: "A mail about it was sent.", failed: "The mail about it could not be sent.", skipped: "No mail was sent: this site sends none about it.",
 }
 function AlarmNotes({ alarms }: { alarms?: CertificateAlarm[] }) {
   return alarms?.map((a, i) => (
@@ -79,6 +80,11 @@ export function ExpiryNote({ cert }: { cert: Pick<LBCertificate, "notAfter" | "n
   if (!e.kind) return null
   return <span className={e.kind === "error" ? "text-xs font-medium text-destructive" : "text-xs font-medium text-warning-text"}>{e.text}</span>
 }
+
+// A first certificate that did not come: there is nothing to renew yet, but another try can be asked for.
+const again = (c: LBCertificate) => !hasContent(c) && c.status !== "ISSUING"
+// The portal gets this one, from an authority that the site still offers: only then a renewal can be asked for.
+const renewable = (c: LBCertificate, options?: CertificateOptions) => !!options?.authorities?.some((a) => a.id === c.acme?.authority)
 
 export default function CertificatesPage() {
   const pid = useProjectId()
@@ -108,7 +114,10 @@ export default function CertificatesPage() {
   const [inCluster, setInCluster] = useState<LBCertificate | null>(null)
   const { mutate: renew, isPending: renewing } = useMutation({
     mutationFn: (c: LBCertificate) => apiFetch(`/project/${pid}/certificates/${c.id}/renew`, { method: "POST", body: {} }),
-    onSuccess: (_, c) => { toast.success(`Certificate ${c.name} is being renewed, with a new key`); invalidate() },
+    onSuccess: (_, c) => {
+      toast.success(hasContent(c) ? `Certificate ${c.name} is being renewed, with a new key` : `The portal tries again to get certificate ${c.name}`)
+      invalidate()
+    },
     onError: (e: Error) => toast.error(e.message),
   })
   const del = useMutation({
@@ -121,7 +130,8 @@ export default function CertificatesPage() {
       { id: "name", accessorFn: (c) => c.name, header: sortableHeader("Name"), cell: ({ getValue, row: { original: c } }) => (
         <div className="grid">
           <span className="font-medium">{getValue()}</span>
-          <StatusNote cert={c} notTrusted={!!c.acme && options?.authorities?.find((a) => a.id === c.acme?.authority)?.public === false} />
+          {/* Of the certificate that serves, and only before there is one of what is asked for. */}
+          <StatusNote cert={c} notTrusted={(hasContent(c) ? c.public : options?.authorities?.find((a) => a.id === c.acme?.authority)?.public) === false} />
           <AlarmNotes alarms={c.alarms} />
         </div>
       ) },
@@ -162,18 +172,21 @@ export default function CertificatesPage() {
         id: "actions", header: () => null, enableSorting: false, meta: { width: "w-52" },
         cell: ({ row: { original: c } }) => (
           <div className="flex flex-wrap justify-end">
-            {c.source === "acme" ? issues && (
-              <Button variant="ghost" size="sm" disabled={renewing || !hasContent(c) || c.status === "ISSUING" || c.status === "DELETING"} onClick={() => renew(c)} aria-label={`Renew certificate ${c.name} now`}>
-                <CalendarSync aria-hidden="true" /> Renew now
+            {renewable(c, options) && (
+              <Button variant="ghost" size="sm" disabled={renewing || c.status === "ISSUING" || c.status === "DELETING"} onClick={() => renew(c)}
+                aria-label={again(c) ? `Try again to get certificate ${c.name}` : `Renew certificate ${c.name} now`}>
+                <CalendarSync aria-hidden="true" /> {again(c) ? "Try again" : "Renew now"}
               </Button>
-            ) : (
+            )}
+            {/* Files of the customer's are the way out for one the portal cannot renew, and one it holds back. */}
+            {(hasContent(c) || !renewable(c, options)) && (
               <Button variant="ghost" size="sm" onClick={() => setForm({ mode: "replace", target: c })} aria-label={`Replace certificate ${c.name}`}>
                 <Replace aria-hidden="true" /> Replace
               </Button>
             )}
             {issues && (
-              <Button variant="ghost" size="sm" onClick={() => setForm({ mode: "managed", target: c })} aria-label={c.source === "acme" ? `Change the names of certificate ${c.name}` : `Let the portal renew certificate ${c.name}`}>
-                {c.source === "acme" ? <><ListPlus aria-hidden="true" /> Names</> : <><CalendarSync aria-hidden="true" /> Let the portal renew</>}
+              <Button variant="ghost" size="sm" onClick={() => setForm({ mode: "managed", target: c })} aria-label={c.acme ? `Change the names of certificate ${c.name}` : `Let the portal renew certificate ${c.name}`}>
+                {c.acme ? <><ListPlus aria-hidden="true" /> Names</> : <><CalendarSync aria-hidden="true" /> Let the portal renew</>}
               </Button>
             )}
             {annotation && (

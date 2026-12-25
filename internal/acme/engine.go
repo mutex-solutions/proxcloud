@@ -12,7 +12,8 @@
 // Rows are the receipts of those limits, which hold for all projects together: they stay when a certificate or its project
 // is deleted (Cancel ends what is open), and Sweep removes them when nothing asks for them any more.
 //
-// The engine has no DNS client (TXT), does not know where certificates are kept (Publish), and nobody starts an order yet.
+// The engine has no DNS client (TXT), does not know where certificates are kept (Publish) nor when one is due: who asks for it
+// asks the authority with RenewalWindow (renew.go).
 package acme
 
 import (
@@ -66,13 +67,14 @@ var ErrSuperseded = errors.New("the certificate has newer content")
 // Authority is where certificates come from.
 type Authority struct {
 	ID        string // stored in the rows
+	Name      string // for people
 	Directory string
 	Roots     *x509.CertPool // whom to trust as the directory's server; nil: the system's authorities
 	Public    bool           // its certificates must chain to an authority the system trusts
 }
 
 // LetsEncrypt is the authority for everybody.
-var LetsEncrypt = Authority{ID: "letsencrypt", Directory: "https://acme-v02.api.letsencrypt.org/directory", Public: true}
+var LetsEncrypt = Authority{ID: "letsencrypt", Name: "Let's Encrypt", Directory: "https://acme-v02.api.letsencrypt.org/directory", Public: true}
 
 // TXTWriter writes the proof into the DNS. A name may hold several values, of others too: each call is about one of them.
 // Both calls may come again with the same value. Removing a value that is not there is no error. Neither sends anything any
@@ -87,12 +89,17 @@ type Engine struct {
 	DB          *pgdoc.DB
 	Jobs        *durablejobs.Store
 	Keys        *textcrypt.BlobKeys // seals the account keys
-	Authorities []Authority
-	Resolvers   []string // powerdns.OwnershipResolvers; none: nothing is looked up, the authority is the first to look
+	Authorities []Authority         // an order of any other is left to a replica that has it; none: only what ended orders left is removed
+	Resolvers   []string            // powerdns.OwnershipResolvers; none: nothing is looked up, the authority is the first to look
 	TXT         TXTWriter
 	// Publish stores the certificate as the next generation of o.CertificateID, on tc and only while it still is at
 	// o.BaseGeneration (else ErrSuperseded). key is in the clear.
 	Publish func(tc context.Context, o *Order, chainPEM, keyPEM string) error
+	// Door is asked before every try, of a renewal too, and says what the owner has to do before the portal can write the
+	// proof, "" for nothing. The authority may skip its own look at a name the account proved lately, so this answer alone
+	// keeps a certificate from an owner who has the name no more. The order asks again every few minutes. ErrSuperseded: the
+	// certificate is gone, or asks for something else by now, and the order ends without a try. nil: nobody is asked.
+	Door func(ctx context.Context, o *Order) (message string, err error)
 	// Site is read at every decision, since the operator can change it.
 	Site    func(ctx context.Context) (Site, error)
 	Workers int
@@ -137,7 +144,11 @@ type Order struct {
 	CreatedAt time.Time  `json:"createdAt"`
 	// Reason and Message say why the order waits or how it failed; the next try carries them on. Message is a fixed
 	// sentence, never the authority's text. Records are the DNS lines the customer has to add.
-	Reason       string     `json:"reason,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	// Since is when the order, its earlier tries included, first could not go on, and TriedAt when a try last came to an end
+	// that waiting alone does not mend: it failed, or somebody has to do something first. A limit of the portal is neither.
+	Since        *time.Time `json:"since,omitempty"`
+	TriedAt      *time.Time `json:"triedAt,omitempty"`
 	FullDomain   string     `json:"fullDomain,omitempty"` // of Domains, the one whose limit it waits for
 	Message      string     `json:"message,omitempty"`
 	Records      []string   `json:"records,omitempty"`
@@ -271,28 +282,36 @@ func (e *Engine) Start(ctx context.Context, ask Ask) (*Order, error) {
 }
 
 // Look says what a certificate waits for, as the Reason, Message, Records and NextTryAt of the answer, and changes nothing:
-// what its open order says, or without one, when ask has names, what the limits would say to an order for them now.
+// what its open order says, or, for one that nobody looked at yet and, when ask has names, without one, what the limits would
+// say to it now.
 func (e *Engine) Look(ctx context.Context, ask Ask) (*Order, error) {
 	o := &Order{}
-	if found, err := e.orders().FindOne(ctx, openOrder(ask.CertificateID), o); err != nil || found || len(ask.Names) == 0 {
+	found, err := e.orders().FindOne(ctx, openOrder(ask.CertificateID), o)
+	if err != nil || found && (o.Reason != "" || o.StartedAt != nil) || !found && len(ask.Names) == 0 {
 		return o, err
 	}
-	names, domains, err := CleanNames(ask.Names)
-	if err != nil {
-		return nil, err
+	if !found {
+		names, domains, err := CleanNames(ask.Names)
+		if err != nil {
+			return nil, err
+		}
+		*o = Order{ID: pgdoc.NewID(), CertificateID: ask.CertificateID, Owner: ask.Owner, Authority: ask.Authority, Names: names, Domains: domains, Try: 1}
 	}
 	site, err := e.Site(ctx)
 	if err != nil {
 		return nil, err
 	}
-	*o = Order{ID: pgdoc.NewID(), CertificateID: ask.CertificateID, Owner: ask.Owner, Authority: ask.Authority, Names: names, Domains: domains, Try: 1}
 	return o, e.DB.WithTx(ctx, func(tc context.Context) error {
-		if o.CreatedAt, err = e.clock(tc); err != nil {
+		now, err := e.clock(tc)
+		if err != nil {
 			return err
 		}
-		h, err := e.limit(tc, o, site, o.CreatedAt)
+		if !found {
+			o.CreatedAt = now
+		}
+		h, err := e.limit(tc, o, site, now)
 		if err == nil && h != nil {
-			o.hold(*h, false, o.CreatedAt)
+			o.hold(*h, false, now)
 		}
 		return err
 	})
@@ -311,13 +330,37 @@ func (e *Engine) insert(tc context.Context, o *Order) error {
 	return err
 }
 
-// Cancel ends the open order of a certificate. A run that is at it finalizes and publishes nothing from now on, and its job
-// removes what it wrote. Cancel joins the caller's transaction, as Start does.
-func (e *Engine) Cancel(ctx context.Context, certificateID string) error {
+// Locked runs fn in a transaction in which nobody else decides about the certificate: no try starts, finalizes or publishes, and
+// no order begins or ends. Whoever deletes a certificate, or changes what it asks for, does that in here and ends its order with
+// Cancel, so that no work begins for what is gone. The lock comes before every lock of the caller's own, as at Publish.
+func (e *Engine) Locked(ctx context.Context, certificateID string, fn func(tc context.Context) error) error {
 	return e.DB.WithTx(ctx, func(tc context.Context) error {
 		if err := e.lock(tc, certificateID); err != nil {
 			return err
 		}
+		return fn(tc)
+	})
+}
+
+// CancelUnless ends the open order of a certificate when keep says no to it. It is for a caller who saw the certificate and the
+// order one after the other: keep looks at the certificate again, with nothing changing meanwhile.
+func (e *Engine) CancelUnless(ctx context.Context, certificateID string, keep func(tc context.Context, o *Order) (bool, error)) error {
+	return e.Locked(ctx, certificateID, func(tc context.Context) error {
+		var o Order
+		if found, err := e.orders().FindOne(tc, openOrder(certificateID), &o); err != nil || !found {
+			return err
+		}
+		if ok, err := keep(tc, &o); err != nil || ok {
+			return err
+		}
+		return e.Cancel(tc, certificateID)
+	})
+}
+
+// Cancel ends the open order of a certificate. A run that is at it finalizes and publishes nothing from now on, and its job
+// removes what it wrote. Cancel joins the caller's transaction, as Start does.
+func (e *Engine) Cancel(ctx context.Context, certificateID string) error {
+	return e.Locked(ctx, certificateID, func(tc context.Context) error {
 		now, err := e.clock(tc)
 		if err != nil {
 			return err

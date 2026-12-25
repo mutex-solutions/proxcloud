@@ -746,16 +746,16 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     `dnsNames` (the subject alternative names, IP addresses among them), `notBefore`, `notAfter`, `fingerprint`
     (SHA-256 of the server's certificate, hexadecimal), `keyType` (`RSA 2048`, `ECDSA P-256`), `chainLength`,
     `file` (the name of its file on an appliance: the SHA-256 of the chain), `createdAt`, `usedBy` (the names of
-    the load balancers with a listener that names it), `status` (`ACTIVE`; `ISSUING` and `WAITING` are kept for
-    certificates the portal gets by itself, which nothing makes yet), `generation` (1 after the upload, one more with
-    each new content), `updatedAt` (of the last new content) and `places`. **No route returns the private key.**
+    the load balancers with a listener that names it), `source` (`upload` or `acme`, below), `names`, `status`, `generation` (1
+    after the upload, one more with each new content, 0 while there is none), `updatedAt` (of the last new content) and
+    `places`. **No route returns the private key.**
   - `places` says for each of those load balancers what was **seen** there: `kind` (`load-balancer`; other kinds of places
     will follow, and `usedBy` names them too), `ref` (the id of its cloud resource), `name`, `state` and `reason`. `CURRENT`: every appliance is up and was seen to serve the
     configuration with the certificate as it is now, since its last new content. `PARTIAL`: some of them were; `reason`
     says how many, and whether the one that holds the address is behind. `UPDATING`: a change of the last minutes is on
     its way. `BEHIND`: no appliance was seen so, with the reason; also in a project that is not active, whatever was seen
     before. `WAITING`: the certificate has no content yet, or, for a place that is no load balancer, none that is valid
-    for the names it is served under. For a load balancer, it is the whole configuration that is compared: another change
+    for the names it is served under; or the portal was away and asks the authority first, which `reason` then says. For a load balancer, it is the whole configuration that is compared: another change
     of the load balancer that waits there gives `PARTIAL` or `BEHIND` too, and `reason` says what it is.
   - `POST /api/v1/project/{id}/certificates` with `name` (as a load balancer's), `certificate` (PEM: the server's
     certificate first, then each intermediate that signed the one before it; at most 5) and `privateKey` (PEM,
@@ -765,6 +765,43 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     `409` for a name the project has or past 50 certificates. An expired certificate, one not valid yet and one
     that names no host are taken, and the answer carries `warnings`. The answer is the certificate as `GET` gives
     it.
+  - **Certificates the portal gets and renews**, where the site offers an authority (`authorities` in `certificate-options`
+    below; [how an operator turns it on](configuration.md#certificates-the-portal-gets)). Anywhere else these calls are a `409`.
+    - `POST .../certificates` with `{name, acme: {names, authority, keyType}}` in place of a chain and a key. `names`: 1 to 20
+      domain names, wildcards too; `authority`: the first one offered when absent; `keyType`: `ecdsa-p256` (default) or `rsa-2048`.
+      Without `name` it gets one from its first domain. The answer comes at once, `status` `ISSUING`; the row is there from then
+      on, and a listener may name it. `409` for names the portal already gets a certificate for from that authority, with whatever key: the authority counts by the names.
+    - `PUT .../certificates/{certId}` with `{acme: {...}}`: other names, or, on an upload, **let the portal renew this**. What
+      is left out stays (an upload: its names, the first authority, `ecdsa-p256`), but for an authority that is offered no more: the
+      first one takes its place. No listener is edited: what is in service stays until the new content is there, and a
+      try that fails changes nothing. A name that would be lost is the `409` described below, before anything is ordered. A
+      chain and a key on such a certificate make it an upload again. A certificate that was made for an app is changed there: `409`.
+    - `POST .../certificates/{certId}/renew` with `{}`: now, with a new key, or another try at once of an order that failed.
+      Three times in 7 days, then `429`. One that waits for a DNS token or a limit only looks again, which does not count. `revokeOld` and `revokeNow` are a `400`: the portal cannot revoke yet.
+    - `POST .../certificates/check` with `{names, authority, keyType}`: a list of items, one for each domain that has to be proved
+      and one for a limit that would hold the order back now. It changes nothing.
+    - An **item** is `id`, `kind` (`dns`, `dns-credential`, `certificate`), `title`, `message`, `values` (`{label, value}`, a record to
+      copy), `state` (`READY`, or `WAITING` for something) and `required` (`false`: nothing waits for it). `dns-credential` asks for a
+      DNS token of the project (below) that reaches the domain, the one way to prove a name today.
+    - `GET` then also has `acme` (what was asked for), `reason`, `nextTryAt` (an estimate where a limit is the reason), `renewAt`,
+      `items` that are still to be done, and `status`: `ISSUING`; `WAITING` for a limit or for somebody; `ACTIVE`; `RENEW_FAILED`: the
+      content of before is in service; `ACTION_NEEDED`: a first try failed, or the site no longer offers the authority.
+      A failed try is repeated after 1, 2, 4, 8, 16 and then every 24 hours; one that waits for a token looks every five
+      minutes, and at once when a token is stored or checked.
+    - `public`, of a certificate with content the portal got: `false` when that content is of an authority no client trusts. `acme` may
+      ask for another authority by then; `public` changes when the new content is there.
+    - `alarms` (`{message, mail}`), of an upload too: it is about to end (30, 14, 7 and 1 days before, one the portal renews 7, 3 and
+      1), its renewal has not come through for three days, a place is behind for a day. Every owner of the project gets one mail
+      about each. `mail`: `sent` when all have it, `failed` or `skipped` (the site sends none), absent while one is still to go out.
+    - A project gets 20 orders a day, and one domain 40 new certificates in 7 days for all projects together. More wait, with a date.
+      A suspended project's certificates are renewed, and its load balancers get them when it is active again.
+    - After the portal was away for more than an hour, or with a restored database that is older than that, a load balancer that uses such a certificate
+      takes no change until the authority was asked about it, a minute or two; its status says so. A change that was saved
+      meanwhile arrives with the next pass, up to five minutes later. It takes longer when the authority wants the certificate
+      replaced at once, as one that it revoked: until the new one is there, whatever that waits for. No place reads `CURRENT`
+      before it was looked at again. A restored copy that is younger than an hour is not told from a restart: what the places say is of
+      the copy then, and one renewed after it may go back to the certificate of before, which has not ended yet. One that has ended is
+      put into service nowhere, and a load balancer whose listener names it takes no change until it is renewed or taken off.
   - `DELETE .../certificates/{certId}`: `409` naming the load balancer while a listener names it, or another place that
     uses it.
   - `PUT .../certificates/{certId}` with `certificate` and `privateKey`: new content under the same id. No listener is
@@ -789,10 +826,12 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   Reading needs `project:cloud_resource:read`. Storing, changing, checking and deleting one needs
   `project:cloud_resource:api_access`, not `manage`: the project then acts with somebody's credential at another
   company. **No route returns the token.**
-  - `GET /api/v1/project/{id}/certificate-options`: `providers`, each with `id`, `name` and the `fields` of its form.
-    Today `cloudflare` alone.
+  - `GET /api/v1/project/{id}/certificate-options`: `providers`, each with `id`, `name` and the `fields` of its form (today
+    `cloudflare` alone), and `authorities`, each with `id`, `name` and `public` (`false`: no client trusts its certificates).
+    Without `authorities` the site gets no certificates by itself.
   - `GET /api/v1/project/{id}/dns-credentials`: a list of `id`, `name`, `provider`, `createdAt`, `checkedAt`, `problem`
-    (why Cloudflare refused the token at the last check), `pending` and `leftover` (below) and `zones`: every domain the token
+    (why Cloudflare refused the token at the last check, or at a write for a certificate; such a token is not used until it is
+    replaced or checked again), `pending` and `leftover` (below) and `zones`: every domain the token
     **sees**, with `name`, `zoneId`, `active` (Cloudflare serves the domain) and `editable` with `checkedAt`: a record
     was **written there and removed again** with this token. Seeing a domain proves no right to change it.
   - `POST .../dns-credentials` with `name` (lowercase letters, digits, dashes, at most 32), `provider` and `token`. The
@@ -808,7 +847,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     was written and is not removed yet (then it is in `pending`, and an outage leaves `editable` as it was). `409` while
     another check or change of the same token runs. `502` when Cloudflare does not answer; when that was the write itself,
     the message says that it is not known whether the value was written, and it is in `pending`.
-  - `DELETE .../dns-credentials/{credId}` tries to remove what is pending and answers as `leftover` what may be left.
+  - `DELETE .../dns-credentials/{credId}` tries to remove what is pending and answers as `leftover` what may be left. `409` while a
+    certificate is renewed with the token and no other token reaches its domain.
   - `pending` names test records (`name`, `value`) the portal wrote, or may have written, and still tries to remove: a
     [maintenance job](jobs-scheduling.md#maintenance-jobs) does so every minute. A write whose answer was lost is looked
     for during five minutes. After five refusals, for example of a withdrawn token, the record moves to `leftover`. Such a

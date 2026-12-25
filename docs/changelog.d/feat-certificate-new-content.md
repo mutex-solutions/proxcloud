@@ -22,8 +22,7 @@
 - **A certificate says where it was seen in service** (`places` in the API, *Used by* on the page), per appliance: a
   pair whose standby has the new certificate and whose active appliance still has the old one reads `PARTIAL`, not
   done.
-- A listener can name a certificate that is still being issued: it waits, and the others are served. Nothing issues
-  one yet; this is the base for certificates that the portal gets by itself.
+- A listener can name a certificate that is still being issued: it waits, and the others are served.
 
 ### Fixed
 

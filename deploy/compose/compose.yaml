@@ -263,6 +263,10 @@ services:
       PROXCLOUD_PLATFORM_ENABLED: ${PLATFORM_ENABLED:-false}
       # On unless "proxcloud-up.sh install --no-maintenance" wrote false (README.md, Restore).
       PROXCLOUD_JOBS_MAINTENANCE_ENABLED: ${JOBS_MAINTENANCE_ENABLED:-true}
+      # Certificates that customers get from Let's Encrypt through the portal: off unless .env says true, which accepts its
+      # subscriber agreement. The second key names a test authority, for example Let's Encrypt's staging (README.md, Settings).
+      PROXCLOUD_CERTIFICATES_LETSENCRYPT: ${CERTIFICATES_LETSENCRYPT:-false}
+      PROXCLOUD_CERTIFICATES_TEST_DIRECTORY: ${CERTIFICATES_TEST_DIRECTORY:-}
       # The signed VM catalog (docs/template-updates.md, 2a): follow (default), pinned (with the digest) or off.
       # Optional .env keys, read when the API starts; an air-gapped site sets TEMPLATE_UPDATES_CATALOG=off.
       PROXCLOUD_TEMPLATE_UPDATES_CATALOG: ${TEMPLATE_UPDATES_CATALOG:-follow}

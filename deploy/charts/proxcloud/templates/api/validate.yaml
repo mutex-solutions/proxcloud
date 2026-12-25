@@ -18,6 +18,9 @@
 {{- if not (or (kindIs "invalid" $maintenance) (has (toString $maintenance) (list "true" "false"))) -}}
 {{- fail "api.jobs.maintenanceEnabled must be true or false" -}}
 {{- end -}}
+{{- if not (has (toString (dig "letsencrypt" false (.Values.api.certificates | default dict))) (list "true" "false" "<nil>")) -}}
+{{- fail "api.certificates.letsencrypt must be true or false" -}}
+{{- end -}}
 {{- $m := .Values.jobsMigration -}}
 {{- if not (has $m.mode (list "" "retain" "cutover")) -}}
 {{- fail "jobsMigration.mode must be empty (fresh install only), retain, or cutover" -}}

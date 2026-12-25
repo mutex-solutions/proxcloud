@@ -112,6 +112,12 @@ api:
     pollInterval: 1s
     leaseDuration: 1m
 
+  # Certificates the portal gets by itself and renews (docs/configuration.md, "Certificates the portal gets"). Off: customers
+  # upload theirs. true accepts the subscriber agreement of Let's Encrypt, and the API then talks to
+  # acme-v02.api.letsencrypt.org. Any other word than true or false is refused.
+  certificates:
+    letsencrypt: false
+
   # Which engine charges bills.
   #
   #   native   (default) The billing engine built into proxcloud. Needs nothing but PostgreSQL, and

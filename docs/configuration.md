@@ -265,6 +265,39 @@ authentication, and they include `run-charge`, `run-project-deletion` and
 management port could call them. Keep the flag off on a production install and run a
 job on demand through the authenticated `/api/v1/admin/job/*` endpoints instead.
 
+### Certificates the portal gets
+
+Off after an install: customers upload the certificates of their load balancers. With an authority set, a project can have
+the portal get a certificate and renew it ([what the customer sees](../web/client/src/docs/content/guides/load-balancers.md),
+[API](api.md)). No job scheduler is needed for it, and nothing is charged.
+
+| Concern | env | Helm value | Default | Meaning |
+|---------|-----|-----------|---------|---------|
+| Let's Encrypt | `PROXCLOUD_CERTIFICATES_LETSENCRYPT` | `api.certificates.letsencrypt` | `false` | `true` offers Let's Encrypt to every project. It accepts, for each project's account there, the [subscriber agreement](https://letsencrypt.org/repository/). Any word but `true` and `false` refuses startup. Compose: `CERTIFICATES_LETSENCRYPT` in `.env`; the installer: `certificates.letsencrypt` |
+| Test authority | `PROXCLOUD_CERTIFICATES_TEST_DIRECTORY` | through `api.extraEnv` | — | The `https://` address of an ACME directory, for trying it out: for example `https://acme-staging-v02.api.letsencrypt.org/directory`, or a Pebble of your own. It is offered as *Test authority, not publicly trusted*. Compose: `CERTIFICATES_TEST_DIRECTORY` in `.env` |
+| Its CA | `PROXCLOUD_CERTIFICATES_TEST_CA_FILE` | through `api.extraEnv` and `api.extraVolumes` | — | A PEM file with the certificate the server of that directory is trusted by. Not needed for Let's Encrypt's staging. A file without a certificate refuses startup |
+
+What it needs:
+
+- An [encryption key](#encryption-data-at-rest-key) of 32 characters or more, and the [maintenance jobs](jobs-scheduling.md#maintenance-jobs)
+  on. With either missing no authority is offered.
+- Outgoing HTTPS from the API to the authority (`acme-v02.api.letsencrypt.org`) and to `api.cloudflare.com`, and DNS over
+  TCP port 53 to `1.1.1.1` and `8.8.8.8`, where it looks whether a proof is visible and what the domain's CAA records allow. Without that
+  DNS it goes on and lets the authority look.
+- A domain that a project can prove. Today that is one at Cloudflare whose API token the project stored. No port has to be opened.
+- A [mail server](#mail--smtp), when the owners of a project are to be told about a renewal that fails, a certificate that is about
+  to end and a place that does not take one. Without one, only the console says it. The text is the template `certificate_alarm`.
+
+Let's Encrypt gives [50 new certificates in 7 days](https://letsencrypt.org/docs/rate-limits/) for one registered domain, whoever asks. The
+portal counts its own for all projects together and stops at 40. Renewals in the time the authority asks for do not count.
+
+The log of the API names each authority it offers at the start, and the button on a project's page *Certificates* then reads *New
+certificate* in place of *Upload certificate*. While an update rolls the setting out, a replica of before leaves the orders to the new ones; for
+that minute its answers may still say that the portal gets no certificates from this authority.
+
+When you take an authority away again, its certificates stay in service until they end and are not renewed. Each says so, and a customer
+can put his own files under the same certificate with *Replace*, or save it once under *Names* when you offer another authority.
+
 ### Durable savings reminder enqueue (not delivery)
 
 `PROXCLOUD_MAIL_REMINDER_OUTBOX_ENABLED` defaults **false** (environment only).

@@ -266,7 +266,8 @@ export function AdminShell() {
                 <AlertTitle className="line-clamp-none">Maintenance jobs are off</AlertTitle>
                 <AlertDescription>
                   <p>
-                    The portal does no upkeep of its own, as after a restore that was started with <code>--no-maintenance</code>. When you
+                    The portal does no upkeep of its own, as after a restore that was started with <code>--no-maintenance</code>: it renews no
+                    certificate and brings none it got to a load balancer. When you
                     have checked the data, turn them on again: <code>./proxcloud-up.sh install --maintenance</code>,{" "}
                     <code>api.jobs.maintenanceEnabled: true</code> in the chart's values, or{" "}
                     <code>jobs.maintenance_enabled: true</code> in the installer's configuration. They charge nothing. The job scheduler

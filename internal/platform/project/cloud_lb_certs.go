@@ -3,9 +3,10 @@ package project
 // cloud_lb_certs.go — the TLS certificates of a project, which its load balancers' tls and https listeners present:
 //
 //	GET    /api/v1/project/{id}/certificates           list (what each certificate says, and where it is in service)
-//	POST   /api/v1/project/{id}/certificates           upload {name, certificate, privateKey}: PEM chain and PEM key
+//	POST   /api/v1/project/{id}/certificates           upload {name, certificate, privateKey}: PEM chain and PEM key; or
+//	                                                   {name, acme}: the portal gets it (cloud_cert_issue.go)
 //	GET    /api/v1/project/{id}/certificates/{certId}  one certificate
-//	PUT    /api/v1/project/{id}/certificates/{certId}  new content {certificate, privateKey, acceptLostNames}
+//	PUT    /api/v1/project/{id}/certificates/{certId}  new content {certificate, privateKey, acceptLostNames}, or {acme}
 //	DELETE /api/v1/project/{id}/certificates/{certId}  409 while a listener names it or another place uses it
 //
 // A certificate has an id that never changes and content that does. A listener names the id, so new content needs no
@@ -29,6 +30,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -37,6 +39,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
@@ -71,6 +74,8 @@ const (
 	// (DeliverCertificates), which tries every five minutes unless the operator turned the maintenance jobs off. The console
 	// saves a balancer only when something was changed, and a customer who no longer has the key file has that way alone.
 	lbCertTryNow = "To try again now, choose Replace again with the same files, or save any change of the load balancer"
+	// lbCertTrySave is lbCertTryNow of one the portal gets: nobody has its files, and Replace would end its renewals.
+	lbCertTrySave = "To try again now, save any change of the load balancer"
 
 	lbCertNoKeyMsg = "TLS certificates are not available: the portal has no encryption key to protect them with. Ask the operator to set an encryption key of 32 characters or more"
 )
@@ -101,12 +106,21 @@ type lbCertificate struct {
 	// Secret, is why, and such a row holds no certificate.
 	SecretHash string `json:"secretHash,omitempty"`
 	Refused    string `json:"refused,omitempty"`
-	// Source is acme for a certificate the portal gets by itself, as ACME says, and absent for an upload. MadeFor is the
-	// owner it was made for (CertificateEnsure): it goes with its last use, also when a customer put files of his own under
-	// it. Nothing makes one yet; what first does has to refuse that PUT, or end MadeFor with it.
+	// ACME is what the portal is to get by itself, absent for an upload, and Issued what the content of now was ordered as:
+	// where the two differ an order is due (cloud_cert_issue.go). Source is acme for a certificate that began that way or has
+	// content the portal got; an upload the portal takes over is one until then. MadeFor is the owner it was made for
+	// (CertificateEnsure): it goes with its last use, and no customer changes what it is for.
 	Source  string      `json:"source,omitempty"`
 	ACME    *lbCertACME `json:"acme,omitempty"`
+	Issued  *lbCertACME `json:"issued,omitempty"`
 	MadeFor string      `json:"madeFor,omitempty"`
+	// Window is when the authority wants the content of now renewed. CheckedAt is when the portal last knew that it may be
+	// brought anywhere (certWatch), and RenewAsked when customers asked for a renewal in the last 7 days.
+	Window     *certWindow `json:"window,omitempty"`
+	CheckedAt  *time.Time  `json:"checkedAt,omitempty"`
+	RenewAsked []time.Time `json:"renewAsked,omitempty"`
+
+	since int // certWatch.since, where certMark was asked for it
 }
 
 // lbCertACME is what the portal asks an authority for.
@@ -141,6 +155,17 @@ type lbCertView struct {
 	Generation int        `json:"generation"`
 	Status     string     `json:"status"`
 	pve.LBCertificate
+	// What the portal gets by itself (certFill): what was asked for, why it is not there yet, and what somebody has to do.
+	Source    string          `json:"source"` // upload, acme
+	Names     []string        `json:"names"`  // that were asked for, else DNSNames
+	ACME      *lbCertACME     `json:"acme,omitempty"`
+	Reason    string          `json:"reason,omitempty"`
+	NextTryAt *time.Time      `json:"nextTryAt,omitempty"`
+	RenewAt   *time.Time      `json:"renewAt,omitempty"`
+	Items     []dnsnames.Item `json:"items,omitempty"`
+	Alarms    []certAlarmView `json:"alarms,omitempty"`
+	// Public is of the content of now, when the portal got it: every client trusts it. ACME may ask for another authority already.
+	Public *bool `json:"public,omitempty"`
 	// UsedBy are the load balancers with a listener that names the certificate, and Places what was seen of it there.
 	UsedBy   []string      `json:"usedBy"`
 	Places   []lbCertPlace `json:"places"`
@@ -207,6 +232,16 @@ func (h *Handler) lbCertPlaces(ctx context.Context, proj *Project, certs []lbCer
 	for i := range certs {
 		byID[certs[i].ID] = &certs[i]
 	}
+	watch, err := h.certMark(ctx, slices.Collect(maps.Values(byID))...)
+	if err != nil {
+		return nil, err
+	}
+	held := func(c *lbCertificate, p lbCertPlace) lbCertPlace {
+		if p.State != lbPlaceWaiting && watch.holds(c) {
+			p.State, p.Reason = lbPlaceWaiting, watch.heldMsg(c, time.Now())
+		}
+		return p
+	}
 	out := map[string][]lbCertPlace{}
 	for i := range rows {
 		lb, err := lbOfRow(&rows[i])
@@ -234,10 +269,18 @@ func (h *Handler) lbCertPlaces(ctx context.Context, proj *Project, certs []lbCer
 			}
 			p := lbCertPlace{Kind: "load-balancer", Ref: rows[i].ID, Name: lb.Name}
 			if p.State, p.Reason = lbPlaceWaiting, ""; !c.waits() {
-				since := lbLatest(c.CreatedAt, c.UpdatedAt, rows[i].UpdatedAt)
-				p.State, p.Reason = lbCertStateOn(lb, gens, proj.Status == StatusEnabled, time.Since(since) < lbPlaceUpdatingFor)
+				since, gens := lbLatest(c.CreatedAt, c.UpdatedAt, rows[i].UpdatedAt), gens
+				if c.since == 0 { // an upload beside one that the portal got: that the portal was away is no matter of it
+					gens = maps.Clone(gens)
+					delete(gens, certSinceKey)
+				}
+				tryNow := lbCertTryNow
+				if c.ACME != nil {
+					tryNow = lbCertTrySave
+				}
+				p.State, p.Reason = lbCertStateOn(lb, gens, proj.Status == StatusEnabled, time.Since(since) < lbPlaceUpdatingFor, tryNow)
 			}
-			out[id] = append(out[id], p)
+			out[id] = append(out[id], held(c, p))
 		}
 	}
 	var places []CertificatePlace
@@ -246,7 +289,7 @@ func (h *Handler) lbCertPlaces(ctx context.Context, proj *Project, certs []lbCer
 	}
 	for i := range places {
 		if c := byID[places[i].CertificateID]; c != nil {
-			out[c.ID] = append(out[c.ID], certPlaceView(&places[i], c, proj.Status == StatusEnabled))
+			out[c.ID] = append(out[c.ID], held(c, certPlaceView(&places[i], c, proj.Status == StatusEnabled)))
 		}
 	}
 	return out, nil
@@ -261,14 +304,22 @@ func lbLatest(times ...*time.Time) (last time.Time) {
 	return last
 }
 
-// lbCertGens is the generation of each certificate lb serves. One from before generations is left out: its content is
-// the only one it had, so the hash of the config says enough, and its balancer needs no push.
+// certSinceKey stands among the generations an appliance was seen with (CertGenerations) for certWatch.since: no id is like it.
+// So what was seen before the portal was away counts as older content does: the appliance is read again, and one that serves the
+// config of now gets no push.
+const certSinceKey = "since"
+
+// lbCertGens is the generation of each certificate lb serves, and certSinceKey when the portal got one of them (certMark). One
+// from before generations is left out: its content is the only one it had, so the hash of the config says enough, and its
+// balancer needs no push.
 func lbCertGens(lb *loadBalancer, certs map[string]*lbCertificate) map[string]int {
 	gens := map[string]int{}
 	for _, l := range lb.Listeners {
 		for _, id := range l.Certificates {
 			if c := certs[id]; c.serves() && c.Generation > 0 {
-				gens[id] = c.Generation
+				if gens[id] = c.Generation; c.since > 0 {
+					gens[certSinceKey] = c.since
+				}
 			}
 		}
 	}
@@ -314,14 +365,14 @@ func lbCertsSeen(lb *loadBalancer, gens map[string]int) (total, current, gone in
 
 // lbCertStateOn is whether the appliances of lb were seen with the config lb renders to, since its certificates have the
 // generations gens. enabled: the project is; what was seen before a suspension says nothing of appliances that are paused
-// since. fresh: a change of a moment ago may still be on its way.
-func lbCertStateOn(lb *loadBalancer, gens map[string]int, enabled, fresh bool) (state, reason string) {
+// since. fresh: a change of a moment ago may still be on its way. tryNow is what the customer can do about one that is behind.
+func lbCertStateOn(lb *loadBalancer, gens map[string]int, enabled, fresh bool, tryNow string) (state, reason string) {
 	if !enabled {
 		return lbPlaceBehind, "The project is not active: its load balancers get no change until it is, and their VMs may be paused"
 	}
 	total, current, gone, holderBehind := lbCertsSeen(lb, gens)
 	message := strings.TrimSuffix(lb.StatusMessage, ".")
-	tryNow := ". " + lbCertTryNow
+	tryNow = ". " + tryNow
 	if gone > 0 { // another push brings no VM back: the balancer's message says what does
 		tryNow = ""
 	}
@@ -392,7 +443,7 @@ func (h *Handler) lbResolveCerts(ctx context.Context, projectID string, spec *pv
 				}
 				seen[id] = c
 				if open && !c.waits() {
-					f, err := h.lbCertOpen(c)
+					f, err := h.certContent(ctx, c)
 					if err != nil {
 						return nil, nil, "", fmt.Errorf("certificate %s cannot be opened: %w", id, err)
 					}
@@ -405,6 +456,9 @@ func (h *Handler) lbResolveCerts(ctx context.Context, projectID string, spec *pv
 				names[i] = append(names[i], c.File)
 			}
 		}
+	}
+	if _, err := h.certMark(ctx, slices.Collect(maps.Values(seen))...); err != nil {
+		return nil, nil, "", err
 	}
 	for i := range spec.Listeners {
 		spec.Listeners[i].CertFiles = names[i]
@@ -492,7 +546,12 @@ func (h *Handler) lbApplyCerts(ctx context.Context, proj *Project, lb *loadBalan
 		owner = lbClusterCertOwner(lb.Cluster.ID)
 	}
 	files, certs, why, err := h.lbResolveCerts(ctx, owner, &lb.LBSpec, true)
+	var later certNotNow
+	lb.CertsHeld = errors.As(err, &later)
 	switch {
+	case lb.CertsHeld:
+		lb.StatusMessage = string(later) + ". The load balancer keeps the configuration it serves until then"
+		return nil, false
 	case err != nil:
 		slog.Warn("load balancer: certificates", "project", proj.ID, "lb", lb.ID, "err", err)
 		why = "A certificate of this load balancer cannot be read"
@@ -534,6 +593,9 @@ func (h *Handler) lbCertAudit(u *user.User, p *Project, action string, c *lbCert
 	ev.OrganizationID = p.OrganizationID
 	ev.ProjectID = p.ID
 	ev.ResourceMetadata = map[string]any{"field": "lbCertificate", "certificateId": c.ID, "name": c.Name, "fingerprint": c.Fingerprint}
+	if c.ACME != nil {
+		ev.ResourceMetadata["names"], ev.ResourceMetadata["authority"] = c.ACME.Names, c.ACME.Authority
+	}
 	ev.Outcome = audit.OutcomeSuccess
 	h.audit.LogAsync(ev)
 }
@@ -556,6 +618,10 @@ func (h *Handler) lbCertList(w http.ResponseWriter, r *http.Request) {
 	out := make([]lbCertView, len(certs))
 	for i, c := range certs {
 		out[i] = lbCertViewOf(&c, places[c.ID])
+	}
+	if err := h.certFill(r.Context(), p, certs, out); err != nil {
+		h.fail(w, err)
+		return
 	}
 	httpx.OK(w, out)
 }
@@ -587,8 +653,8 @@ func (h *Handler) lbCertAnswer(ctx context.Context, p *Project, id string) (*lbC
 	if err != nil {
 		return nil, err
 	}
-	v := lbCertViewOf(&certs[i], places[id])
-	return &v, nil
+	v := []lbCertView{lbCertViewOf(&certs[i], places[id])}
+	return &v[0], h.certFill(ctx, p, certs[i:i+1], v)
 }
 
 func (h *Handler) lbCertGet(w http.ResponseWriter, r *http.Request) {
@@ -612,6 +678,15 @@ type lbCertRequest struct {
 	PrivateKey      string `json:"privateKey"`
 	AcceptLostNames bool   `json:"acceptLostNames"`
 	Generation      int    `json:"generation"`
+	// ACME asks the portal to get the certificate, in place of a chain and a key.
+	ACME *lbCertACME `json:"acme"`
+}
+
+func (r *lbCertRequest) check() error {
+	if r.ACME != nil && (r.Certificate != "" || r.PrivateKey != "") {
+		return httpx.BadRequest("Send either acme, for a certificate the portal gets, or a certificate with its private key")
+	}
+	return nil
 }
 
 func (h *Handler) lbCertCreate(w http.ResponseWriter, r *http.Request) {
@@ -625,15 +700,38 @@ func (h *Handler) lbCertCreate(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.BadRequest("Send a name, the certificate chain and the private key as JSON text fields"))
 		return
 	}
+	if err := req.check(); err != nil {
+		h.fail(w, err)
+		return
+	}
+	if req.ACME != nil {
+		err := refuseNewUsage(p)
+		var c *lbCertificate
+		if err == nil {
+			c, err = h.certCreate(r.Context(), p.ID, u.Sub, req.Name, req.ACME)
+		}
+		if err != nil {
+			h.fail(w, err)
+			return
+		}
+		h.lbCertAudit(u, p, audit.ActionCreate, c)
+		h.certOrderSoon(r.Context(), c.ID)
+		h.certAnswer(w, r, p, c.ID)
+		return
+	}
 	c, warnings, err := h.lbCertStore(r.Context(), p.ID, u.Sub, req.Name, req.Certificate, req.PrivateKey)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
 	h.lbCertAudit(u, p, audit.ActionCreate, c)
-	view := lbCertViewOf(c, nil)
-	view.Warnings = warnings
-	httpx.OK(w, view)
+	view := []lbCertView{lbCertViewOf(c, nil)}
+	view[0].Warnings = warnings
+	if err := h.certFill(r.Context(), p, []lbCertificate{*c}, view); err != nil {
+		h.fail(w, err)
+		return
+	}
+	httpx.OK(w, view[0])
 }
 
 var errLBCertNoKey = httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, lbCertNoKeyMsg)
@@ -670,6 +768,21 @@ func (h *Handler) lbCertReplace(w http.ResponseWriter, r *http.Request) {
 		accepted = req.Generation
 	}
 	id := chi.URLParam(r, "certId")
+	if err := req.check(); err != nil {
+		h.fail(w, err)
+		return
+	}
+	if req.ACME != nil {
+		c, err := h.certManage(r.Context(), p.ID, id, req.ACME, accepted)
+		if err != nil {
+			h.fail(w, err)
+			return
+		}
+		h.lbCertAudit(u, p, audit.ActionUpdate, c)
+		h.certOrderSoon(r.Context(), id)
+		h.certAnswer(w, r, p, id)
+		return
+	}
 	c, changed, warnings, err := h.lbCertNewContent(r.Context(), p.ID, id, req.Certificate, req.PrivateKey, accepted)
 	if err != nil {
 		h.fail(w, err)
@@ -693,7 +806,8 @@ func (h *Handler) lbCertReplace(w http.ResponseWriter, r *http.Request) {
 // lbCertNewContent puts new content under an existing id. It is checked more strictly than an upload, since clients are
 // served with it a moment later: it must be valid now and be a server's certificate, and a name the content of before had
 // is lost only when the caller says so. lossAcceptedOf is the generation whose names the caller was shown, 0 for none: content
-// that came since may have names nobody was asked about. The same content again changes nothing.
+// that came since may have names nobody was asked about. The same content again changes nothing, unless the portal gets the
+// certificate: files of a customer's make it an upload again.
 func (h *Handler) lbCertNewContent(ctx context.Context, projectID, id, chainPEM, keyPEM string, lossAcceptedOf int) (c *lbCertificate, changed bool, warnings []string, err error) {
 	if h.lbCertKeys == nil {
 		return nil, false, nil, errLBCertNoKey
@@ -707,32 +821,29 @@ func (h *Handler) lbCertNewContent(ctx context.Context, projectID, id, chainPEM,
 		return nil, false, nil, httpx.BadRequest(refused)
 	}
 	c = &lbCertificate{}
-	err = h.lbCertsLocked(ctx, projectID, func(ctx context.Context) error {
+	err = h.certLocked(ctx, projectID, id, func(ctx context.Context) error {
 		found, err := h.lbCerts.FindOne(ctx, pgdoc.M{"_id": id, "projectId": projectID}, c)
 		switch {
 		case err != nil:
 			return err
 		case !found:
 			return httpx.NotFound("Certificate not found")
-		case c.File == info.File: // the digest of the whole chain, whose first certificate holds the key's public half
+		case c.File == info.File && c.ACME == nil: // the digest of the whole chain, whose first certificate holds the key's public half
 			return nil
 		}
-		// A listener does not know the names its clients ask for, so the certificate is where a lost one can be seen.
-		if lost := info.Lacks(c.DNSNames); len(lost) > 0 && lossAcceptedOf != c.generation() {
-			return httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("The new certificate is not valid for %s, which the one in use is. "+
-				"Clients that ask for a name it does not have refuse the connection. Send acceptLostNames: true and generation: %d to replace it all the same", strings.Join(lost, ", "), c.generation())).
-				WithDetails(map[string]any{"lostNames": lost, "generation": c.generation()})
-		}
-		// A place that is not a load balancer knows the names it serves: there is no way around those.
-		places, err := h.certPlacesOf(ctx, projectID, id)
-		if err != nil {
+		if err := certNotOwned(c); err != nil {
 			return err
 		}
-		for _, p := range places {
-			if lost := info.Lacks(p.Hosts); p.DeletingAt == nil && len(lost) > 0 {
-				return httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("The new certificate is not valid for %s, which %s is served under", strings.Join(lost, ", "), p.Owner))
+		if err := h.certLoses(ctx, c, info, lossAcceptedOf); err != nil {
+			return err
+		}
+		// Files of the customer's end what the portal does with it: the way back, for a domain it can prove no more.
+		if c.ACME != nil {
+			if err := h.certEnd(ctx, id); err != nil {
+				return err
 			}
 		}
+		c.Source, c.ACME, c.Issued, c.Window, c.CheckedAt = "", nil, nil, nil, nil
 		c.LBCertificate, c.Generation, c.UpdatedAt, c.Status = info, c.generation()+1, &now, ""
 		if err := h.lbCertSeal(c, bundle); err != nil {
 			return err
@@ -744,6 +855,27 @@ func (h *Handler) lbCertNewContent(ctx context.Context, projectID, id, chainPEM,
 		return nil, false, nil, err
 	}
 	return c, changed, warnings, nil
+}
+
+// certLoses refuses new content that is not valid for a name c is used under, before it takes the place of c's.
+func (h *Handler) certLoses(ctx context.Context, c *lbCertificate, next pve.LBCertificate, lossAcceptedOf int) error {
+	// A listener does not know the names its clients ask for, so the certificate is where a lost one can be seen.
+	if lost := next.Lacks(c.DNSNames); len(lost) > 0 && lossAcceptedOf != c.generation() {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("The new certificate is not valid for %s, which the one in use is. "+
+			"Clients that ask for a name it does not have refuse the connection. Send acceptLostNames: true and generation: %d to replace it all the same", strings.Join(lost, ", "), c.generation())).
+			WithDetails(map[string]any{"lostNames": lost, "generation": c.generation()})
+	}
+	// A place that is not a load balancer knows the names it serves: there is no way around those.
+	places, err := h.certPlacesOf(ctx, c.ProjectID, c.ID)
+	if err != nil {
+		return err
+	}
+	for _, p := range places {
+		if lost := next.Lacks(p.Hosts); p.DeletingAt == nil && len(lost) > 0 {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("The new certificate is not valid for %s, which %s is served under", strings.Join(lost, ", "), p.Owner))
+		}
+	}
+	return nil
 }
 
 // lbCertDeliver brings every load balancer that names certificate id to its content of now, in the background: the
@@ -904,10 +1036,11 @@ func (h *Handler) lbCertDelete(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, map[string]any{})
 }
 
-// lbCertRemove deletes a certificate no listener names and no other place uses, under the lock that beginning to use one takes.
+// lbCertRemove deletes a certificate no listener names and no other place uses, under the lock that beginning to use one takes,
+// and ends its open order with it.
 func (h *Handler) lbCertRemove(ctx context.Context, projectID, id string) (*lbCertificate, error) {
 	c := &lbCertificate{}
-	return c, h.lbCertsLocked(ctx, projectID, func(ctx context.Context) error {
+	return c, h.certLocked(ctx, projectID, id, func(ctx context.Context) error {
 		found, err := h.lbCerts.FindOne(ctx, pgdoc.M{"_id": id, "projectId": projectID}, c)
 		if err != nil {
 			return err
@@ -927,7 +1060,9 @@ func (h *Handler) lbCertRemove(ctx context.Context, projectID, id string) (*lbCe
 		} else if len(places) > 0 {
 			return httpx.NewError(http.StatusConflict, http.StatusConflict, "This certificate is used by "+places[0].Owner+". Take it off there first")
 		}
-		_, err = h.lbCerts.DeleteOne(ctx, pgdoc.M{"_id": id, "projectId": projectID})
-		return err
+		if _, err = h.lbCerts.DeleteOne(ctx, pgdoc.M{"_id": id, "projectId": projectID}); err != nil {
+			return err
+		}
+		return h.certEnd(ctx, id)
 	})
 }

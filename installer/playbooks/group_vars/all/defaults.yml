@@ -5,6 +5,11 @@ pc_defaults:
   namespace: proxcloud
   update_check: "on"             # on | off | log: the portal's daily question for a newer version, first asked at the first start (docs/update-check.md)
 
+  # Certificates that customers get from Let's Encrypt through the portal, which renews them. true accepts its subscriber
+  # agreement (docs/configuration.md, "Certificates the portal gets").
+  certificates:
+    letsencrypt: false
+
   # API durable workers always run. These gates control NEW scheduled work and debug routes only.
   jobs:
     scheduler_enabled: false

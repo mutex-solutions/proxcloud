@@ -18,8 +18,8 @@
   every domain the token sees, and apart from that the ones where writing was proved: *check* writes a random TXT value
   at the name a certificate would need, and removes it. A value that is not removed yet is listed as `pending`, and the
   portal goes on trying; a project's deletion waits for it, for a day at most. Storing, changing, checking and deleting a
-  token needs the permission `project:cloud_resource:api_access`; the built-in roles have it. Nothing uses the tokens yet:
-  they are the base for certificates and names that the portal writes itself ([docs/api.md](docs/api.md)).
+  token needs the permission `project:cloud_resource:api_access`; the built-in roles have it. The portal
+  proves the names of certificates with them ([docs/api.md](docs/api.md)).
 - The site can have DNS tokens of its own, on the same routes below `/api/v1/admin` (`admin:service:manage`).
 - **Maintenance jobs run without billing** ([details](docs/jobs-scheduling.md#maintenance-jobs)). They have a scheduler of
   their own, on by default, and end at a stop like the scheduled jobs. `PROXCLOUD_JOBS_MAINTENANCE_ENABLED=false` turns

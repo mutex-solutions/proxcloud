@@ -29,6 +29,7 @@ spec:
             ui: {{ pc_url_app }}
             admin: {{ pc_url_admin }}
           updateCheck: {{ pc.update_check | to_json }}
+          certificates: {letsencrypt: {{ pc.certificates.letsencrypt | to_json }}}
           jobs:
             schedulerEnabled: {{ pc.jobs.scheduler_enabled | to_json }}
             maintenanceEnabled: {{ pc.jobs.maintenance_enabled | to_json }}

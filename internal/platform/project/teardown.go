@@ -514,10 +514,19 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 		slog.Error("teardown: certificates in use", "project", p.ID, "err", err)
 		certsLeft = true
 	}
+	// Its orders end with it, and their TXT values go while a DNS token is still there to remove them.
+	if h.certOrders != nil && !certsLeft {
+		done, err := h.certOrders.Close(ctx, p.ID)
+		if err != nil {
+			slog.Error("teardown: certificate orders", "project", p.ID, "err", err)
+		}
+		certsLeft = !done
+	}
 
-	// DNS tokens, after the test records they may have left at a provider: the row is all that names those.
+	// DNS tokens, after the test records they may have left at a provider: the row is all that names those. Not before the
+	// certificates: the records of their orders go with a token.
 	dnsTokensLeft := false
-	if h.dnsCreds != nil {
+	if h.dnsCreds != nil && !certsLeft {
 		if err := h.dnsCreds.DeleteOwner(ctx, p.ID); err != nil {
 			slog.Error("teardown: DNS tokens", "project", p.ID, "err", err)
 			dnsTokensLeft = true
@@ -542,7 +551,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 		return fmt.Errorf("teardown has not ended with the project's container registry; the deletion job retries: %w", registryErr)
 	}
 	if certsLeft {
-		return fmt.Errorf("teardown could not take the project's certificates away from every place that uses them; the deletion job retries")
+		return fmt.Errorf("teardown could not take the project's certificates away from every place that uses them, or an order's record out of the DNS; the deletion job retries")
 	}
 	if dnsTokensLeft {
 		return fmt.Errorf("teardown could not remove the project's DNS tokens or a test record they left at the provider; the deletion job retries")
@@ -590,6 +599,8 @@ func (h *Handler) dropProjectRows(ctx context.Context, projectID string) {
 	}{
 		{"sandbox API keys", h.sbKeys, of},
 		{"load balancer certificates", h.lbCerts, of},
+		{"certificate alarms", h.certAlarms(), of},
+		{"accounts at certificate authorities", h.certAccounts(), of}, // the orders stay: they are what the authority counts by
 		{"server egress records", egressStore(h.cloud.DB()), of},
 		// _id = abuse:<serviceId>:<projectId>:<sandboxId>; a rotation:<serviceId> row is the provider's.
 		{"sandbox abuse records", h.sbSafety, pgdoc.M{"_id": pgdoc.M{"$regex": "^abuse:[^:]+:" + regexp.QuoteMeta(projectID) + ":"}}},

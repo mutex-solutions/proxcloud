@@ -335,7 +335,14 @@ func TestCertificateNamesOfPlaces(t *testing.T) {
 	x.ensure("app/a", "", a, b)
 
 	key, until := lbcerttest.EC(t, elliptic.P256()), time.Now().Add(72*time.Hour)
-	first := x.replace(made, lbcerttest.New(t, key, until, a, b), 0)
+	if _, _, _, err := x.h.lbCertNewContent(ctx, "p1", made, "", "", 0); err == nil {
+		t.Error("an empty upload was taken")
+	}
+	theirs := lbcerttest.New(t, key, until, a, b)
+	if _, _, _, err := x.h.lbCertNewContent(ctx, "p1", made, theirs.Chain, theirs.Key, 0); statusOf(err) != http.StatusConflict || !strings.Contains(err.Error(), "app/a") {
+		t.Errorf("a customer's files under the certificate of an app: %v", err)
+	}
+	first := x.issue(made, theirs)
 	x.h.DeliverCertificates(ctx)
 	if apps.run("app/a") != first.version() || apps.run("app/b") != first.version() {
 		t.Fatal("not delivered")
@@ -361,7 +368,7 @@ func TestCertificateNamesOfPlaces(t *testing.T) {
 	}
 	refused("a name that goes with the next content", "app/b", a, CertificateAsk{CertificateID: made, Names: []string{a}})
 	x.ensure("app/b", made, c)
-	next := x.replace(made, lbcerttest.New(t, key, until, c), first.generation())
+	next := x.issue(made, lbcerttest.New(t, key, until, c))
 	x.h.DeliverCertificates(ctx)
 	if apps.run("app/a") != next.version() || apps.run("app/b") != next.version() {
 		t.Errorf("after the new content: %+v, %+v", apps.run("app/a"), apps.run("app/b"))

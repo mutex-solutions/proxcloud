@@ -165,6 +165,17 @@ type Config struct {
 		// the target BOM syncs (platformlife.Runner.SkipRolloutGate). OFF by default: the check runs.
 		PlatformSkipRolloutGate bool
 	}
+	// Certificates are the authorities the portal gets TLS certificates from by itself. None (the default): it takes
+	// uploads alone.
+	Certificates struct {
+		// LetsEncrypt (PROXCLOUD_CERTIFICATES_LETSENCRYPT) accepts, for the operator, the subscriber agreement of
+		// Let's Encrypt for each project's account.
+		LetsEncrypt bool
+		// TestDirectory (PROXCLOUD_CERTIFICATES_TEST_DIRECTORY) is the ACME directory of an authority for tests, and
+		// TestCAFile (PROXCLOUD_CERTIFICATES_TEST_CA_FILE) the PEM file its server is trusted by, "" for the system's
+		// authorities. What it issues is marked as not publicly trusted.
+		TestDirectory, TestCAFile string
+	}
 	// Billing selects which engine charges bills, and — when that is an external service — how to
 	// reach it.
 	Billing struct {
@@ -324,6 +335,18 @@ func Load() (*Config, error) {
 		c.Jobs.MaintenanceOff = true
 	default: // a misspelt switch must not start what somebody meant to stop
 		return nil, fmt.Errorf("invalid PROXCLOUD_JOBS_MAINTENANCE_ENABLED: use true or false")
+	}
+	switch v := strings.ToLower(os.Getenv("PROXCLOUD_CERTIFICATES_LETSENCRYPT")); v {
+	case "", "false":
+	case "true":
+		c.Certificates.LetsEncrypt = true
+	default:
+		return nil, fmt.Errorf("invalid PROXCLOUD_CERTIFICATES_LETSENCRYPT: use true or false")
+	}
+	c.Certificates.TestDirectory = os.Getenv("PROXCLOUD_CERTIFICATES_TEST_DIRECTORY")
+	c.Certificates.TestCAFile = os.Getenv("PROXCLOUD_CERTIFICATES_TEST_CA_FILE")
+	if d := c.Certificates.TestDirectory; d != "" && !strings.HasPrefix(d, "https://") || d == "" && c.Certificates.TestCAFile != "" {
+		return nil, fmt.Errorf("invalid PROXCLOUD_CERTIFICATES_TEST_DIRECTORY: the https:// address of an ACME directory, required with PROXCLOUD_CERTIFICATES_TEST_CA_FILE")
 	}
 	c.Jobs.DebugTriggers = boolEnv("PROXCLOUD_JOBS_DEBUG_TRIGGERS") || k.Bool("proxcloud.jobs.debug-triggers")
 	c.Jobs.RabbitFanout = boolEnv("PROXCLOUD_JOBS_RABBIT_FANOUT") || k.Bool("proxcloud.jobs.rabbit-fanout")

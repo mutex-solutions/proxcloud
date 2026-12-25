@@ -17,8 +17,9 @@ func (h *Handler) SetDNSCredentials(c *dnsnames.Credentials) { h.dnsCreds = c }
 
 // dnsCredentialGate: reading needs read access. Everything that stores, uses or removes a token needs api_access, not
 // manage: with a token the project acts with somebody's credential at another company. A suspended project, or one on
-// its way out, takes, changes and checks none; it may delete one. Its token still goes to the provider for one thing: to
-// remove a test record an earlier check left, at that delete, in the maintenance job and when the project is deleted.
+// its way out, takes, changes and checks none; it may delete one. Its token still goes to the provider for two things: to
+// remove a test record an earlier check left, at that delete, in the maintenance job and when the project is deleted, and,
+// while the project is suspended, to renew the certificates it has, which nobody gets before it is active again.
 func (h *Handler) dnsCredentialGate(w http.ResponseWriter, r *http.Request, change bool) (*dnsnames.Access, bool) {
 	perm := rbac.ProjectCloudResourceRead
 	if change {
@@ -45,7 +46,12 @@ func (h *Handler) dnsCredentialGate(w http.ResponseWriter, r *http.Request, chan
 		}
 		return refuseNewUsage(fresh)
 	}
-	return &dnsnames.Access{Credentials: h.dnsCreds, Owner: p.ID, Sub: u.Sub, Allowed: allowed,
+	var authorities []dnsnames.Authority
+	for _, a := range h.certAuthorities() {
+		authorities = append(authorities, dnsnames.Authority{ID: a.ID, Name: a.Name, Public: a.Public})
+	}
+	return &dnsnames.Access{Credentials: h.dnsCreds, Owner: p.ID, Sub: u.Sub, Allowed: allowed, Authorities: authorities,
+		InUse: func(ctx context.Context, id string) error { return h.certTokenInUse(ctx, p.ID, id) },
 		Audit: func(action string, c *dnsnames.Credential, check *dnsnames.CheckResult) {
 			ev := audit.ClientUserEvent(u.Sub, u.FullName())
 			ev.EventContext, ev.Action, ev.ResourceType = audit.ContextProject, action, "DNS_CREDENTIAL"
@@ -59,5 +65,8 @@ func (h *Handler) dnsCredentialGate(w http.ResponseWriter, r *http.Request, chan
 				}
 			}
 			h.audit.LogAsync(ev)
+			if action != audit.ActionDelete {
+				h.certHurry(r.Context(), p.ID)
+			}
 		}}, true
 }

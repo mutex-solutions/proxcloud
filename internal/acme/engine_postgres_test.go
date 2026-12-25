@@ -1223,3 +1223,215 @@ func TestLook(t *testing.T) {
 		t.Fatalf("an open order: %+v", o)
 	}
 }
+
+// What the owner has to do first is asked before every try: no order reaches the authority until it is done, and a renewal does
+// not go by the proof of before.
+func TestDoor(t *testing.T) {
+	s := newSite(t, 100)
+	closed := "connect the domain first"
+	asked := 0
+	s.Door = func(_ context.Context, o *Order) (string, error) {
+		if asked++; o.Owner != "p1" || o.CertificateID != "c1" {
+			t.Errorf("asked about %+v", o)
+		}
+		return closed, nil
+	}
+	orders := atomic.Int32{}
+	s.hook(nil, func(r *http.Request) {
+		if r.URL.Path == "/order-plz" {
+			orders.Add(1)
+		}
+	})
+	s.ask("p1", "c1", false, "example.org")
+	s.drain()
+	o := s.last("c1")
+	if o.Reason != ReasonDoor || o.Message != closed || !o.Waits() || o.Failures != 0 || o.Since == nil || o.TriedAt == nil || o.StartedAt != nil || orders.Load() != 0 {
+		t.Fatalf("%d orders, %+v", orders.Load(), o)
+	}
+	since := *o.Since
+	s.pass(caaAgain) // which leaves Since where it is
+	s.drain()
+	if o = s.last("c1"); asked != 2 || o.NextTryAt == nil {
+		t.Fatalf("asked %d times, %+v", asked, o)
+	}
+	// It is done, and somebody says so: no need to wait for the next look.
+	closed = ""
+	if err := s.Hurry(t.Context(), pgdoc.M{"projectId": "p2"}); err != nil {
+		t.Fatal(err)
+	}
+	if s.drain(); s.certificate("c1").Generation != 0 {
+		t.Fatal("the order of another owner was hurried")
+	}
+	if err := s.Hurry(t.Context(), pgdoc.M{"projectId": "p1", "reason": ReasonDoor}); err != nil {
+		t.Fatal(err)
+	}
+	if s.drain(); s.certificate("c1").Generation != 1 || !s.last("c1").Since.Equal(since) {
+		t.Fatalf("%+v", s.last("c1"))
+	}
+	closed = "the domain is gone"
+	made := orders.Load()
+	s.ask("p1", "c1", true, "example.org")
+	if s.drain(); orders.Load() != made || s.certificate("c1").Generation != 1 {
+		t.Error("renewed without the right to the name")
+	}
+}
+
+// The authority's window for a renewal, also the second-long one in the past that stands for now, and no window where it has none
+// or knows nothing of the certificate.
+func TestRenewalWindow(t *testing.T) {
+	s := newSite(t, 0)
+	s.ask("p1", "c1", false, "example.org")
+	s.drain()
+	w, err := s.RenewalWindow(t.Context(), "c1", "p1", testAuthority, 1)
+	if err != nil || !w.Start.Before(w.End) {
+		t.Fatalf("%+v %v", w, err)
+	}
+	body, retry := `{"suggestedWindow":{"start":"2026-01-01T00:00:00Z","end":"2026-01-01T00:00:01Z"}}`, "3600"
+	s.hook(func(w http.ResponseWriter, r *http.Request) bool {
+		if !strings.Contains(r.URL.Path, "/renewalInfo/") {
+			return false
+		}
+		w.Header().Set("Retry-After", retry)
+		_, _ = w.Write([]byte(body))
+		return true
+	}, nil)
+	w, err = s.RenewalWindow(t.Context(), "c1", "p1", testAuthority, 1)
+	if err != nil || w.End.Sub(w.Start) != time.Second || time.Until(w.AskAgain).Round(time.Minute) != time.Hour {
+		t.Fatalf("a window of a second: %+v %v", w, err)
+	}
+	for _, bad := range []string{`{}`, `not JSON`, `{"suggestedWindow":{"start":"2026-01-02T00:00:00Z","end":"2026-01-01T00:00:00Z"}}`} {
+		if body = bad; true {
+			if w, err = s.RenewalWindow(t.Context(), "c1", "p1", testAuthority, 1); err == nil || w != (Window{}) {
+				t.Errorf("%s: %+v", bad, w)
+			}
+		}
+	}
+	for what, ask := range map[string]func() (Window, error){
+		"another generation": func() (Window, error) { return s.RenewalWindow(t.Context(), "c1", "p1", testAuthority, 2) },
+		"another owner":      func() (Window, error) { return s.RenewalWindow(t.Context(), "c1", "p2", testAuthority, 1) },
+		"another authority":  func() (Window, error) { return s.RenewalWindow(t.Context(), "c1", "p1", "nobody", 1) },
+	} {
+		if _, err := ask(); err == nil {
+			t.Error(what)
+		}
+	}
+}
+
+// An owner that goes away: its orders end, and it waits for their TXT values, for a day at most.
+func TestClose(t *testing.T) {
+	s := newSite(t, 0)
+	s.dns.set(func() { s.dns.stuck = errors.New("no") })
+	s.ask("p1", "c1", false, "example.org")
+	s.ask("p2", "c2", false, "example.com")
+	s.drain()
+	s.asleep(s.ask("p1", "c3", false, "example.org"))
+	closed := func() bool {
+		done, err := s.Close(t.Context(), "p1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return done
+	}
+	if closed() || s.last("c3").Result != Cancelled {
+		t.Fatalf("a value is left in the DNS: %+v", s.last("c1"))
+	}
+	if rows, err := s.Written(t.Context(), "p1"); err != nil || len(rows) != 1 || len(rows[0].Left()) != 0 {
+		t.Fatalf("%+v %v", rows, err)
+	}
+	s.pass(25 * time.Hour)
+	if !closed() {
+		t.Error("held up for more than a day")
+	}
+}
+
+// While a change of the authorities is rolled out, two replicas offer different ones. The one that does not offer an order's leaves
+// it as it is: no failure, no wait that grows, no word on the row. What an ended order left in the DNS it removes all the same.
+func TestAuthorityOfAnotherReplica(t *testing.T) {
+	s := newSite(t, 0)
+	other := *s.Engine
+	other.Authorities = []Authority{{ID: "another"}}
+	due := func() { s.exec(`UPDATE durable_job SET next_at=clock_timestamp() WHERE state='pending'`) }
+	o := s.ask("p1", "c1", false, "example.org")
+	for range 3 {
+		due()
+		if did, err := other.RunOnce(t.Context()); err != nil || !did {
+			t.Fatalf("%v %v", did, err)
+		}
+	}
+	if got := s.last("c1"); got.ID != o.ID || got.Failures != 0 || got.Reason != "" || got.TriedAt != nil || got.NextTryAt != nil || got.StartedAt != nil {
+		t.Fatalf("after a replica without the authority: %+v", got)
+	}
+	if n := s.count(`SELECT count(*) FROM durable_job WHERE state='pending' AND attempts=0 AND next_at<=clock_timestamp()+$1*interval '1 microsecond'`, elsewhere.Microseconds()); n != 1 {
+		t.Error("the order has to wait for longer than that replica takes")
+	}
+	due()
+	if s.drain(); s.certificate("c1").Generation != 1 {
+		t.Fatalf("the replica that offers it: %+v", s.last("c1"))
+	}
+
+	s.dns.set(func() { s.dns.stuck = errors.New("no") })
+	s.ask("p1", "c2", false, "example.com")
+	s.drain()
+	s.dns.set(func() { s.dns.stuck = nil })
+	s.pass(time.Hour)
+	if _, err := other.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if o := s.last("c2"); len(o.TXT) != 0 || len(s.dns.values("_acme-challenge.example.com")) != 0 {
+		t.Errorf("a value is left: %+v", o)
+	}
+}
+
+// An authority that asked to wait is waited for, whatever the caller's own filter says of the reason. (The control: any other.)
+func TestHurryKeepsTheAuthoritysWait(t *testing.T) {
+	s := newSite(t, 0)
+	for certificate, c := range map[string]struct {
+		reason  string
+		hurried bool
+	}{"c1": {reasonLimit, false}, "c2": {"not_proved", true}} {
+		o := s.ask("p1", certificate, false, certificate+".example.org")
+		s.asleep(o)
+		s.exec(`UPDATE "certificateOrder" SET doc=doc||jsonb_build_object('reason',$2::text,'nextTryAt',clock_timestamp()+interval '5 hours') WHERE id=$1`, o.ID, c.reason)
+		for _, match := range []pgdoc.M{{"certificateId": certificate}, {"certificateId": certificate, "reason": pgdoc.M{"$exists": true}}, {"certificateId": certificate, "reason": c.reason}} {
+			if err := s.Hurry(t.Context(), match); err != nil {
+				t.Fatal(err)
+			}
+		}
+		due := s.count(`SELECT count(*) FROM durable_job WHERE key=$1 AND next_at<=clock_timestamp()`, o.ID) == 1
+		if got := s.last(certificate); due != c.hurried || (got.NextTryAt == nil) != c.hurried {
+			t.Errorf("%s: due %v, next try %v", c.reason, due, got.NextTryAt)
+		}
+	}
+}
+
+// An order for what a certificate does not ask for any more ends without a try, also when nobody ended it, and one that is still
+// wanted is not ended by somebody who looked too early.
+func TestUnwantedOrder(t *testing.T) {
+	s := newSite(t, 0)
+	var asked atomic.Int32 // everything the authority was asked
+	s.hook(nil, func(*http.Request) { asked.Add(1) })
+	s.Door = func(context.Context, *Order) (string, error) { return "", ErrSuperseded }
+	s.ask("p1", "c1", false, "example.org")
+	s.drain()
+	if o := s.last("c1"); o.Result != Superseded || o.EndedAt == nil || o.StartedAt != nil || asked.Load() != 0 || len(s.rows("c1")) != 1 {
+		t.Fatalf("%d questions, %+v", asked.Load(), o)
+	}
+	s.Door = nil
+	o := s.ask("p1", "c1", false, "example.org")
+	for _, keep := range []bool{true, false} {
+		if err := s.CancelUnless(t.Context(), "c1", func(_ context.Context, seen *Order) (bool, error) {
+			if seen.ID != o.ID {
+				t.Errorf("looked at %+v", seen)
+			}
+			return keep, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.last("c1"); (got.Result == "") != keep {
+			t.Errorf("keep %v: %q", keep, got.Result)
+		}
+	}
+	if err := s.CancelUnless(t.Context(), "c1", nil); err != nil { // there is none to look at
+		t.Error(err)
+	}
+}

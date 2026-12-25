@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -172,3 +173,34 @@ func TestServiceConfigured(t *testing.T) {
 		}
 	}
 }
+
+// TrySendTemplate says whether a mail went out: not without a gateway, not with a template that is switched off, not on a failure.
+func TestTrySendTemplate(t *testing.T) {
+	cm := &captureMailer{}
+	for name, c := range map[string]struct {
+		mailer Mailer
+		on     bool
+		want   bool
+	}{
+		"sent": {cm, true, true}, "no gateway": {nil, true, false}, "the no-op gateway": {NoopMailer{}, true, false}, "the template is off": {cm, false, false},
+	} {
+		svc := NewService(func(context.Context, string, map[string]any) (string, string, bool, error) {
+			return "t", "b", c.on, nil
+		},
+			func(context.Context) (Mailer, string) { return c.mailer, "" }, "", nil)
+		if sent, err := svc.TrySendTemplate(context.Background(), "k", []string{"a@example.org"}, nil); sent != c.want || err != nil {
+			t.Errorf("%s: %v %v", name, sent, err)
+		}
+	}
+	svc := NewService(func(context.Context, string, map[string]any) (string, string, bool, error) {
+		return "t", "b", true, nil
+	},
+		func(context.Context) (Mailer, string) { return failingMailer{}, "" }, "", nil)
+	if sent, err := svc.TrySendTemplate(context.Background(), "k", []string{"a@example.org"}, nil); sent || err == nil {
+		t.Errorf("a failure: %v %v", sent, err)
+	}
+}
+
+type failingMailer struct{}
+
+func (failingMailer) Send(context.Context, Message) error { return errors.New("no") }

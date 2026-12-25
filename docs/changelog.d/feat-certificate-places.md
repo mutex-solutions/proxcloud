@@ -7,7 +7,7 @@
   replaced since the update is still missing there, except in a project that is not active. To keep one off, turn the
   maintenance jobs off.
 - **Restore an older copy of the database with the maintenance jobs off** (`--no-maintenance`). A copy taken while a load
-  balancer still waited for a new certificate makes the job bring the certificate of then, also over a newer one that came
+  balancer still waited for a new uploaded certificate makes the job bring the certificate of then, also over a newer one that came
   after the copy ([Restore](deploy/compose/README.md#restore)). A copy from before 0.18 does not.
 
 ### Added
@@ -20,8 +20,7 @@
 - The base for certificates in other places than load balancers, such as an app on a server: a place is asked until it
   was seen with the content of now, a certificate cannot be deleted while a place uses it, new content has to be valid
   for the names a place is served under, and the deletion of a project takes certificates away first. **Nothing uses
-  it yet**, and no private key leaves the platform through it. With it the module `github.com/mholt/acmez/v3` gets into
-  the API; no certificate is ordered yet.
+  it yet**, and no private key leaves the platform through it.
 
 ### Fixed
 

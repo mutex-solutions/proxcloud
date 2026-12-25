@@ -64,8 +64,8 @@ export function CertificateDialog({ pid, mode, target, onClose, onCreated }: {
   // may be that the weekly limit is used, is on the page before the certificate can be asked for.
   const checked = get && asked.length > 0 && asked.length <= MAX_NAMES && asked.join() === names.join()
   const check = useQuery({
-    queryKey: ["certificate-check", pid, asked],
-    queryFn: async () => (await apiFetch<TodoItem[] | null>(`/project/${pid}/certificates/check`, { method: "POST", body: { names: asked } })) ?? [],
+    queryKey: ["certificate-check", pid, authorityOf?.id, asked], // each authority has limits of its own
+    queryFn: async () => (await apiFetch<TodoItem[] | null>(`/project/${pid}/certificates/check`, { method: "POST", body: { names: asked, authority: authorityOf?.id } })) ?? [],
     enabled: checked,
     staleTime: 0, gcTime: 0, retry: false,
     refetchInterval: (q) => (neededItems(q.state.data ?? []).length ? 10_000 : false),
@@ -112,7 +112,7 @@ export function CertificateDialog({ pid, mode, target, onClose, onCreated }: {
 
   const filled = get ? names.length > 0 && names.length <= MAX_NAMES && !!(target || name.trim() || suggested) : !!((target || name.trim()) && chain.trim() && key.trim())
   const title = mode === "replace" ? `Replace certificate ${target?.name}`
-    : mode === "managed" ? (target?.source === "acme" ? `Change the names of ${target.name}` : `Let the portal renew ${target?.name}`)
+    : mode === "managed" ? (target?.acme ? `Change the names of ${target.name}` : `Let the portal renew ${target?.name}`)
       : authorities.length ? "New certificate" : "Upload certificate"
 
   const fields = (
@@ -192,7 +192,7 @@ export function CertificateDialog({ pid, mode, target, onClose, onCreated }: {
             {get ? target
               ? "The certificate in use keeps serving until the new one is there. The listeners that use it stay as they are and get the new one by themselves."
               : "The portal gets the certificate and renews it by itself. You prove each domain once, with DNS."
-              : `${target ? "The listeners that use it stay as they are and get the new one within a minute or two. " : ""}PEM text. The private key is stored encrypted, goes only to your load balancers, and is never shown again: keep your own copy.`}
+              : `${target?.acme ? "With files of your own, the portal no longer renews this certificate. " : ""}${target ? "The listeners that use it stay as they are and get the new one within a minute or two. " : ""}PEM text. The private key is stored encrypted, goes only to your load balancers, and is never shown again: keep your own copy.`}
           </DialogDescription>
         </DialogHeader>
         {options.isLoading ? <Spinner /> : (

@@ -462,12 +462,16 @@ To start a restored database without new timed jobs, end with `./proxcloud-up.sh
 (`install --scheduler --maintenance`; leave out `--scheduler` if it was off before). The maintenance
 jobs are the portal's own upkeep: they charge nothing, run with the scheduler off too, and are on
 unless `--no-maintenance` turned them off; until they are on again every page of the operator console
-says so in red. Today there are two ([maintenance jobs](../../docs/jobs-scheduling.md#maintenance-jobs)).
-One removes test records that a check of a DNS token left behind. The other brings customers' certificates
-to the load balancers that were not seen with them: it reloads HAProxy there, and starts a load balancer VM
-that is stopped. In a copy that was taken while a load balancer still waited for a new certificate, that
-is the certificate of then, and it replaces a newer one that came after the copy. So restore an older copy with
-`--no-maintenance`, and compare the certificates and replace the outdated ones before you turn the jobs on. This is not a
+says so in red ([what they are](../../docs/jobs-scheduling.md#maintenance-jobs)).
+One of them brings customers' certificates to the load balancers that were not seen with them: it reloads HAProxy
+there, and starts a load balancer VM that is stopped. In a copy that was taken while a load balancer still waited
+for a new uploaded certificate, that is the certificate of then, and it replaces a newer one that came after the
+copy. So restore an older copy with `--no-maintenance`, and compare the uploaded certificates and replace the
+outdated ones before you turn the jobs on. Certificates that the portal got from an authority need no such care:
+with a copy that is more than an hour old none of them goes anywhere before the portal has asked the authority about
+it, and one that is due or revoked is renewed first. With a younger copy, one that was renewed after it may go back to
+the one of before, which has not ended yet. While `--no-maintenance` holds, none is renewed or brought to a load
+balancer, and a load balancer that uses one takes no change. This is not a
 start without billing writes: billing work already queued in the database is still processed by
 the API's job worker when it starts, and a backup taken while the scheduler was on (every
 `upgrade` takes one) can hold such work. To read the data before anything is written, query the
@@ -597,6 +601,8 @@ Written by the script; change them by re-running `install` with flags.
 | `PLATFORM_ENABLED` | `true` or `false`: managed services (`--managed-services`, `--no-managed-services`) |
 | `TEMPLATE_UPDATES_CATALOG`, `TEMPLATE_UPDATES_CATALOG_DIGEST`, `TEMPLATE_UPDATES_CATALOG_REGISTRY` | Optional, written by hand: the [VM catalog mode](#vm-catalog-mode) (`follow` when absent), the pin of `pinned`, and the v0.15.3 catalog mirror host (empty = `ghcr.io`) |
 | `UPDATE_CHECK`, `DO_NOT_TRACK` | Optional, written by hand: the [update check](#update-check) (`on` when absent) |
+| `CERTIFICATES_LETSENCRYPT` | Optional, written by hand: `true` lets customers get certificates from Let's Encrypt through the portal, which renews them ([how](../../docs/configuration.md#certificates-the-portal-gets)). It accepts the subscriber agreement of Let's Encrypt. `false` when absent |
+| `CERTIFICATES_TEST_DIRECTORY` | Optional, written by hand: the directory of a test authority beside it, for example `https://acme-staging-v02.api.letsencrypt.org/directory`. No client trusts its certificates |
 | `CLUSTER_GATEWAY_ADDRESS` | The address of the gateway listener (`--cluster-gateway`); absent when it is off |
 | `COMPOSE_FILE` | `compose.yaml`, plus `compose.cluster-gateway.yaml` with the gateway listener |
 | `PORTAL_CERT_SHA256` | TLS mode `internal`: the fingerprint of Traefik's certificate. Derived; a new value recreates Traefik |
