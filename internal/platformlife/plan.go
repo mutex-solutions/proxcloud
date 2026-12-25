@@ -1238,9 +1238,9 @@ func Classify(from, to *BOM) []PlanChange {
 	if f, t := etcdComponent(from), etcdComponent(to); f != nil && t != nil && f.Chart.Version == t.Chart.Version &&
 		!kamaji.ChartHasControlPlaneCPU(from.TenantCharts.Kubernetes.Version) && kamaji.ChartHasControlPlaneCPU(to.TenantCharts.Kubernetes.Version) {
 		out = append(out, PlanChange{Cluster: ClusterName, Name: etcdCPU, To: etcdMemberCPU, Class: ClassChart, Stage: stageWorkloadPlatform,
-			Impact: "The etcd that holds the state of every tenant cluster requests CPU, as the control planes of cluster chart " + kamaji.ControlPlaneCPUChartVersion +
-				" do: without it a busy machine would serve etcd last. Its members are replaced for it: three one at a time, so that the tenant API servers keep serving. A single member restarts, " +
-				"and every tenant API server is away for some seconds; the upgrade is refused while a tenant cluster there has several control planes."})
+			Impact: "The etcd that holds the state of every tenant cluster requests CPU, as every tenant control plane does from cluster chart " + kamaji.ControlPlaneCPUChartVersion +
+				" on: without it a busy machine would serve etcd last. Its members are replaced for it: three one at a time, so that the tenant API servers keep serving. A single member restarts, " +
+				"and every tenant API server is away for about 10 to 16 seconds, some for minutes; the upgrade is refused while a tenant cluster there has several control planes."})
 	}
 	// A third-party chart moves in a release of its own: the seed's charts sync after its k3s (stage 5a), the platform
 	// cluster's after the roll, so in one run the old chart would meet the new Kubernetes first.

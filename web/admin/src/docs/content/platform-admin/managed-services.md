@@ -237,6 +237,10 @@ After a ProxCloud upgrade, step 4 compares the installed platform release with t
 | Sandboxes and functions | Running ones stay. A connection that is still open two minutes after its proxy was replaced is cut, and DNS lookups fail on a machine while its network agent restarts. |
 | Servers, networks, load balancers, and the nodes and workloads of customer clusters | Not touched. |
 
+From 0.17.x to 0.18.0 less moves: no database is replaced, and no API server, unless your settings raise etcd from one member to three with it. The three members of etcd are replaced one at a time, and no interruption is expected. On a platform that keeps one member that member restarts, and the second line of the table holds. The upgrade is refused while a member would find no machine with 50m of CPU that no pod requests: add a machine to the group `kamaji` first.
+
+**After the upgrade to 0.18.0 press Bump all soon**, at a quiet hour, on the page of the Kubernetes provider under **Cloud providers**. It is each cluster's platform update: tell the owners first. New clusters then request CPU for their API servers, and the ones that run do not until their platform update. Until you move them, a new cluster, an update or a drained `kamaji` machine can take the API of such a cluster away for up to a minute. The plan has the line **Kubernetes clusters, afterwards** for it, and the provider's page counts the clusters that are still pinned to an older chart.
+
 Upgrade the platform soon after ProxCloud itself. Until then a PostgreSQL or FerretDB database with open connections is away for over three minutes when it restarts, also when its owner turns backups on.
 
 A release that replaces the platform's machines stops every service with one replica for longer. In an earlier one the customer APIs were away for 104 seconds on a site of one node and 6 minutes 54 seconds on a lab with one machine in each group, a database of one instance for 75 seconds and 4 minutes 8 seconds.

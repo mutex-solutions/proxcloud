@@ -148,7 +148,8 @@ The platform writes a login that can only pull into the namespace, as the Secret
 
 ## Platform update
 
-- **It is your choice when.** Apply **Platform update available** on the cluster page at a quiet hour: requests to the cluster's API can be slow or fail for some seconds. With high availability other API servers of the cluster serve meanwhile.
+- **You choose when, as long as your operator has not applied it.** Apply **Platform update available** on the cluster page at a quiet hour: requests to the cluster's API can be slow or fail for some seconds. With high availability other API servers of the cluster serve meanwhile.
+- **Your operator can apply it too**, to all clusters, for example soon after an upgrade of the platform. The effect is the same.
 - **"Another cluster at this location is replacing its API servers for the same update."** Some updates go to one cluster after the other. Nothing was changed: apply it again in a few minutes.
 
 ## Load balancer addresses

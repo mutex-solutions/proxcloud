@@ -133,10 +133,10 @@ const AutoscaleChartVersion = "0.2.0"
 func ChartHasAutoscale(v string) bool { return chartAtLeast(v, AutoscaleChartVersion) }
 
 // ControlPlaneCPUChartVersion is the first cluster chart whose hosted control planes request CPU without being asked
-// (its default kamajiControlPlane.resources). No BOM pins it or a later one: when a running cluster moves to it the starting
-// pods request CPU and the serving ones do not, and on test sites the API was away for 10 to 56 seconds. So the clusters of a
-// provider move one at a time (chartturn.go), which no test site has shown yet. Under a BOM that pins it the etcd beside them
-// requests CPU too: it would get almost nothing of a busy machine otherwise, and every API server waits for it.
+// (its default kamajiControlPlane.resources). When a running cluster moves to it the starting pods request CPU and the
+// serving ones do not, and on test sites the API was away for 10 to 56 seconds. So the clusters of a provider move one at a
+// time (chartturn.go). Under a BOM that pins it or a later one the etcd beside them requests CPU too: it would get almost
+// nothing of a busy machine otherwise, and every API server waits for it.
 const ControlPlaneCPUChartVersion = "0.2.2"
 
 // ChartHasControlPlaneCPU reports whether the hosted control planes of chart version v request CPU by default.

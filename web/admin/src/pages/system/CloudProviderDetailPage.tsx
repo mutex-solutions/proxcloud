@@ -28,6 +28,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ApiError, apiFetch } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
 import { useAdminGet } from "@/lib/hooks"
+import { chartAtLeast } from "@/pages/platform/model"
 import { SNAT_SOURCES_HELP, type CloudProvider } from "./CloudProvidersPage"
 import { parseSNATSources } from "./parseSNATSources"
 import { ProviderProjectsTab } from "./ProviderProjectsTab"
@@ -387,6 +388,9 @@ function ProxmoxConnectionTab({ id, provider }: TabProps) {
   )
 }
 
+// The first cluster chart whose API servers request CPU (kamaji.ControlPlaneCPUChartVersion).
+const CPU_CHART = [0, 2, 2]
+
 // KamajiClustersCard — every proxcloud-managed cluster's pinned chart version, with explicit
 // re-pin controls. Clusters keep their pin when the provider's version moves (by design); this
 // card is the operator override, one cluster or all at once.
@@ -403,6 +407,9 @@ function KamajiClustersCard({ id }: { id: string }) {
   // Behind the pin: by its chart, or by its load balancer controller's image alone (a release that changed only the
   // controller). "Bump all" moves both kinds.
   const behind = clusters.filter((c) => pin && (c.chartVersion !== pin || c.lbControllerBehind))
+  // While the pin's API servers start they take the CPU from those of these clusters. A pin is not what runs: with autoscaled
+  // machines an older chart can request CPU too, and a sync that failed leaves a cluster on the new pin without a request.
+  const oldPins = chartAtLeast(pin, CPU_CHART) ? clusters.filter((c) => c.chartVersion && !chartAtLeast(c.chartVersion, CPU_CHART)).length : 0
   const spread = q.data?.spreadClusters ?? {}
   const [machinesOf, setMachinesOf] = useState<{ id: string; name?: string } | null>(null)
   const [firewallOf, setFirewallOf] = useState<{ id: string; name?: string } | null>(null)
@@ -439,15 +446,19 @@ function KamajiClustersCard({ id }: { id: string }) {
         bumped += d?.bumped ?? 0
         const left = d?.waiting ?? 0
         setWaiting(left)
-        if (!left) return { bumped, left, failed: Object.keys(d?.errors ?? {}).length }
+        if (!left) return { bumped, left, errors: d?.errors ?? {} }
         invalidate()
         await new Promise((next) => setTimeout(next, 15_000))
-        if (!here.current) return { bumped, left, failed: 0 }
+        if (!here.current) return { bumped, left, errors: {} }
       }
     },
-    onSuccess: ({ bumped, left, failed }, chartVersion) => {
+    onSuccess: ({ bumped, left, errors }, chartVersion) => {
+      const failed = Object.entries(errors)
       if (left) toast.warning(`${bumped} re-pinned to ${chartVersion}, ${left} not: the page was left`)
-      else if (failed) toast.warning(`${bumped} re-pinned, ${failed} failed`)
+      else if (failed.length) {
+        const why = failed.map(([cid, e]) => `${clusters.find((c) => c.id === cid)?.name || cid}: ${e}`)
+        toast.warning(`${bumped} re-pinned, ${failed.length} not moved`, { description: why.slice(0, 3).join(" ") })
+      }
       else toast.success(`${bumped} cluster(s) re-pinned to ${chartVersion}`)
     },
     onError: (e: Error) => toast.error(e.message),
@@ -485,6 +496,14 @@ function KamajiClustersCard({ id }: { id: string }) {
           Update controller, or Bump all, sets its image to the portal's, which restarts the controller's pod and
           replaces no machine.
         </p>
+        {oldPins > 0 ? (
+          <p className="text-sm text-warning-text" data-testid="clusters-before-cpu-chart">
+            {oldPins} cluster(s) are still pinned to a chart before {CPU_CHART.join(".")}. Their API servers request no CPU, except where
+            the kamaji machines autoscale or did. When an API server that requests CPU starts beside them, for a new cluster, an update
+            or a drained machine, their API can fail for up to a minute. Press Bump all soon, at a quiet hour, and tell the owners first: it is
+            each cluster's platform update. This counts pins, not what runs: afterwards check that every control plane is Ready.
+          </p>
+        ) : null}
         {waiting > 0 ? (
           <p role="status" className="text-sm">
             {waiting} cluster(s) wait for their turn. This chart replaces their API servers, and that goes one cluster at a
