@@ -71,6 +71,16 @@ func (r *Repo) Delete(ctx context.Context, projectID, serviceID string) error {
 	return err
 }
 
+// ExpireBackups is client.ExpireBackups for one caller at a time: two of them, as the maintenance jobs, the deletion of a
+// project and other API replicas are, would lose each other's rules. The lock is the bucket's own, so that a create, which
+// waits for Ensure, does not wait for it.
+func (r *Repo) ExpireBackups(ctx context.Context, admin client.ObjectStoreConfig, bucket, projectID string, folders []string, at time.Time) error {
+	_, err := r.db.WithAdvisoryLock(ctx, "dbaas-backup-expiry:"+admin.AdminURL+":"+client.BackupProjectBucket(bucket, projectID), false, func() error {
+		return client.ExpireBackups(ctx, admin, bucket, projectID, folders, at)
+	})
+	return err
+}
+
 // Ensure returns the project's limited backup-user keys on the internal store. The credential is created once per
 // (project, provider) and re-asserted on every use: the stored secret is set on the user again (add-user with the
 // stored access key and secret, policy, attach) so a store that lost the user (object storage off then on, or

@@ -42,6 +42,8 @@ import (
 // ponytail: one API process only; a pgdoc advisory lock per project if several replicas race on bucket create.
 var rustfsPolicyMu sync.Mutex
 
+const rustfsAdminPath = "/rustfs/admin/v3"
+
 type rustfsBackend struct {
 	*cephBackend
 	adminS3 *s3.Client // root-keyed: bucket create/delete and teardown
@@ -57,7 +59,7 @@ func NewRustFS(_ context.Context, cfg ObjectStoreConfig) (*Client, error) {
 	if base == "" {
 		return nil, fmt.Errorf("cloud: rustfs requires s3Endpoint or adminApiUrl")
 	}
-	cfg.AdminURL = base + "/rustfs/admin/v3"
+	cfg.AdminURL = base + rustfsAdminPath
 	b, err := newCephBackend(cfg)
 	if err != nil {
 		return nil, err
@@ -177,7 +179,8 @@ func ProjectBackupPolicy(baseBucket, projectID string) map[string]any {
 // EnsureProjectBackupUser creates or re-asserts one project's limited backup user on the internal store: the
 // project's own bucket (BackupProjectBucket(bucket, projectID)) is created when missing (versioning on), the user
 // exists with this secret (add-user sets or replaces the secret under the same access key), and its canned policy
-// allows only that bucket. baseBucket is the configured bucket name (config.database.backup.bucket).
+// allows only that bucket. baseBucket is the configured bucket name (config.database.backup.bucket). A database waits for
+// this, so the rule that ends old versions comes later, from a maintenance job (dbaas.ExpireOldBackups).
 func EnsureProjectBackupUser(ctx context.Context, cfg ObjectStoreConfig, baseBucket, projectID, secret string) error {
 	user := BackupProjectUser(projectID)
 	bucket := BackupProjectBucket(baseBucket, projectID)
@@ -298,6 +301,8 @@ func internalAdmin(ctx context.Context, cfg *ObjectStoreConfig) (*rustfsBackend,
 	return cc.objectBackend.(*rustfsBackend), nil
 }
 
+// ensureBucketVersioned makes the bucket and turns versioning on. Whoever lets a tool delete files in it says how long
+// their old versions stay, or they stay for good (ExpireBackups).
 func (r *rustfsBackend) ensureBucketVersioned(ctx context.Context, bucket string) error {
 	if _, err := r.adminS3.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: &bucket}); err != nil {
 		if !notFound(err, "NotFound", "NoSuchBucket", "StatusCode: 404") {

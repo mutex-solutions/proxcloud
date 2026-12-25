@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -34,60 +35,8 @@ import (
 func TestRustFSProjectBackupBucket(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-
-	cur, err := platformlife.Current()
-	if err != nil {
-		t.Fatalf("platform BOM: %v", err)
-	}
-	image := cur.BOM.Images.Rustfs
-	if !strings.Contains(image, "@sha256:") || !strings.HasPrefix(image, "ghcr.io/rustfs/rustfs:1.0.7@") {
-		t.Fatalf("BOM images.rustfs = %q, want the digest-pinned RustFS 1.0.7 image", image)
-	}
-
-	const rootAK, rootSK = "pctestrootaccess", "0123456789abcdef0123456789abcdef"
-	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		ContainerRequest: testcontainers.ContainerRequest{
-			Image: image,
-			Env: map[string]string{
-				"RUSTFS_ACCESS_KEY":       rootAK,
-				"RUSTFS_SECRET_KEY":       rootSK,
-				"RUSTFS_CONSOLE_ENABLE":   "false",
-				"RUSTFS_OBS_LOGGER_LEVEL": "warn",
-			},
-			ExposedPorts: []string{"9000/tcp"},
-			WaitingFor:   wait.ForHTTP("/health").WithPort("9000/tcp").WithStartupTimeout(90 * time.Second),
-		},
-		Started: true,
-	})
-	if err != nil {
-		t.Fatalf("start RustFS %s: %v", image, err)
-	}
-	t.Cleanup(func() { _ = c.Terminate(context.Background()) })
-
-	host, err := c.Host(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	port, err := c.MappedPort(ctx, "9000/tcp")
-	if err != nil {
-		t.Fatal(err)
-	}
-	endpoint := fmt.Sprintf("http://%s:%s", host, port.Port())
-	cfg := client.ObjectStoreConfig{
-		S3Endpoint: endpoint, AdminURL: endpoint, Region: "us-east-1",
-		AdminAccessKey: rootAK, AdminSecretKey: rootSK,
-	}
-
-	// The admin API answers with the root key (the readiness gate for IAM, not just the S3 port).
-	deadline := time.Now().Add(60 * time.Second)
-	for {
-		if err := client.CheckRustFS(ctx, cfg); err == nil {
-			break
-		} else if time.Now().After(deadline) {
-			t.Fatalf("RustFS admin API never became ready: %v", err)
-		}
-		time.Sleep(time.Second)
-	}
+	cfg := startRustFS(ctx, t, nil)
+	rootAK, rootSK := cfg.AdminAccessKey, cfg.AdminSecretKey
 
 	const baseBucket = "cnpg-backups"
 	const projectA, projectB = "665f0123456789abcdef0001", "665f0123456789abcdef0002"
@@ -103,16 +52,7 @@ func TestRustFSProjectBackupBucket(t *testing.T) {
 		t.Fatalf("derived buckets: %q %q", bucketA, bucketB)
 	}
 
-	limited := func(ak, sk string) *s3.Client {
-		return s3.New(s3.Options{
-			Region:                     "us-east-1",
-			Credentials:                credentials.NewStaticCredentialsProvider(ak, sk, ""),
-			BaseEndpoint:               awsv2.String(endpoint),
-			UsePathStyle:               true,
-			RequestChecksumCalculation: awsv2.RequestChecksumCalculationWhenRequired,
-			ResponseChecksumValidation: awsv2.ResponseChecksumValidationWhenRequired,
-		})
-	}
+	limited := func(ak, sk string) *s3.Client { return s3Of(cfg, ak, sk) }
 	s3A := limited(client.BackupProjectUser(projectA), secretA)
 	s3B := limited(client.BackupProjectUser(projectB), secretB)
 	root := limited(rootAK, rootSK)
@@ -278,6 +218,79 @@ func TestRustFSProjectBackupBucket(t *testing.T) {
 	if _, err := s3Old.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: awsString(baseBucket)}); !isForbidden(err) {
 		t.Fatalf("control: the old prefix-conditioned policy must refuse HeadBucket on %s; err=%v", baseBucket, err)
 	}
+}
+
+// startRustFS runs the RustFS image that the platform BOM pins, with env on top, until its admin API answers.
+func startRustFS(ctx context.Context, t *testing.T, env map[string]string) client.ObjectStoreConfig {
+	t.Helper()
+	cur, err := platformlife.Current()
+	if err != nil {
+		t.Fatalf("platform BOM: %v", err)
+	}
+	image := cur.BOM.Images.Rustfs
+	if !strings.Contains(image, "@sha256:") || !strings.HasPrefix(image, "ghcr.io/rustfs/rustfs:1.0.7@") {
+		t.Fatalf("BOM images.rustfs = %q, want the digest-pinned RustFS 1.0.7 image", image)
+	}
+
+	const rootAK, rootSK = "pctestrootaccess", "0123456789abcdef0123456789abcdef"
+	all := map[string]string{
+		"RUSTFS_ACCESS_KEY":       rootAK,
+		"RUSTFS_SECRET_KEY":       rootSK,
+		"RUSTFS_CONSOLE_ENABLE":   "false",
+		"RUSTFS_OBS_LOGGER_LEVEL": "warn",
+	}
+	maps.Copy(all, env)
+	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		ContainerRequest: testcontainers.ContainerRequest{
+			Image:        image,
+			Env:          all,
+			ExposedPorts: []string{"9000/tcp"},
+			WaitingFor:   wait.ForHTTP("/health").WithPort("9000/tcp").WithStartupTimeout(90 * time.Second),
+		},
+		Started: true,
+	})
+	if err != nil {
+		t.Fatalf("start RustFS %s: %v", image, err)
+	}
+	t.Cleanup(func() { _ = c.Terminate(context.Background()) })
+
+	host, err := c.Host(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := c.MappedPort(ctx, "9000/tcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := fmt.Sprintf("http://%s:%s", host, port.Port())
+	cfg := client.ObjectStoreConfig{
+		S3Endpoint: endpoint, AdminURL: endpoint, Region: "us-east-1",
+		AdminAccessKey: rootAK, AdminSecretKey: rootSK,
+	}
+
+	// The admin API answers with the root key (the readiness gate for IAM, not just the S3 port).
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		if err := client.CheckRustFS(ctx, cfg); err == nil {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("RustFS admin API never became ready: %v", err)
+		}
+		time.Sleep(time.Second)
+	}
+	return cfg
+}
+
+// s3Of is an S3 client on the store with one key pair, as a backup tool has it.
+func s3Of(cfg client.ObjectStoreConfig, accessKey, secretKey string) *s3.Client {
+	return s3.New(s3.Options{
+		Region:                     "us-east-1",
+		Credentials:                credentials.NewStaticCredentialsProvider(accessKey, secretKey, ""),
+		BaseEndpoint:               awsv2.String(cfg.S3Endpoint),
+		UsePathStyle:               true,
+		RequestChecksumCalculation: awsv2.RequestChecksumCalculationWhenRequired,
+		ResponseChecksumValidation: awsv2.ResponseChecksumValidationWhenRequired,
+	})
 }
 
 func awsString(s string) *string { return &s }

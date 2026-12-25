@@ -73,6 +73,7 @@ package externalservice
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
@@ -283,6 +284,12 @@ func (e *ExternalService) DbaasService(cred *dbaascred.Repo) (*dbaas.Service, er
 	if cfg.Backup.PlatformManaged && cred != nil {
 		cfg.BackupKey = func(ctx context.Context, projectID string) (string, string, error) {
 			return cred.Ensure(ctx, admin, cfg.Backup.Bucket, projectID, e.ID)
+		}
+		cfg.BackupProjects = func(ctx context.Context) ([]string, error) {
+			return client.BackupProjects(ctx, admin, cfg.Backup.Bucket)
+		}
+		cfg.ExpireBackups = func(ctx context.Context, projectID string, folders []string, at time.Time) error {
+			return cred.ExpireBackups(ctx, admin, cfg.Backup.Bucket, projectID, folders, at)
 		}
 	} else if cfg.Backup.PlatformManaged {
 		cfg.BackupKey = func(context.Context, string) (string, string, error) {
