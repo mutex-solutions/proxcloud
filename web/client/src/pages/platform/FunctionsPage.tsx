@@ -30,8 +30,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { apiFetch } from "@/lib/api"
 import { registryHost, serverHost, timeAgo } from "@/lib/format"
-import { useProjectId, useProjectServices } from "@/lib/hooks"
+import { useProjectId, useProjectServices, useUIMenu } from "@/lib/hooks"
 import type { CloudFunction, FunctionDeployment, FunctionLimits, ProjectService } from "@/lib/types"
+import { ImagePicker } from "@/pages/registry/ImagePicker"
+import { ownImage, useRegistry } from "@/pages/registry/useRegistry"
 
 // What the API applies where the block does not state a limit.
 const DEFAULT_LIMITS: FunctionLimits = {
@@ -284,7 +286,7 @@ function Notes({ limits }: { limits: FunctionLimits }) {
           ["Who can call it", "The URL is internal: it answers on the platform's network, not on the public internet. There is no login in front of it. Whoever can reach that address and knows the URL can call the function, and the six characters after the name are not a secret. If callers must prove who they are, check a header or a token in the function itself. On most installations a sandbox or another function cannot call it."],
           ["Callers cost you", "Every request keeps the function awake, and under load it runs up to its maximum instances. Whoever sends the requests, this project pays for the instances that run. A new function runs one instance at most: raise the maximum only when you need it."],
           ["What is billed", "Each instance, per minute, while it runs: every running period is rounded up to whole minutes. That includes the idle wait before the function stops, the start of an instance that went on to serve, and the larger of the two sizes while a deployment replaces one with the other. Nothing is billed while the function is idle or suspended. A start that never becomes ready (the image cannot be pulled, there is no room, the program crashes at start) is stopped within about two minutes and bills nothing."],
-          ["Image tags", "A tag can move. A function deployed by tag pulls the tag again whenever an instance starts, so a later instance can run another image than the first one. Deploy by digest (repository@sha256:…) to run exactly one image. A function can also follow a tag of a public image and is then deployed by itself, by digest, when the tag moves. A rollback always deploys the image that deployment ran, by its digest."],
+          ["Image tags", "A tag can move. A function deployed by tag pulls the tag again whenever an instance starts, so a later instance can run another image than the first one. Deploy by digest (repository@sha256:…) to run exactly one image. Where the platform has a container registry, an image of this project in it is always deployed by digest. A function can also follow a tag of a public image and is then deployed by itself, by digest, when the tag moves. A rollback always deploys the image that deployment ran, by its digest."],
           ["The certificate", "The URL is served with the platform's own certificate. Where your operator did not install a publicly trusted one, a client must trust the platform's certificate authority before it can call the function. Ask your operator for it."],
           ["Cookies", `Every function of every project is served under ${parent}. Never set a cookie with that parent as its Domain: every other function would receive it. Leave the Domain attribute out, so a cookie stays with your function's own host.`],
           ["Secrets and logs", "A function can read its secrets, so it can print them, and what it prints is in its logs. Every member who can view this project's resources can read the logs, read-only members too. On the platform's cluster a secret is kept as a plain Kubernetes Secret. Where functions of several projects run on the same machines, a break-out of the sandbox runtime on a machine could read the secrets of the functions running there."],
@@ -555,6 +557,11 @@ function FunctionDialog({
   const clash = secretClash(secretsAfter(fn?.secretNames, secrets), envMap)
   const nameOk = !!fn || NAME_RE.test(name)
   const img = image.trim()
+  // The project's own registry, where the site has one whose images functions can run.
+  const menu = useUIMenu(pid).data?.menu?.items?.registry
+  const { data: site } = useRegistry(pid, menu?.enabled === true && menu.newMenuItem !== true)
+  const mine = site?.functions && followed === undefined ? site : undefined
+  const own = !!site && !!ownImage(site, img)
   const imageOk = !!img && !/\s/.test(img) && imageHostOk(img)
   const valid =
     nameOk && imageOk &&
@@ -563,7 +570,7 @@ function FunctionDialog({
     Number.isInteger(idleN) && idleN >= limits.minIdleSeconds && idleN <= limits.maxIdleSeconds &&
     Number.isInteger(maxN) && maxN >= 1 && maxN <= limits.maxInstances &&
     Number.isInteger(concN) && concN >= 1 && concN <= limits.maxConcurrency &&
-    !!envMap && !("PORT" in envMap) && !clash && registryOk(registry)
+    !!envMap && !("PORT" in envMap) && !clash && (own || registryOk(registry))
 
   const save = useMutation({
     // No variables: the secrets and the registry password are read from this dialog's state, so
@@ -574,8 +581,8 @@ function FunctionDialog({
         env: envMap, idleSeconds: idleN, minInstances: keepOne ? 1 : 0, maxInstances: maxN, concurrency: concN,
       }
       const changed: Record<string, unknown> = Object.keys(secrets).length ? { secrets } : {}
-      // null removes the stored credentials; left out, they are kept.
-      if (registry !== undefined) changed.registryAuth = registry && registryBody(registry)
+      // null removes the stored credentials; left out, they are kept. An image of the project's own registry takes none.
+      if (registry !== undefined && !own) changed.registryAuth = registry && registryBody(registry)
       if (!fn) return apiFetch(`/project/${pid}/functions`, { method: "POST", body: { name, ...body, ...changed }, headers: serviceId ? { "x-service-id": serviceId } : {} })
       if (followed !== undefined) delete body.image
       const was: Record<string, unknown> = { ...fn, env: fn.env ?? {} }
@@ -619,11 +626,19 @@ function FunctionDialog({
             <p id="fn-image-hint" className={!img || imageOk ? "text-xs text-muted-foreground" : "text-xs text-destructive"}>
               {followed !== undefined
                 ? `The function follows the tag ${followed}, which decides its image. To deploy another image, first switch that off under Details and deployments.`
+                : own && !site.functions
+                ? "Functions cannot run images of this project's container registry here yet. Ask your platform operator."
+                : own
+                ? "An image of this project's container registry. The platform pulls it with a login of its own, and deploys the image the tag names now: every start runs that one, also after the tag has moved. Deploy again to run a newer one."
                 : !img || imageOk
                 ? "Any image the platform's machines can pull. A tag can move: a later instance may then run another image than the first. Use a digest to run exactly one image."
                 : "The registry must be named by a DNS name: not an IP address, not localhost, and no spaces in the reference."}
             </p>
-            {followed === undefined && <RegistryEditor image={image} stored={fn?.registryAuth} change={registry} onChange={setRegistry} />}
+            {mine && <ImagePicker pid={pid} registry={mine} image={image} onPick={setImage} />}
+            {own && site.functions && fn?.registryAuth && (
+              <p className="text-xs text-muted-foreground">The stored registry credentials ({serverHost(fn.registryAuth.server)}) are not used for this image. They are removed once its deployment works.</p>
+            )}
+            {followed === undefined && !own && <RegistryEditor image={image} stored={fn?.registryAuth} change={registry} onChange={setRegistry} />}
           </div>
           <div className="grid grid-cols-3 gap-3">
             <div className="grid gap-2">
@@ -745,14 +760,18 @@ function DetailDialog({
   const f = live.data?.id === id ? live.data : fn
   // The stored credentials are for another registry than this deployment's image: they cannot
   // pull it, and the API refuses the rollback unless it says what becomes of them.
-  const otherRegistry = (d: FunctionDeployment) => !!f?.registryAuth && serverHost(f.registryAuth.server) !== registryHost(d.image)
+  const otherRegistry = (d: FunctionDeployment) => !d.registryId && !!f?.registryAuth && serverHost(f.registryAuth.server) !== registryHost(d.image)
+  // It pulled with credentials that went when the function changed to an image of the project's own registry.
+  const servesOwn = !!deployments.data?.some((d) => d.id === f?.currentDeployment?.id && d.registryId)
+  const lostLogin = (d: FunctionDeployment) => !d.registryId && !!d.registryAuth && !f?.registryAuth && servesOwn
+  const withoutLogin = (d: FunctionDeployment) => otherRegistry(d) || lostLogin(d)
   const changed = () => {
     void qc.invalidateQueries({ queryKey: ["functions", pid, id] })
     onChanged()
   }
   const rollback = useMutation({
     mutationFn: (d: FunctionDeployment) =>
-      apiFetch(`/project/${pid}/functions/${id}/rollback`, { method: "POST", body: { deploymentId: d.id, ...(otherRegistry(d) ? { registryAuth: null } : {}) } }),
+      apiFetch(`/project/${pid}/functions/${id}/rollback`, { method: "POST", body: { deploymentId: d.id, ...(withoutLogin(d) ? { registryAuth: null } : {}) } }),
     onSuccess: (_r, d) => {
       toast.success(`Rolling back to deployment #${d.seq}`)
       changed()
@@ -874,10 +893,11 @@ function DetailDialog({
                         <span className="text-xs text-muted-foreground">{sizeOf(d)} · port {d.port} · {timeAgo(d.createdAt)}</span>
                         {d.message && <span className="text-xs text-destructive">{d.message}</span>}
                         {d.state === "SUPERSEDED" && otherRegistry(d) && <span className="text-xs text-muted-foreground">In another registry than the stored credentials ({serverHost(f.registryAuth?.server ?? "")}): rolling back removes them. To pull this image with credentials of its own, use Deploy new version.</span>}
+                        {d.state === "SUPERSEDED" && lostLogin(d) && <span className="text-xs text-muted-foreground">The credentials it pulled with ({serverHost(d.registryAuth?.server ?? "")}) are not kept. To pull this image with a login again, use Deploy new version.</span>}
                       </div>
                       {d.state === "SUPERSEDED" && (
-                        <Button variant="outline" size="sm" disabled={busy || rollback.isPending} onClick={() => rollback.mutate(d)} aria-label={`Roll back to deployment ${d.seq}${otherRegistry(d) ? " without registry credentials" : ""}`}>
-                          <Undo2 aria-hidden="true" /> {otherRegistry(d) ? "Roll back without credentials" : "Roll back"}
+                        <Button variant="outline" size="sm" disabled={busy || rollback.isPending} onClick={() => rollback.mutate(d)} aria-label={`Roll back to deployment ${d.seq}${withoutLogin(d) ? " without registry credentials" : ""}`}>
+                          <Undo2 aria-hidden="true" /> {withoutLogin(d) ? "Roll back without credentials" : "Roll back"}
                         </Button>
                       )}
                     </li>

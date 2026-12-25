@@ -10,3 +10,5 @@
 .idea/
 .vscode/
 *.tgz.prov
+# The check list of the bundled charts, for our own CI (docs/ci-release.md, "What goes into a chart").
+charts.sha256

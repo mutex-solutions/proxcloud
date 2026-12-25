@@ -13,13 +13,18 @@ event is not a pull request or a merge queue run (push to main, tag, schedule, m
 be computed or is empty, when a file under .github/ changed, and when a changed file is in no row of RULES below.
 A merge queue run (merge_group) is classified by the diff of its group, but runs every Go test, the real-guest
 load balancer tests included. On a pull request go_guest (those tests) is selected whenever go_test is.
+bom_upstream (the comparison with upstream, test.yml) is asked for by the BOM and not by the diff: `detect` says 'true'
+on a pull request or a merge queue run whose tree has a release's BOM.
 Standard library only.
 """
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
+
+ROOT = Path(__file__).resolve().parents[2]
 
 # scan name -> dockerfile, build context, APP build argument, image published by docker.yml (None: scanned only).
 IMAGES = {
@@ -175,11 +180,23 @@ def pr_paths(env, git=None):
     return git("diff", "--name-only", "--no-renames", fork, head).splitlines()
 
 
-def detect(env, git=None):
+def release_bom(root=ROOT):
+    """'true' when the BOM of the checked-out tree is a release's: its `release` is not `-dev`, or cannot be read. On a pull
+    request that tree is the merge with its base, so a release line's BOM counts for a change that leaves it alone."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import bom_verify  # here alone: assemble_changelog.py uses this file without it
+    try:
+        release = bom_verify.parse_bom((Path(root) / bom_verify.BOM).read_text(encoding="utf-8"))[0]
+    except (bom_verify.VerifyError, OSError, ValueError):
+        return "true"
+    return str(not release.endswith("-dev")).lower()
+
+
+def detect(env, git=None, root=ROOT):
     """Classify the pull request or merge group of this event; any doubt about the diff runs everything."""
     event = env.get("EVENT_NAME")
     if event not in ("pull_request", "merge_group"):
-        return classify((), f"event {event or 'unknown'} is not a pull request")
+        return {**classify((), f"event {event or 'unknown'} is not a pull request"), "bom_upstream": "false"}
     try:
         out = classify(pr_paths(env, git))
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
@@ -188,7 +205,7 @@ def detect(env, git=None):
         # The queue tests the tree that lands on main: every Go test, whatever the diff selects. Scans and image
         # builds follow the diff, as on the pull request.
         out.update(go_test="true", go_guest="true", reason=out["reason"] + "; the merge queue runs every Go test")
-    return out
+    return {**out, "bom_upstream": release_bom(root)}
 
 
 def asked_for(value):

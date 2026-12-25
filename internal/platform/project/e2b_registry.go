@@ -9,7 +9,9 @@ package project
 //     a finite scan/recheck alone cannot prevent concurrent reference acquisition.
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -241,9 +243,16 @@ const manifestAccept = "application/vnd.oci.image.manifest.v1+json, application/
 	"application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json"
 
 func (o *ociRegistry) do(ctx context.Context, method, path, accept string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, o.base+path, nil)
+	return o.send(ctx, method, path, accept, "", nil)
+}
+
+func (o *ociRegistry) send(ctx context.Context, method, path, accept, contentType string, body io.Reader) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, o.base+path, body)
 	if err != nil {
 		return nil, err
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	if o.pass != "" {
 		req.Header.Set("Authorization", "Bearer "+o.pass)
@@ -360,6 +369,36 @@ func (o *ociRegistry) delete(ctx context.Context, a registryArtifact) error {
 func (o *ociRegistry) remove(ctx context.Context, repo, ref string) error {
 	if _, err := o.head(ctx, http.MethodDelete, "/v2/"+repo+"/manifests/"+ref); err != nil && !isOCIStatus(err, http.StatusNotFound) {
 		return err
+	}
+	return nil
+}
+
+// tagImage puts tag on the image with this digest: its manifest is written once more, and no layer moves.
+func (o *ociRegistry) tagImage(ctx context.Context, repo, digest, tag string) error {
+	path := "/v2/" + repo + "/manifests/"
+	res, err := o.do(ctx, http.MethodGet, path+digest, manifestAccept)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return ociStatus{"GET " + path + digest, res.StatusCode}
+	}
+	manifest, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
+	if err != nil {
+		return err
+	}
+	if got := fmt.Sprintf("sha256:%x", sha256.Sum256(manifest)); got != digest { // cut off, or another one
+		return fmt.Errorf("registry: the manifest of %s@%s has the digest %s", repo, digest, got)
+	}
+	put, err := o.send(ctx, http.MethodPut, path+tag, "", res.Header.Get("Content-Type"), bytes.NewReader(manifest))
+	if err != nil {
+		return err
+	}
+	defer put.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(put.Body, 1<<20))
+	if put.StatusCode != http.StatusCreated {
+		return ociStatus{"PUT " + path + tag, put.StatusCode}
 	}
 	return nil
 }

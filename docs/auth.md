@@ -189,15 +189,15 @@ member stops their keys.
 The registry asks for a pass on every pull and push. The portal is its token service
 (`internal/platform/project/registry_tokens.go`, `GET /api/v1/internal/registry/token`, a public path): the client sends
 its login in the Basic header, and the login is the only proof, whoever passes it on. No release offers the registry yet
-([managed-services.md](managed-services.md#container-registry));
-only the first two logins below can be made, and only once a registry exists. There are four logins:
+([managed-services.md](managed-services.md#container-registry)); nothing makes the third login below, and the others can be
+made only once a registry exists. There are four logins:
 
 | Login | Who | May |
 |---|---|---|
 | A `pcr_` token as the password, any user name | Made by a member (`POST /api/v1/project/{id}/registry/tokens`) | Pull in its project, and push when it was made with `push` |
 | The same, written by the portal into a Secret of a customer's cluster (`POST /api/v1/project/{id}/registry/cluster-access`, `registry_cluster.go`) | The nodes of that cluster | Pull in its project, as long as the project has the cluster. It hangs on no member. Whoever may read Secrets in the namespace has it |
 | The same, made by the platform for one build attempt (`IssueRegistryToken`) | A function's build (nothing asks for one yet) | Pull and push one repository. The pass names the one tag its image is meant for; the registry does not hold that by itself. It ends with the attempt |
-| User `fn.<function id>`, a password derived from the provider's pull key (`secret.pullKey`) | A function's instances | Pull in its project, as long as the function's record exists |
+| User `fn.<function id>`, a password derived from the provider's pull key (`secret.pullKey`) | The machines that start a function of an image of its project's registry (a pull Secret of that function, [managed-functions.md](managed-functions.md#images-of-the-projects-own-registry)) | Pull in its project, as long as the function's record exists |
 
 A member's token acts as that member: for every pass the member must still have `project:cloud_resource:api_access` in
 the project, as when the token was made. Nothing counts the attempts. The logins hold at least 160 bits, one of the wrong
@@ -211,8 +211,8 @@ which the registry reads, the claim `proxcloud` holds `project`, `kind` (`user`,
 `quotaBytes` (what the project may store) and, for a build, `tag`.
 
 The portal signs passes of the kind `portal` for itself (`registry.go` in the same package): to list the repositories, to
-read and delete tags for a member with the right to do so, and to read what each project has stored and how full the
-registry's volume is. No login ever gets one.
+read and delete tags for a member with the right to do so, to put a tag on the image of a function's deployment and take
+it away again, and to read what each project has stored and how full the registry's volume is. No login ever gets one.
 Each names one repository, or the list of all, whose answer is cut to the member's project before it leaves the portal.
 
 ## Organization roles and what follows them
