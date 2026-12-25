@@ -598,7 +598,42 @@ action `LIST_RECORDS` answers the same below `result`, as the MCP tool does, and
 `404` for a resource that is no DNS zone, `409` when the server does not hold the zone for this project, `502` when it
 does not answer. A project has at most 50 zones: past that `POST /api/v1/project/{id}/dns-ownership` and the create of a
 `DNS_ZONE` answer `409`. A set with values that the portal wrote, or relies on, for something else in the project also has
-`managed`: a list of `{nameId, owner, values}`, where `owner` is for example `app/<id>`.
+`managed`: a list of `{nameId, owner, values}`, where `owner` is for example `app/<id>`, or `another project` without a
+`nameId` for one of another project or of this cloud itself (only in a domain at Cloudflare that several opened). In such a zone a record also has
+`proxied: true` when Cloudflare answers for it with addresses of its own, and a `ttl` of `1` is Cloudflare's *Auto*.
+
+**Connecting a domain at Cloudflare** (from v0.18.0). `POST /api/v1/project/{id}/cloud` with
+`{"type": "DNS_ZONE", "data": {"name": "example.org", "credentialId": "<id>"}}`, where `credentialId` is a
+[DNS token](#dns-tokens-of-a-project) of the project. The domain stays where it is and becomes a zone of the project, with the
+same actions as any other. It goes to the project's provider of the kind `dns-hosted` when the request names no service. It needs
+`project:cloud_resource:api_access`; editing records afterwards needs `manage`, as always.
+
+- The token proves that the domain is yours: a TXT value is written at `_acme-challenge.<domain>` and removed again. There is no
+  ownership challenge. `409` with the reason when the token cannot do that, `400` when `name` is only a part of a domain there,
+  `404` for a token of another project, `502` when Cloudflare does not answer, `409` past 50 zones.
+- `data.zone` has `backend: "cloudflare"`, `zoneId`, `credentialId`, `nameservers` (Cloudflare's for this domain) and `status`:
+  `ACTIVE`, `PENDING` (the domain's name servers are elsewhere, so nobody sees the records yet) or `NO_ACCESS` (the token expired, was
+  withdrawn, or does not see the domain any more). The services sync refreshes it, and so does a new token in the place of the old
+  one. No answer of Cloudflare removes the zone here.
+- The same request with another `credentialId` changes the token of a zone that is connected. A token that a zone is opened with
+  cannot be deleted (`409`).
+- A project has one connection for each domain: `409` when another provider of this kind has it already.
+- Two projects may connect the same domain. A name that one of them holds is a conflict for the other, which is not told whose it is.
+- `DELETE /api/v1/project/{id}/cloud/{resourceId}` **disconnects** the zone and needs `api_access` too. The records the portal wrote
+  for this project are taken out; the domain and all other records stay. It does not need `manage`, and connecting does not either.
+  - `502` while Cloudflare does not answer or gives another error, `503` while the portal cannot read the token, `409` when somebody
+    changed one of the portal's records there while the request ran. The zone stays connected. Records that were taken out before the error are written again within the hour, unless you disconnect again first.
+  - With a token that Cloudflare refuses, or that does not see the domain, the zone goes from the project and the portal's records stay at
+    Cloudflare. The API's log names them.
+  - `404` when the zone was disconnected already, also when the domain was connected again since.
+- `SET_RECORD` and `DELETE_RECORD` are about everything at the name and type but the portal's own values. A value that somebody added at
+  Cloudflare since you read the records, and that is not in your list, is deleted without a message: read them again right before.
+- A change of a record is refused (`409`) when somebody changed that name at Cloudflare while the request ran. Nothing was written: try
+  again.
+- With the service `dns` switched off for the region no domain can be connected (`404`). Those that are connected keep working and can be
+  disconnected.
+- Names at the site's own zone (`config.siteZone`, [below](cloud-integration.md#domains-at-cloudflare)) are refused (`409`), and so is
+  an NS record above it.
 
 **Changing a record of a DNS zone.** The actions `SET_RECORD` and `DELETE_RECORD` replace or delete what the caller has at one
 name and type. From v0.18.0 they keep what the portal wrote there, and what it found there and relies on:
@@ -813,7 +848,7 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   - The chain and the key are stored as one blob encrypted with the portal's encryption key (AES-256-GCM, bound to
     the project and the certificate id). `POST` answers `503` on a portal whose encryption key is missing or
     shorter than 32 characters, and nothing is stored. A project's certificates are deleted with the project.
-- **DNS tokens** of a project: a token with which the portal may write records of a domain at Cloudflare.
+- <a id="dns-tokens-of-a-project"></a>**DNS tokens** of a project: a token with which the portal may write records of a domain at Cloudflare.
   Reading needs `project:cloud_resource:read`. Storing, changing, checking and deleting one needs
   `project:cloud_resource:api_access`, not `manage`: the project then acts with somebody's credential at another
   company. **No route returns the token.**
@@ -821,7 +856,7 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     Today `cloudflare` alone.
   - `GET /api/v1/project/{id}/dns-credentials`: a list of `id`, `name`, `provider`, `createdAt`, `checkedAt`, `problem`
     (why Cloudflare refused the token at the last check), `pending` and `leftover` (below) and `zones`: every domain the token
-    **sees**, with `name`, `zoneId`, `active` (Cloudflare serves the domain) and `editable` with `checkedAt`: a record
+    **sees**, with `name`, `zoneId`, `nameServers`, `active` (Cloudflare serves the domain) and `editable` with `checkedAt`: a record
     was **written there and removed again** with this token. Seeing a domain proves no right to change it.
   - `POST .../dns-credentials` with `name` (lowercase letters, digits, dashes, at most 32), `provider` and `token`. The
     token is checked at Cloudflare before it is stored. `400` when Cloudflare refuses it or it sees no domain, and for a
@@ -836,7 +871,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     was written and is not removed yet (then it is in `pending`, and an outage leaves `editable` as it was). `409` while
     another check or change of the same token runs. `502` when Cloudflare does not answer; when that was the write itself,
     the message says that it is not known whether the value was written, and it is in `pending`.
-  - `DELETE .../dns-credentials/{credId}` tries to remove what is pending and answers as `leftover` what may be left.
+  - `DELETE .../dns-credentials/{credId}` answers `409` while a connected zone is opened with the token (for the site: while a
+    provider's `siteZone` is). Otherwise it tries to remove what is pending and answers as `leftover` what may be left.
   - `pending` names test records (`name`, `value`) the portal wrote, or may have written, and still tries to remove: a
     [maintenance job](jobs-scheduling.md#maintenance-jobs) does so every minute. A write whose answer was lost is looked
     for during five minutes. After five refusals, for example of a withdrawn token, the record moves to `leftover`. Such a
@@ -1869,13 +1905,20 @@ the merged configuration when the request includes `config.region` or `config.re
 older provider still works. To resolve the ambiguity, set `config.region` or reduce `config.regions` to one entry.
 Until then, changing `config.services` can change the effective region. The first region by name with the sync
 service enabled wins: `compute` for Proxmox, `kubernetes` for Kamaji, `database` for managed databases,
-`object-store` for Ceph S3 and RustFS, `shares` for TrueNAS and `dns` for PowerDNS. Sandbox accepts any enabled
+`object-store` for Ceph S3 and RustFS, `shares` for TrueNAS and `dns` for PowerDNS and `dns-hosted`. Sandbox accepts any enabled
 service. If none qualifies, the provider uses the first region by name.
 
 **A PowerDNS provider** is tested with `POST /api/v1/admin/service/{id}/test-dns` (`admin:service:manage`, from v0.18.0), with
 its stored key. It changes nothing and is not in the audit log. The answer is `version` and `checks`, a list of `id`,
 `status` (`ok`, `warn`, `fail`) and `message` ([the rows](cloud-integration.md#powerdns-zones)). `400` with the reason when
 the API does not answer, refuses the key or has no server of that id, and for a provider of another kind.
+
+**A `dns-hosted` provider** (from v0.18.0) lets the projects it is attached to connect domains at Cloudflare. `config.siteZone` and
+`config.credentialId` are optional and go together: the ending of the site's own names and a DNS token of the site. A save that sets
+or changes them asks Cloudflare, with a test record at that name, and answers `400` with the reason when the token may not write there,
+`404` or `409` when the token was deleted or changed during the save. It waits for the DNS changes that run at that moment;
+`config.siteDomain` (`{zoneId, name}`) then says which domain holds it and is not taken from a request. `config.provider` cannot
+change from or to this kind.
 
 **A Proxmox provider** has one region, set once, and is compared with the other Proxmox providers at a save
 ([the rules](cloud-integration.md#several-proxmox-clusters)). `POST /api/v1/admin/service` and

@@ -1163,6 +1163,25 @@ function ConnectionTab({ id, provider }: TabProps) {
       </Card>
     )
   }
+  if (provider.config?.provider === "dns-hosted") {
+    const c = asObj(provider.config)
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-eyebrow">Zones at Cloudflare</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <Row label="Region" value={str(c.region)} />
+          <Row label="Site zone" value={str(c.siteZone)} />
+          <Row label="Domain at Cloudflare that holds it" value={str(asObj(c.siteDomain).name)} />
+          <p className="mt-4 text-sm text-muted-foreground">
+            Customers connect a domain they have at Cloudflare with a token of their own. The site zone is optional: it is
+            opened with a token of the site, and no project writes a name in it. Both are set with the Admin API.
+          </p>
+        </CardContent>
+      </Card>
+    )
+  }
   return <Note>Unknown provider type "{str(provider.config?.provider)}" — no connection settings to show.</Note>
 }
 

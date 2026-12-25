@@ -251,7 +251,7 @@ test("a MariaDB database offers no other instance count and no version, and says
     await expect(page.getByRole("button", { name: "Resize", exact: true })).toBeVisible()
     await expect(page.getByRole("button", { name: "Scale replicas" })).toHaveCount(there)
     await expect(page.getByRole("button", { name: "Upgrade version" })).toHaveCount(there)
-    await expect(page.getByTestId("db-single-instance")).toContainText(there ? "(Scale replicas)" : "create a new MariaDB database with more and copy your data into it with a dump")
+    await expect(page.getByTestId("db-single-instance")).toContainText(there ? "does not come back until your operator repairs it" : "create a new MariaDB database with more and copy your data into it with a dump")
   }
 })
 

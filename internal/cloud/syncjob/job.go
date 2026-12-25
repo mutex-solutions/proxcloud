@@ -69,6 +69,7 @@ type Job struct {
 	installedOn   func(ctx context.Context, serviceID string) (bool, error)
 	runActive     func(ctx context.Context, installationID string) (bool, error)
 	shareAccess   func(ctx context.Context, projectID string) error
+	hostedZones   func(ctx context.Context, projectID, serviceID string) (int, error)
 	staleSeeds    func(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) error
 	loadBalancers func(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) error
 	workerFW      func(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) error
@@ -141,6 +142,12 @@ func (j *Job) WithPlatformRunActive(f func(ctx context.Context, installationID s
 // WithShareAccess wires the reconcile of a project's file share exports to its addresses (nil = none).
 func (j *Job) WithShareAccess(f func(ctx context.Context, projectID string) error) *Job {
 	j.shareAccess = f
+	return j
+}
+
+// WithHostedZones wires the state of a project's zones at Cloudflare (project.Handler.RefreshHostedZones; nil = none).
+func (j *Job) WithHostedZones(f func(ctx context.Context, projectID, serviceID string) (int, error)) *Job {
+	j.hostedZones = f
 	return j
 }
 
@@ -502,6 +509,9 @@ func (j *Job) syncService(ctx context.Context, p *project.Project, es *externals
 	if es.IsPowerDNS() {
 		return j.syncPowerDNSService(ctx, p, es)
 	}
+	if es.IsHostedDNS() {
+		return j.syncHostedDNSService(ctx, p, es)
+	}
 	if es.IsSandbox() {
 		n, err := j.syncSandboxService(ctx, p, es)
 		// A DISABLED provider's failing read is reported by the minutely read, once per run (RunSandboxState).
@@ -600,6 +610,23 @@ func (j *Job) syncPowerDNSService(ctx context.Context, p *project.Project, es *e
 		j.log.Error("syncjob: reconcile zones", "project", p.ID, "serviceId", es.ID, "err", err)
 	}
 	return st.Created + st.Updated
+}
+
+// syncHostedDNSService brings the state of the project's zones at Cloudflare up to date. It is no reconcile: no row comes or goes by
+// what a token sees. Cloudflare is one for all projects: when it does not answer one of them, the rest of the run asks no more.
+func (j *Job) syncHostedDNSService(ctx context.Context, p *project.Project, es *externalservice.ExternalService) int {
+	lists, _ := ctx.Value(runZonesKey{}).(map[string]*zoneList)
+	if j.hostedZones == nil || lists[externalservice.ProviderHostedDNS] != nil {
+		return 0
+	}
+	n, err := j.hostedZones(ctx, p.ID, es.ID)
+	if err != nil {
+		j.log.Warn("syncjob: the state of zones at Cloudflare, what is stored stays", "project", p.ID, "serviceId", es.ID, "err", err)
+		if errors.Is(err, project.ErrHostedDown) && lists != nil {
+			lists[externalservice.ProviderHostedDNS] = &zoneList{err: err}
+		}
+	}
+	return n
 }
 
 // syncProxmoxService reconciles the project's SERVER, VOLUME, IMAGE, NETWORK, SECURITY_GROUP and

@@ -239,7 +239,7 @@ export type Location = {
   region?: string
   displayName?: string
   resourceTypes?: string[]
-  /** Backing provider: "proxmox" | "ceph-s3" | "rustfs" | "kamaji" | "dbaas". */
+  /** Backing provider: "proxmox" | "ceph-s3" | "rustfs" | "kamaji" | "dbaas" | "powerdns" | "dns-hosted". */
   provider?: string
   serviceName?: string
   [k: string]: unknown

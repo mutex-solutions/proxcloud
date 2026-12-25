@@ -1915,6 +1915,70 @@ do not know of each other lose values. The rules (`rules.go`):
 
 Deleting a zone deletes everything in it; names that something still needs become to-dos.
 
+### Domains at Cloudflare
+
+`config.provider == "dns-hosted"` serves zones that stay where they are, at Cloudflare. A customer connects a domain with an API token
+of his own ([the request](api.md)); nothing moves, and no DNS server of the site is needed. Code:
+`internal/platform/project/cloud_zones_hosted.go`, `internal/cloud/dnsnames/cloudflare.go`. There is no form for it in the operator
+console yet:
+
+```json
+{"name": "Cloudflare", "type": "CLOUD", "status": "PUBLIC",
+ "config": {"provider": "dns-hosted", "region": "pve", "regions": {"pve": {"displayName": "Lab"}}, "services": {"dns": {"pve": true}}}}
+```
+
+Send it to `POST /api/v1/admin/service`. New projects are attached to it like to any provider; attach the ones that exist on their page.
+A site without this provider has none of it. The API needs to reach `api.cloudflare.com` on port 443.
+
+**The site zone** (`config.siteZone`, `config.credentialId`) is the ending of the names this cloud gives out itself, for example
+`apps.example.net`. It may lie inside a larger domain, `example.net`: the save finds the domain that holds it. First store a token as the
+site's own (`POST /api/v1/admin/dns-credentials`), then save both on the provider. Nothing is named by it yet. From then on:
+
+- A project that connects `example.net` with a token of its own writes nothing at `apps.example.net` or below it, texts for certificates
+  included, and no NS record above it. This holds in the portal only. Whoever has the token can still write there at Cloudflare.
+- The same holds for zones on PowerDNS. A project that has the zone `apps.example.net` or one below it there can still read it, and cannot
+  change it any more. The save does not warn, so look for such zones first.
+- What a project had there before is left as it stands, as a conflict, until it is released. A name at which nothing of the project
+  stands is free for the site, also when the project asked for it first. The portal sees that at its next look: a few minutes for a record
+  that was never written, up to an hour for one that somebody took out.
+- The save waits for the DNS changes that run, on all replicas. A change that waited meanwhile goes by the new ending, or gets `409` after
+  10 seconds, also in zones on PowerDNS.
+- The token opens the whole domain, not only the ending, because Cloudflare limits a token to a domain. Make it for that one domain.
+
+How the records are written:
+
+- **Each value is a record of its own with an id.** A change is one request that adds records and deletes them by id, done whole or not
+  at all ([batch](https://developers.cloudflare.com/dns/manage-dns-records/how-to/batch-record-changes/)). When the portal writes or takes
+  out a record of its own, the values of others at the name, of other programs too, are not touched.
+- **An edit by a customer sets the whole name and type**, as in every zone. What is not in the list he saves is deleted, unless the portal
+  looks after it: also a value that somebody or another program added since he loaded the records. He gets no message about it.
+- **Before each write the name is read again.** When it is not as it was when the same request read it first, nothing is written: an edit
+  gets `409`, and the portal decides again a minute later. What somebody changes in the moment between that look and the request is not
+  seen: Cloudflare has no delete on a condition.
+- **The id says whose record it is** (`dns_name.ids`). When somebody deletes a record of the portal and adds the same value again, that is
+  his record: the portal relies on it and never takes it out.
+- The portal does not switch Cloudflare's proxy on for a record it makes. A record that was proxied and that somebody agreed to replace
+  comes back proxied with *put back*. An edit keeps the proxy of the set it changes, and the ids and comments of the values that stay.
+  Comments of a record that was replaced are lost.
+- **A list that is not whole is an error**, never a shorter zone. No row is archived because a token sees less than before.
+- Two projects, or a project and the site, may open the same domain. The lock and the owner of a name go by the domain at Cloudflare
+  (`cloudflare/<zone id>`), so they are the same for both. A second project cannot take a name over in the portal, also not when the
+  first one's token does not work any more: disconnect the zone there.
+- **A token that does not work any more** makes the names an `ERROR` that says so, and the zone `NO_ACCESS`. A new token
+  (`PUT .../dns-credentials/{credId}`, or connecting again) is all it needs. Disconnecting still works, and deleting the project does; the
+  portal's records then stay at Cloudflare and are in the API's log.
+- **Any other error says nothing about the token**: Cloudflare does not answer or answers something else, or the portal's encryption key is
+  missing on a replica. Then the state stays, and disconnecting or deleting the project has to be tried again. When the key is lost for
+  good, bring it back from a backup, or have the customer enter the token again. A project that is being deleted takes no new token, and its
+  deletion waits. To let it finish without the token, take the portal's records out at Cloudflare by hand, then delete the project's zone
+  rows in the portal's database. Put the id of the project in the place of `PROJECT`:
+
+  ```sql
+  DELETE FROM "cloudResource" WHERE doc->>'projectId' = 'PROJECT' AND doc#>>'{data,zone,backend}' = 'cloudflare';
+  ```
+
+- When a project has a zone of the same name on PowerDNS and at Cloudflare, the portal writes into the first until it is deleted.
+
 ### Ownership proof before creating a zone
 
 Every **new** zone requires a fresh TXT proof before any authoritative zone is created. The console guides the flow;

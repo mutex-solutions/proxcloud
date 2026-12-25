@@ -131,6 +131,10 @@ func (h *Handler) dnsPlaces(ctx context.Context, projectID string) ([]dnsnames.P
 
 // dnsPlacesByRow also answers the place of each zone row, by the row's id.
 func (h *Handler) dnsPlacesByRow(ctx context.Context, projectID string) ([]dnsnames.Place, map[string]dnsnames.Place, error) {
+	if projectID == dnsnames.Site {
+		places, _, err := h.siteZones(ctx)
+		return places, nil, err
+	}
 	p, err := h.svc.GetProjectByID(ctx, projectID)
 	var he *httpx.HTTPError
 	if errors.As(err, &he) && he.Status == http.StatusNotFound || err == nil && p.Status == StatusDeleted {
@@ -146,6 +150,13 @@ func (h *Handler) dnsPlacesByRow(ctx context.Context, projectID string) ([]dnsna
 	if len(rows) == 0 {
 		return nil, nil, nil
 	}
+	_, reserved, err := h.siteZones(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	hosted := slices.Clone(rows)
+	rows = slices.DeleteFunc(rows, func(r cloud.CloudResource) bool { return isHostedZone(&r) })
+	hosted = slices.DeleteFunc(hosted, func(r cloud.CloudResource) bool { return !isHostedZone(&r) })
 	bound := p.ServiceIDs()
 	servers, err := h.dnsServerNames(ctx)
 	if err != nil {
@@ -209,9 +220,27 @@ func (h *Handler) dnsPlacesByRow(ctx context.Context, projectID string) ([]dnsna
 		}
 		keyOf[rows[i].ID] = place.Key
 	}
+	// Behind those on PowerDNS: of two zones with one name the first holds the project's records, and connecting one moves none.
+	for i := range hosted {
+		place, err := h.hostedPlace(ctx, &hosted[i])
+		if err != nil {
+			return nil, nil, err
+		}
+		first, ok := byKey[place.Key]
+		if !ok {
+			order = append(order, place.Key)
+		}
+		if !ok || first.Err != nil && place.Err == nil {
+			byKey[place.Key] = place
+		}
+		keyOf[hosted[i].ID] = place.Key
+	}
 	var out []dnsnames.Place
 	for _, k := range order {
-		out = append(out, byKey[k])
+		place := byKey[k]
+		place.Reserved = reserved
+		byKey[k] = place
+		out = append(out, place)
 	}
 	byRow := map[string]dnsnames.Place{}
 	for row, k := range keyOf {
@@ -235,6 +264,9 @@ func (h *Handler) zonePlace(ctx context.Context, proj *Project, cr *cloud.CloudR
 
 // dnsResolvers are those of the project's DNS provider, else the public ones: the operator's choice, never a customer's.
 func (h *Handler) dnsResolvers(ctx context.Context, projectID string) ([]string, error) {
+	if projectID == dnsnames.Site {
+		return powerdns.OwnershipResolvers(nil)
+	}
 	p, err := h.svc.GetProjectByID(ctx, projectID)
 	if err != nil {
 		return nil, err

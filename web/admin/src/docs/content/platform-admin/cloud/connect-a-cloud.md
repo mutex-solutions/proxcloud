@@ -217,3 +217,7 @@ A PowerDNS provider has **Test connection** on its **Connection** tab. It uses t
 - **name-server**: each name server of the provider is asked, over TCP port 53, for the customer zone with the highest serial number. A warning means that it has another serial or that the portal cannot reach it. A failure means that it answers but does not serve the zone: customers' domains that point at it do not work there. PowerDNS copies nothing by itself for these zones (kind `Native`), so set up database replication.
 
 A project can have at most 50 zones. A project with more keeps them and gets no new one.
+
+## Domains at Cloudflare
+
+A provider of the kind `dns-hosted` lets customers connect domains that stay at Cloudflare, each with a token of their own. It has no form yet: add it with the Admin API, as the repository document `docs/cloud-integration.md` shows under "Domains at Cloudflare". Then attach the projects that should have it. Its page shows the optional *site zone*, the ending of the names this cloud gives out itself, and the domain at Cloudflare that holds it. No project can write a name there through the portal, also not in a zone it has on PowerDNS at or below that ending.

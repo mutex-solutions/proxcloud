@@ -87,7 +87,8 @@ on("GET /project/:pid/cloud/:resourceId/records", ({ params }) => {
   return {
     data: [
       { name, type: "NS", ttl: 3600, records: [{ content: "ns1.example.net.", disabled: false }] },
-      { name: `www.${name}`, type: "A", ttl: 300, records: [{ content: "203.0.113.10", disabled: false }] },
+      // __mockRecordTtl: a spec's stand-in for the TTL.
+      { name: `www.${name}`, type: "A", ttl: (globalThis as { __mockRecordTtl?: number }).__mockRecordTtl ?? 300, records: [{ content: "203.0.113.10", disabled: false }] },
     ],
   }
 })

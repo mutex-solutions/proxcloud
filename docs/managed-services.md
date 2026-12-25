@@ -2616,7 +2616,8 @@ them (`objectstore` and `objectstore-internal` on the upstream-pinned `rustfs` c
 #### Database engines beyond PostgreSQL
 
 **This release installs an engine's operator and nothing more: the databases provider still offers PostgreSQL only.**
-The first engine is MariaDB. PostgreSQL's operator (CloudNativePG) is part of every platform.
+The first engine is MariaDB. PostgreSQL's operator (CloudNativePG) is part of every platform. No platform runs the operator
+of another engine: [what was tried of the others](managed-dbaas.md#what-was-tried-of-the-other-engines).
 
 `spec.databases.engines` names the engines the platform runs an operator for, today `mariadb`. A spec without the
 block, or with an empty list, renders what it rendered before. The settings page has the tick **Sell MariaDB** for it, which stays

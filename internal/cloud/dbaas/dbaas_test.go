@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -1596,6 +1597,66 @@ func TestFractionalSecondsAreOfferedAsFloat(t *testing.T) {
 				t.Errorf("%s %s is offered as %q, want float", c.engine, c.name, p.Kind)
 			}
 		}
+	}
+}
+
+// Strimzi takes no unit on a broker setting and leaves the cluster not ready for one, so the help of each size of Kafka's,
+// its limits, which the console shows in the empty field, and every refusal are plain numbers.
+func TestKafkaSizesAskForPlainBytes(t *testing.T) {
+	const plain = "a plain number of bytes, such as 1048576"
+	unit := regexp.MustCompile(`[0-9][kKMG]i?B`)
+	for _, p := range ParamsFor(EngineKafka) {
+		if p.Kind == "bool" && !strings.Contains(p.Help, "Enter true or false.") { // the portal also takes on, off, 0 and 1, Kafka does not
+			t.Errorf("%s does not say what to enter: %q", p.Name, p.Help)
+		}
+		if p.Kind != "bytes" {
+			continue
+		}
+		if !strings.Contains(p.Help, plain) || unit.MatchString(p.Min+" "+p.Max) {
+			t.Errorf("%s does not ask for plain bytes: %q, %s to %s", p.Name, p.Help, p.Min, p.Max)
+		}
+		if err := ValidateParameters(EngineKafka, map[string]string{p.Name: "2MiB"}); err == nil || !strings.Contains(err.Error(), "must be "+plain) {
+			t.Errorf("%s: 2MiB is answered with %v", p.Name, err)
+		}
+		for _, v := range []string{"1", "99999999999"} {
+			if err := ValidateParameters(EngineKafka, map[string]string{p.Name: v}); err == nil || unit.MatchString(err.Error()) {
+				t.Errorf("%s: %s is answered with %v", p.Name, v, err)
+			}
+		}
+	}
+	// What was accepted is accepted, and the other engines keep their units.
+	for _, v := range []string{"1048576", "1MB", "64MB"} {
+		if err := ValidateParameters(EngineKafka, map[string]string{"log.segment.bytes": v, "message.max.bytes": v}); err != nil {
+			t.Errorf("%s is refused: %v", v, err)
+		}
+	}
+	if err := ValidateParameters(EnginePostgreSQL, map[string]string{"shared_buffers": "2MiB"}); err == nil || !strings.Contains(err.Error(), "a size like 256MB") {
+		t.Errorf("shared_buffers: 2MiB is answered with %v", err)
+	}
+}
+
+// Valkey evicts at its maxmemory only. While neither the chart nor a setting gives a database one, the help of the two
+// settings about eviction says that they do nothing.
+func TestValkeyEvictionHasNoEffectWithoutALimit(t *testing.T) {
+	chart, err := os.ReadFile("../../../deploy/charts/database-cluster/templates/valkey/valkey.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := regexp.MustCompile(`(?m)^\s*maxmemory:`).Match(chart)
+	about := 0
+	for _, p := range ParamsFor(EngineValkey) {
+		limit = limit || p.Name == "maxmemory"
+		if strings.HasPrefix(p.Name, "maxmemory-") {
+			about++
+		}
+	}
+	for _, p := range ParamsFor(EngineValkey) {
+		if strings.HasPrefix(p.Name, "maxmemory-") && strings.Contains(p.Help, "no effect") == limit {
+			t.Errorf("a database has a memory limit: %v, and the help of %s says %q", limit, p.Name, p.Help)
+		}
+	}
+	if about != 2 {
+		t.Errorf("%d settings about eviction, not 2", about)
 	}
 }
 

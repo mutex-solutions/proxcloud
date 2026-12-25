@@ -19,6 +19,10 @@ type Access struct {
 	Owner, Sub  string
 	// Allowed asks again, in the transaction that stores a token, whether the caller may still do it.
 	Allowed func(context.Context) error
+	// InUse refuses to delete a token that something still writes with, in the transaction that deletes it. nil: nothing does.
+	InUse func(ctx context.Context, credentialID string) error
+	// Replaced is told that a credential has another token. nil: nobody asks.
+	Replaced func(context.Context, *Credential)
 	// Audit records a change (CREATE, UPDATE, DELETE) or a check (CHECK) with what is safe to keep. nil: the caller's
 	// router does it.
 	Audit func(action string, c *Credential, check *CheckResult)
@@ -81,10 +85,13 @@ func Routes(r chi.Router, prefix string, gate Gate) {
 			return nil, err
 		}
 		a.audit("UPDATE", c, nil)
+		if a.Replaced != nil && strings.TrimSpace(req.Token) != "" {
+			a.Replaced(r.Context(), c)
+		}
 		return c.view(), nil
 	}))
 	r.Delete(prefix+"/dns-credentials/{credId}", handle(true, func(a *Access, r *http.Request) (any, error) {
-		c, left, err := a.Credentials.Delete(r.Context(), a.Owner, chi.URLParam(r, "credId"))
+		c, left, err := a.Credentials.Delete(r.Context(), a.Owner, chi.URLParam(r, "credId"), a.InUse)
 		if err != nil {
 			return nil, err
 		}

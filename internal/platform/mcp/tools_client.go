@@ -392,7 +392,7 @@ var clientManagedTools = []toolDef{
 		"Database resource id.", dataParam("{\"databases\": [{\"name\": string, \"owner\": string (a listed user)}], \"users\": [{\"name\": string, \"databases\": [string] (listed databases it may use), \"roles\": [string] (opensearch only)}], \"roles\": [{\"name\": string, \"indexPatterns\": [string], \"actions\": [string]}] (opensearch only), \"backupFirst\": boolean}. A name is lower-case letters, digits and underscores, a letter first, at most 31 characters.", true))),
 	destructive(action("set_database_parameters", "Set a managed database's runtime settings. The list is the whole set: a setting left out returns to the engine's default, so read the current ones first (data.database.parameters of get_cloud_resource). The settings an engine takes, with their kind and bounds, are databaseParameters on the database service in list_project_services. A value is a string; an int, float or duration setting also takes a number (1.1 or \"1.1\"), whole for an int or a duration. A number is taken by its value (1e3 as 1000, 200.0 as 200); a number in a string is a plain decimal, no leading zero or exponent. Answers {result: \"UPDATING\", restarts}: restarts true means the change restarts the database, which drops its connections.", "SET_PARAMETERS",
 		"Database resource id.", dataParam("{\"parameters\": {string: string or number}} (the whole set, required: {} clears every setting).", true))),
-	listOf("list_dns_zones", "List the project's DNS zones (existing legacy zones remain manageable without a new proof).", "DNS_ZONE"),
+	listOf("list_dns_zones", "List the project's DNS zones (existing legacy zones remain manageable without a new proof). data.zone.backend cloudflare marks a zone that stays at Cloudflare and is connected here; its status is ACTIVE, PENDING (the domain's name servers are elsewhere) or NO_ACCESS (its token does not work).", "DNS_ZONE"),
 	{
 		name:   "create_dns_ownership_challenge",
 		desc:   "Start a nonexclusive DNS ownership challenge before creating a zone. Returns a TXT recordValue ONCE; publish it at the current independent DNS host, not a zone created here first. Pending expires in 30 minutes and reserves nothing. Then verify_dns_ownership and create_dns_zone within 10 minutes. Requires project cloud-manage.",
@@ -418,10 +418,10 @@ var clientManagedTools = []toolDef{
 		params: []param{projectID, {name: "ownershipId", typ: "string", in: "path", required: true, desc: "Challenge id."}, serviceIDParam("DNS")},
 	},
 	{
-		name: "create_dns_zone", desc: "Create a zone ONLY after verify_dns_ownership succeeded for this project, provider and exact name. The fresh proof is consumed before the upstream request; after an uncertain failure check list_dns_zones, and start a new challenge if absent. Keep current DNS hosting until proof succeeds, then delegate to the shown name servers.",
+		name: "create_dns_zone", desc: "Create a zone ONLY after verify_dns_ownership succeeded for this project, provider and exact name. The fresh proof is consumed before the upstream request; after an uncertain failure check list_dns_zones, and start a new challenge if absent. Keep current DNS hosting until proof succeeds, then delegate to the shown name servers. A domain at Cloudflare is not created but connected, on a provider of the kind dns-hosted: send credentialId, the id of a DNS token stored through the API, in place of ownershipId. That needs the permission api_access, tests the token with a record that is removed again, and moves nothing.",
 		method: "POST", path: "/api/v1/project/{id}/cloud",
 		params: []param{projectID, serviceIDParam("DNS"), {name: "type", in: "body", fixed: "DNS_ZONE"},
-			dataParam("{\"name\": string, \"ownershipId\": string} (both required; id from a fresh verified challenge).", true)},
+			dataParam("{\"name\": string, \"ownershipId\": string} (id from a fresh verified challenge), or {\"name\": string, \"credentialId\": string} to connect a domain at Cloudflare.", true)},
 	},
 	{
 		name:   "list_dns_records",
@@ -435,7 +435,7 @@ var clientManagedTools = []toolDef{
 		dataParam("{\"name\": string (required), \"type\": string (required, e.g. A, AAAA, CNAME, MX, TXT), \"ttl\": integer, \"records\": [string] (required)}.", true))),
 	action("delete_dns_record", "Delete the records of one name and type from a DNS zone. Values that the portal wrote there for something else in the project stay, and a set that is all the portal's is refused (409).", "DELETE_RECORD", "DNS zone resource id.",
 		dataParam("{\"name\": string, \"type\": string} (both required).", true)),
-	deleteOf("delete_dns_zone", "Delete a DNS zone. Irreversible: the zone and every record still in it are deleted at once, and the name servers stop answering for the domain. Creating the zone again needs a new verified ownership challenge. An id that is not a DNS zone is refused (409).", "DNS_ZONE",
+	deleteOf("delete_dns_zone", "Delete a DNS zone. Irreversible: the zone and every record still in it are deleted at once, and the name servers stop answering for the domain. Creating the zone again needs a new verified ownership challenge. A zone at Cloudflare (data.zone.backend cloudflare) is only disconnected, which needs the permission api_access: the records the portal wrote there for this project go, the domain and all other records stay. An id that is not a DNS zone is refused (409).", "DNS_ZONE",
 		"DNS zone resource id (from list_dns_zones)."),
 }
 

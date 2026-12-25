@@ -274,14 +274,30 @@ A PostgreSQL or FerretDB database stops when its disk is full. Its owner sees it
 
 With backups, a database with several instances keeps only a part of its log for an instance that does not follow. Without backups it keeps all of it, because the instance could not catch up otherwise, and the disk can fill. The owner's page names the instance: rebuild it, or grow the storage.
 
-The storage of a MySQL database grows from database chart 0.6.4 on. On an older chart the owner is told that its volumes cannot grow. Move the database to the newer chart; from 0.6.2 or 0.6.3 that restarts nothing by itself.
+### Engines a platform does not have
+
+A platform runs the operators of PostgreSQL and, where you tick it, MariaDB. MySQL, Valkey, Kafka and OpenSearch exist only on a database cluster that you run yourself, where you install the engine's operator and list the engine on the provider's page under **Cloud providers**, in **Engines**. Each was tried on a test cluster, none on a platform or a lab with Proxmox. What to list for an engine that you do not offer yet:
+
+| Engine | Line | Why |
+|---|---|---|
+| Kafka | `kafka=4.3.0@3` | With three brokers a new size, an upgrade and the loss of a broker worked. Brokers added to a single one do not protect the topics it had, and brokers cannot be removed. |
+| OpenSearch | `opensearch=3.3.0@3` | With three nodes a new size, a setting, an upgrade and the loss of a node worked. A delete leaves the volumes until the project's last database is gone. With one node a new size, setting or version never takes effect. |
+| Valkey | `valkey=9.0@1` | A cache only: a crash loses the writes since the last snapshot. With three nothing takes over, and many writes are refused. |
+| FerretDB | `ferretdb=2.7@1` | With three nothing was lost, but after a failover or a delete an instance hangs for up to 30 minutes, and nobody could write while the machine was away. An upgrade leaves the old extension in the database. The newest release is from November 2025, with PostgreSQL 17.6 in it: no fix since then. |
+| MySQL | None | Nobody can log in to a new database, and its backups fail, while the console says that it is ready. A restored database can be ready and empty. |
+
+A new line without `@` offers one instance, which is wrong for Kafka and OpenSearch. Give each engine a price rule too: usage that matches none is billed as zero.
+
+**When you offer one of them already,** change only the numbers after `@`, and databases that exist keep running as they are. Taking `@` away changes nothing. Keep every version that a database still has: a FerretDB backup can be restored into the same version only. A newer version in the line is offered as an upgrade to each older database, also when it is the only one, so stay with 2.5 where your FerretDB databases have it. Ask the owner of a Valkey with three instances to copy its data into a new one rather than scale it down, which can leave it broken. Do not take away the line of an engine that still has databases: they cannot be scaled or upgraded then. Set `"closed": true` on it through the API instead, which stops new databases only. The operator guide (docs/managed-dbaas.md, "What was tried of the other engines") has the versions and the figures.
+
+**FerretDB on a platform.** It needs no operator of its own, so listing it is enough to sell it there too. But do not save the provider's page of a platform with object storage: a save loses the settings of the platform's backup store, and the portal then refuses every action on all databases of the provider, PostgreSQL's too, until the next apply of the platform. They keep running meanwhile. Change the engines through the API instead: the operator guide says how, under "Provider registration".
 
 ### Make services highly available
 
 A service goes on through a restart of one machine only when it has several replicas and the platform has several machines for them.
 
 1. Give the platform three `kamaji` and three `dbaas` machines, each on a Proxmox node of its own, and two or more `system` machines. Three control plane machines cover the loss of one of them, not of their Proxmox node, because all three are on the same one: while that node is away no database fails over. Do this in an apply of its own, after the portal's upgrade and **before** the platform upgrade that grows etcd to three members and before a service gets more replicas: what runs already does not move to a machine that is added later. Choose a quiet hour: before the upgrade, each machine that joins can cut connections to every cluster API and database for some seconds. Leave the machines as they are in the upgrade itself. While all members of etcd are on one machine, clusters are not offered high availability. The operator guide (docs/managed-services.md, "How to become highly available") says what to do on a platform that grew first.
-2. Ask the owners of the services that step 4 lists to press **Turn on high availability** on the cluster's page, or **Scale replicas** on the database's page. Both pages recommend it. A cluster does not go back to one replica. **Scale replicas** also moves a PostgreSQL or FerretDB database to the current database chart, so that a planned restart hands over to another instance. A database with backups on a store that you configured yourself keeps its chart: move it first (docs/managed-dbaas.md, "Chart pin / platform update").
+2. Ask the owners of the services that step 4 lists to press **Turn on high availability** on the cluster's page, or **Scale replicas** on the page of a PostgreSQL database. Both pages recommend it. For a MariaDB database the number is chosen when it is created. More instances of FerretDB did not help when a machine failed ([why](#engines-a-platform-does-not-have)). A cluster does not go back to one replica. **Scale replicas** also moves a PostgreSQL or FerretDB database to the current database chart, so that a planned restart hands over to another instance. A database with backups on a store that you configured yourself keeps its chart: move it first (docs/managed-dbaas.md, "Chart pin / platform update").
 
 Each object store is one pod, and a sandbox runs on one machine: neither has several replicas.
 

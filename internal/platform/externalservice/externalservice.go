@@ -117,6 +117,26 @@ func (e *ExternalService) IsTrueNAS() bool { return e.Provider() == "truenas" }
 // IsPowerDNS reports a DNS zone provider (config.provider == "powerdns").
 func (e *ExternalService) IsPowerDNS() bool { return e.Provider() == "powerdns" }
 
+// ProviderHostedDNS is the kind of a provider whose zones stay where they are, at Cloudflare: a customer opens one with a token of
+// his own, and the site its own zone. Config: siteZone, the ending of the names this cloud gives out itself, and credentialId,
+// the site's token for the domain that holds it; both or none.
+const ProviderHostedDNS = "dns-hosted"
+
+func (e *ExternalService) IsHostedDNS() bool { return e.Provider() == ProviderHostedDNS }
+
+// ServesDNS reports a provider of DNS zones, wherever they are.
+func (e *ExternalService) ServesDNS() bool { return e.IsPowerDNS() || e.IsHostedDNS() }
+
+// SiteZone is config.siteZone, without the final dot, and where it is: the site's token and the domain at Cloudflare that holds it,
+// both found when the setting was saved.
+func (e *ExternalService) SiteZone() (name, credentialID, zoneID, domain string) {
+	d, _ := e.Config[SiteDomainKey].(map[string]any)
+	return str(e.Config["siteZone"]), str(e.Config["credentialId"]), str(d["zoneId"]), str(d["name"])
+}
+
+// SiteDomainKey is the config key that a save of siteZone fills in: {zoneId, name}.
+const SiteDomainKey = "siteDomain"
+
 // PowerDNSService builds the zone service: config apiUrl, serverId, nameservers; secret apiKey.
 func (e *ExternalService) PowerDNSService() (*powerdns.Service, error) {
 	return powerdns.New(str(e.Config["apiUrl"]), str(e.Config["serverId"]), str(e.secretMap()["apiKey"]), strList(e.Config["nameservers"]))
@@ -251,7 +271,7 @@ func (e *ExternalService) syncServiceSlug() string {
 		return "object-store"
 	case e.IsTrueNAS():
 		return "shares"
-	case e.IsPowerDNS():
+	case e.ServesDNS():
 		return "dns"
 	default:
 		return "" // Sandbox has no regional sync gate; any enabled service counts.
