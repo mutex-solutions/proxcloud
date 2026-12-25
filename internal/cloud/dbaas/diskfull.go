@@ -22,6 +22,9 @@ import (
 // spec.storage.size reaches no volume claim until somebody enlarges the claims.
 const phaseDiskFull = "Not enough disk space"
 
+// phaseHealthy is the phase of a Cluster that has nothing left to do.
+const phaseHealthy = "Cluster in healthy state"
+
 const diskFullMessage = "The disk is full. Grow the storage, and the database goes on by itself, usually within a few minutes."
 
 func diskFull(c map[string]any) bool { return digStr(c, "status", "phase") == phaseDiskFull }

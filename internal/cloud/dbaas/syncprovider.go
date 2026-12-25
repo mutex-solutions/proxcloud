@@ -50,7 +50,14 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 		return nil, err
 	}
 	ns := NamespaceFor(p.projectID)
-	var pods []map[string]any              // the namespace's, read when the first database is not ready
+	var pods []map[string]any // the namespace's, read when the first database needs them
+	readPods := func() []map[string]any {
+		if pods == nil {
+			pods, _ = s.api.ListPods(ctx, ns, "") // best effort, once per project
+			pods = append([]map[string]any{}, pods...)
+		}
+		return pods
+	}
 	var clusters map[string]map[string]any // by name, read when the first database is on CloudNativePG
 	var mariadbs map[string]map[string]any // the same for mariadb-operator
 	out := make([]cloud.CloudResource, 0, len(apps))
@@ -86,13 +93,14 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 		// the scheduler cannot place (no database node has the CPU or memory left). Without it the row read
 		// PROGRESSING for as long as the room was missing.
 		if d, _ := data["database"].(map[string]any); d["status"] != "READY" {
-			if pods == nil {
-				pods, _ = s.api.ListPods(ctx, ns, "") // best effort, once per project
-				pods = append([]map[string]any{}, pods...)
-			}
-			if msg := unschedulable(pods, PodNamePrefixFor(engine, id)); msg != "" {
+			if msg := unschedulable(readPods(), PodNamePrefixFor(engine, id)); msg != "" {
 				d["status_message"] = msg
 			}
+		}
+		// The new system image is asked for, and not every instance runs it yet.
+		if movedSystemImage(app) && systemImageShown(app, readPods()) {
+			d := data["database"].(map[string]any)
+			d["system_image_updating"], d["notice"] = true, systemImageUpdating
 		}
 		// From the live Cluster: how long a planned restart waits for open connections (a platform upgrade sets it without
 		// a new chart; absent, the console says 180), and how many instances are ready beside `replicas`, the ones asked
@@ -112,11 +120,7 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 					// Said alone: an instance that does not follow cannot be rebuilt before the primary is back.
 					d["disk_full"], d["status_message"] = true, diskFullMessage
 				} else if mayNotFollow(c) {
-					if pods == nil {
-						pods, _ = s.api.ListPods(ctx, ns, "")
-						pods = append([]map[string]any{}, pods...)
-					}
-					if stuck := s.notFollowing(ctx, ns, c, pods, time.Now()); len(stuck) > 0 {
+					if stuck := s.notFollowing(ctx, ns, c, readPods(), time.Now()); len(stuck) > 0 {
 						d["stuck_instances"] = stuck
 					}
 				}
@@ -319,6 +323,9 @@ func databaseData(app map[string]any, source *databaseSource) map[string]any {
 	if source.svc != nil {
 		if notice := postgresNotice(app, source.svc.cfg.ChartVersion); notice != "" {
 			d["notice"] = notice
+		}
+		if hasOldSystemImage(app, source.svc.cfg.ChartVersion) {
+			d["system_image_update"] = true // UPDATE_SYSTEM_IMAGE is for this one
 		}
 	}
 	// A restored MariaDB is its source as of one backup, which MariaDBRestorePoint named. Before that only a time was
