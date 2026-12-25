@@ -143,6 +143,10 @@ func TestChartMariaDBStaging(t *testing.T) {
 				if o["spec"].(map[string]any)["timeout"] != "12h" {
 					t.Errorf("%s: timeout %v", job, dig(o, "spec", "timeout"))
 				}
+				// A job that is killed must not leave the replica that it reads stopped, and must fit on a machine that is full.
+				if args, _ := dig(o, "spec", "args").([]any); !slices.Contains(args, any("--skip-safe-slave-backup")) || dig(o, "spec", "resources", "requests", "memory") != "1Mi" {
+					t.Errorf("%s: args %v, asks for %v", job, args, dig(o, "spec", "resources", "requests"))
+				}
 			}
 		}
 		if replica, _ := dig(objects["MariaDB "], "spec", "replication", "replica").(map[string]any); replica != nil {

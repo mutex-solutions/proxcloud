@@ -407,7 +407,7 @@ Published charts:
   [a MariaDB database from chart 0.7.0](../../docs/managed-dbaas.md#a-mariadb-database-from-chart-070). No release pins 0.7.0.
 
   0.7.1 of `database-cluster` lets the backup jobs of a MariaDB, and with them the repair of a replica, run on a machine whose memory
-  databases have taken. They asked for 256 MiB there and waited for ever. From 0.7.0 the update restarts no instance; the proxies are replaced, as by
+  databases have taken. They asked for 128 MiB there and waited for ever. A backup no longer stops the replica that it reads. From 0.7.0 the update restarts no instance; the proxies are replaced, as by
   every chart update.
 
 ## Publishing

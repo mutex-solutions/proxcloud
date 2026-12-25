@@ -126,9 +126,9 @@ volume:
      a database beside it.
      CPU and memory are as good as nothing on purpose. The job has to run on the
      machine of the instance it reads, and databases can have taken all of its
-     memory: 256 MiB more did not fit, so there was no backup, and a replica
-     that waits for one was not made again. A job that is over its request is
-     the first that Linux ends when the machine runs short, and is tried again. */}}
+     memory: 128 MiB more did not fit, so there was no backup, and a replica
+     that waits for one was not made again. When the machine runs short, Linux
+     ends this job before a database (oom_score_adj), and it is tried again. */}}
 {{- define "database-cluster.mariadbJobResources" -}}
 requests:
   cpu: 1m
@@ -189,6 +189,11 @@ timeout: 12h
 tolerations:
   {{- toYaml . | nindent 2 }}
 {{- end }}
+{{- /* The operator has mariadb-backup stop the SQL thread of the replica that it reads (--safe-slave-backup). A job that is killed
+     leaves it stopped, and nothing starts it again: the replica reads as not ready without an error, and no repair begins.
+     The last one of the two counts. What it is for is open temporary tables in statements of the binary log: a replica made from
+     such a copy can stop at a table it does not have, which is an error, and an error is repaired. */}}
+args: ["--skip-safe-slave-backup"]
 resources:
   {{- include "database-cluster.mariadbJobResources" .root | nindent 2 }}
 stagingStorage:

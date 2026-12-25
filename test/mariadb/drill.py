@@ -828,10 +828,10 @@ def room():
         neighbours("neighbours-too", (512 - 16) << 20)
         got = here.back_up_now()
         say(True, f"tree a backup runs on a machine with 16 MiB of memory to give away: {len(got)} files")
-        neighbours("as-in-0-7-0", 256 << 20, nodeSelector={"drill-room-here": "yes"}, tolerations=tolerations)  # what the job asked for before 0.7.1
+        neighbours("as-in-0-7-0", 128 << 20, nodeSelector={"drill-room-here": "yes"}, tolerations=tolerations)  # what the job asked for before 0.7.1
         time.sleep(20)
         said = waits("as-in-0-7-0")
-        say(bool(said), f"old  a pod that asks for 256 MiB, as that job did in 0.7.0, does not fit there: {said}")
+        say(bool(said), f"old  a pod that asks for 128 MiB, as that job did in 0.7.0, does not fit there: {said}")
     finally:
         kube("delete", "pod", "neighbours", "neighbours-too", "as-in-0-7-0", "--ignore-not-found")
 
