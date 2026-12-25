@@ -1249,6 +1249,11 @@ The console sells MariaDB from this chart on. What it changes:
   first. A job asks for all of `config.database.mariadbStagingGi`, which a managed-services platform sets to half of the disk, and
   for 20 GiB, **whatever size the disk has**, where the provider has no such key. With half of the disk two never run on one
   machine: the second waits, and shows as `pending`. A backup may use 45 % of the figure, so that it can be restored in the whole.
+- **A backup needs no memory to give away** (chart 0.7.1). Its job runs beside the instance it reads and nowhere else. On 0.7.0 it asked
+  for 256 MiB, so on a machine whose memory databases had taken it waited for ever, and so did the replica that was to be made from
+  it: after the loss of one machine a database of three had one instance left. The job now asks for next to nothing and may take
+  1 GiB. When the machine really runs short, Linux ends the job and not a database, and the job is tried again. A restore still asks for the
+  size of the database.
 - **How much data can be backed up** is an estimate, for data that does not compress, from a run without other writes: about a
   tenth of the disk when the figure is half of it, 4 GiB with 40 GiB and 16 GiB with 160 GiB. With the default of 20 it is about
   **4 GiB on any disk**. A run that needs more is stopped,

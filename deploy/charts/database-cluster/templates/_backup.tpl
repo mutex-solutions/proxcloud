@@ -123,11 +123,16 @@ volume:
      on the volume of a replica. Each asks for all of mariadb.stagingGi. The provider sets it to half of a machine's system disk
      (20 fits 40 GiB): the scheduler then lets one run after the other on a
      machine. Over the limit the kubelet stops the job once it measures, and not
-     a database beside it. */}}
+     a database beside it.
+     CPU and memory are as good as nothing on purpose. The job has to run on the
+     machine of the instance it reads, and databases can have taken all of its
+     memory: 256 MiB more did not fit, so there was no backup, and a replica
+     that waits for one was not made again. A job that is over its request is
+     the first that Linux ends when the machine runs short, and is tried again. */}}
 {{- define "database-cluster.mariadbJobResources" -}}
 requests:
-  cpu: 50m
-  memory: 128Mi
+  cpu: 1m
+  memory: 1Mi
   ephemeral-storage: {{ int .Values.mariadb.stagingGi }}Gi
 limits:
   cpu: "1"

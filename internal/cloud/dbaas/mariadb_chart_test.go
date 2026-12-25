@@ -152,7 +152,7 @@ func TestChartMariaDBStaging(t *testing.T) {
 			asks, _ := dig(replica, "bootstrapFrom", "restoreJob", "resources").(map[string]any)
 			read("repair's restore", asks, "")
 			// The replica's pod stays on the machine, with its room, while the job runs beside it.
-			if digStr(asks, "requests", "memory") != "128Mi" {
+			if digStr(asks, "requests", "memory") != "1Mi" {
 				t.Errorf("a repair needs the room of the database twice: %v", asks)
 			}
 		}

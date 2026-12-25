@@ -741,7 +741,7 @@ def repair():
         job, pod = get("job", f"{db.id}-2-pb-init"), get("pod", f"{db.id}-2")
         return job and pod and (job["spec"]["template"]["spec"], pod["spec"])
     job, pod = wait("the job that fills the replica", 300, beside)
-    say((job["nodeSelector"]["kubernetes.io/hostname"], needs(job)) == (pod["nodeName"], (50, 128 << 20)) and needs(pod)[1] >= 1 << 30,
+    say((job["nodeSelector"]["kubernetes.io/hostname"], needs(job)) == (pod["nodeName"], (1, 1 << 20)) and needs(pod)[1] >= 1 << 30,
         f"tree the job of a repair goes to the machine that holds the replica's pod, and asks for little beside it: CPU and memory {needs(job)}, the pod {needs(pod)}")
     db.restarted(pods, 900)
     got = [db.sql("SELECT (SELECT COUNT(*) FROM app.t WHERE v <> 'only here'), @@max_connections", i) for i in range(3)]
@@ -772,12 +772,22 @@ def room():
     source = DB("tree", p + "0", instances=3).ready(600)
     source.fill(100)
     source.back_up_now()
+    run("kubectl", "label", "node", full, "drill-room-here=yes", "--overwrite")
+    here = {which: DB(which, f"{p}{n}", scheduling={"nodeSelector": {"drill-room-here": "yes"}, "tolerations": [{"key": "drill", "operator": "Exists", "effect": "NoSchedule"}]})
+            for n, which in ((8, "last"), (9, "tree"))}
+    for db in here.values():
+        db.ready(600)
+        db.backed_up()
     there = json.loads(run("kubectl", "get", "pods", "-A", "--field-selector", f"spec.nodeName={full}", "-o", "json"))["items"]
     free = amount(json.loads(run("kubectl", "get", "node", full, "-o", "json"))["status"]["allocatable"]["memory"]) - sum(needs(i["spec"])[1] for i in there)
-    kube("apply", "-f", "-", stdin=json.dumps({"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "neighbours"}, "spec": {
-        "nodeName": full, "terminationGracePeriodSeconds": 0, "containers": [{"name": "sleep", "image": "haproxy:3.0-alpine", "command": ["sleep", "infinity"],
-                                                                          "resources": {"requests": {"memory": str(free - (512 << 20))}}}]}}))
-    kube("wait", "--for=condition=Ready", "pod/neighbours", "--timeout=120s")
+
+    def neighbours(name, memory):
+        """Databases of others, as far as the scheduler sees them."""
+        kube("apply", "-f", "-", stdin=json.dumps({"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name}, "spec": {
+            "nodeName": full, "terminationGracePeriodSeconds": 0, "containers": [{"name": "sleep", "image": "haproxy:3.0-alpine", "command": ["sleep", "infinity"],
+                                                                              "resources": {"requests": {"memory": str(memory)}}}]}}))
+        kube("wait", "--for=condition=Ready", f"pod/{name}", "--timeout=120s")
+    neighbours("neighbours", free - (512 << 20))
     try:
         for n, which in enumerate(("last", "tree")):
             label = f"drill-room-{which}"
@@ -815,8 +825,18 @@ def room():
             # The operator takes the placement from the MariaDB itself. restoreJob has fields for it that it does not read here.
             same = [bool(asks.get(k)) and asks.get(k) == pods[0].get(k) for k in ("nodeSelector", "affinity")] + [bool(asks["tolerations"]) and all(i in pods[0]["tolerations"] for i in asks["tolerations"])]
             say(needs(asks) == needs(second) == needs(pods[0]) and all(same), f"tree the job has the node selector, affinity and tolerations of the instance {same}, and asks for its CPU and memory: {needs(asks)}, that of the second instance {needs(second)}, the instance {needs(pods[0])}")
+        # The job of a backup can run nowhere but beside the instance it reads, also when databases have taken all the memory there.
+        neighbours("neighbours-too", (512 - 16) << 20)
+        got = here["tree"].back_up_now()
+        say(True, f"tree a backup runs on a machine with 16 MiB of memory to give away: {len(got)} files")
+        had = here["last"].backed_up()
+        here["last"].values["backup"]["runAt"] = "20260101-000000"
+        here["last"].apply()
+        said = wait("the job of 0.6.4 has no room", 240, lambda: next((c["message"] for i in get("pods")["items"] if i["metadata"]["name"].startswith(f"{here['last'].id}-b-")
+                    for c in i["status"].get("conditions", []) if c["type"] == "PodScheduled" and c["status"] == "False"), None))
+        say(files(here["last"].id) == had, f"last the same backup on 0.6.4 waits: {said}")
     finally:
-        kube("delete", "pod", "neighbours", "--ignore-not-found")
+        kube("delete", "pod", "neighbours", "neighbours-too", "--ignore-not-found")
 
 
 def update(came):
