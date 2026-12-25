@@ -1,9 +1,12 @@
 ### Upgrade notes
 
-- **An MCP client of your own can be bound to `/mcp` now.** Nothing changes by itself: agents that sign in with another
-  OAuth client than `proxcloud-mcp` go on working, and the API log names each such client once after a start. To refuse
+- **An MCP client of your own can be bound to `/mcp` now.** Nothing changes for your agents by itself:
+  those that sign in with another OAuth client than `proxcloud-mcp` go on working, and the API log names each such client once after a start. To refuse
   tokens that were not issued for `/mcp`, give those clients the audience `proxcloud-mcp` or move the agents to the
   client of that name, then set `PROXCLOUD_AUTH_MCP_REQUIRE_AUDIENCE=true`. The steps are in the MCP server reference.
+- **Protocol mappers that you added by hand to the Keycloak client `proxcloud-mcp` are removed.** The realm job lists one
+  mapper for this client from this release on, and it deletes those that it does not list. If you put a claim of your own
+  there, give the agents that need it an OAuth client of your own before the upgrade.
 
 ### Security
 

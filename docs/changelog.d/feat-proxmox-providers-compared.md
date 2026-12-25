@@ -1,8 +1,9 @@
 ### Upgrade notes
 
 - **A site with one Proxmox provider: nothing to do.** At the first start the API writes, once and with an audit event for
-  each field, the region of a Proxmox provider that names none and the Proxmox provider the Kubernetes (those with a
-  `pveApiUrl`), database and sandbox providers belong to. No customer sees a difference.
+  each field, the region of a Proxmox provider that names none and the Proxmox provider that the Kubernetes (those with a
+  `pveApiUrl`), database and sandbox providers belong to, and an object store or a file server with the same region key.
+  No customer sees a difference.
 - **The region of a Proxmox provider can no longer be changed through the API** (`409`). A script that sends another
   `region`, or another key in `regions` or in the switches of `services`, must stop doing so. The names in `regions` can
   still change. `config.provider` can no longer become `proxmox` or stop being it (`400`): add a new provider.
@@ -15,8 +16,9 @@
   automatically, a new project now gets the clusters and no file shares, and the file server's page says why. Give one
   cluster another `cidrPool` while it has no networks, or leave the file server off those projects.
 - **A Proxmox provider that another provider names can no longer be deleted** (`400`, with the names). After this upgrade
-  the Kubernetes, database and sandbox providers name theirs: delete those first, or save an empty `proxmoxServiceId` and
-  delete the provider before the API starts again, as a start writes the link into a provider that has none.
+  the Kubernetes, database and sandbox providers name theirs, and so does an object store or a file server with the same
+  region key: delete those first, or save an empty `proxmoxServiceId` and delete the provider before the API starts again,
+  as a start writes the link into a provider that has none.
 - **A Proxmox provider added beside another is held back from new projects** unless the save sets
   `attachToNewProjects: true`.
 
