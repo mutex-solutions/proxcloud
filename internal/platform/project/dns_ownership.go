@@ -31,7 +31,7 @@ const (
 	dnsVerifyDelay  = 10 * time.Second
 	dnsProofPrefix  = "_proxcloud-ownership."
 	dnsCreateDelay  = 60 * time.Second
-	dnsCreateSettle = 30 * time.Second // a create ends after 10 seconds; from here on an absent zone was not made
+	dnsCreateSettle = 30 * time.Second       // a create ends after 10 seconds; from here on an absent zone was not made
 	dnsCreateLock   = "dns-ownership:create" // all replicas/providers/aliases in this database
 )
 
