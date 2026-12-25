@@ -313,6 +313,7 @@ func PlanFor(in *Installation, target string) (Plan, error) {
 		}
 	}
 	p.Changes = append(p.Changes, in.storeTLSChanges()...)
+	p.Changes = append(p.Changes, in.storePagesChanges()...)
 	p.Changes = append(p.Changes, in.databaseChanges()...)
 	p.Changes = append(p.Changes, in.autoscaleChanges(nil)...) // NeedAutoscale adds what the site says
 	if _, ok := Lookup(in.Status.BOM.SHA256); !ok {
@@ -741,6 +742,9 @@ func capmoxSwapImpact(from, to *BOM) string {
 	identity, back := "", "ghcr.io/ionos-cloud/cluster-api-provider-proxmox:"+v
 	if capmoxBuild(to) >= capmoxChecksIdentity {
 		identity = " It also deletes no VM that is not the machine's: one that took the number of a machine deleted a moment before stays."
+	}
+	if capmoxBuild(to) >= capmoxClonesAgain {
+		identity += " And it clones a machine again when Proxmox ended the clone because other clones held the storage's lock; a machine given up before stays so."
 	}
 	if from.Images.CAPMOX != "" {
 		back = from.Images.CAPMOX
@@ -1241,9 +1245,9 @@ func Classify(from, to *BOM) []PlanChange {
 	if f, t := etcdComponent(from), etcdComponent(to); f != nil && t != nil && f.Chart.Version == t.Chart.Version &&
 		!kamaji.ChartHasControlPlaneCPU(from.TenantCharts.Kubernetes.Version) && kamaji.ChartHasControlPlaneCPU(to.TenantCharts.Kubernetes.Version) {
 		out = append(out, PlanChange{Cluster: ClusterName, Name: etcdCPU, To: etcdMemberCPU, Class: ClassChart, Stage: stageWorkloadPlatform,
-			Impact: "The etcd that holds the state of every tenant cluster requests CPU, as the control planes of cluster chart " + kamaji.ControlPlaneCPUChartVersion +
-				" do: without it a busy machine would serve etcd last. Its members are replaced for it: three one at a time, so that the tenant API servers keep serving. A single member restarts, " +
-				"and every tenant API server is away for some seconds; the upgrade is refused while a tenant cluster there has several control planes."})
+			Impact: "The etcd that holds the state of every tenant cluster requests CPU, as every tenant control plane does from cluster chart " + kamaji.ControlPlaneCPUChartVersion +
+				" on: without it a busy machine would serve etcd last. Its members are replaced for it: three one at a time, so that the tenant API servers keep serving. A single member restarts, " +
+				"and every tenant API server is away for about 10 to 16 seconds, some for minutes; the upgrade is refused while a tenant cluster there has several control planes."})
 	}
 	// Components that leave a lost machine earlier: their pods are replaced for it, which no other row says when the chart stays.
 	var early []string

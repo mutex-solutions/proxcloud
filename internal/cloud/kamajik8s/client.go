@@ -42,15 +42,28 @@ const (
 type Client struct {
 	rc   *restConfig
 	http *http.Client
+	// maxList is how much is read of a list in all (NewPlatform); never less than maxAnswer.
+	maxList int
 }
 
-// New builds a Client from a raw kubeconfig (the provider secret's `kubeconfig` field).
+// New builds a Client from a raw kubeconfig (the provider secret's `kubeconfig` field). It reads at most maxAnswer of a list
+// and then fails: whoever administers the cluster decides how long a list is, and that can be a customer.
 func New(kubeconfigYAML string) (*Client, error) {
 	rc, err := parseKubeconfig([]byte(kubeconfigYAML))
 	if err != nil {
 		return nil, err
 	}
 	return &Client{rc: rc, http: rc.httpClient()}, nil
+}
+
+// NewPlatform is New for the platform's own cluster, which runs the control planes and the databases of all customers: its
+// lists may have maxPlatformList. Never for a cluster that a customer administers.
+func NewPlatform(kubeconfigYAML string) (*Client, error) {
+	c, err := New(kubeconfigYAML)
+	if err == nil {
+		c.maxList = maxPlatformList
+	}
+	return c, err
 }
 
 const saDir = "/var/run/secrets/kubernetes.io/serviceaccount"
@@ -95,6 +108,12 @@ func NotFound(err error) bool {
 	return errors.As(err, &ae) && ae.Status == http.StatusNotFound
 }
 
+// Forbidden reports whether err is a Kubernetes 403: a missing right, or an admission rule.
+func Forbidden(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.Status == http.StatusForbidden
+}
+
 // APIError is a non-2xx Kubernetes API response.
 type APIError struct {
 	Status  int
@@ -120,8 +139,24 @@ func (c *Client) CreateNodeDryRunAs(ctx context.Context, user string, groups []s
 	return err
 }
 
+// maxAnswer is how much of one answer is read into memory, and of a whole list too but for NewPlatform's, which may have
+// maxPlatformList. A list asks for listPage objects at a time.
+const (
+	maxAnswer       = 8 << 20
+	maxPlatformList = 128 << 20
+	listPage        = 500
+)
+
+var errTooLarge = errors.New("the answer is too large to read")
+
 // doH is do with extra request headers.
 func (c *Client) doH(ctx context.Context, method, path string, query url.Values, body any, contentType string, hdr http.Header) (map[string]any, error) {
+	out, _, err := c.send(ctx, method, path, query, body, contentType, hdr, maxAnswer)
+	return out, err
+}
+
+// send is doH that reads at most most bytes of the answer (errTooLarge when there are more) and says how many there were.
+func (c *Client) send(ctx context.Context, method, path string, query url.Values, body any, contentType string, hdr http.Header, most int) (map[string]any, int, error) {
 	u := strings.TrimRight(c.rc.server, "/") + path
 	if len(query) > 0 {
 		u += "?" + query.Encode()
@@ -130,13 +165,13 @@ func (c *Client) doH(ctx context.Context, method, path string, query url.Values,
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return nil, fmt.Errorf("kubernetes api: encode body: %w", err)
+			return nil, 0, fmt.Errorf("kubernetes api: encode body: %w", err)
 		}
 		rdr = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, rdr)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if body != nil {
 		if contentType == "" {
@@ -155,12 +190,12 @@ func (c *Client) doH(ctx context.Context, method, path string, query url.Values,
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrUnreachable, err)
+		return nil, 0, fmt.Errorf("%w: %w", ErrUnreachable, err)
 	}
 	defer res.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
+	raw, err := io.ReadAll(io.LimitReader(res.Body, int64(most)+1))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		msg := string(raw)
@@ -170,16 +205,19 @@ func (c *Client) doH(ctx context.Context, method, path string, query url.Values,
 		if json.Unmarshal(raw, &status) == nil && status.Message != "" {
 			msg = status.Message
 		}
-		return nil, &APIError{Status: res.StatusCode, Message: msg}
+		return nil, 0, &APIError{Status: res.StatusCode, Message: msg}
 	}
 	if len(raw) == 0 {
-		return nil, nil
+		return nil, 0, nil
+	}
+	if len(raw) > most {
+		return nil, 0, fmt.Errorf("kubernetes api: %s %s: %w", method, path, errTooLarge)
 	}
 	var out map[string]any
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("kubernetes api: decode response: %w", err)
+		return nil, 0, fmt.Errorf("kubernetes api: decode response: %w", err)
 	}
-	return out, nil
+	return out, len(raw), nil
 }
 
 // apply server-side-applies obj (which must carry apiVersion/kind/metadata.name) at path/{name}.
@@ -213,23 +251,42 @@ func (c *Client) list(ctx context.Context, path, labelSelector string) ([]map[st
 	return c.listBy(ctx, path, q)
 }
 
+// listBy reads a collection page by page, up to the client's maxList in all. A page of large objects that is over maxAnswer
+// is asked for again in smaller ones while so much is left.
 func (c *Client) listBy(ctx context.Context, path string, q url.Values) ([]map[string]any, error) {
-	out, err := c.do(ctx, http.MethodGet, path, q, nil, "")
-	if err != nil {
-		return nil, err
+	if q == nil {
+		q = url.Values{}
 	}
-	raw, ok := out["items"]
-	items, isList := raw.([]any)
-	if !ok || (raw != nil && !isList) { // null is how Go writes an empty list
-		return nil, fmt.Errorf("kubernetes api: GET %s answered without a list", path)
-	}
-	res := make([]map[string]any, 0, len(items))
-	for _, it := range items {
-		if m, ok := it.(map[string]any); ok {
-			res = append(res, m)
+	left, limit := max(c.maxList, maxAnswer), listPage
+	res := []map[string]any{}
+	for {
+		q.Set("limit", strconv.Itoa(limit))
+		out, size, err := c.send(ctx, http.MethodGet, path, q, nil, "", nil, min(left, maxAnswer))
+		if errors.Is(err, errTooLarge) && left > maxAnswer && limit > 1 {
+			limit = max(limit/5, 1)
+			continue
 		}
+		if err != nil {
+			return nil, err
+		}
+		raw, ok := out["items"]
+		items, isList := raw.([]any)
+		if !ok || (raw != nil && !isList) { // null is how Go writes an empty list
+			return nil, fmt.Errorf("kubernetes api: GET %s answered without a list", path)
+		}
+		for _, it := range items {
+			if m, ok := it.(map[string]any); ok {
+				res = append(res, m)
+			}
+		}
+		meta, _ := out["metadata"].(map[string]any)
+		next, _ := meta["continue"].(string)
+		if next == "" {
+			return res, nil
+		}
+		left -= size
+		q.Set("continue", next)
 	}
-	return res, nil
 }
 
 // delete removes the object; an already-absent object is success (idempotent delete).
@@ -915,6 +972,43 @@ func (c *Client) ListServicesAllNamespaces(ctx context.Context) ([]map[string]an
 // ListNodes lists the cluster's nodes.
 func (c *Client) ListNodes(ctx context.Context) ([]map[string]any, error) {
 	return c.list(ctx, "/api/v1/nodes", "")
+}
+
+// ClaimUse is the use of one volume claim's file system, in bytes, as the kubelet of its machine measured it At.
+type ClaimUse struct {
+	Namespace, Claim string
+	Used, Free       int64
+	At               time.Time
+}
+
+// NodeClaims asks the kubelet of a node, through the API server, how full the volume claims are that its pods have mounted.
+// It needs nodes/proxy, which only a cluster's admin has. A claim that the kubelet could not measure is left out.
+func (c *Client) NodeClaims(ctx context.Context, node string) ([]ClaimUse, error) {
+	raw, err := c.raw(ctx, "/api/v1/nodes/"+url.PathEscape(node)+"/proxy/stats/summary")
+	if err != nil {
+		return nil, err
+	}
+	var summary struct {
+		Pods []struct {
+			Volume []struct {
+				PVCRef                    *struct{ Name, Namespace string }
+				UsedBytes, AvailableBytes *int64
+				Time                      time.Time
+			}
+		}
+	}
+	if err := json.Unmarshal(raw, &summary); err != nil {
+		return nil, fmt.Errorf("kubelet of %s: decode its summary: %w", node, err)
+	}
+	var out []ClaimUse
+	for _, p := range summary.Pods {
+		for _, v := range p.Volume {
+			if v.PVCRef != nil && v.UsedBytes != nil && v.AvailableBytes != nil {
+				out = append(out, ClaimUse{Namespace: v.PVCRef.Namespace, Claim: v.PVCRef.Name, Used: *v.UsedBytes, Free: *v.AvailableBytes, At: v.Time})
+			}
+		}
+	}
+	return out, nil
 }
 
 // DeleteNode deletes the Node name while its uid is still uid: a Node that was replaced under the same name since it

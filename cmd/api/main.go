@@ -462,6 +462,7 @@ func run() error {
 	projectH.SetProxmox(pveWithHolderLock)
 	warnInsecureProxmoxTLS(esSvc, log)
 	fillProviders(esSvc, auditSvc, cfg.DefaultRegion, log)
+	stampSandboxRecords(projectH.StampSandboxRecords, log)
 	// Proxmox flavor catalog (pgdoc `flavor`) — the admin-curated flavors PVE servers
 	// are created from (Proxmox itself has no flavor concept).
 	pveFlavorRepo := pveflavor.New(pg)
@@ -557,7 +558,7 @@ func run() error {
 	// Gate stream subscription on real project membership: a user may only subscribe to a project's
 	// stream if they are a member of that project (memberships.sub == user) who still belongs to
 	// the project's organization (org members are propagated as project memberships on create).
-	sseH.SetMembership(func(userID, projectID string) bool {
+	sseH.SetMembership(func(userID, projectID string) (bool, error) {
 		return projectSvc.IsProjectMember(context.Background(), projectID, userID)
 	})
 
@@ -805,7 +806,9 @@ func run() error {
 			return &csigw.VolumeRows{Reg: csiStore, ServiceID: es.ID, Project: projectID, Region: region, GW: gwPVE,
 				ProfileOf: es.PVEVolumeProfileFunc()}
 		}).
-		WithSandboxFactory(sandboxServiceFor)
+		WithSandboxFactory(sandboxServiceFor).
+		// Also with the platform switched off: what it installed still runs.
+		WithPlatformVolumes(platformlife.NewStore(pg, enc).DatabaseVolumes)
 	// Sandbox release gates (docs/managed-sandbox.md §3): read through the Proxmox provider that fences the workers.
 	projectH.SetSandboxGates(syncJob.SandboxReleaseGates)
 	adminH.SetSandboxGates(syncJob.SandboxReleaseGates)
@@ -2107,6 +2110,12 @@ func registerJobs(sched *scheduler.Scheduler, billingProvider string, chargeDisp
 				log.Info("cloud resources synced", "count", n)
 			}
 		}},
+		// How full the disk of each managed database is (no database: one query per provider).
+		{Name: "databaseDisks", Spec: scheduler.DatabaseDiskSpec, AtMostFor: 4 * time.Minute, AtLeastFor: 30 * time.Second, Fn: func(ctx context.Context) {
+			if err := sync.RunDatabaseDisks(ctx); err != nil {
+				log.Error("database disks job", "err", err)
+			}
+		}},
 		{Name: "pveStateSync", Spec: scheduler.PVEStateSyncSpec, AtMostFor: 2 * time.Minute, AtLeastFor: 30 * time.Second, Fn: func(ctx context.Context) {
 			if _, err := sync.RunPVEState(ctx); err != nil {
 				log.Error("pve state sync job", "err", err)
@@ -2609,6 +2618,16 @@ func warnInsecureProxmoxTLS(services *externalservice.Service, log *slog.Logger)
 			log.Warn("SECURITY: Proxmox provider is reached WITHOUT TLS certificate verification (insecureTls): its API token and its servers' passwords are exposed to anyone who can intercept the connection. Set the cluster's CA certificate or a fingerprint pin on the provider and turn insecureTls off",
 				"serviceId", es.ID, "name", es.Name, "apiUrl", es.PVEConfig().APIURL)
 		}
+	}
+}
+
+// stampSandboxRecords says which sandbox provider the API keys and templates of an older release are on. A failure is logged
+// and stops nothing: a record that names none works as before, and the job sandboxBuildSync tries again every minute.
+func stampSandboxRecords(stamp func(context.Context) error, log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := stamp(ctx); err != nil {
+		log.Warn("startup: could not write the sandbox provider into the API keys and templates that name none", "err", err)
 	}
 }
 

@@ -342,7 +342,7 @@ func TestLBCertificateNewContent(t *testing.T) {
 
 	// Another apply holds the balancer, and may have read the certificate before its new content was stored: that is a
 	// change that waits, which the platform's own retry brings.
-	release, ok, err := h.lbLock(ctx, "lb-abc", 0)
+	_, release, ok, err := h.lbLock(ctx, "lb-abc", 0)
 	if err != nil || !ok {
 		t.Fatalf("the balancer's lock: %v %v", ok, err)
 	}

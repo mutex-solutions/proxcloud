@@ -2,11 +2,12 @@ package project
 
 // cloud_function_deploy.go — the deploy flow of a function (cloud_function.go):
 //
-//	startDeployment   claim the function, record the deployment DEPLOYING, apply it, warm one instance
+//	startDeployment   claim the function, record the deployment DEPLOYING, keep an image of the project's own registry
+//	                  (cloud_function_registry.go), apply it, warm one instance
 //	watchDeployment   in-process poller: every 2 s, for about 130 s per instance that is replaced
 //	settleDeployment  rollout done → ACTIVE; failed or out of time → FAILED
 //	finishDeployment  bring the function in line with the settled record: adopt the snapshot, or go
-//	                  back to the one that was serving
+//	                  back to the one that was serving; by one caller at a time
 //
 // and the job that keeps record, row and cluster equal:
 //
@@ -30,6 +31,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 const (
@@ -45,6 +47,11 @@ const (
 	// (or instances the cluster has not placed) it acts on it: its next run, a minute later. Half a period, so a
 	// run that is a little early still counts as the next one.
 	functionUnreadyAfter = 30 * time.Second
+	// functionFinishBound is how long one caller may take to bring a function in line with a settled deployment, and
+	// functionFinishMargin how much longer its mark on the record keeps the others out: room for the clocks of two
+	// portal processes to differ. A caller that died is replaced after both.
+	functionFinishBound  = time.Minute
+	functionFinishMargin = 30 * time.Second
 )
 
 // functionPollEvery is the rollout poll period, and functionRolloutBound how long the poller watches the rollout of
@@ -69,7 +76,7 @@ type claimedError struct{ error }
 func (e claimedError) Unwrap() error { return e.error }
 
 // fnClaimFields are what a function holds only while a rollout is in progress.
-var fnClaimFields = []string{"deployingId", "resumedId", "pendingSecrets", "pendingRegistryPassword"}
+var fnClaimFields = []string{"deployingId", "resumedId", "pendingSecrets", "pendingRegistryPassword", "finishingUntil"}
 
 // snapshotFields are the fields of a snapshot as a record holds them.
 func snapshotFields(s function.Snapshot) pgdoc.M {
@@ -106,10 +113,17 @@ func (h *Handler) startDeployment(ctx context.Context, fs *function.Service, fn 
 	if _, err := h.registryPassword(&probe, snap); err != nil {
 		return err
 	}
+	registry, _, err := h.ownRegistry(ctx, fn.ProjectID, snap.Image)
+	if err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	dep := &functionDeployment{
 		ID: pgdoc.NewID(), FunctionID: fn.ID, ProjectID: fn.ProjectID, Seq: fn.DeploySeq + 1,
 		Snapshot: snap, RollbackOf: rollbackOf, State: depDeploying, CreatedAt: &now,
+	}
+	if registry != nil {
+		dep.RegistryID, dep.Pinning = registry.ID, true
 	}
 	// The claim also holds the secrets and the registry credentials the snapshot was built on: a rollout that
 	// settled since the caller read the function may have changed them, and this one would undo that. And the
@@ -139,10 +153,10 @@ func (h *Handler) startDeployment(ctx context.Context, fs *function.Service, fn 
 		set["pendingRegistryPassword"] = registryPassword
 	}
 	// The claim, the record and the row, or none of them: a claim whose record is not DEPLOYING is one nothing would
-	// ever release, and from the moment the new snapshot may run its size is what the row is billed at. The row is
+	// ever release, and from the moment the new snapshot may run its size is what the row is billed at (billedSize). The row is
 	// written from the record as the claim left it, not from the caller's copy read before it: a scale change may
 	// have come between.
-	err := h.fns.DB().WithTx(ctx, func(tc context.Context) error {
+	err = h.fns.DB().WithTx(ctx, func(tc context.Context) error {
 		if before != nil {
 			if err := before(tc); err != nil {
 				return err
@@ -178,10 +192,16 @@ func (h *Handler) startDeployment(ctx context.Context, fs *function.Service, fn 
 	return h.rollOut(ctx, fs, fn, dep)
 }
 
-// rollOut is startDeployment after the claim: dep is applied, one instance is warmed and the poller started. It can be
-// repeated (resumeDeployment). When it fails, dep is closed as FAILED and the claim is gone.
+// rollOut is startDeployment after the claim: dep's image is kept in the registry (ensurePin), dep is applied, one
+// instance is warmed and the poller started. It can be repeated (resumeDeployment). When it fails, dep is closed as
+// FAILED and the claim is gone. The older records go first, so that rollouts that keep failing do not pile up either;
+// not the one a rollback goes back to, which can then be asked for again.
 func (h *Handler) rollOut(ctx context.Context, fs *function.Service, fn *functionDoc, dep *functionDeployment) error {
-	err := h.applyFunction(ctx, fs, fn, dep.ID, dep.Snapshot, fn.Network)
+	h.pruneDeployments(ctx, fn, dep.RollbackOf)
+	err := h.ensurePin(ctx, dep)
+	if err == nil {
+		err = h.applyFunction(ctx, fs, fn, dep.ID, dep.Snapshot, fn.Network)
+	}
 	if err == nil && !fn.Suspended {
 		// Apply never changes the scale, and a rollout at zero instances proves nothing: every deploy warms one
 		// instance. One that runs several rolls them all, one surge pod at a time (function.BuildDeployment), and
@@ -193,11 +213,14 @@ func (h *Handler) rollOut(ctx context.Context, fs *function.Service, fn *functio
 		defer cancel()
 		// On a rollout started again the first try may have written what this one was refused: that has to go back.
 		dep.refused = errors.Is(err, function.ErrEgressForbidden) && fn.ResumedID != dep.ID
-		h.closeDeployment(cleanup, fs, dep, depFailed, "the rollout could not be started")
+		reason := "the rollout could not be started"
+		if why := new(httpx.HTTPError); errors.Is(err, errNotPinned) && errors.As(err, &why) {
+			reason += ": " + why.Msg
+		}
+		h.closeDeployment(cleanup, fs, dep, depFailed, reason)
 		fn.DeployingID, fn.ResumedID, fn.PendingSecrets, fn.PendingRegistryPassword = "", "", nil, nil
 		return claimedError{err}
 	}
-	h.pruneDeployments(ctx, fn)
 	// The period and the bound are read here, not in the poller: tests change them while earlier pollers still run.
 	go h.watchDeployment(fs, dep, rolloutTime(functionRolloutBound, fn.Instances), functionPollEvery)
 	return nil
@@ -304,6 +327,12 @@ func (h *Handler) applyFunction(ctx context.Context, fs *function.Service, fn *f
 	f := fn.identity()
 	f.DeploymentID = depID
 	f.Public = h.markNow(ctx, fs, fn)
+	if f.Registry, err = h.functionLogin(ctx, fn, snap.Image); err != nil {
+		return err
+	}
+	// From the customer's login to the platform's: what still serves may start again meanwhile (finishDeployment empties
+	// the Secret).
+	f.KeepPullSecret = f.Registry != nil && fn.RegistryAuth != nil && depID == fn.DeployingID
 	restrictive := snap.Network.Restrictive()
 	must := restrictive
 	if fn.EgressPolicyAt != nil {
@@ -338,25 +367,25 @@ func (h *Handler) applyFunction(ctx context.Context, fs *function.Service, fn *f
 }
 
 // prunableDeployments picks the records to delete from a function's deployments (newest first): everything past the
-// newest keepDeployments, except the one that is serving.
-func prunableDeployments(deps []functionDeployment, currentID string) []string {
+// newest keepDeployments, except the one that is serving and the one with the seq target (0 for none).
+func prunableDeployments(deps []functionDeployment, currentID string, target int) []string {
 	var out []string
 	for i := range deps {
-		if i >= keepDeployments && deps[i].ID != currentID {
+		if i >= keepDeployments && deps[i].ID != currentID && deps[i].Seq != target {
 			out = append(out, deps[i].ID)
 		}
 	}
 	return out
 }
 
-func (h *Handler) pruneDeployments(ctx context.Context, fn *functionDoc) {
+func (h *Handler) pruneDeployments(ctx context.Context, fn *functionDoc, target int) {
 	var deps []functionDeployment
 	if err := h.fnDeps.Find(ctx, pgdoc.M{"functionId": fn.ID}, &deps, pgdoc.Sort(pgdoc.DescK("seq", pgdoc.KNum))); err != nil {
 		slog.Warn("function: list deployments to prune", "function", fn.ID, "err", err)
 		return
 	}
-	if ids := prunableDeployments(deps, fn.CurrentDeploymentID); len(ids) > 0 {
-		if _, err := h.fnDeps.DeleteMany(ctx, pgdoc.M{"_id": pgdoc.M{"$in": ids}}); err != nil {
+	if ids := prunableDeployments(deps, fn.CurrentDeploymentID, target); len(ids) > 0 {
+		if err := h.dropDeployments(ctx, pgdoc.M{"_id": pgdoc.M{"$in": ids}}); err != nil {
 			slog.Warn("function: prune deployments", "function", fn.ID, "err", err)
 		}
 	}
@@ -440,7 +469,8 @@ func (h *Handler) settleDeployment(ctx context.Context, fs *function.Service, de
 }
 
 // closeDeployment commits the outcome of a rollout (only the first writer wins) and brings the function in line with
-// whatever was committed.
+// whatever was committed. The cloud row is written with the outcome: once the deployment serves its size alone is billed,
+// however long the rest takes (billedSize).
 func (h *Handler) closeDeployment(ctx context.Context, fs *function.Service, dep *functionDeployment, state, message string) {
 	now := time.Now().UTC()
 	set := pgdoc.M{"state": state, "finishedAt": now}
@@ -450,7 +480,20 @@ func (h *Handler) closeDeployment(ctx context.Context, fs *function.Service, dep
 	if state == depActive && dep.ImageDigest != "" {
 		set["imageDigest"] = dep.ImageDigest
 	}
-	won, err := h.fnDeps.SetFieldsOne(ctx, pgdoc.M{"_id": dep.ID, "state": depDeploying}, set, nil)
+	won := false
+	err := h.fns.DB().WithTx(ctx, func(tc context.Context) error {
+		var fn functionDoc // locked before its deployment, as the claim and the delete do
+		found, err := h.fns.GetForUpdate(tc, dep.FunctionID, &fn)
+		if err != nil {
+			return err
+		}
+		won, err = h.fnDeps.SetFieldsOne(tc, pgdoc.M{"_id": dep.ID, "state": depDeploying}, set, nil)
+		if err != nil || !won || !found || fn.DeployingID != dep.ID {
+			return err
+		}
+		_, err = h.syncFunctionRow(tc, &fn, now)
+		return err
+	})
 	if err != nil {
 		slog.Error("function: record deployment outcome", "function", dep.FunctionID, "deployment", dep.ID, "err", err)
 		return // still DEPLOYING: settled again from the record
@@ -474,7 +517,38 @@ func (h *Handler) closeDeployment(ctx context.Context, fs *function.Service, dep
 //
 // Either way the record and its cloud row change in one transaction: the size billing reads is never the size of a
 // snapshot the record no longer has.
+//
+// One caller at a time does it: a call of the cluster that another one makes late, when the function has gone on to its
+// next deployment, would hit that one. The caller marks the record (finishingUntil), and its calls end before the mark
+// does. Whoever finds a mark leaves the function to its writer. If that one fails, or dies, the deploy sync settles the
+// deployment again. No lock of the database is held meanwhile: sandbox commands can hold every connection that such
+// locks have for minutes, and a slow cluster would hold them here.
 func (h *Handler) finishDeployment(ctx context.Context, fs *function.Service, dep *functionDeployment) {
+	l := slog.With("function", dep.FunctionID, "deployment", dep.ID)
+	now := time.Now().UTC().Truncate(time.Microsecond) // as exact as the database compares
+	work, cancel := context.WithDeadline(ctx, now.Add(functionFinishBound))
+	defer cancel()
+	until := now.Add(functionFinishBound + functionFinishMargin)
+	won, err := h.fns.SetFieldsOne(work, pgdoc.M{"_id": dep.FunctionID, "deployingId": dep.ID,
+		"$or": []pgdoc.M{{"finishingUntil": nil}, {"finishingUntil": pgdoc.M{"$lt": now}}}}, pgdoc.M{"finishingUntil": until}, nil)
+	if err != nil {
+		l.Warn("function: mark a settled deployment", "err", err)
+	}
+	if err != nil || !won {
+		return
+	}
+	defer func() { // the mark went with the claim, or the claim stays and the next caller need not wait
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, err := h.fns.SetFieldsOne(ctx, pgdoc.M{"_id": dep.FunctionID, "deployingId": dep.ID, "finishingUntil": until}, nil, []string{"finishingUntil"}); err != nil {
+			l.Warn("function: unmark a settled deployment", "err", err)
+		}
+	}()
+	h.finishClaimed(work, fs, dep)
+}
+
+// finishClaimed is finishDeployment under its mark.
+func (h *Handler) finishClaimed(ctx context.Context, fs *function.Service, dep *functionDeployment) {
 	var fn functionDoc
 	if found, err := h.fns.Get(ctx, dep.FunctionID, &fn); err != nil || !found || fn.DeployingID != dep.ID {
 		return
@@ -512,6 +586,12 @@ func (h *Handler) finishDeployment(ctx context.Context, fs *function.Service, de
 	}
 	switch dep.State {
 	case depActive:
+		if dep.RegistryID != "" && fn.RegistryAuth != nil && dep.RegistryAuth == nil { // kept until here (applyFunction)
+			if err := fs.ClearPullSecret(ctx, fn.ProjectID, fn.ID); err != nil {
+				l.Error("function: empty the pull secret that is no longer used", "err", err)
+				return // the claim stays: settled again from the record
+			}
+		}
 		if _, err := h.fnDeps.SetFields(ctx, pgdoc.M{"functionId": fn.ID, "state": depActive, "_id": pgdoc.M{"$ne": dep.ID}},
 			pgdoc.M{"state": depSuperseded}, nil); err != nil {
 			l.Warn("function: supersede deployments", "err", err)

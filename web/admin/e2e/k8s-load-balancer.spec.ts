@@ -149,6 +149,50 @@ test("bump all goes on until no cluster waits for its turn", async ({ page }) =>
   expect(await calls(page, "POST", path)).toHaveLength(2)
 })
 
+test("bump all says why a cluster was not moved, until it is", async ({ page }) => {
+  const at = (prod: string) => ({
+    "GET /admin/service/svc-k8s-01/k8s-clusters": { ...clusters, clusters: [
+      ...clusters.clusters.map((c) => ({ ...c, chartVersion: c.id === "pc-c-new" ? prod : "0.1.18" })), { id: "pc-c-3", chartVersion: "0.1.18" }, { id: "pc-c-4", chartVersion: "0.1.18" },
+    ] },
+  })
+  await open(page, {
+    ...at("0.1.18"),
+    "POST /admin/service/svc-k8s-01/k8s-clusters/bump-chart": {
+      chartVersion: "0.1.19", bumped: 0, waiting: 0,
+      errors: { "pc-c-new": "Another change of this cluster is running.", "pc-c-old": "Not moved, because pc-c-new has one API server", "pc-c-3": "third", "pc-c-4": "fourth" },
+    },
+  })
+  await page.getByRole("button", { name: "Bump all to 0.1.19" }).click()
+  await expect(page.getByText("0 re-pinned, 4 not moved")).toBeVisible()
+  await expect(page.getByTestId("not-moved").getByRole("listitem")).toHaveText([
+    "prod: Another change of this cluster is running.", "staging: Not moved, because pc-c-new has one API server", "pc-c-3: third", "pc-c-4: fourth",
+  ])
+  // Moved from its own row, it leaves the list.
+  await recordCalls(page, { ...at("0.1.19"), "POST /admin/service/svc-k8s-01/k8s-clusters/pc-c-new/bump-chart": { chartVersion: "0.1.19" } })
+  await page.getByRole("row").filter({ hasText: "prod" }).getByRole("button", { name: "Bump to 0.1.19" }).click()
+  await expect(page.getByTestId("not-moved").getByRole("listitem")).toHaveCount(3)
+  await expect(page.getByTestId("not-moved")).not.toContainText("prod:")
+})
+
+// After a platform upgrade that pins a chart with CPU requests the plan is gone: this card says why Bump all should not wait.
+test("clusters pinned before the CPU requests are counted once the provider's pin has them", async ({ page }) => {
+  const at = (pin: string, ...charts: string[]) => ({
+    "GET /admin/service/svc-k8s-01/k8s-clusters": { providerChartVersion: pin, clusters: charts.map((chartVersion, i) => ({ id: `pc-c-${i}`, name: `c${i}`, chartVersion })) },
+  })
+  const note = page.getByTestId("clusters-before-cpu-chart")
+  await open(page, at("0.3.1", "0.2.1", "0.1.19", "0.2.2", "0.3.1"))
+  await expect(note).toContainText("2 cluster(s) are still pinned to a chart before 0.2.2")
+  await expect(note).toContainText("Press Bump all soon")
+  await expect(note).toContainText("This counts pins, not what runs")
+  await expect(page.getByText("3 of 4 cluster(s) behind the pin.")).toBeVisible()
+  // Behind the pin, and nobody without a request; then nobody with one.
+  for (const [pin, ...charts] of [["0.3.1", "0.2.2", "0.3.0"], ["0.2.1", "0.2.1", "0.2.0"]]) {
+    await open(page, at(pin, ...charts))
+    await expect(page.getByText("of 2 cluster(s) behind the pin.")).toBeVisible()
+    await expect(note).toHaveCount(0)
+  }
+})
+
 // A release that changes only the load balancer controller (v0.11.1's candidates did): prod is on the provider's
 // chart and its controller is the earlier release's. It counts as behind the pin, "Bump all" is there for it, and
 // its row says what is behind and has the action. Before, the card read 1 of 2 and "Bump all" left prod out.

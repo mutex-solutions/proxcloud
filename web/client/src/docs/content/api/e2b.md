@@ -6,7 +6,7 @@ For console steps, see [Sandboxes](/docs/guides/sandboxes). For the browser's se
 
 ## Connect an external SDK or CLI
 
-Create a project sandbox API key on the **API keys** tab and copy it once. It acts with its creator's project permissions and stops working when revoked or when its creator loses the required access. Never embed a long-lived key in a browser application.
+Create a project sandbox API key on the **API keys** tab and copy it once. It acts with its creator's project permissions and stops working when revoked or when its creator loses the required access. In a project with several sandbox locations the key also decides which one its sandboxes, templates and snapshots are in; while that one is switched off, new sandboxes answer **503**. Never embed a long-lived key in a browser application.
 
 ```bash
 export E2B_DOMAIN=<domain shown on the API keys tab>

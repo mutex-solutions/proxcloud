@@ -702,7 +702,7 @@ On the project cloud routes (`/api/v1/project/{id}/...`), for a project attached
 
 | Call | What |
 |---|---|
-| `POST /cloud` `{type: SANDBOX, data: {template, name?, cpu?, memoryGiB?, timeoutSeconds?, gpu?, env?, metadata?, network?, allowPublicTraffic?}}` | Create. A create that names no service goes to the project's first enabled sandbox provider. The call waits until the sandbox is Ready and answers 200 with the row (`RUNNING`); one that does not become ready in time is a 503 (below). A create whose GPU, CPU or memory request cannot fit the free capacity of any eligible sandbox node now is refused at once with 409, naming the shortfall, and writes nothing (below). `cpu`, `memoryGiB` and `timeoutSeconds` left out take the template's size and the provider's default timeout; an explicit 0 is refused (400). `allowPublicTraffic` defaults to true: whoever knows the host name `<port>-<id>.<domain>` reaches the sandbox's ports (the id is 64 random bits); with `false` every application port asks for the traffic token of `GET_ACCESS` (section 4.1) |
+| `POST /cloud` `{type: SANDBOX, data: {template, name?, cpu?, memoryGiB?, timeoutSeconds?, gpu?, env?, metadata?, network?, allowPublicTraffic?}}` | Create. A create that names no service goes to the project's sandbox provider; a project with several has to name one, else `400` ([5.1](#51-keys)). The call waits until the sandbox is Ready and answers 200 with the row (`RUNNING`); one that does not become ready in time is a 503 (below). A create whose GPU, CPU or memory request cannot fit the free capacity of any eligible sandbox node now is refused at once with 409, naming the shortfall, and writes nothing (below). `cpu`, `memoryGiB` and `timeoutSeconds` left out take the template's size and the provider's default timeout; an explicit 0 is refused (400). `allowPublicTraffic` defaults to true: whoever knows the host name `<port>-<id>.<domain>` reaches the sandbox's ports (the id is 64 random bits); with `false` every application port asks for the traffic token of `GET_ACCESS` (section 4.1) |
 | `POST /resource?type=SANDBOX` | List, read through the cluster (a sandbox goes `RUNNING` in seconds and ends at its time limit) |
 | `DELETE /cloud/{id}` | Delete the Sandbox CR (its pod goes with it); the row ends now (`DELETED` with its end) and the next read archives it |
 | `POST /cloud/{id}/action` `EXEC {cmd \| command[], stdin?, timeoutSeconds?}` | Run one command and wait: `{stdout, stderr, exitCode, truncated}`. At the timeout (default 60 s, at most 600) the call answers 504; on a sandbox runtime that has `sandbox-init -exec` the command and its process group are killed first; a process that left the group (`setsid`, `setpgid`, for example a command under `timeout` in a shell line) is not. `errors.details` holds what the command wrote until then (below), except when a process that left the group holds the command's output: that call answers 504 5 s past the timeout with no `errors.details` |
@@ -1300,6 +1300,29 @@ The client console's Sandboxes > API keys tab, or `GET`/`POST`/`DELETE /api/v1/p
 lists (name, hint, created, last used), mints (the key is shown once) and revokes keys; a revoked key answers 401 at
 once. A PAT (`pk.sk`) is not accepted here: it reaches every project of its user (D8).
 
+**A key, a custom template and a snapshot belong to one sandbox provider** (`serviceId`,
+`internal/platform/project/sandbox_location.go`), as sandboxes and functions do. On a site with one sandbox provider
+there is nothing to choose and nothing to see. For a project on several:
+
+- A key starts sandboxes, builds templates and lists on its own provider only. While that provider is `DISABLED`, whatever
+  adds usage answers `503`, and reads and kills go on. Nothing moves to the other provider.
+- A request that makes a key, a sandbox (native API) or a function has to name the provider (`x-service-id` or
+  `?serviceId=`), else it is a `400` with the ids to choose from. A `DISABLED` provider counts as one to choose from;
+  otherwise the same request would start in the second place on the day the first is switched off. A provider whose
+  sandboxes were taken away with the platform does not count. The E2B API needs nothing: the key decides, and the answer
+  carries its provider's domain.
+- A template is found, built, changed and deleted on its own provider only, so two providers can each have an `app`. A
+  template request of the console that names a sandbox provider lists and finds that one's templates only; any other is a
+  `404`. The limits per project (20 templates, the builds at once) count for each provider. An upload goes to the
+  template's provider, and deleting a project removes on each provider what is there.
+- Records from before v0.18 name no provider. The API writes it at its start and every minute (job `sandboxBuildSync`):
+  the one that a call uses today, the project's first one that is not `DISABLED`. It is also written before a project is
+  attached to a further sandbox provider, and the attach is refused when that fails. Until then such a key and such a
+  template work as before. On a project that has several providers already, the first request, build or teardown that
+  could use such a record writes it, and none uses it before.
+- Attach a second sandbox provider only when every API replica runs v0.18 or later: an older one ignores the field, and
+  drops it from a template it saves.
+
 ### 5.2 One door more, the same checks
 
 `/e2b/*` is public in `pkg/auth`; its own gate resolves the key. Create, `POST .../timeout`, and `refreshes` or
@@ -1604,9 +1627,10 @@ Sandbox.create("<name>[:tag]") → <registry>/t/<project>/<template>@<digest>, p
   applied by stage 55 (registry)), under gVisor like a sandbox, on the same nodes as tenant sandboxes: the system node
   keeps the wake token and the wildcard key away from customer code (section 4). They fetch the contexts with presigned
   GETs signed for `podEndpoint` (the address the nodes reach; default `endpoint`), valid for the build deadline plus 10
-  minutes, because the workers reach the bucket but not the portal. At most 2 builds per project at once (counted
-  and started under a Postgres advisory lock per project, so parallel requests cannot pass the count together and
-  fill the namespace quota all projects share), 30 minutes each; a build is billed like a sandbox of the template's size while it runs (row `build-<id>`, template
+  minutes, because the workers reach the bucket but not the portal. At most 2 builds per project and sandbox provider at
+  once by default (`config.sandbox.build.maxConcurrent`; counted and started under a Postgres advisory lock per project,
+  so parallel requests cannot pass the count together and fill the namespace quota all projects share), 30 minutes each;
+  a build is billed like a sandbox of the template's size while it runs (row `build-<id>`, template
   `build:<template>`).
 - **Image handoff:** Kaniko uses `--image-format=oci --oci-layout-path=/out/image`; the separate credentialed
   container runs `crane push /out/image … --image-refs /dev/termination-log`. Both the OCI image format and the
@@ -1617,10 +1641,10 @@ Sandbox.create("<name>[:tag]") → <registry>/t/<project>/<template>@<digest>, p
   `0600` blobs; push mounts the output read-only. The helper uses the existing pinned debug image, UID/GID 0, all
   capabilities dropped, no privilege escalation and read-only root filesystem. No registry acceptance or credential
   boundary is widened, and no tool-image pin changes.
-- **The template record** (`sandbox_templates`): name, size, tags, the last 10 builds with their logs once the pod is
-  gone (kept 10 minutes after it finished), the image digest of each ready build. Trimming to 10 never drops a build
-  a tag names or one that is building, however many builds were requested since: the template keeps resolving and
-  the prune keeps its image.
+- **The template record** (`sandbox_templates`): its sandbox provider ([5.1](#51-keys)), name, size, tags, the last 10
+  builds with their logs once the pod is gone (kept 10 minutes after it finished), the image digest of each ready build.
+  Trimming to 10 never drops a build a tag names or one that is building, however many builds were requested since: the
+  template keeps resolving and the prune keeps its image.
 
 ### 7.2 Accounts
 

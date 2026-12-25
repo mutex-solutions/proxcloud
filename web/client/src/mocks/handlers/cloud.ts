@@ -312,6 +312,7 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
       case "RESIZE_STORAGE":
         d.storage_gib = data?.storageGiB
         if (d.disk_full) { delete d.disk_full; delete d.status_message }
+        if (d.disk) d.disk = { state: "unknown" }
         return ok()
       case "SCALE_REPLICAS": d.replicas = data?.replicas; return ok()
       case "REBUILD_INSTANCE":

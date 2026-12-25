@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { fmtDate } from "@/lib/format"
 import { INTERNAL_STORE_NOTE, NO_OFF_HOST_COPY, SWITCH_OFF_LOCKED, TENANT_STORE_NOTE, TLS_MODES, TLS_MODE_LABEL, s3Host, type ManagedS3Form, type OperatorCertView, type S3Problem, type S3TLSMode } from "./managedS3Form"
 
-function Field({ id, label, hint, problems, value, onChange, readOnly, inputMode, placeholder }: {
+export function Field({ id, label, hint, problems, value, onChange, readOnly, inputMode, placeholder }: {
   id: string; label: string; hint?: string; problems: S3Problem[]; value: string; onChange: (v: string) => void
   readOnly?: boolean; inputMode?: "numeric" | "text"; placeholder?: string
 }) {
@@ -28,11 +28,12 @@ function Field({ id, label, hint, problems, value, onChange, readOnly, inputMode
   )
 }
 
-export function ManagedS3Settings({ value, onChange, site, free = false, heldBy, tooEarly, problems = [], readOnly = false, storedCert, caSum, tokenStored, onToken, onCert, onDownloadCA }: {
+export function ManagedS3Settings({ value, onChange, site, free = false, heldBy, tooEarly, pagesOffered, problems = [], readOnly = false, storedCert, caSum, tokenStored, onToken, onCert, onDownloadCA }: {
   value: ManagedS3Form; onChange: (v: ManagedS3Form) => void; site: string; problems?: S3Problem[]; readOnly?: boolean
   // free: no run built the stored pair, so it can be switched off and changed; else heldBy is what the server says holds it.
   free?: boolean; heldBy?: string[]
   tooEarly?: string // why the stores cannot be switched on yet: the installed release has none
+  pagesOffered?: boolean // whether the release can serve pages from buckets without cookies; undefined: not read
   // The stored certificate for s3-gateway (what it says, never its key), the recorded internal CA sum and whether a
   // Cloudflare token is stored. None of them are form state: token and certificate upload are separate write-only
   // actions the parent supplies (onToken, onCert, onDownloadCA), never part of the settings save.
@@ -46,6 +47,8 @@ export function ManagedS3Settings({ value, onChange, site, free = false, heldBy,
   const locked = value.stored?.enabled === true && !free
   const hint = locked ? [SWITCH_OFF_LOCKED, heldBy?.length ? `Recorded: ${heldBy.join("; ")}.` : ""].filter(Boolean).join(" ") : value.enabled ? undefined : tooEarly
   const enabledProblem = problems.find((p) => p.field === "s3-enabled")
+  const pagesProblem = problems.find((p) => p.field === "s3-pages")
+  const pagesOff = pagesOffered === false && !value.stored?.pagesWithoutCookies // a stored one can be switched off on any release
   const siteProblem = problems.find((p) => p.field === "s3-site")
   const describedBy = [hint ? "s3-enabled-hint" : "", enabledProblem ? "s3-enabled-error" : ""].filter(Boolean).join(" ") || undefined
   return (
@@ -96,6 +99,23 @@ export function ManagedS3Settings({ value, onChange, site, free = false, heldBy,
           <Field id="s3-tls" label="TLS Secret" placeholder="s3-gateway-tls" value={value.tlsSecret} onChange={(v) => set({ tlsSecret: v })} readOnly={readOnly} problems={problems}
             hint="The gateway's TLS Secret name. Leave it empty for the platform's fixed s3-gateway-tls. Certificates and keys are never entered here." />
         </div>
+      </fieldset>
+
+      <fieldset className="grid min-w-0 gap-3" disabled={readOnly || !value.enabled}>
+        <legend className="border-b pb-1 text-sm font-semibold">Pages in buckets</legend>
+        <span className="flex items-center gap-2">
+          <Checkbox id="s3-pages" checked={value.pagesWithoutCookies && !pagesOff} disabled={readOnly || !value.enabled || pagesOff} aria-invalid={pagesProblem ? true : undefined}
+            aria-describedby={pagesProblem ? "s3-pages-hint s3-pages-error" : "s3-pages-hint"} onCheckedChange={(on) => set({ pagesWithoutCookies: on === true })} />
+          <Label htmlFor="s3-pages" className="font-normal">Pages from buckets run without cookies</Label>
+        </span>
+        <p id="s3-pages-hint" className="text-xs wrap-anywhere text-muted-foreground">
+          {pagesOff ? "Needs a release whose gateway chart is 0.4.0 or newer. "
+            : pagesOffered === undefined && !readOnly ? "The contents of the release were not read, so whether it can do this is not known: the save checks it. " : ""}
+          On: a web page that somebody opens from a bucket cannot plant cookies for the domain of this site, which could disturb sign-ins to the
+          consoles. Uploads, downloads, images and PDFs do not change. A customer&apos;s website served from a bucket does: it has no cookies and no
+          local storage, and its own files count as another site&apos;s.
+        </p>
+        {pagesProblem ? <p id="s3-pages-error" role="alert" className="text-xs text-destructive">{pagesProblem.message}</p> : null}
       </fieldset>
 
       <fieldset className="grid min-w-0 gap-3" disabled={!value.enabled}>
@@ -175,7 +195,8 @@ function CertificateSource({ value, set, host, readOnly, problems, storedCert, c
 }
 
 // WriteOnlyToken is the Cloudflare API token (PUT …/store-acme-token): sent once, cleared after, never in form state.
-function WriteOnlyToken({ stored, readOnly, onToken }: { stored?: boolean; readOnly: boolean; onToken?: (token: string) => Promise<void> }) {
+// id starts the ids of its inputs, note says which token is used now; both are the gateway's without them.
+export function WriteOnlyToken({ id = "s3", note, stored, readOnly, onToken }: { id?: string; note?: string; stored?: boolean; readOnly: boolean; onToken?: (token: string) => Promise<void> }) {
   const [token, setToken] = useState("")
   const [sending, setSending] = useState(false)
   const send = async () => {
@@ -192,22 +213,23 @@ function WriteOnlyToken({ stored, readOnly, onToken }: { stored?: boolean; readO
   }
   return (
     <div className="grid gap-1.5">
-      <Label htmlFor="s3-acme-token">Cloudflare API token (write-only)</Label>
+      <Label htmlFor={`${id}-acme-token`}>Cloudflare API token (write-only)</Label>
       <div className="flex flex-wrap gap-2">
-        <Input id="s3-acme-token" className="min-w-0 flex-1 font-mono" type="password" autoComplete="off" spellCheck={false} readOnly={readOnly}
+        <Input id={`${id}-acme-token`} className="min-w-0 flex-1 font-mono" type="password" autoComplete="off" spellCheck={false} readOnly={readOnly}
           placeholder={stored ? "Stored: enter a new token to replace it" : "Cloudflare API token with DNS edit"} value={token}
-          onChange={(e) => setToken(e.target.value)} aria-describedby="s3-acme-token-hint" />
+          onChange={(e) => setToken(e.target.value)} aria-describedby={`${id}-acme-token-hint`} />
         <Button type="button" variant="outline" disabled={readOnly || sending || !onToken || !token.trim()} onClick={() => void send()}>Save token</Button>
       </div>
-      <p id="s3-acme-token-hint" className="text-xs text-muted-foreground">
-        {stored ? "A Cloudflare token is stored (its value is never shown)." : "No Cloudflare token is stored yet."} Sent once to its own endpoint, sealed, and never returned.
+      <p id={`${id}-acme-token-hint`} className="text-xs text-muted-foreground">
+        {note ?? (stored ? "A Cloudflare token is stored (its value is never shown)." : "No Cloudflare token is stored yet.")} Sent once to its own endpoint, sealed, and never returned.
       </p>
     </div>
   )
 }
 
-// CertificateUpload is the operator's certificate for the gateway (PUT …/certificates/s3-gateway), sent once.
-function CertificateUpload({ readOnly, onCert }: { readOnly: boolean; onCert?: (certificate: string, privateKey: string) => Promise<void> }) {
+// CertificateUpload is the operator's certificate for the gateway (PUT …/certificates/s3-gateway) or, with another id and
+// title, for the registry: sent once.
+export function CertificateUpload({ id = "s3", title = "Upload a gateway certificate", readOnly, onCert }: { id?: string; title?: string; readOnly: boolean; onCert?: (certificate: string, privateKey: string) => Promise<void> }) {
   const [certificate, setCertificate] = useState("")
   const [privateKey, setPrivateKey] = useState("")
   const [sending, setSending] = useState(false)
@@ -226,16 +248,16 @@ function CertificateUpload({ readOnly, onCert }: { readOnly: boolean; onCert?: (
   }
   return (
     <details className="text-sm">
-      <summary className="cursor-pointer">Upload a gateway certificate</summary>
+      <summary className="cursor-pointer">{title}</summary>
       <div className="mt-2 grid gap-3">
         <div className="grid content-start gap-1.5">
-          <Label htmlFor="s3-cert-chain">Certificate chain (PEM)</Label>
-          <textarea id="s3-cert-chain" rows={4} spellCheck={false} value={certificate} readOnly={readOnly} onChange={(e) => setCertificate(e.target.value)}
+          <Label htmlFor={`${id}-cert-chain`}>Certificate chain (PEM)</Label>
+          <textarea id={`${id}-cert-chain`} rows={4} spellCheck={false} value={certificate} readOnly={readOnly} onChange={(e) => setCertificate(e.target.value)}
             className="min-h-16 rounded-md border border-input bg-transparent p-2 font-mono text-xs" placeholder="-----BEGIN CERTIFICATE-----" />
         </div>
         <div className="grid content-start gap-1.5">
-          <Label htmlFor="s3-cert-key">Private key (PEM, no passphrase)</Label>
-          <textarea id="s3-cert-key" rows={4} spellCheck={false} autoComplete="off" data-1p-ignore data-lpignore="true" value={privateKey} readOnly={readOnly}
+          <Label htmlFor={`${id}-cert-key`}>Private key (PEM, no passphrase)</Label>
+          <textarea id={`${id}-cert-key`} rows={4} spellCheck={false} autoComplete="off" data-1p-ignore data-lpignore="true" value={privateKey} readOnly={readOnly}
             onChange={(e) => setPrivateKey(e.target.value)} className="min-h-16 rounded-md border border-input bg-transparent p-2 font-mono text-xs" placeholder="-----BEGIN PRIVATE KEY-----" />
         </div>
         <div>

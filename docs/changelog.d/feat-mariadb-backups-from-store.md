@@ -15,14 +15,12 @@
 - **The console no longer offers to restore a MariaDB database**, neither next to a backup nor in the form for a new
   database. Such a database did not start and was billed: if you have one that never came up, delete it.
 - A site that does nothing keeps its schedules, backups and files. This changes nothing for the other engines.
-- This change publishes no chart. The platform BOM keeps `database-cluster` 0.6.2 until the new one is published.
 
 ### Added
 
 - **The Backups tab of a MariaDB database lists the backups in the store**, with their time and size, and the last run
   above them while it is going or when it failed, with the reason. Before, it showed one line without a result.
-- **A create can name the MariaDB backup to restore** (`restoreFrom.backupName`). The restored database does not start yet in
-  this version, because it needs the root password of its source, so only the API takes it. The
+- **A create can name the MariaDB backup to restore** (`restoreFrom.backupName`). The
   database's row carries `last_backup`, and a restored one `restored_from`
   ([details](docs/managed-dbaas.md#the-backups-of-a-mariadb-database)).
 - **`test/mariadb/drill.py`** runs the MariaDB part of the chart against the real operator on a local cluster

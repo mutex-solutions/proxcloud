@@ -298,6 +298,12 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			h.fail(w, err)
 			return true
 		}
+		if h.cloud != nil && dbaas.MeasuresDisk(engine) {
+			// What was read, or logged, before now is about the smaller disk.
+			if err := h.cloud.SetDatabaseDisk(r.Context(), cr, dbaas.GrownDisk(cr.Data, cr.DatabaseDisk, size, time.Now())); err != nil {
+				slog.WarnContext(r.Context(), "dbaas: the growth of a disk was not noted on its row", "database", cr.ExternalID, "error", err)
+			}
+		}
 		httpx.OK(w, map[string]any{"result": "RESIZING"})
 		return true
 

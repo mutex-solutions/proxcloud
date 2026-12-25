@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -106,7 +107,8 @@ const namespaceGoneWait, namespaceGonePoll = 30 * time.Second, time.Second
 // sandbox.FunctionRole there, the only role the cluster lets it bind in an fn-* namespace, and never to the sandbox
 // role: its rights in a function namespace hold no exec and no sandbox kind.
 //
-// No registry credential is copied into the namespace: a function pulls with its own (BuildPullSecret) or with none.
+// No registry credential is copied into the namespace: a function pulls with its own (BuildPullSecret), with the
+// platform's for this one function (BuildPlatformPullSecret), or with none.
 //
 // A namespace that is being deleted (the platform's sweep took it a moment ago) takes no new object: the call waits
 // until it is gone, up to namespaceGoneWait, and makes it again.
@@ -161,7 +163,10 @@ func (s *Service) DeleteNamespace(ctx context.Context, projectID string) error {
 // pull secret, applied before the Deployment so that no instance starts without them, and owned by
 // the Deployment. Each apply carries every value in data: a name that is no longer among the secrets is
 // gone from the Secret with it. What a snapshot does not have at all is emptied instead, after the Deployment
-// stopped naming it.
+// stopped naming it; with f.KeepPullSecret the pull secret is not, and the caller empties it (ClearPullSecret).
+//
+// An image of the project's own in the platform's registry comes with a pull secret of its own (f.Registry), applied
+// the same way.
 //
 // With f.Egress the function's egress policy is written first, the same way (owned by the Deployment, again after a
 // new one): a policy write that fails ends the apply before any Secret or Deployment is written, and a 403 is
@@ -177,6 +182,7 @@ func (s *Service) Apply(ctx context.Context, f Function, snap Snapshot, secrets 
 			err = fmt.Errorf("%w: %w", ErrEgressWritten, err)
 		}
 	}()
+	own := f.ownImage(snap.Image)
 	apply := func(uid string) error {
 		if f.Egress {
 			if err := s.applyEgress(ctx, f, uid, snap.Network); err != nil {
@@ -189,12 +195,15 @@ func (s *Service) Apply(ctx context.Context, f Function, snap Snapshot, secrets 
 				return err
 			}
 		}
+		if own {
+			return s.api.ApplyCore(ctx, "secrets", BuildPlatformPullSecret(s.serviceID, f, uid))
+		}
 		if snap.RegistryAuth != nil {
 			return s.api.ApplyCore(ctx, "secrets", BuildPullSecret(s.serviceID, f, uid, *snap.RegistryAuth, registryPassword))
 		}
 		return nil
 	}
-	owned, uid := f.Egress || snap.SecretsVersion != "" || snap.RegistryAuth != nil, ""
+	owned, uid := f.Egress || snap.SecretsVersion != "" || snap.RegistryAuth != nil || own, ""
 	if owned {
 		if uid, err = s.deploymentUID(ctx, f); err == nil {
 			err = apply(uid)
@@ -221,8 +230,8 @@ func (s *Service) Apply(ctx context.Context, f Function, snap Snapshot, secrets 
 			return err
 		}
 	}
-	if snap.RegistryAuth == nil {
-		return s.clearPullSecret(ctx, f.ProjectID, f.ID)
+	if snap.RegistryAuth == nil && !f.KeepPullSecret {
+		return s.ClearPullSecret(ctx, f.ProjectID, f.ID)
 	}
 	return nil
 }
@@ -294,9 +303,13 @@ func (s *Service) clearSecret(ctx context.Context, projectID, id string) error {
 // emptyDockerConfig is what a pull secret is emptied to: its type demands a docker config.
 var emptyDockerConfig = base64.StdEncoding.EncodeToString([]byte(`{"auths":{}}`))
 
-// clearPullSecret is clearSecret for the function's registry credentials.
-func (s *Service) clearPullSecret(ctx context.Context, projectID, id string) error {
-	return s.patchSecret(ctx, projectID, PullSecretName(id), map[string]any{"data": map[string]any{".dockerconfigjson": emptyDockerConfig}})
+// ClearPullSecret is clearSecret for the function's registry credentials.
+func (s *Service) ClearPullSecret(ctx context.Context, projectID, id string) error {
+	return s.emptyLogin(ctx, projectID, PullSecretName(id))
+}
+
+func (s *Service) emptyLogin(ctx context.Context, projectID, name string) error {
+	return s.patchSecret(ctx, projectID, name, map[string]any{"data": map[string]any{".dockerconfigjson": emptyDockerConfig}})
 }
 
 func (s *Service) patchSecret(ctx context.Context, projectID, name string, patch map[string]any) error {
@@ -447,6 +460,8 @@ const (
 	// ReasonPull / ReasonPullPrivate: the image could not be pulled, without and with credentials of the function.
 	ReasonPull        = "image pull failed: check the image reference and that the registry allows anonymous pulls"
 	ReasonPullPrivate = "image pull failed: the registry refused the credentials or does not have the image: check registryAuth (server, username, password) and the image reference"
+	// ReasonPullPlatform: an image of the platform's own registry, which the platform's login pulls.
+	ReasonPullPlatform = "image pull failed: the platform's container registry does not answer, or no longer has the image"
 	// ReasonCrash: the container does not stay up.
 	ReasonCrash = "the container failed to start or keeps exiting: check the logs, command and args"
 	// ReasonNotListening: the container runs and the readiness check finds nothing on the port.
@@ -454,7 +469,7 @@ const (
 )
 
 // Reasons is every value Status.Reason can have besides "".
-var Reasons = []string{ReasonRollout, ReasonStarting, ReasonUnplaced, ReasonNotCreated, ReasonDeadline, ReasonPull, ReasonPullPrivate, ReasonCrash, ReasonNotListening}
+var Reasons = []string{ReasonRollout, ReasonStarting, ReasonUnplaced, ReasonNotCreated, ReasonDeadline, ReasonPull, ReasonPullPrivate, ReasonPullPlatform, ReasonCrash, ReasonNotListening}
 
 // statusOf reads the Deployment alone (no pod lookup).
 //
@@ -575,10 +590,19 @@ func (s *Service) Status(ctx context.Context, projectID, id string) (Status, err
 		}
 		private := digStr(dep, "spec", "template", "metadata", "annotations", AnnotationRegistryAuth) != ""
 		if r, detail, since := podReason(pods, private); r != "" {
+			if r == ReasonPull && namesPullSecret(dep, PlatformPullSecretName(id)) {
+				r = ReasonPullPlatform
+			}
 			st.Reason, st.Detail, st.StartingSince = r, detail, since
 		}
 	}
 	return st, nil
+}
+
+// namesPullSecret reports whether the Deployment's pods pull with the Secret name.
+func namesPullSecret(dep map[string]any, name string) bool {
+	refs, _ := dig(dep, "spec", "template", "spec", "imagePullSecrets").([]any)
+	return slices.ContainsFunc(refs, func(ref any) bool { m, _ := ref.(map[string]any); return str(m["name"]) == name })
 }
 
 // digestRe takes the manifest digest out of an imageID of the form <repository>@sha256:<64 hex>. A bare sha256:… is
@@ -776,7 +800,10 @@ func (s *Service) Delete(ctx context.Context, projectID, id string) error {
 	if err := s.clearSecret(ctx, projectID, id); err != nil {
 		return err
 	}
-	return s.clearPullSecret(ctx, projectID, id)
+	if err := s.ClearPullSecret(ctx, projectID, id); err != nil {
+		return err
+	}
+	return s.emptyLogin(ctx, projectID, PlatformPullSecretName(id))
 }
 
 func dig(m map[string]any, path ...string) any {

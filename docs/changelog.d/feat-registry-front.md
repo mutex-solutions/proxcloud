@@ -11,5 +11,5 @@
   - at most 8 writes of one project at a time; more of them wait;
   - the border between projects, a second time beside Zot's own check, and the places that are the platform's: repositories below
     `functions/` and tags that begin with `proxcloud-`.
-- **Nothing changes on a site that updates.** No chart runs the front yet, and the other modes of `sandbox-proxy` are as they
+- **Nothing changes on a site that updates.** Only the registry's chart runs the front, and the other modes of `sandbox-proxy` are as they
   were. No setting, address, machine or Proxmox permission is needed.

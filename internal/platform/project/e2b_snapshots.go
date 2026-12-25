@@ -155,7 +155,7 @@ func (h *Handler) savedLifecycleSourceScope(ctx context.Context, c *e2bCaller, i
 	if !sandbox.ValidID(id) {
 		return sandbox.ErrNotFound
 	}
-	if p := h.loadPaused(ctx, c.proj.ID, id); p != nil && p.ServiceID == c.es.ID {
+	if h.callerPaused(ctx, c, id) != nil {
 		return nil
 	}
 	row := h.e2bRow(ctx, c, id)
@@ -324,7 +324,7 @@ func (h *Handler) snapshotSandboxWork(ctx context.Context, c *e2bCaller, id, nam
 	}
 
 	// 2. Record the build, then append the layer onto the sandbox's image in the background.
-	if t, err = h.loadTemplate(ctx, c.proj.ID, t.ID); err != nil || t == nil {
+	if t, err = h.loadTemplate(ctx, c.templates(), t.ID); err != nil || t == nil {
 		return undo(fmt.Errorf("snapshot record: %v", err))
 	}
 	reserved := t.build(buildID)
@@ -381,7 +381,7 @@ func (h *Handler) reserveSnapshot(ctx context.Context, c *e2bCaller, id, name st
 		if _, ok := c.ss.Config().Templates[name]; ok {
 			return e2bStatusErr{http.StatusConflict, "snapshot name identifies a built-in template"}
 		}
-		current, err := h.loadTemplate(tc, c.proj.ID, name)
+		current, err := h.loadTemplate(tc, c.templates(), name)
 		if err != nil {
 			return err
 		}
@@ -405,14 +405,14 @@ func (h *Handler) reserveSnapshot(ctx context.Context, c *e2bCaller, id, name st
 				}
 			}
 		} else {
-			count, err := h.sbTemplates.Count(tc, pgdoc.M{"projectId": c.proj.ID, "internal": pgdoc.M{"$ne": true}})
+			count, err := h.sbTemplates.Count(tc, c.visibleTemplates())
 			if err != nil {
 				return err
 			}
 			if !internal && count >= maxTemplatesPerProject {
 				return sandbox.ErrQuotaExceeded
 			}
-			current = &sandboxTemplateDoc{ID: newTemplateID(), ProjectID: c.proj.ID, Name: name, Tags: map[string]string{}, UploadToken: newToken(24), CreatedAt: &now, Kind: "snapshot", Internal: internal, SourceSandbox: id, ForkUntil: forkUntil}
+			current = &sandboxTemplateDoc{ID: newTemplateID(), ProjectID: c.proj.ID, ServiceID: c.es.ID, Name: name, Tags: map[string]string{}, UploadToken: newToken(24), CreatedAt: &now, Kind: "snapshot", Internal: internal, SourceSandbox: id, ForkUntil: forkUntil}
 			created = true
 		}
 		if err := h.workerAdmission(tc, c, "", active); err != nil {
@@ -484,7 +484,7 @@ func (h *Handler) failSnapshot(ctx context.Context, projectID, templateID, build
 // errSnapshotGone, and only a failed build is an error of its own.
 func (h *Handler) awaitSnapshot(ctx context.Context, c *e2bCaller, templateID string) (*sandboxTemplateDoc, error) {
 	for {
-		t, err := h.loadTemplate(ctx, c.proj.ID, templateID)
+		t, err := h.loadTemplate(ctx, c.templates(), templateID)
 		if err == nil && (t == nil || len(t.Builds) == 0) {
 			return nil, errSnapshotGone
 		}
@@ -593,7 +593,7 @@ func (h *Handler) dropSnapshot(ctx context.Context, c *e2bCaller, templateID str
 	if h.sbTemplates == nil || templateID == "" {
 		return
 	}
-	t, err := h.loadTemplate(ctx, c.proj.ID, templateID)
+	t, err := h.loadTemplate(ctx, c.templates(), templateID)
 	if err != nil || t == nil {
 		return
 	}
@@ -648,7 +648,7 @@ func (h *Handler) pauseSandbox(ctx context.Context, c *e2bCaller, id string) err
 	if err := h.snapshotsOn(c); err != nil {
 		return err
 	}
-	if p := h.loadPaused(ctx, c.proj.ID, id); p != nil && (p.State == "" || p.leased(time.Now())) {
+	if p := h.callerPaused(ctx, c, id); p != nil && (p.State == "" || p.leased(time.Now())) {
 		if p.State == pausedResuming {
 			return errSandboxBusy
 		}
@@ -806,7 +806,10 @@ func (h *Handler) redrivePauses(ctx context.Context, es *externalservice.Externa
 		if err != nil || proj == nil {
 			continue
 		}
-		c := &e2bCaller{proj: proj, es: es, ss: ss}
+		c, err := h.callerOn(ctx, nil, proj, es, ss)
+		if err != nil {
+			continue
+		}
 		d := &pauseDrive{id: p.ID, templateID: p.TemplateID}
 		if err := h.updatePaused(ctx, proj.ID, p.ID, func(cur *pausedSandbox) (bool, error) {
 			if cur.TemplateID != p.TemplateID || cur.State != pausedPausing && cur.State != pausedStopping || cur.leased(time.Now()) {
@@ -1303,7 +1306,7 @@ func (h *Handler) e2bResume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "sandboxID")
-	p := h.loadPaused(r.Context(), c.proj.ID, id)
+	p := h.callerPaused(r.Context(), c, id)
 	if p == nil {
 		if _, err := c.ss.GetSandbox(r.Context(), c.proj.ID, id); err == nil {
 			e2bErr(w, errAlreadyRunning.code, errAlreadyRunning.msg)
@@ -1375,7 +1378,7 @@ func (h *Handler) e2bSnapshotList(w http.ResponseWriter, r *http.Request) {
 	c := e2bFrom(r)
 	q := r.URL.Query()
 	out := []any{}
-	for _, t := range h.projectTemplates(r.Context(), c.proj.ID) {
+	for _, t := range h.projectTemplates(r.Context(), c.templates()) {
 		if t.Kind != "snapshot" || len(t.Builds) == 0 || t.defaultBuild() == nil && t.Builds[len(t.Builds)-1].Status == sandbox.BuildError {
 			continue
 		}
@@ -1590,7 +1593,10 @@ func (h *Handler) AutoPauseSandboxes(ctx context.Context) {
 			if err != nil || proj == nil {
 				continue
 			}
-			c := &e2bCaller{proj: proj, es: es, ss: ss}
+			c, err := h.callerOn(ctx, nil, proj, es, ss)
+			if err != nil {
+				continue
+			}
 			sem <- struct{}{}
 			wg.Go(func() {
 				defer func() { <-sem }()
@@ -1615,7 +1621,7 @@ func (h *Handler) awaitIfSnapshot(ctx context.Context, c *e2bCaller, ref string,
 		return nil
 	}
 	name, _ := splitNameTag(ref)
-	t, err := h.loadTemplate(ctx, c.proj.ID, name)
+	t, err := h.loadTemplate(ctx, c.templates(), name)
 	if err != nil || t == nil || t.Kind != "snapshot" || t.defaultBuild() != nil {
 		return nil
 	}
@@ -1671,7 +1677,7 @@ func (h *Handler) claimResume(ctx context.Context, projectID string, p *pausedSa
 func (h *Handler) awaitResumed(ctx context.Context, c *e2bCaller, id string) (map[string]any, error) {
 	deadline := time.Now().Add(resumeLease)
 	for {
-		if p := h.loadPaused(ctx, c.proj.ID, id); p == nil {
+		if p := h.callerPaused(ctx, c, id); p == nil {
 			d, err := c.ss.WaitReady(ctx, c.proj.ID, id)
 			if err != nil {
 				return nil, err
@@ -1760,7 +1766,7 @@ func (h *Handler) wakePaused(w http.ResponseWriter, r *http.Request, bearer, id 
 		notFound()
 		return
 	}
-	c, status, msg := h.e2bCallerFor(r.Context(), nil, proj)
+	c, status, msg := h.e2bCallerFor(r.Context(), nil, proj, p.ServiceID)
 	if c == nil {
 		httpx.Err(w, status, status, msg)
 		return

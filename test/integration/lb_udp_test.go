@@ -681,8 +681,18 @@ n=0; while kill -0 $p 2>/dev/null; do %s || exit 1; n=$((n+1)); done; wait $p ||
 			if st := state(); st.LVS {
 				t.Fatalf("a unit that did not start reads as serving: %+v", st)
 			}
-			if err := ps.PushLVS(ctx, "n1", 100, lvs, "ten0"); err != nil {
-				t.Fatalf("push after a failed start: %v\n%s", err, diag())
+			// systemd starts the failed unit again by itself, still with the broken file, and that start can meet the push: on
+			// a slow machine the push then finds the unit stopped. The platform repeats a push that was not taken (lbRetry).
+			for try := 1; ; try++ {
+				err := ps.PushLVS(ctx, "n1", 100, lvs, "ten0")
+				if err == nil {
+					break
+				}
+				if try == 4 {
+					t.Fatalf("push after a failed start: %v\n%s", err, diag())
+				}
+				t.Logf("push %d after a failed start was not taken: %v", try, err)
+				time.Sleep(5 * time.Second)
 			}
 			waitHealth("after the repair", spec(nil), "101 UP, 102 UP", 30*time.Second)
 			if got := ask("198.51.100.7", vip+":5000"); !strings.HasSuffix(got, " 10.77.0.5") {

@@ -80,6 +80,10 @@ const (
 	// registry, which measures itself as often. The last run before the hour is read by the hourly charge.
 	RegistryUsageSpec = "50 4/5 * * * *"
 
+	// DatabaseDiskSpec: every 5 minutes, at :35 of minute 2, 7, …: how full the disk of each managed database is. Beside
+	// the services sync, not in it: neither waits for the other.
+	DatabaseDiskSpec = "35 2/5 * * * *"
+
 	// PVETaskPollSpec — every 20 seconds (Proxmox task log poller).
 	PVETaskPollSpec = "*/20 * * * * *"
 

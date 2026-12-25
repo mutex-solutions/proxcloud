@@ -1734,6 +1734,7 @@ class FakeGuest:
         self.tools = {"/usr/bin/kubeadm": "v1.37.2\n", "/usr/bin/kubelet": "Kubernetes v1.37.2",
                       "/usr/bin/kubectl": json.dumps({"clientVersion": {"gitVersion": "v1.37.2"}}),
                       "/usr/local/bin/crictl": "RuntimeName:  containerd\n",
+                      "/usr/local/bin/containerd": "version = 3\n[plugins.'io.containerd.cri.v1.images']\n  image_pull_with_sync_fs = true\n",
                       "/usr/bin/apt-cache": "cloud-init:\n  Installed: 1\nqemu-guest-agent:\n  Installed: 1\nopenssh-server:\n  Installed: 1\n"}
         self.rc = {}
         self.serial, self.serial_late = "serial: 7c1f-serial\ndevice-key-sha3-384: devkeyhash\n", 0
@@ -1907,6 +1908,13 @@ class GuestScriptTests(unittest.TestCase):
         }
         # Ubuntu 26.04's default: containers get a stacked label and cannot signal their own processes (Launchpad 2172640).
         defects["container_signals_not_stacked"] = [edit(coldboot_guest.APPARMOR_STACK, "0", "1")]
+        # containerd's default, also beside a plugin that containerd does not know (it prints the key there too), a
+        # containerd without the key, and a dump that failed after it had printed the right thing.
+        default = "version = 3\n[plugins.'io.containerd.cri.v1.images']\n  image_pull_with_sync_fs = false\n"
+        defects["image_pull_synced"] = [
+            tool("/usr/local/bin/containerd", default),
+            tool("/usr/local/bin/containerd", default + "[plugins.'io.containerd.cri.v1.image']\n  image_pull_with_sync_fs = true\n"),
+            tool("/usr/local/bin/containerd", "version = 3\n"), tool("/usr/local/bin/containerd", rc=1)]
         self.assertEqual(set(defects), set(coldboot_guest.COMMON + coldboot_guest.K8S))  # Every check has a failing case.
         os_defects = {
             "apt_metadata_available": [tool("/usr/bin/apt-cache", rc=100),
@@ -1974,7 +1982,7 @@ class GuestScriptTests(unittest.TestCase):
     def test_guest_script_is_standalone_stdlib_and_names_every_check(self):
         source = Path(coldboot_guest.__file__).read_text()
         imports = set(re.findall(r"(?m)^import ([a-z]+)$", source))
-        self.assertEqual(imports, {"hashlib", "json", "os", "pathlib", "re", "subprocess", "sys", "time"})
+        self.assertEqual(imports, {"hashlib", "json", "os", "pathlib", "re", "subprocess", "sys", "time", "tomllib"})
         self.assertNotIn("from ", source.split('"""', 2)[2].split("def ", 1)[0])
         produced = set(re.findall(r'(?m)^\s+"([a-z0-9_]+)": ', source.split("checks = {", 1)[1].split("print(", 1)[0]))
         self.assertEqual(produced, set(coldboot_guest.COMMON + coldboot_guest.K8S + coldboot_guest.OS_ONLY

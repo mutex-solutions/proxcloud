@@ -179,9 +179,12 @@ type functionDoc struct {
 	DeployingID string `json:"deployingId,omitempty"`
 	// ResumedID is DeployingID once the deploy sync has started that rollout again (resumeDeployment): it does so once.
 	ResumedID string `json:"resumedId,omitempty"`
-	DeploySeq int    `json:"deploySeq"`           // sequence number of the newest deployment
-	LastError string `json:"lastError,omitempty"` // why the newest deployment failed
-	Suspended bool   `json:"suspended"`
+	// FinishingUntil is there while one caller brings the function in line with the settled rollout, and when it counts as
+	// dead (finishDeployment).
+	FinishingUntil *time.Time `json:"finishingUntil,omitempty"`
+	DeploySeq      int        `json:"deploySeq"`           // sequence number of the newest deployment
+	LastError      string     `json:"lastError,omitempty"` // why the newest deployment failed
+	Suspended      bool       `json:"suspended"`
 	// Instances is the desired instance count as the portal last set it (scaleFunction is the only writer).
 	// RunningSince / StoppedAt bound the current or last running interval, for billing; LastInstances is the count it
 	// last ran with, which the end of an interval is billed at. Ended are the intervals that ended lately, the last
@@ -411,12 +414,19 @@ type functionDeployment struct {
 	// ImageDigest is the digest ("sha256:…") the deployment's first ready instance ran, recorded when it became
 	// ACTIVE: what a rollback to it deploys, so that a rollback runs the bits that ran and not what a tag has moved
 	// to since. Absent when the runtime told none.
-	ImageDigest string     `json:"imageDigest,omitempty"`
-	RollbackOf  int        `json:"rollbackOf,omitempty"` // seq of the deployment this one re-applies
-	State       string     `json:"state"`
-	Message     string     `json:"message,omitempty"` // why it failed: one of function.Reasons, or the portal's own words
-	CreatedAt   *time.Time `json:"createdAt,omitempty"`
-	FinishedAt  *time.Time `json:"finishedAt,omitempty"`
+	ImageDigest string `json:"imageDigest,omitempty"`
+	// RegistryID is the platform's container registry that holds the image, for one of the project's own: the image has,
+	// or may have, the tag pinTag there. A failed deployment loses it when that tag is gone (releasePins). Pinning: the
+	// tag is not there yet, so nothing of the deployment was applied (ensurePin). Unpin: the deployment counts as gone,
+	// and its record goes as soon as that tag is gone.
+	RegistryID string     `json:"registryId,omitempty"`
+	Pinning    bool       `json:"pinning,omitempty"`
+	Unpin      bool       `json:"unpin,omitempty"`
+	RollbackOf int        `json:"rollbackOf,omitempty"` // seq of the deployment this one re-applies
+	State      string     `json:"state"`
+	Message    string     `json:"message,omitempty"` // why it failed: one of function.Reasons, or the portal's own words
+	CreatedAt  *time.Time `json:"createdAt,omitempty"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
 	// refused: the cluster refused the deployment's apply at its egress policy, before anything of it was written
 	// (function.Service.Apply writes the policy first). Known only to the request that started it, never stored.
 	refused bool
@@ -465,7 +475,8 @@ type registryAuthView struct {
 // functionView is a function as the API answers it. It is a type of its own with no field for a sealed value: what
 // the record holds of secrets and passwords cannot be rendered by mistake.
 type functionView struct {
-	ID string `json:"id"`
+	ID        string `json:"id"`
+	ServiceID string `json:"serviceId"` // the sandbox provider it runs on
 	function.Spec
 	Host      string `json:"host"`
 	URL       string `json:"url"`
@@ -493,8 +504,8 @@ type functionView struct {
 	Warning string `json:"warning,omitempty"`
 }
 
-// fnCaller is an authenticated function request: who, which project, and the location the request is about (the
-// project's functions location, or the one the function named in the URL lives on).
+// fnCaller is an authenticated function request: who, which project, and the location the request is about (the one a new
+// function is for, or the one the function named in the URL lives on).
 type fnCaller struct {
 	u    *user.User
 	proj *Project
@@ -530,7 +541,7 @@ func (c *fnCaller) view(fn *functionDoc, ready int) functionView {
 		ready = 0
 	}
 	v := functionView{
-		ID: fn.ID, Spec: fn.Spec, Host: fn.Host, URL: "https://" + fn.Host,
+		ID: fn.ID, ServiceID: fn.ServiceID, Spec: fn.Spec, Host: fn.Host, URL: "https://" + fn.Host,
 		Status: functionStatus(fn, ready), Instances: ready, Suspended: fn.Suspended, LastError: fn.LastError,
 		ImageFollow: fn.ImageFollow.view(), LastActiveAt: fn.LastActiveAt, CreatedAt: fn.CreatedAt, UpdatedAt: fn.UpdatedAt,
 	}
@@ -590,9 +601,8 @@ func (h *Handler) functionsOffered(es *externalservice.ExternalService, fs *func
 // errFunctionsOff is the off rule's answer to everything but a read and a DELETE.
 var errFunctionsOff = httpx.NewError(http.StatusForbidden, http.StatusForbidden, "functions are not offered here")
 
-// functionCaller authenticates the request, checks the project permission and resolves the project's functions
-// location: its first sandbox provider that offers functions (none: c.on stays false and c.fs nil). 503 where the
-// portal has no function service at all.
+// functionCaller authenticates the request and checks the project permission. The location comes later: a function's own
+// (functionOf), or the one a create is for (functionPlace). 503 where the portal has no function service at all.
 func (h *Handler) functionCaller(w http.ResponseWriter, r *http.Request, perm string) (*fnCaller, bool) {
 	u, ok := h.principal(w, r)
 	if !ok {
@@ -606,20 +616,35 @@ func (h *Handler) functionCaller(w http.ResponseWriter, r *http.Request, perm st
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "functions are not configured")
 		return nil, false
 	}
-	c := &fnCaller{u: u, proj: proj}
-	c.manage = perm == rbac.ProjectCloudResourceManage ||
-		h.policy.RequireProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectCloudResourceManage) == nil
-	for _, id := range proj.ServiceIDs() {
-		es, fs, err := h.functionSvc(r.Context(), id)
-		if err == nil && h.functionsOffered(es, fs) {
-			c.es, c.fs, c.on = es, fs, true
-			break
-		}
-		if err != nil && !errors.Is(err, function.ErrDisabled) {
-			slog.Error("function: build service", "service", id, "err", err)
+	c := &fnCaller{u: u, proj: proj, manage: perm == rbac.ProjectCloudResourceManage}
+	if !c.manage {
+		var err error
+		if c.manage, err = h.policy.HasProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectCloudResourceManage); err != nil {
+			h.fail(w, err)
+			return nil, false
 		}
 	}
 	return c, true
+}
+
+// functionPlace switches the caller to the location a new function is for: the one the request names, else the only one of
+// the project's sandbox providers with functions on (sandboxPlace; with several, 400). c.on stays false where functions
+// are not offered.
+func (h *Handler) functionPlace(w http.ResponseWriter, r *http.Request, c *fnCaller) bool {
+	id, err := h.sandboxPlace(r, c.proj, "functions", func(es *externalservice.ExternalService) bool { return es.SandboxConfig().Functions.Enabled })
+	if err != nil {
+		h.fail(w, err)
+		return false
+	}
+	if id == "" {
+		return true
+	}
+	es, fs, err := h.functionSvc(r.Context(), id)
+	if err != nil && !errors.Is(err, function.ErrDisabled) {
+		slog.Error("function: build service", "service", id, "err", err)
+	}
+	c.es, c.fs, c.on = es, fs, err == nil && h.functionsOffered(es, fs)
+	return true
 }
 
 // offered answers 403 unless the caller's location offers functions.
@@ -902,13 +927,19 @@ func checkKeys(body []byte, given map[string]json.RawMessage, known []string) er
 	return nil
 }
 
+// functionList is every location's functions, or one's (?location=, listLocation).
 func (h *Handler) functionList(w http.ResponseWriter, r *http.Request) {
 	c, ok := h.functionCaller(w, r, rbac.ProjectCloudResourceRead)
 	if !ok {
 		return
 	}
+	of, _, err := h.listLocation(r, c.proj)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
 	fns := []functionDoc{}
-	if err := h.fns.Find(r.Context(), pgdoc.M{"projectId": c.proj.ID}, &fns, pgdoc.Sort(pgdoc.Asc("name"))); err != nil {
+	if err := h.fns.Find(r.Context(), of, &fns, pgdoc.Sort(pgdoc.Asc("name"))); err != nil {
 		h.fail(w, err)
 		return
 	}
@@ -974,7 +1005,7 @@ func (h *Handler) functionGet(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) functionCreate(w http.ResponseWriter, r *http.Request) {
 	c, ok := h.functionCaller(w, r, rbac.ProjectCloudResourceManage)
-	if !ok || !c.offered(w) {
+	if !ok || !h.functionPlace(w, r, c) || !c.offered(w) {
 		return
 	}
 	ctx := r.Context()
@@ -1006,6 +1037,15 @@ func (h *Handler) functionCreate(w http.ResponseWriter, r *http.Request) {
 	secrets, _ := mergeSecrets(nil, req.Secrets)
 	describeSecrets(&spec.Snapshot, secrets) // never what the body says
 	spec.RegistryAuth = nil                  // nor of the credentials
+	image, own, err := h.deployImage(ctx, c.proj, spec.Image, "")
+	if err == nil && own && req.RegistryAuth != nil {
+		err = errOwnRegistryAuth
+	}
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	spec.Image = image
 	fc := c.fs.Config()
 	if err := cmp.Or(publicRefused(given, &spec, fc), functionNetwork(given, &spec)); err != nil {
 		h.fail(w, err)
@@ -1020,7 +1060,7 @@ func (h *Handler) functionCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		spec.RegistryAuth = ra
 	}
-	err := spec.Validate(fc)
+	err = spec.Validate(fc)
 	if err == nil {
 		err = function.ValidateSecrets(spec.Env, secrets)
 	}
@@ -1201,6 +1241,17 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 	} else if registryGiven {
 		spec.RegistryAuth = nil
 	}
+	image, own, err := h.deployImage(ctx, c.proj, spec.Image, fn.Image)
+	if err == nil && own && req.RegistryAuth != nil {
+		err = errOwnRegistryAuth
+	}
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	if spec.Image = image; own { // pulled with the platform's login; the customer's serve until the rollout succeeds
+		spec.RegistryAuth = nil
+	}
 	var secrets map[string]string
 	changed := false
 	if len(req.Secrets) > 0 {
@@ -1233,7 +1284,7 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 	// the scale settings alone must not fail on it.
 	stored := fc
 	stored.MaxCPUMillis, stored.MaxMemoryMi = max(stored.MaxCPUMillis, fn.CPUMillis), max(stored.MaxMemoryMi, fn.MemoryMi)
-	err := spec.Validate(stored)
+	err = spec.Validate(stored)
 	// A function that never had a working deployment (its first one failed) is deployed again even with nothing
 	// changed: it has nothing to roll back to and no other way to be retried. Not by imageFollow alone, which deploys
 	// nothing, and with which a pause must not depend on what a deployment needs.
@@ -1399,7 +1450,10 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 // dropFunctionRecords deletes the functions that match filter with their deployment records, and ends their cloud
 // rows: archived with stoppedAt set, so the last running interval is billed and nothing after it, or with no running
 // interval at all when nobody saw it serve (endFunctionRow). One transaction: no row outlives its record, and no
-// record its row.
+// record its row. A deployment that keeps an image in the project's registry goes a little later (dropDeployments).
+//
+// Each function is locked before its deployments are looked for: a claim that comes first has its deployment among them,
+// and one that comes second finds no function.
 func (h *Handler) dropFunctionRecords(ctx context.Context, filter pgdoc.M, now time.Time) error {
 	return h.fns.DB().WithTx(ctx, func(tc context.Context) error {
 		var fns []functionDoc
@@ -1407,8 +1461,13 @@ func (h *Handler) dropFunctionRecords(ctx context.Context, filter pgdoc.M, now t
 			return err
 		}
 		for i := range fns {
-			fn := &fns[i]
-			if _, err := h.fnDeps.DeleteMany(tc, pgdoc.M{"functionId": fn.ID}); err != nil {
+			fn := new(functionDoc)
+			if found, err := h.fns.GetForUpdate(tc, fns[i].ID, fn); err != nil {
+				return err
+			} else if !found {
+				continue
+			}
+			if err := h.dropDeployments(tc, pgdoc.M{"functionId": fn.ID}); err != nil {
 				return err
 			}
 			if _, err := h.fns.DeleteByID(tc, fn.ID); err != nil {
@@ -1471,12 +1530,12 @@ func (h *Handler) functionDeployments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deps := []functionDeployment{}
-	if err := h.fnDeps.Find(r.Context(), pgdoc.M{"functionId": fn.ID}, &deps, pgdoc.Sort(pgdoc.DescK("seq", pgdoc.KNum))); err != nil {
+	if err := h.fnDeps.Find(r.Context(), pgdoc.M{"functionId": fn.ID, "unpin": nil}, &deps, pgdoc.Sort(pgdoc.DescK("seq", pgdoc.KNum))); err != nil {
 		h.fail(w, err)
 		return
 	}
 	for i := range deps {
-		deps[i].Env = c.env(deps[i].Env)
+		deps[i].Env, deps[i].Pinning = c.env(deps[i].Env), false // the portal's own mark
 	}
 	httpx.OK(w, deps)
 }
@@ -1531,7 +1590,7 @@ func (h *Handler) functionRollback(w http.ResponseWriter, r *http.Request) {
 	if found, err := h.fnDeps.Get(ctx, req.DeploymentID, &dep); err != nil {
 		h.fail(w, err)
 		return
-	} else if !found || dep.FunctionID != fn.ID {
+	} else if !found || dep.FunctionID != fn.ID || dep.Unpin {
 		httpx.Err(w, http.StatusNotFound, http.StatusNotFound, "deployment not found")
 		return
 	}
@@ -1549,7 +1608,12 @@ func (h *Handler) functionRollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	snap := dep.Snapshot
-	snap.Image = rollbackImage(&dep)
+	image, own, err := h.deployImage(ctx, c.proj, rollbackImage(&dep), "")
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	snap.Image = image
 	snap.SecretNames, snap.SecretsVersion = fn.SecretNames, fn.SecretsVersion
 	for _, name := range snap.SecretNames {
 		if _, both := snap.Env[name]; both {
@@ -1558,7 +1622,24 @@ func (h *Handler) functionRollback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	snap.RegistryAuth = fn.RegistryAuth
+	if own {
+		if snap.RegistryAuth = nil; req.RegistryAuth != nil {
+			h.fail(w, errOwnRegistryAuth)
+			return
+		}
+	}
 	_, registryGiven := given["registryAuth"]
+	// The change to an own image dropped the credentials, so there are none to pull that deployment's image with.
+	if dep.RegistryAuth != nil && fn.RegistryAuth == nil && !own && !registryGiven {
+		serving, _, err := h.ownRegistry(ctx, fn.ProjectID, fn.Image)
+		if err == nil && serving != nil {
+			err = httpx.BadRequest("that deployment's image was pulled from " + dep.RegistryAuth.Server + " with credentials that are not kept: send registryAuth for that registry, or null to pull without credentials")
+		}
+		if err != nil {
+			h.fail(w, err)
+			return
+		}
+	}
 	password, err := h.registryAuthChange(fn, &snap, registryGiven, req.RegistryAuth)
 	if err != nil {
 		h.fail(w, err)
@@ -1805,7 +1886,7 @@ func (h *Handler) functionUsage(ctx context.Context, projectID, serviceID, excep
 		if fn.ID == except {
 			continue
 		}
-		cpu, memory := h.billedSize(ctx, fn)
+		cpu, memory := h.heldSize(ctx, fn)
 		hold := fnHold{CPUMillis: cpu, MemoryMi: memory, Instances: fn.MaxInstances}
 		u.Functions, u.CPUMillis, u.MemoryMi = u.Functions+1, u.CPUMillis+hold.cpu(), u.MemoryMi+hold.memory()
 	}
@@ -1842,7 +1923,7 @@ func (h *Handler) reserveFunction(tc context.Context, c *fnCaller, fn *functionD
 		if found, err := h.fns.Get(tc, fn.ID, &cur); err != nil || !found {
 			return cmp.Or(err, function.ErrNotFound)
 		}
-		cpu, memory := h.billedSize(tc, &cur)
+		cpu, memory := h.heldSize(tc, &cur)
 		want.CPUMillis, want.MemoryMi = max(want.CPUMillis, cpu), max(want.MemoryMi, memory)
 		if has := (fnHold{CPUMillis: cpu, MemoryMi: memory, Instances: cur.MaxInstances}); want.cpu() <= has.cpu() && want.memory() <= has.memory() {
 			return nil

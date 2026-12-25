@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -162,6 +163,94 @@ func TestGetSecretDataAndList(t *testing.T) {
 	}
 	if len(apps) != 2 {
 		t.Errorf("apps = %d", len(apps))
+	}
+}
+
+// On the platform's cluster a collection larger than what is read of one answer is read page by page, and a page that is too
+// large in smaller ones. Nothing of it is left out, and the filter goes with every page.
+func TestListLargerThanOneAnswer(t *testing.T) {
+	for name, size := range map[string]int{"many": 13 << 10, "large": 130 << 10, "of the largest size": 1536 << 10} {
+		t.Run(name, func(t *testing.T) {
+			n := 12 << 20 / size
+			pad := strings.Repeat("x", size)
+			c := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+				q := r.URL.Query()
+				from, _ := strconv.Atoi(q.Get("continue"))
+				limit, err := strconv.Atoi(q.Get("limit"))
+				if err != nil || limit < 1 || q.Get("labelSelector") != "a=b" { // to the API server a limit of 0 is none
+					t.Errorf("query %q", r.URL.RawQuery)
+				}
+				to, next := min(from+limit, n), ""
+				if to < n {
+					next = strconv.Itoa(to)
+				}
+				var items []string
+				for i := from; i < to; i++ {
+					items = append(items, fmt.Sprintf(`{"metadata":{"name":"p%d","annotations":{"pad":%q}}}`, i, pad))
+				}
+				_, _ = fmt.Fprintf(w, `{"metadata":{"continue":%q},"items":[%s]}`, next, strings.Join(items, ","))
+			})
+			c.maxList = maxPlatformList
+			got, err := c.ListPodsAllNamespaces(t.Context(), "a=b")
+			if err != nil || len(got) != n {
+				t.Fatalf("%d of %d pods: %v", len(got), n, err)
+			}
+			for i, p := range got {
+				if want := fmt.Sprintf("p%d", i); p["metadata"].(map[string]any)["name"] != want {
+					t.Fatalf("pod %d is %v, want %s", i, p["metadata"].(map[string]any)["name"], want)
+				}
+			}
+		})
+	}
+	// One object that is too large says so, and is no broken JSON.
+	c := testServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"items":[{"pad":%q}]}`, strings.Repeat("x", maxAnswer))
+	})
+	if _, err := c.ListPodsAllNamespaces(t.Context(), ""); !errors.Is(err, errTooLarge) {
+		t.Errorf("an answer that never fits: %v", err)
+	}
+}
+
+// Whoever administers a cluster decides how long its lists are. The read of one without an end stops at what the client may
+// hold, says so, and asks for no further page: at one answer for a customer's cluster, whatever is listed.
+func TestListWithoutAnEnd(t *testing.T) {
+	lists := map[string]func(*Client) ([]map[string]any, error){
+		"storage classes": func(c *Client) ([]map[string]any, error) {
+			return c.ListCRsAllNamespaces(t.Context(), "storage.k8s.io", "v1", "storageclasses", "")
+		},
+		"services": func(c *Client) ([]map[string]any, error) { return c.ListServicesAllNamespaces(t.Context()) },
+		"nodes":    func(c *Client) ([]map[string]any, error) { return c.ListNodes(t.Context()) },
+		"volumes":  func(c *Client) ([]map[string]any, error) { return c.ListPersistentVolumes(t.Context()) },
+	}
+	for _, c := range []struct {
+		name       string
+		most       int // the client's maxList
+		size, asks int // of an object, requests
+	}{
+		{"large objects", 0, 1300 << 10, 1},
+		{"pages that fit", 0, 6 << 10, 3},
+		{"the platform's cluster", maxPlatformList, 1300 << 10, 3 + 26}, // 500, 100 and 20 are too many, then 4 at a time
+	} {
+		object := `{"mountOptions":["` + strings.Repeat("x", c.size) + `"]}`
+		for list, read := range lists {
+			t.Run(c.name+"/"+list, func(t *testing.T) {
+				t.Parallel()
+				asked := 0
+				cl := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+					asked++
+					limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+					_, err := fmt.Fprintf(w, `{"metadata":{"continue":"more"},"items":[%s`, object)
+					for i := 1; i < limit && err == nil; i++ {
+						_, err = io.WriteString(w, ","+object)
+					}
+					_, _ = io.WriteString(w, "]}")
+				})
+				cl.maxList = c.most
+				if got, err := read(cl); !errors.Is(err, errTooLarge) || got != nil || asked != c.asks {
+					t.Errorf("%d objects after %d requests: %v", len(got), asked, err)
+				}
+			})
+		}
 	}
 }
 
@@ -712,5 +801,26 @@ func TestListPodsOnNode(t *testing.T) {
 		if pods, err := c.ListPodsOnNode(context.Background(), "n1"); (err == nil) != ok || len(pods) != 0 {
 			t.Errorf("%q: %v, %v", body, pods, err)
 		}
+	}
+}
+
+// The kubelet's summary has a volume of a pod that is no claim, and one it could not measure: neither is a reading.
+func TestNodeClaims(t *testing.T) {
+	c := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/nodes/db-1/proxy/stats/summary" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(`{"node":{"nodeName":"db-1"},"pods":[{"podRef":{"name":"pc-d-1-1"},"volume":[
+			{"name":"pgdata","time":"2026-12-25T10:00:00Z","availableBytes":100,"capacityBytes":1000,"usedBytes":900,"inodes":5,"pvcRef":{"name":"pc-d-1-1","namespace":"pc-db-p1"}},
+			{"name":"shm","availableBytes":7,"capacityBytes":7,"usedBytes":0},
+			{"name":"pgdata","pvcRef":{"name":"pc-d-2-1","namespace":"pc-db-p1"}}]},{"podRef":{"name":"none"}}]}`))
+	})
+	got, err := c.NodeClaims(t.Context(), "db-1")
+	if err != nil || len(got) != 1 || got[0] != (ClaimUse{Namespace: "pc-db-p1", Claim: "pc-d-1-1", Used: 900, Free: 100, At: time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)}) {
+		t.Errorf("%+v, %v", got, err)
+	}
+	if got, err := c.NodeClaims(t.Context(), "db-2"); err == nil || got != nil {
+		t.Errorf("a refusal: %+v, %v", got, err)
 	}
 }

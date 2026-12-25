@@ -5,7 +5,7 @@
   an image. A tag is deleted after a warning. Access tokens, pull only or pull and push, with or without an end, are
   made and revoked there; a token is shown once, with the `docker login` line for it.
 - **The page is hidden on a site without a registry**: the menu has no entry, the address says that it is not available,
-  and nothing is asked. No site has one yet, so an upgrade alone shows nothing new. A project that is not attached to the
+  and nothing is asked. An upgrade alone switches none on, so it shows nothing new. A project that is not attached to the
   site's registry is told the same; a new project that is still being set up is not, and the page opens by itself then.
 
 ### Changed

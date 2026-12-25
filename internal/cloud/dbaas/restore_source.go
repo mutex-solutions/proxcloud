@@ -12,7 +12,7 @@ var restoreDatabaseID = regexp.MustCompile(`^(pc-d-|std-)[0-9a-f]{8}$`)
 var postgresMajor = regexp.MustCompile(`^[1-9][0-9]+$`)
 
 // CheckRestoreSource reads the source Application on the destination
-// provider. It checks the desired backup wiring, not the availability of a
+// provider, for a deleted MariaDB database the one its marker keeps. It checks the desired backup wiring, not the availability of a
 // base backup or a log archive (mysql alone names its backup, which must have
 // succeeded; for mariadb MariaDBRestorePoint reads the store next). The
 // damaged database need not be healthy. This read does not lock the source or
@@ -27,7 +27,7 @@ func (s *Service) CheckRestoreSource(ctx context.Context, serviceID string, targ
 	if !restoreDatabaseID.MatchString(id) || id == target.ID {
 		return false, nil
 	}
-	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, id)
+	app, err := s.restoreSource(ctx, target.Engine, target.ProjectID, id)
 	if err != nil {
 		return false, err
 	}
