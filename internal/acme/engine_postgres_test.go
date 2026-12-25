@@ -1190,3 +1190,36 @@ func TestStartRollsBack(t *testing.T) {
 		}
 	}
 }
+
+// Look says what holds an order before there is one, and what the open one says, and writes nothing.
+func TestLook(t *testing.T) {
+	s := newSite(t, 0)
+	look := func(names ...string) *Order {
+		t.Helper()
+		o, err := s.Look(t.Context(), Ask{CertificateID: "c1", Owner: "p1", Authority: testAuthority, Names: names})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	if o := look("a.example.org"); o.Reason != "" || o.Message != "" {
+		t.Fatalf("nothing in the way: %+v", o)
+	}
+	s.spentRows("example.org", ages(perDomain-DefaultReserve, 24*time.Hour)...)
+	rows := s.count(`SELECT count(*) FROM "certificateOrder"`)
+	if o := look("a.example.org"); o.Reason != reasonDomain || o.NextTryAt == nil || !strings.Contains(o.Message, "example.org") {
+		t.Fatalf("the weekly limit: %+v", o)
+	}
+	if o := look(); o.Reason != "" {
+		t.Fatalf("no names and no order: %+v", o)
+	}
+	if n := s.count(`SELECT count(*) FROM "certificateOrder"`); n != rows {
+		t.Fatalf("%d rows more", n-rows)
+	}
+	s.dns.caa["example.com"] = []string{"issue other.test"}
+	s.ask("p1", "c1", false, "a.example.com")
+	s.drain()
+	if o := look(); o.Reason != reasonCAA || len(o.Records) != 1 {
+		t.Fatalf("an open order: %+v", o)
+	}
+}

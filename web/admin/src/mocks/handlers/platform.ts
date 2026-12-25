@@ -18,6 +18,7 @@
 // functions (nothing saved, and this release's BOM pins sandbox chart 0.2.0, the first with the function objects: the settings offer the Functions tick under Sandboxes; under every other preset the pin is 0.1.0 and nothing of functions is offered or accepted) |
 // engines (nothing saved, and this release's BOM can sell MariaDB: it has the operator and database chart 0.7.0; under every other preset the tick is off and says so) |
 // enginesready (ready on that BOM, with the operator installed through the API as a 0.17 site can have it: installed, not on sale) |
+// registry (ready, and this release's BOM has the container registry, as no release so far: the settings offer it; under every other preset the switch is off and says so) |
 // functionsready (sandboxready on that BOM, with Functions ticked and built and one function in a project: the provider's page shows the Functions group, switched off; the first check finds no sandbox-proxy report, the second finds every function gate holding and warns that no price rule exists; taking the tick away is refused while the function exists (functions_exist), and sandboxes off with the tick set is accepted, the provider being disabled) |
 // functionssaved (sandboxready on that BOM with the Functions tick saved and not applied yet: no run built functions, so status.sandbox has no functions) |
 // functionson (the same as functionsready, with functions switched on on the provider and project prj-0001 attached to it: its Quota tab shows the function quota; taking the tick away is refused as functions_block_on) |
@@ -52,7 +53,7 @@ export const publishAllState: Record<string, Record<string, number>> = {}
 export const mockPlatform = {
   enabled: preset !== "disabled",
   installations: [] as Doc[],
-  secrets: {} as Record<string, { capi?: boolean; csi?: boolean; enrolledAt?: number; sandboxCert?: Doc; storeCert?: Doc; storeAcme?: boolean; storeRoots?: boolean }>, // which secrets are stored (and when the last enrollment line was printed, and what the stored certificate says); never their values
+  secrets: {} as Record<string, { capi?: boolean; csi?: boolean; enrolledAt?: number; sandboxCert?: Doc; storeCert?: Doc; storeAcme?: boolean; storeRoots?: boolean; registryCert?: Doc; registryAcme?: boolean }>, // which secrets are stored (and when the last enrollment line was printed, and what the stored certificate says); never their values
   runs: [] as Doc[],
   applies: 0,
   refuseNext: false, // the next apply is refused in stage 1
@@ -139,7 +140,9 @@ function preserveStores(spec: Doc, row: Doc = { spec: {}, status: {} }) {
 
 const INSTALLATION: Shape = {
   name: true, preset: true, serviceId: true, provisionedBy: true, layout: true, rev: true,
+  registryPrice: { name: true, timeUnit: true, resourceType: true, pricePlanId: true, applyMethod: true, prices: true, filters: true, modifiers: true },
   spec: {
+    registry: { enabled: true, host: true, address: true, sizeGiB: true, defaultQuotaGiB: true, portalURL: true, portalCA: true, tls: { mode: true, acmeEmail: true } },
     objectStore: OBJECT_STORE,
     sandbox: { placement: true, nodes: true, count: true, autoscale: AUTOSCALE, cores: true, memoryMiB: true, diskGiB: true, nodeRange: true, dns: true, proxyAddress: true, domain: true,
       tls: { mode: true }, system: { nodes: true, count: true, autoscale: AUTOSCALE, cores: true, memoryMiB: true, diskGiB: true },
@@ -215,6 +218,10 @@ if (enginesOffered) {
   Object.assign(bom, { tenantCharts: { database: { version: "0.7.0" } } })
   bom.components.splice(bom.components.length - 1, 0, { name: "mariadb-operator", cluster: "workload", wave: 2, group: "dbaas", feature: "db-mariadb", chart: { version: "26.10.2", digest: "sha256:aabbccddeeff0011223344556677889900aabb1122cc33dd44ee55ff66778899" } } as (typeof bom.components)[number])
 }
+const registryOffered = preset === "registry"
+if (registryOffered) {
+  bom.components.splice(bom.components.length - 1, 0, { name: "registry", cluster: "workload", wave: 4, group: "system", feature: "registry", chart: { version: "0.1.0", digest: "sha256:bbccddeeff0011223344556677889900aabb1122cc33dd44ee55ff6677889900" } } as (typeof bom.components)[number])
+}
 const SANDBOX_PROVIDER = "svc-sandbox-01"
 // The mock API's PROXCLOUD_SELF_API_BASE_URL: what the save fills in for functions that name no portal URL.
 const SELF_API_URL = "https://cloud.example.org"
@@ -234,7 +241,8 @@ const view = (in_: Doc) => {
   // The mock API runs without the job scheduler, like a plain Compose install.
   // The function presets are a site with the job scheduler on: functions cannot be switched on without it.
   return { ...in_, ...(functionsBuilt ? {} : { schedulerNote: SCHEDULER_NOTE }), credentials: { ...(sec.capi ? { capi: { tokenId: "capmox@pve!capi" } } : {}), ...(sec.csi ? { csi: { tokenId: "csi@pve!csi" } } : {}) },
-    ...(sec.sandboxCert || sec.storeCert ? { certificates: { ...(sec.sandboxCert ? { sandbox: sec.sandboxCert } : {}), ...(sec.storeCert ? { "s3-gateway": sec.storeCert } : {}) } } : {}),
+    ...(sec.registryAcme ? { registryAcme: { provider: "cloudflare", stored: true } } : {}),
+    ...(sec.sandboxCert || sec.storeCert || sec.registryCert ? { certificates: { ...(sec.registryCert ? { registry: sec.registryCert } : {}), ...(sec.sandboxCert ? { sandbox: sec.sandboxCert } : {}), ...(sec.storeCert ? { "s3-gateway": sec.storeCert } : {}) } } : {}),
     ...(storeHeldBy(in_).length ? { objectStoreHeldBy: storeHeldBy(in_) } : {}),
     ...(sec.storeAcme ? { storeAcme: { provider: "cloudflare", stored: true } } : {}) }
 }
@@ -389,10 +397,17 @@ function ready(in_: Doc) {
     phase: "ready", bom: in_.status.bom ?? bomRef, // an apply without a target stays on the installed release; tick moves an upgrade
     clusters: [{ name: "pc-platform", namespace: "pc-platform", endpoint: in_.spec.clusters[0].endpoint, kubernetesVersion: bom.kubernetes.version, ...(in_.spec.clusters[0].controlPlane.replicas > 1 ? { controlPlaneReplicas: in_.spec.clusters[0].controlPlane.replicas } : {}),
       ...builtNow(in_), argocdTokenExpiresAt: new Date(Date.now() + 365 * 86_400_000).toISOString() }],
-    components: bom.components.filter((c) => (in_.spec.objectStore?.enabled || !stores("").some((s) => s.name === c.name)) && (c.name !== "mariadb-operator" || asks.includes("mariadb"))).map((c) => ({ name: c.name, cluster: c.cluster, version: c.chart.version, managed: true })),
+    components: bom.components.filter((c) => (in_.spec.objectStore?.enabled || !stores("").some((s) => s.name === c.name)) && (c.name !== "mariadb-operator" || asks.includes("mariadb")) && (c.name !== "registry" || in_.spec.registry?.enabled)).map((c) => ({ name: c.name, cluster: c.cluster, version: c.chart.version, managed: true })),
     providers: { kubernetes: k8s, database: dbs },
   })
   if (in_.spec.objectStore?.enabled) storesBuilt(in_)
+  // What a run records of a registry: the settings it was built with, its volume and its provider.
+  const reg = in_.spec.registry
+  if (reg?.enabled) {
+    in_.status.providers.registry = provider("registry", "Registry")
+    in_.status.registry = { host: reg.host, address: reg.address, sizeGiB: reg.sizeGiB, defaultQuotaGiB: reg.defaultQuotaGiB || 10, tlsMode: reg.tls?.mode || "acme-dns-cloudflare", portalURL: reg.portalURL, applied: true }
+    in_.status.volumes = [...(in_.status.volumes ?? []).filter((v: Doc) => v.component !== "registry"), { component: "registry", pvc: "registry/registry-data", handle: "lab/pve1/local-zfs/vm-9999-pvc-9" }]
+  }
   // Stage 9 records where the platform cluster's ArgoCD answers, and clears it with the block.
   const argo = in_.spec.access?.argocd
   if (argo) Object.assign(in_.status, { argocdUrl: `https://${argo.address}`, argocdSources: argo.sources })
@@ -535,9 +550,52 @@ function checks(in_: Doc): Doc[] {
       `${STORE_MESSAGE}. The workload already holds claims or volumes under the store namespaces, or that a store's claim could bind, without a claim journal: volume ${mockPlatform.leftStoreVolume}.`)] : []),
     ...(storeMissing(in_) ? [{ id: "object-store", status: "fail", message: "The BOM declares no object store route: platform: S3 needs the gateway and both object stores" }] : []),
     ...(storeBlocked(in_) ? [{ id: PRESERVED, status: "fail", message: STORE_MESSAGE }] : []),
+    ...registryChecks(in_),
     // FunctionsPortalCheck: present while the settings ask for functions.
     ...(in_.spec.sandbox?.functions?.enabled ? [row("functions-portal", true, `sandbox-proxy can verify the portal's certificate at ${in_.spec.sandbox.functions.portalURL} with the system's roots and spec.sandbox.functions.portalCA.`, "")] : []),
   ]
+}
+
+// Preflight.registryChecks (internal/platformlife/registry.go): the rows while the settings ask for a registry. The mock's
+// DNS does not know the name, and a volume that was built is nearly full.
+function registryChecks(in_: Doc): Doc[] {
+  const reg = in_.spec.registry, built = in_.status.registry
+  if (!reg?.enabled) return []
+  return [
+    { id: "registry-copy", status: "warn", message: "The images are on one disk of the platform's own storage. There is no copy outside the host: if that storage is lost, so are they." },
+    ...(built ? [] : [
+      { id: "registry-namespace", status: "ok", message: "Namespace registry and StorageClass std-registry are free on the platform cluster." },
+      { id: "registry-address", status: "ok", message: `No other Service of the platform cluster has the registry's address ${reg.address}.` },
+    ]),
+    { id: "registry-dns", status: "warn", message: `${reg.host} is not in DNS as the portal's machine reads it (no such host): make an A record for ${reg.address}.` },
+    { id: "registry-space", status: "ok", message: "Every system machine's node has room for the registry's volume." },
+    ...(built ? [
+      { id: "registry-ready", status: "ok", message: `The registry answers at https://${built.host} and reaches the portal.` },
+      { id: "registry-tls", status: "ok", message: `The registry's certificate for ${built.host} is publicly trusted and ends on 2027-03-01.` },
+      { id: "registry-volume", status: "warn", message: `85 % of the registry's ${built.sizeGiB} GiB are in use. With less than 10 % free no new push begins; one that runs may finish, and pulls go on.` },
+    ] : []),
+  ]
+}
+
+// RegistryProblems, validateRegistry as far as the form cannot check it, RegistryTLSProblems and registryFixed.
+function refuseRegistry(spec: Doc, row: Doc) {
+  const reg = spec.registry, sec = mockPlatform.secrets[row.id] ?? {}, built = row.status.registry
+  const invalid = (why: string) => fail(400, "invalid_installation", "The installation is not valid", { problems: [why] })
+  if (reg?.enabled) {
+    const release = row.status.bom?.sha256 === previous.sha256 ? previous.release : bom.release
+    if (!registryOffered || release === previous.release) throw invalid(`spec.registry: the platform's BOM (release ${release}) has no container registry. Leave the block out, or set enabled false`)
+    if (reg.tls?.mode === "upload") {
+      if (!sec.registryCert) throw invalid(`spec.registry.tls.mode upload: no certificate of yours is stored for the registry. Upload one for ${reg.host}`)
+      const names: string[] = sec.registryCert.dnsNames.map((n: string) => n.toLowerCase())
+      if (!names.includes(reg.host) && !names.includes(reg.host.replace(/^[^.]+/, "*"))) throw invalid(`spec.registry.tls.mode upload: the stored certificate does not name ${reg.host}. Upload one that does`)
+    }
+    if (reg.tls?.mode !== "upload" && !sec.registryAcme && !sec.storeAcme) throw invalid(`spec.registry.tls.mode acme-dns-cloudflare: no Cloudflare API token is stored for the zone of ${reg.host}`)
+  }
+  if (!built) return
+  const fixed = !reg?.enabled ? ["spec.registry (a run has started to build the registry, and this release does not switch one off: its volume holds the images)"]
+    : [reg.sizeGiB !== built.sizeGiB && `spec.registry.sizeGiB (a run made the volume with ${built.sizeGiB} GiB, and this release does not change its size)`,
+      reg.host !== built.host && "spec.registry.host", reg.address !== built.address && "spec.registry.address"].filter(Boolean) as string[]
+  if (fixed.length) throw fail(409, "fixed_fields", `These fields cannot change once the platform was installed (serviceId never): ${fixed.join(", ")}`, { problems: fixed })
 }
 
 // The import store the API fills in when none is named: the provider's.
@@ -591,7 +649,7 @@ if (preset && !["disabled", "onenode", "onechart", "sandboxes", "nosandboxes", "
     in_.status.seed = { vmid: 9100, node: "pve1", generation: 1, cdVolume: "local:iso/pc-seed-pi-00000001.iso" }
   }
   if (preset === "enginesready") in_.spec.databases = { engines: ["mariadb"] }
-  if (["ready", "enginesready", "previous", "upgrade", "upgradek3s", "upgradek8s", "replace", "degraded", "silent", "unread", "removing"].includes(preset)) {
+  if (["ready", "enginesready", "registry", "previous", "upgrade", "upgradek3s", "upgradek8s", "replace", "degraded", "silent", "unread", "removing"].includes(preset)) {
     mockPlatform.applies = 1
     tick(newRun(in_, "apply", Date.now() - 3_600_000))
     if (["previous", "upgrade", "upgradek3s", "upgradek8s", "replace"].includes(preset)) in_.status.bom = { release: previous.release, sha256: previous.sha256 }
@@ -766,12 +824,28 @@ on("PUT /admin/platform/installations/:id", ({ params, opts }) => {
   if (storeTLS?.mode === "acme-dns-cloudflare" && !mockPlatform.secrets[in_.id]?.storeAcme) {
     throw fail(400, "invalid_installation", "The installation is not valid", { problems: ["spec.objectStore.tls.mode acme-dns-cloudflare: no Cloudflare API token is stored for the ACME DNS-01 solver. Set one (PUT …/store-acme-token), then save this mode"] })
   }
+  if (in_.status.bom && !b.spec.registry && in_.spec.registry) b.spec.registry = in_.spec.registry // KeepRegistry
+  refuseRegistry(b.spec, in_)
+  // saveRegistryPrice: in the transaction of the save, so nothing below may refuse.
+  const price = b.registryPrice
+  if (price) {
+    if (price.resourceType !== "registry" || !b.spec.registry?.enabled) throw new ApiError(400, 400, "registryPrice is a price rule for resourceType registry, sent with settings that have the container registry on")
+    if (!db.pricePlans.some((p) => p.id === price.pricePlanId)) throw new ApiError(404, 404, `Could not find price plan with id ${price.pricePlanId}`)
+    if (!price.prices?.[0]?.tiers?.[0]?.value) throw new ApiError(400, 400, "registryPrice is one price by the hour for each GB stored")
+    const registryId = in_.status.providers?.registry
+    const billed = db.pricePlans.filter((p) => p.enabled && p.accessMode === "PUBLIC" && (!p.serviceProviders?.length || p.serviceProviders.some((s: Doc) => s.serviceId === registryId))).map((p) => p.id)
+    const there = db.pricePlanRules.find((x) => billed.includes(x.pricePlanId) && x.resourceType === "registry")
+    if (there) throw new ApiError(409, 409, `The container registry has a price already (“${there.name}”): a second one would be charged on top of it. Nothing was saved: read the page again`)
+    if (!billed.includes(price.pricePlanId)) throw new ApiError(409, 409, `The price plan ${price.pricePlanId} does not bill the container registry: it is disabled, not public, or for other providers. Nothing was saved: read the page again`)
+  }
   // A changed seed address: its old /32, which an earlier save added, goes and the new one comes (the API does the
   // same for the API address and the node range).
   const [was, is] = [in_.spec.seed.address, b.spec.seed?.address]
   const spec = structuredClone(b.spec)
   preserveStores(spec, in_)
   keepAutoscale(spec, in_.spec)
+  if (spec.registry?.enabled && !spec.registry.portalURL) spec.registry.portalURL = SELF_API_URL
+  if (price) db.pricePlanRules.push({ ...structuredClone(price), id: db.nextId("rule") })
   Object.assign(in_, { name: b.name, spec, rev: in_.rev + 1, updatedAt: now() })
   return { data: was === is ? view(in_) : { ...view(in_), siteChanges: { blockedCidrs: [`${is}/32`], blockedCidrsRemoved: [`${was}/32`] } } }
 })
@@ -812,7 +886,15 @@ on("PUT /admin/platform/installations/:id/credentials", ({ params, opts }) => {
 on("PUT /admin/platform/installations/:id/certificates/:use", ({ params, opts }) => {
   const in_ = find(params.id)
   const b = (opts.body ?? {}) as Doc
-  if (params.use !== "sandbox" && params.use !== "s3-gateway") throw fail(404, "not_found", "An installation stores a certificate for use sandbox or s3-gateway only")
+  if (!["sandbox", "s3-gateway", "registry"].includes(params.use)) throw fail(404, "not_found", "An installation stores a certificate for use sandbox, s3-gateway or registry only")
+  if (params.use === "registry") {
+    const host = in_.spec.registry?.host
+    if (!host) throw fail(409, "no_registry_host", "Save spec.registry with its host first, a DNS name in lower case: the certificate is checked against it. With enabled false the save needs no certificate yet")
+    if (!String(b.certificate ?? "").includes("BEGIN CERTIFICATE")) throw fail(400, "invalid_certificate", "The certificate is not PEM text: no BEGIN CERTIFICATE line was found")
+    ;(mockPlatform.secrets[in_.id] ??= {}).registryCert = { subject: `CN=${host}`, issuer: "CN=Example public issuer", dnsNames: [host], notBefore: now(), notAfter: new Date(Date.now() + 90 * 864e5).toISOString(),
+      fingerprint: "7c1e0b9a8d7f6e5c4b3a29180f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c", keyType: "ECDSA P-256", chainLength: 2 }
+    return { data: view(in_) } // never the key
+  }
   if (params.use === "s3-gateway") {
     const host = in_.spec.objectStore?.enabled ? in_.spec.objectStore.host : ""
     if (!host) throw fail(409, "no_store_host", "Save the object store settings with an enabled gateway first: the certificate is checked against its s3.<site> host")
@@ -840,7 +922,8 @@ on("PUT /admin/platform/installations/:id/store-acme-token", ({ params, opts }) 
   if (b.provider !== "cloudflare") throw fail(404, "not_found", "Only the cloudflare ACME DNS provider is supported")
   if (typeof b.token !== "string" || b.token.trim().length < 20) throw fail(400, "invalid_token", "The Cloudflare API token is missing or too short: paste the API token with DNS edit permission for the site's zone")
   const sec = (mockPlatform.secrets[in_.id] ??= {})
-  sec.storeAcme = true
+  if (b.use === "registry") sec.registryAcme = true
+  else sec.storeAcme = true
   return { data: view(in_) } // never the token
 })
 
@@ -901,6 +984,9 @@ on("GET /admin/platform/installations/:id/plan", ({ params }) => {
     impact: "The platform cluster's ArgoCD restarts: tenant clusters and databases keep running, their status in the consoles is stale for the restart. " +
       (argo ? `MetalLB announces ${argo.address} on the platform network. Only ${argo.sources.join(", ")} are let in. The certificate is self-signed (ArgoCD's own): the browser warns once.`
         : "MetalLB no longer announces the address and ArgoCD answers inside the cluster only, over plain HTTP, as before the address was set.") }] : []
+  const reg = in_.spec.registry
+  if (installed && reg?.enabled && !in_.status.registry) changes.push({ cluster: "pc-platform", name: "registry", from: "", to: `${reg.host} at ${reg.address}, ${reg.sizeGiB} GiB`, class: "added", stage: "workload-platform",
+    impact: "The run installs the container registry on the system machines, with a volume of its own, and registers its provider; spec.tenants.attach applies to it. No machine is replaced and no pod of a customer restarts. The name, the address and the size cannot be changed afterwards, and it cannot be switched off." })
   const autoscale = installed ? autoscaleRows(in_) : { changes: [], blocking: [] }
   return { data: { installed, target: bomRef, changes: [...changes, ...autoscale.changes], blocking: autoscale.blocking } }
 })
@@ -982,6 +1068,9 @@ on("POST /admin/platform/installations/:id/runs", ({ params, opts }) => {
   // A Remove deletes whatever stores are recorded, so it needs the approval for any. The approval also opens an apply
   // whose settings switched the pair off; the console starts none, so the mock refuses it.
   if (b.kind === "remove" ? storeRecords(in_) && !b.deleteData : storeBlocked(in_)) throw fail(409, PRESERVED, STORE_MESSAGE)
+  if (b.kind === "remove" && !b.deleteData && (in_.status.registry || in_.status.volumes?.some((v: Doc) => v.component === "registry"))) {
+    throw fail(409, "registry_preserved", `the container registry was left as it is: a Remove deletes its disk with every image of every project. Copy what is needed first, then start the Remove again with the approval (deleteData) "${DELETE_DATA}". These functions run its images: resize (project prj-0001)`)
+  }
   // An apply that names this release as its target is an upgrade: allowed as the plan says, with the plan's phrase.
   // The platform part of an upgrade that replaces machines continues a started upgrade and still takes its phrase.
   const continues = preset === "upgradek8s" && b.kind === "apply" && !b.targetBom && !!in_.status.targetBom && !in_.rollBegun

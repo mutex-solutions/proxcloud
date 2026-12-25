@@ -101,6 +101,9 @@ const (
 
 	// DNSNamesSpec: every minute at :10, a maintenance job: DNS records the portal wants that do not stand yet.
 	DNSNamesSpec = "10 * * * * *"
+
+	// CertificatePlacesSpec: every minute at :35, a maintenance job: places that do not run the certificate of now yet.
+	CertificatePlacesSpec = "35 * * * * *"
 )
 
 // Job is a lock-guarded scheduled task.

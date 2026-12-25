@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/mutex-solutions/proxcloud/internal/acme"
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/cephcred"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
@@ -189,6 +190,14 @@ type Handler struct {
 	dnsNames   *dnsnames.Engine
 	dnsLookups *pgdoc.Store // how many lookups a project made in this minute
 	dnsServers *pgdoc.Store // the names of the PowerDNS servers (dnsServerNames)
+	// certWriters brings certificates to the places of each kind that are no load balancers (SetCertificateWriter), and
+	// certOrders is the engine that orders certificates (SetCertificateOrders; nil = none).
+	certWriters map[string]CertificateWriter
+	certOrders  *acme.Engine
+	// certTried is when DeliverCertificates last tried each load balancer that is behind, by its external id.
+	// ponytail: each replica counts for itself, so with three of them one may be tried three times in five minutes.
+	certTriedMu sync.Mutex
+	certTried   map[string]time.Time
 	// inviteCleanup deletes a project's invitations and cancels their queued mail (SetInviteCleanup; nil = teardown leaves
 	// them).
 	inviteCleanup func(ctx context.Context, projectID string) error

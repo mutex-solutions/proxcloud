@@ -684,6 +684,11 @@ func TestClassifyProviderImages(t *testing.T) {
 	if got := capmoxSwapImpact(pc1, pc2); !strings.Contains(got, "It also deletes no VM that is not the machine's") || !strings.Contains(got, "manager="+pc1.Images.CAPMOX+". ") {
 		t.Errorf("the impact from build 1 to build 2: %s", got)
 	}
+	pc3 := copyBOM(cur.BOM)
+	pc3.Images.CAPMOX = "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.3@sha256:3"
+	if got := capmoxSwapImpact(pc2, pc3); !strings.Contains(got, "clones a machine again") || strings.Contains(capmoxSwapImpact(pc1, pc2), "clones a machine again") {
+		t.Errorf("only build 3 clones a machine again: %s", got)
+	}
 	upstream := copyBOM(cur.BOM)
 	upstream.Images.CAPMOX = ""
 	if got := capmoxSwapImpact(upstream, pc1); strings.Contains(got, "It also deletes") || !strings.Contains(c.Impact, "It also deletes") {

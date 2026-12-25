@@ -51,6 +51,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
@@ -335,10 +336,14 @@ type installationRequest struct {
 	// DeleteData is the operator's approval to delete a stateful feature's data: "delete the data" only. On an update
 	// it lets a save turn an enabled store pair off; any other value is refused.
 	DeleteData string `json:"deleteData"`
+	// RegistryPrice is the price rule of the container registry, a body of POST /admin/price-plan/rule. An update whose
+	// settings have the registry on stores it in the transaction of the save: one that is refused writes neither.
+	RegistryPrice *pricePlanRuleReq `json:"registryPrice"`
 }
 
-// siteDefaults is platformSiteDefaults for a saved installation, with its audit record.
-func (h *Handler) siteDefaults(r *http.Request, in *platformlife.Installation, before map[string]any) *siteChanges {
+// siteDefaults is platformSiteDefaults for a saved installation, with its audit record. price is the price rule the save
+// stored with it, or nil.
+func (h *Handler) siteDefaults(r *http.Request, in *platformlife.Installation, before map[string]any, price pgdoc.M) *siteChanges {
 	var ch *siteChanges
 	// The save is stored: its audit record is written whether or not the provider can be read.
 	if es, err := h.esSvc.Get(r.Context(), in.ServiceID); err == nil && es != nil {
@@ -347,6 +352,9 @@ func (h *Handler) siteDefaults(r *http.Request, in *platformlife.Installation, b
 	after := asSnapshot(in)
 	if ch != nil && (len(ch.BlockedCIDRs) > 0 || len(ch.BlockedCIDRsRemoved) > 0 || ch.ZoneWithoutDHCP != "") {
 		after["providerNetwork"] = map[string]any{"blockedCidrsAdded": ch.BlockedCIDRs, "blockedCidrsRemoved": ch.BlockedCIDRsRemoved, "zoneWithoutDhcp": ch.ZoneWithoutDHCP}
+	}
+	if price != nil {
+		after["registryPrice"] = price
 	}
 	audit.RecordSnapshots(r.Context(), before, after)
 	return ch
@@ -444,6 +452,10 @@ func (h *Handler) platformCreate(w http.ResponseWriter, r *http.Request) {
 		platformErr(w, http.StatusBadRequest, "invalid_delete_data", err.Error(), nil)
 		return
 	}
+	if req.RegistryPrice != nil {
+		platformErr(w, http.StatusBadRequest, "invalid_installation", "registryPrice goes with a save that has the container registry on, and a new installation has no certificate for one yet: save the installation first", nil)
+		return
+	}
 	if h.esSvc == nil {
 		httpx.WriteError(w, serviceNotFoundErr(req.ServiceID))
 		return
@@ -454,7 +466,7 @@ func (h *Handler) platformCreate(w http.ResponseWriter, r *http.Request) {
 	if platformStoreErr(w, h.checked(r, in, req.Preset, nil, false)) || platformStoreErr(w, h.platform.Create(r.Context(), in)) {
 		return
 	}
-	httpx.OK(w, &installationView{Installation: in, SiteChanges: h.siteDefaults(r, in, asSnapshot(in))})
+	httpx.OK(w, &installationView{Installation: in, SiteChanges: h.siteDefaults(r, in, asSnapshot(in), nil)})
 }
 
 func (h *Handler) platformUpdate(w http.ResponseWriter, r *http.Request) {
@@ -470,7 +482,18 @@ func (h *Handler) platformUpdate(w http.ResponseWriter, r *http.Request) {
 		platformErr(w, http.StatusBadRequest, "invalid_delete_data", err.Error(), nil)
 		return
 	}
-	before, after, err := h.platform.Update(r.Context(), chi.URLParam(r, "id"), req.Rev, approveDelete, func(old platformlife.Installation) (*platformlife.Installation, error) {
+	if req.RegistryPrice != nil {
+		if !h.require(w, r, pricePlanManagePerm) {
+			return
+		}
+		// Inside a transaction a statement on a missing table fails the transaction, so the tables come first.
+		for _, c := range []string{pricePlanCollection, pricePlanRuleCollection} {
+			if httpx.WriteError(w, h.repo.c(c).Ensure(r.Context())) {
+				return
+			}
+		}
+	}
+	change := func(old platformlife.Installation) (*platformlife.Installation, error) {
 		next := old
 		next.Name, next.Spec = req.Name, req.Spec
 		if req.ServiceID != "" {
@@ -516,16 +539,24 @@ func (h *Handler) platformUpdate(w http.ResponseWriter, r *http.Request) {
 				msg: "These fields cannot change once the platform was installed (serviceId never): " + strings.Join(fixed, ", "), problems: fixed}
 		}
 		return &next, nil
+	}
+	var before, after *platformlife.Installation
+	var price pgdoc.M
+	var v *installationView
+	err = h.platform.DB.WithTx(r.Context(), func(ctx context.Context) (err error) {
+		before, after, err = h.platform.Update(ctx, chi.URLParam(r, "id"), req.Rev, approveDelete, change)
+		if err == nil && req.RegistryPrice != nil {
+			price, err = h.saveRegistryPrice(ctx, req.RegistryPrice, after)
+		}
+		if err == nil { // read before the commit: an error after it would say that nothing was saved
+			v, err = h.platformView(r.WithContext(ctx), after)
+		}
+		return err
 	})
 	if platformStoreErr(w, err) {
 		return
 	}
-	changes := h.siteDefaults(r, after, asSnapshot(before))
-	v, err := h.platformView(r, after)
-	if httpx.WriteError(w, err) {
-		return
-	}
-	v.SiteChanges = changes
+	v.SiteChanges = h.siteDefaults(r, after, asSnapshot(before), price)
 	httpx.OK(w, v)
 }
 

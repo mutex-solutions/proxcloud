@@ -24,7 +24,7 @@ VERSIONS = yaml.safe_load((ROOT / "installer/playbooks/group_vars/all/versions.y
 BOM = yaml.safe_load((ROOT / "deploy/platform/platform-bom.yaml").read_text())
 UPSTREAM = "https://github.com/ionos-cloud/cluster-api-provider-proxmox"
 PATCHES = ["capmox-%s-go-proxmox-v0.12.0.patch" % VERSIONS["capmox"], "capmox-%s-modules.patch" % VERSIONS["capmox"],
-           "capmox-%s-delete-identity.patch" % VERSIONS["capmox"]]
+           "capmox-%s-delete-identity.patch" % VERSIONS["capmox"], "capmox-%s-clone-retry.patch" % VERSIONS["capmox"]]
 VERSION = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+-pc\.[0-9]+$")
 
 
@@ -105,6 +105,31 @@ class PinTests(unittest.TestCase):
                      "not readable after an accepted delete"):
             self.assertIn('{name: "%s"' % case, text)
 
+    def test_the_clone_patch_makes_only_a_clone_that_found_its_storage_locked_again(self):
+        text = (IMAGE / "patches" / PATCHES[3]).read_text()
+        self.assertEqual(re.findall(r"^\+\+\+ b/(\S+)$", text, flags=re.M),
+                         ["internal/service/taskservice/task.go", "internal/service/taskservice/task_test.go",
+                          "internal/service/vmservice/clone_retry_test.go", "internal/service/vmservice/delete.go",
+                          "internal/service/vmservice/delete_test.go", "internal/service/vmservice/power.go",
+                          "internal/service/vmservice/power_test.go", "internal/service/vmservice/vm.go",
+                          "pkg/scope/machine.go", "pkg/scope/machine_test.go"])
+        code = "".join(part for part in text.split("diff --git ")[1:] if "_test.go" not in part.split("\n", 1)[0])
+        # It gives the VM ID up and never deletes: a VM that has the ID by then is another one.
+        self.assertNotRegex(code, r"(?m)^\+.*(DeleteVM|\.Delete\(|\.Stop\()")
+        exits = [re.compile(item) for item in re.findall(r"^\+\tstorageLockTimeout = regexp\.MustCompile\(`(.+)`\)$", code, flags=re.M)]
+        self.assertEqual(len(exits), 1)
+        self.assertTrue(exits[0].search("clone failed: cfs-lock 'storage-nas-vms' error: got lock request timeout"))
+        for other in ("clone failed: cfs-lock 'file-user_cfg' error: got lock request timeout", "clone failed: unable to create image"):
+            self.assertIsNone(exits[0].search(other))
+        # Its tests run in the build: every other failure stays final, a lost write is made good, and a VM that took the ID of a
+        # failed clone is never deleted.
+        for case in ("shared storage", "lock of user.cfg", "storage full", "another task", "clone runs, its id still free",
+                     "clone failed, a vm without a name has the id"):
+            self.assertIn('{name: "%s"' % case, text)
+        for test in ("CloneStorageBusy_MadeAgain", "CloneStorageBusy_GivenUp", "CloneStorageBusy_DeletedBeforeTheNextLook", "CloneFailed_StaysFailed",
+                     "CloneStorageBusy_GivenUpByBuild2", "CloneStorageBusy_WriteLost", "ReconcileVM_StoppedVMIsNotReady"):
+            self.assertIn("\n+func Test%s(" % test, text)
+
     def test_the_binary_is_built_from_the_patched_source_and_says_which_modules_it_links(self):
         env = DOCKERFILE.split("\nENV CGO_ENABLED=0 ", 1)[1].split("\n\n", 1)[0].replace("\\\n", " ").split()
         for item in ("GOTOOLCHAIN=local", "GOWORK=off", 'GOFLAGS="-mod=readonly', '-trimpath"', "GONOSUMDB=", "GONOPROXY=",
@@ -113,7 +138,7 @@ class PinTests(unittest.TestCase):
         for item in ("go get", "go mod", "-mod=mod", "-mod=vendor", "GOFLAGS=-"):
             self.assertNotIn(item, DOCKERFILE)
         self.assertIn("tar -xzf ../capmox.tar.gz --strip-components=1; \\\n", DOCKERFILE)
-        self.assertIn("go test ./internal/inject/... ./internal/service/vmservice/... ./pkg/proxmox/...; \\\n", DOCKERFILE)
+        self.assertIn("go test ./internal/inject/... ./internal/service/... ./pkg/proxmox/... ./pkg/scope/...; \\\n", DOCKERFILE)
         self.assertIn('go build -o /out/manager -ldflags "-s -w" ./cmd/main.go; \\\n', DOCKERFILE)
         for module, variable in (("github.com/luthermonson/go-proxmox", "GO_PROXMOX"), ("golang.org/x/net", "X_NET"),
                                  ("golang.org/x/text", "X_TEXT")):
