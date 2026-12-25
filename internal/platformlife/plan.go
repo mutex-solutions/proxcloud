@@ -988,6 +988,9 @@ func thirdPartyImpact(c *Component) string {
 		"There is no way back: a platform does not go back to a BOM."
 }
 
+// evictRow is the plan row of a move that changes how long components stay on a lost machine (Component.EvictAfterSeconds).
+const evictRow = "evictAfterSeconds"
+
 // k3sVersion splits "v1.35.10+k3s1" into major, minor, patch and the k3s build.
 func k3sVersion(v string) (n [4]int, err error) {
 	core, build, ok := strings.Cut(v, "+k3s")
@@ -1241,6 +1244,19 @@ func Classify(from, to *BOM) []PlanChange {
 			Impact: "The etcd that holds the state of every tenant cluster requests CPU, as the control planes of cluster chart " + kamaji.ControlPlaneCPUChartVersion +
 				" do: without it a busy machine would serve etcd last. Its members are replaced for it: three one at a time, so that the tenant API servers keep serving. A single member restarts, " +
 				"and every tenant API server is away for some seconds; the upgrade is refused while a tenant cluster there has several control planes."})
+	}
+	// Components that leave a lost machine earlier: their pods are replaced for it, which no other row says when the chart stays.
+	var early []string
+	for i := range to.Components {
+		t := &to.Components[i]
+		if f := find(from, t.Cluster, t.Name); f != nil && f.EvictAfterSeconds != t.EvictAfterSeconds {
+			early = append(early, t.Name)
+		}
+	}
+	if len(early) > 0 {
+		out = append(out, PlanChange{Cluster: ClusterName, Name: evictRow, To: strings.Join(early, ", "), Class: ClassChart, Stage: stageWorkloadPlatform,
+			Impact: "These controllers start on another machine sooner when theirs is lost. Each of their pods is replaced once for it (mariadb-operator only where MariaDB is on). " +
+				"No database, no customer API server, no object store and no machine restarts. For some seconds no database is created, changed or failed over, no backup starts, and no volume is attached or made."})
 	}
 	// A third-party chart moves in a release of its own: the seed's charts sync after its k3s (stage 5a), the platform
 	// cluster's after the roll, so in one run the old chart would meet the new Kubernetes first.

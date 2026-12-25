@@ -226,6 +226,8 @@ After a ProxCloud upgrade, step 4 compares the installed platform release with t
 - **The platform stays on release Y**, with the reasons. A release that changes the seed image, a Cluster API provider, or a third-party chart outside that allow-list (or beside a k3s, Kubernetes or node image change) cannot be moved to yet. Nothing is wrong with the platform, and **Apply this release** keeps working.
 - **The upgrade to release X has not finished**: a run toward it started and did not succeed. **Retry** and **Apply this release** both continue to release X. Nothing goes back to release Y, which the record names until a run has succeeded. When release X belongs to an earlier ProxCloud than the one installed now, a second box, **Upgrade to release Z instead**, offers the move to this ProxCloud's release in its place: use it when the upgrade to X cannot finish.
 
+The row `evictAfterSeconds` names controllers whose pods are replaced once, because from this release on they leave a lost machine after 30 seconds and not after 300. No database, customer cluster or object store restarts for it.
+
 ### What stops for customers
 
 | Service | This release, from 0.16.x |
@@ -248,7 +250,7 @@ A restart of a Proxmox node stops the platform machines on it, and what ran on t
 - **The platform is on one Proxmox node:** everything on it stops, also services with several replicas.
 - **One `kamaji` machine:** the API of every customer cluster stops with it, also with three replicas.
 - **One `dbaas` machine:** every database stops with it, also with several instances.
-- **One `system` machine:** object storage and access to sandboxes stop, and no database fails over meanwhile. When `kamaji` and `dbaas` both autoscale, it can be the only machine that answers for the addresses of clusters and databases: then none of them is reached. Give `system` two machines.
+- **One `system` machine:** object storage and access to sandboxes stop, and no database fails over meanwhile. When `kamaji` and `dbaas` both autoscale, it can be the only machine that answers for the addresses of clusters and databases: then none of them is reached. Give `system` two machines. With two, on a platform upgraded to release 0.18.0 or newer, the object stores move to the other machine as soon as Proxmox says that the VM of the first is stopped: about two minutes are expected, not measured. The other machine needs free CPU and memory for them, and their storage must reach it: a **shared** storage does, a local one only when both machines are on the same Proxmox node. Otherwise, and when the whole Proxmox node is away, the stores come back with their machine. A `system` VM that you shut down for longer than about a minute loses its pods to the other one in the same way, and they do not move back.
 - **One control plane machine:** nothing is created, repaired or failed over until it is back. In a replacement on a lab, customer APIs and databases went on answering.
 
 ### When the disk of a database is full

@@ -1199,6 +1199,7 @@ func run() error {
 	// its runner (applies and removes) only with PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED
 	// too, since stage 2 imports the platform images through Template updates. Without the runner POST …/runs answers
 	// 409 platform_disabled.
+	var lostMachines *platformlife.LostMachines
 	if cfg.Jobs.PlatformEnabled {
 		platformStore := platformlife.NewStore(pg, enc)
 		// The operator's certificates (sandbox-proxy's with tls.mode secret), sealed with the portal's blob key; nil
@@ -1223,6 +1224,18 @@ func run() error {
 			run, err := platformStore.ActiveRun(ctx, installationID)
 			return run != nil, err
 		})
+		lostMachines = &platformlife.LostMachines{Store: platformStore, Provider: esSvc.Get, Log: log,
+			OnChange: func(in *platformlife.Installation, node string, off bool) {
+				ev := audit.SystemEvent()
+				ev.Action, ev.ResourceType, ev.ResourceID, ev.ResourceDisplayName = audit.ActionUpdate, "PLATFORM_INSTALLATION", in.ID, in.Name
+				ev.Outcome = audit.OutcomeSuccess
+				state := "in service"
+				if off {
+					state = "out of service: Proxmox says that the machine is off"
+				}
+				ev.Changes = []audit.PropertyChange{{Field: "node", NewValue: node}, {Field: "state", NewValue: state}}
+				auditSvc.LogAsync(ev)
+			}}
 		if cfg.Jobs.TemplateUpdatesVM {
 			adminH.SetPlatformRuns(jobStore)
 			prRunner := &platformlife.Runner{
@@ -1478,7 +1491,7 @@ func run() error {
 	}
 	// The maintenance jobs have a scheduler of their own, because turning the other one on also starts billing.
 	maintenance := scheduler.New(lock.New(pg))
-	registerMaintenance(maintenance, dnsCreds, log)
+	registerMaintenance(maintenance, dnsCreds, lostMachines, log)
 	adminH.SetDNSCredentials(dnsCreds)
 	adminH.SetMaintenanceOff(cfg.Jobs.MaintenanceOff)
 	startTimers(cfg, sched, maintenance, log)
@@ -1897,15 +1910,23 @@ func drainTimers(ctx context.Context, log *slog.Logger, timers ...*scheduler.Sch
 }
 
 // registerMaintenance wires the maintenance jobs: the portal's own upkeep, which every site needs. A job belongs here
-// only when it charges nothing and starts no charge.
-func registerMaintenance(s *scheduler.Scheduler, dnsCreds *dnsnames.Credentials, log *slog.Logger) {
-	for _, j := range []scheduler.Job{
-		{Name: "dnsTokenCleanup", Spec: scheduler.DNSTokenCleanupSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: dnsCreds.Sweep},
-	} {
+// only when it charges nothing and starts no charge. lostMachines is nil on a portal without managed services.
+func registerMaintenance(s *scheduler.Scheduler, dnsCreds *dnsnames.Credentials, lostMachines *platformlife.LostMachines, log *slog.Logger) {
+	for _, j := range maintenanceJobs(dnsCreds, lostMachines) {
 		if err := s.Register(j); err != nil {
 			log.Error("register maintenance job", "name", j.Name, "err", err)
 		}
 	}
+}
+
+func maintenanceJobs(dnsCreds *dnsnames.Credentials, lostMachines *platformlife.LostMachines) []scheduler.Job {
+	jobs := []scheduler.Job{
+		{Name: "dnsTokenCleanup", Spec: scheduler.DNSTokenCleanupSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: dnsCreds.Sweep},
+	}
+	if lostMachines != nil {
+		jobs = append(jobs, scheduler.Job{Name: "platformLostMachines", Spec: scheduler.LostMachinesSpec, AtMostFor: time.Minute, AtLeastFor: 10 * time.Second, Fn: lostMachines.Pass})
+	}
+	return jobs
 }
 
 // registerJobs wires the charge cron (minutely/hourly/monthly) + the usage metrics job
