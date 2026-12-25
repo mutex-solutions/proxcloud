@@ -114,6 +114,37 @@ const supports = (engine: string, action: string) => !HIDDEN_ACTIONS[action]?.ha
 // Engines whose access surface is USERS ONLY: opensearch binds roles instead of databases,
 // valkey is one keyspace with ACL users. Everything else manages logical databases too.
 const hasLogicalDatabases = (engine: string) => engine !== "opensearch" && engine !== "valkey"
+// Engines that do not do what the general texts of this page say (docs/managed-dbaas.md, "What was tried of the other
+// engines").
+const ENGINE_WARNING: Record<string, string> = {
+  mysql: "Do not use MySQL for now: a new database says READY and refuses every connection, its backups fail, and a restored database can say READY and be empty.",
+  valkey: "Use Valkey as a cache only: a crash can lose its last writes.",
+}
+// What one instance does not do, where that is more than being away for a while.
+const ONE_INSTANCE: Record<string, string> = {
+  mysql: "After a restart, such as for a new size or after a crash, a database with one instance does not come back until your operator repairs it.",
+  opensearch: "With one instance a new size, setting or version never takes effect, and after an upgrade the database takes no new index.",
+}
+const SEVERAL_INSTANCES: Record<string, string> = {
+  valkey: "Keep one instance: with several, nothing takes over when a machine fails, many writes are refused, and going back to one can leave the database broken.",
+  kafka: "Topics made with one broker keep one copy when you add brokers. Brokers cannot be removed again: a smaller number leaves them running, and new topics get one copy. For a database you depend on create one with three brokers from the start, where this location offers it.",
+  opensearch: "With three instances all of this works, and you cannot go back to one.",
+  ferretdb: "With several no confirmed write was lost in tests when a machine failed, but nobody could write until it was back. Going back to one keeps the data.",
+}
+// several: whether the location offers more than one instance. "" where the general texts are right.
+const instancesNote = (engine: string, several: boolean) =>
+  [ONE_INSTANCE[engine], several ? SEVERAL_INSTANCES[engine] : engine === "opensearch" && "Ask your operator for three."].filter(Boolean).join(" ")
+// "High availability" only where another instance took over in a test. Two of Kafka or OpenSearch are no majority without
+// each other, and brokers added to a Kafka database do not protect what it had.
+const replicaLabel = (engine: string, n: number, scaling = false) => {
+  if (n === 1) return "1 — single node"
+  if (engine === "valkey") return `${n} — nothing takes over`
+  const takesOver = engine === "kafka" ? n > 2 && !scaling : engine === "opensearch" ? n > 2 : engine !== "mysql" && engine !== "ferretdb"
+  return takesOver ? `${n} — high availability` : `${n} instances`
+}
+// Their operators leave the volumes of a deleted database.
+const disksStay = (engine: string) => (engine === "opensearch" || engine === "mysql"
+  ? "Its disks are kept until the last database of this project at this location is deleted." : "")
 const accessLabel = (engine: string) =>
   engine === "opensearch" ? "Users & roles" : engine === "valkey" ? "Users" : "Databases & users"
 
@@ -530,7 +561,7 @@ function ProjectDatabases({ pid }: { pid: string }) {
             <DialogTitle>Delete database</DialogTitle>
             <DialogDescription>
               Delete "{toDelete ? (database(toDelete).name as string) || toDelete.externalId : ""}"? All data in the
-              database is lost. This cannot be undone.
+              database is lost. This cannot be undone. {toDelete ? disksStay(String(database(toDelete).engine)) : ""}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -635,7 +666,9 @@ export function DatabaseClusterDetailPage() {
           <DialogHeader>
             <DialogTitle>Delete database</DialogTitle>
             <DialogDescription>
-              Deletes “{name}” and all data stored in it. This cannot be undone.
+              {resource && disksStay(String(database(resource).engine))
+                ? `You lose “${name}” and all data in it. This cannot be undone. ${disksStay(String(database(resource).engine))}`
+                : `Deletes “${name}” and all data stored in it. This cannot be undone.`}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -711,6 +744,7 @@ function DatabaseFormDialog({
   const allowedReplicas = fitting.length ? fitting : offered // none fits: the API says why
   const [replicasSel, setReplicasSel] = useState("")
   const replicas = allowedReplicas.includes(Number(replicasSel)) ? Number(replicasSel) : allowedReplicas[0]
+  const note = instancesNote(engine, allowedReplicas.some((n) => n > 1))
   // OpenSearch only: deploy Dashboards (own private endpoint). Ignored for other engines.
   const [dashboards, setDashboards] = useState(false)
   // Restore-from-backup. A recovered database is a NEW one: these engines take physical
@@ -925,6 +959,7 @@ function DatabaseFormDialog({
                 {engineLabel(engine)} is offered in beta — not covered by the platform SLA yet.
               </p>
             ) : null}
+            {ENGINE_WARNING[engine] ? <p role="note" className="text-sm text-warning-text">{ENGINE_WARNING[engine]}</p> : null}
           </div>
 
           {supports(engine, "RESTORE") && restoreCandidates.length > 0 && (
@@ -1021,7 +1056,7 @@ function DatabaseFormDialog({
                 <SelectContent>
                   {allowedReplicas.map((n) => (
                     <SelectItem key={n} value={String(n)}>
-                      {n === 1 ? "1 — single node" : `${n} — high availability`}
+                      {replicaLabel(engine, n)}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -1035,6 +1070,9 @@ function DatabaseFormDialog({
               replaces that machine (75 seconds and about 4 minutes in two tests).{" "}
               <Link to="/docs/guides/high-availability" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">What stops when</Link>
             </p>
+          ) : null}
+          {note && (allowedReplicas.length > 1 || replicas === 1) ? (
+            <p className="text-xs text-muted-foreground" data-testid="db-instances-note">{note}</p>
           ) : null}
 
           {engine === "opensearch" ? (
@@ -1214,6 +1252,9 @@ function DatabaseDetail({
   const newWithSeveral = Array.isArray(offer?.versions) && offer.versions.length > 0 && !offer.closed
     && allowedReplicas.some((n) => n > 1 && (!maxNewReplicas || n <= maxNewReplicas))
   const replicas = Number(d.replicas ?? 1)
+  const severalOffered = allowedReplicas.some((n) => n > 1)
+  const oneInstance = replicas === 1 ? ONE_INSTANCE[engine] : undefined
+  const neverRestarts = replicas === 1 && engine === "opensearch" // it takes no setting (ONE_INSTANCE)
   const ready = fewerReady(d)
   const growing = replicas > 1 && ready != null
   const stuck = (d.stuck_instances as StuckInstance[] | undefined) ?? []
@@ -1350,6 +1391,10 @@ function DatabaseDetail({
           </div>
         ))}
 
+        {ENGINE_WARNING[engine] && (
+          <p role="note" className="border border-warning/40 bg-warning/10 p-3 text-sm">{ENGINE_WARNING[engine]}</p>
+        )}
+
         {busy && !diskFull && (
           <div className="flex items-center gap-2 border bg-card p-4">
             <Loader2 className="size-4 animate-spin text-muted-foreground" />
@@ -1406,10 +1451,11 @@ function DatabaseDetail({
             <Card>
               <CardHeader><CardTitle className="text-base">Size and lifecycle</CardTitle></CardHeader>
               <CardContent className="flex flex-wrap gap-2">
-                {(growing ? ready === 1 : replicas === 1 && allowedReplicas.some((n) => n > 1)) ? (
+                {(growing ? ready === 1 : replicas === 1 && (severalOffered || oneInstance)) ? (
                   <p className="basis-full text-sm text-muted-foreground" data-testid="db-single-instance">
                     This database has one instance{growing ? " that is ready" : ""}: it is away while it restarts, and while the machine that runs it does.{" "}
                     {growing ? "This ends when the others are ready."
+                      : instancesNote(engine, severalOffered) ? instancesNote(engine, severalOffered)
                       : supports(engine, "SCALE_REPLICAS") ? "For a database you depend on we recommend several instances (Scale replicas)."
                         : newWithSeveral ? `For a database you depend on we recommend several instances: create a new ${engineLabel(engine)} database with more and copy your data into it with a dump.`
                           : `For a database you depend on we recommend several instances, but this location offers no new ${engineLabel(engine)} database with more. Ask your operator.`}{" "}
@@ -1448,8 +1494,8 @@ function DatabaseDetail({
                   <Trash2 className="size-4" /> Delete database
                 </Button>
                 <span className="text-xs text-muted-foreground">
-                  Deletes the instance and its storage. Backups already taken are kept until their
-                  retention expires.
+                  {disksStay(engine) ? `You lose the database and its data for good. ${disksStay(engine)}`
+                    : "Deletes the instance and its storage. Backups already taken are kept until their retention expires."}
                 </span>
               </CardContent>
             </Card>
@@ -1607,6 +1653,7 @@ function DatabaseDetail({
 
       {resizeOpen && (
         <ResizeDialog
+          oneInstance={oneInstance}
           cpu={String(d.cpu ?? "")}
           memory={String(d.memory_gib ?? "")}
           onClose={() => setResizeOpen(false)}
@@ -1636,6 +1683,7 @@ function DatabaseDetail({
       {upgradeOpen && (
         <UpgradeVersionDialog
           engine={engine}
+          oneInstance={oneInstance}
           current={String(d.version ?? "")}
           offered={(engines[engine]?.versions ?? []).filter(Boolean)}
           backupsOn={backupsOn}
@@ -1665,6 +1713,7 @@ function DatabaseDetail({
 
       {replicasOpen && (
         <ScaleReplicasDialog
+          engine={engine}
           current={Number(d.replicas) || 1}
           allowed={growing ? allowedReplicas.filter((n) => n <= replicas) : allowedReplicas}
           placementNote={placementNote}
@@ -1684,6 +1733,7 @@ function DatabaseDetail({
       {autoscaleOpen && (
         <AutoscaleDialog
           engine={engine}
+          oneInstance={oneInstance}
           d={d}
           limits={limits}
           refusal={autoscaleRefusal}
@@ -1731,15 +1781,18 @@ function DatabaseDetail({
       {paramsOpen && (
         <ParametersDialog
           defs={paramDefs}
+          oneInstance={oneInstance}
+          neverRestarts={neverRestarts}
           current={(d.parameters as Record<string, string>) ?? {}}
           onClose={() => setParamsOpen(false)}
           onSubmit={async (params) => {
             const res = await act("SET_PARAMETERS", { parameters: params })
             onPatch({ parameters: params, sync_status: "OutOfSync" })
             toast.success(
-              (res as { restarts?: boolean }).restarts
-                ? "Configuration applied — the database will restart"
-                : "Configuration applied",
+              neverRestarts ? "Configuration saved"
+                : (res as { restarts?: boolean }).restarts
+                  ? "Configuration applied — the database will restart"
+                  : "Configuration applied",
             )
             setParamsOpen(false)
           }}
@@ -1977,8 +2030,9 @@ function ConnectionInfoCard({ info, onClose }: { info: ConnectionInfo; onClose: 
 
 // ── action dialogs ───────────────────────────────────────────────────────────
 function ResizeDialog({
-  cpu: initialCpu, memory: initialMemory, onClose, onSubmit,
+  oneInstance, cpu: initialCpu, memory: initialMemory, onClose, onSubmit,
 }: {
+  oneInstance?: string // ONE_INSTANCE, for a database that has one
   cpu: string
   memory: string
   onClose: () => void
@@ -1994,8 +2048,8 @@ function ResizeDialog({
         <DialogHeader>
           <DialogTitle>Resize database</DialogTitle>
           <DialogDescription>
-            Changes the CPU/memory of every replica. Instances restart with a rolling update;
-            with a single replica the database is briefly unavailable.
+            Changes the CPU/memory of every replica.{" "}
+            {oneInstance ?? "Instances restart with a rolling update; with a single replica the database is briefly unavailable."}
           </DialogDescription>
         </DialogHeader>
         <div className="grid grid-cols-2 gap-3 py-2">
@@ -2076,9 +2130,10 @@ function ResizeStorageDialog({
 }
 
 function UpgradeVersionDialog({
-  engine, current, offered, backupsOn, onClose, onSubmit,
+  engine, oneInstance, current, offered, backupsOn, onClose, onSubmit,
 }: {
   engine: string
+  oneInstance?: string // ONE_INSTANCE, for a database that has one
   current: string
   offered: string[]
   backupsOn: boolean
@@ -2118,7 +2173,7 @@ function UpgradeVersionDialog({
             </Select>
           )}
           <p className="text-xs text-muted-foreground">
-            The database pods roll onto the new engine image; expect a brief failover. The
+            {oneInstance ?? "The database pods roll onto the new engine image; expect a brief failover."} The
             endpoint does not change. Downgrades are not possible.
           </p>
         </div>
@@ -2208,8 +2263,9 @@ function SystemImageDialog({ replicas, backupsOn, onClose, onSubmit }: {
 }
 
 function ScaleReplicasDialog({
-  current, allowed, placementNote, interruption, onClose, onSubmit,
+  engine, current, allowed, placementNote, interruption, onClose, onSubmit,
 }: {
+  engine: string
   current: number
   allowed: number[]
   placementNote?: string
@@ -2227,8 +2283,8 @@ function ScaleReplicasDialog({
         <DialogHeader>
           <DialogTitle>Scale replicas</DialogTitle>
           <DialogDescription>
-            Changes the number of database instances. Scaling to 1 removes the standby replicas —
-            the data itself is kept. When you add instances, those that run can be replaced once after the new ones are
+            Changes the number of database instances. {instancesNote(engine, true) || "Scaling to 1 removes the standby replicas — the data itself is kept."}{" "}
+            When you add instances, those that run can be replaced once after the new ones are
             ready. {interruption} Your application must reconnect.
           </DialogDescription>
         </DialogHeader>
@@ -2241,7 +2297,7 @@ function ScaleReplicasDialog({
             <SelectContent>
               {allowed.map((n) => (
                 <SelectItem key={n} value={String(n)}>
-                  {n === 1 ? "1 — single node" : `${n} — high availability`}
+                  {replicaLabel(engine, n, true)}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -2318,9 +2374,10 @@ function CidrsDialog({
 // RESIZE_STORAGE does (valkey/opensearch hide it), and 0/empty storage = disk leg off.
 // With a refusal (the location cannot autoscale) all it does is turn autoscale off.
 function AutoscaleDialog({
-  engine, d, limits, refusal, onClose, onSubmit,
+  engine, oneInstance, d, limits, refusal, onClose, onSubmit,
 }: {
   engine: string
+  oneInstance?: string // ONE_INSTANCE, for a database that has one
   d: Db
   limits?: DatabaseLimits
   refusal?: string
@@ -2361,7 +2418,7 @@ function AutoscaleDialog({
               <>
                 Scales up automatically within your limits (VPA-guided, never scales down; storage
                 grows at 80% full). Billed at the size actually scaled to, plus a small hourly fee
-                while enabled.
+                while enabled. {oneInstance}
               </>
             )}
           </DialogDescription>
@@ -2893,9 +2950,11 @@ function LogsPanel({
 // catalog comes from the server, so the form can never offer a setting the allowlist rejects,
 // and each row says up front whether changing it restarts the database.
 function ParametersDialog({
-  defs, current, onClose, onSubmit,
+  defs, oneInstance, neverRestarts, current, onClose, onSubmit,
 }: {
   defs: ParamDef[]
+  oneInstance?: string // ONE_INSTANCE, for a database that has one
+  neverRestarts: boolean
   current: Record<string, string>
   onClose: () => void
   onSubmit: (params: Record<string, string>) => Promise<void>
@@ -2917,8 +2976,8 @@ function ParametersDialog({
           <DialogTitle>Configuration</DialogTitle>
           <DialogDescription>
             Engine settings for this database. Anything left empty uses the engine default.
-            Settings marked <span className="font-medium">restart</span> roll the instances when
-            they change; the rest apply in place.
+            Settings marked <span className="font-medium">restart</span>{" "}
+            {oneInstance ? `need one. ${oneInstance}` : "roll the instances when they change; the rest apply in place."}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-3 py-2">
@@ -2954,7 +3013,7 @@ function ParametersDialog({
           ))}
         </div>
         <DialogFooter>
-          {willRestart ? (
+          {willRestart && !neverRestarts ? (
             <span className="mr-auto text-xs text-muted-foreground">
               These changes restart the database.
             </span>
