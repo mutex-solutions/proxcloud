@@ -4,15 +4,16 @@
 //   __mockRecordsRight  the records the customer has to add are there now
 //   __mockCertificates  laid over the certificates in the list, by name
 //   __mockDnsTokens     the tokens that are stored already
+//   __mockRenewed       what the page sent with each renewal
 // Names below example.org need nothing (of quiet.example.org nothing is said), except busy.example.org, whose weekly limit at Let's Encrypt is used; example.net is at Cloudflare;
 // any other domain needs a CNAME. A token with "refused" in it is not taken, one with "readonly" may not write,
 // "wide" sees example.edu as well and "elsewhere" that one alone.
 import { ApiError } from "@/lib/api"
-import { type DnsToken, type LBCertificate, type TodoItem, certificateHosts } from "@/pages/network/certificates"
+import { type CertificatePlace, type DnsToken, type LBCertificate, type TodoItem, certificateHosts } from "@/pages/network/certificates"
 import { on } from "../router"
 import { db } from "../db"
 
-const hooks = () => globalThis as { __mockIssuing?: boolean; __mockRecordsRight?: boolean; __mockCertificates?: Record<string, Partial<LBCertificate>>; __mockDnsTokens?: DnsToken[] }
+const hooks = () => globalThis as { __mockIssuing?: boolean; __mockRecordsRight?: boolean; __mockCertificates?: Record<string, Partial<LBCertificate>>; __mockDnsTokens?: DnsToken[]; __mockRenewed?: object[] }
 
 // What each certificate says, and never its key. prj-aurora holds one with months left and one that expires in days.
 type MockCert = Omit<LBCertificate, "usedBy" | "places" | "items" | "generation"> & { reads?: number }
@@ -34,10 +35,18 @@ const certGeneration: Record<string, number> = {}
 const certAnswer = (pid: string, c: MockCert) => {
   const usedBy = certUsedBy(pid, c.id)
   const generation = certGeneration[c.id] ?? 1
-  const state = !generation ? "WAITING" : (certLoading[c.id] ?? 0) > 0 ? "UPDATING" : "CURRENT"
+  const state: CertificatePlace["state"] = !generation ? "WAITING" : (certLoading[c.id] ?? 0) > 0 ? "UPDATING" : "CURRENT"
   if (state === "UPDATING") certLoading[c.id]--
+  const r = c.revocation
+  if (r?.state === "REVOKING") c.revocation = { ...r, state: "REVOKED", revokedAt: inDays(0) }
+  else if (r?.state === "WAITING") { // for the new one, and then for the load balancers
+    const waitsFor: CertificatePlace[] = generation <= r.generation ? [{ kind: "certificate", ref: c.id, name: "The new certificate", state: "WAITING" }]
+      : state === "CURRENT" ? [] : usedBy.map((name) => ({ kind: "load-balancer", ref: name, name, state }))
+    c.revocation = waitsFor.length ? { ...r, waitsFor } : { ...r, state: "REVOKED", waitsFor: undefined, revokedAt: inDays(0) }
+  }
   const items = c.status === "WAITING" ? certItems(pid, c.acme?.names ?? []).filter((i) => i.state !== "READY") : []
-  return { ...c, generation, usedBy, places: usedBy.map((name) => ({ kind: "load-balancer", ref: name, name, state })), items, ...hooks().__mockCertificates?.[c.name] }
+  const revoked = (c.revocation?.state === "REVOKED" && c.revocation.generation >= generation) || undefined
+  return { ...c, generation, revoked, usedBy, places: usedBy.map((name) => ({ kind: "load-balancer", ref: name, name, state })), items, ...hooks().__mockCertificates?.[c.name] }
 }
 // An order goes on at each read of the list: it waits for the customer's records, is with the authority, and is there.
 const advance = (pid: string, c: MockCert) => {
@@ -116,9 +125,17 @@ on("DELETE /project/:pid/certificates/:certId", ({ params }) => {
   certificates[params.pid] = (certificates[params.pid] ?? []).filter((c) => c.id !== params.certId)
   return { data: {} }
 })
-on("POST /project/:pid/certificates/:certId/renew", ({ params }) => {
+on("POST /project/:pid/certificates/:certId/renew", ({ params, opts }) => {
   const c = (certificates[params.pid] ?? []).find((x) => x.id === params.certId)
   if (!c) throw new ApiError(404, 404, "Certificate not found")
+  const body = (opts.body ?? {}) as { revokeOld?: boolean; revokeNow?: boolean; generation?: number }
+  ;(hooks().__mockRenewed ??= []).push(body)
+  if (body.revokeOld || body.revokeNow) {
+    const now = certGeneration[c.id] ?? 1
+    const generation = body.generation ?? now
+    c.revocation = { state: body.revokeNow ? "REVOKING" : "WAITING", generation, askedAt: inDays(0), revokeAt: inDays(body.revokeNow ? 0 : 1) }
+    if (generation < now) return { data: certAnswer(params.pid, c) }
+  }
   Object.assign(c, { status: "ISSUING", reads: 0 })
   return { data: certAnswer(params.pid, c) }
 })

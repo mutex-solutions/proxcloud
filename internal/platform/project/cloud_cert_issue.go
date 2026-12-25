@@ -4,7 +4,7 @@ package project
 //
 //	POST /api/v1/project/{id}/certificates                  {name, acme: {names, authority, keyType}}: order one
 //	PUT  /api/v1/project/{id}/certificates/{certId}         {acme}: other names, or "let the portal renew this" of an upload
-//	POST /api/v1/project/{id}/certificates/{certId}/renew   now, with a new key
+//	POST /api/v1/project/{id}/certificates/{certId}/renew   now, with a new key; {revokeOld} and {revokeNow}: cloud_cert_revoke.go
 //	POST /api/v1/project/{id}/certificates/check            {names}: what stands in the way of them. Changes nothing
 //
 // What is asked for is on the certificate's row (acme), and so is what the content of now was ordered as (issued): a row where
@@ -99,6 +99,9 @@ func certRenewAt(c *lbCertificate) time.Time {
 // certDue says that the certificate is to be renewed now. One that was got within the last sixth of a lifetime is not, so that
 // no answer of an authority makes a loop; only a window that is past lets it, twice in 24 hours. renewed counts those.
 func certDue(c *lbCertificate, now time.Time, renewed func() (int, error)) (bool, error) {
+	if c.RevokeUpTo >= c.generation() { // somebody asked to have this one revoked
+		return true, nil
+	}
 	if now.Before(certRenewAt(c)) {
 		return false, nil
 	}
@@ -522,7 +525,7 @@ func (w certWatch) heldMsg(c *lbCertificate, now time.Time) string {
 		return certPastMsg
 	case w.idle:
 		return certIdleMsg
-	case asked:
+	case asked || c.RevokeUpTo >= c.generation():
 		return certDueMsg
 	}
 	return certHeldMsg
@@ -534,6 +537,8 @@ func (w certWatch) refuses(c *lbCertificate, now time.Time) certNotNow {
 		return ""
 	case now.After(c.NotAfter):
 		return certNotNow("Certificate " + c.Name + " ended on " + c.NotAfter.UTC().Format("2 January 2006") + " and goes into service nowhere any more. Renew it, or use another one")
+	case c.Revoked >= c.generation():
+		return certNotNow("Certificate " + c.Name + " was revoked and goes into service nowhere any more. What is in service stays until the new one is there, or until another one takes its place")
 	case w.holds(c):
 		return certNotNow(w.heldMsg(c, now))
 	}
@@ -584,11 +589,12 @@ func (h *Handler) certRows(ctx context.Context) (out []lbCertificate, err error)
 }
 
 // RenewCertificates is one pass of the loop, a maintenance job. On a site that gets no certificates and has none it got before
-// it does nothing.
+// it only looks for revocations that are open.
 func (h *Handler) RenewCertificates(ctx context.Context) {
 	if h.lbCerts == nil || h.certOrders == nil {
 		return
 	}
+	h.certRevokePass(ctx) // first: what it finds revoked is due below
 	certs, err := h.certRows(ctx)
 	if err != nil {
 		slog.Error("certificates: read", "err", err)
@@ -685,6 +691,9 @@ func (h *Handler) certRenew(ctx context.Context, c *lbCertificate, o acme.Order,
 		// The word of before counts less where nobody can be asked: one try is enough when its authority did not answer that, or
 		// is offered no more, and none can be made when no authority is offered for the next one.
 		free = !c.Window.answered(w.HeldSince) && (!asks && (!orders || tried) || tried && o.Reason == acme.ReasonUnreachable)
+	}
+	if c.RevokeUpTo >= c.generation() { // somebody asked to have it revoked, and a copy does not know whether that was done since
+		free = false
 	}
 	switch {
 	case free:
@@ -788,6 +797,9 @@ func (h *Handler) certFill(ctx context.Context, p *Project, certs []lbCertificat
 	}
 	for i := range certs {
 		views[i].Alarms = alarms[certAlarmKey(certs[i].ID, certs[i].generation())]
+	}
+	if err := h.certFillRevocations(ctx, p, certs, views); err != nil {
+		return err
 	}
 	if !managed {
 		return nil
@@ -998,7 +1010,7 @@ func (h *Handler) certRenewNow(ctx context.Context, projectID, id string) (*lbCe
 		c.RenewAsked = slices.DeleteFunc(c.RenewAsked, func(at time.Time) bool { return now.Sub(at) >= 7*24*time.Hour })
 		if len(c.RenewAsked) >= certRenewWeekly {
 			return httpx.NewError(http.StatusTooManyRequests, http.StatusTooManyRequests, fmt.Sprintf("A renewal can be asked for %d times in 7 days, since the authority takes few more. The next one is possible on %s UTC",
-				certRenewWeekly, c.RenewAsked[0].Add(7*24*time.Hour).UTC().Format("2 January 2006, 15:04")))
+				certRenewWeekly, c.RenewAsked[len(c.RenewAsked)-certRenewWeekly].Add(7*24*time.Hour).UTC().Format("2 January 2006, 15:04")))
 		}
 		c.RenewAsked = append(c.RenewAsked, now)
 		_, err = h.lbCerts.SetByID(ctx, id, pgdoc.M{"renewAsked": c.RenewAsked}, nil)
@@ -1025,18 +1037,23 @@ func (h *Handler) certRenewRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		RevokeOld bool `json:"revokeOld"`
-		RevokeNow bool `json:"revokeNow"`
+		RevokeOld  bool `json:"revokeOld"`
+		RevokeNow  bool `json:"revokeNow"`
+		Generation int  `json:"generation"` // of the certificate that is to be revoked, 0: the one of now
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
 		h.fail(w, httpx.BadRequest("Send a JSON object"))
 		return
 	}
-	if req.RevokeOld || req.RevokeNow { // never a yes to something that does not happen
-		h.fail(w, httpx.BadRequest("This portal cannot revoke a certificate. Renew it without that, and ask its authority to revoke the old one"))
+	id := chi.URLParam(r, "certId")
+	if req.RevokeOld || req.RevokeNow {
+		if err := h.certRevoke(r.Context(), p, u, id, req.Generation, req.RevokeNow); err != nil {
+			h.fail(w, err)
+			return
+		}
+		h.certAnswer(w, r, p, id)
 		return
 	}
-	id := chi.URLParam(r, "certId")
 	c, err := h.certRenewNow(r.Context(), p.ID, id)
 	if err != nil {
 		h.fail(w, err)

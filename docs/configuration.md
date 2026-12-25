@@ -296,7 +296,9 @@ certificate* in place of *Upload certificate*. While an update rolls the setting
 that minute its answers may still say that the portal gets no certificates from this authority.
 
 When you take an authority away again, its certificates stay in service until they end and are not renewed. Each says so, and a customer
-can put his own files under the same certificate with *Replace*, or save it once under *Names* when you offer another authority.
+can put his own files under the same certificate with *Replace*, or save it once under *Names* when you offer another authority. Nor can the
+portal ask that authority to revoke one of them any more: a revocation that a customer asked for before waits, until you offer it again or the
+certificate has ended. Look at `revocation` in `certificateOrder` first ([certificates.md](certificates.md#revoke)).
 
 ### Durable savings reminder enqueue (not delivery)
 

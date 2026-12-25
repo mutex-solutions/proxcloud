@@ -83,13 +83,6 @@ func (h *Handler) certAlarms() *pgdoc.Store {
 	return h.lbCerts.DB().C("certificateAlarm")
 }
 
-func (h *Handler) certAccounts() *pgdoc.Store {
-	if h.certOrders == nil {
-		return nil
-	}
-	return h.certOrders.DB.C("acmeAccount")
-}
-
 func certAlarmKey(certID string, generation int) string {
 	return certID + "/" + strconv.Itoa(generation)
 }

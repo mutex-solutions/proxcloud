@@ -6,7 +6,7 @@ import { useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
-import { CalendarSync, ListPlus, Plus, RefreshCw, Replace, ShieldCheck, Ship, Trash2 } from "lucide-react"
+import { Ban, CalendarSync, ListPlus, Plus, RefreshCw, Replace, ShieldCheck, Ship, Trash2 } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable } from "@/components/data-table"
 import { sortableHeader } from "@/components/data-table-headers"
@@ -20,8 +20,9 @@ import { fmtDate, fmtDateTime } from "@/lib/format"
 import { useProjectId } from "@/lib/hooks"
 import { Snippet } from "@/pages/platform/SandboxApiKeys"
 import { CertificateDialog } from "./CertificateDialog"
+import { RevocationNote, RevocationPanel, RevokeDialog } from "./CertificateRevocation"
 import {
-  type CertificateAlarm, type CertificateOptions, type CertificatePlace, type LBCertificate, askedNames, certificateHosts, certificateNames, certificatesKey, fetchCertificates, hasContent, neededItems, openItems, useCertificateOptions, useDnsTokens,
+  type CertificateAlarm, type CertificateOptions, type CertificatePlace, type LBCertificate, type RevokeTarget, askedNames, certificateHosts, certificateNames, certificatesKey, fetchCertificates, hasContent, neededItems, openItems, revocable, revokeTarget, useCertificateOptions, useDnsTokens,
 } from "./certificates"
 import { DnsTokens, TokenField } from "./DnsTokens"
 import { TodoItems } from "./TodoItems"
@@ -91,7 +92,7 @@ export default function CertificatesPage() {
   const qc = useQueryClient()
   const certs = useQuery({ queryKey: certificatesKey(pid), queryFn: () => fetchCertificates(pid), enabled: !!pid,
     refetchInterval: (q) => { // often while something is on its way, seldom for what may stay as it is for long
-      const states = q.state.data?.flatMap((c) => [c.status ?? "ACTIVE", ...(c.places?.map((p) => p.state) ?? [])]) ?? []
+      const states = q.state.data?.flatMap((c) => [c.status ?? "ACTIVE", ...(c.places?.map((p) => p.state) ?? []), ...(c.revocation && c.revocation.state !== "REVOKED" ? [c.revocation.state] : [])]) ?? []
       return states.some((s) => s === "UPDATING" || s === "ISSUING" || s === "DELETING") ? 5000 : states.some((s) => s !== "CURRENT" && s !== "ACTIVE") ? 30_000 : false
     } })
   const invalidate = () => void qc.invalidateQueries({ queryKey: certificatesKey(pid) })
@@ -111,6 +112,7 @@ export default function CertificatesPage() {
 
   const [form, setForm] = useState<{ mode: "new" | "replace" | "managed"; target?: LBCertificate } | null>(null)
   const [toDelete, setToDelete] = useState<LBCertificate | null>(null)
+  const [toRevoke, setToRevoke] = useState<RevokeTarget | null>(null)
   const [inCluster, setInCluster] = useState<LBCertificate | null>(null)
   const { mutate: renew, isPending: renewing } = useMutation({
     mutationFn: (c: LBCertificate) => apiFetch(`/project/${pid}/certificates/${c.id}/renew`, { method: "POST", body: {} }),
@@ -132,6 +134,7 @@ export default function CertificatesPage() {
           <span className="font-medium">{getValue()}</span>
           {/* Of the certificate that serves, and only before there is one of what is asked for. */}
           <StatusNote cert={c} notTrusted={(hasContent(c) ? c.public : options?.authorities?.find((a) => a.id === c.acme?.authority)?.public) === false} />
+          <RevocationNote cert={c} />
           <AlarmNotes alarms={c.alarms} />
         </div>
       ) },
@@ -178,6 +181,9 @@ export default function CertificatesPage() {
                 <CalendarSync aria-hidden="true" /> {again(c) ? "Try again" : "Renew now"}
               </Button>
             )}
+            {renewable(c, options) && revocable(c) && (
+              <Button variant="ghost" size="sm" onClick={() => setToRevoke(revokeTarget(c))} aria-label={`Revoke certificate ${c.name}`}><Ban aria-hidden="true" /> Revoke</Button>
+            )}
             {/* Files of the customer's are the way out for one the portal cannot renew, and one it holds back. */}
             {(hasContent(c) || !renewable(c, options)) && (
               <Button variant="ghost" size="sm" onClick={() => setForm({ mode: "replace", target: c })} aria-label={`Replace certificate ${c.name}`}>
@@ -201,6 +207,7 @@ export default function CertificatesPage() {
     ],
     [options, issues, annotation, renew, renewing],
   )
+  const revoking = certs.data?.find((c) => c.id === toRevoke?.id)
   const open = (certs.data ?? []).filter((c) => openItems(c.items).length > 0)
 
   return (
@@ -229,6 +236,7 @@ export default function CertificatesPage() {
           )} />
         </section>
       ))}
+      {certs.data?.map((c) => <RevocationPanel key={c.id} cert={c} onRevokeNow={() => setToRevoke(revokeTarget(c))} />)}
       {certs.data && certs.data.length === 0 ? (
         <EmptyState icon={ShieldCheck} title="No certificates" hint={issues ? "Get one for your domain, or upload one with its key. A TLS or HTTPS listener of a load balancer names it."
           : "Upload a certificate and its key, then name it on a TLS or HTTPS listener of a load balancer."} />
@@ -237,7 +245,8 @@ export default function CertificatesPage() {
       )}
       <p className="mt-4 text-xs text-muted-foreground" data-testid="cert-replace-note">
         Nothing renews an uploaded certificate for you. Before one expires, choose Replace and upload the new one: every listener that uses it
-        gets it by itself, without closing open connections.{issues && " Or choose Let the portal renew, once."}
+        gets it by itself, without closing open connections.{issues && " Or choose Let the portal renew, once."} The portal
+        cannot revoke an uploaded certificate either: when somebody else may have its key, ask the authority that issued it, and replace it here.
       </p>
 
       {unread.length > 0 && (
@@ -248,6 +257,8 @@ export default function CertificatesPage() {
       )}
 
       {!offer.isLoading && (issues || !!stored?.length) && <DnsTokens tokens={stored} providers={options?.providers ?? []} used={used} />}
+
+      {revoking && toRevoke && <RevokeDialog pid={pid} cert={revoking} target={toRevoke} onClose={() => setToRevoke(null)} />}
 
       {form && <CertificateDialog pid={pid} mode={form.mode} target={form.target} onClose={() => setForm(null)} />}
 
@@ -275,6 +286,7 @@ export default function CertificatesPage() {
             <DialogTitle>Delete certificate</DialogTitle>
             <DialogDescription>
               Delete "{toDelete?.name}" and its private key? A certificate that a listener still uses is not deleted.
+              {toDelete?.revocation && toDelete.revocation.state !== "REVOKED" && " The revocation that was asked for happens all the same."}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

@@ -24,6 +24,8 @@ func TestCertificateDue(t *testing.T) {
 		renewed  func() (int, error)
 		at       time.Duration // after the start
 		want     bool
+
+		revoke, generation int
 	}{
 		{what: "90 days, early", lifetime: 90 * day, at: 60*day - time.Minute},
 		{what: "90 days", lifetime: 90 * day, at: 60 * day, want: true},
@@ -39,12 +41,14 @@ func TestCertificateDue(t *testing.T) {
 		{what: "an open window, just renewed", lifetime: 90 * day, window: &certWindow{Start: start, End: start.Add(90 * day), Pick: start}, at: 14 * day},
 		{what: "an open window, a sixth later", lifetime: 90 * day, window: &certWindow{Start: start, End: start.Add(90 * day), Pick: start}, at: 15 * day, want: true},
 		{what: "revoked, just renewed", lifetime: 90 * day, window: &certWindow{Start: start, End: start.Add(time.Second), Pick: start}, renewed: func() (int, error) { return 1, nil }, at: time.Hour, want: true},
+		{what: "somebody asked to have it revoked", lifetime: 90 * day, revoke: 1, want: true},
+		{what: "somebody asked to have the one before revoked", lifetime: 90 * day, revoke: 1, generation: 2, at: time.Hour},
 		{what: "revoked, renewed twice today", lifetime: 90 * day, window: &certWindow{Start: start, End: start.Add(time.Second), Pick: start}, renewed: func() (int, error) { return 2, nil }, at: time.Hour},
 	} {
 		if c.renewed == nil {
 			c.renewed = never
 		}
-		cert := &lbCertificate{LBCertificate: pve.LBCertificate{NotBefore: start, NotAfter: start.Add(c.lifetime)}, UpdatedAt: &start, Window: c.window}
+		cert := &lbCertificate{LBCertificate: pve.LBCertificate{NotBefore: start, NotAfter: start.Add(c.lifetime)}, UpdatedAt: &start, Window: c.window, RevokeUpTo: c.revoke, Generation: c.generation}
 		if got, err := certDue(cert, start.Add(c.at), c.renewed); got != c.want || err != nil {
 			t.Errorf("%s: %v %v", c.what, got, err)
 		}
@@ -156,6 +160,10 @@ func TestCertificateNotNow(t *testing.T) {
 		"never looked at":     {lbCertificate{LBCertificate: valid, Issued: ask}, true},
 		"looked at":           {lbCertificate{LBCertificate: valid, Issued: ask, CheckedAt: &after}, false},
 		"looked at and ended": {lbCertificate{LBCertificate: pve.LBCertificate{NotAfter: after}, Issued: ask, CheckedAt: &after}, true},
+
+		"revoked":                              {lbCertificate{LBCertificate: valid, Issued: ask, CheckedAt: &after, Generation: 2, Revoked: 2}, true},
+		"the one before was revoked":           {lbCertificate{LBCertificate: valid, Issued: ask, CheckedAt: &after, Generation: 2, Revoked: 1}, false},
+		"an upload after one that was revoked": {lbCertificate{LBCertificate: valid, Generation: 2, Revoked: 1}, false},
 	} {
 		if why := w.refuses(&c.cert, now); (why != "") != c.held {
 			t.Errorf("%s: %q", what, why)

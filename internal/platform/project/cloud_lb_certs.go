@@ -119,6 +119,10 @@ type lbCertificate struct {
 	Window     *certWindow `json:"window,omitempty"`
 	CheckedAt  *time.Time  `json:"checkedAt,omitempty"`
 	RenewAsked []time.Time `json:"renewAsked,omitempty"`
+	// RevokeUpTo is the last generation whose certificate somebody asked to have revoked, and Revoked the last one that is
+	// (cloud_cert_revoke.go). The content of now is one of them until the next one is there.
+	RevokeUpTo int `json:"revokeUpTo,omitempty"`
+	Revoked    int `json:"revoked,omitempty"`
 
 	since int // certWatch.since, where certMark was asked for it
 }
@@ -166,6 +170,11 @@ type lbCertView struct {
 	Alarms    []certAlarmView `json:"alarms,omitempty"`
 	// Public is of the content of now, when the portal got it: every client trusts it. ACME may ask for another authority already.
 	Public *bool `json:"public,omitempty"`
+	// Revoked says that the content of now is, whatever Revocation speaks of: that is the one of what the portal got so far that
+	// is still to be done. MayServe is what beside Places may still serve any of it (cloud_cert_revoke.go).
+	Revoked    bool                `json:"revoked,omitempty"`
+	Revocation *certRevocationView `json:"revocation,omitempty"`
+	MayServe   []lbCertPlace       `json:"mayServe,omitempty"`
 	// UsedBy are the load balancers with a listener that names the certificate, and Places what was seen of it there.
 	UsedBy   []string      `json:"usedBy"`
 	Places   []lbCertPlace `json:"places"`
@@ -248,19 +257,7 @@ func (h *Handler) lbCertPlaces(ctx context.Context, proj *Project, certs []lbCer
 		if err != nil || lb.Cluster != nil {
 			continue
 		}
-		var named []string
-		for j := range lb.Listeners {
-			l := &lb.Listeners[j]
-			l.CertFiles = nil
-			for _, id := range l.Certificates {
-				if c := byID[id]; c.serves() {
-					l.CertFiles = append(l.CertFiles, c.File)
-				}
-				if !slices.Contains(named, id) {
-					named = append(named, id)
-				}
-			}
-		}
+		named := lbNowFiles(lb, byID)
 		gens := lbCertGens(lb, byID)
 		for _, id := range named {
 			c := byID[id]
@@ -293,6 +290,23 @@ func (h *Handler) lbCertPlaces(ctx context.Context, proj *Project, certs []lbCer
 		}
 	}
 	return out, nil
+}
+
+// lbNowFiles puts the files that the certificates of lb's listeners have now into it, and answers the ids they name.
+func lbNowFiles(lb *loadBalancer, byID map[string]*lbCertificate) (named []string) {
+	for j := range lb.Listeners {
+		l := &lb.Listeners[j]
+		l.CertFiles = nil
+		for _, id := range l.Certificates {
+			if c := byID[id]; c.serves() {
+				l.CertFiles = append(l.CertFiles, c.File)
+			}
+			if !slices.Contains(named, id) {
+				named = append(named, id)
+			}
+		}
+	}
+	return named
 }
 
 func lbLatest(times ...*time.Time) (last time.Time) {

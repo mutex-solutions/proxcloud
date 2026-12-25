@@ -607,7 +607,6 @@ func (h *Handler) dropProjectRows(ctx context.Context, projectID string) {
 		{"sandbox API keys", h.sbKeys, of},
 		{"load balancer certificates", h.lbCerts, of},
 		{"certificate alarms", h.certAlarms(), of},
-		{"accounts at certificate authorities", h.certAccounts(), of}, // the orders stay: they are what the authority counts by
 		{"server egress records", egressStore(h.cloud.DB()), of},
 		// _id = abuse:<serviceId>:<projectId>:<sandboxId>; a rotation:<serviceId> row is the provider's.
 		{"sandbox abuse records", h.sbSafety, pgdoc.M{"_id": pgdoc.M{"$regex": "^abuse:[^:]+:" + regexp.QuoteMeta(projectID) + ":"}}},
@@ -622,6 +621,10 @@ func (h *Handler) dropProjectRows(ctx context.Context, projectID string) {
 		if _, err := x.store.DeleteMany(ctx, x.rows); err != nil {
 			slog.Warn("teardown: delete "+x.what, "project", projectID, "err", err)
 		}
+	}
+	// The orders of certificates stay: they are what the authorities count by, and the receipts of revocations.
+	if err := h.certDropAccounts(ctx); err != nil {
+		slog.Warn("teardown: delete accounts at certificate authorities", "project", projectID, "err", err)
 	}
 }
 

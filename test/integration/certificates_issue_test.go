@@ -146,13 +146,15 @@ func TestCertificateIssueRoutes(t *testing.T) {
 	asks("other.example.org", "letsencrypt")
 	engine.Authorities = offered
 
-	// A renewal: no promise of a revocation, and not the other tenant's.
+	// A renewal, and no promise of a revocation where there is nothing to revoke; not the other tenant's.
 	for _, c := range []struct {
 		sub, path, body string
 		code            int
 	}{
-		{sbxA, base + "/" + made.ID + "/renew", `{"revokeOld":true}`, http.StatusBadRequest},
-		{sbxA, base + "/" + made.ID + "/renew", `{"revokeNow":true}`, http.StatusBadRequest},
+		{sbxA, base + "/" + made.ID + "/renew", `{"revokeOld":true}`, http.StatusConflict},
+		{sbxA, base + "/" + made.ID + "/renew", `{"revokeNow":true}`, http.StatusConflict},
+		{sbxA, base + "/" + made.ID + "/renew", `{"revokeNow":true,"generation":1}`, http.StatusBadRequest},
+		{sbxB, "/project/pb/certificates/" + made.ID + "/renew", `{"revokeOld":true}`, http.StatusNotFound},
 		{sbxB, "/project/pb/certificates/" + made.ID + "/renew", `{}`, http.StatusNotFound},
 		{sbxB, base + "/" + made.ID + "/renew", `{}`, http.StatusNotFound},
 		{sbxA, base + "/" + made.ID + "/renew", `{}`, http.StatusOK},

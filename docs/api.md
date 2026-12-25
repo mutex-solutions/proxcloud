@@ -812,7 +812,25 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
       try that fails changes nothing. A name that would be lost is the `409` described below, before anything is ordered. A
       chain and a key on such a certificate make it an upload again. A certificate that was made for an app is changed there: `409`.
     - `POST .../certificates/{certId}/renew` with `{}`: now, with a new key, or another try at once of an order that failed.
-      Three times in 7 days, then `429`. One that waits for a DNS token or a limit only looks again, which does not count. `revokeOld` and `revokeNow` are a `400`: the portal cannot revoke yet.
+      Three times in 7 days, then `429`. One that waits for a DNS token or a limit only looks again, which does not count.
+    - `POST .../certificates/{certId}/renew` with `{revokeOld: true}` or `{revokeNow: true}`, for a key that somebody else may have: a
+      new certificate with a new key, and the authority revokes the old one ([how that goes](certificates.md#revoke)). With `revokeOld` it
+      waits until the new one was seen in every place, 24 hours at most; after that the old one is revoked whatever still serves it.
+      With `revokeNow` it does not wait: what still serves the old one breaks for clients that check. `generation` (default: the one
+      of now) says up to which content: everything the portal got for the certificate until then and that has not ended is revoked. Send
+      the one that was shown: when it has a successor already, no other certificate is ordered, so a request that comes twice does no harm.
+      With `revokeNow`, the `generation` of a revocation that waits ends the wait. The limit of three renewals does not hold it back, and it counts as one.
+      `409` for an uploaded certificate, which its issuer revokes, for one without content, for one that is revoked or has ended, and
+      where the site offers its authority no more, and in a suspended project. No deletion takes a revocation back, neither of the certificate nor of the project.
+    - `revocation` in the answer, until the revoked certificate would have ended: `state` (`WAITING`; `REVOKING`: the authority is asked until
+      it has done it, `message` and `nextTryAt` say why it has not yet; `REVOKED`), `generation` (the content it is of: an open one is
+      answered before one that is done, and of two the newer), `askedAt`, `revokeAt` (at the latest), `revokedAt` and `waitsFor`: places as in `places`, and one of the `kind`
+      `certificate` while the new one is not there. A place counts only when it is `CURRENT`.
+    - `revoked`: `true` while the certificate in use is revoked itself and no new one is there, whatever `revocation` speaks of.
+    - `mayServe`, of a certificate the portal got: places as in `places` that do not name it, and were not seen with what they are to serve now. They
+      may still serve a certificate they named before, so a revocation waits for them too.
+    - A certificate that is known to be revoked goes into service nowhere any more, as one that has ended: a load balancer whose
+      listener names it takes no change until the new one is there.
     - `POST .../certificates/check` with `{names, authority, keyType}`: a list of items, one for each domain that has to be proved
       and one for a limit that would hold the order back now. It changes nothing.
     - An **item** is `id`, `kind` (`dns`, `dns-credential`, `certificate`), `title`, `message`, `values` (`{label, value}`, a record to
@@ -838,7 +856,7 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
       the copy then, and one renewed after it may go back to the certificate of before, which has not ended yet. One that has ended is
       put into service nowhere, and a load balancer whose listener names it takes no change until it is renewed or taken off.
   - `DELETE .../certificates/{certId}`: `409` naming the load balancer while a listener names it, or another place that
-    uses it.
+    uses it. A revocation that was asked for goes on.
   - `PUT .../certificates/{certId}` with `certificate` and `privateKey`: new content under the same id. No listener is
     edited: each load balancer that names the certificate gets it in the background, in one reload per appliance that
     closes no open connection, the standby first; `places` says how far it is. Checked as an upload is, and more

@@ -162,6 +162,8 @@ type Order struct {
 	// end: both need the certificate itself, also when newer content has replaced it.
 	Chain    string     `json:"chain,omitempty"`
 	NotAfter *time.Time `json:"notAfter,omitempty"`
+	// Revocation is there when somebody asked to have the certificate revoked (revoke.go).
+	Revocation *Revocation `json:"revocation,omitempty"`
 }
 
 // TXTValue is one value the portal put at a challenge name.

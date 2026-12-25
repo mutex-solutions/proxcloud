@@ -18,6 +18,13 @@ export type TodoItem = {
 // A warning about a certificate, such as "Expires in 7 days", and what became of the mail about it.
 export type CertificateAlarm = { message: string; mail?: "sent" | "failed" | "skipped" }
 
+// The revocation of what the portal got for a certificate up to generation: of the one in use too, while that is the one of now.
+export type CertificateRevocation = {
+  state: "WAITING" | "REVOKING" | "REVOKED"; generation: number
+  askedAt: string; revokeAt: string; revokedAt?: string // revokeAt: at the latest
+  waitsFor?: CertificatePlace[]; message?: string; nextTryAt?: string
+}
+
 export type LBCertificate = {
   id: string; name: string; createdAt?: string
   subject: string; issuer: string; dnsNames: string[]; notBefore: string; notAfter: string
@@ -34,12 +41,25 @@ export type LBCertificate = {
   reason?: string; nextTryAt?: string; renewAt?: string
   items?: TodoItem[]
   alarms?: CertificateAlarm[] // of an upload as well
+  revoked?: boolean // the content of now is, whatever revocation speaks of: that may be one from before that is still open
+  revocation?: CertificateRevocation
+  mayServe?: CertificatePlace[] // beside places: what may still serve it although it names it no more
 }
 
 export const certificatesKey = (pid: string) => ["lb-certificates", pid]
 export const fetchCertificates = (pid: string) => apiFetch<LBCertificate[]>(`/project/${pid}/certificates`)
 
 export const hasContent = (c: Pick<LBCertificate, "generation">) => c.generation !== 0
+// The certificate in use is itself what the revocation is of, until the new one is there. Else it is one from before.
+export const revokesCurrent = (c: LBCertificate) => (c.revocation?.generation ?? 0) >= (c.generation ?? 1)
+export const revocationWaits = (c: LBCertificate) => c.revocation?.state === "WAITING"
+// Only what the portal got can be revoked by it, and one is asked for once. While that waits, the wait alone can be ended.
+export const revocable = (c: LBCertificate) => c.public !== undefined && c.status !== "DELETING" && !c.revoked && !revokesCurrent(c) && !revocationWaits(c)
+// What a click on Revoke is about: the end of a wait, or the certificate in use. It is kept from the click on, since the list is
+// read again while the question is open, and by then another certificate may be the one that serves.
+export type RevokeTarget = { id: string; generation: number; waiting: boolean }
+export const revokeTarget = (c: LBCertificate): RevokeTarget => revocationWaits(c)
+  ? { id: c.id, generation: c.revocation!.generation, waiting: true } : { id: c.id, generation: c.generation ?? 1, waiting: false }
 export const askedNames = (c: LBCertificate) => c.acme?.names ?? c.names
 // The names it is valid for, or, before the first content, the ones that were asked for.
 export const certificateNames = (c: LBCertificate) => (hasContent(c) ? c.dnsNames : askedNames(c) ?? c.dnsNames)
