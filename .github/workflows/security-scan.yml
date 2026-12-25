@@ -205,7 +205,7 @@ jobs:
             "security-scan:${SOURCE_SHA}"
 
       # Owner policy: fixed HIGH/CRITICAL and EOL block; unfixed are tracked until
-      # UNFIXED_REVIEW_BY in check_scan_report.py; one owner-approved, expiring VEX (OWNER_VEX).
+      # UNFIXED_REVIEW_BY in check_scan_report.py. No exception for any finding.
       - name: Fail closed on malformed reports, stale DB, EOL, or fixable HIGH/CRITICAL
         run: |
           set -euo pipefail
@@ -573,7 +573,7 @@ jobs:
             const fallback = [marker, `## Security scan: ${status}`, '',
               `Source commit: \`${sha}\``,
               `Scan matrix result: **${scan}**; template-images result: **${templates}**; base-images result: **${bases}**; required gate: **${gate}**.`,  '',
-              'Policy: on final shipped targets any HIGH or CRITICAL with a fixed version, or an EOL OS, fails the gate; unfixed HIGH/CRITICAL are tracked until the re-review date, then block again. Raw upstream bases are report-only. One owner-approved, expiring VEX (CVE-2025-47273 in the pip 26.3 vendored SBOM) is listed in the reports. Scanner errors, stale DB, malformed or missing reports also fail.', '',
+              'Policy: on final shipped targets any HIGH or CRITICAL with a fixed version, or an EOL OS, fails the gate; unfixed HIGH/CRITICAL are tracked until the re-review date, then block again. Raw upstream bases are report-only. There is no exception for any finding. Scanner errors, stale DB, malformed or missing reports also fail.', '',
               `[Open this run and its report artifacts](${url})`, '', coverage, '',
               'Coverage jobs of a full run: source lockfiles, six product final images, one explicitly nondefault controlled-base prototype, eleven locally built non-GPU template outputs and thirteen upstream bases (including builder/donor/external Python inputs), registry blobs only. Raw base findings are not final installed-package evidence. GPU/CUDA remains SOURCE_ONLY/HOLD. When detailed rendering is unavailable, base details remain in the base-images artifact.',
               'Counts, package versions and advisory details are in the JSON reports. This comment reports overall job status; it does not invent counts or claim zero vulnerabilities outside that coverage.'
