@@ -3,6 +3,7 @@
 package project
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,8 +34,15 @@ type gpuFake struct {
 	// listed runs once, right before the VMs are listed; nodes, before the nodes are; task, without the lock, while a task
 	// is waited for; posted, without the lock, right before a restore begins.
 	listed, nodes, task, posted func()
-	back                        string // hostpci0 in the backup and the snapshot of a VM
-	fails                       bool   // tasks end with an error
+	back                        string   // hostpci0 in the backup and the snapshot of a VM
+	id, model                   string   // the PCI id of the cards ("" = 10de:2204) and the name the node has for them
+	ids                         []string // ids of the next reads of the mappings, one each, before id
+	far                         string   // the PCI id of each mapping's entry on another node, pve2 ("" = there is none)
+	hidden                      bool     // the mappings have no entry on pve1
+	silent                      bool     // the node does not answer for its hardware
+	fails                       bool     // tasks end with an error
+	cloned                      func()   // runs once, when a template is cloned
+	did                         []string // what was done to VMs: "POST 101/status/stop"
 }
 
 // cutDown is the hostpci0 of a VM that a restore works on, or a failed one left: its config says nothing.
@@ -57,6 +65,9 @@ func (f *gpuFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	say := func(v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
 	const upid = "UPID:pve1:0:0:0:x:101:u:"
+	if vm, ok := strings.CutPrefix(r.URL.Path, "/api2/json/nodes/pve1/qemu/"); ok && r.Method != http.MethodGet {
+		f.did = append(f.did, r.Method+" "+vm)
+	}
 	switch p := strings.TrimPrefix(r.URL.Path, "/api2/json"); {
 	case strings.HasPrefix(p, "/nodes/pve1/tasks/UPID"):
 		if f.fails {
@@ -74,7 +85,15 @@ func (f *gpuFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && p == "/nodes/pve1/qemu":
 		f.vms[101] = cutDown
 		say(upid)
-	case p == "/nodes/pve1/qemu/101/snapshot":
+	case p == "/cluster/nextid":
+		say("200")
+	case p == "/nodes/pve1/qemu/9000/clone":
+		if f.cloned != nil {
+			f.cloned()
+			f.cloned = nil
+		}
+		say(upid)
+	case p == "/nodes/pve1/qemu/101/snapshot" && f.back != "":
 		say([]any{map[string]any{"name": "s1", "snaptime": 1}, map[string]any{"name": "current", "parent": "s1"}})
 	case p == "/nodes/pve1/qemu/101/snapshot/s1/config":
 		say(map[string]any{"scsi0": "local:vm-disk-0,size=10G", "hostpci0": f.back})
@@ -89,12 +108,32 @@ func (f *gpuFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.nodes = nil
 		}
 		say([]any{map[string]any{"node": "pve1", "status": "online", "maxcpu": 64, "maxmem": int64(256) << 30}})
-	case p == "/cluster/mapping/pci":
+	case p == "/nodes/pve1/hardware/pci":
+		if f.silent {
+			w.WriteHeader(595)
+			return
+		}
 		rows := []any{}
 		for _, c := range f.cards {
+			rows = append(rows, map[string]any{"id": "0000:" + c[:2] + ":00.0", "device_name": f.model})
+		}
+		say(rows)
+	case p == "/cluster/mapping/pci":
+		rows, id := []any{}, cmp.Or(f.id, "10de:2204")
+		if len(f.ids) > 0 {
+			id, f.ids = f.ids[0], f.ids[1:]
+		}
+		for _, c := range f.cards {
 			bus, socket, _ := strings.Cut(c, " ")
-			rows = append(rows, map[string]any{"id": "gpu-" + bus, "map": []string{fmt.Sprintf(
-				"node=pve1,path=0000:%[1]s:00.0,id=10de:2204,iommugroup=%[1]s,description=proxcloud socket=%[2]s at=pci0000:%[1]s/0000:%[1]s:00.0", bus, socket)}})
+			entries := []string{}
+			if !f.hidden {
+				entries = append(entries, fmt.Sprintf(
+					"node=pve1,path=0000:%[1]s:00.0,id=%[3]s,iommugroup=%[1]s,description=proxcloud socket=%[2]s at=pci0000:%[1]s/0000:%[1]s:00.0", bus, socket, id))
+			}
+			if f.far != "" {
+				entries = append(entries, fmt.Sprintf("node=pve2,path=0000:%[1]s:00.0,id=%[2]s,iommugroup=%[1]s", bus, f.far))
+			}
+			rows = append(rows, map[string]any{"id": "gpu-" + bus, "map": entries})
 		}
 		say(rows)
 	case p == "/cluster/resources" && r.URL.Query().Get("type") == "vm":
@@ -107,10 +146,13 @@ func (f *gpuFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			rows = append(rows, map[string]any{"type": "qemu", "vmid": id, "node": "pve1", "pool": "pc-p1", "name": fmt.Sprint("g-", id), "status": "running"})
 		}
 		say(rows)
-	case strings.HasSuffix(p, "/config") && strings.HasPrefix(p, "/nodes/pve1/qemu/"):
+	case r.Method == http.MethodGet && strings.HasSuffix(p, "/config") && strings.HasPrefix(p, "/nodes/pve1/qemu/"):
 		var id int
 		_, _ = fmt.Sscanf(p, "/nodes/pve1/qemu/%d/config", &id)
-		cfg := map[string]any{"scsi0": "local:vm-disk-0,size=10G"}
+		cfg := map[string]any{"scsi0": "local:vm-disk-0,size=10G", "smbios1": fmt.Sprintf("uuid=11111111-1111-4111-8111-%012d", id)}
+		if id == 9000 {
+			cfg["template"] = 1
+		}
 		if v := f.vms[id]; v == cutDown {
 			cfg = map[string]any{"memory": "128"}
 		} else if v != "" {
@@ -118,7 +160,7 @@ func (f *gpuFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		say(cfg)
 	case strings.HasSuffix(p, "/status/current"):
-		say(map[string]any{"status": "running", "qmpstatus": "running"})
+		say(map[string]any{"status": "running", "qmpstatus": "running", "maxdisk": int64(10) << 30})
 	case p == "/cluster/sdn/vnets":
 		say([]any{map[string]any{"vnet": "v1", "zone": "z1"}})
 	case p == "/cluster/sdn/zones":
@@ -309,6 +351,171 @@ func TestServerCreatePlacesGPUs(t *testing.T) {
 	}
 	if c := caps[0]; c.Model != "nvidia-p40" || c.Total != 5 || c.Available != 4 || c.MaxPerServer != 4 || c.MaxOnOneSocket < 2 {
 		t.Fatalf("capacity %+v", c)
+	}
+}
+
+// The image with the NVIDIA driver: refused at create and rebuild for a card the driver does not support, and for a GeForce
+// card until the operator turns it on. Nothing else is refused, whatever the switch says.
+func TestNvidiaImageAndItsCards(t *testing.T) {
+	ctx := context.Background()
+	const mine = "mapping=gpu-03,pcie=1"
+	fake := &gpuFake{cards: []string{"03 0", "04 0"}, vms: map[int]string{101: mine, 102: ""}} // card 04 is free
+	g := newGPUPortal(ctx, t, fake)
+	drivers, images := []string{"ubuntu-2604-nvidia", "ubuntu-2404-nvidia"}, map[string]any{}
+	for _, slug := range append([]string{"debian", "debian-13-nvidia", "ubuntu-2204-nvidia"}, drivers...) {
+		images[slug] = map[string]any{"vmid": 9000, "node": "pve1"}
+	}
+	g.es.Config["templates"] = images
+	const a6000, p40, rtx3090 = "10de:2230", "10de:1b38", "10de:2204"
+	const geForce, old, silent, unread = "has not turned on the driver image for GeForce cards", "The driver image does not support this card",
+		"The host of this GPU model does not answer", "The GPUs of this server cannot be read right now"
+
+	set := func(change func()) {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		change()
+	}
+	create := func(flavor, image string) error {
+		_, release, err := g.create(1, map[string]any{"flavorId": flavor, "imageId": image})
+		if err == nil {
+			release()
+		}
+		return err
+	}
+	rebuild := func(server, image string) error {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/", nil)
+		cr := &cloud.CloudResource{ExternalID: server, Type: cloud.TypeServer, ProjectID: "p1", ServiceID: "svc", Data: map[string]any{}}
+		g.h.pveAction(w, r, &user.User{Sub: "alice"}, g.proj, g.es, cr, "REBUILD", map[string]any{"imageId": image})
+		if w.Code == http.StatusOK {
+			return nil
+		}
+		return httpx.NewError(w.Code, w.Code, w.Body.String())
+	}
+	check := func(what string, err error, status int, says string) {
+		t.Helper()
+		if says == "" && err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+		if says != "" && (errStatus(err) != status || !strings.Contains(err.Error(), says)) {
+			t.Errorf("%s: got %v, want %d %q", what, err, status, says)
+		}
+	}
+	untouched := func(what string, cloned bool) { // server 101 was not stopped and has its disk; cloned: the new one was copied by then
+		t.Helper()
+		set(func() {
+			if slices.ContainsFunc(fake.did, func(d string) bool { return strings.Contains(d, " 101/") }) || slices.Contains(fake.did, "POST 9000/clone") != cloned {
+				t.Errorf("%s: %v", what, fake.did)
+			}
+		})
+	}
+	if _, err := g.db.C("flavor").InsertOne(ctx, pgdoc.M{"_id": "plain", "slug": "plain", "name": "p", "vcpus": 1, "ramMb": 512, "diskGb": 10, "active": true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, id, model string
+		silent          bool
+		on              any
+		status          int
+		says            string // "" = the driver image is not refused
+	}{
+		{"GeForce, never asked", rtx3090, "GA102 [GeForce RTX 3090]", false, nil, http.StatusConflict, geForce},
+		{"GeForce, off", rtx3090, "GA102 [GeForce RTX 3090]", false, false, http.StatusConflict, geForce},
+		{"GeForce, on", rtx3090, "GA102 [GeForce RTX 3090]", false, true, 0, ""},
+		{"workstation, off", a6000, "GA102GL [RTX A6000]", false, false, 0, ""},
+		{"no name, off", a6000, "", false, false, http.StatusConflict, geForce},
+		{"no answer, off", a6000, "GA102GL [RTX A6000]", true, false, http.StatusServiceUnavailable, silent},
+		{"no answer, on", a6000, "GA102GL [RTX A6000]", true, true, 0, ""},
+		{"older than Turing, on", p40, "GP102GL [Tesla P40]", false, true, http.StatusConflict, old},
+		{"older than Turing, off", p40, "GP102GL [Tesla P40]", false, false, http.StatusConflict, old},
+	} {
+		set(func() { fake.id, fake.model, fake.silent = tt.id, tt.model, tt.silent })
+		delete(g.es.Config, "nvidiaDriver")
+		if tt.on != nil {
+			g.es.Config["nvidiaDriver"] = map[string]any{"geforce": tt.on}
+		}
+		for _, driver := range drivers {
+			set(func() { fake.did = nil })
+			check(tt.name+", create "+driver, create("g1", driver), tt.status, tt.says)
+			check(tt.name+", rebuild to "+driver, rebuild("101", driver), tt.status, tt.says)
+			if tt.says != "" {
+				untouched(tt.name+", rebuild to "+driver, false)
+			}
+			check(tt.name+", create without a GPU", create("plain", driver), 0, "")
+			check(tt.name+", rebuild without a GPU", rebuild("102", driver), 0, "")
+		}
+		// The same card with any other image, an operator's own of a like name too.
+		for _, image := range []string{"debian", "debian-13-nvidia", "ubuntu-2204-nvidia"} {
+			check(tt.name+", create "+image, create("g1", image), 0, "")
+			check(tt.name+", rebuild to "+image, rebuild("101", image), 0, "")
+		}
+	}
+
+	// What Proxmox says of the cards changes between two looks. The switch is on: the age of a card counts all the same.
+	g.es.Config["nvidiaDriver"] = map[string]any{"geforce": true}
+	good := func() {
+		fake.id, fake.ids, fake.far, fake.hidden, fake.cloned, fake.did, fake.vms[101] = a6000, nil, "", false, nil, nil, mine
+	}
+	for _, driver := range drivers {
+		// The usual mapping has an entry for each node: a rebuild looks at the card of the server's own node.
+		set(func() { good(); fake.far = p40 })
+		check("rebuild beside an old card on another node", rebuild("101", driver), 0, "")
+		check("create, one card of the model is old", create("g1", driver), http.StatusConflict, old)
+
+		// A list without the server's card is no yes, whatever else is in it.
+		set(func() { good(); fake.hidden = true })
+		check("rebuild, the mapping is not in the list", rebuild("101", driver), http.StatusServiceUnavailable, unread)
+		untouched("rebuild, the mapping is not in the list", false)
+		set(func() { good(); fake.hidden, fake.far = true, a6000 })
+		check("rebuild, the mapping has another node only", rebuild("101", driver), http.StatusServiceUnavailable, unread)
+		untouched("rebuild, the mapping has another node only", false)
+		check("rebuild without a GPU beside them", rebuild("102", driver), 0, "")
+
+		// While the new disk is copied the mapping gets another card, or the server another mapping.
+		set(func() { good(); fake.cloned = func() { fake.id = p40 } })
+		check("rebuild, another card in the mapping", rebuild("101", driver), http.StatusConflict, old)
+		untouched("rebuild, another card in the mapping", true)
+		set(func() {
+			good()
+			fake.cloned = func() { fake.vms[101] = "mapping=gpu-04,pcie=1"; fake.ids = []string{p40} }
+		})
+		check("rebuild, another mapping", rebuild("101", driver), http.StatusConflict, old)
+		untouched("rebuild, another mapping", true)
+
+		// A create reads the mappings before the placement and for it, and the card can change before either read or after.
+		for n := 1; n <= 2; n++ {
+			set(func() { good(); fake.id, fake.ids = p40, slices.Repeat([]string{a6000}, n) })
+			check(fmt.Sprintf("create, another card after read %d", n), create("g1", driver), http.StatusConflict, old)
+		}
+		// It waits in the queue, and its disk is copied: the card is looked at right before the server gets it.
+		for _, swap := range []bool{false, true} {
+			set(good)
+			plan, release, err := g.create(1, map[string]any{"imageId": driver})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if swap {
+				set(func() { fake.cloned = func() { fake.id = p40 } })
+			}
+			plan.Req.SecurityGroups = nil // the fake has no firewall
+			cr, err := g.h.pveRunPlan(ctx, g.ps, g.es, g.proj, plan, nil)
+			release()
+			if !swap && (err != nil || cr == nil) {
+				t.Errorf("a create of %s: %v", driver, err)
+			}
+			if swap {
+				check("a build whose card changed", err, http.StatusConflict, old)
+				set(func() {
+					if !slices.Contains(fake.did, "DELETE 200") || slices.Contains(fake.did, "POST 200/config") {
+						t.Errorf("a build whose card changed: %v", fake.did)
+					}
+				})
+			}
+		}
+	}
+	var held []PVEReservation
+	if err := g.db.C("pveQuotaReservation").Find(ctx, pgdoc.M{}, &held); err != nil || len(held) != 0 {
+		t.Errorf("holds after creates that were refused or given back: %v %v", held, err)
 	}
 }
 

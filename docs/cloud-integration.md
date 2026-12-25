@@ -183,6 +183,7 @@ The shape is documented in the header of `proxmox.go`:
     "isoStorage": "local",                               // Kubernetes workers' bootstrap ISOs: node-local only (managed-k8s.md)
     "templates": {},                                     // optional pins or overlays on the discovered OS templates
     "gpus": {},                                          // {mappingId: {"alias": "nvidia-4090"}}
+    "nvidiaDriver": {"geforce": true},                   // the image with the NVIDIA driver goes with GeForce cards too; absent = off
     "overcommit": {"cpu": 4},
     "reservedPlatformMemory": {"pve1": 16384},           // MiB per node held for the platform's autoscaled groups; written by a platform run only, a save keeps it
     "metrics": {"source": "none"},
@@ -240,6 +241,7 @@ Typed accessors used by the rest of the code:
 | `PVEVolumeProfileFunc()` | `storageProfiles`, `capabilities`, `storageClasses` | resolves each synced disk's own profile and storage class |
 | `PVETemplates()`, `PVEImageCatalog()`, `PVEImages()` | `templates` | OS templates servers are cloned from: discovered from cluster tags ([images/README.md](../images/README.md)); an entry with `vmid` + `node` pins one, any other entry overlays `name`, `osDistro`, `minDiskGb`. `minDiskGb` can ask for more than the template's own disk, never for less: a clone is at least that large, so the image list states it as the minimum (`PVEImages`) and a create counts it in the quota (a pin's is read again at the create) |
 | `PVEGPUAliases()` / `PVEGPUMappingsFor(alias)` | `gpus` | PCI mapping ids per GPU alias |
+| `PVENvidiaGeForce()` | `nvidiaDriver.geforce` (default off, only `true` turns it on) | whether servers with a GeForce card may use the image with the NVIDIA driver |
 | `PVEOvercommitCPU()` | `overcommit.cpu` (default 4) | scheduler CPU overcommit |
 | `PVEDefaultQuota()` | `provisioning.quota` | quota of every project without its own (applied live) |
 | `MetricsSource()` | `metrics.source` | `pve` (the Proxmox default), `prometheus` or `none` |
@@ -792,7 +794,7 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   and put back on any failure. The disk donor VM is named like an image build for the seconds it exists
   (`pc-img-build-rebuild-<unix>-<server>`, the time the rebuild began): sync and billing skip it, and a donor the
   rebuild could not destroy goes with the stale build sweep below. 409 with snapshots on the server, or when the
-  image needs a bigger disk.
+  image needs a bigger disk, or has the NVIDIA driver inside and does not go with the server's cards (**The NVIDIA driver image**, below).
   A rebuild holds the project's lease for its whole run, as a resize does: a delete of the server or a volume
   change in the project started meanwhile waits for it (409 after a minute). After the donor clone it reads the
   server again: if its smbios uuid or created stamp changed (PVE gave the vmid to another VM), it answers 409
@@ -934,6 +936,18 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   they are fewer than its `g-<model>x<n>` tag says, its other passed-through devices count too, up to that number
   (`gpuDevs`): a mapping can leave `gpus` while a server still uses it. They count as the tag's model, or, when the
   model was renamed in `gpus` since, as the one of the server's GPUs that are still there.
+- **The NVIDIA driver image** (`pve/nvidia.go`, `nvidiaImageErr`). The catalog slugs `ubuntu-2604-nvidia` and
+  `ubuntu-2404-nvidia` ([images/README.md](../images/README.md#the-nvidia-driver)) are checked against the cards. At create:
+  every card of the flavor's model, the chosen ones again under the placement lock, and once more after the clone, right
+  before they are attached (`CreateServerReq.CardsOK`). At rebuild: the server's own, under the project's lease before the
+  donor clone, and again in both later looks at the config (`RebuildReq.CardsOK`), whose digest the detach carries. 409 for a card that the driver does not support:
+  the `id` of its mapping entry is not of NVIDIA, or its device id is below `1e02`, the first of Turing. 409 for a GeForce or Titan card
+  unless `config.nvidiaDriver.geforce` is `true`: the name of the device at the entry's address in
+  `GET /nodes/{node}/hardware/pci` says it, and a card without a name counts as one. A node that does not answer within
+  10 seconds is left out; if no card of the model can be read, the answer is 503. With the switch on no node is asked.
+  Proxmox leaves a mapping that the token has no right on out of its list without an error, so a chosen or own card whose
+  mapping has no entry on its node is a 503 too, with the switch on or off.
+  Nothing else is looked at: another image, a project's own image, a flavor without a GPU and a server that exists.
 - **Subnets** (`ADD_SUBNET {cidr?, snat?}`, `REMOVE_SUBNET {cidr}`, `SET_SNAT {cidr, snat}` on a NETWORK): a vnet
   holds several subnets, from the same `cidrPool` with the same overlap check, and the project's isolation
   ACCEPT covers them all. A server picks one with `networkInterfaces[0].subnet`. A subnet with an allocated

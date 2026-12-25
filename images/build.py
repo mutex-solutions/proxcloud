@@ -45,8 +45,10 @@ DEFAULT_BUILD_DISK_GIB = 5
 # system is 32 GiB), and so the smallest root disk of an Omarchy server; it does not limit the flavor either. The
 # size is also written in packer/iso: the disk, and the partition table the installer is given. It is not an
 # export size, and no ISO-installed OS is exported.
+# The NVIDIA slugs: the build uses up to 4 GiB, and a CUDA container image takes more. 10 GiB is the root disk of the
+# smallest seeded flavor. No driver image is exported.
 BUILD_DISK_GIB_BY_OS = {"ubuntu-2604": 6, "debian-13-desktop": 20, "cachyos-desktop": 20, "ubuntu-2404-desktop": 20,
-                        "ubuntu-2604-desktop": 20, "omarchy": 40}
+                        "ubuntu-2604-desktop": 20, "omarchy": 40, "ubuntu-2404-nvidia": 10, "ubuntu-2604-nvidia": 10}
 
 
 def build_disk_gib(os_slug):
@@ -105,6 +107,10 @@ IMAGES = {
     # drivers, through linux-modules-extra on 24.04); packer/scripts/desktop-ubuntu.sh installs the desktop.
     "ubuntu-2404-desktop": UBUNTU_2404,
     "ubuntu-2604-desktop": UBUNTU_2604,
+    # Ubuntu with the NVIDIA driver, Docker and the NVIDIA Container Toolkit: packer/scripts/nvidia.sh and
+    # nvidia-server.sh. A slug that ends in "-nvidia" needs --accept-nvidia-licence, and the portal goes by it too.
+    "ubuntu-2404-nvidia": UBUNTU_2404,
+    "ubuntu-2604-nvidia": UBUNTU_2604,
     # Omarchy publishes no cloud image: the supported install is its release ISO, which installs itself from a
     # `cidata` drive (packer/iso). "iso" selects that mode; the other keys mean what they mean above, and the sums
     # file is the one-line `.sha256` beside the ISO. Desktop only: there is no server edition.
@@ -117,6 +123,9 @@ IMAGES = {
         "iso": True,
     },
 }
+
+NVIDIA_NOTICE = ("The NVIDIA driver is NVIDIA's software. NVIDIA's licence applies to you, who run this site: "
+                 "https://www.nvidia.com/en-us/drivers/nvidia-license/")
 
 
 class PVE:
@@ -425,12 +434,13 @@ def cmd_build(pve, a, img):
     version = now.strftime("%Y%m%d%H%M")
     # An earlier failed run must not leave its base or half-built template behind. The exact name of a build of
     # this slug (pc-<slug>-<version>), never a prefix: `pc-debian-13-` is also the start of `debian-13-desktop`.
+    # packer() marks its VM `pc-building` and publishing takes that off, so one whose `pc-public` an operator took off stays.
     base_name = "pc-tmp-%s-%s" % (a.os, a.node)
     half_built = re.compile(r"pc-%s-[0-9]{12}" % re.escape(a.os))
     for v in vms:
         if v.get("pool") == POOL and v.get("node") == a.node and (
                 v.get("name") == base_name
-                or (half_built.fullmatch(str(v.get("name", ""))) and "pc-public" not in str(v.get("tags", "")))):
+                or (half_built.fullmatch(str(v.get("name", ""))) and "pc-building" in str(v.get("tags", "")))):
             pve.destroy(a.node, v["vmid"])
     name = "pc-%s-%s" % (a.os, version)
     if img.get("iso"):
@@ -503,9 +513,15 @@ def main():
     p.add_argument("--nameserver")
     p.add_argument("--keep", type=keep_arg, default=2, help="versions kept per OS and node (at least 1)")
     p.add_argument("--if-missing", action="store_true", help="do nothing when a version exists on this node")
+    p.add_argument("--accept-nvidia-licence", action="store_true",
+                   help="needed to build an OS that ends in -nvidia: NVIDIA's licence for its driver applies to you")
     a = p.parse_args()
     if a.command == "build" and not (a.build_ip and a.build_gateway):
         p.error("build needs --build-ip and --build-gateway (vendor images ship no guest agent to discover DHCP with)")
+    if a.command == "build" and a.os.endswith("-nvidia"):
+        if not a.accept_nvidia_licence:
+            p.error("%s Build %s with --accept-nvidia-licence" % (NVIDIA_NOTICE, a.os))
+        print(NVIDIA_NOTICE, file=sys.stderr)  # stdout is the JSON manifest
     if IMAGES[a.os].get("iso"):
         if a.command == "base":
             p.error("%s is installed from its ISO: it has no base template" % a.os)

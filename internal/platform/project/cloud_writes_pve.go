@@ -315,6 +315,9 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	if fl.GPUCount > 0 && len(gpuMappings) == 0 {
 		return nil, nil, nil, httpx.BadRequest(fmt.Sprintf("GPU model %q has no PCI mapping on this provider", fl.GPUModel))
 	}
+	if herr := nvidiaImageErr(ctx, ps, es, tpl.Slug, gpuMappings, ""); herr != nil {
+		return nil, nil, nil, herr
+	}
 	// Placement inputs: live storage capabilities give the profile's storage per node (node
 	// restriction + free space) and tell whether the template can be cloned off its node.
 	caps, derr := ps.C.DetectStorage(ctx)
@@ -424,6 +427,10 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 		return nil, nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict, msg)
 	}
 	gpus := gpuSets[target]
+	// The chosen cards once more: the ones above were read before the wait for the lock, and all of the model.
+	if herr := nvidiaImageErr(locked, ps, es, tpl.Slug, gpus.MappingIDs(), target); herr != nil {
+		return nil, nil, nil, herr
+	}
 	if perr := h.pvePlaced(locked, reservation, target, gpus.MappingIDs()); perr != nil {
 		slog.Error("pve create: record the place of a server", "project", proj.ID, "serviceId", es.ID, "err", perr)
 		return nil, nil, nil, errQuotaUsageUnavailable()
@@ -544,6 +551,12 @@ func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externals
 	req.StillWanted = h.stillWanted(proj.ID)
 	if req.SourceOK == nil {
 		req.SourceOK = h.cloneSourceOK(ps, es, proj, plan.Req)
+	}
+	req.CardsOK = func(ctx context.Context) error {
+		if herr := nvidiaImageErr(ctx, ps, es, req.ImageSlug, req.GPUMappingIDs, req.TargetNode); herr != nil {
+			return herr // not a nil *HTTPError in an error
+		}
+		return nil
 	}
 	holder, last := 0, time.Time{} // the vmid something was allocated under, and when the last of it was
 	// The database compares times by the microsecond: a millisecond on top puts what was just made before last.
@@ -704,6 +717,38 @@ func (h *Handler) pveResolveTemplateIn(ctx context.Context, es *externalservice.
 		}
 	}
 	return nil, httpx.BadRequest("Unknown image")
+}
+
+// nvidiaImageErr refuses the image with the NVIDIA driver for a server whose GPUs come from mappings and are cards that the
+// driver does not support, or GeForce cards while the operator has not turned these on (config.nvidiaDriver.geforce). With
+// a node the mappings are the server's own cards, on that node, and one that Proxmox does not show there refuses it too;
+// without, they are all those of a model. Every other image, a project's own among them, goes with every card.
+func nvidiaImageErr(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, slug string, mappings []string, node string) *httpx.HTTPError {
+	if len(mappings) == 0 || !pve.NvidiaImage(slug) {
+		return nil
+	}
+	cards, err := ps.DriverCards(ctx, mappings, node, !es.PVENvidiaGeForce())
+	switch {
+	case err != nil:
+		return upstreamErr(computeBackend, err)
+	case len(cards.Unsupported) > 0:
+		return httpx.NewError(http.StatusConflict, http.StatusConflict,
+			"The driver image does not support this card. Use an image without the driver, or another GPU model.").
+			WithCause(fmt.Errorf("not an NVIDIA card from Turing on: %s", strings.Join(cards.Unsupported, ", ")))
+	case len(cards.GeForce) > 0:
+		return httpx.NewError(http.StatusConflict, http.StatusConflict,
+			"The operator of this site has not turned on the driver image for GeForce cards. Use an image without the driver, or another GPU model.").
+			WithCause(fmt.Errorf("config.nvidiaDriver.geforce is off, and by their names, or for want of one, these are GeForce cards: %s", strings.Join(cards.GeForce, ", ")))
+	case node != "" && len(cards.Unknown) > 0:
+		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable,
+			"The GPUs of this server cannot be read right now, so it cannot be checked whether the driver image may be used with them. Try again later, or use an image without the driver.").
+			WithCause(fmt.Errorf("no entry on %s in the PCI mappings %s: they are gone, or the portal's token lacks Mapping.Audit on them", node, strings.Join(cards.Unknown, ", ")))
+	case len(cards.Other) == 0 && len(cards.Silent) > 0:
+		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable,
+			"The host of this GPU model does not answer, so it cannot be checked whether the driver image may be used with it. Try again later, or use an image without the driver.").
+			WithCause(fmt.Errorf("no answer from %s", strings.Join(cards.Silent, ", ")))
+	}
+	return nil
 }
 
 // imageUnavailableErr is the answer when the template behind an image cannot be read.
@@ -1474,6 +1519,12 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 		}
 		req := pve.RebuildReq{ProjectID: proj.ID, ServerID: cr.ExternalID, TemplateVMID: srcID, TemplateNode: srcNode, ImageSlug: tpl.Slug}
 		req.SourceOK = h.cloneSourceOK(ps, es, proj, pve.CreateServerReq{ImageSlug: tpl.Slug, TemplateVMID: srcID, TemplateNode: srcNode, TargetNode: vm.Node})
+		req.CardsOK = func(ctx context.Context, node string, cfg pve.VMConfig) error {
+			if herr := nvidiaImageErr(ctx, ps, es, tpl.Slug, pve.GPUMappings(cfg, es.PVEGPUAliasOf), node); herr != nil {
+				return herr // not a nil *HTTPError in an error
+			}
+			return nil
+		}
 		// Delivered again with a new instance-id: the new disk's cloud-init runs everything once.
 		if h.seeds != nil {
 			if seed, err := h.seeds.ForServer(ctx, es.ID, proj.ID, cr.ExternalID); err == nil && seed != nil {

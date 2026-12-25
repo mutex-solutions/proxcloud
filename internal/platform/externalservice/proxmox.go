@@ -81,6 +81,7 @@ package externalservice
 //	    "importStorage": "nas-templates",      // store with import content for customer images; absent = no import
 //	    "importUnknownSizeMaxGiB": 20,         // spool limit for a URL that states no size; absent = refuse such a URL
 //	    "gpus": {},                            // Phase 6 — {mappingId: {"alias": "nvidia-4090"}}
+//	    "nvidiaDriver": {"geforce": true},     // the image with the NVIDIA driver goes with GeForce cards too; absent = off
 //	    "overcommit": {"cpu": 4},              // scheduler capacity multiplier
 //	    "reservedPlatformMemory": {"pve1": 16384}, // MiB per node the platform's own node groups may still grow into,
 //	                                           // written by a platform run: kept free by every placement
@@ -1171,6 +1172,14 @@ func (e *ExternalService) PVEGPUMappingsFor(alias string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// PVENvidiaGeForce is config.nvidiaDriver.geforce: the operator offers the image with the NVIDIA driver for GeForce cards.
+// NVIDIA licenses GeForce software for cards one owns and not for data centres, so only true turns it on.
+func (e *ExternalService) PVENvidiaGeForce() bool {
+	d, _ := e.Config["nvidiaDriver"].(map[string]any)
+	on, _ := d["geforce"].(bool)
+	return on
 }
 
 // PVEGPUAliasOf names the GPU model of a PCI mapping ("" = the mapping is not a GPU).
