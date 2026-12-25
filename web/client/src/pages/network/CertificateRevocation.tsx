@@ -43,7 +43,7 @@ export function RevocationPanel({ cert: c, onRevokeNow }: { cert: LBCertificate;
     <section className="mb-4 grid grid-cols-1 justify-items-start gap-3 rounded-lg border border-warning p-4 text-sm" aria-label={`Revocation of certificate ${c.name}`}>
       {c.revoked && (
         <p className="font-medium wrap-anywhere">
-          Certificate {c.name} is revoked{servedAt(c).length > 0 && ", and still in use. Clients that check it refuse the connection until the new one is there"}.
+          Certificate {c.name} is revoked{servedAt(c).length > 0 && ", and may still be in use. Clients that check it refuse the connection until the new one is there"}.
         </p>
       )}
       {c.revoked && c.reason && <p className="text-muted-foreground wrap-anywhere">{c.reason}</p>}
@@ -76,7 +76,7 @@ export function RevokeDialog({ pid, cert: c, target: t, onClose }: { pid: string
   })
   // What was clicked is not there any more: a wait that has ended, a certificate that has a successor or that somebody else revokes.
   const now = revokeTarget(c)
-  const moved = !revoke.isPending && (now.generation !== t.generation || now.waiting !== t.waiting || (!t.waiting && revokesCurrent(c)))
+  const moved = !revoke.isPending && (now.generation !== t.generation || now.waiting !== t.waiting || (!t.waiting && (revokesCurrent(c) || !!c.revoked)))
   // Without a successor every place serves what is to be revoked, also one that is CURRENT.
   const replaced = (c.generation ?? 1) > t.generation
   const breaks = replaced ? c.revocation?.waitsFor?.filter((p) => p.kind !== "certificate") ?? [] : servedAt(c)

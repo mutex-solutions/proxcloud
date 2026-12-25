@@ -95,7 +95,7 @@ A certificate is renewed one third of its lifetime before its end, or earlier wh
 - **The authority wants the certificate replaced at once.** It does so with one that it revoked. After a stop of the portal the load balancer then takes no change until the new one is there. The row says what that waits for; to change the load balancer before, take the certificate off its listener, or **Replace** it with files of your own.
 - **The portal gets no certificates from this authority now.** Your provider turned that off. The certificate serves until it ends, and nothing renews it: **Replace** it with files of your own in time. If your site offers another authority, you can also save the certificate once under **Names**: the portal then gets it from there.
 - **Not publicly trusted.** The certificate in use is of a test authority, and browsers refuse it. The note goes when one of a public authority has taken its place, not when you ask for that.
-- **The certificate is revoked, and still in use.** See [When a key may have leaked](#when-a-key-may-have-leaked). It is put into service nowhere any more, as one that has ended, and the load balancer takes no change until the new one is there.
+- **The certificate is revoked, and may still be in use.** See [When a key may have leaked](#when-a-key-may-have-leaked). It is put into service nowhere any more, as one that has ended, and the load balancer takes no change until the new one is there.
 - **The certificate ended.** It is put into service nowhere any more, and a load balancer whose listener names it takes no change. Renew it, or take it off the listener.
 
 While your project is suspended, its certificates are renewed, and the load balancers get them when it is active again.

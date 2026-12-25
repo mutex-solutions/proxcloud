@@ -199,7 +199,7 @@ test("the one in use is revoked, and one of before is not yet: both are said", a
   const both = { revoked: true, status: "WAITING", reason: "No DNS token reaches it", revocation: { state: "REVOKING", generation: 2, ...at, message: "The certificate authority refused the revocation" } }
   await open(page, { "shop-2027": got({ ...both, places: [place("web-lb", "CURRENT")] }), "api-2026": got({ revoked: true, revocation: { state: "REVOKED", generation: 3, ...at, revokedAt: at.askedAt } }) })
   const shop = panel(page, "shop-2027")
-  await expect(shop).toContainText("Certificate shop-2027 is revoked, and still in use. Clients that check it refuse the connection until the new one is there.")
+  await expect(shop).toContainText("Certificate shop-2027 is revoked, and may still be in use. Clients that check it refuse the connection until the new one is there.")
   await expect(shop).toContainText("No DNS token reaches it")
   await expect(shop).toContainText("The authority is asked to revoke the certificate that shop-2027 had before.")
   await expect(shop).toContainText("The certificate authority refused the revocation")
@@ -222,7 +222,7 @@ test("an authority that does not answer is said, and one in use that is revoked 
   await expect(shop).toContainText("The certificate authority could not be asked")
   await expect(shop).toContainText("Next try about 02 Jan 2027")
   await expect(shop.getByRole("button", { name: /^Revoke the old/ })).toHaveCount(0)
-  await expect(panel(page, "api-2026")).toContainText("Certificate api-2026 is revoked, and still in use. Clients that check it refuse the connection until the new one is there.")
+  await expect(panel(page, "api-2026")).toContainText("Certificate api-2026 is revoked, and may still be in use. Clients that check it refuse the connection until the new one is there.")
   await expect(panel(page, "api-2026")).toContainText("No DNS token reaches it")
   await expect(row(page, "api-2026")).toContainText("This certificate is revoked")
   await expect(row(page, "api-2026").getByRole("button", { name: /^Revoke/ })).toHaveCount(0)
