@@ -64,7 +64,11 @@ installer's split path end to end; dated lab reports below remain historical.
 
 Stage 40 no longer installs, waits for, upgrades or removes the RabbitMQ operator.
 Existing brokers/operators/PVCs remain for recovery; new sites need none.
-**Before upgrading an existing site**, complete the
+A site that began without RabbitMQ (first installed at v0.4.0 or later) has nothing to decide here: leave
+`proxcloud.jobs_migration` alone. Up to v0.17.1 stage 40 stopped every later `make install` and `make upgrade` of such a site
+and asked for this decision; the installer of a newer release does not. Keep the values if you answered `cutover` to get past
+that stop: the site's Application holds the answer, so the inventory has to give it on every run.
+**Before upgrading a site that has or had RabbitMQ**, complete the
 [stop-producers, drain/reconcile, snapshot and retain runbook](postgres-jobs-migration.md),
 including live Argo `Prune=false,Delete=false` protection. Set
 `proxcloud.jobs_migration` with your explicit retain/cutover decision and evidence;
@@ -180,7 +184,7 @@ of some for minutes. **No drill covers these commands.**
 | `jobs.maintenance_enabled` | `true` | The portal's own upkeep ([maintenance jobs](jobs-scheduling.md#maintenance-jobs)); it charges nothing and runs with the scheduler off too. `false`, with `scheduler_enabled: false`, starts a restored database without new timed jobs; work already queued in it still runs. |
 | `jobs.worker_concurrency`, `jobs.poll_interval`, `jobs.lease_duration` | `2`, `1s`, `1m` | Per-pod worker bounds: `1..16`, `100ms..1m`, `10s..10m`. |
 | `database.instances`, `database.status_read_replica` | `1`, `false` | Replica opt-in for history/metrics only, requires at least two instances. Queue/finance use `-rw`. |
-| `jobs_migration.*` | unset | Existing-site explicit retain/cutover, old producers/consumers stopped, drain/reconciliation and snapshot evidence; [runbook](postgres-jobs-migration.md). |
+| `jobs_migration.*` | unset | Only a site that has or had RabbitMQ: explicit retain/cutover, old producers/consumers stopped, drain/reconciliation and snapshot evidence; [runbook](postgres-jobs-migration.md). |
 
 ### Proxmox endpoints and cluster CA (stage 60)
 
