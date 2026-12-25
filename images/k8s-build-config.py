@@ -261,6 +261,25 @@ APPARMOR_STACK_LINES = [
 ]
 
 
+# containerd records an unpacked layer in its database (which is synced) but does not write the layer's files to the
+# disk: that is left to the kernel, some seconds later. A machine that loses its power in between keeps files that are
+# cut short, for ever, because the layer counts as complete. With this key containerd calls syncfs after each layer and
+# before it records it. containerd's transfer service, the default for a pull, cannot do that yet, so containerd 2.1 and
+# later pull with their older client while the key is set. A file of its own: upstream's config.toml imports conf.d and
+# stays as its reviewed checksum says.
+IMAGE_SYNC_FILE = "/etc/containerd/conf.d/20-proxcloud-image-sync.toml"
+IMAGE_SYNC_LINES = [
+    "sudo -n mkdir -p /etc/containerd/conf.d",
+    "printf '%s\\n' '# ProxCloud: see images/README.md' 'version = 3' \"[plugins.'io.containerd.cri.v1.images']\" 'image_pull_with_sync_fs = true' | sudo -n tee " + IMAGE_SYNC_FILE + " >/dev/null",
+    "sudo -n chmod 0644 " + IMAGE_SYNC_FILE,
+    # What containerd makes of all its files, read at the one place where it counts: under a plugin name that containerd
+    # does not know, the key is printed as true as well, and the real one stays false. No pipe from containerd: sh does not
+    # see that its first command failed.
+    "dump=$(sudo -n /usr/local/bin/containerd config dump)",
+    "printf '%s\\n' \"$dump\" | python3 -Ic 'import sys, tomllib; sys.exit(tomllib.load(sys.stdin.buffer)[\"plugins\"][\"io.containerd.cri.v1.images\"][\"image_pull_with_sync_fs\"] is not True)'",
+]
+
+
 def network(config, mac):
     return {"version": 2, "ethernets": {"build": {"match": {"macaddress": mac}, "set-name": "build0", "dhcp4": False, "dhcp6": False, "accept-ra": False, "addresses": [config["ip"]], "routes": [{"to": "default", "via": config["gateway"]}], "nameservers": {"addresses": config["dns"]}}}}
 
@@ -312,8 +331,9 @@ def prepare(capi, run, env):
     vars = {"kubernetes_semver": "v" + config["version"], "kubernetes_series": "v" + config["version"].rsplit(".", 1)[0], "kubernetes_deb_version": config["version"] + "-1.1", "kubernetes_rpm_version": config["version"], "disk_format": "raw", "cores": "2", "sockets": "2", "memory": "4096", "disk_size": "%dG" % K8S_BUILD_DISK_GIB, "cpu_type": "host",
             "artifact_name": config["os"] + "-kube-v" + config["version"],
             "iso_url": config["image"]["iso_url"], "iso_checksum_type": "sha256", "iso_checksum": config["image"]["iso_sha256"]}
+    # Before the final provisioner of either mode: the static one removes the builder's sudo grant.
+    doc["provisioners"].insert(-1, {"type": "shell", "inline_shebang": "/bin/sh -eu", "inline": IMAGE_SYNC_LINES})
     if release != "24.04":
-        # Before the final provisioner of either mode: the static one removes the builder's sudo grant.
         doc["provisioners"].insert(-1, {"type": "shell", "inline_shebang": "/bin/sh -eu", "inline": APPARMOR_STACK_LINES})
     cleanup = Path(__file__).with_name("k8s-build-cleanup.sh").read_text()
     if config["mode"] == "static":

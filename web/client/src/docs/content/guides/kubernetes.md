@@ -26,7 +26,7 @@ A new cluster reads **Pending**, then **Progressing**, then **Ready**. While it 
 |---|---|---|
 | Waiting for the control plane. | The workers start once the control plane is up. | Wait. |
 | Preparing the machine. / Creating the virtual machine. / Starting the virtual machine. | The normal steps. With many nodes on slow disks this takes a while. | Wait. |
-| Creating the virtual machine failed; retrying automatically. | A step failed and is tried again. | Wait. |
+| Creating the virtual machine failed; retrying automatically. | A step failed and is tried again, for example because many servers were being made at that moment. | Wait. |
 | The machine runs but has not joined the cluster yet. | The server is up and its node has not registered. In the first minutes this is a normal step. | Wait. |
 | The machine runs but has not joined the cluster: most likely it could not reach the cluster's endpoint. | After 15 minutes with **Needs attention**: the server did not join and does not try again by itself. The likely cause is that it did not reach the cluster's endpoint. The path between your network and the endpoint is the operator's; you cannot check it, and the server's own error is shown to the operator only. | Contact the operator. Once the cause is repaired, use **Replace** on that server in the cluster's instance list ([Replace a node](#replace-a-node)). |
 | The node joined but is not Ready. | The node registered and reports not Ready. | Check it with `kubectl describe node`. |
@@ -43,6 +43,8 @@ A new cluster reads **Pending**, then **Progressing**, then **Ready**. While it 
 - A node that had joined is drained first. What is on its own disk is lost; persistent volumes are kept.
 - For the last Ready node of a node group the console asks a second time: its pods have nowhere to run in that group until the new node is Ready, which takes several minutes.
 - A machine whose server was never created has no row in the list: reduce the group's count by one and raise it again, or contact the operator.
+
+If pods on one node keep failing with exit code 139 or `exec format error` after a power loss, while the same image runs on another node, the node may hold an image that was not saved completely, and it does not pull it again by itself. Give the operator the names of the node and the pods first: they can repair the node in place, which keeps its own disk and leaves your volumes where they are. Replace it only after you saved what is on its own disk and asked the operator about the volumes its pods use. The operator can also replace a node that has no **Replace** button here.
 
 On a site that has it turned on, the platform also replaces a server that did not join by itself, after about 30 minutes, in a node group of two or more servers. It does not when several servers of a group failed together: that points to a cause only the operator can repair.
 
@@ -148,6 +150,9 @@ The platform writes a login that can only pull into the namespace, as the Secret
 
 ## Platform update
 
+- **With block volumes, do not wait long when the cluster is before platform version 0.3.2.** Until then its storage driver can, rarely, format a volume that holds data when the volume moves to another node. Keep a backup, and before you upgrade Kubernetes, change a flavor or make a node group smaller:
+  1. Apply the update on the cluster page. It has to offer 0.3.2 or later. If it offers an older version or none, ask your operator. An update of the load balancer controller alone does not help. The update to 0.3.2 replaces no node, and volumes in use stay mounted.
+  2. Wait until the new driver runs on every node: applying only starts the update, and the page shows the new version at once. `kubectl -n csi-proxmox get daemonset -o wide` has to show `proxmox-csi-node:v0.22.1` or later, with as many pods up to date and ready as desired. If it does not get there, ask your operator.
 - **It is your choice when.** Apply **Platform update available** on the cluster page at a quiet hour: requests to the cluster's API can be slow or fail for some seconds. With high availability other API servers of the cluster serve meanwhile.
 - **"Another cluster at this location is replacing its API servers for the same update."** Some updates go to one cluster after the other. Nothing was changed: apply it again in a few minutes.
 

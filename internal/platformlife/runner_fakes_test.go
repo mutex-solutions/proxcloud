@@ -269,6 +269,8 @@ type fakePVE struct {
 	onRead       func(path string) // called with every GET, under mu
 	cloneTags    string
 	uploads      [][]byte
+	nodesFirst   []map[string]any       // rows of GET /nodes before pve1 to pve3
+	contentErr   map[string]string      // node -> why it cannot list local-lvm
 	disks        []string               // volumes on local-lvm (the names after "local-lvm:")
 	writers      []string               // the token id of each recorded request, parallel to writes
 	templates    []pve.ClusterResource  // /cluster/resources?type=vm
@@ -541,6 +543,11 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		data(map[string]any{"poolid": pve.SystemPool, "members": members})
+	case f.contentErr[strings.TrimSuffix(strings.TrimPrefix(path, "/nodes/"), "/storage/local-lvm/content")] != "":
+		w.WriteHeader(http.StatusInternalServerError)
+		fmt.Fprintf(w, `{"errors":{"storage":%q}}`, f.contentErr[strings.TrimSuffix(strings.TrimPrefix(path, "/nodes/"), "/storage/local-lvm/content")])
+	case path != "/nodes/pve1/storage/local-lvm/content" && strings.HasPrefix(path, "/nodes/pve") && strings.HasSuffix(path, "/storage/local-lvm/content"): // the volume group is not active there
+		data([]any{})
 	case path == "/nodes/pve1/storage/local-lvm/content":
 		var out []map[string]any
 		for _, d := range f.disks {
@@ -623,7 +630,7 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/nodes/pve") && strings.HasSuffix(path, "/storage"):
 		data([]map[string]any{{"storage": "local-lvm", "content": "images", "avail": f.avail}})
 	case path == "/nodes":
-		data([]map[string]any{{"node": "pve1", "status": "online", "maxmem": f.maxMem}, {"node": "pve2", "status": "online", "maxmem": f.maxMem}, {"node": "pve3", "status": "online", "maxmem": f.maxMem}})
+		data(append(slices.Clone(f.nodesFirst), []map[string]any{{"node": "pve1", "status": "online", "maxmem": f.maxMem}, {"node": "pve2", "status": "online", "maxmem": f.maxMem}, {"node": "pve3", "status": "online", "maxmem": f.maxMem}}...))
 	case path == "/nodes/pve1/tasks":
 		if f.cloneBusy {
 			data([]map[string]any{{"upid": "UPID:pve1:1:1:1:qmclone:9100:x:", "type": "qmclone"}})

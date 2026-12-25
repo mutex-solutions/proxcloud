@@ -351,6 +351,7 @@ export type Registry = {
   usedBytes: number
   measuredAt?: string
   quotaGiB: number
+  functions: boolean // the project's functions can run its images
 }
 // GET /project/{id}/registry/repositories answers pages of repository names without the prefix.
 // GET /project/{id}/registry/tags?repository= answers these. createdAt is the date in the image, not that of the push.
@@ -532,6 +533,8 @@ export type FunctionDeployment = {
   secretNames?: string[]
   /** The registry credentials it pulled with, never the password. */
   registryAuth?: { server: string; username: string; version?: string }
+  /** The platform's registry that holds the image, for an image of the project's own there. */
+  registryId?: string
   /** seq of the deployment this one re-applies. */
   rollbackOf?: number
   state: "DEPLOYING" | "ACTIVE" | "SUPERSEDED" | "FAILED"

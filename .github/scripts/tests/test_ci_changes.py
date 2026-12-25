@@ -73,7 +73,7 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(got["out"]["not_run"], ",".join([*ALL_SCANS, "template-images", "base-images"]))
 
     def test_docs_that_tests_read_run_those_tests_and_no_image(self):
-        for path, jobs in (("CHANGELOG.md", {"installer"}),
+        for path, jobs in (("CHANGELOG.md", {"installer"}), ("SECURITY.md", {"installer"}),
                            ("docs/releases/v0.9.0.md", {"installer", "go_guest"}),  # a release pull request
                            ("docs/proxmox-permissions.md", {"go_test", "go_guest"}),
                            ("docs/vm-artifact-publishing.md", {"go_test", "go_guest"}),
@@ -263,8 +263,8 @@ class ClassifyTests(unittest.TestCase):
 
     def test_only_main_writes_the_build_cache(self):
         # A type=gha entry counts against the repository's 10 GB and is read by the ref that wrote it and, when
-        # that ref is main, by everyone (#516): cache-to is empty off main (a release line gets pushes too, and
-        # reads main's entries), and every image has its own scope.
+        # that ref is main, by everyone (#516): cache-to is empty off main (a release line gets pushes too), and
+        # every image has its own scope. Who reads: test_ci_outside.py.
         seen = 0
         for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
             for line in path.read_text(encoding="utf-8").splitlines():
@@ -342,14 +342,14 @@ class ClassifyTests(unittest.TestCase):
         readers = set()
         for folder in (".github/scripts/tests", "installer/tests", "images/tests", "deploy/tests", "web/tests"):
             for path in (ROOT / folder).glob("*.py"):
-                if path.name != "test_ci_changes.py" and re.search(r'ROOT / "(docs|CHANGELOG\.md)', path.read_text(encoding="utf-8")):
+                if path.name != "test_ci_changes.py" and re.search(r'(ROOT|parents\[1\]\)?) / "(docs|[A-Z]+\.md)', path.read_text(encoding="utf-8")):
                     readers.add(path.name)
         # test_assemble_changelog.py and test_brand_assets.py run in rebrand-gate, which always runs.
         # test_compose_production.py runs in go-test and reads one page.
         self.assertIn("go_test", run("docs/update-check.md")["jobs"])
         self.assertEqual(readers, {"test_release_notes.py", "test_assemble_changelog.py", "test_brand_assets.py",
-                                   "test_compose_production.py"},
-                         "a script test reads docs/ or CHANGELOG.md: add its files to RULES")
+                                   "test_compose_production.py", "test_ci_outside.py"},
+                         "a script test reads docs/ or Markdown at the root: add its files to RULES")
 
 
 @unittest.skipUnless(shutil.which("git"), "local Git required")
@@ -437,6 +437,23 @@ class DetectTests(unittest.TestCase):
         # A merge group whose diff cannot be computed runs everything, as a pull request does.
         broken = self.detect("", head, "merge_group")
         self.assertEqual((broken["full"], broken["template_images"], broken["go_guest"]), ("true", "true", "true"))
+
+
+class ReleaseBomTests(unittest.TestCase):
+    def test_a_release_bom_asks_for_the_comparison_with_upstream_whatever_the_diff_is(self):
+        # A change of a chart or of the installer leaves the BOM alone: the tree that would land decides, not the diff.
+        git = lambda *args: "deploy/charts/x/values.yaml\n"  # noqa: E731
+        with tempfile.TemporaryDirectory() as tmp:
+            bom = Path(tmp, "deploy/platform/platform-bom.yaml")
+            bom.parent.mkdir(parents=True)
+            for text, asked in (("release: 0.18.0-dev   # main", "false"), ("release: 0.18.0-rc.1", "true"), ("release: 0.18.0", "true"),
+                                ("release: !!str 0.18.0-dev", "true"), ("", "true")):
+                bom.write_text(text + '\nimages:\n  x: "quay.io/a/b:1@sha256:%s"\n' % ("a" * 64))
+                for event in ("pull_request", "merge_group", "push", "schedule"):
+                    with self.subTest(text=text, event=event):
+                        out = ci.detect({"EVENT_NAME": event, "BASE_SHA": "a" * 40, "HEAD_SHA": "b" * 40}, git, tmp)
+                        # A push of a release line runs bom-upstream.yml instead.
+                        self.assertEqual(out["bom_upstream"], asked if event in ("pull_request", "merge_group") else "false")
 
 
 class GateTests(unittest.TestCase):

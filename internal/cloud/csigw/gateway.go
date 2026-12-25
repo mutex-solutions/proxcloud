@@ -305,7 +305,7 @@ func (c *call) is(method string, shape ...string) bool {
 	return true
 }
 
-// serve is the allowlist. Each case is one call proxmox-csi-plugin v0.22.0 makes, with the check that keeps it inside
+// serve is the allowlist. Each case is one call proxmox-csi-plugin v0.22.1 makes, with the check that keeps it inside
 // the cluster. Anything not listed, /cluster/nextid, VM create, replication, migrate and /access/ticket among them, is 403.
 func (h *Handler) serve(ctx context.Context, c *call) (json.RawMessage, error) {
 	route := h.route(c)

@@ -147,15 +147,18 @@ func TestPrunableDeployments(t *testing.T) {
 	for seq := 14; seq >= 1; seq-- { // newest first
 		deps = append(deps, functionDeployment{ID: fmt.Sprint("d", seq), Seq: seq})
 	}
-	if got := prunableDeployments(deps[:10], "d5"); got != nil {
+	if got := prunableDeployments(deps[:10], "d5", 0); got != nil {
 		t.Errorf("10 records: pruned %v, want none", got)
 	}
-	if got, want := prunableDeployments(deps, "d14"), []string{"d4", "d3", "d2", "d1"}; !reflect.DeepEqual(got, want) {
+	if got, want := prunableDeployments(deps, "d14", 0), []string{"d4", "d3", "d2", "d1"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("pruned %v, want %v", got, want)
 	}
 	// Ten failed deployments after the serving one: it is older than the newest ten and is kept.
-	if got, want := prunableDeployments(deps, "d3"), []string{"d4", "d2", "d1"}; !reflect.DeepEqual(got, want) {
+	if got, want := prunableDeployments(deps, "d3", 0), []string{"d4", "d2", "d1"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("pruned %v, want %v (the serving deployment stays)", got, want)
+	}
+	if got, want := prunableDeployments(deps, "d14", 2), []string{"d4", "d3", "d1"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("pruned %v, want %v (what a rollback goes back to stays)", got, want)
 	}
 }
 

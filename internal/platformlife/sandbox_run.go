@@ -633,7 +633,7 @@ func (x *acq) sandboxCluster(ctx context.Context, seed, wl *kamajik8s.Client) er
 		return err
 	}
 	look := machineLook{cluster: SandboxClusterName, on: "the platform cluster, with the admin kubeconfig in Secret " + ClusterName + "/" + kubeconfigSecret + " on the seed",
-		token: x.sec.Sandbox.TokenID, groups: groups, rendered: rendered, mds: mds, machines: machines, infra: infra, vmids: vmids, synced: true, ready: true}.read()
+		token: x.sec.Sandbox.TokenID, groups: groups, rendered: rendered, mds: mds, machines: machines, infra: infra, vmids: vmids, synced: true, ready: true, upgrade: x.from != nil}.read()
 	if look.failed != nil {
 		return look.failed
 	}

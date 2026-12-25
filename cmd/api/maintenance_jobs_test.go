@@ -17,14 +17,14 @@ func TestMaintenanceJobs(t *testing.T) {
 		}
 		return out
 	}
-	if got := names(maintenanceJobs(nil, nil, nil)); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames"}) {
+	if got := names(maintenanceJobs(nil, nil, nil, nil)); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames", "certificatePlaces"}) {
 		t.Errorf("without managed services: %v", got)
 	}
-	jobs := maintenanceJobs(nil, nil, &platformlife.LostMachines{})
-	if got := names(jobs); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames", "platformLostMachines"}) {
+	jobs := maintenanceJobs(nil, nil, nil, &platformlife.LostMachines{})
+	if got := names(jobs); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames", "certificatePlaces", "platformLostMachines"}) {
 		t.Fatalf("with managed services: %v", got)
 	}
-	if j := jobs[2]; j.Spec != scheduler.LostMachinesSpec || j.AtMostFor != time.Minute || j.AtLeastFor != 10*time.Second || j.Fn == nil {
+	if j := jobs[3]; j.Spec != scheduler.LostMachinesSpec || j.AtMostFor != time.Minute || j.AtLeastFor != 10*time.Second || j.Fn == nil {
 		t.Errorf("%+v", j)
 	}
 }

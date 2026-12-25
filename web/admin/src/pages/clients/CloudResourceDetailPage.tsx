@@ -24,7 +24,7 @@ import { apiFetch } from "@/lib/api"
 import { useAdminGet } from "@/lib/hooks"
 import { fmtDateTime } from "@/lib/format"
 import {
-  resourceCreatedAt, resourceMessage, resourceName, resourceStatus, type CloudResourceRow,
+  resourceCreatedAt, resourceDiskUse, resourceMessage, resourceName, resourceStatus, type CloudResourceRow,
 } from "./resourceFields"
 
 // GET /admin/cloud-resource/{id} — the typed CloudResource doc, or {} when absent (httpx.Empty).
@@ -153,6 +153,12 @@ export default function CloudResourceDetailPage() {
                 <dt className="text-eyebrow mb-1">Status</dt>
                 <dd><StatusBadge status={status} /></dd>
               </div>
+              {resourceDiskUse(res) && (
+                <div>
+                  <dt className="text-eyebrow mb-1">Disk in use</dt>
+                  <dd>{resourceDiskUse(res)}</dd>
+                </div>
+              )}
               <div>
                 <dt className="text-eyebrow mb-1">Type</dt>
                 <dd className="capitalize">{type}</dd>

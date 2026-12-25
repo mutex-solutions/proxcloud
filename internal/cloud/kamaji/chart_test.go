@@ -67,6 +67,21 @@ func TestChartRendersTheCSISwitch(t *testing.T) {
 	}
 }
 
+// The node plugin of proxmox-csi v0.22.0 (chart 0.5.15) and before can format a disk that holds data; v0.23.0 (0.5.17) reads
+// a store by a call the CSI gateway refuses (csigw, TestChartDriverIsTheOneTheGatewayServes). The controller on the services
+// cluster is the same driver version, by digest.
+func TestChartPinsTheStorageDriverAndCertManager(t *testing.T) {
+	out := helmTemplate(t, "pc-c-1", "pc-p1", "addons: {certManager: {enabled: true}}\nproxmox: {csi: {gateway: {secretName: s, kubeconfigSecretName: k}}}\n")
+	for _, want := range []string{storageDriver,
+		`image: "ghcr.io/sergelogvinov/proxmox-csi-controller:v0.22.1@sha256:1ecb4310985abe3ef92ab1c31c4c9b34bb6f199aaa459db866b23e8f110fb1fb"`,
+		"  chartName: cert-manager\n  version: \"v1.20.5\"\n",
+	} {
+		if strings.Count(out, want) != 1 {
+			t.Errorf("not once in the render:\n%s\n%s", want, out)
+		}
+	}
+}
+
 // With the gateway, the controller runs on the services cluster with the tenant's kubeconfig on every container, and the
 // tenant's own controller is rendered at 0 replicas: nothing in the tenant reads a config.
 func TestChartRendersTheGatewayController(t *testing.T) {

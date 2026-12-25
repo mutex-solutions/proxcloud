@@ -313,6 +313,7 @@ func PlanFor(in *Installation, target string) (Plan, error) {
 		}
 	}
 	p.Changes = append(p.Changes, in.storeTLSChanges()...)
+	p.Changes = append(p.Changes, in.storePagesChanges()...)
 	p.Changes = append(p.Changes, in.databaseChanges()...)
 	p.Changes = append(p.Changes, in.autoscaleChanges(nil)...) // NeedAutoscale adds what the site says
 	if _, ok := Lookup(in.Status.BOM.SHA256); !ok {
@@ -741,6 +742,9 @@ func capmoxSwapImpact(from, to *BOM) string {
 	identity, back := "", "ghcr.io/ionos-cloud/cluster-api-provider-proxmox:"+v
 	if capmoxBuild(to) >= capmoxChecksIdentity {
 		identity = " It also deletes no VM that is not the machine's: one that took the number of a machine deleted a moment before stays."
+	}
+	if capmoxBuild(to) >= capmoxClonesAgain {
+		identity += " And it clones a machine again when Proxmox ended the clone because other clones held the storage's lock; a machine given up before stays so."
 	}
 	if from.Images.CAPMOX != "" {
 		back = from.Images.CAPMOX

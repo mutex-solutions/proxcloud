@@ -162,6 +162,16 @@ func TestStoreHeldBy(t *testing.T) {
 	if got := in.StoreHeldBy(&Secrets{StoreRoots: &StoreRoots{}}); len(got) != 1 {
 		t.Errorf("a run that reached the claim step: %v", got)
 	}
+	// After a finished Remove the kept provider alone holds no settings; a record that is still there does.
+	in.Status = free
+	in.Status.Phase, in.Status.Providers = PhaseRemoved, &ProviderIDs{ObjectStorage: "svc-s3"}
+	if got := in.StoreHeldBy(nil); len(got) != 0 {
+		t.Errorf("a removed platform: %v", got)
+	}
+	in.Status.StoreBootstrapDone = true
+	if got := in.StoreHeldBy(nil); len(got) != 1 {
+		t.Errorf("a removed platform with a store's record: %v", got)
+	}
 }
 
 // A block no run built is taken back by leaving it out or by a disabled one, without the approval; it can be changed,

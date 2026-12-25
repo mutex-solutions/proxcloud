@@ -72,6 +72,8 @@ For VLAN tags, the ASN and private addresses the save is refused with a question
 
 New projects are not attached to a further cluster until you turn on *Attach new projects automatically* on its **Projects** tab. A project that has a file server is not attached to a second cluster with the same tenant range; the attach says why, in bulk too.
 
+**Sandboxes in both places.** A project can be on a sandbox provider of each cluster. Its API keys, templates, snapshots and functions then each belong to one of them: when you switch one provider off, a key made there gets a `503` for a new sandbox and starts nothing in the other; reading and deleting go on. Update every API replica before you attach the second one. Just before a project gets its second sandbox provider, ProxCloud writes on its older keys and templates that they belong to the first. When that cannot be stored, the attach is refused; try it again.
+
 If you had two clusters before this check existed, nothing changes for what runs. Run **Test connection** on each: it names what the two share.
 
 ## Proxmox resources

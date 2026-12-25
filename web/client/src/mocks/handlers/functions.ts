@@ -12,6 +12,7 @@ import { registryHost, serverHost } from "@/lib/format"
 import type { CloudFunction, FunctionDeployment, FunctionLimits } from "@/lib/types"
 import { PID } from "../fixtures/platform"
 import { on } from "../router"
+import { ownDigest } from "./registry"
 
 const DOMAIN = "sbx.example.com"
 // The `functions` block of the sandbox service (GET /project/:pid/service).
@@ -91,6 +92,13 @@ function checkRegistry(s: Snapshot) {
   const got = serverHost(s.registryAuth.server), want = registryHost(s.image)
   if (got !== want) throw new ApiError(400, 400, `the registry credentials are for ${got} but the image is pulled from ${want}: send registryAuth for that registry, or null to remove the credentials`)
 }
+// An image of the project's own registry is deployed by the digest its tag names, and with the platform's login.
+function pinOwn(pid: string, b: Body, stored = "") {
+  const digest = ownDigest(pid, b.image ?? stored)
+  if (digest && b.registryAuth) throw new ApiError(400, 400, "registryAuth: leave it out for an image of this project's container registry. The platform pulls it with a login of its own")
+  if (digest && b.image && !b.image.includes("@")) b.image += `@${digest}`
+  if (digest) b.registryAuth = null
+}
 // Secrets are merged: a string sets or replaces a name, null removes it, the rest stay. Returns
 // the names and the set times, or undefined when the request changes nothing.
 function mergeSecrets(f: Fn | undefined, given?: SecretChanges) {
@@ -132,7 +140,7 @@ const nextSeq = (f: Fn) => Math.max(0, ...deployments.filter((d) => d.functionId
 function deploy(f: Fn, s: Snapshot, rollbackOf?: number, setAt?: Record<string, string>) {
   if (f.deploying) throw new ApiError(409, 409, "a deployment of this function is already in progress")
   f.pendingSetAt = setAt
-  f.deploying = { id: `fnd-${hex(8)}`, functionId: f.id, seq: nextSeq(f), ...snapshot(s), ...(rollbackOf ? { rollbackOf } : {}), state: "DEPLOYING", createdAt: now() }
+  f.deploying = { id: `fnd-${hex(8)}`, functionId: f.id, seq: nextSeq(f), ...snapshot(s), ...(ownDigest(f.projectId, s.image) ? { registryId: "svc-registry" } : {}), ...(rollbackOf ? { rollbackOf } : {}), state: "DEPLOYING", createdAt: now() }
   f.reads = 0
   delete f.lastError
   deployments.unshift(f.deploying)
@@ -181,6 +189,7 @@ on("POST /project/:pid/functions", ({ params, opts }) => {
   checkOffered(b)
   if (!b.name || !/^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$/.test(b.name)) throw new ApiError(400, 400, "name must be 1-40 lowercase letters, digits or '-', starting with a letter and ending with a letter or digit")
   checkImage(b.image ?? "")
+  pinOwn(params.pid, b)
   if (fns.some((f) => f.projectId === params.pid && f.name === b.name)) throw new ApiError(409, 409, `a function named ${b.name} already exists in this project`)
   if (fns.filter((f) => f.projectId === params.pid).length >= FUNCTION_LIMITS.maxFunctions) throw new ApiError(429, 429, `a project may have at most ${FUNCTION_LIMITS.maxFunctions} functions`)
   const host = `${b.name}-${hex(6)}.${DOMAIN}`
@@ -210,6 +219,7 @@ on("PATCH /project/:pid/functions/:fn", ({ params, opts }) => {
   checkOffered(b)
   if (b.name !== undefined && b.name !== f.name) throw new ApiError(400, 400, "a function cannot be renamed")
   if (b.image !== undefined) checkImage(b.image)
+  pinOwn(params.pid, b, f.image)
   // A value the function has already is no change, and deploys nothing.
   const given = snapshotKeys.filter((k) => b[k] !== undefined && JSON.stringify(b[k]) !== JSON.stringify(f[k]))
   const scale = { maxInstances: b.maxInstances ?? f.maxInstances, concurrency: b.concurrency ?? f.concurrency }
@@ -256,7 +266,10 @@ on("POST /project/:pid/functions/:fn/rollback", ({ params, opts }) => {
   if (clash) throw new ApiError(400, 400, `${clash} is an environment variable of that deployment and a secret now: remove the secret first`)
   // The bits that ran, not what the tag points at today: repository@digest.
   const image = d.imageDigest && !d.image.includes("@") ? `${d.image.replace(/:[^/:]*$/, "")}@${d.imageDigest}` : d.image
-  const registryAuth = b.registryAuth === undefined ? f.registryAuth : b.registryAuth ? describeRegistry(b.registryAuth, image) : undefined
+  if (d.registryAuth && !f.registryAuth && b.registryAuth === undefined && !d.registryId && ownDigest(f.projectId, f.image)) {
+    throw new ApiError(400, 400, `that deployment's image was pulled from ${d.registryAuth.server} with credentials that are not kept: send registryAuth for that registry, or null to pull without credentials`)
+  }
+  const registryAuth = d.registryId ? undefined : b.registryAuth === undefined ? f.registryAuth : b.registryAuth ? describeRegistry(b.registryAuth, image) : undefined
   const s = { ...d, image, secretNames: f.secretNames, registryAuth }
   checkRegistry(s)
   deploy(f, s, d.seq)

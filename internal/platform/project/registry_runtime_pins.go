@@ -114,11 +114,11 @@ func runtimeSource(t *sandboxTemplateDoc, b *templateBuild, ref string, effectiv
 
 // resolveRuntimeCreateTemplate preserves the ORIGINAL alias/tag and returns only
 // a candidate. It does not resolve a registry tag or grant image-use authority.
-func (h *Handler) resolveRuntimeCreateTemplate(ctx context.Context, project, ref string) (*sandbox.Template, string, *sandbox.RuntimeCreateSource, error) {
+func (h *Handler) resolveRuntimeCreateTemplate(ctx context.Context, of pgdoc.M, ref string) (*sandbox.Template, string, *sandbox.RuntimeCreateSource, error) {
 	if len(ref) == 0 || len(ref) > 128 {
 		return nil, "", nil, fmt.Errorf("%w: a template name of 1 to 128 characters is required", sandbox.ErrBadTemplate)
 	}
-	custom, name, _, source, err := h.resolveCustomTemplateCandidate(ctx, project, ref)
+	custom, name, _, source, err := h.resolveCustomTemplateCandidate(ctx, of, ref)
 	if source == nil {
 		source = &sandbox.RuntimeCreateSource{RequestedAlias: ref}
 	}
@@ -288,7 +288,7 @@ func (h *Handler) validateRuntimeCandidate(ctx context.Context, o *runtimeStartO
 			if !found || parent.ProjectID != o.ProjectID || parent.Deleting {
 				return errRuntimePinState
 			}
-			t, name, source, err := h.resolveRuntimeCreateTemplate(tc, o.ProjectID, o.Source.RequestedAlias)
+			t, name, source, err := h.resolveRuntimeCreateTemplate(tc, ofLocation(o.ProjectID, o.ServiceID, parent.ServiceID != ""), o.Source.RequestedAlias)
 			if err != nil {
 				return err
 			}

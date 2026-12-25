@@ -423,6 +423,16 @@ func (h *Handler) BootstrapOnto(ctx context.Context, p *Project, es *externalser
 	if err := h.refuseSharedRanges(ctx, p, es); err != nil {
 		return err
 	}
+	// Before a further sandbox provider: once it is there, nobody can tell whose an old key or template is.
+	if es.IsSandbox() && !p.HasService(es.ID) {
+		stored, err := h.storedProject(ctx, p)
+		if err != nil {
+			return err
+		}
+		if err := h.stampProject(ctx, stored); err != nil {
+			return fmt.Errorf("say which sandbox provider the project's API keys and templates are on: %w", err)
+		}
+	}
 	// A ceph-s3 service routes to the RGW-user bootstrap. This is what lets the
 	// admin "attach external service" leg onboard EXISTING projects onto a newly added ceph provider
 	// (enableAndBootstrap only provisions projects that have no service attached yet).
@@ -466,14 +476,9 @@ func (h *Handler) refuseSharedRanges(ctx context.Context, p *Project, es *extern
 	if h.esSvc == nil || !es.IsProxmox() && !es.IsTrueNAS() {
 		return nil
 	}
-	if h.hasRepo() {
-		stored, err := h.svc.repo.FindByID(ctx, p.ID)
-		if err != nil {
-			return err
-		}
-		if stored != nil {
-			p = stored
-		}
+	p, err := h.storedProject(ctx, p)
+	if err != nil {
+		return err
 	}
 	if p.HasService(es.ID) {
 		return nil
@@ -525,6 +530,18 @@ func (h *Handler) refuseSharedRanges(ctx context.Context, p *Project, es *extern
 		}
 	}
 	return nil
+}
+
+// storedProject is p as it is stored now; p itself when there is no store (unit tests) or no such project.
+func (h *Handler) storedProject(ctx context.Context, p *Project) (*Project, error) {
+	if !h.hasRepo() {
+		return p, nil
+	}
+	stored, err := h.svc.repo.FindByID(ctx, p.ID)
+	if err != nil || stored == nil {
+		return p, err
+	}
+	return stored, nil
 }
 
 // tenantRanges are the addresses tenant networks of a Proxmox provider use: its pool, and the networks of any project

@@ -176,6 +176,7 @@ class GatewayTest(unittest.TestCase):
             "s3.hostname": ["", "*.example.invalid", "s3.example.invalid:443", "s3.invalid\nextra", "registry.example.invalid"],
             "s3.maxBodyBytes": [0, -1, 1073741825, 1.5],
             "s3.requestsPerSecond": [0, 10001, "100"],
+            "s3.pagesWithoutCookies": ["true", 1],
             "s3.backend": ["other"],
             "credentials": [{}],
         }.items():
@@ -392,6 +393,21 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(spec["terminationGracePeriodSeconds"], 300)
         haproxy = next(c for c in spec["containers"] if c["name"] == "haproxy")
         self.assertEqual(haproxy["lifecycle"], {"preStop": {"sleep": {"seconds": 5}}})
+
+    def test_pages_without_cookies(self):
+        def config(**s3):
+            docs = render(dict(VALUES, s3={**VALUES["s3"], **s3}))
+            return next(d for d in docs if d["kind"] == "ConfigMap")["data"]["haproxy.cfg"]
+        self.assertNotIn("Content-Security-Policy", self.cfg)
+        self.assertEqual(config(pagesWithoutCookies=False), self.cfg)
+        # On: some lines more in the backend of the customers' frontend, and nothing else. test_runtime.py asks for pages.
+        before, server = self.cfg.split("  server objectstore ", 1)
+        on = config(pagesWithoutCookies=True)
+        self.assertTrue(on.startswith(before) and on.endswith("  server objectstore " + server))
+        added = on[len(before):-len("  server objectstore " + server)]
+        self.assertEqual(before.rsplit("\nbackend ", 1)[1].split("\n")[0], "tenant_s3")
+        self.assertEqual(added.count("Content-Security-Policy"), 1)
+        self.assertRegex(added, r'http-response set-header Content-Security-Policy "sandbox allow-scripts allow-forms allow-popups allow-downloads" unless ')
 
     def test_refusals_are_s3_errors(self):
         errors = {}

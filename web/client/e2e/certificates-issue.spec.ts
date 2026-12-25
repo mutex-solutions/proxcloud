@@ -1,0 +1,515 @@
+import { AxeBuilder } from "@axe-core/playwright"
+import { expect, test, type Page } from "@playwright/test"
+
+// Certificates that the portal gets and renews itself, on the mock app (src/mocks/handlers/certificates.ts). The page
+// shows this only where the API says that the site offers it.
+const PATH = "/p/prj-aurora/certificates"
+type Hooks = {
+  __mockIssuing?: boolean; __mockRecordsRight?: boolean; __mockCertificates?: object; __mockDnsTokens?: object[]
+  __mockCalls?: string[]; __mockFail?: (call: string) => number | undefined; __mockFailMessage?: string
+  __lbConfig?: { listeners: Array<{ port: number; certificates?: string[] }> }; __mockListeners?: object[]; __mockLatency?: (call: string) => number | undefined
+}
+const issuing = (page: Page) => page.addInitScript(() => { (globalThis as Hooks).__mockIssuing = true })
+const calls = (page: Page, part: string) => page.evaluate((p) => ((globalThis as Hooks).__mockCalls ?? []).filter((c) => c.includes(p)), part)
+const names = (page: Page) => page.getByRole("dialog").getByLabel("Domain names")
+const row = (page: Page, name: string) => page.getByRole("row", { name: new RegExp(`^${name}`) })
+// The names are looked up before they can be ordered, and the one button does both.
+const order = async (page: Page, send = "Get certificate") => {
+  await page.getByRole("dialog").getByRole("button", { name: "Check the names" }).click()
+  await page.getByRole("dialog").getByRole("button", { name: send }).click()
+}
+const axe = async (page: Page) => expect((await new AxeBuilder({ page }).exclude("[data-sonner-toaster]").withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze()).violations.map((v) => [v.id, v.nodes.map((n) => n.target.join(" "))])).toEqual([])
+
+// The mock answers every call the pages make.
+let unanswered: string[]
+test.beforeEach(({ page }) => {
+  unanswered = []
+  page.on("console", (m) => { if (m.text().includes("[mock] no handler")) unanswered.push(m.text()) })
+})
+test.afterEach(() => expect(unanswered).toEqual([]))
+
+test("a site that gets no certificates itself shows nothing of it", async ({ page }) => {
+  await page.goto(PATH)
+  await expect(row(page, "shop-2027")).toBeVisible()
+  await expect.poll(() => calls(page, "GET /project/prj-aurora/dns-credentials")).toHaveLength(1)
+  await page.waitForLoadState("networkidle")
+  await expect(page.getByText("could not be read")).toHaveCount(0)
+  for (const name of [/portal renew/, /Renew certificate/, /in a cluster/, /Add token/, /^New certificate/]) await expect(page.getByRole("button", { name })).toHaveCount(0)
+  await expect(page.getByRole("heading", { name: "DNS tokens" })).toHaveCount(0)
+  await page.getByRole("button", { name: "Upload certificate" }).click()
+  await expect(page.getByRole("dialog").getByLabel("Private key", { exact: true })).toBeVisible()
+  await expect(page.getByRole("dialog").getByRole("tab")).toHaveCount(0)
+  await expect(names(page)).toHaveCount(0)
+})
+
+test("an older API without these answers: the page takes uploads and says no error", async ({ page }) => {
+  await page.addInitScript(() => { (globalThis as Hooks).__mockFail = (call) => (/certificate-options|dns-credentials/.test(call) ? 404 : undefined) })
+  await page.goto(PATH)
+  await expect(row(page, "shop-2027")).toBeVisible()
+  await page.waitForLoadState("networkidle")
+  await expect(page.getByText("could not be read")).toHaveCount(0)
+  await expect(page.getByRole("heading", { name: "DNS tokens" })).toHaveCount(0)
+  await page.getByRole("button", { name: "Upload certificate" }).click()
+  await expect(page.getByRole("dialog").getByLabel("Private key", { exact: true })).toBeVisible()
+  await expect(page.getByText("Mock failure")).toHaveCount(0)
+})
+
+test("a token that is stored already can be deleted where nothing uses it", async ({ page }) => {
+  await page.addInitScript(() => {
+    (globalThis as Hooks).__mockDnsTokens = [{ id: "dns-old", name: "old", provider: "cloudflare", zones: [{ name: "example.net", zoneId: "z", active: true, editable: false }] }]
+  })
+  await page.goto(PATH)
+  await expect(page.getByText("nothing uses these tokens now")).toBeVisible()
+  await expect(page.getByRole("button", { name: "Add token" })).toHaveCount(0)
+  await page.getByRole("button", { name: "Delete token old" }).click()
+  await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click()
+  await expect(page.getByRole("heading", { name: "DNS tokens" })).toHaveCount(0)
+})
+
+test("from the form to a certificate in service, and nothing on the way reads as expired", async ({ page }) => {
+  await issuing(page)
+  await page.goto(PATH)
+  await page.getByRole("button", { name: "New certificate", exact: true }).click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog.getByRole("button", { name: "Check the names" })).toBeDisabled()
+  await names(page).fill("New.example.org\n*.new.example.org, new.example.org.")
+  await dialog.getByLabel("Name", { exact: true }).focus() // leaves the field, which starts the check
+  await expect(dialog.getByTestId("certificate-check")).toContainText("new.example.org: nothing to do")
+  await axe(page)
+  await dialog.getByRole("button", { name: "Get certificate" }).click()
+  await expect(dialog).toHaveCount(0)
+
+  const made = row(page, "new-example-org")
+  await expect(made).toContainText("Being issued")
+  await expect(made).toContainText("new.example.org, *.new.example.org")
+  await expect(made).toContainText("Not issued yet")
+  await expect(made).not.toContainText("Expired")
+  await expect(made.getByRole("button", { name: /Renew/ })).toBeDisabled()
+  await expect(made).toContainText("Renews by itself, about", { timeout: 25_000 })
+  await expect(made).not.toContainText("Not issued yet")
+  await expect(made.getByRole("button", { name: /^Replace/ })).toHaveCount(0) // nobody uploads into one the portal renews
+  await axe(page)
+  await made.getByRole("button", { name: "Renew certificate new-example-org now" }).click()
+  await expect(made).toContainText("Being issued, the one in use still serves")
+})
+
+test("a CNAME that is missing is shown with the record, the form can be sent, and it goes on when the record is there", async ({ page }) => {
+  await issuing(page)
+  await page.goto(PATH)
+  await page.getByRole("button", { name: "New certificate", exact: true }).click()
+  const dialog = page.getByRole("dialog")
+  await names(page).fill("shop.example.com *.shop.example.com")
+  await names(page).blur()
+  const check = dialog.getByTestId("certificate-check")
+  await expect(check).toContainText("Add one record for shop.example.com, once")
+  await expect(check.getByRole("region", { name: "Target" })).toHaveText("k3v9q1.acme.apps.example.com")
+  await expect(check.getByRole("button", { name: "Copy Target" })).toBeVisible()
+  await expect(check.getByRole("listitem")).toHaveCount(1) // the name and its wildcard are proved with one record
+  // What was found out about other names is not shown beside new ones.
+  await names(page).fill("shop.example.com")
+  await expect(check).not.toContainText("Add one record")
+  await order(page)
+
+  const made = row(page, "shop-example-com")
+  await expect(made).toContainText("Waiting")
+  await expect(made).toContainText("Your DNS host does not show it yet")
+  const todo = page.getByRole("region", { name: "To do for certificate shop-example-com" })
+  await expect(todo.getByRole("region", { name: "Name" })).toHaveText("_acme-challenge.shop.example.com")
+  await page.evaluate(() => { (globalThis as Hooks).__mockRecordsRight = true })
+  for (let i = 0; i < 3; i++) {
+    await page.getByRole("button", { name: "Refresh" }).click()
+    await expect(page.getByRole("button", { name: "Refresh" })).toBeEnabled()
+  }
+  await expect(made).toContainText("Renews by itself")
+  await expect(todo).toHaveCount(0)
+})
+
+test("the form looks again by itself while a record is missing", async ({ page }) => {
+  await issuing(page)
+  await page.goto(PATH)
+  await page.getByRole("button", { name: "New certificate", exact: true }).click()
+  await names(page).fill("shop.example.com")
+  await names(page).blur()
+  const check = page.getByTestId("certificate-check")
+  await expect(check).toContainText("Add one record")
+  await page.evaluate(() => { (globalThis as Hooks).__mockRecordsRight = true })
+  await expect(check).toContainText("the record is right", { timeout: 15_000 })
+  const asked = (await calls(page, "/certificates/check")).length
+  await page.waitForTimeout(11_000)
+  expect(await calls(page, "/certificates/check")).toHaveLength(asked) // and stops when nothing is left to do
+})
+
+test("the weekly limit is said before the click", async ({ page }) => {
+  await issuing(page)
+  await page.goto(PATH)
+  await page.getByRole("button", { name: "New certificate", exact: true }).click()
+  await names(page).fill("busy.example.org")
+  await names(page).blur()
+  await expect(page.getByTestId("certificate-check")).toContainText("The weekly limit of example.org is used")
+  await expect(page.getByTestId("certificate-check")).toContainText("Expected 27 December")
+  await names(page).fill("quiet.example.org") // an answer without items: nothing is in the way
+  await names(page).blur()
+  await expect(page.getByTestId("certificate-check")).toHaveText("Nothing to do.")
+})
+
+test("a certificate that waits for a token takes it on the page", async ({ page }) => {
+  await issuing(page)
+  await page.goto(PATH)
+  await page.getByRole("button", { name: "New certificate", exact: true }).click()
+  await names(page).fill("*.shop.example.net")
+  await order(page)
+  const todo = page.getByRole("region", { name: "To do for certificate shop-example-net" })
+  await todo.getByLabel("Cloudflare API token").fill("good")
+  await todo.getByRole("button", { name: "Connect" }).click()
+  await expect(todo).toHaveCount(0)
+  await expect(row(page, "shop-example-net")).toContainText("Being issued")
+  expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toContain("good")
+})
+
+test("a token that is refused says why, one that may not write is said, and a right one opens the way", async ({ page }) => {
+  await issuing(page)
+  await page.goto(PATH)
+  await page.getByRole("button", { name: "New certificate", exact: true }).click()
+  await names(page).fill("shop.example.net")
+  await names(page).blur()
+  const check = page.getByTestId("certificate-check")
+  await expect(check).toContainText("DNS of shop.example.net is at Cloudflare")
+  await expect(check).toContainText("everybody who may manage resources in this project can change the records")
+  const token = check.getByLabel("Cloudflare API token")
+  await expect(token).toHaveAttribute("type", "password")
+  await token.fill("refused")
+  await check.getByRole("button", { name: "Connect" }).click()
+  await expect(check.getByRole("alert")).toContainText("Cloudflare refuses this token")
+  // A role without the right for tokens: the API's sentence, at the field.
+  await page.evaluate(() => { const g = globalThis as Hooks; g.__mockFailMessage = "You may not use this project's credentials"; g.__mockFail = (c) => (c.startsWith("POST") && c.endsWith("/dns-credentials") ? 403 : undefined) })
+  await check.getByRole("button", { name: "Connect" }).click()
+  await expect(check.getByRole("alert")).toContainText("You may not use this project's credentials")
+  await page.evaluate(() => { (globalThis as Hooks).__mockFail = undefined })
+  await token.fill("readonly wide")
+  await check.getByRole("button", { name: "Connect" }).click()
+  await expect(page.getByText("This token may not change records of example.net")).toBeVisible()
+  await expect(page.getByText("This token can see 2 domains")).toBeVisible()
+  await expect(check).toContainText("DNS of shop.example.net is at Cloudflare") // seeing a domain proves nothing
+  await expect(token).toHaveValue("")
+  await token.fill("good")
+  await check.getByRole("button", { name: "Connect" }).click()
+  await expect(check).toContainText("shop.example.net: nothing to do")
+  await expect(token).toHaveCount(0)
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click()
+
+  // Both tokens are on the page, each with what it proved.
+  await expect(page.getByRole("listitem", { name: "shop-example-net-2", exact: true })).toContainText("Writing was proved")
+  const first = page.getByRole("listitem", { name: "shop-example-net", exact: true })
+  await expect(first).toContainText("example.edu")
+  await expect(first).not.toContainText("Writing was proved")
+  await axe(page)
+  await first.getByRole("button", { name: /Prove writing for example.net/ }).click()
+  await expect(page.getByText("This token may not change records of example.net").last()).toBeVisible()
+  await first.getByRole("button", { name: "Replace token" }).click()
+  await page.getByRole("dialog").getByLabel("Cloudflare API token").fill("good")
+  await page.getByRole("dialog").getByRole("button", { name: "Replace token" }).click()
+  await expect(first).not.toContainText("example.edu")
+  await first.getByRole("button", { name: /Prove writing for example.net/ }).click()
+  await expect(first).toContainText("Writing was proved")
+})
+
+test("the portal takes over an upload: names filled in, a lost one needs a yes, no listener is edited", async ({ page }) => {
+  await issuing(page)
+  await page.goto(PATH)
+  await page.getByRole("button", { name: "Let the portal renew certificate shop-2027" }).click()
+  const dialog = page.getByRole("dialog")
+  await expect(names(page)).toHaveValue("shop.example.org\nwww.shop.example.org")
+  await expect(dialog.getByTestId("certificate-check")).toContainText("shop.example.org: nothing to do")
+  await names(page).fill("shop.example.org")
+  const save = dialog.getByRole("button", { name: "Save" })
+  await order(page, "Save")
+  await expect(dialog.getByRole("alert")).toContainText("not valid for www.shop.example.org")
+  await expect(save).toBeDisabled()
+  await dialog.getByRole("checkbox", { name: "Replace it all the same" }).click()
+  await save.click()
+  await expect(dialog).toHaveCount(0)
+  await expect(row(page, "shop-2027")).toContainText("Being issued, the one in use still serves")
+  await expect(row(page, "shop-2027")).toContainText("www.shop.example.org") // what serves now, until the new one is there
+  await expect(row(page, "shop-2027")).toContainText("Renews by itself", { timeout: 25_000 })
+  expect(await page.evaluate(() => (globalThis as Hooks).__lbConfig)).toBeUndefined()
+})
+
+test("a place is never passed over: partial, delivered, and a state this console does not know", async ({ page }) => {
+  await issuing(page)
+  await page.addInitScript(() => {
+    const place = (name: string, state: string, reason?: string) => ({ kind: "load-balancer", ref: name, name, state, reason })
+    ;(globalThis as Hooks).__mockCertificates = {
+      "shop-2027": { usedBy: ["lb-a"], places: [place("lb-a", "PARTIAL", "Seen on 1 of 2 appliances"), place("lb-b", "CURRENT"), place("vm-a", "DELIVERED"), place("app-a", "SOMETHING_NEW"), place("lb-c", "WAITING")] },
+      "api-2026": { source: "acme", status: "RENEW_FAILED", acme: { names: ["api.example.org"], authority: "test" }, reason: "The authority does not see the record", nextTryAt: "2027-01-02T10:00:00Z" },
+    }
+  })
+  await page.goto(PATH)
+  const shop = row(page, "shop-2027")
+  await expect(shop).toContainText("1 of 5 places current")
+  await expect(shop).toContainText("Confirmed on some appliances")
+  await expect(shop).toContainText("Delivered, not seen in service")
+  await expect(shop).toContainText("app-aNot confirmed")
+  await expect(shop).toContainText("Waits for the certificate")
+  const api = row(page, "api-2026")
+  await expect(api).toContainText("Renewal failed, the one in use still serves")
+  await expect(api).toContainText("The authority does not see the record")
+  await expect(api).toContainText("Next try about 02 Jan 2027")
+  await expect(api).toContainText("Not publicly trusted")
+})
+
+test("the lines for a cluster name the certificate by its id", async ({ page }) => {
+  await issuing(page)
+  await page.goto(PATH)
+  await page.getByRole("button", { name: "Use certificate shop-2027 in a cluster" }).click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog.getByRole("region", { name: "lines for a Service" })).toHaveText("metadata:\n  annotations:\n    proxcloud.io/lb-certificate: c0ffee00000000000000000000000001\n    proxcloud.io/lb-tls-ports: \"443\"")
+  await expect(dialog.getByRole("region", { name: "lines for a Gateway" })).toContainText("infrastructure:")
+})
+
+test("a listener gets a new certificate from the load balancer's page, and nothing else of the draft is lost", async ({ page }) => {
+  await issuing(page)
+  await page.goto("/p/prj-aurora/load-balancers")
+  await page.getByRole("link", { name: "web-lb" }).click()
+  await page.getByRole("combobox", { name: "Listener protocol" }).click()
+  await page.getByRole("option", { name: "HTTPS" }).click()
+  await page.getByRole("spinbutton", { name: "Listener port" }).fill("443")
+  const listener = page.getByTestId("listener-certificates-0")
+  await listener.getByRole("button", { name: "New certificate" }).click()
+  const dialog = page.getByRole("dialog")
+  await expect(names(page)).toBeVisible()
+  await expect(dialog.getByText("To use it, add it")).toHaveCount(0)
+  await names(page).fill("new.example.org")
+  await order(page)
+  await expect(listener).toContainText("new-example-org")
+  await expect(listener).toContainText("Not issued yet")
+  await expect(listener).not.toContainText("Expired")
+  await expect(page.getByRole("spinbutton", { name: "Listener port" })).toHaveValue("443")
+  await page.getByRole("button", { name: "Save configuration" }).click()
+  await expect(page.getByText("Configuration saved")).toBeVisible()
+  const sent = await page.evaluate(() => (globalThis as Hooks).__lbConfig?.listeners[0])
+  expect(sent?.port).toBe(443)
+  expect(sent?.certificates).toHaveLength(1)
+})
+
+test("the order waits for what the check says, also for a click right out of the names field", async ({ page }) => {
+  await issuing(page)
+  await page.addInitScript(() => { (globalThis as Hooks).__mockLatency = (c) => (c.endsWith("/certificates/check") ? 2000 : undefined) })
+  await page.goto(PATH)
+  await page.getByRole("button", { name: "New certificate", exact: true }).click()
+  const dialog = page.getByRole("dialog")
+  const check = dialog.getByTestId("certificate-check")
+  const ordered = async () => (await calls(page, "POST /project/prj-aurora/certificates")).filter((c) => c.endsWith("/certificates")).length
+  await names(page).fill("busy.example.org")
+  await dialog.getByRole("button", { name: "Check the names" }).click()
+  await expect(dialog.getByRole("button", { name: "Looking up…" })).toBeDisabled()
+  await expect(check).toContainText("The weekly limit of example.org is used", { timeout: 10_000 })
+  expect(await ordered()).toBe(0)
+  await expect(dialog.getByRole("button", { name: "Get certificate" })).toBeEnabled() // it is said, and does not forbid
+
+  // A quick answer between the press and the release of the button does not make the order of it either.
+  await page.evaluate(() => { (globalThis as Hooks).__mockLatency = () => 20 })
+  await names(page).fill("quiet.example.org")
+  await dialog.getByRole("button", { name: "Check the names" }).hover()
+  await page.mouse.down()
+  await page.waitForTimeout(500)
+  await page.mouse.up()
+  await expect(check).toHaveText("Nothing to do.")
+  expect(await ordered()).toBe(0)
+
+  // A check that failed opens nothing, and the button asks again.
+  await page.evaluate(() => { (globalThis as Hooks).__mockFail = (c) => (c.endsWith("/certificates/check") ? 503 : undefined) })
+  await names(page).fill("shop.example.org")
+  await dialog.getByRole("button", { name: "Check the names" }).click()
+  await expect(check.getByRole("alert")).toHaveText("Mock failure")
+  await expect(dialog.getByRole("button", { name: "Get certificate" })).toHaveCount(0)
+  await page.evaluate(() => { (globalThis as Hooks).__mockFail = undefined })
+  await order(page)
+  await expect(dialog).toHaveCount(0)
+  expect(await ordered()).toBe(1)
+})
+
+test("the form says why it cannot be sent: too many names, and an address", async ({ page }) => {
+  await issuing(page)
+  await page.addInitScript(() => { (globalThis as Hooks).__mockCertificates = { "shop-2027": { dnsNames: ["192.0.2.10"] } } })
+  await page.goto(PATH)
+  await page.getByRole("button", { name: "Let the portal renew certificate shop-2027" }).click()
+  const dialog = page.getByRole("dialog")
+  await expect(names(page)).toHaveValue("")
+  await expect(dialog).toContainText("not for 192.0.2.10")
+  await names(page).fill(Array.from({ length: 21 }, (_, i) => `n${i}.example.org`).join("\n"))
+  await names(page).blur()
+  await expect(dialog.getByTestId("certificate-check")).toHaveText("These are 21 names. A certificate holds at most 20.")
+  await expect(dialog.getByRole("button", { name: "Check the names" })).toBeDisabled()
+  expect(await calls(page, "/certificates/check")).toHaveLength(0)
+})
+
+test("a token for one of two domains is right, and one for none of them is said", async ({ page }) => {
+  await issuing(page)
+  const check = page.getByTestId("certificate-check")
+  const connect = async (token: string) => {
+    await page.goto(PATH)
+    await page.getByRole("button", { name: "New certificate", exact: true }).click()
+    await names(page).fill("shop.example.net other.example.com")
+    await names(page).blur()
+    await check.getByLabel("Cloudflare API token").fill(token)
+    await check.getByRole("button", { name: "Connect" }).click()
+  }
+  await connect("elsewhere")
+  await expect(page.getByText("This token does not see the domain of shop.example.net, other.example.com")).toBeVisible()
+  await connect("good")
+  await expect(page.getByText("DNS token shop-example-net stored")).toBeVisible()
+  await page.waitForTimeout(500) // a warning would come with it, and be gone again after a while
+  expect(await page.getByText("does not see the domain").count()).toBe(0)
+  await expect(check).toContainText("shop.example.net: nothing to do")
+})
+
+test("a certificate the portal renews, on a site that issues none now: it is readable, and nothing is offered that fails", async ({ page }) => {
+  await page.addInitScript(() => {
+    const token = { id: "t", kind: "dns-credential", title: "DNS of api.example.net is at Cloudflare", state: "WAITING", required: true }
+    ;(globalThis as Hooks).__mockCertificates = {
+      "api-2026": { source: "acme", status: "ACTION_NEEDED", acme: { names: ["api.example.net"], authority: "letsencrypt" }, items: [token] },
+      "shop-2027": { source: "acme", status: "ISSUING", generation: 0, dnsNames: [], names: ["asked.example.org"] },
+    }
+  })
+  await page.goto(PATH)
+  const api = row(page, "api-2026")
+  await expect(api).toContainText("Something is to be done, the one in use still serves")
+  await expect(row(page, "shop-2027")).toContainText("asked.example.org") // the names that were asked for
+  await expect(page.getByRole("region", { name: "To do for certificate api-2026" })).toContainText("DNS of api.example.net")
+  await page.waitForLoadState("networkidle")
+  await expect(page.getByLabel("Cloudflare API token")).toHaveCount(0)
+  await expect(api.getByRole("button")).toHaveCount(1) // Delete
+  await expect(api.getByRole("button", { name: /^Delete/ })).toBeVisible()
+})
+
+test("a read that failed is said, and nothing is concluded from it", async ({ page }) => {
+  await issuing(page)
+  await page.addInitScript(() => {
+    const g = globalThis as Hooks
+    g.__mockDnsTokens = [{ id: "dns-old", name: "old", provider: "cloudflare", zones: [{ name: "example.net", zoneId: "z", active: true, editable: false }] }]
+    g.__mockFail = (c) => (c.includes("dns-credentials") ? 503 : undefined)
+  })
+  await page.goto(PATH)
+  await expect(page.getByText("The DNS tokens of this project could not be read: Mock failure")).toBeVisible()
+  await expect(page.getByRole("heading", { name: "DNS tokens" })).toBeVisible()
+  await expect(page.getByText("No token is stored")).toHaveCount(0)
+
+  await page.evaluate(() => { (globalThis as Hooks).__mockFail = undefined })
+  await page.getByRole("button", { name: "Try again" }).click()
+  await expect(page.getByRole("listitem", { name: "old", exact: true })).toBeVisible()
+  await expect(page.getByText("could not be read")).toHaveCount(0)
+
+  // Nor from an older answer: there was no token, one is added, and the read after that fails.
+  await page.getByRole("button", { name: "Delete token old" }).click()
+  await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click()
+  await expect(page.getByText("No token is stored")).toBeVisible()
+  await page.evaluate(() => { (globalThis as Hooks).__mockFail = (c) => (c.startsWith("GET") && c.includes("dns-credentials") ? 503 : undefined) })
+  await page.getByRole("button", { name: "Add token" }).click()
+  await page.getByLabel("Cloudflare API token").fill("good")
+  await page.getByRole("button", { name: "Connect" }).click()
+  await expect(page.getByText("The DNS tokens of this project could not be read")).toBeVisible()
+  await expect(page.getByText("No token is stored")).toHaveCount(0)
+})
+
+test("where the offer could not be read, no token is called unused", async ({ page }) => {
+  await page.addInitScript(() => {
+    const g = globalThis as Hooks
+    g.__mockDnsTokens = [{ id: "dns-old", name: "old", provider: "cloudflare", zones: [] }]
+    g.__mockFail = (c) => (c.includes("certificate-options") ? 503 : undefined)
+  })
+  await page.goto(PATH)
+  await expect(page.getByText("What this site offers for certificates could not be read: Mock failure")).toBeVisible()
+  await expect(page.getByText("Whether this site uses these tokens is not known right now")).toBeVisible()
+  await expect(page.getByText("nothing uses these tokens")).toHaveCount(0)
+  await axe(page)
+})
+
+test("every domain of a token can be reached, with its proof", async ({ page }) => {
+  await page.addInitScript(() => {
+    (globalThis as Hooks).__mockDnsTokens = [{ id: "dns-many", name: "many", provider: "cloudflare",
+      zones: Array.from({ length: 12 }, (_, i) => ({ name: `d${i + 1}.example.net`, zoneId: `z${i + 1}`, active: true, editable: i === 10 })) }]
+  })
+  await page.goto(PATH)
+  const token = page.getByRole("listitem", { name: "many", exact: true })
+  await expect(token.getByText("d10.example.net")).toBeVisible()
+  await expect(token.getByText("d11.example.net")).toBeHidden()
+  await token.getByText("and 2 more").click()
+  await expect(token.getByRole("listitem").filter({ hasText: /^d11.example.net/ })).toContainText("Writing was proved")
+  await token.getByRole("button", { name: "Prove writing for d12.example.net with many" }).click()
+  await expect(token.getByRole("listitem").filter({ hasText: /^d12.example.net/ })).toContainText("Writing was proved")
+})
+
+test("an alarm shows on any certificate, with a mail that never went out", async ({ page }) => {
+  await page.addInitScript(() => {
+    (globalThis as Hooks).__mockCertificates = { "shop-2027": { status: "ACTIVE", alarms: [{ message: "Expires in 7 days", mail: "skipped" }, { message: "Not in service on lb-a for 24 hours", mail: "failed" }] } }
+  })
+  await page.goto(PATH)
+  const shop = row(page, "shop-2027")
+  await expect(shop).toContainText("Expires in 7 days No mail was sent: this site has no mail server.")
+  await expect(shop).toContainText("Not in service on lb-a for 24 hours The mail about it could not be sent.")
+  await expect(row(page, "api-2026")).not.toContainText("mail")
+})
+
+test("what is to be done for a certificate in service does not call it not ready, and an option is called one", async ({ page }) => {
+  await issuing(page)
+  await page.addInitScript(() => {
+    (globalThis as Hooks).__mockCertificates = { "api-2026": { source: "acme", status: "ACTIVE", acme: { names: ["api.example.org"] },
+      items: [{ id: "caa", kind: "caa", title: "Let only this project get certificates", state: "WAITING", required: false }] } }
+  })
+  await page.goto(PATH)
+  const option = page.getByRole("region", { name: "To do for certificate api-2026" })
+  await expect(option).toContainText("Certificate api-2026 needs nothing. This is only an option.")
+  await expect(option).toContainText("Let only this project get certificates (optional)")
+
+  await page.getByRole("button", { name: "Let the portal renew certificate shop-2027" }).click()
+  await names(page).fill("shop.example.org www.shop.example.org shop.example.com")
+  await order(page, "Save")
+  const todo = page.getByRole("region", { name: "To do for certificate shop-2027" })
+  await expect(todo).toContainText("The certificate in use of shop-2027 still serves. The next one waits for this.")
+  await expect(todo).toContainText("Add one record for shop.example.com, once")
+  await expect(page.getByText("is not ready")).toHaveCount(0)
+})
+
+// The page of a load balancer reads it again while nothing in it was changed. The dialog stays open over that.
+const HELD = "c0ffee00000000000000000000000001"
+const https = (port: number, certificates = [HELD]) => ({ port, protocol: "https", pool: "web", certificates })
+const openWebLb = async (page: Page, listeners: object[]) => {
+  await page.addInitScript((l) => { (globalThis as Hooks).__mockListeners = l }, listeners)
+  await page.goto("/p/prj-aurora/load-balancers")
+  await page.getByRole("link", { name: "web-lb" }).click()
+}
+const uploadWhile = async (page: Page, listeners: object[]) => {
+  await page.getByTestId("listener-certificates-0").getByRole("button", { name: "New certificate" }).click()
+  const dialog = page.getByRole("dialog")
+  await dialog.getByLabel("Name", { exact: true }).fill("late")
+  await dialog.getByLabel("Certificate chain", { exact: true }).fill("-----BEGIN CERTIFICATE-----")
+  await dialog.getByLabel("Private key", { exact: true }).fill("-----BEGIN PRIVATE KEY-----")
+  await page.evaluate((l) => { (globalThis as Hooks).__mockListeners = l }, listeners)
+  await expect(page.getByTestId(`listener-certificates-0`).locator("..").getByLabel("Listener port")).toHaveValue("8443", { timeout: 25_000 })
+  await dialog.getByRole("button", { name: "Upload", exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+}
+
+test("a new certificate goes on the listener it was made for, wherever that is in the list by then", async ({ page }) => {
+  await openWebLb(page, [https(80)])
+  await uploadWhile(page, [https(8443), https(80)])
+  await expect(page.getByTestId("listener-certificates-1")).toContainText("late")
+  await expect(page.getByTestId("listener-certificates-0")).not.toContainText("late")
+})
+
+test("a new certificate whose listener is gone goes on no other one, and is kept", async ({ page }) => {
+  await openWebLb(page, [https(80)])
+  await uploadWhile(page, [https(8443)])
+  await expect(page.getByText("Certificate late is on no listener yet: the one on port 80 was changed meanwhile")).toBeVisible()
+  await expect(page.getByTestId("listener-certificates-0")).not.toContainText("late")
+  await page.getByRole("combobox", { name: "Add a certificate" }).click()
+  await expect(page.getByRole("option", { name: /^late/ })).toBeVisible()
+})
+
+test("a listener with ten certificates is offered no eleventh", async ({ page }) => {
+  await openWebLb(page, [https(80, [HELD, ...Array.from({ length: 9 }, (_, i) => `gone${i}`)])])
+  const listener = page.getByTestId("listener-certificates-0")
+  await expect(listener).toContainText("at most 10 certificates")
+  await expect(listener.getByRole("button", { name: "New certificate" })).toBeDisabled()
+  await expect(listener.getByRole("combobox", { name: "Add a certificate" })).toBeDisabled()
+})

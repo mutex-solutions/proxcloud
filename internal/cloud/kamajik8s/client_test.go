@@ -714,3 +714,24 @@ func TestListPodsOnNode(t *testing.T) {
 		}
 	}
 }
+
+// The kubelet's summary has a volume of a pod that is no claim, and one it could not measure: neither is a reading.
+func TestNodeClaims(t *testing.T) {
+	c := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/nodes/db-1/proxy/stats/summary" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(`{"node":{"nodeName":"db-1"},"pods":[{"podRef":{"name":"pc-d-1-1"},"volume":[
+			{"name":"pgdata","time":"2026-12-25T10:00:00Z","availableBytes":100,"capacityBytes":1000,"usedBytes":900,"inodes":5,"pvcRef":{"name":"pc-d-1-1","namespace":"pc-db-p1"}},
+			{"name":"shm","availableBytes":7,"capacityBytes":7,"usedBytes":0},
+			{"name":"pgdata","pvcRef":{"name":"pc-d-2-1","namespace":"pc-db-p1"}}]},{"podRef":{"name":"none"}}]}`))
+	})
+	got, err := c.NodeClaims(t.Context(), "db-1")
+	if err != nil || len(got) != 1 || got[0] != (ClaimUse{Namespace: "pc-db-p1", Claim: "pc-d-1-1", Used: 900, Free: 100, At: time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)}) {
+		t.Errorf("%+v, %v", got, err)
+	}
+	if got, err := c.NodeClaims(t.Context(), "db-2"); err == nil || got != nil {
+		t.Errorf("a refusal: %+v, %v", got, err)
+	}
+}

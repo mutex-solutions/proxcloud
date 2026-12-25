@@ -84,14 +84,12 @@ func TestDatabaseMariaDBRestoreTopology(t *testing.T) {
 		at, backup     string
 		want           string
 	}{
-		{"physical source to replicated", 1, 3, instant, "", "2026-11-01T02:00:00Z"},
 		{"physical source to single", 1, 1, instant, "", "2026-11-01T02:00:00Z"},
 		{"replicated source to single", 3, 1, instant, "", "2026-11-01T02:00:00Z"},
 		{"replicated source to replicated", 3, 3, instant, "", "2026-11-01T02:00:00Z"},
 		{"latest from replicated", 3, 1, "", "", "2026-11-08T02:00:00Z"},
 		{"latest from single", 1, 1, "", "", "2026-11-08T02:00:00Z"},
 		{"latest from replicated to replicated", 3, 3, "", "", "2026-11-08T02:00:00Z"},
-		{"latest from single to replicated", 1, 3, "", "", "2026-11-08T02:00:00Z"},
 		{"a chosen file", 1, 1, "", "physicalbackup-20261101020000.xb.gz", "2026-11-01T02:00:00Z"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -184,8 +182,8 @@ func TestDatabaseMariaDBRestoreRefusals(t *testing.T) {
 		at                    any
 		reason                string
 	}{
-		{"no source", "", "mariadb", true, instant, "select one mariadb source"},
-		{"other project", "p2", "mariadb", true, instant, "select one mariadb source"},
+		{"no source", "", "mariadb", true, instant, "not in this project, or was deleted"},
+		{"other project", "p2", "mariadb", true, instant, "not in this project, or was deleted"},
 		{"different engine", "p1", "postgresql", true, instant, "select one mariadb source"},
 		{"disabled backups", "p1", "mariadb", false, instant, "select one mariadb source"},
 		{"invalid time", "p1", "mariadb", true, "not-a-time", "RFC3339"},
@@ -303,5 +301,65 @@ func TestDatabaseMariaDBRestoreAsksTheStore(t *testing.T) {
 			}
 		}
 		return done == 8
+	})
+}
+
+// Through the project routes: a backup of one instance is refused for three before anything is written, and a database that
+// was deleted can be restored until the sweep has taken its password.
+func TestDatabaseMariaDBRestoreOfADeletedOne(t *testing.T) {
+	call, k, rows, _ := mariaRestoreRig(t)
+	calls := 0
+	restore := func(source string, replicas, code int, says string) {
+		t.Helper()
+		calls++
+		k.mu.Lock()
+		writes := k.createWrites
+		k.mu.Unlock()
+		got, raw := call(http.MethodPost, "/project/p1/cloud?serviceId=db", mariaRequest(t, "copy", replicas, map[string]any{"sourceDatabaseId": source}))
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		if got != code || !strings.Contains(raw, says) || (k.createWrites != writes) != (code == http.StatusOK) {
+			t.Errorf("into %d: %d %s, want %d %q; wrote %t", replicas, got, raw, code, says, k.createWrites != writes)
+		}
+	}
+	sources := map[int]dbResource{}
+	for _, n := range []int{1, 3} {
+		calls++
+		code, raw := call(http.MethodPost, "/project/p1/cloud?serviceId=db", mariaRequest(t, "source", n, nil))
+		var made struct {
+			Data dbResource `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(raw), &made); err != nil || code != http.StatusOK {
+			t.Fatalf("create answered %d (%v)", code, err)
+		}
+		sources[n] = made.Data
+		k.synced(made.Data.ExternalID)
+	}
+	const tooMany = "into 1 instance only, not into 3"
+	restore(sources[1].ExternalID, 3, http.StatusBadRequest, tooMany)
+	for _, n := range []int{1, 3} {
+		if code, raw := call(http.MethodDelete, "/project/p1/cloud/"+sources[n].ID, ""); code != http.StatusAccepted {
+			t.Fatalf("delete answered %d %s", code, raw)
+		}
+	}
+	restore(sources[1].ExternalID, 1, http.StatusOK, "")
+	restore(sources[1].ExternalID, 3, http.StatusBadRequest, tooMany)
+	restore(sources[3].ExternalID, 1, http.StatusOK, "")
+	restore(sources[3].ExternalID, 3, http.StatusOK, "")
+
+	if pending, err := dbaas.NewWithAPI(k, dbaas.Config{ArgoNamespace: "argocd"}, "db").FinalizeOrphans(t.Context(), "p1"); err != nil || pending != 0 {
+		t.Fatalf("sweep: %d pending, %v", pending, err)
+	}
+	for _, n := range []int{1, 3} {
+		restore(sources[n].ExternalID, 1, http.StatusConflict, "was deleted")
+	}
+	waitAudit(t, rows.DB(), func(events []pgdoc.M) bool {
+		done := 0
+		for _, e := range events {
+			if e["action"] == "CLOUD_RESOURCE_CREATE" {
+				done++
+			}
+		}
+		return done == calls
 	})
 }

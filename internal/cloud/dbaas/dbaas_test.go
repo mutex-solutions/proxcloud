@@ -35,10 +35,13 @@ type fakeAPI struct {
 	logs        map[string]string                     // key ns/pod
 	pvcs        map[string]map[string]any             // key ns/name
 	refuse      error                                 // what a delete or a patch of a volume claim or a pod answers
+	refuseRead  error                                 // what a read of a volume claim answers
 	onPatch     func(claim string, dryRun bool) error // runs between the read and the patch of a volume claim; an error is its answer
 	ops         []string
 	failApply   bool
-	failDelete  map[string]bool // secret names whose DeleteSecret fails
+	failDelete  map[string]bool        // secret names whose DeleteSecret fails, and Applications whose delete does
+	onDelete    func(app string) error // runs in front of the delete of an Application; an error is its answer
+	onApps      func()                 // runs in front of a list of the Applications
 }
 
 func newFakeAPI() *fakeAPI {
@@ -102,7 +105,7 @@ func (f *fakeAPI) ApplySecret(_ context.Context, ns, name string, stringData map
 	}
 	obj := f.secrets[k]
 	if obj == nil {
-		meta := map[string]any{"name": name, "namespace": ns,
+		meta := map[string]any{"name": name, "namespace": ns, "resourceVersion": "1",
 			"creationTimestamp": time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)}
 		obj = map[string]any{"metadata": meta}
 		f.secrets[k] = obj
@@ -201,6 +204,9 @@ func (f *fakeAPI) EndSync(_ context.Context, _, name, startedAt string) error {
 	return nil
 }
 func (f *fakeAPI) ListApplications(_ context.Context, ns, labelSelector string) ([]map[string]any, error) {
+	if f.onApps != nil {
+		f.onApps()
+	}
 	var out []map[string]any
 	for k, app := range f.apps {
 		if !strings.HasPrefix(k, ns+"/") {
@@ -215,8 +221,27 @@ func (f *fakeAPI) ListApplications(_ context.Context, ns, labelSelector string) 
 }
 func (f *fakeAPI) DeleteApplication(_ context.Context, ns, name string) error {
 	f.ops = append(f.ops, "delapp:"+name)
+	if f.onDelete != nil {
+		if err := f.onDelete(name); err != nil {
+			return err
+		}
+	}
+	if f.failDelete[name] {
+		return errors.New("transient apiserver error")
+	}
 	delete(f.apps, key(ns, name))
 	return nil
+}
+
+// MergePatchCR sets the finalizers of an Application, the only thing it is used for.
+func (f *fakeAPI) MergePatchCR(_ context.Context, _, _, plural, ns, name string, patch map[string]any) (map[string]any, error) {
+	app := f.apps[key(ns, name)]
+	if plural != "applications" || app == nil {
+		return nil, &kamajik8s.APIError{Status: 404, Message: "not found"}
+	}
+	f.ops = append(f.ops, "finalizers:"+name)
+	app["metadata"].(map[string]any)["finalizers"] = dig(patch, "metadata", "finalizers")
+	return app, nil
 }
 func (f *fakeAPI) GetService(_ context.Context, ns, name string) (map[string]any, error) {
 	return f.services[key(ns, name)], nil
@@ -261,7 +286,7 @@ func (f *fakeAPI) PodLogs(_ context.Context, ns, pod, container string, tail int
 }
 
 func (f *fakeAPI) GetCore(_ context.Context, _, ns, name string) (map[string]any, error) {
-	return f.pvcs[key(ns, name)], nil
+	return f.pvcs[key(ns, name)], f.refuseRead
 }
 
 // MergePatchCore grows a volume claim as the API server does: not over a revision that is not the current one.
@@ -274,6 +299,9 @@ func (f *fakeAPI) DryRunMergePatchCore(ctx context.Context, plural, ns, name str
 func (f *fakeAPI) patchCore(ctx context.Context, plural, ns, name string, patch map[string]any, dryRun bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if plural == "secrets" {
+		return f.patchSecret(ns, name, patch)
 	}
 	if f.onPatch != nil {
 		if err := f.onPatch(name, dryRun); err != nil {
@@ -296,6 +324,42 @@ func (f *fakeAPI) patchCore(ctx context.Context, plural, ns, name string, patch 
 	return nil
 }
 
+// patchSecret merges the labels, the annotations and the data of a patch into a Secret that is there; nil takes one away.
+func (f *fakeAPI) patchSecret(ns, name string, patch map[string]any) error {
+	f.ops = append(f.ops, "patchsecret:"+name)
+	secret := f.secrets[key(ns, name)]
+	if secret == nil {
+		return &kamajik8s.APIError{Status: 404, Message: "not found"}
+	}
+	meta := secret["metadata"].(map[string]any)
+	if rv := dig(patch, "metadata", "resourceVersion"); rv != nil && rv != digStr(meta, "resourceVersion") {
+		return &kamajik8s.APIError{Status: 409, Message: "the object has been modified"}
+	}
+	meta["resourceVersion"] = digStr(meta, "resourceVersion") + "1"
+	for _, block := range []string{"labels", "annotations"} {
+		changes, _ := dig(patch, "metadata", block).(map[string]any)
+		has, _ := meta[block].(map[string]any)
+		if has == nil {
+			has = map[string]any{}
+			meta[block] = has
+		}
+		for k, v := range changes {
+			if has[k] = v; v == nil {
+				delete(has, k)
+			}
+		}
+	}
+	data, _ := patch["stringData"].(map[string]any)
+	for k, v := range data {
+		f.secretData[key(ns, name)][k] = []byte(v.(string))
+	}
+	emptied, _ := patch["data"].(map[string]any)
+	for k := range emptied {
+		delete(f.secretData[key(ns, name)], k)
+	}
+	return nil
+}
+
 func sizedClaim(name, cluster, size, revision string) map[string]any {
 	return map[string]any{
 		"metadata": map[string]any{"name": name, "uid": "pvc-" + name, "resourceVersion": revision, "labels": map[string]any{"cnpg.io/cluster": cluster}},
@@ -303,9 +367,12 @@ func sizedClaim(name, cluster, size, revision string) map[string]any {
 	}
 }
 
-func (f *fakeAPI) DeleteCoreUID(_ context.Context, plural, _, name, uid string) error {
+func (f *fakeAPI) DeleteCoreUID(_ context.Context, plural, ns, name, uid string) error {
 	if f.refuse == nil {
 		f.ops = append(f.ops, "del:"+plural+"/"+name+"@"+uid)
+		if plural == "persistentvolumeclaims" {
+			delete(f.pvcs, key(ns, name))
+		}
 	}
 	return f.refuse
 }
@@ -527,14 +594,14 @@ func TestServiceCreateDelete(t *testing.T) {
 	s := NewWithAPI(api, testConfig(), "svc-dbaas")
 	ctx := context.Background()
 
-	// mariadb needs the proxcloud-owned auth secret; ordering = ns+default-deny → marker →
-	// auth → Application (marker FIRST: a crash mid-create converges via the sweep).
+	// mariadb needs the proxcloud-owned auth and root secrets; ordering = ns+default-deny → marker →
+	// auth, root → Application (marker FIRST: a crash mid-create converges via the sweep).
 	spec := testSpec(EngineMariaDB, "11.8")
 	data, err := s.CreateDatabase(ctx, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantOps := []string{"ns:pc-db-p1", "np:proxcloud-default-deny", "secret:" + MarkerSecretName(spec.ID), "secret:" + AuthSecretName(spec.ID), "app:" + spec.ID}
+	wantOps := []string{"ns:pc-db-p1", "np:proxcloud-default-deny", "secret:" + MarkerSecretName(spec.ID), "secret:" + AuthSecretName(spec.ID), "secret:" + RootSecretName(spec.ID), "app:" + spec.ID}
 	if got := strings.Join(api.ops, ","); got != strings.Join(wantOps, ",") {
 		t.Fatalf("create op order = %s, want %s", got, strings.Join(wantOps, ","))
 	}
@@ -834,7 +901,7 @@ func TestFinalizeOrphans(t *testing.T) {
 	// Fresh marker (inside grace) → pending, untouched.
 	api := newFakeAPI()
 	s := NewWithAPI(api, testConfig(), "svc-dbaas")
-	mkMarker(api, "pc-d-new", time.Minute)
+	mkMarker(api, "pc-d-00000001", time.Minute)
 	pending, err := s.FinalizeOrphans(ctx, "p1")
 	if err != nil || pending != 1 {
 		t.Fatalf("grace window: pending=%d err=%v", pending, err)
@@ -843,23 +910,23 @@ func TestFinalizeOrphans(t *testing.T) {
 	// Live Application → skipped, not pending.
 	api = newFakeAPI()
 	s = NewWithAPI(api, testConfig(), "svc-dbaas")
-	mkMarker(api, "pc-d-live", 2*time.Hour)
-	api.apps[key("argocd", "pc-d-live")] = map[string]any{"metadata": map[string]any{
-		"name": "pc-d-live", "namespace": "argocd",
+	mkMarker(api, "pc-d-00000002", 2*time.Hour)
+	api.apps[key("argocd", "pc-d-00000002")] = map[string]any{"metadata": map[string]any{
+		"name": "pc-d-00000002", "namespace": "argocd",
 		"labels": map[string]any{LabelProject: "p1", LabelManagedBy: ManagedByValue},
 	}}
 	if pending, err = s.FinalizeOrphans(ctx, "p1"); err != nil || pending != 0 {
 		t.Fatalf("live app: pending=%d err=%v", pending, err)
 	}
-	if _, has := api.secrets[key("pc-db-p1", MarkerSecretName("pc-d-live"))]; !has {
+	if _, has := api.secrets[key("pc-db-p1", MarkerSecretName("pc-d-00000002"))]; !has {
 		t.Fatal("live database's marker must stay")
 	}
 
 	// LB Service still present → cascade in flight → pending.
 	api = newFakeAPI()
 	s = NewWithAPI(api, testConfig(), "svc-dbaas")
-	mkMarker(api, "pc-d-lb", 2*time.Hour)
-	api.services[key("pc-db-p1", LBServiceName("pc-d-lb"))] = map[string]any{"metadata": map[string]any{"name": LBServiceName("pc-d-lb")}}
+	mkMarker(api, "pc-d-00000003", 2*time.Hour)
+	api.services[key("pc-db-p1", LBServiceName("pc-d-00000003"))] = map[string]any{"metadata": map[string]any{"name": LBServiceName("pc-d-00000003")}}
 	if pending, err = s.FinalizeOrphans(ctx, "p1"); err != nil || pending != 1 {
 		t.Fatalf("lb present: pending=%d err=%v", pending, err)
 	}
@@ -867,15 +934,15 @@ func TestFinalizeOrphans(t *testing.T) {
 	// Auth-secret delete failure → marker STAYS (it is the only retry driver), pending.
 	api = newFakeAPI()
 	s = NewWithAPI(api, testConfig(), "svc-dbaas")
-	mkMarker(api, "pc-d-x", 2*time.Hour)
-	api.secrets[key("pc-db-p1", AuthSecretName("pc-d-x"))] = map[string]any{"metadata": map[string]any{
-		"name": AuthSecretName("pc-d-x"), "namespace": "pc-db-p1"}}
-	api.failDelete[AuthSecretName("pc-d-x")] = true
+	mkMarker(api, "pc-d-00000004", 2*time.Hour)
+	api.secrets[key("pc-db-p1", AuthSecretName("pc-d-00000004"))] = map[string]any{"metadata": map[string]any{
+		"name": AuthSecretName("pc-d-00000004"), "namespace": "pc-db-p1"}}
+	api.failDelete[AuthSecretName("pc-d-00000004")] = true
 	pending, err = s.FinalizeOrphans(ctx, "p1")
 	if pending != 1 || err == nil {
 		t.Fatalf("auth delete failure: pending=%d err=%v", pending, err)
 	}
-	if _, has := api.secrets[key("pc-db-p1", MarkerSecretName("pc-d-x"))]; !has {
+	if _, has := api.secrets[key("pc-db-p1", MarkerSecretName("pc-d-00000004"))]; !has {
 		t.Fatal("marker must survive an auth-secret delete failure (retry driver)")
 	}
 
@@ -884,17 +951,17 @@ func TestFinalizeOrphans(t *testing.T) {
 	s = NewWithAPI(api, testConfig(), "svc-dbaas")
 	api.namespaces["pc-db-p1"] = map[string]any{"metadata": map[string]any{
 		"name": "pc-db-p1", "labels": map[string]any{LabelManagedBy: ManagedByValue}}}
-	mkMarker(api, "pc-d-x", 2*time.Hour)
-	api.secrets[key("pc-db-p1", AuthSecretName("pc-d-x"))] = map[string]any{"metadata": map[string]any{
-		"name": AuthSecretName("pc-d-x"), "namespace": "pc-db-p1"}}
+	mkMarker(api, "pc-d-00000004", 2*time.Hour)
+	api.secrets[key("pc-db-p1", AuthSecretName("pc-d-00000004"))] = map[string]any{"metadata": map[string]any{
+		"name": AuthSecretName("pc-d-00000004"), "namespace": "pc-db-p1"}}
 	pending, err = s.FinalizeAllOrphans(ctx)
 	if err != nil || pending != 0 {
 		t.Fatalf("clean orphan: pending=%d err=%v", pending, err)
 	}
-	if _, has := api.secrets[key("pc-db-p1", MarkerSecretName("pc-d-x"))]; has {
+	if _, has := api.secrets[key("pc-db-p1", MarkerSecretName("pc-d-00000004"))]; has {
 		t.Fatal("finished-cascade marker must be reaped")
 	}
-	if _, has := api.secrets[key("pc-db-p1", AuthSecretName("pc-d-x"))]; has {
+	if _, has := api.secrets[key("pc-db-p1", AuthSecretName("pc-d-00000004"))]; has {
 		t.Fatal("auth secret must be reaped with the marker")
 	}
 	if _, has := api.namespaces["pc-db-p1"]; has {
@@ -1323,24 +1390,24 @@ func TestPatchEndsTheRunningSync(t *testing.T) {
 // the delete ends it, after the Application is marked deleted (before, ArgoCD could start the next one). The sweep does it
 // again for one that is still there.
 func TestDeleteEndsTheRunningSync(t *testing.T) {
-	for phase, end := range map[string][]string{"Running": {"endsync:pc-d-1@2026-12-22T10:00:00Z"}, "Succeeded": nil, "": nil} {
+	for phase, end := range map[string][]string{"Running": {"endsync:pc-d-00000001@2026-12-22T10:00:00Z"}, "Succeeded": nil, "": nil} {
 		api := newFakeAPI()
 		s := NewWithAPI(api, testConfig(), "svc-dbaas")
 		labels := map[string]any{LabelProject: "p1", LabelService: "svc-dbaas", LabelManagedBy: ManagedByValue}
 		app := map[string]any{
-			"metadata": map[string]any{"name": "pc-d-1", "namespace": "argocd", "labels": labels},
+			"metadata": map[string]any{"name": "pc-d-00000001", "namespace": "argocd", "labels": labels},
 			"status":   map[string]any{"operationState": map[string]any{"phase": phase, "startedAt": "2026-12-22T10:00:00Z"}},
 		}
-		api.apps[key("argocd", "pc-d-1")] = app
-		if err := s.DeleteDatabase(t.Context(), "p1", "pc-d-1"); err != nil || !slices.Equal(api.ops, append([]string{"delapp:pc-d-1"}, end...)) {
+		api.apps[key("argocd", "pc-d-00000001")] = app
+		if err := s.DeleteDatabase(t.Context(), "p1", "pc-d-00000001"); err != nil || !slices.Equal(api.ops, append([]string{"patchsecret:pc-d-00000001-marker", "delapp:pc-d-00000001"}, end...)) {
 			t.Errorf("delete, sync %q: %v (%v)", phase, api.ops, err)
 		}
 
 		api.ops = nil
 		app["metadata"].(map[string]any)["deletionTimestamp"] = "2026-12-22T10:05:00Z"
-		api.apps[key("argocd", "pc-d-1")] = app
-		api.secrets[key("pc-db-p1", MarkerSecretName("pc-d-1"))] = map[string]any{"metadata": map[string]any{
-			"name": MarkerSecretName("pc-d-1"), "namespace": "pc-db-p1", "creationTimestamp": "2026-12-22T09:00:00Z", "labels": labels}}
+		api.apps[key("argocd", "pc-d-00000001")] = app
+		api.secrets[key("pc-db-p1", MarkerSecretName("pc-d-00000001"))] = map[string]any{"metadata": map[string]any{
+			"name": MarkerSecretName("pc-d-00000001"), "namespace": "pc-db-p1", "creationTimestamp": "2026-12-22T09:00:00Z", "labels": labels}}
 		if n, err := s.FinalizeAllOrphans(t.Context()); err != nil || n != 1 || !slices.Equal(api.ops, end) {
 			t.Errorf("sweep, sync %q: %d pending, %v (%v)", phase, n, api.ops, err)
 		}

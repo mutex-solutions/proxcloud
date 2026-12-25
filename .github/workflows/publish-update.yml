@@ -2,6 +2,7 @@ name: publish-update
 # Tells the update service (docs/update-check.md) the newest version. The service checks GitHub's identity token and takes
 # a version of ProxCloud only from this file on main, so a new name or path of it needs a change of the service first.
 # docker.yml starts it after the GitHub Release of a stable tag; start it by hand to repeat that or to roll back.
+# It announces only a version X.Y.Z whose GitHub Release is published and is no prerelease, a rollback too.
 on:
   workflow_dispatch:
     inputs:
@@ -13,16 +14,21 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: {id-token: write}
+    permissions: {contents: read, id-token: write}
     env:
       SERVICE: https://updates.mutex.solutions/v1/proxcloud
       VERSION: ${{ inputs.version }}
       CHANNEL: ${{ inputs.channel }}
       ROLLBACK: ${{ inputs.rollback }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - shell: bash
         run: |
           set -euo pipefail
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::the version must be X.Y.Z"; exit 1; }
+          curl -fsS -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION" |
+            jq -e --arg tag "v$VERSION" '.tag_name == $tag and .draft == false and .prerelease == false' >/dev/null ||
+            { echo "::error::v$VERSION is not a published stable GitHub Release"; exit 1; }
           token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
             "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://updates.mutex.solutions" | jq -er .value)
           echo "::add-mask::$token"
