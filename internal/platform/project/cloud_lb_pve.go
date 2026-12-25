@@ -578,7 +578,12 @@ func (h *Handler) pveLBApply(ctx context.Context, es *externalservice.ExternalSe
 // waiting, or gone, or its project off. The reason a pass gives does not end them: a guest that boots answers before
 // keepalived and HAProxy run, so the pass that meets it reads "keepalived is fault", or a push fails, and the pair is whole
 // some seconds later.
+//
+// It takes over from a loop that runs, with all the tries: that one may have begun for something else, long before this
+// change. With the few tries it has left it could end before lbHoldWindow is over, and the appliance that waits behind a
+// silent one, the one that holds the address, would not get the change before the next services sync.
 func (h *Handler) lbApplyAgain(es *externalservice.ExternalService, proj *Project, externalID string) {
+	h.lbRetries.Delete(externalID)
 	h.lbRetry(externalID, func(ctx context.Context) bool {
 		// It builds nothing, so it is bound as an apply's lock is.
 		ctx, cancel := context.WithTimeout(ctx, lbLockMaxFor)

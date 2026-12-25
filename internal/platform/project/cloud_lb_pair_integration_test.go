@@ -177,14 +177,54 @@ func TestLBPairApplyOrderAndStatus(t *testing.T) {
 	})
 	f.set("301", func(g *lbGuest) { g.role = "BACKUP" })
 	reads("once the standby is whole", func(lb *loadBalancer) bool { return lb.Status == lbStatusActive && lb.StatusMessage == "" })
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		if _, running := h.lbRetries.Load("lb-abc"); !running {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the platform goes on looking at a pair that is whole")
+	ended := func(what string) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			if _, running := h.lbRetries.Load("lb-abc"); !running {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal(what)
+			}
 		}
 	}
+	ended("the platform goes on looking at a pair that is whole")
+
+	// The standby's guest agent is silent, and the platform looks again. A change that comes when half of those tries are
+	// used has all of them: the holder waits one window for the standby (lbHoldWindow) and then gets the change, and nobody
+	// calls again. With the tries that were left, the loop ended inside the window and the holder waited for the services
+	// sync. The interval is a whole second because HeldSince is stored in seconds.
+	lbRetryEvery, lbRetryTries = time.Second, 6
+	f.set("301", func(g *lbGuest) { g.agentDown = true })
+	if status, err := h.pveLBApply(ctx, es, proj, "lb-abc"); err != nil || status != lbStatusDegraded {
+		t.Fatalf("the pass that meets a silent standby: %s %v", status, err)
+	}
+	time.Sleep(lbRetryEvery*time.Duration(lbRetryTries)/2 + lbRetryEvery/2)
+	if _, err := h.lbEdit(ctx, es, "lb-abc", func(lb *loadBalancer) { lb.Listeners = append(lb.Listeners, pve.LBListener{Port: 82, Pool: "web"}) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.pveLBApply(ctx, es, proj, "lb-abc"); err != nil {
+		t.Fatal(err)
+	}
+	holderHas = func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return strings.Contains(f.guests["302"].loaded, ":82")
+	}
+	if holderHas() {
+		t.Fatal("the holder got the change before the standby showed that it works")
+	}
+	for deadline := time.Now().Add(10 * time.Second); !holderHas(); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			_, running := h.lbRetries.Load("lb-abc")
+			t.Fatalf("a change made while the platform was looking again never reached the holder, tried again: %v", running)
+		}
+	}
+	f.set("301", func(g *lbGuest) { g.agentDown = false })
+	if status, err := h.pveLBApply(ctx, es, proj, "lb-abc"); err != nil || status != lbStatusActive {
+		t.Fatalf("the pass once the standby answers: %s %v", status, err)
+	}
+	ended("the platform goes on looking at a pair that has the change")
 	lbRetryEvery, lbRetryTries = every, tries
 	f.mu.Lock()
 	writes = len(f.log)
