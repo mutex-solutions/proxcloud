@@ -24,7 +24,8 @@ import { apiFetch, type CloudScope } from "@/lib/api"
 import { fmtDate, timeAgo } from "@/lib/format"
 import { sameService, useCloudList, useCloudScope, useProjectId } from "@/lib/hooks"
 import { ExpiryNote } from "./CertificatesPage"
-import { certificatesKey, fetchCertificates } from "./certificates"
+import { CertificateDialog } from "./CertificateDialog"
+import { type LBCertificate, MAX_LISTENER_CERTIFICATES, certificateNames, certificatesKey, fetchCertificates } from "./certificates"
 import type { CloudResource } from "@/lib/types"
 import { useOnChange } from "@/lib/use-on-change"
 
@@ -434,6 +435,7 @@ export function LoadBalancerDetailPage() {
   const [dirty, setDirty] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [confirmReplace, setConfirmReplace] = useState(false)
+  const [newCertFor, setNewCertFor] = useState<{ port: number; protocol: string } | null>(null) // the listener a new certificate is for
   useOnChange(() => {
     if (lb && !dirty) {
       setListeners(lb.listeners ?? [])
@@ -483,6 +485,14 @@ export function LoadBalancerDetailPage() {
       return { name: p.name, protocol: speaks, algorithm: p.algorithm, members: p.members, sessionPersistence: p.sessionPersistence, healthCheck: null, proxyProtocol: false }
     }))
   })
+
+  const certsFull = (l: Listener) => (l.certificates ?? []).length >= MAX_LISTENER_CERTIFICATES
+  // The listeners may have changed while the certificate was made: the balancer is read again as long as the draft is untouched.
+  const presentNew = (c: LBCertificate) => {
+    const at = listeners.flatMap((l, i) => (l.port === newCertFor?.port && protocolOf(l) === newCertFor.protocol && !certsFull(l) ? [i] : []))
+    if (at.length === 1) setListener(at[0], { certificates: [...(listeners[at[0]].certificates ?? []), c.id] })
+    else toast.warning(`Certificate ${c.name} is on no listener yet: the one on port ${newCertFor?.port} was changed meanwhile. Choose a listener and add it there`)
+  }
 
   const save = useMutation({
     mutationFn: () => action<CloudResource>(pid, resourceId, scope, "UPDATE_CONFIG", {
@@ -779,7 +789,7 @@ export function LoadBalancerDetailPage() {
                       return (
                         <span key={id} className="inline-flex items-center gap-2 border px-2 py-1 text-sm">
                           <span className="font-medium">{c?.name ?? "A certificate that was deleted"}</span>
-                          {c && <span className="text-xs text-muted-foreground">{c.dnsNames.join(", ")}</span>}
+                          {c && <span className="text-xs text-muted-foreground">{certificateNames(c).join(", ")}</span>}
                           {k === 0 && <span className="text-xs text-muted-foreground">default</span>}
                           {c && <ExpiryNote cert={c} />}
                           <button type="button" className="text-muted-foreground hover:text-foreground" aria-label={`Take certificate ${c?.name ?? id} off the listener`}
@@ -787,16 +797,17 @@ export function LoadBalancerDetailPage() {
                         </span>
                       )
                     })}
-                    <Select value="" onValueChange={(v) => setListener(i, { certificates: [...(l.certificates ?? []), v] })}>
+                    <Select value="" disabled={certsFull(l)} onValueChange={(v) => setListener(i, { certificates: [...(l.certificates ?? []), v] })}>
                       <SelectTrigger className="w-56" aria-label="Add a certificate"><SelectValue placeholder="Add a certificate" /></SelectTrigger>
                       <SelectContent>
                         {(certs.data ?? []).filter((c) => !(l.certificates ?? []).includes(c.id)).map((c) => (
-                          <SelectItem key={c.id} value={c.id}>{c.name} ({c.dnsNames.join(", ") || c.subject})</SelectItem>
+                          <SelectItem key={c.id} value={c.id}>{c.name} ({certificateNames(c).join(", ") || c.subject})</SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
                     {!(l.certificates ?? []).length && <span className="text-xs text-destructive">{protocolOf(l) === "https" ? "An HTTPS" : "A TLS"} listener needs a certificate.</span>}
-                    {!certs.data?.length && <Link className="text-xs underline" to={`/p/${pid}/certificates`}>Upload one on the Certificates page</Link>}
+                    <Button variant="outline" size="sm" disabled={certsFull(l)} onClick={() => setNewCertFor({ port: l.port, protocol: protocolOf(l) })}><Plus className="size-4" /> New certificate</Button>
+                    {certsFull(l) && <span className="text-xs text-muted-foreground">A listener takes at most {MAX_LISTENER_CERTIFICATES} certificates.</span>}
                     <span className="basis-full text-xs text-muted-foreground">
                       A client gets the certificate that holds the name it asks for, and the first one otherwise. TLS 1.2 and 1.3.
                       {protocolOf(l) === "https" ? " The servers are spoken to in HTTP and read the client's address in the last value of X-Forwarded-For and the scheme in X-Forwarded-Proto." : " The servers are spoken to in plain TCP."}
@@ -816,6 +827,8 @@ export function LoadBalancerDetailPage() {
         </div>
         </>}
       </div>
+
+      {newCertFor && <CertificateDialog pid={pid} mode="new" onClose={() => setNewCertFor(null)} onCreated={presentNew} />}
 
       <Dialog open={confirmReplace} onOpenChange={setConfirmReplace}>
         <DialogContent>
