@@ -14,7 +14,7 @@ import {
 import { useAdminList } from "@/lib/hooks"
 import { timeAgo } from "@/lib/format"
 import {
-  type CloudResourceRow, resourceName, resourceStatus, resourceCreatedAt,
+  type CloudResourceRow, resourceMessage, resourceName, resourceStatus, resourceCreatedAt,
 } from "./resourceFields"
 
 const PAGE_SIZE = 25
@@ -24,7 +24,7 @@ const PAGE_SIZE = 25
 const RESOURCE_TYPES = [
   "SERVER", "VOLUME", "VOLUME_SNAPSHOT", "IMAGE", "NETWORK", "PORT", "ROUTER", "FLOATING_IP",
   "SECURITY_GROUP", "KEYPAIR", "SERVER_GROUP", "LOAD_BALANCER", "DNS_ZONE",
-  "STACK", "BUCKET", "SHARE",
+  "STACK", "BUCKET", "SHARE", "DATABASE_CLUSTER",
 ]
 
 export default function CloudResourcesPage() {
@@ -37,7 +37,7 @@ export default function CloudResourcesPage() {
   const { data, isLoading, isError, error, refetch, isFetching } =
     useAdminList<CloudResourceRow>(listPath)
   const rows = data?.data ?? []
-  const total = data?.paging?.total ?? 0
+  const total = data?.paging?.total ?? rows.length
 
   const onTypeChange = (t: string) => {
     setType(t)
@@ -99,7 +99,12 @@ export default function CloudResourcesPage() {
         id: "status",
         accessorFn: (r) => resourceStatus(r) ?? "",
         header: sortableHeader("Status"),
-        cell: ({ getValue }) => <StatusBadge status={getValue() || undefined} />,
+        cell: ({ row, getValue }) => (
+          <div>
+            <StatusBadge status={getValue() || undefined} />
+            {resourceMessage(row.original) && <p className="mt-1 line-clamp-2 text-xs text-warning-text" title={resourceMessage(row.original)}>{resourceMessage(row.original)}</p>}
+          </div>
+        ),
       },
       {
         id: "region",

@@ -26,6 +26,14 @@ export function resourceStatus(cr: CloudResourceRow): string | undefined {
   return undefined
 }
 
+// What the resource's row says about its state, as the customer's page shows it: a database whose disk is full, for example.
+export function resourceMessage(cr: CloudResourceRow): string | undefined {
+  for (const v of Object.values((cr.data ?? {}) as Record<string, any>)) {
+    if (v && typeof v === "object" && typeof v.status_message === "string" && v.status_message) return v.status_message
+  }
+  return undefined
+}
+
 export function resourceCreatedAt(cr: CloudResourceRow): string | undefined {
   return (cr.info?.createdAt as string) ?? (cr.createdAt as string)
 }
