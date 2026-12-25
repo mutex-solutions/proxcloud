@@ -29,7 +29,7 @@ A new cluster reads **Pending**, then **Progressing**, then **Ready**. While it 
 | Creating the virtual machine failed; retrying automatically. | A step failed and is tried again, for example because many servers were being made at that moment. | Wait. |
 | The machine runs but has not joined the cluster yet. | The server is up and its node has not registered. In the first minutes this is a normal step. | Wait. |
 | The machine runs but has not joined the cluster: most likely it could not reach the cluster's endpoint. | After 15 minutes with **Needs attention**: the server did not join and does not try again by itself. The likely cause is that it did not reach the cluster's endpoint. The path between your network and the endpoint is the operator's; you cannot check it, and the server's own error is shown to the operator only. | Contact the operator. Once the cause is repaired, use **Replace** on that server in the cluster's instance list ([Replace a node](#replace-a-node)). |
-| The node joined but is not Ready. | The node registered and reports not Ready. | Check it with `kubectl describe node`. |
+| The node joined but is not Ready. | The node registered and reports not Ready. | Check it with `kubectl describe node`. If its server was deleted, for example from the server list, use **Replace**. The button appears 20 minutes after the node stopped ([Replace a node](#replace-a-node)). |
 | The host has no free capacity for this machine, and it is not retried. | The host that should run the server is full. | Reduce the count or pick a smaller flavor. To retry, reduce the count by one and raise it again. |
 | Creating the virtual machine failed and is not retried. | The platform gave up on this server. | Reduce the count by one and raise it again, or delete and recreate the cluster. |
 | The platform cannot reach the virtualization provider. | A problem on the operator's side. | Contact the operator. |
@@ -42,6 +42,7 @@ A new cluster reads **Pending**, then **Progressing**, then **Ready**. While it 
 - The node count of the group and your quota stay as they are, and the new server runs on the same host.
 - A node that had joined is drained first. What is on its own disk is lost; persistent volumes are kept.
 - For the last Ready node of a node group the console asks a second time: its pods have nowhere to run in that group until the new node is Ready, which takes several minutes.
+- A node whose server was deleted has no row in the list any more. Its button is next to the node group's status, once the group needs attention: 20 minutes after the node stopped.
 - A machine whose server was never created has no row in the list: reduce the group's count by one and raise it again, or contact the operator.
 - To have one node less, lower the node group's count. A node cannot be deleted from **Compute → Servers**: the portal refuses it, because the cluster would not notice and stay a node short.
 - The servers of a node group you removed go with the next change of the cluster's node groups or its next upgrade, if they did not go at once. If they are still there after that, contact the operator.

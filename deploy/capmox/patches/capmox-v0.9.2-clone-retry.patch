@@ -6,16 +6,19 @@ clone that waits for it for 10 seconds ends with "clone failed: cfs-lock 'storag
 once on an NFS storage two ended so. v0.9.2 records TaskFailed for every failed clone and never tries the machine again.
 
 The clone:
-- Only these two messages, whole, and only of a qmclone task. Every other failure stays TaskFailed with its text.
+- Only these two messages, whole, and only of a qmclone task. Every other failure stays TaskFailed with its text (from build 4 on
+  clone-left-disk takes two more out of that: a disk in the way, and a VM ID that another VM got).
 - Nothing is deleted. Proxmox's clone asks for this lock before it moves the new VM's config to the target node, and on an
-  error it frees the disks it made and removes the config itself, as the last step before the task ends (clone_vm in
+  error it tries to free the disks it made and removes the config itself, as the last step before the task ends (clone_vm in
   PVE/API2/Qemu.pm). So the VM ID is free, and a VM that has it afterwards is another one. The machine gives the ID up at
   once, after the last clone too, with the function v0.9.2 has for an ID that another VM took.
-- The next clone is made a minute later, under the next free ID (often the same number), at most ten times. Until then the
-  condition has the reason CloningFailed with Proxmox's text. After the last one: TaskFailed.
+- The next clone is made a minute later, at most ten times, under the next free ID. With this patch alone that is often the same
+  number; clone-left-disk takes another one. Until then the condition has the reason CloningFailed with Proxmox's text. After
+  the last one: TaskFailed.
 - The conditions, the spec with the metadata, and the rest of the status are stored in three requests, and each can fail
   alone. The clone's task is recorded in an annotation with the VM ID, and the count of the timeouts with the release of the
-  ID; the task leaves the status only after that. Each look finishes what the one before could not store.
+  ID; the task leaves the status only after that. Each look finishes what the one before could not store. clone-left-disk
+  replaces the count by a record that also has the IDs and the time of the next clone.
 
 What v0.9.2 did wrong around it, and what a clone that is made again would meet:
 - TaskFailed was no end: a minute later the controller looked at the VM ID again, and when another VM had it, cloned the
@@ -30,8 +33,11 @@ What v0.9.2 did wrong around it, and what a clone that is made again would meet:
   holds the lock of a clone whose task is not known, the delete waits.
 
 Not covered: Proxmox takes the same lock to free the disks a failed clone made before. When that times out as well, it
-logs a warning and an unused disk with the old ID in its name stays on the storage. A template with one disk has none.
-And v0.9.2 knows a clone only by the write of its VM ID: when that is lost, the machine is cloned a second time.
+logs a warning and a disk with the old ID in its name stays on the storage. It is not harmless when it is the cloud-init drive:
+that name is fixed, so the next clone under this ID ends on it. clone-left-disk is about that. A template with one disk, its
+cloud-init drive counted, leaves none.
+And v0.9.2 knows a clone only by the write of its VM ID: when that is lost, the machine is cloned a second time. clone-left-disk
+stores the ID before the clone, so that needs the loss of two writes.
 
 diff --git a/internal/service/taskservice/task.go b/internal/service/taskservice/task.go
 index 4fea307..0ca732f 100644

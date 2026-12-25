@@ -179,7 +179,8 @@ The safe way is to leave VM 9999 as it is, and to give no new guest that id. Thi
 the id the plugin uses. ProxCloud asks Proxmox for the lowest free id when it creates a VM, so on a
 cluster with many guests, or with a datacenter `next-id` range that reaches 9999, a server of a tenant
 can get it. Its own delete of a VM sets `destroy-unreferenced-disks`, except for a VM with id 9999:
-that one is destroyed without the flag, so the CSI volumes stay.
+that one is destroyed without the flag, so the CSI volumes stay. A machine of a Kubernetes cluster never gets this id from
+[provider build](#the-provider-image) `-pc.4` on.
 Not tried on a lab: the two commands above against a VM 9999 with CSI volumes present, and the two
 warnings against a real cluster (their tests use a fake Proxmox API). What the commands do is stated
 from the `qm` manual (`--destroy-unreferenced-disks`: "destroy additionally all disks not referenced in
@@ -1036,11 +1037,16 @@ clones at once, and two of them ended so after 11 and 30 seconds. The same can h
 
 **What happens to such a machine** depends on the build of the [provider image](#the-provider-image):
 
-- **From `-pc.3` on** it is cloned again a minute later under the next free VM ID, up to ten times. Until then a run shows the
-  machine with `CloningFailed` and Proxmox's text, and a customer reads "Creating the virtual machine failed; retrying
-  automatically." Nothing is deleted: a clone that fails so has removed its VM and the disks it made itself. If it could not free
-  a disk because the storage was still locked, the task log has a warning and an unused disk with the old VM ID in its name
-  stays on the storage; delete it by hand when no VM has that ID.
+- **From `-pc.3` on** it is cloned again a minute later, up to ten times. Until then a run shows the machine with
+  `CloningFailed` and Proxmox's text, and a customer reads "Creating the virtual machine failed; retrying automatically." The
+  provider deletes nothing: a clone that fails so removes its VM itself, and its disks when it gets the lock for that. When it
+  does not, [a disk stays on the storage](#a-disk-that-a-failed-clone-left).
+- **From `-pc.4` on** each of these clones takes another VM ID, one that no clone of this machine has failed with. `-pc.3` often
+  takes the same one again. A machine whose VM ID another VM got at the same moment is cloned again too; `-pc.3` gives it up.
+  When Proxmox gave no answer to a clone (a gateway or a node that timed out), the next one is made a minute later under another ID
+  and counted with the others: `vm id <id> went to another vm, or the answer to its clone was lost`. That clone may have been made
+  all the same. A stopped VM with the machine's name and this ID then stays beside the machine's own: delete it by hand once
+  `spec.virtualMachineID` of the ProxmoxMachine names another ID.
 - **Up to `-pc.2`**, and after the eleventh clone, the machine is given up. A run ends with [`machine_failed`](#6-failure-codes), and
   a customer's node with `vm_create_failed`. For a machine of a run, delete its Machine with the `kubectl` command of the message, then
   **Retry**. For a machine of a node group there is a way without `kubectl`: give the group another size in step 1, save and press
@@ -1063,6 +1069,57 @@ So on a storage with `falloc` or `full`, or with `qcow2` disks of servers beside
 manual recommends `off` for large `qcow2` disks on network storages because of timeouts. **On a storage that holds `raw` disks alone and
 has no `preallocation`, which is the default, it changes nothing**, and clones can still time out: the provider build that clones
 again is the remedy. A server that answers slowly while other clones write to it makes it more likely (not measured).
+
+#### A disk that a failed clone left
+
+A clone that waited too long for the lock of its storage needs the same lock to free the disks it had made. When that takes too
+long as well, the task log has a warning and the disks stay on the storage, with a VM ID in their name that is free again. The
+one that matters is the **cloud-init drive**: its name is always `vm-<id>-cloudinit`, so the next VM that gets this ID and has
+such a drive cannot be cloned. Its task ends with `clone failed: ` and:
+
+| Storage | Text |
+|---|---|
+| Files (directory, NFS, CIFS, BTRFS) | `disk image '…/images/<id>/vm-<id>-cloudinit.raw' already exists` (or `.qcow2`; without an ending on BTRFS) |
+| LVM, LVM-thin | `lvcreate '<vg>/vm-<id>-cloudinit' error: Logical Volume "vm-<id>-cloudinit" already exists in volume group "<vg>"` |
+| ZFS | `zfs error: cannot create '<pool>/vm-<id>-cloudinit': dataset already exists` |
+| RBD | `rbd create 'vm-<id>-cloudinit' error: rbd: create error: (17) File exists`, or `… rbd image vm-<id>-cloudinit already exists` |
+
+Proxmox gives the lowest free ID to the next VM, so this can hit a machine hours later that has nothing to do with the first one
+(seen on an NFS storage; the other texts are read in the sources of Proxmox and of its tools).
+
+- **From provider build `-pc.4` on** the machine is cloned again a second later under another VM ID. All clones that are made again,
+  for this, for a locked storage or for a VM ID that another VM got, are counted together, up to ten after the first. The disk stays
+  where it is and meets the next VM that gets its ID.
+- **When no other VM ID is free** no clone is made: an ID that failed is not used again by the same machine. This can only happen on a
+  cluster whose Proxmox enforces a `next-id` range, or with a `vmIDRange` in a machine template of your own (ProxCloud sets none).
+  The machine shows `CloningFailed` with the reason and goes on when an ID in the range is free. A disk that you free does not help
+  that machine, its ID stays on the list; the next machine can use it.
+- **Up to `-pc.3`** the machine is given up at once. Free the disk first and replace the machine after that: a new one mostly
+  gets the same ID and ends the same way. With a ZFS over iSCSI storage, where the text is only `exit code 1`, and with storage
+  plugins that are not Proxmox's own, every build does so.
+
+**Free it soon.** The machines step over it, a new server does not: Proxmox gives the lowest free ID each time, so every server that
+a customer creates on that storage gets this one and fails with "The server could not be created", until the disk is gone.
+
+The provider never deletes such a disk, because it cannot know whose it is. **To look and to free it**, as root on a Proxmox
+node (for a storage that is not shared, on the node where the clone ran):
+
+1. Find the ID. It is in the text above. For machines that were cloned again, the annotation `vm.capmox.cluster.x-k8s.io/clones` of
+   the ProxmoxMachine has the IDs under `failed` and the last text under `cause`, also when the machine runs by now; not each of
+   these IDs has a disk. On the cluster that has the ProxmoxMachines:
+   `kubectl get proxmoxmachines -A -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,CLONES:.metadata.annotations.vm\.capmox\.cluster\.x-k8s\.io/clones'`.
+2. `pvesm list <storage> --vmid <id>` shows the disks with this ID.
+3. Check that no VM uses them, and that nobody creates, clones, restores or cleans up a VM meanwhile: a clone that starts now can get
+   this ID. `ls /etc/pve/nodes/*/*/<id>.conf` must find no file: with one, a VM or a container has the ID, or is being cloned under it
+   now, and the disk may be its own. `grep -rl "vm-<id>-" /etc/pve/nodes/*/{qemu-server,lxc}` must print nothing: a VM with another
+   ID can use a disk of this one. When another Proxmox cluster uses the same storage, check there too. **When a command of this step
+   or of step 2 ends with an error** other than that there is no such file, stop: what could not be read says nothing.
+4. Only when both are empty: `pvesm free <storage>:vm-<id>-cloudinit`, with the volume exactly as step 2 prints it, for example
+   `pvesm free nas-vms:111/vm-111-cloudinit.raw`. `pvesm free` itself does not ask whether a VM uses it.
+
+This is for the cloud-init drive alone, which Proxmox can make again from the settings of a VM. That there is no config does not tell
+where a disk `vm-<id>-disk-<n>` comes from: it can be the data of a VM that somebody removed or moved. It is in nobody's way and only takes
+space. Free one only when the task log of the failed clone names it.
 
 ## 3. Proxmox identities
 
@@ -3278,7 +3335,7 @@ stage is still trying.
 | `seed_lost` | 3, Remove | A seed that had become ready is gone, or the VM at its VMID is no longer this installation's. It is not rebuilt: a new, empty seed would have no record of the cluster's machines | Remove with the option for a missing seed, then install again ([Remove](#remove)) |
 | `component_unhealthy` | 6 to 9 | An Application is not Synced and Healthy in time (the message names it and its condition); or something could not be rendered or applied, in stage 7 the Application `pc-platform` | Download the seed kubeconfig to look closer, then **Retry**. ArgoCD does not sync an Application again by itself once its retries are spent; the run starts the sync of one whose last sync ended `Failed` or `Error`, once per run, so no manual sync is needed after the cause is fixed. When that sync ends `Failed` or `Error` too, the stage fails at once with what the sync failed on (the hook or resource and its message) instead of waiting for its time limit; **Retry** starts the sync once more. ArgoCD takes about 40 minutes to spend the ten retries of one sync, longer than the time limit of stage 6 or of a wave, so the stage does not wait for that either: once one sync has failed four times (about 8 minutes of ArgoCD's backoff), the last time in this run, and ArgoCD shows the hook or resource it failed on, the stage fails with that text while ArgoCD still tries. After a **Retry** the same sync gets one more attempt before the stage fails on it again |
 | `capi_init_failed` | 6, 9 | clusterctl did not install the providers of the BOM; or a provider is installed at another version than the BOM names (provider upgrades are not in this release) | The same |
-| `machine_failed` | 7, 9 | CAPMOX gave a machine up (in stage 9 one of a separate sandbox cluster): its ProxmoxMachine's condition `VirtualMachineProvisioned` is `False` with `VMProvisionFailed` (not enough memory on the node for its scheduler, no free VMID, the template not found, a VMID held by another VM) or `TaskFailed` (a Proxmox task failed: a clone, a resize, a config change). A clone that ended with the timeout of a storage's lock (`cfs-lock 'storage-<name>'` or `pve-storage-<name>`) found it held by other clones: [Machines on a shared storage](#machines-on-a-shared-storage). The message has the machine's name, its VMID and CAPMOX's text. In stage 9 also when Proxmox refuses the sandbox cluster's own token `capmox@pve!pc-sandbox`, which is not in the settings ([its rights](proxmox-permissions.md#sandboxes-on-the-managed-platform)). Also: a node template has a Proxmox cloud-init drive on another slot than `ide0` (the message has the command), or its config could not be read for another reason than a missing permission | Correct what CAPMOX's text names. CAPMOX does not try that machine again, and **Retry** alone finds it as it was: delete the Machine on the seed with the seed kubeconfig (`kubectl -n pc-platform delete machine <name>`, the command is in the message; the Machines of a separate sandbox cluster are on the platform cluster, and the message says which kubeconfig reaches them), Cluster API makes a new one, then **Retry**. Do not delete the Machine when the text says the VM's name does not match (`expected VM name to match`): the VMID in the ProxmoxMachine then belongs to another VM, and CAPMOX deletes the VM at that VMID when its token may. The message then has no delete command and says so: look in Proxmox whose VM it is, and delete the Machine only once its ProxmoxMachine no longer names that VMID. For the template: run the `qm set` command of the message on that node, then **Retry**. The template then has no cloud-init drive, which is fine for its machines and for its smoke test ([template-updates.md](template-updates.md#smoke-test-templateupdatesmokev1)) |
+| `machine_failed` | 7, 9 | CAPMOX gave a machine up (in stage 9 one of a separate sandbox cluster): its ProxmoxMachine's condition `VirtualMachineProvisioned` is `False` with `VMProvisionFailed` (not enough memory on the node for its scheduler, no free VMID, the template not found, a VMID held by another VM) or `TaskFailed` (a Proxmox task failed: a clone, a resize, a config change). A clone that ended with the timeout of a storage's lock (`cfs-lock 'storage-<name>'` or `pve-storage-<name>`) found it held by other clones: [Machines on a shared storage](#machines-on-a-shared-storage). One that ended with `vm-<id>-cloudinit` and `already exists` (`File exists` on RBD) found a disk in its way: [free it](#a-disk-that-a-failed-clone-left) before the machine is made again. The message has the machine's name, its VMID and CAPMOX's text. In stage 9 also when Proxmox refuses the sandbox cluster's own token `capmox@pve!pc-sandbox`, which is not in the settings ([its rights](proxmox-permissions.md#sandboxes-on-the-managed-platform)). Also: a node template has a Proxmox cloud-init drive on another slot than `ide0` (the message has the command), or its config could not be read for another reason than a missing permission | Correct what CAPMOX's text names. CAPMOX does not try that machine again, and **Retry** alone finds it as it was: delete the Machine on the seed with the seed kubeconfig (`kubectl -n pc-platform delete machine <name>`, the command is in the message; the Machines of a separate sandbox cluster are on the platform cluster, and the message says which kubeconfig reaches them), Cluster API makes a new one, then **Retry**. Do not delete the Machine when the text says the VM's name does not match (`expected VM name to match`): the VMID in the ProxmoxMachine then belongs to another VM, and CAPMOX deletes the VM at that VMID when its token may. The message then has no delete command and says so: look in Proxmox whose VM it is, and delete the Machine only once its ProxmoxMachine no longer names that VMID. For the template: run the `qm set` command of the message on that node, then **Retry**. The template then has no cloud-init drive, which is fine for its machines and for its smoke test ([template-updates.md](template-updates.md#smoke-test-templateupdatesmokev1)) |
 | `capmox_auth_failed` | 7 | Proxmox refuses the CAPI token when CAPMOX uses it (a condition of the ProxmoxCluster or a ProxmoxMachine says so); or CAPMOX has set no condition on the ProxmoxCluster for 10 minutes, which is how a Proxmox API URL the seed cannot reach and a refused token both show, because CAPMOX opens the API before it writes anything | Check the Proxmox API URL as the platform network reaches it ([What no check reads](#what-no-check-reads)), paste the secret again, **Retry**. The Retry makes CAPMOX try at once (it updates the ProxmoxCluster), so a fix shows within its 10 minutes. CAPMOX's log on the seed says which it is: `kubectl -n capmox-system logs deploy/capmox-controller-manager` |
 | `capmox_swap_failed` | 7, 9 | The Cluster API provider for Proxmox did not come up with the BOM's image (`images.capmox`) before the stage's deadline: its Deployment `capmox-system/capmox-controller-manager` is missing, has no container `manager`, refused the change, or its new pod is not available (the image cannot be pulled from the cluster, or the pod does not start). Nothing of the stage ran after it: no machine was replaced or deleted | Look at the Deployment with the seed kubeconfig (`kubectl -n capmox-system describe deploy/capmox-controller-manager`, and the pod's events for a pull that fails), correct it, then **Retry**. The old pod keeps running until a new one is ready. The way back to the upstream image is in the plan's `images.capmox` row |
 | `control_plane_timeout` | 7, 9 | Not every machine is Running or the control plane is not initialized in 60 minutes, or no machine was replaced for 60 minutes after a change of their size. The items and the message carry the step each machine is at and CAPMOX's last error | **Retry**; the time limit starts again. Look at the machines with the seed kubeconfig |
@@ -6574,7 +6631,17 @@ delete that is described below (`deploy/capmox`, built, scanned, published and a
   lock ([Machines on a shared storage](#machines-on-a-shared-storage)). Earlier builds give the machine up. An installed platform gets
   it with the upgrade to a release that names the build. A machine that was given up before stays so: replace it as the
   message says. From this build on every other failed Proxmox task is final too (before, a machine whose clone had failed could
-  be cloned again when another VM took its number), and the delete never takes a VM without a name for the machine's.
+  be cloned again when another VM took its number; `-pc.4` does that again), and the delete never takes a VM without a name for the
+  machine's.
+- **From build `-pc.4` on the provider also makes a clone again that found a disk in its way**, the cloud-init drive that a
+  failed clone left under the same VM ID ([A disk that a failed clone left](#a-disk-that-a-failed-clone-left)), and one whose VM ID
+  another VM got at the same moment. Each next clone of the machine gets another ID. Earlier builds give the first one up, and
+  `-pc.3` the second one too. It deletes no disk.
+- **From build `-pc.4` on the provider finishes a machine whose VM is gone** also when the token may not read the VM that has its
+  number now. That is a customer's cluster: its token has rights on the project's pool only. The provider asks that pool, and
+  when the pool answers without the number, the deletion ends and no VM is touched. Earlier builds try for ever. An
+  installed platform gets it with the upgrade to a release that names the build
+  ([what it does and does not cover](managed-k8s.md#a-worker-that-does-not-join)).
 - **The installer path** (`mode: split`) sets the same image on the mgmt cluster and on the services cluster in
   stage 50, at every run.
 
