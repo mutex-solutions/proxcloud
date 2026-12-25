@@ -248,7 +248,7 @@ func TestSweepBeginsWithWhatWasNeverChecked(t *testing.T) {
 		}
 		return places(ctx, project)
 	}
-	w.Sweep(t.Context())
+	w.Sweep(t.Context(), InPowerDNS)
 	w.is("the first run", "www.example.org A 300 192.0.2.1")
 }
 
