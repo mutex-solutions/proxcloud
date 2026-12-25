@@ -267,7 +267,8 @@ export function AdminShell() {
                 <AlertDescription>
                   <p>
                     The portal does no upkeep of its own, as after a restore that was started with <code>--no-maintenance</code>: it renews no
-                    certificate and brings none it got to a load balancer. When you
+                    certificate and brings none it got to a load balancer, what deleted databases leave behind stays, and new backup buckets
+                    get no rules for deleted files. When you
                     have checked the data, turn them on again: <code>./proxcloud-up.sh install --maintenance</code>,{" "}
                     <code>api.jobs.maintenanceEnabled: true</code> in the chart's values, or{" "}
                     <code>jobs.maintenance_enabled: true</code> in the installer's configuration. They charge nothing. The job scheduler

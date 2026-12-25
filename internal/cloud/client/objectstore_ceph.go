@@ -314,32 +314,10 @@ func (b *cephBackend) adminDo(ctx context.Context, method, path string, q url.Va
 			safe.Add(k, v)
 		}
 	}
-	// The request URL handed to NewRequest is built from operator config + the constant path ONLY; the
-	// checked values go in via RawQuery afterwards. A query string cannot change the scheme/host/path of
-	// the request, so attacker-influenced input can never redirect it (CWE-918) — and the taint never
-	// reaches the URL argument.
-	req, err := http.NewRequestWithContext(ctx, method, b.adminURL+path, bodyReader(body))
-	if err != nil {
-		return err
-	}
 	// url.Values.Encode() sorts keys — SigV4's canonical query string requires sorted params, and RGW
 	// canonicalizes the received query the same way. (Signed values must also be space-free: Encode()
-	// emits "+" for a space where SigV4 canonicalization expects %20.) Set BEFORE SignHTTP so the
-	// signature covers the query.
-	req.URL.RawQuery = safe.Encode()
-	payloadHash := emptyPayloadHash
-	if len(body) > 0 {
-		sum := sha256.Sum256(body)
-		payloadHash = hex.EncodeToString(sum[:])
-	}
-	// x-amz-content-sha256 MUST be sent for SigV4 against S3/RGW: the server recomputes the canonical
-	// request from it. v4.Signer.SignHTTP signs with the payload hash but does NOT add the header (the
-	// S3 client's middleware normally does), so set it here or every call is SignatureDoesNotMatch.
-	req.Header.Set("X-Amz-Content-Sha256", payloadHash)
-	if err := b.signer.SignHTTP(ctx, b.adminCreds, req, payloadHash, "s3", b.region, time.Now().UTC()); err != nil {
-		return err
-	}
-	resp, err := b.http.Do(req)
+	// emits "+" for a space where SigV4 canonicalization expects %20.)
+	resp, err := b.signed(ctx, method, b.adminURL+path, safe.Encode(), body)
 	if err != nil {
 		return err
 	}
@@ -360,6 +338,33 @@ func (b *cephBackend) adminDo(ctx context.Context, method, path string, q url.Va
 		return fmt.Errorf("object store admin %s %s: the answer is not whole: %w", method, path, err)
 	}
 	return nil
+}
+
+// signed sends one request with the admin key, signed for S3 (SigV4). rawURL is operator config and a constant path, or the
+// name of a bucket that was checked.
+func (b *cephBackend) signed(ctx context.Context, method, rawURL, query string, body []byte) (*http.Response, error) {
+	// The request URL handed to NewRequest is built from operator config + the constant path ONLY; the
+	// checked values go in via RawQuery afterwards. A query string cannot change the scheme/host/path of
+	// the request, so attacker-influenced input can never redirect it (CWE-918) — and the taint never
+	// reaches the URL argument.
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, bodyReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.URL.RawQuery = query // BEFORE SignHTTP so the signature covers it
+	payloadHash := emptyPayloadHash
+	if len(body) > 0 {
+		sum := sha256.Sum256(body)
+		payloadHash = hex.EncodeToString(sum[:])
+	}
+	// x-amz-content-sha256 MUST be sent for SigV4 against S3/RGW: the server recomputes the canonical
+	// request from it. v4.Signer.SignHTTP signs with the payload hash but does NOT add the header (the
+	// S3 client's middleware normally does), so set it here or every call is SignatureDoesNotMatch.
+	req.Header.Set("X-Amz-Content-Sha256", payloadHash)
+	if err := b.signer.SignHTTP(ctx, b.adminCreds, req, payloadHash, "s3", b.region, time.Now().UTC()); err != nil {
+		return nil, err
+	}
+	return b.http.Do(req)
 }
 
 func bodyReader(b []byte) io.Reader {

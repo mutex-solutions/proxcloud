@@ -107,6 +107,11 @@ const (
 	CertificatesSpec = "20 * * * * *"
 	// CertificatePlacesSpec: every minute at :35, a maintenance job: places that do not run the certificate of now yet.
 	CertificatePlacesSpec = "35 * * * * *"
+
+	// DatabaseSweepSpec: every 15 minutes, a maintenance job: what a deleted managed database leaves on its cluster.
+	DatabaseSweepSpec = "5 4/15 * * * *"
+	// BackupExpirySpec: every 15 minutes, a maintenance job: the lifecycle rules of the backup buckets on the platform's store.
+	BackupExpirySpec = "5 9/15 * * * *"
 )
 
 // Job is a lock-guarded scheduled task.

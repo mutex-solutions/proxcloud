@@ -15,6 +15,7 @@ test("every page warns while the maintenance jobs are off", async ({ page }) => 
   for (const path of ["/system/integrations", "/"]) {
     await page.goto(path)
     await expect(notice).toBeVisible()
+    await expect(notice).toContainText("what deleted databases leave behind stays, and new backup buckets get no rules for deleted files")
     // One way for each kind of install.
     for (const way of ["./proxcloud-up.sh install --maintenance", "api.jobs.maintenanceEnabled: true", "jobs.maintenance_enabled: true"]) {
       await expect(notice.locator("code").getByText(way, { exact: true })).toBeVisible()
