@@ -183,7 +183,7 @@ func TestPreflight(t *testing.T) {
 		t.Errorf("scheduler on: %+v (a row: %t)", c, ok)
 	}
 	pf.SchedulerOff = true
-	if c := checkMap(pf.Run(ctx))["scheduler"]; c.Status != CheckWarn || !strings.Contains(c.Message, "--scheduler") || !strings.Contains(c.Message, "delete a project") {
+	if c := checkMap(pf.Run(ctx))["scheduler"]; c.Status != CheckWarn || !strings.Contains(c.Message, "--scheduler") || !strings.Contains(c.Message, "delete a project") || !strings.Contains(c.Message, "container registry is not measured") {
 		t.Errorf("scheduler off: %+v", c)
 	}
 	pf.SchedulerOff = false

@@ -774,8 +774,9 @@ Clients reconnect to the SAME host:port and land on the new primary. No DNS TTL.
 for some seconds ([Planned restarts](#planned-restarts)). When the machine of a postgresql primary is lost it is longer:
 44 to 75 seconds in the test below and up to 87 in an earlier series, on a cluster that calls a machine lost after 16
 seconds. Kubernetes' own default is 50 seconds, so count on about a minute and a half, sometimes more. This holds while
-the CloudNativePG operator runs. When it is lost with the same node, count on
-[about six minutes or more](#when-the-cloudnativepg-operator-is-lost-too).
+the CloudNativePG operator runs. When it is lost with the same node it takes
+[longer](#when-the-cloudnativepg-operator-is-lost-too): about half a minute more on a platform of release 0.18.0 or newer, and six
+minutes or more in all on an older one. This is added up from Kubernetes' waits, not measured.
 
 ### What a failover can lose
 
@@ -1041,8 +1042,9 @@ restart; the storage driver was not a real one. [Do not offer mysql yet](#what-w
 
 This is about postgresql and ferretdb. Only the operator picks a new primary, and only the operator takes a lost replica
 off the list the primary waits for. The platform runs it as one pod on a machine of the node group `system`. When that
-machine is lost, Kubernetes by default waits 50 seconds and then another 300 before it starts the pod on another one, so
-about six minutes. With no other `system` machine that has room, it starts when the lost one is back. Until it runs:
+machine is lost, Kubernetes by default waits 50 seconds until it calls the machine lost, and then before it starts the pod on another one: 30
+seconds on a platform of release 0.18.0 or newer ([why](managed-services.md#a-system-machine-that-is-off)), so about 80 seconds in all, and 300 on an
+older one or a database cluster you run yourself, so about six minutes. With no other `system` machine that has room, it starts when the lost one is back. Until it runs:
 
 - **A primary that was lost at the same time is not replaced.** Nobody can write, with any number of instances.
 - **A primary of three instances (chart 0.6.2 or later) that lost both replicas at the same time confirms no write.**

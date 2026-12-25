@@ -1,5 +1,5 @@
 // The container registry in the settings of managed services, against the mock API (src/mocks/handlers/platform.ts, which
-// refuses what the API refuses). The preset "registry" is a platform whose release has a registry; no release has so far.
+// refuses what the API refuses). The preset "registry" is a platform whose release has a registry, as from 0.18.0 on.
 import { AxeBuilder } from "@axe-core/playwright"
 import { expect, test, type Page } from "@playwright/test"
 import { calls, navigate, recordCalls } from "../e2e/mock-calls.ts"
@@ -24,8 +24,9 @@ const TOKEN = { mode: "acme-dns-cloudflare", acmeEmail: "ops@example.org" }
 const block = (enabled: boolean, tls: object = TOKEN) => ({ registry: { enabled, host: BUILT.host, address: BUILT.address, sizeGiB: 200, defaultQuotaGiB: 10, portalURL: "https://cloud.example.org", tls } })
 const wildcard = { registryCert: { subject: "CN=*.lab.example.org", issuer: "CN=Example public issuer", dnsNames: ["*.lab.example.org"], notAfter: "2027-06-01T00:00:00Z" } }
 
-// scoped: the site's only public plan stays as the fixture has it, for two providers. plans: more price plans.
-type State = { installation?: object; status?: object; secrets?: object; rules?: object[]; plans?: object[]; currency?: string; scoped?: boolean }
+// scoped: the site's only public plan stays as the fixture has it, for two providers. plans: more price plans. provider: the
+// registry's, as a run recorded it.
+type State = { installation?: object; status?: object; secrets?: object; rules?: object[]; plans?: object[]; currency?: string; scoped?: boolean; provider?: { id: string } }
 async function open(page: Page, preset: string, state: State = {}, overrides: Record<string, unknown> = {}) {
   await page.emulateMedia({ reducedMotion: "reduce" })
   await expect(async () => { // a cold dev server can lose a module and leave the page blank
@@ -38,6 +39,10 @@ async function open(page: Page, preset: string, state: State = {}, overrides: Re
     const row = mockPlatform.installations[0]
     Object.assign(row.spec, st.installation)
     Object.assign(row.status, st.status)
+    if (st.provider) {
+      db.services.push(st.provider)
+      row.status.providers.registry = st.provider.id
+    }
     Object.assign((mockPlatform.secrets[row.id] ??= {}), st.secrets)
     db.pricePlanRules.push(...(st.rules ?? []))
     db.pricePlans.push(...(st.plans ?? []))
@@ -417,4 +422,73 @@ test("a removal says that the images go and asks for the approval, also when onl
   await dialog.getByLabel("Type remove lab to confirm").fill("remove lab")
   await dialog.getByRole("button", { name: "Remove", exact: true }).click()
   await expect(dialog.getByLabel("Type delete the data to approve it")).toBeVisible()
+})
+
+test("a first install that is not saved: both places name one order for the token", async ({ page }) => {
+  const order = "Leave the registry off and save, store the token here, then switch the registry on and save again."
+  await open(page, "registry")
+  await page.evaluate(async () => {
+    const { mockPlatform } = await import(/* @vite-ignore */ "/src/mocks/handlers/platform.ts" as string)
+    mockPlatform.installations.length = 0
+  })
+  await navigate(page, "/dashboard")
+  await navigate(page, "/platform")
+  await box(page).check()
+  await expect(form(page).getByText(`A token is stored for a saved installation. ${order}`)).toBeVisible()
+  await input(page, "Cloudflare API token (write-only)").fill("cf-registry-0123456789abcdef")
+  await expect(button(page, "Save token")).toBeDisabled()
+  await button(page, "Save draft").click()
+  const refusal = form(page).getByRole("alert").filter({ hasText: "no Cloudflare token is stored" })
+  await expect(refusal).toContainText(order)
+  await expect(refusal).not.toContainText("Store one below first")
+})
+
+test("the finished card says who gets the registry, and its provider has a page", async ({ page }) => {
+  await open(page, "registry", { secrets: { storeAcme: true } })
+  const item = page.getByRole("list", { name: "Providers" }).getByRole("listitem").filter({ hasText: "lab Registry" })
+  await expect(item).toHaveCount(0)
+  await fill(page)
+  await page.getByRole("radio", { name: /^All projects/ }).check()
+  await expect(page.getByText("where they are built, object storage, the container registry and sandboxes")).toBeVisible()
+  await save(page)
+  await button(page, "Apply this release").click()
+  await expect(item).toContainText("New projects get this provider. “All projects” was applied last.", { timeout: RUN })
+  await item.getByRole("link", { name: "lab Registry" }).click()
+  await expect(page.getByText("Unknown provider type")).toHaveCount(0)
+  await expect(page.getByRole("tabpanel", { name: "Connection" })).toContainText(/Registry nameregistry\.[a-z0-9.-]+Quota of a project \(GiB\)10Functions can run its imagesNo/)
+  await expect(page.getByRole("tab", { name: "Projects" })).toBeVisible()
+})
+
+// What the card says is read from the provider and from what the registry took itself (status.registryAttach): a run can write
+// the policy and still not attach the projects that exist, and an operator can disable or rename the provider at any time.
+const HELD = "New projects do not get this provider. A project that has it keeps it."
+const GETS = "New projects get this provider."
+const OFF = "Disabled: new projects do not get this provider"
+const MISSED = "is not applied to this provider yet"
+for (const [what, choice, took, provider, says, not] of [
+  ["disabled by the operator", "all", "all", { status: "DISABLED", on: true }, [OFF], [GETS, MISSED]],
+  ["None after All projects", "none", "none", { status: "PUBLIC", on: false }, [HELD], ["no project", MISSED]],
+  ["a choice that only the others took", "all", undefined, { status: "PUBLIC", on: true },
+    [GETS, "A project that was opened before and lacks it is attached on the provider's Projects tab.", `“All projects” ${MISSED}`], ["was applied last"]],
+  ["All projects", "all", "all", { status: "PUBLIC", on: true }, [`${GETS} “All projects” was applied last.`], [MISSED, "started"]],
+] as const) {
+  test(`the finished card says what is so of the registry's provider: ${what}`, async ({ page }) => {
+    await open(page, "registry", {
+      installation: { ...block(true), tenants: { attach: choice } },
+      status: { registry: BUILT, tenantsAttach: choice, registryAttach: took },
+      provider: { id: "svc-reg", name: "Images", status: provider.status, type: "CLOUD", config: { provider: "registry", attachToNewProjects: provider.on } } as { id: string },
+    })
+    const item = page.getByRole("list", { name: "Providers" }).getByRole("listitem").filter({ has: page.getByRole("link", { name: "Images", exact: true }) })
+    for (const text of says) await expect(item).toContainText(text)
+    for (const text of not) await expect(item).not.toContainText(text)
+    await expect(page.getByText("That is not applied yet")).toHaveCount(0) // the line for the two others
+  })
+}
+
+test("the operator can hide the registry from customers, as the other managed services", async ({ page }) => {
+  await open(page, "registry")
+  await navigate(page, "/system/configuration")
+  await page.getByRole("switch", { name: "Container registry" }).click()
+  await button(page, "Save platform configuration").click()
+  await expect.poll(async () => (await calls(page, "PUT", /platform-configuration/)).map((c) => c.body.hiddenServices)).toEqual([["registry"]])
 })

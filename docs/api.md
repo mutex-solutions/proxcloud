@@ -1415,7 +1415,7 @@ is attached to none, and answers `503` while the registry does not answer (`GET 
 
 | Route on `/api/v1/project/{id}` | Right | Answer |
 |---|---|---|
-| `GET /registry` | `project:cloud_resource:read` | `{host, prefix, state, usedBytes, measuredAt?, quotaGiB, functions}`. `functions`: the project's functions can run its images. An image is `<host>/<prefix>/<repository>:<tag>`. `state` is `READY` or `UNAVAILABLE`, asked at each call. `usedBytes` is the last measurement, at most about 10 minutes old while the registry answers; a project that has stored nothing yet has `0` and no `measuredAt` |
+| `GET /registry` | `project:cloud_resource:read` | `{host, prefix, state, usedBytes, measuredAt?, quotaGiB, functions}`. `functions`: the project's functions can run its images. An image is `<host>/<prefix>/<repository>:<tag>`. `state` is `READY` or `UNAVAILABLE`, asked at each call. `usedBytes` is the last measurement, at most about 10 minutes old while the registry answers and the job scheduler runs. Without `measuredAt` the portal has no count yet and `0` is no figure: the project has stored nothing, the first count after its first push is still to come, the job could not read the registry, or the scheduler is off. The quota holds all the same, as the registry counts for itself |
 | `GET /registry/repositories?after=&limit=` | the same | The names without the prefix, sorted; `limit` 50, 200 at most. `paging.nextMarker` is the `after` of the next page and `paging.total` counts all |
 | `GET /registry/tags?repository=` | the same | Every tag of one repository: `{name, digest, sizeBytes, createdAt, usedBy?}`. `sizeBytes` adds up the configuration and layers of every platform, a shared layer once; `createdAt` is the date in the image, not that of the push. Either is `null` when the image does not say. `usedBy` names the project's functions that need the image |
 | `DELETE /registry/tags?repository=&tag=` | `project:cloud_resource:manage` | `{imageDeleted, cleanupPending}`, below. Deletes the tag, and the image with everything inside it when no other tag names it. `409` with the name of a function that needs the image (`usedBy`), also when another tag names it too. `403` for what the platform writes: `functions/` and tags that begin with `proxcloud-`. `404` for a repository or a tag that is not there |
@@ -1426,8 +1426,8 @@ What the answer of the `DELETE` says, once the tag is gone:
 |---|---|---|
 | `true` | `false` | The image is deleted |
 | `false` | `false` | The image stays: another tag names it, it is a part of another multi-platform image, or a function came to need it meanwhile |
-| `false` | `true` | The registry failed after the tag was deleted. The image can still be pulled by its digest. The portal goes on every 5 minutes until it is deleted, unless it has a tag again or a function needs it by then |
-| `true` | `true` | The image is deleted, and the registry failed on one that was inside it. The portal goes on with it in the same way |
+| `false` | `true` | The registry failed after the tag was deleted. The image can still be pulled by its digest. A job of the job scheduler tries again every 5 minutes until it is deleted, unless it has a tag again or a function needs it by then. While the scheduler is off nothing tries again, and the image goes with the registry's own clean-up: an image without a tag goes once its push is more than 7 days ago |
+| `true` | `true` | The image is deleted, and the registry failed on one that was inside it. It goes in the same two ways |
 
 - A function needs the image of every deployment it keeps, the last 10: what it runs, and what it can be rolled back to. A
   tag of such an image can be deleted once the function was deployed until the image left the last 10, or once the function
@@ -1437,7 +1437,7 @@ What the answer of the `DELETE` says, once the tag is gone:
 - The space comes back with the registry's clean-up, within about an hour.
 - A push to the repository during a delete may have to be repeated. A multi-platform push that shares an image with the
   deleted one can also succeed and lack that image: `docker` does not send what it found in the registry a moment before.
-  With `cleanupPending` this holds until the portal has ended the delete. Pushing again brings the image back.
+  With `cleanupPending` this holds until the image is gone. Pushing again brings the image back.
 - The portal does not know which clusters or servers use an image. The list of access tokens names the clusters that got a
   login from the portal, not what they pull with it.
 

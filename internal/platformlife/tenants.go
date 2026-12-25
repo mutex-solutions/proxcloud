@@ -120,7 +120,8 @@ func OfferVersion(row map[string]any, version, line string) bool {
 // SchedulerOffNote is the one row the Check and the Ready card show while the job scheduler is off: what a tenant then
 // misses, and the command that turns it on. Nothing turns it on by itself: it also starts charging.
 const SchedulerOffNote = "The job scheduler is off. Until it is on, a tenant cannot delete a project, the state of clusters, databases and " +
-	"servers is refreshed only when an operator runs a provider sync, and no usage is charged or billed. Turn it on where ProxCloud is " +
+	"servers is refreshed only when an operator runs a provider sync, what projects store in the container registry is not measured, a delete " +
+	"of an image that failed there is not tried again, and no usage is charged or billed. Turn it on where ProxCloud is " +
 	"installed: ./proxcloud-up.sh install --scheduler on a Compose install, PROXCLOUD_JOBS_SCHEDULER_ENABLED=true for the API elsewhere. " +
 	"It starts charging usage on a timer, so set the prices first."
 

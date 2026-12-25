@@ -1,8 +1,8 @@
 ### Added
 
-- **The settings of managed services have a section Container registry**, with one switch. **No release has a registry yet**,
-  so it is off and says so; nothing changes on a site that updates. When the platform's release has one, the switch opens and
-  asks for the name, the address, the size, the quota of a project and the certificate
+- **The settings of managed services have a section Container registry**, with one switch. It is off after the
+  update, and nothing changes. On a platform of release 0.18.0 or newer it can be switched on and asks for the name, the
+  address, the size, the quota of a project and the certificate; on an older platform it stays off and says why
   ([details](docs/managed-services.md#container-registry)).
 - **The price stands beside the switch.** Every price that is there is shown and kept. Without one 0.10 per GB-month is
   proposed on a site that bills in USD, and 0 is taken. `PUT /admin/platform/installations/{id}` takes it as `registryPrice`

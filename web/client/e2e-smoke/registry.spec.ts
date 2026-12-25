@@ -139,6 +139,20 @@ test("a site with a registry: the tokens fit their columns, and a new one is sho
   expect(await page.content()).not.toContain(SECRET)
 })
 
+// Until the portal's first count, and while the site's job scheduler is off, 0 beside images that are there would be a lie.
+test("what was not measured yet is not called 0", async ({ page }) => {
+  const registry = { host: "registry.example.com", prefix: "p1", state: "READY", usedBytes: 0, quotaGiB: 10 }
+  await open(page, { enabled: true, newMenuItem: false }, undefined, undefined, { "GET /project/p1/registry/repositories": ["apps/api"] })
+  await expect(page.getByText("Not measured yet. The quota is 10 GiB.")).toBeVisible()
+  await expect(page.getByText("about ten minutes after the first push: refresh this page then.")).toBeVisible() // it does not read again by itself
+  await expect(page.getByText(/\b0 B\b|remaining/)).toHaveCount(0)
+  await expect(page.getByRole("meter")).toHaveCount(0)
+  await page.route(`${API}/project/p1/registry`, (route) => route.fulfill({ headers: CORS, json: { data: { ...registry, measuredAt: new Date().toISOString() } } }))
+  await page.getByRole("button", { name: "Refresh registry" }).click()
+  await expect(page.getByText("0 B used of 10 GiB")).toBeVisible() // a count that found nothing
+  await expect(page.getByText("Not measured yet")).toHaveCount(0)
+})
+
 test("use in cluster: the only cluster is chosen, its id and the namespace are sent, and the pod's lines are shown", async ({ page }) => {
   await open(page, { enabled: true, newMenuItem: false })
   await page.getByRole("tab", { name: "Access tokens" }).click()
@@ -199,5 +213,7 @@ test("the registry failed after a tag was deleted: the page says that the image 
   await page.getByRole("button", { name: "Delete tag 1.0" }).click()
   await page.getByRole("dialog").getByRole("button", { name: "Delete tag" }).click()
   await expect(page.getByText("Tag deleted, its image is not yet", { exact: true })).toBeVisible()
-  await expect(page.getByText(/Until then the image can still be pulled by its digest/)).toBeVisible()
+  // Nothing tries again while the site's job scheduler is off, and the registry's own clean-up goes on all the same.
+  await expect(page.getByText(/tries again within minutes where your operator runs its scheduled jobs\. In any case .* 7 days ago\. Until then the image can still be pulled by its digest/)).toBeVisible()
+  await expect(page.getByText(/goes on by itself/)).toHaveCount(0)
 })

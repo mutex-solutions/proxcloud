@@ -1,5 +1,5 @@
 // Tenants.tsx — the parts of the Managed services page that make a green install usable by a tenant
-// (internal/platformlife/tenants.go): the settings' choice of who gets the two providers, and on the Ready card the one
+// (internal/platformlife/tenants.go): the settings' choice of who gets the providers, and on the Ready card the one
 // button that brings the install's node image to published and offers its Kubernetes version.
 import { useEffect, useRef, useState } from "react"
 import { Link } from "react-router-dom"
@@ -13,12 +13,12 @@ import { NODE_STATE } from "@/pages/system/templateStates"
 import { ATTACH_LABEL, attachDefault, type Attach, type BOM, type Installation } from "./model"
 
 const ATTACH_HINT: Record<Attach, string> = {
-  all: "Every project gets managed Kubernetes and databases in its menu when the install ends. The projects that exist are attached by one bulk attach, which you can follow on each provider's Projects tab.",
-  new: "Projects created after the install get both. The projects that exist keep their menu until you attach them on a provider's Projects tab.",
-  none: "The two providers are registered and held back, as before v0.9.0. No tenant sees them until you attach them.",
+  all: "New projects get them, and the ones that exist are attached by one bulk attach for each provider, which you can follow on its Projects tab.",
+  new: "A project gets them when it is opened for the first time, also one that was made before the install. One that was opened before keeps what it has until you attach it on a provider's Projects tab.",
+  none: "The providers are registered and held back: a project gets one only when you attach it on the provider's Projects tab.",
 }
 
-// The choice of who gets the two providers. value "" = not chosen yet: the default for the site is shown as chosen.
+// The choice of who gets the providers. value "" = not chosen yet: the default for the site is shown as chosen.
 // A site that already has projects is live with tenants, so nothing changes for them unless the operator says so.
 export function AttachChoice({ value, projects, disabled, onChange }: {
   value: Attach | ""; projects?: number; disabled: boolean; onChange: (v: Attach) => void
@@ -26,7 +26,7 @@ export function AttachChoice({ value, projects, disabled, onChange }: {
   const chosen = value || attachDefault(projects)
   return (
     <fieldset className="grid content-start gap-1.5">
-      <legend className="mb-1.5 text-sm font-medium">Make managed Kubernetes and databases available to</legend>
+      <legend className="mb-1.5 text-sm font-medium">Make the managed services available to</legend>
       {(Object.keys(ATTACH_LABEL) as Attach[]).map((a) => (
         <label key={a} className="flex items-start gap-2 text-sm">
           <input type="radio" name="pf-attach" className="mt-1" checked={chosen === a} disabled={disabled} onChange={() => onChange(a)} />
@@ -34,6 +34,7 @@ export function AttachChoice({ value, projects, disabled, onChange }: {
         </label>
       ))}
       <p className="text-xs text-muted-foreground">
+        This goes for Kubernetes and databases and, where they are built, object storage, the container registry and sandboxes.{" "}
         {value ? null : projects === undefined
           ? "The projects of this site could not be counted, so “New projects only” is preselected. "
           : projects > 0

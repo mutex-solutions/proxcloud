@@ -1553,13 +1553,19 @@ What it does not see:
 - An image that a subchart names by its own default. Write it into our values, as `keycloakx.dbchecker.image` is, and
   give it a row. Every image of `cloudnative-pg` is read from its rendered chart.
 - The Bitnami subcharts, which are off by default and for development only: they have no row.
+- **Images we build ourselves inside the charts the BOM pins**: `proxcloud-sandbox-runtime` and `proxcloud-sandbox-proxy`, in the charts
+  `proxcloud-sandbox` and `proxcloud-registry`. Only `proxcloud-clusterctl` and `proxcloud-capmox` have a row. `security-scan.yml` and
+  `docker.yml` scan what they build now, not the digest that a chart pins, so no gate says that such an image has a fix waiting. Before the tag of
+  one of these charts scan the digests in its `values.yaml` (`trivy image --severity HIGH,CRITICAL --ignore-unfixed <image>@<digest>`), and pin a newer
+  build when one has a finding.
 
 **The report.** The daily run of `bom-upstream.yml` replaces the text of one issue, `bom-upstream: newer
 versions and fixes for what the platform installs`, with a section for `main` and one for the release
 branch. A release branch cut before the check existed is read with `main`'s copy of the script. The run
 opens the issue when something is behind and never closes it; two runs of `main` never overlap. The
 artifacts of the run hold the whole report. A `-dev` BOM turns nothing red. What could not be read does,
-whatever the BOM: an unread version list, image or pin is never reported as current.
+whatever the BOM: an unread version list, image or pin is never reported as current. A chart that does not render and an
+image whose scan leaves no report are tried three times first.
 
 **A new component** needs its row in the same pull request: `test_bom_upstream.py` (job `installer`) fails
 on a third-party version or image that no row reads.
@@ -1662,6 +1668,9 @@ is cut. A patch without a candidate goes straight to its release pull request.
    `test-gate` holds the comparison with upstream ([Upstream versions and
    fixes](#upstream-versions-and-fixes)). Move the pins that are behind in pull requests of their own before this
    one, under the rules of the BOM; the release pull request adds only the dated reasons for what stays.
+   It also raises the floor of the VM catalog: `python3 images/vm_catalog.py floor` prints the serial of the catalog that is
+   published now, which goes into `catalogSerialFloor` (`internal/templateupdates/catalog_floor.go`). No gate compares the two. With an
+   older floor a fresh site can be given an older signed catalog, which lacks the newest images.
    An independent reviewer reviews it and someone other than its author merges it,
    with `security-gate`, `test-gate`, `docker-gate` and `release-base-check` green against the
    branch: the release commit `C`.
@@ -1733,7 +1742,7 @@ may bypass a rule: only a person with admin rights on the repository sees the li
 |---|---|---|
 | Merges into `main` | `security-gate`, `test-gate` and `docker-gate` required, through the merge queue ([The merge flow](#the-merge-flow)) | `default-branch-protection` asks for a pull request with one approval (a new push takes it away, a code owner's is not required), closed review threads and a linear history. `require-security-gate` requires `security-gate` alone. With `protect-main` they refuse deletion and force pushes. No merge queue |
 | Merges into `release/**` | The four checks required, squash only | `release-lines` requires `security-gate`, `test-gate`, `docker-gate` and `release-base-check`, and refuses deletion and force pushes. It asks for no approval. The repository allowed squash merges only on 2026-12-07; the rulesets do not show that |
-| Release tags are never moved or deleted | `v*` and every prefix that publishes | `release-tags` refuses both for `v*`, `database-cluster-v*`, `proxmox-kamaji-cluster-v*`, `proxcloud-platform-v*` and `proxcloud-sandbox-v*`. It **does not name** `proxcloud-services-gateway-v*`, `proxcloud-registry-v*` (to be added [before that chart's first tag](../deploy/charts/proxcloud-registry/README.md#before-the-first-tag)), `proxcloud-capmox-v*`, `proxcloud-clusterctl-v*` and `charts-mirror-v*` |
+| Release tags are never moved or deleted | `v*` and every prefix that publishes | `release-tags` refuses both for all ten: `v*`, `database-cluster-v*`, `proxmox-kamaji-cluster-v*`, `proxcloud-platform-v*`, `proxcloud-sandbox-v*`, `proxcloud-services-gateway-v*`, `proxcloud-registry-v*`, `proxcloud-capmox-v*`, `proxcloud-clusterctl-v*` and `charts-mirror-v*` (read again on 2026-12-26). A new prefix is added there before its first tag ([as for the registry's chart](../deploy/charts/proxcloud-registry/README.md#before-a-tag)) |
 | Who may create a `v*` tag, so who can make a release | Named people | `release-tag-creation`, since 2026-12-24: only the accounts on its bypass list. The owner set it to two accounts; the list was not read here. The secret of the environment `release` needs this rule ([Permissions and secrets](#permissions-and-secrets)) |
 | Who may create another publishing tag | Named people | No rule: anybody with write access |
 | Who may create a branch `release/**` | Named people: an open owner decision | No rule: anybody with write access |

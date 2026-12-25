@@ -14,8 +14,8 @@
 - **MariaDB databases from before this version**: a backup goes into several instances only when the syncs that ArgoCD remembers before and
   after it both had several. One from between a sync with three instances and a later one with a single instance goes into one
   ([details](docs/managed-dbaas.md#what-a-mariadb-restore-needs-of-its-source)).
-- A site that does nothing keeps its databases, passwords, secrets and volumes. No database restarts, no chart is published, and no
-  new right is needed. The other engines change only where a line below names them or every engine.
+- A site that does nothing keeps its databases, passwords, secrets and volumes, and no database restarts. The only new right of this
+  change is the one for the volumes, above. The other engines change only where a line below names them or every engine.
 
 ### Changed
 
@@ -38,5 +38,3 @@
   (`restore_max_replicas`). From three instances into three or into one it works.
 - **The password of a database user whose name ends in `_marker` stays**, for every engine with users. The periodic clean-up took its secret for the leftover of a
   deleted database and removed it.
-- **A new password of a MariaDB database works within about a minute**, for `app` and for a customer's own users. It took up to 11
-  hours, and the old one worked until then. Existing databases get it with their next reset.

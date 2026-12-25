@@ -54,13 +54,19 @@ test("an older API without these answers: the page takes uploads and says no err
   await expect(page.getByText("Mock failure")).toHaveCount(0)
 })
 
-test("a token that is stored already can be deleted where nothing uses it", async ({ page }) => {
+// It can open a connected domain under DNS all the same, so a new value has to have a place here.
+test("a token that is stored already can be replaced and deleted where the site gets no certificates", async ({ page }) => {
   await page.addInitScript(() => {
     (globalThis as Hooks).__mockDnsTokens = [{ id: "dns-old", name: "old", provider: "cloudflare", zones: [{ name: "example.net", zoneId: "z", active: true, editable: false }] }]
   })
   await page.goto(PATH)
-  await expect(page.getByText("nothing uses these tokens now")).toBeVisible()
+  await expect(page.getByText("This site gets no certificates by itself. A token can still open a domain under DNS.")).toBeVisible()
   await expect(page.getByRole("button", { name: "Add token" })).toHaveCount(0)
+  await page.getByRole("button", { name: "Replace token old" }).click()
+  await page.getByRole("dialog").getByLabel("Cloudflare API token").fill("cf-0123456789abcdef")
+  await page.getByRole("dialog").getByRole("button", { name: "Replace token" }).click()
+  await expect(page.getByText("DNS token old stored")).toBeVisible()
+  await expect.poll(() => calls(page, "PUT /project/prj-aurora/dns-credentials/dns-old")).toHaveLength(1)
   await page.getByRole("button", { name: "Delete token old" }).click()
   await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click()
   await expect(page.getByRole("heading", { name: "DNS tokens" })).toHaveCount(0)

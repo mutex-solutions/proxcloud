@@ -82,6 +82,9 @@ on("POST /pricing/:pid/service/:serviceId/types", ({ opts }) => ({
   data: ((opts.body as { billingResources?: BillingResource[] })?.billingResources ?? []).map(mockPrice),
 }))
 
+// __mockPortalRecord: a spec's stand-in for a set of records in which the portal needs some values.
+type PortalRecord = { name: string; type: string; managed: { owner: string; values: string[] }[] }
+const portalRecord = () => (globalThis as { __mockPortalRecord?: PortalRecord }).__mockPortalRecord
 on("GET /project/:pid/cloud/:resourceId/records", ({ params }) => {
   const name = db.cloud.find((x) => x.id === params.resourceId)?.data?.zone?.name
   return {
@@ -89,6 +92,7 @@ on("GET /project/:pid/cloud/:resourceId/records", ({ params }) => {
       { name, type: "NS", ttl: 3600, records: [{ content: "ns1.example.net.", disabled: false }] },
       // __mockRecordTtl: a spec's stand-in for the TTL.
       { name: `www.${name}`, type: "A", ttl: (globalThis as { __mockRecordTtl?: number }).__mockRecordTtl ?? 300, records: [{ content: "203.0.113.10", disabled: false }] },
+      ...(portalRecord() ? [portalRecord()] : []),
     ],
   }
 })
@@ -459,6 +463,13 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
     case "GET_SETTINGS": return ok(bucketSettings)
     case "ENABLE_WEBSITE": return ok({ enabled: true, indexDocument: "index.html" })
     case "DISABLE_WEBSITE": return ok({ enabled: false })
+
+    // DNS zones: the portal's own values stay, and the answer names them.
+    case "SET_RECORD": case "DELETE_RECORD": {
+      const own = portalRecord()
+      const kept = own?.name === data?.name && own?.type === data?.type ? own!.managed.flatMap((m) => m.values) : []
+      return ok(kept.length ? { kept } : {})
+    }
 
     // Load balancers: the members as the appliance holding the address sees them, and a replace that starts.
     case "GET_HEALTH":

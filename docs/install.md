@@ -188,7 +188,7 @@ reached the management cluster, which moved at `make install`. With `images.buil
 From cluster chart 0.2.2 the control planes of tenant clusters request CPU
 ([why](managed-k8s.md#cpu-of-a-hosted-control-plane)). An etcd beside them that requests none is served last on a busy machine, and
 every API server waits for it. The installer's own sandbox cluster takes the chart of the checkout at the next `make upgrade` or `make install`, so do
-this **before** that one. A later `make install` keeps the request. On the first management host, for three members:
+this **before** that one: the request first, then `make services`, then `make upgrade`. A later `make install` keeps the request. On the first management host, for three members:
 
 ```bash
 export KUBECONFIG=/root/services.kubeconfig

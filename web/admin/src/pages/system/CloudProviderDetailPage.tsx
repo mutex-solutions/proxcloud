@@ -1183,6 +1183,27 @@ function ConnectionTab({ id, provider }: TabProps) {
       </Card>
     )
   }
+  if (provider.config?.provider === "registry") {
+    const c = asObj(provider.config), reg = asObj(c.registry)
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-eyebrow">Container registry</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <Row label="Registry name" value={str(reg.host)} />
+          <Row label="Quota of a project (GiB)" value={reg.defaultQuotaGiB != null ? String(reg.defaultQuotaGiB) : ""} />
+          <Row label="Functions can run its images" value={reg.functions === true ? "Yes" : "No"} />
+          <Row label="Region" value={str(c.region)} />
+          <p className="mt-4 text-sm text-muted-foreground">
+            <Link to="/platform" className="underline underline-offset-4">Managed services</Link> built it. The quota is
+            changed there, and applied; the registry's name stays. A project can use the registry once it is attached, on the tab
+            Projects.
+          </p>
+        </CardContent>
+      </Card>
+    )
+  }
   return <Note>Unknown provider type "{str(provider.config?.provider)}" — no connection settings to show.</Note>
 }
 

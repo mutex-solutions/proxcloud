@@ -104,3 +104,56 @@ test("with both providers a zone is created at the one that serves zones", async
   await page.getByRole("button", { name: "Create zone" }).click()
   await expect(page.getByRole("dialog", { name: "Create zone" })).toBeVisible()
 })
+
+// The API keeps the portal's own values at a save and at a delete, and names them.
+test("the values the portal needs are marked, stay, and are named after a save and a delete", async ({ page }) => {
+  const name = "_acme-challenge.shop.example.org."
+  await page.addInitScript((name) => {
+    ;(globalThis as { __mockPortalRecord?: object }).__mockPortalRecord = {
+      name, type: "TXT", ttl: 60, records: [{ content: '"mine"' }, { content: '"proof-1"' }, { content: '"proof-2"' }],
+      managed: [{ owner: "cert/c-1", values: ["proof-1"] }, { owner: "another project", values: ["proof-2"] }],
+    }
+  }, name)
+  await page.goto("/p/prj-aurora/dns")
+  await page.getByRole("row", { name: /shop\.example\.org/ }).getByRole("button", { name: "Records" }).click()
+  const zone = page.getByRole("dialog", { name: "shop.example.org." })
+  await expect(zone).toContainText("replaces all its records, but for the values the portal needs")
+  const row = zone.getByRole("row", { name: new RegExp(name) })
+  await expect(row).toContainText("The portal needs this for a certificate: proof-1")
+  await expect(row).toContainText("The portal needs this for somebody else on this cloud: proof-2")
+  await expect(zone.getByRole("row", { name: /www\.shop\.example\.org/ })).not.toContainText("The portal needs")
+
+  await zone.getByLabel("Name").fill("www")
+  await zone.getByLabel("Content, one record per line").fill("203.0.113.11")
+  await zone.getByRole("button", { name: "Save record" }).click()
+  await expect(page.getByText("Record saved.", { exact: true })).toBeVisible() // nothing was kept, nothing is said of it
+  await zone.getByLabel("Name").fill(name)
+  await zone.getByRole("combobox", { name: "Record type" }).click()
+  await page.getByRole("option", { name: "TXT" }).click()
+  await zone.getByLabel("Content, one record per line").fill("other")
+  await zone.getByRole("button", { name: "Save record" }).click()
+  await expect(page.getByText(`Record saved. ${name} TXT keeps the values the portal needs: proof-1, proof-2`)).toBeVisible()
+
+  await row.getByRole("button", { name: `Delete ${name} TXT` }).click()
+  const question = page.getByRole("dialog", { name: `Delete TXT records of ${name}?` })
+  await expect(question).toContainText("All of them go, but for the values the portal needs")
+  await expect(question).toContainText("The portal needs this for a certificate: proof-1")
+  await question.getByRole("button", { name: "Delete records" }).click()
+  await expect(page.getByText(`Records deleted. ${name} TXT keeps the values the portal needs: proof-1, proof-2`)).toBeVisible()
+})
+
+test("a late answer to a save leaves what was typed since", async ({ page }) => {
+  await page.addInitScript(() => {
+    ;(globalThis as { __mockLatency?: (call: string) => number | undefined }).__mockLatency = (call) => (call.endsWith("/action") ? 1500 : undefined)
+  })
+  await page.goto("/p/prj-aurora/dns")
+  await page.getByRole("row", { name: /shop\.example\.org/ }).getByRole("button", { name: "Records" }).click()
+  const zone = page.getByRole("dialog", { name: "shop.example.org." })
+  await zone.getByLabel("Name").fill("www")
+  await zone.getByLabel("Content, one record per line").fill("203.0.113.11")
+  await zone.getByRole("button", { name: "Save record" }).click()
+  await zone.getByLabel("Name").fill("api")
+  await expect(page.getByText("Record saved.", { exact: true })).toBeVisible()
+  await expect(zone.getByLabel("Name")).toHaveValue("api")
+  await expect(zone.getByLabel("Content, one record per line")).toHaveValue("203.0.113.11")
+})

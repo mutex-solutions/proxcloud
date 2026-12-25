@@ -5,7 +5,7 @@
 ## One instance or several
 
 - **One instance** is one copy on one machine. If that machine fails, the database is away until the instance runs again on its disk. Nothing takes over.
-- **Several instances** are one that takes the writes and others that follow it. If the machine of the first one fails, one on another machine takes over at the same address. Until then nobody can write, and open connections are cut. With PostgreSQL this is about a minute and a half. It is six minutes or more when the platform's component that switches the instances was on the same machine. With MariaDB plan for more: in some tests nothing took over, and nobody could write until the machine was back.
+- **Several instances** are one that takes the writes and others that follow it. If the machine of the first one fails, one on another machine takes over at the same address. Until then nobody can write, and open connections are cut. With PostgreSQL this is about a minute and a half. When the platform's component that switches the instances was on the same machine, expect half a minute more if your operator runs the platform in release 0.18.0 or newer, and six minutes or more in all if it is older. With MariaDB plan for more: in some tests nothing took over, and nobody could write until the machine was back.
 
 Where a location can put several instances on one machine, the create form says so. Such instances stop together, and when all of them do, nothing takes over.
 
