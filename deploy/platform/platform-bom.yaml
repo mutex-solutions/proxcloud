@@ -37,7 +37,7 @@ seed:
     installScript: {url: "https://raw.githubusercontent.com/k3s-io/k3s/v1.36.8%2Bk3s1/install.sh", sha256: 46177d4c99440b4c0311b67233823a8e8a2fc09693f6c89af1a7161e152fbfad}
 images:
   kubeVip: "ghcr.io/kube-vip/kube-vip:v1.3.2@sha256:50b25c001fe19628a932b42ec6f8ec31bb65a5e1811a723a57ceddbc5cd5aade"
-  clusterctl: "ghcr.io/mutex-solutions/proxcloud-clusterctl:v1.14.4-4@sha256:dd5e718470c88293cc792b819cb297372126adebb52006b6b2edff2fa5b64525"   # carries the provider YAMLs of capi.*
+  clusterctl: "ghcr.io/mutex-solutions/proxcloud-clusterctl:v1.14.4-5@sha256:4a9b1b28b843f550d9e09eddf54c8ceff1e565a33adc732561b5e8ae3cd33353"   # carries the provider YAMLs of capi.*
   capmox: "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.5@sha256:64c59d7992bd5e27e8d303159f2b5d6f4b8c189768f6153a1b44c4ddd5e8edc3"   # the image capi.*.infrastructure proxmox:v0.9.2 runs: that version built with go-proxmox v0.12.0 (deploy/capmox)
   rustfs: "ghcr.io/rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c"   # the RustFS server the objectstore components run: the rustfs chart has no digest field, so the image is pinned here
 capi:
