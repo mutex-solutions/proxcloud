@@ -78,8 +78,9 @@ base currency.
 
 ### Project locations
 
-`GET /api/v1/project/{id}/resource-types` lists the project's providers in attachment order. Each entry has its
-`serviceId`, `region` and the `resourceTypes` it offers. A Proxmox provider lists only the region the project uses.
+`GET /api/v1/project/{id}/resource-types` lists the project's providers in attachment order, followed by enabled
+Proxmox providers with no offerings, even if they have no rows. Each entry has its `serviceId`, `region` and the
+`resourceTypes` it offers. A Proxmox provider lists only the region the project uses.
 
 - `location` is the ID of the Proxmox provider, not a region name. Group entries by this ID. A missing `location`
   means the service applies everywhere or has no assigned location.
@@ -96,11 +97,15 @@ still have rows at the selected location. Keep its list and details available, w
 
 `POST /api/v1/project/{id}/resource?type=SERVER&location={locationId}` filters before paging. Keep the location on each
 page. Only rows known to belong to a different location are left out. Rows without a provider and rows of disabled,
-detached or unassigned providers appear in every location. An empty location or one with no provider in the project
-returns `400`. Without `location` the list still covers the whole project. SSH keys, certificates and search stay global.
+detached or unassigned providers appear in every location. `location=` with no ID, or an ID outside the project,
+returns `400`. An attached location with no rows returns an empty list. Without `location` the list still covers the
+whole project. SSH keys, certificates and search stay global. Cloud hits in `GET /api/v1/search/{projectId}` include
+`data.serviceId`. Match it to the provider's `location` before opening the list or detail page.
 
 `GET /api/v1/project/{id}/resources/counts?location={locationId}` returns the same counts as the location entry, including
-all security groups in the list. Without `location` it still discounts the default group of each provider.
+all security groups in the list. Without `location` it still discounts the default group of each provider. When there
+are no entries in `resource-types`, use `GET /api/v1/project/{id}/resources/counts?includeDefaultGroups=true` for the
+project-wide list sizes. Cached lists and details need no provider headers.
 
 An object store entry also carries, for a caller who may read the project's API access:
 

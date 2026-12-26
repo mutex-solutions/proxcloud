@@ -28,13 +28,13 @@ export function useProjectId(): string {
 }
 
 // Only the pages with a switch get a context. Other pages and older APIs keep their original queries and scope.
-type Place = Location & { location: string }
+export type Place = Location & { location: string }
 export const LocationContext = createContext<{
   current: Place
   choices: Place[]
   search: string
   select: (id: string) => void
-  setDirty: (changed: boolean) => void
+  registerDraft: () => () => void
 } | undefined>(undefined)
 
 export function locationName(place: Place) {
@@ -43,38 +43,56 @@ export function locationName(place: Place) {
 
 // A page stays visible for existing rows even after the provider stopped offering new ones.
 export function useCanCreate(type: string) {
-  const place = useContext(LocationContext)?.current
-  return !place || (place.serviceId === place.location && !!place.resourceTypes?.includes(type))
+  // Check the provider that receives the request, even without a location switch.
+  return !!useCloudProvider(useProjectId())?.resourceTypes?.includes(type)
+}
+
+// Radix controls outside a native form report changes through their own callbacks, not a bubbling change event.
+export const DialogEdit = createContext<(() => void) | undefined>(undefined)
+
+export function useDialogChange<T>(onChange?: (value: T) => void) {
+  const edit = useContext(DialogEdit)
+  return edit && onChange ? (value: T) => { edit(); onChange(value) } : onChange
 }
 
 export function useLocationForm(changed: boolean) {
-  const setDirty = useContext(LocationContext)?.setDirty
+  const registerDraft = useContext(LocationContext)?.registerDraft
   // Back can arrive before a state update has re-registered the router's blocker.
   useLayoutEffect(() => {
-    if (!setDirty || !changed) return
-    setDirty(true)
-    return () => setDirty(false)
-  }, [setDirty, changed])
+    if (changed) return registerDraft?.()
+  }, [registerDraft, changed])
 }
 
 // Remember a project's last choice across visits, but never let another tab move an open form. A link wins over both.
 export function useLocationSwitch(pid: string, base?: string, rowId?: string) {
-  const { data } = useLocations(pid)
+  const { data, isPending } = useLocations(pid)
   const qc = useQueryClient()
   const navigate = useNavigate()
   const { pathname, search, hash } = useLocation()
-  const dirty = useRef(false)
-  const setDirty = useCallback((changed: boolean) => { dirty.current = changed }, [])
+  // A dialog can open over an edited page. Closing it must not clear the page's draft.
+  const drafts = useRef(0)
+  const registerDraft = useCallback(() => {
+    drafts.current++
+    return () => { drafts.current-- }
+  }, [])
   const places = new Map<string, Place>()
   for (const entry of data ?? []) {
     if (entry.location && (!places.has(entry.location) || entry.serviceId === entry.location)) {
       places.set(entry.location, { ...entry, location: entry.location })
     }
   }
+  // Search also starts on pages without a switch. Resolve its hits just like a direct link, never by region name.
+  const byService = new Map<string, Place>()
+  if (places.size > 1) {
+    for (const entry of data ?? []) {
+      const place = entry.location && places.get(entry.location)
+      if (place && entry.serviceId) byService.set(entry.serviceId, place)
+    }
+  }
   const active = !!base && places.size > 1
   // Load the row before its page starts asking for features, sizes or networks. The page reuses this query.
   const row = useCloudResource(pid, active ? rowId : undefined)
-  const own = row.data?.serviceId && data?.find((entry) => entry.serviceId === row.data?.serviceId)?.location
+  const own = byService.get(row.data?.serviceId ?? "")?.location
   const locationKey = `project-location:${pid}`
   const query = new URLSearchParams(search)
   let remembered = ""
@@ -105,7 +123,7 @@ export function useLocationSwitch(pid: string, base?: string, rowId?: string) {
     message: "Discard your changes and switch location?",
     when: ({ nextLocation }) => {
       const next = new URLSearchParams(nextLocation.search).get("location")
-      return dirty.current && !!id && !!next && next !== id && places.has(next)
+      return drafts.current > 0 && !!id && !!next && next !== id && places.has(next)
     },
   })
   const choices = [...places.values()].sort((a, b) => (a.order ?? 0) - (b.order ?? 0) ||
@@ -117,7 +135,11 @@ export function useLocationSwitch(pid: string, base?: string, rowId?: string) {
     // A detail link belongs to its row: leave it for the list in the new location.
     navigate({ pathname: rowId ? base : pathname, search: `?location=${encodeURIComponent(next)}` })
   }
-  return { pending, selection: current && { current, choices, select, setDirty, search: `?location=${encodeURIComponent(current.location)}` } }
+  return {
+    pending,
+    searchPlaces: isPending ? undefined : byService,
+    selection: current && { current, choices, select, registerDraft, search: `?location=${encodeURIComponent(current.location)}` },
+  }
 }
 
 // Locations (one per attached cloud service × region) — the cloud-call scope
@@ -133,16 +155,20 @@ export function useLocations(pid: string, options?: { retryOnMount?: boolean }) 
   })
 }
 
-export function useCloudScope(pid: string): CloudScope | undefined {
+function useCloudProvider(pid: string) {
   const { data } = useLocations(pid)
   // Generic compute/network/storage pages need a compute (Proxmox) scope. A project can
   // also attach an object store (buckets only), Kamaji (managed Kubernetes control planes) or
   // DBaaS (managed databases), and any may appear first — skip them all, mirroring the
   // backend's resolveServiceID.
   const at = useContext(LocationContext)?.current.location
-  const loc = at
+  return at
     ? data?.find((entry) => entry.serviceId === at)
     : data?.find((candidate) => !isObjectProvider(candidate.provider) && candidate.provider !== "kamaji" && candidate.provider !== "dbaas" && candidate.provider !== "sandbox") ?? data?.[0]
+}
+
+export function useCloudScope(pid: string): CloudScope | undefined {
+  const loc = useCloudProvider(pid)
   if (!loc?.serviceId || !loc?.region) return undefined
   return { serviceId: loc.serviceId, region: loc.region }
 }
@@ -200,7 +226,7 @@ export function useCloudList(pid: string, type: string, extraQuery = "", refetch
         method: "POST",
         cloud: scope,
       }),
-    enabled: !!pid && !!(scope || location),
+    enabled: !!pid,
     refetchInterval,
   })
 }
@@ -214,7 +240,7 @@ export function useCloudCursorList(pid: string, type: string, extraQuery = "", p
   return useCursorList<CloudResource>(
     ["cloud", pid, type, extraQuery],
     `/project/${pid}/resource?type=${type}${extraQuery}${location}`,
-    { method: "POST", cloud: scope, location, enabled: !!pid && !!(scope || location), pollWhile },
+    { method: "POST", cloud: scope, location, enabled: !!pid, pollWhile },
   )
 }
 
@@ -223,7 +249,7 @@ export function useCloudResource(pid: string, resourceId?: string, pollWhile?: (
   return useQuery({
     queryKey: ["cloud-resource", pid, resourceId],
     queryFn: () => apiFetch<CloudResource>(`/project/${pid}/cloud/${resourceId}`, { cloud: scope }),
-    enabled: !!pid && !!resourceId && !!scope,
+    enabled: !!pid && !!resourceId,
     // A 404 ends it: the resource is gone, and the next failure would hide that behind the data still in the cache.
     refetchInterval: (q) => {
       const gone = q.state.error instanceof ApiError && q.state.error.status === 404

@@ -94,6 +94,27 @@ func TestProjectLocations(t *testing.T) {
 				if got, _ := json.Marshal(entry); string(got) != `{"country":"GB","displayName":"City a","name":"r-a","provider":"proxmox","region":"r-a","resourceTypes":["SERVER","BAREMETAL_SERVER","KEYPAIR","SERVER_GROUP"],"serviceId":"a","serviceName":"pve-a"}` {
 					t.Errorf("old fields changed: %s", got)
 				}
+				// Disabling the only provider leaves the cached rows readable, including the default group.
+				set("externalService", "a", pgdoc.M{"status": "DISABLED"})
+				s.insert(t, "a", cloud.TypeSecurityGroup, "default", nil)
+				get("/project/p1/resource-types", &places)
+				var raw, legacy struct{ Data map[string]int }
+				get("/project/p1/resources/counts?includeDefaultGroups=true", &raw)
+				get("/project/p1/resources/counts", &legacy)
+				var volumes struct{ Data []cloud.CloudResource }
+				if err := json.Unmarshal([]byte(list("type=VOLUME&limit=50")), &volumes); err != nil {
+					t.Fatal(err)
+				}
+				if len(places.Data) != 0 || len(volumes.Data) == 0 || raw.Data[cloud.TypeVolume] != len(volumes.Data) ||
+					raw.Data[cloud.TypeSecurityGroup] != 1 || legacy.Data[cloud.TypeSecurityGroup] != 0 {
+					t.Fatalf("disabled provider: %v, volumes: %v, counts: %v, legacy: %v", places, volumes, raw, legacy)
+				}
+				var detail struct{ Data cloud.CloudResource }
+				get("/project/p1/cloud/"+volumes.Data[0].ID, &detail)
+				if detail.Data.ID != volumes.Data[0].ID {
+					t.Errorf("cached volume: %v", detail)
+				}
+				set("externalService", "a", pgdoc.M{"status": "PUBLIC"})
 				// On a site with one location an existing service still has its own label.
 				mustInsert(t, s.db, "externalService", kamajiRow("managed", "r", pgdoc.M{"proxmoxServiceId": "a"}, pgdoc.M{
 					"services": pgdoc.M{"kubernetes": pgdoc.M{"r": true}}, "regions": pgdoc.M{"r": pgdoc.M{"displayName": "Managed"}},
@@ -103,7 +124,49 @@ func TestProjectLocations(t *testing.T) {
 				if len(places.Data) != 2 || places.Data[1]["displayName"] != "Managed" || places.Data[1]["location"] != "a" {
 					t.Errorf("single-location labels changed: %v", places)
 				}
+				// An enabled location with no offerings still belongs to the project, even before its first row.
+				mustInsert(t, s.db, "externalService", proxmoxRow("b", "r-b"))
+				set("project", "p1", pgdoc.M{"services": []pgdoc.M{{"serviceId": "a", "region": "r-a"}, {"serviceId": "b", "region": "r-b"}}})
+				var attached struct {
+					Data []struct {
+						Location      string
+						ResourceTypes []string
+						Counts        map[string]int
+					}
+				}
+				get("/project/p1/resource-types", &attached)
+				if len(attached.Data) != 2 || attached.Data[1].Location != "b" || len(attached.Data[1].ResourceTypes) != 0 || attached.Data[1].Counts["TOTAL"] != 0 {
+					t.Fatalf("empty location: %+v", attached)
+				}
+				if err := json.Unmarshal([]byte(list("type=VOLUME&location=b")), &volumes); err != nil || len(volumes.Data) != 0 {
+					t.Fatalf("empty list: %v, %v", volumes, err)
+				}
+				// A detached provider's volume is counted in b just as it is listed there.
+				id := s.insert(t, "detached", cloud.TypeVolume, "old", nil)
+				get("/project/p1/resource-types", &attached)
+				if err := json.Unmarshal([]byte(list("type=VOLUME&location=b")), &volumes); err != nil {
+					t.Fatal(err)
+				}
+				if len(volumes.Data) != 1 || volumes.Data[0].ID != id || len(attached.Data) != 2 || attached.Data[1].Counts[cloud.TypeVolume] != len(volumes.Data) {
+					t.Errorf("retained volume: %+v, locations: %+v", volumes, attached)
+				}
 				return
+			}
+			// Project search must identify the owning provider even for rows with the same region label.
+			serverID, volumeID := s.id(t, "b", "101"), s.id(t, "b", twoClustersVolume)
+			set("cloudResource", serverID, pgdoc.M{"region": "r-a"})
+			var hits struct {
+				Data []struct {
+					Data struct{ ID, ServiceID string }
+				}
+			}
+			get("/search/p1", &hits)
+			owners := map[string]string{}
+			for _, hit := range hits.Data {
+				owners[hit.Data.ID] = hit.Data.ServiceID
+			}
+			if owners[serverID] != "b" || owners[volumeID] != "b" {
+				t.Errorf("search providers: %+v", owners)
 			}
 			// Both services have rows. Only the one hidden by the operator must stay out of the menu.
 			set("platformConfiguration", cfgID, pgdoc.M{"hiddenServices": []string{"compute"}})

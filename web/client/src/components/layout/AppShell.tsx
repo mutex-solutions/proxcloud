@@ -1,9 +1,11 @@
+import { useQuery } from "@tanstack/react-query"
 import { matchRoutes, NavLink, Outlet, useLocation, useNavigate, useParams } from "react-router-dom"
 import {
   Boxes, BarChart3, BookOpen, Camera, Check, ChevronsUpDown, Database, DatabaseZap, FileClock, FolderKanban, HardDrive,
   Image, KeyRound, LayoutDashboard, MapPin, LogOut, Monitor, Moon, Network, Package, Scale,
   ExternalLink, Search as SearchIcon, Server, Settings, Shield, ShieldCheck, SquareFunction, SquareTerminal, Sun, UserCircle, Users, Wallet, FolderTree, Globe } from "lucide-react"
 import { useEffect, useState } from "react"
+import { apiFetch } from "@/lib/api"
 import { useAuth } from "@/lib/auth"
 import {
   LocationContext, locationName, useLocationSwitch, useCloudFeatures, useFeatures, useLocations,
@@ -124,21 +126,30 @@ function useNavGate(pid: string) {
   const services = useProjectServices(pid)
   const functionsOn = !!services.data?.some((s) => s.functions)
   const items = init.data?.menu?.items
-  const multiple = new Set(locations.data?.map((entry) => entry.location).filter(Boolean)).size > 1
+  const places = locations.data?.filter((entry) => entry.location) ?? []
+  // With no enabled provider there is no entry to carry the project's retained row counts.
+  const noProviders = locations.data?.length === 0
+  const counts = useQuery({
+    queryKey: ["locations", pid, "counts"],
+    queryFn: () => apiFetch<Record<string, number>>(`/project/${pid}/resources/counts?includeDefaultGroups=true`),
+    enabled: noProviders,
+  })
   const featureSet = features ? new Set(features) : undefined
   const allows = (it: Item, at?: string) => {
     if (it.waitForMenu && !items) return false
     const type = it.resourceType
     // Before resolving a deep link, rows anywhere in the project suffice. Then check only the selected location.
-    const retained = multiple && type && locations.data?.some((entry) => entry.location && (!at || entry.location === at) && entry.counts?.[type])
+    const retained = type && (noProviders ? counts.data?.[type] : locations.data?.some((entry) =>
+      (!at || entry.location === at) && entry.counts?.[type]
+    ))
+    if (it.service && init.data?.menu?.hiddenServices?.includes(it.service)) return false
     if (it.service && items) {
       const service = items[it.service]
-      if (init.data?.menu?.hiddenServices?.includes(it.service)) return false
       // An operator's custom link with the same name is not an enabled service.
       if (service ? service.enabled !== true || service.newMenuItem === true : !retained) return false
     }
-    if (at && type && type !== "TOTAL" && !retained && !locations.data?.some((entry) =>
-      entry.location === at && entry.resourceTypes?.includes(type === "LOAD_BALANCER" ? "NETWORK" : type)
+    if ((places.length || noProviders) && type && type !== "TOTAL" && !retained && !places.some((entry) =>
+      (!at || entry.location === at) && entry.resourceTypes?.includes(type === "LOAD_BALANCER" ? "NETWORK" : type)
     )) return false
     if (it.feature && featureSet && !featureSet.has(it.feature)) return false
     if (it.cloudFeature && !cloudFeatures.has(it.cloudFeature)) return false
@@ -147,7 +158,7 @@ function useNavGate(pid: string) {
     return true
   }
   // Until /init and the locations have answered, the provider's features are unknown: a route waits, the menu does not.
-  return { items, allows, pending: init.isPending || locations.isPending, servicesPending: services.isPending }
+  return { items, allows, pending: init.isPending || locations.isPending || counts.isLoading, servicesPending: services.isPending }
 }
 
 function gatedNavGroups(pid: string, { items, allows }: ReturnType<typeof useNavGate>, at?: string): Group[] {
@@ -223,7 +234,7 @@ export function AppShell() {
   // Wait for the project-wide gate before looking up a deep link. The row can then move us to its own location.
   const waiting = item && (item.service || item.feature || item.cloudFeature) && (gate.pending || (item.functions && gate.servicesPending))
   const base = !waiting && item?.resourceType && gate.allows(item) ? match?.pathnameBase : undefined
-  const { pending, selection } = useLocationSwitch(pid, base, rowId)
+  const { pending, selection, searchPlaces } = useLocationSwitch(pid, base, rowId)
   const at = selection?.current.location
   const gatedGroups = gatedNavGroups(pid, gate, at)
   const hidden = item && !gate.allows(item, at) ? item : undefined
@@ -410,7 +421,7 @@ export function AppShell() {
             </DropdownMenu>
           </div>
         </header>
-        <SearchModal pid={pid} open={searchOpen} onOpenChange={setSearchOpen} />
+        <SearchModal pid={pid} places={searchPlaces} open={searchOpen} onOpenChange={setSearchOpen} />
         <main className="flex-1 px-4 py-6 md:px-6">
           <div className="mx-auto w-full max-w-6xl">
             <ProjectStatusNotice pid={pid} init={init} />

@@ -506,7 +506,7 @@ func (h *Handler) projectInit(w http.ResponseWriter, r *http.Request) {
 // search returns the prefilled search items the project header search box filters CLIENT-SIDE
 // (there is no query param — the FE filters the full set). Aggregates three search sources, each
 // gated on its feature: cloud-resource search (feature "search") groups the project's cloud
-// resources by type → {type, data:{name,…,id,region}}; project search (feature "search") → every
+// resources by type → {type, data:{name,…,id,serviceId,region}}; project search (feature "search") → every
 // project the user can see as {type:"PROJECT", data:{id,name}}; bill search (feature
 // "billing"&"search") → the billing profile's bills as {type:"BILL", data:{id,status}}.
 func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
@@ -527,6 +527,7 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 				cr := &resources[i]
 				vals := searchValuesForResource(cr)
 				vals["id"] = cr.ID
+				vals["serviceId"] = cr.ServiceID
 				vals["region"] = cr.Region
 				items = append(items, map[string]any{"type": cr.Type, "data": vals})
 			}

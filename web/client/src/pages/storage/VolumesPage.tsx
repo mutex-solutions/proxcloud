@@ -25,7 +25,7 @@ import {
 import { apiFetch } from "@/lib/api"
 import { fmtGiB, timeAgo } from "@/lib/format"
 import {
-  LocationContext, sameService, useCanCreate, useCloudCursorList, useCloudFeatures, useCloudList, useLocationForm,
+  LocationContext, sameService, useCanCreate, useCloudCursorList, useCloudFeatures, useCloudList,
   useProjectId, useProjectQuota, useServiceScope,
 } from "@/lib/hooks"
 import { volumeCreateQuotaViolations } from "@/lib/quota"
@@ -80,7 +80,6 @@ export default function VolumesPage() {
 
   // An open dialog works in the location of its server or volume: volume types, quota and the request itself.
   const location = useContext(LocationContext)?.current.location
-  useLocationForm(!!(form.name || form.size !== "10" || form.type || form.serverId))
   const picked = createOpen ? servers?.find((s) => s.id === form.serverId) : (retypeTarget ?? attachTarget)
   const scope = useServiceScope(pid, picked?.serviceId)
   const projectQuota = useProjectQuota(pid, scope)
@@ -418,7 +417,7 @@ export default function VolumesPage() {
         </>
       )}
 
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+      <Dialog open={createOpen} onOpenChange={setCreateOpen} hasDraft={!!(form.name || form.size !== "10" || form.type || form.serverId)}>
         <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Create volume</DialogTitle>

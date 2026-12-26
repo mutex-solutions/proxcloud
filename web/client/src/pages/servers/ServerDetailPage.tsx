@@ -43,7 +43,7 @@ import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import { isValidServerName, SERVER_NAME_RULE } from "@/lib/server-name"
 import { fmtBytes, fmtDateTime, fmtGiB, fmtMiB, fmtMoney, fmtRate, timeAgo } from "@/lib/format"
 import { gpuFromFlavor, sameGpus } from "@/lib/quota"
-import { sameService, useCloudFeatures, useCloudList, useCloudResource, useCloudScope, useFirewallNotEnforcing, useProjectId, usePublicNetworks, useServiceScope } from "@/lib/hooks"
+import { sameService, useCloudFeatures, useCloudList, useCloudResource, useCloudScope, useLocationForm, useFirewallNotEnforcing, useProjectId, usePublicNetworks, useServiceScope } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
 import { ServerProtection } from "./ServerProtection"
 import { ClusterMachine, ServerDeleteVolumes } from "./ServersPage"
@@ -689,7 +689,7 @@ export function ServerDetailPage() {
       </Dialog>
 
       {/* Set password */}
-      <Dialog open={dialog === "password"} onOpenChange={(o) => !o && closeForm()}>
+      <Dialog open={dialog === "password"} onOpenChange={(o) => !o && closeForm()} hasDraft={!!passwordUser}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Set password</DialogTitle>
@@ -736,7 +736,7 @@ export function ServerDetailPage() {
       </Dialog>
 
       {/* Delete */}
-      <Dialog open={dialog === "delete"} onOpenChange={(o) => !o && closeForm()}>
+      <Dialog open={dialog === "delete"} onOpenChange={(o) => !o && closeForm()} hasDraft={deleteVolumes}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Delete server</DialogTitle>
@@ -874,6 +874,7 @@ function NetworkTab({
   const ports = useCloudList(pid, "PORT", `&deviceId=${ext}`)
   const allPorts = useCloudList(pid, "PORT")
   const [attachId, setAttachId] = useState("")
+  useLocationForm(!!attachId)
 
   const invalidate = () =>
     setTimeout(() => void qc.invalidateQueries({ queryKey: ["cloud", pid, "PORT"] }), 1500)
@@ -1050,6 +1051,7 @@ function SecurityTab({
 }: { pid: string; resourceId: string; scope?: CloudScope }) {
   const qc = useQueryClient()
   const [addName, setAddName] = useState("")
+  useLocationForm(!!addName)
 
   const attached = useQuery({
     queryKey: ["server-action", pid, resourceId, "LIST_SECURITY_GROUPS"],
@@ -1164,6 +1166,7 @@ function VolumesTab({ pid, server, scope }: { pid: string; server: CloudResource
   const qc = useQueryClient()
   const volumes = useCloudList(pid, "VOLUME")
   const [attachId, setAttachId] = useState("")
+  useLocationForm(!!attachId)
 
   const invalidate = () =>
     setTimeout(() => void qc.invalidateQueries({ queryKey: ["cloud", pid, "VOLUME"] }), 1500)
@@ -1357,6 +1360,7 @@ function PublicIpCard({
   const qc = useQueryClient()
   const networks = usePublicNetworks(pid, scope)
   const [networkId, setNetworkId] = useState("")
+  useLocationForm(!!networkId)
   const [reboot, setReboot] = useState(false)
   const publicIps = serverAddresses(server).filter((a) => a.public).map((a) => a.addr)
   const change = useMutation({
@@ -1364,6 +1368,7 @@ function PublicIpCard({
       actionFetch(pid, resourceId, scope, p.action, p.networkId ? { networkId: p.networkId } : {}),
     onSuccess: (_d, p) => {
       toast.success(p.action === "ATTACH_PUBLIC_NETWORK" ? "Public IP attached" : "Public IP detached")
+      setNetworkId("")
       setReboot(true)
       void qc.invalidateQueries({ queryKey: ["cloud-resource", pid, resourceId] })
       void qc.invalidateQueries({ queryKey: ["cloud", pid, "FLOATING_IP"] })
@@ -1657,7 +1662,7 @@ function DiskSnapshotsTab({ pid, resourceId, scope, canRestore }: { pid: string;
           </Table>
         </Card>
       )}
-      <Dialog open={open} onOpenChange={setOpen}>
+      <Dialog open={open} onOpenChange={setOpen} hasDraft={!!snapName}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Create snapshot</DialogTitle>
@@ -1788,7 +1793,7 @@ function SnapshotsTab({
         </Card>
       )}
 
-      <Dialog open={open} onOpenChange={setOpen}>
+      <Dialog open={open} onOpenChange={setOpen} hasDraft={!!snapName}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Create image</DialogTitle>

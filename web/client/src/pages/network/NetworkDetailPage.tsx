@@ -259,7 +259,7 @@ function SubnetsTab({ pid, network }: { pid: string; network: CloudResource }) {
           </TableBody>
         </Table>
       </div>
-      <Dialog open={addOpen} onOpenChange={setAddOpen}>
+      <Dialog open={addOpen} onOpenChange={setAddOpen} hasDraft={!!cidr}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Add subnet</DialogTitle>

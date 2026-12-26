@@ -245,6 +245,150 @@ test("Back asks before a location change discards a server draft", async ({ page
   await expect(name).toHaveValue("another-draft")
 })
 
+test("Back protects a reopened volume draft, but not a fresh form after creation", async ({ page }) => {
+  await open(page, "/p/p1/volumes?location=a", two)
+  await choose(page, "b")
+  await expect(page).toHaveURL(/volumes\?location=b$/)
+  const create = page.getByRole("button", { name: "Create volume" }).first()
+  const dialog = page.getByRole("dialog")
+  const name = dialog.getByLabel("Name", { exact: true })
+  await create.click()
+  await name.fill("draft")
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  await expect(dialog).toHaveCount(0)
+  await create.click()
+  await expect(name).toHaveValue("draft")
+  const prompts: string[] = []
+  page.on("dialog", (prompt) => { prompts.push(prompt.message()); return prompt.dismiss() })
+  await page.goBack()
+  await expect.poll(() => prompts).toEqual(["Discard your changes and switch location?"])
+  await expect(page).toHaveURL(/volumes\?location=b$/)
+  await expect(name).toHaveValue("draft")
+  await dialog.getByRole("button", { name: "Create volume" }).click()
+  await expect(dialog).toHaveCount(0)
+  await create.click()
+  await expect(name).toHaveValue("")
+  await page.goBack()
+  await expect(placeButton(page)).toHaveAccessibleName("Location: City a")
+  expect(prompts).toHaveLength(1)
+})
+
+test("search resolves the location before leaving a draft for a detail or list", async ({ page }) => {
+  await open(page, "/p/p1/servers/new?location=a", {
+    ...two,
+    "/search/p1": [
+      { type: "SERVER", data: { id: "server-b-101", name: "web-b", serviceId: "b", region: "r-a" } },
+      { type: "VOLUME", data: { id: "volume-b-z:vm-101-free1", name: "free1-of-b", serviceId: "b" } },
+    ],
+  })
+  const name = page.getByLabel("Server name", { exact: true })
+  await name.fill("draft")
+  const prompts: string[] = []
+  page.on("dialog", (dialog) => {
+    prompts.push(dialog.message())
+    return prompts.length === 1 ? dialog.dismiss() : dialog.accept()
+  })
+  await page.keyboard.press("Control+k")
+  await page.getByRole("option", { name: /web-b.*City b/ }).click()
+  await expect.poll(() => prompts).toEqual(["Discard your changes and switch location?"])
+  await expect(page).toHaveURL(/servers\/new\?location=a$/)
+  await expect(name).toHaveValue("draft")
+  await page.keyboard.press("Control+k")
+  await page.getByRole("option", { name: /free1-of-b.*City b/ }).click()
+  await expect(page).toHaveURL(/volumes\?location=b$/)
+  await expect(page.getByText("free1-of-b")).toBeVisible()
+  await expect(page.getByText("free1-of-a")).toHaveCount(0)
+  expect(prompts).toHaveLength(2)
+})
+
+test("Forward keeps an edited subnet dialog when the switch is dismissed", async ({ page }) => {
+  await open(page, "/p/p1/networks/network-b-v1?location=b", { ...two, "/init/p1": { features: { b: ["subnets"] } } })
+  await choose(page, "a")
+  await expect(page).toHaveURL(/networks\?location=a$/)
+  await page.goBack()
+  await page.getByRole("tab", { name: "Subnets" }).click()
+  await page.getByRole("button", { name: "Add subnet" }).click()
+  const cidr = page.getByLabel("CIDR (optional)")
+  await cidr.fill("192.0.2.0/24")
+  const prompts: string[] = []
+  page.on("dialog", (dialog) => {
+    prompts.push(dialog.message())
+    return dialog.dismiss()
+  })
+  await page.goForward()
+  await expect.poll(() => prompts).toEqual(["Discard your changes and switch location?"])
+  await expect(page).toHaveURL(/network-b-v1\?location=b$/)
+  await expect(cidr).toHaveValue("192.0.2.0/24")
+  await page.getByRole("button", { name: "Cancel" }).click()
+  await expect(placeButton(page)).toHaveAccessibleName("Location: City b")
+  await page.goForward()
+  await expect(placeButton(page)).toHaveAccessibleName("Location: City a")
+  expect(prompts).toHaveLength(1)
+})
+
+test("a selection alone protects both a dialog and an inline server draft", async ({ page }) => {
+  await open(page, "/p/p1/servers/server-b-101?location=b", two)
+  await choose(page, "a")
+  await expect(page).toHaveURL(/servers\?location=a$/)
+  await page.goBack()
+  const prompts: string[] = []
+  page.on("dialog", (dialog) => {
+    prompts.push(dialog.message())
+    return dialog.dismiss()
+  })
+  await page.getByRole("button", { name: "More actions" }).click()
+  await page.getByRole("menuitem", { name: "Rebuild" }).click()
+  const dialog = page.getByRole("dialog")
+  await dialog.getByRole("combobox").click()
+  await page.getByRole("option", { name: "image-of-b" }).click()
+  await page.goForward()
+  await expect.poll(() => prompts).toHaveLength(1)
+  await expect(dialog.getByRole("combobox")).toContainText("image-of-b")
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  await page.getByRole("tab", { name: "Volumes" }).click()
+  await page.getByRole("combobox").click()
+  await page.getByRole("option", { name: /free1-of-b/ }).click()
+  // Closing another edited dialog must release only its own draft.
+  await page.getByRole("button", { name: "More actions" }).click()
+  await page.getByRole("menuitem", { name: "Rename" }).click()
+  await dialog.getByRole("textbox").fill("renamed")
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  await choose(page, "a")
+  await expect.poll(() => prompts).toHaveLength(2)
+  await expect(page.getByRole("combobox")).toContainText("free1-of-b")
+})
+
+for (const [path, name, role] of [["networks", "network", "checkbox"], ["load-balancers", "load balancer", "switch"]] as const) {
+  test(`Back respects a changed ${name} toggle but not an untouched dialog`, async ({ page }) => {
+    await open(page, `/p/p1/${path}?location=a`, two)
+    await choose(page, "b")
+    await expect(placeButton(page)).toHaveAccessibleName("Location: City b")
+    const create = page.getByRole("button", { name: `Create ${name}` }).first()
+    await create.click()
+    const toggle = page.getByRole("dialog").getByRole(role)
+    await expect(toggle).toBeChecked()
+    const messages: string[] = []
+    page.on("dialog", (dialog) => { messages.push(dialog.message()); return dialog.dismiss() })
+    await page.goBack()
+    await expect(placeButton(page)).toHaveAccessibleName("Location: City a")
+    expect(messages).toHaveLength(0)
+    await page.goForward()
+    await expect(placeButton(page)).toHaveAccessibleName("Location: City b")
+    await create.click()
+    await toggle.click()
+    await page.goBack()
+    await expect.poll(() => messages).toHaveLength(1)
+    await expect(toggle).not.toBeChecked()
+    await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click()
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+    await create.click()
+    await expect(toggle).not.toBeChecked()
+    await page.goBack()
+    await expect.poll(() => messages).toHaveLength(2)
+    await expect(toggle).not.toBeChecked()
+  })
+}
+
 test("new servers, networks, volumes and load balancers use the chosen provider", async ({ page }) => {
   const lists: URLSearchParams[] = []
   page.on("request", (req) => {
@@ -324,6 +468,85 @@ test("a first network can be made while building a server in that location", asy
   await page.getByRole("button", { name: "Create network" }).click()
   await expect(page.getByRole("checkbox", { name: "private" })).toBeChecked()
   expect(sent).toEqual([{ path: "/project/p1/cloud", service: "b", body: { type: "NETWORK", data: { name: "private" } } }])
+})
+
+test("without a provider, project counts keep cached lists and details but not Create or hidden services", async ({ page }) => {
+  const menu = { items: {}, hiddenServices: ["image"] }
+  await open(page, "/p/p1/volumes", {
+    "/init/p1": { menu },
+    "/project/p1/resource-types": [],
+    "/project/p1/service": [],
+    "/project/p1/resources/counts?includeDefaultGroups=true": { VOLUME: 1, SERVER: 1, LOAD_BALANCER: 1, IMAGE: 1, TOTAL: 4 },
+    "/project/p1/resource?type=VOLUME&limit=50": [volume("b", "disk1", "in-use")],
+    "/project/p1/resource?type=SERVER": [rows.SERVER[1]],
+    "/project/p1/resource?type=SERVER&limit=50": [rows.SERVER[1]],
+  })
+  await expect(page.getByRole("row", { name: /disk1-of-b/ })).toContainText("web-b")
+  await expect(placeButton(page)).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Create volume" })).toBeDisabled()
+  await expect(page.getByRole("link", { name: "Images", exact: true })).toHaveCount(0)
+  await expect(page.getByRole("link", { name: "Networks", exact: true })).toHaveCount(0)
+  await page.getByRole("link", { name: "Servers", exact: true }).click()
+  await page.getByRole("link", { name: "web-b" }).click()
+  await expect(page.getByRole("heading", { name: "web-b" })).toBeVisible()
+  await page.getByRole("link", { name: "Load balancers", exact: true }).click()
+  await page.getByRole("link", { name: "lb-of-b" }).click()
+  await expect(page.getByRole("heading", { name: "lb-of-b" })).toBeVisible()
+  await page.goto("/p/p1/images")
+  await expect(page.getByText("Images is not available in this project")).toBeVisible()
+})
+
+for (const count of [1, 2]) {
+  test(`a detached volume stays visible without an offering at ${count === 1 ? "one location" : "both locations"}`, async ({ page }) => {
+    const retained = [volume("detached", "old", "available")]
+    await open(page, "/p/p1/volumes", {
+      "/project/p1/resource-types": places.slice(0, count).map((p, i) => ({
+        ...p, resourceTypes: i ? [] : ["SERVER"], counts: { VOLUME: 1, TOTAL: 1 },
+      })),
+      "/init/p1": { menu: { items: { compute: { enabled: true }, image: { enabled: true } } } },
+      "/project/p1/resource?type=VOLUME&limit=50": retained,
+      "/project/p1/resource?type=VOLUME&location=a&limit=50": retained,
+      "/project/p1/resource?type=VOLUME&location=b&limit=50": retained,
+    })
+    await expect(page.getByRole("link", { name: "Volumes", exact: true })).toBeVisible()
+    await expect(page.getByText("old-of-detached")).toBeVisible()
+    await expect(page.getByRole("button", { name: "Create volume" })).toBeDisabled()
+    // A service offered elsewhere on the site has neither an offering nor rows here.
+    await expect(page.getByRole("link", { name: "Images", exact: true })).toHaveCount(0)
+    if (count === 1) return expect(placeButton(page)).toHaveCount(0)
+    await choose(page, "b")
+    await expect(placeButton(page)).toHaveAccessibleName("Location: City b")
+    await expect(page.getByText("old-of-detached")).toBeVisible()
+    await expect(page.getByRole("button", { name: "Create volume" })).toBeDisabled()
+  })
+}
+
+test("image import requires both the offering and import storage, even with retained images", async ({ page }) => {
+  const offered = { ...places[0], resourceTypes: ["IMAGE"] }
+  const answers = {
+    "/project/p1/resource-types": [offered, { ...places[1], counts: { IMAGE: 1 } }],
+    "/init/p1": { menu: { items: { image: { enabled: true } } }, features: { a: ["imageImport"], b: ["imageImport"] } },
+  }
+  await open(page, "/p/p1/images?location=b", answers)
+  const start = page.getByRole("button", { name: "Import image" })
+  await expect(page.getByRole("button", { name: "Actions for image-of-b" })).toBeVisible()
+  await expect(start).toHaveCount(0)
+  await choose(page, "a")
+  await expect(start).toBeEnabled()
+  answers["/init/p1"].features.a = []
+  await page.reload()
+  await expect(page.getByRole("button", { name: "Actions for image-of-a" })).toBeVisible()
+  await expect(start).toHaveCount(0)
+})
+
+test("without location IDs, image import still needs both capabilities on the same provider", async ({ page }) => {
+  await open(page, "/p/p1/images", {
+    "/project/p1/resource-types": places.map((p, i) => ({ ...p, location: undefined, counts: undefined, resourceTypes: i ? ["IMAGE"] : ["SERVER"] })),
+    "/init/p1": { features: { a: ["imageImport"] } },
+  })
+  await expect(page.getByRole("button", { name: "Actions for image-of-a" })).toBeVisible()
+  await expect(placeButton(page)).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Import image" })).toHaveCount(0)
 })
 
 test("when the last offering closes, only locations with rows keep the list and detail", async ({ page }) => {

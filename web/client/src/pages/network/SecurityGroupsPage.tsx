@@ -21,7 +21,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { apiFetch } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
-import { useCloudCursorList, useCloudScope, useProjectId, useCanCreate, useLocationForm } from "@/lib/hooks"
+import { useCloudCursorList, useCloudScope, useProjectId, useCanCreate } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
 
 function sgName(r: CloudResource): string {
@@ -48,7 +48,6 @@ export default function SecurityGroupsPage() {
   const [createOpen, setCreateOpen] = useState(false)
   const [name, setName] = useState("")
   const [description, setDescription] = useState("")
-  useLocationForm(!!(name || description))
   // A refused create (the project's group limit, a name Proxmox cannot hold) is said in the dialog, which stays open.
   const [createError, setCreateError] = useState("")
   const [toDelete, setToDelete] = useState<CloudResource | null>(null)
@@ -210,7 +209,7 @@ export default function SecurityGroupsPage() {
         </>
       )}
 
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+      <Dialog open={createOpen} onOpenChange={setCreateOpen} hasDraft={!!(name || description)}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Create security group</DialogTitle>

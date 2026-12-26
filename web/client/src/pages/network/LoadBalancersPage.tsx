@@ -319,7 +319,6 @@ function CreateDialog({ open, onOpenChange, pid, scope, onCreated }: {
   const [publicNetworkId, setPublicNetworkId] = useState("")
   const [flavorId, setFlavorId] = useState("")
   const [ha, setHa] = useState(true)
-  useLocationForm(!!(name || networkId || publicNetworkId || flavorId || !ha))
   const create = useMutation({
     mutationFn: () => apiFetch<CloudResource>(`/project/${pid}/cloud`, {
       method: "POST", cloud: scope,
@@ -335,7 +334,7 @@ function CreateDialog({ open, onOpenChange, pid, scope, onCreated }: {
   })
   const nameOk = /^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/.test(name)
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={onOpenChange} hasDraft={!!(name || networkId || publicNetworkId || flavorId || !ha)}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Create load balancer</DialogTitle>
@@ -410,7 +409,7 @@ export function LoadBalancerDetailPage() {
   const row = useQuery({
     queryKey: ["cloud-resource", pid, resourceId],
     queryFn: () => apiFetch<CloudResource>(`/project/${pid}/cloud/${resourceId}`, { cloud: scope }),
-    enabled: !!scope,
+    enabled: !!pid && !!resourceId,
     refetchInterval: (q) => {
       const cur = lbOf((q.state.data ?? {}) as CloudResource)
       return BUSY.has(cur.status) ? 10000 : cur.ha ? 15000 : false
@@ -420,7 +419,7 @@ export function LoadBalancerDetailPage() {
   const health = useQuery({
     queryKey: ["lb-health", pid, resourceId],
     queryFn: async () => (await action<{ result?: Health[] }>(pid, resourceId, scope, "GET_HEALTH")).result ?? [],
-    enabled: lb?.status === "ACTIVE",
+    enabled: !!scope && lb?.status === "ACTIVE",
     refetchInterval: 10000,
     retry: false,
   })

@@ -23,7 +23,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { apiFetch } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
-import { useCloudCursorList, useCloudScope, useProject, useProjectId, useCanCreate, useLocationForm } from "@/lib/hooks"
+import { useCloudCursorList, useCloudScope, useProject, useProjectId, useCanCreate } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
 import { networkName, networkStatus, isPrivateNetwork } from "./networkFields"
 
@@ -49,7 +49,6 @@ export default function NetworksPage() {
   const [name, setName] = useState("")
   const [cidr, setCidr] = useState("") // blank = the next free range of the provider's pool
   const [snat, setSnat] = useState(true)
-  useLocationForm(!!(name || cidr || !snat))
 
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["cloud", pid, "NETWORK"] })
 
@@ -225,7 +224,7 @@ export default function NetworksPage() {
         </>
       )}
 
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+      <Dialog open={createOpen} onOpenChange={setCreateOpen} hasDraft={!!(name || cidr || !snat)}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Create network</DialogTitle>

@@ -39,7 +39,8 @@ func (h *Handler) resourceCounts(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if r.URL.Query().Has("location") {
+	// The menu needs raw list sizes even when no enabled provider can carry them in resource-types.
+	if r.URL.Query().Has("location") || r.URL.Query().Get("includeDefaultGroups") == "true" {
 		_, elsewhere, err := h.listLocation(r, p)
 		if err != nil {
 			h.fail(w, err)
@@ -318,7 +319,7 @@ func (h *Handler) resourceTypes(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			if len(types) == 0 && (locations < 2 || !es.IsProxmox() || len(byService[es.ID]) == 0) {
+			if len(types) == 0 && !es.IsProxmox() {
 				continue
 			}
 			labelRegion := regionName
@@ -367,7 +368,7 @@ func (h *Handler) resourceTypes(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if len(types) == 0 {
-				// Show existing rows even when nothing can be created. Don't change the first service for old clients.
+				// Keep every enabled location, even an empty one. Old clients still see an offering first.
 				closed = append(closed, location)
 			} else {
 				out = append(out, location)

@@ -344,7 +344,7 @@ export function ServersPage() {
         </>
       )}
 
-      <Dialog open={!!pending} onOpenChange={(o) => !o && setPending(null)}>
+      <Dialog open={!!pending} onOpenChange={(o) => !o && setPending(null)} hasDraft={pending?.action === "DELETE" && deleteVolumes}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{pending ? ACTION_VERB[pending.action] : ""} server</DialogTitle>

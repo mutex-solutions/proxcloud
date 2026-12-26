@@ -25,7 +25,7 @@ import { Label } from "@/components/ui/label"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { apiFetch } from "@/lib/api"
 import { fmtBytes, timeAgo } from "@/lib/format"
-import { useCloudCursorList, useCloudFeatures, useCloudScope, useProjectId } from "@/lib/hooks"
+import { useCanCreate, useCloudCursorList, useCloudFeatures, useCloudScope, useProjectId } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
 
 
@@ -88,6 +88,7 @@ export default function ImagesPage() {
   })
 
   const features = useCloudFeatures(pid)
+  const canImport = useCanCreate("IMAGE") && features.has("imageImport")
   const [importing, setImporting] = useState(false)
   const [imp, setImp] = useState({ name: "", url: "", format: "qcow2", checksum: "" })
   const importImage = useMutation({
@@ -200,7 +201,7 @@ export default function ImagesPage() {
         description="Your project's images and snapshots, plus the project templates."
         actions={
           <>
-            {features.has("imageImport") && (
+            {canImport && (
               <Button size="sm" onClick={() => setImporting(true)}>
                 <Download className="size-4" /> Import image
               </Button>
@@ -221,7 +222,8 @@ export default function ImagesPage() {
         }
       />
 
-      <Dialog open={importing} onOpenChange={(o) => !importImage.isPending && setImporting(o)}>
+      <Dialog open={importing} onOpenChange={(o) => !importImage.isPending && setImporting(o)}
+        hasDraft={!!(imp.name || imp.url || imp.checksum || imp.format !== "qcow2")}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Import image</DialogTitle>
@@ -260,7 +262,7 @@ export default function ImagesPage() {
             <Button variant="outline" disabled={importImage.isPending} onClick={() => setImporting(false)}>
               Cancel
             </Button>
-            <Button disabled={!imp.name.trim() || !imp.url.trim() || importImage.isPending} onClick={() => importImage.mutate()}>
+            <Button disabled={!canImport || !imp.name.trim() || !imp.url.trim() || importImage.isPending} onClick={() => importImage.mutate()}>
               {importImage.isPending ? "Importing…" : "Import"}
             </Button>
           </DialogFooter>

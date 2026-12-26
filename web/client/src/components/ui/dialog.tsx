@@ -5,12 +5,24 @@ import { XIcon } from "lucide-react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 
 import { cn } from "@/lib/utils"
+import { DialogEdit, LocationContext, useLocationForm } from "@/lib/hooks"
 import { Button } from "@/components/ui/button"
 
 function Dialog({
-  ...props
-}: React.ComponentProps<typeof DialogPrimitive.Root>) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />
+  hasDraft, ...props
+}: React.ComponentProps<typeof DialogPrimitive.Root> & {
+  // A controlled form can restore values after Cancel. Only the owner knows when it has reset them.
+  hasDraft?: boolean
+}) {
+  const location = React.useContext(LocationContext)
+  const [edited, setEdited] = React.useState(false)
+  if (!props.open && edited) setEdited(false)
+  useLocationForm(!!props.open && (edited || !!hasDraft))
+  return (
+    <DialogEdit.Provider value={location && props.open ? () => setEdited(true) : undefined}>
+      <DialogPrimitive.Root data-slot="dialog" {...props} />
+    </DialogEdit.Provider>
+  )
 }
 
 function DialogTrigger({
@@ -60,6 +72,7 @@ function DialogContent({
       <DialogOverlay />
       <DialogPrimitive.Content
         data-slot="dialog-content"
+        onChangeCapture={React.useContext(DialogEdit)}
         className={cn(
           "fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg border border-border-strong bg-popover p-6 shadow-modal duration-200 outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 sm:max-w-lg",
           className
