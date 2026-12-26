@@ -38,13 +38,13 @@ seed:
 images:
   kubeVip: "ghcr.io/kube-vip/kube-vip:v1.3.2@sha256:50b25c001fe19628a932b42ec6f8ec31bb65a5e1811a723a57ceddbc5cd5aade"
   clusterctl: "ghcr.io/mutex-solutions/proxcloud-clusterctl:v1.14.4-4@sha256:dd5e718470c88293cc792b819cb297372126adebb52006b6b2edff2fa5b64525"   # carries the provider YAMLs of capi.*
-  capmox: "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.4@sha256:df86aeb31dbdbd1d17e736c1e28de7b1599ac4ea027499ceac8255e561d14032"   # the image capi.*.infrastructure proxmox:v0.9.2 runs: that version built with go-proxmox v0.12.0 (deploy/capmox)
+  capmox: "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.5@sha256:64c59d7992bd5e27e8d303159f2b5d6f4b8c189768f6153a1b44c4ddd5e8edc3"   # the image capi.*.infrastructure proxmox:v0.9.2 runs: that version built with go-proxmox v0.12.0 (deploy/capmox)
   rustfs: "ghcr.io/rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c"   # the RustFS server the objectstore components run: the rustfs chart has no digest field, so the image is pinned here
 capi:
   seed:     {core: "cluster-api:v1.14.4", bootstrap: "kubeadm:v1.14.4", controlPlane: "kubeadm:v1.14.4", infrastructure: "proxmox:v0.9.2", ipam: "in-cluster:v1.1.1"}
   workload: {core: "cluster-api:v1.14.4", bootstrap: "kubeadm:v1.14.4", controlPlane: "kamaji:v0.22.0", infrastructure: "proxmox:v0.9.2", ipam: "in-cluster:v1.1.1", addon: "helm:v0.6.4"}
 tenantCharts:                      # what the providers pin for new tenant clusters and databases
-  kubernetes: {repo: ghcr.io/mutex-solutions/charts, name: proxmox-kamaji-cluster, version: 0.3.2, digest: sha256:0510e9e443484b412a6a8f1ca72d573268d8dc3a241e0200ead0905f54c77039}
+  kubernetes: {repo: ghcr.io/mutex-solutions/charts, name: proxmox-kamaji-cluster, version: 0.3.3, digest: sha256:07c6b1d2641d531d3919ba953645cfeb11514e57527a3f34d0c8cfd61a18224f}
   database:   {repo: ghcr.io/mutex-solutions/charts, name: database-cluster, version: 0.7.3, digest: sha256:6e792bc005d05c30d7fd221dad07e491e06f3b49246657cebaea4c35eacbdc37}
 # Per component: cluster seed | workload; wave: applied and health-gated in ascending order per cluster (also the
 # upgrade order); install: application (default) | helmchart (the seed's ArgoCD only, the bootstrap exception);
@@ -104,8 +104,8 @@ components:
     cluster: seed
     wave: 2
     namespace: proxcloud-system
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.9, digest: sha256:6624f92cbc1533001903fc871d8841686f19ebc8ceed79087c6c1ca7012d5cfd}
-    upgradeFrom: ["0.1.2", "0.1.3", "0.1.4", "0.1.5"]
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.10, digest: sha256:b9829bfeb41c335892d77fd41384d10ad3e1cec8ecb32d5d1e8287334f323c52}
+    upgradeFrom: ["0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.9"]
   - name: pc-platform              # the workload cluster
     cluster: seed
     wave: 3
@@ -170,8 +170,8 @@ components:
     cluster: workload
     wave: 2
     namespace: proxcloud-system
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.9, digest: sha256:6624f92cbc1533001903fc871d8841686f19ebc8ceed79087c6c1ca7012d5cfd}
-    upgradeFrom: ["0.1.2", "0.1.3", "0.1.4", "0.1.5"]
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.10, digest: sha256:b9829bfeb41c335892d77fd41384d10ad3e1cec8ecb32d5d1e8287334f323c52}
+    upgradeFrom: ["0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.9"]
     group: system
   - name: kamaji-crds
     cluster: workload
@@ -233,8 +233,8 @@ components:
     cluster: workload
     wave: 3
     namespace: proxcloud-system
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.9, digest: sha256:6624f92cbc1533001903fc871d8841686f19ebc8ceed79087c6c1ca7012d5cfd}
-    upgradeFrom: ["0.1.2", "0.1.3", "0.1.4", "0.1.5"]
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.10, digest: sha256:b9829bfeb41c335892d77fd41384d10ad3e1cec8ecb32d5d1e8287334f323c52}
+    upgradeFrom: ["0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.9"]
   - name: services-gateway         # path-style S3 gateway for the object store pair, only with spec.objectStore
     cluster: workload
     wave: 3

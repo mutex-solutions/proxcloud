@@ -356,7 +356,7 @@ Published charts:
     the other as with 0.3.1. No machine is replaced, from any published chart. The portal's platform update can also move the load balancer
     controller's image (above).
 
-  The platform BOM pins 0.3.2 from 0.18.0 on for new tenant clusters and a new `pc-sandbox`. The platform cluster stays on 0.2.1. On two
+  For new tenant clusters and a new `pc-sandbox`, 0.18.0 pins 0.3.2 and `main` pins 0.3.3. The platform cluster stays on 0.2.1. On two
   test sites volumes went from worker to worker 24 times each with the new storage driver: none was formatted, and every checksum was right.
 
   0.6.2 of `database-cluster` annotates the pods of a database that has one instance, or whose operator makes no
@@ -458,7 +458,8 @@ the matching tag on the merged commit: a commit that is neither on `main` nor on
 HAProxy image, the same HAProxy 3.2.29; `0.4.0` can serve
 pages from buckets without cookies, off by default; `0.3.3` finishes the uploads and
 downloads it holds when a pod is replaced, for up to 295 seconds; `0.3.2` takes the chunked uploads of current AWS
-clients. Platform `0.1.9` lets the Database provider delete the object of a database's operator, which the removal of a
+clients. Platform `0.1.10` lets the portal list MachineSets and ProxmoxMachineTemplates to check which node images are in use.
+Platform `0.1.9` lets the Database provider delete the object of a database's operator, which the removal of a
 database that is not ready needs; `0.1.8` lets the Database provider make a Connection of mariadb-operator, with which it checks a new
 password of a MariaDB database; `0.1.7` lets the Database provider enlarge a volume claim, which the growth of a full database disk
 needs; `0.1.6` lets the Database provider delete a pod and a volume claim, which the rebuild of a database
@@ -477,8 +478,8 @@ takes a newer sandbox-proxy; `0.2.6` gives the warming deny-all policy a rule Ci
 Database `0.5.3` passes the path-style flag to the Barman base restore command. Before adopting `0.5.3` or later on a backup-enabled site, verify the plugin and its ObjectStore CRD support
 `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`, absent in `v0.7.0`).
 The split installer packages the checkout's chart and registers that version for a new provider. It skips
-existing providers. The platform BOM on `main` pins Kubernetes `0.3.2` (tenant clusters and a new
-`pc-sandbox`) and `0.2.1` (the platform cluster), database `0.7.3`, platform `0.1.9`, services gateway `0.4.0`, registry `0.1.0` and sandbox `0.2.7`
+existing providers. The platform BOM on `main` pins Kubernetes `0.3.3` (tenant clusters and a new
+`pc-sandbox`) and `0.2.1` (the platform cluster), database `0.7.3`, platform `0.1.10`, services gateway `0.4.0`, registry `0.1.0` and sandbox `0.2.7`
 by digest; that of 0.17.1 pins Kubernetes `0.2.1` for all three, database `0.6.2`, platform `0.1.5`, services gateway `0.3.3`, no registry and the same sandbox chart.
 Chart versions are independent of the app's version. A published version is never replaced: a
 tag whose version is published with the same content is skipped, one whose version is
