@@ -615,6 +615,15 @@ func (s *Service) ReconcileProtection(ctx context.Context, r ClusterResource) (m
 
 // reconcileProtection also says whether the job's status could be read: the state reports it as never synced if not.
 func (s *Service) reconcileProtection(ctx context.Context, r ClusterResource) (pr map[string]any, statusRead bool, err error) {
+	if r.Pool == stagingPool {
+		pool, err := s.holderPool(ctx, r.Pool)
+		if err != nil {
+			return nil, false, err
+		}
+		if pool.stagingID() != "" {
+			return nil, false, conflictf("A server being imported cannot be protected")
+		}
+	}
 	jobs, err := s.C.ListReplicationJobs(ctx)
 	if err != nil {
 		return nil, false, err
@@ -890,6 +899,15 @@ func (s *Service) MigrateServer(ctx context.Context, vmid int, target string) er
 			cfg, err := s.C.GetVMConfig(ctx, r.Node, vmid)
 			if err != nil {
 				return err
+			}
+			// Without Pool.Audit, the VM can be visible but its pool hidden.
+			if r.Pool == "" || r.Pool == stagingPool {
+				if len(cfg) == 0 {
+					return conflictf("Cannot verify the server's tags")
+				}
+				if hasStagingTag(cfg.Str("tags")) {
+					return conflictf("A server being imported cannot be moved")
+				}
 			}
 			if err := s.checkStaleCloudInit(ctx, vmid, cfg, target); err != nil {
 				return err
