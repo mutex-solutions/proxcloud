@@ -26,6 +26,7 @@ import (
 	"github.com/letsencrypt/pebble/v2/wfe"
 
 	"github.com/mutex-solutions/proxcloud/internal/acme"
+	"github.com/mutex-solutions/proxcloud/internal/acme/acmetest"
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve/lbcerttest"
@@ -136,12 +137,12 @@ func (x *certFixture) authority() *certAuthorityFake {
 	x.t.Setenv("PEBBLE_VA_NOSLEEP", "1")
 	x.t.Setenv("PEBBLE_VA_ALWAYS_VALID", "1")
 	x.t.Setenv("PEBBLE_WFE_NONCEREJECT", "0")
-	x.t.Setenv("PEBBLE_AUTHZREUSE", "0") // else every second renewal needs no proof
+	x.t.Setenv("PEBBLE_AUTHZREUSE", "100") // with acmetest.EveryProof, without which a renewal needs no proof
 	quiet := log.New(io.Discard, "", 0)
 	db := pebbledb.NewMemoryStore()
 	issuer := ca.New(quiet, db, "", "ecdsa", 0, 1, map[string]ca.Profile{"default": {Description: "test", ValidityPeriod: 90 * 24 * 3600}})
 	front := wfe.New(quiet, db, va.New(quiet, 0, 0, true, "", db), issuer, nil, true, false, 0, 0)
-	pebble := front.Handler()
+	pebble := acmetest.EveryProof(front.Handler(), db)
 	a := &certAuthorityFake{x: x, records: map[string][2]string{"theirs": {"_acme-challenge.example.org", `"somebody else's"`}}, mail: &certMailFake{}}
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
