@@ -4,6 +4,8 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -48,6 +50,7 @@ func newClusterSite(t *testing.T, providers ...string) *clusterSite {
 	esSvc := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key"))
 	h := project.NewHandler(project.NewService(project.NewRepo(db), orgRepo, billingRepo, users, nil), project.NewPolicy(org.NewPolicy(orgRepo)),
 		org.NewService(orgRepo, billingRepo, nil), users, audit.NewService(audit.NewRepo(db), slog.Default()), billingRepo, s.repo, esSvc, nil, nil, "r")
+	h.SetIdempotency(db.C("cloudIdempotency"), "test-key")
 	services, bindings := map[string]*pve.Service{}, []any{}
 	h.SetProxmox(func(es *externalservice.ExternalService) (*pve.Service, error) { return services[es.ID], nil })
 	router := chi.NewRouter()
@@ -117,6 +120,184 @@ func (s *clusterSite) wrote(t *testing.T, want ...string) {
 		if (len(writes) > 0) != slices.Contains(want, id) {
 			t.Errorf("cluster %s got the writes %v, want writes on %v alone", id, writes, want)
 		}
+	}
+}
+
+func TestTwoClustersCreateKeyRemembersTheRequestProvider(t *testing.T) {
+	s := newClusterSite(t, "a", "b")
+	// The server row decides where this volume goes, even if the request names another provider.
+	body := `{"type":"VOLUME","data":{"sizeGiB":1,"serverId":"` + s.id(t, "b", "101") + `"}}`
+	create := func(key, header, query string, want int, replay bool) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/project/p1/cloud"+query, strings.NewReader(body))
+		req.Header.Set(project.IdempotencyKeyHeader, key)
+		req.Header.Set("x-service-id", header)
+		w := httptest.NewRecorder()
+		s.router.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "owner-sub"})))
+		if w.Code != want || (w.Header().Get(project.IdempotencyReplayedHeader) == "true") != replay {
+			t.Errorf("%q header %q query %q: %d %v %s, want %d replay=%t", key, header, query, w.Code, w.Header(), w.Body, want, replay)
+		}
+	}
+	create("named", "a", "?serviceId=b", 200, false)
+	create("named", "", "?serviceId=a", 200, true)
+	create("named", "b", "", 422, false)
+	create("named", "", "", 422, false)
+	// A pre-upgrade record has no serviceId. A new request with no explicit provider records the empty string.
+	if n, err := s.db.C("cloudIdempotency").SetFields(t.Context(), pgdoc.M{"projectId": "p1"}, nil, []string{"serviceId"}); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	create("named", "b", "", 200, true)
+	create("default", "", "", 200, false)
+	create("default", "", "?serviceId=b", 422, false)
+	s.wrote(t, "b")
+}
+
+func TestTwoClustersShareOnlyTheUsersKeys(t *testing.T) {
+	s := newClusterSite(t, "a", "b", "c")
+	create := func(service string) cloud.CloudResource {
+		t.Helper()
+		code, answer := s.post("/cloud", `{"type":"KEYPAIR","data":{"name":"laptop"}}`, service)
+		var env struct{ Data cloud.CloudResource }
+		if code != 200 || json.Unmarshal([]byte(answer), &env) != nil || env.Data.UserID == "" {
+			t.Fatalf("key create on %s: status %d", service, code)
+		}
+		return env.Data
+	}
+	first := create("a")
+	second := create("b")
+	if second.ID != first.ID || second.ServiceID != "a" || second.Region != first.Region || second.ExternalID != first.ExternalID {
+		t.Errorf("key moved or duplicated: %s on %s, now %s on %s", first.ID, first.ServiceID, second.ID, second.ServiceID)
+	}
+	// Old sites may have two different keys under the same name. Prefer a local one, never guess on a third provider.
+	old := first
+	old.ServiceID = "b"
+	if _, err := s.repo.Insert(t.Context(), &old); err != nil {
+		t.Fatal(err)
+	}
+	code, answer := s.post("/cloud", `{"type":"KEYPAIR","data":{"name":"laptop"}}`, "c")
+	if code != 409 || !strings.Contains(answer, first.Data["keypair"].(map[string]any)["fingerprint"].(string)) ||
+		!strings.Contains(answer, second.Data["keypair"].(map[string]any)["fingerprint"].(string)) {
+		t.Errorf("ambiguous key: status %d, want 409 with both fingerprints", code)
+	}
+	if got := create("b"); got.ServiceID != "b" {
+		t.Errorf("replaced the key on %s instead of b", got.ServiceID)
+	}
+	for _, row := range []cloud.CloudResource{
+		{UserID: first.UserID, ProjectID: "p2", ExternalID: "foreign-project_" + first.UserID},
+		{UserID: "someone-else", ExternalID: "foreign-user_someone-else"},
+	} {
+		row.ServiceID, row.Type = "a", cloud.TypeKeypair
+		if _, err := s.repo.Insert(t.Context(), &row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, _ := s.post("/cloud", `{"type":"KEYPAIR","data":{"name":"foreign-project"}}`, "a"); code != 409 {
+		t.Errorf("replacing a project-owned row: got %d, want 409", code)
+	}
+	for _, page := range []string{"", "&limit=10"} {
+		code, answer := s.post("/resource?type=KEYPAIR"+page, "", "b")
+		if code != 200 || !strings.Contains(answer, first.ID) || strings.Contains(answer, "foreign-") || strings.Contains(answer, "privateKey") {
+			t.Errorf("list %q: status %d, want only the user's own public keys", page, code)
+		}
+	}
+	s.wrote(t)
+}
+
+func TestTwoClustersConcurrentKeypairCreate(t *testing.T) {
+	s := newClusterSite(t, "a", "b")
+	for i := range 6 {
+		body := fmt.Sprintf(`{"type":"KEYPAIR","data":{"name":"key-%d"}}`, i)
+		ids := make(chan string, 2)
+		for _, provider := range []string{"a", "b"} {
+			go func() {
+				code, answer := s.post("/cloud", body, provider)
+				var env struct{ Data cloud.CloudResource }
+				if code != 200 || json.Unmarshal([]byte(answer), &env) != nil {
+					t.Errorf("key create on %s: status %d", provider, code)
+				}
+				ids <- env.Data.ID
+			}()
+		}
+		if a, b := <-ids, <-ids; a == "" || a != b {
+			t.Fatalf("two creates of key-%d returned rows %q and %q", i, a, b)
+		}
+	}
+}
+
+// A second cluster can share the store even when it is not attached to this project any more.
+func TestTwoClustersLegacyBackups(t *testing.T) {
+	const uuid = "11111111-1111-4111-8111-000000000101"
+	f := &consolePVE{routes: map[string]func(http.ResponseWriter, *http.Request){
+		"GET /nodes/pve1/qemu/101/config": func(w http.ResponseWriter, r *http.Request) {
+			// A pending change is not the machine's current UUID.
+			if r.URL.Query().Get("current") != "1" {
+				fmt.Fprint(w, `{"data":{"name":"web","smbios1":"uuid=22222222-2222-4222-8222-000000000101"}}`)
+				return
+			}
+			fmt.Fprint(w, `{"data":{"name":"web","smbios1":"uuid=`+uuid+`"}}`)
+		},
+		"GET /nodes/pve1/storage/nas-backup/content": func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, `{"data":[
+				{"volid":"nas:old","ctime":1,"notes":"proxcloud project=p1 server=web"},
+				{"volid":"nas:other","ctime":2,"notes":"proxcloud project=p1 server=web"},
+				{"volid":"nas:missing","ctime":3,"notes":"proxcloud project=p1 server=web"},
+				{"volid":"nas:unreadable","ctime":4,"notes":"proxcloud project=p1 server=web"},
+				{"volid":"nas:current","ctime":5,"notes":"proxcloud project=p1 service=svc server=web"},
+				{"volid":"nas:foreign","ctime":6,"notes":"proxcloud project=p1 service=other server=web"}]}`)
+		},
+		"GET /nodes/pve1/vzdump/extractconfig": func(w http.ResponseWriter, r *http.Request) {
+			switch id := r.URL.Query().Get("volume"); id {
+			case "nas:old":
+				fmt.Fprint(w, `{"data":"smbios1: manufacturer=test,uuid=`+uuid+`\n"}`)
+			case "nas:other":
+				fmt.Fprint(w, `{"data":"smbios1: uuid=22222222-2222-4222-8222-000000000101\n"}`)
+			case "nas:missing":
+				fmt.Fprint(w, `{"data":"name: web\n[snapshot]\nsmbios1: uuid=`+uuid+`\n"}`)
+			case "nas:unreadable":
+				http.Error(w, "unreadable", http.StatusForbidden)
+			default:
+				t.Errorf("unexpected archive read: %s", id)
+			}
+		},
+	}}
+	repo, ids, call := consoleSite(t, f, pgdoc.M{"backupStorage": "nas-backup"})
+	path := "/cloud/" + ids["101"]
+	list := func(want ...string) {
+		t.Helper()
+		code, data := call(path+"/action", `{"action":"LIST_BACKUPS"}`)
+		rows, _ := data["result"].([]any)
+		var got []string
+		for _, row := range rows {
+			got = append(got, row.(map[string]any)["id"].(string))
+		}
+		if code != 200 || !slices.Equal(got, want) {
+			t.Errorf("list: %d %v, want %v", code, got, want)
+		}
+	}
+	list("nas:current", "nas:unreadable", "nas:missing", "nas:other", "nas:old")
+	mustInsert(t, repo.DB(), "externalService", pgdoc.M{"_id": "other", "type": externalservice.TypeCloud, "config": pgdoc.M{"provider": "proxmox"}})
+	list("nas:current", "nas:old")
+	for _, action := range []string{"RESTORE_BACKUP", "DELETE_BACKUP"} {
+		for _, id := range []string{"nas:other", "nas:missing", "nas:unreadable"} {
+			if code, _ := call(path+"/action", `{"action":"`+action+`","data":{"id":"`+id+`"}}`); code != 404 {
+				t.Errorf("%s %s: got %d, want 404", action, id, code)
+			}
+		}
+	}
+	if len(f.writes) != 0 {
+		t.Errorf("unexpected writes: %v", f.writes)
+	}
+	if code, data := call("DELETE "+path+"?deleteVolumes=true", ""); code != http.StatusAccepted {
+		t.Fatalf("delete server: %d %v", code, data)
+	}
+	var deleted []string
+	for _, write := range f.writes {
+		if id, ok := strings.CutPrefix(write, "DELETE /nodes/pve1/storage/nas-backup/content/"); ok {
+			deleted = append(deleted, id)
+		}
+	}
+	if !slices.Equal(deleted, []string{"nas:current", "nas:old"}) {
+		t.Errorf("deleted backups: %v, want current and matching legacy only", deleted)
 	}
 }
 

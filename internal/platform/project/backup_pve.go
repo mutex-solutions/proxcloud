@@ -18,6 +18,18 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
+// Check the whole site, not just the project's current bindings. Two providers can use different names for
+// the same store. Only a known single-provider site can trust a project stamp alone.
+func (h *Handler) pveBackupScope(ctx context.Context, ps *pve.Service) *pve.Service {
+	scoped := *ps
+	other, err := h.esSvc.HasOtherProxmox(ctx, ps.ServiceID)
+	if err != nil {
+		slog.Warn("backup: cannot check for other providers, checking machine UUIDs", "err", err)
+	}
+	scoped.CheckBackupUUID = other || err != nil
+	return &scoped
+}
+
 // pveBackupAction handles LIST_BACKUPS / CREATE_BACKUP / RESTORE_BACKUP / DELETE_BACKUP on a SERVER. Returns handled.
 func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, action string, data map[string]any) bool {
 	if cr.Type != cloud.TypeServer {
@@ -43,6 +55,7 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 	if !ok {
 		return true
 	}
+	ps = h.pveBackupScope(ctx, ps)
 	if h.seeds != nil {
 		ps.SeedArtifacts = h.seeds.artifacts
 	}
