@@ -1800,15 +1800,60 @@ func (h *Handler) enforcePVEGPUQuota(ctx context.Context, proj *Project, es *ext
 
 // pveBulkAction serves the wizard catalog feeds for a proxmox provider. Returns
 // true when handled.
-func (h *Handler) pveBulkAction(w http.ResponseWriter, r *http.Request, proj *Project, es *externalservice.ExternalService, action string) bool {
+func (h *Handler) pveBulkAction(w http.ResponseWriter, r *http.Request, proj *Project, es *externalservice.ExternalService, req cloudActionRequest) bool {
 	ctx := r.Context()
 	region := h.pveRegion(proj, es)
-	switch action {
+	switch req.Action {
 	case "LIST_FLAVORS":
+		// A resize keeps the server's cards, even after their last catalog mapping is gone.
+		var model string
+		var count int
+		raw, resize := req.Data["resizeServerId"]
+		if resize {
+			id := strAny(raw)
+			if id == "" {
+				h.fail(w, httpx.BadRequest("resizeServerId must be a server ID"))
+				return true
+			}
+			cr, err := h.ownedResource(ctx, id, proj)
+			if err != nil {
+				h.fail(w, err)
+				return true
+			}
+			if cr == nil || cr.Type != cloud.TypeServer {
+				h.fail(w, httpx.NotFound("Server not found"))
+				return true
+			}
+			if herr := h.otherLocationErr(ctx, proj, es, cr); herr != nil {
+				h.fail(w, herr)
+				return true
+			}
+			server, _ := cr.Data["server"].(map[string]any)
+			flavor, _ := server["flavor"].(map[string]any)
+			model, count = cloud.GPUFromFlavor(flavor["extra_specs"])
+		}
 		var result []map[string]any = []map[string]any{}
 		if h.pveFlavors != nil {
 			if fls, err := h.pveFlavors.List(ctx, true); err == nil {
+				// Check the site only for an unmapped GPU. A single Proxmox keeps the full catalog.
+				several := sync.OnceValue(func() bool {
+					other, err := h.esSvc.HasOtherProxmox(ctx, es.ID)
+					if err != nil {
+						slog.Warn("list flavors: cannot check for other providers, keeping the full catalog", "err", err)
+						return false
+					}
+					return other
+				})
+				aliases := es.PVEGPUAliases() // includes mappings for Kubernetes nodes
 				for i := range fls {
+					alias := cloud.NormalizeGPUAlias(fls[i].GPUModel)
+					if resize {
+						if alias != model || fls[i].GPUCount != count {
+							continue
+						}
+					} else if fls[i].GPUCount > 0 && len(aliases[alias]) == 0 && several() {
+						continue
+					}
 					row := fls[i].LiveShape(es.ID, region)
 					if fls[i].GPUCount > 0 { // servers and node groups get different cards
 						row["data"].(map[string]any)["gpuFor"] = es.PVEGPUFor(fls[i].GPUModel)
@@ -1821,7 +1866,7 @@ func (h *Handler) pveBulkAction(w http.ResponseWriter, r *http.Request, proj *Pr
 		return true
 
 	case "PUBLIC_IMAGES", "PUBLIC_IMAGES_AS_CLOUD_RESOURCE":
-		asResource := action == "PUBLIC_IMAGES_AS_CLOUD_RESOURCE"
+		asResource := req.Action == "PUBLIC_IMAGES_AS_CLOUD_RESOURCE"
 		out := []any{}
 		for _, t := range h.pveImageCatalog(ctx, es) {
 			img := map[string]any{

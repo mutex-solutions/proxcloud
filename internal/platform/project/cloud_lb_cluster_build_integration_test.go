@@ -1276,7 +1276,7 @@ func TestPinnedImageStatesTheDiskACreateAccepts(t *testing.T) {
 	s.quota(pgdoc.M{"diskGb": 20})
 	es, proj := s.site()
 	w := httptest.NewRecorder()
-	s.h.pveBulkAction(w, httptest.NewRequest(http.MethodPost, "/", nil), proj, es, "PUBLIC_IMAGES")
+	s.h.pveBulkAction(w, httptest.NewRequest(http.MethodPost, "/", nil), proj, es, cloudActionRequest{Action: "PUBLIC_IMAGES"})
 	var ans struct {
 		Data struct {
 			Result []struct {

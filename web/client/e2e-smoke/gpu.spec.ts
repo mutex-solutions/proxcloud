@@ -94,10 +94,13 @@ async function open(page: Page, path: string, change: Partial<Site> = {}) {
     if (url === "/project/p1/resource?type=KUBERNETES_CLUSTER") return ok([{ id: "k", type: "KUBERNETES_CLUSTER", ...at, projectId: "p1", externalId: "k1", data: { cluster: site.cluster } }])
     if (url === "/project/p1/resource?type=NETWORK") return ok([{ id: "n", type: "NETWORK", ...compute, projectId: "p1", externalId: "v1", data: { network: { id: "v1", name: "net" } } }])
     if (url === "/project/p1/resource?type=IMAGE") return ok([{ id: "i", type: "IMAGE", ...compute, projectId: "p1", externalId: "105", data: { image: { id: "105", name: "from-web", status: "active" } } }])
-    if (url === "/project/p1/resource?type=SERVER") return ok(site.servers)
+    if (url.split("&")[0] === "/project/p1/resource?type=SERVER") return ok(site.servers)
     if (url.startsWith("/project/p1/resource?")) return ok([])
-    if (url === "/project/p1/cloud/s1") return ok({ id: "s1", type: "SERVER", ...compute, projectId: "p1", externalId: "101", data: { server: { name: "web", status: "ACTIVE", flavor: { original_name: "medium", extra_specs: {} } } } })
+    if (url === "/project/p1/cloud/s1") return ok(site.servers[0] ?? { id: "s1", type: "SERVER", ...compute, projectId: "p1", externalId: "101", data: { server: { name: "web", status: "ACTIVE", flavor: { original_name: "medium", extra_specs: {} } } } })
     if (url === "/project/p1/cloud/action") {
+      if (service === "pve2" && action === "LIST_FLAVORS" && request.postDataJSON().data?.resizeServerId === "s1") {
+        return ok({ result: [flavor("larger", { model: "nvidia-3090", count: 1, for: [] })] })
+      }
       return ok({ result: action === "LIST_FLAVORS" ? (service === "pve2" ? flavors2 : site.flavors) : action === "PUBLIC_IMAGES" ? images : action === "LIST_VOLUME_TYPES" ? [{ name: "std", default: true }] : [] })
     }
     if (url === "/project/p1/cloud" || url === "/project/p1/cloud/k/action") {
@@ -550,6 +553,20 @@ test("a typed boot disk grows with the image and does not shrink", async ({ page
   await expect(size).toHaveValue("30")
   await card(page, "ubuntu-2604").click()
   await expect(size).toHaveValue("30")
+})
+
+test("resize offers a larger size after the server's GPU mapping is removed", async ({ page }) => {
+  const server = { name: "web", status: "ACTIVE", flavor: flavor("old", { model: "NVIDIA_3090", count: 1 }).data }
+  await open(page, "/p/p1/servers/new", { two: true, servers: [{ id: "s1", type: "SERVER", ...compute2, projectId: "p1", externalId: "101", data: { server } }] })
+  // The location's create list is still cached when the resize dialog opens.
+  await page.getByRole("button", { name: /Servers two/ }).click()
+  await expect(card(page, "there-l40s")).toBeVisible()
+  await page.getByRole("link", { name: "Cancel" }).click()
+  await page.getByRole("link", { name: "web", exact: true }).click()
+  await page.getByRole("button", { name: "More actions" }).click()
+  await page.getByRole("menuitem", { name: "Resize" }).click()
+  await page.getByRole("dialog").getByRole("combobox").click()
+  await expect(page.getByRole("option")).toHaveText([/^larger/])
 })
 
 test("a rebuild with the driver image links the licence and says that the server has no GPU", async ({ page }) => {
