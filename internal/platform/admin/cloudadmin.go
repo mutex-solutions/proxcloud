@@ -25,6 +25,7 @@ const cloudServiceCollection = "externalService"
 func (h *Handler) routeCloudAdmin(r chi.Router) {
 	r.Post("/service/proxmox/auth", h.proxmoxAuth)
 	r.Get("/setup/proxmox-script", h.proxmoxSetupScript)
+	r.Get("/setup/esxi-script", h.esxiSetupScript)
 	r.Get("/service/{id}/seed-cleanup", h.seedCleanupStatus)
 	r.Post("/service/{id}/storage/detect", h.proxmoxDetectStorage)
 	r.Get("/service/{id}/firewall-size", h.proxmoxFirewallSize)

@@ -1024,6 +1024,45 @@ func TestPVEConnectionTestDetails(t *testing.T) {
 	})
 }
 
+func TestESXiSetupScriptRoute(t *testing.T) {
+	router := chi.NewRouter()
+	(&Handler{adminIssuer: "operator-realm"}).Routes(router)
+	get := func(query, body string, rc *httpx.RequestContext) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/admin/setup/esxi-script?"+query, strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req.WithContext(httpx.WithRC(req.Context(), rc)))
+		return rec
+	}
+	const source = "storage=vm-source&host=host.example.test&username=reader%40vsphere.local"
+	op := &httpx.RequestContext{SigV4KeyID: "pk-test"}
+	if rec := get(source, "", &httpx.RequestContext{Sub: "tenant", Issuer: "tenant-realm"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("tenant: %d %s", rec.Code, rec.Body.String())
+	}
+	for _, tc := range []struct {
+		query, token     string
+		skip, disconnect bool
+	}{
+		{"", pve.DefaultPlatformTokenID, false, false},
+		{"&tokenId=portal%40pve%21cloud&skipCertVerification=true", "portal@pve!cloud", true, false},
+		{"&skipCertVerification=true&disconnect=true", pve.DefaultPlatformTokenID, true, true},
+		{"&skipCertVerification=false&disconnect=true", pve.DefaultPlatformTokenID, false, true},
+	} {
+		want, err := pve.ESXiSetupScript(tc.token, "vm-source", "host.example.test", "reader@vsphere.local", tc.skip, tc.disconnect)
+		rec := get(source+tc.query, "", op)
+		if err != nil || rec.Code != http.StatusOK || rec.Body.String() != want || rec.Header().Get("Content-Type") != "text/plain; charset=utf-8" || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("GET %q: %v, %d %s", tc.query, err, rec.Code, rec.Body.String())
+		}
+	}
+	for _, q := range []string{"", source + "&password=not-allowed", source + "&disconnect=yes", source + "&skipCertVerification=maybe", source + "&host=other", source + "&tokenId=invalid", source + "%0A", source + "&password=%ZZ"} {
+		if rec := get(q, "", op); rec.Code != http.StatusBadRequest || strings.Contains(rec.Body.String(), "not-allowed") {
+			t.Errorf("GET %q: %d %s", q, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := get(source, `{"password":"not-allowed"}`, op); rec.Code != http.StatusBadRequest {
+		t.Fatalf("unexpected body: %d", rec.Code)
+	}
+}
+
 // GET /admin/setup/proxmox-script answers the generated script as text, and refuses anything that is not a plain id.
 func TestProxmoxSetupScriptRoute(t *testing.T) {
 	router := chi.NewRouter()

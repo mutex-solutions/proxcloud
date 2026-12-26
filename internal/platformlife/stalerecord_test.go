@@ -56,7 +56,7 @@ func TestAnApplyWithAnOldRecordPutsNothingBack(t *testing.T) {
 			t.Fatalf("at stage %s: %s, applied %v, %d writes", stage, end, p.appliedRevisions(), p.k8sWrites()-writes)
 		}
 		got := p.stage(stage).Message
-		for _, want := range []string{"pc-platform-capi-tenant 0.1.9 (not 0.1.4)", "than release 0.16.1 has", "compare step 1 with what runs", "start the upgrade to 0.17.0 again"} {
+		for _, want := range []string{"pc-platform-capi-tenant 0.1.10 (not 0.1.4)", "than release 0.16.1 has", "compare step 1 with what runs", "start the upgrade to 0.17.0 again"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("at stage %s the message lacks %q: %s", stage, want, got)
 			}

@@ -1,6 +1,6 @@
 # Proxmox VE permissions
 
-ProxCloud needs no `root@pam` access on the cluster. The [installer](install.md) creates everything on this page (`installer/playbooks/10-pve-identity.yml`). This page defines eight least-privilege roles, the users and API tokens that hold them, and the ACL paths they are granted on. The commands are for **PVE 9**. PVE 9 removed `VM.Monitor`; the guest-agent reads ProxCloud uses need `VM.GuestAgent.Audit` instead.
+ProxCloud needs no `root@pam` access on the cluster. The [installer](install.md) sets up the cluster identities (`installer/playbooks/10-pve-identity.yml`). An [ESXi source](#esxi-import-sources) is a separate operator action. This page defines eight least-privilege roles, the users and API tokens that hold them, and the ACL paths they are granted on. The commands are for **PVE 9**. PVE 9 removed `VM.Monitor`; the guest-agent reads ProxCloud uses need `VM.GuestAgent.Audit` instead.
 
 | Role | Held by | Used for |
 |---|---|---|
@@ -140,7 +140,8 @@ ACLs:
 | `/sdn` | `ProxCloudPlatform` | 1 | zones, vnets, controllers, apply |
 | `/storage` | `ProxCloudPlatform` | 1 | or one ACL per storage the provider's profiles use |
 | `/mapping/pci` | `ProxCloudPlatform` | 1 | GPU clusters only |
-| `/storage/<importStorage>` | `PVEDatastoreAdmin` | 0 | image import only: PVE wants `Datastore.Allocate` to delete any file that is not a backup, and the import store is the one place the portal needs that. Without it an imported image works, the uploaded file stays on the store, and Test connection warns. The installer adds it with a NAS. It shadows the `/storage` grant on that store, so with minted cluster tokens add `ProxCloudKubeMint` on the same path too |
+| `/storage/<importStorage>` | `PVEDatastoreAdmin` | 0 | image import only: PVE wants `Datastore.Allocate` to delete any file that is not a backup. Without it an imported image works, the uploaded file stays on the store, and Test connection warns. The installer adds it with a NAS. It shadows the `/storage` grant on that store, so with minted cluster tokens add `ProxCloudKubeMint` on the same path too |
+| `/storage/<ESXi source>` | `PVEDatastoreAdmin` | 0 | [ESXi import](#esxi-import-sources) only: the portal user and token need `Datastore.Allocate` to copy a disk that has no owner in Proxmox. Never grant this on `/storage` itself. |
 
 There is no ACL on `/vms`. VMs get their rights only through their pool, so a VM outside `pc-*`/`pc-templates` is invisible to the portal. That goes for the GPUs it holds too: `installer/playbooks/files/gpu-scan.py`, run as root on the node, finds them. It also writes the descriptions of the GPU mappings, so the token needs no `Mapping.Modify`. The sandbox pool (`sandbox.enabled`) and the sandbox entry pool are the other exceptions to `/pool`: the workers run tenant code and the entry appliance faces the internet, so the portal holds only what its sync needs there.
 
@@ -403,6 +404,18 @@ pvenode cert info
 ```
 
 The script does not turn on the datacenter firewall or the nftables firewall of the nodes, and adds no `import` content to a storage: those change a running cluster, and are done in the Proxmox UI ([quickstart.md](quickstart.md)). Without `managedServices` it creates none of the other identities on this page (CAPI, CSI, images).
+
+## ESXi import sources
+
+Connect only a host you trust. Proxmox reads disk descriptions from it, and the portal token can read every disk the VMware user can see. Imports through vCenter can be much slower.
+
+1. In **Platform setup → Prepare Proxmox → ESXi import source**, enter the provider's API token ID, an unused storage ID, the host name or IP address and a read-only VMware user. Do not use the image upload store. Leave certificate verification on. Use **Skip certificate verification** only on a fully trusted network.
+2. Select **Generate connect script** and paste it into a root shell on one Proxmox node. Type the password only at the `pvesm` prompt. Proxmox saves it in its private storage configuration. The portal and the script never receive it.
+3. When all imports have finished, check that no other node needs this source. Select **Generate disconnect script** with the same ID, host and user. Run it on the import node and type the storage ID to confirm. It stops if a local VM still has a disk on the source. It removes the Proxmox storage and **all** permissions on `/storage/<id>`, not the VMware disks.
+
+Connect grants `PVEDatastoreAdmin` to the portal user and token and `NoAccess` to each existing `capmox@pve`, `csi@pve` and `images@pve` account and its tokens. These permissions apply only to `/storage/<id>` and do not propagate. If you add a service account or token later, run connect again to add the missing permissions.
+
+Connect enables a new source only after setting permissions. It reuses an existing ID only for the same ESXi host, user and certificate settings. It never re-enables a disabled source.
 
 ## Managed services
 

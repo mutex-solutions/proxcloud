@@ -26,15 +26,15 @@
     },
     {
       "name": "images.capmox",
-      "to": "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.4@sha256:df86aeb31dbdbd1d17e736c1e28de7b1599ac4ea027499ceac8255e561d14032",
+      "to": "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.5@sha256:64c59d7992bd5e27e8d303159f2b5d6f4b8c189768f6153a1b44c4ddd5e8edc3",
       "class": "provider image",
       "stage": "cluster",
-      "impact": "The Deployment capmox-system/capmox-controller-manager (the Cluster API provider for Proxmox) gets this image on the seed at the start of stage cluster and on the platform cluster at the start of stage workload-platform. The provider version stays v0.9.2: the image is that version built with go-proxmox v0.12.0, which deletes machines on pve-manager 9.2.30 and later (the upstream v0.9.2 image deletes none there). It also deletes no VM that is not the machine's: one that took the number of a machine deleted a moment before stays. And it clones a machine again when Proxmox ended the clone because other clones held the storage's lock; a machine given up before stays so. It ends the deletion of a machine whose VM number went to a VM outside the machine's pool, which hung before; the node group then makes a new machine in its place. And it goes past a disk that a failed clone left under a free VM number. Each cluster starts one new provider pod and removes the old one when the new one is Ready; while they change, Cluster API creates, repairs and deletes no machine. No pod of a tenant restarts and no VM is touched. The run goes on only when the new pod is available: before it replaces or deletes any machine. The way back, by hand on each of the two clusters: kubectl -n capmox-system set image deploy/capmox-controller-manager manager=ghcr.io/ionos-cloud/cluster-api-provider-proxmox:v0.9.2. Not tried on a lab."
+      "impact": "The Deployment capmox-system/capmox-controller-manager (the Cluster API provider for Proxmox) gets this image on the seed at the start of stage cluster and on the platform cluster at the start of stage workload-platform. The provider version stays v0.9.2: the image is that version built with go-proxmox v0.12.0, which deletes machines on pve-manager 9.2.30 and later (the upstream v0.9.2 image deletes none there). It also deletes no VM that is not the machine's: one that took the number of a machine deleted a moment before stays. And it clones a machine again when Proxmox ended the clone because other clones held the storage's lock; a machine given up before stays so. It ends the deletion of a machine whose VM number went to a VM outside the machine's pool, which hung before; the node group then makes a new machine in its place. And it goes past a disk that a failed clone left under a free VM number. It attaches GPUs to the nodes of a node group that asks for them, and the run then turns on config.cluster.gpuNodeGroups of the Kubernetes provider: customers can make such a group only where you set cards apart for Kubernetes nodes. A machine that hung in Deleting because its VM was paused or halted is finished, and its VM is stopped and destroyed. Each cluster starts one new provider pod and removes the old one when the new one is Ready; while they change, Cluster API creates, repairs and deletes no machine. No pod of a tenant restarts and no other VM is touched. The run goes on only when the new pod is available: before it replaces or deletes any machine. The older build gives no node its GPUs, not even one that Cluster API makes in the place of a node that has them, and the portal goes by this run and does not see the image that is put back. So before the way back save \"notOffered\": [\"kubernetes-gpu\"] in the config of the Kubernetes provider, and have the customers remove their node groups with GPUs. Then, by hand on each of the two clusters: kubectl -n capmox-system set image deploy/capmox-controller-manager manager=ghcr.io/ionos-cloud/cluster-api-provider-proxmox:v0.9.2. Not tried on a lab."
     },
     {
       "name": "tenantCharts.kubernetes",
       "from": "ghcr.io/mutex-solutions/charts/proxmox-kamaji-cluster:0.1.20@sha256:a7e187f8504e88e321a43cd9a96172050e58d0c267f5b49b95963f51006caf32",
-      "to": "ghcr.io/mutex-solutions/charts/proxmox-kamaji-cluster:0.3.2@sha256:0510e9e443484b412a6a8f1ca72d573268d8dc3a241e0200ead0905f54c77039",
+      "to": "ghcr.io/mutex-solutions/charts/proxmox-kamaji-cluster:0.3.3@sha256:07c6b1d2641d531d3919ba953645cfeb11514e57527a3f34d0c8cfd61a18224f",
       "class": "record only",
       "impact": "The run writes the chart on the provider: new tenants get it. An existing tenant keeps its chart until its own chart upgrade."
     },
@@ -49,7 +49,7 @@
       "cluster": "seed",
       "name": "capi",
       "from": "0.1.4",
-      "to": "0.1.9",
+      "to": "0.1.10",
       "class": "chart",
       "stage": "seed-platform",
       "wave": 2,
@@ -78,7 +78,7 @@
       "cluster": "workload",
       "name": "capi-tenant",
       "from": "0.1.4",
-      "to": "0.1.9",
+      "to": "0.1.10",
       "class": "chart",
       "stage": "workload-platform",
       "wave": 2,
@@ -106,7 +106,7 @@
       "cluster": "workload",
       "name": "platform",
       "from": "0.1.4",
-      "to": "0.1.9",
+      "to": "0.1.10",
       "class": "chart",
       "stage": "workload-platform",
       "wave": 3,

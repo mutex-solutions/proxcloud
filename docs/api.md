@@ -1342,6 +1342,16 @@ read ([managed-services.md](managed-services.md#the-path-from-tenants-to-the-pla
 [proxmox-permissions.md](proxmox-permissions.md#portal-token-script) and
 [Managed services](proxmox-permissions.md#managed-services).
 
+ESXi source script: `GET /api/v1/admin/setup/esxi-script` (`admin:service:read`)
+returns a [script to run on one node](proxmox-permissions.md#esxi-import-sources)
+as `text/plain`. Supply `storage`, `host` and `username`. `tokenId` defaults to
+`proxcloud@pve!platform`. `skipCertVerification` and `disconnect` default to
+`false`. Set `skipCertVerification=true` only on a fully trusted network. Run connect
+again to grant missing permissions. For removal, set `disconnect=true` with the same
+storage ID, host and user. The script asks for the ID on the node and refuses to
+remove a source used by a local VM. Never send a password. The endpoint rejects
+extra or repeated parameters and request bodies.
+
 Quota usage: `GET /api/v1/project/{id}/quota-usage` answers the limits that apply to the project (`limits`) and,
 for a Proxmox project, what is in use against them: `compute` (`instances`, `cores`, `ramMb`), `storage`
 (`gigabytes`) and `network`. Each figure is `{used, reserved, limit}`, with a negative `limit` for none. `reserved`
