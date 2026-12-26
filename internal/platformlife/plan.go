@@ -763,8 +763,8 @@ func capmoxSwapImpact(from, to *BOM) string {
 	before := "The way back, by hand on each of the two clusters: "
 	if capmoxBuild(to) >= capmoxGivesGPUs && capmoxBuild(from) < capmoxGivesGPUs {
 		before = "The older build gives no node its GPUs, not even one that Cluster API makes in the place of a node that has them, and the portal goes by this run and does not see " +
-			"the image that is put back. So before the way back save \"notOffered\": [\"kubernetes-gpu\"] in the config of the Kubernetes provider, and have the customers remove their node " +
-			"groups with GPUs. Then, by hand on each of the two clusters: "
+			"the image that is put back. First turn off GPU node groups under New resources on the Kubernetes provider and have customers remove their GPU node groups. " +
+			"Then, by hand on each of the two clusters: "
 	}
 	return "The Deployment " + capmoxNamespace + "/" + capmoxDeploy + " (the Cluster API provider for Proxmox) gets this image on the seed at the start of stage " +
 		stageCluster + " and on the platform cluster at the start of stage " + stageWorkloadPlatform + ". The provider version stays " + v + ": the image is that version " +

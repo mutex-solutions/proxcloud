@@ -22,7 +22,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { apiFetch } from "@/lib/api"
-import { useCloudResource, useCloudScope, useProjectId } from "@/lib/hooks"
+import { useCloudResource, useCloudScope, useLocationForm, useProjectId } from "@/lib/hooks"
 import { useOnChange } from "@/lib/use-on-change"
 import { cn } from "@/lib/utils"
 
@@ -147,6 +147,7 @@ function VncConsole({ pid, resourceId, cloud }: { pid: string; resourceId: strin
   const [message, setMessage] = useState("")
   const [attempt, setAttempt] = useState(0)
   const [text, setText] = useState("")
+  useLocationForm(!!text)
   const [typing, setTyping] = useState(false)
   const [sent, setSent] = useState(0)
   const cancelRef = useRef(false)

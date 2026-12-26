@@ -1,4 +1,4 @@
-// Create server: one form in sections (Location → Image → Flavor → Storage → Network → Access → Name)
+// Create server: one form in sections (Image → Flavor → Storage → Network → Access → Name)
 // and, next to it, a summary that stays in view: what was picked, what it costs a month as the API
 // rates it, whether it fits the quota, and the request the Create button sends.
 // Body: name / imageId (project template) / flavorId / networkInterfaces:[{uuid, fixedIp?}] /
@@ -25,7 +25,7 @@ import { StatusBadge } from "@/components/status-badge"
 import { Textarea } from "@/components/ui/textarea"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import {
-  sameService, useCloudList, useFlavorCategories, useImageGroups, useLocations, useProject, useProjectGpuCapacity, useProjectId,
+  sameService, useCloudList, useCanCreate, useLocationForm, useFlavorCategories, useImageGroups, useLocations, useProject, useProjectGpuCapacity, useProjectId,
   useProjectQuota, usePublicNetworks, useUIMenu,
 } from "@/lib/hooks"
 import type { FlavorCategory, ImageGrouping } from "@/lib/hooks"
@@ -251,27 +251,13 @@ export default function CreateServerPage() {
     const catalog = images.data?.length ? buildImageSections(images.data, imageGroups.data) : []
     return projectImages.length ? [...catalog, { label: "Your images", items: projectImages }] : catalog
   }, [images.data, imageGroups.data, imagesPending, projectImages])
-  const networks = useQuery({
-    queryKey: ["cloud", pid, "NETWORK", scope?.serviceId, scope?.region],
-    queryFn: () =>
-      apiFetch<CloudResource[]>(`/project/${pid}/resource?type=NETWORK`, { method: "POST", cloud: scope }),
-    enabled: !!pid && !!scope,
-  })
-  const keypairs = useQuery({
-    queryKey: ["cloud", pid, "KEYPAIR", scope?.serviceId, scope?.region],
-    queryFn: () =>
-      apiFetch<CloudResource[]>(`/project/${pid}/resource?type=KEYPAIR`, { method: "POST", cloud: scope }),
-    enabled: !!pid && !!scope,
-  })
-  const secgroups = useQuery({
-    queryKey: ["cloud", pid, "SECURITY_GROUP", scope?.serviceId, scope?.region],
-    queryFn: () =>
-      apiFetch<CloudResource[]>(`/project/${pid}/resource?type=SECURITY_GROUP`, { method: "POST", cloud: scope }),
-    enabled: !!pid && !!scope,
-  })
+  const canMakeNetwork = useCanCreate("NETWORK")
+  const networks = useCloudList(pid, "NETWORK")
+  const keypairs = useCloudList(pid, "KEYPAIR")
+  const secgroups = useCloudList(pid, "SECURITY_GROUP")
   // publicNetworksVisible=false → offer only own private networks (no shared/external infra).
   const netsVisible = project?.publicNetworksVisible === true
-  const networkRows = netsVisible ? (networks.data ?? []) : (networks.data ?? []).filter(isPrivateNetwork)
+  const networkRows = (networks.data ?? []).filter((row) => sameService(row, { serviceId }) && (netsVisible || isPrivateNetwork(row)))
 
   const [pickedImageId, setImageId] = useState<string>()
   const [flavorId, setFlavorId] = useState<string>() // = flavor externalId
@@ -279,6 +265,18 @@ export default function CreateServerPage() {
   const [rootVolumeType, setRootVolumeType] = useState("")
   const [dataVolumes, setDataVolumes] = useState<DataVolumeDraft[]>([])
   const [netIds, setNetIds] = useState<string[]>([])
+  const [networkName, setNetworkName] = useState("")
+  const createNetwork = useMutation({
+    mutationFn: () => apiFetch<CloudResource>(`/project/${pid}/cloud`, {
+      method: "POST", cloud: scope, body: { type: "NETWORK", data: { name: networkName.trim() } },
+    }),
+    onSuccess: (network) => {
+      setNetworkName("")
+      if (network.externalId) setNetIds([network.externalId])
+      void qc.invalidateQueries({ queryKey: ["cloud", pid, "NETWORK"] })
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
   const [subnet, setSubnet] = useState("")
   const [spreadGroup, setSpreadGroup] = useState("")
   const [spreadStrict, setSpreadStrict] = useState(false)
@@ -400,6 +398,10 @@ export default function CreateServerPage() {
 
   const keypairName = (r: CloudResource) => (r.data?.keypair?.name as string) ?? r.name ?? ""
   const sgName = (r: CloudResource) => (r.data?.securityGroup?.name as string) ?? r.name ?? ""
+
+  useLocationForm(!!(imageId || flavorId || rootVolumeType || dataVolumes.length || netIds.length ||
+    networkName || spreadGroup || spreadStrict || gpuSameSocket || Object.keys(metadata).length || keyName ||
+    loginMethod !== "key" || username || password || userData || sgNames.length || name))
 
   // The body of the create call. The summary shows it as it will be sent, with the password masked;
   // the Create button sends it with the password.
@@ -596,6 +598,8 @@ export default function CreateServerPage() {
     )
   }
 
+  // Keep the old picker only while an older API still supplies several ungrouped providers.
+  const picker = locs.length > 1
   const selectedLocKey = selectedLoc ? locOf(selectedLoc) : undefined
   const blocked = !ready || quotaCheckPending || quotaViolations.length > 0 || create.isPending
 
@@ -618,7 +622,7 @@ export default function CreateServerPage() {
       ) : (
         <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
           <Card className="gap-0 py-0">
-            <Section n={1} title="Location" done={!!selectedLoc}>
+            {picker && <Section n={1} title="Location" done={!!selectedLoc}>
               <div className="flex flex-wrap gap-2">
                 {locs.map((l) => {
                   const active = locOf(l) === selectedLocKey
@@ -650,9 +654,9 @@ export default function CreateServerPage() {
                   )
                 })}
               </div>
-            </Section>
+            </Section>}
 
-            <Section n={2} title="Image" done={!!selectedImage}>
+            <Section n={picker ? 2 : 1} title="Image" done={!!selectedImage}>
               {imagesPending ? (
                 <Skeleton className="h-40" />
               ) : !allImages.length ? (
@@ -717,7 +721,7 @@ export default function CreateServerPage() {
             </Section>
 
             <Section
-              n={3}
+              n={picker ? 3 : 2}
               title="Flavor"
               done={!!selectedFlavor && flavorGateViolations.length === 0}
               hint={
@@ -822,7 +826,7 @@ export default function CreateServerPage() {
             </Section>
 
             <Section
-              n={4}
+              n={picker ? 4 : 3}
               title="Storage"
               done={!!selectedFlavor && !!selectedImage && !!selectedRootVolumeType && rootSizeValid && dataVolumesValid && storageQuotaViolations.length === 0}
             >
@@ -1017,13 +1021,23 @@ export default function CreateServerPage() {
               )}
             </Section>
 
-            <Section n={5} title="Network" done={netIds.length > 0}>
+            <Section n={picker ? 5 : 4} title="Network" done={netIds.length > 0}>
               {networks.isLoading ? (
                 <Skeleton className="h-16" />
+              ) : networks.error ? (
+                <p role="alert">{networks.error.message}</p>
+              ) : !networkRows.length && !canMakeNetwork ? (
+                <p className="text-sm text-muted-foreground">No network is available here.</p>
               ) : !networkRows.length ? (
-                <p className="text-sm text-muted-foreground">
-                  No networks in this project — create one under Networking first.
-                </p>
+                <div className="grid gap-2">
+                  <Label htmlFor="first-network">Network name</Label>
+                  <div className="flex gap-2">
+                    <Input id="first-network" value={networkName} onChange={(e) => setNetworkName(e.target.value)} />
+                    <Button variant="outline" disabled={!scope || !networkName.trim() || createNetwork.isPending} onClick={() => createNetwork.mutate()}>
+                      Create network
+                    </Button>
+                  </div>
+                </div>
               ) : (
                 <div className="grid gap-2">
                   {networkRows.map((n) => {
@@ -1071,7 +1085,7 @@ export default function CreateServerPage() {
               )}
             </Section>
 
-            <Section n={6} title="Access" hint="Optional" done={loginMethod === "key" ? !!keyName : !!password}>
+            <Section n={picker ? 6 : 5} title="Access" hint="Optional" done={loginMethod === "key" ? !!keyName : !!password}>
               <div className="grid gap-5">
                 <div className="grid max-w-md gap-2">
                   <Label>Login method</Label>
@@ -1196,7 +1210,7 @@ export default function CreateServerPage() {
                   ) : (
                     <div className="grid gap-2 sm:grid-cols-2">
                       {secgroups.data
-                        .filter((sg) => !!sgName(sg))
+                        .filter((sg) => !!sgName(sg) && sameService(sg, { serviceId }))
                         .map((sg) => {
                           const n = sgName(sg)
                           const checked = sgNames.includes(n)
@@ -1320,7 +1334,7 @@ export default function CreateServerPage() {
               </div>
             </Section>
 
-            <Section n={7} title="Name" done={isValidServerName(name.trim())}>
+            <Section n={picker ? 7 : 6} title="Name" done={isValidServerName(name.trim())}>
               <div className="grid max-w-md gap-2">
                 <Label htmlFor="server-name">Server name</Label>
                 <Input

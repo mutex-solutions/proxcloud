@@ -179,7 +179,7 @@ func (h *Handler) kamajiDelete(ctx context.Context, es *externalservice.External
 	if err := h.cloud.DeleteAndArchive(ctx, cr, time.Now().UTC()); err != nil {
 		return err
 	}
-	h.dropClusterRegistryTokens(ctx, cr)
+	h.dropClusterRegistryTokens(ctx, proj, cr)
 	return nil
 }
 

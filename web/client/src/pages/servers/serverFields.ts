@@ -4,6 +4,7 @@
 import { useCallback, useEffect } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { apiFetch, type CloudScope } from "@/lib/api"
+import { useListLocation } from "@/lib/hooks"
 import { fmtMiB } from "@/lib/format"
 import type { CloudResource } from "@/lib/types"
 
@@ -31,10 +32,11 @@ export function serverFault(r: CloudResource): string | undefined {
 export type ServerCluster = { name: string; page?: string }
 const clusterIdOf = (r: CloudResource) => r.data?.server?.k8sCluster as string | undefined
 export function useServerCluster(pid: string, servers: CloudResource[], readAt: number): (r: CloudResource) => ServerCluster | undefined {
+  const location = useListLocation("KUBERNETES_CLUSTER")
   const ids = [...new Set(servers.map(clusterIdOf).filter(Boolean))].sort().join()
   const { data: clusters, refetch } = useQuery({
-    queryKey: ["cloud", pid, "KUBERNETES_CLUSTER", "of servers", ids],
-    queryFn: () => apiFetch<CloudResource[]>(`/project/${pid}/resource?type=KUBERNETES_CLUSTER`, { method: "POST" }),
+    queryKey: ["cloud", pid, "KUBERNETES_CLUSTER", "of servers", ids, ...(location ? [location] : [])],
+    queryFn: () => apiFetch<CloudResource[]>(`/project/${pid}/resource?type=KUBERNETES_CLUSTER${location}`, { method: "POST" }),
     enabled: !!pid && !!ids,
     gcTime: 0, // an older answer for the same clusters says nothing about now
   })

@@ -89,7 +89,10 @@ func TestClientComputeTools(t *testing.T) {
 	runToolCases(t, clientTools, []toolCase{
 		{"list_project_services", map[string]any{"id": "p1"}, sent{"GET", "/api/v1/project/p1/service", nil}},
 		{"list_public_images", map[string]any{"id": "p1"}, sent{"POST", "/api/v1/project/p1/cloud/action", map[string]any{"action": "PUBLIC_IMAGES"}}},
+		{"list_flavors", map[string]any{"id": "p1"}, sent{"POST", "/api/v1/project/p1/cloud/action", map[string]any{"action": "LIST_FLAVORS"}}},
+		{"list_flavors", map[string]any{"id": "p1", "serviceId": "compute2"}, sent{"POST", "/api/v1/project/p1/cloud/action?serviceId=compute2", map[string]any{"action": "LIST_FLAVORS"}}},
 		{"create_server", map[string]any{"id": "p1", "data": spec}, sent{"POST", "/api/v1/project/p1/cloud", map[string]any{"type": "SERVER", "data": spec}}},
+		{"create_server", map[string]any{"id": "p1", "serviceId": "compute2", "data": spec}, sent{"POST", "/api/v1/project/p1/cloud?serviceId=compute2", map[string]any{"type": "SERVER", "data": spec}}},
 		{"list_backups", pr, sent{"POST", actionURI, map[string]any{"action": "LIST_BACKUPS"}}},
 		// A fixed action cannot be overridden by an argument of the same name.
 		{"create_backup", with(pr, "action", "DELETE_BACKUP"), sent{"POST", actionURI, map[string]any{"action": "CREATE_BACKUP"}}},

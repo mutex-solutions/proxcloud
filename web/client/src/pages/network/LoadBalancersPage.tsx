@@ -22,7 +22,7 @@ import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { apiFetch, type CloudScope } from "@/lib/api"
 import { fmtDate, timeAgo } from "@/lib/format"
-import { sameService, useCloudList, useCloudScope, useProjectId } from "@/lib/hooks"
+import { sameService, useCloudList, useCloudScope, useProjectId, useCanCreate, useLocationForm } from "@/lib/hooks"
 import { ExpiryNote } from "./CertificatesPage"
 import { CertificateDialog } from "./CertificateDialog"
 import { type LBCertificate, MAX_LISTENER_CERTIFICATES, certificateNames, certificatesKey, fetchCertificates } from "./certificates"
@@ -203,6 +203,7 @@ function action<T>(pid: string, id: string, scope: CloudScope | undefined, name:
 
 export default function LoadBalancersPage() {
   const pid = useProjectId()
+  const canCreate = useCanCreate("NETWORK")
   const scope = useCloudScope(pid)
   const navigate = useNavigate()
   const qc = useQueryClient()
@@ -254,7 +255,7 @@ export default function LoadBalancersPage() {
             <Button variant="outline" size="sm" onClick={() => void list.refetch()} disabled={list.isFetching} aria-label="Refresh">
               <RefreshCw className={list.isFetching ? "size-4 animate-spin" : "size-4"} />
             </Button>
-            <Button size="sm" onClick={() => setOpen(true)} disabled={blocked}><Plus className="size-4" /> Create load balancer</Button>
+            <Button size="sm" onClick={() => setOpen(true)} disabled={!canCreate || blocked}><Plus className="size-4" /> Create load balancer</Button>
           </>
         }
       />
@@ -271,10 +272,11 @@ export default function LoadBalancersPage() {
       )}
       {!list.isLoading && !list.error && !rows.length ? (
         <EmptyState
+          resourceType="LOAD_BALANCER"
           icon={Scale}
           title="No load balancers yet"
           hint="Create one, then add listeners and the servers behind them."
-          action={<Button onClick={() => setOpen(true)} disabled={blocked}><Plus className="size-4" /> Create load balancer</Button>}
+          action={<Button onClick={() => setOpen(true)} disabled={!canCreate || blocked}><Plus className="size-4" /> Create load balancer</Button>}
         />
       ) : (
         <DataTable columns={columns} data={rows} isLoading={list.isLoading} error={list.error as Error | null} pagination={false} onRowClick={(r) => navigate(`/p/${pid}/load-balancers/${r.id}`)} />
@@ -332,7 +334,7 @@ function CreateDialog({ open, onOpenChange, pid, scope, onCreated }: {
   })
   const nameOk = /^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/.test(name)
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={onOpenChange} hasDraft={!!(name || networkId || publicNetworkId || flavorId || !ha)}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Create load balancer</DialogTitle>
@@ -351,7 +353,7 @@ function CreateDialog({ open, onOpenChange, pid, scope, onCreated }: {
             <Select value={networkId} onValueChange={setNetworkId}>
               <SelectTrigger aria-label="Network"><SelectValue placeholder="The network of your servers" /></SelectTrigger>
               <SelectContent>
-                {((networks.data ?? []) as CloudResource[]).map((n) => (
+                {((networks.data ?? []) as CloudResource[]).filter((n) => sameService(n, scope)).map((n) => (
                   <SelectItem key={n.id} value={n.id}>{(n.data?.networkName as string) || (n.data?.network?.name as string) || n.id}</SelectItem>
                 ))}
               </SelectContent>
@@ -389,7 +391,7 @@ function CreateDialog({ open, onOpenChange, pid, scope, onCreated }: {
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button onClick={() => create.mutate()} disabled={!nameOk || !networkId || !publicNetworkId || !flavorId || create.isPending}>
+          <Button onClick={() => create.mutate()} disabled={!scope || !nameOk || !networkId || !publicNetworkId || !flavorId || create.isPending}>
             {create.isPending ? "Creating…" : "Create load balancer"}
           </Button>
         </DialogFooter>
@@ -407,7 +409,7 @@ export function LoadBalancerDetailPage() {
   const row = useQuery({
     queryKey: ["cloud-resource", pid, resourceId],
     queryFn: () => apiFetch<CloudResource>(`/project/${pid}/cloud/${resourceId}`, { cloud: scope }),
-    enabled: !!scope,
+    enabled: !!pid && !!resourceId,
     refetchInterval: (q) => {
       const cur = lbOf((q.state.data ?? {}) as CloudResource)
       return BUSY.has(cur.status) ? 10000 : cur.ha ? 15000 : false
@@ -417,7 +419,7 @@ export function LoadBalancerDetailPage() {
   const health = useQuery({
     queryKey: ["lb-health", pid, resourceId],
     queryFn: async () => (await action<{ result?: Health[] }>(pid, resourceId, scope, "GET_HEALTH")).result ?? [],
-    enabled: lb?.status === "ACTIVE",
+    enabled: !!scope && lb?.status === "ACTIVE",
     refetchInterval: 10000,
     retry: false,
   })
@@ -433,6 +435,7 @@ export function LoadBalancerDetailPage() {
   const [listeners, setListeners] = useState<Listener[]>([])
   const [pools, setPools] = useState<Pool[]>([])
   const [dirty, setDirty] = useState(false)
+  useLocationForm(dirty)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [confirmReplace, setConfirmReplace] = useState(false)
   const [newCertFor, setNewCertFor] = useState<{ port: number; protocol: string } | null>(null) // the listener a new certificate is for

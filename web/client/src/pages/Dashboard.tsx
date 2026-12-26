@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useContext, useMemo, useState } from "react"
 import { Link } from "react-router-dom"
 import type { ColumnDef } from "@tanstack/react-table"
 import { Cell, Pie, PieChart } from "recharts"
@@ -6,6 +6,7 @@ import {
   ArrowUpRight, BookOpen, CalendarClock, CircleDollarSign, Receipt, Server, UserPlus, Wallet,
   type LucideIcon,
 } from "lucide-react"
+import { Elsewhere } from "@/components/empty-state"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable, MoneyCell } from "@/components/data-table"
 import { InvoiceRoundingNote } from "@/components/invoice-rounding-note"
@@ -16,7 +17,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
-  useBillingSummary, useCostInfo, useFeatures, useLocations, useProject, useProjectGpuCapacity,
+  LocationContext, useCanCreate, useBillingSummary, useCostInfo, useFeatures, useLocations, useProject, useProjectGpuCapacity,
   useProjectId, useProjectQuota, useUIMenu,
 } from "@/lib/hooks"
 import { fmtMoney, forecastExplanation, forecastLabel, timeAgo } from "@/lib/format"
@@ -39,13 +40,15 @@ function serviceLabel(key: string): string {
 function QuickActions({ pid }: { pid: string }) {
   const { data: init } = useUIMenu(pid)
   const { data: features } = useFeatures()
+  const canLaunch = useCanCreate("SERVER")
+  const locationSearch = useContext(LocationContext)?.search ?? ""
   const items = init?.menu?.items
   const featureSet = features ? new Set(features) : undefined
 
   const actions: Array<{ to: string; label: string; hint: string; icon: LucideIcon; external?: boolean }> = [
-    ...(items && items["compute"]?.enabled !== true
+    ...(!canLaunch || (items && items["compute"]?.enabled !== true)
       ? []
-      : [{ to: `/p/${pid}/servers/new`, label: "Launch a server", hint: "Create a VM", icon: Server }]),
+      : [{ to: `/p/${pid}/servers/new${locationSearch}`, label: "Launch a server", hint: "Create a VM", icon: Server }]),
     ...(featureSet && !featureSet.has("billing")
       ? []
       : [{ to: `/p/${pid}/billing/funds`, label: "Add funds", hint: "Top up your balance", icon: Wallet }]),
@@ -106,6 +109,7 @@ function S3Endpoints({ pid, locations }: { pid: string; locations: Location[] })
 
 export function DashboardPage() {
   const pid = useProjectId()
+  const selection = useContext(LocationContext)
   const { project } = useProject(pid)
   const { data: locations, isLoading: locationsLoading } = useLocations(pid)
   const [quotaScopeKey, setQuotaScopeKey] = useState<string>()
@@ -247,6 +251,7 @@ export function DashboardPage() {
       />
 
       {/* First thing on the page: what the user came to DO. Stats read; actions act. */}
+      <Elsewhere type="TOTAL" />
       <QuickActions pid={pid} />
       <S3Endpoints pid={pid} locations={locations ?? []} />
 
@@ -318,6 +323,7 @@ export function DashboardPage() {
       )}
 
       <div className="mt-6">
+        {selection && <p className="mb-2 text-sm text-muted-foreground">Limits apply to each location. GPUs are counted over all locations.</p>}
         <QuotaOverview
           data={quota.data}
           gpuCapacity={project?.gpuCapacityVisible ? gpuCapacity.data : undefined}

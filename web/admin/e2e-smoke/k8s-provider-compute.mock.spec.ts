@@ -13,12 +13,31 @@ const provider = (cluster: Record<string, unknown>) => ({
   },
 })
 
+test.beforeEach(async ({ page }) => {
+  await expect(async () => { // a cold dev server can lose a module of the first load
+    await page.goto("/system/cloud-providers")
+    await page.getByRole("button", { name: "Add provider" }).waitFor({ timeout: 10_000 })
+  }).toPass({ timeout: 25_000 })
+})
+
+test("GPU node groups have their own offer, even before GPU support is installed", async ({ page }) => {
+  const site = provider({})
+  await recordCalls(page, {
+    [`GET ${path}`]: { ...site, config: { ...site.config, notOffered: ["kubernetes"] } },
+    [`PUT ${path}/offer`]: site,
+  })
+  await navigate(page, "/system/cloud-providers/svc-k8s-01")
+  await page.getByRole("tab", { name: "New resources" }).click()
+  await expect(page.getByRole("switch", { name: "Kubernetes clusters" })).not.toBeChecked()
+  const gpu = page.getByRole("switch", { name: "GPU node groups" })
+  await expect(gpu).toBeChecked()
+  page.once("dialog", (dialog) => dialog.accept())
+  await gpu.click()
+  await expect.poll(async () => (await calls(page, "PUT", `${path}/offer`)).map((c) => c.body)).toEqual([{ service: "kubernetes-gpu", offered: false }])
+})
+
 for (const stored of ["svc-proxmox-01", ""]) {
   test(`a save leaves out the stored Proxmox provider "${stored}"`, async ({ page }) => {
-    await expect(async () => { // a cold dev server can lose a module of the first load
-      await page.goto("/system/cloud-providers")
-      await page.getByRole("button", { name: "Add provider" }).waitFor({ timeout: 10_000 })
-    }).toPass({ timeout: 25_000 })
     await recordCalls(page, { [`GET ${path}`]: provider({ proxmoxServiceId: stored }), [`GET ${path}/k8s-clusters`]: { providerChartVersion: "0.2.0", clusters: [] }, [`PUT ${path}`]: provider({}) })
     await navigate(page, "/system/cloud-providers/svc-k8s-01")
     await page.getByLabel("Display name").fill("Renamed")

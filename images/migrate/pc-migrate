@@ -1,0 +1,622 @@
+#!/usr/bin/python3 -I
+"""Offline guest repair. Guest files are accessed only through libguestfs."""
+import configparser
+import contextlib
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+
+import yaml
+
+
+class Failure(Exception):
+    pass
+
+
+def require(ok, reason='unsafe'):
+    if not ok:
+        raise Failure(reason)
+
+
+def unique(pairs):
+    require(len(pairs) == len(dict(pairs)), 'request')
+    return dict(pairs)
+
+
+def ipv4(value):
+    if type(value) != str:
+        raise ValueError
+    return ipaddress.IPv4Address(value)
+
+
+def request(args):
+    try:
+        op, text = args
+        require(op in ('inspect', 'repair') and len(text.encode()) <= 4096, 'request')
+        req = json.loads(text, object_pairs_hook=unique)
+        fields = {'version', 'disks'}
+        if op == 'repair':
+            fields |= {'os', 'network'}
+        require(type(req) == dict and req.keys() == fields and type(req['version']) == int and req['version'] == 1
+                and type(req['disks']) == int and 1 <= req['disks'] <= 16, 'request')
+        if op == 'repair':
+            n = req['network']
+            require(req['os'] in ('linux', 'windows') and type(n) == dict
+                    and n.keys() == {'mac', 'address', 'gateway', 'prefix', 'dns'}
+                    and re.fullmatch(r'[0-9a-f][02468ace](?::[0-9a-f]{2}){5}', n['mac'])
+                    and n['mac'] != '00:00:00:00:00:00' and type(n['prefix']) == int and 1 <= n['prefix'] <= 30
+                    and type(n['dns']) == list and len(n['dns']) <= 3, 'request')
+            addr, gw = ipv4(n['address']), ipv4(n['gateway'])
+            subnet = ipaddress.IPv4Network((addr, n['prefix']), strict=False)
+            require(gw in subnet and len({addr, gw, subnet.network_address, subnet.broadcast_address}) == 4
+                    and not any(ip.is_multicast or ip.is_unspecified or ip.is_loopback or ip.is_reserved
+                                for ip in (addr, gw, *map(ipv4, n['dns']))), 'request')
+        return req
+    except (TypeError, ValueError, RecursionError):
+        raise Failure('request') from None
+
+
+def preflight(req, facts):
+    require(req['os'] == facts['os'], 'unsupported')
+    require(facts['clean'], 'dirty')
+    require(facts['bootDisk'] == 0, 'boot')
+    require(len(facts['nics']) == 1 if req['os'] == 'linux' else len(facts['nics']) <= 1, 'network')
+
+
+# Even with the guest stopped, a symlink or hardlink could redirect a write to another guest file.
+def safe(g, path):
+    require(re.fullmatch(r'/(?:[A-Za-z0-9_.+ -]{1,128}/)*[A-Za-z0-9_.+ -]{1,128}', path))
+    current = ''
+    for part in path[1:].split('/'):
+        current += '/' + part
+        require(part not in ('.', '..') and not g.is_symlink(current))
+    return path
+
+
+def read(g, path, limit=65536):
+    require(g.is_file(safe(g, path), followsymlinks=False) and 0 <= g.filesize(path) <= limit)
+    return g.read_file(path)
+
+
+def write(g, path, data, mode=0o600):
+    require(len(data) <= 65536)
+    if g.exists(safe(g, path)):
+        require(g.is_file(path, followsymlinks=False) and g.lstatns(path)['st_nlink'] == 1)
+    else:
+        g.mkdir_p(path.rsplit('/', 1)[0])
+    g.write(path, data)
+    g.chmod(mode, path)
+    require(read(g, path) == data, 'verify')
+
+
+def entries(g, directory, pattern):
+    if g.is_dir(safe(g, directory), followsymlinks=False):
+        names = g.ls(directory)
+        require(len(names) <= 256)
+        for name in names:
+            if re.fullmatch(pattern, name, re.S):
+                require(len(name) <= 64)
+                yield safe(g, directory + '/' + name)
+
+
+def profile(path, kind, name, addresses, gateway='', dns=(), mac='', dynamic=False, mask=''):
+    require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,14}', name) and name != 'lo', 'network')
+    require(isinstance(addresses, (list, tuple)) and len(addresses) <= 16 and not isinstance(dns, str), 'network')
+    ips = []
+    for value in addresses:
+        if ':' not in value:
+            if '/' not in value and mask:
+                value += '/' + str(mask)
+            ips.append(ipaddress.IPv4Interface(value))
+    return dict(path=path, kind=kind, name=name, ips=ips, gateway=gateway, dns=list(dns), mac=mac.lower(), dynamic=dynamic)
+
+
+def parse(path, kind, text):
+    if kind == 'netplan':
+        # No aliases (including recursive data), custom constructors or interpolation.
+        require(not any(isinstance(t, (yaml.AliasToken, yaml.AnchorToken, yaml.TagToken)) for t in yaml.scan(text)))
+        network = yaml.safe_load(text)['network']
+        require(network.keys() <= {'version', 'renderer', 'ethernets'}, 'network')
+        for key, row in network.get('ethernets', {}).items():
+            gateway = row.get('gateway4', '')
+            for route in row.get('routes', []):
+                if route.get('to') in ('default', '0.0.0.0/0') and ':' not in route['via']:
+                    gateway = route['via']
+            match = row.get('match', {})
+            nic = profile(path, kind, row.get('set-name', key), row.get('addresses', []), gateway,
+                          row.get('nameservers', {}).get('addresses', []), match.get('macaddress', ''), row.get('dhcp4', False))
+            nic['selectors'] = match.keys() - {'macaddress'}
+            nic['netplan'] = network, row
+            yield nic
+    elif kind == 'network-manager':
+        cp = configparser.ConfigParser(interpolation=None)
+        cp.read_string(text)
+        conn, ip = cp['connection'], cp['ipv4']
+        name = conn.get('interface-name') or conn['id'].removeprefix('cloud-init ')
+        addresses = [v.split(',')[0] for k, v in ip.items() if re.fullmatch(r'address\d+', k)]
+        gateway = ip.get('gateway') or ip.get('address1', '').partition(',')[2]
+        yield profile(path, kind, name, addresses, gateway, ip.get('dns', '').strip(';').split(';') if ip.get('dns') else [],
+                      cp['ethernet'].get('mac-address', '') if 'ethernet' in cp else '', ip.get('method') != 'manual')
+    elif kind == 'sysconfig':
+        # Treat the file as data, never as a shell script.
+        row = {}
+        for line in text.splitlines():
+            key, sep, value = line.partition('=')
+            if sep:
+                row[key.strip()] = value.strip().strip('"\'')
+        yield profile(path, kind, row.get('DEVICE', path.split('ifcfg-')[-1]),
+                      [v for k, v in row.items() if re.fullmatch(r'IPADDR\d*', k)], row.get('GATEWAY', ''),
+                      [v for k, v in sorted(row.items()) if re.fullmatch(r'DNS\d+', k)], row.get('HWADDR', ''),
+                      row.get('BOOTPROTO', '').lower() == 'dhcp', row.get('PREFIX', row.get('NETMASK')))
+    else:
+        for stanza in re.split(r'(?m)^\s*iface\s+', text)[1:]:
+            header, _, body = stanza.partition('\n')
+            name, family, method = header.split()[:3]
+            if name == 'lo' or family != 'inet':
+                continue
+            row = dict(re.findall(r'(?m)^\s*(address|netmask|gateway|dns-nameservers)[ \t]+([^#\n]+)', body))
+            yield profile(path, kind, name, [row['address'].strip()] if 'address' in row else [],
+                          row.get('gateway', '').strip(), row.get('dns-nameservers', '').split(),
+                          dynamic=method != 'static', mask=row.get('netmask', '').strip())
+
+
+def profiles(g):
+    found = []
+    for kind, folder, pattern in (
+            ('netplan', '/etc/netplan', r'.*\.ya?ml'),
+            ('network-manager', '/etc/NetworkManager/system-connections', r'.*\.nmconnection'),
+            ('sysconfig', '/etc/sysconfig/network-scripts', r'ifcfg-(?!lo$).*'),
+            ('eni', '/etc/network', 'interfaces'), ('eni', '/etc/network/interfaces.d', r'[^.].*')):
+        for path in entries(g, folder, pattern):
+            try:
+                found.extend(parse(path, kind, read(g, path).decode()))
+            except (ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError, yaml.YAMLError, configparser.Error):
+                raise Failure('network') from None
+            require(len(found) <= 16, 'network')
+    return found
+
+
+def nics(found):
+    return [{'name': p['name'], 'addresses': [str(ip.ip) for ip in p['ips']]} for p in found]
+
+
+def address_matches(p, n):
+    return (not p['dynamic'] and list(map(str, p['ips'])) == [f"{n['address']}/{n['prefix']}"]
+            and p['gateway'] == n['gateway'] and p['dns'] == n['dns'])
+
+
+def matches(p, n):
+    return not p.get('selectors') and p['mac'] in ('', n['mac']) and address_matches(p, n)
+
+
+def run(args, **kwargs):
+    return subprocess.run(args, check=True, timeout=1800, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                          stdout=kwargs.pop('stdout', subprocess.DEVNULL), **kwargs)
+
+
+def render(kind, name, n):
+    distro, target = {
+        'netplan': ('ubuntu', 'etc/netplan/50-cloud-init.yaml'),
+        'eni': ('debian', 'etc/network/interfaces.d/50-cloud-init'),
+        'network-manager': ('rhel', f'etc/NetworkManager/system-connections/cloud-init-{name}.nmconnection'),
+        'sysconfig': ('rhel', f'etc/sysconfig/network-scripts/ifcfg-{name}'),
+    }[kind]
+    subnet = {'type': 'static', 'address': f"{n['address']}/{n['prefix']}", 'gateway': n['gateway'], 'dns_nameservers': n['dns']}
+    data = {'version': 1, 'config': [{'type': 'physical', 'name': name, 'mac_address': n['mac'], 'subnets': [subnet]}]}
+    with tempfile.TemporaryDirectory() as tmp:
+        src, out = Path(tmp, 'source'), Path(tmp, 'out')
+        src.write_text(json.dumps(data))
+        run(['cloud-init', 'devel', 'net-convert', '-p', src, '-k', 'yaml', '-d', out, '-D', distro, '-O', kind])
+        result = (out / target).read_bytes()
+        # A NetworkManager keyfile must keep the old name for the next inspection too.
+        if kind == 'network-manager' and b'interface-name=' not in result:
+            result = result.replace(b'[connection]\n', f'[connection]\ninterface-name={name}\n'.encode())
+        return result
+
+
+RULE = '/etc/udev/rules.d/70-pc-migrate.rules'
+
+
+def configure(g, p, n, cloud):
+    name = p['name']
+    if not matches(p, n):
+        if p['kind'] == 'netplan':
+            network, nic = p['netplan']
+            renderers = network.get('renderer'), nic.get('renderer')
+            if not address_matches(p, n):
+                # net-convert can replace a plain IPv4 default, not custom routes.
+                # It writes the new IPv4 address alone, so a profile that also has IPv6 is refused.
+                require(not nic.keys() & {'gateway6', 'dhcp6'} and not any(':' in a for a in nic.get('addresses', [])), 'network')
+                routes = nic.get('routes', [])
+                require(not routes or (len(routes) == 1 and routes[0].keys() == {'to', 'via'}
+                        and routes[0]['to'] in ('default', '0.0.0.0/0') and ':' not in routes[0]['via']), 'network')
+                network = yaml.safe_load(render('netplan', name, n))['network']
+                nic = network['ethernets'][name]
+            nic['match'] = {'macaddress': n['mac']}
+            for scope, renderer in zip((network, nic), renderers):
+                if renderer is not None:
+                    require(renderer in ('networkd', 'NetworkManager'), 'network')
+                    scope['renderer'] = renderer
+            data = yaml.safe_dump({'network': network}, sort_keys=False).encode()
+        else:
+            data = render(p['kind'], name, n)
+        rendered = list(parse(p['path'], p['kind'], data.decode()))
+        require(len(rendered) == 1 and matches(rendered[0], n) and rendered[0]['name'] == name, 'network')
+        write(g, p['path'], data)
+    rule = f'SUBSYSTEM=="net", ACTION=="add", ATTR{{address}}=="{n["mac"]}", NAME="{name}"\n'
+    write(g, RULE, rule.encode(), 0o644)
+    if cloud:
+        write(g, '/etc/cloud/cloud-init.disabled', b'')
+
+
+ESP = 'c12a7328-f81f-11d2-ba4b-00a0c93ec93b'
+BIOS = '21686148-6449-6e6f-744e-656564454649'
+MSR = 'e3c9e316-0b5c-4db8-817d-f92df00215ae'
+
+
+def partition(g, device):
+    disk, number = g.part_to_dev(device), g.part_to_partnum(device)
+    guid = g.part_get_gpt_type(disk, number).lower() if g.part_get_parttype(disk) == 'gpt' else ''
+    return disk, number, guid
+
+
+def clean(g, device, kind):
+    if kind in ('ext2', 'ext3', 'ext4'):
+        sb = g.tune2fs_l(device)
+        return sb.get('Filesystem state') == 'clean' and 'needs_recovery' not in sb.get('Filesystem features', '').split()
+    if kind == 'ntfs':
+        return g.ntfs_3g_probe(True, device) == 0
+    if kind == 'xfs':
+        return g.xfs_repair(device, nomodify=True) == 0
+    if kind == 'vfat':
+        # FAT[1] holds the clean-shutdown and no-I/O-error bits. Reject FAT12.
+        bpb = g.pread_device(device, 90, 0)
+        sector = int.from_bytes(bpb[11:13], 'little')
+        offset = sector * int.from_bytes(bpb[14:16], 'little')
+        if sector not in (512, 1024, 2048, 4096) or not offset:
+            return False
+        if bpb[82:90] == b'FAT32   ':
+            return int.from_bytes(g.pread_device(device, 4, offset + 4), 'little') & 0xc000000 == 0xc000000
+        return bpb[54:62] == b'FAT16   ' and g.pread_device(device, 2, offset + 2) == b'\xff\xff'
+    if kind == 'unknown' and device in g.list_partitions():
+        return partition(g, device)[2] in (BIOS, MSR)
+    return kind == 'swap'
+
+
+def boot(g, system, efi):
+    devices = g.list_devices()
+    found = []
+    if efi:
+        loaders = ['/EFI/Microsoft/Boot/bootmgfw.efi'] if system == 'windows' else [
+            f'/EFI/{vendor}/{file}.efi' for vendor in ('debian', 'ubuntu', 'redhat', 'centos', 'rocky', 'almalinux', 'fedora', 'opensuse', 'sles')
+            for file in ('shimx64', 'grubx64')]
+        for part in g.list_partitions():
+            disk, number, guid = partition(g, part)
+            if guid != ESP or g.vfs_type(part) != 'vfat':
+                continue
+            g.mount_ro(part, '/')
+            try:
+                for path in [*loaders, '/EFI/BOOT/BOOTX64.EFI']:
+                    if g.is_file(safe(g, path), followsymlinks=False) and g.pread(path, 2, 0) == b'MZ':
+                        found.append((devices.index(disk), (number, path)))
+                        break
+            finally:
+                g.umount_all()
+    else:
+        for index, disk in enumerate(devices):
+            mbr = g.pread_device(disk, 512, 0)
+            if mbr[510:] != b'\x55\xaa' or not any(mbr[:440]):
+                continue
+            active = any(mbr[i] == 0x80 for i in range(446, 510, 16))
+            if b'GRUB' in mbr[:440] or active:
+                found.append((index, None))
+    return found[0] if len(found) == 1 else (None, None)
+
+
+@contextlib.contextmanager
+def guest(disks, writable=False):
+    import guestfs
+    g = guestfs.GuestFS(python_return_dict=True)
+    try:
+        g.set_network(False)
+        for disk in disks:
+            g.add_drive_opts(disk, format='raw', readonly=not writable)
+        g.launch()
+        require(len(g.list_devices()) == len(disks), 'disks')
+        yield g
+        g.umount_all()
+        g.shutdown()
+    finally:
+        g.close()
+
+
+def mount(g, writable=False):
+    roots = g.inspect_os()
+    require(len(roots) == 1, 'unsupported')
+    root = roots[0]
+    system = g.inspect_get_type(root)
+    require(system in ('linux', 'windows'), 'unsupported')
+    mounts = g.inspect_get_mountpoints(root)
+    # Curtin's fstab may reach us verbatim. Resolve only inside the appliance.
+    uuid = re.fullmatch(r'/dev/disk/by-uuid/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})', mounts.get('/', ''))
+    if uuid:
+        try:
+            mounts['/'] = g.findfs_uuid(uuid.group(1))
+        except RuntimeError:
+            raise Failure('unsupported') from None
+    require(mounts.get('/') == root, 'unsupported')
+    for path in ('/', '/usr', '/boot'):
+        if path not in mounts:
+            continue
+        if path != '/':
+            require(g.is_dir(safe(g, path), followsymlinks=False))
+        g.mount_options(('rw' if writable else 'ro') + ',nodev,nosuid,noexec', mounts[path], path)
+    return root, system
+
+
+@contextlib.contextmanager
+def registry(g, root):
+    hive = safe(g, g.inspect_get_windows_system_hive(root))
+    require(g.is_file(hive, followsymlinks=False) and g.filesize(hive) <= 256 << 20)
+    g.hivex_open(hive)
+    try:
+        control = g.inspect_get_windows_current_control_set(root)
+        require(re.fullmatch('ControlSet[0-9]{3}', control), 'verify')
+        node = g.hivex_node_get_child(g.hivex_root(), control)
+        yield g.hivex_node_get_child(node, 'Services')
+    finally:
+        g.hivex_close()
+
+
+def regvalue(g, node, key):
+    handle = g.hivex_node_get_value(node, key)
+    return g.hivex_value_value(handle) if handle else b''
+
+
+def windows(g, root):
+    with registry(g, root) as services:
+        agent = bool(g.hivex_node_get_child(services, 'QEMU-GA'))
+        node = services
+        for key in ('Tcpip', 'Parameters', 'Interfaces'):
+            node = g.hivex_node_get_child(node, key)
+            if not node:
+                return agent, []
+        result = []
+        for child in g.hivex_node_children(node):
+            interface = child['hivex_node_h']
+            guid = g.hivex_node_name(interface)
+            require(re.fullmatch(r'\{[a-fA-F0-9-]{36}\}', guid), 'network')
+            control = g.inspect_get_windows_current_control_set(root)
+            connection = g.hivex_root()
+            for key in (control, 'Control', 'Network', '{4D36E972-E325-11CE-BFC1-08002BE10318}', guid, 'Connection'):
+                connection = g.hivex_node_get_child(connection, key)
+                if not connection:
+                    break
+            name = regvalue(g, connection, 'Name').decode('utf-16le').rstrip('\0') if connection else ''
+            ips = regvalue(g, interface, 'IPAddress').decode('utf-16le').strip('\0').split('\0')
+            if not ips[0] or ips[0] == '0.0.0.0' or regvalue(g, interface, 'EnableDHCP') == b'\x01\0\0\0':
+                ips = []
+            if not ips and not name:
+                continue
+            if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,14}', name):
+                name = f'net{len(result)}'
+            require(len(ips) <= 16 and len(result) < 16, 'network')
+            result.append({'name': name, 'addresses': [str(ipv4(ip)) for ip in ips]})
+        return agent, result
+
+
+def inspect(disks, efi):
+    with guest(disks) as g:
+        filesystems = g.list_filesystems()
+        healthy = bool(filesystems) and all(clean(g, d, fs) for d, fs in filesystems.items())
+        root, system = mount(g)
+        if system == 'linux':
+            agent = any(g.is_file(safe(g, path), followsymlinks=False) for path in ('/usr/sbin/qemu-ga', '/usr/bin/qemu-ga'))
+            cloud = g.is_file(safe(g, '/usr/bin/cloud-init'), followsymlinks=False) or g.exists(safe(g, '/etc/cloud/cloud.cfg'))
+            interfaces = nics(profiles(g))
+        else:
+            agent, interfaces = windows(g, root)
+            cloud = False
+        g.umount_all()
+        index, _ = boot(g, system, efi)
+        return dict(version=1, os=system, bootDisk=index, clean=healthy, cloudInit=bool(cloud),
+                    agentInstalled=bool(agent), nics=interfaces)
+
+
+def conversion(req, disks, xml, efi):
+    n = req['network']
+    firmware = 'efi' if efi else 'bios'
+    devices = ''.join(f"<disk type='block' device='disk'><driver name='qemu' type='raw'/>"
+                      f"<source dev='{disk}'/><target dev='sd{chr(97+i)}' bus='scsi'/></disk>"
+                      for i, disk in enumerate(disks))
+    # Source hardware metadata only: no interface is attached to this VM.
+    xml.write_text(f"<domain type='vmware'><name>migration</name><memory>4194304</memory><vcpu>2</vcpu>"
+                   f"<os firmware='{firmware}'><type arch='x86_64'>hvm</type></os><devices>{devices}"
+                   f"<interface type='network'><source network='offline'/><mac address='{n['mac']}'/>"
+                   "<model type='vmxnet3'/></interface></devices></domain>")
+    args = ['virt-v2v-in-place', '--block-driver', 'virtio-blk', '-i', 'libvirtxml', str(xml)]
+    if req['os'] == 'windows':
+        args.extend(['--mac', n['mac'] + ':ip:' + ','.join([n['address'], n['gateway'], str(n['prefix']), *n['dns']])])
+    return args
+
+
+def verified(stream, size, digest):
+    sha = hashlib.sha256()
+    while size:
+        chunk = stream.read(min(size, 1 << 20))
+        if not chunk:
+            return False
+        sha.update(chunk)
+        size -= len(chunk)
+    return not stream.read(1) and sha.hexdigest() == digest
+
+
+@contextlib.contextmanager
+def drivers(directory):
+    # Only the second optical drive. Never probe a guest partition by label.
+    device = '/dev/sr1'
+    pin = json.loads(Path('/usr/share/pc-migrate/virtio-win.json').read_text())
+    try:
+        require(stat.S_ISBLK(os.lstat(device).st_mode), 'drivers')
+        with open(device, 'rb') as media:
+            require(verified(media, pin['bytes'], pin['sha256']), 'drivers')
+        directory.mkdir()
+        run(['mount', '-t', 'iso9660', '-o', 'ro,nodev,nosuid,noexec', device, directory])
+    except (OSError, subprocess.SubprocessError):
+        raise Failure('drivers') from None
+    try:
+        yield str(directory)
+    finally:
+        run(['umount', directory])
+
+
+def initrd(g):
+    images = [path for path in entries(g, '/boot', r'(?:initrd\.img-|initramfs-)[A-Za-z0-9_.+-]+') if not path.endswith(".pre-v2v")]
+    require(images, 'verify')
+    # Follow a literal GRUB default, or its saved Boot Loader Specification entry.
+    for cfg in ('/boot/grub/grub.cfg', '/boot/grub2/grub.cfg'):
+        if not g.exists(safe(g, cfg)):
+            continue
+        body = read(g, cfg, 2 << 20).decode()
+        defaults = {v.strip().strip('"\'') for v in re.findall(r'(?m)^[ \t]*set[ \t]+default=([^\n#]*)', body)}
+        env = ''
+        if defaults & {'${next_entry}', '${saved_entry}'}:
+            path = cfg.removesuffix('.cfg') + 'env'
+            if g.exists(safe(g, path)):
+                env = read(g, path).decode()
+            require(not re.search(r'(?m)^next_entry=.', env), 'verify')
+            defaults.discard('${next_entry}')
+        require(len(defaults) == 1, 'verify')
+        default = defaults.pop()
+        if re.search(r'(?m)^\s*blscfg\s*$', body):
+            require(default == '${saved_entry}', 'verify')
+            selected = re.findall(r'(?m)^saved_entry=([A-Za-z0-9][A-Za-z0-9_.+-]{0,127})$', env)
+            require(len(selected) == 1, 'verify')
+            entry = '/boot/loader/entries/' + selected[0] + '.conf'
+            require(g.exists(safe(g, entry)), 'verify')
+            stanza = read(g, entry).decode()
+        else:
+            # Only count flat entries. A submenu changes the numbering of later entries.
+            require(re.fullmatch(r'[0-9]{1,6}', default), 'verify')
+            index = int(default)
+            flat = re.split(r'(?m)^[ \t]*submenu[ \t]+', body, maxsplit=1)[0]
+            menus = re.split(r'(?m)^[ \t]*menuentry[ \t]+', flat, maxsplit=index + 2)
+            require(index + 1 < len(menus), 'verify')
+            entry = re.split(r'(?m)^[ \t]*}', menus[index + 1], maxsplit=1)
+            require(len(entry) == 2, 'verify')
+            stanza = entry[0]
+        lines = re.findall(r'(?m)^[ \t]*initrd(?:efi|16)?[ \t]+([^\n]+)', stanza)
+        paths = [v if v.startswith('/boot/') else '/boot' + v for line in lines for v in line.split()]
+        images = [v for v in images if v in paths]
+        require(len(images) == 1, 'verify')
+        return images[0]
+    raise Failure('verify')
+
+
+def modules(listing):
+    return all(re.search(rb'(?m)^(?:[^\n]*/)?virtio_' + mod + rb'\.ko(?:\.(?:xz|gz|zst))?$', listing)
+               for mod in (b'blk', b'net'))
+
+
+def check_linux(g, tmp):
+    image = initrd(g)
+    require(g.is_file(image, followsymlinks=False) and 0 < g.filesize(image) <= 256 << 20, 'verify')
+    local = tmp / 'initrd'
+    g.download(image, str(local))
+    # List only: no cpio file from the guest is ever extracted into this VM.
+    with tempfile.TemporaryFile() as listing:
+        run(['prlimit', '--fsize=16777216', '--', 'lsinitramfs', local], stdout=listing)
+        listing.seek(0)
+        require(modules(listing.read()), 'verify')
+
+
+def check_windows(g, root):
+    with registry(g, root) as services:
+        for driver in ('viostor', 'netkvm'):
+            node = g.hivex_node_get_child(services, driver)
+            require(node and regvalue(g, node, 'Start') == b'\0' * 4, 'verify')
+            override = g.hivex_node_get_child(node, 'StartOverride')
+            require(not override or regvalue(g, override, '0') in (b'', b'\0' * 4), 'verify')
+
+
+def repair(req, disks, facts, efi):
+    preflight(req, facts)
+    system = req['os']
+    agent = 'installed' if facts['agentInstalled'] else 'absent'
+    with tempfile.TemporaryDirectory() as folder:
+        tmp = Path(folder)
+        args = conversion(req, disks, tmp / 'guest.xml', efi)
+        with drivers(tmp / 'drivers') if system == 'windows' else contextlib.nullcontext() as media:
+            env = os.environ.copy()
+            if media:
+                env['VIRTIO_WIN'] = media
+            try:
+                run(args, env=env)
+            except (OSError, subprocess.SubprocessError):
+                raise Failure('convert') from None
+        with guest(disks, writable=True) as g:
+            root, actual = mount(g, writable=True)
+            require(system == actual, 'verify')
+            if system == 'linux':
+                check_linux(g, tmp)
+                found = profiles(g)
+                require(len(found) == 1 and found[0]['name'] == facts['nics'][0]['name'], 'network')
+                configure(g, found[0], req['network'], facts['cloudInit'])
+                if agent == 'absent' and any(entries(g, '/usr/lib/virt-sysprep/scripts', r'\d+-\d+-install-qga')):
+                    agent = 'firstBoot'
+            else:
+                check_windows(g, root)
+            g.umount_all()
+            index, loader = boot(g, system, efi)
+            require(index == 0, 'verify')
+        if efi:
+            number, path = loader
+            run(['efibootmgr', '--create', '--disk', disks[0], '--part', str(number), '--label', 'Migrated OS',
+                 '--loader', path.replace('/', '\\')])
+    return {'version': 1, 'os': system, 'agent': agent}
+
+
+def execute(args):
+    req = request(args)
+    disks = ['/dev/vd' + chr(97 + i) for i in range(req['disks'])]
+    attached = sorted('/dev/' + d.name for d in Path('/sys/block').iterdir() if re.match(r'^(?:vd|sd|hd|nvme)', d.name))
+    require(disks == attached and all(stat.S_ISBLK(os.lstat(d).st_mode) for d in disks), 'disks')
+    require(not any(p.name != 'lo' for p in Path('/sys/class/net').iterdir()), 'unsafe')
+    efi = Path('/sys/firmware/efi').is_dir()
+    facts = inspect(disks, efi)
+    if args[0] == 'inspect':
+        return facts
+    return repair(req, disks, facts, efi)
+
+
+def main(args):
+    try:
+        reply = json.dumps(execute(args), separators=(',', ':'))
+        require(len(reply) < 65536)
+        print(reply)
+        return 0
+    except Failure as failure:
+        reason = str(failure)
+    except Exception:
+        reason = 'repair' if args[:1] == ['repair'] else 'inspect'
+    print(json.dumps({'version': 1, 'error': reason}, separators=(',', ':')))
+    if reason == 'request':
+        return 2
+    return 4 if reason in ('inspect', 'repair', 'convert', 'verify') else 3
+
+
+if __name__ == '__main__':
+    # Do not relay guest filenames or native library diagnostics over the agent.
+    with open(os.devnull, 'wb') as null:
+        os.dup2(null.fileno(), 2)
+    os.environ.clear()
+    os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin', HOME='/root', LC_ALL='C.UTF-8', LIBGUESTFS_BACKEND='direct',
+                      LIBGUESTFS_MEMSIZE='1024', LIBGUESTFS_CACHEDIR='/var/tmp', TMPDIR='/var/tmp')
+    sys.exit(main(sys.argv[1:]))

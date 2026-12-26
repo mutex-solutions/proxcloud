@@ -303,29 +303,6 @@ func TestKamajiControlPlaneRequests(t *testing.T) {
 	}
 }
 
-// What the operator does not offer: absent is everything, and a list that would close nothing is refused when it is saved.
-func TestKamajiNotOffered(t *testing.T) {
-	for _, tc := range []struct {
-		value  any
-		closed bool
-		bad    bool
-	}{
-		{nil, false, false}, {[]any{}, false, false}, {[]any{"kubernetes-gpu"}, true, false},
-		{"kubernetes-gpu", false, true}, {true, false, true}, {[]any{"gpu"}, false, true}, {[]any{"kubernetes-gpu", 1.0}, true, true}, {map[string]any{"kubernetes-gpu": true}, false, true},
-	} {
-		es := &ExternalService{Config: map[string]any{"provider": "kamaji", "notOffered": tc.value}}
-		if got := es.Offers(OfferKubernetesGPUs); got == tc.closed {
-			t.Errorf("%v reads open %v", tc.value, got)
-		}
-		if err := KamajiNotOfferedErr(es.Config); (err != nil) != tc.bad {
-			t.Errorf("%v: %v", tc.value, err)
-		}
-	}
-	if !(&ExternalService{}).Offers(OfferKubernetesGPUs) {
-		t.Error("a provider without the list offers nothing")
-	}
-}
-
 // Which Proxmox providers may have workers of a Kubernetes provider: what the quota, the placement and the delete of a node
 // image go by.
 func TestMayHoldWorkers(t *testing.T) {

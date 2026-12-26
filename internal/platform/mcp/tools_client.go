@@ -170,6 +170,8 @@ var clientCoreTools = []toolDef{
 	},
 }
 
+var computeServiceParam = param{name: "serviceId", typ: "string", desc: "Compute service id from list_project_services. Omit for the project's default compute service.", in: "query"}
+
 // Lists read the platform's resource cache (kept current by the sync and by every write).
 var clientComputeTools = []toolDef{
 	listOf("list_servers", "List the project's servers (virtual machines).", "SERVER"),
@@ -184,7 +186,7 @@ var clientComputeTools = []toolDef{
 		desc:   "List the compute flavors (hardware sizes) available to the project. A flavor's id is the flavorId of create_server. One with a GPU says in gpuFor what can get it: server, kubernetes (a node group), both or none.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/cloud/action",
-		params: []param{projectID, {name: "action", in: "body", fixed: "LIST_FLAVORS"}},
+		params: []param{projectID, computeServiceParam, {name: "action", in: "body", fixed: "LIST_FLAVORS"}},
 	},
 	{
 		name:   "list_public_images",
@@ -199,7 +201,7 @@ var clientComputeTools = []toolDef{
 		method: "POST",
 		path:   "/api/v1/project/{id}/cloud",
 		params: []param{
-			projectID,
+			projectID, computeServiceParam,
 			{name: "type", in: "body", fixed: "SERVER"},
 			dataParam("Server spec: {\"name\": string (required), \"flavorId\": string (required, from list_flavors), \"imageId\": string (required, from list_public_images, or a project image's external id), \"networkIds\": [string] (required, the first is used: a network id from list_networks), \"keyName\": string (an SSH keypair name), \"securityGroupNames\": [string], \"gpuSameSocket\": boolean (GPU flavors: refuse with 409 unless all GPUs are known to share one CPU socket), \"rootVolume\": {\"sizeGiB\": integer, \"type\": string}, \"userData\": string (cloud-init), \"adminUser\": string and \"adminPass\": string (set together; adminUser \"root\" opens root password SSH to that password and is exposed to brute force, prefer a normal user or a key)}.", true),
 		},

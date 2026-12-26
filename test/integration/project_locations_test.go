@@ -1,0 +1,297 @@
+//go:build integration
+
+package integration
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"testing"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
+)
+
+func TestSingleLocationLists(t *testing.T) {
+	s := newClusterSite(t, "a")
+	// Replace the fixture's generated IDs and timestamps. Leave its volumes in place to test the type filter.
+	if _, err := s.db.C("cloudResource").DeleteMany(t.Context(), pgdoc.M{"type": cloud.TypeServer}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"s1", "s2"} {
+		mustInsert(t, s.db, "cloudResource", pgdoc.M{"_id": id, "projectId": "p1", "serviceId": "a", "type": cloud.TypeServer,
+			"data": pgdoc.M{"server": pgdoc.M{"name": id}}})
+	}
+	// Wire responses before location filtering: full lists in read order, cursor pages newest first.
+	const first = `{"id":"s1","projectId":"p1","serviceId":"a","type":"SERVER","data":{"server":{"egressPolicy":"allow","name":"s1"}}}`
+	const second = `{"id":"s2","projectId":"p1","serviceId":"a","type":"SERVER","data":{"server":{"egressPolicy":"allow","name":"s2"}}}`
+	for query, want := range map[string]string{
+		"type=SERVER":                  `{"data":[` + first + `,` + second + `],"paging":{"limit":50,"offset":0,"total":2}}`,
+		"type=SERVER&limit=1":          `{"data":[` + second + `],"paging":{"limit":1,"offset":0,"total":0,"nextMarker":"s2"}}`,
+		"type=SERVER&limit=1&after=s2": `{"data":[` + first + `],"paging":{"limit":1,"offset":0,"total":0,"prevMarker":"s1"}}`,
+		"type=KEYPAIR":                 `{"data":[],"paging":{"limit":50,"offset":0,"total":0}}`,
+	} {
+		for _, suffix := range []string{"", "&location=a"} {
+			req := httptest.NewRequest(http.MethodPost, "/project/p1/resource?"+query+suffix, nil)
+			w := httptest.NewRecorder()
+			s.router.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "owner-sub"})))
+			if w.Code != 200 || w.Body.String() != want+"\n" {
+				t.Errorf("%s%s: %d %q, want %q", query, suffix, w.Code, w.Body.String(), want+"\n")
+			}
+		}
+	}
+}
+
+func TestProjectLocations(t *testing.T) {
+	for _, ids := range [][]string{{"a"}, {"a", "b"}} {
+		t.Run(fmt.Sprint(ids), func(t *testing.T) {
+			s := newClusterSite(t, ids...)
+			set := func(col, id string, fields pgdoc.M) {
+				t.Helper()
+				if _, err := s.db.C(col).SetByID(t.Context(), id, fields, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			get := func(path string, dst any) {
+				t.Helper()
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				w := httptest.NewRecorder()
+				s.router.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "owner-sub"})))
+				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), dst) != nil {
+					t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+				}
+			}
+			list := func(query string) string {
+				t.Helper()
+				code, body := s.post("/resource?"+query, "", "")
+				if code != 200 {
+					t.Fatalf("%s: %d %s", query, code, body)
+				}
+				return body
+			}
+			cfgID := mustInsertID(t, s.db, "platformConfiguration", pgdoc.M{"regions": []pgdoc.M{{"region": "r-a", "serviceId": "a", "order": 5}}})
+			for _, id := range ids {
+				set("externalService", id, pgdoc.M{"config.services": pgdoc.M{"compute": pgdoc.M{"r-" + id: true}}, "config.regions.r-" + id + ".country": "GB"})
+			}
+			if len(ids) == 1 {
+				// Strip only the additive keys to compare the original entry.
+				var places struct{ Data []map[string]any }
+				get("/project/p1/resource-types", &places)
+				if len(places.Data) != 1 {
+					t.Fatal(places)
+				}
+				entry := places.Data[0]
+				if entry["location"] != "a" || entry["order"] != float64(5) || entry["counts"] == nil {
+					t.Errorf("location: %v", entry)
+				}
+				for _, k := range []string{"location", "order", "counts"} {
+					delete(entry, k)
+				}
+				if got, _ := json.Marshal(entry); string(got) != `{"country":"GB","displayName":"City a","name":"r-a","provider":"proxmox","region":"r-a","resourceTypes":["SERVER","BAREMETAL_SERVER","KEYPAIR","SERVER_GROUP"],"serviceId":"a","serviceName":"pve-a"}` {
+					t.Errorf("old fields changed: %s", got)
+				}
+				// Disabling the only provider leaves the cached rows readable, including the default group.
+				set("externalService", "a", pgdoc.M{"status": "DISABLED"})
+				s.insert(t, "a", cloud.TypeSecurityGroup, "default", nil)
+				get("/project/p1/resource-types", &places)
+				var raw, legacy struct{ Data map[string]int }
+				get("/project/p1/resources/counts?includeDefaultGroups=true", &raw)
+				get("/project/p1/resources/counts", &legacy)
+				var volumes struct{ Data []cloud.CloudResource }
+				if err := json.Unmarshal([]byte(list("type=VOLUME&limit=50")), &volumes); err != nil {
+					t.Fatal(err)
+				}
+				if len(places.Data) != 0 || len(volumes.Data) == 0 || raw.Data[cloud.TypeVolume] != len(volumes.Data) ||
+					raw.Data[cloud.TypeSecurityGroup] != 1 || legacy.Data[cloud.TypeSecurityGroup] != 0 {
+					t.Fatalf("disabled provider: %v, volumes: %v, counts: %v, legacy: %v", places, volumes, raw, legacy)
+				}
+				var detail struct{ Data cloud.CloudResource }
+				get("/project/p1/cloud/"+volumes.Data[0].ID, &detail)
+				if detail.Data.ID != volumes.Data[0].ID {
+					t.Errorf("cached volume: %v", detail)
+				}
+				set("externalService", "a", pgdoc.M{"status": "PUBLIC"})
+				// On a site with one location an existing service still has its own label.
+				mustInsert(t, s.db, "externalService", kamajiRow("managed", "r", pgdoc.M{"proxmoxServiceId": "a"}, pgdoc.M{
+					"services": pgdoc.M{"kubernetes": pgdoc.M{"r": true}}, "regions": pgdoc.M{"r": pgdoc.M{"displayName": "Managed"}},
+				}))
+				set("project", "p1", pgdoc.M{"services": []pgdoc.M{{"serviceId": "a", "region": "r-a"}, {"serviceId": "managed"}}})
+				get("/project/p1/resource-types", &places)
+				if len(places.Data) != 2 || places.Data[1]["displayName"] != "Managed" || places.Data[1]["location"] != "a" {
+					t.Errorf("single-location labels changed: %v", places)
+				}
+				// An enabled location with no offerings still belongs to the project, even before its first row.
+				mustInsert(t, s.db, "externalService", proxmoxRow("b", "r-b"))
+				set("project", "p1", pgdoc.M{"services": []pgdoc.M{{"serviceId": "a", "region": "r-a"}, {"serviceId": "b", "region": "r-b"}}})
+				var attached struct {
+					Data []struct {
+						Location      string
+						ResourceTypes []string
+						Counts        map[string]int
+					}
+				}
+				get("/project/p1/resource-types", &attached)
+				if len(attached.Data) != 2 || attached.Data[1].Location != "b" || len(attached.Data[1].ResourceTypes) != 0 || attached.Data[1].Counts["TOTAL"] != 0 {
+					t.Fatalf("empty location: %+v", attached)
+				}
+				if err := json.Unmarshal([]byte(list("type=VOLUME&location=b")), &volumes); err != nil || len(volumes.Data) != 0 {
+					t.Fatalf("empty list: %v, %v", volumes, err)
+				}
+				// A detached provider's volume is counted in b just as it is listed there.
+				id := s.insert(t, "detached", cloud.TypeVolume, "old", nil)
+				get("/project/p1/resource-types", &attached)
+				if err := json.Unmarshal([]byte(list("type=VOLUME&location=b")), &volumes); err != nil {
+					t.Fatal(err)
+				}
+				if len(volumes.Data) != 1 || volumes.Data[0].ID != id || len(attached.Data) != 2 || attached.Data[1].Counts[cloud.TypeVolume] != len(volumes.Data) {
+					t.Errorf("retained volume: %+v, locations: %+v", volumes, attached)
+				}
+				return
+			}
+			// Project search must identify the owning provider even for rows with the same region label.
+			serverID, volumeID := s.id(t, "b", "101"), s.id(t, "b", twoClustersVolume)
+			set("cloudResource", serverID, pgdoc.M{"region": "r-a"})
+			var hits struct {
+				Data []struct {
+					Data struct{ ID, ServiceID string }
+				}
+			}
+			get("/search/p1", &hits)
+			owners := map[string]string{}
+			for _, hit := range hits.Data {
+				owners[hit.Data.ID] = hit.Data.ServiceID
+			}
+			if owners[serverID] != "b" || owners[volumeID] != "b" {
+				t.Errorf("search providers: %+v", owners)
+			}
+			// Both services have rows. Only the one hidden by the operator must stay out of the menu.
+			set("platformConfiguration", cfgID, pgdoc.M{"hiddenServices": []string{"compute"}})
+			var init struct {
+				Data struct {
+					Menu struct {
+						Items          map[string]any
+						HiddenServices []string
+					}
+				}
+			}
+			get("/init/p1", &init)
+			if menu := init.Data.Menu; menu.Items["compute"] != nil || menu.Items["volumev3"] != nil || !slices.Equal(menu.HiddenServices, []string{"compute"}) {
+				t.Errorf("hidden and no longer offered must be distinguishable: %+v", menu)
+			}
+			// The project is bound to r-a; a second old key must not become a second choice for a.
+			set("externalService", "a", pgdoc.M{"config.services.compute.old": true, "config.regions.old": pgdoc.M{}})
+			mustInsert(t, s.db, "externalService", off(proxmoxRow("off", "r-off")))
+			for _, id := range []string{"linked", "free"} {
+				cluster := pgdoc.M{}
+				if id == "linked" {
+					cluster["proxmoxServiceId"] = "a"
+				}
+				mustInsert(t, s.db, "externalService", kamajiRow(id, "r-b", cluster, pgdoc.M{"services": pgdoc.M{"kubernetes": pgdoc.M{"r-b": true}}}))
+			}
+			set("project", "p1", pgdoc.M{"services": []pgdoc.M{{"serviceId": "linked"}, {"serviceId": "a", "region": "r-a"}, {"serviceId": "b", "region": "r-b"}, {"serviceId": "off"}, {"serviceId": "free"}}})
+			// Interleaved ids cross page boundaries. Four rows have no active location and must be in both lists.
+			want := map[string][]string{}
+			for i := range 65 {
+				provider := ids[i%2]
+				if i >= 60 {
+					provider = []string{"off", "detached", "free", "", "linked"}[i-60]
+				}
+				id := fmt.Sprintf("row-%02d", i)
+				row := pgdoc.M{"_id": id, "type": cloud.TypeNetwork, "projectId": "p1"}
+				if provider != "" {
+					row["serviceId"] = provider
+				}
+				mustInsert(t, s.db, "cloudResource", row)
+				for _, loc := range []string{"", "a", "b"} {
+					if loc == "" || i >= 60 && i < 64 || provider == loc || provider == "linked" && loc == "a" {
+						want[loc] = append(want[loc], id)
+					}
+				}
+			}
+			mustInsert(t, s.db, "cloudResource", pgdoc.M{"projectId": "other", "type": cloud.TypeNetwork})
+			type locationEntry struct {
+				ServiceID, Location, Region, Name, DisplayName, Country string
+				Order                                                   int
+				Counts                                                  map[string]int
+				ResourceTypes                                           []string
+			}
+			var places struct{ Data []locationEntry }
+			get("/project/p1/resource-types", &places)
+			if len(places.Data) != 4 {
+				t.Fatalf("entries: %+v", places)
+			}
+			for i, place := range places.Data {
+				at := []string{"a", "a", "b", ""}[i]
+				if place.ServiceID != []string{"linked", "a", "b", "free"}[i] || place.Location != at || place.Counts[cloud.TypeNetwork] != len(want[at]) {
+					t.Errorf("entry %d: %+v", i, place)
+				}
+				if at == "a" && (place.Name != "r-a" || place.DisplayName != "City a" || place.Country != "GB" || place.Order != 5) {
+					t.Errorf("label not from the bound region: %+v", place)
+				}
+				if i == 0 && place.Region != "r-b" || i == 1 && place.Region != "r-a" {
+					t.Errorf("provider region changed: %+v", place)
+				}
+			}
+			for at, ids := range want {
+				query := "type=NETWORK"
+				if at != "" {
+					query += "&location=" + at
+				}
+				var counts struct{ Data map[string]int }
+				get("/project/p1/resources/counts?"+query, &counts)
+				if counts.Data[cloud.TypeNetwork] != len(ids) {
+					t.Errorf("%s: counts %+v", query, counts)
+				}
+				for _, paging := range []string{"", "&limit=7"} {
+					var got []string
+					for cursor := ""; ; {
+						var page struct {
+							Data   []cloud.CloudResource
+							Paging struct {
+								NextMarker string
+								Total      int
+							}
+						}
+						if err := json.Unmarshal([]byte(list(query+paging+cursor)), &page); err != nil {
+							t.Fatal(err)
+						}
+						for _, row := range page.Data {
+							got = append(got, row.ID)
+						}
+						if paging == "" && page.Paging.Total != len(ids) || page.Paging.NextMarker != "" && len(page.Data) != 7 {
+							t.Errorf("%s%s: page %+v", query, paging, page.Paging)
+						}
+						if page.Paging.NextMarker == "" || len(page.Data) == 0 || len(got) > 65 {
+							break
+						}
+						cursor = "&after=" + url.QueryEscape(page.Paging.NextMarker)
+					}
+					slices.Sort(got)
+					if !slices.Equal(got, ids) {
+						t.Errorf("%s%s: got %v want %v", query, paging, got, ids)
+					}
+				}
+			}
+			// Removing the last offering cannot take away the only route to the provider's existing rows.
+			set("externalService", "b", pgdoc.M{"config.services.compute.r-b": false})
+			get("/project/p1/resource-types", &places)
+			if !slices.ContainsFunc(places.Data, func(entry locationEntry) bool {
+				return entry.Location == "b" && entry.Counts[cloud.TypeNetwork] == len(want["b"]) && len(entry.ResourceTypes) == 0
+			}) {
+				t.Errorf("rows in the closed location missing: %+v", places)
+			}
+			for _, invalid := range []string{"", "other", "linked"} {
+				if code, _ := s.post("/resource?type=NETWORK&location="+invalid, "", ""); code != 400 {
+					t.Errorf("location %q: got %d", invalid, code)
+				}
+			}
+			if list("type=KEYPAIR&location=other") != list("type=KEYPAIR") {
+				t.Error("keys are global")
+			}
+		})
+	}
+}

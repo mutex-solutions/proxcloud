@@ -12,9 +12,10 @@ import {
 } from "@/components/ui/command"
 import { Kbd, KbdGroup } from "@/components/ui/kbd"
 import { apiFetch } from "@/lib/api"
+import { locationName, type Place } from "@/lib/hooks"
 import { useOnChange } from "@/lib/use-on-change"
 
-// GET /search/{projectId} → {data:[{type, data:{name,…,id,region}}]} (Go clientcloud.go search).
+// GET /search/{projectId} → {data:[{type, data:{name,…,id,serviceId,region}}]} (Go clientcloud.go search).
 // The set is prefilled — the FE filters client-side; there is no query param.
 type SearchItem = {
   type: string
@@ -35,14 +36,21 @@ const TYPE_ICONS: Record<string, LucideIcon> = {
   BILL: Receipt,
 }
 
-// Everything without a dedicated detail route goes to its list page.
-const LIST_PAGES: Record<string, string> = {
+// Resolve both list and detail links before navigating, while the current page can still protect its draft.
+const LOCATION_PAGES: Record<string, string> = {
+  SERVER: "servers/:id",
+  NETWORK: "networks/:id",
+  SECURITY_GROUP: "security-groups/:id",
+  LOAD_BALANCER: "load-balancers/:id",
   VOLUME: "volumes",
+  SUBNET: "networks",
+  IMAGE: "images",
+}
+const PROJECT_PAGES: Record<string, string> = {
   VOLUME_SNAPSHOT: "snapshots",
   BUCKET: "object-storage",
-  SUBNET: "networks",
   KEYPAIR: "keypairs",
-  IMAGE: "images",
+  BILL: "billing/history/bills/:id",
 }
 
 // Group heading: "SECURITY_GROUP" → "security groups" (the eyebrow class
@@ -61,9 +69,10 @@ function humanStatus(v: unknown): string | undefined {
 }
 
 export default function SearchModal({
-  pid, open, onOpenChange,
+  pid, places, open, onOpenChange,
 }: {
   pid: string
+  places?: Map<string, Place>
   open: boolean
   onOpenChange: (o: boolean) => void
 }) {
@@ -118,27 +127,10 @@ export default function SearchModal({
     return [...m.entries()]
   }, [filtered])
 
-  const go = (item: SearchItem) => {
-    const id = (item.data?.id as string) ?? ""
-    switch (item.type) {
-      case "SERVER":
-        nav(`/p/${pid}/servers/${id}`)
-        break
-      case "NETWORK":
-        nav(`/p/${pid}/networks/${id}`)
-        break
-      case "SECURITY_GROUP":
-        nav(`/p/${pid}/security-groups/${id}`)
-        break
-      case "BILL":
-        nav(`/p/${pid}/billing/history/bills/${id}`)
-        break
-      case "PROJECT":
-        nav(`/p/${id}/dashboard`)
-        break
-      default:
-        nav(`/p/${pid}/${LIST_PAGES[item.type] ?? "dashboard"}`)
-    }
+  const go = (type: string, id: string, place?: Place) => {
+    const page = LOCATION_PAGES[type] ?? PROJECT_PAGES[type] ?? "dashboard"
+    const search = place ? `?location=${encodeURIComponent(place.location)}` : ""
+    nav(type === "PROJECT" ? `/p/${id}/dashboard` : `/p/${pid}/${page.replace(":id", encodeURIComponent(id))}${search}`)
     onOpenChange(false)
   }
 
@@ -160,7 +152,7 @@ export default function SearchModal({
         aria-label="Search this project"
       />
       <CommandList className="max-h-[60vh]">
-        {isLoading ? (
+        {isLoading || !places ? (
           <p className="py-8 text-center text-sm text-muted-foreground">Loading…</p>
         ) : isError ? (
           <p className="py-8 text-center text-sm text-muted-foreground">{(error as Error).message}</p>
@@ -179,14 +171,15 @@ export default function SearchModal({
                   {items.map((item, i) => {
                     const id = (item.data?.id as string) ?? ""
                     const name = (item.data?.name as string) || id || "—"
-                    const sub = [humanStatus(item.data?.status), item.data?.ipv4, item.data?.flavor, item.data?.region]
+                    const place = LOCATION_PAGES[type] ? places.get(item.data?.serviceId) : undefined
+                    const sub = [humanStatus(item.data?.status), item.data?.ipv4, item.data?.flavor, place ? locationName(place) : item.data?.region]
                       .filter((v) => typeof v === "string" && v)
                       .join(" · ")
                     return (
                       <CommandItem
                         key={`${type}-${id || i}`}
                         value={`${type}-${id || `${name}-${i}`}`}
-                        onSelect={() => go(item)}
+                        onSelect={() => go(type, id, place)}
                         className="gap-3 py-2"
                       >
                         <Icon className="size-4 shrink-0 text-muted-foreground" />
