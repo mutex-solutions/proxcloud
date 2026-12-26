@@ -44,7 +44,7 @@ test("the first image: the licence is asked, the GeForce switch is off, and ever
   await expect(dialog).toContainText("3 images, one after the other: about five minutes each and up to 10 GiB")
   const node = dialog.getByRole("checkbox", { name: "Kubernetes 1.37.4 node (Ubuntu 26.04) on pve1" })
   await expect(node).not.toBeChecked()
-  await expect(dialog).toContainText("node groups with a GPU flavor are still refused")
+  await expect(dialog).toContainText("Node groups with a GPU flavor start from the Kubernetes node image")
   await node.click()
   await expect(dialog.getByRole("link", { name: "read it" })).toHaveAttribute("href", "https://www.nvidia.com/en-us/drivers/nvidia-license/")
   await expect(dialog.getByRole("switch", { name: "Offer the images for GeForce cards too" })).not.toBeChecked()
@@ -70,6 +70,40 @@ test("the licence is not asked again, and a site without a GeForce card sees no 
   await dialog.getByRole("button", { name: "Add driver" }).click()
   await expect(dialog.getByRole("status")).toContainText("One image is being made")
   expect((await calls(page, "POST", PATH))[0].body).toEqual({ serviceId: provider.id, lines: ["ubuntu-2604", "ubuntu-2404"] })
+})
+
+// The switch is also on the provider's GPU tab. Neither page takes back what the other one saved: an untouched switch is not
+// sent, and each shows what the site has by now.
+test("the GeForce switch is one, here and on the provider's GPU tab", async ({ page }) => {
+  await page.goto("/system/cloud-providers")
+  await expect(page.getByRole("button", { name: "Add provider" })).toBeVisible()
+  await recordCalls(page, { "GET /admin/template-updates/status": { configured: false, vmUpdatesEnabled: true, sandboxMirrorEnabled: false } })
+  const name = "Offer the images for GeForce cards too"
+  const tab = async (on: boolean) => {
+    await navigate(page, `/system/cloud-providers/${provider.id}`)
+    await page.getByRole("tab", { name: "GPU" }).click()
+    await expect(page.getByRole("switch", { name })).toBeChecked({ checked: on })
+  }
+  const dialog = page.getByRole("dialog")
+  const add = async (on: boolean, turn: boolean) => {
+    await navigate(page, "/system/template-updates")
+    await page.getByRole("button", { name: "Add NVIDIA driver" }).click()
+    await expect(dialog.getByRole("switch", { name })).toBeChecked({ checked: on })
+    if (turn) await dialog.getByRole("switch", { name }).click()
+    const licence = dialog.getByRole("checkbox", { name: /NVIDIA's licence applies to you/ })
+    if (await licence.count()) await licence.click()
+    await dialog.getByRole("button", { name: "Add driver" }).click()
+    await expect(dialog.getByRole("status")).toBeVisible()
+    await dialog.getByRole("button", { name: "Close" }).first().click()
+  }
+  await tab(false)
+  await add(false, true)
+  await tab(true)
+  await page.getByRole("switch", { name }).click()
+  await expect(page.getByRole("switch", { name })).not.toBeChecked()
+  await add(false, false)
+  await tab(false)
+  expect((await calls(page, "POST", PATH)).map((c) => c.body.geforce)).toEqual([true, undefined])
 })
 
 test("a site whose cards Proxmox does not name can set the switch too", async ({ page }) => {

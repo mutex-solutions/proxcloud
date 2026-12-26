@@ -86,7 +86,6 @@ The provider's **Connection** tab has a **Proxmox resources** card with one JSON
 | `storageProfiles` | Named storage profiles mapping nodes to a Proxmox storage (`"*"` for every node where the storage is active), with an optional `label` shown to clients, capability flags (`shared`, `snapshots`, `thin`, `liveMigrate`, `replication`) and the caps `bootDisk` and `dbaas` (both on unless set to `false`). Flavors and volumes refer to a profile by its slug. The save is checked against the cluster; see *Storage* below. |
 | `templates` | Optional. OS templates are discovered from their tags in the cluster; an entry here overlays one (`name`, `osDistro`, `minDiskGb`), and `vmid` + `node` pin it: `{slug: {vmid, node, name, osDistro, minDiskGb}}`. `minDiskGb` is only needed to ask for more than the template's own disk: a server is never made smaller than that disk, and it is what counts against the project's quota. |
 | `gpus` | GPU PCI mappings by mapping id, each with the model `alias` used everywhere GPU-related, e.g. `{"<mapping-id>": {"alias": "nvidia-4090"}}`. With `"kubernetes": true` its cards go to Kubernetes nodes and to no server ([Cards for Kubernetes nodes](#cards-for-kubernetes-nodes)). |
-| `nvidiaDriver` | `{"geforce": true}` offers the image with the NVIDIA driver for GeForce cards too; see *Servers with the NVIDIA driver* below. Off when it is absent. The portal keeps in `licence` who confirmed NVIDIA's licence; no save changes it. |
 | `metadata` | Server seeds (cloud-init user-data delivery), all optional: `url` (the API as tenant networks reach it), `isoStorage`, `forceIso`, `vendorData`. |
 
 Set **Backup store** (`backupStorage`) and **Import store** (`importStorage`) in **Platform setup → Storage**. The
@@ -256,7 +255,7 @@ Proxmox may pick any entry, and it starts no VM with the mapping while one entry
 - a VM has one of the cards by its PCI address;
 - a card is not from NVIDIA, or older than Turing: the driver image for nodes will not support it.
 
-**GeForce cards.** Every Kubernetes node with a GPU runs NVIDIA's driver, and NVIDIA licenses GeForce software for cards you own and not for data centres (clause 2.8 of [its licence](https://www.nvidia.com/en-us/drivers/nvidia-license/)). If that fits your site, save `{"geforce": true}`, without quotes around `true`, in the **NVIDIA driver image** block of the **Proxmox resources** card. Until then a new node group with such a card, and more nodes for one that is there, are refused, and the customer reads that the operator has not turned it on. Nodes that run stay, also when you turn it off again. ProxCloud tells such a card by the name that Proxmox shows for it, and a card without a name counts as one: `update-pciids` on the node fetches the newest list of names.
+**GeForce cards** go to Kubernetes nodes only once you turn them on, as for servers: [GeForce cards](#geforce-cards).
 
 `GET /api/v1/admin/service/{id}/gpu-info` has these cards under `kubernetes`, and so has the MCP tool `get_gpu_capacity`: per node the cards, how many are in use and by whom, how many are free, and each problem with what to do. A card that a cluster holds for a node that is not made yet is in use too, the maximum of an autoscaled node group included. The provider's **GPU** tab shows the same in its table **GPUs for Kubernetes nodes** (from v0.19.0); the tables **GPU capacity for servers** and **GPU cards** are about the cards for servers only.
 
@@ -271,15 +270,22 @@ Two images have the NVIDIA driver, Docker and the NVIDIA Container Toolkit insid
 Once made, customers see them like any image. They go with a GPU flavor whose card the driver supports:
 
 - **Turing and newer.** For an older card, a Tesla P40 or V100 say, a create or rebuild with these images is refused. Plain images go on working with it.
-- **GeForce and Titan cards only after you turn them on.** NVIDIA licenses GeForce software for cards you own and not for data centres (clause 2.8 of [its licence](https://www.nvidia.com/en-us/drivers/nvidia-license/)). If that fits your site, turn on **Offer the images for GeForce cards too** in the **Add NVIDIA driver** dialog, or save `{"geforce": true}` in the **NVIDIA driver image** block of the **Proxmox resources** card. Until then a create or rebuild with a driver image and such a card is refused, and the customer reads that the operator has not turned it on. ProxCloud tells such a card by the name that Proxmox shows for it; a card without a name counts as one. A new workstation card can be without a name when the node's list of PCI names is older than the card: `update-pciids` on the node fetches the newest list.
+- **GeForce and Titan cards only after you turn them on**: see [GeForce cards](#geforce-cards).
 
-Servers that exist, plain images, customers' own images and passthrough are not touched by the switch, and a customer who installs the driver by hand is not looked at. If you already offer an image of your own under one of these two names, the same rules apply to it.
-
-### GeForce cards and the images with the NVIDIA driver
-
-The switch **Offer the images for GeForce cards too** on the provider's **GPU** tab (from v0.19.0) is `nvidiaDriver.geforce` in the provider's `config`, and off until you turn it on. It is there once the provider has a mapping in `gpus`. `PUT /api/v1/admin/service/{id}/nvidia-driver` with `{"geforce": true}` does the same. NVIDIA licenses GeForce software for cards you own and not for data centres (clause 2.8 of [its licence](https://www.nvidia.com/en-us/drivers/nvidia-license/)), so only you can say whether it fits your site. While it is off, a create or rebuild of a server with a GeForce or Titan card from an image with the driver inside is refused. The customer reads why, and the console offers the plain images for that model. Servers that exist, plain images and other cards are not touched.
+Plain images, customers' own images and passthrough are not touched by these rules, and a customer who installs the driver by hand is not looked at. If you already offer an image of your own under one of these two names, the same rules apply to it.
 
 In the customer console a flavor with an NVIDIA GPU puts the images with the driver first and picks one by itself. If you arrange images in groups under **System → Instances**, put these images into a group: an image that is in no group is not offered there.
+
+### GeForce cards
+
+NVIDIA licenses GeForce software for cards you own and not for data centres (clause 2.8 of [its licence](https://www.nvidia.com/en-us/drivers/nvidia-license/)), so only you can say whether it fits your site. One switch per Proxmox provider answers for servers and for Kubernetes nodes: **Offer the images for GeForce cards too** (from v0.19.0). It is off until you turn it on.
+
+- **Where it is.** On the provider's **GPU** tab, once the provider has a mapping in `gpus`, and in the dialog **Add NVIDIA driver** when Proxmox shows a GeForce card or cannot say. `PUT /api/v1/admin/service/{id}/nvidia-driver` with `{"geforce": true}` does the same. In the provider's `config` it is `nvidiaDriver.geforce`.
+- **While it is off** a create or rebuild of a server with a GeForce or Titan card from an image with the driver inside is refused, and so are a new node group with such a card and more nodes for one that is there, because every Kubernetes node with a GPU runs NVIDIA's driver. The customer reads that the operator has not turned it on, and **Create server** then offers the plain images for that model.
+- **What it does not touch:** servers and nodes that exist, also when you turn it off again, plain images and other cards.
+- **Which cards count.** ProxCloud tells such a card by the name that Proxmox shows for it, and a card without a name counts as one. A new workstation card can be without a name when the node's list of PCI names is older than the card: `update-pciids` on the node fetches the newest list.
+
+The portal keeps beside it, in `nvidiaDriver.licence`, who confirmed NVIDIA's licence in **Add NVIDIA driver**. No save of the provider changes that.
 
 ### Per-project GPU quota
 

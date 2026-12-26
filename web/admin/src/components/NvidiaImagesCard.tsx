@@ -79,7 +79,11 @@ export function NvidiaImagesCard({ canManage }: { canManage: boolean }) {
   const [adding, setAdding] = useState(false)
   const [deleting, setDeleting] = useState<NvidiaImage | null>(null)
   const v = view.data
-  const refresh = () => void qc.invalidateQueries({ queryKey: ["tu-nvidia"] })
+  // The provider's GPU tab has the same GeForce switch.
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: ["tu-nvidia"] })
+    void qc.invalidateQueries({ queryKey: ["admin-get", `/admin/service/${serviceId}`] })
+  }
   const blocked = !v ? "" : !v.vmUpdatesEnabled ? "This site does not run template jobs: set PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true and restart the API."
     : v.networkProblem ? `${v.networkProblem}. The driver is installed in a machine on that network, so it also needs a way to the internet.`
       : v.lines.length === 0 ? "No plain Ubuntu 26.04 or 24.04 image is published on this provider yet: publish one first." : ""
@@ -163,20 +167,21 @@ function NoCardNote() {
 }
 
 function AddDialog({ view, onClose, onQueued }: { view: NvidiaView; onClose: () => void; onQueued: () => void }) {
-  // A node image is for later (node groups with a GPU flavor are refused) and stays until somebody deletes it: not picked by itself.
+  // Only a site with cards set apart for Kubernetes nodes needs a node image, and it stays until somebody deletes it: not picked by itself.
   const [lines, setLines] = useState<string[]>(() => view.lines.filter((l) => l.variant === "os").map((l) => l.line))
   const [accept, setAccept] = useState(false)
-  const [geforce, setGeForce] = useState(view.geforce.on)
+  const [turned, setGeForce] = useState<boolean>() // undefined = not touched: the switch is as the site has it, also when somebody turns it meanwhile
+  const geforce = turned ?? view.geforce.on
   const hasGeForce = view.geforce.cards.length > 0 || view.geforce.silentNodes.length > 0
   const count = view.lines.filter((l) => lines.includes(l.line)).reduce((n, l) => n + l.nodes.length, 0)
   const add = useMutation({
     mutationFn: () => apiFetch<{ jobs: { id: string; line: string; node: string }[] }>(PATH, {
-      method: "POST", body: { serviceId: view.serviceId, lines, ...(view.licence ? {} : { acceptLicence: accept }), ...(hasGeForce ? { geforce } : {}) },
+      method: "POST", body: { serviceId: view.serviceId, lines, ...(view.licence ? {} : { acceptLicence: accept }), ...(geforce !== view.geforce.on ? { geforce } : {}) },
     }),
     onSettled: onQueued,
   })
   const { reset } = add
-  useEffect(() => reset(), [lines, accept, geforce, reset])
+  useEffect(() => reset(), [lines, accept, turned, reset])
   const jobs = add.data?.jobs
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
@@ -213,8 +218,8 @@ function AddDialog({ view, onClose, onQueued }: { view: NvidiaView; onClose: () 
               )}
               {view.lines.some((l) => l.variant === "kubernetes") && (
                 <p className="text-xs text-muted-foreground">
-                  A Kubernetes node image is of use only where a Kubernetes provider names it in <code>imageVariants</code>: node groups with a GPU flavor are still
-                  refused. It stays until you delete it.
+                  Node groups with a GPU flavor start from the Kubernetes node image: make it for each version you offer once cards are set apart for Kubernetes
+                  nodes. It stays until you delete it.
                 </p>
               )}
             </fieldset>
@@ -226,7 +231,7 @@ function AddDialog({ view, onClose, onQueued }: { view: NvidiaView; onClose: () 
                 </div>
                 <p id="nv-geforce-why" className="text-xs text-muted-foreground">
                   NVIDIA licenses GeForce software for cards you own and not for data centres (clause 2.8). Turn this on if that fits your site. While
-                  it is off, a server with such a card cannot be made from the images.
+                  it is off, a server with such a card cannot be made from the images, and node groups get no new nodes with one.
                   {view.geforce.cards.length > 0 && ` The cards: ${view.geforce.cards.join(", ")}. A card that Proxmox has no name for counts as one.`}
                   {view.geforce.silentNodes.length > 0 && ` Not known which cards these have, because they do not answer: ${view.geforce.silentNodes.join(", ")}.`}
                 </p>

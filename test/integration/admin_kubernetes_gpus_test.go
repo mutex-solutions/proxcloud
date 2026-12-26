@@ -234,7 +234,7 @@ func TestKubernetesGPUChecks(t *testing.T) {
 		{"the portal lacks its row", "rights", "The portal token lacks Permissions.Modify on /mapping/pci/k8s-3090\nRun the managed-services script again", func() { rights["/mapping/pci/k8s-3090"] = "Mapping.Audit Mapping.Use" }},
 		{"capmox@pve lacks its row", "rights", "capmox@pve has no PVEMappingUser on /mapping/pci/k8s-3090", func() { answers["/access/acl"] = []any{} }},
 
-		{"no image for a version", "image", "Clusters: no node image with the NVIDIA driver for Kubernetes 1.37.4. It is a published template in the pool pc-templates with the tags pc-k8s, pc-k8s-1-37-4 and pc-k8s-os-ubuntu-2604-nvidia.",
+		{"no image for a version", "image", "Clusters: no node image with the NVIDIA driver for Kubernetes 1.37.4. Add NVIDIA driver on the Template updates page makes it. It is a published template in the pool pc-templates with the tags pc-k8s, pc-k8s-1-37-4 and pc-k8s-os-ubuntu-2604-nvidia.",
 			func() { k8s(pgdoc.M{"versions": pgdoc.M{"1.36.3": "pve1=9200", "1.37.4": "pve1=9300"}}, nil) }},
 		{"no version on offer", "image", "Clusters: it offers no Kubernetes version (config.cluster.versions)", func() { k8s(pgdoc.M{"versions": pgdoc.M{}}, nil) }},
 		{"no image on a node with a card", "image", "for Kubernetes 1.36.3 is not on pve2, so the cards there are not used",

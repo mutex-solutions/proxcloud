@@ -224,13 +224,13 @@ func kubernetesGPUImages(ctx context.Context, ps *pve.Service, providers []exter
 				found = append(found, p.Name+": "+refused.Cause.Error())
 				continue
 			case err != nil:
-				found = append(found, fmt.Sprintf("%s: no node image with the NVIDIA driver for Kubernetes %s. It is a published template in the pool %s with the tags pc-k8s, pc-k8s-%s and pc-k8s-os-ubuntu-2604-nvidia.",
+				found = append(found, fmt.Sprintf("%s: no node image with the NVIDIA driver for Kubernetes %s. Add NVIDIA driver on the Template updates page makes it. It is a published template in the pool %s with the tags pc-k8s, pc-k8s-%s and pc-k8s-os-ubuntu-2604-nvidia.",
 					p.Name, version, pve.TemplatePool, strings.ReplaceAll(version, ".", "-")))
 				continue
 			}
 			have := kamaji.ImageNodes(image)
 			if lack := slices.DeleteFunc(slices.Clone(nodes), func(n string) bool { return slices.Contains(have, n) }); len(lack) > 0 {
-				found = append(found, fmt.Sprintf("%s: the node image with the NVIDIA driver for Kubernetes %s is not on %s, so the cards there are not used.", p.Name, version, strings.Join(lack, ", ")))
+				found = append(found, fmt.Sprintf("%s: the node image with the NVIDIA driver for Kubernetes %s is not on %s, so the cards there are not used. Add NVIDIA driver on the Template updates page makes it on each node that has the plain image.", p.Name, version, strings.Join(lack, ", ")))
 			}
 		}
 	}
@@ -246,7 +246,7 @@ func geForceOff(ctx context.Context, ps *pve.Service, mappings []string) ([]stri
 	var found []string
 	if len(cards.GeForce) > 0 {
 		found = append(found, "These are GeForce cards by their names, or have none: "+strings.Join(cards.GeForce, ", ")+". New node groups with their model are refused while config.nvidiaDriver.geforce is not true. "+
-			"NVIDIA licenses GeForce software for cards you own and not for data centres (clause 2.8). If that fits your site, turn it on: the block NVIDIA driver image on the Connection tab of this provider.")
+			"NVIDIA licenses GeForce software for cards you own and not for data centres (clause 2.8). If that fits your site, turn it on: the switch Offer the images for GeForce cards too on the GPU tab of this provider.")
 	}
 	if len(cards.Silent) > 0 {
 		found = append(found, "Whether the cards of "+strings.Join(cards.Silent, ", ")+" are GeForce cards is not known: no answer.")

@@ -149,11 +149,12 @@ offer (driver and Container Toolkit). You need no build machine, no graphics car
 *Manage external services* permission.
 
 1. In **Images with the NVIDIA driver**, pick the Proxmox provider if you have several, then choose **Add NVIDIA driver**.
-2. Tick the images that you want; the server images are ticked already. Each is made on every Proxmox node that has the plain one, takes about
+2. Tick the images that you want; the server images are ticked already. Tick the Kubernetes node images too if you set cards apart for Kubernetes nodes. Each is made on every Proxmox node that has the plain one, takes about
    five minutes, and up to 10 GiB on the storage of the plain image.
 3. If one of your GPU cards is a GeForce, decide on the switch **Offer the images for GeForce cards too**. NVIDIA licenses GeForce software
-   for cards you own and not for data centres. While it is off, a server with such a card cannot be made from these images. To change it
-   later without making images, save the **NVIDIA driver image** block of the provider's **Proxmox resources** card.
+   for cards you own and not for data centres. While it is off, a server with such a card cannot be made from these images, and node groups get no new nodes with one. It is the
+   same switch as on the provider's **GPU** tab, where you can change it later without making images
+   ([GeForce cards](/docs/platform-admin/cloud/connect-a-cloud#geforce-cards)).
 4. The first time, confirm that NVIDIA's licence applies to you, who run the site. Who confirmed it is in the audit log. ProxCloud hands
    out no NVIDIA file: the packages go from Ubuntu and NVIDIA straight to your site.
 5. Choose **Add driver**. The images are made one after the other; the table shows how far each is. You can leave the page.
@@ -171,8 +172,9 @@ GPU flavor and run `nvidia-smi` on it before you tell customers.
 - **When you withdraw a plain image**, the image made from it stays: delete it too. The portal does not go back to the older plain image by itself;
   use the button if you want one made from it.
 - **A yellow line under an image** names a disk that Proxmox did not remove, and the command to remove it.
-- **Kubernetes.** The portal gives a node image with the driver to no node group by itself, and node groups with a GPU flavor are still refused.
-  It is there for a Kubernetes provider whose `imageVariants` name it.
+- **Kubernetes.** A node group with a GPU flavor gets the newest node image with the driver by itself
+  ([Node groups with GPUs](/docs/platform-admin/cloud/kubernetes-clusters#node-groups-with-gpus)); no other node group does. A new image changes no
+  group that is there: such a group takes one with the next Kubernetes upgrade.
 
 | If it fails with | Do this |
 |---|---|

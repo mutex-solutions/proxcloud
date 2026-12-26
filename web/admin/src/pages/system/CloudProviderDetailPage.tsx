@@ -102,6 +102,7 @@ function useEsSave(id: string, onDone?: () => void) {
       }
       qc.invalidateQueries({ queryKey: ["admin-get", `/admin/service/${id}`] })
       qc.invalidateQueries({ queryKey: ["es-live", id] })
+      qc.invalidateQueries({ queryKey: ["tu-nvidia", id] }) // the dialog Add NVIDIA driver has the GeForce switch and the cards
       toast.success("Saved")
       onDone?.()
     },
@@ -287,7 +288,6 @@ function ProxmoxConfigCard({ id, provider }: TabProps) {
     { key: "storageProfiles", label: "Storage profiles", hint: '{"std":{"label":"Local NVMe (ZFS)","storages":{"*":"local-zfs"},"snapshots":true,"thin":true,"replication":true},"capacity":{"label":"Capacity HDD (NFS)","storages":{"*":"nas-capacity"},"shared":true,"liveMigrate":true}}' },
     { key: "templates", label: "OS templates (optional: tagged templates are discovered; vmid + node pins one, the rest overlays)", hint: '{"ubuntu-24.04":{"name":"Ubuntu 24.04","minDiskGb":10}}' },
     { key: "gpus", label: "GPU mappings", hint: '{"<pci-mapping-id>":{"alias":"nvidia-4090"}}' },
-    { key: "nvidiaDriver", label: "NVIDIA driver image", hint: '{"geforce":true}' },
     { key: "metadata", label: "Server seeds (user-data delivery)", hint: '{"url":"https://api.example.com","isoStorage":"nas-templates","forceIso":false,"vendorData":"#cloud-config\\n..."}' },
   ]
   const [drafts, setDrafts] = useState<Record<string, string>>(() => {
@@ -322,15 +322,9 @@ function ProxmoxConfigCard({ id, provider }: TabProps) {
               onChange={(e) => setDrafts({ ...drafts, [b.key]: e.target.value })}
             />
             {b.key === "storageProfiles" ? <CapacityProfileNotes cfg={cfg} /> : null}
-            {b.key === "nvidiaDriver" ? (
-              <p className="text-xs text-muted-foreground">
-                "geforce": true offers the images with the NVIDIA driver for GeForce cards too. NVIDIA licenses GeForce software
-                for cards you own and not for data centres (clause 2.8). Turn this on if that fits your site.
-              </p>
-            ) : null}
             <div className="flex items-center justify-between">
               <p className="truncate pr-4 font-mono text-[10px] text-muted-foreground" title={b.hint}>{b.hint}</p>
-              <Button size="sm" variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left" onClick={() => submit(b.key)} disabled={save.isPending}>Save {b.label.startsWith("NVIDIA") ? b.label : b.label.toLowerCase()}</Button>
+              <Button size="sm" variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left" onClick={() => submit(b.key)} disabled={save.isPending}>Save {b.label.toLowerCase()}</Button>
             </div>
           </div>
         ))}
@@ -1796,7 +1790,8 @@ function GeForceSwitch({ id, provider }: TabProps) {
             NVIDIA licenses GeForce software for cards you own and not for data centres (clause 2.8 of{" "}
             <a className="underline" href="https://www.nvidia.com/en-us/drivers/nvidia-license/" target="_blank" rel="noreferrer">its licence</a>).
             Turn this on if that fits your site. While it is off, no server with a GeForce or Titan card can be made or rebuilt from
-            an image with the driver inside. Servers that exist, plain images and other cards are not touched.
+            an image with the driver inside, and node groups of Kubernetes clusters get no new nodes with one. Servers and nodes that exist,
+            plain images and other cards are not touched.
           </p>
         </div>
         <Switch

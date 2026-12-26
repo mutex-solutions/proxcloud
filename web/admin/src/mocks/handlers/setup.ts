@@ -433,7 +433,9 @@ on("DELETE /admin/template-updates/templates/:id", ({ params }) => {
 })
 
 // Images with the NVIDIA driver: a POST adds one running job per line and node; nothing finishes by itself in the mock.
-const nvidia: { licence?: Doc; geforce: boolean; images: Doc[] } = { geforce: false, images: [] }
+// The GeForce switch is the provider's, as on its GPU tab.
+const nvidia: { licence?: Doc; images: Doc[] } = { images: [] }
+const nvidiaDriverOf = (id: string | null): Doc => ((db.services.find((s) => s.id === id)?.config ?? {}).nvidiaDriver ??= {})
 const nvidiaLines = [
   { line: "ubuntu-2604", os: "ubuntu-2604", variant: "os", nodes: ["pve1", "pve2"] },
   { line: "ubuntu-2604-k8s-1.37.4", os: "ubuntu-2604", variant: "kubernetes", kubernetesVersion: "1.37.4", nodes: ["pve1"] },
@@ -441,14 +443,14 @@ const nvidiaLines = [
 on("GET /admin/template-updates/nvidia", ({ query }) => ({
   data: {
     serviceId: query.get("serviceId"), vmUpdatesEnabled: mockSetup.templateFlag, licence: nvidia.licence, lines: nvidiaLines, images: nvidia.images,
-    geforce: { on: nvidia.geforce, cards: ["pve1 0000:01:00.0 (gpu-pve1-0100)"], silentNodes: [] },
+    geforce: { on: nvidiaDriverOf(query.get("serviceId")).geforce === true, cards: ["pve1 0000:01:00.0 (gpu-pve1-0100)"], silentNodes: [] },
   },
 }))
 on("POST /admin/template-updates/nvidia", ({ opts }) => {
   const b = (opts.body ?? {}) as Doc
   if (!nvidia.licence && !b.acceptLicence) throw new ApiError(409, 409, "NVIDIA's licence applies to you, who run this site", { code: "licence_not_accepted" })
   nvidia.licence ??= { by: "admin@example.com", at: new Date().toISOString() }
-  if (typeof b.geforce === "boolean") nvidia.geforce = b.geforce
+  if (typeof b.geforce === "boolean") nvidiaDriverOf(b.serviceId).geforce = b.geforce
   const jobs = nvidiaLines.filter((l) => b.lines.includes(l.line)).flatMap((l) => l.nodes.map((node) => ({ id: db.nextId("nv"), line: l.line, node })))
   nvidia.images.unshift(...jobs.map((j) => ({ ...j, state: "running", step: "queued", baseName: `pc-${j.line}-202612200000`, requestedBy: "admin@example.com", createdAt: new Date().toISOString(), users: [] })))
   return { data: { jobs } }
