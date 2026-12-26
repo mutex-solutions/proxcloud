@@ -194,6 +194,34 @@ function ErrorPanel({ error }: { error: unknown }) {
   )
 }
 
+function ProviderNetworks({ serviceId, region, choice, onChange }: {
+  serviceId: string
+  region?: string
+  choice: string[]
+  onChange: (ids: string[]) => void
+}) {
+  const nets = useAdminList<PublicNetwork>(`/admin/cloud-resource/public-networks/${serviceId}`)
+  return (
+    <fieldset className="space-y-2">
+      <legend className="text-sm font-medium">{region ? `${region} (${serviceId})` : serviceId}</legend>
+      {nets.isLoading ? <Skeleton className="h-10" /> : nets.error ? (
+        <p className="text-sm text-destructive">{nets.error.message}</p>
+      ) : !nets.data?.data?.length ? (
+        <p className="text-sm text-muted-foreground">No public networks available.</p>
+      ) : nets.data.data.map(({ id, name }) => id && (
+        <label key={id} className="flex items-center gap-2 text-sm">
+          <Checkbox
+            checked={choice.includes(id)}
+            onCheckedChange={(on) => onChange(on === true ? [...choice, id] : choice.filter((x) => x !== id))}
+          />
+          <span>{name || id}</span>
+          <span className="font-mono text-xs text-muted-foreground">{id}</span>
+        </label>
+      ))}
+    </fieldset>
+  )
+}
+
 export default function ProjectDetailPage() {
   const { id = "" } = useParams()
   const navigate = useNavigate()
@@ -234,10 +262,7 @@ export default function ProjectDetailPage() {
   )
 
   const externalServiceId = project?.services?.find((s) => s.serviceId)?.serviceId ?? ""
-  const publicNets = useAdminList<PublicNetwork>(
-    `/admin/cloud-resource/public-networks/${externalServiceId}`,
-    !!externalServiceId,
-  )
+  const clusters = (project?.services ?? []).filter((s) => s.serviceId && (s.provider === "proxmox" || !s.provider))
   const [allPublicNets, setAllPublicNets] = useState(true)
   const [publicNetChoice, setPublicNetChoice] = useState<string[]>([])
   const [publicNetsVisible, setPublicNetsVisible] = useState(false)
@@ -803,8 +828,8 @@ export default function ProjectDetailPage() {
                 <CardTitle className="text-base">Public networks</CardTitle>
               </CardHeader>
               <CardContent>
-                {!externalServiceId ? (
-                  <p className="text-sm text-muted-foreground">No cloud service attached.</p>
+                {!clusters.length ? (
+                  <p className="text-sm text-muted-foreground">No Proxmox cluster attached.</p>
                 ) : (
                   <div className="space-y-4">
                     <div className="flex items-center gap-2">
@@ -826,35 +851,12 @@ export default function ProjectDetailPage() {
                         All public networks (default)
                       </label>
                     </div>
-                    {!allPublicNets &&
-                      (publicNets.isLoading ? (
-                        <Skeleton className="h-10" />
-                      ) : publicNets.error ? (
-                        <p className="text-sm text-muted-foreground">{(publicNets.error as Error).message}</p>
-                      ) : (publicNets.data?.data ?? []).length === 0 ? (
-                        <p className="text-sm text-muted-foreground">No public networks available.</p>
-                      ) : (
-                        <div className="space-y-2">
-                          {(publicNets.data?.data ?? []).map((n) => {
-                            const nid = n.id
-                            if (!nid) return null
-                            return (
-                              <label key={nid} className="flex items-center gap-2 text-sm">
-                                <Checkbox
-                                  checked={publicNetChoice.includes(nid)}
-                                  onCheckedChange={(on) =>
-                                    setPublicNetChoice((prev) =>
-                                      on === true ? [...prev, nid] : prev.filter((x) => x !== nid),
-                                    )
-                                  }
-                                />
-                                <span>{n.name || nid}</span>
-                                <span className="font-mono text-xs text-muted-foreground">{nid}</span>
-                              </label>
-                            )
-                          })}
-                        </div>
-                      ))}
+                    {!allPublicNets && clusters.length > 1 && (
+                      <p className="text-sm text-muted-foreground">Selecting a network ID allows it on every cluster with that ID.</p>
+                    )}
+                    {!allPublicNets && clusters.map((s) => (
+                      <ProviderNetworks key={s.serviceId} serviceId={s.serviceId!} region={s.region} choice={publicNetChoice} onChange={setPublicNetChoice} />
+                    ))}
                     <Button size="sm" disabled={savePublicNets.isPending} onClick={() => savePublicNets.mutate()}>
                       {savePublicNets.isPending ? "Saving…" : "Save"}
                     </Button>

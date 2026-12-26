@@ -1,9 +1,29 @@
 // proxmoxForm.ts — the shape of the form in proxmoxProvider.tsx: its empty state, its checks, and what it reads from and
 // writes to the stored provider.
 
+import { ApiError, apiFetch, type ReqOpts } from "@/lib/api"
+
+// Only these two 409s ask a question. Retry the exact save once, never a later edit.
+export async function saveProvider<T>(path: string, opts: ReqOpts) {
+  try {
+    return await apiFetch<T>(path, opts)
+  } catch (e) {
+    if (!(e instanceof ApiError) || e.status !== 409) throw e
+    const reason = e.details?.reason
+    if (reason !== "overlap" && reason !== "same_cluster") throw e
+    const overlap = reason === "overlap"
+    const question = overlap ? "These clusters share no switch or route reflector. Save anyway?" : "These are different clusters. Save anyway?"
+    if (!window.confirm(`${e.message}\n\n${question}`)) throw e
+    const answer = overlap ? { acknowledgeOverlap: true } : { differentCluster: true }
+    return apiFetch<T>(path, { ...opts, body: { ...opts.body as object, ...answer } })
+  }
+}
+
 export type ProxmoxFormState = {
   name: string
   region: string
+  displayName: string
+  country: string
   apiUrl: string
   tokenId: string
   tokenSecret: string
@@ -30,6 +50,8 @@ export type PVEIsolation = "shared" | "evpn-per-project"
 export const emptyProxmoxForm: ProxmoxFormState = {
   name: "",
   region: "pve",
+  displayName: "",
+  country: "",
   apiUrl: "",
   tokenId: "",
   tokenSecret: "",
@@ -78,7 +100,10 @@ export function proxmoxFormToBody(f: ProxmoxFormState) {
       ...passthrough,
       provider: "proxmox",
       region,
-      regions: { [region]: { name: region, country: "", displayName: region } },
+      regions: {
+        ...f.storedConfig.regions,
+        [region]: { name: region, ...f.storedConfig.regions?.[region], country: f.country.trim(), displayName: f.displayName.trim() || region },
+      },
       // The families a Proxmox cluster serves — enabled directly, no discovery round-trip.
       services: { compute: enabled, network: enabled, volumev3: enabled, image: enabled },
       apiUrl: f.apiUrl.trim().replace(/\/+$/, ""),
@@ -107,11 +132,15 @@ export function authBody(f: ProxmoxFormState) {
 
 export function proxmoxFormFromService(svc: { name?: string; config?: Record<string, any> }): ProxmoxFormState {
   const cfg = svc.config ?? {}
-  const regions = Object.keys((cfg.regions as Record<string, unknown>) ?? {})
+  // Match the region in use on older providers with several keys (providerRegion).
+  const names = Object.keys(cfg.regions ?? {}).sort()
+  const region = String(cfg.region || names.find((r) => cfg.services?.compute?.[r]) || names[0] || "pve")
   return {
     ...emptyProxmoxForm,
     name: svc.name ?? "",
-    region: String(cfg.region ?? regions[0] ?? "pve"),
+    region,
+    displayName: String(cfg.regions?.[region]?.displayName ?? ""),
+    country: String(cfg.regions?.[region]?.country ?? ""),
     apiUrl: String(cfg.apiUrl ?? ""),
     tokenId: String(cfg.tokenId ?? ""),
     tokenSecret: "", // never returned by the API; blank = keep

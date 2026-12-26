@@ -17,6 +17,9 @@ export type KamajiFormState = {
   versions: string // one "1.35.4=<node-image-id>" (or "1.35.4@variant=<id>") per line
   flavors: string // optional allowlist, one flavor id per line (empty = all flavors)
   pveApiUrl: string // the PVE API as CAPMOX on the services cluster reaches it
+  proxmoxServiceId: string
+  storedCompute: string
+  installed: boolean
   removedKeys: string[] // stored config.cluster keys that no longer exist; a save drops them
   workerMtu: string // worker NIC MTU on a tenant vnet
   // config.cluster.loadBalancer: the public network and flavor of each cluster's load balancer; both empty = none.
@@ -41,6 +44,9 @@ export const emptyKamajiForm: KamajiFormState = {
   versions: "",
   flavors: "",
   pveApiUrl: "",
+  proxmoxServiceId: "",
+  storedCompute: "",
+  installed: false,
   removedKeys: [],
   workerMtu: "1450",
   lbPublicNetworkId: "",
@@ -52,8 +58,7 @@ export const emptyKamajiForm: KamajiFormState = {
 // a cluster block that still has one, so the form never sends them back.
 const REMOVED_CLUSTER_KEYS = ["csiSharedStores", "pveCsiUrl"]
 
-// The Proxmox provider of the workers has no field here. The form does not send it, and the API then keeps the one that is
-// stored: the page may have been opened before ProxCloud or another operator named it.
+// Only send a deliberate change. Another operator or the installation may have pinned the provider since this read.
 const COMPUTE_KEY = "proxmoxServiceId"
 
 // The config.cluster keys the form owns or leaves to the API; anything else survives a save untouched.
@@ -135,6 +140,7 @@ export function kamajiConfigBlocks(f: KamajiFormState) {
     },
     cluster: {
       ...f.clusterExtra,
+      ...(f.proxmoxServiceId !== f.storedCompute ? { [COMPUTE_KEY]: f.proxmoxServiceId } : {}),
       ...(f.pveApiUrl.trim() ? { pveApiUrl: f.pveApiUrl.trim() } : {}),
       ...(Number(f.workerMtu) > 0 ? { workerMtu: Number(f.workerMtu) } : {}),
       ...(f.dataStoreName.trim() ? { dataStoreName: f.dataStoreName.trim() } : {}),
@@ -205,6 +211,9 @@ export function kamajiFormFromService(svc: {
     versions: versionLines.join("\n"),
     flavors: ((cluster.flavors as string[]) ?? []).join("\n"),
     pveApiUrl: String(cluster.pveApiUrl ?? ""),
+    proxmoxServiceId: String(cluster[COMPUTE_KEY] ?? ""),
+    storedCompute: String(cluster[COMPUTE_KEY] ?? ""),
+    installed: !!cfg.platformInstallationId,
     removedKeys: REMOVED_CLUSTER_KEYS.filter((k) => k in cluster),
     workerMtu: cluster.workerMtu ? String(cluster.workerMtu) : "",
     lbPublicNetworkId: String(cluster.loadBalancer?.publicNetworkId ?? ""),

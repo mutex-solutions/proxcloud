@@ -18,7 +18,7 @@ import (
 type Runners struct {
 	Charge              func(ctx context.Context, timeUnit string) error
 	Metrics             func(ctx context.Context) error
-	ServicesSync        func(ctx context.Context) error
+	ServicesSync        func(ctx context.Context, serviceID string) (int, bool, error)
 	Collect             func(ctx context.Context) error
 	SavingsExpire       func(ctx context.Context) error
 	ReminderSchedule    func(ctx context.Context) error // savings expiry-reminder scheduler (daily)
@@ -35,7 +35,7 @@ func (h *Handler) Routes(router chi.Router) {
 	// Ported, real runners.
 	router.Post("/admin/job/billing/rate", h.charge)
 	router.Post("/admin/job/usage/metrics", h.run(h.r.Metrics))
-	router.Post("/admin/job/external-service/sync", h.run(h.r.ServicesSync))
+	router.Post("/admin/job/external-service/sync", h.servicesSync)
 	router.Post("/admin/job/collect", h.run(h.r.Collect))
 	router.Post("/admin/job/savings-contracts/expiry-check", h.run(h.r.SavingsExpire))
 	// Savings expiry reminders: reminder-check SCHEDULES,
@@ -61,6 +61,26 @@ func (h *Handler) Routes(router chi.Router) {
 	} {
 		router.Post(p, h.accepted)
 	}
+}
+
+// servicesSync keeps the empty 202 for existing callers. Setup asks what this run found on one provider.
+func (h *Handler) servicesSync(w http.ResponseWriter, r *http.Request) {
+	if h.r.ServicesSync == nil {
+		httpx.Accepted(w)
+		return
+	}
+	id := r.URL.Query().Get("serviceId")
+	_, ready, err := h.r.ServicesSync(r.Context(), id)
+	if err != nil {
+		httpx.Err(w, http.StatusInternalServerError, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if id == "" {
+		httpx.Accepted(w)
+		return
+	}
+	result := map[string]any{"serviceId": id, "ready": ready}
+	httpx.Raw(w, http.StatusAccepted, httpx.Response[map[string]any]{Data: &result})
 }
 
 // charge serves /billing/rate?timeUnit= → the charge job for the cadence (minutely/hourly/

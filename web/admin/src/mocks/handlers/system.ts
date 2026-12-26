@@ -31,6 +31,7 @@ on("POST /admin/service", ({ opts }) => {
   const body = (opts.body ?? {}) as Doc
   const svc = {
     id: db.nextId("svc"),
+    ...(body.config?.provider === "proxmox" ? { additionalCluster: db.services.some((s) => s.config?.provider === "proxmox") } : {}),
     name: body.name ?? "New provider",
     type: body.type ?? "CLOUD",
     status: "ACTIVE",
@@ -132,7 +133,7 @@ const scopedProjects = (scope: Doc): Doc[] => {
   if (scope.mode === "projects") return db.projects.filter((p) => (scope.projectIds ?? []).includes(p.id))
   return db.projects
 }
-const attachedTo = (p: Doc, svcId: string) => ((p.services ?? []) as Doc[]).some((s) => s.serviceId === svcId)
+export const attachedTo = (p: Doc, svcId: string) => ((p.services ?? []) as Doc[]).some((s) => s.serviceId === svcId)
 
 on("GET /admin/service/:id/bulk-attach", ({ params }) => {
   const svc = db.services.find((s) => s.id === params.id) ?? notFound("Cloud provider")

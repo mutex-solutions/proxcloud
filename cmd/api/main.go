@@ -1756,7 +1756,7 @@ func run() error {
 	jobH := job.NewHandler(job.Runners{
 		Charge:           chargeDispatch,
 		Metrics:          metricsJob.Run,
-		ServicesSync:     func(ctx context.Context) error { _, err := syncJob.Run(ctx); return err },
+		ServicesSync:     syncJob.RunWithResult,
 		Collect:          func(ctx context.Context) error { _, err := collectSvc.CollectAll(ctx); return err },
 		SavingsExpire:    func(ctx context.Context) error { _, err := savingsSvc.ExpireContracts(ctx); return err },
 		ReminderSchedule: func(ctx context.Context) error { _, err := savingsSvc.SendExpiryReminders(ctx); return err },

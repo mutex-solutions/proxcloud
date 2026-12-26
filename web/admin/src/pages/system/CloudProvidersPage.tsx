@@ -13,6 +13,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -44,6 +45,7 @@ import {
   emptyProxmoxForm,
   proxmoxFormToBody,
   proxmoxFormValid,
+  saveProvider,
   type ProxmoxFormState,
 } from "./proxmoxForm"
 import { parseSNATSources } from "./parseSNATSources"
@@ -55,6 +57,7 @@ export type CloudProvider = {
   name?: string
   type?: string
   status?: string
+  additionalCluster?: boolean // set at creation; absent on older providers
   // The last project that could not be provisioned on this provider; a success clears it.
   provisionError?: { projectId?: string; message?: string; at?: string }
   // What a Kubernetes provider's stored config does not say by itself: a value read as its default because it is not
@@ -65,6 +68,7 @@ export type CloudProvider = {
   config?: {
     apiUrl?: string
     provider?: string
+    network?: Record<string, any>
     // Proxmox: what the services sync last read about the site's firewall (absent until it has). ok false = no
     // security group, address filter or isolation rule is enforced there; reason says why. warning names the product's
     // rules that Proxmox skips (they name an IP set that is gone).
@@ -373,13 +377,17 @@ export default function CloudProvidersPage() {
   const [kamajiForm, setKamajiForm] = useState<KamajiFormState>(emptyKamajiForm)
   const [dbaasForm, setDbaasForm] = useState<DbaasFormState>(emptyDbaasForm)
   const [sandboxForm, setSandboxForm] = useState<SandboxFormState>(emptySandboxForm)
-  const [proxmoxForm, setProxmoxForm] = useState<ProxmoxFormState>(emptyProxmoxForm)
+  const [proxmoxDraft, setProxmoxForm] = useState<ProxmoxFormState | null>(null)
+  const another = items.some((p) => p.config?.provider === "proxmox")
+  const proxmoxForm = proxmoxDraft ?? (another
+    ? { ...emptyProxmoxForm, region: "", storedConfig: { attachToNewProjects: false } }
+    : emptyProxmoxForm)
 
   const create = useMutation({
     // POST /admin/service (externalServiceCreate). The operator finishes the Services/Features tabs on
     // the detail page (it has its own "Test connection") — so we go straight there on success.
     mutationFn: () =>
-      apiFetch<CloudProvider>(LIST_PATH, {
+      saveProvider<CloudProvider>(LIST_PATH, {
         method: "POST",
         body:
           kind === "ceph-s3" || kind === "rustfs"
@@ -403,7 +411,7 @@ export default function CloudProvidersPage() {
       setKamajiForm(emptyKamajiForm)
       setDbaasForm(emptyDbaasForm)
       setSandboxForm(emptySandboxForm)
-      setProxmoxForm(emptyProxmoxForm)
+      setProxmoxForm(null)
       void qc.invalidateQueries({ queryKey: ["admin-list", LIST_PATH] })
       if (created?.id) navigate(`/system/cloud-providers/${created.id}`)
     },
@@ -501,11 +509,11 @@ export default function CloudProvidersPage() {
           // Clear ALL forms on every close (Cancel, Esc, overlay) — the ceph form holds admin keys
           // and the kamaji/dbaas forms a kubeconfig; none must sit in state and re-appear on next open.
           if (!o) {
-                  setCephForm(emptyCephForm)
+            setCephForm(emptyCephForm)
             setKamajiForm(emptyKamajiForm)
             setDbaasForm(emptyDbaasForm)
             setSandboxForm(emptySandboxForm)
-            setProxmoxForm(emptyProxmoxForm)
+            setProxmoxForm(null)
             setPowerDNSForm(emptyPowerDNSForm)
             setKind("proxmox")
           }
@@ -533,7 +541,7 @@ export default function CloudProvidersPage() {
             </DialogDescription>
           </DialogHeader>
           <div className="grid grid-cols-3 gap-2">
-            <Button variant={kind === "proxmox" ? "default" : "outline"} onClick={() => setKind("proxmox")}>
+            <Button variant={kind === "proxmox" ? "default" : "outline"} disabled={isLoading || !!error} onClick={() => setKind("proxmox")}>
               Proxmox VE
             </Button>
             <Button variant={kind === "ceph-s3" ? "default" : "outline"} onClick={() => setKind("ceph-s3")}>
@@ -570,13 +578,13 @@ export default function CloudProvidersPage() {
             <DbaasProviderForm form={dbaasForm} setForm={setDbaasForm} />
           ) : kind === "sandbox" ? (
             <SandboxProviderForm form={sandboxForm} setForm={setSandboxForm} />
+          ) : isLoading || error ? (
+            <p className="text-sm text-muted-foreground">{error?.message ?? "Reading clusters…"}</p>
           ) : (
             <ProxmoxProviderForm form={proxmoxForm} setForm={setProxmoxForm} />
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setCreateOpen(false)}>
-              Cancel
-            </Button>
+            <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
             <Button
               onClick={() => create.mutate()}
               disabled={

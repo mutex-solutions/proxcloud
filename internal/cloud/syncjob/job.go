@@ -243,10 +243,17 @@ func (j *Job) startAtBoot(ctx context.Context, ps *pve.Service, es *externalserv
 // Run syncs every ENABLED project's CLOUD-service resources. Returns the total SERVER+PORT
 // resources synced. Per-project / per-service failures are logged and skipped.
 func (j *Job) Run(ctx context.Context) (int, error) {
+	total, _, err := j.RunWithResult(ctx, "")
+	return total, err
+}
+
+// RunWithResult runs the same full sync as Run and also reports whether this pass found the requested
+// Proxmox provider ready for setup. Never infer that from the stored checks: a scheduled run writes them too.
+func (j *Job) RunWithResult(ctx context.Context, serviceID string) (int, bool, error) {
 	ctx = withRunAnswers(withInventoryFailures(ctx))
 	projects, err := j.projects.AllEnabled(ctx)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	esCache := map[string]*externalservice.ExternalService{}
 	total := 0
@@ -260,7 +267,7 @@ func (j *Job) Run(ctx context.Context) (int, error) {
 		if ctx.Err() != nil {
 			j.log.Warn("syncjob: the run ended before every project was synced; the rest come first at the next run",
 				"synced", k, "projects", len(projects), "err", ctx.Err())
-			return total, ctx.Err()
+			return total, false, ctx.Err()
 		}
 		p := &projects[(start+k)%len(projects)]
 		j.askProviders(ctx, p, esCache)
@@ -276,19 +283,19 @@ func (j *Job) Run(ctx context.Context) (int, error) {
 		cancel()
 	}
 	j.sweepKamajiOrphans(ctx)
-	j.detectProxmoxCapabilities(ctx)
-	return total, nil
+	return total, j.detectProxmoxCapabilities(ctx, serviceID), nil
 }
 
 // detectProxmoxCapabilities re-detects every proxmox provider's storage capabilities once per
 // sync cycle (config.capabilities), so a storage added, removed or disabled — or a node joining
 // or leaving — shows up without an admin action.
-func (j *Job) detectProxmoxCapabilities(ctx context.Context) {
+func (j *Job) detectProxmoxCapabilities(ctx context.Context, serviceID string) bool {
 	services, err := j.services.ListByType(ctx, externalservice.TypeCloud)
 	if err != nil {
 		j.log.Error("syncjob: list services for pve capability detection", "err", err)
-		return
+		return false
 	}
+	ready := false
 	for i := range services {
 		es := &services[i]
 		if es.IsDisabled() || !es.IsProxmox() {
@@ -302,11 +309,12 @@ func (j *Job) detectProxmoxCapabilities(ctx context.Context) {
 		if !j.answers(ctx, ps, es) {
 			continue
 		}
-		if _, err := j.services.DetectPVECapabilities(ctx, es, ps.C); err != nil {
-			j.log.Warn("syncjob: pve capability detection", "serviceId", es.ID, "err", err)
+		_, storageErr := j.services.DetectPVECapabilities(ctx, es, ps.C)
+		if storageErr != nil {
+			j.log.Warn("syncjob: pve capability detection", "serviceId", es.ID, "err", storageErr)
 		}
-		j.checkFirewallEnforced(ctx, ps, es)
-		j.checkNetworkChanges(ctx, ps, es)
+		firewallOK := j.checkFirewallEnforced(ctx, ps, es)
+		networkOK := j.checkNetworkChanges(ctx, ps, es)
 		// A project whose inventory could not be proved in this run (inventoryFailed) holds back only what deletes on
 		// the word of a list: its own rows and what follows them (syncProxmoxService), and of the provider's passes
 		// the seed sweep (a seed whose SERVER row is gone) and the sandbox pass's sweep (firewall generations no
@@ -340,7 +348,11 @@ func (j *Job) detectProxmoxCapabilities(ctx context.Context) {
 		if err := j.reconcileSandboxWorkers(ctx, ps, es, !untrusted); err != nil {
 			j.logSandboxWorkers(ctx, es, err)
 		}
+		if es.ID == serviceID {
+			ready = syncsProxmox(es) && storageErr == nil && firewallOK && networkOK && !untrusted
+		}
 	}
+	return ready && ctx.Err() == nil
 }
 
 // Audit actions of the site's firewall state: one row when a provider stops enforcing (or for another reason than
@@ -356,18 +368,18 @@ const (
 // one audit row; a pass that reads what the last one read writes only the time. A rule of the product's that Proxmox
 // skips is the state's warning (operator only, ok stays true): one WARN line when it changes. A site that cannot be
 // asked keeps its last state: an unreachable Proxmox is not a firewall that is off. Nothing is refused or repaired here.
-func (j *Job) checkFirewallEnforced(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) {
+func (j *Job) checkFirewallEnforced(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) bool {
 	reason, warning, err := ps.C.FirewallNotEnforcing(ctx)
 	if err != nil {
 		j.log.Warn("syncjob: read the site's firewall state; the stored state stays", "serviceId", es.ID, "err", err)
-		return
+		return false
 	}
 	now := j.now()
 	next := externalservice.PVEFirewallEnforced{OK: reason == "", Reason: reason, Warning: warning, At: now}
 	prev, known := es.PVEFirewallEnforced()
 	if err := j.services.SetPVEFirewallEnforced(ctx, es.ID, next); err != nil {
 		j.log.Error("syncjob: save the site's firewall state", "serviceId", es.ID, "err", err)
-		return // not announced: the next pass still sees the change
+		return false // not announced: the next pass still sees the change
 	}
 	if warning != "" && warning != prev.Warning {
 		j.log.Warn("proxmox firewall skips a rule of this product: a rule names an IP set that is gone",
@@ -383,6 +395,7 @@ func (j *Job) checkFirewallEnforced(ctx context.Context, ps *pve.Service, es *ex
 		j.log.Info("proxmox firewall enforcing again", "serviceId", es.ID, "service", es.Name, "was", prev.Reason)
 		j.providerAudit(es, auditFirewallEnforced, audit.OutcomeSuccess, "", now, nil)
 	}
+	return next.OK
 }
 
 // Audit actions of the site's network changes: one row when they are paused (or for another reason than before), one
@@ -398,13 +411,13 @@ const (
 // of the reasons; a site whose list of nodes or SDN layout cannot be read keeps its last state. So does a site with a
 // change in progress (the lock is busy): until a node has loaded it, Proxmox calls that node's configuration too old.
 // The refusal itself does not wait for this: every change reads the site fresh.
-func (j *Job) checkNetworkChanges(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) {
+func (j *Job) checkNetworkChanges(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) bool {
 	unlock, ok, err := j.lockSDN(ctx)
 	if err != nil {
 		j.log.Warn("syncjob: read whether network changes can be applied: sdn lock; the stored state stays", "serviceId", es.ID, "err", err)
 	}
 	if err != nil || !ok {
-		return
+		return false
 	}
 	err = ps.BeforeApply(ctx)
 	unlock()
@@ -414,13 +427,13 @@ func (j *Job) checkNetworkChanges(ctx context.Context, ps *pve.Service, es *exte
 		reason = paused.Reason
 	} else if err != nil {
 		j.log.Warn("syncjob: read whether network changes can be applied; the stored state stays", "serviceId", es.ID, "err", err)
-		return
+		return false
 	}
 	now := j.now()
 	prev, _ := es.PVENetworkChanges()
 	if err := j.services.SetPVENetworkChanges(ctx, es.ID, externalservice.PVENetworkChanges{OK: reason == "", Reason: reason, At: now}); err != nil {
 		j.log.Error("syncjob: save whether network changes can be applied", "serviceId", es.ID, "err", err)
-		return // not announced: the next pass still sees the change
+		return false // not announced: the next pass still sees the change
 	}
 	switch {
 	case prev.Reason == reason: // also a first read that finds nothing
@@ -432,6 +445,7 @@ func (j *Job) checkNetworkChanges(ctx context.Context, ps *pve.Service, es *exte
 		j.log.Info("network changes are applied again", "serviceId", es.ID, "service", es.Name, "was", prev.Reason)
 		j.providerAudit(es, auditNetworkChangesResumed, audit.OutcomeSuccess, "", now, nil)
 	}
+	return reason == ""
 }
 
 // lockSDN takes the lock that a network change holds while it is staged and applied; !ok = one is in progress. A

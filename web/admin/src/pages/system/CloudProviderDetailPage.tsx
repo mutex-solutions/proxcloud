@@ -45,10 +45,10 @@ import {
 import { PeerFences } from "./PeerFences"
 import { ProxmoxProviderForm } from "./proxmoxProvider"
 import {
-  proxmoxNetworkConfig,
   proxmoxFormFromService,
   proxmoxFormToBody,
   proxmoxFormValid,
+  saveProvider,
   type ProxmoxFormState,
 } from "./proxmoxForm"
 import { DbaasProviderForm } from "./dbaasProvider"
@@ -95,13 +95,14 @@ function useEsSave(id: string, onDone?: () => void) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (v: { path: string; body?: unknown; method?: string }) =>
-      apiFetch<CloudProvider | undefined>(v.path, { method: v.method ?? "PUT", body: v.body }),
+      saveProvider<CloudProvider | undefined>(v.path, { method: v.method ?? "PUT", body: v.body }),
     onSuccess: (saved) => {
       // The answer is the stored provider: show it now, not after the next read, which adds what only a read has.
       if (saved?.id === id) {
         qc.setQueryData<CloudProvider>(["admin-get", `/admin/service/${id}`], (old) => ({ ...old, ...saved }))
       }
       qc.invalidateQueries({ queryKey: ["admin-get", `/admin/service/${id}`] })
+      qc.invalidateQueries({ queryKey: ["admin-list", "/admin/service"] })
       qc.invalidateQueries({ queryKey: ["es-live", id] })
       qc.invalidateQueries({ queryKey: ["tu-nvidia", id] }) // the dialog Add NVIDIA driver has the GeForce switch and the cards
       toast.success("Saved")
@@ -166,6 +167,15 @@ function KamajiConnectionTab({ id, provider }: TabProps) {
         name: form.name.trim(),
         config: blocks,
         ...(form.kubeconfig.trim() ? { secret: { kubeconfig: form.kubeconfig.trim() } } : {}),
+      },
+    }, {
+      onSuccess: (saved) => {
+        // The API can move the pin when only the address changed. Keep a later choice made during the save.
+        const storedCompute = saved?.id === id ? kamajiFormFromService(saved).proxmoxServiceId : form.proxmoxServiceId
+        setForm((current) => ({
+          ...current, storedCompute,
+          proxmoxServiceId: current.proxmoxServiceId === form.proxmoxServiceId ? storedCompute : current.proxmoxServiceId,
+        }))
       },
     })
   }
@@ -363,18 +373,24 @@ function ProxmoxConnectionTab({ id, provider }: TabProps) {
   const save = useEsSave(id)
   const submit = () => {
     // The connection keys come from the same mapping as Add provider, so a field of the form is never left out.
-    const { apiUrl, tokenId, fingerprint, apiUrls, caCert, insecureTls, poolPrefix } = proxmoxFormToBody(form).config
+    const current = { ...form, storedConfig: asObj(provider.config) }
+    const { apiUrl, tokenId, fingerprint, apiUrls, caCert, insecureTls, poolPrefix, regions, network } = proxmoxFormToBody(current).config
+    const stored = form.storedConfig.regions?.[form.region]
+    const locationChanged = form.displayName !== (stored?.displayName ?? "") || form.country !== (stored?.country ?? "")
     save.mutate({
       path: `/admin/service/${id}`,
       body: {
         name: form.name.trim(),
         config: {
           apiUrl, tokenId, fingerprint, apiUrls, caCert, insecureTls, poolPrefix,
-          // Merge into the CURRENT stored network (not the mount-time copy) so a Network-JSON
-          // save made since this tab mounted is not reverted.
-          network: proxmoxNetworkConfig({ ...form, storedConfig: asObj(provider.config) }),
+          network,
+          ...(locationChanged ? { regions } : {}),
         },
         ...(form.tokenSecret.trim() ? { secret: { tokenSecret: form.tokenSecret.trim() } } : {}),
+      },
+    }, {
+      onSuccess: () => {
+        if (locationChanged) setForm((f) => ({ ...f, storedConfig: { ...f.storedConfig, regions } }))
       },
     })
   }
@@ -2327,7 +2343,7 @@ export default function CloudProviderDetailPage() {
         </div>
 
         <TabsContent value="connection" className="mt-4">
-          <ConnectionTab id={id} provider={p} />
+          <ConnectionTab key={id} id={id} provider={p} />
         </TabsContent>
         <TabsContent value="storage" className="mt-4">
           <StorageTab id={id} provider={p} />
