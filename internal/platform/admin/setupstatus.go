@@ -69,6 +69,8 @@ type setupSnapshot struct {
 	PlatformOn        bool
 	Installation      *platformlife.Installation
 	UnpricedProviders []setupProviderPrice
+	AdditionalCluster bool // sync and select projects instead of enabling automatic attachment
+	HasProjects       bool // a project has a binding to this provider
 }
 
 type setupProviderPrice struct {
@@ -400,10 +402,9 @@ func catalogStep(s setupSnapshot) setupStep {
 	return newStep(stepCatalog, "Flavors, prices, quota and region are set", items...)
 }
 
-// goLiveStep is the last switch: attach new projects to the provider. It waits for connect, network, storage and
-// templates; a warning there does not hold it back, but a state that was not read does: go live is then unknown, not
-// todo. The catalog is the operator's call (usage without a rule is billed as zero), and so is running without the job
-// scheduler: both are shown as warnings and block nothing.
+// goLiveStep checks the first provider's attach policy or a further provider's sync and project bindings.
+// It waits for connect, network, storage and templates. A warning there does not hold it back, but a state that was
+// not read does: go live is then unknown, not todo. An incomplete catalog and an idle scheduler only warn.
 func goLiveStep(s setupSnapshot, steps []setupStep) setupStep {
 	p := s.Provider
 	var open, unread []string
@@ -418,22 +419,31 @@ func goLiveStep(s setupSnapshot, steps []setupStep) setupStep {
 			unread = append(unread, st.ID)
 		}
 	}
-	attach := setupItem{ID: "attachPolicy", State: stateTodo, Message: "New projects are not attached to the provider yet (attach policy off)"}
-	switch on := p.AttachToNewProjects(); {
-	case on && len(open) > 0:
-		attach = setupItem{ID: "attachPolicy", State: stateAttention, Message: "New projects are attached to the provider although these steps are open: " + strings.Join(open, ", ")}
-	case on:
-		attach = setupItem{ID: "attachPolicy", State: stateDone, Message: "New projects are attached to the provider"}
-	case len(open) > 0:
-		return setupStep{ID: stepGoLive, State: stateBlocked, Summary: "Finish these steps first: " + strings.Join(open, ", "), Items: []setupItem{attach}}
-	case len(unread) > 0:
-		msg := "These steps could not be checked: " + strings.Join(unread, ", ")
-		if s.Live == nil {
-			msg += "; ask again with live=1"
-		}
-		return setupStep{ID: stepGoLive, State: stateUnknown, Summary: msg, Items: []setupItem{attach}}
+	var items []setupItem
+	var attach setupItem
+	if s.AdditionalCluster {
+		items = append(items, checkItem("sync", p.Config["setupSyncReady"] == true && !p.IsDisabled(), "This cluster passed the sync checks", "Sync this cluster before choosing projects"))
+		attach = checkItem("projects", s.HasProjects, "Projects are attached to this cluster", "No project is attached to this cluster yet")
+	} else {
+		attach = checkItem("attachPolicy", p.AttachToNewProjects(), "New projects are attached to the provider", "New projects are not attached to the provider yet (attach policy off)")
 	}
-	items := []setupItem{attach}
+	if attach.State == stateDone && len(open) > 0 {
+		attach.State = stateAttention
+		attach.Message += " although these steps are open: " + strings.Join(open, ", ")
+	}
+	items = append(items, attach)
+	if slices.ContainsFunc(items, func(it setupItem) bool { return it.State == stateTodo }) {
+		if len(open) > 0 {
+			return setupStep{ID: stepGoLive, State: stateBlocked, Summary: "Finish these steps first: " + strings.Join(open, ", "), Items: items}
+		}
+		if len(unread) > 0 {
+			msg := "These steps could not be checked: " + strings.Join(unread, ", ")
+			if s.Live == nil {
+				msg += "; ask again with live=1"
+			}
+			return setupStep{ID: stepGoLive, State: stateUnknown, Summary: msg, Items: items}
+		}
+	}
 	if catalog == stateTodo {
 		items = append(items, setupItem{ID: "catalog", State: stateAttention, Message: "Catalog and pricing is not complete: usage that matches no rule is billed as zero"})
 	}
@@ -539,6 +549,21 @@ func (h *Handler) readSetupSnapshot(ctx context.Context, serviceID string, live 
 	}
 	if s.Provider, err = h.setupProvider(ctx, serviceID, cloud); err != nil {
 		return s, err
+	}
+	if p := s.Provider; p != nil {
+		if p.AdditionalCluster != nil {
+			s.AdditionalCluster = *p.AdditionalCluster
+		} else {
+			// Keep first-install setup for a lone older cluster. With several unmarked clusters, never guess.
+			s.AdditionalCluster = slices.ContainsFunc(cloud, func(other externalservice.ExternalService) bool {
+				return other.ID != p.ID && other.IsProxmox() && (other.AdditionalCluster == nil || !*other.AdditionalCluster)
+			})
+		}
+		if s.AdditionalCluster {
+			if s.HasProjects, err = h.repo.externalServiceInUse(ctx, "project", p.ID); err != nil {
+				return s, err
+			}
+		}
 	}
 	if h.pveFlavors != nil {
 		fls, err := h.pveFlavors.List(ctx, false)

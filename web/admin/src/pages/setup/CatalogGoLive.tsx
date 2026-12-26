@@ -1,7 +1,7 @@
 // CatalogGoLive.tsx — steps 6 to 8 of the Platform setup page. Step 6 previews the install defaults
 // (GET /admin/setup/defaults) and applies the chosen items; the price plan is created enabled, so the operator confirms
-// the rates first and the apply carries confirmRates. Step 7 turns on the attach policy, runs one provider sync and
-// attaches the projects created meanwhile. Step 8 shows the optional managed-services installation and links to its page.
+// the rates first and the apply carries confirmRates. Step 7 opens the first cluster automatically. For each further
+// cluster it verifies the sync before offering projects. Step 8 links to the optional managed-services installation.
 import { useState } from "react"
 import { Link } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -11,8 +11,10 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { apiFetch } from "@/lib/api"
+import type { CloudProvider } from "@/pages/system/CloudProvidersPage"
+import { BulkAttachDialog } from "@/pages/system/ProviderProjectsTab"
 import { CopyBlock, ErrorNote, LINK, StateBadge, StepCard } from "./common"
-import { errMsg, useInvalidateSetup, type SetupStatus, type SetupStep } from "./shared"
+import { errMsg, isAdditionalCluster, useInvalidateSetup, type SetupStatus, type SetupStep } from "./shared"
 
 type Doc = Record<string, any>
 type DefaultsItem = { id: string; state: string; message: string; preview?: any }
@@ -196,7 +198,16 @@ const PREREQS = [["connect", "2. Connect"], ["network", "3. Network"], ["storage
 const passes = (state?: string) => state === "done" || state === "attention"
 type Outcome = { label: string; ok: boolean; message: string }
 
-export function GoLiveStep({ status, serviceId }: { status?: SetupStatus; serviceId: string }) {
+// Compare the two provider reads using server times, not the browser clock.
+function advanced(before?: string, after?: string) {
+  return !!after && Date.parse(after) > (before ? Date.parse(before) : 0)
+}
+
+export function GoLiveStep({ status, serviceId, clusters }: { status?: SetupStatus; serviceId: string; clusters: CloudProvider[] }) {
+  const chooseProjects = isAdditionalCluster(clusters, serviceId)
+  const qc = useQueryClient()
+  const [picker, setPicker] = useState(false)
+  const [runId, setRunId] = useState("")
   const invalidate = useInvalidateSetup()
   const stepOf = (id: string) => status?.steps.find((s) => s.id === id)
   const step = stepOf("golive")
@@ -211,8 +222,30 @@ export function GoLiveStep({ status, serviceId }: { status?: SetupStatus; servic
   const ready = !!serviceId && !!step && live && !open.length && !unread && step.state !== "blocked" && (passes(catalog?.state) || skipCatalog)
 
   const go = useMutation({
-    mutationFn: async (): Promise<Outcome[]> => {
+    mutationFn: async () => {
       const base = `/admin/service/${serviceId}`
+      const current = (await apiFetch<CloudProvider[]>("/admin/service")).filter((p) => p.config?.provider === "proxmox")
+      const before = current.find((p) => p.id === serviceId)?.config
+      if (!before || chooseProjects !== isAdditionalCluster(current, serviceId)) throw new Error("The cluster list changed. Check again.")
+      if (chooseProjects) {
+        // The scheduler can advance the same timestamps. Require a positive result from this request first.
+        const result = await apiFetch<{ serviceId: string; ready: boolean }>(`/admin/job/external-service/sync?serviceId=${encodeURIComponent(serviceId)}`, { method: "POST" })
+        if (result?.serviceId !== serviceId || result.ready !== true) {
+          throw new Error("This sync did not confirm the cluster is ready. Check the provider and try again.")
+        }
+        const saved = await apiFetch<CloudProvider>(base)
+        const after = saved.config
+        if (saved.id !== serviceId || after?.provider !== "proxmox" || saved.status === "DISABLED" ||
+          !advanced(before.firewallEnforced?.at, after.firewallEnforced?.at) ||
+          !advanced(before.networkChanges?.at, after.networkChanges?.at) ||
+          !advanced(before.capabilities?.detectedAt, after.capabilities?.detectedAt)) {
+          throw new Error("No fresh firewall, network and storage results for this cluster. Check the connection and sync again.")
+        }
+        if (after.firewallEnforced?.ok !== true || after.networkChanges?.ok !== true) {
+          throw new Error(after.firewallEnforced?.reason || after.networkChanges?.reason || "Check the cluster firewall and network settings.")
+        }
+        return { provider: saved, results: [{ label: "Provider sync", ok: true, message: "completed" }] }
+      }
       const out: Outcome[] = []
       await apiFetch(`${base}/attach-policy`, { method: "PUT", body: { attachToNewProjects: true } })
       out.push({ label: "Attach new projects", ok: true, message: "on" })
@@ -234,7 +267,10 @@ export function GoLiveStep({ status, serviceId }: { status?: SetupStatus; servic
       } catch (e) {
         out.push({ label: "Existing projects", ok: false, message: errMsg(e) })
       }
-      return out
+      return { results: out, provider: undefined }
+    },
+    onSuccess: ({ provider }) => {
+      if (provider) setPicker(true)
     },
     onSettled: () => invalidate(serviceId),
   })
@@ -244,7 +280,9 @@ export function GoLiveStep({ status, serviceId }: { status?: SetupStatus; servic
       n={7}
       title="Go live"
       step={step}
-      description="Turns on the attach policy, so new projects are provisioned on this provider, runs one provider sync, and attaches the projects created meanwhile."
+      description={chooseProjects
+        ? "Sync this cluster, then choose which projects to attach. Each gets its own limits here, except for GPUs. Automatic attachment stays as it is."
+        : "Turns on the attach policy, so new projects are provisioned on this provider, runs one provider sync, and attaches the projects created meanwhile."}
     >
       <ul className="grid gap-1 text-sm" aria-label="Prerequisites">
         {PREREQS.map(([id, title]) => (
@@ -286,20 +324,43 @@ export function GoLiveStep({ status, serviceId }: { status?: SetupStatus; servic
       <ErrorNote title="Go live stopped" error={go.error} />
       {go.data ? (
         <ul className="grid gap-1 text-sm" aria-label="Go live results">
-          {go.data.map((o) => <li key={o.label} className={o.ok ? "" : "text-destructive"}>{o.label}: {o.message}</li>)}
+          {go.data.results.map((o) => <li key={o.label} className={o.ok ? "" : "text-destructive"}>{o.label}: {o.message}</li>)}
         </ul>
       ) : null}
-      <div className="grid gap-1 border-t pt-4 text-sm">
-        <p className="font-medium">Then the first tenant, on the customer console</p>
-        <ol className="list-decimal pl-5 text-muted-foreground">
-          <li>Sign up, create an organization and a project, fill the billing details. That activates the billing profile.</li>
-          <li>
-            With an activation constraint set (<Link to="/system/billing-configuration" className="underline underline-offset-4">Billing configuration</Link>),
-            the profile waits until it is met, or until you activate it (<Link to="/clients/billing-profiles" className="underline underline-offset-4">Client area, Billing profiles</Link>).
-          </li>
-          <li>Create a network, then a server from a template.</li>
-        </ol>
-      </div>
+      {picker && go.data?.provider && (
+        <BulkAttachDialog
+          projectsOnly
+          serviceId={serviceId}
+          providerName={go.data.provider.name || serviceId}
+          onClose={() => setPicker(false)}
+          onStarted={(run) => {
+            setPicker(false)
+            setRunId(run.id)
+            invalidate(serviceId)
+            void qc.invalidateQueries({ queryKey: ["bulk-attach", serviceId] })
+          }}
+        />
+      )}
+      {chooseProjects ? (
+        go.data?.provider && (
+          <div className="grid gap-1 border-t pt-4 text-sm">
+            {runId && <p>Attach run {runId} started.</p>}
+            <Link className={LINK} to={`/system/cloud-providers/${serviceId}?tab=projects`}>View progress and the policy for new projects</Link>
+          </div>
+        )
+      ) : (
+        <div className="grid gap-1 border-t pt-4 text-sm">
+          <p className="font-medium">Then the first tenant, on the customer console</p>
+          <ol className="list-decimal pl-5 text-muted-foreground">
+            <li>Sign up, create an organization and a project, fill the billing details. That activates the billing profile.</li>
+            <li>
+              With an activation constraint set (<Link to="/system/billing-configuration" className="underline underline-offset-4">Billing configuration</Link>),
+              the profile waits until it is met, or until you activate it (<Link to="/clients/billing-profiles" className="underline underline-offset-4">Client area, Billing profiles</Link>).
+            </li>
+            <li>Create a network, then a server from a template.</li>
+          </ol>
+        </div>
+      )}
     </StepCard>
   )
 }

@@ -1097,8 +1097,8 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 // console sends a config block back as it read it, which may have been before the run. The same goes for
 // networkApplied and tenantPath, written at a network apply and by the state sync after it: without them nobody looks for the
 // tenants' path any more. And for the room for a MariaDB backup that a run wrote, by which the next one knows its own figure
-// (keepStaging).
-var runOwnedConfig = [][]string{{"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}, {"networkApplied"}, {"tenantPath"},
+// (keepStaging). Only the sync requested by setup writes setupSyncReady.
+var runOwnedConfig = [][]string{{"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}, {"networkApplied"}, {"tenantPath"}, {"setupSyncReady"},
 	{"database", platformlife.StagingRunKey}}
 
 // filledConfig are the keys the API writes by itself into a provider that has none, once (externalservice.FillRegions and

@@ -40,6 +40,7 @@ type fwSite struct {
 	datacenter int            // enable of /cluster/firewall/options
 	nftables   map[string]int // per node
 	unreadable bool           // the options answer 500
+	failPath   string         // one read to refuse during the setup check
 	vmGroup    string         // the group VM 101 names ("web" is held)
 	productSet string         // the set a rule of the product group "web" names ("" = none; "held" is held)
 	writes     []string
@@ -65,6 +66,8 @@ func (f *fwSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	node, isNodeOptions := strings.CutPrefix(path, "/nodes/")
 	node, isNodeOptions = strings.CutSuffix(node, "/firewall/options")
 	switch {
+	case path == f.failPath:
+		w.WriteHeader(http.StatusForbidden)
 	case (path == "/cluster/firewall/options" || isNodeOptions) && f.unreadable:
 		w.WriteHeader(http.StatusInternalServerError)
 	case path == "/cluster/firewall/options":
@@ -94,6 +97,71 @@ func (f *fwSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		write([]any{})
 	}
+}
+
+// A good read on one cluster or in an earlier job is not a successful sync of another cluster now.
+func TestSyncReadyForSetup(t *testing.T) {
+	site := &fwSite{t: t, datacenter: 1, nftables: map[string]int{"n1": 1, "n2": 1}, vmGroup: "web"}
+	srv := httptest.NewServer(site)
+	t.Cleanup(srv.Close)
+	db, call := setupStatusEnv(t, map[string][]pgdoc.M{
+		"externalService": {
+			{"_id": "first", "type": "CLOUD", "status": "PUBLIC", "config": pgdoc.M{"provider": "proxmox", "region": "first", "apiUrl": srv.URL}},
+			{"_id": "second", "type": "CLOUD", "status": "PUBLIC", "additionalCluster": true, "config": pgdoc.M{
+				"provider": "proxmox", "region": "second", "apiUrl": srv.URL, "attachToNewProjects": false,
+				"network":         pgdoc.M{"defaultZone": "simple", "zones": pgdoc.M{"simple": pgdoc.M{"kind": "simple"}}, "cidrPool": "192.0.2.0/24"},
+				"storageProfiles": pgdoc.M{"std": pgdoc.M{"storages": pgdoc.M{"*": "local-zfs"}}}, "defaultStorageProfile": "std",
+				"templates": pgdoc.M{"debian-13": pgdoc.M{"vmid": 9000, "node": "n1"}},
+			}},
+		},
+		"project": {{"_id": "chosen", "status": "DISABLED", "services": []any{pgdoc.M{"serviceId": "first"}}}},
+	})
+	if code, _ := call(http.MethodPost, "/admin/setup/defaults", strings.ReplaceAll(applyAllDefaults, "svc-pve", "second")); code != http.StatusOK {
+		t.Fatalf("apply defaults: %d", code)
+	}
+	services := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test"))
+	projects := project.NewRepo(db)
+	job := syncjob.New(projects, services, cloud.NewRepo(db), nil).WithProxmoxFactory(func(es *externalservice.ExternalService) (*pve.Service, error) {
+		return pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "portal@pve!sync", Secret: "key"}, es.ID, "pc-")
+	})
+	check := func(failPath string, want bool) {
+		t.Helper()
+		site.set(func(f *fwSite) { f.failPath = failPath })
+		_, ready, err := job.RunWithResult(t.Context(), "second")
+		if err != nil || ready != want {
+			t.Fatalf("failed read %q: ready=%v, want %v, err=%v", failPath, ready, want, err)
+		}
+	}
+	status := func(sync, attached, step string) {
+		t.Helper()
+		code, steps := call(http.MethodGet, "/admin/setup/status?serviceId=second", "")
+		got := setupStatusStates(steps)
+		if code != http.StatusOK || got["golive/sync"] != sync || got["golive/projects"] != attached || got["golive"] != step || got["golive/attachPolicy"] != "" {
+			t.Fatalf("Go live: %d %v, want sync=%s projects=%s step=%s", code, got, sync, attached, step)
+		}
+	}
+	check("", true)
+	status("done", "todo", "todo") // the project belongs to the first cluster only
+	if ok, err := projects.AppendBinding(t.Context(), "chosen", pgdoc.M{"serviceId": "second", "provider": "proxmox", "region": "second"}, nil); err != nil || !ok {
+		t.Fatalf("attach: %v, %v", ok, err)
+	}
+	status("done", "done", "done")
+	if es, err := services.Get(t.Context(), "second"); err != nil || es.AttachToNewProjects() {
+		t.Fatalf("automatic attachment must stay off: %v", err)
+	}
+	check("/storage", false)
+	status("todo", "done", "todo") // previous stored checks do not prove this sync
+	site.set(func(f *fwSite) { f.failPath = "" })
+	if _, err := job.Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	status("todo", "done", "todo") // a scheduled sync cannot replace the requested result
+	check("/cluster/firewall/options", false)
+	check("/cluster/sdn/zones", false)
+	if _, err := db.C("externalService").SetByID(t.Context(), "second", pgdoc.M{"status": externalservice.StatusDisabled}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check("", false)
 }
 
 // Rule A9 of v0.14.0, the site part: a site whose firewall is not enforcing is loud. Over real PostgreSQL and a fake

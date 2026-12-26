@@ -2,6 +2,13 @@
 // (docs/api.md "Platform setup"), the state labels, and the reads.
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { apiFetch } from "@/lib/api"
+import type { CloudProvider } from "@/pages/system/CloudProvidersPage"
+
+// A single older provider keeps first-install setup. If several predate the marker, never guess which is first.
+export function isAdditionalCluster(clusters: CloudProvider[], serviceId: string) {
+  const provider = clusters.find((p) => p.id === serviceId)
+  return provider?.additionalCluster ?? clusters.some((p) => p.id !== serviceId && !p.additionalCluster)
+}
 
 export type SetupState = "done" | "attention" | "todo" | "blocked" | "unknown"
 export type SetupItem = { id: string; state: SetupState; message: string }
@@ -62,6 +69,8 @@ export function setupStatusQuery(serviceId: string, live: boolean) {
   const qs = q.toString()
   return {
     queryKey: ["setup-status", live, serviceId],
+    // A project can finish attaching in the background while the operator is away.
+    refetchOnMount: serviceId ? "always" as const : true,
     queryFn: () => apiFetch<SetupStatus>(`/admin/setup/status${qs ? `?${qs}` : ""}`),
     retry: false,
   }
@@ -97,6 +106,7 @@ export function useInvalidateSetup() {
   const qc = useQueryClient()
   return (serviceId?: string) => {
     void qc.invalidateQueries({ queryKey: ["setup-status"] })
+    void qc.invalidateQueries({ queryKey: ["admin-list", "/admin/service"] })
     if (serviceId) void qc.invalidateQueries({ queryKey: ["admin-get", `/admin/service/${serviceId}`] })
   }
 }

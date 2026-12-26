@@ -76,6 +76,29 @@ test("the billing configuration shows the saved values before the next read answ
   await expect(city).toHaveValue("Hamburg")
 })
 
+test("the cluster chosen while a Kubernetes provider saves stays unsaved", async ({ page }) => {
+  await open(page, "/admin/service/k8s", "/system/taxes")
+  await page.evaluate(async () => {
+    const dbPath = "/src/mocks/db.ts"
+    const { db } = await import(/* @vite-ignore */ dbPath)
+    db.services.push({ id: "k8s", name: "Workers", config: {
+      provider: "kamaji", region: "east", argocd: { chartName: "workers", chartVersion: "1.0.0" },
+      cluster: { versions: { "1.36.6": "node=9001" } },
+    } })
+  })
+  await navigate(page, "/system/cloud-providers/k8s")
+  const cluster = page.getByRole("combobox", { name: "Proxmox cluster" })
+  const save = page.getByRole("button", { name: "Save", exact: true })
+  await save.click()
+  await cluster.click()
+  await page.getByRole("option", { name: /Helium Proxmox/ }).click()
+  expect((await answer(page, "PUT")).config.cluster).not.toHaveProperty("proxmoxServiceId")
+  await expect(save).toBeEnabled()
+  await expect(cluster).toContainText("Helium Proxmox")
+  await save.click()
+  expect((await answer(page, "PUT")).config.cluster.proxmoxServiceId).toBe("svc-proxmox-01")
+})
+
 test("the services of a provider show the saved switches before the next read answers", async ({ page }) => {
   await open(page, "/admin/service/svc-proxmox-01", "/system/cloud-providers/svc-proxmox-01")
   await page.getByRole("tab", { name: "Services" }).click()

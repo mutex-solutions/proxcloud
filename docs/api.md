@@ -2060,7 +2060,8 @@ change from or to this kind.
 
 The two answers stand beside `config` in the body. They are not stored, and each is an `UPDATE` event of the provider in
 the audit log with `resourceMetadata.operation`. A Proxmox provider stored while another exists gets
-`config.attachToNewProjects: false` when the body does not say.
+`config.attachToNewProjects: false` when the body does not say. The server records `additionalCluster` beside `config`
+at creation. It stays `true` for a further cluster even after the original cluster is removed. Older rows may omit it.
 
 `config.proxmoxServiceId` of a `dbaas`, `ceph-s3`, `rustfs` or `truenas` provider names the Proxmox provider it belongs
 to; an id that is no Proxmox provider is a `400`.
@@ -2215,6 +2216,12 @@ does not block go-live.
   runs the connection checks. An open catalog and a job scheduler that is
   off (`PROXCLOUD_JOBS_SCHEDULER_ENABLED`) are `attention` items: they block
   nothing. An attach policy that is on while steps are open is `attention`.
+  For a further cluster, `POST /api/v1/admin/job/external-service/sync?serviceId=...` runs the full sync and returns
+  `202` with `data: {serviceId, ready}`. Only this run's storage, firewall, network and inventory checks count. A skipped
+  provider is not ready. Without `serviceId` the response is still an empty `202`. Setup checks the result and reads the
+  provider again before offering projects. It does not enable automatic attachment. For this cluster, Go live reports
+  `sync` (the last sync requested for this provider) and `projects` (at least one project is attached) instead of
+  `attachPolicy`. Both must be done. A scheduled sync does not change this result.
 - **Server seeds.** `network` has the item `seeds`: `done` once the operator
   chose how servers get their seed, that is `config.metadata.forceIso` is
   `true`, or is `false` with a seed URL, or `config.metadata.url` is set;
