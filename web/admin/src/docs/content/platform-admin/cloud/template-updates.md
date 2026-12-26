@@ -104,7 +104,7 @@ The **Imported templates** tab shows each imported template's state: *Staged*, *
 - **Smoke test** — starts by itself when an import finishes, or with **Run smoke**. The images a
   managed-services install imports are the exception: their test does not start by itself (it would
   run beside the build), so press **Run smoke** before you publish one. The test VM does not upgrade
-  its packages, so the smoke network needs no route to a package mirror. It boots a
+  its packages, so the smoke network needs no route to a package mirror (adding the NVIDIA driver does, see below). It boots a
   throwaway copy of the template in pool `pc-templates` on the provider's smoke network, with fresh
   cloud-init (a one-time SSH key nobody keeps, no password), waits for the guest agent, checks that
   cloud-init finished and the disk grew (and, for a Kubernetes node image, that kubelet and containerd
@@ -137,6 +137,53 @@ The **Imported templates** tab shows each imported template's state: *Staged*, *
 If an import or a smoke test fails, only what it created is removed, and the job shows why. To try again, start a
 new import from this page: a failed import cannot be replayed from the durable jobs view (only one that
 stopped mid-way, e.g. on an API restart, resumes on replay).
+
+## Images with the NVIDIA driver
+
+From v0.19.0 the portal can make images with the NVIDIA driver on your site, from the plain Ubuntu images it already offers: a server
+image of Ubuntu 26.04 and of 24.04 (driver, Docker, NVIDIA Container Toolkit), and the Kubernetes node image of each version you
+offer (driver and Container Toolkit). You need no build machine, no graphics card for this step and no GitHub token.
+
+**Before you start**, the provider needs a smoke-test network (`config.templateSmoke`, see above), and this network needs a way to
+`archive.ubuntu.com`, `security.ubuntu.com` and `nvidia.github.io`, and a nameserver. Imports must be enabled for your site, and you need the
+*Manage external services* permission.
+
+1. In **Images with the NVIDIA driver**, pick the Proxmox provider if you have several, then choose **Add NVIDIA driver**.
+2. Tick the images that you want; the server images are ticked already. Each is made on every Proxmox node that has the plain one, takes about
+   five minutes, and up to 10 GiB on the storage of the plain image.
+3. If one of your GPU cards is a GeForce, decide on the switch **Offer the images for GeForce cards too**. NVIDIA licenses GeForce software
+   for cards you own and not for data centres. While it is off, a server with such a card cannot be made from these images. To change it
+   later without making images, save the **NVIDIA driver image** block of the provider's **Proxmox resources** card.
+4. The first time, confirm that NVIDIA's licence applies to you, who run the site. Who confirmed it is in the audit log. ProxCloud hands
+   out no NVIDIA file: the packages go from Ubuntu and NVIDIA straight to your site.
+5. Choose **Add driver**. The images are made one after the other; the table shows how far each is. You can leave the page.
+
+An image is offered as soon as a machine made from it has passed its test. The test has no graphics card, so make one server with a
+GPU flavor and run `nvidia-smi` on it before you tell customers.
+
+- **It goes on by itself.** When you publish a newer plain image or a newer Kubernetes version, the portal adds the driver to that one too.
+  A run that failed is tried once more after a day; the button tries at once.
+- **To stop it**, delete all images of that kind with the driver: those of one server line, or all Kubernetes node images of all versions
+  together. A run that has begun by itself then ends with `not_followed` and offers nothing. To keep its image, choose
+  **Add NVIDIA driver** for the same line while it is on its way: no second run starts, and what it makes is offered whatever you delete.
+- **Old images.** The two newest server images of each node stay. Kubernetes node images stay until you delete them. **Delete…** is off while a
+  node group or a provider still names the image; servers made from it are not touched.
+- **When you withdraw a plain image**, the image made from it stays: delete it too. The portal does not go back to the older plain image by itself;
+  use the button if you want one made from it.
+- **A yellow line under an image** names a disk that Proxmox did not remove, and the command to remove it.
+- **Kubernetes.** The portal gives a node image with the driver to no node group by itself, and node groups with a GPU flavor are still refused.
+  It is there for a Kubernetes provider whose `imageVariants` name it.
+
+| If it fails with | Do this |
+|---|---|
+| `archive_unreachable` | The smoke-test network has no way to the archives, or no nameserver. The message has what apt says |
+| `no_room` | Free space on the storage of the plain image: it takes up to 24 GiB for a while, and 10 of them stay |
+| `install_failed`, `driver_check_failed` | Often Ubuntu has published a kernel before the driver for it: try again some hours later. The message names the step |
+| `base_gone` | The plain image was replaced or withdrawn in the meantime: add the driver again |
+| `not_followed` | Nothing: you deleted the last image of this kind while the portal was adding the driver to a newer plain one. If you want one after all, add the driver again |
+| `smoke_network_unset` | Set `config.templateSmoke` on the provider |
+
+A job that fails or is cut off, by a restart of the portal for example, removes what it had made; nothing half made is ever offered.
 
 ## Sandbox images
 

@@ -66,6 +66,8 @@ Vendor cloud-init must grow the guest partition/filesystem on first boot; the PV
 
 `ubuntu-2604-nvidia` and `ubuntu-2404-nvidia` are the server images with everything a GPU server needs: a server made from one with a GPU flavor runs `nvidia-smi` and `docker run --gpus all …` without another step. No Proxmox host needs a driver. **No server with a card has been made from them yet** ([what ran](<../docs/template-os-baseline.md>)).
 
+**Two ways to make them.** From v0.19.0 the portal does it: **Add NVIDIA driver** on **System > Template updates** makes them on the site from the plain Ubuntu images that it offers, without a build machine, and makes them again when a newer plain image is published ([how](<../docs/template-updates.md#4a-images-with-the-nvidia-driver-from-v0190>)). It also adds the driver to a Kubernetes node image of 26.04. Or build them here, like the other slugs. Both run the same scripts and give the same tags, and the newest version wins; use one of them on a site.
+
 **Licence.** The driver is NVIDIA's software and comes under [NVIDIA's licence](<https://www.nvidia.com/en-us/drivers/nvidia-license/>), not under ProxCloud's. ProxCloud hands out no NVIDIA file: the build fetches the packages from Ubuntu and NVIDIA straight to your site. So the licence is between you, who run the site, and NVIDIA. `build.py` says that and builds these slugs only with `--accept-nvidia-licence`; the installer passes it when the site's file says so:
 
 ```yaml
@@ -107,7 +109,7 @@ It first compares what Ubuntu has published. When kernel, module and libraries a
 
 A portal older than these images offers them with every GPU flavor, so take them out before you roll one back on a site with GeForce or old cards. In this order:
 
-1. Take the slugs out of `proxcloud.templates.os`, and pause the workflow `vm-templates.yml` if you run it: its weekly run builds them too. The next build would make a new version and publish it.
+1. Take the slugs out of `proxcloud.templates.os`, and pause the workflow `vm-templates.yml` if you run it: its weekly run builds them too. The next build would make a new version and publish it. Images that the portal made: delete them all on **System > Template updates**; with none left it makes no new ones, and the rest of this list is done for them.
 2. In the provider's `templates` config, remove the entries of these slugs that have a `vmid`. Such a pin offers its VM whatever its tags are.
 3. Take the tag `pc-public` off every version on every node, or delete these templates: with the newest gone, the portal offers the one before it. Customers' servers are full clones and need none of them.
 4. Look at **Create server** in the client portal: neither image is in the list. Roll back after that.

@@ -23,6 +23,8 @@ SPEC.loader.exec_module(config)
 # Verbatim upstream OS metadata + shared 24.04/26.04 BIOS seed from commit
 # 7ffb9b7f1f26cd66891874463cc9411e3633325f; no invented Debian preseed.
 FIXTURES = ROOT / "images/tests/fixtures/image-builder-v0.1.55"
+# What the last provisioner of a static build runs: the part the portal runs too, then the build's own.
+CLEANUP = "".join((ROOT / "images" / name).read_text() for name in ("k8s-node-cleanup.sh", "k8s-build-cleanup.sh"))
 
 
 def environment(os_slug="ubuntu-2604"):
@@ -83,7 +85,7 @@ class StaticPreparationTests(unittest.TestCase):
                 self.assertFalse(final["expect_disconnect"])
                 self.assertNotIn("inline", final)
                 self.assertNotIn("shutdown_command", after["builders"][0])  # Preserve plugin-owned phase.
-                self.assertEqual((run / "cleanup.sh").read_text(), (ROOT / "images/k8s-build-cleanup.sh").read_text())
+                self.assertEqual((run / "cleanup.sh").read_text(), CLEANUP)
 
     def test_selector_default_and_rejected_os_or_pin_do_not_disclose_values(self):
         self.assertEqual(config.settings({"K8S_VERSION": "1.35.10"})["os"], "ubuntu-2604")
@@ -237,7 +239,7 @@ class StaticPreparationTests(unittest.TestCase):
                     self.assertEqual(done.returncode, code, done.stderr)
 
     def test_cleanup_returns_without_power_or_network_changes(self):
-        text=(ROOT/"images/k8s-build-cleanup.sh").read_text()
+        text=CLEANUP
         commands = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
         for phrase in ("netplan apply", "systemctl restart", "dhclient"):
             self.assertNotIn(phrase, commands)
@@ -246,6 +248,14 @@ class StaticPreparationTests(unittest.TestCase):
         for phrase in ("set -euo pipefail", "/var/log/installer", "subiquity-disable-cloudinit-networking.cfg", "cloud-init clean", "usermod -p '!' builder", "/home/builder/.ssh", "/etc/ssh/ssh_host_", "/etc/sudoers.d/*", "[ ! -d /var/lib/cloud/seed ]", "[ \"$(getent shadow builder | cut -d: -f2)\" = '!' ]"):
             self.assertIn(phrase, text)
         self.assertEqual(commands.rstrip().splitlines()[-1], "sync")
+
+    def test_the_part_the_portal_runs_needs_no_build_user(self):
+        """internal/templateupdates/nvidia.go runs it on a node image whose build user the build has locked or a publish took away."""
+        text = (ROOT / "images/k8s-node-cleanup.sh").read_text()
+        self.assertNotIn("builder", "\n".join(line for line in text.splitlines() if not line.startswith("#")))
+        for phrase in ("/etc/netplan", "cloud-init clean", "/etc/ssh/ssh_host_", "[ ! -d /var/lib/cloud/seed ]"):
+            self.assertIn(phrase, text)
+            self.assertNotIn(phrase, (ROOT / "images/k8s-build-cleanup.sh").read_text())
 
 
 class CheckoutTests(unittest.TestCase):

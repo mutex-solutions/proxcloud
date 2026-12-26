@@ -9,7 +9,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 # Only the Go source the binary needs. deploy/seed is seed.go and the JSON it embeds (.dockerignore keeps the rest out);
 # deploy/embed.go embeds the platform BOM in deploy/platform, the two argocd-health.yaml files and the pinned sandbox
-# template images.
+# template images; images/embed.go the scripts that the API runs to add the NVIDIA driver to an image.
 COPY cmd ./cmd
 COPY internal ./internal
 COPY pkg ./pkg
@@ -19,6 +19,8 @@ COPY deploy/platform ./deploy/platform
 COPY deploy/mgmt-cluster/argocd-health.yaml ./deploy/mgmt-cluster/
 COPY deploy/dbaas-cluster/argocd-health.yaml ./deploy/dbaas-cluster/
 COPY deploy/templates/images.yaml ./deploy/templates/
+COPY images/embed.go images/k8s-node-cleanup.sh ./images/
+COPY images/packer/scripts/nvidia.sh images/packer/scripts/nvidia-server.sh images/packer/scripts/cleanup.sh ./images/packer/scripts/
 # What the build is made from: the release tag or the commit (docker.yml). The API shows it as its version
 # (internal/version); without it the build says X.Y.Z-dev. Declared after the downloads, whose layers it must not change.
 ARG REVISION=

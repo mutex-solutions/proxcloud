@@ -1099,6 +1099,9 @@ func run() error {
 		case durablejobs.TemplateUpdateSmoke:
 			_, err := templateupdates.DecodeSmokePayload(j.Payload)
 			return err
+		case durablejobs.TemplateUpdateNvidia:
+			_, err := templateupdates.DecodeNvidiaPayload(j.Payload)
+			return err
 		case durablejobs.TemplateUpdateSandbox:
 			_, err := templateupdates.DecodeSandboxPayload(j.Payload)
 			return err
@@ -1185,6 +1188,7 @@ func run() error {
 			return tuRepo.GitHubToken(ctx, func(v any) any { return enc.DecryptObject(v) })
 		},
 		Jobs: jobStore, DB: pg, Receipts: templateupdates.PGReceipts{DB: pg}, Smokes: templateupdates.PGSmokes{DB: pg}, VMEnabled: cfg.Jobs.TemplateUpdatesVM,
+		Nvidia:         templateupdates.PGNvidia{DB: pg},
 		SandboxEnabled: cfg.Jobs.TemplateUpdatesSandbox, Sandbox: templateupdates.PGSandbox{DB: pg},
 	}
 	// The signed VM catalog reader (docs/template-updates.md): read-only in v0.15.2. The mode is
@@ -1211,6 +1215,9 @@ func run() error {
 	}
 	if err := tuSvc.Smokes.Ensure(ctx); err != nil {
 		return fmt.Errorf("template update store: %w", err)
+	}
+	if err := tuSvc.Nvidia.Ensure(ctx); err != nil {
+		return fmt.Errorf("driver image store: %w", err)
 	}
 	if err := tuSvc.Sandbox.Ensure(ctx); err != nil {
 		return fmt.Errorf("template update sandbox store: %w", err)
@@ -1489,7 +1496,7 @@ func run() error {
 				if err != nil {
 					return nil, err
 				}
-				return &templateupdates.SmokeExecutor{PVE: ps.C, Receipts: tuSvc.Smokes, Blocked: func(ctx context.Context, d string) (bool, error) {
+				return &templateupdates.SmokeExecutor{PVE: ps.C, Receipts: tuSvc.Smokes, Others: tuSvc.SmokeVMs, Blocked: func(ctx context.Context, d string) (bool, error) {
 					b, err := tuSvc.Receipts.Blocked(ctx, d)
 					return b != nil, err
 				}, Upstream: tuSvc.UpstreamWithdrawn}, nil
@@ -1518,6 +1525,12 @@ func run() error {
 		go func() { defer close(tuDone); tuRunner.Run(tuCtx) }()
 		defer func() { stopTU(); <-tuDone }()
 		log.Warn("template updates: VM import + smoke test runner ENABLED")
+		// Images with the NVIDIA driver (docs/template-updates.md): nothing runs until an operator asks for the first one.
+		nvRunner := admin.NvidiaRunner(tuSvc, jobStore, esSvc, pveWithHolderLock, pg, auditSvc.LogAsync, cfg.Jobs.LeaseDuration, log)
+		nvCtx, stopNV := context.WithCancel(ctx)
+		nvDone := make(chan struct{})
+		go func() { defer close(nvDone); nvRunner.Run(nvCtx) }()
+		defer func() { stopNV(); <-nvDone }()
 	}
 	// The maintenance jobs have a scheduler of their own, because turning the other one on also starts billing.
 	maintenance := scheduler.New(lock.New(pg))

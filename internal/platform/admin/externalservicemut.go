@@ -53,6 +53,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
+	"github.com/mutex-solutions/proxcloud/internal/templateupdates"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -336,6 +337,9 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 	}
 	answers := takeAnswers(doc)
 	cfg, _ := doc["config"].(map[string]any)
+	if d, _ := cfg["nvidiaDriver"].(map[string]any); d != nil {
+		delete(d, "licence") // only the call that asks for it writes it (templatenvidia.go)
+	}
 	if herr := providerRegionErr(cfg, nil); herr != nil {
 		return nil, herr
 	}
@@ -1071,6 +1075,17 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 			return
 		}
 	}
+	// A driver image that this save pins is not deleted as an old one at the same time (templateupdates.NvidiaImagesLock).
+	if !reflect.DeepEqual(was.templates, ensureConfig(doc)["templates"]) {
+		release, ok, err := h.repo.db.TryAdvisoryLock(r.Context(), templateupdates.NvidiaImagesLock(id))
+		if err == nil && !ok {
+			err = httpx.NewError(http.StatusConflict, http.StatusConflict, "An image with the NVIDIA driver is being published or deleted on this provider at the moment, and this save changes config.templates. Try again in a minute")
+		}
+		if httpx.WriteError(w, err) {
+			return
+		}
+		defer release()
+	}
 	if httpx.WriteError(w, save(r.Context())) {
 		return
 	}
@@ -1114,11 +1129,14 @@ type providerRead struct {
 	endpoints []string        // of a Proxmox provider
 	closed    map[string]bool // the database engines that are off sale
 	argocd    string          // config.argocd as JSON: the chart of new databases and clusters
+	geforce   bool            // config.nvidiaDriver.geforce
+	templates any             // config.templates
 }
 
 func readOf(doc pgdoc.M) providerRead {
 	cfg, _ := doc["config"].(map[string]any)
-	was := providerRead{token: gatewayToken(doc), compute: kamajiCompute(cfg), endpoints: (&externalservice.ExternalService{Config: cfg}).PVEConfig().Endpoints(), closed: map[string]bool{}, argocd: asJSON(cfg["argocd"])}
+	es := &externalservice.ExternalService{Config: cfg}
+	was := providerRead{token: gatewayToken(doc), compute: kamajiCompute(cfg), endpoints: es.PVEConfig().Endpoints(), closed: map[string]bool{}, argocd: asJSON(cfg["argocd"]), geforce: es.PVENvidiaGeForce(), templates: cfg["templates"]}
 	for _, path := range filledConfig {
 		block, _ := configBlock(cfg, path)
 		was.filled = append(was.filled, str(block[path[len(path)-1]]))
@@ -1232,6 +1250,7 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 		}
 		keepRunOwned(stored, cfg)
 		keepFilled(stored, cfg, was.filled)
+		keepNvidiaDriver(stored, cfg, was.geforce)
 		if chosen {
 			if err := h.kamajiComputeErr(ctx, cfg); err != nil {
 				return err
@@ -1357,6 +1376,32 @@ func keepClosed(stored, cfg map[string]any, was map[string]bool, installed []str
 		} else {
 			delete(entry, "closed")
 		}
+	}
+}
+
+// keepNvidiaDriver gives cfg what "Add NVIDIA driver" wrote into config.nvidiaDriver of stored, whatever the save has in its
+// place, null or nothing at all: who confirmed NVIDIA's licence, which only that call writes (templatenvidia.go), and the GeForce
+// switch when the save leaves it as it read it (was).
+func keepNvidiaDriver(stored, cfg map[string]any, was bool) {
+	from, _ := stored["nvidiaDriver"].(map[string]any)
+	sent, _ := cfg["nvidiaDriver"].(map[string]any)
+	block := maps.Clone(sent)
+	if block == nil {
+		block = map[string]any{}
+	}
+	keep := func(key string) {
+		if v, ok := from[key]; ok {
+			block[key] = v
+		} else {
+			delete(block, key)
+		}
+	}
+	keep("licence")
+	if (&externalservice.ExternalService{Config: cfg}).PVENvidiaGeForce() == was {
+		keep("geforce")
+	}
+	if sent != nil || len(block) > 0 {
+		cfg["nvidiaDriver"] = block
 	}
 }
 

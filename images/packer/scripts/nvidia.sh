@@ -19,7 +19,8 @@ esac
   echo "nvidia: a kernel other than Ubuntu's generic one is installed:" /boot/vmlinuz-* >&2; exit 1; }
 
 apt-get update -qq
-apt-get -y -qq install ca-certificates curl gpg
+# What is there stays as it is: a Kubernetes node image holds every package it has, and a newer curl would need a newer library.
+apt-get -y -qq install --no-upgrade ca-certificates curl gpg
 # NVIDIA's repository is for the toolkit alone. Its key must be exactly the one key with NVIDIA's fingerprint.
 install -d -m 0755 /etc/apt/keyrings
 curl -fsSL --proto '=https' https://nvidia.github.io/libnvidia-container/gpgkey -o /etc/apt/keyrings/nvidia-container-toolkit.asc

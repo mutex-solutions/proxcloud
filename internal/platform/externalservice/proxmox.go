@@ -82,7 +82,8 @@ package externalservice
 //	    "importUnknownSizeMaxGiB": 20,         // spool limit for a URL that states no size; absent = refuse such a URL
 //	    "gpus": {},                            // Phase 6 — {mappingId: {"alias": "nvidia-4090"}}; with "kubernetes": true the
 //	                                           // cards of the mapping go to Kubernetes nodes and to no server
-//	    "nvidiaDriver": {"geforce": true},     // the image with the NVIDIA driver goes with GeForce cards too; absent = off
+//	    "nvidiaDriver": {"geforce": true,      // the image with the NVIDIA driver goes with GeForce cards too; absent = off
+//	      "licence": {"by": "…", "at": "…"}},  // who confirmed NVIDIA's licence for the images the portal makes; written by the API only
 //	    "overcommit": {"cpu": 4},              // scheduler capacity multiplier
 //	    "reservedPlatformMemory": {"pve1": 16384}, // MiB per node the platform's own node groups may still grow into,
 //	                                           // written by a platform run: kept free by every placement
@@ -1175,6 +1176,66 @@ func (e *ExternalService) PVENvidiaGeForce() bool {
 	d, _ := e.Config["nvidiaDriver"].(map[string]any)
 	on, _ := d["geforce"].(bool)
 	return on
+}
+
+// PVENvidiaLicence is config.nvidiaDriver.licence: who confirmed, and when, that NVIDIA's licence applies to whoever runs
+// this site. Without it the portal makes no image with the driver. A save of the provider keeps it.
+type PVENvidiaLicence struct {
+	By string    `json:"by"`
+	At time.Time `json:"at"`
+}
+
+// PVENvidiaLicence reads config.nvidiaDriver.licence; accepted is false while nobody has confirmed it.
+func (e *ExternalService) PVENvidiaLicence() (l PVENvidiaLicence, accepted bool) {
+	var d struct {
+		Licence PVENvidiaLicence `json:"licence"`
+	}
+	e.leaf("nvidiaDriver", &d)
+	return d.Licence, !d.Licence.At.IsZero()
+}
+
+// PVENvidiaAnswers are the operator's two answers about the NVIDIA driver on a provider.
+type PVENvidiaAnswers struct {
+	Accepted bool // NVIDIA's licence applies to whoever runs this site (PVENvidiaLicence)
+	GeForce  bool // PVENvidiaGeForce
+}
+
+func (e *ExternalService) nvidiaAnswers() PVENvidiaAnswers {
+	_, accepted := e.PVENvidiaLicence()
+	return PVENvidiaAnswers{Accepted: accepted, GeForce: e.PVENvidiaGeForce()}
+}
+
+// AnswerPVENvidiaDriver keeps the operator's answers in config.nvidiaDriver and leaves the rest of the row alone. acceptedBy is who
+// says yes to the licence ("" = nobody does now): the first yes stays, with its time. geforce nil leaves the switch. The row is
+// locked until the caller's transaction ends, so of two first answers one finds that of the other in before.
+func (s *Service) AnswerPVENvidiaDriver(ctx context.Context, id, acceptedBy string, geforce *bool) (before, now PVENvidiaAnswers, err error) {
+	err = s.repo.col.DB().WithTx(ctx, func(tc context.Context) error {
+		var es ExternalService
+		found, err := s.repo.col.GetForUpdate(tc, id, &es)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("%w: %s", ErrNotFound, id)
+		}
+		before = es.nvidiaAnswers()
+		now = before
+		d, _ := es.Config["nvidiaDriver"].(map[string]any)
+		next := map[string]any{}
+		maps.Copy(next, d)
+		if acceptedBy != "" && !before.Accepted {
+			next["licence"], now.Accepted = PVENvidiaLicence{By: acceptedBy, At: time.Now().UTC()}, true
+		}
+		if geforce != nil && *geforce != before.GeForce {
+			next["geforce"], now.GeForce = *geforce, *geforce
+		}
+		if now == before {
+			return nil
+		}
+		_, err = s.repo.col.SetByID(tc, id, map[string]any{"config.nvidiaDriver": next}, nil)
+		return err
+	})
+	return before, now, err
 }
 
 // PVEGPUAliasOf names the GPU model of a PCI mapping ("" = the mapping is not a GPU), of either kind: what a machine has is

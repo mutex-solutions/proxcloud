@@ -2061,6 +2061,45 @@ When an advance has already published a node and then cannot start its next job,
 did is shown and audited; `next` is then `advance`. The states and the rules:
 [template-updates.md](template-updates.md#publish-on-all-nodes).
 
+### Images with the NVIDIA driver — `/api/v1/admin/template-updates/nvidia`
+
+From v0.19.0. The portal adds the NVIDIA driver to plain Ubuntu images that a Proxmox provider offers
+([template-updates.md](template-updates.md#4a-images-with-the-nvidia-driver-from-v0190)).
+
+`GET …/nvidia?serviceId=…` (`admin:service:read`):
+
+```json
+{"serviceId": "…", "vmUpdatesEnabled": true,
+ "licence": {"by": "…", "at": "2026-12-26T10:00:00Z"},
+ "geforce": {"on": false, "cards": ["pve1 0000:01:00.0 (gpu-pve1-0100)"], "silentNodes": []},
+ "lines": [{"line": "ubuntu-2604", "os": "ubuntu-2604", "variant": "os", "nodes": ["pve1", "pve2"]},
+           {"line": "ubuntu-2604-k8s-1.37.4", "os": "ubuntu-2604", "variant": "kubernetes", "kubernetesVersion": "1.37.4", "nodes": ["pve1"]}],
+ "images": [{"id": "…", "line": "ubuntu-2604", "variant": "os", "node": "pve1", "state": "offered", "step": "succeeded", "vmid": 9310,
+             "templateName": "ubuntu-2604-nvidia-202612261200", "version": "202612261200", "driver": "620.70.06", "packages": ["…"],
+             "baseName": "pc-ubuntu-2604-202612200000", "baseVmid": 9200, "requestedBy": "…", "createdAt": "…", "updatedAt": "…", "users": []}]}
+```
+
+- `lines` are the plain images that can get the driver, with the nodes that have one. `licence` is absent until somebody confirmed it.
+  `networkProblem` says why no image can be made (no smoke-test network).
+- `images` are the jobs, newest first: every image that is there and the newest 50 others. `state` is `running` (`step`: `queued`, `building`,
+  `installing`, `cleaning`, `testing`, `published`), `failed` (`code`, `message`), `offered`, `not_offered` (its catalog tag was taken off by
+  hand) or `gone`. `users` names what still clones from it. `warnings` has what the job could not clean up, each with the command to do it.
+- `geforce.cards` are the GeForce cards of the provider's GPU mappings, and those without a name; `silentNodes` did not say what they have.
+
+`POST …/nvidia` (`admin:service:manage`) with `{"serviceId", "lines": ["ubuntu-2604", …], "acceptLicence": true, "geforce": false}` queues one job per
+line and node and answers `{"jobs": [{"id", "line", "node"}]}`. A job of the same line and node that has not ended is answered instead of a second
+one; one that the portal had started by itself (`requestedBy` `system:plain-image`) is the caller's from then on. `acceptLicence` says that NVIDIA's licence applies to you, who run the site; it is needed once per provider. `geforce`
+sets `config.nvidiaDriver.geforce`; without it the switch stays as it is. Errors carry `errors.details.code`: `409` `licence_not_accepted`,
+`line_missing` (no such plain image is published), `smoke_network_unset`, `smoke_network_invalid`, `smoke_network_management_bridge`,
+`vm_updates_disabled`, `provider_missing`, `provider_disabled` or `provider_incomplete`; `400` `no_lines` or `base_unusable` (a plain image without
+a usable name in Proxmox); `502` `pve_unreadable` or `smoke_network_unverified` (a node's networks could not be read). A call that is
+refused starts no job and keeps neither the yes nor the switch.
+
+`DELETE …/nvidia/{id}` (`admin:service:manage`) destroys the image with the disks its config names: `{"action": "delete", "changed": [9310],
+"complete": true}`, or `"unchanged": true` when it was gone already; `warnings` names a disk that Proxmox kept. `409` `not_made`, `job_running`,
+`linked_clones` (`details.vmids`), `template_in_use` (`details.users`) or `busy` (an image is being published or deleted on this provider; try
+again); `404` `not_found`. `PUT /api/v1/admin/service/{id}` answers `409` for the same moment when it changes `config.templates`.
+
 ### Projects whose metering waits — `GET /api/v1/admin/service/{id}`
 
 A Proxmox provider's answer has `meteringWaits` while the per-minute sampler cannot prove the VMs of one or more

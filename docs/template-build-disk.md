@@ -50,6 +50,8 @@ Measured on 2026-12-26 by running the scripts of the slugs in plain QEMU on the 
 | `ubuntu-2404-nvidia` | 2,272,464 | 3,115,324 | 3,626,048 | 2,865,068 | 1.07 GiB |
 | `ubuntu-2604-nvidia` | 2,957,760 | 3,806,992 | 4,320,160 | 3,378,092 | 1.41 GiB |
 
+An image that the portal makes from a plain one ([Add NVIDIA driver](<template-updates.md#4a-images-with-the-nvidia-driver-from-v0190>)) has the same 10 GiB, or the plain image's disk if that is larger; a Kubernetes node image too (`nvidiaDiskGiB` in [`nvidia.go`](<../internal/templateupdates/nvidia.go>)).
+
 The driver and the Container Toolkit take about 0.8 GiB, 446 MiB of it the CUDA library, and Docker 0.5 GiB. The root filesystem of a 10 GiB disk is 8.6 GiB on both, so the 1 GiB admission is far away. A smaller disk would build too; 10 GiB is the root disk of the smallest seeded flavor, and the container images that such a server is for are larger than what would be saved. The size is not on the sanitizer's allowlist and is not meant to be: no driver image is exported.
 
 ### What must fail loudly
