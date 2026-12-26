@@ -1557,7 +1557,11 @@ held for nodes that are not made yet are not `available`, and `inUse` counts the
 there, and `warnings` says so. A
 model that only Kubernetes nodes have answers 0 for servers. `LIST_FLAVORS` says for a flavor with a GPU what can get it,
 `data.gpuFor`: `server`, `kubernetes`, both or none (from v0.19.0; never `kubernetes` for a model whose name does not begin with
-`nvidia-`, which no node group gets). The operator's view is `GET /api/v1/admin/service/{id}/gpu-info`
+`nvidia-`, which no node group gets). On a site with several Proxmox providers, `LIST_FLAVORS` skips GPU sizes without a mapping
+on the selected provider. For a resize, pass the server's resource ID in `data.resizeServerId` to list active sizes with the same
+GPU model and count, even if the mapping is gone. The server must belong to this project and provider.
+
+The operator's view is `GET /api/v1/admin/service/{id}/gpu-info`
 (`admin:service:read`): `cards` has every card for servers, `kubernetes` the others, per Proxmox node and mapping: `{node,
 mapping, model, addresses, total, inUse, free, holders: [{vmid, name}], problems}`. `free` is 0 there while the mapping has a problem
 that only the operator can mend on that node

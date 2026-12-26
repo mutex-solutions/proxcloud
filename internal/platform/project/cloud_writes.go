@@ -904,11 +904,7 @@ func (h *Handler) cloudBulkAction(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var req struct {
-		Type   string         `json:"type"`
-		Action string         `json:"action"`
-		Data   map[string]any `json:"data"`
-	}
+	var req cloudActionRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.fail(w, httpx.BadRequest("invalid request body"))
 		return
@@ -920,7 +916,7 @@ func (h *Handler) cloudBulkAction(w http.ResponseWriter, r *http.Request) {
 	}
 	// proxmox: catalog feeds come from the flavor catalog + template config.
 	if es, err := h.esSvc.Get(r.Context(), svcID); err == nil && es != nil && es.IsProxmox() {
-		if h.pveBulkAction(w, r, proj, es, req.Action) {
+		if h.pveBulkAction(w, r, proj, es, req) {
 			return
 		}
 		httpx.OK(w, map[string]any{"result": []any{}})

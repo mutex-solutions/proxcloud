@@ -113,6 +113,9 @@ KEPT_OFF = {
     ("helm.yml", "publish-sandbox-chart"): "github.event_name == 'push'",
     ("helm.yml", "publish-gateway-chart"): "github.event_name == 'push'",
     ("helm.yml", "publish-registry-chart"): "github.event_name == 'push'",
+    # Only a manual run on main can publish the ISO and attest the resulting digest.
+    ("migration-tool.yml", "publish"): "github.event_name == 'workflow_dispatch'",
+    ("migration-tool.yml", "attest"): "github.event_name == 'workflow_dispatch'",
     # Merged code only. The ref of a pull request is refs/pull/..., that of a queue run refs/heads/gh-readonly-queue/...
     ("sandbox-templates.yml", "build"):
         "(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/v'))",
