@@ -28,6 +28,19 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
+// Only a missing provider can be left out of the project's network picker.
+func TestAdminPublicNetworkInventory(t *testing.T) {
+	_, do := setupStatusRoutes(t, map[string][]pgdoc.M{
+		"externalService": {{"_id": "unreadable", "config": "not an object"}},
+	})
+	for id, want := range map[string]int{"removed": http.StatusNotFound, "unreadable": http.StatusInternalServerError} {
+		w := do(http.MethodGet, "/admin/cloud-resource/public-networks/"+id, "")
+		if w.Code != want {
+			t.Errorf("%s: got %d %s, want %d", id, w.Code, w.Body, want)
+		}
+	}
+}
+
 // TestCloudServiceSelection (#215): a project created with a Proxmox provider, with an S3 store registered afterwards and
 // never attached to it. A request naming that store (x-service-id or ?serviceId=) is refused with 400 on every route that
 // picks a service — the writes and the reads — and nothing reaches a provider: the Proxmox client and the store both point
@@ -168,6 +181,43 @@ func TestCloudServiceSelection(t *testing.T) {
 		// The object store has no public networks: an empty list, not the Proxmox ones.
 		if code, body := do(http.MethodGet, "/project/p1/public-networks", "s3-attached", ""); code != http.StatusOK || strings.Contains(body, "vmbr1") {
 			t.Fatalf("public-networks for the store: %d %s", code, body)
+		}
+	})
+
+	t.Run("public networks on two providers with the same bridge", func(t *testing.T) {
+		mustInsert(t, db, "externalService", pgdoc.M{"_id": "east", "name": "east", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic, "config": pveConfig})
+		ps := (&consolePVE{}).service(t)
+		h.SetProxmox(func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil })
+		h.SetPublicIPs(project.NewPublicIPRepo(db))
+		services := []pgdoc.M{{"serviceId": "pve", "provider": "proxmox"}, {"serviceId": "east", "provider": "proxmox"}}
+		server, err := cloud.NewRepo(db).Insert(ctx, &cloud.CloudResource{ProjectID: "p1", ServiceID: "east", Type: cloud.TypeServer, ExternalID: "101"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range []string{"east/vmbr1", "pve/vmbr1", "vmbr1"} {
+			if _, err := db.C("project").SetByID(ctx, "p1", pgdoc.M{"services": services, "publicNetworkIds": []string{entry}}, nil); err != nil {
+				t.Fatal(err)
+			}
+			// The server lives on east even with a different header. Only an allowed NIC reaches pool allocation.
+			want, reason := http.StatusServiceUnavailable, "has no IP pool configured"
+			if entry == "pve/vmbr1" {
+				want, reason = http.StatusBadRequest, "Public network is not available"
+			}
+			code, body := do(http.MethodPost, "/project/p1/cloud/"+server.ID+"/action", "pve", `{"action":"ATTACH_PUBLIC_NETWORK","data":{"networkId":"vmbr1"}}`)
+			if code != want || !strings.Contains(body, reason) {
+				t.Errorf("east with %s: attach: %d %s", entry, code, body)
+			}
+			for _, svc := range []string{"pve", "east"} {
+				allowed := entry == "vmbr1" || entry == svc+"/vmbr1"
+				code, body := do(http.MethodGet, "/project/p1/public-networks", svc, "")
+				if code != http.StatusOK || strings.Contains(body, `"vmbr1"`) != allowed {
+					t.Errorf("%s with %s: list: %d %s", svc, entry, code, body)
+				}
+				code, body = do(http.MethodPost, "/project/p1/cloud/action", svc, `{"action":"LIST_LOAD_BALANCER_WARNINGS"}`)
+				if code != http.StatusOK || strings.Contains(body, "No public network is available") == allowed {
+					t.Errorf("%s with %s: load balancer: %d %s", svc, entry, code, body)
+				}
+			}
 		}
 	})
 }

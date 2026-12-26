@@ -393,6 +393,63 @@ class StageRenderTests(unittest.TestCase):
             templar, _ = self.render(directory, row=row, pin=None)
             self.assertFalse(templar.template("{{ " + TASKS["Keep the configuration of an existing provider in line"]["when"] + " }}"))
 
+    def test_only_the_portal_adds_a_second_location(self):
+        guard = TASKS["Refuse a second location"]
+        self.assertLess(list(TASKS).index(guard["name"]), list(TASKS).index("Register the Proxmox provider"))
+        self.assertIn("portal", guard["ansible.builtin.fail"]["msg"])
+        other = {"id": "west", "name": "West", "config": {"provider": "proxmox"}}
+        with tempfile.TemporaryDirectory() as directory:
+            _, provider = self.render(directory)
+            own = {"id": "east", **provider}
+            for rows, refuse in [([], False), ([other], True), ([own], False), ([other, own], True)]:
+                templar, _ = self.render(directory, rows=rows)
+                self.assertEqual(templar.template("{{ " + guard["when"] + " }}"), refuse, rows)
+            # A rerun of the first installer site must still work after the portal added a peer.
+            (Path(directory) / "operator-seeded").touch()
+            for rows, refuse in [([other, own], False), ([other], True)]:
+                templar, _ = self.render(directory, rows=rows)
+                self.assertEqual(templar.template("{{ " + guard["when"] + " }}"), refuse, rows)
+
+    def test_single_provider_can_change_primary_and_keep_failovers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, provider = self.render(directory)
+            row = {"id": "east", **provider}
+            guard = TASKS["Refuse a second location"]
+            update = TASKS["Keep the configuration of an existing provider in line"]
+            for seeded, stored in [(False, []), (True, []), (True, [URLS[1]])]:
+                with self.subTest(seeded=seeded, stored=stored):
+                    if seeded:
+                        (Path(directory) / "operator-seeded").touch()
+                    row["config"].update(apiUrl=URLS[0], apiUrls=stored)
+                    templar, _ = self.render(directory, row=row, pin=None)
+                    self.assertFalse(templar.template("{{ " + guard["when"] + " }}"))
+                    self.assertTrue(templar.template("{{ " + update["when"] + " }}"))
+                    config = templar.template(update["proxcloud_api"]["body"])["config"]
+                    self.assertEqual(config["apiUrl"], URL)
+                    self.assertEqual(config["apiUrls"], stored)
+
+    def test_with_a_peer_the_same_name_requires_a_shared_portal_endpoint(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, provider = self.render(directory)
+            row = {"id": "east", **provider}
+            other = {"id": "west", "name": "West", "config": {"provider": "proxmox"}}
+            guard = TASKS["Refuse a second location"]
+            (Path(directory) / "operator-seeded").touch()
+            for primary, stored, requested, refuse in [
+                (URLS[0], [], None, True),
+                (URLS[0], [URLS[1]], None, True),  # inherited failovers do not identify this inventory
+                (URLS[0], [URLS[1]], URLS, False),
+                (URLS[0], [URL.upper() + "/api2/json/"], None, False),
+                ("", [], None, True),
+            ]:
+                row["config"].update(apiUrl=primary, apiUrls=stored)
+                templar, _ = self.render(directory, {"portal_api_urls": requested}, rows=[row, other])
+                self.assertEqual(templar.template("{{ " + guard["when"] + " }}"), refuse, (primary, stored, requested))
+            # Check the row from the second GET too, before any PUT to that id.
+            names = list(TASKS)
+            between = names[names.index("Note the provider") + 1:names.index("Keep the configuration of an existing provider in line")]
+            self.assertTrue(any(TASKS[name].get("when") == guard["when"] and "ansible.builtin.fail" in TASKS[name] for name in between))
+
     def test_split_registers_only_owned_ranges_for_peers(self):
         with tempfile.TemporaryDirectory() as directory:
             templar, provider = self.render(directory)
@@ -402,10 +459,11 @@ class StageRenderTests(unittest.TestCase):
             pc["mode"] = "split"
             variables["pc_sandbox_edge_on"] = True
             pc["sandbox"]["entry"]["public"].update(bridge="wan", address="198.51.100.42/24")
-            pc["services"]["network"].update(endpoint="192.0.2.10", nodes=["192.0.2.32-192.0.2.47"], metallb="192.0.2.90-192.0.2.99")
+            pc["services"]["network"].update(prefix=23, endpoint="192.0.2.10", nodes=["192.0.2.32-192.0.2.47"], metallb="192.0.2.90-192.0.2.99")
             pc["network"]["blocked_cidrs"] = ["192.0.2.60/32"]
             templar.available_variables = variables
-            expected = {"platformCidrs": ["192.0.2.10/32", "192.0.2.32/28"], "loadBalancers": ["192.0.2.90-192.0.2.99"], "ingress": "192.0.2.80", "sandboxIngress": "198.51.100.42"}
+            expected = {"platformPrefix": "192.0.2.0/23", "platformCidrs": ["192.0.2.10/32", "192.0.2.32/28"],
+                        "loadBalancers": ["192.0.2.90-192.0.2.99"], "ingress": "192.0.2.80", "sandboxIngress": "198.51.100.42"}
             self.assertEqual(templar.template(PLAY["vars"]["provider"])["config"]["installerNetwork"], expected)
             self.assertEqual(templar.template(PLAY["vars"]["provider_update"])["installerNetwork"], expected)
 

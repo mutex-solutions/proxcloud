@@ -427,16 +427,17 @@ function useDebounced<T>(v: T, ms = 250): T {
   return d
 }
 
-function BulkAttachDialog({
-  serviceId, providerName, onClose, onStarted,
+export function BulkAttachDialog({
+  serviceId, providerName, onClose, onStarted, projectsOnly = false,
 }: {
+  projectsOnly?: boolean
   serviceId: string
   providerName: string
   onClose: () => void
   onStarted: (run: BulkRun) => void
 }) {
   const base = `/admin/service/${serviceId}/bulk-attach`
-  const [mode, setMode] = useState<"all" | "organizations" | "projects">("all")
+  const [mode, setMode] = useState<"all" | "organizations" | "projects">(projectsOnly ? "projects" : "all")
   const [picked, setPicked] = useState<Record<string, Candidate>>({})
   const [search, setSearch] = useState("")
   const [concurrency, setConcurrency] = useState("2")
@@ -470,17 +471,19 @@ function BulkAttachDialog({
     setSearch("")
     setConfirm(false)
   }
-  const toggle = (c: Candidate, on: boolean) =>
+  const toggle = (c: Candidate, on: boolean) => {
+    setConfirm(false)
     setPicked((prev) => {
       const next = { ...prev }
       if (on) next[c.id] = c
       else delete next[c.id]
       return next
     })
+  }
   const p = preview.data
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-2xl">
+      <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Attach {providerName} to existing projects</DialogTitle>
           <DialogDescription>
@@ -489,7 +492,7 @@ function BulkAttachDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
-          <div className="grid gap-2">
+          {!projectsOnly && <div className="grid gap-2">
             <Label>Projects</Label>
             <div className="flex flex-wrap gap-2" role="radiogroup">
               {(["all", "organizations", "projects"] as const).map((m) => (
@@ -498,7 +501,7 @@ function BulkAttachDialog({
                 </Button>
               ))}
             </div>
-          </div>
+          </div>}
           {mode !== "all" ? (
             <div className="grid gap-2">
               <Input
@@ -510,6 +513,8 @@ function BulkAttachDialog({
               <div className="max-h-64 overflow-y-auto border">
                 {candidates.isLoading ? (
                   <p className="p-3 text-sm text-muted-foreground">Searching…</p>
+                ) : candidates.error ? (
+                  <p className="p-3 text-sm text-destructive">{errMsg(candidates.error)}</p>
                 ) : (candidates.data ?? []).length === 0 ? (
                   <p className="p-3 text-sm text-muted-foreground">Nothing matches.</p>
                 ) : (
@@ -579,7 +584,7 @@ function BulkAttachDialog({
             Close
           </Button>
           {confirm ? (
-            <Button onClick={() => start.mutate()} disabled={!ready || start.isPending}>
+            <Button onClick={() => start.mutate()} disabled={!ready || !p?.toAttach || start.isPending}>
               {start.isPending ? "Starting…" : `Confirm: attach ${p?.toAttach ?? ""} project(s)`}
             </Button>
           ) : (

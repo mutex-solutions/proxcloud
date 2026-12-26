@@ -2,6 +2,7 @@ package job
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -20,7 +21,7 @@ func TestAdminJobEndpointsRunTheirJob(t *testing.T) {
 	h := NewHandler(Runners{
 		Charge:           func(_ context.Context, tu string) error { ran["charge"] = tu; return nil },
 		Metrics:          runner("metrics"),
-		ServicesSync:     runner("sync"),
+		ServicesSync:     func(context.Context, string) (int, bool, error) { ran["sync"] = "ran"; return 0, false, nil },
 		Collect:          runner("collect"),
 		SavingsExpire:    runner("savings-expire"),
 		ReminderSchedule: runner("reminder-schedule"),
@@ -50,8 +51,26 @@ func TestAdminJobEndpointsRunTheirJob(t *testing.T) {
 		if rec.Code != tc.code {
 			t.Errorf("POST %s = %d, want %d", tc.path, rec.Code, tc.code)
 		}
+		if tc.job == "sync" && rec.Body.Len() != 0 {
+			t.Errorf("unscoped sync returned %s, want an empty body", rec.Body.String())
+		}
 		if ran[tc.job] != tc.want {
 			t.Errorf("POST %s: job %s = %q, want %q", tc.path, tc.job, ran[tc.job], tc.want)
+		}
+	}
+}
+
+func TestSyncReportsOnlyTheRequestedProvider(t *testing.T) {
+	r := chi.NewRouter()
+	NewHandler(Runners{ServicesSync: func(_ context.Context, id string) (int, bool, error) {
+		return 12, id == "first", nil // the job synced resources even when it skipped the second provider
+	}}).Routes(r)
+	for _, id := range []string{"first", "second"} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/admin/job/external-service/sync?serviceId="+id, nil))
+		var body struct{ Data map[string]any }
+		if rec.Code != http.StatusAccepted || json.Unmarshal(rec.Body.Bytes(), &body) != nil || body.Data["serviceId"] != id || body.Data["ready"] != (id == "first") {
+			t.Errorf("sync %s: %d %s", id, rec.Code, rec.Body.String())
 		}
 	}
 }

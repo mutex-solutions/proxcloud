@@ -63,6 +63,127 @@ func platformBody(gateway string, seedCores int, rev int64) string {
 	return string(b)
 }
 
+func TestAdminPlatformSecondInstallation(t *testing.T) {
+	ctx := context.Background()
+	db := freshPG(t)
+	enc := textcrypt.New("test-key")
+	store := platformlife.NewStore(db, enc)
+	if err := store.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"east", "west"} {
+		cfg := pgdoc.M{"provider": "proxmox", "region": name, "importStorage": "templates"}
+		if name == "west" {
+			cfg["regions"] = pgdoc.M{"west": pgdoc.M{"displayName": "Western site"}}
+		}
+		mustInsert(t, db, "externalService", pgdoc.M{"_id": "svc-" + name, "name": name, "type": "CLOUD", "config": cfg})
+	}
+	mustInsert(t, db, "adminPermission", pgdoc.M{"_id": "admin-sub", "role": "ADMIN"})
+	h := admin.NewHandler(admin.NewRepo(db), nil, nil, nil, nil, nil, nil, nil, audit.NewService(audit.NewRepo(db), slog.Default()),
+		externalservice.NewService(externalservice.NewRepo(db), enc), "", "", "")
+	h.SetPlatform(store)
+	router := chi.NewRouter()
+	h.Routes(router)
+	save := func(location, id, cluster, subnet string, rev int64) *httptest.ResponseRecorder {
+		method, path := http.MethodPost, "/admin/platform/installations"
+		if id != "" {
+			method, path = http.MethodPut, path+"/"+id
+		}
+		body := strings.NewReplacer(`"lab"`, `"`+location+`"`, "svc-pve", "svc-"+location, "10.200.200.", subnet,
+			`"endpoint":`, `"name":"`+cluster+`","endpoint":`).Replace(platformBody("10.200.200.1", 2, rev))
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r.WithContext(httpx.WithRC(r.Context(), &httpx.RequestContext{Sub: "admin-sub"})))
+		return w
+	}
+	const first, second = "192.0.2.", "198.51.100."
+	// FillLocations linked the old split site's Kubernetes provider, but only stage 60 knows its subnet.
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "svc-k8s", "name": "west Kubernetes", "type": "CLOUD",
+		"config": pgdoc.M{"provider": "kamaji", "cluster": pgdoc.M{"proxmoxServiceId": "svc-west"}}})
+	if w := save("east", "", "east", "203.0.113.", 0); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "location_conflict") ||
+		!strings.Contains(w.Body.String(), "stage 60") || !strings.Contains(w.Body.String(), "make upgrade") || !strings.Contains(w.Body.String(), "Western site") {
+		t.Fatalf("missing installer network: %d %s", w.Code, w.Body)
+	}
+	network := pgdoc.M{"platformCidrs": []string{"203.0.113.10/32"}, "loadBalancers": []string{"203.0.113.40-203.0.113.55"}}
+	if _, err := db.C("externalService").SetByID(ctx, "svc-west", pgdoc.M{"config.installerNetwork": network}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if w := save("east", "", "east", first, 0); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "stage 60") || !strings.Contains(w.Body.String(), "Western site") {
+		t.Fatalf("missing installer prefix: %d %s", w.Code, w.Body)
+	}
+	if _, err := db.C("externalService").SetByID(ctx, "svc-west", pgdoc.M{"config.installerNetwork.platformPrefix": "203.0.113.0/24"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if w := save("east", "", "east", "203.0.113.", 0); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "Western site") {
+		t.Fatalf("installer provider without an installation: %d %s", w.Code, w.Body)
+	}
+	// Hold inserts, not reads. Without serialization both requests now finish their
+	// checks against the empty table before either insert can commit.
+	blocker, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback(ctx)
+	if _, err := blocker.Exec(ctx, `LOCK TABLE "platformInstallation" IN SHARE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	results := make(chan *httptest.ResponseRecorder, 2)
+	for _, location := range []string{"east", "west"} {
+		go func() { results <- save(location, "", location, second, 0) }()
+	}
+	waitFor(t, "both installation saves", func() bool {
+		var n int
+		err := db.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`).Scan(&n)
+		return err == nil && n == 2
+	})
+	if err := blocker.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	win, lose := <-results, <-results
+	if win.Code != http.StatusOK {
+		win, lose = lose, win
+	}
+	all, err := store.List(ctx)
+	if err != nil || len(all) != 1 || win.Code != http.StatusOK || lose.Code != http.StatusConflict ||
+		!strings.Contains(lose.Body.String(), "location_conflict") || !strings.Contains(lose.Body.String(), all[0].Name) {
+		t.Fatalf("racing saves: %d and %d (%s), %d stored, %v", win.Code, lose.Code, lose.Body, len(all), err)
+	}
+	// A manually linked Kubernetes provider is not a split installation. Move the only draft to a new subnet.
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "svc-north", "name": "north", "type": "CLOUD", "config": pgdoc.M{"provider": "proxmox"}})
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "svc-manual", "name": "Manual Kubernetes", "type": "CLOUD",
+		"config": pgdoc.M{"provider": "kamaji", "cluster": pgdoc.M{"proxmoxServiceId": "svc-north"}}})
+	draft := all[0]
+	if w := save(draft.Name, draft.ID, draft.Name, first, draft.Rev); w.Code != http.StatusOK {
+		t.Fatalf("draft next to a manual provider: %d %s", w.Code, w.Body)
+	}
+	in, err := store.Get(ctx, draft.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := "west"
+	if in.Name == other {
+		other = "east"
+	}
+	if w := save(other, "", other, second, 0); w.Code != http.StatusOK {
+		t.Fatalf("disjoint installation: %d %s", w.Code, w.Body)
+	}
+	// The update path must also refuse a new conflict without advancing rev.
+	if w := save(in.Name, in.ID, other, first, in.Rev); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), other) {
+		t.Fatalf("cluster name: %d %s", w.Code, w.Body)
+	}
+	// A name collision that predates this rule does not block an unrelated save.
+	in.Spec.Clusters[0].Name = other
+	if _, err := db.C(platformlife.InstallationCollection).Replace(ctx, in.ID, in); err != nil {
+		t.Fatal(err)
+	}
+	if w := save(in.Name, in.ID, other, first, in.Rev); w.Code != http.StatusOK {
+		t.Fatalf("unchanged conflict: %d %s", w.Code, w.Body)
+	}
+	if w := save(in.Name, in.ID, other, second, in.Rev+1); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), other) {
+		t.Fatalf("new conflict beside an old one: %d %s", w.Code, w.Body)
+	}
+}
+
 // TestAdminPlatformInstallations drives the installation routes against PostgreSQL: the role each route needs, the
 // rev and fixed-field and run refusals, and that a planted token secret appears in no response, no stored
 // installation, no audit event and not in plain text in platformSecret, while the preflight still sends it to
@@ -165,11 +286,11 @@ func TestAdminPlatformInstallations(t *testing.T) {
 	// the addresses and one node becomes the homelab layout on a network that node routes.
 	mustInsert(t, db, "externalService", pgdoc.M{"_id": "svc-home", "name": "home", "type": "CLOUD", "status": "PUBLIC", "config": pgdoc.M{
 		"provider": "proxmox", "region": "home", "apiUrl": fakePVE.URL, "tokenId": "proxcloud@pve!platform", "importStorage": "nas-templates",
-		"network": pgdoc.M{"cidrPool": "10.100.0.0/16"}}, "secret": pgdoc.M{"tokenSecret": enc.Encrypt(portalToken)}})
+		"network": pgdoc.M{"cidrPool": "10.101.0.0/16"}}, "secret": pgdoc.M{"tokenSecret": enc.Encrypt(portalToken)}})
 	presetBody := func(preset string) string {
 		return `{"name":"home","serviceId":"svc-home","preset":"` + preset + `","spec":{"pveApiUrl":"https://10.90.0.2:8006","storage":{"boot":"local-lvm","iso":"local"},
 			"network":{"prefix":"10.90.0.0/24","gateway":"10.90.0.1","dns":["10.90.0.1"]},"seed":{"node":"pve1","address":"10.90.0.5","apiSources":["192.168.50.0/24"]},
-			"clusters":[{"endpoint":"10.90.0.10","nodeRange":"10.90.0.20-10.90.0.60","metallbRange":"10.90.0.100-10.90.0.150"}]}}`
+			"clusters":[{"name":"home-platform","endpoint":"10.90.0.10","nodeRange":"10.90.0.20-10.90.0.60","metallbRange":"10.90.0.100-10.90.0.150"}]}}`
 	}
 	if a := call("admin-sub", http.MethodPost, base, presetBody("production"), http.StatusBadRequest); code(a) != "invalid_installation" ||
 		!strings.Contains(strings.Join(anyStrings(a.Errors.Details["problems"]), ","), "homelab, standard or custom") {
@@ -183,6 +304,10 @@ func TestAdminPlatformInstallations(t *testing.T) {
 	if a := call("admin-sub", http.MethodPost, base, presetBody("standard"), http.StatusBadRequest); code(a) != "invalid_installation" ||
 		strings.Contains(strings.Join(anyStrings(a.Errors.Details["problems"]), ","), "control plane machines") {
 		t.Fatalf("the standard preset without a bridge: %+v", a)
+	}
+	defaultName := strings.Replace(presetBody("homelab"), `"name":"home-platform",`, "", 1)
+	if a := call("admin-sub", http.MethodPost, base, defaultName, http.StatusConflict); code(a) != "location_conflict" || !strings.Contains(a.Errors.Message, platformlife.DefaultClusterName) {
+		t.Fatalf("preset must not reuse the first cluster's default name: %+v", a)
 	}
 	var home platformlife.Installation
 	if err := json.Unmarshal(call("admin-sub", http.MethodPost, base, presetBody("homelab"), http.StatusOK).Data, &home); err != nil {

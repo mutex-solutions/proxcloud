@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
-import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQueries, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
 import { Building2, CircuitBoard, CreditCard, Pause, Play, Plus, RefreshCw, Server, Trash2, Users } from "lucide-react"
 import { toast } from "sonner"
 import { PageHeader } from "@/components/layout/PageHeader"
@@ -194,6 +194,34 @@ function ErrorPanel({ error }: { error: unknown }) {
   )
 }
 
+function ProviderNetworks({ serviceId, region, nets, choice, onChange }: {
+  serviceId: string
+  region?: string
+  nets: UseQueryResult<PublicNetwork[] | null>
+  choice: string[]
+  onChange: (ids: string[]) => void
+}) {
+  return (
+    <fieldset className="space-y-2">
+      <legend className="text-sm font-medium">{region ? `${region} (${serviceId})` : serviceId}</legend>
+      {nets.isLoading ? <Skeleton className="h-10" /> : nets.error ? (
+        <p className="text-sm text-destructive">{nets.error.message}</p>
+      ) : !nets.data?.length ? (
+        <p className="text-sm text-muted-foreground">No public networks available.</p>
+      ) : nets.data.map(({ id, name }) => id && (
+        <label key={id} className="flex items-center gap-2 text-sm">
+          <Checkbox
+            checked={choice.includes(id)}
+            onCheckedChange={(on) => onChange(on === true ? [...choice, id] : choice.filter((x) => x !== id))}
+          />
+          <span>{name || id}</span>
+          <span className="font-mono text-xs text-muted-foreground">{id}</span>
+        </label>
+      ))}
+    </fieldset>
+  )
+}
+
 export default function ProjectDetailPage() {
   const { id = "" } = useParams()
   const navigate = useNavigate()
@@ -201,7 +229,7 @@ export default function ProjectDetailPage() {
 
   const projectPath = `/admin/project/${id}`
   const [tab, setTab] = useTabParam("overview")
-  const { data: project, isLoading, error } = useAdminGet<ProjectDoc>(projectPath, !!id)
+  const { data: project, isLoading, error, refetch: refetchProject } = useAdminGet<ProjectDoc>(projectPath, !!id)
   // GET /admin/project/{id}/resources/counts (projectmut.go projectResourceCounts) — {TYPE: n, TOTAL: n}.
   const counts = useAdminGet<Record<string, number>>(`${projectPath}/resources/counts`, !!id)
   const members = useAdminList<MemberUser>(`${projectPath}/members`, !!id)
@@ -234,18 +262,44 @@ export default function ProjectDetailPage() {
   )
 
   const externalServiceId = project?.services?.find((s) => s.serviceId)?.serviceId ?? ""
-  const publicNets = useAdminList<PublicNetwork>(
-    `/admin/cloud-resource/public-networks/${externalServiceId}`,
-    !!externalServiceId,
-  )
+  const clusters = (project?.services ?? []).filter((s) => s.serviceId && (s.provider === "proxmox" || !s.provider))
   const [allPublicNets, setAllPublicNets] = useState(true)
-  const [publicNetChoice, setPublicNetChoice] = useState<string[]>([])
+  const [publicNetChoice, setPublicNetChoice] = useState(() => new Map<string, string[]>())
   const [publicNetsVisible, setPublicNetsVisible] = useState(false)
   useOnChange(() => {
     setAllPublicNets(!project?.publicNetworkIds)
-    setPublicNetChoice(project?.publicNetworkIds ?? [])
+    setPublicNetChoice(new Map())
     setPublicNetsVisible(project?.publicNetworksVisible === true)
-  }, [project?.publicNetworkIds, project?.publicNetworksVisible])
+  }, [id, project?.publicNetworkIds, project?.publicNetworksVisible])
+
+  const networkLists = useQueries({
+    queries: clusters.map(({ serviceId }) => ({
+      queryKey: ["public-networks", serviceId],
+      enabled: tab === "overview" && !allPublicNets,
+      queryFn: async () => {
+        try {
+          const nets = await apiFetch<PublicNetwork[]>(`/admin/cloud-resource/public-networks/${serviceId}`)
+          if (!Array.isArray(nets)) throw new Error("Could not read public networks")
+          return nets
+        } catch (e) {
+          // A removed provider can leave a binding on the project. An empty list is still a live provider.
+          if (e instanceof ApiError && e.status === 404) return null
+          throw e
+        }
+      },
+    })),
+  })
+  const networkGroups = clusters.map(({ serviceId, region }, i) => {
+    const prefix = `${serviceId}/`
+    const choice = publicNetChoice.get(serviceId!) ?? (project?.publicNetworkIds ?? []).flatMap((entry) => {
+      if (!entry.includes("/")) return [entry]
+      return entry.startsWith(prefix) ? [entry.slice(prefix.length)] : []
+    })
+    return { serviceId: serviceId!, region, nets: networkLists[i], choice }
+  }).filter(({ nets }) => nets.data !== null || nets.isError)
+  // Expanding a bare ID needs every cluster's list, otherwise a save can drop access.
+  const checkNetworks = !allPublicNets && clusters.length > 1
+  const incompleteNetworks = checkNetworks && networkLists.some((nets) => !nets.isSuccess || nets.isFetching)
 
   const enabled = (project?.status ?? "").toUpperCase() === "ENABLED"
 
@@ -615,14 +669,33 @@ export default function ProjectDetailPage() {
   // PUT /admin/project/{id}/public-networks — null resets to the default (all external networks),
   // an array restricts the project to that allow-list.
   const savePublicNets = useMutation({
-    mutationFn: () =>
-      apiFetch(`${projectPath}/public-networks`, {
+    mutationFn: async () => {
+      if (checkNetworks) {
+        const [fresh, ...latest] = await Promise.all([
+          refetchProject({ throwOnError: true }),
+          ...networkLists.map((nets) => nets.refetch({ throwOnError: true })),
+        ])
+        // React Query keeps the same data reference for unchanged lists.
+        if (
+          fresh.data?.services !== project?.services ||
+          fresh.data?.publicNetworkIds !== project?.publicNetworkIds ||
+          fresh.data?.publicNetworksVisible !== project?.publicNetworksVisible ||
+          latest.some((nets, i) => nets.data !== networkLists[i].data)
+        ) {
+          throw new Error("Public networks changed. Review the choices and save again.")
+        }
+      }
+      return apiFetch(`${projectPath}/public-networks`, {
         method: "PUT",
         body: {
-          publicNetworkIds: allPublicNets ? null : publicNetChoice,
+          publicNetworkIds: allPublicNets ? null : networkGroups.flatMap(({ serviceId, nets, choice }) => {
+            if (networkGroups.length === 1) return choice
+            return (nets.data ?? []).flatMap(({ id }) => id && choice.includes(id) ? [`${serviceId}/${id}`] : [])
+          }),
           publicNetworksVisible: publicNetsVisible,
         },
-      }),
+      })
+    },
     onSuccess: () => {
       toast.success("Public networks updated")
       invalidateProject()
@@ -803,8 +876,8 @@ export default function ProjectDetailPage() {
                 <CardTitle className="text-base">Public networks</CardTitle>
               </CardHeader>
               <CardContent>
-                {!externalServiceId ? (
-                  <p className="text-sm text-muted-foreground">No cloud service attached.</p>
+                {!networkGroups.length ? (
+                  <p className="text-sm text-muted-foreground">No Proxmox cluster attached.</p>
                 ) : (
                   <div className="space-y-4">
                     <div className="flex items-center gap-2">
@@ -826,36 +899,14 @@ export default function ProjectDetailPage() {
                         All public networks (default)
                       </label>
                     </div>
-                    {!allPublicNets &&
-                      (publicNets.isLoading ? (
-                        <Skeleton className="h-10" />
-                      ) : publicNets.error ? (
-                        <p className="text-sm text-muted-foreground">{(publicNets.error as Error).message}</p>
-                      ) : (publicNets.data?.data ?? []).length === 0 ? (
-                        <p className="text-sm text-muted-foreground">No public networks available.</p>
-                      ) : (
-                        <div className="space-y-2">
-                          {(publicNets.data?.data ?? []).map((n) => {
-                            const nid = n.id
-                            if (!nid) return null
-                            return (
-                              <label key={nid} className="flex items-center gap-2 text-sm">
-                                <Checkbox
-                                  checked={publicNetChoice.includes(nid)}
-                                  onCheckedChange={(on) =>
-                                    setPublicNetChoice((prev) =>
-                                      on === true ? [...prev, nid] : prev.filter((x) => x !== nid),
-                                    )
-                                  }
-                                />
-                                <span>{n.name || nid}</span>
-                                <span className="font-mono text-xs text-muted-foreground">{nid}</span>
-                              </label>
-                            )
-                          })}
-                        </div>
-                      ))}
-                    <Button size="sm" disabled={savePublicNets.isPending} onClick={() => savePublicNets.mutate()}>
+                    {!allPublicNets && networkGroups.map((group) => (
+                      <ProviderNetworks
+                        key={group.serviceId}
+                        {...group}
+                        onChange={(choice) => setPublicNetChoice((prev) => new Map(prev).set(group.serviceId, choice))}
+                      />
+                    ))}
+                    <Button size="sm" disabled={savePublicNets.isPending || incompleteNetworks} onClick={() => savePublicNets.mutate()}>
                       {savePublicNets.isPending ? "Saving…" : "Save"}
                     </Button>
                   </div>

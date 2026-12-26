@@ -39,6 +39,17 @@
       {{ (lookup('ansible.builtin.file', pc_gen ~ '/sandbox-registry.json') | from_json)
          if pc_sandbox_registry_on and (pc_gen ~ '/sandbox-registry.json') is file else {} }}
     pc_sbx_builds: "{{ pc_sbx_reg.buildStorage | default({}) }}"
+    pc_seeded_provider: "{{ pc_service | length > 0 and (pc_gen ~ '/operator-seeded') is file }}"
+    pc_other_pve: >-
+      {{ (pc_services.json.data | map(attribute='config.provider', default='') | select('eq', 'proxmox') | list | length)
+         > (1 if pc_service else 0) }}
+    # The operator may rename the row. Only its link to this Proxmox provider identifies it.
+    pc_sbx_providers: >-
+      {{ pc_services.json.data | selectattr('config', 'mapping') | selectattr('config.provider', 'defined')
+         | selectattr('config.provider', 'eq', 'sandbox') | list }}
+    pc_sbx_rows: >-
+      {{ pc_sbx_providers | selectattr('config.sandbox', 'mapping') | selectattr('config.sandbox.proxmoxServiceId', 'defined')
+         | selectattr('config.sandbox.proxmoxServiceId', 'eq', pc_service.id) | list }}
     node_ips: "{{ lh.pc_status.json.data | selectattr('type', 'eq', 'node') | map(attribute='ip') | sort | list }}"
     zone:
       kind: "{{ pc.network.kind }}"
@@ -78,6 +89,8 @@
         poolPrefix: "{{ pc.pve.pool_prefix }}"
         # The installer has no installation row. Peers need the services machines, not the operator's blocked list.
         installerNetwork:
+          # The whole subnet is for installation checks. Peer fences still take only the machines below.
+          platformPrefix: "{{ [pc.services.network.endpoint ~ '/' ~ pc.services.network.prefix] | pc_ip_cidrs | first if pc.mode == 'split' else '' }}"
           platformCidrs: "{{ ([pc.services.network.endpoint] + pc.services.network.nodes) | pc_ip_cidrs if pc.mode == 'split' else [] }}"
           loadBalancers: "{{ [pc.services.network.metallb] if pc.mode == 'split' else [] }}"
           ingress: "{{ pc_first_mgmt_ip }}"
@@ -193,6 +206,13 @@
       ansible.builtin.set_fact:
         pc_service: "{{ pc_services.json.data | pc_registered_pve_provider(pc.provider.name) }}"
       no_log: true
+    - name: Refuse a second location
+      # A new name would add a provider. An update needs an endpoint match only if there is a peer.
+      when: &other_location >-
+        pc_other_pve and (not pc_seeded_provider or
+          not (pc_service.config | pc_same_pve_endpoint(pc_portal_pve_url, pc.pve.portal_api_urls)))
+      ansible.builtin.fail: &refuse_location
+        msg: This portal already has another Proxmox provider. For a retry, keep a registered portal endpoint. Add a second location through the portal API, not the installer.
     - name: Resolve the provider endpoints and certificate trust locally
       ansible.builtin.set_fact:
         pc_provider_connection: >-
@@ -217,6 +237,9 @@
       ansible.builtin.set_fact:
         pc_service: "{{ pc_services.json.data | pc_registered_pve_provider(pc.provider.name, true) }}"
       no_log: true
+    - name: Verify the provider from the second read before updating it
+      when: *other_location
+      ansible.builtin.fail: *refuse_location
     - name: Keep the configuration of an existing provider in line
       when: (pc_service.config | combine(provider_update)) != pc_service.config
       proxcloud_api:
@@ -287,8 +310,8 @@
       when:
         - pc_sandbox_on
         - (pc_gen ~ '/sandbox-portal.kubeconfig') is file
-        # by kind, not by name: an operator may rename the row in the console
-        - "'sandbox' not in (pc_services.json.data | map(attribute='config.provider', default='') | list)"
+        # An old row without a location might be this site's. Do not create a duplicate.
+        - not pc_sbx_rows and (pc_sbx_providers | map(attribute='config.sandbox.proxmoxServiceId', default='') | reject | list | length == 0)
       proxcloud_api:
         access_key: "{{ api_key.id }}"
         secret_key: "{{ api_key.secretKey }}"
@@ -349,10 +372,9 @@
         - lookup('ansible.builtin.file', pc_gen ~ '/sandbox-registry-mirror.handed', errors='ignore') | default('', true) | trim
           != pc_sbx_mirror_mark
       vars:
-        # the existing sandbox row (by kind, as above); a provider registered on this run already got the secret
+        # A portal installation owns its own provider. Never guess between two rows.
         pc_sbx_row: >-
-          {{ pc_services.json.data | default([]) | selectattr('config', 'mapping') | selectattr('config.provider', 'defined')
-             | selectattr('config.provider', 'eq', 'sandbox') | list | first | default({}) }}
+          {{ pc_sbx_rows[0] if pc_sbx_rows | length == 1 and not pc_sbx_rows[0].config.platformInstallationId | default('') else {} }}
         pc_sbx_mirror_mark: "{{ (pc_sbx_row.id | default('') ~ ':' ~ (lookup('ansible.builtin.file', pc_gen ~ '/sandbox-registry-mirror', errors='ignore') | default('', true) | trim)) | hash('sha256') }}"
       block:
         - name: Write secret.registryMirror

@@ -6,6 +6,7 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -454,8 +455,17 @@ func (h *Handler) publicNetworks(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, "admin:cloud_resource:read") {
 		return
 	}
-	es, ok := h.loadServiceOr(w, r, chi.URLParam(r, "id"))
-	if !ok {
+	// The picker skips removed providers. A failed read must never look like a removal.
+	if h.esSvc == nil {
+		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Provider list unavailable")
+		return
+	}
+	id := chi.URLParam(r, "id")
+	es, err := h.esSvc.Get(r.Context(), id)
+	if errors.Is(err, externalservice.ErrNotFound) {
+		err = serviceNotFoundErr(id)
+	}
+	if httpx.WriteError(w, err) {
 		return
 	}
 	out := []map[string]any{}

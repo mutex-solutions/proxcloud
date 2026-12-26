@@ -241,8 +241,14 @@ of some for minutes. **No drill covers these commands.**
 
 **Before routing between locations**, check `config.installerNetwork` on the Proxmox provider.
 Stage 60 records the management ingress and, when present, the sandbox entry's public IPv4 address
-(`sandboxIngress`). In split mode it also records the services API and nodes (`platformCidrs`)
-and the MetalLB pool (`loadBalancers`). The installer has no installation record in the console.
+(`sandboxIngress`). In split mode it also records the services subnet (`platformPrefix`), API and nodes
+(`platformCidrs`) and MetalLB pool (`loadBalancers`). If an older split site lacks `platformPrefix`,
+run `make upgrade` there once to repeat stage 60 before saving a second installation through the portal API.
+
+The installer has no installation record in the console. On a retry, keep the registered provider name.
+With one Proxmox provider, you can change the primary endpoint. Stage 60 keeps stored failover addresses
+if you omit `pve.portal_api_urls`. With multiple Proxmox providers, stage 60 also requires the site's
+`operator-seeded` marker and a matching portal endpoint (primary or explicit failover).
 
 Stage 60 fills these settings on an upgrade too. It replaces local `blockedCidrs` with
 `network.blocked_cidrs` from inventory. Removing a range there removes that local block on the next
