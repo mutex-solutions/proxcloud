@@ -120,7 +120,8 @@ func separateSandbox() *SandboxSpec {
 // An installation on it is taken the block in both placements, and so is one on a kept BOM that offers them too
 // (0.12.0-rc.1, the first, 0.12.0-rc.2, 0.12.0-rc.3, 0.12.0, 0.13.0-rc.1, 0.13.0-rc.2, 0.13.0, 0.14.0-rc.1, 0.14.0,
 // 0.14.1-rc.1, 0.14.1, 0.14.2, 0.14.3, 0.15.0-rc.1, 0.15.0-rc.2, 0.15.0, 0.15.1, 0.15.2-rc.1, 0.15.2,
-// 0.15.3-rc.1, 0.15.3, 0.16.0-rc.1, 0.16.0, 0.16.1, 0.17.0-rc.1, 0.17.0 and 0.17.1). No BOM of a release before 0.12.0 names the chart, so a platform one of them installed is
+// 0.15.3-rc.1, 0.15.3, 0.16.0-rc.1, 0.16.0, 0.16.1, 0.17.0-rc.1, 0.17.0, 0.17.1 and 0.18.0-rc.1).
+// No BOM of a release before 0.12.0 names the chart, so a platform one of them installed is
 // refused the block at the save and in the Check's spec row until an upgrade has moved it to this one, and the sentence
 // names that upgrade. A build whose BOM takes the offer away fails here: its release notes must then say so.
 //
@@ -131,7 +132,7 @@ func separateSandbox() *SandboxSpec {
 // 0.13.0-rc.1, 0.13.0-rc.2, 0.13.0, 0.14.0-rc.1, 0.14.0, 0.14.1-rc.1, 0.14.1, 0.14.2 or 0.14.3 installed (chart 0.1.20)
 // is taken it, and so is one that 0.15.0-rc.1, 0.15.0-rc.2, 0.15.0, 0.15.1, 0.15.2-rc.1, 0.15.2, 0.15.3-rc.1,
 // 0.15.3, 0.16.0-rc.1, 0.16.0 or 0.16.1 installed (chart 0.1.21), and one that 0.17.0-rc.1, 0.17.0 or 0.17.1 installed
-// (chart 0.2.1).
+// (chart 0.2.1) or 0.18.0-rc.1 installed (chart 0.3.2).
 func TestSandboxIsOffered(t *testing.T) {
 	cur := separateChart(t)
 	c := cur.Feature(FeatureSandbox)
@@ -203,7 +204,8 @@ func TestSandboxIsOffered(t *testing.T) {
 	// 0.12.0-rc.1 and 0.12.0-rc.2 are kept and pin chart 0.1.19: both were refused separate above, and no other kept
 	// BOM was (0.12.0-rc.3, 0.12.0, 0.13.0-rc.1, 0.13.0-rc.2, 0.13.0, 0.14.0-rc.1, 0.14.0, 0.14.1-rc.1, 0.14.1,
 	// 0.14.2 and 0.14.3 pin 0.1.20, and 0.15.0-rc.1, 0.15.0-rc.2, 0.15.0, 0.15.1, 0.15.2-rc.1, 0.15.2,
-	// 0.15.3-rc.1, 0.15.3, 0.16.0-rc.1, 0.16.0 and 0.16.1 pin 0.1.21, and 0.17.0-rc.1, 0.17.0 and 0.17.1 pin 0.2.1).
+	// 0.15.3-rc.1, 0.15.3, 0.16.0-rc.1, 0.16.0 and 0.16.1 pin 0.1.21, 0.17.0-rc.1, 0.17.0 and 0.17.1 pin 0.2.1,
+	// and 0.18.0-rc.1 pins 0.3.2).
 	if refusedSeparate != 2 {
 		t.Errorf("placement separate was refused on %d kept BOMs, want the two candidates that pin tenant chart 0.1.19", refusedSeparate)
 	}
