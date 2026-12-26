@@ -182,7 +182,7 @@ func (h *Handler) cloudResourceList(w http.ResponseWriter, r *http.Request) {
 		h.refreshSandboxes(r.Context(), proj)
 	case cloud.TypeKeypair:
 		// KEYPAIR is a USER-scoped identity resource (blank projectId — see providers/write.go),
-		// so FindAllByProjectID below never returns it. List by user (same uid the create path
+		// so a project list never returns it. List by user (same uid the create path
 		// stamps on cr.UserID), like resourceStats counts it.
 		uid := u.ID
 		if uid == "" {
@@ -219,31 +219,22 @@ func (h *Handler) cloudResourceList(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if pg.Active {
-		out, next, prev, err := h.cloud.PageByProjectAndType(r.Context(), proj.ID, typ, pg)
-		if err != nil {
-			h.fail(w, err)
-			return
-		}
-		h.stampServerEgress(r.Context(), proj.ID, stampRows(out))
-		showDatabaseDisks(out)
-		httpx.CursorList(w, out, pg.Limit, next, prev)
-		return
-	}
-	resources, err := h.cloud.FindAllByProjectID(r.Context(), proj.ID)
+	_, elsewhere, err := h.listLocation(r, proj)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	out := make([]cloud.CloudResource, 0, len(resources))
-	for _, cr := range resources {
-		if typ != "" && cr.Type != typ {
-			continue
-		}
-		out = append(out, cr)
+	out, next, prev, err := h.cloud.ListByProjectAndType(r.Context(), proj.ID, typ, elsewhere, pg)
+	if err != nil {
+		h.fail(w, err)
+		return
 	}
 	h.stampServerEgress(r.Context(), proj.ID, stampRows(out))
 	showDatabaseDisks(out)
+	if pg.Active {
+		httpx.CursorList(w, out, pg.Limit, next, prev)
+		return
+	}
 	httpx.List(w, r, out)
 }
 

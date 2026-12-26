@@ -23,12 +23,13 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { apiFetch } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
-import { useCloudCursorList, useCloudScope, useProject, useProjectId } from "@/lib/hooks"
+import { useCloudCursorList, useCloudScope, useProject, useProjectId, useCanCreate, useLocationForm } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
 import { networkName, networkStatus, isPrivateNetwork } from "./networkFields"
 
 export default function NetworksPage() {
   const pid = useProjectId()
+  const canCreate = useCanCreate("NETWORK")
   const scope = useCloudScope(pid)
   const navigate = useNavigate()
   const qc = useQueryClient()
@@ -48,6 +49,7 @@ export default function NetworksPage() {
   const [name, setName] = useState("")
   const [cidr, setCidr] = useState("") // blank = the next free range of the provider's pool
   const [snat, setSnat] = useState(true)
+  useLocationForm(!!(name || cidr || !snat))
 
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["cloud", pid, "NETWORK"] })
 
@@ -184,7 +186,7 @@ export default function NetworksPage() {
             <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching} aria-label="Refresh">
               <RefreshCw className={isFetching ? "size-4 animate-spin" : "size-4"} />
             </Button>
-            <Button size="sm" onClick={() => setCreateOpen(true)}>
+            <Button size="sm" disabled={!canCreate} onClick={() => setCreateOpen(true)}>
               <Plus className="size-4" /> Create network
             </Button>
           </>
@@ -193,11 +195,12 @@ export default function NetworksPage() {
 
       {!isLoading && !error && !rows.length ? (
         <EmptyState
+          resourceType="NETWORK"
           icon={Network}
           title="No networks yet"
           hint="Create a private network to connect your servers."
           action={
-            <Button onClick={() => setCreateOpen(true)}>
+            <Button disabled={!canCreate} onClick={() => setCreateOpen(true)}>
               <Plus className="size-4" /> Create network
             </Button>
           }
@@ -257,7 +260,7 @@ export default function NetworksPage() {
             <Button variant="outline" onClick={() => setCreateOpen(false)}>
               Cancel
             </Button>
-            <Button onClick={() => create.mutate()} disabled={!name || create.isPending}>
+            <Button onClick={() => create.mutate()} disabled={!canCreate || !name || create.isPending}>
               {create.isPending ? "Applying…" : "Create network"}
             </Button>
           </DialogFooter>

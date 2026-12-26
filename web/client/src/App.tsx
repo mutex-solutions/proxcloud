@@ -1,5 +1,6 @@
 import { Suspense, lazy, useEffect } from "react"
-import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom"
+import { createBrowserRouter, createRoutesFromElements, Navigate, Outlet, Route, RouterProvider, useLocation, useNavigate } from "react-router-dom"
+import { ErrorBoundary } from "@/components/error-boundary"
 import { ErrorResponse } from "oidc-client-ts"
 import { useAuth, useSigninWithoutInteraction } from "@/lib/auth"
 import { hasPendingReturnPath, setReturnPath, takeReturnPath } from "@/lib/signin"
@@ -60,11 +61,13 @@ function HomeAfterSignIn() {
   return hasPendingReturnPath() ? null : <HomePage />
 }
 
-export default function App() {
-  return (
-    <BrowserRouter>
-      <ReturnAfterSignIn />
-      <Routes>
+// The data router can block history navigation before it unmounts a changed form.
+const router = createBrowserRouter([
+  {
+    id: "root",
+    element: <ErrorBoundary><ReturnAfterSignIn /><Outlet /></ErrorBoundary>,
+    children: createRoutesFromElements(
+      <>
         <Route
           path="/"
           element={
@@ -177,7 +180,11 @@ export default function App() {
         <Route path="/docs" element={lazyPage(() => import("@/pages/docs/DocsPage"))} />
         <Route path="/docs/*" element={lazyPage(() => import("@/pages/docs/DocsPage"))} />
         <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
-    </BrowserRouter>
-  )
+      </>,
+    ),
+  },
+])
+
+export default function App() {
+  return <RouterProvider router={router} />
 }

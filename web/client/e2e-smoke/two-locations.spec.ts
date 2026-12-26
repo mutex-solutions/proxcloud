@@ -1,3 +1,4 @@
+import { AxeBuilder } from "@axe-core/playwright"
 import { expect, test, type Page } from "@playwright/test"
 
 // A project on two Proxmox clusters, on the production build. Both number their VMs from 100, so the server 101 of one
@@ -17,6 +18,7 @@ const volume = (at: string, slot: string, status: string) => row(at, "VOLUME", `
 } })
 const rows: Record<string, object[]> = {
   SERVER: both((at) => [row(at, "SERVER", "101", { server: { name: `web-${at}`, status: "ACTIVE" } })]),
+  NETWORK: both((at) => [row(at, "NETWORK", "v1", { network: { name: `net-${at}` } })]),
   VOLUME: both((at) => [volume(at, "disk1", "in-use"), volume(at, "free1", "available")]),
   IMAGE: both((at) => [row(at, "IMAGE", "105", { image: { id: "105", name: `image-of-${at}`, status: "active" } })]),
   LOAD_BALANCER: [row("b", "LOAD_BALANCER", "lb-1", { loadbalancer: { id: "1", name: "lb-of-b", status: "ACTIVE", networkId: "v1", publicNetworkId: "vmbr1", listeners: [],
@@ -49,13 +51,20 @@ async function open(page: Page, path: string, answers: Record<string, unknown> =
     if (url === "/project/p1/resource-types") return ok(services.map((s) => ({ ...s, provider: "proxmox", displayName: `City ${s.serviceId}`, resourceTypes: ["SERVER", "VOLUME"] })))
     if (url === "/init/p1") return ok({ features: { a: ["serverRebuild", "serverSnapshots"], b: ["serverRebuild", "serverSnapshots"] } })
     if (url.startsWith("/project/p1/quota-usage")) return ok({ serviceId: service, storage: {}, gpu: { limits: {}, usage: {} }, warnings: [] })
-    if (url.startsWith("/project/p1/resource?")) return ok(rows[/[?&]type=(\w+)/.exec(url)?.[1] ?? ""] ?? [])
+    if (url.startsWith("/project/p1/resource?")) {
+      const params = new URL(request.url()).searchParams
+      const at = params.get("location")
+      return ok((rows[params.get("type") ?? ""] ?? []).filter((r) => !at || (r as { serviceId: string }).serviceId === at))
+    }
+    if (url === "/project/p1/public-networks") return ok([{ id: "uplink", name: `public-${service}` }])
     if (request.method() === "GET" && url.startsWith("/project/p1/cloud/")) return ok(Object.values(rows).flat().find((r) => url.endsWith(`/${(r as { id: string }).id}`)))
     if (request.method() === "POST" && url.startsWith("/project/p1/cloud")) {
       const body = request.postDataJSON()
+      if (body.action === "LIST_FLAVORS") return ok({ result: [{ externalId: "small", data: { id: "small", name: `small-${service}`, vcpus: 1, ram: 1024 } }] })
       if (body.action === "LIST_VOLUME_TYPES") return ok({ result: [{ name: `type-of-${service}` }] })
       if (body.action === "PUBLIC_IMAGES") return ok({ result: [{ id: "os", name: `os-of-${service}` }] })
-      if (body.type || /TACH$/.test(body.action)) sent.push({ path: url, service, body })
+      if ((body.type && !body.action) || /TACH$/.test(body.action)) sent.push({ path: url, service, body })
+      if (body.type === "NETWORK") return ok(row(service, "NETWORK", "v1", { network: body.data }))
       return ok({ result: [] })
     }
     return route.fulfill({ status: 404, headers: CORS, json: { errors: { code: 404, message: "not found" } } })
@@ -121,12 +130,13 @@ test("an API key, an import and a function are made on the sandbox service that 
   const functions = { domain: "sbx.example.com" }
   const answers = {
     "/project/p1/service": ["pve", "sbx-a", "sbx-b"].map((id) => id === "pve" ? { id, provider: "proxmox" } : { id, provider: "sandbox", sandboxE2B: true, functions }),
-    "/project/p1/resource-types": ["pve", "sbx-a", "sbx-b"].map((id) => ({ serviceId: id, region: `r-${id}`, provider: id === "pve" ? "proxmox" : "sandbox", displayName: id, resourceTypes: [] })),
+    "/project/p1/resource-types": ["pve", "sbx-a", "sbx-b"].map((id) => ({ serviceId: id, location: id === "sbx-b" ? "pve2" : "pve", region: `r-${id}`, provider: id === "pve" ? "proxmox" : "sandbox", displayName: id, resourceTypes: [] })),
     "/project/p1/sandbox-templates": [], "/project/p1/sandbox-api-keys": [], "/project/p1/functions": [],
     "/project/p1/sandbox-templates/capabilities": { importEnabled: true, runtime: { cpu: 2, memoryGiB: 2, maxCpu: 4, maxMemoryGiB: 8 }, build: {} },
   }
   const sent = await open(page, "/p/p1/sandboxes", answers)
   await page.getByRole("tab", { name: "API keys" }).click()
+  await expect(placeButton(page)).toHaveCount(0)
   await page.getByRole("button", { name: "New API key" }).first().click()
   await page.getByRole("button", { name: "Create key" }).click()
   await page.getByRole("button", { name: "Done" }).click()
@@ -142,4 +152,224 @@ test("an API key, an import and a function are made on the sandbox service that 
   await page.getByRole("dialog").getByLabel("Image", { exact: true }).fill("ghcr.io/acme/api:1")
   await page.getByRole("dialog").getByRole("button", { name: "Create function" }).click()
   await expect.poll(() => sent).toEqual(["sandbox-api-keys", "sandbox-templates/import", "functions"].map((p) => ({ path: `/project/p1/${p}`, service: "sbx-a", body: {} })))
+})
+
+// A rolling upgrade can still answer without location (the cases above). Only a new API can filter the lists.
+const places = ["a", "b"].map((id, i) => ({
+  location: id, serviceId: id, region: `r-${id}`, displayName: `City ${id}`, country: "GB", order: 2 - i,
+  provider: "proxmox", resourceTypes: ["SERVER", "VOLUME", "NETWORK"], counts: { SERVER: 1, VOLUME: 2, NETWORK: 1, LOAD_BALANCER: i, TOTAL: 4 + i },
+}))
+const two = { "/project/p1/resource-types": places }
+const placeButton = (page: Page) => page.getByRole("button", { name: /^Location:/ })
+async function choose(page: Page, id: string) {
+  await placeButton(page).click()
+  await page.getByRole("menuitem", { name: new RegExp(`City ${id}`) }).click()
+}
+
+test("one location adds no switch or parameter to any request", async ({ page }) => {
+  const requests: URL[] = []
+  page.on("request", (req) => { if (req.url().startsWith(API)) requests.push(new URL(req.url())) })
+  await open(page, "/p/p1/servers", { "/project/p1/resource-types": [
+    places[0], { ...places[0], provider: "kamaji", serviceId: "managed", resourceTypes: ["KUBERNETES_CLUSTER"] },
+  ] })
+  await expect(page.getByText("web-a").first()).toBeVisible()
+  await expect(placeButton(page)).toHaveCount(0)
+  await page.getByRole("link", { name: "Create server" }).click()
+  await expect(page.getByRole("button", { name: /image-of-a/ })).toBeVisible()
+  await expect(page.getByText("Location", { exact: true })).toHaveCount(0)
+  await expect(page).toHaveURL(/servers\/new$/)
+  expect(requests.some((url) => url.searchParams.has("location"))).toBe(false)
+})
+
+test("the switch orders choices, keeps links and a changed form, and follows a server link", async ({ page }) => {
+  await open(page, "/p/p1/servers", two)
+  await expect(placeButton(page)).toHaveAccessibleName("Location: City a")
+  await expect(page.getByText("web-a").first()).toBeVisible()
+  await expect(page.getByText("web-b")).toHaveCount(0)
+  const audit = await new AxeBuilder({ page }).include('[aria-label^="Location:"]').analyze()
+  expect(audit.violations).toEqual([])
+  await placeButton(page).click()
+  await expect(page.getByRole("menuitem")).toHaveText([/City b.*GB/, /City a.*GB/])
+  await page.getByRole("menuitem", { name: /City b/ }).click()
+  await expect(page).toHaveURL(/servers\?location=b$/)
+  await expect(page.getByRole("link", { name: "Create server" })).toHaveAttribute("href", "/p/p1/servers/new?location=b")
+  await expect(page.getByText("web-b").first()).toBeVisible()
+  await expect(page.getByText("web-a")).toHaveCount(0)
+  await page.getByRole("link", { name: "Create server" }).click()
+  await expect(page).toHaveURL(/servers\/new\?location=b$/)
+  const name = page.getByLabel("Server name", { exact: true })
+  await name.fill("draft")
+  const dismissed = page.waitForEvent("dialog").then((dialog) => dialog.dismiss())
+  await choose(page, "a")
+  await dismissed
+  await expect(name).toHaveValue("draft")
+  await expect(page).toHaveURL(/location=b$/)
+  page.once("dialog", (dialog) => dialog.accept())
+  await choose(page, "a")
+  await expect(name).toHaveValue("")
+  await expect(page).toHaveURL(/location=a$/)
+  await page.goto("/p/p1/servers/server-b-101?location=a")
+  await expect(page).toHaveURL(/server-b-101\?location=b$/)
+  await expect(placeButton(page)).toHaveAccessibleName("Location: City b")
+  await choose(page, "a")
+  await expect(page).toHaveURL(/servers\?location=a$/)
+  await page.getByRole("link", { name: "Key pairs" }).click()
+  await expect(placeButton(page)).toHaveCount(0)
+})
+
+test("Back asks before a location change discards a server draft", async ({ page }) => {
+  await open(page, "/p/p1/servers/new?location=a", two)
+  await choose(page, "b")
+  await expect(page).toHaveURL(/location=b$/)
+  const name = page.getByLabel("Server name", { exact: true })
+  await name.fill("draft")
+  const prompts: string[] = []
+  page.on("dialog", (dialog) => {
+    prompts.push(dialog.message())
+    return prompts.length === 2 ? dialog.accept() : dialog.dismiss()
+  })
+  await page.goBack()
+  await expect.poll(() => prompts).toEqual(["Discard your changes and switch location?"])
+  await expect(page).toHaveURL(/servers\/new\?location=b$/)
+  await expect(placeButton(page)).toHaveAccessibleName("Location: City b")
+  await expect(name).toHaveValue("draft")
+  await page.goBack()
+  await expect(name).toHaveValue("")
+  await expect(page).toHaveURL(/servers\/new\?location=a$/)
+  await expect(placeButton(page)).toHaveAccessibleName("Location: City a")
+  expect(prompts).toHaveLength(2)
+  await name.fill("another-draft")
+  await page.goForward()
+  await expect.poll(() => prompts).toHaveLength(3)
+  await expect(page).toHaveURL(/servers\/new\?location=a$/)
+  await expect(name).toHaveValue("another-draft")
+})
+
+test("new servers, networks, volumes and load balancers use the chosen provider", async ({ page }) => {
+  const lists: URLSearchParams[] = []
+  page.on("request", (req) => {
+    if (req.method() === "POST" && req.url().includes("/resource?")) lists.push(new URL(req.url()).searchParams)
+  })
+  const sent = await open(page, "/p/p1/servers/new?location=b", two)
+  await page.getByRole("button", { name: /image-of-b/ }).click()
+  await page.getByRole("button", { name: /small-b/ }).click()
+  await page.getByText("net-b", { exact: true }).click()
+  await page.getByLabel("Server name", { exact: true }).fill("app")
+  await page.getByRole("button", { name: "Create server" }).click()
+  await expect(page).toHaveURL(/servers\?location=b$/)
+  const dialog = page.getByRole("dialog")
+  for (const [label, type] of [["Networks", "network"], ["Volumes", "volume"], ["Load balancers", "load balancer"]]) {
+    await page.getByRole("link", { name: label, exact: true }).click()
+    await page.getByRole("button", { name: `Create ${type}` }).first().click()
+    if (type !== "volume") await dialog.getByLabel("Name", { exact: true }).fill("app")
+    if (type === "load balancer") {
+      for (const [name, value] of [["Network", "net-b"], ["Public network", "public-b"], ["Size", "small-b"]]) {
+        await dialog.getByRole("combobox", { name, exact: true }).click()
+        await expect(page.getByRole("option")).toHaveText([value])
+        await page.getByRole("option").click()
+      }
+    }
+    await dialog.getByRole("button", { name: `Create ${type}` }).click()
+    await expect(dialog).toHaveCount(0)
+  }
+  expect(sent.map(({ service, body }) => [service, body.type])).toEqual(["SERVER", "NETWORK", "VOLUME", "LOAD_BALANCER"].map((t) => ["b", t]))
+  expect(lists.some((params) => params.has("limit"))).toBe(true)
+  for (const params of lists) expect(params.get("location"), params.toString()).toBe(params.get("type") === "KEYPAIR" ? null : "b")
+})
+
+test("a closed service still shows its rows, and an empty list links to the other location", async ({ page }) => {
+  await open(page, "/p/p1/load-balancers", {
+    "/project/p1/resource-types": [places[0], { ...places[1], resourceTypes: ["SERVER"] }],
+  })
+  await page.getByRole("button", { name: "1 in City b" }).click()
+  await expect(page.getByRole("link", { name: "Load balancers", exact: true })).toBeVisible()
+  await expect(page.getByRole("link", { name: "lb-of-b" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Create load balancer" })).toBeDisabled()
+  await page.getByRole("link", { name: "lb-of-b" }).click()
+  await page.getByRole("button", { name: "Add pool" }).click()
+  const dismissed = page.waitForEvent("dialog").then((dialog) => dialog.dismiss())
+  await choose(page, "a")
+  await dismissed
+  await expect(page.getByLabel("Name", { exact: true }).last()).toHaveValue("pool-2")
+  await expect(page).toHaveURL(/location=b$/)
+})
+
+test("the dashboard remembers this tab's location and shows counts elsewhere", async ({ page }) => {
+  const answers = { ...two }
+  await open(page, "/p/p1/servers?location=b", answers)
+  await expect(page.getByText("web-b").first()).toBeVisible()
+  expect(await page.evaluate(() => localStorage.getItem("project-location:p1"))).toBe("b")
+  await page.evaluate(() => { sessionStorage.removeItem("project-location:p1") })
+  await page.goto("/p/p1/dashboard")
+  await expect(page).toHaveURL(/dashboard\?location=b$/)
+  await page.evaluate(() => { localStorage.setItem("project-location:p1", "a") })
+  await page.goto("/p/p1/dashboard")
+  await expect(placeButton(page)).toHaveAccessibleName("Location: City b")
+  await expect(page.getByRole("button", { name: "4 in City a" })).toBeVisible()
+  await expect(page.getByText(/Limits apply to each location/)).toBeVisible()
+  // Rows changed since the page opened. The other location's count should not wait for a reload.
+  answers["/project/p1/resource-types"] = [places[0], { ...places[1], counts: { ...places[1].counts, TOTAL: 6 } }]
+  await page.getByRole("button", { name: "4 in City a" }).click()
+  await expect(page).toHaveURL(/dashboard\?location=a$/)
+  await expect(page.getByRole("button", { name: "6 in City b" })).toBeVisible()
+  await page.reload()
+  await expect(placeButton(page)).toHaveAccessibleName("Location: City a")
+})
+
+test("a first network can be made while building a server in that location", async ({ page }) => {
+  const answers: Record<string, unknown> = { ...two, "/project/p1/resource?type=NETWORK&location=b": [] }
+  const sent = await open(page, "/p/p1/servers/new?location=b", answers)
+  await page.getByLabel("Network name").fill("private")
+  answers["/project/p1/resource?type=NETWORK&location=b"] = [row("b", "NETWORK", "v1", { network: { name: "private" } })]
+  await page.getByRole("button", { name: "Create network" }).click()
+  await expect(page.getByRole("checkbox", { name: "private" })).toBeChecked()
+  expect(sent).toEqual([{ path: "/project/p1/cloud", service: "b", body: { type: "NETWORK", data: { name: "private" } } }])
+})
+
+test("when the last offering closes, only locations with rows keep the list and detail", async ({ page }) => {
+  await open(page, "/p/p1/volumes?location=b", {
+    "/project/p1/resource-types": places.map((p) => ({ ...p, resourceTypes: ["SERVER"] })),
+    "/init/p1": { menu: { items: { compute: { enabled: true } } } },
+  })
+  await expect(page.getByRole("link", { name: "Volumes", exact: true })).toBeVisible()
+  await expect(page.getByRole("row", { name: /disk1-of-b/ })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Create volume" })).toBeDisabled()
+  await page.getByRole("link", { name: "Load balancers", exact: true }).click()
+  await page.getByRole("link", { name: "lb-of-b" }).click()
+  await expect(page.getByRole("button", { name: "Add pool" })).toBeVisible()
+  await choose(page, "a")
+  await expect(page.getByText("Load balancers is not available in this project")).toBeVisible()
+  await expect(page.getByRole("link", { name: "Load balancers", exact: true })).toHaveCount(0)
+})
+
+for (const menu of [{ items: {}, hiddenServices: ["compute"] }, { items: { compute: { enabled: false } } }]) {
+  test(`a ${menu.hiddenServices ? "hidden" : "disabled"} service does not start a location lookup for its row`, async ({ page }) => {
+    const reads: string[] = []
+    page.on("request", (req) => { if (req.url().includes("/cloud/server-b-101")) reads.push(req.url()) })
+    await open(page, "/p/p1/servers/server-b-101", { ...two, "/init/p1": { menu } })
+    await expect(page.getByText("Servers is not available in this project")).toBeVisible()
+    expect(reads).toEqual([])
+  })
+}
+
+test("switching back to a location restarts its cursor", async ({ page }) => {
+  await open(page, "/p/p1/volumes", two)
+  await page.route(`${API}/project/p1/resource?type=SERVER*`, (route) => {
+    const req = route.request()
+    const params = new URL(req.url()).searchParams
+    if (req.method() !== "POST" || !params.has("limit")) return route.fallback()
+    const at = params.get("location")
+    if (!at) return route.fallback()
+    const next = params.has("after")
+    const server = row(at, "SERVER", next ? "102" : "101", { server: { name: `${next ? "db" : "web"}-${at}` } })
+    return route.fulfill({ headers: CORS, json: { data: [server], paging: next ? {} : { nextMarker: server.id } } })
+  })
+  await page.getByRole("link", { name: "Servers", exact: true }).click()
+  await page.getByRole("button", { name: "Load more" }).click()
+  await expect(page.getByText("db-a").first()).toBeVisible()
+  await choose(page, "b")
+  await expect(page.getByText("web-b").first()).toBeVisible()
+  await choose(page, "a")
+  await expect(page.getByText("web-a").first()).toBeVisible()
+  await expect(page.getByText("db-a")).toHaveCount(0)
 })

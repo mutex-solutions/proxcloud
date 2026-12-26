@@ -21,7 +21,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { apiFetch } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
-import { useCloudCursorList, useCloudScope, useProjectId } from "@/lib/hooks"
+import { useCloudCursorList, useCloudScope, useProjectId, useCanCreate, useLocationForm } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
 
 function sgName(r: CloudResource): string {
@@ -37,6 +37,7 @@ function sgRuleCount(r: CloudResource): number | undefined {
 
 export default function SecurityGroupsPage() {
   const pid = useProjectId()
+  const canCreate = useCanCreate("SECURITY_GROUP")
   const scope = useCloudScope(pid)
   const navigate = useNavigate()
   const qc = useQueryClient()
@@ -47,6 +48,7 @@ export default function SecurityGroupsPage() {
   const [createOpen, setCreateOpen] = useState(false)
   const [name, setName] = useState("")
   const [description, setDescription] = useState("")
+  useLocationForm(!!(name || description))
   // A refused create (the project's group limit, a name Proxmox cannot hold) is said in the dialog, which stays open.
   const [createError, setCreateError] = useState("")
   const [toDelete, setToDelete] = useState<CloudResource | null>(null)
@@ -167,7 +169,7 @@ export default function SecurityGroupsPage() {
             <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching} aria-label="Refresh">
               <RefreshCw className={isFetching ? "size-4 animate-spin" : "size-4"} />
             </Button>
-            <Button size="sm" onClick={openCreate}>
+            <Button size="sm" disabled={!canCreate} onClick={openCreate}>
               <Plus className="size-4" /> Create security group
             </Button>
           </>
@@ -178,11 +180,12 @@ export default function SecurityGroupsPage() {
 
       {!isLoading && !error && !data.length ? (
         <EmptyState
+          resourceType="SECURITY_GROUP"
           icon={Shield}
           title="No security groups yet"
           hint="Create a security group and add rules to allow inbound traffic to your servers."
           action={
-            <Button onClick={openCreate}>
+            <Button disabled={!canCreate} onClick={openCreate}>
               <Plus className="size-4" /> Create security group
             </Button>
           }
@@ -243,7 +246,7 @@ export default function SecurityGroupsPage() {
             <Button variant="outline" onClick={() => setCreateOpen(false)}>
               Cancel
             </Button>
-            <Button onClick={() => create.mutate()} disabled={!name.trim() || create.isPending}>
+            <Button onClick={() => create.mutate()} disabled={!canCreate || !name.trim() || create.isPending}>
               {create.isPending ? "Creating…" : "Create security group"}
             </Button>
           </DialogFooter>

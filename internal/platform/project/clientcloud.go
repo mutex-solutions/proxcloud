@@ -61,9 +61,15 @@ func (h *Handler) initUI(w http.ResponseWriter, r *http.Request) {
 			features[es.ID] = cloudFeatures(es)
 		}
 	}
+	hidden := h.svc.HiddenServices(r.Context())
+	menu := map[string]any{"items": h.uiMenuItems(r, hidden)}
+	if len(hidden) != 0 {
+		// An absent item can also mean that the last provider stopped offering new resources.
+		menu["hiddenServices"] = hidden
+	}
 	out := map[string]any{
 		"id":          p.ID,
-		"menu":        map[string]any{"items": h.uiMenuItems(r)},
+		"menu":        menu,
 		"features":    features,
 		"kycRequests": []any{},
 	}
@@ -111,7 +117,7 @@ func cloudFeatures(es *externalservice.ExternalService) []string {
 
 // uiMenuItems builds the service menu items: for each non-disabled CLOUD service, add a menu
 // item per service-name that has at least one enabled region.
-func (h *Handler) uiMenuItems(r *http.Request) map[string]any {
+func (h *Handler) uiMenuItems(r *http.Request, hidden []string) map[string]any {
 	// Base provider items first (admin Custom Menu docs, the "More" section);
 	// service items are merged AFTER and overwrite colliding slugs.
 	items := map[string]any{}
@@ -156,7 +162,7 @@ func (h *Handler) uiMenuItems(r *http.Request) map[string]any {
 		}
 	}
 	// Operator switch: a hidden service never reaches the client menu.
-	for _, name := range h.svc.HiddenServices(r.Context()) {
+	for _, name := range hidden {
 		delete(items, name)
 	}
 	return items
