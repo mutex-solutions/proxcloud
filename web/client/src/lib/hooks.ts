@@ -32,6 +32,7 @@ export type Place = Location & { location: string }
 export const LocationContext = createContext<{
   current: Place
   choices: Place[]
+  byService: Map<string, Place>
   search: string
   select: (id: string) => void
   registerDraft: () => () => void
@@ -138,7 +139,7 @@ export function useLocationSwitch(pid: string, base?: string, rowId?: string) {
   return {
     pending,
     searchPlaces: isPending ? undefined : byService,
-    selection: current && { current, choices, select, registerDraft, search: `?location=${encodeURIComponent(current.location)}` },
+    selection: current && { current, choices, byService, select, registerDraft, search: `?location=${encodeURIComponent(current.location)}` },
   }
 }
 
@@ -156,7 +157,8 @@ export function useLocations(pid: string, options?: { retryOnMount?: boolean }) 
 }
 
 function useCloudProvider(pid: string) {
-  const { data } = useLocations(pid)
+  // A registry now appears in resource-types. It must not become the default on a storage-only project.
+  const data = useLocations(pid).data?.filter((entry) => entry.provider !== "registry")
   // Generic compute/network/storage pages need a compute (Proxmox) scope. A project can
   // also attach an object store (buckets only), Kamaji (managed Kubernetes control planes) or
   // DBaaS (managed databases), and any may appear first — skip them all, mirroring the

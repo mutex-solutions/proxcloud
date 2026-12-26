@@ -5,6 +5,7 @@ import { toast } from "sonner"
 import { Copy, FolderTree, KeyRound, Maximize2, Plus, RefreshCw, ShieldCheck, Trash2, TriangleAlert } from "lucide-react"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { PageHeader } from "@/components/layout/PageHeader"
+import { useProviderChoice } from "@/components/provider-choice"
 import { DataTable } from "@/components/data-table"
 import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
@@ -45,22 +46,21 @@ export default function FileSharesPage() {
   const qc = useQueryClient()
   const { data, isLoading, refetch, isFetching } = useCloudList(pid, "SHARE")
   const locations = useLocations(pid).data ?? []
-  const location = locations.find((l) => l.resourceTypes?.includes("SHARE"))
-  const scope = { serviceId: location?.serviceId ?? "", region: location?.region ?? "" }
+  const { scope, picker } = useProviderChoice(locations.filter((l) => l.resourceTypes?.includes("SHARE")))
   const rows = data ?? []
 
   const [createOpen, setCreateOpen] = useState(false)
   // The API knows whether this project's networks can reach the file server at all. Shown on the page and again in
   // the create dialog: a share can still be made (a server with a public IP may have a route), so nothing is disabled.
   const warnings = useQuery({
-    queryKey: ["share-warnings", pid, scope.serviceId],
+    queryKey: ["share-warnings", pid, scope?.serviceId],
     queryFn: () =>
       apiFetch<{ result?: string[] }>(`/project/${pid}/cloud/action`, {
         method: "POST",
         cloud: scope,
         body: { action: "LIST_SHARE_WARNINGS" },
       }),
-    enabled: !!pid && !!scope.serviceId,
+    enabled: !!pid && !!scope?.serviceId,
     select: (d) => (Array.isArray(d?.result) ? d.result.filter((w): w is string => typeof w === "string") : []),
   })
   const [form, setForm] = useState({ name: "", protocol: "NFS", sizeGb: "10" })
@@ -84,7 +84,7 @@ export default function FileSharesPage() {
         cloud: scope,
         body: {
           type: "SHARE",
-          serviceId: scope.serviceId,
+          serviceId: scope?.serviceId,
           data: { name: form.name.trim(), protocol: form.protocol, sizeGb: Number(form.sizeGb) },
         },
       }),
@@ -173,10 +173,11 @@ export default function FileSharesPage() {
         description="NFS and SMB shares on the HDD NAS, for shared files and backups. Not for databases."
         actions={
           <>
+            {picker}
             <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching}>
               <RefreshCw className="size-4" /> Refresh
             </Button>
-            <Button size="sm" onClick={() => setCreateOpen(true)} disabled={!location}>
+            <Button size="sm" onClick={() => setCreateOpen(true)} disabled={!scope}>
               <Plus className="size-4" /> Create share
             </Button>
           </>
@@ -189,12 +190,12 @@ export default function FileSharesPage() {
         </Alert>
       ))}
       {rows.length === 0 && !isLoading ? (
-        <EmptyState icon={FolderTree} title="No file shares" hint="Create a share and mount it from your servers." />
+        <EmptyState resourceType="SHARE" icon={FolderTree} title="No file shares" hint="Create a share and mount it from your servers." />
       ) : (
         <DataTable columns={columns} data={rows} isLoading={isLoading} />
       )}
 
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+      <Dialog open={createOpen} onOpenChange={setCreateOpen} hasDraft={!!form.name || form.protocol !== "NFS" || form.sizeGb !== "10"}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Create file share</DialogTitle>

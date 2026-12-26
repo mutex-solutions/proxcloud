@@ -68,9 +68,9 @@ function navGroups(pid: string): Group[] {
       items: [
         { to: `${p}/volumes`, resourceType: "VOLUME", label: "Volumes", icon: HardDrive, service: "volumev3" },
         { to: `${p}/snapshots`, label: "Snapshots", icon: Camera, service: "volumev3", cloudFeature: "volumeSnapshots" },
-        { to: `${p}/object-storage`, label: "Object storage", icon: Database, service: "object-store" },
+        { to: `${p}/object-storage`, resourceType: "BUCKET", label: "Object storage", icon: Database, service: "object-store" },
         { to: `${p}/s3-keys`, label: "S3 access keys", icon: KeyRound, service: "object-store" },
-        { to: `${p}/file-shares`, label: "File shares", icon: FolderTree, service: "shares" },
+        { to: `${p}/file-shares`, resourceType: "SHARE", label: "File shares", icon: FolderTree, service: "shares" },
         { to: `${p}/dns`, label: "DNS", icon: Globe, service: "dns" },
       ],
     },
@@ -89,9 +89,9 @@ function navGroups(pid: string): Group[] {
         { to: `${p}/kubernetes`, label: "Kubernetes", icon: Boxes, service: "kubernetes" },
         // DatabaseZap: plain Database is taken by object storage above.
         { to: `${p}/databases`, label: "Databases", icon: DatabaseZap, service: "database" },
-        { to: `${p}/sandboxes`, label: "Sandboxes", icon: SquareTerminal, service: "sandbox" },
-        { to: `${p}/functions`, label: "Functions", icon: SquareFunction, service: "sandbox", functions: true },
-        { to: `${p}/registry`, label: "Container registry", icon: Package, service: "registry", waitForMenu: true },
+        { to: `${p}/sandboxes`, resourceType: "SANDBOX", label: "Sandboxes", icon: SquareTerminal, service: "sandbox" },
+        { to: `${p}/functions`, resourceType: "FUNCTION", label: "Functions", icon: SquareFunction, service: "sandbox", functions: true },
+        { to: `${p}/registry`, resourceType: "REGISTRY", label: "Container registry", icon: Package, service: "registry", waitForMenu: true },
       ],
     },
     {
@@ -124,7 +124,7 @@ function useNavGate(pid: string) {
   const { data: features } = useFeatures()
   const cloudFeatures = useCloudFeatures(pid)
   const services = useProjectServices(pid)
-  const functionsOn = !!services.data?.some((s) => s.functions)
+  const functionsOn = services.data?.filter((s) => s.functions) ?? []
   const items = init.data?.menu?.items
   const places = locations.data?.filter((entry) => entry.location) ?? []
   // With no enabled provider there is no entry to carry the project's retained row counts.
@@ -148,13 +148,18 @@ function useNavGate(pid: string) {
       // An operator's custom link with the same name is not an enabled service.
       if (service ? service.enabled !== true || service.newMenuItem === true : !retained) return false
     }
-    if ((places.length || noProviders) && type && type !== "TOTAL" && !retained && !places.some((entry) =>
+    // Keep the site menu on single-location projects. A function needs a sandbox service that runs functions here.
+    if (type && !retained && ["BUCKET", "SHARE", "SANDBOX", "FUNCTION", "REGISTRY"].includes(type)) {
+      if (at && !locations.data?.some((entry) => (!entry.location || entry.location === at) &&
+        entry.resourceTypes?.includes(it.functions ? "SANDBOX" : type) &&
+        (!it.functions || functionsOn.some((s) => s.id === entry.serviceId)))) return false
+    } else if ((places.length || noProviders) && type && type !== "TOTAL" && !retained && !places.some((entry) =>
       (!at || entry.location === at) && entry.resourceTypes?.includes(type === "LOAD_BALANCER" ? "NETWORK" : type)
     )) return false
     if (it.feature && featureSet && !featureSet.has(it.feature)) return false
     if (it.cloudFeature && !cloudFeatures.has(it.cloudFeature)) return false
     // Unlike the gates above, hidden also while the services load: an entry nobody offers must not flash.
-    if (it.functions && !functionsOn) return false
+    if (it.functions && !functionsOn.length && !retained) return false
     return true
   }
   // Until /init and the locations have answered, the provider's features are unknown: a route waits, the menu does not.

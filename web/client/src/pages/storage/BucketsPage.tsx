@@ -65,11 +65,11 @@ export default function BucketsPage() {
   // with no stable order, so an index could point at a different backend between renders and create the
   // bucket on the wrong store.
   const locKeyOf = (l: Location) => `${l.serviceId ?? ""}::${l.region ?? ""}`
-  const selectedLoc = locations.find((l) => locKeyOf(l) === locKey) ?? locations[0]
+  const selectedLoc = locations.find((l) => locKeyOf(l) === locKey)
   const s3Selected = isS3Location(selectedLoc)
   const multipleStores = locations.length > 1
 
-  if (locations.length && !locations.some((l) => locKeyOf(l) === locKey)) setLocKey(locKeyOf(locations[0]))
+  if (!createOpen && locations.length && !selectedLoc) setLocKey(locKeyOf(locations[0]))
 
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["cloud", pid, "BUCKET"] })
 
@@ -198,6 +198,7 @@ export default function BucketsPage() {
 
       {!isLoading && !data.length ? (
         <EmptyState
+          resourceType="BUCKET"
           icon={Database}
           title="No buckets yet"
           hint="Create a bucket to store objects and files."
@@ -227,7 +228,7 @@ export default function BucketsPage() {
         </>
       )}
 
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+      <Dialog open={createOpen} onOpenChange={setCreateOpen} hasDraft={!!name || objectLock}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Create bucket</DialogTitle>

@@ -1,6 +1,6 @@
 // API keys for the E2B-compatible sandbox API (/e2b), plus the "Use with the E2B SDK" setup panel. A key belongs to this
 // project and to one sandbox location (scope), and acts as its creator; only a hint of it is kept after it is shown once (backend: e2b_keys.go).
-import { useId, useMemo, useState } from "react"
+import { useContext, useId, useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { LocationContext } from "@/lib/hooks"
 import { apiFetch, type CloudScope } from "@/lib/api"
 import { config } from "@/lib/config"
 import { copy } from "@/lib/copy"
@@ -41,9 +42,10 @@ export function ApiKeysTab({ pid, scope, e2b }: { pid: string; scope?: CloudScop
   const qc = useQueryClient()
   const nameId = useId()
   const keyId = useId()
+  const search = useContext(LocationContext)?.search ?? ""
   const keys = useQuery({
-    queryKey: ["sandbox-api-keys", pid],
-    queryFn: () => apiFetch<SandboxApiKey[]>(`/project/${pid}/sandbox-api-keys`),
+    queryKey: ["sandbox-api-keys", pid, ...(search ? [search] : [])],
+    queryFn: () => apiFetch<SandboxApiKey[]>(`/project/${pid}/sandbox-api-keys${search}`),
     enabled: !!pid,
   })
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["sandbox-api-keys", pid] })
@@ -92,7 +94,7 @@ export function ApiKeysTab({ pid, scope, e2b }: { pid: string; scope?: CloudScop
     <div className="grid gap-4">
       <div className="flex items-center justify-between gap-4">
         <p className="text-sm text-muted-foreground">Keys for the E2B-compatible API. They belong to this project and act as you.</p>
-        <Button onClick={() => setCreateOpen(true)}><Plus aria-hidden="true" /> New API key</Button>
+        <Button disabled={!scope} onClick={() => setCreateOpen(true)}><Plus aria-hidden="true" /> New API key</Button>
       </div>
       {keys.data && keys.data.length === 0 ? (
         <EmptyState icon={KeyRound} title="No API keys" hint="Create a key to use the stock E2B SDK with this project." />

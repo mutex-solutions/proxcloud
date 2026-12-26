@@ -156,6 +156,11 @@ func (f *clusterFixture) use(sub, proj, cluster, namespace string) (int, string)
 // login is what a kubelet reads from the Secret for an image of project pa.
 func (f *clusterFixture) login(path string) (user, password string) {
 	f.t.Helper()
+	return f.registryLogin(path, regHost, 1)
+}
+
+func (f *clusterFixture) registryLogin(path, host string, count int) (user, password string) {
+	f.t.Helper()
 	f.api.mu.Lock()
 	defer f.api.mu.Unlock()
 	data, _ := f.api.secrets[path]["data"].(map[string]any)
@@ -165,9 +170,9 @@ func (f *clusterFixture) login(path string) (user, password string) {
 		Auths map[string]struct{ Username, Password, Auth string }
 	}
 	_ = json.Unmarshal(file, &cfg)
-	entry, ok := cfg.Auths[regHost+"/pa"]
-	if auth, _ := base64.StdEncoding.DecodeString(entry.Auth); !ok || len(cfg.Auths) != 1 || string(auth) != entry.Username+":"+entry.Password {
-		f.t.Fatalf("the Secret holds no login for the project's images: %s", file)
+	entry, ok := cfg.Auths[host+"/pa"]
+	if auth, _ := base64.StdEncoding.DecodeString(entry.Auth); !ok || len(cfg.Auths) != count || string(auth) != entry.Username+":"+entry.Password {
+		f.t.Fatalf("want a login for %s among %d entries, found %d entries", host, count, len(cfg.Auths))
 	}
 	return entry.Username, entry.Password
 }
@@ -185,6 +190,9 @@ func (f *clusterFixture) tokens(proj string) []pgdoc.M {
 // nowhere in an answer. A second call puts a new one there and ends the old one; another namespace keeps its own.
 func TestRegistryUseInCluster(t *testing.T) {
 	f := newClusterFixture(t)
+	if code, _ := f.do(sbxA, "POST", "/project/pa/registry/cluster-access?serviceId=sbx", `{"clusterId":"c-a","namespace":"shop"}`); code != http.StatusNotFound {
+		t.Fatalf("a choice that is not a registry must not use the default: %d", code)
+	}
 	code, body := f.use(sbxA, "pa", "c-a", "shop")
 	if code != http.StatusOK {
 		t.Fatalf("use in cluster: %d %s", code, body)
@@ -210,8 +218,9 @@ func TestRegistryUseInCluster(t *testing.T) {
 		t.Fatalf("list %s", list)
 	}
 
-	// What the customer added to the Secret stays.
-	f.api.secrets[pullSecretPath]["metadata"].(map[string]any)["annotations"] = map[string]any{"example.org/copy": "yes"}
+	// With one registry, renewal keeps annotations but replaces the entire login file.
+	secret["metadata"].(map[string]any)["annotations"] = map[string]any{"example.org/copy": "yes"}
+	secret["data"].(map[string]any)[".dockerconfigjson"] = base64.StdEncoding.EncodeToString([]byte(`{"auths":{"stale":{}}}`))
 	if code, body := f.use(sbxA, "pa", "c-a", "web"); code != http.StatusOK {
 		t.Fatalf("another namespace: %d %s", code, body)
 	}
@@ -251,6 +260,94 @@ func TestRegistryUseInCluster(t *testing.T) {
 	}
 	code, _, msg, _ = f.pass(user, second, regHost)
 	f.want("a revoked token", code, http.StatusUnauthorized, msg, "revoked")
+}
+
+func TestRegistryUseInClusterMissingLegacySecret(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, conflict string
+	}{
+		{"one", "", ""}, {"two", "", "revoke"},
+		{"one without auths", `{}`, ""}, {"two without auths", `{}`, "revoke"},
+		{"one with null auths", `{"auths":null}`, ""}, {"two with null auths", `{"auths":null}`, "revoke"},
+		{"one with null config", `null`, ""}, {"two with null config", `null`, "cannot read"},
+		{"one with invalid auths", `{"auths":[]}`, ""}, {"two with invalid auths", `{"auths":[]}`, "cannot read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newClusterFixture(t)
+			if code, body := f.use(sbxA, "pa", "c-a", "shop"); code != http.StatusOK {
+				t.Fatalf("first grant: %d %s", code, body)
+			}
+			_, old := f.login(pullSecretPath)
+			if ok, err := f.db.C("registry_tokens").SetByID(t.Context(), hashOf(old), nil, []string{"registryId"}); err != nil || !ok {
+				t.Fatal("remove registry scope:", err)
+			}
+			if tc.config == "" {
+				delete(f.api.secrets, pullSecretPath)
+			} else {
+				data := f.api.secrets[pullSecretPath]["data"].(map[string]any)
+				data[".dockerconfigjson"] = base64.StdEncoding.EncodeToString([]byte(tc.config))
+			}
+			if tc.conflict != "" {
+				f.addSecondRegistry(t)
+			}
+			code, body := f.use(sbxA, "pa", "c-a", "shop")
+			if tc.conflict != "" {
+				f.want("shared Secret", code, http.StatusConflict, body, tc.conflict)
+				if f.api.writes != 1 || len(f.tokens("pa")) != 1 {
+					t.Fatal("renewal changed the Secret or tokens")
+				}
+				if code, _, msg, _ := f.pass("token", old, regHost); code != http.StatusOK {
+					t.Fatalf("old login changed: %d %s", code, msg)
+				}
+				return
+			}
+			f.want("renewal", code, http.StatusOK, body, "secretName")
+			code, _, msg, _ := f.pass("token", old, regHost)
+			f.want("old login", code, http.StatusUnauthorized, msg, "revoked")
+			f.onlyToken("replacement")
+		})
+	}
+}
+
+func TestRegistryUseInClusterTwoRegistries(t *testing.T) {
+	for _, first := range []string{"scoped", "legacy"} {
+		t.Run(first, func(t *testing.T) {
+			f := newClusterFixture(t)
+			f.addSecondRegistry(t)
+			grant := func(id string) {
+				t.Helper()
+				if code, body := f.do(sbxA, "POST", "/project/pa/registry/cluster-access?serviceId="+id, `{"clusterId":"c-a","namespace":"shop"}`); code != http.StatusOK {
+					t.Fatalf("grant %s: %d %s", id, code, body)
+				}
+			}
+			login := func(host string) string {
+				t.Helper()
+				user, token := f.registryLogin(pullSecretPath, host, 2)
+				if code, _, msg, _ := f.pass(user, token, host, scopeOf("pa/app", "pull")); code != http.StatusOK {
+					t.Fatalf("pull at %s: %d %s", host, code, msg)
+				}
+				return token
+			}
+			grant("reg")
+			_, old := f.login(pullSecretPath)
+			if first == "legacy" {
+				if ok, err := f.db.C("registry_tokens").SetByID(t.Context(), hashOf(old), nil, []string{"registryId"}); err != nil || !ok {
+					t.Fatal("remove registry scope:", err)
+				}
+			}
+			grant("reg2")
+			if login(regHost) != old || len(f.tokens("pa")) != 2 {
+				t.Fatal("granting the second registry changed the first login")
+			}
+			second := login("second.example.org")
+			grant("reg")
+			if login(regHost) == old || login("second.example.org") != second || len(f.tokens("pa")) != 2 {
+				t.Fatal("only the first login should rotate")
+			}
+			code, _, msg, _ := f.pass("token", old, regHost)
+			f.want("replaced login", code, http.StatusUnauthorized, msg, "revoked")
+		})
+	}
 }
 
 // Whatever is refused leaves no token behind, and nothing changed in the cluster.

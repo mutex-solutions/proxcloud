@@ -65,6 +65,8 @@ type registryToken struct {
 	Name      string `json:"name"`
 	Hint      string `json:"hint"` // pcr_1234…abcd
 	Push      bool   `json:"push"`
+	// Legacy tokens are project-wide. New tokens from the location switch name just one registry.
+	RegistryID string `json:"registryId,omitempty"`
 	// Repository, Tag and RefID are a build's: the one repository it may use, the one tag, and the attempt it belongs to.
 	// ServiceID, RefID and Namespace are a cluster's: its provider, its external id there, and the namespace that has the
 	// token (registry_cluster.go).
@@ -108,7 +110,7 @@ func (h *Handler) newRegistryToken(ctx context.Context, t *registryToken) (strin
 		if err := refuseNewUsage(&p); err != nil {
 			return err
 		}
-		if _, err := h.registryTakesTokens(ctx, &p); err != nil {
+		if _, err := h.registryTakesTokens(ctx, &p, t.RegistryID); err != nil {
 			return err
 		}
 		if t.Kind == registry.KindCluster {
@@ -166,8 +168,8 @@ const registryDisabled = "the registry takes no images at the moment: it was dis
 
 // registryTakesTokens is the container registry a new token of the project is for. It refuses one when the project is
 // attached to none, or to a disabled one.
-func (h *Handler) registryTakesTokens(ctx context.Context, p *Project) (*externalservice.ExternalService, error) {
-	es, err := h.registryOf(ctx, p)
+func (h *Handler) registryTakesTokens(ctx context.Context, p *Project, named string) (*externalservice.ExternalService, error) {
+	es, err := h.registryOf(ctx, p, named, nil)
 	switch {
 	case err != nil:
 		return nil, err
@@ -210,8 +212,30 @@ func (h *Handler) registryTokenList(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	_, elsewhere, err := h.listLocation(r, p)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	named, err := namedService(r, p)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	if named != "" {
+		for _, id := range p.ServiceIDs() {
+			if id != named {
+				elsewhere = append(elsewhere, id)
+			}
+		}
+	}
+	filter := customerRegistryTokens(p.ID)
+	if len(elsewhere) > 0 {
+		// serviceId on a cluster's token is the cluster provider, not its registry.
+		filter["registryId"] = pgdoc.M{"$nin": elsewhere}
+	}
 	tokens := []registryToken{}
-	if err := h.regTokens.Find(r.Context(), customerRegistryTokens(p.ID), &tokens, pgdoc.Sort(pgdoc.DescK("createdAt", pgdoc.KTime))); err != nil {
+	if err := h.regTokens.Find(r.Context(), filter, &tokens, pgdoc.Sort(pgdoc.DescK("createdAt", pgdoc.KTime))); err != nil {
 		h.fail(w, err)
 		return
 	}
@@ -239,7 +263,12 @@ func (h *Handler) registryTokenCreate(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.BadRequest("name must be 1 to 100 characters"))
 		return
 	}
-	t := &registryToken{ProjectID: p.ID, Kind: registry.KindUser, Name: req.Name, Push: req.Push, Sub: u.Sub, ExpiresAt: req.ExpiresAt}
+	named, err := namedService(r, p)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	t := &registryToken{ProjectID: p.ID, RegistryID: named, Kind: registry.KindUser, Name: req.Name, Push: req.Push, Sub: u.Sub, ExpiresAt: req.ExpiresAt}
 	if t.expired(time.Now()) {
 		h.fail(w, httpx.BadRequest("expiresAt must be in the future"))
 		return
@@ -397,7 +426,7 @@ func (h *Handler) registryPassFor(r *http.Request, scopes []string) (string, tim
 	if err != nil {
 		return "", none, err
 	}
-	if !proj.HasService(es.ID) {
+	if !proj.HasService(es.ID) || (tok.RegistryID != "" && tok.RegistryID != es.ID) {
 		return "", none, registryDenied("this project has no container registry")
 	}
 	login := registry.Login{Project: proj.ID, Repository: tok.Repository}

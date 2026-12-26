@@ -6,6 +6,7 @@ import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { Clock, Cpu, FileText, MoreHorizontal, Plus, RefreshCw, ShieldCheck, SquareTerminal, Trash2 } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
+import { useProviderChoice } from "@/components/provider-choice"
 import { DataTable } from "@/components/data-table"
 import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
@@ -27,7 +28,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { apiFetch, type CloudScope } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
-import { useLocations, useProjectId, useProjectServices } from "@/lib/hooks"
+import { useListLocation, useLocations, useProjectId, useProjectServices } from "@/lib/hooks"
 import type { CloudResource, SandboxExecResult, SandboxLimits, SandboxNetwork, SandboxTemplate } from "@/lib/types"
 import { ApiKeysTab } from "./SandboxApiKeys"
 import { TemplatesTab } from "./SandboxTemplates"
@@ -132,27 +133,36 @@ function OutboundFields({
 function useSandboxData(pid: string) {
   const locations = useLocations(pid)
   const services = useProjectServices(pid)
-  const loc = (locations.data ?? []).find((l) => l.provider === "sandbox" && l.serviceId && l.region)
-  const scope: CloudScope | undefined = loc?.serviceId && loc?.region ? { serviceId: loc.serviceId, region: loc.region } : undefined
-  const svc = services.data?.find((s) => s.id === loc?.serviceId)
+  const providers = (locations.data ?? []).filter((l) => l.provider === "sandbox")
+  const { scope, picker, search } = useProviderChoice(providers)
+  const svc = services.data?.find((s) => s.id === scope?.serviceId)
+  const rowScope = (row: CloudResource | null) => {
+    if (!search || !row?.serviceId) return scope
+    const region = providers.find((p) => p.serviceId === row.serviceId)?.region ?? row.region
+    return region ? { serviceId: row.serviceId, region } : undefined
+  }
   return {
-    scope,
+    scope, picker, rowScope, retained: locations.data?.some((l) => l.counts?.SANDBOX),
+    rowLimits: (row: CloudResource) => search && row.serviceId ? services.data?.find((s) => s.id === row.serviceId)?.sandboxLimits : svc?.sandboxLimits,
     loading: locations.isLoading || services.isLoading,
     templates: svc?.sandboxTemplates ?? [],
     gpuModels: svc?.sandboxGpuModels ?? [],
     limits: (svc?.sandboxLimits ?? {}) as SandboxLimits,
     e2b: !!svc?.sandboxE2B,
+    showTemplates: !!svc?.sandboxE2B || (!!search && providers.some((p) => services.data?.some((s) => s.id === p.serviceId && s.sandboxE2B))),
   }
 }
 
 export default function SandboxesPage() {
   const pid = useProjectId()
   const qc = useQueryClient()
-  const { scope, loading, templates, gpuModels, limits, e2b } = useSandboxData(pid)
+  const { scope, picker, rowScope, rowLimits, retained, loading, templates, gpuModels, limits, e2b, showTemplates } = useSandboxData(pid)
+  const location = useListLocation(TYPE)
+  const canList = !!scope || !!location || !!retained || !!qc.getQueryData<Record<string, number>>(["locations", pid, "counts"])?.SANDBOX
   const list = useQuery({
-    queryKey: ["cloud", pid, TYPE],
-    queryFn: () => apiFetch<CloudResource[]>(`/project/${pid}/resource?type=${TYPE}`, { method: "POST", cloud: scope }),
-    enabled: !!pid && !!scope,
+    queryKey: ["cloud", pid, TYPE, ...(location ? [location] : [])],
+    queryFn: () => apiFetch<CloudResource[]>(`/project/${pid}/resource?type=${TYPE}${location}`, { method: "POST", cloud: scope }),
+    enabled: !!pid && canList,
     // Sandboxes go PENDING → RUNNING in seconds and disappear at their time limit.
     refetchInterval: 5000,
     // An ended sandbox keeps a DELETED row for a few minutes for billing: not shown.
@@ -167,7 +177,7 @@ export default function SandboxesPage() {
   const [toDelete, setToDelete] = useState<CloudResource | null>(null)
 
   const del = useMutation({
-    mutationFn: (id: string) => apiFetch(`/project/${pid}/cloud/${id}`, { method: "DELETE", cloud: scope }),
+    mutationFn: (row: CloudResource) => apiFetch(`/project/${pid}/cloud/${row.id}`, { method: "DELETE", cloud: rowScope(row) }),
     onSuccess: () => {
       toast.success("Sandbox deleted")
       setToDelete(null)
@@ -181,12 +191,12 @@ export default function SandboxesPage() {
     mutationFn: (r: CloudResource) => {
       const end = Date.parse((r.data?.shutdownTime as string) ?? "")
       const left = Number.isFinite(end) ? Math.max(0, Math.floor((end - Date.now()) / 1000)) : 0
-      const max = limits.maxTimeoutSeconds ?? 86400
+      const max = rowLimits(r)?.maxTimeoutSeconds ?? 86400
       const timeoutSeconds = Math.min(left + 3600, max)
       return apiFetch(`/project/${pid}/cloud/${r.id}/action`, {
         method: "POST",
         body: { action: "SET_TIMEOUT", data: { timeoutSeconds } },
-        cloud: scope,
+        cloud: rowScope(r),
       }).then(() => timeoutSeconds === max && left + 3600 > max)
     },
     onSuccess: (capped) => {
@@ -302,7 +312,7 @@ export default function SandboxesPage() {
     [extend],
   )
 
-  if (!loading && !scope) {
+  if (!loading && !canList) {
     return (
       <>
         <PageHeader title="Sandboxes" eyebrow="Platform" />
@@ -319,6 +329,7 @@ export default function SandboxesPage() {
         description="Isolated environments for running code. They start in seconds, are billed per minute while running, and are deleted when they reach their time limit."
         actions={
           <>
+            {picker}
             <Button variant="outline" onClick={() => list.refetch()} disabled={list.isFetching} aria-label="Refresh">
               <RefreshCw className={list.isFetching ? "animate-spin" : ""} aria-hidden="true" />
             </Button>
@@ -331,24 +342,25 @@ export default function SandboxesPage() {
       <Tabs defaultValue="sandboxes">
         <TabsList>
           <TabsTrigger value="sandboxes">Sandboxes</TabsTrigger>
-          {e2b && <TabsTrigger value="templates">Templates</TabsTrigger>}
+          {showTemplates && <TabsTrigger value="templates">Templates</TabsTrigger>}
           <TabsTrigger value="api-keys">API keys</TabsTrigger>
         </TabsList>
         <TabsContent value="sandboxes" className="grid gap-4">
           {list.data && list.data.length === 0 ? (
             <EmptyState
+              resourceType={TYPE}
               icon={Cpu}
               title="No sandboxes"
               hint="Start one to run code in an isolated environment."
-              action={<Button onClick={() => setCreateOpen(true)}><Plus aria-hidden="true" /> New sandbox</Button>}
+              action={scope && <Button onClick={() => setCreateOpen(true)}><Plus aria-hidden="true" /> New sandbox</Button>}
             />
           ) : (
             <DataTable columns={columns} data={list.data ?? []} isLoading={list.isLoading} error={list.error as Error | null} />
           )}
         </TabsContent>
-        {e2b && (
+        {showTemplates && (
           <TabsContent value="templates">
-            <TemplatesTab key={pid} pid={pid} scope={scope} />
+            <TemplatesTab key={pid} pid={pid} scope={e2b ? scope : undefined} />
           </TabsContent>
         )}
         <TabsContent value="api-keys">
@@ -366,9 +378,9 @@ export default function SandboxesPage() {
         limits={limits}
         onCreated={invalidate}
       />
-      <ExecDialog pid={pid} scope={scope} sandbox={execFor} onClose={() => setExecFor(null)} />
-      <LogsDialog pid={pid} scope={scope} sandbox={logsFor} onClose={() => setLogsFor(null)} />
-      <OutboundDialog key={rulesFor?.id ?? "none"} pid={pid} scope={scope} sandbox={rulesFor} onClose={() => setRulesFor(null)} onSaved={invalidate} />
+      <ExecDialog pid={pid} scope={rowScope(execFor)} sandbox={execFor} onClose={() => setExecFor(null)} />
+      <LogsDialog pid={pid} scope={rowScope(logsFor)} sandbox={logsFor} onClose={() => setLogsFor(null)} />
+      <OutboundDialog key={rulesFor?.id ?? "none"} pid={pid} scope={rowScope(rulesFor)} sandbox={rulesFor} onClose={() => setRulesFor(null)} onSaved={invalidate} />
 
       <Dialog open={!!toDelete} onOpenChange={(o) => !o && setToDelete(null)}>
         <DialogContent>
@@ -380,7 +392,7 @@ export default function SandboxesPage() {
           </DialogHeader>
           <DialogFooter>
             <Button variant="outline" onClick={() => setToDelete(null)}>Cancel</Button>
-            <Button variant="destructive" disabled={del.isPending} onClick={() => toDelete && del.mutate(toDelete.id)}>
+            <Button variant="destructive" disabled={del.isPending} onClick={() => toDelete && del.mutate(toDelete)}>
               {del.isPending ? "Deleting…" : "Delete"}
             </Button>
           </DialogFooter>
@@ -454,7 +466,8 @@ function CreateSandboxDialog({
   })
 
   return (
-    <Dialog open={open} onOpenChange={(o) => { onOpenChange(o); if (!o) reset() }}>
+    <Dialog open={open} onOpenChange={(o) => { onOpenChange(o); if (!o) reset() }}
+      hasDraft={!!(name || template || cpu || mem || gpu !== NO_GPU || hours !== "1" || outbound !== "open" || allowed)}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>New sandbox</DialogTitle>

@@ -80,9 +80,12 @@ func (h *Handler) registryClient(es *externalservice.ExternalService, access ...
 }
 
 // registryOf is the container registry the project is attached to, one that is not disabled first. nil: it has none.
-func (h *Handler) registryOf(ctx context.Context, p *Project) (*externalservice.ExternalService, error) {
+func (h *Handler) registryOf(ctx context.Context, p *Project, named string, elsewhere []string) (*externalservice.ExternalService, error) {
 	var disabled *externalservice.ExternalService
 	for _, id := range p.ServiceIDs() {
+		if (named != "" && named != id) || slices.Contains(elsewhere, id) {
+			continue
+		}
 		es, err := h.esSvc.Get(ctx, id)
 		if errors.Is(err, externalservice.ErrNotFound) {
 			continue
@@ -120,7 +123,17 @@ func (h *Handler) projectRegistry(w http.ResponseWriter, r *http.Request, perm s
 	if !ok {
 		return nil, nil, nil, false
 	}
-	es, err := h.registryOf(r.Context(), p)
+	named, err := namedService(r, p)
+	if err != nil {
+		h.fail(w, err)
+		return nil, nil, nil, false
+	}
+	_, elsewhere, err := h.listLocation(r, p)
+	if err != nil {
+		h.fail(w, err)
+		return nil, nil, nil, false
+	}
+	es, err := h.registryOf(r.Context(), p, named, elsewhere)
 	if err == nil && es == nil {
 		err = errNoRegistry
 	}

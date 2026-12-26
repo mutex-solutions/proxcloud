@@ -1,16 +1,42 @@
 import { useQuery } from "@tanstack/react-query"
-import { apiFetch } from "@/lib/api"
-import type { Registry } from "@/lib/types"
+import { useProviderChoice } from "@/components/provider-choice"
+import { useCursorList, useLocations } from "@/lib/hooks"
+import { apiFetch, type CloudScope } from "@/lib/api"
+import type { Registry, RegistryTag } from "@/lib/types"
 
 // The registry reads the token only. Docker wants a user name and asks for the password, so the token stays out of the
 // shell's history.
 export const loginCommand = (host: string) => `docker login ${host} --username token`
 
 export function useRegistry(pid: string, enabled = true) {
+  const providers = useLocations(pid, { retryOnMount: false }).data ?? []
+  const { search, scope, picker } = useProviderChoice(providers.filter((p) => p.resourceTypes?.includes("REGISTRY")))
+  const cloud = search ? scope : undefined
+  const target = { cloud, search, key: search ? [cloud?.serviceId, search] : [] }
+  const info = useRegistryInfo(pid, target, enabled)
+  return { ...info, target, picker }
+}
+
+export type RegistryTarget = { cloud?: CloudScope; search: string; key: (string | undefined)[] }
+
+export function useRegistryInfo(pid: string, { cloud, search, key }: RegistryTarget, enabled = true) {
   return useQuery({
-    queryKey: ["registry", pid, "info"],
-    queryFn: () => apiFetch<Registry>(`/project/${pid}/registry`),
+    queryKey: ["registry", pid, "info", ...key],
+    queryFn: () => apiFetch<Registry>(`/project/${pid}/registry${search}`, { cloud }),
     enabled: !!pid && enabled,
+  })
+}
+
+export function useRepositories(pid: string, { cloud, search }: RegistryTarget) {
+  return useCursorList<string>(["registry", pid, "repositories", ...(cloud ? [cloud.serviceId] : [])],
+    `/project/${pid}/registry/repositories${search}`, { cloud, location: search })
+}
+
+export function useTags(pid: string, { cloud, search, key }: RegistryTarget, repository: string, enabled = true) {
+  return useQuery({
+    queryKey: ["registry", pid, "tags", repository, ...key],
+    queryFn: () => apiFetch<RegistryTag[]>(`/project/${pid}/registry/tags?repository=${encodeURIComponent(repository)}${search.replace("?", "&")}`, { cloud }),
+    enabled,
   })
 }
 

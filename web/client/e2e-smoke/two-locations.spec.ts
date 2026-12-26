@@ -43,6 +43,14 @@ async function open(page: Page, path: string, answers: Record<string, unknown> =
       sent.push({ path: url, service, body: {} })
       return ok({ id: "new", key: "e2b_new" })
     }
+    if (request.method() === "POST" && url.startsWith("/project/p1/registry/")) {
+      sent.push({ path: url, service, body: request.postDataJSON() })
+      return ok({ token: "created" })
+    }
+    if (url.startsWith("/project/p1/registry/repositories?") && url.endsWith("&limit=1")) {
+      const repos = answers[url.replace("&limit=1", "&limit=50")] as string[]
+      return route.fulfill({ headers: CORS, json: { data: repos.slice(0, 1), paging: { total: repos.length } } })
+    }
     if (url in answers) return ok(answers[url])
     if (url === "/user") return ok({ id: "u-1", sub: "u-1", email: "pat@example.com" })
     if (url === "/project") return ok([project])
@@ -130,13 +138,13 @@ test("an API key, an import and a function are made on the sandbox service that 
   const functions = { domain: "sbx.example.com" }
   const answers = {
     "/project/p1/service": ["pve", "sbx-a", "sbx-b"].map((id) => id === "pve" ? { id, provider: "proxmox" } : { id, provider: "sandbox", sandboxE2B: true, functions }),
-    "/project/p1/resource-types": ["pve", "sbx-a", "sbx-b"].map((id) => ({ serviceId: id, location: id === "sbx-b" ? "pve2" : "pve", region: `r-${id}`, provider: id === "pve" ? "proxmox" : "sandbox", displayName: id, resourceTypes: [] })),
-    "/project/p1/sandbox-templates": [], "/project/p1/sandbox-api-keys": [], "/project/p1/functions": [],
+    "/project/p1/resource-types": ["pve", "sbx-a", "sbx-b"].map((id) => ({ serviceId: id, location: id === "sbx-b" ? "pve2" : "pve", region: `r-${id}`, provider: id === "pve" ? "proxmox" : "sandbox", displayName: id, resourceTypes: id === "pve" ? [] : ["SANDBOX"] })),
+    "/project/p1/sandbox-templates?location=pve": [], "/project/p1/sandbox-api-keys?location=pve": [], "/project/p1/functions?location=pve": [],
     "/project/p1/sandbox-templates/capabilities": { importEnabled: true, runtime: { cpu: 2, memoryGiB: 2, maxCpu: 4, maxMemoryGiB: 8 }, build: {} },
   }
   const sent = await open(page, "/p/p1/sandboxes", answers)
   await page.getByRole("tab", { name: "API keys" }).click()
-  await expect(placeButton(page)).toHaveCount(0)
+  await expect(placeButton(page)).toHaveAccessibleName("Location: pve")
   await page.getByRole("button", { name: "New API key" }).first().click()
   await page.getByRole("button", { name: "Create key" }).click()
   await page.getByRole("button", { name: "Done" }).click()
@@ -301,6 +309,8 @@ test("search resolves the location before leaving a draft for a detail or list",
   await expect.poll(() => prompts).toEqual(["Discard your changes and switch location?"])
   await expect(page).toHaveURL(/servers\/new\?location=a$/)
   await expect(name).toHaveValue("draft")
+  // Wait for both exit animations to finish before opening a second one.
+  await expect(page.locator('[data-slot="dialog-overlay"], [data-slot="dialog-content"]')).toHaveCount(0)
   await page.keyboard.press("Control+k")
   await page.getByRole("option", { name: /free1-of-b.*City b/ }).click()
   await expect(page).toHaveURL(/volumes\?location=b$/)
@@ -606,4 +616,302 @@ test("switching back to a location restarts its cursor", async ({ page }) => {
   await choose(page, "a")
   await expect(page.getByText("web-a").first()).toBeVisible()
   await expect(page.getByText("db-a")).toHaveCount(0)
+})
+
+// Managed providers use the same region label in both places. Only their ids distinguish them.
+const managed = (id: string) => [
+  ["store", "rustfs", "BUCKET"], ["files", "truenas", "SHARE"], ["run", "sandbox", "SANDBOX"], ["reg", "registry", "REGISTRY"],
+].map(([kind, provider, type]) => ({
+  serviceId: `${kind}-${id}`, serviceName: `${kind}-${id}`, region: "common", location: id, provider, resourceTypes: [type],
+}))
+function managedAnswers(single = false): Record<string, unknown> {
+  const entries = single ? [places[0], ...managed("a")] : [places[0], ...managed("a"),
+    { ...places[1], counts: { BUCKET: 2, SHARE: 3, REGISTRY: 1, SANDBOX: 4, FUNCTION: 5 } }, ...managed("b")]
+  const answers: Record<string, unknown> = {
+    "/project/p1/resource-types": entries,
+    "/project/p1/service": ["a", "b"].map((id) => ({ id: `run-${id}`, functions: { maxMemoryMi: id === "a" ? 512 : 1024 },
+      sandboxTemplates: [{ name: `base-${id}` }], sandboxE2B: true })),
+    "/init/p1": { menu: { items: Object.fromEntries(["object-store", "shares", "sandbox", "registry"].map((s) => [s, { enabled: true }])) } },
+  }
+  for (const at of single ? [""] : ["?location=a", "?location=b"]) {
+    answers[`/project/p1/functions${at}`] = []
+    answers[`/project/p1/registry${at}`] = { host: "images.example.org", prefix: "p1", state: "READY", quotaGiB: 10 }
+    answers[`/project/p1/registry/repositories${at}${at ? "&" : "?"}limit=50`] = at.endsWith("b") ? ["app", "worker"] : []
+    answers[`/project/p1/registry/tokens${at}`] = []
+    answers[`/project/p1/sandbox-api-keys${at}`] = []
+  }
+  return answers
+}
+
+const managedPages = [
+  ["object-storage", "Create bucket", "store", "resource?type=BUCKET&limit=50", "a", 2],
+  ["file-shares", "Create share", "files", "resource?type=SHARE", "a", 3],
+  ["sandboxes", "New sandbox", "run", "resource?type=SANDBOX", "run-a", 4],
+  ["functions", "New function", "run", "functions", "", 5],
+  ["registry", "New access token", "reg", "registry/repositories?limit=50", "", 2],
+] as const
+
+for (const [path, button, provider, request, originalService, count] of managedPages) {
+  for (const single of [false, true]) test(`${path}: ${single ? "one location preserves requests" : "list and create follow the location"}`, async ({ page }) => {
+    const seen: string[] = []
+    const writes: string[] = []
+    page.on("request", (r) => {
+      if (r.method() !== "OPTIONS" && r.url().startsWith(`${API}/project/p1/`)) {
+        const url = r.url().slice(`${API}/project/p1/`.length)
+        seen.push(`${url}:${r.headers()["x-service-id"] ?? ""}`)
+        if (r.method() === "POST" && ["cloud", "functions", "registry/tokens"].includes(url)) {
+          writes.push([url, r.headers()["x-service-id"], r.headers()["x-region-id"]].join(":"))
+        }
+      }
+    })
+    const sent = await open(page, `/p/p1/${path}`, managedAnswers(single))
+    const id = single ? "a" : "b"
+    if (!single) {
+      await page.getByRole("button", { name: `${count} in City b` }).click()
+      await expect(placeButton(page)).toHaveAccessibleName("Location: City b")
+    }
+    if (path === "registry") {
+      await expect(page.getByText(single ? "No repositories yet" : "app", { exact: true })).toBeVisible()
+      await page.getByRole("tab", { name: "Access tokens" }).click()
+      await expect(page.getByText("No access tokens", { exact: true })).toBeVisible()
+    }
+    await page.getByRole("button", { name: button }).first().click()
+    const dialog = page.getByRole("dialog")
+    await expect(dialog).toBeVisible()
+    await page.evaluate(() => localStorage.setItem("project-location:p1", "a"))
+    if (path === "sandboxes") {
+      await dialog.getByRole("combobox", { name: "Template" }).click()
+      await expect(page.getByRole("option")).toHaveText([`base-${id}`])
+      await page.getByRole("option").click()
+    } else {
+      await dialog.getByLabel(path === "object-storage" ? "Bucket name" : "Name", { exact: true }).fill("testapp")
+      if (path === "functions") {
+        await expect(dialog).toContainText(`${single ? 512 : 1024} MiB;`)
+        await dialog.getByLabel("Image", { exact: true }).fill("images.example.org/app:1")
+      }
+      if (path === "object-storage") await expect(dialog.getByRole("combobox")).toHaveCount(0)
+    }
+    await dialog.getByRole("button", { name: /^(Create( bucket| token| function)?|Start sandbox)$/ }).click()
+    await expect.poll(() => sent.length).toBe(1)
+    expect(sent[0].service).toBe(single && path === "registry" ? "" : `${provider}-${id}`)
+    if (single) {
+      await expect(placeButton(page)).toHaveCount(0)
+      expect(seen).toContain(`${request}:${originalService}`)
+      expect(writes).toEqual([path === "registry" ? "registry/tokens::" : path === "functions" ? "functions:run-a:" : `cloud:${provider}-a:common`])
+      expect(seen.filter((url) => url.includes("location="))).toEqual([])
+      if (path === "registry") expect(seen).toEqual(expect.arrayContaining(["registry:", "registry/tokens:"]))
+    } else {
+      const lists = seen.filter((url) => url.startsWith(request.split("?")[0] + "?") || url === `${request}:${originalService}`)
+      expect(lists.some((url) => url.includes("location=b"))).toBe(true)
+      expect(lists.every((url) => url.includes("location="))).toBe(true)
+      if (path === "registry") expect(seen).toEqual(expect.arrayContaining(["registry?location=b:reg-b", "registry/tokens?location=b:reg-b"]))
+    }
+  })
+}
+
+test("two stores in the same location stay distinct, including on a bucket link", async ({ page }) => {
+  const answers = managedAnswers()
+  const second = { ...managed("b")[0], serviceId: "second", serviceName: "Backup" }
+  answers["/project/p1/resource-types"] = [...answers["/project/p1/resource-types"] as object[], second]
+  answers["/project/p1/cloud/archive"] = { ...row("second", "BUCKET", "archive", { bucketName: "archive" }), region: "common" }
+  const sent = await open(page, "/p/p1/object-storage", answers)
+  await choose(page, "b")
+  await page.getByRole("button", { name: "Create bucket" }).first().click()
+  const dialog = page.getByRole("dialog")
+  await dialog.getByRole("combobox").click()
+  await expect(page.getByRole("option")).toHaveText([/store-b/, /Backup/])
+  await page.getByRole("option", { name: /Backup/ }).click()
+  await dialog.getByLabel("Bucket name").fill("archive")
+  const dismissed = page.waitForEvent("dialog").then((prompt) => prompt.dismiss())
+  await page.goBack()
+  await dismissed
+  await dialog.getByRole("button", { name: "Create bucket" }).click()
+  await expect.poll(() => sent[0]?.service).toBe("second")
+  const action = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/cloud/archive/action"))
+  await page.goto("/p/p1/object-storage/archive?location=a")
+  await expect(placeButton(page)).toHaveAccessibleName("Location: City b")
+  expect((await action).headers()["x-service-id"]).toBe("second")
+})
+
+test("without new offerings, sandbox and function rows are still listed", async ({ page }) => {
+  const answers = managedAnswers()
+  answers["/project/p1/resource-types"] = [places[0], { ...places[1], counts: { SANDBOX: 1, FUNCTION: 1 } }]
+  answers["/project/p1/service"] = []
+  answers["/project/p1/resource?type=SANDBOX&location=b"] = [row("off", "SANDBOX", "box", { name: "retained-box", status: "RUNNING" })]
+  answers["/project/p1/functions?location=b"] = [{ id: "f", name: "retained-app", serviceId: "off", status: "IDLE" }]
+  await open(page, "/p/p1/sandboxes?location=b", answers)
+  await expect(page.getByText("retained-box")).toBeVisible()
+  await expect(page.getByRole("button", { name: "New sandbox" })).toBeDisabled()
+  await page.getByRole("link", { name: "Functions", exact: true }).click()
+  await expect(page.getByText("retained-app", { exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "New function" })).toBeDisabled()
+  await choose(page, "a")
+  await expect(page.getByRole("link", { name: "Functions", exact: true })).toHaveCount(0)
+})
+
+test("a second sandbox provider supplies its own limits and actions even when it is not the default", async ({ page }) => {
+  const answers = managedAnswers()
+  const other = { ...managed("b")[2], serviceId: "other", serviceName: "Other" }
+  answers["/project/p1/resource-types"] = [...answers["/project/p1/resource-types"] as object[], other]
+  answers["/project/p1/service"] = [...answers["/project/p1/service"] as object[], {
+    id: "other", sandboxLimits: { maxTimeoutSeconds: 120 }, functions: { maxMemoryMi: 2048 }, sandboxTemplates: [{ name: "base-other" }],
+  }]
+  const box = row("other", "SANDBOX", "box", { name: "my-box", status: "RUNNING" })
+  answers["/project/p1/resource?type=SANDBOX&location=b"] = [box]
+  answers["/project/p1/functions?location=b"] = [{ id: "f", name: "app", serviceId: "other", status: "IDLE", image: "images.example.org/app:1" }]
+  const sent = await open(page, "/p/p1/sandboxes?location=b", answers)
+  await page.getByRole("button", { name: "Actions for my-box" }).click()
+  const extend = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith(`/${box.id}/action`))
+  await page.getByRole("menuitem", { name: "Extend by 1 hour" }).click()
+  expect((await extend).headers()["x-service-id"]).toBe("other")
+  expect((await extend).postDataJSON().data.timeoutSeconds).toBe(120)
+  await page.getByRole("link", { name: "Functions", exact: true }).click()
+  await page.getByRole("button", { name: "Actions for app" }).click()
+  await page.getByRole("menuitem", { name: "Deploy new version" }).click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog).toContainText("2048 MiB;")
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  await page.getByRole("combobox", { name: "Provider" }).click()
+  await expect(page.getByRole("option")).toHaveText([/run-b/, /Other/])
+  await page.getByRole("option", { name: /Other/ }).click()
+  await page.getByRole("button", { name: "New function" }).click()
+  await dialog.getByLabel("Name", { exact: true }).fill("testapp")
+  await dialog.getByLabel("Image", { exact: true }).fill("images.example.org/app:1")
+  await dialog.getByRole("button", { name: "Create function" }).click()
+  await expect.poll(() => sent[0]?.service).toBe("other")
+})
+
+test("repository totals include both registries elsewhere before billing has counted them", async ({ page }) => {
+  const answers = managedAnswers()
+  answers["/project/p1/resource-types"] = [...places, ...managed("a"), ...managed("b"), { ...managed("b")[3], serviceId: "other" }]
+  const services: string[] = []
+  page.on("request", (r) => {
+    if (r.method() === "GET" && r.url().includes("/registry/repositories?location=b")) services.push(r.headers()["x-service-id"])
+  })
+  await open(page, "/p/p1/registry?location=a", answers)
+  await expect(page.getByRole("button", { name: "4 in City b" })).toBeVisible()
+  expect(services.sort()).toEqual(["other", "reg-b"])
+})
+
+test("registry lists, tags and cluster access use the chosen provider, not the first registry", async ({ page }) => {
+  const answers = managedAnswers()
+  const other = { ...managed("b")[3], serviceId: "other", serviceName: "Other" }
+  const providers = places.map(({ location }) => ({ serviceId: `k8s-${location}`, location, provider: "kamaji", resourceTypes: ["KUBERNETES_CLUSTER"] }))
+  answers["/project/p1/resource-types"] = [...answers["/project/p1/resource-types"] as object[], other, ...providers]
+  answers["/project/p1/registry/tags?repository=app&location=b"] = [{ name: "v1", digest: "one" }]
+  const clusters = providers.map(({ serviceId }) => row(serviceId, "KUBERNETES_CLUSTER", "pc-1", { cluster: { name: "prod" } }))
+  // A closed provider is still attached but no longer appears in resource-types.
+  answers["/project/p1/service"] = [...answers["/project/p1/service"] as object[], { id: "closed", provider: "kamaji", location: "b" }]
+  answers["/project/p1/resource?type=KUBERNETES_CLUSTER"] = [...clusters,
+    { ...row("closed", "KUBERNETES_CLUSTER", "pc-2", { cluster: { name: "existing" } }), region: "common" }]
+  const sent = await open(page, "/p/p1/registry?location=b", answers)
+  await page.getByRole("combobox", { name: "Provider" }).click()
+  const otherList = page.waitForRequest((r) => r.url().includes("/repositories?location=b") && r.headers()["x-service-id"] === "other")
+  await page.getByRole("option", { name: /Other/ }).click()
+  await otherList
+  const tags = page.waitForRequest((r) => r.method() === "GET" && r.url().includes("/registry/tags"))
+  await page.getByRole("button", { name: "app", exact: true }).click()
+  await expect(page.getByRole("heading", { name: "v1" })).toBeVisible()
+  expect((await tags).headers()["x-service-id"]).toBe("other")
+  await page.getByRole("tab", { name: "Access tokens" }).click()
+  await page.getByRole("button", { name: "Use in cluster" }).click()
+  const picker = page.getByLabel("Cluster", { exact: true })
+  await expect(picker).toBeEnabled()
+  await picker.click()
+  await expect(page.getByRole("option", { name: /prod .*City b/ })).toBeVisible()
+  await expect(page.getByRole("option", { name: /existing .*City b/ })).toBeVisible()
+  await page.getByRole("option", { name: /prod .*City a/ }).click()
+  await page.getByRole("button", { name: "Give access" }).click()
+  await expect.poll(() => sent[0]).toEqual({ path: "/project/p1/registry/cluster-access", service: "other", body: { clusterId: clusters[0].id, namespace: "default" } })
+})
+
+test("a registry with retained rows but no offering cannot create an access token elsewhere", async ({ page }) => {
+  const answers = managedAnswers()
+  answers["/project/p1/resource-types"] = [places[0], ...managed("a"), { ...places[1], counts: { REGISTRY: 1 } }]
+  const total = page.waitForRequest((r) => r.method() === "GET" && r.url().includes("/registry/repositories?location=b&limit=1"))
+  await open(page, "/p/p1/registry?location=a", answers)
+  expect((await total).headers()["x-service-id"]).toBeUndefined()
+  await page.getByRole("button", { name: "2 in City b" }).click()
+  await expect(page.getByRole("button", { name: "app", exact: true })).toBeVisible()
+  await page.getByRole("tab", { name: "Access tokens" }).click()
+  await expect(page.getByText("No access tokens", { exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "New access token" })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Use in cluster" })).toHaveCount(0)
+})
+
+test("a location search result opens the bucket's own store", async ({ page }) => {
+  const answers = managedAnswers()
+  answers["/search/p1"] = [{ type: "BUCKET", data: { id: "archive", name: "archive", serviceId: "store-b" } }]
+  answers["/project/p1/cloud/archive"] = { ...row("store-b", "BUCKET", "archive", { bucketName: "archive" }), region: "common" }
+  await open(page, "/p/p1/file-shares?location=a", answers)
+  await expect(placeButton(page)).toHaveAccessibleName("Location: City a")
+  await page.keyboard.press("Control+k")
+  await page.getByRole("option", { name: /archive.*City b/ }).click()
+  await expect(page).toHaveURL(/object-storage\/archive\?location=b$/)
+  await expect(page.getByText("This bucket is empty")).toBeVisible()
+})
+
+test("a function's image picker reads repositories and tags from its own location", async ({ page }) => {
+  const answers = managedAnswers()
+  answers["/project/p1/registry?location=b"] = { host: "images.example.org", prefix: "p1", functions: true }
+  answers["/project/p1/registry/tags?repository=app&location=b"] = [{ name: "v1", digest: "one" }]
+  await open(page, "/p/p1/functions?location=b", answers)
+  await page.getByRole("button", { name: "New function" }).first().click()
+  await page.getByRole("combobox", { name: "Repository" }).click()
+  await page.getByRole("option", { name: "app" }).click()
+  await page.getByRole("combobox", { name: "Tag" }).click()
+  await page.getByRole("option", { name: "v1" }).click()
+  await expect(page.getByLabel("Image", { exact: true })).toHaveValue("images.example.org/p1/app:v1")
+})
+
+test("listing registries does not change a storage-only project's default scope", async ({ page }) => {
+  const [store, , , registry] = managed("a")
+  const request = page.waitForRequest((r) => r.method() === "POST" && r.url().includes("/resource?type=BUCKET"))
+  await open(page, "/p/p1/object-storage", { "/project/p1/resource-types": [registry, store] })
+  expect((await request).headers()["x-service-id"]).toBe("store-a")
+})
+
+test("templates stay visible when only the second sandbox provider supports E2B", async ({ page }) => {
+  const answers = managedAnswers()
+  const other = { ...managed("b")[2], serviceId: "other", serviceName: "Other" }
+  answers["/project/p1/resource-types"] = [...answers["/project/p1/resource-types"] as object[], other]
+  answers["/project/p1/service"] = [{ id: "run-b" }, { id: "other", sandboxE2B: true }]
+  answers["/project/p1/sandbox-templates?location=b"] = [{ id: "tpl", name: "sample", serviceId: "other", builds: [], ready: true }]
+  const sent = await open(page, "/p/p1/sandboxes?location=b", answers)
+  await page.route(`${API}/project/p1/sandbox-templates/capabilities`, (route) => route.fulfill({
+    headers: CORS, json: { data: { importEnabled: true, runtime: { cpu: 1, memoryGiB: 2, maxCpu: 4, maxMemoryGiB: 8 }, build: { cpu: 2 } } },
+  }))
+  await page.getByRole("tab", { name: "Templates" }).click()
+  const importButton = page.getByRole("button", { name: "Import image digest" })
+  await page.getByRole("button", { name: "Actions for sample" }).click()
+  const caps = page.waitForRequest((r) => r.method() === "GET" && r.url().endsWith("/sandbox-templates/capabilities"))
+  await page.getByRole("menuitem", { name: "New build" }).click()
+  expect((await caps).headers()["x-service-id"]).toBe("other")
+  await expect(page.getByLabel("Builder vCPU")).toHaveValue("2")
+  await page.getByRole("button", { name: "Cancel" }).click()
+  await expect(importButton).toBeDisabled()
+  await expect(page.getByText("Choose a provider that supports E2B to import an image.")).toBeVisible()
+  await page.getByRole("combobox", { name: "Provider" }).click()
+  await page.getByRole("option", { name: /Other/ }).click()
+  await importButton.click()
+  await page.getByLabel("Image digest", { exact: true }).fill(`ghcr.io/acme/app@sha256:${"a".repeat(64)}`)
+  await page.getByLabel("Template name").fill("app")
+  await page.getByRole("dialog").getByRole("button", { name: "Import image" }).click()
+  await expect.poll(() => sent[0]?.service).toBe("other")
+})
+
+test("a template takes preparation settings from the provider of the row", async ({ page }) => {
+  const answers = managedAnswers()
+  const other = { ...managed("b")[2], serviceId: "other" }
+  answers["/project/p1/resource-types"] = [...answers["/project/p1/resource-types"] as object[], other]
+  answers["/project/p1/sandbox-templates?location=b"] = [{ id: "tpl", name: "sample", serviceId: "other", builds: [], ready: true }]
+  answers["/project/p1/sandbox-templates/tpl/prepare"] = { enabled: true, pulled: 1, total: 2 }
+  await open(page, "/p/p1/sandboxes?location=b", answers)
+  await page.route(`${API}/project/p1/sandbox-templates/capabilities`, (route) => route.fulfill({
+    headers: CORS, json: { data: { warmingEnabled: route.request().headers()["x-service-id"] === "other" } },
+  }))
+  await page.getByRole("tab", { name: "Templates" }).click()
+  await page.getByRole("button", { name: "Actions for sample" }).click()
+  await page.getByRole("menuitem", { name: "Prepare" }).click()
+  await expect(page.getByText("Coverage: 1/2 nodes")).toBeVisible()
 })

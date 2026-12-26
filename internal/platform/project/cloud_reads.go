@@ -174,6 +174,7 @@ var serviceResourceTypes = map[string][]string{
 	"kubernetes":   {cloud.TypeKubernetesCluster}, // Kamaji managed k8s (the kamaji provider's only slug)
 	"database":     {cloud.TypeDatabaseCluster},   // Managed databases (the dbaas provider's only slug)
 	"object-store": {cloud.TypeBucket},
+	"registry":     {cloud.TypeRegistry},
 	"shares":       {cloud.TypeShare},   // TrueNAS NFS/SMB
 	"dns":          {cloud.TypeDNSZone}, // PowerDNS, or a zone at Cloudflare
 	"sandbox":      {cloud.TypeSandbox}, // gVisor sandboxes (the sandbox provider's only slug)
@@ -298,7 +299,7 @@ func (h *Handler) resourceTypes(w http.ResponseWriter, r *http.Request) {
 		// A ceph-s3 provider carries a single config.region (its RGW zonegroup) instead of a
 		// regions map. Without this synthetic entry it contributes NO location, and the client's cloud
 		// scope (x-service-id / x-region-id) is never resolved — the whole Object storage page stays empty.
-		if len(regions) == 0 && (es.IsObjectStore() || es.IsTrueNAS() || es.ServesDNS()) {
+		if len(regions) == 0 && (es.IsObjectStore() || es.IsTrueNAS() || es.ServesDNS() || es.IsRegistry()) {
 			if r := es.CephRegion(); r != "" {
 				regions = map[string]any{r: map[string]any{}}
 			}

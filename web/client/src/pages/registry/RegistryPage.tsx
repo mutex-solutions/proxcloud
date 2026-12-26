@@ -1,6 +1,6 @@
 // Container registry: the project's private images, what they take of its quota, and the tokens that push and pull them.
-import { useId, useState } from "react"
-import { useIsFetching, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useContext, useId, useState } from "react"
+import { useIsFetching, useMutation, useQueries, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { ChevronRight, Package, RefreshCw, Tags, Trash2, TriangleAlert } from "lucide-react"
 
@@ -14,14 +14,14 @@ import {
 } from "@/components/ui/dialog"
 import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { ApiError, apiFetch } from "@/lib/api"
+import { ApiError, apiFetch, apiFetchEnvelope } from "@/lib/api"
 import { fmtBytes, fmtDateTime, timeAgo } from "@/lib/format"
-import { useCursorList, useProjectId } from "@/lib/hooks"
-import type { Registry, RegistryTag, RegistryTagDeleted } from "@/lib/types"
+import { LocationContext, locationName, useProjectId } from "@/lib/hooks"
+import type { Location, Registry, RegistryTag, RegistryTagDeleted } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { Snippet } from "@/pages/platform/SandboxApiKeys"
 import { LoadError, RegistryTokens } from "./RegistryTokens"
-import { loginCommand, useRegistry } from "./useRegistry"
+import { loginCommand, useRegistry, useRepositories, useTags, type RegistryTarget } from "./useRegistry"
 
 function Loading({ subject }: { subject: string }) {
   return (
@@ -81,11 +81,8 @@ function Usage({ registry }: { registry: Registry }) {
 // for a function's rollback.
 const keptByPlatform = (repository: string, tag: string) => repository.startsWith("functions/") || tag.startsWith("proxcloud-")
 
-function TagList({ pid, repository, onDelete }: { pid: string; repository: string; onDelete: (tag: RegistryTag) => void }) {
-  const tags = useQuery({
-    queryKey: ["registry", pid, "tags", repository],
-    queryFn: () => apiFetch<RegistryTag[]>(`/project/${pid}/registry/tags?repository=${encodeURIComponent(repository)}`),
-  })
+function TagList({ pid, target, repository, onDelete }: { pid: string; target: RegistryTarget; repository: string; onDelete: (tag: RegistryTag) => void }) {
+  const tags = useTags(pid, target, repository)
   if (tags.error) return <LoadError subject="tags" error={tags.error} retry={() => void tags.refetch()} />
   if (!tags.data) return <Loading subject="tags" />
   if (!tags.data.length) return <EmptyState icon={Tags} title="No tags in this repository" />
@@ -146,11 +143,11 @@ function deletedToast({ imageDeleted, cleanupPending }: RegistryTagDeleted) {
   }
 }
 
-function DeleteTagDialog({ pid, repository, tag, onClose }: { pid: string; repository: string; tag: RegistryTag; onClose: () => void }) {
+function DeleteTagDialog({ pid, target, repository, tag, onClose }: { pid: string; target: RegistryTarget; repository: string; tag: RegistryTag; onClose: () => void }) {
   const qc = useQueryClient()
   const remove = useMutation({
     mutationFn: () =>
-      apiFetch<RegistryTagDeleted>(`/project/${pid}/registry/tags?repository=${encodeURIComponent(repository)}&tag=${encodeURIComponent(tag.name)}`, { method: "DELETE" }),
+      apiFetch<RegistryTagDeleted>(`/project/${pid}/registry/tags?repository=${encodeURIComponent(repository)}&tag=${encodeURIComponent(tag.name)}${target.search.replace("?", "&")}`, { method: "DELETE", cloud: target.cloud }),
     onSuccess: (result) => {
       deletedToast(result)
       void qc.invalidateQueries({ queryKey: ["registry", pid] })
@@ -193,9 +190,35 @@ function DeleteTagDialog({ pid, repository, tag, onClose }: { pid: string; repos
   )
 }
 
-function Repositories({ pid }: { pid: string }) {
+// A REGISTRY row measures bytes, not repositories. Read the other registries only for an empty list.
+function EmptyRepositories({ pid }: { pid: string }) {
+  const selection = useContext(LocationContext)
+  const providers = useQueryClient().getQueryData<Location[]>(["locations", pid]) ?? []
+  const others = selection?.choices.filter((p) => p.location !== selection.current.location) ?? []
+  const totals = useQueries({ queries: others.map(({ location, counts }) => {
+    const ids = [...new Set(providers.filter((p) => p.location === location && p.resourceTypes?.includes("REGISTRY")).map((p) => p.serviceId))]
+    if (!ids.length && counts?.REGISTRY) ids.push(undefined) // retained registry, no new offering
+    return {
+      queryKey: ["registry", pid, "repository-count", ids, location],
+      queryFn: async () => {
+        const path = `/project/${pid}/registry/repositories?location=${encodeURIComponent(location)}&limit=1`
+        const pages = await Promise.all(ids.map((id) => apiFetchEnvelope<string[]>(path, id ? { headers: { "x-service-id": id } } : {})))
+        return pages.reduce((n, page) => n + (page.paging?.total ?? page.data?.length ?? 0), 0)
+      },
+    }
+  }) })
+  return <EmptyState icon={Package} title={`No repositories yet${selection ? ` in ${locationName(selection.current)}` : ""}`}
+    hint="A repository appears here after its first image is pushed."
+    action={selection && others.map((p, i) => totals[i].data ? (
+      <Button key={p.location} variant="link" size="sm" onClick={() => selection.select(p.location)}>
+        {totals[i].data} in {locationName(p)}
+      </Button>
+    ) : null)} />
+}
+
+function Repositories({ pid, target }: { pid: string; target: RegistryTarget }) {
   const id = useId()
-  const list = useCursorList<string>(["registry", pid, "repositories"], `/project/${pid}/registry/repositories`)
+  const list = useRepositories(pid, target)
   const [selected, setSelected] = useState<string | null>(null)
   const [toDelete, setToDelete] = useState<{ repository: string; tag: RegistryTag } | null>(null)
   // Rows that are there stay when the next page or a refresh fails.
@@ -203,7 +226,7 @@ function Repositories({ pid }: { pid: string }) {
   const error = list.error && <LoadError subject="repositories" error={list.error} retry={retry} />
   if (list.isPending) return <Loading subject="repositories" />
   if (!list.rows.length) {
-    return error || <EmptyState icon={Package} title="No repositories yet" hint="A repository appears here after its first image is pushed." />
+    return error || <EmptyRepositories pid={pid} />
   }
   return (
     <div className="space-y-3">
@@ -226,7 +249,7 @@ function Repositories({ pid }: { pid: string }) {
                 <span className="wrap-anywhere">{name}</span>
               </Button>
               <div id={panelId} hidden={!expanded} className="border-t bg-background p-4">
-                {expanded && <TagList pid={pid} repository={name} onDelete={(tag) => setToDelete({ repository: name, tag })} />}
+                {expanded && <TagList pid={pid} target={target} repository={name} onDelete={(tag) => setToDelete({ repository: name, tag })} />}
               </div>
             </li>
           )
@@ -239,7 +262,7 @@ function Repositories({ pid }: { pid: string }) {
         count={list.rows.length}
         noun="repo"
       />
-      {toDelete && <DeleteTagDialog pid={pid} {...toDelete} onClose={() => setToDelete(null)} />}
+      {toDelete && <DeleteTagDialog pid={pid} target={target} {...toDelete} onClose={() => setToDelete(null)} />}
     </div>
   )
 }
@@ -260,6 +283,7 @@ export default function RegistryPage() {
     if (attaching) return <Loading subject="container registry" />
     return (
       <EmptyState
+        resourceType="REGISTRY"
         title="Container registry is not available in this project"
         hint="It is not set up for this project. If it should be, ask your operator."
         action={<Button variant="outline" onClick={refresh}>Check again</Button>}
@@ -273,9 +297,12 @@ export default function RegistryPage() {
         eyebrow="Platform"
         description="Private container images of this project."
         actions={
-          <Button variant="outline" size="sm" onClick={refresh} disabled={fetching} aria-label="Refresh registry">
-            <RefreshCw className={fetching ? "size-4 animate-spin" : "size-4"} />
-          </Button>
+          <>
+            {registry.picker}
+            <Button variant="outline" size="sm" onClick={refresh} disabled={fetching} aria-label="Refresh registry">
+              <RefreshCw className={fetching ? "size-4 animate-spin" : "size-4"} />
+            </Button>
+          </>
         }
       />
       {info?.state === "UNAVAILABLE" && (
@@ -293,14 +320,14 @@ export default function RegistryPage() {
           : <Loading subject="storage usage" />}
       </section>
       {/* Keyed by project: an open dialog, with a new token in it, must not stay for the next one. */}
-      <Tabs key={pid} defaultValue="images">
+      <Tabs key={`${pid}:${registry.target.cloud?.serviceId}`} defaultValue="images">
         <TabsList>
           <TabsTrigger value="images">Images</TabsTrigger>
           <TabsTrigger value="tokens">Access tokens</TabsTrigger>
         </TabsList>
         <TabsContent value="images" className="grid min-w-0 grid-cols-1 gap-4">
           <h2 className="sr-only">Repositories</h2>
-          <Repositories pid={pid} />
+          <Repositories pid={pid} target={registry.target} />
           {info && (
             <details className="min-w-0 border p-4">
               <summary className="cursor-pointer text-sm font-medium">Push an image</summary>
@@ -323,7 +350,7 @@ export default function RegistryPage() {
           </p>
         </TabsContent>
         <TabsContent value="tokens" className="min-w-0">
-          <RegistryTokens pid={pid} />
+          <RegistryTokens pid={pid} target={registry.target} />
         </TabsContent>
       </Tabs>
     </div>

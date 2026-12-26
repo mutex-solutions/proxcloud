@@ -22,7 +22,7 @@ import { fmtDate, timeAgo } from "@/lib/format"
 import type { RegistryToken } from "@/lib/types"
 import { Snippet } from "@/pages/platform/SandboxApiKeys"
 import { UseInCluster } from "./UseInCluster"
-import { loginCommand, useRegistry } from "./useRegistry"
+import { loginCommand, useRegistryInfo, type RegistryTarget } from "./useRegistry"
 
 export function LoadError({ subject, error, retry }: { subject: string; error: Error; retry: () => void }) {
   return (
@@ -41,9 +41,9 @@ const LIFETIMES = [["never", "Does not expire"], ["30", "30 days"], ["90", "90 d
 const label = (t: RegistryToken) => (t.name || t.hint) + (t.refId ? ` (${t.refId})` : "")
 const expired = (t: RegistryToken) => !!t.expiresAt && Date.parse(t.expiresAt) <= Date.now()
 
-function CreateDialog({ pid, onClose }: { pid: string; onClose: () => void }) {
+function CreateDialog({ pid, target, onClose }: { pid: string; target: RegistryTarget; onClose: () => void }) {
   const qc = useQueryClient()
-  const registry = useRegistry(pid)
+  const registry = useRegistryInfo(pid, target)
   const host = registry.data?.host
   const id = useId()
   const [name, setName] = useState("")
@@ -51,7 +51,7 @@ function CreateDialog({ pid, onClose }: { pid: string; onClose: () => void }) {
   const [days, setDays] = useState("never")
   const create = useMutation({
     mutationFn: () => apiFetch<{ token: string }>(`/project/${pid}/registry/tokens`, {
-      method: "POST",
+      method: "POST", cloud: target.cloud,
       body: {
         name: name.trim(),
         push: access === "push",
@@ -137,11 +137,11 @@ function CreateDialog({ pid, onClose }: { pid: string; onClose: () => void }) {
   )
 }
 
-export function RegistryTokens({ pid }: { pid: string }) {
+export function RegistryTokens({ pid, target }: { pid: string; target: RegistryTarget }) {
   const qc = useQueryClient()
   const tokens = useQuery({
-    queryKey: ["registry", pid, "tokens"],
-    queryFn: () => apiFetch<RegistryToken[]>(`/project/${pid}/registry/tokens`),
+    queryKey: ["registry", pid, "tokens", ...target.key],
+    queryFn: () => apiFetch<RegistryToken[]>(`/project/${pid}/registry/tokens${target.search}`, { cloud: target.cloud }),
     enabled: !!pid,
   })
   const [creating, setCreating] = useState(false)
@@ -198,10 +198,12 @@ export function RegistryTokens({ pid }: { pid: string }) {
           made it: it stops working when that member leaves the project. One made with Use in cluster stops when its
           cluster is deleted.
         </p>
-        <div className="flex gap-2 max-sm:flex-wrap">
-          <UseInCluster pid={pid} />
-          <Button onClick={() => setCreating(true)}><Plus aria-hidden="true" /> New access token</Button>
-        </div>
+        {(!target.search || target.cloud) && (
+          <div className="flex gap-2 max-sm:flex-wrap">
+            <UseInCluster pid={pid} target={target} />
+            <Button onClick={() => setCreating(true)}><Plus aria-hidden="true" /> New access token</Button>
+          </div>
+        )}
       </div>
       {/* The rows that were read stay when a refresh fails. "None" is said only of a list that was read just now. */}
       {tokens.error && <LoadError subject="access tokens" error={tokens.error} retry={() => void tokens.refetch()} />}
@@ -211,7 +213,7 @@ export function RegistryTokens({ pid }: { pid: string }) {
         <EmptyState icon={KeyRound} title="No access tokens" hint="To push your first image, create one with the access Pull and push." />
       )}
 
-      {creating && <CreateDialog pid={pid} onClose={() => setCreating(false)} />}
+      {creating && <CreateDialog pid={pid} target={target} onClose={() => setCreating(false)} />}
 
       <Dialog open={!!toRevoke} onOpenChange={(o) => !o && !revoke.isPending && setToRevoke(null)}>
         <DialogContent>

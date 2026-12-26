@@ -1463,8 +1463,12 @@ above as `<cluster name> / <namespace>`, with the cluster's external id as `refI
 `namespace`; `DELETE` ends it. Two clusters can have one name: `refId` tells them apart. It hangs on no member and ends with
 the cluster.
 
-- A second call for the namespace puts a new token into the Secret and revokes the old one. Labels and annotations somebody
-  added to the Secret stay. A copy of the Secret in another namespace ends with the old token.
+- Any cluster in the project can pull. Match its `serviceId` to the `id` in `GET /api/v1/project/{id}/service` for its
+  `location`, even if the provider no longer offers new clusters.
+- `x-service-id` chooses the registry. A second call for the same namespace and registry replaces its token and revokes
+  the old one, including in copies of the Secret. Other registry logins, labels and annotations stay in place.
+  With several registries, if the portal cannot tell which registry an older login belongs to, it returns `409` without
+  changing the Secret or tokens. Revoke the old token before trying again.
 - One request per cluster at a time: a second one is refused with `409` while the first runs. Give several namespaces their
   login one after the other.
 - `404`: a cluster that is not the project's, or a project without a container registry. `400`: not the name of a namespace.

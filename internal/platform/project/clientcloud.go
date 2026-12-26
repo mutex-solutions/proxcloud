@@ -191,6 +191,10 @@ func (h *Handler) projectServices(w http.ResponseWriter, r *http.Request) {
 			delete(dto, "functions")
 		}
 		if es.IsKamaji() {
+			// Existing clusters still have a location when the provider no longer offers new ones.
+			if at, err := h.esSvc.LocationOf(r.Context(), es); err == nil && at != "" {
+				dto["location"] = at
+			}
 			dto["kubernetesBlockVolumes"] = h.projectBlockVolumes(r.Context(), p, es)
 			dto["kubernetesHA"] = h.kamajiHA(r.Context(), es)
 		}
