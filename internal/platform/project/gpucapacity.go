@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -27,6 +28,17 @@ type gpuCapacityEntry struct {
 	// MaxOnOneSocket is the same for a server with gpuSameSocket.
 	MaxPerServer   int `json:"maxPerServer"`
 	MaxOnOneSocket int `json:"maxOnOneSocket"`
+	// Kubernetes is the same for the nodes of clusters, which get other cards than servers do. Absent = the model has none
+	// set apart for them.
+	Kubernetes *kubernetesGPUCapacity `json:"kubernetes,omitempty"`
+}
+
+// kubernetesGPUCapacity is the cards of a model that are set apart for Kubernetes nodes. MaxPerServer is how many one node
+// can get.
+type kubernetesGPUCapacity struct {
+	Available    int `json:"available"`
+	Total        int `json:"total"`
+	MaxPerServer int `json:"maxPerServer"`
 }
 
 type gpuCapacityResponse struct {
@@ -83,8 +95,8 @@ func (h *Handler) projectGPUCapacity(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, resp)
 }
 
-// gpuCapacityForService counts the cards of each GPU model and the free ones among them across the cluster, cached
-// briefly.
+// gpuCapacityForService counts the cards of each GPU model and the free ones among them across the cluster, those for
+// servers and those for Kubernetes nodes apart, cached briefly.
 func (h *Handler) gpuCapacityForService(ctx context.Context, es *externalservice.ExternalService) ([]gpuCapacityEntry, error) {
 	key := es.ID
 	if v, ok := gpuCapacityCache.Load(key); ok {
@@ -101,11 +113,22 @@ func (h *Handler) gpuCapacityForService(ctx context.Context, es *externalservice
 	if err != nil {
 		return nil, err
 	}
+	var pools pve.GPUPools
+	if es.PVEHasKubernetesGPUs() { // it reads the mappings once more, which no other site has to pay for
+		pools, err = ps.GPUPools(ctx, es.PVEKubernetesGPUAliasOf, func(ctx context.Context) ([]pve.GPUHold, error) { return h.GPUHolds(ctx, es) })
+	}
+	if err != nil {
+		return nil, err
+	}
 	caps := make([]gpuCapacityEntry, 0, len(aliases))
 	for _, alias := range slices.Sorted(maps.Keys(aliases)) {
 		e := gpuCapacityEntry{Model: alias}
 		e.Total, e.Available = cards.Count(alias)
 		e.MaxPerServer, e.MaxOnOneSocket = cards.Room(alias)
+		if slices.ContainsFunc(aliases[alias], func(id string) bool { return es.PVEKubernetesGPUAliasOf(id) != "" }) {
+			e.Kubernetes = &kubernetesGPUCapacity{}
+			e.Kubernetes.Total, e.Kubernetes.Available, e.Kubernetes.MaxPerServer = pools.Count(alias)
+		}
 		caps = append(caps, e)
 	}
 	gpuCapacityCache.Store(key, gpuCapacityCached{at: time.Now(), caps: caps})

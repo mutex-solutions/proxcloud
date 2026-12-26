@@ -182,7 +182,7 @@ The shape is documented in the header of `proxmox.go`:
     "importStorage": "nas-templates",                    // store with import content for customer images; absent = none
     "isoStorage": "local",                               // Kubernetes workers' bootstrap ISOs: node-local only (managed-k8s.md)
     "templates": {},                                     // optional pins or overlays on the discovered OS templates
-    "gpus": {},                                          // {mappingId: {"alias": "nvidia-4090"}}
+    "gpus": {},                                          // {mappingId: {"alias": "nvidia-4090"}}; "kubernetes": true: for Kubernetes nodes, not servers
     "nvidiaDriver": {"geforce": true},                   // the image with the NVIDIA driver goes with GeForce cards too; absent = off
     "overcommit": {"cpu": 4},
     "reservedPlatformMemory": {"pve1": 16384},           // MiB per node held for the platform's autoscaled groups; written by a platform run only, a save keeps it
@@ -240,7 +240,8 @@ Typed accessors used by the rest of the code:
 | `PVEImportUnknownSizeMaxGiB()` | `importUnknownSizeMaxGiB` | how large an image whose server states no size may get, spooled on the portal; absent = such a URL is refused |
 | `PVEVolumeProfileFunc()` | `storageProfiles`, `capabilities`, `storageClasses` | resolves each synced disk's own profile and storage class |
 | `PVETemplates()`, `PVEImageCatalog()`, `PVEImages()` | `templates` | OS templates servers are cloned from: discovered from cluster tags ([images/README.md](../images/README.md)); an entry with `vmid` + `node` pins one, any other entry overlays `name`, `osDistro`, `minDiskGb`. `minDiskGb` can ask for more than the template's own disk, never for less: a clone is at least that large, so the image list states it as the minimum (`PVEImages`) and a create counts it in the quota (a pin's is read again at the create) |
-| `PVEGPUAliases()` / `PVEGPUMappingsFor(alias)` | `gpus` | PCI mapping ids per GPU alias |
+| `PVEGPUAliases()` / `PVEGPUMappingsFor(alias)` | `gpus` | PCI mapping ids per GPU alias: all of them / those whose cards go to servers |
+| `PVEGPUAliasOf(id)` / `PVEServerGPUAliasOf(id)` / `PVEKubernetesGPUAliasOf(id)` | `gpus` | GPU alias of a mapping: of either kind (billing, quota) / for servers / for Kubernetes nodes |
 | `PVENvidiaGeForce()` | `nvidiaDriver.geforce` (default off, only `true` turns it on) | whether servers with a GeForce card may use the image with the NVIDIA driver |
 | `PVEOvercommitCPU()` | `overcommit.cpu` (default 4) | scheduler CPU overcommit |
 | `PVEDefaultQuota()` | `provisioning.quota` | quota of every project without its own (applied live) |
@@ -931,11 +932,25 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   Without it the cards are used in the order of their addresses and `gpuSameSocket` is refused for two or more. A server
   that runs is never changed; `POST /admin/service/{id}/server/{vmid}/sort-gpus` gives a stopped one the same cards in
   order. A resize to a flavor with another GPU model or count, and a rollback or restore to a card that another server
-  has by now, are refused with 409; a server whose restore failed keeps its cards for the next one. A server made from an image never takes the `hostpciN` and `numaN` of the image.
+  has by now or that is set apart for Kubernetes nodes, are refused with 409; a server whose restore failed keeps its cards for the next one. A server made from an image never takes the `hostpciN` and `numaN` of the image.
   A server's GPUs, for billing, quota, a resize and a restore, are its `hostpciN` entries on a mapping in `gpus`. When
   they are fewer than its `g-<model>x<n>` tag says, its other passed-through devices count too, up to that number
   (`gpuDevs`): a mapping can leave `gpus` while a server still uses it. They count as the tag's model, or, when the
   model was renamed in `gpus` since, as the one of the server's GPUs that are still there.
+- **GPUs for Kubernetes nodes** (`"kubernetes": true` in `gpus`; `gpu_kubernetes.go`, from v0.19.0). The nodes of a group are copies of
+  one machine template, so none can be given a card of its own: the template names a mapping with many cards, and Proxmox
+  picks a free one at each start. The placement, the inventory and the capacity of servers leave such a mapping out, billing and
+  quota count its cards by the alias like all others. What a node of Proxmox can offer is its entries, minus the
+  `hostpciN` of every VM that names the mapping (`GPUPools`). It offers none while the mapping is not sound there: an entry that is not exactly
+  one address, that names no IOMMU group, that the scan refused or has not seen, or that does not fit the hardware (Proxmox compares every entry
+  with it before each start, `check-node`; a mapping missing from that answer is not sound either); two entries on one card or in one IOMMU group;
+  another GPU in the group of a card, also one without a mapping (`peers=` in the description, which the scan writes for these mappings only); another mapping of Proxmox on one of
+  the cards or groups; a VM with one of the cards by its address; a card that is not from NVIDIA or older than Turing, by its device id. The other nodes go on.
+  A server's card counts as held as soon as a VM has any mapping that names the card or its group, so a card that is in both
+  kinds of mapping by mistake is never given out twice. A VM made by hand that has a card through the mapping is counted while it is there; the scan
+  only takes that card from servers (`refused=held-by-name`), and only where it knows which one it is. The mark is read again under the place lock, so a create that waited for it does not pick such a
+  card. A queued build whose card was set apart before its clone fails, and a restore or a rollback to a config that names such a mapping answers 409.
+  Node groups with a GPU flavor are still refused.
 - **The NVIDIA driver image** (`pve/nvidia.go`, `nvidiaImageErr`). The catalog slugs `ubuntu-2604-nvidia` and
   `ubuntu-2404-nvidia` ([images/README.md](../images/README.md#the-nvidia-driver)) are checked against the cards. At create:
   every card of the flavor's model, the chosen ones again under the placement lock, and once more after the clone, right

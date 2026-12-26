@@ -258,9 +258,10 @@ func gpuHolds(svcID, serverExtID string) pgdoc.M {
 }
 
 // holdGPUsBack holds the cards that a restore or a rollback of cr to target gives it, and refuses it when one of them has
-// gone to another server since: two servers would name one card, and only the first of them would start. While a restore
-// runs, and for good when it failed, the VM's config names no card, so without the hold a create would get them and the
-// next restore, the only way back, would be refused.
+// gone to another server since: two servers would name one card, and only the first of them would start. A card that is set
+// apart for Kubernetes nodes by now goes to no server, so not to this one either. While a restore runs, and for good when it
+// failed, the VM's config names no card, so without the hold a create would get them and the next restore, the only way
+// back, would be refused.
 //
 // It is one step with the creates, under the place lock. Each request has a hold of its own, so that one that ends does
 // not take that of another which is about to begin. settleGPUHold ends it.
@@ -275,12 +276,16 @@ func (h *Handler) holdGPUsBack(ctx context.Context, ps *pve.Service, proj *Proje
 	if vm == nil {
 		return serverLookupErr(nil)
 	}
-	work, unlock, err := h.placeLockRequest(ctx, es.ID)
+	work, now, unlock, err := h.placeLockFresh(ctx, es, ps)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	cards, err := h.gpuCards(work, ps, es, "")
+	if model := pve.KubernetesGPUIn(target, now.PVEKubernetesGPUAliasOf); model != "" {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict,
+			fmt.Sprintf("This server had a %s GPU then that is reserved for Kubernetes nodes now, so it cannot go back to that state. Ask your operator", model))
+	}
+	cards, err := h.gpuCards(work, ps, now, "")
 	if err != nil {
 		return err
 	}
@@ -299,11 +304,11 @@ func (h *Handler) holdGPUsBack(ctx context.Context, ps *pve.Service, proj *Proje
 	if h.pveReservations == nil || len(ids) == 0 {
 		return nil
 	}
-	now := time.Now().UTC()
+	at := time.Now().UTC()
 	id := gpuHoldID(es.ID, cr.ExternalID, request)
 	// It does not run out: a failed restore can wait for the next one as long as its server is there.
 	if err := h.pveReservations.col.Upsert(work, id, PVEReservation{ID: id, ServiceID: es.ID, ProjectID: proj.ID, Node: vm.Node, VMID: vm.VMID,
-		GPUMappings: ids, CreatedAt: now, ExpiresAt: now.AddDate(100, 0, 0)}); err != nil {
+		GPUMappings: ids, CreatedAt: at, ExpiresAt: at.AddDate(100, 0, 0)}); err != nil {
 		slog.Error("hold the GPUs of a restore", "project", proj.ID, "server", cr.ExternalID, "err", err)
 		return errQuotaUsageUnavailable()
 	}
@@ -345,9 +350,10 @@ func (h *Handler) settleGPUHold(ctx context.Context, ps *pve.Service, proj *Proj
 	}
 }
 
-// gpuCards reads the provider's GPU cards with who holds them (pve.Service.GPUCards), the holds of GPUHolds included.
+// gpuCards reads the provider's GPU cards for servers with who holds them (pve.Service.GPUCards), the holds of GPUHolds
+// included.
 func (h *Handler) gpuCards(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, alias string) (pve.GPUCards, error) {
-	return ps.GPUCards(ctx, alias, es.PVEGPUAliasOf, func(ctx context.Context) ([]pve.GPUHold, error) { return h.GPUHolds(ctx, es) })
+	return ps.GPUCards(ctx, alias, es.PVEServerGPUAliasOf, func(ctx context.Context) ([]pve.GPUHold, error) { return h.GPUHolds(ctx, es) })
 }
 
 // addressOverQuota is the floatingIps quota's refusal, told apart from a pool that has no address.

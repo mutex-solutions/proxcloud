@@ -303,19 +303,24 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 			return nil, nil, nil, qerr
 		}
 	}
-	// An unmapped GPU flavor fails honestly.
 	gpuAlias, sameSocket := cloud.NormalizeGPUAlias(fl.GPUModel), false
-	gpuMappings := es.PVEGPUMappingsFor(gpuAlias)
 	if v, asked := data["gpuSameSocket"]; asked {
 		var isBool bool
 		if sameSocket, isBool = v.(bool); !isBool {
 			return nil, nil, nil, httpx.BadRequest("gpuSameSocket must be true or false")
 		}
 	}
-	if fl.GPUCount > 0 && len(gpuMappings) == 0 {
-		return nil, nil, nil, httpx.BadRequest(fmt.Sprintf("GPU model %q has no PCI mapping on this provider", fl.GPUModel))
+	// An unmapped GPU flavor fails honestly.
+	unmapped := func(es *externalservice.ExternalService) *httpx.HTTPError {
+		if fl.GPUCount > 0 && len(es.PVEGPUMappingsFor(gpuAlias)) == 0 {
+			return httpx.BadRequest(fmt.Sprintf("GPU model %q has no PCI mapping on this provider", fl.GPUModel))
+		}
+		return nil
 	}
-	if herr := nvidiaImageErr(ctx, ps, es, tpl.Slug, gpuMappings, ""); herr != nil {
+	if herr := unmapped(es); herr != nil {
+		return nil, nil, nil, herr
+	}
+	if herr := nvidiaImageErr(ctx, ps, es, tpl.Slug, es.PVEGPUMappingsFor(gpuAlias), ""); herr != nil {
 		return nil, nil, nil, herr
 	}
 	// Placement inputs: live storage capabilities give the profile's storage per node (node
@@ -353,7 +358,7 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	}
 	// Scheduler: capacity-ranked node pick over the live cluster snapshot, one decision at a time on the provider: from
 	// this read to the node on the reservation, which the next one counts.
-	work, unlock, lerr := h.placeLockFresh(ctx, es, ps)
+	work, now, unlock, lerr := h.placeLockFresh(ctx, es, ps)
 	if lerr != nil {
 		return nil, nil, nil, lerr
 	}
@@ -375,14 +380,18 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	// GPUs: the best set of free cards on each node. The node and its cards are one decision, under the one lock.
 	var gpuSets map[string]pve.GPUSet
 	if fl.GPUCount > 0 {
-		cards, gerr := h.gpuCards(locked, ps, es, gpuAlias)
+		// By the provider of now: a mapping may have been set apart for Kubernetes while this create waited.
+		if herr := unmapped(now); herr != nil {
+			return nil, nil, nil, herr
+		}
+		cards, gerr := h.gpuCards(locked, ps, now, gpuAlias)
 		if gerr != nil {
 			return nil, nil, nil, upstreamErr(computeBackend, gerr)
 		}
 		if total, _ := cards.Count(gpuAlias); total == 0 { // not "no capacity": waiting or another size does not help
 			return nil, nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf(
 				"GPU model %q is not set up correctly on this site, so no server can use it. Ask your operator to check it, or choose a flavor without this GPU.", fl.GPUModel)).
-				WithCause(errors.New(pve.PCIMappingsHidden(gpuMappings)))
+				WithCause(errors.New(pve.PCIMappingsHidden(now.PVEGPUMappingsFor(gpuAlias))))
 		}
 		gpuSets = cards.Sets(gpuAlias, fl.GPUCount, sameSocket)
 		if sameSocket && len(gpuSets) == 0 && len(cards.Sets(gpuAlias, fl.GPUCount, false)) > 0 {
@@ -428,7 +437,7 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	}
 	gpus := gpuSets[target]
 	// The chosen cards once more: the ones above were read before the wait for the lock, and all of the model.
-	if herr := nvidiaImageErr(locked, ps, es, tpl.Slug, gpus.MappingIDs(), target); herr != nil {
+	if herr := nvidiaImageErr(locked, ps, now, tpl.Slug, gpus.MappingIDs(), target); herr != nil {
 		return nil, nil, nil, herr
 	}
 	if perr := h.pvePlaced(locked, reservation, target, gpus.MappingIDs()); perr != nil {

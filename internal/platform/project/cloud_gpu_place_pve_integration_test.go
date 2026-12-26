@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -30,6 +32,7 @@ import (
 type gpuFake struct {
 	mu    sync.Mutex
 	cards []string       // "<bus> <socket>" of the mapping gpu-<bus>
+	pool  []string       // "<bus>" of the mapping k8s-p40, for Kubernetes nodes
 	vms   map[int]string // vmid → hostpci0
 	// listed runs once, right before the VMs are listed; nodes, before the nodes are; task, without the lock, while a task
 	// is waited for; posted, without the lock, right before a restore begins.
@@ -43,6 +46,7 @@ type gpuFake struct {
 	fails                       bool     // tasks end with an error
 	cloned                      func()   // runs once, when a template is cloned
 	did                         []string // what was done to VMs: "POST 101/status/stop"
+	clones                      int      // how many were asked for
 }
 
 // cutDown is the hostpci0 of a VM that a restore works on, or a failed one left: its config says nothing.
@@ -88,6 +92,7 @@ func (f *gpuFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/cluster/nextid":
 		say("200")
 	case p == "/nodes/pve1/qemu/9000/clone":
+		f.clones++
 		if f.cloned != nil {
 			f.cloned()
 			f.cloned = nil
@@ -134,6 +139,13 @@ func (f *gpuFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				entries = append(entries, fmt.Sprintf("node=pve2,path=0000:%[1]s:00.0,id=%[2]s,iommugroup=%[1]s", bus, f.far))
 			}
 			rows = append(rows, map[string]any{"id": "gpu-" + bus, "map": entries})
+		}
+		if len(f.pool) > 0 {
+			entries := []string{}
+			for _, bus := range f.pool {
+				entries = append(entries, fmt.Sprintf("node=pve1,path=0000:%[1]s:00.0,id=10de:2204,iommugroup=%[1]s", bus))
+			}
+			rows = append(rows, map[string]any{"id": "k8s-p40", "map": entries})
 		}
 		say(rows)
 	case p == "/cluster/resources" && r.URL.Query().Get("type") == "vm":
@@ -228,7 +240,19 @@ func newGPUPortal(ctx context.Context, t *testing.T, fake *gpuFake) *gpuPortal {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &gpuPortal{db: db, h: h, es: es, proj: &Project{ID: "p1", Status: StatusEnabled}, ps: ps}
+	g := &gpuPortal{db: db, h: h, es: es, proj: &Project{ID: "p1", Status: StatusEnabled}, ps: ps}
+	g.save(ctx, t, gpus)
+	return g
+}
+
+// save stores the provider with gpus, as an operator's save does. g.es stays what a request read before.
+func (g *gpuPortal) save(ctx context.Context, t *testing.T, gpus map[string]any) {
+	t.Helper()
+	config := maps.Clone(g.es.Config)
+	config["gpus"] = gpus
+	if found, err := g.db.C("externalService").SetByID(ctx, "svc", pgdoc.M{"config": config}, nil); err != nil || !found {
+		t.Fatal(found, err)
+	}
 }
 
 // The node and its cards are one decision under one lock: creates sent together never share a card, a build that ends
@@ -434,6 +458,7 @@ func TestNvidiaImageAndItsCards(t *testing.T) {
 		if tt.on != nil {
 			g.es.Config["nvidiaDriver"] = map[string]any{"geforce": tt.on}
 		}
+		g.save(ctx, t, g.es.Config["gpus"].(map[string]any)) // under the place lock the provider is read again
 		for _, driver := range drivers {
 			set(func() { fake.did = nil })
 			check(tt.name+", create "+driver, create("g1", driver), tt.status, tt.says)
@@ -452,7 +477,11 @@ func TestNvidiaImageAndItsCards(t *testing.T) {
 	}
 
 	// What Proxmox says of the cards changes between two looks. The switch is on: the age of a card counts all the same.
+	// The last case stored the switch as off: turned off while a create waits for the place lock.
 	g.es.Config["nvidiaDriver"] = map[string]any{"geforce": true}
+	set(func() { fake.id, fake.model, fake.silent = rtx3090, "GA102 [GeForce RTX 3090]", false })
+	check("create, GeForce turned off meanwhile", create("g1", drivers[0]), http.StatusConflict, geForce)
+	g.save(ctx, t, g.es.Config["gpus"].(map[string]any))
 	good := func() {
 		fake.id, fake.ids, fake.far, fake.hidden, fake.cloned, fake.did, fake.vms[101] = a6000, nil, "", false, nil, nil, mine
 	}
@@ -516,6 +545,116 @@ func TestNvidiaImageAndItsCards(t *testing.T) {
 	var held []PVEReservation
 	if err := g.db.C("pveQuotaReservation").Find(ctx, pgdoc.M{}, &held); err != nil || len(held) != 0 {
 		t.Errorf("holds after creates that were refused or given back: %v %v", held, err)
+	}
+}
+
+// The cards set apart for Kubernetes nodes go to no server, also when no other is left.
+func TestServerCreateLeavesKubernetesGPUs(t *testing.T) {
+	ctx := context.Background()
+	fake := &gpuFake{cards: []string{"85 1"}, pool: []string{"03", "04"}, vms: map[int]string{501: "mapping=k8s-p40,pcie=1"}}
+	g := newGPUPortal(ctx, t, fake)
+	gpus := g.es.Config["gpus"].(map[string]any)
+	gpus["k8s-p40"] = map[string]any{"alias": "nvidia-p40", "kubernetes": true}
+	g.save(ctx, t, gpus)
+	plan, _, err := g.create(1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := plan.Req.GPUMappingIDs; len(got) != 1 || got[0] != "gpu-85" {
+		t.Fatalf("the server got %v", got)
+	}
+	if plan, _, err := g.create(1, nil); errStatus(err) != http.StatusConflict {
+		t.Fatalf("a second server on one card got %v (%v)", plan, err)
+	}
+	delete(gpus, "gpu-85")
+	if _, _, err := g.create(1, nil); errStatus(err) != http.StatusBadRequest || !strings.Contains(err.Error(), "has no PCI mapping on this provider") {
+		t.Fatalf("a model that only Kubernetes nodes have: %v", err)
+	}
+}
+
+// k8sMark is a provider's gpus with the pool of a gpuFake, for servers or set apart for Kubernetes nodes.
+func k8sMark(apart bool) map[string]any {
+	return map[string]any{"k8s-p40": map[string]any{"alias": "nvidia-p40", "kubernetes": apart}}
+}
+
+// The operator sets a card apart while a create of a server is on its way. The request that waits for the place lock and
+// the job that waits for its turn both know the provider from before.
+func TestServerCreateGPUSetApartMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	fake := &gpuFake{cards: []string{"85 1"}, pool: []string{"03"}, vms: map[int]string{501: "mapping=gpu-85,pcie=1"}}
+	g := newGPUPortal(ctx, t, fake)
+	g.es.Config["gpus"] = k8sMark(false)
+	g.save(ctx, t, k8sMark(false))
+	plan, release, err := g.create(1, nil)
+	if err != nil || len(plan.Req.GPUMappingIDs) != 1 {
+		t.Fatalf("before the mark: %v %v", plan, err)
+	}
+	release()
+	both := k8sMark(true)
+	both["gpu-85"] = map[string]any{"alias": "nvidia-p40"}
+	g.save(ctx, t, both)
+	if plan, _, err := g.create(1, nil); errStatus(err) != http.StatusConflict || !strings.Contains(err.Error(), "No capacity") {
+		t.Fatalf("a create that read the provider before the mark, with the other card in use, got %v (%v)", plan, err)
+	}
+	g.save(ctx, t, k8sMark(true))
+	if plan, _, err := g.create(1, nil); errStatus(err) != http.StatusBadRequest || !strings.Contains(err.Error(), "has no PCI mapping on this provider") {
+		t.Fatalf("a create that read the provider before the mark got %v (%v)", plan, err)
+	}
+
+	runner := &ServerJobRunner{Jobs: g.h.serverJobs, Handler: g.h, Workers: 1, Poll: 50 * time.Millisecond, Lease: 5 * time.Second, Log: slog.Default()}
+	for _, apart := range []bool{true, false} { // false: the same plan goes on to its clone
+		g.save(ctx, t, k8sMark(apart))
+		row, reservation := queueServerJob(ctx, t, g.h, "p1", "g", func(p *pveServerPlan) { p.Req.GPUMappingIDs = plan.Req.GPUMappingIDs })
+		if did, err := runner.RunOnce(ctx); !did || err != nil {
+			t.Fatal(did, err)
+		}
+		row, err := g.h.cloud.FindByID(ctx, row.ID)
+		if err != nil || row == nil {
+			t.Fatal(row, err)
+		}
+		if refused := strings.Contains(fmt.Sprint(row.Data), serverCreateGPUGone); refused != apart || (fake.clones == 0) != apart {
+			t.Errorf("set apart %v: %d clones, %v", apart, fake.clones, row.Data)
+		}
+		if n, err := g.db.C("pveQuotaReservation").Count(ctx, pgdoc.M{"_id": reservation}); err != nil || apart && n != 0 {
+			t.Errorf("a create that was refused still holds its card: %d %v", n, err)
+		}
+	}
+}
+
+// A backup and a snapshot name the card a server had then. If it is set apart for Kubernetes nodes by now, neither brings
+// it back, whoever has it, and the server is not touched.
+func TestNoServerGoesBackToAKubernetesGPU(t *testing.T) {
+	ctx := context.Background()
+	fake := &gpuFake{pool: []string{"03"}, vms: map[int]string{101: "", 501: "mapping=k8s-p40,pcie=1"}, back: "mapping=k8s-p40,pcie=1"}
+	g := newGPUPortal(ctx, t, fake)
+	g.es.Config["gpus"] = k8sMark(false) // read before the operator's save
+	row, err := g.h.cloud.Insert(ctx, &cloud.CloudResource{ServiceID: "svc", ProjectID: "p1", Type: cloud.TypeServer, ExternalID: "101",
+		Data: map[string]any{"server": map[string]any{"name": "g", "status": "ACTIVE", "flavor": map[string]any{"vcpus": 1, "ram": 512, "disk": 10}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		when  string
+		apart bool
+		held  string // by VM 501
+		want  int
+	}{{"set apart and in use", true, fake.back, http.StatusConflict}, {"set apart and free", true, "", http.StatusConflict}, {"for servers and free", false, "", http.StatusOK}} {
+		g.save(ctx, t, k8sMark(tt.apart))
+		for action, do := range map[string]func(http.ResponseWriter, *http.Request, *user.User, *Project, *externalservice.ExternalService, *cloud.CloudResource, string, map[string]any) bool{
+			"RESTORE_BACKUP": g.h.pveBackupAction, "ROLLBACK_SNAPSHOT": g.h.pveSnapshotAction} {
+			tasks := 0
+			fake.mu.Lock()
+			fake.vms[101], fake.vms[501], fake.task = "", tt.held, func() { tasks++ }
+			fake.mu.Unlock()
+			w := httptest.NewRecorder()
+			do(w, httptest.NewRequest(http.MethodPost, "/", nil), &user.User{ID: "u"}, g.proj, g.es, row, action, map[string]any{"id": "nas:backup/a", "name": "s1"})
+			if w.Code != tt.want || (tasks != 0) != (tt.want == http.StatusOK) || tt.apart && !strings.Contains(w.Body.String(), "reserved for Kubernetes nodes") {
+				t.Errorf("%s, %s: %d %s, %d tasks", tt.when, action, w.Code, w.Body, tasks)
+			}
+			if n, err := g.db.C("pveQuotaReservation").Count(ctx, pgdoc.M{"vmid": 101}); err != nil || n != 0 {
+				t.Errorf("%s, %s: %d holds %v", tt.when, action, n, err)
+			}
+		}
 	}
 }
 

@@ -979,20 +979,20 @@ func (h *Handler) placeLockRequest(ctx context.Context, computeID string) (conte
 	return work, release, nil
 }
 
-// placeLockFresh is kamajiPlaceLock with the memory a platform run holds on the provider read again into ps. What is done
-// under the lock goes by work, which ends when the lock is lost.
-func (h *Handler) placeLockFresh(ctx context.Context, es *externalservice.ExternalService, ps *pve.Service) (work context.Context, release func(), err error) {
+// placeLockFresh is kamajiPlaceLock with the provider read again: now is es as it is under the lock (which cards go to
+// servers), and the memory that a platform run holds on it goes into ps. What is done under the lock goes by work, which
+// ends when the lock is lost.
+func (h *Handler) placeLockFresh(ctx context.Context, es *externalservice.ExternalService, ps *pve.Service) (work context.Context, now *externalservice.ExternalService, release func(), err error) {
 	work, release, err = h.placeLockRequest(ctx, es.ID)
 	if err != nil || h.esSvc == nil {
-		return work, release, err
+		return work, es, release, err
 	}
-	now, err := h.esSvc.Get(work, es.ID)
-	if err != nil {
+	if now, err = h.esSvc.Get(work, es.ID); err != nil {
 		release()
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	ps.ReservedPlatformMemory = now.PVEConfig().ReservedPlatformMemory
-	return work, release, nil
+	return work, now, release, nil
 }
 
 // kamajiLive answers how many machines each node group runs per node, may be scaled to and has not Ready, from one list of
