@@ -60,6 +60,22 @@ async function fillSettings(page: Page) {
   await fill("Boot store", "local-zfs")
 }
 
+test("saving settings refreshes the peer fence proposal but does not confirm it", async ({ page }) => {
+  await open(page, "draft")
+  const path = "/admin/service/svc-proxmox-01/peer-fence"
+  await recordCalls(page, {
+    "PUT /admin/platform/installations/pi-00000001": {},
+    [`GET ${path}`]: { serviceId: "svc-proxmox-01", proposed: ["192.0.2.16/28"], warnings: ["Left out a public range."] },
+    [`PUT ${path}`]: {},
+  })
+  await page.getByRole("button", { name: "Save settings" }).click()
+  const panel = page.getByRole("status").filter({ hasText: "Peer fence" })
+  for (const text of ["192.0.2.16/28", "Left out a public range."]) await expect(panel).toContainText(text)
+  expect(await calls(page, "PUT", path)).toHaveLength(0)
+  await page.getByRole("button", { name: "Fence these addresses" }).click()
+  expect((await calls(page, "PUT", path))[0].body).toEqual({ confirmPeerBlockedCidrs: ["192.0.2.16/28"] })
+})
+
 test("with the switch off the page is blocked and names the install switch", async ({ page }) => {
   await open(page, "disabled")
   await expect(page.getByText("Managed services are off on this install")).toBeVisible()

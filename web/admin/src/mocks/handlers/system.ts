@@ -77,6 +77,7 @@ on("DELETE /admin/service/:id", ({ params }) => {
   return { data: { ok: true } }
 })
 
+on("GET /admin/service/:id/peer-fence", () => ({ data: null }))
 on("GET /admin/service/:id/gpu-info", ({ params }) => ({ data: db.gpuInfoByService[params.id] ?? [] }))
 on("POST /admin/service/:id/server/:vmid/sort-gpus", () => ({ data: { sorted: true } }))
 on("GET /admin/service/:id/firewall-size", () => ({ data: { lines: 1240, warnAbove: 5000 } }))

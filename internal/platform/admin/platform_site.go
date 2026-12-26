@@ -52,7 +52,7 @@ func (h *Handler) platformSiteDefaults(ctx context.Context, in *platformlife.Ins
 	out := &siteChanges{}
 	recorded := false // the record of what the installation added changed, with or without the list
 
-	if blocked, own, added, removed := fence(n.BlockedCIDRs, n.PlatformCIDRs, in.Unfenced); len(added)+len(removed) > 0 || !slices.Equal(own, n.PlatformCIDRs) {
+	if blocked, own, added, removed := fence(n.LocalBlockedCIDRs, n.PlatformCIDRs, in.Unfenced); len(added)+len(removed) > 0 || !slices.Equal(own, n.PlatformCIDRs) {
 		network["blockedCidrs"], network["platformBlockedCidrs"] = blocked, own
 		if len(own) == 0 {
 			delete(network, "platformBlockedCidrs")

@@ -174,6 +174,9 @@ func sandboxPrefix(pool string) string {
 	return "sbx" + hex.EncodeToString(sum[:2])
 }
 
+// IPv4Prefixes turns addresses, CIDRs and a-b ranges into non-overlapping prefixes for the firewall.
+func IPv4Prefixes(in []string) ([]netip.Prefix, error) { return toCIDRs(in) }
+
 // toCIDRs turns addresses, CIDRs and a-b ranges into the CIDRs PVE takes in an IP set.
 func toCIDRs(in []string) ([]netip.Prefix, error) {
 	var out []netip.Prefix

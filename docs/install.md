@@ -239,6 +239,16 @@ of some for minutes. **No drill covers these commands.**
 
 ### Proxmox endpoints and cluster CA (stage 60)
 
+**Before routing between locations**, check `config.installerNetwork` on the Proxmox provider.
+Stage 60 records the management ingress and, when present, the sandbox entry's public IPv4 address
+(`sandboxIngress`). In split mode it also records the services API and nodes (`platformCidrs`)
+and the MetalLB pool (`loadBalancers`). The installer has no installation record in the console.
+
+Stage 60 fills these settings on an upgrade too. It replaces local `blockedCidrs` with
+`network.blocked_cidrs` from inventory. Removing a range there removes that local block on the next
+run. No installer request confirms or clears a peer fence. Review the
+[proposal at each location](cloud-integration.md#several-proxmox-clusters) before connecting them.
+
 `pve.api_url` is the installer's endpoint; `pve.portal_api_url` is the portal's
 primary endpoint, falling back to `api_url`. They are not interchangeable when the
 installer uses a bastion/forward. To register failover, explicitly supply **every
@@ -297,8 +307,8 @@ resolution before a provider POST/PUT; it never selects another trust mode.
    provider kind stops registration; resolve it in the admin console rather than
    letting the installer repurpose a row. On retry it uses the same row, sends no
    `secret` on its configuration PUT and keeps rotated `tokenId`, service toggles,
-   detected capabilities and unrelated config. Only connection and the previously
-   installer-owned network/storage/template fields are reconciled; an unchanged
+   detected capabilities and unrelated config. Only connection and the
+   installer-owned network, storage and template fields are reconciled; an unchanged
    payload skips the PUT. This is sequential rerun safety, not cross-process CAS.
 
 Offline regression commands (no endpoint or private inventory required):

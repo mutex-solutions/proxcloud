@@ -4,10 +4,11 @@ import { calls, navigate, recordCalls } from "./mock-calls.ts"
 test("provider Connection Save sends the failover URLs and the cluster CA", async ({ page }) => {
   await page.goto("/system/cloud-providers/svc-proxmox-01")
   await expect(page.getByLabel("API URL", { exact: true })).toBeVisible()
-  await recordCalls(page)
+  await recordCalls(page, { "POST /admin/service/proxmox/auth": { version: "9" } })
 
   await page.getByLabel(/Other API URLs for failover/).fill("https://pve2.example:8006\nhttps://pve3.example:8006/")
   await page.getByLabel(/Cluster CA/).fill("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----")
+  await page.getByRole("button", { name: "Test connection" }).click()
   await page.getByRole("button", { name: "Save", exact: true }).click()
 
   await expect.poll(() => calls(page, "PUT", "/admin/service/svc-proxmox-01")).toHaveLength(1)
@@ -16,6 +17,36 @@ test("provider Connection Save sends the failover URLs and the cluster CA", asyn
   expect(put.body.config.caCert).toBe("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----")
   // The rest of the stored network block rides along.
   expect(put.body.config.network.publicNetworks).toHaveLength(1)
+  const [preview] = await calls(page, "POST", "/admin/service/proxmox/auth")
+  expect.soft(preview.body.apiUrls).toEqual(put.body.config.apiUrls)
+  expect(put.body).not.toHaveProperty("confirmPeerBlockedCidrs")
+  await expect(page.getByRole("button", { name: "Fence these addresses" })).toHaveCount(0)
+})
+
+test("peer fence confirmation sends only the displayed list and shows a replacement after a conflict", async ({ page }) => {
+  const path = "/admin/service/svc-proxmox-01/peer-fence"
+  const proposal = { serviceId: "svc-proxmox-01", proposed: ["192.0.2.3/32"], current: ["192.0.2.2/32"], unfenced: ["192.0.2.3/32"], warnings: ["Left out a public range."] }
+  const changed = { ...proposal, unfenced: ["192.0.2.4/32", "192.0.2.16/28"], proposed: ["192.0.2.4/32", "192.0.2.16/28"] }
+  await page.goto("/system/cloud-providers")
+  await expect(page.getByRole("button", { name: "Add provider" })).toBeVisible()
+  await recordCalls(page, {
+    [`GET ${path}`]: proposal,
+    [`PUT ${path}`]: { apiError: { status: 409, message: "The proposal changed.", details: { peerFence: changed } } },
+  })
+  await navigate(page, "/system/cloud-providers/svc-proxmox-01")
+  const panel = page.getByRole("status").filter({ hasText: "Peer fence" })
+  for (const text of ["may reach", "differs", "192.0.2.3/32", "192.0.2.2/32", "Left out a public range."]) await expect(panel).toContainText(text)
+  const fence = page.getByRole("button", { name: "Fence these addresses" })
+  await fence.click()
+  await expect(panel).toContainText("The proposal changed.")
+  await expect(panel).toContainText(changed.proposed.join(", "))
+  expect((await calls(page, "PUT", path)).map((c) => c.body)).toEqual([{ confirmPeerBlockedCidrs: proposal.proposed }])
+  await recordCalls(page, { [`GET ${path}`]: { ...changed, current: changed.proposed, unfenced: [] }, [`PUT ${path}`]: {} })
+  await fence.click()
+  await expect(fence).toHaveCount(0)
+  expect((await calls(page, "PUT", path))[0].body).toEqual({ confirmPeerBlockedCidrs: changed.proposed })
+  await page.getByRole("button", { name: "Remove peer fence" }).click()
+  expect((await calls(page, "PUT", path))[1].body).toEqual({ confirmPeerBlockedCidrs: [] })
 })
 
 // The services cluster locks ArgoCD's `default` project (installer stage 50), so a Kubernetes provider must never

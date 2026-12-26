@@ -1,7 +1,7 @@
 ### Upgrade notes
 
-- **Provider build `v0.9.2-pc.5` replaces no node.** It comes with the release whose platform BOM names it, and only the
-  provider itself restarts then. Machines without cards stay as they are, with one exception: a machine that hung in
+- **Provider build `v0.9.2-pc.5` replaces no node.** The platform upgrade restarts the provider on the seed and the
+  platform cluster. Machines without cards stay as they are, with one exception: a machine that hung in
   `Deleting` because its VM was paused or halted is finished, and its VM is stopped and destroyed.
 
 ### Added

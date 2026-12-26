@@ -52,12 +52,13 @@ kubernetes:
     argocd:
       chartName: proxmox-kamaji-cluster
       chartRepo: ghcr.io/mutex-solutions/charts
-      chartVersion: 0.3.2
+      chartVersion: 0.3.3
       namespace: argocd
       project: proxcloud-k8s
     attachToNewProjects: false
     cluster:
       dataStoreName: default
+      gpuNodeGroups: true
       proxmoxServiceId: svc-pve
       pveApiUrl: https://192.0.2.11:8006
       rootVolumeGiB: 30
