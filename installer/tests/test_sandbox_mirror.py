@@ -123,9 +123,21 @@ class MirrorAccountTests(unittest.TestCase):
             (Path(d) / "sandbox-registry-mirror").write_text("rotated\n")
             t = Templar(loader=DataLoader(), variables={"pc_gen": d, "pc_sbx_row": {"id": "sbx-1"}})
             self.assertNotEqual(m1, t.template(mark))
-        rows = [{"id": "pve-1", "config": {"provider": "proxmox"}}, {"id": "sbx-1", "config": {"provider": "sandbox"}}, {"id": "x"}]
-        t = Templar(loader=DataLoader(), variables={"pc_services": {"json": {"data": rows}}})
-        self.assertEqual(t.template(hand["vars"]["pc_sbx_row"])["id"], "sbx-1")
+
+    def test_stage60_selects_the_sandbox_of_this_location_only(self):
+        hand = task(REGISTRATION, "Hand the registry mirror account to the sandbox provider")
+        create = task(REGISTRATION, "Register the sandbox provider")
+        own = {"id": "own", "name": "Renamed", "config": {"provider": "sandbox", "sandbox": {"proxmoxServiceId": "east"}}}
+        other = {"id": "other", "config": {"provider": "sandbox", "sandbox": {"proxmoxServiceId": "west"}}}
+        managed = copy.deepcopy(own)
+        managed["config"]["platformInstallationId"] = "pi-managed"
+        unlinked = {"id": "old", "config": {"provider": "sandbox"}}
+        for rows, row, register in [([other, {"id": "x"}, own], own, False), ([other], {}, True), ([unlinked], {}, False),
+                                    ([own, own], {}, False), ([managed], {}, False)]:
+            variables = {**REGISTRATION["vars"], "pc_services": {"json": {"data": rows}}, "pc_service": {"id": "east"}}
+            t = Templar(loader=DataLoader(), variables=variables)
+            self.assertEqual(t.template(hand["vars"]["pc_sbx_row"]), row)
+            self.assertEqual(t.template("{{ " + create["when"][-1] + " }}"), register)
 
 
 class PinMergeTests(unittest.TestCase):

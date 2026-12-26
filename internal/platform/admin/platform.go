@@ -362,13 +362,13 @@ func (h *Handler) siteDefaults(r *http.Request, in *platformlife.Installation, b
 
 // checked fills in from preset, normalizes it and checks it on its own and against its provider's networks. old is
 // the installation an update replaces (nil on a create): what its spec already holds is not refused by a rule that came later.
-func (h *Handler) checked(r *http.Request, in *platformlife.Installation, preset string, old *platformlife.Installation, approveDelete bool) error {
+func (h *Handler) checked(ctx context.Context, in *platformlife.Installation, preset string, old *platformlife.Installation, approveDelete bool) error {
 	var stored *platformlife.Spec
 	var heldBy []string
 	var sec *platformlife.Secrets
 	if old != nil {
 		var err error
-		if sec, err = h.platform.Secrets(r.Context(), old.ID); err != nil {
+		if sec, err = h.platform.Secrets(ctx, old.ID); err != nil {
 			return err
 		}
 		stored, heldBy = &old.Spec, old.StoreHeldBy(sec)
@@ -379,7 +379,7 @@ func (h *Handler) checked(r *http.Request, in *platformlife.Installation, preset
 	if err := platformlife.ApplyPreset(preset, &in.Spec, in.BuildsThree()); err != nil {
 		return &invalidInstallation{status: http.StatusBadRequest, code: "invalid_installation", msg: "The installation is not valid", problems: []string{err.Error()}}
 	}
-	es, err := h.esSvc.Get(r.Context(), in.ServiceID)
+	es, err := h.esSvc.Get(ctx, in.ServiceID)
 	if err != nil || es == nil || !es.IsProxmox() {
 		return &invalidInstallation{status: http.StatusBadRequest, code: "invalid_installation", msg: "serviceId must name a Proxmox provider",
 			problems: []string{"serviceId " + in.ServiceID + " is not a Proxmox provider"}}
@@ -407,8 +407,32 @@ func (h *Handler) checked(r *http.Request, in *platformlife.Installation, preset
 	problems = append(problems, in.SandboxTLSProblems(sec.Certificates, time.Now())...)
 	problems = append(problems, in.ObjectStoreTLSProblems(sec, time.Now())...)
 	problems = append(problems, in.RegistryTLSProblems(sec, time.Now())...)
-	if in.Spec.Registry != nil && in.Spec.Registry.Enabled {
-		rows, err := h.repo.ListRaw(r.Context(), externalServiceCollection)
+	// Check the portal's certificate before taking the site-wide lock: one TLS connection for functions.
+	portalProblems := in.Spec.FunctionsPortalRefusal(ctx)
+
+	// Read after taking the lock shared with provider saves. On PUT the run lock comes first.
+	// Both locks last through the write, including when neither installation exists yet.
+	if err := h.platform.DB.LockXact(ctx, externalservice.PVEProvidersLock); err != nil {
+		return err
+	}
+	several, err := h.esSvc.HasOtherProxmox(ctx, in.ServiceID)
+	if err != nil {
+		return err
+	}
+	if several {
+		all, err := h.platform.List(ctx)
+		if err != nil {
+			return err
+		}
+		rows, err := externalservice.NewRepo(h.platform.DB).FindAll(ctx)
+		if err != nil {
+			return err
+		}
+		if conflicts := in.LocationProblems(old, all, rows); len(conflicts) != 0 {
+			return &invalidInstallation{status: http.StatusConflict, code: "location_conflict", msg: conflicts[0], problems: conflicts}
+		}
+	} else if in.Spec.Registry != nil && in.Spec.Registry.Enabled {
+		rows, err := h.repo.ListRaw(ctx, externalServiceCollection)
 		if err != nil {
 			return err
 		}
@@ -417,8 +441,7 @@ func (h *Handler) checked(r *http.Request, in *platformlife.Installation, preset
 		}
 	}
 	problems = append(problems, in.SiteProblems(platformlife.SiteOf(es))...)
-	// One TLS connection to the portal while functions are asked for: refused when sandbox-proxy could not verify it.
-	problems = append(problems, in.Spec.FunctionsPortalRefusal(r.Context())...)
+	problems = append(problems, portalProblems...)
 	if len(problems) > 0 {
 		return &invalidInstallation{status: http.StatusBadRequest, code: "invalid_installation", msg: "The installation is not valid", problems: problems}
 	}
@@ -463,7 +486,13 @@ func (h *Handler) platformCreate(w http.ResponseWriter, r *http.Request) {
 	// A create never approves a delete: it passes false, so a pair it enables or changes is refused.
 	in := &platformlife.Installation{Name: req.Name, ServiceID: req.ServiceID, ProvisionedBy: req.ProvisionedBy, Layout: req.Layout,
 		Spec: req.Spec, CreatedBy: adminActor(r)}
-	if platformStoreErr(w, h.checked(r, in, req.Preset, nil, false)) || platformStoreErr(w, h.platform.Create(r.Context(), in)) {
+	err := h.platform.DB.WithTx(r.Context(), func(ctx context.Context) error {
+		if err := h.checked(ctx, in, req.Preset, nil, false); err != nil {
+			return err
+		}
+		return h.platform.Create(ctx, in)
+	})
+	if platformStoreErr(w, err) {
 		return
 	}
 	httpx.OK(w, &installationView{Installation: in, SiteChanges: h.siteDefaults(r, in, asSnapshot(in), nil)})
@@ -493,7 +522,7 @@ func (h *Handler) platformUpdate(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	change := func(old platformlife.Installation) (*platformlife.Installation, error) {
+	change := func(ctx context.Context, old platformlife.Installation) (*platformlife.Installation, error) {
 		next := old
 		next.Name, next.Spec = req.Name, req.Spec
 		if req.ServiceID != "" {
@@ -528,7 +557,7 @@ func (h *Handler) platformUpdate(w http.ResponseWriter, r *http.Request) {
 		if code, why := h.functionsOffRefused(r.Context(), &old, &next); why != "" {
 			return nil, &invalidInstallation{status: http.StatusConflict, code: code, msg: why, problems: []string{"spec.sandbox.functions.enabled"}}
 		}
-		if err := h.checked(r, &next, req.Preset, &old, approveDelete); err != nil {
+		if err := h.checked(ctx, &next, req.Preset, &old, approveDelete); err != nil {
 			return nil, err
 		}
 		if why := platformlife.ControlPlaneShrink(&old, &next); why != "" {
@@ -544,7 +573,9 @@ func (h *Handler) platformUpdate(w http.ResponseWriter, r *http.Request) {
 	var price pgdoc.M
 	var v *installationView
 	err = h.platform.DB.WithTx(r.Context(), func(ctx context.Context) (err error) {
-		before, after, err = h.platform.Update(ctx, chi.URLParam(r, "id"), req.Rev, approveDelete, change)
+		before, after, err = h.platform.Update(ctx, chi.URLParam(r, "id"), req.Rev, approveDelete, func(old platformlife.Installation) (*platformlife.Installation, error) {
+			return change(ctx, old)
+		})
 		if err == nil && req.RegistryPrice != nil {
 			price, err = h.saveRegistryPrice(ctx, req.RegistryPrice, after)
 		}
