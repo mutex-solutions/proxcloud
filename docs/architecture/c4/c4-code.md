@@ -991,6 +991,10 @@ sequenceDiagram
   BJ->>BJ: instance and traffic units, rate, bill item
 ```
 
+### Operator disk copies
+
+`project.RunMigrations` claims `pve.migration/v1`. The `pveMigration` record holds the revision, staging identity, source metadata and task receipts. `pve.Staging` checks the pool, VM and disks before each change. `migrationPending` counts the store's remaining bytes and recent copies under the pool and store lock. The job stops at `ready`, outside the project pool.
+
 ## Sequence (b): create network
 
 ```mermaid

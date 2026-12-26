@@ -348,8 +348,10 @@ func (s *Service) CanScheduleDeletion(ctx context.Context, id string) error {
 	if s.noDeletionJob {
 		return ErrNoDeletionJob
 	}
-	_, err := s.GetProjectByID(ctx, id)
-	return err
+	if _, err := s.GetProjectByID(ctx, id); err != nil {
+		return err
+	}
+	return s.repo.checkNoMigration(ctx, id)
 }
 
 // ScheduleDeletion marks the project for deferred deletion. The cloud-side
@@ -361,6 +363,9 @@ func (s *Service) ScheduleDeletion(ctx context.Context, p *Project, _ bool) (*Pr
 		return nil, ErrNoDeletionJob
 	}
 	if err := CheckTransition(ActionSchedule, p.Status); err != nil {
+		return nil, err
+	}
+	if err := s.repo.checkNoMigration(ctx, p.ID); err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()
@@ -433,6 +438,9 @@ func (s *Service) DeleteNow(ctx context.Context, id string) (*Project, error) {
 
 // flagForDeletion hands the project, as read, to the deletion job's next sweep; a status change since that read is a 409.
 func (s *Service) flagForDeletion(ctx context.Context, p *Project) (*Project, error) {
+	if err := s.repo.checkNoMigration(ctx, p.ID); err != nil {
+		return nil, err
+	}
 	expect := p.Status
 	p.Status = StatusDeleteInProgress
 	past := time.Now().UTC().Add(-deletionGrace)

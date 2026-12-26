@@ -22,6 +22,8 @@ const (
 )
 
 var (
+	ErrStagingRunning     = errors.New("the staging task is running")
+	ErrStagingBusy        = errors.New("another copy holds the storage")
 	ErrStagingUnresolved  = errors.New("the staging task is unresolved")
 	ErrStagingStartFailed = errors.New("the server did not start")
 	stagingStore          = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9._-]*$`)
@@ -31,27 +33,38 @@ var (
 // successful task may add its own disks. Once ProjectPool is set, only the pool
 // move and removal of the staging tag are allowed, even after a lost reply.
 type StagedVM struct {
-	Node, UUID, Name, Tag string
-	PoolUUID              string // shared by every registration of the same cluster
-	VMID                  int
-	Disks                 map[string]string // slot -> full config value, including volume and exact size
-	Task                  StagingTask
-	ProjectPool           string
-	HandedOver            bool
+	Node        string            `json:"node"`
+	UUID        string            `json:"uuid"`
+	Name        string            `json:"name"`
+	Tag         string            `json:"tag"`
+	Untagged    bool              `json:"untagged,omitempty"` // only the empty VM before pool permissions apply
+	PoolUUID    string            `json:"poolUuid"`           // shared by every registration of the same cluster
+	VMID        int               `json:"vmid"`
+	Disks       map[string]string `json:"disks"` // slot -> full config, including volume and exact size
+	Task        StagingTask       `json:"task"`
+	ProjectPool string            `json:"projectPool,omitempty"`
+	HandedOver  bool              `json:"handedOver,omitempty"`
 }
 
 type StagingCopy struct {
-	Source, Storage, Slot string
-	Bytes                 int64
+	Source  string `json:"source"`
+	Storage string `json:"storage"`
+	Slot    string `json:"slot"`
+	Bytes   int64  `json:"bytes"`
 }
 
+// TargetBytes includes up to 128 MiB of rounding, regardless of storage type.
+func (d StagingCopy) TargetBytes() int64 { return d.Bytes + 128<<20 }
+
 type StagingTask struct {
-	Action       string
-	Copy         StagingCopy
-	TargetBytes  int64 // maximum allocation reserved for this copy
-	ISO, Drivers string
-	UPID         UPID
-	Result       string // empty = intent, then ok, off (start uncertain), not-sent, refused or failed
+	Action      string      `json:"action"`
+	Copy        StagingCopy `json:"copy,omitzero"`
+	TargetBytes int64       `json:"targetBytes,omitempty"`
+	ISO         string      `json:"iso,omitempty"`
+	Drivers     string      `json:"drivers,omitempty"`
+	UPID        UPID        `json:"upid,omitempty"`
+	Result      string      `json:"result,omitempty"` // empty = intent, then ok, off (start uncertain), not-sent, refused or failed
+	Stopping    bool        `json:"stopping,omitempty"`
 }
 
 // Staging has one writer. Save must commit the new record against the job's
@@ -59,12 +72,14 @@ type StagingTask struct {
 // disk. On error reload the record, never retry from an old revision.
 type Staging struct {
 	Service *Service
+	Poll    bool // return ErrStagingRunning instead of waiting inside one lease
 	VM      StagedVM
 	Save    func(context.Context, StagedVM) error
 	// Under the pool/store lock, sum TargetBytes across all registrations,
 	// including recent completions but excluding this intent. Other sent or
 	// unresolved copies keep the store busy even after a worker dies.
-	Pending func(ctx context.Context, poolUUID, storage string) (bytes int64, busy bool, err error)
+	// An empty node means the store is shared across the cluster.
+	Pending func(ctx context.Context, poolUUID, storage, node string) (bytes int64, busy bool, err error)
 }
 
 func (m *Staging) save(ctx context.Context, next StagedVM) error {
@@ -147,9 +162,12 @@ func (m *Staging) config(ctx context.Context, added ...string) (VMConfig, error)
 	}
 	cur["digest"] = cfg["digest"]
 	tags := cfg.Str("tags")
+	tagOK := HasTag(tags, v.Tag) && !hasStagingTag(removeTag(tags, v.Tag))
+	if v.Untagged {
+		tagOK = tags == "" && len(v.Disks) == 0
+	}
 	if !reflect.DeepEqual(cur, cfg) || cfg.Str("digest") == "" || cfg.Int("template") != 0 ||
-		vmConfigUUID(cfg) != v.UUID || cfg.Str("name") != v.Name || !HasTag(tags, v.Tag) ||
-		hasStagingTag(removeTag(tags, v.Tag)) ||
+		vmConfigUUID(cfg) != v.UUID || cfg.Str("name") != v.Name || !tagOK ||
 		(cfg.Str("onboot") != "" && cfg.Str("onboot") != "0") {
 		return nil, conflictf("The staged VM changed or is locked")
 	}
@@ -196,19 +214,23 @@ func (m *Staging) power(ctx context.Context) (string, error) {
 	return st.Status, nil
 }
 
-func (m *Staging) stopped(ctx context.Context) (VMConfig, error) {
+func (m *Staging) CheckStopped(ctx context.Context) (VMConfig, error) {
 	cfg, err := m.Check(ctx)
 	if err != nil {
 		return nil, err
 	}
-	state, err := m.power(ctx)
-	if err != nil {
+	if err := m.stopped(ctx); err != nil {
 		return nil, err
 	}
-	if state != "stopped" {
-		return nil, conflictf("The staged VM is not stopped")
-	}
 	return cfg, nil
+}
+
+func (m *Staging) stopped(ctx context.Context) error {
+	state, err := m.power(ctx)
+	if err == nil && state != "stopped" {
+		return conflictf("The staged VM is not stopped")
+	}
+	return err
 }
 
 func (m *Staging) finish(ctx context.Context, result string, cfg VMConfig, slots ...string) error {
@@ -241,15 +263,21 @@ func (m *Staging) begin(ctx context.Context, v StagedVM, checked VMConfig) error
 	if v.Task.Action == "create" {
 		node, err := m.memberNode(ctx, stagingPool)
 		if node != "" {
-			return conflictf("The staged VM number is already in use")
+			err = conflictf("The staged VM number is already in use")
 		}
-		return err
+		if err != nil {
+			return errors.Join(err, m.finish(ctx, "not-sent", nil))
+		}
+		return nil
 	}
 	fresh, err := m.config(ctx)
 	if err == nil && !reflect.DeepEqual(fresh, checked) {
 		err = conflictf("The staged VM changed before dispatch")
 	}
-	if err != nil && v.Task.Action == "copy" {
+	if err == nil && (v.Task.Action == "remove" || v.Task.Action == "tag") {
+		err = m.stopped(ctx)
+	}
+	if err != nil && (v.Task.Action == "copy" || v.Task.Action == "remove" || v.Task.Action == "tag") {
 		return errors.Join(err, m.finish(ctx, "not-sent", nil))
 	}
 	return err
@@ -285,6 +313,8 @@ func (v StagedVM) validTask(up UPID) bool {
 	switch v.Task.Action {
 	case "create":
 		kind = "qmcreate"
+	case "remove":
+		kind = "qmdestroy"
 	case "start", "tool-start":
 		kind = "qmstart"
 	}
@@ -300,6 +330,22 @@ func (m *Staging) wait(ctx context.Context) error {
 	if !m.VM.validTask(t.UPID) {
 		return ErrStagingUnresolved
 	}
+	if m.Poll {
+		st, err := m.Service.C.TaskStatus(ctx, t.UPID)
+		if err != nil {
+			return err
+		}
+		if st.Status == "running" {
+			return ErrStagingRunning
+		}
+		if st.Status != "stopped" || st.ExitStatus == "" {
+			return ErrStagingUnresolved
+		}
+		if st.ExitStatus != "OK" {
+			return errors.Join(errors.New("staging task failed"), m.finish(ctx, "failed", nil))
+		}
+		return nil
+	}
 	r := m.Service.C.WaitTaskBounded(ctx, t.UPID, ImportTimeout)
 	if r.Outcome == TaskFailed {
 		return errors.Join(r.Err, m.finish(ctx, "failed", nil))
@@ -307,7 +353,8 @@ func (m *Staging) wait(ctx context.Context) error {
 	return r.Err
 }
 
-// Create makes an empty, stopped VM with its identity in the first request.
+// Create sets the name and UUID first. PVE 9 checks tag permissions before
+// the new VM belongs to its pool, so tag it in a separate, recorded task.
 func (m *Staging) Create(ctx context.Context, node, id string) error {
 	s := m.Service
 	name, tag := "mig-"+id, stagingTagPrefix+id
@@ -330,11 +377,11 @@ func (m *Staging) Create(ctx context.Context, node, id string) error {
 			return conflictf("Pool %s already exists and is not a migration pool", stagingPool)
 		}
 		_, _, err = s.takeVMID(ctx, func(n int) (UPID, error) {
-			v := StagedVM{Node: node, VMID: n, Name: name, UUID: uuid.NewString(), Tag: tag, PoolUUID: poolID, Task: StagingTask{Action: "create"}}
+			v := StagedVM{Node: node, VMID: n, Name: name, UUID: uuid.NewString(), Tag: tag, Untagged: true, PoolUUID: poolID, Task: StagingTask{Action: "create"}}
 			if err := m.begin(ctx, v, nil); err != nil {
 				return "", err
 			}
-			up, err := s.C.CreateVM(ctx, node, map[string]string{"vmid": itoa(n), "pool": stagingPool, "name": name, "tags": tag, "smbios1": "uuid=" + v.UUID})
+			up, err := s.C.CreateVM(ctx, node, map[string]string{"vmid": itoa(n), "pool": stagingPool, "name": name, "smbios1": "uuid=" + v.UUID})
 			return up, m.submitted(ctx, up, err)
 		})
 		if err != nil {
@@ -342,15 +389,39 @@ func (m *Staging) Create(ctx context.Context, node, id string) error {
 		}
 	}
 	v := m.VM
-	if v.Task.Action != "create" || v.Name != name || v.Tag != tag || v.Node != node {
+	if (v.Task.Action != "create" && v.Task.Action != "tag") || v.Name != name || v.Tag != tag || v.Node != node {
 		return conflictf("This migration already has a VM")
 	}
 	if v.Task.Result == "ok" {
 		_, err := m.Check(ctx)
 		return err
 	}
+	if v.Task.Action == "create" && v.Untagged {
+		if err := m.wait(ctx); err != nil {
+			return err
+		}
+		cfg, err := m.config(ctx)
+		if err != nil {
+			return err
+		}
+		v.Task = StagingTask{Action: "tag"}
+		if err := m.begin(ctx, v, cfg); err != nil {
+			return err
+		}
+		up, err := s.C.SetVMConfig(ctx, node, v.VMID, map[string]string{"digest": cfg.Str("digest"), "tags": tag})
+		if err := m.submitted(ctx, up, err); err != nil {
+			return err
+		}
+	}
+	return m.finishCreate(ctx)
+}
+
+func (m *Staging) finishCreate(ctx context.Context) error {
 	if err := m.wait(ctx); err != nil {
 		return err
+	}
+	if m.VM.Task.Action == "tag" {
+		m.VM.Untagged = false
 	}
 	if _, err := m.config(ctx); err != nil {
 		return err
@@ -377,25 +448,37 @@ func (m *Staging) CopyDisk(ctx context.Context, d StagingCopy, headroomPct float
 	}
 	retry := same && v.Task.Result == "not-sent" && v.Task.UPID == ""
 	if !same || retry {
-		ready := v.Task.Result == "ok" && (v.Task.Action == "create" || v.Task.Action == "copy")
-		if (!ready && !retry) || v.Disks[d.Slot] != "" {
+		ready := v.Task.Result == "ok" && (v.Task.Action == "create" || v.Task.Action == "tag" || v.Task.Action == "copy")
+		if v.Untagged || (!ready && !retry) || v.Disks[d.Slot] != "" {
 			return conflictf("The staged VM is not ready for this disk")
 		}
 		s := m.Service
 		if s.FirewallLock == nil || m.Pending == nil {
 			return errors.New("staging needs a store lock and pending copies")
 		}
-		// Serialize through completion. If the worker dies or the reply is
-		// lost, the saved intent still keeps other copies out via Pending.
-		release, acquired, err := s.FirewallLock(ctx, "pve-migration-"+v.PoolUUID+"-"+d.Storage, time.Minute, 0)
+		stores, err := s.C.NodeStorages(ctx, v.Node)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(stores, func(r NodeStorage) bool { return r.Storage == d.Storage })
+		if i < 0 {
+			return conflictf("The target store is no longer on this node")
+		}
+		key, node := "pve-migration-"+v.PoolUUID+"-"+d.Storage, ""
+		if stores[i].Shared == 0 {
+			key, node = key+":"+v.Node, v.Node
+		}
+		// If the worker dies or the reply is lost, the saved intent still
+		// keeps other copies out via Pending, with the same node scope.
+		release, acquired, err := s.FirewallLock(ctx, key, time.Minute, 0)
 		if err != nil {
 			return err
 		}
 		if !acquired {
-			return conflictf("Storage %s is busy", d.Storage)
+			return ErrStagingBusy
 		}
 		defer release()
-		if err := m.sendCopy(ctx, d, headroomPct); err != nil {
+		if err := m.sendCopy(ctx, d, node, headroomPct); err != nil {
 			return err
 		}
 	}
@@ -429,14 +512,13 @@ func (m *Staging) CopyDisk(ctx context.Context, d StagingCopy, headroomPct float
 	return m.finish(ctx, "ok", cfg, d.Slot)
 }
 
-func (m *Staging) sendCopy(ctx context.Context, d StagingCopy, headroomPct float64) error {
+func (m *Staging) sendCopy(ctx context.Context, d StagingCopy, storeNode string, headroomPct float64) error {
 	v, s := m.VM, m.Service
-	cfg, err := m.stopped(ctx)
+	cfg, err := m.CheckStopped(ctx)
 	if err != nil {
 		return err
 	}
-	// Reserve up to 128 MiB for rounding, regardless of the storage type.
-	target := d.Bytes + 128<<20
+	target := d.TargetBytes()
 	if target < d.Bytes {
 		return conflictf("The disk is too large to import")
 	}
@@ -444,22 +526,28 @@ func (m *Staging) sendCopy(ctx context.Context, d StagingCopy, headroomPct float
 	if err := m.begin(ctx, v, cfg); err != nil {
 		return err
 	}
-	// Normal creates do not take this lock. Read free space last, and settle
-	// only a known pre-dispatch failure as safe to retry.
-	if err := m.copyRoom(ctx, headroomPct); err != nil {
+	// Normal creates do not take this lock. Recheck space and then power,
+	// which is not part of the configuration digest.
+	if err = m.copyRoom(ctx, storeNode, headroomPct); err == nil {
+		err = m.stopped(ctx)
+	}
+	if err != nil {
 		return errors.Join(err, m.finish(ctx, "not-sent", nil))
 	}
 	up, err := s.C.SetVMConfig(ctx, v.Node, v.VMID, map[string]string{"digest": cfg.Str("digest"), d.Slot: d.Storage + ":0,import-from=" + d.Source})
 	return m.submitted(ctx, up, err)
 }
 
-func (m *Staging) copyRoom(ctx context.Context, headroomPct float64) error {
+func (m *Staging) copyRoom(ctx context.Context, storeNode string, headroomPct float64) error {
 	v, d := m.VM, m.VM.Task.Copy
-	held, busy, err := m.Pending(ctx, v.PoolUUID, d.Storage)
+	held, busy, err := m.Pending(ctx, v.PoolUUID, d.Storage, storeNode)
 	if err != nil {
 		return err
 	}
-	if busy || held < 0 {
+	if busy {
+		return ErrStagingBusy
+	}
+	if held < 0 {
 		return conflictf("Another copy is pending on storage %s", d.Storage)
 	}
 	var row NodeStorage
@@ -472,6 +560,85 @@ func (m *Staging) copyRoom(ctx context.Context, headroomPct float64) error {
 		return fmt.Errorf("%w: %s", ErrStorageFull, d.Storage)
 	}
 	return nil
+}
+
+// StopCopy only signals the recorded worker, once. If the copy holds the VM
+// lock or has already changed the config, drain it instead. Either way the
+// caller still settles the UPID and checks the resulting disks before removal.
+func (m *Staging) StopCopy(ctx context.Context) error {
+	v := m.VM
+	t := v.Task
+	if t.Action != "copy" || t.Result != "" || t.Stopping || !v.validTask(t.UPID) || v.HandedOver || v.ProjectPool != "" {
+		return nil
+	}
+	st, err := m.Service.C.TaskStatus(ctx, t.UPID)
+	if err != nil || st.Status != "running" {
+		return err
+	}
+	if _, err := m.config(ctx); err != nil {
+		return nil
+	}
+	v.Task.Stopping = true
+	if err := m.save(ctx, v); err != nil {
+		return err
+	}
+	if _, err := m.config(ctx); err != nil {
+		return nil
+	}
+	return m.Service.C.StopTask(ctx, t.UPID)
+}
+
+// Remove never adopts an unknown disk or sweeps unreferenced volumes. A
+// restart after dispatch can only observe the recorded destroy task.
+func (m *Staging) Remove(ctx context.Context) error {
+	v, c := m.VM, m.Service.C
+	if v.HandedOver || v.ProjectPool != "" {
+		return conflictf("The handover has begun")
+	}
+	if (v.Task.Action == "create" && v.Task.Result == "not-sent") || (v.Task.Action == "remove" && v.Task.Result == "ok") {
+		return nil
+	}
+	// On cancellation, settle the recorded task without starting a tag write.
+	if v.Task.Result == "" && (v.Task.Action == "create" || v.Task.Action == "tag") {
+		if err := m.finishCreate(ctx); err != nil && m.VM.Task.Result != "failed" {
+			return err
+		}
+		v = m.VM
+	}
+	if v.Task.Action != "remove" || v.Task.Result != "" {
+		if v.Task.Result == "" {
+			return ErrStagingUnresolved
+		}
+		active, err := c.TaskRunning(ctx, v.Node, v.VMID, "")
+		if err != nil {
+			return err
+		}
+		if active {
+			return ErrStagingRunning
+		}
+		if v.Task.Action == "create" && v.Task.Result != "ok" {
+			free, err := c.VMIDFree(ctx, v.VMID)
+			if err != nil || free {
+				return err
+			}
+		}
+		cfg, err := m.CheckStopped(ctx)
+		if err != nil {
+			return err
+		}
+		v.Task = StagingTask{Action: "remove"}
+		if err := m.begin(ctx, v, cfg); err != nil {
+			return err
+		}
+		up, err := c.DeleteVMConfigDisks(ctx, v.Node, v.VMID)
+		if err := m.submitted(ctx, up, err); err != nil {
+			return err
+		}
+	}
+	if err := m.wait(ctx); err != nil {
+		return err
+	}
+	return m.finish(ctx, "ok", nil)
 }
 
 func isolatedTools(cfg VMConfig) bool {
@@ -498,7 +665,7 @@ func (m *Staging) BootTools(ctx context.Context, iso, drivers string) error {
 		}
 	}
 	if v.Task.Action == "copy" && v.Task.Result == "ok" {
-		cfg, err := m.stopped(ctx)
+		cfg, err := m.CheckStopped(ctx)
 		if err != nil {
 			return err
 		}
@@ -561,7 +728,7 @@ func (m *Staging) start(ctx context.Context, action string) error {
 		if v.Task.Result != "ok" || v.Task.Action == "start" {
 			return ErrStagingUnresolved
 		}
-		cfg, err := m.stopped(ctx)
+		cfg, err := m.CheckStopped(ctx)
 		if err != nil {
 			return err
 		}

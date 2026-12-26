@@ -47,6 +47,23 @@ envelope (`pkg/httpx/response.go`):
 - A few endpoints return a bare object/list with no envelope (e.g.
   `account/details`, some affiliate reads) via `Raw`.
 
+### Operator disk migrations
+
+The `x-admin-paths` extension in `/openapi.json` lists these operator routes separately from customer `paths`.
+`GET /api/v1/admin/migrations` lists copies, newest first. `GET /api/v1/admin/migrations/{id}` reads one. Both require `admin:service:read`.
+All writes require `admin:service:manage` and `admin:project:update`. A successful write returns 202 with the record in `data`.
+
+`POST /api/v1/admin/migrations` takes `serviceId`, `projectId`, `node`, `storage` (target) and `disks`, an ordered array of 1–16 distinct volume IDs such as `files:import/system.qcow2`.
+Use raw, qcow2 or vmdk files already on an import store. Each virtual disk may be up to 200 GiB. Do not change the files during the copy.
+The project must be active and attached to an enabled provider. The record holds one server and its disk quota until cancellation. Copies run one at a time per store, across the cluster for shared storage and per node for local storage.
+
+`checking` and `copying` lead to `ready`: a stopped VM in the migration pool, not a running project server. Check `vm.disks` for the target volumes and `disks` for each task ID and result.
+`POST /api/v1/admin/migrations/{id}/cancel` takes `{"revision": 5}` with the current revision. `cancelling` waits for the task to end before removing the verified copy. `cancelled` releases the hold. Source files stay in place.
+`POST /api/v1/admin/migrations/{id}/retry` takes the same body. It removes a failed copy that never reached `ready` and starts again. A disabled provider still allows cleanup, but must be enabled to start another copy. A stale revision or unavailable action returns 409.
+
+In `attention`, read `reason`. A missing task ID after dispatch blocks another copy and removal. Check the task and VM in Proxmox. A changed identity or disk also stops removal.
+After seven days in `attention`, cleanup cancels only unfinished copies with no unresolved task. A copy that reached `ready` never expires. Cancel open migrations before deleting the project or downgrading.
+
 ### Project cost overview
 
 `GET /api/v1/project/{id}/cost-info` returns the costs of the project and the

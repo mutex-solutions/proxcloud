@@ -6675,5 +6675,54 @@
   {
    "name": "user"
   }
- ]
+ ],
+ "x-admin-paths": {
+  "/api/v1/admin/migrations": {
+   "get": {
+    "summary": "List migration records, newest first (admin:service:read)",
+    "responses": {"200": {"$ref": "#/components/responses/Success"}, "default": {"$ref": "#/components/responses/Error"}}
+   },
+   "post": {
+    "summary": "Stage a stopped VM (admin:service:manage and admin:project:update)",
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "additionalProperties": false,
+     "required": ["serviceId", "projectId", "node", "storage", "disks"],
+     "properties": {
+      "serviceId": {"type": "string"}, "projectId": {"type": "string"},
+      "node": {"type": "string"}, "storage": {"type": "string"},
+      "disks": {"type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true,
+       "items": {"type": "string", "description": "Import volume ID: store:import/file.raw, .qcow2 or .vmdk"}}
+     }
+    }}}},
+    "responses": {"202": {"$ref": "#/components/responses/Success"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/admin/migrations/{id}": {
+   "get": {
+    "summary": "Read a migration and its revision (admin:service:read)",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "responses": {"200": {"$ref": "#/components/responses/Success"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/admin/migrations/{id}/cancel": {
+   "post": {
+    "summary": "Cancel a migration (admin:service:manage and admin:project:update)",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "additionalProperties": false, "required": ["revision"], "properties": {"revision": {"type": "integer", "minimum": 1}}
+    }}}},
+    "responses": {"202": {"$ref": "#/components/responses/Success"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/admin/migrations/{id}/retry": {
+   "post": {
+    "summary": "Remove a failed copy and try again (admin:service:manage and admin:project:update)",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "additionalProperties": false, "required": ["revision"], "properties": {"revision": {"type": "integer", "minimum": 1}}
+    }}}},
+    "responses": {"202": {"$ref": "#/components/responses/Success"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  }
+ }
 }
