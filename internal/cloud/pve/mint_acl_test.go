@@ -187,6 +187,126 @@ func (f *mintPVE) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// runScript runs the managed-services script as on a node and gives f the rows it writes: pveum answers `acl list` from the same
+// ACL, pvesh the PCI mappings. It answers the words of each "acl modify <path> --users|--tokens <id> --roles <role> --propagate <n>",
+// and what the script printed.
+func (f *mintPVE) runScript(t *testing.T, mappings string) (rows [][]string, printed string) {
+	t.Helper()
+	for _, bin := range []string{"sh", "perl"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("no %s", bin)
+		}
+	}
+	script, err := ManagedSetupScript(DefaultPlatformTokenID, false, "", "local-lvm", "local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	for bin, answer := range map[string]string{
+		"pveum":   "echo \"$*\" >> " + calls + "\nif [ \"$1 $2\" = 'acl list' ]; then printf '%s' \"$FAKE_ACL\"; fi\n",
+		"pvenode": "",
+		"pvesh":   "[ \"$*\" = 'get /cluster/mapping/pci --output-format json' ] && [ -n \"$FAKE_MAPPINGS\" ] || exit 1\nprintf '%s' \"$FAKE_MAPPINGS\"\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, bin), []byte("#!/bin/sh\n"+answer), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, _ := json.Marshal(f.acl)
+	cmd := exec.Command("sh")
+	cmd.Stdin = strings.NewReader(script)
+	cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "FAKE_ACL=" + string(list), "FAKE_MAPPINGS=" + mappings}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the script: %v\n%s", err, out)
+	}
+	log, _ := os.ReadFile(calls)
+	for _, l := range strings.Split(string(log), "\n") {
+		w := strings.Fields(l)
+		if len(w) != 9 || w[0]+" "+w[1] != "acl modify" {
+			continue
+		}
+		rows = append(rows, w)
+		f.set(ACLEntry{Path: w[2], RoleID: w[6], Type: map[string]string{"--users": "user", "--tokens": "token"}[w[3]], UGID: w[4], Propagate: map[string]int{"1": 1}[w[8]]})
+	}
+	return rows, string(out)
+}
+
+// The portal may give a cluster's token the cards of a mapping only after the script has run with the mapping there. The script
+// takes the mappings of NVIDIA cards that are named for Kubernetes nodes, and leaves every other one alone.
+func TestScriptLetsAClusterTokenUseGPUs(t *testing.T) {
+	f := newMintPVE()
+	f.roles[roleMapping] = []string{"Mapping.Use"}
+	srv := httptest.NewServer(http.HandlerFunc(f.serve))
+	t.Cleanup(srv.Close)
+	c, err := New(Config{APIURL: srv.URL, TokenID: DefaultPlatformTokenID, Secret: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	const mapping, token = "k8s-nvidia-3090", "capmox@pve!pc-c-1"
+	path := "/mapping/pci/" + mapping
+	rights := func(want string) {
+		t.Helper()
+		if got, err := c.KubernetesGPURights(ctx, mapping); err != nil || strings.Join(got, ";") != want {
+			t.Errorf("rights: %q, %v; want %q", got, err, want)
+		}
+	}
+	rights("The portal token lacks Permissions.Modify on " + path)
+	if err := c.GrantClusterGPUs(ctx, "pc-c-1", []string{mapping}); !IsForbidden(err) {
+		t.Fatalf("a grant before the script: %v", err)
+	}
+
+	// Proxmox does not answer, or not with a list: the rest of the script runs, writes no row on a mapping and says so.
+	const skipped = "The PCI mappings could not be read"
+	for _, answer := range []string{"", "no route to host", `{"id":"k8s-nvidia-3090"}`} {
+		if _, printed := f.runScript(t, answer); !strings.Contains(printed, skipped) {
+			t.Errorf("mappings read as %q: %s", answer, printed)
+		}
+	}
+	if _, printed := f.runScript(t, "[]"); strings.Contains(printed, skipped) {
+		t.Errorf("a site without mappings: %s", printed)
+	}
+	if i := slices.IndexFunc(f.acl, func(a ACLEntry) bool { return strings.HasPrefix(a.Path, "/mapping/pci/") }); i >= 0 {
+		t.Fatalf("a row without a mapping: %+v", f.acl[i])
+	}
+	rows, _ := f.runScript(t, `[{"id":"k8s-nvidia-3090","map":["node=pve1,path=0000:16:00.0,id=10de:2204,iommugroup=16","id=10de:2204,node=pve2,path=0000:16:00.0"]},
+		{"id":"gpu-pve1-1700","map":["id=10de:2204,node=pve1,path=0000:17:00.0"]},{"id":"k8s-nic","map":["id=15b3:1017,node=pve1,path=0000:81:00.0,subsystem-id=10de:0001"]},{"id":"k8s-empty"}]`)
+	var got []string
+	for _, w := range rows {
+		if strings.HasPrefix(w[2], "/mapping/pci") {
+			got = append(got, strings.Join(w[2:], " "))
+		}
+	}
+	if want := []string{path + " --users capmox@pve --roles PVEMappingUser --propagate 0",
+		path + " --users proxcloud@pve --roles ProxCloudKubeMint --propagate 0", path + " --tokens proxcloud@pve!platform --roles ProxCloudKubeMint --propagate 0",
+		path + " --users proxcloud@pve --roles ProxCloudPlatform --propagate 0", path + " --tokens proxcloud@pve!platform --roles ProxCloudPlatform --propagate 0"}; !slices.Equal(got, want) {
+		t.Fatalf("the script wrote\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	rights("")
+	// The portal keeps what /mapping/pci gave it there, and gets nothing on the paths beside and above.
+	if have := f.privs(DefaultPlatformTokenID, path); !have["Mapping.Use"] || !have["Mapping.Audit"] {
+		t.Errorf("the portal token on the mapping: %v", have)
+	}
+	for _, p := range []string{"/mapping/pci", "/mapping/pci/gpu-pve1-1700", "/mapping/pci/k8s-nic"} {
+		if f.privs(DefaultPlatformTokenID, p)["Permissions.Modify"] {
+			t.Errorf("the portal token holds Permissions.Modify on %s", p)
+		}
+	}
+	if err := c.GrantClusterGPUs(ctx, "pc-c-1", []string{mapping}); err != nil {
+		t.Fatalf("a grant after the script: %v", err)
+	}
+	if have := f.privs(token, path); !have["Mapping.Use"] || len(have) != 1 {
+		t.Errorf("the cluster's token holds %v on the mapping", have)
+	}
+	if have := f.privs(CAPITokenID, path); len(have) != 0 {
+		t.Errorf("the platform's own token holds %v on the mapping", have)
+	}
+	// The row of the user alone is gone: the token of a cluster would have nothing.
+	f.acl = slices.DeleteFunc(f.acl, func(a ACLEntry) bool { return a.UGID == capiUser && a.Path == path })
+	rights("capmox@pve has no PVEMappingUser on " + path + ", and the token of a cluster has no more than its user")
+}
+
 // Production, 2026-11-17 (v0.8.0): the portal's user and token held older rows of their own on single stores
 // (ProxCloudPlatform on /storage/nvme-u2). In Proxmox a row on a path replaces what its parent passes down, so the mint
 // role on /storage did not reach that store, PVE refused the tenant cluster token's row there, and every cluster create
@@ -235,43 +355,12 @@ func TestMintWithAnOwnRowOnTheBootStore(t *testing.T) {
 		t.Fatalf("a refused mint left %v", f.tokens)
 	}
 
-	// The script, run as on a node: pveum answers `acl list` from the same ACL and records every call.
-	for _, bin := range []string{"sh", "perl"} {
-		if _, err := exec.LookPath(bin); err != nil {
-			t.Skipf("no %s", bin)
-		}
-	}
-	script, err := ManagedSetupScript(DefaultPlatformTokenID, false, "", "local-lvm", "local")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	calls := filepath.Join(dir, "calls")
-	fake := "#!/bin/sh\necho \"$*\" >> " + calls + "\nif [ \"$1 $2\" = 'acl list' ]; then printf '%s' \"$FAKE_ACL\"; fi\n"
-	for _, bin := range []string{"pveum", "pvenode"} {
-		if err := os.WriteFile(filepath.Join(dir, bin), []byte(fake), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	list, _ := json.Marshal(f.acl)
-	cmd := exec.Command("sh")
-	cmd.Stdin = strings.NewReader(script)
-	cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "FAKE_ACL=" + string(list)}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("the script: %v\n%s", err, out)
-	}
-	log, _ := os.ReadFile(calls)
 	var repeated []string
-	for _, l := range strings.Split(string(log), "\n") {
-		// acl modify <path> --users|--tokens <id> --roles <role> --propagate <n>
-		w := strings.Fields(l)
-		if len(w) != 9 || w[0]+" "+w[1] != "acl modify" {
-			continue
-		}
+	rows, _ := f.runScript(t, "")
+	for _, w := range rows {
 		if strings.HasPrefix(w[2], "/storage/") && w[2] != "/storage/local" && w[2] != "/storage/local-lvm" || strings.HasPrefix(w[2], "/sdn/zones/") {
 			repeated = append(repeated, strings.Join(w[2:], " "))
 		}
-		f.set(ACLEntry{Path: w[2], RoleID: w[6], Type: map[string]string{"--users": "user", "--tokens": "token"}[w[3]], UGID: w[4], Propagate: map[string]int{"1": 1}[w[8]]})
 	}
 	// One row per row that hid the role, for the one that holds it, propagated as that row is. Nothing for the token
 	// on /storage/tank: a mint row there would replace what the token inherits from /storage.

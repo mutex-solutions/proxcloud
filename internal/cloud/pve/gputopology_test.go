@@ -3,6 +3,7 @@ package pve
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -261,13 +262,37 @@ type gpuSite struct {
 	maps  map[string][]string
 	vms   map[string][]string
 	reads []string
-	off   []string // nodes that Proxmox lists as offline
-	hang  bool     // a VM without hostpci values (nil) never answers, in place of a 595
+	off   []string          // nodes that Proxmox lists as offline
+	hang  bool              // a VM without hostpci values (nil) never answers, in place of a 595
+	wrong map[string]string // node → what it finds wrong with its entries of k8s-p40, "595" = it does not answer, "gone" = it is not there
+	asked func()            // runs before a node checks its entries
 }
 
 func (g *gpuSite) service(t *testing.T) *Service {
 	routes := map[string]func(http.ResponseWriter, *http.Request){
 		"GET /api2/json/cluster/mapping/pci": func(w http.ResponseWriter, r *http.Request) {
+			if node := r.URL.Query().Get("check-node"); node != "" {
+				g.reads = append(g.reads, "check "+node)
+				if g.asked != nil {
+					g.asked()
+				}
+				if g.wrong[node] == "595" {
+					w.WriteHeader(595)
+					return
+				}
+				rows := []any{}
+				for id := range g.maps {
+					checks := []map[string]string{}
+					if wrong := g.wrong[node]; id == "k8s-p40" && wrong == "gone" {
+						continue
+					} else if id == "k8s-p40" && wrong != "" {
+						checks = append(checks, map[string]string{"severity": "error", "message": wrong})
+					}
+					rows = append(rows, map[string]any{"id": id, "checks": checks})
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": rows})
+				return
+			}
 			var rows []string
 			for id, entries := range g.maps {
 				rand.Shuffle(len(entries), func(i, j int) { entries[i], entries[j] = entries[j], entries[i] })

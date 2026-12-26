@@ -192,12 +192,11 @@ function gpuMetrics(data?: ProjectQuotaUsage, gpuCapacity?: GpuCapacityUsage): A
   const usage = data?.gpu?.usage ?? {}
   const usageAvailable = data?.gpu?.usageAvailable !== false
   const projectUsed = (model: string) => (usageAvailable ? Number(usage[model] ?? 0) : Number.NaN)
+  // What node groups of clusters may still get, over all locations as the usage is.
+  const projectReserved = (model: string) => Number(data?.gpu?.reserved?.[model] ?? 0)
 
   const capacityVisible = gpuCapacity?.visible === true
-  const capacityByModel = new Map<string, { available: number; total: number }>()
-  for (const entry of gpuCapacity?.capacity ?? []) {
-    capacityByModel.set(entry.model, { available: entry.available, total: entry.total })
-  }
+  const capacityByModel = new Map((gpuCapacity?.capacity ?? []).map((entry) => [entry.model, entry]))
 
   const explicit = new Set(Object.keys(limits).filter((model) => model !== "*"))
   const hasFallback = Object.prototype.hasOwnProperty.call(limits, "*")
@@ -207,6 +206,7 @@ function gpuMetrics(data?: ProjectQuotaUsage, gpuCapacity?: GpuCapacityUsage): A
     ...(capacityVisible ? [...capacityByModel.keys()] : []),
     ...explicit,
     ...Object.keys(usage).filter((model) => model !== "*"),
+    ...Object.keys(data?.gpu?.reserved ?? {}),
   ])].sort((a, b) => a.localeCompare(b))
 
   const rows = models.map((model) => {
@@ -217,26 +217,32 @@ function gpuMetrics(data?: ProjectQuotaUsage, gpuCapacity?: GpuCapacityUsage): A
     if (hasExact || hasFallback) {
       const limit = hasExact ? Number(limits[model]) : fallbackLimit
       const details = [hasExact ? "Project-wide custom quota" : "Uses the project fallback quota (*)"]
-      if (capacity) details.push(`${capacity.available} of ${capacity.total} free in region`)
+      if (capacity && (capacity.total || !capacity.kubernetes)) details.push(`${capacity.available} of ${capacity.total} free in region`)
+      if (capacity?.kubernetes) details.push(`${capacity.kubernetes.available} of ${capacity.kubernetes.total} free for Kubernetes nodes`)
       return {
         key: model,
         label: `GPU / ${model}`,
-        metric: { used: projectUsed(model), reserved: 0, limit },
+        metric: { used: projectUsed(model), reserved: projectReserved(model), limit },
         details,
       }
     }
 
     // No project limit but capacity is visible → show the region's free/total for this model.
     if (capacity) {
-      const inUse = Math.max(0, capacity.total - capacity.available)
+      // Servers and the nodes of clusters get different cards of the model: the bar has both, the line below it each.
+      const nodes = capacity.kubernetes
+      const total = capacity.total + (nodes?.total ?? 0)
+      const inUse = Math.max(0, total - capacity.available - (nodes?.available ?? 0))
       const yours = projectUsed(model)
+      const held = projectReserved(model)
       return {
         key: model,
         label: `GPU / ${model}`,
-        metric: { used: inUse, reserved: 0, limit: capacity.total },
+        metric: { used: inUse, reserved: 0, limit: total },
         details: [
           "Region availability · no project limit",
-          Number.isFinite(yours) ? `You're using ${yours}` : "Your usage is unavailable",
+          ...(nodes ? [`Free: ${capacity.available} of ${capacity.total} for servers, ${nodes.available} of ${nodes.total} for Kubernetes nodes`] : []),
+          Number.isFinite(yours) ? `You're using ${yours}${held ? ` and hold ${held} for node groups` : ""}` : "Your usage is unavailable",
         ],
       }
     }
@@ -245,7 +251,7 @@ function gpuMetrics(data?: ProjectQuotaUsage, gpuCapacity?: GpuCapacityUsage): A
     return {
       key: model,
       label: `GPU / ${model}`,
-      metric: { used: projectUsed(model), reserved: 0, limit: -1 },
+      metric: { used: projectUsed(model), reserved: projectReserved(model), limit: -1 },
       details: ["No GPU limit configured"],
     }
   })

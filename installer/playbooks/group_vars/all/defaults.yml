@@ -142,6 +142,9 @@ pc_defaults:
     # another node only from shared to shared storage, so local VM disks need a copy on each node.
     per_node: auto
     keep: 2                      # versions kept per OS and node
+    # An OS that ends in -nvidia has the NVIDIA driver inside, which is NVIDIA's software: NVIDIA's licence
+    # (https://www.nvidia.com/en-us/drivers/nvidia-license/) applies to you, who run this site. true = you accept it.
+    accept_nvidia_licence: false
 
   # mode=split: the services cluster stage 50 builds. Node templates come from images/k8s-node-template.sh.
   services:

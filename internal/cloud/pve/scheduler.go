@@ -29,6 +29,10 @@ type SchedReq struct {
 	// GPUSets maps node → the best set of cards for the request there (GPUCards.Sets). A node missing from it is
 	// skipped, and among the rest the cheapest set wins, after the spread count. nil = no GPU demand.
 	GPUSets map[string]GPUSet
+	// Cards maps node → the free cards of a Kubernetes mapping there (GPUPools.Free), of which each replica takes
+	// CardsEach. Which ones is up to Proxmox. CardsEach 0 = no such demand.
+	Cards     map[string]int
+	CardsEach int
 	// Storage maps node → live state of the storage the disk would land on there (the
 	// profile's storage). A node missing from it is skipped. nil = no free-space filter.
 	Storage map[string]StorageNodeState
@@ -119,6 +123,9 @@ func PickNode(nodes []Node, vms []ClusterResource, req SchedReq) (string, error)
 		if _, ok := req.GPUSets[n.Node]; req.GPUSets != nil && !ok {
 			continue
 		}
+		if req.CardsEach > 0 && req.Cards[n.Node] < req.CardsEach {
+			continue
+		}
 		if req.SpreadStrict && members[n.Node] > 0 {
 			continue
 		}
@@ -156,7 +163,7 @@ func PickNode(nodes []Node, vms []ClusterResource, req SchedReq) (string, error)
 // PlaceReplicas places add more replicas of one group, one PickNode at a time, on top of the have it already runs.
 // Each pick counts at once: it becomes a VM of req's size on that node and takes req.DiskBytes from the node's storage
 // (from every node's when the storage is shared, which is one pool seen from each node), so the next pick, and the
-// next group placed on the returned vms, sees it. req.Storage is updated in place. It returns the group's new
+// next group placed on the returned vms, sees it. req.Storage and req.Cards are updated in place. It returns the group's new
 // placement, the vms with the picks added, and how many of add fit; it stops at the first that does not.
 func PlaceReplicas(nodes []Node, vms []ClusterResource, req SchedReq, have map[string]int, add int, sharedStorage bool) (map[string]int, []ClusterResource, int) {
 	out := map[string]int{}
@@ -171,6 +178,9 @@ func PlaceReplicas(nodes []Node, vms []ClusterResource, req SchedReq, have map[s
 			break
 		}
 		out[node]++
+		if req.CardsEach > 0 {
+			req.Cards[node] -= req.CardsEach
+		}
 		vms = append(vms, ClusterResource{Type: "qemu", Node: node, MaxCPU: float64(req.VCPUs), MaxMem: req.RAMMb << 20})
 		for n, st := range req.Storage {
 			if n == node || sharedStorage {

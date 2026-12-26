@@ -40,6 +40,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ApiError, apiFetch } from "@/lib/api"
 import { fmtDate, fmtDateTime } from "@/lib/format"
+import { gpuByModel, gpuKinds, normalizeGPUModel, type GpuRegionCapacity } from "@/lib/gpu-capacity"
 import { useAdminGet, useAdminList, useTabParam } from "@/lib/hooks"
 import { useOnChange } from "@/lib/use-on-change"
 
@@ -71,13 +72,13 @@ type ProjectDoc = {
   createdAt?: string
 }
 
-// GET /admin/service/{id}/gpu-info (cloudadmin.go gpuInfo) — per-region GPU capacity.
-type GpuRegionCapacity = { region: string; gpus: Array<{ name: string; total: number; inUse: number }> }
-
-// GET /admin/project/{id}/gpu-usage — the cache snapshot used by the GPU quota gate.
+// GET /admin/project/{id}/gpu-usage (projectquota.go projectGPUUsage): what the project's servers and nodes have, and what its node
+// groups hold beyond that, up to their maximum. The quota check counts both.
 type GPUUsageResponse = {
   usage: Record<string, number>
   usageAvailable: boolean
+  reserved?: Record<string, number>
+  reservedAvailable?: boolean
 }
 
 // GET /admin/cloud-resource/public-networks/{externalServiceId} (cloudadmin.go publicNetworks) —
@@ -134,9 +135,13 @@ function dataField(cr: CloudResource, key: "name" | "status"): string | undefine
   return undefined
 }
 
-function normalizeGPUModel(value: string): string {
-  const trimmed = value.trim()
-  return trimmed === "*" ? "*" : trimmed.toLowerCase().replaceAll("_", "-")
+function gpusByModel(raw?: Record<string, number>): Record<string, number> {
+  const result: Record<string, number> = {}
+  for (const [model, n] of Object.entries(raw ?? {})) {
+    const normalized = normalizeGPUModel(model)
+    if (normalized && Number.isFinite(n) && n >= 0) result[normalized] = n
+  }
+  return result
 }
 
 // The resource keys the Proxmox create paths enforce (externalservice.PVEQuotaKeys), the security group limits
@@ -292,14 +297,9 @@ export default function ProjectDetailPage() {
     setQuotaRows([...canonical].map(([model, value]) => ({ model, limit: value.limit })))
   }, [project?.quota])
   const rawGPUUsage = gpuUsage.data?.usage
-  const normalizedGPUUsage = useMemo(() => {
-    const result: Record<string, number> = {}
-    for (const [model, used] of Object.entries(rawGPUUsage ?? {})) {
-      const normalized = normalizeGPUModel(model)
-      if (normalized && Number.isFinite(used) && used >= 0) result[normalized] = used
-    }
-    return result
-  }, [rawGPUUsage])
+  const rawGPUHeld = gpuUsage.data?.reserved
+  const normalizedGPUUsage = useMemo(() => gpusByModel(rawGPUUsage), [rawGPUUsage])
+  const normalizedGPUHeld = useMemo(() => gpusByModel(rawGPUHeld), [rawGPUHeld])
   const [gpuCapVisible, setGpuCapVisible] = useState(false)
   useOnChange(() => {
     setGpuCapVisible(project?.gpuCapacityVisible === true)
@@ -307,8 +307,9 @@ export default function ProjectDetailPage() {
   const gpuModelOptions = [
     "*",
     ...new Set([
-      ...(gpuInfo.data?.data ?? []).flatMap((r) => r.gpus.map((g) => normalizeGPUModel(g.name))),
+      ...gpuByModel(gpuInfo.data?.data ?? []).map((g) => g.model),
       ...Object.keys(normalizedGPUUsage),
+      ...Object.keys(normalizedGPUHeld),
     ]),
   ]
     .filter((model) => model && !quotaRows.some((row) => normalizeGPUModel(row.model) === model))
@@ -334,26 +335,18 @@ export default function ProjectDetailPage() {
     // Region GPU capacity (gpu-info), aggregated per canonical model across the
     // service's regions — so the rows can list the full region catalog and a model with no
     // project limit shows the region's free/total instead of a bare "Unlimited".
-    const capacityByModel = new Map<string, { total: number; inUse: number }>()
-    for (const region of gpuInfo.data?.data ?? []) {
-      for (const gpu of region.gpus ?? []) {
-        const model = normalizeGPUModel(gpu.name)
-        if (!model) continue
-        const previous = capacityByModel.get(model) ?? { total: 0, inUse: 0 }
-        capacityByModel.set(model, { total: previous.total + gpu.total, inUse: previous.inUse + gpu.inUse })
-      }
-    }
+    const capacityByModel = new Map(gpuByModel(gpuInfo.data?.data ?? []).map((g) => [g.model, g]))
 
-    const models = [...new Set([...capacityByModel.keys(), ...exactModels, ...Object.keys(normalizedGPUUsage)])]
+    const models = [...new Set([...capacityByModel.keys(), ...exactModels, ...Object.keys(normalizedGPUUsage), ...Object.keys(normalizedGPUHeld)])]
       .sort((a, b) => a.localeCompare(b))
     const rows = models.map((model) => {
       const hasExact = exactModels.has(model)
       const invalid = hasExact ? !exactLimits.has(model) : fallbackConfigured && fallbackLimit === undefined
-      const cap = capacityByModel.get(model)
-      const capacity = cap ? { total: cap.total, available: Math.max(0, cap.total - cap.inUse) } : undefined
+      const capacity = capacityByModel.get(model)
       return {
         model,
         used: normalizedGPUUsage[model] ?? 0,
+        held: normalizedGPUHeld[model] ?? 0,
         limit: hasExact ? exactLimits.get(model) : fallbackLimit,
         invalid,
         capacity,
@@ -373,6 +366,7 @@ export default function ProjectDetailPage() {
       rows.push({
         model: "*",
         used: 0,
+        held: 0,
         limit: fallbackLimit,
         invalid: fallbackLimit === undefined,
         capacity: undefined,
@@ -380,10 +374,12 @@ export default function ProjectDetailPage() {
       })
     }
     return rows
-  }, [normalizedGPUUsage, quotaRows, gpuInfo.data])
+  }, [normalizedGPUUsage, normalizedGPUHeld, quotaRows, gpuInfo.data])
 
   const gpuUsageAvailable = gpuUsage.data?.usageAvailable === true
+  const gpuHeldAvailable = gpuUsage.data?.reservedAvailable !== false
   const totalGPUUsed = Object.values(normalizedGPUUsage).reduce((total, used) => total + used, 0)
+  const totalGPUHeld = Object.values(normalizedGPUHeld).reduce((total, held) => total + held, 0)
   const normalizedQuotaModel = normalizeGPUModel(quotaModel)
   const newQuotaLimit = parseGPUQuotaLimit(quotaLimit)
   const duplicateQuotaModel = quotaRows.some((row) => normalizeGPUModel(row.model) === normalizedQuotaModel)
@@ -1141,8 +1137,8 @@ export default function ProjectDetailPage() {
                   />
                 </div>
                 <p className="text-sm text-muted-foreground">
-                  Per-model GPU device limits, enforced when servers are created or resized through
-                  ProxCloud. No entry = unlimited; "*" applies to any model without its own row.
+                  Per-model GPU device limits, enforced when servers or node groups with GPUs are created or enlarged through
+                  ProxCloud. A node group counts at its maximum. No entry = unlimited; "*" applies to any model without its own row.
                 </p>
 
                 <div className="grid gap-3 sm:grid-cols-3">
@@ -1155,6 +1151,7 @@ export default function ProjectDetailPage() {
                         {gpuUsage.isLoading ? "…" : gpuUsageAvailable ? totalGPUUsed : "—"}
                       </span>
                     </p>
+                    {totalGPUHeld > 0 ? <p className="mt-1 text-xs text-muted-foreground">{totalGPUHeld} more held for node groups</p> : null}
                   </div>
                   <div className="border bg-muted/20 p-4">
                     <p className="text-sm text-muted-foreground">Models in use</p>
@@ -1180,6 +1177,11 @@ export default function ProjectDetailPage() {
                   <p className="border bg-muted/40 p-3 text-sm text-muted-foreground" role="status">
                     GPU usage is currently unavailable. Try syncing the project; configured limits remain in place.
                   </p>
+                ) : !gpuHeldAvailable ? (
+                  <p className="border bg-muted/40 p-3 text-sm text-muted-foreground" role="status">
+                    The GPUs that node groups of clusters hold could not be read, so what remains of a limit is unknown. Configured limits
+                    remain in place.
+                  </p>
                 ) : null}
 
                 <div className="space-y-2">
@@ -1194,10 +1196,14 @@ export default function ProjectDetailPage() {
                     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
                       {gpuStatusRows.map((row) => {
                         const used = gpuUsageAvailable && row.model !== "*" ? row.used : undefined
-                        const remaining = row.limit === undefined || used === undefined
+                        // What node groups hold counts as the quota check counts it. While it is unknown, taken is the least.
+                        const taken = used === undefined ? undefined : used + row.held
+                        const remaining = row.limit === undefined || taken === undefined || !gpuHeldAvailable
                           ? undefined
-                          : Math.max(row.limit - used, 0)
-                        const exhausted = row.limit !== undefined && used !== undefined && used >= row.limit
+                          : Math.max(row.limit - taken, 0)
+                        const over = row.limit === undefined || taken === undefined ? undefined : taken - row.limit
+                        const exhausted = over !== undefined && over >= 0
+                        const kinds = row.limit === undefined && row.capacity ? gpuKinds(row.capacity, (c) => c.free) : ""
                         return (
                           <div
                             key={row.model}
@@ -1221,24 +1227,31 @@ export default function ProjectDetailPage() {
                                 <p className="mt-1 font-mono font-semibold tabular-nums">
                                   {row.invalid
                                     ? "Invalid draft"
-                                    : row.limit ?? (row.capacity ? `${row.capacity.available} / ${row.capacity.total}` : "Unlimited")}
+                                    : row.limit ?? (row.capacity ? `${row.capacity.free} / ${row.capacity.total}` : "Unlimited")}
                                 </p>
                               </div>
                             </div>
+                            {used !== undefined && row.held > 0 ? (
+                              <p className="mt-3 text-xs text-muted-foreground">{row.held} more held for node groups</p>
+                            ) : null}
+                            {!row.invalid && kinds ? <p className="mt-3 text-xs text-muted-foreground">Free: {kinds}</p> : null}
                             <p className={exhausted ? "mt-3 text-xs text-destructive" : "mt-3 text-xs text-muted-foreground"}>
                               {row.invalid
                                 ? "Enter a non-negative whole number before saving."
-                                : remaining === undefined
-                                ? row.source
                                 : exhausted
-                                  ? `${used! - row.limit! > 0 ? `${used! - row.limit!} over quota` : "Quota exhausted"} · ${row.source}`
-                                  : `${remaining} remaining · ${row.source}`}
+                                  ? `${over > 0 ? `${over} over quota` : "Quota exhausted"} · ${row.source}`
+                                  : remaining === undefined
+                                    ? row.source
+                                    : `${remaining} remaining · ${row.source}`}
                             </p>
                           </div>
                         )
                       })}
                     </div>
                   )}
+                  {(gpuInfo.data?.data ?? []).flatMap((r) => r.problems ?? []).map((p) => (
+                    <p key={p} role="status" className="break-words text-sm text-destructive">{p}</p>
+                  ))}
                 </div>
 
                 <div className="border-t pt-4">

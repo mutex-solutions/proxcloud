@@ -92,6 +92,13 @@ rules:
   - apiGroups: ["infrastructure.cluster.x-k8s.io"]
     resources: ["proxmoxmachines", "proxmoxclusters"]
     verbs: ["get", "list"]
+  # An upgrade can leave a MachineSet cloning from the previous worker image.
+  - apiGroups: ["cluster.x-k8s.io"]
+    resources: ["machinesets"]
+    verbs: ["list"]
+  - apiGroups: ["infrastructure.cluster.x-k8s.io"]
+    resources: ["proxmoxmachinetemplates"]
+    verbs: ["list"]
   # Read-only: the sync checks a cluster's add-ons while Argo still says Progressing.
   - apiGroups: ["addons.cluster.x-k8s.io"]
     resources: ["helmchartproxies", "clusterresourcesets"]

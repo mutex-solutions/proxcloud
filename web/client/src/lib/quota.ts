@@ -10,6 +10,7 @@ export type FlavorQuotaRequest = {
     vcpus?: number
     ram?: number
     extra_specs?: Record<string, unknown>
+    gpuFor?: string[]
   }
 }
 
@@ -76,6 +77,12 @@ export function gpuFromFlavor(specs?: Record<string, unknown>): { model: string;
   return undefined
 }
 
+// Whether a server, or the nodes of a node group, can get a flavor: the cards of a GPU model are set apart for one or the
+// other. An API that does not say (gpuFor) is one from before the cards were split, where only servers got GPUs.
+export function flavorIsFor(use: "server" | "kubernetes", flavor: FlavorQuotaRequest): boolean {
+  return !gpuFromFlavor(flavor.data?.extra_specs) || (flavor.data?.gpuFor ?? ["server"]).includes(use)
+}
+
 function metricViolation(
   metric: QuotaMetric | undefined,
   requested: number,
@@ -116,11 +123,12 @@ export function serverQuotaViolations(
     const exact = quota.gpu.limits[gpu.model]
     const wildcard = quota.gpu.limits["*"]
     const limit = exact ?? wildcard
-    const used = finiteNonNegative(quota.gpu.usage[gpu.model])
+    const reserved = finiteNonNegative(quota.gpu.reserved?.[gpu.model])
+    const used = finiteNonNegative(quota.gpu.usage[gpu.model]) + reserved
     if (limit !== undefined && used + gpu.count > limit) {
       violations.push({
         resource: "gpu",
-        message: `GPU ${gpu.model}: ${used} in use + ${gpu.count} requested exceeds the ${limit} limit.`,
+        message: `GPU ${gpu.model}: ${used} in use${reserved ? "/reserved" : ""} + ${gpu.count} requested exceeds the ${limit} limit.`,
       })
     }
   }
@@ -161,6 +169,11 @@ export function gpuCapacityViolations(
     message = `no host has ${gpu.count} free GPUs known to share a CPU socket (${oneSocket} at most).`
   }
   return message ? [{ resource: "gpu", message: `GPU ${gpu.model}: ${message}` }] : []
+}
+
+// The cards of a model for the nodes of clusters; undefined when the operator does not show them, or has none for nodes.
+export function kubernetesGpus(capacity: GpuCapacityUsage | undefined, model: string) {
+  return capacity?.visible ? capacity.capacity.find((c) => normalizeGPUAlias(c.model) === model)?.kubernetes : undefined
 }
 
 export function volumeCreateQuotaViolations(

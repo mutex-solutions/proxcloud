@@ -59,7 +59,8 @@ credentials. No PVE credentials, secret value or kubeconfig enters addon values.
 
 ## C3 — API, chart and compatibility rules
 
-The modern menu is `metricsServer`, `certManager`, `nginxGatewayFabric`. Gateway
+The modern menu is `metricsServer`, `certManager`, `nginxGatewayFabric` and, from
+cluster chart `0.3.3`, `nvidiaDevicePlugin` ([node groups with GPUs](managed-k8s.md#gpu-node-groups-in-the-cluster-chart)). Gateway
 Fabric defaults **off**, matching the former optional controller policy. New create
 accepts an older client's harmless `ingress:false` but rejects `ingress:true`.
 A selected NGF addon requires provider chart `0.1.10+` before any infrastructure

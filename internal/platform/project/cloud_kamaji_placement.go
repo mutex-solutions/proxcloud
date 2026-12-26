@@ -63,6 +63,18 @@ type kamajiCapacity struct {
 	overcommit float64
 	headroom   float64
 	only       string // the one node that gets new workers, "" for any (kamajiApplyPlacement)
+	// cards are the free GPUs of each mapping for Kubernetes nodes, per node (pve.GPUPools.Free). readCards reads them, once,
+	// when a group with GPUs needs a place: nothing else waits for that, or fails by it.
+	cards     map[string]map[string]int
+	readCards func() (map[string]map[string]int, *httpx.HTTPError)
+}
+
+// withCards fills cards if one of groups needs them.
+func (c *kamajiCapacity) withCards(groups ...kamaji.GroupPlacement) (herr *httpx.HTTPError) {
+	if c.cards == nil && c.readCards != nil && slices.ContainsFunc(groups, func(g kamaji.GroupPlacement) bool { return g.GPUs.Count > 0 }) {
+		c.cards, herr = c.readCards()
+	}
+	return herr
 }
 
 // freeMem is each node's memory after what is taken on it (pve.CommittedMem), for the scale-down order.
@@ -89,6 +101,37 @@ func (c *kamajiCapacity) freeMem() map[string]int64 {
 // worker disks go there (values.proxmox.storage) count.
 func kamajiPendingWorkers(clusters []kamaji.ClusterValues, vms []pve.ClusterResource, region, storage string) (out []pve.ClusterResource, disk map[string]int64) {
 	disk = map[string]int64{}
+	kamajiEachPending(clusters, vms, region, nil, func(c kamaji.ClusterValues, g kamaji.GroupPlacement, node string) {
+		live := c.LiveSize[g.Name]
+		out = append(out, pve.ClusterResource{Type: "qemu", Node: node, Name: c.ID + "-pending", MaxCPU: float64(max(g.Cores, live.Cores)), MaxMem: int64(max(g.MemoryMiB, live.MemoryMiB)) << 20})
+		if digAnyStr(c.Values, "proxmox", "storage") == storage {
+			disk[node] += int64(max(g.DiskGiB, live.DiskGiB)) << 30
+		}
+	})
+	return out, disk
+}
+
+// kamajiPendingGPUs are the cards that the workers of clusters with some will take, counted as in kamajiPendingWorkers but
+// against the VMs that GPUPools counts the cards of: a worker whose VM has not got its cards yet, or has gone in a replacement, is
+// still to take them.
+func kamajiPendingGPUs(clusters []kamaji.ClusterValues, region string) pve.GPUPending {
+	return func(vms []pve.ClusterResource, has func(vmid int, mapping string) int) (cards []pve.GPUHold) {
+		kamajiEachPending(clusters, vms, region, func(g kamaji.GroupPlacement, vm pve.ClusterResource) bool {
+			return has(vm.VMID, g.GPUs.Mapping) >= g.GPUs.Count
+		}, func(c kamaji.ClusterValues, g kamaji.GroupPlacement, node string) {
+			if g.GPUs.Count > 0 {
+				cards = append(cards, pve.GPUHold{Node: node, MappingIDs: slices.Repeat([]string{g.GPUs.Mapping}, g.GPUs.Count),
+					Name: "a node of cluster " + c.ID + " that has none yet"})
+			}
+		})
+		return cards
+	}
+}
+
+// kamajiEachPending calls pending for each worker that kamajiPendingWorkers describes. stands (nil: always) says whether a VM of a
+// group is one of its workers already.
+func kamajiEachPending(clusters []kamaji.ClusterValues, vms []pve.ClusterResource, region string, stands func(g kamaji.GroupPlacement, vm pve.ClusterResource) bool,
+	pending func(c kamaji.ClusterValues, g kamaji.GroupPlacement, node string)) {
 	for _, c := range clusters {
 		if digAnyStr(c.Values, "proxmox", "region") != region {
 			continue
@@ -114,27 +157,24 @@ func kamajiPendingWorkers(clusters []kamaji.ClusterValues, vms []pve.ClusterReso
 				}
 			}
 			if of >= 0 {
-				missing[of][r.Node]--
+				if stands == nil || stands(groups[of], r) {
+					missing[of][r.Node]--
+				}
 			} else if !strings.HasPrefix(r.Name, c.ID+"-") {
 				unnamed[r.Node]++
 			}
 		}
 		for i, g := range groups {
-			live := c.LiveSize[g.Name]
 			for _, node := range slices.Sorted(maps.Keys(missing[i])) {
 				n := max(0, missing[i][node])
 				known := min(n, unnamed[node])
 				unnamed[node] -= known
 				for range n - known {
-					out = append(out, pve.ClusterResource{Type: "qemu", Node: node, Name: c.ID + "-pending", MaxCPU: float64(max(g.Cores, live.Cores)), MaxMem: int64(max(g.MemoryMiB, live.MemoryMiB)) << 20})
-					if digAnyStr(c.Values, "proxmox", "storage") == storage {
-						disk[node] += int64(max(g.DiskGiB, live.DiskGiB)) << 30
-					}
+					pending(c, g, node)
 				}
 			}
 		}
 	}
-	return out, disk
 }
 
 // kamajiHeld is what a group holds on each node: its stored placement and share of the maximum, or live where more is
@@ -191,6 +231,7 @@ func (c *kamajiCapacity) place(g kamaji.GroupPlacement, have map[string]int, add
 	out, c.vms, fit = pve.PlaceReplicas(c.nodes, c.vms, pve.SchedReq{
 		VCPUs: g.Cores, RAMMb: int64(g.MemoryMiB), OvercommitCPU: c.overcommit, AllowedNodes: nodes,
 		Storage: c.storage, DiskBytes: int64(g.DiskGiB) << 30, HeadroomPct: c.headroom, ReserveMem: c.reserve,
+		Cards: c.cards[g.GPUs.Mapping], CardsEach: g.GPUs.Count,
 	}, have, add, c.shared)
 	return out, fit, withStorage, len(nodes)
 }
@@ -204,6 +245,18 @@ func (c *kamajiCapacity) placeNew(g kamaji.GroupPlacement, have map[string]int, 
 		}
 		return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("Node group %q: ", g.Name)+fmt.Sprintf(format, args...))
 	}
+	if herr := c.withCards(g); herr != nil {
+		return nil, herr
+	}
+	carded := add // how many of add have their GPUs, whatever else they need
+	if g.GPUs.Count > 0 {
+		carded = 0
+		for node, free := range c.cards[g.GPUs.Mapping] {
+			if slices.Contains(g.Nodes(), node) && (c.only == "" || node == c.only) {
+				carded += free / g.GPUs.Count
+			}
+		}
+	}
 	out, fit, withStorage, allowed := c.place(g, have, add)
 	size := fmt.Sprintf("(flavor %s: %d vCPU, %d MB, %d GiB disk)", g.Flavor, g.Cores, g.MemoryMiB, g.DiskGiB)
 	switch {
@@ -213,6 +266,9 @@ func (c *kamajiCapacity) placeNew(g kamaji.GroupPlacement, have map[string]int, 
 		return refuse("no node that holds this version's image has the cluster's storage. Contact the operator.")
 	case allowed == 0:
 		return refuse("no node still holds the group's image. Contact the operator.")
+	case carded < add:
+		return refuse("only %d of %d new workers can get their GPUs (%d x %s on one Proxmox node that has the node image with the driver). "+
+			"The GPUs for a maximum are held from the start. Ask for fewer workers, choose another flavor, or contact the operator.", carded, add, g.GPUs.Count, g.GPUs.Model)
 	case fit < add && most:
 		return refuse("only %d of %d new workers fit for its maximum of %d %s. The room for the maximum is held from the start. "+
 			"Lower the maximum, choose a smaller flavor, or contact the operator.", fit, add, g.Max, size)
@@ -224,13 +280,19 @@ func (c *kamajiCapacity) placeNew(g kamaji.GroupPlacement, have map[string]int, 
 
 // pickOnly sets only to the first node, in the order PickNode ranks them, on which all groups fit at their most.
 func (c *kamajiCapacity) pickOnly(groups []kamaji.GroupPlacement) *httpx.HTTPError {
+	if herr := c.withCards(groups...); herr != nil {
+		return herr
+	}
 	free := c.freeMem()
 	rank := func(a, b pve.Node) int {
 		return cmp.Or(cmp.Compare(free[b.Node]-c.reserve[b.Node], free[a.Node]-c.reserve[a.Node]), cmp.Compare(a.Node, b.Node))
 	}
 	for _, n := range slices.SortedFunc(slices.Values(c.nodes), rank) {
 		try := *c
-		try.only, try.vms, try.storage = n.Node, slices.Clip(c.vms), maps.Clone(c.storage)
+		try.only, try.vms, try.storage, try.cards = n.Node, slices.Clip(c.vms), maps.Clone(c.storage), map[string]map[string]int{}
+		for id, free := range c.cards {
+			try.cards[id] = maps.Clone(free)
+		}
 		if !slices.ContainsFunc(groups, func(g kamaji.GroupPlacement) bool {
 			_, fit, _, _ := try.place(g, nil, g.Most())
 			return fit < g.Most()
@@ -364,7 +426,8 @@ func kamajiApplyPlacement(prev []kamaji.GroupPlacement, rendered []any, snapshot
 		}
 		if j := slices.IndexFunc(next, func(g kamaji.GroupPlacement) bool { return g.Name == p.Name }); j >= 0 {
 			prev[i].PlacementMax = kamajiHeld(p, most[p.Name])
-			if g := next[j]; g.Cores > p.Cores || g.MemoryMiB > p.MemoryMiB || g.DiskGiB > p.DiskGiB {
+			// A group with GPUs grows by its disk alone, and keeps its room: its cards are taken by nobody but itself.
+			if g := next[j]; g.GPUs.Count == 0 && (g.Cores > p.Cores || g.MemoryMiB > p.MemoryMiB || g.DiskGiB > p.DiskGiB) {
 				prev[i].PlacementMax, grown[p.Name] = nil, true
 			}
 		}
@@ -448,12 +511,6 @@ func kamajiMore(prev, next []kamaji.GroupPlacement, running map[string]map[strin
 	in := func(groups []kamaji.GroupPlacement, name string) bool {
 		return slices.ContainsFunc(groups, func(g kamaji.GroupPlacement) bool { return g.Name == name })
 	}
-	limit := func(g kamaji.GroupPlacement) int { // what is configured, without the shares that wait for workers to leave
-		if g.Autoscale {
-			return g.Max
-		}
-		return g.Count
-	}
 	left := slices.Clone(prev)
 	for _, g := range next {
 		added, best := !in(prev, g.Name), -1
@@ -463,8 +520,8 @@ func kamajiMore(prev, next []kamaji.GroupPlacement, running map[string]map[strin
 				_, runs := kamajiKept(p, running[p.Name])
 				has = max(has, runs)
 			}
-			if (p.Name == g.Name || (added && !in(next, p.Name))) && g.Count <= has && limit(g) <= limit(p) &&
-				(best < 0 || limit(p) < limit(left[best])) { // the smallest that will do, so the order of next does not matter
+			if (p.Name == g.Name || (added && !in(next, p.Name))) && g.Count <= has && g.Limit() <= p.Limit() &&
+				(best < 0 || p.Limit() < left[best].Limit()) { // the smallest that will do, so the order of next does not matter
 				best = i
 			}
 		}
@@ -770,9 +827,13 @@ func (h *Handler) kamajiSnapshot(ctx context.Context, ks *kamaji.Service, comput
 		return nil, errPVEUnavailable
 	}
 	// What is decided is read before the VMs: what gets its VM in between is in both and counts once.
+	marks, err := h.kamajiEverScaled(ctx)
+	if err != nil {
+		return nil, errKamajiUnavailable.WithCause(err)
+	}
 	clusters, err := ks.ListClusterValues(ctx)
 	if err == nil {
-		err = ks.ReadLive(ctx, clusters)
+		err = ks.ReadLive(ctx, clusters, marks[kamajiGPUMark(ks.ServiceID())])
 	}
 	if err != nil {
 		return nil, errKamajiUnavailable.WithCause(err)
@@ -808,6 +869,20 @@ func (h *Handler) kamajiSnapshot(ctx context.Context, ks *kamaji.Service, comput
 		nodes: nodes, vms: slices.Concat(vms, pending, queued(vms)),
 		storage: st, shared: caps[storage].Shared, reserve: reserve,
 		overcommit: compute.PVEOvercommitCPU(), headroom: compute.PVEStorageHeadroomPct(),
+		readCards: func() (map[string]map[string]int, *httpx.HTTPError) {
+			pools, err := h.kubernetesGPUs(ctx, ps, compute, func(context.Context) (pve.GPUPending, error) {
+				return kamajiPendingGPUs(clusters, compute.PVERegion()), nil
+			})
+			if err != nil {
+				return nil, errPVEUnavailable.WithCause(err)
+			}
+			for _, p := range pools {
+				if wrong := p.Problems(); len(wrong) > 0 {
+					slog.Warn("kamaji: a Proxmox node offers no GPUs for Kubernetes nodes", "serviceId", compute.ID, "node", p.Node, "mapping", p.MappingID, "problems", wrong)
+				}
+			}
+			return pools.Free(), nil
+		},
 	}, nil
 }
 
@@ -818,7 +893,8 @@ func (h *Handler) kamajiSnapshot(ctx context.Context, ks *kamaji.Service, comput
 // cluster that hangs would hold up the servers of every customer on a site that never used the feature. Its workers that
 // are still being cloned then do not count, as before autoscaling. One that is asked and cannot be read fails the
 // placement, also when no row of it autoscales: a row can be older than the last edit, and after a switch back to a fixed
-// size the MachineDeployments keep the old maximum until ArgoCD has applied it.
+// size the MachineDeployments keep the old maximum until ArgoCD has applied it. One where a node group ever had GPUs is asked too,
+// fixed size or not: a card is one or none, and which one a node gets is only known once it starts.
 func (h *Handler) kamajiClustersOn(ctx context.Context, compute *externalservice.ExternalService, skip string) ([]kamaji.ClusterValues, error) {
 	if h.kamajiFor == nil || h.esSvc == nil {
 		return nil, nil
@@ -846,7 +922,7 @@ func (h *Handler) kamajiClustersOn(ctx context.Context, compute *externalservice
 			return nil, err
 		}
 		scales := slices.ContainsFunc(rows, func(r cloud.CloudResource) bool { return slices.ContainsFunc(nodeGroupsWanted(&r), autoscales) })
-		if len(rows) == 0 || !scaled[es.ID] && !scales {
+		if len(rows) == 0 || !scaled[es.ID] && !scaled[kamajiGPUMark(es.ID)] && !scales {
 			continue
 		}
 		clusters, err := h.kamajiLiveClusters(ctx, es)
@@ -858,17 +934,28 @@ func (h *Handler) kamajiClustersOn(ctx context.Context, compute *externalservice
 	return out, nil
 }
 
-// kamajiScaled holds one document per Kubernetes provider on which a node group was ever set to autoscale. Not the
+// kamajiScaled holds one document per Kubernetes provider on which a node group was ever set to autoscale, and one
+// (kamajiGPUMark) per provider on which one ever had GPUs. Not the
 // clusters' rows alone: a sync that began before an edit can write an older row back.
 func kamajiScaled(db *pgdoc.DB) *pgdoc.Store { return db.C("kamajiAutoscale") }
 
+func kamajiGPUMark(serviceID string) string { return serviceID + "/gpus" }
+
 // kamajiMarkScaled records serviceID there. A create and an edit call it under the place lock, right before they write a
-// group that autoscales. Nothing takes the mark away: an autoscaler stays with its cluster.
+// group that autoscales or has GPUs. Nothing takes the mark away: an autoscaler stays with its cluster.
 func (h *Handler) kamajiMarkScaled(ctx context.Context, serviceID string, groups []kamaji.NodeGroup) error {
-	if !slices.ContainsFunc(groups, autoscales) {
-		return nil
+	for id, is := range map[string]func(kamaji.NodeGroup) bool{
+		serviceID:                autoscales,
+		kamajiGPUMark(serviceID): func(g kamaji.NodeGroup) bool { return g.GPUs != nil },
+	} {
+		if !slices.ContainsFunc(groups, is) {
+			continue
+		}
+		if err := kamajiScaled(h.cloud.DB()).Upsert(ctx, id, pgdoc.M{"_id": id}); err != nil {
+			return err
+		}
 	}
-	return kamajiScaled(h.cloud.DB()).Upsert(ctx, serviceID, pgdoc.M{"_id": serviceID})
+	return nil
 }
 
 // kamajiEverScaled reads the providers kamajiMarkScaled recorded. In a transaction the table must exist (Ensure).
@@ -937,8 +1024,12 @@ func (h *Handler) kamajiLiveClusters(ctx context.Context, es *externalservice.Ex
 	if err != nil {
 		return nil, err
 	}
+	marks, err := h.kamajiEverScaled(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if clusters, err = ks.ListClusterValues(ctx); err == nil {
-		err = ks.ReadLive(ctx, clusters)
+		err = ks.ReadLive(ctx, clusters, marks[kamajiGPUMark(es.ID)])
 	}
 	return clusters, err
 }
@@ -979,20 +1070,20 @@ func (h *Handler) placeLockRequest(ctx context.Context, computeID string) (conte
 	return work, release, nil
 }
 
-// placeLockFresh is kamajiPlaceLock with the memory a platform run holds on the provider read again into ps. What is done
-// under the lock goes by work, which ends when the lock is lost.
-func (h *Handler) placeLockFresh(ctx context.Context, es *externalservice.ExternalService, ps *pve.Service) (work context.Context, release func(), err error) {
+// placeLockFresh is kamajiPlaceLock with the provider read again: now is es as it is under the lock (which cards go to
+// servers), and the memory that a platform run holds on it goes into ps. What is done under the lock goes by work, which
+// ends when the lock is lost.
+func (h *Handler) placeLockFresh(ctx context.Context, es *externalservice.ExternalService, ps *pve.Service) (work context.Context, now *externalservice.ExternalService, release func(), err error) {
 	work, release, err = h.placeLockRequest(ctx, es.ID)
 	if err != nil || h.esSvc == nil {
-		return work, release, err
+		return work, es, release, err
 	}
-	now, err := h.esSvc.Get(work, es.ID)
-	if err != nil {
+	if now, err = h.esSvc.Get(work, es.ID); err != nil {
 		release()
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	ps.ReservedPlatformMemory = now.PVEConfig().ReservedPlatformMemory
-	return work, release, nil
+	return work, now, release, nil
 }
 
 // kamajiLive answers how many machines each node group runs per node, may be scaled to and has not Ready, from one list of
@@ -1018,6 +1109,8 @@ type kamajiPlacer struct {
 	quota func(groups []kamaji.NodeGroup) error
 	// chartPin is the provider's chart for new clusters: what a platform update would bring this cluster to.
 	chartPin string
+	// driverImage is kamajiDriverImageNow for a version, read when a cluster with GPUs is upgraded.
+	driverImage func(d kamaji.ClusterDefaults, version string) (string, error)
 }
 
 // edit runs inside a values patch, after the node groups are rendered and their images settled: on a cluster whose
@@ -1092,6 +1185,9 @@ func (h *Handler) kamajiPlacer(ctx context.Context, ks *kamaji.Service, compute 
 			return h.kamajiSnapshot(ctx, ks, compute, storage)
 		},
 		oneNode: func(bridge string) (bool, error) { return h.kamajiOneNode(ctx, compute, bridge) },
+		driverImage: func(d kamaji.ClusterDefaults, version string) (string, error) {
+			return h.kamajiDriverImageNow(ctx, compute, d, version)
+		},
 		// Best effort: a scale-down must work while Proxmox does not answer.
 		freeMem: func() map[string]int64 {
 			ps, err := h.pveFor(compute)
@@ -1125,6 +1221,21 @@ func kamajiUpgradeValues(values map[string]any, chartVersion, version string, d 
 	// group with an image VARIANT stays on that variant — resolved against the target
 	// version, and the upgrade is refused when the variant has no image there, because
 	// silently rolling a GPU pool onto the plain image is a broken pool with extra steps.
+	if len(kamaji.GPUNodeGroups(values)) > 0 {
+		image, err := p.driverImage(d, version)
+		if err != nil {
+			return err
+		}
+		for _, g := range prevPlaced {
+			if g.GPUs.Count == 0 {
+				continue
+			}
+			if err := kamajiGPUsStay(g, image, version); err != nil {
+				return err
+			}
+		}
+		d = d.WithImage(gpuImageVariant, version, image)
+	}
 	if err := rotateNodeGroupImages(values, d, version); err != nil {
 		return err
 	}
@@ -1141,6 +1252,10 @@ func kamajiSetGroupsValues(values map[string]any, chartVersion string, groups []
 			return errAutoscaleProviderChart
 		}
 		return errAutoscaleClusterChart
+	}
+	// Asked before too (kamajiSettleGPUs), but a platform update can bring the cluster to an older chart of the provider meanwhile.
+	if len(kamajiGPUMappings(groups)) > 0 && !kamaji.ChartHasGPUs(chartVersion) {
+		return errKamajiGPUChart(p.chartPin)
 	}
 	version, _ := values["kubernetesVersion"].(string)
 	prevFlavor, prevImage, prevVariant := prevGroupIndex(values)

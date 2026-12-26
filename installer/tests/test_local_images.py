@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The version stage 35 stamps into the API image it builds, rendered from the real variables in throwaway repositories, what
-stage 40 says about the update check, which only published images have a key for, and which sites it asks about RabbitMQ.
+stage 40 says about the update check, which only published images have a key for, which sites it asks about RabbitMQ,
+whose yes stage 20 wants before it builds an OS template with the NVIDIA driver inside, and which template stages 45 and 56 clone.
 
 Run with the installer venv: python installer/tests/test_local_images.py
 """
@@ -61,6 +62,67 @@ class BrokerDecisionTests(unittest.TestCase):
         self.assertTrue(asked(app='{"spec": {"source": {"helm": {"valuesObject": {"rabbitmq": {"enabled": false}}}}}}'))  # before 0.4.0
         self.assertTrue(asked(app='{"spec": {"source": {}}}'))  # not made here
         self.assertTrue(asked(mode="cutover"))
+
+
+class DriverLicenceTests(unittest.TestCase):
+    """Stage 20 builds an image with the NVIDIA driver only for a site that said yes to NVIDIA's licence."""
+
+    def test_asked_for_these_images_only_and_before_anything_is_built(self):
+        where, build = DataLoader().load_from_file(str(PLAYBOOKS / "20-templates.yml"))
+        ask = where["tasks"][0]["ansible.builtin.assert"]
+        task = next(t for t in build["tasks"] if t["name"] == "Build a template")
+        defaults = DataLoader().load_from_file(str(PLAYBOOKS / "group_vars/all/defaults.yml"))["pc_defaults"]["templates"]
+
+        def stage(item="", **site):
+            variables = {"pc": {"templates": {**defaults, **site}}, "item": [item, "pve1"], "force": False,
+                         "lh": {"pc_template_storage": "s", "pc_import_storage": "i"}}
+            return Templar(loader=DataLoader(), variables=variables)
+
+        def goes_on(**site):
+            return bool(stage(**site).template("{{ %s }}" % ask["that"]))
+
+        def argv(item, **site):
+            return stage(item, **site).template(task["ansible.builtin.command"]["argv"])
+        both = ["debian-13", "ubuntu-2604-nvidia", "ubuntu-2404-nvidia"]
+        self.assertTrue(goes_on())  # the installer's own list
+        self.assertTrue(goes_on(os=["debian-13", "ubuntu-2604-desktop"]))
+        self.assertTrue(goes_on(os=both, accept_nvidia_licence=True))
+        for no in (False, "false", "true", "yes", None, 1):  # a YAML true and nothing else
+            self.assertFalse(goes_on(os=both, accept_nvidia_licence=no), no)
+        self.assertFalse(goes_on(os=both))
+        said = " ".join(stage(os=both).template(ask["fail_msg"]).split())
+        self.assertIn("NVIDIA's licence applies to you, who run this site: https://www.nvidia.com/en-us/drivers/nvidia-license/.", said)
+        self.assertIn("To build ubuntu-2604-nvidia and ubuntu-2404-nvidia, set proxcloud.templates.accept_nvidia_licence: true.", said)
+        for name in both:
+            self.assertEqual("--accept-nvidia-licence" in argv(name, os=both, accept_nvidia_licence=True), name.endswith("-nvidia"), name)
+            self.assertNotIn("--accept-nvidia-licence", argv(name, os=both))
+        self.assertEqual(argv("debian-13")[-3:], ["--keep", "2", "--if-missing"])  # as before
+
+
+class TemplateChoiceTests(unittest.TestCase):
+    """Stages 45 and 56 clone the newest published template; one that was withdrawn by hand only where no other is."""
+
+    def test_a_withdrawn_template_is_not_preferred(self):
+        def row(vmid, *tags, node="pve1"):
+            return {"vmid": vmid, "template": 1, "node": node, "tags": ";".join(tags)}
+        for playbook, name in (("45-object-store.yml", "v"), ("56-sandbox-edge.yml", "e")):
+            task = next(t for play in DataLoader().load_from_file(str(PLAYBOOKS / playbook)) for t in play.get("tasks", [])
+                        if t["name"] == "Pick the template")
+            (choice,) = task["ansible.builtin.set_fact"].values()
+
+            def pick(*rows):
+                variables = {"pc_vms": {"json": {"data": [{"vmid": 1, "node": "pve1"}, *rows]}}, "node": "pve1",
+                             name: {"os": "debian-13"}, **task["vars"]}
+                return int(Templar(loader=DataLoader(), variables=variables).template(choice))
+            # Proxmox keeps tags in the order of the alphabet, unless the datacenter says otherwise.
+            old = row(9201, "pc-img-debian-13", "pc-public", "pc-v-202611010000", "proxcloud")
+            new = row(9202, "pc-img-debian-13", "pc-public", "pc-v-202612010000", "proxcloud")
+            withdrawn = row(9203, "pc-img-debian-13", "pc-v-202610010000", "proxcloud")
+            other = (row(9204, "pc-img-debian-13-desktop", "pc-public", "pc-v-202612020000", "proxcloud"),
+                     row(9205, "pc-img-debian-13", "pc-public", "pc-v-202612020000", "proxcloud", node="pve2"))
+            with self.subTest(playbook):
+                self.assertEqual(pick(new, old, withdrawn, *other), 9202)
+                self.assertEqual(pick(withdrawn, *other), 9203)  # as before: a stage that runs again does not stop here
 
 
 class UpdateCheckNoticeTests(unittest.TestCase):

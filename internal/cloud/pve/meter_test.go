@@ -125,6 +125,8 @@ func TestGPUCountOfAMappingOutsideGPUs(t *testing.T) {
 		"renamed, one outside":         {"g-a40x2", []string{"mapping=a40", "mapping=old"}, "nvidia-a40:2"},
 		"renamed, the first outside":   {"g-a40x2", []string{"mapping=old", "mapping=a40"}, "nvidia-a40:2"},
 		"another model added by hand":  {"g-nvidia-p40x3", []string{"mapping=a60", "mapping=gpu1", "mapping=old"}, "intel-a60:1,nvidia-p40:2"},
+		"a node of a cluster, renamed": {"g-p40x2;pc-k8s-1-35-10;pc-k8s-pc-c-1", []string{"mapping=gpu1", "mapping=gpu2", "mapping=nic"}, "p40:2"},
+		"a node with a card by hand":   {"pc-k8s-pc-c-1", []string{"mapping=gpu1"}, "nvidia-p40:1"},
 		"a network card, no GPU":       {"fl-small", []string{"mapping=nic"}, ""},
 		"a card that the config lacks": {"g-nvidia-p40x2", nil, ""}, // ServerData and ResizeServer go by the tag alone
 	} {

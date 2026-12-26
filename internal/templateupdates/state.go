@@ -407,6 +407,12 @@ func KubernetesVersionsValue(rows []pve.ClusterResource, os, version string) str
 	return versionsMapValue(rows, VMPayload{OS: os, Variant: "kubernetes", KubernetesVersion: version})
 }
 
+// ServesKubernetes reports a published, usable template of the node images of one OS and Kubernetes version: what
+// KubernetesVersionsValue picks from.
+func ServesKubernetes(r pve.ClusterResource, os, version string) bool {
+	return servesLine(r, VMPayload{OS: os, Variant: "kubernetes", KubernetesVersion: version})
+}
+
 // SmokeHistory lists recent smoke receipts (the page's Jobs tab).
 func (s *Service) SmokeHistory(ctx context.Context) ([]SmokeReceipt, error) {
 	return s.Smokes.Recent(ctx, 50)

@@ -209,7 +209,7 @@ func (h *Handler) pveQuotaUsage(ctx context.Context, projectID, svcID string) (p
 // read last, or under the place lock (kamajiReadOnce). Read the other way round, one that is finished in between would be
 // in neither.
 func (h *Handler) pveHeldAndRows(ctx context.Context, projectID, svcID string) (held pveQuotaDemand, rows []cloud.CloudResource, err error) {
-	if held, _, err = h.pveReserved(ctx, projectID, svcID); err == nil {
+	if held, err = h.pveReserved(ctx, projectID, svcID); err == nil {
 		rows, err = h.cloud.FindAllByProjectID(ctx, projectID)
 	}
 	return held, rows, err

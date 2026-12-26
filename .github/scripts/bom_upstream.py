@@ -178,6 +178,8 @@ ROWS = (
         (("deploy/charts/proxmox-kamaji-cluster/templates/gateway-api.yaml", r"files/gateway-api/(?P<v>v[0-9.]+)/"),)),
     Row("csi-driver-nfs", "helm:https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts csi-driver-nfs", 1,
         (chart("csi-driver-nfs", CLUSTER),), render=""),
+    Row("nvidia-device-plugin", "helm:https://nvidia.github.io/k8s-device-plugin nvidia-device-plugin", 1,
+        (chart("nvidia-device-plugin", CLUSTER),), render=""),  # only beside a node group with GPUs
     # The images of the managed databases.
     Row("postgresql", "oci:ghcr.io/cloudnative-pg/postgresql", 1,
         tuple(image("ghcr.io/cloudnative-pg/postgresql", path, r"(?P<v>[0-9.]+-standard-trixie)") for path in (DATABASE, APP)),
