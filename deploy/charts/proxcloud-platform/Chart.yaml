@@ -15,4 +15,5 @@ type: application
 # with it worked.
 # 0.1.9 lets it delete the object of a database's operator (CloudNativePG, mariadb-operator): the removal of a database that
 # is not ready.
-version: 0.1.9
+# 0.1.10 lets the portal check applied worker image references before deleting a node image.
+version: 0.1.10

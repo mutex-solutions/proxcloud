@@ -116,6 +116,35 @@ test("Prepare shows the script for the token, GPU and import store", async ({ pa
   await expect(page.getByText("tokenId must be user@realm!name")).toBeVisible()
 })
 
+test("Prepare generates ESXi scripts only on request and never asks for a password", async ({ page }) => {
+  await openStep(page, "prepare")
+  await page.getByText("ESXi import source (optional)").click()
+  await page.getByLabel("API token ID").fill("portal@pve!import")
+  await page.getByLabel("ESXi storage ID").fill("vm-source")
+  await page.getByLabel("ESXi host").fill("host.example.test")
+  await page.getByLabel("VMware user").fill("reader@vsphere.local")
+  const path = "/admin/setup/esxi-script"
+  expect(await calls(page, "GET", path)).toHaveLength(0)
+  await expect(page.locator('input[type="password"]')).toHaveCount(0)
+  const script = page.getByLabel("ESXi script", { exact: true })
+  for (const [skip, disconnect] of [[false, false], [true, false], [true, true]]) {
+    if (skip && !disconnect) {
+      await page.getByLabel("Skip certificate verification").click()
+      await expect(script).toHaveCount(0)
+    }
+    await page.getByRole("button", { name: disconnect ? "Generate disconnect script" : "Generate connect script" }).click()
+    await expect(script).toContainText(disconnect ? "disconnect" : "connect")
+    const request = (await calls(page, "GET", path)).at(-1)!
+    expect(request.body).toBeUndefined()
+    expect(Object.fromEntries(new URL(request.path, "http://x").searchParams)).toEqual({
+      tokenId: "portal@pve!import", storage: "vm-source", host: "host.example.test", username: "reader@vsphere.local",
+      skipCertVerification: String(skip), disconnect: String(disconnect),
+    })
+  }
+  await page.getByLabel("ESXi host").fill("other.example.test")
+  await expect(script).toHaveCount(0)
+})
+
 test("Connect runs every check, pins the fingerprint on request and saves the provider held back", async ({ page }) => {
   await openStep(page, "connect", { "GET /admin/setup/status": noProvider })
   await page.getByLabel("API URL", { exact: true }).fill("https://192.0.2.11:8006")
@@ -565,6 +594,20 @@ test("Managed services is an optional step after Go live that shows the installa
   await expect(page.getByRole("tab", { name: /8\. Managed services/ })).toContainText("(Needs attention)")
   await expect(page.getByText(/The last run of managed services lab failed/).first()).toBeVisible()
   expect(await page.getByRole("tab", { name: /7\. Go live/ }).innerText()).toBe(goLive)
+
+  // What GPUs for Kubernetes nodes lack is told here, row by row.
+  const status = statusWith({})
+  const gpus = [
+    { id: "installation", state: "done", message: "Managed services lab are installed" },
+    { id: "kubernetes-gpu:cards", state: "done", message: "Cards for Kubernetes nodes are on pve1." },
+    { id: "kubernetes-gpu:rights", state: "attention", message: "The portal token lacks Permissions.Modify on /mapping/pci/k8s-nvidia-3090\nRun the managed-services script again" },
+  ]
+  status.steps.push({ id: "managed", state: "attention", summary: "GPUs lack a right", items: gpus })
+  await openStep(page, "managed", { "GET /admin/setup/status": status })
+  const rows = page.getByRole("list", { name: "Checks of this step" }).getByRole("listitem")
+  await expect(rows).toHaveCount(3)
+  await expect(rows.nth(2)).toContainText("Needs attention")
+  await expect(rows.nth(2)).toContainText("Run the managed-services script again")
 
   // An API without the step (an older one) leaves the tab without a state.
   await openStep(page, "managed", { "GET /admin/setup/status": statusWith({}) })

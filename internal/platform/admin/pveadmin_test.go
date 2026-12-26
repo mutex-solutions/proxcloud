@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -1023,6 +1024,45 @@ func TestPVEConnectionTestDetails(t *testing.T) {
 	})
 }
 
+func TestESXiSetupScriptRoute(t *testing.T) {
+	router := chi.NewRouter()
+	(&Handler{adminIssuer: "operator-realm"}).Routes(router)
+	get := func(query, body string, rc *httpx.RequestContext) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/admin/setup/esxi-script?"+query, strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req.WithContext(httpx.WithRC(req.Context(), rc)))
+		return rec
+	}
+	const source = "storage=vm-source&host=host.example.test&username=reader%40vsphere.local"
+	op := &httpx.RequestContext{SigV4KeyID: "pk-test"}
+	if rec := get(source, "", &httpx.RequestContext{Sub: "tenant", Issuer: "tenant-realm"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("tenant: %d %s", rec.Code, rec.Body.String())
+	}
+	for _, tc := range []struct {
+		query, token     string
+		skip, disconnect bool
+	}{
+		{"", pve.DefaultPlatformTokenID, false, false},
+		{"&tokenId=portal%40pve%21cloud&skipCertVerification=true", "portal@pve!cloud", true, false},
+		{"&skipCertVerification=true&disconnect=true", pve.DefaultPlatformTokenID, true, true},
+		{"&skipCertVerification=false&disconnect=true", pve.DefaultPlatformTokenID, false, true},
+	} {
+		want, err := pve.ESXiSetupScript(tc.token, "vm-source", "host.example.test", "reader@vsphere.local", tc.skip, tc.disconnect)
+		rec := get(source+tc.query, "", op)
+		if err != nil || rec.Code != http.StatusOK || rec.Body.String() != want || rec.Header().Get("Content-Type") != "text/plain; charset=utf-8" || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("GET %q: %v, %d %s", tc.query, err, rec.Code, rec.Body.String())
+		}
+	}
+	for _, q := range []string{"", source + "&password=not-allowed", source + "&disconnect=yes", source + "&skipCertVerification=maybe", source + "&host=other", source + "&tokenId=invalid", source + "%0A", source + "&password=%ZZ"} {
+		if rec := get(q, "", op); rec.Code != http.StatusBadRequest || strings.Contains(rec.Body.String(), "not-allowed") {
+			t.Errorf("GET %q: %d %s", q, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := get(source, `{"password":"not-allowed"}`, op); rec.Code != http.StatusBadRequest {
+		t.Fatalf("unexpected body: %d", rec.Code)
+	}
+}
+
 // GET /admin/setup/proxmox-script answers the generated script as text, and refuses anything that is not a plain id.
 func TestProxmoxSetupScriptRoute(t *testing.T) {
 	router := chi.NewRouter()
@@ -1111,13 +1151,17 @@ func TestPVEDetectResponseShape(t *testing.T) {
 
 // The operator's table: where each card is, who has it, what is wrong with it, and the mappings that lead to no card.
 func TestGPURegion(t *testing.T) {
-	node := map[string]string{}
+	node, lists := map[string]string{}, 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Query().Get("check-node") != "":
 			node[r.URL.Query().Get("check-node")] = "asked"
 			_, _ = w.Write([]byte(`{"data":[{"id":"gpu2","checks":[{"severity":"error","message":"'iommugroup' does not match"}]}]}`))
 		case r.URL.Path == "/api2/json/cluster/mapping/pci":
+			if lists++; lists > 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			_, _ = w.Write([]byte(`{"data":[
 				{"id":"gpu2","map":["node=n1,path=0000:17:00.0,id=10de:2204,iommugroup=2"]},
 				{"id":"gpu1","map":["node=n1,path=0000:16:00.0,id=10de:2204,iommugroup=1,description=proxcloud socket=0 link=5.0x16 at=pci0000:15/0000:15:01.0/0000:16:00.0"]}]}`))
@@ -1147,6 +1191,10 @@ func TestGPURegion(t *testing.T) {
 	if len(out.Problems) != 1 || !strings.Contains(out.Problems[0], "gpu3") {
 		t.Errorf("a mapping that is not there: %q", out.Problems)
 	}
+	// A site that sets no card apart: an empty list, and Proxmox is not asked for the mappings a second time.
+	if raw, _ := json.Marshal(out); !strings.Contains(string(raw), `"kubernetes":[]`) || lists != 1 {
+		t.Errorf("%d reads of the mappings, %s", lists, raw)
+	}
 	raw, _ := json.Marshal(out.Cards)
 	var cards []GPUCardView
 	_ = json.Unmarshal(raw, &cards)
@@ -1157,6 +1205,67 @@ func TestGPURegion(t *testing.T) {
 	}
 	if bad.Socket != nil || bad.Holders[0].VMID != 0 || len(bad.Problems) != 2 || !strings.Contains(bad.Problems[0], "gpu-scan.py") || !strings.Contains(bad.Problems[1], "iommugroup") {
 		t.Errorf("%+v", bad)
+	}
+}
+
+// The cards for Kubernetes nodes are a list of their own, with what the node says of their mapping.
+func TestGPURegionKubernetes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Query().Get("check-node") == "n2":
+			_, _ = w.Write([]byte(`{"data":[{"id":"k8s-3090","checks":[{"severity":"error","message":"'path' does not exist"}]}]}`))
+		case r.URL.Query().Get("check-node") != "":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpu1","checks":[]},{"id":"k8s-3090","checks":[]}]}`))
+		case r.URL.Path == "/api2/json/cluster/mapping/pci":
+			_, _ = w.Write([]byte(`{"data":[
+				{"id":"gpu1","map":["node=n1,path=0000:16:00.0,id=10de:2204,iommugroup=1"]},
+				{"id":"k8s-3090","map":["node=n1,path=0000:18:00.0,id=10de:2204,iommugroup=3,description=proxcloud socket=0 at=pci0000:15/0000:18:00.0 peers=none",
+					"node=n1,path=0000:17:00.0,id=10de:2204,iommugroup=2,description=proxcloud socket=0 at=pci0000:15/0000:17:00.0 peers=none","node=n2,path=0000:16:00.0,id=10de:2204,description=proxcloud socket=0 at=pci0000:15/0000:16:00.0 peers=none"]}]}`))
+		case r.URL.Path == "/api2/json/cluster/resources":
+			_, _ = w.Write([]byte(`{"data":[{"type":"qemu","vmid":101,"node":"n1","name":"worker"}]}`))
+		default:
+			_, _ = w.Write([]byte(`{"data":{"hostpci0":"mapping=k8s-3090,pcie=1"}}`))
+		}
+	}))
+	defer srv.Close()
+	ps, err := pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "t", Secret: "s"}, "svc", "pc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := (&Handler{}).gpuRegion(context.Background(), ps, &externalservice.ExternalService{Config: map[string]any{"gpus": map[string]any{
+		"gpu1": map[string]any{"alias": "nvidia-3090", "kubernetes": "true"}, "k8s-3090": map[string]any{"alias": "nvidia-3090", "kubernetes": true}}}})
+	if len(out.Cards) != 1 || !out.Cards[0].Free || len(out.Gpus) != 1 || out.Gpus[0] != (GPUModelCapacity{Name: "nvidia-3090", Total: 1}) ||
+		len(out.Problems) != 1 || !strings.Contains(out.Problems[0], "mapping gpu1 that is neither true nor false") {
+		t.Errorf("the cards of servers: %+v", out)
+	}
+	if len(out.Kubernetes) != 2 {
+		t.Fatalf("%+v", out.Kubernetes)
+	}
+	n1, n2 := out.Kubernetes[0], out.Kubernetes[1]
+	if n1.Node != "n1" || n1.Mapping != "k8s-3090" || !slices.Equal(n1.Addresses, []string{"0000:17:00.0", "0000:18:00.0"}) || n1.Total != 2 || n1.InUse != 1 || n1.Free != 1 ||
+		len(n1.Holders) != 1 || n1.Holders[0] != (GPUCardHolder{VMID: 101, Name: "worker"}) {
+		t.Errorf("%+v", n1)
+	}
+	// A card that a cluster holds for a node to come is in use; without the clusters the cards still show, and a problem says it.
+	site := &externalservice.ExternalService{Config: map[string]any{"gpus": map[string]any{"k8s-3090": map[string]any{"alias": "nvidia-3090", "kubernetes": true}}}}
+	h, away := &Handler{}, error(nil)
+	h.SetKubernetesGPUHolds(func(context.Context, *externalservice.ExternalService) (pve.GPUPending, error) {
+		if away != nil {
+			return nil, away
+		}
+		return func([]pve.ClusterResource, func(int, string) int) []pve.GPUHold {
+			return []pve.GPUHold{{Node: "n1", MappingIDs: []string{"k8s-3090"}, Name: "a node to come"}}
+		}, nil
+	})
+	if held := h.gpuRegion(context.Background(), ps, site).Kubernetes[0]; held.InUse != 2 || held.Free != 0 || held.Holders[1].Name != "a node to come" {
+		t.Errorf("a card that is held: %+v", held)
+	}
+	away = errors.New("away")
+	if out := h.gpuRegion(context.Background(), ps, site); len(out.Kubernetes) != 2 || len(out.Problems) != 1 || !strings.Contains(out.Problems[0], "The clusters could not be read") {
+		t.Errorf("without the clusters: %+v", out)
+	}
+	if problems := strings.Join(n2.Problems, "|"); n2.Total != 1 || n2.Free != 0 || !strings.Contains(problems, "no IOMMU group") || !strings.Contains(problems, "'path' does not exist") {
+		t.Errorf("%+v", n2)
 	}
 }
 

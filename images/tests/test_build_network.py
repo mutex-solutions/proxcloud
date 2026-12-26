@@ -41,6 +41,16 @@ def arguments(vlan=29):
                               build_gateway="192.0.2.1", nameserver="", keep=2, if_missing=False)
 
 
+def building_tags(os_slug, version, packer=build.packer):  # the real one, also where a test has replaced it
+    """The tags of a build that did not end: the ones packer() gives its VM."""
+    a = arguments()
+    a.os = os_slug
+    env = {"PVE_URL": "https://pve.invalid", "PVE_TOKEN_ID": "fake", "PVE_TOKEN_SECRET": "fake"}
+    with patch.dict(os.environ, env), patch.object(build.subprocess, "run") as run:
+        packer(a, 9200, 9201, "pc-%s-%s" % (os_slug, version), version)
+    return run.call_args.kwargs["env"]["PKR_VAR_tags"]
+
+
 class FakePVE:
     base, auth, ctx = "https://pve.invalid/api2/json", "fake", None
 
@@ -122,6 +132,9 @@ class BuildTests(unittest.TestCase):
             # Ubuntu with a desktop: the server cloud image of the same release.
             "ubuntu-2404-desktop": expected["ubuntu-2404"],
             "ubuntu-2604-desktop": expected["ubuntu-2604"],
+            # Ubuntu with the NVIDIA driver: the same again (test_nvidia.py).
+            "ubuntu-2404-nvidia": expected["ubuntu-2404"],
+            "ubuntu-2604-nvidia": expected["ubuntu-2604"],
         }
         self.assertEqual(set(build.IMAGES), set(expected) | set(added) | {"omarchy"})
         for os_slug, (url, algorithm, user) in (expected | added).items():
@@ -221,7 +234,8 @@ class BuildTests(unittest.TestCase):
 
     def test_build_leaves_the_downloads_and_half_built_templates_of_a_longer_slug(self):
         """`pc-debian-13-` is also how the names of `debian-13-desktop` start: a build of the short slug removes its
-        own superseded download and its own unpublished template, never those of the longer slug."""
+        own superseded download and its own half-built template, never those of the longer slug, nor a template that an
+        operator withdrew by taking `pc-public` off."""
         for os_slug in ("debian-13", "cachyos", "ubuntu-2404"):
             with self.subTest(os=os_slug):
                 pve, a = FakePVE(), arguments()
@@ -229,12 +243,16 @@ class BuildTests(unittest.TestCase):
                 own_old = "import-store:import/pc-%s-000000000000.qcow2" % os_slug
                 other = "import-store:import/pc-%s-desktop-111111111111.qcow2" % os_slug
                 pve.imports = [own_old, other]
-                building = {"node": "test-node", "pool": build.POOL, "template": 1, "tags": "proxcloud;pc-building"}
-                pve.rows[9300] = dict(building, name="pc-%s-desktop-202612010000" % os_slug)
-                pve.rows[9301] = dict(building, name="pc-%s-202612010000" % os_slug)
+                row = {"node": "test-node", "pool": build.POOL, "template": 1}
+                longer = os_slug + "-desktop"
+                pve.rows[9300] = dict(row, name="pc-%s-202612010000" % longer, tags=building_tags(longer, "202612010000"))
+                pve.rows[9301] = dict(row, name="pc-%s-202612010000" % os_slug, tags=building_tags(os_slug, "202612010000"))
+                pve.rows[9302] = dict(row, name="pc-%s-202611010000" % os_slug, tags="proxcloud;pc-img-%s;pc-v-202611010000" % os_slug)
+                # Packer clones first and writes its tags after: a clone it lost has those of the base.
+                pve.rows[9303] = {"node": "test-node", "pool": build.POOL, "name": "pc-%s-202612020000" % os_slug, "tags": "proxcloud;pc-base"}
 
                 def packer_stub(args, base, vmid, name, version):
-                    pve.rows[vmid] = dict(pve.rows[base], name=name, tags="pc-building", template=1)
+                    pve.rows[vmid] = dict(pve.rows[base], name=name, tags=building_tags(args.os, version), template=1)
                 response = contextlib.closing(io.BytesIO(json.dumps({"data": {"ip": "192.0.2.40"}}).encode()))
                 with patch.object(build, "checksum_of", return_value="a" * 64), \
                      patch.object(build, "packer", side_effect=packer_stub), \
@@ -246,6 +264,8 @@ class BuildTests(unittest.TestCase):
                 self.assertEqual(downloads, ["pc-%s-aaaaaaaaaaaa.qcow2" % os_slug])
                 self.assertIn(9300, pve.rows, "the unpublished template of the longer slug was destroyed")
                 self.assertNotIn(9301, pve.rows, "this slug's own half-built template was left behind")
+                self.assertIn(9302, pve.rows, "a template that an operator withdrew was destroyed")
+                self.assertNotIn(9303, pve.rows, "a clone that Packer lost was left behind")
 
     def run_iso_build(self, pve, fail_packer=False, keep=2):
         a = arguments()
@@ -617,18 +637,21 @@ class WorkflowTests(unittest.TestCase):
     def test_os_workflow_choice_defaults_and_bounded_serial_selection(self):
         workflow = (ROOT / ".github/workflows/vm-templates.yml").read_text()
         self.assertIn("options: [debian-13, debian-12, ubuntu-2404, ubuntu-2604, debian-13-desktop, ubuntu-2404-desktop, ubuntu-2604-desktop, "
-                      "cachyos, cachyos-desktop, omarchy, all]", workflow)
+                      "ubuntu-2604-nvidia, ubuntu-2404-nvidia, cachyos, cachyos-desktop, omarchy, all]", workflow)
         self.assertIn("default: debian-13", workflow)
         with tempfile.TemporaryDirectory() as tmp:
             stub = Path(tmp) / "python3"
-            stub.write_text('#!/bin/bash\nprintf "%s\\n" "$4" >> "$CAPTURE"\nprintf "{}\\n"\n')
+            stub.write_text('#!/bin/bash\nlicence=; for a; do [ "$a" = --accept-nvidia-licence ] && licence=" licence"; done\n'
+                            'printf "%s\\n" "$4$licence" >> "$CAPTURE"\nprintf "{}\\n"\n')
             stub.chmod(0o755)
-            for choice, expected in (("", ["debian-13", "ubuntu-2404"]), ("all", ["debian-13", "debian-12", "ubuntu-2404", "ubuntu-2604"]), ("debian-12", ["debian-12"]), ("ubuntu-2604", ["ubuntu-2604"]), ("ubuntu-2604\n", []), ("debian-12 ubuntu-2604", []),
+            driver = ["ubuntu-2604-nvidia licence", "ubuntu-2404-nvidia licence"]  # NVIDIA's licence, for these two alone
+            for choice, expected in (("", ["debian-13", "ubuntu-2404"] + driver), ("all", ["debian-13", "debian-12", "ubuntu-2404", "ubuntu-2604"]), ("debian-12", ["debian-12"]), ("ubuntu-2604", ["ubuntu-2604"]), ("ubuntu-2604\n", []), ("debian-12 ubuntu-2604", []),
                                      # A desktop or CachyOS slug builds only when chosen by name: never with `all`, never on a schedule.
                                      ("debian-13-desktop", ["debian-13-desktop"]), ("cachyos", ["cachyos"]), ("cachyos-desktop", ["cachyos-desktop"]),
                                      ("cachyos cachyos-desktop", []),
                                      ("ubuntu-2404-desktop", ["ubuntu-2404-desktop"]), ("ubuntu-2604-desktop", ["ubuntu-2604-desktop"]),
                                      ("ubuntu-2404 ubuntu-2404-desktop", []),
+                                     ("ubuntu-2604-nvidia", driver[:1]), ("ubuntu-2404-nvidia", driver[1:]), ("ubuntu-2404 ubuntu-2404-nvidia", []),
                                      # Omarchy the same: by name only.
                                      ("omarchy", ["omarchy"]), ("omarchy cachyos", []), ("Omarchy", [])):
                 capture = Path(tmp) / "captured"

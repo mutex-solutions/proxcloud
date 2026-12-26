@@ -688,20 +688,9 @@ func (x *Executor) createAndImport(ctx context.Context, jobID string, p VMPayloa
 	if fam := familyOf(p.OS); fam != nil { // always: the payload's tag names a family
 		vcpu, mem = fam.templateHardware(p.MinVCPU, p.MinMemoryMiB)
 	}
-	cfg := map[string]string{
-		"ostype": "l26", "cores": strconv.Itoa(vcpu), "memory": strconv.Itoa(mem), "cpu": "host", "agent": "1",
-		"scsihw": "virtio-scsi-single", "serial0": "socket", "vga": "std", "boot": "order=scsi0",
-		"tags":           pve.TagManaged + ";" + OwnerTag(jobID),
-		"scsi0":          fmt.Sprintf("%s:0,discard=on,import-from=%s", p.DiskStorage, upload),
-		CloudInitSlot(p): p.DiskStorage + ":cloudinit",
-	}
-	// A Kubernetes node image starts with its Proxmox node: a clone copies the option from its template and CAPMOX
-	// has no field for it and never writes it, so every machine made from this template (a tenant worker, a platform
-	// machine, the replacement of either) comes back after a node reboot with no call per VM. A native OS template
-	// gets none: whether a tenant's server starts at boot is the tenant's setting.
-	if p.Variant == "kubernetes" {
-		cfg["onboot"] = "1"
-	}
+	cfg := templateConfig(p, vcpu, mem)
+	cfg["tags"] = pve.TagManaged + ";" + OwnerTag(jobID)
+	cfg["scsi0"] = fmt.Sprintf("%s:0,discard=on,import-from=%s", p.DiskStorage, upload)
 	up, err := x.PVE.SetVMConfig(ctx, p.Node, vmid, cfg)
 	if err != nil {
 		var ae *pve.APIError
@@ -733,6 +722,24 @@ func (x *Executor) createAndImport(ctx context.Context, jobID string, p VMPayloa
 		return permanent("pve_import_refused", "Proxmox could not import the disk (invalid qcow2, or the disk storage refused it)")
 	}
 	return x.checkpoint(ctx, f, r, StepImported, nil)
+}
+
+// templateConfig is the Proxmox config of every template that the portal makes, beside its disk, name and tags: an
+// import's, and that of an image it adds the NVIDIA driver to (nvidia.go).
+func templateConfig(p VMPayload, vcpu, mem int) map[string]string {
+	cfg := map[string]string{
+		"ostype": "l26", "cores": strconv.Itoa(vcpu), "memory": strconv.Itoa(mem), "cpu": "host", "agent": "1",
+		"scsihw": "virtio-scsi-single", "serial0": "socket", "vga": "std", "boot": "order=scsi0",
+		CloudInitSlot(p): p.DiskStorage + ":cloudinit",
+	}
+	// A Kubernetes node image starts with its Proxmox node: a clone copies the option from its template and CAPMOX
+	// has no field for it and never writes it, so every machine made from this template (a tenant worker, a platform
+	// machine, the replacement of either) comes back after a node reboot with no call per VM. A native OS template
+	// gets none: whether a tenant's server starts at boot is the tenant's setting.
+	if p.Variant == "kubernetes" {
+		cfg["onboot"] = "1"
+	}
+	return cfg
 }
 
 func (x *Executor) finish(ctx context.Context, jobID string, p VMPayload, r *Receipt, f Fence) error {

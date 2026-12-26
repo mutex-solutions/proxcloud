@@ -154,6 +154,11 @@ on("GET /admin/setup/status", ({ query }) => {
   return { data: { serviceId: p.id, live, seedUrl, steps: [...steps, goLiveStep(p, steps), managedStep(p)], restoreOnlyDatabaseEngines: [], unpricedDatabaseEngines } }
 })
 
+on("GET /admin/setup/esxi-script", ({ query }) => {
+  const action = query.get("disconnect") === "true" ? "disconnect" : "connect"
+  return { data: new Response(`# ProxCloud: ${action} a trusted ESXi source (mock).`, { headers: { "Content-Type": "text/plain" } }) }
+})
+
 // The script the API generates (pve.PlatformSetupScript), shortened: the same inputs and the same refusal.
 on("GET /admin/setup/proxmox-script", ({ query }) => {
   const tokenId = query.get("tokenId") || "proxcloud@pve!platform"
@@ -429,6 +434,34 @@ on("DELETE /admin/template-updates/templates/:id", ({ params }) => {
   if (i < 0) throw new ApiError(404, 404, "No template import with that id")
   if (!templates[i].actions.delete) throw new ApiError(409, 409, "Only a withdrawn template can be deleted: withdraw it first")
   templates.splice(i, 1)
+  return { data: { action: "delete", changed: [], complete: true } }
+})
+
+// Images with the NVIDIA driver: a POST adds one running job per line and node; nothing finishes by itself in the mock.
+// The GeForce switch is the provider's, as on its GPU tab.
+const nvidia: { licence?: Doc; images: Doc[] } = { images: [] }
+const nvidiaDriverOf = (id: string | null): Doc => ((db.services.find((s) => s.id === id)?.config ?? {}).nvidiaDriver ??= {})
+const nvidiaLines = [
+  { line: "ubuntu-2604", os: "ubuntu-2604", variant: "os", nodes: ["pve1", "pve2"] },
+  { line: "ubuntu-2604-k8s-1.37.4", os: "ubuntu-2604", variant: "kubernetes", kubernetesVersion: "1.37.4", nodes: ["pve1"] },
+]
+on("GET /admin/template-updates/nvidia", ({ query }) => ({
+  data: {
+    serviceId: query.get("serviceId"), vmUpdatesEnabled: mockSetup.templateFlag, licence: nvidia.licence, lines: nvidiaLines, images: nvidia.images,
+    geforce: { on: nvidiaDriverOf(query.get("serviceId")).geforce === true, cards: ["pve1 0000:01:00.0 (gpu-pve1-0100)"], silentNodes: [] },
+  },
+}))
+on("POST /admin/template-updates/nvidia", ({ opts }) => {
+  const b = (opts.body ?? {}) as Doc
+  if (!nvidia.licence && !b.acceptLicence) throw new ApiError(409, 409, "NVIDIA's licence applies to you, who run this site", { code: "licence_not_accepted" })
+  nvidia.licence ??= { by: "admin@example.com", at: new Date().toISOString() }
+  if (typeof b.geforce === "boolean") nvidiaDriverOf(b.serviceId).geforce = b.geforce
+  const jobs = nvidiaLines.filter((l) => b.lines.includes(l.line)).flatMap((l) => l.nodes.map((node) => ({ id: db.nextId("nv"), line: l.line, node })))
+  nvidia.images.unshift(...jobs.map((j) => ({ ...j, state: "running", step: "queued", baseName: `pc-${j.line}-202612200000`, requestedBy: "admin@example.com", createdAt: new Date().toISOString(), users: [] })))
+  return { data: { jobs } }
+})
+on("DELETE /admin/template-updates/nvidia/:id", ({ params }) => {
+  nvidia.images = nvidia.images.filter((i) => i.id !== params.id)
   return { data: { action: "delete", changed: [], complete: true } }
 })
 

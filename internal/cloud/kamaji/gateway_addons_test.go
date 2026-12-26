@@ -241,6 +241,36 @@ func TestMergeAddonValuesOldChartFalseGatewayIsHarmless(t *testing.T) {
 	}
 }
 
+// NVIDIA's device plugin is on until the customer turns it off. An older chart, which has none, gets the key only from a pick, and
+// the pick is still there after the update that brings the plugin.
+func TestDevicePluginAddon(t *testing.T) {
+	off := map[string]bool{DevicePluginAddon: false}
+	got, err := MergeAddonValues(GPUChartVersion, nil, map[string]bool{"metricsServer": false})
+	if err != nil || dig(got, DevicePluginAddon, "enabled") != true {
+		t.Errorf("an edit of another add-on: %v, %v", got, err)
+	}
+	if got, err = MergeAddonValues(GPUChartVersion, nil, off); err != nil || dig(got, DevicePluginAddon, "enabled") != false {
+		t.Errorf("turned off: %v, %v", got, err)
+	}
+	if got, err = MergeAddonValues(GPUChartVersion, got, map[string]bool{"certManager": true}); err != nil || dig(got, DevicePluginAddon, "enabled") != false {
+		t.Errorf("an edit of another add-on turned it on again: %v, %v", got, err)
+	}
+	if got, err = MergeAddonValues("0.3.2", nil, map[string]bool{"certManager": true}); err != nil || got[DevicePluginAddon] != nil {
+		t.Errorf("an older chart: %v, %v", got, err)
+	}
+	got, err = MergeAddonValues("0.3.2", nil, off)
+	if err == nil {
+		got, err = MergeAddonValues("0.3.2", got, map[string]bool{"certManager": true})
+	}
+	if err != nil || dig(got, DevicePluginAddon, "enabled") != false {
+		t.Errorf("turned off on an older chart, then an edit of another add-on: %v, %v", got, err)
+	}
+	// A create names it with its node group, and the refusal of the group says what an older chart lacks.
+	if err := ValidateCreateAddons("0.3.2", map[string]bool{DevicePluginAddon: true}); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestMergeAddonValuesRefusesUnsafeChangesWithoutMutation(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

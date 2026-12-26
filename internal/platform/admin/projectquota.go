@@ -81,10 +81,15 @@ func (h *Handler) projectSetQuota(w http.ResponseWriter, r *http.Request) {
 type projectGPUUsageResponse struct {
 	Usage          map[string]int `json:"usage"`
 	UsageAvailable bool           `json:"usageAvailable"`
+	// Reserved is what the node groups of the project's clusters may have beyond the nodes that run. The quota check counts it
+	// as in use.
+	Reserved          map[string]int `json:"reserved"`
+	ReservedAvailable bool           `json:"reservedAvailable"`
 }
 
-// projectGPUUsage returns the project-global GPU usage snapshot used by the
-// ProxCloud quota gate. It is intentionally an admin route: an operator viewing a
+// projectGPUUsage returns the GPUs that the project's servers and nodes have, over all its locations, and those that its node
+// groups hold: the numbers of the customer's GET /project/{id}/quota-usage. The quota check adds, for minutes, what is being
+// built or restored. It is intentionally an admin route: an operator viewing a
 // project does not need to also be one of that project's members.
 func (h *Handler) projectGPUUsage(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, projectReadPerm) {
@@ -94,7 +99,7 @@ func (h *Handler) projectGPUUsage(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.findProjectOr404(w, r, projectID); !ok {
 		return
 	}
-	response := projectGPUUsageResponse{Usage: map[string]int{}}
+	response := projectGPUUsageResponse{Usage: map[string]int{}, Reserved: map[string]int{}}
 	if h.cloud == nil {
 		httpx.OK(w, response)
 		return
@@ -104,6 +109,13 @@ func (h *Handler) projectGPUUsage(w http.ResponseWriter, r *http.Request) {
 	response.UsageAvailable = err == nil
 	if err != nil {
 		slog.Warn("admin project GPU usage unavailable", "project", projectID, "err", err)
+	}
+	if h.projectGPUsHeld != nil {
+		if held, err := h.projectGPUsHeld(r.Context(), projectID); err != nil {
+			slog.Warn("admin project GPUs of node groups unavailable", "project", projectID, "err", err)
+		} else {
+			response.Reserved, response.ReservedAvailable = held, true
+		}
 	}
 	httpx.OK(w, response)
 }

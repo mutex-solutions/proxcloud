@@ -28,6 +28,9 @@ import (
 // patience is how many seconds in a row a request may fail before the test does.
 const patience = 20
 
+// cardsAfter is how long the cards of a new node stay unknown: several looks of the autoscaler (scan-interval, fast).
+const cardsAfter = 40 * time.Second
+
 const (
 	repo  = "../.."
 	chart = repo + "/deploy/charts/proxmox-kamaji-cluster"
@@ -459,7 +462,8 @@ func (c *cluster) provideOnce() error {
 				}
 			}
 		}
-		node := call("POST", "/api/v1/nodes", plain, object{"metadata": object{"name": name, "labels": labels, "annotations": object{"test/fake": "true"}},
+		_, cards, _ := strings.Cut(text(m, "metadata", "annotations", "vm.proxcloud.io/hostpci"), ":") // Cluster API copies it from the template
+		node := call("POST", "/api/v1/nodes", plain, object{"metadata": object{"name": name, "labels": labels, "annotations": object{"test/fake": "true", "test/cards": cards}},
 			"spec": object{"providerID": id, "taints": at(registration, "taints")}})
 		// Every kubelet makes one. From 1.37 the autoscaler gives up its whole look at the cluster for a Node without it.
 		call("POST", "/apis/storage.k8s.io/v1/csinodes", plain, object{"metadata": object{"name": name, "ownerReferences": []any{
@@ -486,6 +490,12 @@ func (c *cluster) provideOnce() error {
 		spec := object{"holderIdentity": name, "leaseDurationSeconds": 40, "renewTime": time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")}
 		if call("PATCH", leases+"/"+name, merge, object{"spec": spec}) == nil {
 			call("POST", leases, plain, object{"metadata": object{"name": name}, "spec": spec})
+		}
+		// The device plugin starts on a node that is Ready already, so its cards come later than the node.
+		made, _ := time.Parse(time.RFC3339, text(n, "metadata", "creationTimestamp"))
+		if cards := text(n, "metadata", "annotations", "test/cards"); cards != "" && at(n, "status", "allocatable", "nvidia.com/gpu") == nil && time.Since(made) > cardsAfter {
+			size := object{"nvidia.com/gpu": cards}
+			call("PATCH", "/api/v1/nodes/"+name+"/status", "application/strategic-merge-patch+json", object{"status": object{"capacity": size, "allocatable": size}})
 		}
 	}
 	for _, p := range items("/api/v1/pods") {

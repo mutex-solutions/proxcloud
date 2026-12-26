@@ -1246,6 +1246,7 @@ portal token already holds ([proxmox-permissions.md](proxmox-permissions.md)). N
 | What | When | Privilege | Detail |
 |---|---|---|---|
 | The cluster firewall rule for the Proxmox API | Stage 3 of an install, before the seed is cloned, and every apply; **Remove** deletes it. On an installed platform whose firewall does not hold the rule (one installed by 0.8.x, or a rule deleted or changed by hand) the plan of step 4 names it before the run writes it: entry `pve-api-rule`, kind `site` | `Sys.Modify` on `/` (as for the isolation rules) | One rule: `in ACCEPT tcp`, source the seed's address and the node range (as CIDRs; not the load balancer range), destination the host of the Proxmox API URL of the settings when it is an address (no destination for a name), the URL's port, comment `proxcloud:pve-api:<installation id>`. A rule with that comment that differs (the settings changed, or it was disabled by hand) is replaced; no other rule is read or touched, and the `management` IP set is not used. It is written with the datacenter firewall on or off. It is written in mode `routed` too: the node holds the gateway of the vnet, but the firewall's default management set is the network of the node's own address only (read in the Proxmox documentation, not tried) |
+| [Peer fence](cloud-integration.md#several-proxmox-clusters) | Only **Fence these addresses** or **Remove peer fence** | The next provider sync applies the saved list | Review the other locations' addresses on each provider. Saving settings or running Apply or Remove never changes a peer list. Before confirming, check that no live load balancer still uses a proposed address. |
 | The provider's blocked networks | Every save of the settings | none on Proxmox: it is the provider's own config. The next provider sync writes the `DROP` rules with `Sys.Modify` | The seed's address, the API address and the node range, as the exact CIDRs that no entry of `blockedCidrs` covers yet; never the load balancer range. What a save added is recorded beside the list (`config.network.platformBlockedCidrs`), and a later save takes off exactly the recorded entries that the settings no longer need (a corrected address or range), never an entry you wrote. The answer of the save names what was added and what was taken off (`siteChanges.blockedCidrs`, `blockedCidrsRemoved`), the page shows both, and the audit event of the save carries them. Three limits. A provider sync writes a narrower set of `DROP` rules only on a provider with a project; on one without, rules already written for a removed entry stay, and the `isolation` row names them for deletion by hand ([The isolation check and the provider sync](#the-isolation-check-and-the-provider-sync)). **Remove** takes nothing off: the record stays, and the next install needs the same addresses fenced. And the save compares with `blockedCidrs` only, not with the nodes' management networks, which it does not read: an address that a management network already covers gets an entry all the same (harmless; a site that passes the `network` row cannot have its load balancer range there) |
 | A new tenant zone without DHCP | Every save of the settings | none at the save; `SDN.Allocate` when the zone is made, as before | When the provider's default zone is a `simple` zone, its config says nothing about DHCP and Proxmox has no such zone yet, the zone's config gets `"dhcp": false`, so the first tenant network creates the zone without a DHCP server. A zone that exists is never changed, and a config that says `"dhcp": true` stays. When the zones cannot be read nothing is written and the answer says so (`siteChanges.problem`) |
 | The CSI gateway's token | Stage 10 of the first install when the gateway listener is on; later **Turn on block volumes**, **Check and repair** and **New token** on the provider's page. Its row on a project's pool is written with the project's first cluster | `User.Modify` on the group of `csi@pve`, `Permissions.Modify` on `/storage`, `Pool.Allocate` with the privileges of `ProxCloudCAPI` on the pool | `csi@pve!gateway-<8 hex>`, with rows on the stores of the profiles that hold boot disks and on the pools of projects with a cluster, nothing else ([proxmox-permissions.md](proxmox-permissions.md#the-csi-gateway-token)). Its secret is in the provider's encrypted secret alone. Not verified on a lab |
@@ -2988,6 +2989,11 @@ smoke-tested, because the tests would clone beside the build. That gate is kept.
   stays for the clusters that exist, an apply leaves it deleted; the stage's item says that the
   version was offered before. To offer it again, call `POST …/kubernetes-version` or copy the line
   from **Publish on all nodes** into the provider.
+- **GPUs for the nodes of clusters** (from v0.19.0). Once a run's BOM pins a provider build that attaches GPUs (`v0.9.2-pc.5` or later), stage 10
+  writes `config.cluster.gpuNodeGroups: true` on the Kubernetes provider, at every run. That opens nothing on a site without cards that are
+  set apart for Kubernetes. The rest is yours: [GPU node groups](managed-k8s.md#gpu-node-groups). To keep such groups closed, set
+  `config.notOffered`, which no run touches. The way back to an older provider build begins with that key: the plan of the upgrade
+  has the steps in the impact of `images.capmox`.
 - *When you upgrade ProxCloud on a site that stays on a 0.8.x BOM:* the first apply after the
   upgrade adds the BOM's Kubernetes version to the provider when the provider does not name it and
   a node image of it is published on every node the platform cluster uses. That includes an image
@@ -4587,7 +4593,7 @@ lists every difference. The upgrade is allowed when every difference is one of t
 | `kubernetes.version` (the same, a newer patch or exactly one minor up), `kubernetes.nodeImage`, and `images.kubeVip` together with a new node image, when the target's cluster chart is 0.1.15 or newer and the installation uses the BOM's node image | machines | Cluster API replaces every machine of the platform cluster, ordered by the run ([The platform cluster's machines](#the-platform-clusters-machines)). The plan then begins with the line that there is no way back and has one row `roll/<unit>` per unit with what stops meanwhile, and one row `roll-vm/<unit>` of kind `site` with what is made and deleted on Proxmox |
 | seed and platform cluster `cert-manager` (chart `cert-manager` of the chart mirror), in an upgrade with no `seed.k3s` and no `machines` row | chart | The Application moves to the new chart version in the component's wave (1 on both clusters). ArgoCD applies the CRDs in place (the chart renders them with `crds.enabled: true`; `v1` stays the only version) and removes what the new chart no longer renders. The controller, cainjector and webhook Deployments roll together, each keeping its old pod until the new one is Ready. The wave waits for the Application to be Synced and Healthy and for its sync to have Succeeded, which includes the chart's `startupapicheck` Job (a dry-run Certificate against the webhook). Certificates and their Secrets stay. No machine is replaced, nothing is written on Proxmox and no seed backup is asked for. See [A cert-manager move](#a-cert-manager-move) |
 | platform cluster allow-listed third-party charts (`cilium`, `cnpg`, `barman-cloud`, `kamaji-crds`, `kamaji`, `kamaji-etcd`, `proxmox-csi`, `mariadb-operator`), in an upgrade with no `seed.k3s` and no `machines` row | chart | The Application moves to the new chart version in the component's wave (see `thirdPartyMoves` in `internal/platformlife/plan.go`). The chart's own rollout replaces the pods it changed; values change only by the pair's sanctioned delta (`thirdPartyDeltas`), and the installed version must be in the target entry's `upgradeFrom`. A move of `cnpg` restarts no tenant database, one of `barman-cloud` would restart those with backups (no release makes it), and one of `kamaji-etcd` replaces its three members one at a time (with one member the API of every tenant cluster stops until it is back). No machine is replaced, nothing is written on Proxmox and no seed backup is asked for. See [Third-party chart moves](#third-party-chart-moves) |
-| `images.capmox`, new in the 0.16.0 BOM | provider image | The image the Cluster API provider for Proxmox (CAPMOX) runs at the version `capi.*.infrastructure` names, v0.9.2: that version built with go-proxmox v0.12.0 ([The provider image](#the-provider-image)). The run sets it on the Deployment `capmox-system/capmox-controller-manager` of the seed at the start of stage 7 and of the platform cluster in stage 9, and goes on when the new pod is available. No pod of a tenant restarts, no machine is replaced and no VM is touched. The row is in the plan from every BOM that names another build: those before 0.16.0-rc.1 (the upstream image), 0.16.x (`-pc.1`) and 0.17.x (`-pc.2`), next to whatever else the move has |
+| `images.capmox`, new in the 0.16.0 BOM | provider image | The image the Cluster API provider for Proxmox (CAPMOX) runs at the version `capi.*.infrastructure` names, v0.9.2: that version built with go-proxmox v0.12.0 ([The provider image](#the-provider-image)). The run sets it on the Deployment `capmox-system/capmox-controller-manager` of the seed at the start of stage 7 and of the platform cluster in stage 9, and goes on when the new pod is available. The provider restart replaces no machine and restarts no tenant pod. A pending deletion of a paused or halted VM can now finish. The row appears when the installed BOM names another build: before 0.16.0-rc.1 (the upstream image), 0.16.x (`-pc.1`), 0.17.x (`-pc.2`) and 0.18.0-rc.1 (`-pc.4`) |
 | `images.clusterctl` | provider image | The clusterctl hook Job of the chart `proxcloud-platform` runs with the new image the next time ArgoCD runs it. The image carries the provider manifests at the versions of `capi.*`, which an upgrade never changes, so the hook finds every provider at its version and installs nothing. No provider pod restarts for it |
 | `seed.k3s`, to a version that is newer by a patch, by a k3s build (`+k3s2` after `+k3s1`) or by exactly one minor | seed | Stage 5a replaces the k3s binary on the running seed VM and restarts k3s ([The seed's k3s](#the-seeds-k3s)). With it the plan lists four rows of kind `site`, what the stage writes on the seed: the Job, the etcd snapshot, the k3s config drop-in without leader election and the binary (its row gives the way back by hand) |
 
@@ -5117,6 +5123,12 @@ component `registry` (chart `proxcloud-registry` 0.1.0, only with [`spec.registr
 only, the three of the platform chart, `etcd.cpu` and `evictAfterSeconds`, all of kind chart, and `registry`, added. With object storage the rows of `services-gateway` and `objectstore.tmpDir` come on top. [What stops](#what-stops-and-for-how-long) lists them in the order of the run. From
 0.16.0-rc.1, 0.16.0 and 0.16.1 it is the plan described for 0.17.0-rc.1 above with these versions, with `registry`, `evictAfterSeconds` and, with object storage, `objectstore.tmpDir`, and without `etcd.cpu`: `kamaji-etcd` moves there and takes the request with
 it. The other 44 kept BOMs are refused and move to 0.16.1 first.
+
+The GPU pins on `main` (`0.19.0-dev`) replace no machine from 0.17.1 or 0.18.0-rc.1. The platform cluster stays on 0.2.1.
+The [Proxmox provider](#the-provider-image) restarts with `v0.9.2-pc.5`. Chart `proxcloud-platform` 0.1.10 lets the portal
+list MachineSets and ProxmoxMachineTemplates to check which node images are in use. New customer clusters and a new
+`pc-sandbox` get chart 0.3.3. Existing customer clusters keep their chart until their own [platform update](managed-k8s.md#gpu-node-groups).
+The other changes from 0.17.1 above still apply. A `-dev` BOM is not an upgrade target.
 
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
 cluster with it. ArgoCD starts a sync only for an Application that is out of sync, and a hook is
@@ -6675,15 +6687,15 @@ use`, so the delete fails and is retried forever; the VM is never stopped. Seen 
 
 **This release ships a provider that deletes machines there.** go-proxmox v0.12.0 reads both answers, and no CAPMOX
 release carries it yet (upstream pull request 978 moves the provider to it). So the BOM names the image the
-provider runs, `images.capmox`: `ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.4`, CAPMOX v0.9.2 built from the
+provider runs, `images.capmox`: `ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.5`, CAPMOX v0.9.2 built from the
 upstream source of its release tag with the two commits of that pull request, from `-pc.2` on the check before a
 delete that is described below, from `-pc.3` on the second try of a clone that found its storage locked, and from `-pc.4` on
 the way past [a disk that a failed clone left](#a-disk-that-a-failed-clone-left) (`deploy/capmox`, built, scanned, published and attested by `.github/workflows/capmox.yml`,
 [ci-release.md](ci-release.md)). The provider version stays v0.9.2 everywhere: in `capi.seed.infrastructure` and
 `capi.workload.infrastructure`, in the clusterctl inventory, and in what an upgrade compares.
 
-- **A new platform** gets the image from the clusterctl hook: the provider manifest inside the clusterctl image
-  names it.
+- **A new platform** gets the image from the clusterctl hook in a release. Between the two [pin changes](ci-release.md#container-images-and-chart-versions)
+  on `main`, the hook installs the previous build and the run sets the BOM image as below.
 - **An installed platform** gets it with the upgrade to this release. The plan has the row `images.capmox`, kind
   `provider image`; the run sets the image on the Deployment `capmox-system/capmox-controller-manager` of the seed
   at the start of stage 7, before it replaces or deletes any machine, and on the platform cluster's in stage 9 (at
@@ -6710,6 +6722,10 @@ the way past [a disk that a failed clone left](#a-disk-that-a-failed-clone-left)
   when the pool answers without the number, the deletion ends and no VM is touched. Earlier builds try for ever. An
   installed platform gets it with the upgrade to a release that names the build
   ([what it does and does not cover](managed-k8s.md#a-worker-that-does-not-join)).
+- **From build `-pc.5` on (from v0.19.0) the provider can attach GPU cards to a machine**
+  ([Cards for a machine](#cards-for-a-machine)). An installed platform gets it with the upgrade to a release that names the
+  build. For machines without cards one thing changes then: the delete of a machine whose VM is paused, or that KVM halted on an
+  error, now ends. A machine that hung in `Deleting` for that reason is finished, and its VM is stopped and destroyed.
 - **The installer path** (`mode: split`) sets the same image on the mgmt cluster and on the services cluster in
   stage 50, at every run.
 
@@ -6734,6 +6750,50 @@ group, the tag of the old Kubernetes version in dashed form, for example `pc-k8s
 disk of another VM (a `vm-9999-pvc-…` volume of a database must have moved to the new machine first), then stop
 and destroy that VM. The provider's next try finds the id free and finishes the delete. Then **Retry** the run.
 Never remove the machine's finalizer instead: that leaves the VM running.
+
+### Cards for a machine
+
+From v0.19.0, with provider build `v0.9.2-pc.5` or newer. Tested in the build of the provider's image, not on a lab or with a
+card yet. What a site needs before a customer can have such a node group is in [GPU node groups](managed-k8s.md#gpu-node-groups).
+
+A ProxmoxMachine with the annotation `vm.proxcloud.io/hostpci: "<mapping>:<count>"` gets `count` cards (1 to 16) of that Proxmox PCI
+mapping, whose id has at most 128 characters. The annotation stands in `spec.template.metadata` of the machine template, and Cluster API
+copies it to the machines. An older build ignores it and makes a machine without a card.
+
+- **The VM** gets `machine: q35` and `hostpci0`, `hostpci1` and so on before its first start, and no other `hostpciN` that the
+  template had. Proxmox picks a free card of the mapping on the VM's node at every start. Keep cards out of the template: to remove one,
+  the token needs the right on that card's mapping too, and it can never remove one that is given by its PCI address.
+- **The provider never starts it without its cards.** When none is free there, two machines want the last one, or the node has no entry in
+  the mapping any more, the start fails and is asked for again a good minute later, on the same VM, for as long as the machine is there.
+- **A health check can replace a machine that waits.** The portal's clusters have one for each node group of two or more machines. A
+  machine without a Node after the startup timeout, 30 minutes by default, is deleted with its VM and cloned again, and the new one waits
+  too. That repeats while no card is free, as long as not more machines of the group than the guard allows are without a Node
+  ([what the health check does](managed-k8s.md#a-worker-that-does-not-join)).
+- **A Proxmox node that boots can start the VM itself**, in the short time before the VM is configured, because node templates have
+  `onboot: 1`. That VM has no cards. The provider does not change it, does not resume it if it is paused, and does not report the machine
+  ready. The condition says so.
+- **A VM that replaced the machine's is left alone.** When another VM has the machine's VM ID and its name, and another SMBIOS UUID, the
+  provider does not configure it, start it or delete it.
+- **The VM of a machine that was ready is left as it is.** Another count or mapping needs a new machine.
+- **The delete** needs neither the mapping nor a right on it. The cards are free once the VM has stopped.
+- **The token** of the cluster needs `Mapping.Use` on `/mapping/pci/<mapping>`, beside the rights it has. The portal writes that row with
+  the cluster's first node group on the mapping ([the rows it needs itself](proxmox-permissions.md#gpus-for-kubernetes-nodes)).
+- **The provider does not count cards.** Whoever sets the number of machines has to know how many cards a node has.
+
+Read what a machine waits for with
+`kubectl -n <namespace> get proxmoxmachine <machine> -o jsonpath='{.status.conditions}'` on the cluster that manages it:
+
+| Text in the condition `VirtualMachineProvisioned` | What to do |
+|---|---|
+| `could not find a free device for 'hostpciN'`, or `PCI device '…' already in use by VMID '…'` when the node has one card in the mapping | Other VMs of the node have the cards: free one, or lower the number of machines. Waiting helps only when a VM with a card goes before the health check replaces the machine. Or the machine asks for more cards than the node has in the mapping: then lower its count, which makes a new machine |
+| `device '…' assigned more than once` | The node has one card in the mapping, and the machine asks for more. Lower its count, which makes a new machine |
+| `PCI device mapping not found for '<mapping>'` | The node has no entry in the mapping. Add its cards to it again |
+| `PCI device mapping invalid (hardware probably changed)` | One entry of the node does not fit its hardware, and Proxmox starts no VM with the mapping there. Correct or remove that entry |
+| `is not responding; recovering it may need a host reboot` | The card does not answer. Take its entry out of the mapping, or restart the node |
+| `Permission check failed (/mapping/pci/<mapping>, Mapping.Use)` | The machine is given up. Give the token the right, then replace the machine |
+| `annotation vm.proxcloud.io/hostpci is not MAPPING:COUNT with a count of 1 to 16` | The machine is given up before a VM is made. Correct the machine template, then replace the machine |
+| `vm <id> is not stopped and lacks the cards of annotation vm.proxcloud.io/hostpci` | Something else than the provider started the VM. Stop it in Proxmox: a minute later the provider gives it its cards and starts it. Or replace the machine |
+| `vm <id> has the name of this machine and another SMBIOS UUID` | The machine's own VM is gone, and the machine is given up. Look in Proxmox whose VM that is, then replace the machine. The VM stays |
 
 ## Known issue: no PostgreSQL database on a node image built before 2026-11-16
 

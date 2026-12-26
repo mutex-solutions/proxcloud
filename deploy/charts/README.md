@@ -88,7 +88,9 @@ Published charts:
   and with `default: true` MetalLB serves only class `proxcloud.io/internal`. NGINX Gateway Fabric's
   Service class is never set. Without the block the render is what 0.1.16 gave, so an existing
   cluster bumped to it changes nothing ([managed-k8s.md](../../docs/managed-k8s.md)). Published from
-  its tag.
+  its tag. 0.3.3 reads a node group's `machineGPUs`: NVIDIA cards for its machines, the labels and the taint of their nodes, and
+  for the cluster the device plugin. Without the key the render is what 0.3.2 gave but for the version note on the control plane's
+  Deployment ([managed-k8s.md](../../docs/managed-k8s.md#gpu-node-groups-in-the-cluster-chart)).
 
 - **`proxcloud-services-gateway`**: the opt-in S3 gateway of the managed platform, off by default; the
   platform BOM pins it for `spec.objectStore`. See [its README](proxcloud-services-gateway/README.md).
@@ -300,8 +302,8 @@ Published charts:
 
   0.2.2 is published (`proxmox-kamaji-cluster-v0.2.2`), and no release pins it. It gives each container of a hosted control plane a
   CPU request. When a cluster moved to it from 0.2.1, the starting pods requested CPU and the serving ones did not, and on three of
-  seven test sites its API failed for 10 to 56 seconds ([more](../../docs/managed-k8s.md#cpu-of-a-hosted-control-plane)). 0.3.0,
-  0.3.1 and 0.3.2 have the request too. The request is the default of `kamajiControlPlane.resources`: 30m for the
+  seven test sites its API failed for 10 to 56 seconds ([more](../../docs/managed-k8s.md#cpu-of-a-hosted-control-plane)). 0.3.0
+  and every chart after it have the request too. The request is the default of `kamajiControlPlane.resources`: 30m for the
   API server, 10m for the controller manager, 5m each for the scheduler and the konnectivity server (a new key, `konnectivity`). Kamaji
   requests nothing, and a pod without a request is the first to wait on a busy machine. The portal's own requests, where the machines
   autoscale, are laid over it and are larger.
@@ -354,7 +356,7 @@ Published charts:
     the other as with 0.3.1. No machine is replaced, from any published chart. The portal's platform update can also move the load balancer
     controller's image (above).
 
-  The platform BOM pins 0.3.2 from 0.18.0 on for new tenant clusters and a new `pc-sandbox`. The platform cluster stays on 0.2.1. On two
+  For new tenant clusters and a new `pc-sandbox`, 0.18.0 pins 0.3.2 and `main` pins 0.3.3. The platform cluster stays on 0.2.1. On two
   test sites volumes went from worker to worker 24 times each with the new storage driver: none was formatted, and every checksum was right.
 
   0.6.2 of `database-cluster` annotates the pods of a database that has one instance, or whose operator makes no
@@ -451,12 +453,13 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.7.3`, Kubernetes `0.3.2`, platform
-`0.1.9`, sandbox `0.2.8`, services gateway `0.4.1` and registry `0.1.0`. Services gateway `0.4.1` takes a newer build of the
+the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.7.3`, Kubernetes `0.3.3`, platform
+`0.1.10`, sandbox `0.2.8`, services gateway `0.4.1` and registry `0.1.0`. Services gateway `0.4.1` takes a newer build of the
 HAProxy image, the same HAProxy 3.2.29; `0.4.0` can serve
 pages from buckets without cookies, off by default; `0.3.3` finishes the uploads and
 downloads it holds when a pod is replaced, for up to 295 seconds; `0.3.2` takes the chunked uploads of current AWS
-clients. Platform `0.1.9` lets the Database provider delete the object of a database's operator, which the removal of a
+clients. Platform `0.1.10` lets the portal list MachineSets and ProxmoxMachineTemplates to check which node images are in use.
+Platform `0.1.9` lets the Database provider delete the object of a database's operator, which the removal of a
 database that is not ready needs; `0.1.8` lets the Database provider make a Connection of mariadb-operator, with which it checks a new
 password of a MariaDB database; `0.1.7` lets the Database provider enlarge a volume claim, which the growth of a full database disk
 needs; `0.1.6` lets the Database provider delete a pod and a volume claim, which the rebuild of a database
@@ -475,8 +478,8 @@ takes a newer sandbox-proxy; `0.2.6` gives the warming deny-all policy a rule Ci
 Database `0.5.3` passes the path-style flag to the Barman base restore command. Before adopting `0.5.3` or later on a backup-enabled site, verify the plugin and its ObjectStore CRD support
 `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`, absent in `v0.7.0`).
 The split installer packages the checkout's chart and registers that version for a new provider. It skips
-existing providers. The platform BOM on `main` pins Kubernetes `0.3.2` (tenant clusters and a new
-`pc-sandbox`) and `0.2.1` (the platform cluster), database `0.7.3`, platform `0.1.9`, services gateway `0.4.0`, registry `0.1.0` and sandbox `0.2.7`
+existing providers. The platform BOM on `main` pins Kubernetes `0.3.3` (tenant clusters and a new
+`pc-sandbox`) and `0.2.1` (the platform cluster), database `0.7.3`, platform `0.1.10`, services gateway `0.4.0`, registry `0.1.0` and sandbox `0.2.7`
 by digest; that of 0.17.1 pins Kubernetes `0.2.1` for all three, database `0.6.2`, platform `0.1.5`, services gateway `0.3.3`, no registry and the same sandbox chart.
 Chart versions are independent of the app's version. A published version is never replaced: a
 tag whose version is published with the same content is skipped, one whose version is

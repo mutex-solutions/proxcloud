@@ -335,7 +335,7 @@ def prepare(capi, run, env):
     doc["provisioners"].insert(-1, {"type": "shell", "inline_shebang": "/bin/sh -eu", "inline": IMAGE_SYNC_LINES})
     if release != "24.04":
         doc["provisioners"].insert(-1, {"type": "shell", "inline_shebang": "/bin/sh -eu", "inline": APPARMOR_STACK_LINES})
-    cleanup = Path(__file__).with_name("k8s-build-cleanup.sh").read_text()
+    cleanup = "".join(Path(__file__).with_name(name).read_text() for name in ("k8s-node-cleanup.sh", "k8s-build-cleanup.sh"))
     if config["mode"] == "static":
         seed = run / "seed"
         seed.mkdir(mode=0o700)

@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
@@ -435,26 +437,22 @@ func (s PGReceipts) Recent(ctx context.Context, limit int64) ([]Receipt, error) 
 // whose last error is not already "cleaned_up" (oldest first). A job whose cleanup was deferred
 // ("cleanup_pending") is listed again only cleanupRetryAfter after that attempt.
 func (s PGReceipts) DeadUncleaned(ctx context.Context) ([]string, error) {
-	if err := s.DB.C(ReceiptCollection).Ensure(ctx); err != nil {
+	return deadUncleaned(ctx, s.DB, durablejobs.TemplateUpdateVM, ReceiptCollection)
+}
+
+// deadUncleaned is DeadUncleaned for the jobs of one kind, whose receipts are in table.
+func deadUncleaned(ctx context.Context, db *pgdoc.DB, kind, table string) ([]string, error) {
+	if err := db.C(table).Ensure(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := s.DB.Pool.Query(ctx, `SELECT j.id::text FROM durable_job j JOIN "templateUpdate" t ON t.id=j.id::text
+	rows, err := db.Pool.Query(ctx, `SELECT j.id::text FROM durable_job j JOIN `+pgx.Identifier{table}.Sanitize()+` t ON t.id=j.id::text
 	 WHERE j.kind=$1 AND j.state='dead' AND j.last_error<>'cleaned_up' AND coalesce((t.doc->>'cleaned')::boolean,false)=false
 	 AND (j.last_error<>'cleanup_pending' OR j.finished_at IS NULL OR j.finished_at < clock_timestamp()-$2*interval '1 microsecond')
-	 ORDER BY j.finished_at NULLS FIRST LIMIT 20`, durablejobs.TemplateUpdateVM, cleanupRetryAfter.Microseconds())
+	 ORDER BY j.finished_at NULLS FIRST LIMIT 20`, kind, cleanupRetryAfter.Microseconds())
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // Uncleaned lists receipt ids that are not marked cleaned (candidates for the dead-job pass; the

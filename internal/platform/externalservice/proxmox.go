@@ -80,7 +80,10 @@ package externalservice
 //	    "backupStorage": "nas-backup",         // shared store of server backups (NFS, CephFS, PBS); absent = none
 //	    "importStorage": "nas-templates",      // store with import content for customer images; absent = no import
 //	    "importUnknownSizeMaxGiB": 20,         // spool limit for a URL that states no size; absent = refuse such a URL
-//	    "gpus": {},                            // Phase 6 — {mappingId: {"alias": "nvidia-4090"}}
+//	    "gpus": {},                            // Phase 6 — {mappingId: {"alias": "nvidia-4090"}}; with "kubernetes": true the
+//	                                           // cards of the mapping go to Kubernetes nodes and to no server
+//	    "nvidiaDriver": {"geforce": true,      // the image with the NVIDIA driver goes with GeForce cards too; absent = off
+//	      "licence": {"by": "…", "at": "…"}},  // who confirmed NVIDIA's licence for the images the portal makes; written by the API only
 //	    "overcommit": {"cpu": 4},              // scheduler capacity multiplier
 //	    "reservedPlatformMemory": {"pve1": 16384}, // MiB per node the platform's own node groups may still grow into,
 //	                                           // written by a platform run: kept free by every placement
@@ -326,10 +329,12 @@ func (e *ExternalService) PVETemplates() []PVETemplate {
 
 // PVENetwork is the admin network config (config.network).
 type PVENetwork struct {
-	DefaultZone  string
-	Zones        map[string]pve.ZoneConfig
-	CIDRPool     string
-	BlockedCIDRs []string // networks tenants must not reach, on top of the nodes' management networks
+	DefaultZone       string
+	Zones             map[string]pve.ZoneConfig
+	CIDRPool          string
+	BlockedCIDRs      []string // local and peer networks, on top of the nodes' management networks
+	LocalBlockedCIDRs []string // blockedCidrs alone: operator entries and this installation's
+	PeerCIDRs         []string // peerBlockedCidrs: other locations, never written into blockedCidrs
 	// PlatformCIDRs are the entries of BlockedCIDRs a save of the provider's managed-services installation added
 	// (config.network.platformBlockedCidrs): only these does a later save or a Remove take off again.
 	PlatformCIDRs []string
@@ -394,16 +399,18 @@ type PVEPublicNetwork struct {
 func (e *ExternalService) PVENetworkConfig() PVENetwork {
 	n, _ := e.Config["network"].(map[string]any)
 	out := PVENetwork{
-		DefaultZone:    str(n["defaultZone"]),
-		CIDRPool:       str(n["cidrPool"]),
-		BlockedCIDRs:   strList(n["blockedCidrs"]),
-		PlatformCIDRs:  strList(n["platformBlockedCidrs"]),
-		SandboxCIDRs:   strList(n["sandboxCidrs"]),
-		Zones:          map[string]pve.ZoneConfig{},
-		Isolation:      pve.IsolationShared,
-		EVPNController: str(n["evpnController"]),
-		ApplyGuardOff:  str(n["applyGuard"]) == "off",
+		DefaultZone:       str(n["defaultZone"]),
+		CIDRPool:          str(n["cidrPool"]),
+		LocalBlockedCIDRs: strList(n["blockedCidrs"]),
+		PeerCIDRs:         strList(n["peerBlockedCidrs"]),
+		PlatformCIDRs:     strList(n["platformBlockedCidrs"]),
+		SandboxCIDRs:      strList(n["sandboxCidrs"]),
+		Zones:             map[string]pve.ZoneConfig{},
+		Isolation:         pve.IsolationShared,
+		EVPNController:    str(n["evpnController"]),
+		ApplyGuardOff:     str(n["applyGuard"]) == "off",
 	}
+	out.BlockedCIDRs = append(slices.Clip(out.LocalBlockedCIDRs), out.PeerCIDRs...)
 	if str(n["isolation"]) == pve.IsolationEVPN {
 		out.Isolation = pve.IsolationEVPN
 	}
@@ -1153,35 +1160,168 @@ func (e *ExternalService) PVEBlockProfiles() []PVEStorageProfile {
 	return out
 }
 
-// PVEGPUMappingsFor resolves EVERY cluster PCI mapping carrying a GPU alias, however it is spelled: this and the two
-// below compare and answer the normalized alias (config.gpus = {"<mappingId>": {"alias": "nvidia-p40"}}). Several mappings
-// may share one alias — the common "one mapping per card" operator shape — so this
-// returns a set, sorted for deterministic scheduling. Empty = the alias is unmapped.
+// PVEGPUMappingsFor resolves EVERY cluster PCI mapping carrying a GPU alias whose cards go to servers, however the alias is
+// spelled: this and those below compare and answer the normalized one (config.gpus = {"<mappingId>": {"alias":
+// "nvidia-p40"}}). Several mappings may share one alias — the common "one mapping per card" operator shape — so this
+// returns a set, sorted for deterministic scheduling. Empty = no server can get the alias.
 func (e *ExternalService) PVEGPUMappingsFor(alias string) []string {
-	m, _ := e.Config["gpus"].(map[string]any)
 	var out []string
-	for mappingID, raw := range m {
-		g, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		if a := cloud.NormalizeGPUAlias(str(g["alias"])); a != "" && a == cloud.NormalizeGPUAlias(alias) {
+	for _, mappingID := range e.PVEGPUAliases()[cloud.NormalizeGPUAlias(alias)] {
+		if e.PVEServerGPUAliasOf(mappingID) != "" {
 			out = append(out, mappingID)
 		}
 	}
-	sort.Strings(out)
 	return out
 }
 
-// PVEGPUAliasOf names the GPU model of a PCI mapping ("" = the mapping is not a GPU).
+// PVENvidiaGeForce is config.nvidiaDriver.geforce: the operator offers the image with the NVIDIA driver for GeForce cards.
+// NVIDIA licenses GeForce software for cards one owns and not for data centres, so only true turns it on.
+func (e *ExternalService) PVENvidiaGeForce() bool {
+	d, _ := e.Config["nvidiaDriver"].(map[string]any)
+	on, _ := d["geforce"].(bool)
+	return on
+}
+
+// PVENvidiaLicence is config.nvidiaDriver.licence: who confirmed, and when, that NVIDIA's licence applies to whoever runs
+// this site. Without it the portal makes no image with the driver. A save of the provider keeps it.
+type PVENvidiaLicence struct {
+	By string    `json:"by"`
+	At time.Time `json:"at"`
+}
+
+// PVENvidiaLicence reads config.nvidiaDriver.licence; accepted is false while nobody has confirmed it.
+func (e *ExternalService) PVENvidiaLicence() (l PVENvidiaLicence, accepted bool) {
+	var d struct {
+		Licence PVENvidiaLicence `json:"licence"`
+	}
+	e.leaf("nvidiaDriver", &d)
+	return d.Licence, !d.Licence.At.IsZero()
+}
+
+// PVENvidiaAnswers are the operator's two answers about the NVIDIA driver on a provider.
+type PVENvidiaAnswers struct {
+	Accepted bool // NVIDIA's licence applies to whoever runs this site (PVENvidiaLicence)
+	GeForce  bool // PVENvidiaGeForce
+}
+
+func (e *ExternalService) nvidiaAnswers() PVENvidiaAnswers {
+	_, accepted := e.PVENvidiaLicence()
+	return PVENvidiaAnswers{Accepted: accepted, GeForce: e.PVENvidiaGeForce()}
+}
+
+// AnswerPVENvidiaDriver keeps the operator's answers in config.nvidiaDriver and leaves the rest of the row alone. acceptedBy is who
+// says yes to the licence ("" = nobody does now): the first yes stays, with its time. geforce nil leaves the switch. The row is
+// locked until the caller's transaction ends, so of two first answers one finds that of the other in before.
+func (s *Service) AnswerPVENvidiaDriver(ctx context.Context, id, acceptedBy string, geforce *bool) (before, now PVENvidiaAnswers, err error) {
+	err = s.repo.col.DB().WithTx(ctx, func(tc context.Context) error {
+		var es ExternalService
+		found, err := s.repo.col.GetForUpdate(tc, id, &es)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("%w: %s", ErrNotFound, id)
+		}
+		before = es.nvidiaAnswers()
+		now = before
+		d, _ := es.Config["nvidiaDriver"].(map[string]any)
+		next := map[string]any{}
+		maps.Copy(next, d)
+		if acceptedBy != "" && !before.Accepted {
+			next["licence"], now.Accepted = PVENvidiaLicence{By: acceptedBy, At: time.Now().UTC()}, true
+		}
+		if geforce != nil && *geforce != before.GeForce {
+			next["geforce"], now.GeForce = *geforce, *geforce
+		}
+		if now == before {
+			return nil
+		}
+		_, err = s.repo.col.SetByID(tc, id, map[string]any{"config.nvidiaDriver": next}, nil)
+		return err
+	})
+	return before, now, err
+}
+
+// NvidiaDriverErr refuses a config.nvidiaDriver whose switch for GeForce cards is neither on nor off: "true" in quotes counts as off.
+func NvidiaDriverErr(cfg map[string]any) error {
+	d, isBlock := cfg["nvidiaDriver"].(map[string]any)
+	if _, set := d["geforce"].(bool); cfg["nvidiaDriver"] == nil || isBlock && (set || d["geforce"] == nil) {
+		return nil
+	}
+	return errors.New(`config.nvidiaDriver must be {"geforce": true} or {"geforce": false}, without quotes around the value`)
+}
+
+// PVEGPUAliasOf names the GPU model of a PCI mapping ("" = the mapping is not a GPU), of either kind: what a machine has is
+// billed and counted in the quota whichever way it got it. Which cards there are to hand out is a question to the two below.
 func (e *ExternalService) PVEGPUAliasOf(mappingID string) string {
 	m, _ := e.Config["gpus"].(map[string]any)
 	g, _ := m[mappingID].(map[string]any)
 	return cloud.NormalizeGPUAlias(str(g["alias"]))
 }
 
+// PVEServerGPUAliasOf is PVEGPUAliasOf for the mappings whose cards go to servers, "" for every other.
+func (e *ExternalService) PVEServerGPUAliasOf(mappingID string) string {
+	if e.PVEKubernetesGPUAliasOf(mappingID) != "" {
+		return ""
+	}
+	return e.PVEGPUAliasOf(mappingID)
+}
+
+// PVEKubernetesGPUAliasOf is PVEGPUAliasOf for the mappings whose cards go to Kubernetes nodes, "" for every other:
+// {"k8s-nvidia-3090": {"alias": "nvidia-3090", "kubernetes": true}}.
+func (e *ExternalService) PVEKubernetesGPUAliasOf(mappingID string) string {
+	m, _ := e.Config["gpus"].(map[string]any)
+	g, _ := m[mappingID].(map[string]any)
+	if marked, _ := g["kubernetes"].(bool); !marked {
+		return ""
+	}
+	return e.PVEGPUAliasOf(mappingID)
+}
+
+// PVEGPUFor says what gets cards of a GPU model on this provider: "server", "kubernetes" (the nodes of node groups), both or none.
+// A model whose alias does not begin with nvidia- goes to no node: a node group with it is refused (kamajiSettleGPUs).
+func (e *ExternalService) PVEGPUFor(alias string) []string {
+	out := []string{}
+	if len(e.PVEGPUMappingsFor(alias)) > 0 {
+		out = append(out, "server")
+	}
+	model := cloud.NormalizeGPUAlias(alias)
+	if strings.HasPrefix(model, "nvidia-") && slices.ContainsFunc(e.PVEGPUAliases()[model], func(id string) bool { return e.PVEKubernetesGPUAliasOf(id) != "" }) {
+		out = append(out, "kubernetes")
+	}
+	return out
+}
+
+// PVEHasKubernetesGPUs reports a provider with a mapping whose cards go to Kubernetes nodes.
+func (e *ExternalService) PVEHasKubernetesGPUs() bool {
+	m, _ := e.Config["gpus"].(map[string]any)
+	for id := range m {
+		if e.PVEKubernetesGPUAliasOf(id) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// PVEGPUMarksNotRead are the mappings whose "kubernetes" is neither true nor false ("true" in quotes, 1): it counts for
+// nothing, and their cards go to servers.
+func (e *ExternalService) PVEGPUMarksNotRead() []string {
+	m, _ := e.Config["gpus"].(map[string]any)
+	var out []string
+	for id, raw := range m {
+		g, _ := raw.(map[string]any)
+		if mark := g["kubernetes"]; mark != nil {
+			if _, read := mark.(bool); !read {
+				out = append(out, id)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // PVEGPUAliases lists the distinct GPU aliases the provider offers, each with its
-// mapping ids (the capacity reads walk this).
+// mapping ids of either kind (the capacity reads and the default price rules walk this).
 func (e *ExternalService) PVEGPUAliases() map[string][]string {
 	m, _ := e.Config["gpus"].(map[string]any)
 	out := map[string][]string{}

@@ -70,6 +70,11 @@ func (r *Runner) performSmoke(parent context.Context, j *durablejobs.Job) {
 		}
 	case errors.Is(err, ErrStopped) || isLost():
 		r.Log.Warn("template smoke: lease lost; stopped", "job", j.ID, "epoch", j.Epoch)
+	case errors.Is(err, errAddressTaken):
+		dctx, dcancel := context.WithTimeout(context.WithoutCancel(parent), 10*time.Second)
+		defer dcancel()
+		r.Log.Info("template smoke: waits", "job", j.ID, "why", err)
+		_ = r.Store.Defer(dctx, j, smokeLockRetry, "smoke_address_taken")
 	default:
 		var perm *Permanent
 		if errors.As(err, &perm) {

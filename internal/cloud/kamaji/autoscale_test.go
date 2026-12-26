@@ -475,11 +475,11 @@ func TestReadLive(t *testing.T) {
 		"cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size": "3", "capacity.cluster-autoscaler.kubernetes.io/memory": "7372Mi",
 		"capacity.cluster-autoscaler.kubernetes.io/cpu": "2", "capacity.cluster-autoscaler.kubernetes.io/ephemeral-disk": "25395Mi"}
 	fixed := ClusterValues{ID: "pc-c-2", Values: map[string]any{"nodeGroups": []any{map[string]any{"name": "workers", "machineCount": 1}}}}
-	if err := svc.ReadLive(ctx, []ClusterValues{fixed}); err != nil || len(api.listed) != 0 {
+	if err := svc.ReadLive(ctx, []ClusterValues{fixed}, false); err != nil || len(api.listed) != 0 {
 		t.Errorf("fixed groups alone: %v, read %v", err, api.listed)
 	}
 	clusters := []ClusterValues{fixed, {ID: asID, Values: map[string]any{"nodeGroups": []any{asGroup("pve1=1", 1, 3, nil, nil)}}}}
-	if err := svc.ReadLive(ctx, clusters); err != nil || !slices.Equal(api.listed, []string{"all machinedeployments"}) {
+	if err := svc.ReadLive(ctx, clusters, false); err != nil || !slices.Equal(api.listed, []string{"all machinedeployments"}) {
 		t.Errorf("%v, read %v", err, api.listed)
 	}
 	if want := map[string]map[string]int{"workers": {"pve1": 2, "pve2": 3}}; !reflect.DeepEqual(clusters[1].Live, want) || len(clusters[0].Live) != 0 || clusters[1].LiveSize["workers"] != (MachineSize{2, 8192, 31}) {
@@ -496,11 +496,24 @@ func TestReadLive(t *testing.T) {
 	}
 	// A group set back to a fixed size: its autoscaler still runs, by the limits on the object.
 	off := []ClusterValues{{ID: asID, Values: map[string]any{"autoscaler": map[string]any{"enabled": true}, "nodeGroups": fixed.Values["nodeGroups"]}}}
-	if err := svc.ReadLive(ctx, off); err != nil || off[0].Live["workers"]["pve2"] != 3 {
+	if err := svc.ReadLive(ctx, off, false); err != nil || off[0].Live["workers"]["pve2"] != 3 {
 		t.Errorf("fixed again: %v, %v", off[0].Live, err)
 	}
+	// On a provider that had node groups with GPUs those are looked for in a cluster without an autoscaler too, by what the
+	// objects name, also when the group has left the values. Its other groups go by the values as before.
+	gpu := asMD("pve1", 2, 0)
+	gpu["metadata"].(map[string]any)["name"], gpu["metadata"].(map[string]any)["labels"].(map[string]any)[labelNodeGroup] = asID+"-gpu-pve1", "gpu"
+	gpu["metadata"].(map[string]any)["annotations"] = map[string]any{AnnotationGPUs: "k8s-a:2:nvidia-3090"}
+	api.mds = append(api.mds, gpu)
+	plain := []ClusterValues{{ID: asID, Values: fixed.Values}, fixed}
+	if err := svc.ReadLive(ctx, plain, true); err != nil || !reflect.DeepEqual(plain[0].Live, map[string]map[string]int{"gpu": {"pve1": 2}}) || plain[1].Live != nil {
+		t.Errorf("without an autoscaler: %v, %v, %v", plain[0].Live, plain[1].Live, err)
+	}
+	if g := plain[0].Groups(); len(g) != 2 || g[1].Name != "gpu" || g[1].GPUs != (MachineGPUs{Mapping: "k8s-a", Count: 2, Model: "nvidia-3090"}) {
+		t.Errorf("groups with one with GPUs that is only live: %+v", g)
+	}
 	api.crsErr = errors.New("down")
-	if err := svc.ReadLive(ctx, clusters); err == nil {
+	if err := svc.ReadLive(ctx, clusters, false); err == nil {
 		t.Error("an unreadable management cluster is an error")
 	}
 }
