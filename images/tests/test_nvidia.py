@@ -291,6 +291,11 @@ class CommandTests(unittest.TestCase):
 
 
 class ScriptTests(unittest.TestCase):
+    def test_a_node_image_whose_packages_are_all_held(self):
+        # image-builder holds every package of a node image. apt then refuses `install curl` as soon as a newer curl needs a
+        # newer library: "Unable to satisfy dependencies", seen on ubuntu-2604-k8s-1.35.12.
+        self.assertRegex(DRIVER, r"(?m)^apt-get -y -qq install --no-upgrade ca-certificates curl gpg$")
+
     def test_one_script_for_both_releases_and_the_hold_last(self):
         for slug in SLUGS:
             self.assertEqual((IMAGES / "packer/os" / (slug + ".pkrvars.hcl")).read_text(),

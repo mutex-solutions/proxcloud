@@ -62,6 +62,9 @@ class APIRuntimeContractTests(unittest.TestCase):
             ("COPY", "deploy/mgmt-cluster/argocd-health.yaml ./deploy/mgmt-cluster/"),
             ("COPY", "deploy/dbaas-cluster/argocd-health.yaml ./deploy/dbaas-cluster/"),
             ("COPY", "deploy/templates/images.yaml ./deploy/templates/"),
+            # images/embed.go and the scripts it embeds: the ones that the API runs in a guest.
+            ("COPY", "images/embed.go images/k8s-node-cleanup.sh ./images/"),
+            ("COPY", "images/packer/scripts/nvidia.sh images/packer/scripts/nvidia-server.sh images/packer/scripts/cleanup.sh ./images/packer/scripts/"),
             # The release tag or the commit, for the version the API shows: after the downloads, so their layers stay.
             ("ARG", "REVISION="),
             # The key of the update check comes as a build secret, never as an ARG, and is masked before the compile.

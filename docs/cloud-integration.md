@@ -183,7 +183,8 @@ The shape is documented in the header of `proxmox.go`:
     "isoStorage": "local",                               // Kubernetes workers' bootstrap ISOs: node-local only (managed-k8s.md)
     "templates": {},                                     // optional pins or overlays on the discovered OS templates
     "gpus": {},                                          // {mappingId: {"alias": "nvidia-4090"}}
-    "nvidiaDriver": {"geforce": true},                   // the image with the NVIDIA driver goes with GeForce cards too; absent = off
+    "nvidiaDriver": {"geforce": true,                    // the image with the NVIDIA driver goes with GeForce cards too; absent = off
+                     "licence": {"by": "…", "at": "…"}}, // who confirmed NVIDIA's licence; written by Add NVIDIA driver only, a save keeps it
     "overcommit": {"cpu": 4},
     "reservedPlatformMemory": {"pve1": 16384},           // MiB per node held for the platform's autoscaled groups; written by a platform run only, a save keeps it
     "metrics": {"source": "none"},
@@ -241,6 +242,7 @@ Typed accessors used by the rest of the code:
 | `PVEVolumeProfileFunc()` | `storageProfiles`, `capabilities`, `storageClasses` | resolves each synced disk's own profile and storage class |
 | `PVETemplates()`, `PVEImageCatalog()`, `PVEImages()` | `templates` | OS templates servers are cloned from: discovered from cluster tags ([images/README.md](../images/README.md)); an entry with `vmid` + `node` pins one, any other entry overlays `name`, `osDistro`, `minDiskGb`. `minDiskGb` can ask for more than the template's own disk, never for less: a clone is at least that large, so the image list states it as the minimum (`PVEImages`) and a create counts it in the quota (a pin's is read again at the create) |
 | `PVEGPUAliases()` / `PVEGPUMappingsFor(alias)` | `gpus` | PCI mapping ids per GPU alias |
+| `PVENvidiaLicence()` | `nvidiaDriver.licence` | who confirmed, and when, that NVIDIA's licence applies to whoever runs the site: without it the portal makes no image with the driver ([template-updates.md](template-updates.md#4a-images-with-the-nvidia-driver-from-v0190)) |
 | `PVENvidiaGeForce()` | `nvidiaDriver.geforce` (default off, only `true` turns it on) | whether servers with a GeForce card may use the image with the NVIDIA driver |
 | `PVEOvercommitCPU()` | `overcommit.cpu` (default 4) | scheduler CPU overcommit |
 | `PVEDefaultQuota()` | `provisioning.quota` | quota of every project without its own (applied live) |

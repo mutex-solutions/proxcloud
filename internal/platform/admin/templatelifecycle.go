@@ -77,10 +77,10 @@ func (h *Handler) lifecyclePVE(ctx context.Context, serviceID string) (*external
 	}
 	es, err := h.esSvc.Get(ctx, serviceID)
 	if err != nil || es == nil || !es.IsProxmox() {
-		return nil, nil, &templateupdates.LifecycleError{Status: http.StatusConflict, Code: "provider_missing", Message: "The import's Proxmox provider no longer exists"}
+		return nil, nil, &templateupdates.LifecycleError{Status: http.StatusConflict, Code: "provider_missing", Message: "This Proxmox provider no longer exists"}
 	}
 	if es.IsDisabled() {
-		return nil, nil, &templateupdates.LifecycleError{Status: http.StatusConflict, Code: "provider_disabled", Message: "The import's Proxmox provider is disabled"}
+		return nil, nil, &templateupdates.LifecycleError{Status: http.StatusConflict, Code: "provider_disabled", Message: "This Proxmox provider is disabled"}
 	}
 	ps, err := h.pveFor(es)
 	if err != nil {

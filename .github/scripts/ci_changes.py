@@ -102,6 +102,9 @@ RULES = (
             r"|internal/platform/(sso|user|org|projectinvite|account)/|pkg/auth/", ("sso_drill",)),
     ("installer", r"installer/", TESTS),
     ("images", r"images/", ("installer", "filesystem")),
+    # The scripts that the API runs to add the NVIDIA driver to an image (images/embed.go), and what its test compares.
+    ("images", r"images/(embed\.go|k8s-node-cleanup\.sh|packer/scripts/(nvidia|nvidia-server|cleanup)\.sh)$", ("go_test", "api")),
+    ("images", r"images/(embed_test\.go|packer/os/ubuntu-[0-9]+-nvidia\.pkrvars\.hcl)$", ("go_test",)),
     ("web_client", r"web/client/", ("spa:client", "web-client", "filesystem")),
     # Read by TestMenuURLPlaceholders (internal/platform/admin): the API offers what the client portal fills.
     ("web_client", r"web/client/src/lib/menu-url-placeholders\.json$", ("go_test",)),

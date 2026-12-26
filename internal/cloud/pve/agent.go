@@ -14,13 +14,16 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
-// agentExecResult is GET .../agent/exec-status. PVE sends exited as 0/1 or true/false by version.
+// agentExecResult is GET .../agent/exec-status. PVE sends exited as 0/1 or true/false by version. The guest agent sends
+// exitcode for a command that ended by itself, and signal in its place for one that was killed.
 type agentExecResult struct {
 	Exited   any    `json:"exited"`
-	ExitCode int    `json:"exitcode"`
+	ExitCode *int   `json:"exitcode"`
+	Signal   *int   `json:"signal"`
 	OutData  string `json:"out-data"`
 	ErrData  string `json:"err-data"`
 }
@@ -44,7 +47,8 @@ func (c *Client) GuestStart(ctx context.Context, node string, vmid int, args ...
 	return started.PID, err
 }
 
-// GuestRun runs one command in the guest and waits for it.
+// GuestRun runs one command in the guest and waits for it. A command that a signal killed answers 128 and the signal's
+// number, as a shell does, and says so on stderr. An end without either number is an error: nobody knows how it ended.
 func (c *Client) GuestRun(ctx context.Context, node string, vmid int, timeout time.Duration, args ...string) (exit int, stdout, stderr string, err error) {
 	pid, err := c.GuestStart(ctx, node, vmid, args...)
 	if err != nil {
@@ -59,7 +63,13 @@ func (c *Client) GuestRun(ctx context.Context, node string, vmid int, timeout ti
 			return 0, "", "", err
 		}
 		if st.done() {
-			return st.ExitCode, st.OutData, st.ErrData, nil
+			switch {
+			case st.Signal != nil && *st.Signal != 0:
+				return 128 + *st.Signal, st.OutData, strings.TrimSpace(fmt.Sprintf("%s\nkilled by signal %d", st.ErrData, *st.Signal)), nil
+			case st.ExitCode == nil:
+				return 0, "", "", fmt.Errorf("pve: guest command on vm %d ended without an exit code", vmid)
+			}
+			return *st.ExitCode, st.OutData, st.ErrData, nil
 		}
 		select {
 		case <-ctx.Done():
