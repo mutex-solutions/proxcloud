@@ -20,7 +20,7 @@
     {
       "name": "images.clusterctl",
       "from": "ghcr.io/mutex-solutions/proxcloud-clusterctl:v1.14.4-1@sha256:4658fe52b66e5e402f0ae9d8db6e7e89378055fea584799fa14788fecc3e2c96",
-      "to": "ghcr.io/mutex-solutions/proxcloud-clusterctl:v1.14.4-4@sha256:dd5e718470c88293cc792b819cb297372126adebb52006b6b2edff2fa5b64525",
+      "to": "ghcr.io/mutex-solutions/proxcloud-clusterctl:v1.14.4-5@sha256:4a9b1b28b843f550d9e09eddf54c8ceff1e565a33adc732561b5e8ae3cd33353",
       "class": "provider image",
       "impact": "The clusterctl hook Job of the chart proxcloud-platform runs with this image the next time ArgoCD runs it, on the seed and on the platform cluster. It finds every provider at its version and installs nothing: the provider versions do not change. No provider pod and no pod of a tenant restarts for it."
     },
