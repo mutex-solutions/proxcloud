@@ -16,6 +16,10 @@ const GatewayFabricChartVersion = "0.1.10"
 const GatewayFabricAddon = "nginxGatewayFabric"
 const LegacyIngressAddon = "ingress"
 
+// DevicePluginAddon is NVIDIA's device plugin, by which the pods of a cluster ask for GPUs. A customer turns it off to run NVIDIA's
+// GPU Operator, which brings its own. No chart before GPUChartVersion has it.
+const DevicePluginAddon = "nvidiaDevicePlugin"
+
 // ChartHasGatewayFabric follows the existing CSI chart-capability convention: prerelease/build
 // suffixes are accepted for separately pinned operator builds, never inferred from "latest".
 func ChartHasGatewayFabric(v string) bool {
@@ -126,6 +130,9 @@ func MergeAddonValues(chartVersion string, current map[string]any, picks map[str
 			if !enabled && !ChartHasGatewayFabric(chartVersion) {
 				continue
 			}
+		}
+		if _, sent := picks[name]; name == DevicePluginAddon && !exists && !sent && !ChartHasGPUs(chartVersion) {
+			continue // an older chart has no such add-on: only a pick is stored, for the update that brings it
 		}
 		out[name] = map[string]any{"enabled": enabled}
 	}

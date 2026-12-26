@@ -35,9 +35,12 @@ const flavorGpu = {
   ram: 32768,
   disk: 200,
   extra_specs: { "pci_passthrough:alias": "nvidia-a10:1" },
+  gpuFor: ["server", "kubernetes"],
 }
 
-const flavorGpu4 = { ...flavorGpu, id: "flv-gpu-a100-4", name: "g4.a100", extra_specs: { "pci_passthrough:alias": "nvidia-a100-80gb:4" } }
+const flavorGpu4 = { ...flavorGpu, id: "flv-gpu-a100-4", name: "g4.a100", extra_specs: { "pci_passthrough:alias": "nvidia-a100-80gb:4" }, gpuFor: ["server"] }
+// Its cards are set apart for the nodes of clusters: Create server does not list it.
+const flavorNode = { ...flavorGpu, id: "flv-k8s-h100", name: "k1.h100", vcpus: 4, ram: 8192, extra_specs: { "pci_passthrough:alias": "nvidia-h100:1" }, gpuFor: ["kubernetes"] }
 
 export const quotaUsage = {
   serviceId: "svc-proxmox-1",
@@ -83,7 +86,7 @@ export const quotaUsage = {
   warnings: [],
 }
 
-export const flavors = [flavorSmall, flavorMedium, flavorLarge, flavorGpu, flavorGpu4].map((f) => ({
+export const flavors = [flavorSmall, flavorMedium, flavorLarge, flavorGpu, flavorGpu4, flavorNode].map((f) => ({
   externalId: f.id,
   data: f,
 }))
@@ -95,12 +98,13 @@ export const flavorCategories = [
     orderNumber: 1,
     flavors: [{ flavorName: "m1.small" }, { flavorName: "m1.medium" }, { flavorName: "m1.large" }],
   },
-  { id: "fc-gpu", name: "GPU accelerated", orderNumber: 2, flavors: [{ flavorName: "g1.a10" }, { flavorName: "g4.a100" }] },
+  { id: "fc-gpu", name: "GPU accelerated", orderNumber: 2, flavors: [{ flavorName: "g1.a10" }, { flavorName: "g4.a100" }, { flavorName: "k1.h100" }] },
 ]
 
 export const publicImages = [
   { id: "img-ubuntu-2404", name: "Ubuntu 24.04", os_distro: "ubuntu", os_version: "24.04", size: 613_000_000, status: "active", visibility: "public" },
   { id: "img-ubuntu-2204", name: "Ubuntu 22.04", os_distro: "ubuntu", os_version: "22.04", size: 601_000_000, status: "active", visibility: "public" },
+  { id: "ubuntu-2604-nvidia", name: "Ubuntu 26.04 + NVIDIA driver", os_distro: "ubuntu", os_version: "26.04", size: 10_737_418_240, min_disk: 10, status: "active", visibility: "public" },
   { id: "img-debian-13", name: "Debian 13", os_distro: "debian", os_version: "13", size: 590_000_000, status: "active", visibility: "public" },
 ]
 
@@ -116,6 +120,7 @@ export const imageGrouping = {
       images: [
         { name: "Ubuntu 24.04", version: "24.04", orderNumber: 1 },
         { name: "Ubuntu 22.04", version: "22.04", orderNumber: 2 },
+        { name: "Ubuntu 26.04 + NVIDIA driver", version: "26.04", orderNumber: 3 },
       ],
     },
     {
@@ -300,6 +305,14 @@ export function seedCloudResources(): CloudResource[] {
     }),
     // Made before the site had block volumes: a NAS share is its only storage, and its default class.
     k8s("pc-c-nas", "media", { status: "READY", storage_classes: [], rwx: true, node_groups: [group("workers", 1, 1)] }),
+    // Beside its ordinary group one with a GPU per node, whose cards for the maximum are held.
+    k8s("pc-c-train", "train", {
+      status: "READY", chart_version: undefined, addons: { metricsServer: true }, // no update on offer: the mock's provider pins an old chart
+      node_groups: [
+        group("workers", 1, 1),
+        { ...group("gpu", 1, 1), flavor_id: "flv-k8s-h100", image_variant: "nvidia", gpu_model: "nvidia-h100", gpu_count: 1, autoscale: true, min: 1, max: 2 },
+      ],
+    }),
     k8s("pc-c-nocp", "sandbox", {
       status: "PROGRESSING", endpoint: undefined, cp_status: "Provisioning", created_at: minutesAgo(25),
       attention: { code: "control_plane_stalled", since: minutesAgo(25) },

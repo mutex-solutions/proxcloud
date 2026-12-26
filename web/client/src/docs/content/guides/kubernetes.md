@@ -100,7 +100,9 @@ A node that could not be created in an autoscaled group needs nothing from you a
 
 ## Nodes with GPUs
 
-Where your operator offers it, a node group can have a flavor with an NVIDIA GPU (from v0.19.0). The driver is in the node's image, and the cluster gets NVIDIA's device plugin. A pod asks for a card with a limit:
+Where your operator offers it, a node group can have a flavor with an NVIDIA GPU (from v0.19.0). The driver is in the node's image, and the cluster gets NVIDIA's device plugin. Pick such a flavor in the create form or for a new group under **Edit node groups**; the form lists the ones that nodes can get here, and there is no node image to choose. If your operator shows the GPU capacity, it says how many of these GPUs are free. They are other cards than the ones servers get. The cluster page shows what each node has, for example `1 × nvidia-3090 per node`.
+
+A pod asks for a card with a limit:
 
 ```yaml
 resources:
@@ -111,8 +113,9 @@ resources:
 - **Keep a node group without GPUs beside it.** The GPU nodes then only take pods that ask for a card, and such a pod needs no toleration of its own. In a cluster of GPU nodes alone they take every pod.
 - **Pick a model** with the node label `proxcloud.io/gpu-model`, for example `nvidia-3090`, in the pod's `nodeSelector`.
 - **A node group keeps its flavor.** To go to another number or model of GPUs, or to none, make a new node group and remove the old one when its work has moved.
-- **Upgrades replace the old node first**, one at a time on each host, because the new node gets its card. A group with one node is away until the new one is ready. Data on the node itself is lost.
-- **With autoscaling the cards for the maximum are held for you from the start.** They count in your GPU quota, over all locations of the project. You pay for a node only while it exists.
+- **Upgrades replace the old node first**, one at a time on each host, because the new node gets its card. A group with one node is away until the new one is ready. What is on the node's own disk is lost; persistent volumes are kept.
+- **With autoscaling the cards for the maximum are held for you from the start.** They count in your GPU quota, over all locations of the project, and show there as reserved. You pay for a node only while it exists.
+- **To run NVIDIA's GPU Operator**, turn off **NVIDIA device plugin** under **Manage add-ons** and install the Operator yourself with `driver.enabled=false` and `toolkit.enabled=false`: the node image has both. With neither the plugin nor the Operator no pod gets a card. The switch is there only while the cluster has a node group with GPUs.
 
 | You read | What to do |
 |---|---|
@@ -121,6 +124,7 @@ resources:
 | Node groups with GPUs are not available on this Kubernetes service yet, or are not turned on, or are not offered at this location. | Contact the operator, or choose another location. |
 | … the operator of this site has not turned on the driver image for GeForce cards. | Make a node group with another GPU model, or contact the operator. |
 | Node groups with GPUs need a newer platform version of this cluster. | Apply the **Platform update** on the cluster page, then add the node group. |
+| The cluster's DNS and add-ons need a node group without GPUs … | Keep one group without GPUs, or remove the groups with GPUs in the same change. |
 | The node image with the NVIDIA driver for Kubernetes … is not ready on this site. | Contact the operator. For an upgrade, the cluster stays as it is until then. |
 
 ## Firewall around the nodes

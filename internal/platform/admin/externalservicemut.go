@@ -22,6 +22,7 @@ package admin
 //	    /{id}/features            config.features = body (+ enabledConsoleTypes when present)
 //	    /{id}/configuration       name, status
 //	    /{id}/metrics-config      config.metrics (+ encrypted prometheus credentials)
+//	PUT /{id}/attach-policy and /{id}/nvidia-driver = one key of config, written alone
 //	PUT /{id}/gpu-node-groups = config.cluster.gpuNodeGroups: true where it is absent
 //
 // The externalService doc carries `secret` (provider credentials, encrypted at rest); every
@@ -81,6 +82,8 @@ func (h *Handler) routeExternalServiceMut(r chi.Router) {
 	r.Put("/service/{id}/configuration", h.externalServiceUpdateConfiguration)
 	// config.attachToNewProjects only (the rest of config is kept as stored).
 	r.Put("/service/{id}/attach-policy", h.externalServiceUpdateAttachPolicy)
+	// config.nvidiaDriver.geforce only.
+	r.Put("/service/{id}/nvidia-driver", h.externalServiceUpdateNvidiaDriver)
 	// config.cluster.gpuNodeGroups only, where it is absent.
 	r.Put("/service/{id}/gpu-node-groups", h.externalServiceGPUNodeGroups)
 	// usage-metrics source (prometheus | none) + prometheus connection config; the
@@ -895,6 +898,61 @@ func (r *Repo) SetAttachPolicy(ctx context.Context, id string, on bool) (bool, e
 	return tag.RowsAffected() == 1, nil
 }
 
+// externalServiceUpdateNvidiaDriver handles PUT /{id}/nvidia-driver of a Proxmox provider: {"geforce": true|false} sets
+// config.nvidiaDriver.geforce, the operator's answer to NVIDIA's licence for GeForce cards, and nothing else. The row is locked
+// while it is read and written, so a save of the GPU mappings at the same time is not reverted; that save keeps the answer
+// (keepNvidiaDriver). As attach-policy it needs no live check.
+func (h *Handler) externalServiceUpdateNvidiaDriver(w http.ResponseWriter, r *http.Request) {
+	if !h.require(w, r, externalServiceManagePerm) {
+		return
+	}
+	var req struct {
+		GeForce *bool `json:"geforce"`
+	}
+	if !decodeStrictBody(w, r, &req) {
+		return
+	}
+	if req.GeForce == nil {
+		httpx.WriteError(w, httpx.BadRequest("geforce must be true or false"))
+		return
+	}
+	id := chi.URLParam(r, "id")
+	var doc pgdoc.M
+	err := h.repo.db.WithTx(r.Context(), func(ctx context.Context) error {
+		found, err := h.repo.c(externalServiceCollection).GetForUpdate(ctx, id, &doc)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return serviceNotFoundErr(id)
+		}
+		cfg := ensureConfig(doc)
+		if cfg["provider"] != "proxmox" {
+			return httpx.BadRequest("Only a Proxmox provider has images with the NVIDIA driver")
+		}
+		was := geforceOn(cfg)
+		if was == *req.GeForce {
+			audit.NoEvent(ctx)
+			return nil
+		}
+		driver := ensureMap(cfg, "nvidiaDriver")
+		driver["geforce"] = *req.GeForce
+		audit.RecordSnapshots(ctx, map[string]any{"geforce": was}, map[string]any{"geforce": *req.GeForce})
+		_, err = h.repo.c(externalServiceCollection).SetByID(ctx, id, pgdoc.M{"config.nvidiaDriver": driver}, nil)
+		return err
+	})
+	if httpx.WriteError(w, err) {
+		return
+	}
+	shapeExternalService(doc)
+	httpx.OK(w, doc)
+}
+
+// geforceOn is config.nvidiaDriver.geforce: off unless it is true.
+func geforceOn(cfg map[string]any) bool {
+	return (&externalservice.ExternalService{Config: cfg}).PVENvidiaGeForce()
+}
+
 // externalServiceGPUNodeGroups handles PUT /{id}/gpu-node-groups of a Kubernetes provider. The caller has looked at the Cluster API
 // provider for Proxmox that runs on its services cluster and says that it gives nodes their GPUs: installer stage 60, or the
 // operator of a site made by hand. It writes config.cluster.gpuNodeGroups: true where the key is absent, and nothing else, with the
@@ -1218,14 +1276,14 @@ type providerRead struct {
 	endpoints []string        // of a Proxmox provider
 	closed    map[string]bool // the database engines that are off sale
 	argocd    string          // config.argocd as JSON: the chart of new databases and clusters
-	geforce   bool            // config.nvidiaDriver.geforce
+	geforce   bool            // geforceOn
 	templates any             // config.templates
 }
 
 func readOf(doc pgdoc.M) providerRead {
 	cfg, _ := doc["config"].(map[string]any)
-	es := &externalservice.ExternalService{Config: cfg}
-	was := providerRead{token: gatewayToken(doc), compute: kamajiCompute(cfg), endpoints: es.PVEConfig().Endpoints(), closed: map[string]bool{}, argocd: asJSON(cfg["argocd"]), geforce: es.PVENvidiaGeForce(), templates: cfg["templates"]}
+	was := providerRead{token: gatewayToken(doc), compute: kamajiCompute(cfg), endpoints: (&externalservice.ExternalService{Config: cfg}).PVEConfig().Endpoints(), closed: map[string]bool{},
+		argocd: asJSON(cfg["argocd"]), geforce: geforceOn(cfg), templates: cfg["templates"]}
 	for _, path := range filledConfig {
 		block, _ := configBlock(cfg, path)
 		was.filled = append(was.filled, str(block[path[len(path)-1]]))
@@ -1304,10 +1362,11 @@ func kindChangeErr(c, stored map[string]any) *httpx.HTTPError {
 // or after: doc was read earlier, with live checks in between, and would take back what a run wrote since. The same holds
 // for the CSI gateway's token, which may have been minted or replaced meanwhile (csigw.Tokens.Ensure): the pair the row
 // holds now goes into doc too, unless this change is about it (was is the row as this change read it). And for the keys
-// the API fills in by itself (filledConfig), and for the operator's switches (switchConfig). A Proxmox provider that this change
-// gives a Kubernetes provider is checked here, where nobody can delete it before the write; a change of the provider's Proxmox
-// API address that says nothing about it has it decided again here, by the address the row holds now (movedKamajiCompute).
-// write stores doc, as a whole or in part.
+// the API fills in by itself (filledConfig), for the operator's switches (switchConfig), and for the answers about the NVIDIA
+// driver, which have routes of their own (keepNvidiaDriver). A Proxmox provider that this change gives a Kubernetes provider is
+// checked here, where nobody can delete it before the write; a change of the provider's Proxmox API address that says nothing
+// about it has it decided again here, by the address the row holds now (movedKamajiCompute). write stores doc, as a whole or in
+// part.
 func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was providerRead, write func(ctx context.Context) error) error {
 	cfg := ensureConfig(doc)
 	run := h.repo.db.WithTx
@@ -1474,9 +1533,9 @@ func keepClosed(stored, cfg map[string]any, was map[string]bool, installed []str
 	}
 }
 
-// keepNvidiaDriver gives cfg what "Add NVIDIA driver" wrote into config.nvidiaDriver of stored, whatever the save has in its
-// place, null or nothing at all: who confirmed NVIDIA's licence, which only that call writes (templatenvidia.go), and the GeForce
-// switch when the save leaves it as it read it (was).
+// keepNvidiaDriver gives cfg the operator's two answers in config.nvidiaDriver of stored, whatever the save has in its place,
+// null or nothing at all: who confirmed NVIDIA's licence, which only "Add NVIDIA driver" writes (templatenvidia.go), and the
+// GeForce switch, which that call and externalServiceUpdateNvidiaDriver write, when the save leaves it as it read it (was).
 func keepNvidiaDriver(stored, cfg map[string]any, was bool) {
 	from, _ := stored["nvidiaDriver"].(map[string]any)
 	sent, _ := cfg["nvidiaDriver"].(map[string]any)
@@ -1492,7 +1551,7 @@ func keepNvidiaDriver(stored, cfg map[string]any, was bool) {
 		}
 	}
 	keep("licence")
-	if (&externalservice.ExternalService{Config: cfg}).PVENvidiaGeForce() == was {
+	if geforceOn(cfg) == was {
 		keep("geforce")
 	}
 	if sent != nil || len(block) > 0 {
