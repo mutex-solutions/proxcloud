@@ -133,10 +133,12 @@ func thirdPartyRefused(c PlanChange) bool {
 // kamaji-crds and kamaji 26.11.2-edge -> 26.12.4-edge and kamaji-etcd 0.18.1 -> 0.19.0. barman-cloud stays at 0.8.1: a
 // new plugin would restart every database with backups (its row is there only from a BOM that has none, class added). Only
 // a BOM with this build's Kubernetes pins may make that move: 0.16.0-rc.1, 0.16.0 and 0.16.1. 0.17.0-rc.1, 0.17.0 and 0.17.1 have
-// this build's third-party charts, images and platform cluster already: from them the release, the two tenant charts, the platform
-// chart's three rows, the services gateway, workload/registry (new in this BOM, class added from every kept BOM, rendered only with spec.registry) and pc-platform/etcd.cpu, which the tenant chart brings where etcd's own chart stays. The plan of the three before is
+// this build's third-party charts and platform cluster already. From them the plan moves the release, the two provider
+// images, the two tenant charts, the platform chart's three rows and the services gateway. It adds workload/registry,
+// pc-platform/etcd.cpu, evictAfterSeconds and objectstore.tmpDir. From 0.18.0-rc.1 only the release record changes.
+// The plan of the three before 0.17.0-rc.1 is
 // the release, images.clusterctl and images.capmox (from -pc.1), the rows of the cluster and database charts, the eight rows as class chart, the platform chart's three, the services gateway, the sandbox chart, workload/registry and workload/mariadb-operator, which 0.17.0 added (class added from every
-// kept BOM, rendered only with mariadb in spec.databases.engines; the pair gate holds back moves, not additions). Every
+// earlier BOM, rendered only with mariadb in spec.databases.engines; the pair gate holds back moves, not additions). Every
 // other kept BOM is on Kubernetes 1.36.6 or 1.35.10 and is refused on exactly those rows: the pair gate's sentence names what else the pair changes and the pins the other upgrade must
 // reach first, which are those of 0.16.0. The 12 that pin cert-manager v1.20.2 (0.8.0 to 0.10.1 and their candidates)
 // are told on the two cert-manager rows that the release did not check a move from v1.20.2, and get the gate's sentence
@@ -170,7 +172,7 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	moves := slices.DeleteFunc(slices.Concat([]string{"seed/cert-manager"}, early, kamaji, []string{"workload/kamaji"}), func(r string) bool { return r == barman })
 	stores = slices.Concat(kamaji, stores, []string{"workload/kamaji"})
 	rows := map[string][]string{}
-	// The platform's own cluster chart moves from every one of them; 0.10.1 is refused below.
+	// The platform's own cluster chart moves from BOMs before 0.17.0-rc.1; 0.10.1 is refused below.
 	platformCluster := "seed/pc-platform"
 	for _, release := range []string{
 		"0.10.2-rc.1", "0.10.2", "0.11.0-rc.1", "0.11.0-rc.2", "0.11.0",
@@ -178,13 +180,15 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 		"0.12.0-rc.1", "0.12.0-rc.2", "0.12.0-rc.3", "0.12.0", "0.13.0-rc.1", "0.13.0-rc.2", "0.13.0", "0.14.0-rc.1", "0.14.0",
 		"0.14.1-rc.1", "0.14.1", "0.14.2", "0.14.3",
 		"0.15.0-rc.1", "0.15.0-rc.2", "0.15.0", "0.15.1", "0.15.2-rc.1", "0.15.2", "0.15.3-rc.1", "0.15.3",
-		"0.16.0-rc.1", "0.16.0", "0.16.1", "0.17.0-rc.1", "0.17.0", "0.17.1",
+		"0.16.0-rc.1", "0.16.0", "0.16.1", "0.17.0-rc.1", "0.17.0", "0.17.1", "0.18.0-rc.1",
 	} {
 		switch {
+		case release == "0.18.0-rc.1":
+			rows[release] = []string{"/release"}
 		case strings.HasPrefix(release, "0.17."):
 			// Of the images only the Cluster API provider for Proxmox moves, and with it the clusterctl image that carries its manifest. The third-party charts, the platform cluster's own chart and the sandbox chart stay. The gateway's chart moves and
 			// renders the same (TestServicesGatewayMoveThatRendersTheSame), and the registry is added. etcd takes its CPU request in a row of its own, because no row of kamaji-etcd says that its members are replaced. The controllers that
-			// leave a lost machine early are a row of every kept BOM (evictAfterSeconds), and the place for the stores' temporary files one of every kept BOM with the stores.
+			// leave a lost machine early add evictAfterSeconds, and the stores add objectstore.tmpDir.
 			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform, "/tenantCharts.database"}, own, []string{gateway, registry, "pc-platform/etcd.cpu", evict, stored})
 		case strings.HasPrefix(release, "0.16."):
 			// The Kubernetes pins are this build's: the release line, the two images of the machine provider, the tenant
@@ -257,7 +261,7 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 			}
 		}
 		want := moves
-		if strings.HasPrefix(b.Release, "0.17.") { // this build's third-party charts
+		if strings.HasPrefix(b.Release, "0.17.") || b.Release == "0.18.0-rc.1" { // this build's third-party charts
 			want = nil
 		}
 		if !slices.Equal(moved, want) {
