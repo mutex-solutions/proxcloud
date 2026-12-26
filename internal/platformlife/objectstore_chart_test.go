@@ -52,6 +52,7 @@ func TestStoreChartValuesRenderRustFS(t *testing.T) {
 	pinnedImage := repository + ":" + ref
 	for _, component := range []string{objectStoreTenant, objectStoreInternal} {
 		c := *comp(t, b, ClusterWorkload, component)
+		c.TmpDir = comp(t, embedded(t), ClusterWorkload, component).TmpDir // as shipped
 		values, err := storeChartValues(b, ri, c)
 		if err != nil {
 			t.Fatalf("%s: values: %v", component, err)
@@ -101,6 +102,16 @@ func TestStoreChartValuesRenderRustFS(t *testing.T) {
 			}
 		}
 		main := pod["containers"].([]any)[0].(map[string]any)
+		// The root is read-only and the chart brings no /tmp: temporary files need a directory below a mount.
+		if dig(main, "securityContext", "readOnlyRootFilesystem") != true {
+			t.Errorf("%s: securityContext %v", component, main["securityContext"])
+		}
+		tmp := containerEnv(main)["TMPDIR"]
+		if tmp == "" || !slices.ContainsFunc(main["volumeMounts"].([]any), func(m any) bool {
+			return dig(m, "readOnly") != true && strings.HasPrefix(tmp, str(m.(map[string]any), "mountPath")+"/")
+		}) {
+			t.Errorf("%s: TMPDIR %q is not on a volume: %v", component, tmp, main["volumeMounts"])
+		}
 		var secretRef string
 		for _, raw := range main["envFrom"].([]any) {
 			if ref, ok := raw.(map[string]any)["secretRef"].(map[string]any); ok {
@@ -141,6 +152,16 @@ func TestStoreChartValuesRenderRustFS(t *testing.T) {
 			t.Errorf("internal backup endpoint %q does not name the rendered Service %s-svc", storeInternalService(c.Namespace), component)
 		}
 	}
+}
+
+// containerEnv is the env of a rendered container, by name.
+func containerEnv(container map[string]any) map[string]string {
+	out := map[string]string{}
+	list, _ := container["env"].([]any)
+	for _, raw := range list {
+		out[str(raw.(map[string]any), "name")] = str(raw.(map[string]any), "value")
+	}
+	return out
 }
 
 // TestGatewayChartValuesRenderAgainstStores renders the gateway chart with exactly the values gatewayChartValues

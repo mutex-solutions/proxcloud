@@ -162,6 +162,12 @@ func (i storeInventory) empty() bool {
 	return i.claims == nil && len(i.components) == 0 && len(i.volumes) == 0
 }
 
+// storesBegun reports that the settings ask for the object stores and a run has begun to install them: the journal of a
+// claim comes before the claim. Only then can a change of theirs restart one, not where this apply is the first to ask.
+func (in *Installation) storesBegun() bool {
+	return in.Spec.ObjectStore.enabled() && !in.Status.storeInventory().empty()
+}
+
 func (st *Status) storeInventory() storeInventory {
 	out := storeInventory{claims: st.StoreClaims.clone()}
 	for _, c := range st.Components {

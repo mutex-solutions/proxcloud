@@ -73,6 +73,7 @@ func TestEffectsOfTheMoveFrom0161(t *testing.T) {
 		up := effectsFrom0161(t, func(in *Installation) {
 			sandbox(SandboxShared)(in)
 			in.Spec.ObjectStore = &ObjectStoreSpec{Enabled: true}
+			storesInstalled(in)
 		})
 		if s := effect(t, up, "Sandboxes and functions"); !s.Interrupts || !strings.Contains(s.What, "DNS") || strings.Contains(s.What, "etcd") {
 			t.Errorf("%+v", s)
@@ -193,6 +194,7 @@ func TestEffectsWithoutAMove(t *testing.T) {
 func TestEffectsFollowTheChartsOfAMove(t *testing.T) {
 	in := validInstallation(t)
 	in.Spec.ObjectStore = &ObjectStoreSpec{Enabled: true}
+	storesInstalled(in)
 	in.Spec.Sandbox, in.Status.Sandbox = &SandboxSpec{Placement: SandboxShared}, &SandboxStatus{Placement: SandboxShared}
 	b, _ := Current()
 	for _, c := range []struct{ name, from, to, service, want string }{
@@ -226,6 +228,7 @@ func TestEffectsFollowTheChartsOfAMove(t *testing.T) {
 func TestEffectsKnowEveryMove(t *testing.T) {
 	up := effectsFrom0161(t, func(in *Installation) {
 		in.Spec.ObjectStore = &ObjectStoreSpec{Enabled: true}
+		storesInstalled(in)
 		in.Spec.Sandbox, in.Status.Sandbox = &SandboxSpec{Placement: SandboxShared}, &SandboxStatus{Placement: SandboxShared}
 	})
 	var got []string
