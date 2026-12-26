@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -607,6 +608,42 @@ func (h *Handler) proxmoxSetupScript(w http.ResponseWriter, r *http.Request) {
 	default:
 		script, err = pve.PlatformSetupScript(tokenID, gpu, q.Get("importStorage"))
 	}
+	if err != nil {
+		httpx.WriteError(w, httpx.BadRequest(err.Error()))
+		return
+	}
+	writeScript(w, script)
+}
+
+// Only the node asks for the VMware password. Accept no body, extra fields or ambiguous options.
+func (h *Handler) esxiSetupScript(w http.ResponseWriter, r *http.Request) {
+	if !h.require(w, r, "admin:service:read") {
+		return
+	}
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+		httpx.WriteError(w, httpx.BadRequest("expected query parameters only"))
+		return
+	}
+	for key, values := range q {
+		if len(values) != 1 {
+			httpx.WriteError(w, httpx.BadRequest("each parameter must appear once"))
+			return
+		}
+		switch key {
+		case "storage", "host", "username", "tokenId":
+		case "skipCertVerification", "disconnect":
+			if values[0] != "true" && values[0] != "false" {
+				httpx.WriteError(w, httpx.BadRequest(key+" must be true or false"))
+				return
+			}
+		default:
+			httpx.WriteError(w, httpx.BadRequest("unexpected parameter; enter the VMware password only on the node"))
+			return
+		}
+	}
+	script, err := pve.ESXiSetupScript(cmp.Or(q.Get("tokenId"), pve.DefaultPlatformTokenID), q.Get("storage"), q.Get("host"), q.Get("username"),
+		q.Get("skipCertVerification") == "true", q.Get("disconnect") == "true")
 	if err != nil {
 		httpx.WriteError(w, httpx.BadRequest(err.Error()))
 		return

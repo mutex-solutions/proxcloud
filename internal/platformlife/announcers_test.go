@@ -863,7 +863,7 @@ func TestUpgradeMovesNoAddress(t *testing.T) {
 			t.Fatalf("%d: the upgrade: %s: %+v\n%+v", count, end, p.stage(stageCluster), p.stage(stageWorkloadPlatform))
 		}
 		_, in, _ := p.state.snapshot()
-		if v := str(p.seed.obj(poolApp), "spec", "source", "targetRevision"); *in.Status.BOM != to || v != "0.1.9" || p.asked() != 0 || p.named() != nil || p.recorded() != nil {
+		if v := str(p.seed.obj(poolApp), "spec", "source", "targetRevision"); *in.Status.BOM != to || v != "0.1.10" || p.asked() != 0 || p.named() != nil || p.recorded() != nil {
 			t.Fatalf("%d: BOM %+v, chart %s, %d patches, the Application names %v, the record %v", count, in.Status.BOM, v, p.asked(), p.named(), p.recorded())
 		}
 		if count == 1 {

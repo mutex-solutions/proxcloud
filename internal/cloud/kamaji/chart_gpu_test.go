@@ -13,7 +13,7 @@ import (
 // A cluster without a GPU group gets from this chart what 0.3.2 gave it, byte for byte but for the chart's own version on
 // the Deployment of the control plane, which restarts nothing. So moving a cluster to it replaces no machine and changes no
 // add-on. The sums are of `helm template pc-c-1 -n pc-p1 --api-versions cilium.io/v2` (Helm goldenHelm) of the chart 0.3.2 as
-// published (the digest that the platform BOM pins).
+// published (the digest that the 0.18.0-rc.1 platform BOM pins).
 func TestChartWithoutGPUsIsThePublishedChart(t *testing.T) {
 	// Counts that are no whole number: 0 for one that is missing, and a fraction is cut. Only a group with GPUs refuses them.
 	odd := strings.Replace(fmt.Sprintf(placementGroup, "none", "pve1=9210", 1), "    machineCount: 1\n", "", 1) +
