@@ -13,11 +13,14 @@ an upgrade from 0.12.0 or 0.13.0-rc.1 moves the chart and builds nothing of func
 **Functions** (`spec.sandbox.functions.enabled`), and the apply builds the function side
 ([managed-services.md](managed-services.md#functions-on-the-sandbox-machines)); the sandbox provider's functions
 block is switched on through [its gate](#switching-functions-on), one row of which asks for a `sandbox-proxy` that
-reports to this portal with the provider's function wake token. While the provider does not offer functions,
+reports to this portal with the provider's function wake token. While that block is off,
 reads and deletes still work on existing records, and other routes answer `403`. What this release does not offer is listed
 under [What is not built yet](#what-is-not-built-yet). Beside the lab drills, every statement about the cluster
 is tested against an in-memory one (`internal/platform/project/cloud_function_*_integration_test.go`), every
 statement about records against a real PostgreSQL. Scaling on load has never run on a cluster anywhere.
+
+To stop new functions only, use [New resources](cloud-integration.md#stop-new-orders) on the sandbox provider.
+Existing functions can still deploy, wake and scale.
 
 **On the managed platform** functions are offered with placement `shared` only in this release, and only for a
 portal whose certificate `sandbox-proxy` can verify: the platform's save and its Check (row `functions-portal`)

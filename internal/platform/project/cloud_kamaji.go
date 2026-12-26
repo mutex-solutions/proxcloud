@@ -37,6 +37,28 @@ func newClusterID() string {
 	return "pc-c-" + hex.EncodeToString(b)
 }
 
+// A group keeps its GPU flavor when it scales. Compare with the live Application,
+// not the cache, which may still include a group the customer just removed.
+func (h *Handler) kamajiGPUOffer(ctx context.Context, es *externalservice.ExternalService, groups []kamaji.NodeGroup, live []kamaji.GroupPlacement) error {
+	refusal := requireOffer(es, "kubernetes-gpu")
+	if refusal == nil {
+		return nil
+	}
+	for _, g := range groups {
+		if slices.ContainsFunc(live, func(old kamaji.GroupPlacement) bool { return g.Name == old.Name && g.FlavorID == old.Flavor }) {
+			continue
+		}
+		fl, err := h.pveFlavorOf(ctx, g.FlavorID)
+		if err != nil {
+			return err
+		}
+		if fl.GPUCount > 0 {
+			return refusal
+		}
+	}
+	return nil
+}
+
 // kamajiCreate handles the KUBERNETES_CLUSTER leg of cloudCreate for a kamaji provider.
 func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, req providers.CreateRequest) {
 	if req.Type != cloud.TypeKubernetesCluster {
@@ -89,6 +111,9 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 			return nil, err
 		}
 		es = now
+		if err := h.kamajiGPUOffer(ctx, es, spec.NodeGroups, nil); err != nil {
+			return nil, err
+		}
 		if err := kamajiCreateAllowed(ks, &spec); err != nil {
 			return nil, err
 		}
@@ -179,7 +204,7 @@ func (h *Handler) kamajiDelete(ctx context.Context, es *externalservice.External
 	if err := h.cloud.DeleteAndArchive(ctx, cr, time.Now().UTC()); err != nil {
 		return err
 	}
-	h.dropClusterRegistryTokens(ctx, cr)
+	h.dropClusterRegistryTokens(ctx, proj, cr)
 	return nil
 }
 
@@ -297,15 +322,19 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, httpx.BadRequest(err.Error()))
 			return true
 		}
-		recorded, err := kamajiRecorded(r.Context(), ks, cr.ExternalID)
+		info, err := ks.ClusterCSI(r.Context(), cr.ExternalID)
 		if err != nil {
+			h.fail(w, clusterErr(err))
+			return true
+		}
+		if err := h.kamajiGPUOffer(r.Context(), es, groups, info.Groups); err != nil {
 			h.fail(w, err)
 			return true
 		}
 		// The check reads the siblings' live values for the quota and this cluster's MachineDeployments, so it runs
 		// under the place lock and the values patch that records the edit comes after it (cloud_kamaji_create.go).
 		compute, release, err := h.kamajiHoldCompute(r.Context(), func() (*externalservice.ExternalService, error) {
-			return h.kamajiComputeOf(r.Context(), proj, recorded, d)
+			return h.kamajiComputeOf(r.Context(), proj, info.ComputeServiceID, d)
 		})
 		if err != nil {
 			h.fail(w, err)

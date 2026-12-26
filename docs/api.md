@@ -1382,9 +1382,10 @@ at once.
 
 Container registry tokens: `GET` and `POST {name, push, expiresAt?}` on `/api/v1/project/{id}/registry/tokens`, and
 `DELETE /api/v1/project/{id}/registry/tokens/{tokenId}`, all with `project:cloud_resource:api_access`. A token is the
-password of `docker login`; the user name can be anything. `POST` answers `{id, token, projectId, kind, name, hint, push,
+password of `docker login`; the user name can be anything. `POST` answers `{id, token, projectId, registryId, kind, name, hint, push,
 sub, createdAt, expiresAt}` and is the only answer with the token in it: a `pcr_` token is stored as its SHA-256 (`id`,
-which `DELETE` takes, never the token). `sub` is the member who made it. Where his organization [requires SSO](auth.md#container-registry-logins)
+which `DELETE` takes, never the token). `registryId` names the provider at issue and is absent on older tokens.
+`sub` is the member who made it. Where his organization [requires SSO](auth.md#container-registry-logins)
 of him the token is refused, as an API token of his is. `expiresAt` is absent when the token has no end.
 It needs a `name` of 1 to 100 characters, refuses a key it does not know and an `expiresAt` that is over (`400`), a
 suspended project, one that is being deleted and a registry the operator disabled (`409`), and a project without a
@@ -2019,6 +2020,31 @@ projects. It is read at each request, and absent when no project waits:
 `lastOkAt` is the last sample that proved the project. `billingStopped` is true once that is more than 30 minutes ago:
 its resources on this provider are not billed until it is proved again, and that time is not billed later
 ([billing.md](billing.md#metering-staleness)). `reason` names VMs and nodes, for the operator.
+
+### New resources
+
+`PUT /api/v1/admin/service/{id}/offer` needs `admin:service:manage`. Change one product at a time:
+
+```json
+{"service":"database","offered":false}
+```
+
+`false` adds the name to `config.notOffered`; `true` removes it. You can set the initial list when you register a provider.
+After that, only the offer route changes it. The API returns the updated provider (`200`) and records
+changes in the audit log. An invalid body or a product of another provider returns `400`; a missing provider returns `404`.
+
+| Provider | Service names | Exceptions |
+|---|---|---|
+| Proxmox | `compute`, `volume`, `load-balancer` | Independent switches. Cluster workers, volumes and balancers requested by a cluster continue. |
+| Kubernetes | `kubernetes`, `kubernetes-gpu` | Existing clusters can change groups and scale. The GPU policy applies to new GPU groups only. It does not enable GPU support. |
+| Databases | `database` | A restore from a backup is allowed. |
+| Sandbox | `sandbox`, `functions` | Separate switches. A function can still deploy, wake and scale. |
+| Ceph S3 or RustFS | `object-store` | Only new buckets are refused. |
+| TrueNAS | `shares` | Existing shares stay usable. |
+| PowerDNS or hosted DNS | `dns` | Existing zones keep working, including record edits and token changes. |
+| Registry | `registry` | Refuse a user or cluster token only if the project has neither images nor a current or revoked customer token on this registry. If either check fails, allow the request. Build logins keep working and do not count. |
+
+New orders return `403` with the product and provider. This does not change `config.services`, the client menu or metering.
 
 ### Provider region — `/api/v1/admin/service`
 

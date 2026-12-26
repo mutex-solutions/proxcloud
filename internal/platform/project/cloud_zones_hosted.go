@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -147,6 +148,23 @@ func (h *Handler) zoneConnect(w http.ResponseWriter, r *http.Request, u *user.Us
 	ctx := r.Context()
 	name, err := idna.Lookup.ToASCII(strings.TrimSuffix(strings.TrimSpace(strAny(req.Data["name"])), "."))
 	name = strings.ToLower(name)
+	// A connect can replace the token of a domain the project has. Refuse a
+	// new name before the proof writes a test record. Check the actual zone
+	// id again under the lock: the old connection may have gone meanwhile.
+	refusal := requireOffer(es, "dns")
+	if refusal != nil {
+		rows, readErr := h.cloud.FindByProjectAndType(ctx, proj.ID, cloud.TypeDNSZone)
+		if readErr != nil {
+			h.fail(w, readErr)
+			return
+		}
+		if !slices.ContainsFunc(rows, func(row cloud.CloudResource) bool {
+			return row.ServiceID == es.ID && isHostedZone(&row) && zoneData(&row)["name"] == name+"."
+		}) {
+			h.fail(w, refusal)
+			return
+		}
+	}
 	credentialID := strAny(req.Data["credentialId"])
 	switch {
 	case req.Type != cloud.TypeDNSZone:
@@ -209,6 +227,9 @@ func (h *Handler) zoneConnect(w http.ResponseWriter, r *http.Request, u *user.Us
 			}
 		}
 		if !have {
+			if refusal != nil {
+				return refusal
+			}
 			if err := h.refuseZoneOverLimit(tc, proj, false); err != nil {
 				return err
 			}

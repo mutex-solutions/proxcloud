@@ -117,7 +117,8 @@ The run registers a `rustfs` object-store provider named `<installation> Object 
 `spec.tenants.attach`, also when object storage is enabled on a platform that already runs. The choice is applied to
 this provider once and recorded apart (`status.objectStoreAttach`), so the other providers are not attached again. The provider's
 `config.region` is `us-east-1`, the region S3 requests are signed with. Its place, and the switch `object-store` on the
-Services tab, are under the region key of the Proxmox provider (`config.regions`, `config.services`).
+**Sync and metering** tab, are under the region key of the Proxmox provider (`config.regions`, `config.services`).
+To stop new buckets without losing usage updates, use [New resources](cloud-integration.md#stop-new-orders).
 
 - **Endpoint**: `https://s3.<site>` (or `<gatewayIP>` where DNS is local). **Path-style only** in this release:
   `https://s3.<site>/<bucket>/<key>`. Working settings for the AWS CLI, boto3 and rclone are in the customer guide

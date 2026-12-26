@@ -596,6 +596,9 @@ func TestBulkAttachPermissions(t *testing.T) {
 	if code := call("support-sub", http.MethodPut, "/admin/service/s3/attach-policy", `{"attachToNewProjects":false}`); code != http.StatusForbidden {
 		t.Fatalf("service:read policy: %d", code)
 	}
+	if code := call("support-sub", http.MethodPut, "/admin/service/s3/offer", `{"service":"object-store","offered":false}`); code != http.StatusForbidden {
+		t.Fatalf("service:read offer: %d", code)
+	}
 }
 
 // TestBulkAttachBeforeFirstBootstrap: a project the bulk attach reaches before it was ever opened keeps its first

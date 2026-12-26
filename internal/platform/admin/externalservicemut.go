@@ -51,6 +51,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/metrics"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -78,6 +79,7 @@ func (h *Handler) routeExternalServiceMut(r chi.Router) {
 	r.Put("/service/{id}/configuration", h.externalServiceUpdateConfiguration)
 	// config.attachToNewProjects only (the rest of config is kept as stored).
 	r.Put("/service/{id}/attach-policy", h.externalServiceUpdateAttachPolicy)
+	r.Put("/service/{id}/offer", h.externalServiceOffer)
 	// usage-metrics source (prometheus | none) + prometheus connection config; the
 	// POST probes the configured prometheus endpoint live (metricstest.go).
 	r.Put("/service/{id}/metrics-config", h.externalServiceUpdateMetricsConfig)
@@ -280,9 +282,18 @@ func (h *Handler) externalServiceCreate(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
-	if cfg, _ := body["config"].(map[string]any); cfg[platformlife.ProviderMarker] != nil && cfg[platformlife.ProviderMarker] != "" {
+	cfg, _ := body["config"].(map[string]any)
+	if cfg[platformlife.ProviderMarker] != nil && cfg[platformlife.ProviderMarker] != "" {
 		httpx.WriteError(w, httpx.BadRequest("config."+platformlife.ProviderMarker+" is set by a managed-services run only"))
 		return
+	}
+	if raw := cfg["notOffered"]; raw != nil {
+		es := externalservice.ExternalService{Config: cfg}
+		names, ok := raw.([]any)
+		if !ok || slices.ContainsFunc(names, func(name any) bool { return !es.CanSetOffer(str(name)) }) {
+			httpx.WriteError(w, httpx.BadRequest("config.notOffered must list services of this provider"))
+			return
+		}
 	}
 	doc, err := h.createExternalService(r.Context(), body)
 	if httpx.WriteError(w, err) {
@@ -794,6 +805,59 @@ func (h *Handler) externalServiceUpdateConfiguration(w http.ResponseWriter, r *h
 	})
 }
 
+// externalServiceOffer changes one product on the locked row. Unlike a connection
+// save this needs no live provider, even when the site is closing for maintenance.
+func (h *Handler) externalServiceOffer(w http.ResponseWriter, r *http.Request) {
+	if !h.require(w, r, externalServiceManagePerm) {
+		return
+	}
+	var body struct {
+		Service string `json:"service"`
+		Offered *bool  `json:"offered"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF || body.Service == "" || body.Offered == nil {
+		httpx.WriteError(w, httpx.BadRequest("Provide a service name and offered: true or false"))
+		return
+	}
+	id := chi.URLParam(r, "id")
+	var doc pgdoc.M
+	err := h.repo.db.WithTx(r.Context(), func(ctx context.Context) error {
+		store := h.repo.c(externalServiceCollection)
+		found, err := store.GetForUpdate(ctx, id, &doc)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return serviceNotFoundErr(id)
+		}
+		es := externalservice.ExternalService{Config: ensureConfig(doc)}
+		if !es.CanSetOffer(body.Service) {
+			return httpx.BadRequest("Choose a service of this provider")
+		}
+		if es.Offered(body.Service) == *body.Offered {
+			audit.NoEvent(ctx)
+			return nil
+		}
+		names := es.NotOffered()
+		if *body.Offered {
+			names = slices.DeleteFunc(names, func(name string) bool { return name == body.Service })
+		} else {
+			names = append(names, body.Service)
+		}
+		es.Config["notOffered"] = names
+		field := "offered." + body.Service
+		audit.RecordSnapshots(ctx, pgdoc.M{field: !*body.Offered}, pgdoc.M{field: *body.Offered})
+		_, err = store.SetByID(ctx, id, pgdoc.M{"config.notOffered": names}, nil)
+		return err
+	})
+	if !httpx.WriteError(w, err) {
+		shapeExternalService(doc)
+		httpx.OK(w, doc)
+	}
+}
+
 // externalServiceUpdateAttachPolicy handles PUT /{id}/attach-policy: {"attachToNewProjects": true|false} sets
 // config.attachToNewProjects and nothing else, as a single-key write in the database (no read-modify-replace of the
 // doc: a connection save landing at the same time is neither reverted nor reverts this). It is not a connection or
@@ -1097,8 +1161,8 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 // console sends a config block back as it read it, which may have been before the run. The same goes for
 // networkApplied and tenantPath, written at a network apply and by the state sync after it: without them nobody looks for the
 // tenants' path any more. And for the room for a MariaDB backup that a run wrote, by which the next one knows its own figure
-// (keepStaging).
-var runOwnedConfig = [][]string{{"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}, {"networkApplied"}, {"tenantPath"},
+// (keepStaging), and notOffered, which only the offer route changes.
+var runOwnedConfig = [][]string{{"notOffered"}, {"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}, {"networkApplied"}, {"tenantPath"},
 	{"database", platformlife.StagingRunKey}}
 
 // filledConfig are the keys the API writes by itself into a provider that has none, once (externalservice.FillRegions and

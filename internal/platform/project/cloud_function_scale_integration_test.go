@@ -55,6 +55,32 @@ func (e *fnEnv) at(id string, n int, why string) {
 	}
 }
 
+func TestFunctionProviderOffer(t *testing.T) {
+	e := newFnEnv(t)
+	closeProduct := func(name string) {
+		t.Helper()
+		if ok, err := e.db.C("externalService").SetByID(e.ctx, "svc", pgdoc.M{"config.notOffered": []string{name}}, nil); err != nil || !ok {
+			t.Fatal(err)
+		}
+	}
+	closeProduct("sandbox") // same machines, independent offers
+	id := e.ready(`{"name":"api","image":"nginx:1","maxInstances":3,"concurrency":10}`)
+	closeProduct("functions")
+	if code, out := e.raw("owner-p", "POST", "/project/p/functions", `{"name":"another","image":"nginx:1"}`); code != 403 || !strings.Contains(out, "not offered") {
+		t.Fatalf("new function: %d %s", code, out)
+	}
+	if code, out := e.raw("owner-p", "PATCH", "/project/p/functions/"+id, `{"image":"nginx:2"}`); code != 200 || !e.settle(id, false) {
+		t.Fatalf("deploy: %d %s", code, out)
+	}
+	e.report(e.router, "r1", map[string]int{id: 30})
+	e.at(id, 3, "load")
+	e.asleep(id)
+	if got := e.proxy(fnWakeToken, id+"/wake", ""); got != 200 {
+		t.Fatalf("wake: %d", got)
+	}
+	e.at(id, 1, "woken")
+}
+
 // Load reports from two sandbox-proxy replicas add up; a function scales up to what they ask at once,
 // to its cap and no further, and down one instance per stabilisation window, never below one and
 // never while the load asks for every instance it has. A function created without maxInstances

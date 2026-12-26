@@ -35,6 +35,10 @@ func TestDatabasePostgresRestoreLocation(t *testing.T) {
 		return call(method, path, body, "r2")
 	}, "db2", "orders")
 	dbSeed(t, rows, "db", "p2", "pc-d-00112233", longAgo, map[string]any{"engine": "postgresql", "version": "17"})
+	// Closing new sales still allows a restore, subject to the same checks on the source.
+	if ok, err := rows.DB().C("externalService").SetByID(t.Context(), "db2", pgdoc.M{"config.notOffered": []string{"database"}}, nil); err != nil || !ok {
+		t.Fatal("close databases", err)
+	}
 	k := kubes["db2"]
 	k.synced(src.ExternalID)
 	waitFor := func(t *testing.T, want int) {

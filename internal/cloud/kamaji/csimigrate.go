@@ -27,6 +27,7 @@ type ClusterCSI struct {
 	Gateway bool
 	// ComputeServiceID is the Proxmox provider recorded at the cluster's create (computeRecord), "" for none.
 	ComputeServiceID string
+	Groups           []GroupPlacement // the live node groups, not the last inventory
 	// FirstNode is the first PVE node of the first node group's image that has a worker of the group, else the image's
 	// first: the node whose stores the classes name.
 	FirstNode string
@@ -65,7 +66,8 @@ func (s *Service) clusterCSI(ctx context.Context, clusterID string) (*ClusterCSI
 		Gateway:      digStr(values, "proxmox", "csi", "gateway", "secretName") != "",
 	}
 	out.Classes, out.RWX = storageOf(values)
-	if groups := GroupPlacements(values); len(groups) > 0 {
+	out.Groups = GroupPlacements(values)
+	if groups := out.Groups; len(groups) > 0 {
 		if nodes, placed := groups[0].Nodes(), groups[0].Baseline(); len(nodes) > 0 {
 			out.FirstNode = nodes[max(0, slices.IndexFunc(nodes, func(n string) bool { return placed[n] > 0 }))]
 		}
