@@ -507,12 +507,14 @@ func (h *Handler) otherClustersCheck(ctx context.Context, cfg pve.Config, es *ex
 		network externalservice.PVENetwork
 		found   []string
 		differs []string
+		live    *peerRead
 		noASN   = make([]error, len(others)+1) // the last one is this cluster's
 	)
 	if es != nil {
 		if peers, err = h.peersOf(ctx, others); err != nil {
 			return []PVECheck{{ID: "other-clusters", Status: checkWarn, Message: "The addresses in use on the other Proxmox providers could not be read, so nothing was compared."}}
 		}
+		wg.Go(func() { live = h.readPeers(ctx, append(others, *es), map[string]pve.Config{es.ID: cfg}) })
 		wg.Go(func() { network, differs, noASN[len(others)] = liveNetwork(ctx, cfg, es.PVENetworkConfig()) })
 		for i := range peers {
 			wg.Go(func() { peers[i].Network, _, noASN[i] = liveNetwork(ctx, others[i].PVEConfig(), peers[i].Network) })
@@ -547,6 +549,24 @@ func (h *Handler) otherClustersCheck(ctx context.Context, cfg pve.Config, es *ex
 					whose = fmt.Sprintf("the provider %q", others[i].Name)
 				}
 				found = append(found, fmt.Sprintf("The EVPN controllers of %s could not be read (%v): the ASN in its config was compared, not the one it has.", whose, err))
+			}
+		}
+		all := append(others, *es)
+		plans, err := h.peerFences(ctx, all, live)
+		if err != nil {
+			found = append(found, "Could not check the blocked networks of the other locations. Try again.")
+		}
+		for i, f := range plans {
+			for _, warning := range f.Warnings {
+				if !slices.Contains(found, warning) {
+					found = append(found, warning)
+				}
+			}
+			if len(f.Unfenced) > 0 {
+				found = append(found, fmt.Sprintf("Tenants on %q may reach %v at other locations.", all[i].Name, f.Unfenced))
+			}
+			if !slices.Equal(f.Proposed, f.Current) {
+				found = append(found, fmt.Sprintf("The peer fence on %q differs. Proposed: %v. Saved: %v. Review the list on the provider page. Nothing changes automatically.", all[i].Name, f.Proposed, f.Current))
 			}
 		}
 		refused, asked := externalservice.PVENetworkOverlaps(network, nil, peers)

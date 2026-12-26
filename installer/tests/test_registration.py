@@ -366,7 +366,7 @@ class StageRenderTests(unittest.TestCase):
         pc["pve"].update({"api_url": "https://installer-only.test:8006", "portal_api_url": URL, **(site or {})})
         pc["provider"].update(name="Fixture", region="test", region_name="Test")
         variables = copy.deepcopy(PLAY["vars"])
-        variables.update(pc=pc, pc_gen=str(root), pc_portal_pve_url=URL, pc_sandbox_on=False,
+        variables.update(pc=pc, pc_gen=str(root), pc_portal_pve_url=URL, pc_sandbox_on=False, pc_sandbox_edge_on=False, pc_first_mgmt_ip="192.0.2.80",
                          pc_sandbox_registry_on=False, pc_services={"json": {"data": rows if rows is not None else ([row] if row else [])}},
                          hostvars={"localhost": {"pc_status": {"json": {"data": [{"type": "node", "ip": "192.0.2.11"}]}},
                                                  "pc_nodes": ["pve1"], "pc_profiles": {"std": {"storages": {"*": "local-zfs"}}},
@@ -392,6 +392,45 @@ class StageRenderTests(unittest.TestCase):
             row = {"id": "fixture-provider", **provider}
             templar, _ = self.render(directory, row=row, pin=None)
             self.assertFalse(templar.template("{{ " + TASKS["Keep the configuration of an existing provider in line"]["when"] + " }}"))
+
+    def test_split_registers_only_owned_ranges_for_peers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            templar, provider = self.render(directory)
+            self.assertEqual(provider["config"]["installerNetwork"]["platformCidrs"], [])
+            variables = templar.available_variables.copy()
+            pc = variables["pc"]
+            pc["mode"] = "split"
+            variables["pc_sandbox_edge_on"] = True
+            pc["sandbox"]["entry"]["public"].update(bridge="wan", address="198.51.100.42/24")
+            pc["services"]["network"].update(endpoint="192.0.2.10", nodes=["192.0.2.32-192.0.2.47"], metallb="192.0.2.90-192.0.2.99")
+            pc["network"]["blocked_cidrs"] = ["192.0.2.60/32"]
+            templar.available_variables = variables
+            expected = {"platformCidrs": ["192.0.2.10/32", "192.0.2.32/28"], "loadBalancers": ["192.0.2.90-192.0.2.99"], "ingress": "192.0.2.80", "sandboxIngress": "198.51.100.42"}
+            self.assertEqual(templar.template(PLAY["vars"]["provider"])["config"]["installerNetwork"], expected)
+            self.assertEqual(templar.template(PLAY["vars"]["provider_update"])["installerNetwork"], expected)
+
+    def test_two_locations_do_not_install_peer_rules_at_upgrade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, initial = self.render(directory)
+            del initial["config"]["installerNetwork"]
+            # The inventory no longer blocks this local range. The peer list belongs to the portal.
+            initial["config"]["network"].update(blockedCidrs=["192.0.2.128/25"], peerBlockedCidrs=["203.0.113.7/32"])
+            rows = [{"id": "first", **initial}, {"id": "second", "name": "West", "type": "CLOUD", "config": {"provider": "proxmox"}}]
+            templar, _ = self.render(directory, rows=rows, pin=None)
+            task = TASKS["Keep the configuration of an existing provider in line"]
+            changed = "{{ " + task["when"] + " }}"
+            self.assertTrue(templar.template(changed))
+            body = templar.template(task["proxcloud_api"]["body"])
+            self.assertEqual(body["config"]["installerNetwork"]["ingress"], "192.0.2.80")
+            self.assertEqual(body["config"]["network"]["blockedCidrs"], [])
+            self.assertEqual(body["config"]["network"]["peerBlockedCidrs"], ["203.0.113.7/32"])
+            rows[0]["config"].update(body["config"])
+            templar, _ = self.render(directory, rows=rows, pin=None)
+            self.assertFalse(templar.template(changed))
+            for item in PLAY["tasks"]:
+                api = item.get("proxcloud_api", {})
+                if api.get("method") == "PUT":
+                    self.assertNotIn("confirmPeerBlockedCidrs", api["body"])
 
     def test_kubernetes_provider_names_the_registered_proxmox(self):
         # Without it the portal has to guess in a project with two Proxmox providers.
