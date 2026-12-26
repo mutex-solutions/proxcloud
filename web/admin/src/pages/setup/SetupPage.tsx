@@ -20,6 +20,7 @@ import { useAdminList, useTabParam } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
 import { ProxmoxProviderForm } from "@/pages/system/proxmoxProvider"
 import {
+  authBody,
   emptyProxmoxForm,
   proxmoxFormFromService,
   proxmoxFormToBody,
@@ -100,15 +101,6 @@ function PrepareStep() {
 }
 
 // ── Step 2: Connect ───────────────────────────────────────────────────────────
-
-// The connection-test body for the form's unsaved values: the same mapping as the provider it would save.
-function authBody(f: ProxmoxFormState) {
-  const c = proxmoxFormToBody(f).config
-  return {
-    apiUrl: c.apiUrl, apiUrls: c.apiUrls, tokenId: c.tokenId, tokenSecret: f.tokenSecret.trim(),
-    caCert: c.caCert, fingerprint: c.fingerprint, insecureTls: c.insecureTls,
-  }
-}
 
 function NewProvider({ existing, onCreated }: { existing?: CloudProvider; onCreated: (id: string) => void }) {
   const [form, setForm] = useState<ProxmoxFormState>({

@@ -1,8 +1,11 @@
 package admin
 
 import (
+	"net/netip"
 	"slices"
 	"testing"
+
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
 // The blocked networks of an installation: a save adds what is missing and records it; a later save takes off the
@@ -37,5 +40,31 @@ func TestFence(t *testing.T) {
 		if !slices.Equal(next, tt.wantNext) || !slices.Equal(record, tt.wantRecord) || !slices.Equal(added, tt.wantAdded) || !slices.Equal(removed, tt.wantRemove) {
 			t.Errorf("%s: list %v, record %v, added %v, removed %v", tt.name, next, record, added, removed)
 		}
+	}
+}
+
+// A public pool may be narrower than its network. Addresses still held by a server count too.
+func TestPeerFencePublicConflicts(t *testing.T) {
+	peers := []externalservice.PVEPeer{{Name: "west", Held: []string{"203.0.113.5"},
+		Network: externalservice.PVENetwork{PublicNetworks: []externalservice.PVEPublicNetwork{{
+			ID: "wan", CIDR: "203.0.113.0/24", Ranges: []string{"203.0.113.30-203.0.113.39"}, Exclude: []string{"203.0.113.31"},
+		}}}}}
+	lbs := []string{"198.51.100.70-198.51.100.79", "192.0.2.32/27"}
+	for cidr, conflict := range map[string]bool{
+		"203.0.113.5/32": true, "203.0.113.31/32": false, "203.0.113.32/30": true,
+		"198.51.100.0/24": true, "198.51.100.79/32": true, "198.51.100.80/32": false, "192.0.2.40/32": true,
+	} {
+		if got := publicConflict(netip.MustParsePrefix(cidr), peers, lbs, nil); (got != "") != conflict {
+			t.Errorf("%s: conflict %q, want present = %t", cidr, got, conflict)
+		}
+	}
+}
+
+func TestPeerFenceAPIAddresses(t *testing.T) {
+	// No cluster connection: configured API addresses are known independently of the node inventory.
+	all := []externalservice.ExternalService{{ID: "east", Config: map[string]any{"network": map[string]any{"cidrPool": "10.11.0.0/16"}}},
+		{ID: "west", Config: map[string]any{"apiUrl": "https://192.0.2.10:8006", "apiUrls": []any{"https://192.0.2.20:8006"}}}}
+	if got := readPeerNodes(t.Context(), all, nil)["west"]; got == nil || got.complete || !slices.Equal(got.cidrs, []string{"192.0.2.10/32", "192.0.2.20/32"}) {
+		t.Fatalf("API addresses without a node read: %+v", got)
 	}
 }

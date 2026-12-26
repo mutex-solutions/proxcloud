@@ -329,10 +329,12 @@ func (e *ExternalService) PVETemplates() []PVETemplate {
 
 // PVENetwork is the admin network config (config.network).
 type PVENetwork struct {
-	DefaultZone  string
-	Zones        map[string]pve.ZoneConfig
-	CIDRPool     string
-	BlockedCIDRs []string // networks tenants must not reach, on top of the nodes' management networks
+	DefaultZone       string
+	Zones             map[string]pve.ZoneConfig
+	CIDRPool          string
+	BlockedCIDRs      []string // local and peer networks, on top of the nodes' management networks
+	LocalBlockedCIDRs []string // blockedCidrs alone: operator entries and this installation's
+	PeerCIDRs         []string // peerBlockedCidrs: other locations, never written into blockedCidrs
 	// PlatformCIDRs are the entries of BlockedCIDRs a save of the provider's managed-services installation added
 	// (config.network.platformBlockedCidrs): only these does a later save or a Remove take off again.
 	PlatformCIDRs []string
@@ -397,16 +399,18 @@ type PVEPublicNetwork struct {
 func (e *ExternalService) PVENetworkConfig() PVENetwork {
 	n, _ := e.Config["network"].(map[string]any)
 	out := PVENetwork{
-		DefaultZone:    str(n["defaultZone"]),
-		CIDRPool:       str(n["cidrPool"]),
-		BlockedCIDRs:   strList(n["blockedCidrs"]),
-		PlatformCIDRs:  strList(n["platformBlockedCidrs"]),
-		SandboxCIDRs:   strList(n["sandboxCidrs"]),
-		Zones:          map[string]pve.ZoneConfig{},
-		Isolation:      pve.IsolationShared,
-		EVPNController: str(n["evpnController"]),
-		ApplyGuardOff:  str(n["applyGuard"]) == "off",
+		DefaultZone:       str(n["defaultZone"]),
+		CIDRPool:          str(n["cidrPool"]),
+		LocalBlockedCIDRs: strList(n["blockedCidrs"]),
+		PeerCIDRs:         strList(n["peerBlockedCidrs"]),
+		PlatformCIDRs:     strList(n["platformBlockedCidrs"]),
+		SandboxCIDRs:      strList(n["sandboxCidrs"]),
+		Zones:             map[string]pve.ZoneConfig{},
+		Isolation:         pve.IsolationShared,
+		EVPNController:    str(n["evpnController"]),
+		ApplyGuardOff:     str(n["applyGuard"]) == "off",
 	}
+	out.BlockedCIDRs = append(slices.Clip(out.LocalBlockedCIDRs), out.PeerCIDRs...)
 	if str(n["isolation"]) == pve.IsolationEVPN {
 		out.Isolation = pve.IsolationEVPN
 	}
