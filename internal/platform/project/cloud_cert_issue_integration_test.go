@@ -984,6 +984,47 @@ func TestCertificateRenewNow(t *testing.T) {
 	}
 }
 
+// Somebody reads a certificate whose DNS access is there now: its order looks again at once. Every other order of the project
+// goes on waiting, one that still has no access and one whose record the DNS refused. A token that came wakes them all.
+func TestCertificateReadHurriesOnlyItsOwn(t *testing.T) {
+	ctx := context.Background()
+	x := newCertFixture(t)
+	a := x.authority()
+	a.token()
+	ids := map[string]string{} // by name
+	for name, reason := range map[string]string{"shop.example.org": acme.ReasonDoor, "blog.example.org": acme.ReasonWrite, "example.com": acme.ReasonDoor} {
+		c, err := x.h.certCreate(ctx, "p1", "sub", strings.ReplaceAll(name, ".", "-"), &lbCertACME{Names: []string{name}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		x.h.certOrderSoon(ctx, c.ID)
+		ids[name] = c.ID
+		x.exec(`UPDATE "certificateOrder" SET doc=doc||jsonb_build_object('reason',$2::text,'triedAt',clock_timestamp()-interval '10 minutes','nextTryAt',clock_timestamp()+interval '1 hour') WHERE doc->>'certificateId'=$1`, c.ID, reason)
+	}
+	x.exec(`UPDATE durable_job SET next_at=clock_timestamp()+interval '1 hour' WHERE state='pending'`)
+	due := func() (names []string) {
+		t.Helper()
+		for name, id := range ids {
+			if x.count(`SELECT count(*) FROM durable_job j JOIN "certificateOrder" o ON j.key=o.id WHERE o.doc->>'certificateId'=$1 AND j.next_at<=clock_timestamp() AND NOT o.doc ? 'nextTryAt'`, id) == 1 {
+				names = append(names, name)
+			}
+		}
+		slices.Sort(names)
+		return names
+	}
+	if got := due(); len(got) != 0 {
+		t.Fatalf("due before anybody looked: %v", got)
+	}
+	x.view(ids["shop.example.org"])
+	if got := due(); !slices.Equal(got, []string{"shop.example.org"}) {
+		t.Errorf("due after a read of one: %v", got)
+	}
+	x.h.certHurry(ctx, "p1") // as the route of the tokens does
+	if got := due(); len(got) != 3 {
+		t.Errorf("due after a token came: %v", got)
+	}
+}
+
 // A certificate is stored only while the row still asks for exactly it, and one that came between the look at the row and the
 // order is not ordered once more.
 func TestCertificateChangesUnderAnOrder(t *testing.T) {

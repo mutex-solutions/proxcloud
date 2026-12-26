@@ -5106,7 +5106,7 @@ the case above, and a platform on it is taken `spec.sandbox` in both placements 
 placement `shared`. `0.17.2-dev` itself is no target of an upgrade.
 
 The BOM of 0.18.0 moves the two tenant charts and two of ProxCloud's own charts: `tenantCharts.kubernetes` 0.2.1 to 0.3.2,
-`tenantCharts.database` 0.6.2 to 0.6.4, `proxcloud-platform` 0.1.5 to 0.1.8 (`capi`, `capi-tenant`, `platform`) and `proxcloud-services-gateway` 0.3.3 to 0.4.0. It adds the
+`tenantCharts.database` 0.6.2 to 0.7.2, `proxcloud-platform` 0.1.5 to 0.1.8 (`capi`, `capi-tenant`, `platform`) and `proxcloud-services-gateway` 0.3.3 to 0.4.0. It adds the
 component `registry` (chart `proxcloud-registry` 0.1.0, only with [`spec.registry`](#container-registry)). The platform cluster's own chart
 (`pc-platform`) stays at 0.2.1, so no machine is replaced. From 0.17.0-rc.1, 0.17.0 and 0.17.1 the plan has eleven rows: `images.clusterctl` and `images.capmox`, of kind provider image, the release and the two tenant charts, record
 only, the three of the platform chart, `etcd.cpu` and `evictAfterSeconds`, all of kind chart, and `registry`, added. With object storage the row of `services-gateway` comes on top. [What stops](#what-stops-and-for-how-long) lists them in the order of the run. From

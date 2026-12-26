@@ -34,7 +34,7 @@
 - **The platform BOM and the installer name build `v0.9.2-pc.4` of the Cluster API provider for Proxmox** (was `-pc.2`), and the clusterctl image `v1.14.4-4` that carries it
   is built from this release's source. A platform gets the build with its upgrade: the provider restarts once and no machine is replaced. On a test site two machines that had hung
   in `Deleting` for five hours were gone 27 seconds after it started, and new nodes took their place. A site of the installer gets it with `make services` or `make install`; `make upgrade` does not run stage 50.
-- **The platform BOM names the charts of this release**: `proxmox-kamaji-cluster` 0.3.2 for customer clusters (was 0.2.1), `database-cluster` 0.6.4 (was
+- **The platform BOM names the charts of this release**: `proxmox-kamaji-cluster` 0.3.2 for customer clusters (was 0.2.1), `database-cluster` 0.7.2 (was
   0.6.2), `proxcloud-platform` 0.1.8 (was 0.1.5), `proxcloud-services-gateway` 0.4.0 (was 0.3.3) and, new, `proxcloud-registry` 0.1.0. The platform cluster itself stays on `proxmox-kamaji-cluster` 0.2.1. The upgrade itself moves no existing cluster or
   database to its chart. A platform update does, and for a PostgreSQL or FerretDB database also more instances or backups turned on.
 - **The plan of an upgrade names what is left to do**: the line **Kubernetes clusters, afterwards**. The page of the Kubernetes provider counts the clusters that are still

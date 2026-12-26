@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -688,11 +689,10 @@ func TestRegistryUsage(t *testing.T) {
 	}
 }
 
-// The bill follows the measured size up and down on one line, writes off the time with nothing stored, and counts as
-// something the project holds only while something is stored.
-func TestRegistryBill(t *testing.T) {
-	s := newSiteRegistry(t)
-	ctx := t.Context()
+// biller charges the project pa 0.01 USD an hour for each GB in the registry.
+func (s *siteRegistry) biller() *billingjob.Service {
+	t, ctx := s.t, s.t.Context()
+	t.Helper()
 	mustInsert(t, s.db, "billingConfiguration", pgdoc.M{"baseCurrency": "USD"})
 	mustInsert(t, s.db, "pricePlan", pricing.PricePlan{ID: "pp", Enabled: true, AccessMode: pricing.AccessPublic})
 	mustInsert(t, s.db, "pricePlanRule", pricing.PricePlanRule{ID: "r", PricePlanID: "pp", TimeUnit: pricing.TimeUnitHour, ResourceType: "registry",
@@ -700,9 +700,17 @@ func TestRegistryBill(t *testing.T) {
 	if _, err := s.db.C("billingProfile").SetByID(ctx, "bpa", pgdoc.M{"currency": "USD", "pricePlanConfig": pgdoc.M{"includePublicPricePlans": true}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	driver := billingjob.New(billingjob.Deps{DB: s.db, Billing: billing.NewRepo(s.db), ExternalServices: externalservice.NewService(externalservice.NewRepo(s.db), textcrypt.New("test-key")),
+	return billingjob.New(billingjob.Deps{DB: s.db, Billing: billing.NewRepo(s.db), ExternalServices: externalservice.NewService(externalservice.NewRepo(s.db), textcrypt.New("test-key")),
 		Projects: s.projs, Orgs: org.NewRepo(s.db), Pricing: pricing.NewRepo(s.db), Engine: pricing.NewEngine(pricing.SystemClock()), Cloud: s.rows,
 		Registry: map[string]billingresource.Provider{cloud.TypeRegistry: billingresource.NewRegistryProvider()}})
+}
+
+// The bill follows the measured size up and down on one line, writes off the time with nothing stored, and counts as
+// something the project holds only while something is stored.
+func TestRegistryBill(t *testing.T) {
+	s := newSiteRegistry(t)
+	ctx := t.Context()
+	driver := s.biller()
 	start := time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC)
 	total, hours := 0.0, 0
 	measure := func(at time.Time, gib int64) {
@@ -710,13 +718,10 @@ func TestRegistryBill(t *testing.T) {
 		s.set(func() {
 			s.usage = fmt.Sprintf(`{"measuredAt":%q,"projects":{"pa":%d}}`, at.Format(time.RFC3339), gib<<30)
 		})
+		s.h.SetRegistryClockForTest(func() time.Time { return at })
 		s.h.SyncRegistryUsage(ctx)
 	}
 	size := func(gib int64) { measure(start.Add(time.Duration(hours)*time.Hour+time.Minute), gib) }
-	size(100)
-	if _, err := s.db.C("cloudResource").SetByID(ctx, s.row("pa").ID, pgdoc.M{"createdAt": start}, nil); err != nil {
-		t.Fatal(err)
-	}
 	held := func() bool {
 		t.Helper()
 		mustInsert(t, s.db, "billingProfile", pgdoc.M{"_id": "new", "organizationId": "oa", "status": billing.StatusNew})
@@ -794,6 +799,59 @@ func TestRegistryBill(t *testing.T) {
 	late("three late passes", 100*0.01, 1, 2, 3)
 	late("one pass for three hours", 100*0.01, 3)
 
+	// The registry measured before the end of the hour and the portal read it before that too, but somebody held the row until
+	// after it. The charge of that hour finds the size from before, on time and also when it runs after the read is stored.
+	for _, onTime := range []bool{true, false} {
+		charge := func() {
+			t.Helper()
+			if err := driver.ChargeProfileByID(ctx, "bpa", pricing.TimeUnitHour, at(1, 0)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s.set(func() {
+			s.usage = fmt.Sprintf(`{"measuredAt":%q,"projects":{"pa":%d}}`, at(0, 57).Format(time.RFC3339), 10<<30)
+		})
+		before, after := at(0, 59), at(1, 1)
+		var free atomic.Bool
+		s.h.SetRegistryClockForTest(func() time.Time {
+			if free.Load() {
+				return after
+			}
+			return before
+		})
+		holder, err := s.db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := holder.Exec(ctx, `SELECT 1 FROM "cloudResource" WHERE id = $1 FOR UPDATE`, s.row("pa").ID); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() { s.h.SyncRegistryUsage(ctx); close(done) }()
+		for end, waits := time.Now().Add(20*time.Second), 0; waits == 0; time.Sleep(10 * time.Millisecond) {
+			if err := s.db.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waits); err != nil || time.Now().After(end) {
+				t.Fatalf("nobody waits for the row (%v)", err)
+			}
+		}
+		if onTime {
+			charge()
+		}
+		free.Store(true)
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		<-done
+		if s.row("pa").Data["measuredAt"] != at(0, 57).Format(time.RFC3339) {
+			t.Errorf("the page says %v", s.row("pa").Data["measuredAt"])
+		}
+		if !onTime {
+			charge()
+		}
+		check(fmt.Sprintf("the hour before the read, charged on time: %v", onTime), 100*0.01)
+		hours++
+		measure(at(0, 2), 100)
+	}
+
 	// Hours that no pass closed cost what was stored in them, also when it is gone by the next pass.
 	measure(at(1, 30), 20)
 	measure(at(3, 30), 0)
@@ -827,6 +885,35 @@ func TestRegistryBill(t *testing.T) {
 	}
 	if r := req.Services[0].Resources[0]; r.ResourceType != "registry" || r.Values["size_gb"] != 100.0 || !r.VariableRate || len(r.Past) == 0 || r.NotEligibleForBilling {
 		t.Errorf("posted to the external billing service: %+v", r)
+	}
+}
+
+// A project's bill begins with its first size, also when the rows before it took the portal past the end of an hour: a late
+// charge of that hour finds nothing.
+func TestRegistryBillBeginsWithTheFirstSize(t *testing.T) {
+	s := newSiteRegistry(t)
+	ctx, driver := t.Context(), s.biller()
+	hour := time.Date(2026, 10, 5, 1, 0, 0, 0, time.UTC)
+	var now time.Time // of the next row
+	s.h.SetRegistryClockForTest(func() time.Time { at := now; now = hour.Add(time.Second); return at })
+	sync := func(projects string) {
+		now = hour.Add(-time.Second)
+		s.set(func() { s.usage = `{"measuredAt":"2026-10-05T00:55:00Z","projects":` + projects + `}` })
+		s.h.SyncRegistryUsage(ctx)
+	}
+	sync(`{"pb":5}`)
+	sync(fmt.Sprintf(`{"pb":5,"pa":%d}`, 100<<30)) // the row of pb a second before the hour, the new one of pa a second after
+	if row := s.row("pa"); row == nil || !row.CreatedAt.Equal(hour.Add(time.Second)) {
+		t.Fatalf("the row is not as old as its first size: %+v", row)
+	}
+	for _, h := range []time.Duration{0, time.Hour} {
+		if err := driver.ChargeProfileByID(ctx, "bpa", pricing.TimeUnitHour, hour.Add(h)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var bills []pricing.Bill
+	if err := s.db.C("bill").Find(ctx, pgdoc.M{"billingProfileId": "bpa"}, &bills); err != nil || len(bills) != 1 || len(bills[0].Items) != 1 || bills[0].Items[0].NetAmount.String() != "1" {
+		t.Errorf("bills %+v (%v), want one hour of 100 GB", bills, err)
 	}
 }
 

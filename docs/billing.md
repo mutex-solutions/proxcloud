@@ -641,7 +641,8 @@ A bucket and a container registry set it. The portal keeps up to 96 changes on t
 time the portal saw the change. When the list is full, older changes keep only the first of each clock hour, which is
 all an `hour` rule needs; a `minute` charge later than that bills what lies between at the next size it still knows.
 A registry's row keeps the changes of its billed size, in whole GB, for 7 days (`data.sizes`,
-`billingresource.RegistrySizes`), each with the time the registry measured it. What that means:
+`billingresource.RegistrySizes`), each with the time the portal stored it, usually less than 10 minutes after the registry
+measured it: so a charge that runs late finds the sizes one on time found. What that means:
 
 - A minute or an hour is billed at the size its charge finds. Those nobody charged are billed at the size the portal knew
   in them, and a quota or a fee per bucket is owed for them as for any other.

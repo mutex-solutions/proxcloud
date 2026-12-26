@@ -56,6 +56,9 @@ var registryHTTP = &http.Client{Timeout: registryReadTimeout,
 // SetRegistryHTTPForTest replaces the client the registry is reached with.
 func (h *Handler) SetRegistryHTTPForTest(c *http.Client) { h.regHTTP = c }
 
+// SetRegistryClockForTest replaces the clock by which a measured size is billed.
+func (h *Handler) SetRegistryClockForTest(now func() time.Time) { h.regNow = now }
+
 // registryAccess is what a pass of the portal names. An empty repository is the list of all of them.
 func registryAccess(repository string, actions ...string) registry.Access {
 	return registry.Access{Type: "repository", Name: repository, Actions: actions}
@@ -212,37 +215,53 @@ func (h *Handler) syncRegistryUsage(ctx context.Context, es *externalservice.Ext
 	if usage.MeasuredAt.IsZero() || usage.Projects == nil {
 		return errors.New("the registry's answer is no usage")
 	}
-	data := func(projectID string, before map[string]any) map[string]any {
+	clock := time.Now
+	if h.regNow != nil {
+		clock = h.regNow
+	}
+	// The size is billed from at on, not from when it was measured: that can be minutes ago, on the other side of an hour that
+	// is charged already, and a charge that runs late has to find the sizes that one on time found. So at is read when the
+	// row can be written, with the lock held: whoever waits for that lock can wait past the end of an hour.
+	data := func(projectID string, before map[string]any, at time.Time) map[string]any {
 		used := usage.Projects[projectID]
 		return map[string]any{"name": "Container registry", "usedBytes": used, "measuredAt": usage.MeasuredAt.UTC().Format(time.RFC3339),
-			"sizes": billingresource.RegistrySizes(before["sizes"], used, usage.MeasuredAt)}
+			"sizes": billingresource.RegistrySizes(before["sizes"], used, at)}
 	}
 	rows, err := h.cloud.FindByServiceAndType(ctx, es.ID, cloud.TypeRegistry)
 	if err != nil {
 		return err
 	}
-	now := time.Now().UTC()
+	db := h.cloud.DB()
 	var errs []error
 	known := map[string]bool{}
 	for i := range rows { // a project that the answer leaves out has nothing stored any more
-		row := &rows[i]
-		known[row.ProjectID] = true
-		row.Data, row.UpdatedAt = data(row.ProjectID, row.Data), &now
-		if _, err := h.cloud.Update(ctx, row); err != nil {
-			errs = append(errs, err)
-		}
+		known[rows[i].ProjectID] = true
+		errs = append(errs, db.WithTx(ctx, func(ctx context.Context) error {
+			var row cloud.CloudResource
+			if found, err := db.C("cloudResource").GetForUpdate(ctx, rows[i].ID, &row); err != nil || !found {
+				return err
+			}
+			at := clock().UTC()
+			row.Data, row.UpdatedAt = data(row.ProjectID, row.Data, at), &at
+			_, err := h.cloud.Update(ctx, &row)
+			return err
+		}))
 	}
 	for id, bytes := range usage.Projects {
 		if !known[id] && bytes > 0 {
-			errs = append(errs, h.newRegistryRow(ctx, es, id, data(id, nil), now))
+			errs = append(errs, h.newRegistryRow(ctx, es, id, func() (map[string]any, time.Time) {
+				at := clock().UTC()
+				return data(id, nil, at), at
+			}))
 		}
 	}
 	return errors.Join(errs...)
 }
 
 // newRegistryRow begins a project's row, and with it its bill, with the first bytes it has stored. The project is read
-// under its row lock: once its deletion has begun nothing comes back for a new row.
-func (h *Handler) newRegistryRow(ctx context.Context, es *externalservice.ExternalService, projectID string, data map[string]any, now time.Time) error {
+// under its row lock: once its deletion has begun nothing comes back for a new row. first is asked under that lock for what
+// the row begins with and when, so that the row is not older than its first size.
+func (h *Handler) newRegistryRow(ctx context.Context, es *externalservice.ExternalService, projectID string, first func() (map[string]any, time.Time)) error {
 	db := h.cloud.DB()
 	return db.WithTx(ctx, func(ctx context.Context) error {
 		var p Project
@@ -250,8 +269,9 @@ func (h *Handler) newRegistryRow(ctx context.Context, es *externalservice.Extern
 		if err != nil || !found || !p.HasService(es.ID) || p.Status == StatusDeleteInProgress || p.Status == StatusDeleted {
 			return err
 		}
+		data, at := first()
 		_, err = h.cloud.InsertIfAbsent(ctx, &cloud.CloudResource{ProjectID: projectID, ServiceID: es.ID, Region: es.CephRegion(),
-			Type: cloud.TypeRegistry, ExternalID: projectID, Data: data, CreatedAt: &now, UpdatedAt: &now})
+			Type: cloud.TypeRegistry, ExternalID: projectID, Data: data, CreatedAt: &at, UpdatedAt: &at})
 		return err
 	})
 }

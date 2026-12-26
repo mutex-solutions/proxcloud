@@ -627,8 +627,8 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			a.State, a.HoldsVIP, a.Reason = lbAppDown, false, lbReasonStarting
 			if up, serr := ps.C.StartVM(ctx, vm.Node, vm.VMID); serr != nil {
 				slog.Warn("load balancer: start appliance", "lb", lb.ID, "vm", vm.VMID, "err", serr)
-			} else if up != "" {
-				_ = ps.C.WaitTask(ctx, up)
+			} else if ps.C.WaitTask(ctx, up) == nil {
+				lb.started = true
 			}
 			continue
 		case st.Status != "running":
@@ -1137,29 +1137,37 @@ func lbRetrySays() string {
 }
 
 // lbRetry queues the platform's own retries of a balancer's apply, by key one loop at a time: pass runs the apply
-// and says whether a change still waits. It ends with the first pass that leaves nothing waiting, after lbRetryTries
-// of them, or with the process; the services sync stays the backstop, as for everything else a pass leaves. An end
-// with the change still waiting is one WARN line: from there nothing tries again before that sync or the next change, but
-// for a project's certificate that is missing (DeliverCertificates, about every five minutes).
+// and says whether another one is due: a change still waits, or a tenant's balancer is not in order yet (lbApplyAgain).
+// It ends with the first pass that says no, after lbRetryTries of them, or with the process; the services sync stays the
+// backstop, as for everything else a pass leaves. A new change of a tenant's balancer renews the tries: its loop takes over
+// from the one that runs (lbApplyAgain). A cluster's pass asks for retries from inside its own loop, which goes on. Until
+// v0.18 nothing looked again at an appliance whose stopped VM a pass had started: the pair read DEGRADED until the services
+// sync after that one. An end with something still open is one WARN line: from there nothing tries again before that sync or
+// the next change, but for a project's certificate that is missing (DeliverCertificates, about every five minutes).
 //
 // A pass gets a context with no deadline, as the passes of the sync and of the controller's sends have: a cluster's
 // pass may build an appliance (lbClusterBuild, up to lbBuildTimeout), and a build a deadline cuts off cannot remove
 // the VM it made, since the removal runs on the same context. A pass that wants a bound sets its own (pveLBApply).
-func (h *Handler) lbRetry(key string, pass func(ctx context.Context) (waiting bool)) {
-	if _, running := h.lbRetries.LoadOrStore(key, struct{}{}); running {
+func (h *Handler) lbRetry(key string, pass func(ctx context.Context) (again bool)) {
+	turn := new(int)
+	if _, running := h.lbRetries.LoadOrStore(key, turn); running {
 		return
 	}
+	every, tries := lbRetryEvery, lbRetryTries
 	go func() {
-		defer h.lbRetries.Delete(key)
+		defer h.lbRetries.CompareAndDelete(key, turn)
 		defer lbRecover("retry", key, nil)
-		for range lbRetryTries {
-			time.Sleep(lbRetryEvery)
+		for range tries {
+			time.Sleep(every)
+			if last, _ := h.lbRetries.Load(key); last != any(turn) {
+				return // a later loop took over
+			}
 			if !pass(context.Background()) {
 				return
 			}
 		}
-		slog.Warn("load balancer: the platform's own retries ended and the change still waits; the next services sync or the next change tries again, and the check of the certificates where one is missing",
-			"key", key, "tries", lbRetryTries)
+		slog.Warn("load balancer: the platform's own retries ended and a change still waits, or the load balancer is not in order; the next services sync or the next change tries again, and the check of the certificates where one is missing",
+			"key", key, "tries", tries)
 	}()
 }
 

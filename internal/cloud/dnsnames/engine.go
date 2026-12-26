@@ -1618,6 +1618,7 @@ func (e *Engine) Sweep(ctx context.Context, group string) {
 	now := time.Now().UTC()
 	ago := func(d time.Duration) pgdoc.M { return pgdoc.M{"$lt": now.Add(-d)} }
 	var due []*Name
+	// One that nobody has looked at yet comes first: last, it would never have its turn while more are due than one run reads.
 	if err := e.Store.Find(ctx, pgdoc.M{"zone": pgdoc.M{"$regex": zonesOf[group]}, "$or": []pgdoc.M{
 		{"checkedAt": nil},
 		{"checkedAt": ago(time.Hour)},
@@ -1627,7 +1628,7 @@ func (e *Engine) Sweep(ctx context.Context, group string) {
 		{"state": Failed, "checkedAt": ago(50 * time.Second)},
 		{"old": true, "checkedAt": ago(50 * time.Second)},
 		{"sent": pgdoc.M{"$exists": true}, "checkedAt": ago(50 * time.Second)},
-	}}, &due, pgdoc.Sort(pgdoc.AscK("checkedAt", pgdoc.KTime)), pgdoc.Limit(sweepRows)); err != nil {
+	}}, &due, pgdoc.Sort(pgdoc.SortKey{Field: "checkedAt", Kind: pgdoc.KTime, NullsFirst: true}), pgdoc.Limit(sweepRows)); err != nil {
 		slog.Error("dns names: sweep", "err", err)
 		return
 	}

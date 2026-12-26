@@ -227,6 +227,31 @@ func (w *world) sweep(d time.Duration) {
 	w.Sweep(w.t.Context(), InPowerDNS)
 }
 
+// With more records due than one run reads, the one that nobody has looked at yet has its turn in the first run.
+func TestSweepBeginsWithWhatWasNeverChecked(t *testing.T) {
+	w := newWorld(t)
+	w.ensure("lb/1", Want{FQDN: "www.example.org", Type: "A", Values: []string{"192.0.2.1"}})
+	w.zone.sets = nil
+	n := w.rows()[0]
+	if _, err := w.Store.SetByID(t.Context(), n.ID, nil, []string{"checkedAt"}); err != nil {
+		t.Fatal(err)
+	}
+	// A run reads sweepRows of them, all due since long ago, and gets nowhere with them.
+	if _, err := w.Store.DB().Pool.Exec(t.Context(), `INSERT INTO dns_name (id, doc) SELECT 'busy-'||i, jsonb_build_object('projectId', 'busy', 'zone', 'z', 'owner', 'lb/2',
+		'fqdn', 'www.example.net', 'type', 'A', 'state', $2::text, 'createdAt', now()-interval '3 days', 'checkedAt', now()-interval '2 days') FROM generate_series(1, $1) i`, sweepRows, Failed); err != nil {
+		t.Fatal(err)
+	}
+	places := w.Places
+	w.Places = func(ctx context.Context, project string) ([]Place, error) {
+		if project == "busy" {
+			return nil, errors.New("not now")
+		}
+		return places(ctx, project)
+	}
+	w.Sweep(t.Context(), InPowerDNS)
+	w.is("the first run", "www.example.org A 300 192.0.2.1")
+}
+
 // edit is a customer who saves the records of one name and type; none deletes them.
 func (w *world) edit(name, typ string, contents ...string) ([]string, error) {
 	return w.Edit(w.t.Context(), w.places[0], "p1", func(_ context.Context, _ Backend, m powerdns.Merge) error {

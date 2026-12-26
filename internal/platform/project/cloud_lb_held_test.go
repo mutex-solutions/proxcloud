@@ -233,7 +233,7 @@ func (c *retryEnds) lines() []string {
 
 // The platform's own retries: one loop per balancer, the first lbRetryEvery after the pass that was held, ended by
 // the first pass that leaves nothing waiting and after lbRetryTries of them at the latest. A loop that ends with the
-// change still waiting says so in the log, once; one that a pass ended says nothing.
+// change still waiting says so in the log, once; one that a pass ended, or that another loop took over from, says nothing.
 func TestLBRetryIsBoundedAndSingle(t *testing.T) {
 	every, tries := lbRetryEvery, lbRetryTries
 	lbRetryEvery, lbRetryTries = 5*time.Millisecond, 3
@@ -291,6 +291,21 @@ func TestLBRetryIsBoundedAndSingle(t *testing.T) {
 	}
 	if got := ends.lines(); len(got) != 1 {
 		t.Fatalf("retries that a pass ended logged that they ended waiting: %q", got)
+	}
+	// A loop that another one took over from makes no further try, and says nothing.
+	passes.Store(0)
+	began, goOn := make(chan struct{}), make(chan struct{})
+	h.lbRetry("lb-c", func(context.Context) bool { passes.Add(100); began <- struct{}{}; <-goOn; return true })
+	<-began
+	h.lbRetries.Delete("lb-c") // as lbApplyAgain does
+	h.lbRetry("lb-c", still)
+	close(goOn)
+	idle("lb-c")
+	if got := passes.Load(); got != 103 {
+		t.Fatalf("a loop took over after the first try of another: %d, want 100 for that one try and 3 for its own", got)
+	}
+	if got := ends.lines(); len(got) != 2 || got[1] != "WARN key=lb-c tries=3" {
+		t.Fatalf("a loop that took over logged %q, want one more line", got)
 	}
 	if lbHoldWindow() != 10*time.Millisecond {
 		t.Fatalf("the hold window is %s, want the time up to the last retry", lbHoldWindow())
