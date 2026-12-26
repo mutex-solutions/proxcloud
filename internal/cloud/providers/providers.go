@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
 )
 
 // Provider is the read interface for one CloudResourceType: list the cloud objects of this type
@@ -147,7 +148,16 @@ func Reconcile(ctx context.Context, p Provider, repo *cloud.Repo, serviceID stri
 	// (cloud.MergeServerAddons). For every type without a proof of its own they are what the list can show to be gone: a
 	// row written since belongs to a resource the list may be too old for.
 	before, beforeByID := map[string]map[string]any{}, map[string]cloud.CloudResource{}
-	rows, err := scopeRows()
+	var verified map[string]cloud.CloudResource
+	var rows []cloud.CloudResource
+	var err error
+	if b, ok := p.(*BucketProvider); ok && b.cc.Caps().Backend == client.BackendRustFS {
+		// A newer row may already carry a count that would validate this older read.
+		rows, err = b.beforeUsage(ctx, repo, serviceID)
+		verified = beforeByID
+	} else {
+		rows, err = scopeRows()
+	}
 	if err != nil {
 		return st, err
 	}
@@ -162,7 +172,6 @@ func Reconcile(ctx context.Context, p Provider, repo *cloud.Repo, serviceID stri
 	if err != nil {
 		return st, err
 	}
-	var verified map[string]cloud.CloudResource
 	if v, ok := p.(InventoryVerifier); ok {
 		cached, err := scopeRows()
 		if err != nil {
@@ -310,12 +319,17 @@ func Reconcile(ctx context.Context, p Provider, repo *cloud.Repo, serviceID stri
 		// Heal docs whose createdAt was nulled by pre-$setOnInsert writers (best-effort — the UI
 		// Created-At column + createdAt billing accrual read it). updatedAt is the closest
 		// surviving evidence of age; absent that, now.
-		if cached.CreatedAt == nil && verified == nil {
+		healBucket := cached.CreatedAt == nil && verified != nil && r.Type == cloud.TypeBucket
+		if cached.CreatedAt == nil && (verified == nil || healBucket) {
 			heal := now
 			if cached.UpdatedAt != nil {
 				heal = *cached.UpdatedAt
 			}
-			_ = repo.StampCreatedAtIfNull(ctx, serviceID, r.ExternalID, heal)
+			if healBucket {
+				r.CreatedAt = &heal // repair in the conditional write, not before the row comparison
+			} else {
+				_ = repo.StampCreatedAtIfNull(ctx, serviceID, r.ExternalID, heal)
+			}
 		}
 		// One-time heal: a doc cached before its provider supplied the real cloud created_at (Info)
 		// gets it stamped so billing accrues from true age, not first-sync time. Bypass the
@@ -328,7 +342,7 @@ func Reconcile(ctx context.Context, p Provider, repo *cloud.Repo, serviceID stri
 		// isNeededToUpdate: skip the write when the cloud object is unchanged (unless healing Info). A
 		// KeyedComparer provider uses the per-key compareMaps (number-width + list-order tolerant);
 		// others fall back to the whole-data JSON compare.
-		if !infoHeal {
+		if !infoHeal && !healBucket {
 			if kc, ok := p.(KeyedComparer); ok {
 				if dataEqualKeyed(cached.Data, r.Data, kc.CompareKeys()) {
 					continue

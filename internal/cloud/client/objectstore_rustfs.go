@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -664,28 +665,144 @@ func (r *rustfsBackend) CreateBucket(ctx context.Context, o CreateBucketOpts) (m
 	return d, nil
 }
 
-// rustfsUsage is the scanner's per-bucket snapshot; nil means unavailable (503 while scanning, rustfs#8924).
-type rustfsUsage map[string]struct {
+// rustfsUsage is what the store says of its buckets' sizes; no buckets means unavailable (503 while scanning, rustfs#8924).
+//
+// RustFS counts in the background, and between two counts it adds up what it takes and deletes. It saves the counts only.
+// So after a restart it answers with an old count until the next one has ended, minutes or hours later: a bucket emptied
+// in between has its old size again. A bucket that changed while it was counted keeps such a figure after the count too;
+// what the count found is in Walks then. All of it seen with 1.0.7.
+type rustfsUsage struct {
+	Buckets map[string]rustfsBucketUsage `json:"buckets_usage"`
+	Walks   map[string]struct {
+		Usage rustfsBucketUsage `json:"usage"`
+		At    rustfsTime        `json:"completed_at"`
+	} `json:"usage_snapshot_bucket_observations"`
+	LastCount rustfsTime `json:"last_update"`
+	// started and now are of the store's clock, as the times of its counts. started is 0 where the store does not say it.
+	started, now rustfsTime
+}
+
+type rustfsBucketUsage struct {
 	Size    int64 `json:"size"`
 	Objects int64 `json:"objects_count"`
+	// State says where the figure is from, and is empty where the store does not say it (the installer's 1.0.4).
+	State string `json:"usage_value_state"`
+	// Counted is the count the figure is from; none once something was added to it.
+	Counted *struct {
+		At rustfsTime `json:"certified_at"`
+	} `json:"usage_certification"`
+}
+
+// rustfsTime is in seconds since 1970. A time in a form that is not known here is 0, and the sizes are read all the same.
+type rustfsTime int64
+
+func (t *rustfsTime) UnmarshalJSON(b []byte) error {
+	var at struct {
+		Secs int64 `json:"secs_since_epoch"`
+	}
+	_ = json.Unmarshal(b, &at)
+	*t = rustfsTime(at.Secs)
+	return nil
+}
+
+const rustfsInfoWait = 3 * time.Second
+
+type rustfsUsageKey struct{}
+
+// WithRustFSUsage shares one store-wide snapshot across the sequential project lists of a sync.
+// Cache both answers together, including failures: the store could restart before the next project.
+func WithRustFSUsage(ctx context.Context) context.Context {
+	return context.WithValue(ctx, rustfsUsageKey{}, map[string]rustfsUsage{})
 }
 
 func (r *rustfsBackend) usage(ctx context.Context) rustfsUsage {
-	var snap struct {
-		Buckets rustfsUsage `json:"buckets_usage"`
+	var use rustfsUsage
+	if err := r.adminDo(ctx, "GET", "/datausageinfo", nil, nil, &use); err != nil {
+		return rustfsUsage{}
 	}
-	if err := r.adminDo(ctx, "GET", "/datausageinfo", nil, nil, &snap); err != nil {
-		return nil
+	for _, b := range use.Buckets {
+		if b.State != "" {
+			return r.withStart(ctx, use)
+		}
 	}
-	return snap.Buckets
+	return use
 }
 
-// data builds a bucket's cache row. usageUnknown tells the sync to keep the last value instead of writing 0.
+// Read second: a store that restarts between the two looks younger than its figures, and never older.
+func (r *rustfsBackend) withStart(ctx context.Context, use rustfsUsage) rustfsUsage {
+	ctx, cancel := context.WithTimeout(ctx, rustfsInfoWait)
+	defer cancel()
+	resp, err := r.signed(ctx, http.MethodGet, r.adminURL+"/info", "", nil)
+	if err != nil {
+		return rustfsUsage{}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	unknownStart := func() rustfsUsage {
+		slog.Warn("rustfs: /info lacks a date or uptime for every online server; using reported sizes", "status", resp.StatusCode)
+		return use
+	}
+	switch resp.StatusCode {
+	case http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed:
+		return unknownStart()
+	}
+	var info struct {
+		Info struct {
+			Servers []struct {
+				State  string          `json:"state"`
+				Uptime json.RawMessage `json:"uptime"`
+			} `json:"servers"`
+		} `json:"info"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&info) != nil {
+		return rustfsUsage{}
+	}
+	// Zero is the first second of an online server. Offline servers do not count.
+	var up *int64
+	for _, s := range info.Info.Servers {
+		if !strings.EqualFold(s.State, "online") {
+			continue
+		}
+		var seconds *int64
+		if json.Unmarshal(s.Uptime, &seconds) != nil || seconds == nil || *seconds < 0 {
+			return unknownStart()
+		}
+		if up == nil || *seconds < *up {
+			up = seconds
+		}
+	}
+	now, err := http.ParseTime(resp.Header.Get("Date"))
+	if err != nil || up == nil {
+		return unknownStart()
+	}
+	use.now, use.started = rustfsTime(now.Unix()), rustfsTime(now.Unix()-*up)
+	return use
+}
+
+// Without a finished count for a day, use the store's figures or the sizes would stand still for good.
+const rustfsCannotCount = 24 * 60 * 60
+
+// data builds a bucket's cache row. usageUnknown tells the sync to keep the last value instead of writing 0. usageIfOlder
+// is what holds instead for a row with no count since the store's start, which is `than` (KeepLastUsage): what the last
+// count found of the bucket, or the last value.
 func (r *rustfsBackend) data(name string, use rustfsUsage, quota int64) map[string]any {
-	u, known := use[name]
+	u, known := use.Buckets[name]
 	d := bucketData(BackendRustFS, name, u.Objects, u.Size)
+	if u.Counted != nil && u.Counted.At > 0 {
+		d["usageCountedAt"] = int64(u.Counted.At)
+	}
 	if !known {
 		d["usageUnknown"] = true
+	} else if use.started != 0 && u.State != "" && (u.Counted == nil || u.Counted.At <= use.started) {
+		var older map[string]any
+		if walk := use.Walks[name]; walk.At > use.started {
+			older = bucketData(BackendRustFS, name, walk.Usage.Objects, walk.Usage.Size)
+		} else if use.now-max(use.LastCount, use.started) < rustfsCannotCount {
+			older = map[string]any{"usageUnknown": true}
+		}
+		if older != nil {
+			older["than"], older["last"] = int64(use.started), int64(use.LastCount)
+			d["usageIfOlder"] = older
+		}
 	}
 	if quota > 0 {
 		d["quotaBytes"] = quota
@@ -711,10 +828,17 @@ func (r *rustfsBackend) GetBucket(ctx context.Context, name string) (map[string]
 // is created again (stripFromOtherPolicies, CreateBucket).
 func (r *rustfsBackend) ListBuckets(ctx context.Context) ([]map[string]any, error) {
 	names, err := r.projectBuckets(ctx)
-	if err != nil {
+	if err != nil || len(names) == 0 {
 		return nil, err
 	}
-	use := r.usage(ctx)
+	reads, _ := ctx.Value(rustfsUsageKey{}).(map[string]rustfsUsage)
+	use, ok := reads[r.adminURL]
+	if !ok {
+		use = r.usage(ctx)
+		if reads != nil {
+			reads[r.adminURL] = use
+		}
+	}
 	out := make([]map[string]any, 0, len(names))
 	for _, name := range names {
 		quota, err := r.bucketQuota(ctx, name)
@@ -723,7 +847,7 @@ func (r *rustfsBackend) ListBuckets(ctx context.Context) ([]map[string]any, erro
 		}
 		d := r.data(name, use, quota)
 		if err != nil {
-			d["usageUnknown"] = true
+			d["usageUnknown"], d["quotaUnknown"] = true, true
 		}
 		out = append(out, d)
 	}

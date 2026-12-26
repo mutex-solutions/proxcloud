@@ -2272,7 +2272,7 @@ off; the API enforces it too.
 | Bucket ownership | RGW owner | ARN in the project's canned policy, named like the user. Created and deleted with the root key; the project policy denies `s3:CreateBucket` and `s3:DeleteBucket` |
 | Project quota | RGW user quota | Sum of bucket quotas, enforced by the API. With `defaultQuotaGiB` set, a new bucket gets what is left as its HARD quota, and quotas must keep fitting (`409` otherwise) |
 | Bucket quota | bytes and objects | bytes only (`caps.quotaObjects = false`); HARD but fail-open, so never a billing guarantee |
-| Usage | Admin Ops counters | Scanner (`datausageinfo`): delayed. Unknown usage keeps the last value, never 0 (`client.KeepLastUsage`) |
+| Usage | Admin Ops counters | Scanner (`datausageinfo`): delayed. Unknown usage keeps the last value, never 0 (`client.KeepLastUsage`). If the portal can tell that a count [predates a restart](#sizes-after-a-restart-of-a-rustfs-store), it keeps the last known size until the next count, for up to 24 hours without a completed count |
 | Extra keys | child RGW user | IAM user with no identity policy, reaching only what a bucket policy grants |
 | Key rotation | new access + secret | new secret, access key unchanged |
 | Website | yes | gated off (`caps.website = false`) until per-bucket DNS serving is verified |
@@ -2295,6 +2295,40 @@ write the policy: a policy written from a list that is a moment old would take a
 
 Bucket billing rules choose their basis through the priced attribute: `size_gb` (used, the default in the
 seed) or `quota_gb` (allocated; the used size for a bucket without a quota). Both backends fill it.
+
+### Sizes after a restart of a RustFS store
+
+RustFS counts its buckets in the background, and between two counts it adds up what it takes and deletes. Only the counts are
+saved. After a restart it therefore answers with its last count until the next one has ended: a bucket that was emptied in
+between has its old size again, and one that grew is too small. That takes minutes, and hours on a large store (109 minutes for
+500,000 objects on a test machine). A bucket that is written to all the time keeps such a figure after the count too. All of
+this was measured with RustFS 1.0.7.
+
+The sync reads the store's sizes and start time together, once per store (`GET /datausageinfo` then `GET /info`, with a
+three-second limit on `/info`). The start time is the store's HTTP `Date` minus the shortest uptime of its online servers.
+An online server with zero uptime has just started. The bucket row remembers only a count the store certified for that bucket
+(`data.usageCountedAt`). A steady clock difference from the portal does not matter. A jump in the store's clock can make a
+count look newer or older than it is.
+
+| The row | The size it gets |
+|---|---|
+| The store has counted the bucket since its last start | What the store says, at once after each upload and delete |
+| It has not, but its last count found the bucket changing meanwhile | What that count found (`usage_snapshot_bucket_observations`) |
+| Neither | The last size stays |
+| Neither, and the store has run for 24 hours without a finished count | What the store says. A store that cannot count would keep its sizes for good otherwise |
+
+- A new or upgraded row can lack a count time. If the store's last count (`last_update` when there is no bucket count)
+  predates the start or falls in the same second, the known size stays. Otherwise the portal uses the reported size. A bucket
+  with no row yet gets the reported size. A store-wide count never sets the bucket's `usageCountedAt`.
+- RustFS stops reporting a bucket's certification after a write. A sync that misses it may have to wait for another count.
+- If `/info` lacks a valid `Date` or an uptime for every online server, lists no online server, or returns `403`, `404` or `405`,
+  the portal logs this and uses the reported sizes. Other failures, including a timeout, keep the last sizes.
+- A store without `usage_value_state`, such as the installer's RustFS 1.0.4, is read as before, without `/info`.
+- If the bucket row changes during a read, the portal drops that refresh. A successful quota read takes effect even when
+  the size stays the same. Removing a quota makes `quota_gb` fall back to used space. A failed read keeps the old quota.
+- A store that runs on can still answer with an old size. RustFS stops a count
+  after 30 minutes and can then go back to an older count of a bucket it did not get through, until a count has ended. And for some seconds
+  it can give what a count found of a bucket that has changed since.
 
 ## Ceph RGW S3 object storage
 

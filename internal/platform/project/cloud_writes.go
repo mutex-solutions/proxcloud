@@ -1561,19 +1561,23 @@ func (h *Handler) refreshBucketCache(ctx context.Context, cc *client.Client, cr 
 	if cr == nil {
 		return
 	}
+	// An upload may have taken a long time. Keep changes made during it, but never
+	// let a count saved after this read began certify an earlier size.
+	before, err := h.cloud.FindByID(ctx, cr.ID)
+	if err != nil || before == nil || before.ProjectID != cr.ProjectID || before.ServiceID != cr.ServiceID || before.ExternalID != cr.ExternalID {
+		return
+	}
 	b, err := cc.GetBucket(ctx, cr.ExternalID)
 	if err != nil || b == nil {
 		return
 	}
-	h.storeBucket(ctx, cr, b)
-}
-
-// storeBucket writes the bucket as read just now over its row as it is now, and not over the one the caller read: an
-// upload can last long, and a sync or another request may have recorded a size since.
-func (h *Handler) storeBucket(ctx context.Context, cr *cloud.CloudResource, fresh map[string]any) {
-	cr.Data = fresh
-	if saved, err := h.cloud.Upsert(ctx, cr, client.KeepLastUsage); err == nil {
-		*cr = *saved
+	client.KeepLastUsage(before.Data, b)
+	next := *before
+	next.Data = b
+	if saved, err := h.cloud.UpdateIfUnchanged(ctx, before, &next); err == nil && saved {
+		*cr = next
+	} else if latest, err := h.cloud.FindByID(ctx, cr.ID); err == nil && latest != nil && latest.ProjectID == cr.ProjectID {
+		*cr = *latest
 	}
 }
 

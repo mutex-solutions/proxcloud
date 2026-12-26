@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -197,6 +198,9 @@ func TestRustFSListBuckets(t *testing.T) {
 				}
 				_, _ = io.WriteString(w, c.policy)
 			case "datausageinfo":
+				if len(c.want) == 0 {
+					t.Errorf("%s: asked for sizes without any buckets", c.name)
+				}
 				_, _ = io.WriteString(w, `{"buckets_usage":{"photos":{"size":5,"objects_count":1}}}`)
 			case "quota/photos":
 				if c.noQuota {
@@ -227,6 +231,342 @@ func TestRustFSListBuckets(t *testing.T) {
 		if !c.wantErr && !reflect.DeepEqual(names, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, names, c.want)
 		}
+	}
+}
+
+// countingStore answers for the bucket photos as RustFS 1.0.7 does: with its last count, and what it took and deleted since
+// that count or since its start, whichever came later. The seconds are of its own clock, which begins at zero.
+type countingStore struct {
+	zero          int64
+	at, up        int64 // when it answers and how long it runs then
+	size, counted int64 // counted is when a count found that size, 0 = something was added up since
+	walk, walked  int64 // what the last count found and when, of a bucket that changed meanwhile
+	last          int64 // when the last count ended
+	down          bool  // it does not say its sizes
+	info          http.HandlerFunc
+}
+
+func (s *countingStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Date", time.Unix(s.zero+s.at, 0).UTC().Format(http.TimeFormat))
+	when := func(at int64) string {
+		if at == 0 {
+			return `null`
+		}
+		return fmt.Sprintf(`{"secs_since_epoch":%d,"nanos_since_epoch":5}`, s.zero+at)
+	}
+	switch path := strings.TrimPrefix(r.URL.Path, "/rustfs/admin/v3/"); {
+	case r.Method == http.MethodHead:
+		w.WriteHeader(http.StatusNotFound)
+	case path == "info-canned-policy":
+		_, _ = io.WriteString(w, `{"policy":{"Statement":[{"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::photos"]}]}}`)
+	case path == "datausageinfo" && s.down:
+		w.WriteHeader(http.StatusServiceUnavailable)
+	case path == "datausageinfo":
+		state, walks := `"observed"`, ""
+		if s.counted > 0 {
+			state = `"carried","usage_certification":{"epoch":3,"cycle":7,"certified_at":` + when(s.counted) + `}`
+		}
+		if s.walked > 0 {
+			walks = fmt.Sprintf(`"photos":{"usage":{"size":%d,"objects_count":%d,"usage_value_state":"observed"},"completed_at":%s}`, s.walk, s.walk/10, when(s.walked))
+		}
+		_, _ = fmt.Fprintf(w, `{"last_update":%s,"scanner_epoch":4,"usage_snapshot_bucket_observations":{%s},"buckets_usage":{"photos":{"size":%d,"objects_count":%d,"usage_value_state":%s}}}`,
+			when(s.last), walks, s.size, s.size/10, state)
+	case path == "info" && s.info != nil:
+		s.info(w, r)
+	case path == "info":
+		_, _ = fmt.Fprintf(w, `{"info":{"servers":[{"state":"online","uptime":%d},{"state":"offline","uptime":0}]}}`, s.up)
+	default:
+		_, _ = io.WriteString(w, `{"quota":null}`)
+	}
+}
+
+func rustfsClient(t *testing.T, store http.Handler) *Client {
+	t.Helper()
+	srv := httptest.NewServer(store)
+	t.Cleanup(srv.Close)
+	cc, err := NewRustFS(t.Context(), ObjectStoreConfig{S3Endpoint: srv.URL, Region: "us-east-1", AdminAccessKey: "AK", AdminSecretKey: "SK", RGWUID: "pc-p1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cc
+}
+
+// syncPhotos reads the store as the sync does and gives the row of photos after it, as the database keeps it, and the GB billed.
+func syncPhotos(t *testing.T, cc *Client, row map[string]any) (map[string]any, float64) {
+	t.Helper()
+	list, err := cc.ListBuckets(t.Context())
+	if err != nil || len(list) != 1 {
+		t.Fatalf("%v %v", list, err)
+	}
+	if row != nil {
+		KeepLastUsage(row, list[0])
+		for _, k := range []string{"usageIfOlder", "usageUnknown"} {
+			if v, ok := list[0][k]; ok {
+				t.Errorf("%s %v is on the row", k, v)
+			}
+		}
+	}
+	raw, err := json.Marshal(list[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := map[string]any{}
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		t.Fatal(err)
+	}
+	bill, err := billingresource.NewBucketProvider().GetBillingInformation(t.Context(), billingapi.BillingContext{},
+		&cloud.CloudResource{ID: "r1", ProjectID: "p1", Type: cloud.TypeBucket, ExternalID: "photos", Data: stored})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stored, bill[0].Values["size_gb"].(float64)
+}
+
+// The size on the row, and on the bill, over a store's restart. Every case runs with the store's clock right and wrong.
+func TestRustFSUsageOverARestart(t *testing.T) {
+	const gb, day = 1 << 30, 24 * 60 * 60
+	type sync struct {
+		name       string
+		store      countingStore
+		size, bill int64
+	}
+	for _, c := range []struct {
+		name  string
+		row   map[string]any // nil = the portal has not seen the bucket
+		syncs []sync
+	}{
+		{"emptied before the restart", map[string]any{}, []sync{
+			{"counted", countingStore{at: 900, up: 900, size: 20 * gb, counted: 60, last: 60}, 20 * gb, 20},
+			{"emptied", countingStore{at: 1800, up: 1800, last: 60}, 0, 0},
+			{"restarted this second", countingStore{at: 2700, up: 0, size: 20 * gb, counted: 60, last: 60}, 0, 0},
+			{"restarted", countingStore{at: 2760, up: 60, size: 20 * gb, counted: 60, last: 60}, 0, 0},
+			{"a small upload", countingStore{at: 2800, up: 100, size: 20*gb + 10, last: 60}, 0, 0},
+			{"a count ended, and the size is corrected with the next one", countingStore{at: 3600, up: 900, size: 20*gb + 10, last: 3590}, 0, 0},
+			{"counted again", countingStore{at: 4500, up: 1800, size: 10, counted: 3650, last: 3650}, 10, 1},
+			{"filled", countingStore{at: 5400, up: 2700, size: 5 * gb, last: 3650}, 5 * gb, 5},
+			{"emptied again", countingStore{at: 6300, up: 3600, last: 3650}, 0, 0},
+			{"a count ended that found it full", countingStore{at: 7200, up: 4500, walk: 5 * gb, walked: 6200, last: 7000}, 0, 0},
+		}},
+		{"filled before the restart", map[string]any{}, []sync{
+			{"empty", countingStore{at: 900, up: 900, counted: 60, last: 60}, 0, 0},
+			{"filled", countingStore{at: 1800, up: 1800, size: 7 * gb, last: 60}, 7 * gb, 7},
+			{"restarted", countingStore{at: 2760, up: 60, counted: 60, last: 60}, 7 * gb, 7},
+			{"one more", countingStore{at: 3600, up: 900, size: gb, last: 60}, 7 * gb, 7},
+			{"counted again", countingStore{at: 4500, up: 1800, size: 8 * gb, counted: 4400, last: 4400}, 8 * gb, 8},
+		}},
+		{"written to all the time", map[string]any{}, []sync{
+			{"counted", countingStore{at: 900, up: 900, size: 20 * gb, counted: 60, last: 60}, 20 * gb, 20},
+			{"emptied and written to", countingStore{at: 1800, up: 1800, size: gb, last: 60}, gb, 1},
+			{"restarted", countingStore{at: 2760, up: 60, size: 20*gb + 10, last: 60}, gb, 1},
+			{"changed while it was counted", countingStore{at: 4500, up: 1800, size: 21 * gb, walk: 2 * gb, walked: 4400, last: 4410}, 2 * gb, 2},
+			{"two days on, not in the last count", countingStore{at: 2700 + 2*day, up: 2 * day, size: 22 * gb, last: 2 * day}, 2 * gb, 2},
+			{"in the next one", countingStore{at: 3600 + 2*day, up: 900 + 2*day, size: 23 * gb, walk: 4 * gb, walked: 3000 + 2*day, last: 3100 + 2*day}, 4 * gb, 4},
+			{"restarted again, with what that count found", countingStore{at: 4560 + 2*day, up: 60, size: 20 * gb, walk: 3 * gb, walked: 3000 + 2*day, last: 3100 + 2*day}, 4 * gb, 4},
+		}},
+		{"the store cannot count", map[string]any{}, []sync{
+			{"counted once", countingStore{at: 900, up: 900, size: 20 * gb, counted: 60, last: 60}, 20 * gb, 20},
+			{"emptied", countingStore{at: 1800, up: 1800, last: 60}, 0, 0},
+			{"restarted", countingStore{at: 2700 + day - 1, up: day - 1, size: 20 * gb, counted: 60, last: 60}, 0, 0},
+			{"no count in a day: as it says", countingStore{at: 2700 + day, up: day, size: 20 * gb, counted: 60, last: 60}, 20 * gb, 20},
+			{"written to", countingStore{at: 3600 + day, up: 900 + day, size: 21 * gb, last: 60}, 21 * gb, 21},
+		}},
+		{"the store never restarts", map[string]any{}, []sync{
+			{"counted", countingStore{at: 900, up: 900, size: 20 * gb, counted: 60, last: 60}, 20 * gb, 20},
+			{"emptied", countingStore{at: 1800, up: 1800, last: 60}, 0, 0},
+			{"filled", countingStore{at: 2700, up: 2700, size: 5 * gb, last: 60}, 5 * gb, 5},
+			{"a count that found it empty", countingStore{at: 9 * day, up: 9 * day, size: 5 * gb, walked: 8 * day, last: 9*day - 60}, 5 * gb, 5},
+			{"counted again", countingStore{at: 10 * day, up: 10 * day, size: 5 * gb, counted: 9 * day, last: 9 * day}, 5 * gb, 5},
+		}},
+		{"the portal was updated, then the store restarted", map[string]any{"sizeInBytes": 0.0, "objectCount": 0.0}, []sync{
+			{"the first read", countingStore{at: 3600, up: 600, size: 20*gb + 10, last: 60}, 0, 0},
+			{"two hours on", countingStore{at: 10800, up: 7800, size: 20*gb + 10, last: 60}, 0, 0},
+			{"counted", countingStore{at: 11700, up: 8700, size: 10, counted: 11000, last: 11000}, 10, 1},
+		}},
+		{"a delayed first read after upgrade", map[string]any{"sizeInBytes": 0.0, "objectCount": 0.0}, []sync{
+			{"unavailable", countingStore{at: 3500, up: 500, down: true}, 0, 0},
+			{"earlier count after 75 minutes", countingStore{at: 7500, up: 4500, size: 20 * gb, counted: 60, last: 60}, 0, 0},
+			{"small upload", countingStore{at: 8400, up: 5400, size: 20*gb + 10, last: 60}, 0, 0},
+			{"counted again", countingStore{at: 9300, up: 6300, size: 10, counted: 9200, last: 9200}, 10, 1},
+		}},
+		{"the old portal already saw a deletion", map[string]any{"sizeInBytes": 0.0, "objectCount": 0.0}, []sync{
+			{"an older walk on the same run", countingStore{at: 3600, up: 2400, walk: 20 * gb, walked: 1800, last: 2400}, 0, 0},
+			{"no count time", countingStore{at: 4200, up: 3000, size: 10}, 10, 1},
+		}},
+		{"the portal was updated, the store runs on", map[string]any{"sizeInBytes": 1.0 * gb, "objectCount": 1.0}, []sync{
+			{"the first read, not counted since the start", countingStore{at: 10000, up: 7200, size: 5 * gb, walk: gb, walked: 9000, last: 9100}, 5 * gb, 5},
+			{"restarted", countingStore{at: 10900, up: 100, size: 20 * gb, last: 60}, 5 * gb, 5},
+		}},
+		{"the store does not answer once", map[string]any{}, []sync{
+			{"counted", countingStore{at: 900, up: 900, size: 20 * gb, counted: 60, last: 60}, 20 * gb, 20},
+			{"no answer", countingStore{at: 1800, up: 1800, down: true}, 20 * gb, 20},
+			{"emptied", countingStore{at: 2700, up: 2700, last: 60}, 0, 0},
+		}},
+		{"restarted in the second of the count", map[string]any{}, []sync{
+			{"counted", countingStore{at: 60, up: 50, size: 20 * gb, counted: 60, last: 60}, 20 * gb, 20},
+			{"emptied at once", countingStore{at: 60, up: 50, last: 60}, 0, 0},
+			{"restarted at once, and a small upload", countingStore{at: 61, up: 1, size: 20*gb + 10, last: 60}, 0, 0},
+		}},
+		{"a bucket the portal has not seen", nil, []sync{
+			{"as the store says", countingStore{at: 3600, up: 600, size: 20 * gb, counted: 60, last: 60}, 20 * gb, 20},
+			{"counted", countingStore{at: 4500, up: 1500, size: 3 * gb, counted: 4400, last: 4400}, 3 * gb, 3},
+		}},
+	} {
+		for clock, wrong := range map[string]int64{"right": 0, "a year behind": -365 * day, "a year ahead": 365 * day} {
+			var store countingStore
+			cc, row := rustfsClient(t, &store), c.row
+			zero := time.Now().Unix() + wrong
+			var counted any
+			for _, s := range c.syncs {
+				store = s.store
+				store.zero = zero
+				got, bill := syncPhotos(t, cc, row)
+				if store.counted > 0 {
+					counted = float64(zero + store.counted)
+				}
+				if got["usageCountedAt"] != counted {
+					t.Errorf("%s, %s: count time %v, want %v", c.name, s.name, got["usageCountedAt"], counted)
+				}
+				if got["sizeInBytes"] != float64(s.size) || got["objectCount"] != float64(s.size/10) || bill != float64(s.bill) {
+					t.Errorf("%s, %s, clock %s: %v bytes, %v objects, %v GB billed, want %d bytes and %d GB", c.name, s.name, clock,
+						got["sizeInBytes"], got["objectCount"], bill, s.size, s.bill)
+				}
+				row = got
+			}
+		}
+	}
+}
+
+// The date of creation is not a count. Only a certification from the store sets the time.
+func TestRustFSUsageOfANewBucket(t *testing.T) {
+	const gb = 1 << 30
+	store := countingStore{zero: 1_000_000_000, at: 1000, up: 100, last: 60}
+	cc := rustfsClient(t, &store)
+	row, err := cc.CreateBucket(t.Context(), CreateBucketOpts{Name: "photos"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row["usageCountedAt"] != nil {
+		t.Errorf("creation recorded as a count: %v", row)
+	}
+	store.at, store.up, store.size, store.last = 1060, 160, 5*gb, 1050
+	if row, _ = syncPhotos(t, cc, row); row["sizeInBytes"] != 5.0*gb || row["usageCountedAt"] != nil {
+		t.Errorf("filled: %v", row)
+	}
+	store.at, store.up, store.size = 1960, 60, 10
+	if row, _ = syncPhotos(t, cc, row); row["sizeInBytes"] != 5.0*gb {
+		t.Errorf("the store restarted: %v", row)
+	}
+}
+
+// Without the time of the store's start its figures are used as before, and while that cannot be read the last size stays.
+func TestRustFSUsageWithoutTheStart(t *testing.T) {
+	const gb = 1 << 30
+	if rustfsInfoWait != 3*time.Second {
+		t.Errorf("/info timeout = %v, want 3s", rustfsInfoWait)
+	}
+	status := func(code int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
+	}
+	body := func(s string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, s) }
+	}
+	for _, c := range []struct {
+		name string
+		info http.HandlerFunc
+		want int64
+	}{
+		{"no such path", status(http.StatusNotFound), 20 * gb},
+		{"refused", status(http.StatusForbidden), 20 * gb},
+		{"too many requests", status(http.StatusTooManyRequests), gb},
+		{"no servers", body(`{"info":{}}`), 20 * gb},
+		{"one of its servers restarted", body(`{"info":{"servers":[{"state":"online","uptime":86400},{"state":"online","uptime":600}]}}`), gb},
+		{"one just started", body(`{"info":{"servers":[{"state":"online","uptime":3600},{"state":"online","uptime":0}]}}`), gb},
+		{"offline does not count", body(`{"info":{"servers":[{"state":"online","uptime":3500},{"state":"offline","uptime":0}]}}`), 20 * gb},
+		{"only offline", body(`{"info":{"servers":[{"state":"offline","uptime":0}]}}`), 20 * gb},
+		{"uptime missing", body(`{"info":{"servers":[{"state":"online"}]}}`), 20 * gb},
+		{"uptime unavailable", body(`{"info":{"servers":[{"state":"online","uptime":"unknown"}]}}`), 20 * gb},
+		{"uptime negative", body(`{"info":{"servers":[{"state":"online","uptime":-1}]}}`), 20 * gb},
+		{"one missing", body(`{"info":{"servers":[{"state":"online","uptime":600},{"state":"online"}]}}`), 20 * gb},
+		{"no date", func(w http.ResponseWriter, r *http.Request) {
+			w.Header()["Date"] = nil
+			body(`{"info":{"servers":[{"state":"online","uptime":600}]}}`)(w, r)
+		}, 20 * gb},
+		{"bad date", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Date", "invalid")
+			body(`{"info":{"servers":[{"state":"online","uptime":600}]}}`)(w, r)
+		}, 20 * gb},
+		{"busy", status(http.StatusServiceUnavailable), gb},
+		{"cut off", body(`{"info":{"servers":[{"upt`), gb},
+		{"slow", func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+				_, _ = io.WriteString(w, `{"info":{}}`)
+			}
+		}, gb},
+	} {
+		cc := rustfsClient(t, &countingStore{at: 3600, up: 600, size: 20 * gb, last: 60, info: c.info})
+		row, _ := syncPhotos(t, cc, map[string]any{"sizeInBytes": 1.0 * gb, "objectCount": 1.0, "usageCountedAt": 900.0})
+		if row["sizeInBytes"] != float64(c.want) {
+			t.Errorf("%s: %v bytes, want %d", c.name, row["sizeInBytes"], c.want)
+		}
+	}
+}
+
+func TestRustFSQuotaWhileSizeIsHeld(t *testing.T) {
+	const gb = 1 << 30
+	for _, c := range []struct {
+		name, answer string
+		wantQuota    float64
+	}{
+		{"removed", `{"quota":null}`, 1},
+		{"changed", `{"quota":2147483648}`, 2},
+		{"unavailable", "", 100},
+	} {
+		store := countingStore{at: 3600, up: 600, size: 20 * gb, counted: 60, last: 60}
+		cc := rustfsClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/quota/photos") {
+				_, _ = io.WriteString(w, c.answer)
+				return
+			}
+			store.ServeHTTP(w, r)
+		}))
+		row, size := syncPhotos(t, cc, map[string]any{"sizeInBytes": 1.0 * gb, "objectCount": 1.0, "quotaBytes": 100.0 * gb})
+		bill, err := billingresource.NewBucketProvider().GetBillingInformation(t.Context(), billingapi.BillingContext{}, &cloud.CloudResource{Data: row})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if size != 1 || bill[0].Values["quota_gb"] != c.wantQuota || row["quotaUnknown"] != nil {
+			t.Errorf("%s: usage %v, row %v", c.name, bill[0].Values, row)
+		}
+		if c.wantQuota == 100 {
+			if len(bill[0].Past) != 0 {
+				t.Errorf("a failed quota read changed the bill: %v", bill[0].Past)
+			}
+		} else if len(bill[0].Past) != 1 || bill[0].Past[0].Values["quota_gb"] != 100.0 {
+			t.Errorf("%s: lost the old quota: %v", c.name, bill[0].Past)
+		}
+	}
+}
+
+// A store that does not say where its figures are from (RustFS 1.0.4) is read as before, with one request, whatever the
+// form of the times in its answer.
+func TestRustFSUsageOfAnOlderStore(t *testing.T) {
+	cc := rustfsClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch path := strings.TrimPrefix(r.URL.Path, "/rustfs/admin/v3/"); path {
+		case "info-canned-policy":
+			_, _ = io.WriteString(w, `{"policy":{"Statement":[{"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::photos"]}]}}`)
+		case "datausageinfo":
+			_, _ = io.WriteString(w, `{"last_update":"2026-12-01T00:00:00Z","buckets_usage":{"photos":{"size":70,"objects_count":7}}}`)
+		case "quota/photos":
+			_, _ = io.WriteString(w, `{"quota":null}`)
+		default:
+			t.Errorf("asked for %s", r.URL.Path)
+		}
+	}))
+	row, _ := syncPhotos(t, cc, map[string]any{"sizeInBytes": 5.0})
+	if _, ok := row["usageCountedAt"]; row["sizeInBytes"] != 70.0 || row["objectCount"] != 7.0 || ok {
+		t.Errorf("%v", row)
 	}
 }
 

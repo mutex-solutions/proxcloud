@@ -92,7 +92,9 @@ Both are left out when the provider lists several regions and this location is n
 The `data` of a `BUCKET` resource holds the last usage that was read (`sizeInBytes`, `sizeInGb`, `objectCount`, and
 `quotaBytes` with a quota) and, once one of them changed, `pastUsage`: up to 96 entries, oldest first and at most one a
 minute, each with the numbers before a change and `until`, the time the portal saw it. The charge uses it for minutes or
-hours it has not billed yet.
+hours it has not billed yet. For RustFS, `usageCountedAt` is the last `certified_at` the store reported for this bucket,
+in seconds since 1970 by the store's clock. The field is absent until the portal sees a count. Neither bucket creation nor
+a sync sets an estimated time. See [sizes after a restart](cloud-integration.md#sizes-after-a-restart-of-a-rustfs-store).
 
 ### Billing profile summary
 
