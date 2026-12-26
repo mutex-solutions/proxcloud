@@ -29,7 +29,7 @@ test("the GPU tab shows the cards for Kubernetes nodes, and turns the GeForce sw
 
   const geforce = page.getByRole("switch", { name: "Offer the images for GeForce cards too" })
   await expect(geforce).not.toBeChecked()
-  await expect(page.getByText("NVIDIA licenses GeForce software for cards you own and not for data centres")).toBeVisible()
+  await expect(page.getByText("NVIDIA licenses GeForce software for cards you own and not for data centres")).toContainText("no node group of a Kubernetes cluster can be made with one")
   await geforce.click()
   // Nothing but the switch is sent: the rest of the provider may have been saved by somebody else since this page read it.
   await expect.poll(async () => (await calls(page, "PUT", /./)).map(({ path, body }) => ({ path, body }))).toEqual([{ path: `${path}/nvidia-driver`, body: { geforce: true } }])

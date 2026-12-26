@@ -282,7 +282,7 @@ NVIDIA licenses GeForce software for cards you own and not for data centres (cla
 
 - **Where it is.** On the provider's **GPU** tab, once the provider has a mapping in `gpus`, and in the dialog **Add NVIDIA driver** when Proxmox shows a GeForce card or cannot say. `PUT /api/v1/admin/service/{id}/nvidia-driver` with `{"geforce": true}` does the same. In the provider's `config` it is `nvidiaDriver.geforce`.
 - **While it is off** a create or rebuild of a server with a GeForce or Titan card from an image with the driver inside is refused, and so are a new node group with such a card and more nodes for one that is there, because every Kubernetes node with a GPU runs NVIDIA's driver. The customer reads that the operator has not turned it on, and **Create server** then offers the plain images for that model.
-- **What it does not touch:** servers and nodes that exist, also when you turn it off again, plain images and other cards.
+- **What it does not touch:** servers and node groups that exist, also when you turn it off again (a group goes on scaling within its maximum, and its nodes are replaced), plain images and other cards.
 - **Which cards count.** ProxCloud tells such a card by the name that Proxmox shows for it, and a card without a name counts as one. A new workstation card can be without a name when the node's list of PCI names is older than the card: `update-pciids` on the node fetches the newest list.
 
 The portal keeps beside it, in `nvidiaDriver.licence`, who confirmed NVIDIA's licence in **Add NVIDIA driver**. No save of the provider changes that.

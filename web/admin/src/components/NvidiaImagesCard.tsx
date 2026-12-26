@@ -231,7 +231,7 @@ function AddDialog({ view, onClose, onQueued }: { view: NvidiaView; onClose: () 
                 </div>
                 <p id="nv-geforce-why" className="text-xs text-muted-foreground">
                   NVIDIA licenses GeForce software for cards you own and not for data centres (clause 2.8). Turn this on if that fits your site. While
-                  it is off, a server with such a card cannot be made from the images, and node groups get no new nodes with one.
+                  it is off, a server with such a card cannot be made from the images, and no node group can be made with one or be enlarged.
                   {view.geforce.cards.length > 0 && ` The cards: ${view.geforce.cards.join(", ")}. A card that Proxmox has no name for counts as one.`}
                   {view.geforce.silentNodes.length > 0 && ` Not known which cards these have, because they do not answer: ${view.geforce.silentNodes.join(", ")}.`}
                 </p>

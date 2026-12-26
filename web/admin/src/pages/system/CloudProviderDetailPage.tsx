@@ -1790,8 +1790,8 @@ function GeForceSwitch({ id, provider }: TabProps) {
             NVIDIA licenses GeForce software for cards you own and not for data centres (clause 2.8 of{" "}
             <a className="underline" href="https://www.nvidia.com/en-us/drivers/nvidia-license/" target="_blank" rel="noreferrer">its licence</a>).
             Turn this on if that fits your site. While it is off, no server with a GeForce or Titan card can be made or rebuilt from
-            an image with the driver inside, and node groups of Kubernetes clusters get no new nodes with one. Servers and nodes that exist,
-            plain images and other cards are not touched.
+            an image with the driver inside, and no node group of a Kubernetes cluster can be made with one or be enlarged. Servers and node
+            groups that exist, plain images and other cards are not touched.
           </p>
         </div>
         <Switch

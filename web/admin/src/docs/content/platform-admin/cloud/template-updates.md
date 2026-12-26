@@ -152,7 +152,7 @@ offer (driver and Container Toolkit). You need no build machine, no graphics car
 2. Tick the images that you want; the server images are ticked already. Tick the Kubernetes node images too if you set cards apart for Kubernetes nodes. Each is made on every Proxmox node that has the plain one, takes about
    five minutes, and up to 10 GiB on the storage of the plain image.
 3. If one of your GPU cards is a GeForce, decide on the switch **Offer the images for GeForce cards too**. NVIDIA licenses GeForce software
-   for cards you own and not for data centres. While it is off, a server with such a card cannot be made from these images, and node groups get no new nodes with one. It is the
+   for cards you own and not for data centres. While it is off, a server with such a card cannot be made from these images, and no node group can be made with one or be enlarged. It is the
    same switch as on the provider's **GPU** tab, where you can change it later without making images
    ([GeForce cards](/docs/platform-admin/cloud/connect-a-cloud#geforce-cards)).
 4. The first time, confirm that NVIDIA's licence applies to you, who run the site. Who confirmed it is in the audit log. ProxCloud hands
