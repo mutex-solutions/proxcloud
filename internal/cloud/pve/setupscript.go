@@ -154,11 +154,12 @@ func PlatformSetupScript(tokenID string, gpu bool, importStorage string) (string
 
 // ManagedSetupScript is PlatformSetupScript plus what managed services need: ManagedRoles, the pool SeedPool, the
 // users capmox@pve and csi@pve with their tokens capi and csi, the group KubeMintGroup with both users in it,
-// ManagedACLs (the three stores as there), and the effective rights of both tokens on both platform pools. Safe to run
-// again, as PlatformSetupScript, with one exception to "removes none": it takes the mint role's rows of this token and
-// its user off KubeMintOldPaths, which an earlier version of this script wrote, and User.Modify out of that role once
-// no other principal holds the role on /access/groups. The role is the cluster's: taking the privilege out earlier
-// would stop every other portal token that still creates tokens through its old row.
+// ManagedACLs (the three stores as there), KubernetesGPUACLs for each mapping of GPUs for Kubernetes nodes that Proxmox
+// has, and the effective rights of both tokens on both platform pools. Safe to run again, as PlatformSetupScript, with
+// one exception to "removes none": it takes the mint role's rows of this token and its user off KubeMintOldPaths, which
+// an earlier version of this script wrote, and User.Modify out of that role once no other principal holds the role on
+// /access/groups. The role is the cluster's: taking the privilege out earlier would stop every other portal token that
+// still creates tokens through its old row.
 func ManagedSetupScript(tokenID string, gpu bool, importStorage, bootStorage, isoStorage string) (string, error) {
 	for _, s := range [][2]string{{"bootStorage", bootStorage}, {"isoStorage", isoStorage}} {
 		if !setupStorageID.MatchString(s[1]) {
@@ -227,6 +228,13 @@ const kubeMintShadowRows = `my ($u, $t) = @ARGV; my %p; ` +
 	`next unless $_->{path} =~ m{^/storage/[^/]+$|^/sdn/zones/[^/]+$} || ($_->{path} =~ m{^/sdn/zones/([^/]+)/[^/]+$} && $1 ne "localnetwork"); ` +
 	`$p{"$f $_->{ugid}"}{$_->{path}} ||= $_->{propagate} ? 1 : 0 } ` +
 	`for my $k (sort keys %p) { print "$k $p{$k}{$_} $_\n" for sort keys %{ $p{$k} } }`
+
+// kubernetesGPUMappings is the Perl that reads `pvesh get /cluster/mapping/pci` as JSON and prints the ids of the mappings whose
+// cards go to Kubernetes nodes. Proxmox has no field for that mark, so their ids begin with kubernetesGPUPrefix; one without a card
+// of NVIDIA is somebody else's and gets no row. It ends with 1 where it reads no list, which is not the same as an empty one.
+// Installer stage 10 has the same rule (kubernetes_gpu_acls in installer/filter_plugins/proxcloud.py).
+const kubernetesGPUMappings = `my $l = eval { decode_json(join "", <STDIN>) }; ref $l eq "ARRAY" or exit 1; ` +
+	`for (@$l) { print "$_->{id}\n" if $_->{id} =~ /^` + kubernetesGPUPrefix + `[A-Za-z0-9_-]+$/ && grep { /(^|,)id=10de:/i } @{ $_->{map} || [] } }`
 
 func setupScript(tokenID string, gpu bool, importStorage string, managed []ManagedACL, enroll *Enrollment) (string, error) {
 	m := setupTokenID.FindStringSubmatch(tokenID)
@@ -392,6 +400,22 @@ func setupScript(tokenID string, gpu bool, importStorage string, managed []Manag
 				}
 			}
 		}
+		line("# GPUs for the nodes of tenant clusters: every PCI mapping of NVIDIA cards whose id begins with %s. The portal may then let", kubernetesGPUPrefix)
+		line("# the token of a cluster use it. Run this script again after such a mapping was made")
+		line(`PC_GPUS=$(pvesh get /cluster/mapping/pci --output-format json | perl -MJSON::PP -e %s) || {`, q(kubernetesGPUMappings))
+		line("  PC_GPUS=")
+		line(`  echo "The PCI mappings could not be read, so the rows for GPUs of Kubernetes nodes were not written. If this site has such cards, run this script again." >&2`)
+		line("}")
+		line("for PC_GPU in $PC_GPUS; do")
+		line(`  echo "The GPUs of the PCI mapping $PC_GPU can go to Kubernetes nodes."`)
+		for _, a := range KubernetesGPUACLs(tokenID, "$PC_GPU") {
+			if a.Token == tokenID {
+				line(`  grant "%s" %s 0`, a.Path, q(a.Role))
+			} else {
+				line(`  pveum acl modify "%s" --users %s --roles %s --propagate 0`, a.Path, q(a.User), q(a.Role))
+			}
+		}
+		line("done")
 		line("# a row of this user or token on a single store, zone or vnet replaces what /storage and /sdn/zones pass down there, the")
 		line("# mint role too, and a tenant cluster on that store is then refused. The mint role is written next to each such row,")
 		line("# for the one that holds the row (a row for the other would replace what that one inherits), propagated as the row is")

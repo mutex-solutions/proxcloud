@@ -85,7 +85,7 @@ The provider's **Connection** tab has a **Proxmox resources** card with one JSON
 | `network` | `defaultZone` and `zones` (SDN zones by kind: `evpn`, `vlan` or `simple`, with per-zone settings such as peers, exit nodes and, for `evpn` zones, `mtu` (default 1450)). Also `cidrPool` (required), `isolation`, `evpnController` and `publicNetworks`. |
 | `storageProfiles` | Named storage profiles mapping nodes to a Proxmox storage (`"*"` for every node where the storage is active), with an optional `label` shown to clients, capability flags (`shared`, `snapshots`, `thin`, `liveMigrate`, `replication`) and the caps `bootDisk` and `dbaas` (both on unless set to `false`). Flavors and volumes refer to a profile by its slug. The save is checked against the cluster; see *Storage* below. |
 | `templates` | Optional. OS templates are discovered from their tags in the cluster; an entry here overlays one (`name`, `osDistro`, `minDiskGb`), and `vmid` + `node` pin it: `{slug: {vmid, node, name, osDistro, minDiskGb}}`. `minDiskGb` is only needed to ask for more than the template's own disk: a server is never made smaller than that disk, and it is what counts against the project's quota. |
-| `gpus` | GPU PCI mappings by mapping id, each with the model `alias` used everywhere GPU-related, e.g. `{"<mapping-id>": {"alias": "nvidia-4090"}}`. |
+| `gpus` | GPU PCI mappings by mapping id, each with the model `alias` used everywhere GPU-related, e.g. `{"<mapping-id>": {"alias": "nvidia-4090"}}`. With `"kubernetes": true` its cards go to Kubernetes nodes and to no server ([Cards for Kubernetes nodes](#cards-for-kubernetes-nodes)). |
 | `metadata` | Server seeds (cloud-init user-data delivery), all optional: `url` (the API as tenant networks reach it), `isoStorage`, `forceIso`, `vendorData`. |
 
 Set **Backup store** (`backupStorage`) and **Import store** (`importStorage`) in **Platform setup → Storage**. The
@@ -196,7 +196,9 @@ Always run **Test** after you change the source. A misconfigured source doesn't 
 
 GPUs are exposed through Proxmox PCI resource mappings, one mapping per card. List each mapping under the `gpus` block with its model alias, e.g. `nvidia-a6000`. That alias is the shared vocabulary for pricing rules (`gpu_model`), flavors (System → Flavors (Proxmox)), this capacity view and project quotas.
 
-The provider's **GPU** tab shows capacity per model: the cards in the mappings for that alias, and how many of them are not free: a server has them, the scan refused them, or their node does not answer. The same tab lists **unpriced flavors**, meaning flavors that match no enabled public price rule and would therefore bill zero. The dashboard shows the same capacity as a per-model usage bar.
+The provider's **GPU** tab shows capacity per model: the cards in the mappings for that alias, and how many of them are not free: a server has them, the scan refused them, or their node does not answer. The same tab lists **unpriced flavors**, meaning flavors that match no enabled public price rule and would therefore bill zero. The dashboard has a usage bar per model. It counts the cards for servers and those [for Kubernetes nodes](#cards-for-kubernetes-nodes) together, and a line below a model that has the second kind gives each.
+
+If the portal cannot read the clusters, cards reserved for future nodes may appear free. The dashboard and the project's **Quota** tab show a warning next to the counts. Check again when the clusters respond, even if the project's own usage is available.
 
 ### Where the cards sit
 
@@ -213,16 +215,83 @@ Run it once, and again after you add, move or remove a card, change its mapping,
 - **It refuses a card** whose IOMMU group also holds another device of the host (a PCI bridge does not count), and one that a VM uses that ProxCloud did not make. ProxCloud then gives that card to no server. Mend the cause and scan again.
 - **A card listed in `gpus` belongs to ProxCloud.** Do not give it to a VM by hand: the portal's token does not see VMs outside its pools, and would hand the card out a second time.
 - **Two cards in one IOMMU group** only go to one server together. A flavor with one GPU does not get either of them, and the table says so on both.
-- **One mapping with several devices of a node** counts as one card, because Proxmox picks the device when the server starts. Make one mapping per card and put these into `gpus` in place of the old one. Leave the old mapping in Proxmox until no server uses it: such a server does not start without it, and all cards of the mapping stay taken as long as it is there. Its GPUs are still billed and counted in the quota: ProxCloud takes the number from the VM's `g-<model>x<n>` tag, so leave that tag as it is.
+- **One mapping with several devices of a node** counts as one card for servers, because Proxmox picks the device when the server starts. Make one mapping per card and put these into `gpus` in place of the old one. Leave the old mapping in Proxmox until no server uses it: such a server does not start without it, and all cards of the mapping stay taken as long as it is there. Its GPUs are still billed and counted in the quota: ProxCloud takes the number from the VM's `g-<model>x<n>` tag, so leave that tag as it is.
 - **A node that was not scanned** keeps working: its cards are used in the order of their PCI addresses. Servers that ask for one socket (`gpuSameSocket`) are refused there.
 
 The **GPU cards** table on the provider's GPU tab lists every card: its node and address, CPU socket, PCIe switch, link, who holds it and what is wrong with it. The link is the most that the card and its slot both take. Two equal cards can differ in it several times over, and ProxCloud does not choose by it.
 
 Servers that exist keep their cards in the order they have. **Sort GPUs** in that table gives a stopped server the same cards in the order of the table. Ask its owner first: programs in the guest may name GPUs by number.
 
+### Cards for Kubernetes nodes
+
+A card is for servers or for the nodes of Kubernetes clusters, not for both. The nodes of a node group are copies of one template, so ProxCloud cannot choose a card for each: Proxmox gives a node a free one when it starts. These cards therefore share **one mapping per model**, with one entry per card, on as many Proxmox nodes as you like. Its id begins with `k8s-`, which is how `gpu-scan.py` knows it, and `gpus` marks it with `"kubernetes": true`, without quotes around `true`:
+
+```json
+{
+  "gpu-pve1-1600": {"alias": "nvidia-3090"},
+  "k8s-nvidia-3090": {"alias": "nvidia-3090", "kubernetes": true}
+}
+```
+
+Begin the alias of an NVIDIA model with `nvidia-`. ProxCloud knows by it whose GPU it is: under another name a model is not offered for node groups, and **Create server** does not put the images with the driver first for it.
+
+Customers get these cards through node groups with a GPU flavor, once you turn that on for the Kubernetes provider ([Node groups with GPUs](/docs/platform-admin/cloud/kubernetes-clusters#node-groups-with-gpus)).
+
+To move cards from servers to Kubernetes:
+
+1. Choose cards that no server has, and take their mappings out of `gpus`. A server of a model that has only a Kubernetes mapping is refused. Look at the backups and snapshots too: a restore or a rollback that would bring back a card that is set apart now is refused, and a server that goes back to a mapping you deleted does not start.
+2. Delete these mappings in Proxmox. A Kubernetes mapping must be the only one that names its cards.
+3. Make the new mapping under **Datacenter → Resource Mappings**, with one entry per card.
+4. Copy `gpu-scan.py` of this version to each of its nodes and run it there as root with `--apply`, [as above](#where-the-cards-sit). It writes what it finds, a refusal too, into each entry.
+5. Add the mapping to `gpus` with `"kubernetes": true`.
+6. Run the script of step 2 of [Managed services](/docs/platform-admin/managed-services) again as root on a node. For every mapping of NVIDIA cards whose id begins with `k8s-` it lets the portal give a cluster's Proxmox token the cards. If it says that the mappings could not be read, run it again. On a site of the installer `make upgrade` does it.
+7. Open **Platform setup**, step 8. Its rows `kubernetes-gpu:…` say what is still missing, on this side and on the Kubernetes provider's.
+
+Proxmox may pick any entry, and it starts no VM with the mapping while one entry on that node does not fit the hardware. So **one bad entry takes the whole mapping out on its node**; the other nodes go on. The node offers no card while:
+
+- an entry names several devices or no IOMMU group, or two entries share a card or an IOMMU group. Cards of one IOMMU group can only be cards for servers;
+- another mapping names one of the cards, or a device of its IOMMU group;
+- an entry was not scanned, or not by the `gpu-scan.py` of this version;
+- the scan refused an entry or found another GPU in its IOMMU group, also one without a mapping;
+- Proxmox finds that a card has moved or is gone, or does not show the mapping any more;
+- a VM has one of the cards by its PCI address;
+- a card is not from NVIDIA, or older than Turing: the driver image for nodes does not support it.
+
+**GeForce cards** go to Kubernetes nodes only once you turn them on, as for servers: [GeForce cards](#geforce-cards).
+
+`GET /api/v1/admin/service/{id}/gpu-info` has these cards under `kubernetes`, and so has the MCP tool `get_gpu_capacity`: per node the cards, how many are in use and by whom, how many are free, and each problem with what to do. A card that a cluster holds for a node that is not made yet is in use too, the maximum of an autoscaled node group included. The provider's **GPU** tab shows the same in its table **GPUs for Kubernetes nodes** (from v0.19.0); the tables **GPU capacity for servers** and **GPU cards** are about the cards for servers only.
+
+A VM made by hand that names the mapping has one of its cards, until it is removed from that VM; no new scan is needed then. It is counted only if the portal's token sees the VM, so do not make one outside ProxCloud's pools.
+
+Counting a card as in use is one thing, billing it another. A server of a project is billed for its cards, and they count in its quota, whichever mapping they come from. A VM that somebody put into a project's pool by hand takes a card here, but it is billed and counted in the quota only if ProxCloud lists it as a server: once it has the tag `proxcloud`.
+
+### Servers with the NVIDIA driver
+
+Two images have the NVIDIA driver, Docker and the NVIDIA Container Toolkit inside: `ubuntu-2604-nvidia` and `ubuntu-2404-nvidia`. From v0.19.0 the portal makes them on your site from the plain Ubuntu images it offers: **Add NVIDIA driver** on **System > Template updates** ([Template updates](/docs/platform-admin/cloud/template-updates)). A site that builds its templates can also build them, with `make templates` or the workflow; [images/README.md](https://github.com/mutex-solutions/proxcloud/blob/main/images/README.md#the-nvidia-driver) says how, and what they hold. ProxCloud hands out no NVIDIA file: the packages go from Ubuntu and NVIDIA straight to your site, and NVIDIA's licence applies to you, who run it. Both ways ask for your yes.
+
+Once made, customers see them like any image. They go with a GPU flavor whose card the driver supports:
+
+- **Turing and newer.** For an older card, a Tesla P40 or V100 say, a create or rebuild with these images is refused. Plain images go on working with it.
+- **GeForce and Titan cards only after you turn them on**: see [GeForce cards](#geforce-cards).
+
+Plain images, customers' own images and passthrough are not touched by these rules, and a customer who installs the driver by hand is not looked at. If you already offer an image of your own under one of these two names, the same rules apply to it.
+
+In the customer console a flavor with an NVIDIA GPU puts the images with the driver first and picks one by itself. If you arrange images in groups under **System → Instances**, put these images into a group: an image that is in no group is not offered there.
+
+### GeForce cards
+
+NVIDIA licenses GeForce software for cards you own and not for data centres (clause 2.8 of [its licence](https://www.nvidia.com/en-us/drivers/nvidia-license/)), so only you can say whether it fits your site. One switch per Proxmox provider answers for servers and for Kubernetes nodes: **Offer the images for GeForce cards too** (from v0.19.0). It is off until you turn it on.
+
+- **Where it is.** On the provider's **GPU** tab, once the provider has a mapping in `gpus`, and in the dialog **Add NVIDIA driver** when Proxmox shows a GeForce card or cannot say. `PUT /api/v1/admin/service/{id}/nvidia-driver` with `{"geforce": true}` does the same. In the provider's `config` it is `nvidiaDriver.geforce`.
+- **While it is off** a create or rebuild of a server with a GeForce or Titan card from an image with the driver inside is refused, and so are a new node group with such a card and more nodes for one that is there, because every Kubernetes node with a GPU runs NVIDIA's driver. The customer reads that the operator has not turned it on, and **Create server** then offers the plain images for that model.
+- **What it does not touch:** servers and node groups that exist, also when you turn it off again (a group goes on scaling within its maximum, and its nodes are replaced), plain images and other cards.
+- **Which cards count.** ProxCloud tells such a card by the name that Proxmox shows for it, and a card without a name counts as one. A new workstation card can be without a name when the node's list of PCI names is older than the card: `update-pciids` on the node fetches the newest list.
+
+The portal keeps beside it, in `nvidiaDriver.licence`, who confirmed NVIDIA's licence in **Add NVIDIA driver**. No save of the provider changes that.
+
 ### Per-project GPU quota
 
-On a project's **Quota** tab, set per-model device limits (`nvidia-a6000 → 4`, or `*` as a catch-all). ProxCloud enforces them when servers are created or resized through the client portal or API. A request that would exceed the limit is rejected with a clear error. No entry means unlimited.
+On a project's **Quota** tab, set per-model device limits (`nvidia-a6000 → 4`, or `*` as a catch-all). ProxCloud enforces them when servers with GPUs are created, resized or restored through the client portal or API, and when a Kubernetes cluster gets a node group with GPUs or a higher maximum for one. They count over all of the project's locations, and a node group counts at its maximum: the page shows what it holds beyond the nodes that run. A request that would exceed the limit is rejected with a clear error. No entry means unlimited.
 
 ## PowerDNS: Test connection
 

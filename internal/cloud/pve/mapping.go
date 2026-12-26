@@ -34,7 +34,8 @@ func PCIMappingsHidden(ids []string) string {
 }
 
 // PCIMappingProblems has node compare its entries with its hardware (check-node: a card that moved, another IOMMU
-// group) and answers what it finds, by mapping id.
+// group) and answers what it finds, by mapping id. A mapping that is not in the answer was not compared: it is gone, or the
+// token no longer sees it.
 func (c *Client) PCIMappingProblems(ctx context.Context, node string) (map[string][]string, error) {
 	var rows []struct {
 		ID     string `json:"id"`
@@ -47,6 +48,7 @@ func (c *Client) PCIMappingProblems(ctx context.Context, node string) (map[strin
 	}
 	out := map[string][]string{}
 	for _, m := range rows {
+		out[m.ID] = []string{}
 		for _, p := range m.Checks {
 			out[m.ID] = append(out[m.ID], p.Message)
 		}

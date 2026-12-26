@@ -233,6 +233,30 @@ An ACL on a path replaces what the parent passes down for that user or token. Th
 
 `Permissions.Modify` is a big right: a stolen portal token can grant itself anything on those paths. `User.Modify` is granted on the group's path and never on `/access/groups`: there PVE takes it for every user of the cluster, `root@pam` included ([the mint grant](#the-mint-grant-in-m1)). Without these grants a cluster create is refused, or the provider runs in `sharedWorkers` mode (docs/managed-k8s.md): the tenant reads `409 Could not mint the cluster's Proxmox tokens: the operator must fix a permission of the portal on Proxmox first…`, and PVE's own `Permission check failed (<path>, <privileges>)` goes to the operator, in the API log and in the audit event of the refused create ([a row of the portal's own on a store or a zone](#a-row-of-the-portals-own-on-a-store-or-a-zone)). This list ran on a real cluster (PVE 9.2) with no other grant: create, scale-out, delete, a refused create. That run predates the group: its `User.Modify` sat on `/access/groups`, and the grant on `/access/groups/proxcloud-kube` has not run on a cluster yet. It also held `ProxCloudKubeMint` on `/pool`; a create without that row has not run on a cluster yet either. Without `User.Modify`, `POST /access/users/{user}/token/{name}` answers 403 even for the token's own user, and `PUT /access/acl` wants `Permissions.Modify` on `/sdn/zones/...` and `/nodes`, and `Permissions.Modify` or `Datastore.Allocate` on `/storage/...`; on `/pool/<pool>` it wants `Permissions.Modify`, or `Pool.Allocate` and every privilege of the role written.
 
+#### GPUs for Kubernetes nodes
+
+From v0.19.0, and only on a site where [node groups can have GPUs](managed-k8s.md#gpu-node-groups). CAPMOX names the mapping of the cards in
+the config of a new VM, and Proxmox asks for `Mapping.Use` on `/mapping/pci/<mapping>` then. The portal writes the row for the cluster's token
+(`PVEMappingUser`, built-in) with the first node group that gets cards from the mapping. `Pool.Allocate` or a right that Proxmox lets a holder pass
+on does not help here: it wants `Permissions.Modify` on the mapping's path. So each mapping of cards for Kubernetes nodes needs these rows, without
+propagate:
+
+| Principal | Path | Role | Why |
+|---|---|---|---|
+| `capmox@pve` (user) | `/mapping/pci/<mapping>` | `PVEMappingUser` | A cluster's token has no more than its user |
+| `proxcloud@pve!platform` (user and token) | the same | `ProxCloudKubeMint` | The right to write the row of a cluster's token |
+| `proxcloud@pve!platform` (user and token) | the same | `ProxCloudPlatform` | A row on a path replaces what `/mapping/pci` passes down |
+
+**The [managed-services script](#managed-services) writes them**, and so does stage 10 of the installer (`mode: split`, at every `make install` and
+`make upgrade`). So make the mapping first, then run one of the two again. Both take every PCI mapping whose id begins with `k8s-` and that has an NVIDIA
+card, because Proxmox has no field for the mark in the provider's `gpus`. **Do not begin the id of another mapping of NVIDIA cards with `k8s-`.**
+The rows are never on `/mapping/pci` itself. A mapping that is gone, or that goes to servers again, keeps its rows until you take them away:
+`pveum acl delete /mapping/pci/<mapping> --users capmox@pve --roles PVEMappingUser`, and the same for the other four.
+
+Without the rows of the portal a node group with GPUs is refused with 409, and the API log has Proxmox's reason. Without that of `capmox@pve` the
+nodes are not made, and the node group says so. The row `kubernetes-gpu:rights` of the [Check](managed-k8s.md#check-what-is-missing) tells both before a customer
+does. A stolen portal token can point such a mapping at any PCI device of a node. Not run on a Proxmox node with GPUs yet.
+
 #### A row of the portal's own on a store or a zone
 
 An ACL row on a path replaces, for that user or token, everything its parents pass down. The mint role sits on `/storage` and `/sdn/zones` with propagate, so it reaches every store and zone **except** one where `proxcloud@pve` or its token holds a row of its own with another role. On such a path PVE refuses the cluster token's row (`403 Permission check failed (/storage/<store>, Permissions.Modify|Datastore.Allocate)`) and every cluster create that boots from that store fails. This happened on a production site on v0.8.0 (2026-11-17): it had older rows `ProxCloudPlatform` on `/storage/nvme-u2` and two other stores, written before the managed-services script existed; every tenant cluster create answered `502`, and the Check was green because it read `/storage` alone.
@@ -395,7 +419,7 @@ Connect enables a new source only after setting permissions. It reuses an existi
 
 ## Managed services
 
-Managed Kubernetes and databases from the operator console ([ADR 0009](adr/0009-managed-services-platform-lifecycle.md)) run on a platform of their own: a seed VM (k3s with Cluster API, CAPMOX and ArgoCD) in pool `proxcloud-seed`, and a workload cluster in `proxcloud-system`. The portal never holds root on Proxmox, so the operator creates two more tokens with the same script: `GET /api/v1/admin/setup/proxmox-script?managedServices=true&bootStorage=<store>&isoStorage=<store>` adds the block below to the portal token script. `bootStorage` (required) holds the boot disks of the seed and the workload VMs and the volumes of their `std` StorageClass; `isoStorage` (default `local`) is the node-local store of their bootstrap ISOs and the seed's CD. Both are refused unless they are plain storage ids, like `importStorage`. The block adds the roles `ProxCloudCAPI`, `ProxCloudCSI`, `ProxCloudKubeMint` and `ProxCloudKubeToken`, the pool `proxcloud-seed`, the users `capmox@pve` and `csi@pve` with the privilege-separated tokens `capi` and `csi`, the group `proxcloud-kube` with those two users in it, the rows of the table below, the lines that take an earlier script's mint grant off `/access/groups` and `/pool` ([an existing site](#an-existing-site)), and ends with what both tokens hold on both platform pools. The two secrets are printed once; when a token exists already the script says so, prints no secret and still writes the rows. The Managed services page shows this script in its step 2 and takes the two secrets; the durable job of the API then uses them ([managed-services.md](managed-services.md#3-proxmox-identities)).
+Managed Kubernetes and databases from the operator console ([ADR 0009](adr/0009-managed-services-platform-lifecycle.md)) run on a platform of their own: a seed VM (k3s with Cluster API, CAPMOX and ArgoCD) in pool `proxcloud-seed`, and a workload cluster in `proxcloud-system`. The portal never holds root on Proxmox, so the operator creates two more tokens with the same script: `GET /api/v1/admin/setup/proxmox-script?managedServices=true&bootStorage=<store>&isoStorage=<store>` adds the block below to the portal token script. `bootStorage` (required) holds the boot disks of the seed and the workload VMs and the volumes of their `std` StorageClass; `isoStorage` (default `local`) is the node-local store of their bootstrap ISOs and the seed's CD. Both are refused unless they are plain storage ids, like `importStorage`. The block adds the roles `ProxCloudCAPI`, `ProxCloudCSI`, `ProxCloudKubeMint` and `ProxCloudKubeToken`, the pool `proxcloud-seed`, the users `capmox@pve` and `csi@pve` with the privilege-separated tokens `capi` and `csi`, the group `proxcloud-kube` with those two users in it, the rows of the table below, those of [every mapping of GPUs for Kubernetes nodes](#gpus-for-kubernetes-nodes) that Proxmox has (from v0.19.0), the lines that take an earlier script's mint grant off `/access/groups` and `/pool` ([an existing site](#an-existing-site)), and ends with what both tokens hold on both platform pools. The two secrets are printed once; when a token exists already the script says so, prints no secret and still writes the rows. The Managed services page shows this script in its step 2 and takes the two secrets; the durable job of the API then uses them ([managed-services.md](managed-services.md#3-proxmox-identities)).
 
 <!-- generated: the lines GET /api/v1/admin/setup/proxmox-script?gpu=true&managedServices=true&bootStorage=local-lvm&isoStorage=local adds -->
 ```sh
@@ -448,6 +472,18 @@ grant '/sdn/zones' 'ProxCloudKubeMint' 1
 grant '/sdn/zones' 'ProxCloudPlatform' 1
 grant '/nodes' 'ProxCloudKubeMint' 0
 grant '/pool/proxcloud-seed' 'NoAccess' 1
+# GPUs for the nodes of tenant clusters: every PCI mapping of NVIDIA cards whose id begins with k8s-. The portal may then let
+# the token of a cluster use it. Run this script again after such a mapping was made
+PC_GPUS=$(pvesh get /cluster/mapping/pci --output-format json | perl -MJSON::PP -e 'my $l = eval { decode_json(join "", <STDIN>) }; ref $l eq "ARRAY" or exit 1; for (@$l) { print "$_->{id}\n" if $_->{id} =~ /^k8s-[A-Za-z0-9_-]+$/ && grep { /(^|,)id=10de:/i } @{ $_->{map} || [] } }') || {
+  PC_GPUS=
+  echo "The PCI mappings could not be read, so the rows for GPUs of Kubernetes nodes were not written. If this site has such cards, run this script again." >&2
+}
+for PC_GPU in $PC_GPUS; do
+  echo "The GPUs of the PCI mapping $PC_GPU can go to Kubernetes nodes."
+  pveum acl modify "/mapping/pci/$PC_GPU" --users 'capmox@pve' --roles 'PVEMappingUser' --propagate 0
+  grant "/mapping/pci/$PC_GPU" 'ProxCloudKubeMint' 0
+  grant "/mapping/pci/$PC_GPU" 'ProxCloudPlatform' 0
+done
 # a row of this user or token on a single store, zone or vnet replaces what /storage and /sdn/zones pass down there, the
 # mint role too, and a tenant cluster on that store is then refused. The mint role is written next to each such row,
 # for the one that holds the row (a row for the other would replace what that one inherits), propagated as the row is
@@ -756,6 +792,7 @@ grant /pool/proxcloud-system  NoAccess          1 proxcloud@pve platform
 grant /sdn                    ProxCloudPlatform 1 proxcloud@pve platform
 grant /storage                ProxCloudPlatform 1 proxcloud@pve platform
 grant /mapping/pci            ProxCloudPlatform 1 proxcloud@pve platform
+# each mapping of GPUs for Kubernetes nodes: "GPUs for Kubernetes nodes" above
 
 # CAPI (services cluster)
 grant /                        ProxCloudCAPI     0 capmox@pve capi

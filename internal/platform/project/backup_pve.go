@@ -18,6 +18,18 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
+// Check the whole site, not just the project's current bindings. Two providers can use different names for
+// the same store. Only a known single-provider site can trust a project stamp alone.
+func (h *Handler) pveBackupScope(ctx context.Context, ps *pve.Service) *pve.Service {
+	scoped := *ps
+	other, err := h.esSvc.HasOtherProxmox(ctx, ps.ServiceID)
+	if err != nil {
+		slog.Warn("backup: cannot check for other providers, checking machine UUIDs", "err", err)
+	}
+	scoped.CheckBackupUUID = other || err != nil
+	return &scoped
+}
+
 // pveBackupAction handles LIST_BACKUPS / CREATE_BACKUP / RESTORE_BACKUP / DELETE_BACKUP on a SERVER. Returns handled.
 func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, action string, data map[string]any) bool {
 	if cr.Type != cloud.TypeServer {
@@ -43,6 +55,7 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 	if !ok {
 		return true
 	}
+	ps = h.pveBackupScope(ctx, ps)
 	if h.seeds != nil {
 		ps.SeedArtifacts = h.seeds.artifacts
 	}
@@ -75,8 +88,8 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 		}
 	case "RESTORE_BACKUP":
 		request := pgdoc.NewID()
+		defer h.settleGPUHold(ctx, ps, proj, es, cr, request) // once the row says what the server has: the quota goes by one of the two
 		archivedAt, err = ps.RestoreServerBackup(ctx, proj.ID, cr.ExternalID, store, id, h.pveRestoreGuard(ps, proj, es, cr, request))
-		h.settleGPUHold(ctx, ps, proj, es, cr, request)
 	case "DELETE_BACKUP":
 		err = ps.DeleteServerBackup(ctx, proj.ID, cr.ExternalID, store, id)
 	}
@@ -111,9 +124,6 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 // can hold more vCPUs and RAM than a server resized down since, a GPU it has left, and a disk now on another server.
 func (h *Handler) pveRestoreGuard(ps *pve.Service, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, request string) pve.RestoreGuard {
 	return func(ctx context.Context, cur, archive pve.VMConfig) (map[string]pve.RestoreVolume, error) {
-		if err := h.enforcePVEGPURestore(ctx, proj, es, cur, archive); err != nil {
-			return nil, err
-		}
 		rows, err := h.cloud.FindByServiceProjectAndType(ctx, es.ID, proj.ID, cloud.TypeVolume)
 		if err != nil {
 			return nil, err
@@ -130,7 +140,7 @@ func (h *Handler) pveRestoreGuard(ps *pve.Service, proj *Project, es *externalse
 		if err := h.enforcePVEQuota(ctx, proj, es, pveQuotaDemand{VCPUs: vcpus, RAMMb: ramMb, DiskGb: diskGb}); err != nil {
 			return nil, err
 		}
-		if err := h.holdGPUsBack(ctx, ps, proj, es, cr, archive, request); err != nil {
+		if err := h.holdGPUsBack(ctx, ps, proj, es, cr, cur, archive, request); err != nil {
 			return nil, err
 		}
 		return pveRestoreVolumes(rows, cr.ExternalID), nil
@@ -191,9 +201,12 @@ func (h *Handler) pveDateRestoredVolumes(ctx context.Context, es *externalservic
 	}
 }
 
-// enforcePVEGPURestore gates the GPUs a restore would bring back. It counts them like the sync (pve.GPUCounts), since
-// that is what the VM would hold; devices the server has now are its own and count once.
-func (h *Handler) enforcePVEGPURestore(ctx context.Context, proj *Project, es *externalservice.ExternalService, cur, archive pve.VMConfig) error {
+// enforcePVEGPURestore gates the GPUs a restore of the server serverExtID would bring back. It counts them like the sync
+// (pve.GPUCounts), since that is what the VM would hold; devices the server has now are its own and count once, and what an
+// earlier restore of it holds is what this one brings back. The project's GPU quota is locked until unlock, never nil, is
+// called: once the hold that the next check counts is there.
+func (h *Handler) enforcePVEGPURestore(ctx context.Context, proj *Project, es *externalservice.ExternalService, serverExtID string, cur, archive pve.VMConfig) (unlock func(), err error) {
+	unlock = func() {}
 	have := pve.GPUCounts(cur, es.PVEGPUAliasOf)
 	var usage map[string]int
 	for alias, n := range pve.GPUCounts(archive, es.PVEGPUAliasOf) {
@@ -204,15 +217,18 @@ func (h *Handler) enforcePVEGPURestore(ctx context.Context, proj *Project, es *e
 			continue
 		}
 		if usage == nil {
-			var err error
-			if usage, err = h.cloud.GPUUsageByProject(ctx, proj.ID); err != nil {
-				return errQuotaUsageUnavailable()
+			free, herr := h.gpuQuotaLock(ctx, proj.ID)
+			if herr != nil {
+				return unlock, herr
+			}
+			unlock = free
+			if usage, _, err = h.gpusUsed(ctx, proj.ID, gpuHoldID(es.ID, serverExtID, "")); err != nil {
+				return unlock, errQuotaUsageUnavailable().WithCause(err)
 			}
 		}
 		if usage[model]+more > limit {
-			return httpx.NewError(http.StatusConflict, http.StatusConflict,
-				fmt.Sprintf("GPU quota exceeded for %s: %d in use, %d requested, limit %d", model, usage[model], more, limit))
+			return unlock, errGPUQuota(model, usage[model], more, limit)
 		}
 	}
-	return nil
+	return unlock, nil
 }

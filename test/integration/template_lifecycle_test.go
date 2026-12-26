@@ -51,10 +51,12 @@ type fakePVEAPI struct {
 	nextPID   int
 	// knobs
 	ciStatus      string
-	failTagWrites bool     // a config write carrying tags answers 500 (unreachable/changed)
-	content       []any    // what every storage's content listing answers
-	destroys      []string // the query of every VM destroy
-	down          bool     // the whole API answers 503 (cluster unreachable)
+	failTagWrites bool           // a config write carrying tags answers 500 (unreachable/changed)
+	content       []any          // what every storage's content listing answers
+	destroys      []string       // the query of every VM destroy
+	down          bool           // the whole API answers 503 (cluster unreachable)
+	answers       map[string]any // the answer of a path that nothing below knows
+	onConfig      func(vmid int) // runs at each read of a VM's config
 }
 
 func newFakePVEAPI() *fakePVEAPI {
@@ -77,6 +79,10 @@ func (f *fakePVEAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	write := func(v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
 	path := strings.TrimPrefix(r.URL.Path, "/api2/json")
+	if v, ok := f.answers[path]; ok {
+		write(v)
+		return
+	}
 	switch {
 	case path == "/cluster/resources" && r.Form.Get("type") == "node":
 		write([]any{map[string]any{"type": "node", "node": "pve1", "status": "online"}})
@@ -149,6 +155,9 @@ func (f *fakePVEAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mut := func(verb string) { f.mutations = append(f.mutations, fmt.Sprintf("%s %d", verb, vmid)) }
 	switch {
 	case rest == "/config" && r.Method == http.MethodGet:
+		if f.onConfig != nil {
+			f.onConfig(vmid)
+		}
 		out := map[string]any{"digest": strconv.Itoa(vm.digest)}
 		for k, v := range vm.cfg {
 			out[k] = v

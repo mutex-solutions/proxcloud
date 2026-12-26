@@ -22,7 +22,7 @@ func TestBulkAttachRouteGates(t *testing.T) {
 		{"POST", "/admin/service/s/bulk-attach/preview"}, {"POST", "/admin/service/s/bulk-attach"},
 		{"GET", "/admin/service/s/bulk-attach/r"}, {"GET", "/admin/service/s/bulk-attach/r/items"},
 		{"POST", "/admin/service/s/bulk-attach/r/cancel"}, {"POST", "/admin/service/s/bulk-attach/r/retry"},
-		{"PUT", "/admin/service/s/attach-policy"},
+		{"PUT", "/admin/service/s/attach-policy"}, {"PUT", "/admin/service/s/nvidia-driver"},
 	}
 	tenant := &httpx.RequestContext{Sub: "tenant", Issuer: "tenant-realm"}
 	for _, rt := range routes {

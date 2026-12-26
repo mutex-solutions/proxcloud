@@ -7,7 +7,8 @@ the admin publish it (or withdraw a bad version); for sandbox images — mirrors
 the sandbox registry and pre-pulls it before templates switch. Scope chosen by the owner (2026-11-12):
 *the admin sees the latest available version and clicks update*; the lifecycle (§4) and the sandbox
 mirror (§5) were approved 2026-11-13. Nothing updates on its own: a smoke test runs by itself,
-publishing never does.
+publishing never does. One exception, from v0.19.0: once an operator has added the NVIDIA driver to an image, the portal adds
+it to the newer plain images too and offers the result when its test has passed (§4a).
 
 | Part | State |
 |---|---|
@@ -15,6 +16,7 @@ publishing never does.
 | Discovery: newest VM artifact per line, newest sandbox image per template, installed/pinned state | done |
 | VM import job (download by digest → verify → new **staged** template) | done, **off by default** (`PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true`) until lab-verified |
 | Lifecycle: smoke test → Publish → Withdraw + digest blocklist (§4) | done, behind the same flag, **not lab-verified** |
+| Images with the NVIDIA driver, made on the site from published plain images (§4a) | done, behind the same flag, starts only with the operator's yes to NVIDIA's licence, **not lab-verified** |
 | Sandbox mirror → prepull → pin switch from the portal (+ rollback) | done, **off by default** (`PROXCLOUD_TEMPLATE_UPDATES_SANDBOX_ENABLED=true`) until cluster-verified (§5) |
 | Signed VM catalog reader and operator approval (§2a) | done, **`follow` by default**; a catalog-only entry is importable only after an admin approves it; a withdrawn-upstream digest is refused (409 `digest_withdrawn_upstream`) |
 
@@ -626,7 +628,14 @@ hypervisor's L2. A VLAN-tagged network on such a bridge is allowed (its own segm
 pipeline builds). Smoke tests
 are serialized **per provider** (a static smoke IP is one VM at a time): a PostgreSQL session advisory
 lock `templateupdate-smoke:<service>`; a busy lock defers the job (`durablejobs.Store.Defer`: back to
-pending in 1 minute **without** spending an attempt).
+pending in 1 minute **without** spending an attempt). The lock goes with the process that holds it, and the VM that this
+process started stays. So with a static `ip` a job also looks, before the clone and again before the start, whether the VM of
+another smoke test or [driver image job](#4a-images-with-the-nvidia-driver-from-v0190) of the provider still runs on that
+address, and waits the same way (`smoke_address_taken`) until that job's next attempt or its clean-up has removed it (from
+v0.19.0). Not waited for: a VM that is stopped, one that no job of this portal made, and one on a node that is offline or was taken out of
+the cluster (a test VM does not start with its node). A node that Proxmox lists as online and that does not answer is waited for: the API log
+names the VM and the node. A VM that the clean-up cannot remove is named on the earlier job's record: remove it by hand, and the waiting job
+goes on.
 
 Steps (each PVE mutation right after a successful fence check; the template itself is only read):
 
@@ -966,6 +975,147 @@ Staged and withdrawn imports carry no `pc-public`/`pc-img-` at all, so `build.py
 A pipeline build publishes `pc-public` as before, so it can become the default over an older import
 (newest `pc-v-` wins) — expected.
 
+## 4a. Images with the NVIDIA driver (from v0.19.0)
+
+**Add NVIDIA driver** on the Template updates page makes, on the site, an image with the NVIDIA driver from a plain Ubuntu
+image that is published there. A site that imports its images has no build machine, and ProxCloud hands out no NVIDIA file:
+the packages go from Ubuntu's archive and NVIDIA's repository straight to the site. What is inside, and how kernel and driver
+stay in step on a server, is in [images/README.md](../images/README.md#the-nvidia-driver). It needs no GitHub integration.
+
+| Made from | Result | For |
+|---|---|---|
+| `ubuntu-2604`, `ubuntu-2404` (`pc-public`, imported or built) | `ubuntu-2604-nvidia`, `ubuntu-2404-nvidia`: driver, Container Toolkit, Docker, kernel and driver held | servers with a GPU flavor |
+| A Kubernetes node image of `ubuntu-2604`, each published version | the same version with driver and Container Toolkit, `nvidia` as containerd's default runtime; no Docker, no hold | [node groups with a GPU flavor](managed-k8s.md#gpu-node-groups): the portal finds the newest one on each Proxmox node by its tags. No other node group gets it, but where a Kubernetes provider names it in `config.cluster.imageVariants` |
+
+Code: [`nvidia.go`](../internal/templateupdates/nvidia.go) (the job), [`nvidia_runner.go`](../internal/templateupdates/nvidia_runner.go),
+[`nvidia_service.go`](../internal/templateupdates/nvidia_service.go) (lines, enqueue, follow-up, delete), the routes in
+[`templatenvidia.go`](../internal/platform/admin/templatenvidia.go), the scripts in [`images/embed.go`](../images/embed.go): they are the files that
+Packer runs for the same slugs, compiled into the API.
+
+**An existing site that updates and does nothing** gets nothing: no job runs, no image is made, plain images, node groups and servers
+stay as they are. The table `templateNvidia` is created empty.
+
+### What it needs
+
+- `PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true`, as an import does ([Enabling](#enabling)).
+- The provider's smoke-test network (`config.templateSmoke`), **with a way to `archive.ubuntu.com`, `security.ubuntu.com` and
+  `nvidia.github.io` and a nameserver**. The smoke test alone needs neither, so many sites have a network without one. The job then
+  ends with `archive_unreachable` and says so. The Kubernetes package source that a node image has (`pkgs.k8s.io`) is not needed.
+- Room on the plain image's store for the image and the copy that tests it: 24 GiB, or twice the plain image's disk and 4 GiB if that is
+  larger, beside the provider's `storageHeadroomPct`. A thin store writes about 4 GiB for each.
+- No graphics card, and no driver on a Proxmox host.
+
+### The licence and GeForce cards
+
+`GET /admin/template-updates/nvidia` answers whether the operator has confirmed that NVIDIA's licence applies to him, and the
+first `POST` needs `acceptLicence: true` (409 `licence_not_accepted` without it). Who confirmed and when is kept in
+`config.nvidiaDriver.licence` of the provider and in the audit log. It is asked once per provider; follow-up runs do not ask. Only this
+call writes the key: a save of the provider keeps it, also one that was opened before the yes or that sends `null` for the block, and a
+new provider never has it. Of two first calls at the same time one gives the yes. The same call can set the switch
+`config.nvidiaDriver.geforce`
+([GeForce cards](../web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#geforce-cards)), the same one as on the provider's **GPU** tab
+([`PUT …/nvidia-driver`](api.md#provider-region--apiv1adminservice)); the dialog shows it when one of the
+provider's GPU mappings is a GeForce card or a card without a name, and names the cards, or when Proxmox did not say what the cards are.
+The answers and the jobs of a call are written together: a call that is refused keeps nothing and starts nothing.
+
+### The job (`templateupdate.nvidia/v1`)
+
+One durable **external** job per line and Proxmox node that has the plain image; a queued or running one is answered instead of
+a second one. Its own runner takes one at a time, so an import does not wait behind it. A job holds the provider's smoke-test lock, because
+its VMs boot on that network, and the runner leaves a minute between two jobs so that a waiting smoke test gets its turn.
+
+1. **Check**: the smoke-test network (as for a smoke test), the plain image (still the same template and version, still published:
+   `base_gone`), the room (`no_room`), measured after what an attempt before had left is removed.
+2. **Clone** the plain template into `pc-templates` and boot it, exactly as the [smoke test](#smoke-test-templateupdatesmokev1) does: a
+   VM `pc-tu-smoke-<id>` on the smoke-test network, `ciupgrade=0`, a one-time SSH key, the root disk grown to 10 GiB, guest agent, OS and
+   cloud-init checked. Its codes are the smoke test's.
+3. **`apt-get update`**, with every failed source an error (apt alone ends with 0 when it reached nothing) and without the Kubernetes
+   source of a node image, of which nothing is fetched: `archive_unreachable`, with what apt says.
+4. **The scripts**, through the guest agent: `nvidia.sh`, then `nvidia-server.sh` for a server, or `nvidia-ctk runtime configure
+   --runtime=containerd --nvidia-set-as-default` for a node (it writes `/etc/containerd/conf.d/99-nvidia.toml`), then
+   `proxcloud-gpu check`. A script that ends with an error is `install_failed`, with its error lines (300 printable characters at most),
+   and so is one that a signal killed. 45 minutes for each.
+5. **Clean the guest**: `cleanup.sh`, as Packer runs it, and on a node before it `k8s-node-cleanup.sh`, the network and cloud state that the
+   node image build removes too (`cleanup_failed`). Power off.
+6. **Clean the config**: every key goes that the template of an [import](#steps-receipts-and-fencing) does not have (NIC, address, key,
+   `ciupgrade`, the build VM's cloud-init drive), and the import's own list is written, with a new cloud-init drive on the slot of
+   this kind and `onboot` on a node image (`config_failed` when something is left). Convert to a template, tagged only with the job's
+   mark `pc-tu-nvidia-<job>`: nothing finds it yet.
+7. **Smoke-test a fresh clone of the result**, the same test as an import's, then in that VM: `proxcloud-gpu check`, an NVIDIA module for the
+   **running** kernel, and Docker with the NVIDIA runtime and the hold (server) or containerd with it as the default (node):
+   `driver_check_failed`. There is no card in it, so it proves the packages, the boot and that kernel, module and libraries
+   fit. That `nvidia-smi` answers shows the first server with a GPU.
+8. **Publish**, one write of name and tags, only when the test passed, the template's config digest is the tested one (`template_changed`) and
+   the plain image is still the one of step 1 and offered (`base_gone`). A withdraw of the plain image's import waits for this write, or
+   the write for it (the lock of the import's digest), and an import on the blocklist counts as withdrawn whatever its tags say. When
+   Proxmox does not answer, the next attempt asks again, and keeps the test's result.
+
+| | Server image | Node image |
+|---|---|---|
+| Name | `ubuntu-2604-nvidia-<yyyymmddhhmm>` | `ubuntu-2604-nvidia-kube-v1.37.4-<yyyymmddhhmm>` |
+| Tags | `proxcloud;pc-public;pc-img-ubuntu-2604-nvidia;pc-v-<yyyymmddhhmm>` | `proxcloud;pc-k8s;pc-k8s-1-37-4;pc-k8s-os-ubuntu-2604-nvidia;pc-v-<yyyymmddhhmm>` |
+
+These are the tags of `images/build.py` and `images/k8s-node-template.sh`, so a site can build the server slug with `make templates` too: the newest
+`pc-v-` wins. The OS tag of a node image is never the plain line's: a plain node group does not get it. The description and the
+job's record (`templateNvidia`) name the plain template, the driver and package versions, and the sha256 of the scripts that ran.
+
+**Cut off at any point** (API restart, lost lease, no answer from Proxmox): nothing uses the template before step 8, so the next attempt
+removes what is there and starts over, from step 7 when the template was made. Three attempts, then the dead-job pass removes the rest
+(`ClaimDead`, every 10 minutes until it is done). Its VM may still run then, on the one address of the smoke-test network: other jobs of the
+provider wait for it ([smoke test](#smoke-test-templateupdatesmokev1)). A disk that Proxmox could not free is a warning on the image,
+with the volume and the command. The job destroys only VMs and templates that carry its mark in `pc-templates`. If the write of
+step 8 had landed, the job counts as done. A job is not replayed (409): press the button again. Every finished job writes a SYSTEM audit row.
+
+### It follows the plain image
+
+Every 5 minutes the runner looks at the providers whose licence is confirmed and that are not disabled. On each node it adds the driver to the
+plain image that new machines get, when its `pc-v-` is newer than that of every plain image it was added to there, and for Kubernetes
+also to every version newer than those it was added to. The older plain image that is left after a withdraw is not newer, and neither
+is a node image without `pc-v-` (`images/k8s-node-template.sh`) beside another plain image: for these there is the button.
+It does so **as long as one image of that kind that the portal made is offered on the provider**. A server line is a kind of its own;
+**all Kubernetes node images with the driver, of every version, are one kind**. Delete them all, or take them out of the catalog, and
+it stops: a run that is queued or running then publishes nothing (`not_followed`), unless somebody pressed the button for it. Pressing the
+button while such a run is queued or running starts no second one: the run counts as asked for from then on (`requestedBy` is the
+operator), and makes its image also when the older ones are deleted before it ends.
+A failed run is tried once more by itself after 24 hours, because Ubuntu publishes a kernel some hours before its driver at times. A new
+image moves no running server and no node group.
+
+Withdrawing a plain image does not withdraw the image that was made from it: delete that one, or publish a good plain image
+and let it follow.
+
+### Old images, and Delete
+
+Per node and line the two newest server images that the portal made stay, as with `images/build.py --keep`; older ones are destroyed when a new
+one is published. One that `config.templates` pins by its VMID at that moment stays (when the pins cannot be read, all stay and the job says so),
+and so does one whose `pc-public` tag an operator took off.
+Node images stay until the operator deletes them: a node group that names one clones it for its next machine.
+
+`DELETE /admin/template-updates/nvidia/{id}` destroys one image with the disks its config names. It is refused (409) while a linked clone
+uses its disk (`linked_clones`) or something names it (`template_in_use`, `details.users`: a node group, a version or image variant of a
+Kubernetes provider, a platform, an entry of `config.templates`). The check uses each cluster's recorded Proxmox provider, not the
+current default. If no record exists it counts the cluster on every provider. Two registrations can reach one Proxmox cluster at different
+addresses. If a worker names the same node and VMID through another registration, deletion stays blocked unless the portal can read
+and distinguish the two cluster root certificates (`pve-root-ca.pem`).
+
+During a rollout the portal checks both the Application and what Cluster API can still clone, including a removed group whose
+MachineDeployment is still there. A retained template alone is not a user.
+
+The management account needs to list MachineSets and ProxmoxMachineTemplates. Apply the updated `deploy/mgmt-cluster/rbac.yaml` or
+use `proxcloud-platform` chart 0.1.10 or later. If the portal cannot check the clusters, it shows `usageProblem` on node images and
+refuses their deletion with 502 `clusters_unreadable`. Server images remain available. Servers are full clones and are not touched.
+An image that is already gone frees its record only (`unchanged: true`).
+
+One lock per provider (`templateupdate-nvidia-images:<service>`, shared by all replicas) is held by a delete, by the removal of older images,
+by the publish and by the look for newer plain images; a save of the provider that changes `config.templates` takes it too. A delete or
+such a save that finds it taken answers 409 (`busy`): try again in a minute.
+
+A node image delete also takes a lock per Kubernetes version, across registrations and sites. A cluster create, group edit or upgrade
+that selects a driver image holds this lock until it writes the Application. It waits up to 10 seconds, then returns 409. The portal
+checks the selected templates on their own nodes because the cluster inventory can lag. Before asking Proxmox to destroy a node image,
+it tags the template `pc-tu-withdrawn`. If the delete is interrupted, the template stays out of selection. Retry **Delete** to finish.
+
+**Not run on a Proxmox host yet:** see [Open items](#7-open-items).
+
 ## 5. Sandbox templates — mirror, prepull, switch
 
 Approved by the owner (2026-11-13, automatic). Code: [`internal/templateupdates/sandbox*.go`](../internal/templateupdates),
@@ -1235,6 +1385,8 @@ hand-over = first install: nothing to read.
 |---|---|---|
 | See the page, discovery, placement, history, template states, blocklist, the publish-on-all-nodes report | `admin:service:read` | SUPER_ADMIN, ADMIN, SUPPORT |
 | Start a VM import, run a smoke test, publish, publish on all nodes, withdraw, delete a withdrawn template | `admin:service:manage` | SUPER_ADMIN, ADMIN |
+| See the images with the NVIDIA driver and their jobs | `admin:service:read` | SUPER_ADMIN, ADMIN, SUPPORT |
+| Add the NVIDIA driver to an image (with the licence and the GeForce switch), delete such an image | `admin:service:manage` | SUPER_ADMIN, ADMIN |
 | Approve / reject / reset a catalog entry, reset the catalog serial (§2a) | `admin:service:manage` | SUPER_ADMIN, ADMIN |
 | Start a sandbox mirror or rollback, delete a sandbox pin | `admin:service:manage` | SUPER_ADMIN, ADMIN |
 | Sandbox state, pin list (installer stage 55) | `admin:service:read` | SUPER_ADMIN, ADMIN, SUPPORT |
@@ -1252,6 +1404,10 @@ predates `VM.GuestAgent.Unrestricted` adds it as described in
 [proxmox-permissions.md](proxmox-permissions.md#proxcloudplatform) (`pveum role modify ProxCloudPlatform
 --append 1 --privs "VM.GuestAgent.Unrestricted …"`); the smoke network's bridge needs `SDN.Use` as for
 any NIC ([proxmox-permissions.md](proxmox-permissions.md#pveum-commands)).
+
+The [images with the NVIDIA driver](#4a-images-with-the-nvidia-driver-from-v0190) need no right beside these and the import's:
+`VM.GuestAgent.Unrestricted` also covers the scripts (`file-write` and `exec`), and `VM.Allocate` the template and its delete. To tell a GeForce
+card, the portal reads `GET /nodes/{node}/hardware/pci` (`Sys.Audit`, in the role on `/`).
 
 ## Known issue: Ubuntu 26.04 images exported before the orphan-file fix
 
@@ -1365,6 +1521,13 @@ debugfs -w -f /tmp/orphan-fix.cmd "$D"
   driver: an operator who closes the dialog pauses it. It does not write `config.cluster.versions`. The one-job rule
   reads the import and smoke receipts of the provider, so a job started by hand in the moment between the check and
   the enqueue can still overlap; the provider's own smoke lock keeps two smoke tests apart in every case.
+
+- **Images with the NVIDIA driver: not run on a Proxmox host, nor on a machine with a card.** Owed on a lab: the button for a server line
+  and a node line, twice; a smoke-test network without internet; the portal stopped in the middle, and then, with a static smoke-test address, the
+  node of that job taken down and an import smoke-tested on another node; the config of the result in Proxmox
+  (`qm config`) against an import's, with the cloud-init drive deleted and made again; the disk of the second image on each kind of store;
+  a server with a GPU flavor from the image (`nvidia-smi` and `docker run --gpus all`); a cluster whose node group uses the node image.
+  What ran is in [template-os-baseline.md](template-os-baseline.md#images-the-portal-adds-the-driver-to).
 
 - **Sandbox mirror not cluster-verified**: no sandbox cluster, Zot, GHCR or PAT was used. Verify on the
   lab: the Zot rule set (`mirror` creates `library/sandbox-x:tag`, cannot push an existing tag, cannot

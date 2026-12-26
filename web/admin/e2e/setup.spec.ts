@@ -595,6 +595,20 @@ test("Managed services is an optional step after Go live that shows the installa
   await expect(page.getByText(/The last run of managed services lab failed/).first()).toBeVisible()
   expect(await page.getByRole("tab", { name: /7\. Go live/ }).innerText()).toBe(goLive)
 
+  // What GPUs for Kubernetes nodes lack is told here, row by row.
+  const status = statusWith({})
+  const gpus = [
+    { id: "installation", state: "done", message: "Managed services lab are installed" },
+    { id: "kubernetes-gpu:cards", state: "done", message: "Cards for Kubernetes nodes are on pve1." },
+    { id: "kubernetes-gpu:rights", state: "attention", message: "The portal token lacks Permissions.Modify on /mapping/pci/k8s-nvidia-3090\nRun the managed-services script again" },
+  ]
+  status.steps.push({ id: "managed", state: "attention", summary: "GPUs lack a right", items: gpus })
+  await openStep(page, "managed", { "GET /admin/setup/status": status })
+  const rows = page.getByRole("list", { name: "Checks of this step" }).getByRole("listitem")
+  await expect(rows).toHaveCount(3)
+  await expect(rows.nth(2)).toContainText("Needs attention")
+  await expect(rows.nth(2)).toContainText("Run the managed-services script again")
+
   // An API without the step (an older one) leaves the tab without a state.
   await openStep(page, "managed", { "GET /admin/setup/status": statusWith({}) })
   await expect(page.getByRole("tab", { name: /8\. Managed services/ })).toContainText("(Unknown)")

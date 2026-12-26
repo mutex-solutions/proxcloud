@@ -16,6 +16,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 )
 
 // Fifty server creates sent together against a quota of three servers: each one's row exists only minutes later, so
@@ -148,14 +149,17 @@ func TestPVEQuotaReservationHoldsParallelCreates(t *testing.T) {
 		}
 	}
 
-	// GPUs: the count is held with the rest.
+	// GPUs: the count is held with the rest, over the project's locations.
+	h.SetSDNLock(lock.New(db))
+	elsewhere := *es
+	elsewhere.ID = "elsewhere"
 	var gpuPassed int64
 	var wg sync.WaitGroup
-	for range 20 {
+	for i := range 20 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, _, herr := h.reservePVEServer(ctx, proj, es, pveQuotaDemand{}, "nvidia-p40", 1, ""); herr == nil {
+			if _, _, herr := h.reservePVEServer(ctx, proj, []*externalservice.ExternalService{es, &elsewhere}[i%2], pveQuotaDemand{}, "nvidia-p40", 1, ""); herr == nil {
 				atomic.AddInt64(&gpuPassed, 1)
 			}
 		}()

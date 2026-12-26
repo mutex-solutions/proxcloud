@@ -258,6 +258,18 @@ type templateReader interface {
 }
 
 func importTemplateBy(ctx context.Context, pv templateReader, name, digest, node string, vmid int) (pve.VMConfig, error) {
+	cfg, err := poolMember(ctx, pv, node, vmid)
+	if err != nil {
+		return nil, err
+	}
+	if !isTemplate(cfg) || cfg.Str("name") != name || !hasTagValue(cfg.Str("tags"), TagSource+digestPrefix(digest)) {
+		return nil, lcErr(http.StatusConflict, "template_mismatch", fmt.Sprintf("VM %d on %s is not this import's template (name, template flag or source tag differ)", vmid, node))
+	}
+	return cfg, nil
+}
+
+// poolMember reads the config of VM vmid on node, which must be in pool pc-templates (read from /pools).
+func poolMember(ctx context.Context, pv templateReader, node string, vmid int) (pve.VMConfig, error) {
 	pool, err := pv.GetPool(ctx, pve.TemplatePool)
 	if err != nil {
 		return nil, err
@@ -275,13 +287,7 @@ func importTemplateBy(ctx context.Context, pv templateReader, name, digest, node
 	if pve.IsNotFound(err) {
 		return nil, lcErr(http.StatusConflict, "template_missing", fmt.Sprintf("VM %d on %s no longer exists", vmid, node))
 	}
-	if err != nil {
-		return nil, err
-	}
-	if !isTemplate(cfg) || cfg.Str("name") != name || !hasTagValue(cfg.Str("tags"), TagSource+digestPrefix(digest)) {
-		return nil, lcErr(http.StatusConflict, "template_mismatch", fmt.Sprintf("VM %d on %s is not this import's template (name, template flag or source tag differ)", vmid, node))
-	}
-	return cfg, nil
+	return cfg, err
 }
 
 // SyncImportedTemplates is the provider sync's pass over the templates of the provider that one of recs holds
@@ -792,9 +798,11 @@ func joinInts(ids []int) string {
 	return strings.Join(out, ", ")
 }
 
+func lifecycleLock(digest string) string { return "templateupdate-lifecycle:" + digest }
+
 // lockDigest serializes lifecycle actions on one artifact across API replicas.
 func (s *Service) lockDigest(ctx context.Context, digest string) (func(), error) {
-	release, ok, err := s.DB.TryAdvisoryLock(ctx, "templateupdate-lifecycle:"+digest)
+	release, ok, err := s.DB.TryAdvisoryLock(ctx, lifecycleLock(digest))
 	if err != nil {
 		return nil, err
 	}

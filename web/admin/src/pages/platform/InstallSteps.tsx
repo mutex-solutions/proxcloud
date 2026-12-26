@@ -881,7 +881,8 @@ export function IdentitiesStep({ installation, tokenId, canManage }: { installat
         It is made for the boot store <code>{boot}</code> and the ISO store <code>{iso}</code>: after changing either in step 1, run it again.
         It prints no secret. Its last line starts with <code>{ENROLL_PREFIX}</code> and carries the secrets of the tokens it made: paste that line below.
         When one of the two tokens exists already and is not this installation's, the command stops before it changes anything and prints
-        the command that removes the token, for you to run once you know nothing else uses it. GPU permissions stay with the script of Platform setup.
+        the command that removes the token, for you to run once you know nothing else uses it. The script of Platform setup gives the
+        permissions for GPUs of servers. This command gives those for GPUs of Kubernetes nodes: run it again after you made a mapping of such cards.
       </p>
       {script.isLoading ? <Skeleton className="h-40" /> : null}
       <ErrorNote title="The command could not be generated" error={script.error} />

@@ -132,6 +132,46 @@ assert store["gpu1"][1] == ID % (3, "other", "0000:16:00.0"), store  # another n
 assert {k: store[k] for k in others} == others, store
 assert "up to date" in run("--apply") and len(writes) == 3, writes
 
+# A mapping for Kubernetes holds many cards of one node: each entry gets the text of its own card, a refusal included.
+store.clear()
+store.update({
+    "k8s-a": [ID % (27, node, "0000:16:00.0"), ID % (62, node, "0000:87:00.0") + ",description=slot 4", ID % (3, "other", "0000:16:00.0")],
+    "k8s-b": [ID % (63, node, "0000:89:00.0"), ID % (61, node, "0000:86:00.0")],
+    "k8s-one": [ID % (65, node, "0000:8c:00.0")],
+    "k8s-two": [ID % (70, node, "0000:91:00.0;0000:91:00.1")],
+    "k8s-peer": [ID % (70, node, "0000:92:00.0")],
+    "gpu2": [ID % (61, node, "0000:86:00.0")],
+})
+writes.clear()
+put("pve/local/qemu-server/101.conf", "tags: pc-k8s-c1;proxcloud\nhostpci0: mapping=k8s-a,pcie=1")
+put("pve/local/qemu-server/900.conf", "tags: ops\nhostpci0: mapping=k8s-a\nhostpci1: mapping=k8s-b\nhostpci2: mapping=k8s-one")
+before = json.dumps(store)
+out = run()
+assert json.dumps(store) == before and out.count("mapping k8s-a: proxcloud ") == 1 and out.count("mapping k8s-a: slot 4 proxcloud ") == 1, out
+assert "mapping k8s-a: VM 900, which ProxCloud did not make, has a card of it" in out and "VM 101" not in out, out
+assert "mapping k8s-two has an entry that names several devices" in out and "make one mapping per card" not in out, out
+assert out.count("has to be the only one that names this card") == 1 and "keep one in the provider's gpus" not in out, out
+run("--apply")
+assert sorted(writes) == ["gpu2", "k8s-a", "k8s-b", "k8s-one", "k8s-peer"], writes
+a, b = store["k8s-a"], store["k8s-b"]
+# VM 900 has one card of two, and nobody but Proxmox knows which: the portal counts it, and neither is refused for it.
+assert a[0].endswith(cards["0000:16:00.0"]["text"] + " peers=none") and "refused" not in b[0], store
+assert " refused=shared-group " in a[1] and ",description=slot 4 proxcloud " in a[1] and a[2] == ID % (3, "other", "0000:16:00.0"), store
+# A card that a server's mapping names too, and the only card of a mapping: these are known, and refused to servers. The word
+# is another one than for a card that is held by its address: the portal counts the VM itself, and scans are rare.
+assert " refused=held-by-name " in b[1] and " refused=held-by-name " in store["gpu2"][0] and " refused=held-by-name " in store["k8s-one"][0], store
+# The other GPU of the group has no mapping of its own, so nobody but the scan can say that it is there.
+assert store["k8s-peer"][0].endswith(" peers=0000:91:00.0") and "refused" not in store["k8s-peer"][0], store
+assert "peers" not in store["gpu2"][0], store  # servers can get such cards together
+assert "up to date" in run("--apply") and len(writes) == 5, writes
+put("pve/local/qemu-server/902.conf", "tags: ops\nhostpci0: 0000:8c:00")
+run("--apply")
+assert " refused=held-by-vm " in store["k8s-one"][0], store
+os.remove(f"{root}/pve/local/qemu-server/902.conf")
+run("--apply")
+store["k8s-a"][0] = ID % (27, node, "0000:16:00.0")
+assert run().count("mapping k8s-a: proxcloud ") == 1 and run().count("mapping k8s-a: slot 4") == 0  # only what would change
+
 # Only what a scan wrote is replaced, never a word of the operator.
 for own in ("GPU for proxcloud-lab tenants", "reserved for proxcloud use", "proxcloud"):
     once = g.described(ID % (1, node, "0000:16:00.0") + ",description=" + own, "proxcloud socket=0")

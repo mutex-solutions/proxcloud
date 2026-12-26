@@ -68,6 +68,8 @@ type smokePVE struct {
 	osRelease        string            // /etc/os-release of the guest
 	osReleaseReads   int
 	forbids          string // the call that answers 403: "number", "clone" or "config"
+	// away are the nodes whose VMs cannot be read, and why: "offline", "removed" from the cluster, or "silent" (listed as online).
+	away map[string]string
 	passedOver
 }
 
@@ -97,7 +99,7 @@ func (f *smokePVE) StorageContents(_ context.Context, node, storage, content str
 	f.read()
 	var out []pve.StorageContent
 	for v := range f.volumes {
-		if strings.HasPrefix(v, storage+":") && strings.Contains(v, fmt.Sprintf("vm-%d-", vmid)) {
+		if strings.HasPrefix(v, storage+":") && (strings.Contains(v, fmt.Sprintf("vm-%d-", vmid)) || strings.Contains(v, fmt.Sprintf("base-%d-", vmid))) {
 			out = append(out, pve.StorageContent{VolID: v, VMID: vmid})
 		}
 	}
@@ -150,6 +152,30 @@ func (f *smokePVE) ClusterResources(context.Context, string) ([]pve.ClusterResou
 	return out, nil
 }
 
+func (f *smokePVE) Nodes(context.Context) ([]pve.Node, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.read()
+	var out []pve.Node
+	for _, n := range []string{"pve1", "pve2"} {
+		switch f.away[n] {
+		case "offline":
+			out = append(out, pve.Node{Node: n, Status: "offline"})
+		case "", "silent":
+			out = append(out, pve.Node{Node: n, Status: "online"})
+		}
+	}
+	return out, nil
+}
+
+// unreachable is what Proxmox answers for a VM of a node that it does not reach.
+func (f *smokePVE) unreachable(node string) error {
+	if f.away[node] == "" {
+		return nil
+	}
+	return &pve.APIError{Status: 595, Message: "No route to host"}
+}
+
 func (f *smokePVE) GetPool(_ context.Context, poolID string) (*pve.PoolInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -171,6 +197,9 @@ func (f *smokePVE) GetVMConfig(_ context.Context, node string, vmid int) (pve.VM
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.read()
+	if err := f.unreachable(node); err != nil {
+		return nil, err
+	}
 	vm, ok := f.vms[vmid]
 	// The provider token reaches a VM only through pool pc-templates (no ACL on /vms): PVE 9.2 answers 403, not 404,
 	// for a VMID that does not exist or lies outside that pool (verified on PVE 9.2.21).
@@ -311,6 +340,9 @@ func (f *smokePVE) GetVMStatus(_ context.Context, node string, vmid int) (*pve.V
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.read()
+	if err := f.unreachable(node); err != nil {
+		return nil, err
+	}
 	vm, ok := f.vms[vmid]
 	if !ok {
 		return nil, &pve.APIError{Status: 500, Message: "does not exist"}

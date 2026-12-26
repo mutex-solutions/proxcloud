@@ -127,6 +127,9 @@ func (h *Handler) proxmoxAuth(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if herr == nil && out.Version != "" && all { // rows alone, as those from version on
+		out.Checks = append(out.Checks, h.kubernetesGPUChecks(ctx, cfg, es)...)
+	}
 	if ev, ok := pveAuthAuditEvent(r, req, es, cfg, herr); ok && h.audit != nil {
 		h.logAuditNow(r, ev)
 	}

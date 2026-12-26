@@ -19,6 +19,9 @@ package admin
 //	DELETE /admin/template-updates/templates/{id}         destroy a withdrawn template, free its receipt (admin:service:manage)
 //	GET  /admin/template-updates/publish-all  one digest's state on every node of a provider (admin:service:read)
 //	POST /admin/template-updates/publish-all  advance it one step (admin:service:manage; templatepublishall.go)
+//	GET  /admin/template-updates/nvidia      images with the NVIDIA driver of a provider (admin:service:read; templatenvidia.go)
+//	POST /admin/template-updates/nvidia      add the driver to published images (admin:service:manage)
+//	DELETE /admin/template-updates/nvidia/{id}  destroy one of them (admin:service:manage)
 //	POST /admin/template-updates/sandbox     sandbox mirror + prepull switch, rollback, state, pins
 //	                                         (templateupdates_sandbox.go)
 //
@@ -78,6 +81,9 @@ func (h *Handler) routeTemplateUpdates(r chi.Router) {
 	r.Delete("/template-updates/templates/{id}", h.templateUpdatesDelete)
 	r.Get("/template-updates/publish-all", h.templateUpdatesPublishAllGet)
 	r.Post("/template-updates/publish-all", h.templateUpdatesPublishAll)
+	r.Get("/template-updates/nvidia", h.templateUpdatesNvidiaGet)
+	r.Post("/template-updates/nvidia", h.templateUpdatesNvidia)
+	r.Delete("/template-updates/nvidia/{id}", h.templateUpdatesNvidiaDelete)
 }
 
 func (h *Handler) templateUpdatesReady(w http.ResponseWriter) bool {

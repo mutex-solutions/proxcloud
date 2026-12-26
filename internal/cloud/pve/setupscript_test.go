@@ -342,6 +342,10 @@ func TestManagedIdentityMatchesInstaller(t *testing.T) {
 				Path, Role, User, Token string
 				Propagate               int
 			} `yaml:"split_acls"`
+			KubeGPUACLs []struct {
+				Path, Role, User, Token string
+				Propagate               int
+			} `yaml:"kube_gpu_acls"`
 			NASMintACLs    string   `yaml:"nas_mint_acls"`
 			MintOldPaths   []string `yaml:"mint_old_paths"`
 			MintGroup      string   `yaml:"mint_group"`
@@ -402,6 +406,13 @@ func TestManagedIdentityMatchesInstaller(t *testing.T) {
 	}
 	if !slices.Equal(installer, portal) {
 		t.Errorf("managed-services rows differ from stage 10's split_acls and nas_mint_acls:\ninstaller %+v\nportal    %+v", installer, portal)
+	}
+	var gpus []ManagedACL
+	for _, a := range v.KubeGPUACLs {
+		gpus = append(gpus, ManagedACL{a.Path + "k8s-x", a.Role, a.Propagate == 1, a.User, a.Token})
+	}
+	if want := KubernetesGPUACLs(DefaultPlatformTokenID, "k8s-x"); !slices.Equal(gpus, want) {
+		t.Errorf("the rows on a mapping of GPUs for Kubernetes nodes differ from stage 10's kube_gpu_acls:\ninstaller %+v\nportal    %+v", gpus, want)
 	}
 	wantSeed := []ManagedACL{
 		{"/pool/" + SeedPool, roleCAPI, true, capiUser, CAPITokenID},

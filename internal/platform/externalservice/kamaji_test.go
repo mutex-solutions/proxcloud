@@ -155,6 +155,8 @@ func TestKamajiClusterProblems(t *testing.T) {
 		{"workerFirewall", nil, true},
 		{"workerFirewall", true, false},
 		{"workerFirewall", false, false},
+		{"gpuNodeGroups", "true", true},
+		{"gpuNodeGroups", true, false},
 	} {
 		got := KamajiClusterProblems(map[string]any{"cluster": map[string]any{tc.key: tc.value}})
 		if tc.bad && (len(got) != 1 || !strings.HasPrefix(got[0], "config.cluster."+tc.key+" must be ")) {
@@ -291,10 +293,36 @@ func TestKamajiLoadBalancer(t *testing.T) {
 // Only a boolean true, as a platform run writes it, gives new control planes their requests.
 func TestKamajiControlPlaneRequests(t *testing.T) {
 	for v, want := range map[any]bool{true: true, false: false, "true": false, nil: false} {
-		es := &ExternalService{Config: map[string]any{"cluster": map[string]any{"controlPlaneRequests": v}}}
+		es := &ExternalService{Config: map[string]any{"cluster": map[string]any{"controlPlaneRequests": v, "gpuNodeGroups": v}}}
 		if got := es.KamajiConfig().Defaults.ControlPlaneRequests; got != want {
 			t.Errorf("controlPlaneRequests %v reads %v", v, got)
 		}
+		if got := es.KamajiConfig().Defaults.GPUNodeGroups; got != want {
+			t.Errorf("gpuNodeGroups %v reads %v", v, got)
+		}
+	}
+}
+
+// What the operator does not offer: absent is everything, and a list that would close nothing is refused when it is saved.
+func TestKamajiNotOffered(t *testing.T) {
+	for _, tc := range []struct {
+		value  any
+		closed bool
+		bad    bool
+	}{
+		{nil, false, false}, {[]any{}, false, false}, {[]any{"kubernetes-gpu"}, true, false},
+		{"kubernetes-gpu", false, true}, {true, false, true}, {[]any{"gpu"}, false, true}, {[]any{"kubernetes-gpu", 1.0}, true, true}, {map[string]any{"kubernetes-gpu": true}, false, true},
+	} {
+		es := &ExternalService{Config: map[string]any{"provider": "kamaji", "notOffered": tc.value}}
+		if got := es.Offers(OfferKubernetesGPUs); got == tc.closed {
+			t.Errorf("%v reads open %v", tc.value, got)
+		}
+		if err := KamajiNotOfferedErr(es.Config); (err != nil) != tc.bad {
+			t.Errorf("%v: %v", tc.value, err)
+		}
+	}
+	if !(&ExternalService{}).Offers(OfferKubernetesGPUs) {
+		t.Error("a provider without the list offers nothing")
 	}
 }
 

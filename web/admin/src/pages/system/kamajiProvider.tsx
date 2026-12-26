@@ -155,9 +155,10 @@ export function KamajiProviderForm({
         />
         <p className="text-xs text-muted-foreground">
           <code>1.35.4=&lt;template/image id&gt;</code> sets the version's default node image. Add image
-          <em> variants</em> of the same version — a GPU build, say — as
-          <code> 1.35.4@nvidia=&lt;template/image id&gt;</code>; customers pick a variant per node group and
-          upgrades keep each pool on its variant. A variant needs its version's default line too.
+          <em> variants</em> of the same version as
+          <code> 1.35.4@&lt;name&gt;=&lt;template/image id&gt;</code>; customers pick a variant per node group and
+          upgrades keep each pool on its variant. A variant needs its version's default line too. The name <code>nvidia</code> also
+          pins the image of node groups with a GPU: without such a line they get the newest template with the driver.
         </p>
       </div>
       <p className="text-xs text-muted-foreground">
