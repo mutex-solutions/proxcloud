@@ -464,7 +464,7 @@ Database `0.5.3` passes the path-style flag to the Barman base restore command. 
 `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`, absent in `v0.7.0`).
 The split installer packages the checkout's chart and registers that version for a new provider. It skips
 existing providers. The platform BOM on `main` pins Kubernetes `0.3.2` (tenant clusters and a new
-`pc-sandbox`) and `0.2.1` (the platform cluster), database `0.7.2`, platform `0.1.8`, services gateway `0.4.0`, registry `0.1.0` and sandbox `0.2.7`
+`pc-sandbox`) and `0.2.1` (the platform cluster), database `0.7.2`, platform `0.1.9`, services gateway `0.4.0`, registry `0.1.0` and sandbox `0.2.7`
 by digest; that of 0.17.1 pins Kubernetes `0.2.1` for all three, database `0.6.2`, platform `0.1.5`, services gateway `0.3.3`, no registry and the same sandbox chart.
 Chart versions are independent of the app's version. A published version is never replaced: a
 tag whose version is published with the same content is skipped, one whose version is

@@ -1620,7 +1620,7 @@ password back and has the operator sign in with that one, too. The whole action 
 - **The Secret needs the operator's label** `k8s.mariadb.com/watch`. Without it the operator looks at a changed Secret after
   10 to 11 hours. A database from before v0.18.0 gets the label with its next reset.
 - **The right it needs:** `list`, `create` and `patch` on `connections.k8s.mariadb.com`. A managed-services platform gets it with
-  platform chart 0.1.8. On a database cluster you run yourself, apply [rbac.yaml](../deploy/dbaas-cluster/rbac.yaml) again.
+  platform chart 0.1.9. On a database cluster you run yourself, apply [rbac.yaml](../deploy/dbaas-cluster/rbac.yaml) again.
 - **The other two passwords are the operator's.** It signs in with `<id>-root`, and nothing in ProxCloud changes that one. By hand: change the key `password` of that Secret while every instance is ready, and give it the label; the
   operator then changes the server and its own copy, the Secret with the internal root password. Never change that copy: the operator could not
   sign in any more. The password of the replication account (`<id>-repl-password`, several instances) is not watched at all:

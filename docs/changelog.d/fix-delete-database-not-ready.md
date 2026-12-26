@@ -1,8 +1,8 @@
 ### Upgrade notes
 
 - **The provider's credential needs a new right to end the delete of a database that is not ready**: `delete` on
-  `clusters.postgresql.cnpg.io` and `mariadbs.k8s.mariadb.com`. A managed-services platform gets it with `proxcloud-platform` 0.1.9, once the
-  platform BOM names it. On a database cluster you run yourself, apply `deploy/dbaas-cluster/rbac.yaml` again. Until then a delete works as
+  `clusters.postgresql.cnpg.io` and `mariadbs.k8s.mariadb.com`. A managed-services platform gets it with `proxcloud-platform` 0.1.9, in
+  its upgrade to this release. On a database cluster you run yourself, apply `deploy/dbaas-cluster/rbac.yaml` again. Until then a delete works as
   before, and the API's log has one line for each try that says what to update.
 - **A database that was deleted before the update and still runs is not cleaned up by itself.** Look for it on every site that sold
   PostgreSQL or MariaDB: it keeps memory and volumes, and no console shows it. The guide has the commands to

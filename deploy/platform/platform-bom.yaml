@@ -104,7 +104,7 @@ components:
     cluster: seed
     wave: 2
     namespace: proxcloud-system
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.8, digest: sha256:579d01b031e55c7d3aa54b28c8b11b53cd8f81d4ba3de9a6c217b859deef2811}
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.9, digest: sha256:6624f92cbc1533001903fc871d8841686f19ebc8ceed79087c6c1ca7012d5cfd}
     upgradeFrom: ["0.1.2", "0.1.3", "0.1.4", "0.1.5"]
   - name: pc-platform              # the workload cluster
     cluster: seed
@@ -170,7 +170,7 @@ components:
     cluster: workload
     wave: 2
     namespace: proxcloud-system
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.8, digest: sha256:579d01b031e55c7d3aa54b28c8b11b53cd8f81d4ba3de9a6c217b859deef2811}
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.9, digest: sha256:6624f92cbc1533001903fc871d8841686f19ebc8ceed79087c6c1ca7012d5cfd}
     upgradeFrom: ["0.1.2", "0.1.3", "0.1.4", "0.1.5"]
     group: system
   - name: kamaji-crds
@@ -231,7 +231,7 @@ components:
     cluster: workload
     wave: 3
     namespace: proxcloud-system
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.8, digest: sha256:579d01b031e55c7d3aa54b28c8b11b53cd8f81d4ba3de9a6c217b859deef2811}
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.9, digest: sha256:6624f92cbc1533001903fc871d8841686f19ebc8ceed79087c6c1ca7012d5cfd}
     upgradeFrom: ["0.1.2", "0.1.3", "0.1.4", "0.1.5"]
   - name: services-gateway         # path-style S3 gateway for the object store pair, only with spec.objectStore
     cluster: workload

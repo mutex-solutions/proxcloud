@@ -5,7 +5,7 @@
   nothing changes. No release sold MariaDB on a managed-services platform, so this can concern only one whose operator was
   installed through the API.
 - **The provider's credential needs a new right for a new password of a MariaDB database**: `list`, `create` and `patch` on
-  `connections.k8s.mariadb.com`. A managed-services platform gets it with `proxcloud-platform` 0.1.8, in its upgrade to this release.
+  `connections.k8s.mariadb.com`. A managed-services platform gets it with `proxcloud-platform` 0.1.9, in its upgrade to this release.
   **On a database cluster you run yourself with MariaDB on it, which earlier releases support, apply
   `deploy/dbaas-cluster/rbac.yaml` again.** Until then the action answers `409` and changes nothing; before, it handed out a password
   that did not work for up to 11 hours.
