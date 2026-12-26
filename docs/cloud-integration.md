@@ -2259,7 +2259,7 @@ off; the API enforces it too.
 | Bucket ownership | RGW owner | ARN in the project's canned policy, named like the user. Created and deleted with the root key; the project policy denies `s3:CreateBucket` and `s3:DeleteBucket` |
 | Project quota | RGW user quota | Sum of bucket quotas, enforced by the API. With `defaultQuotaGiB` set, a new bucket gets what is left as its HARD quota, and quotas must keep fitting (`409` otherwise) |
 | Bucket quota | bytes and objects | bytes only (`caps.quotaObjects = false`); HARD but fail-open, so never a billing guarantee |
-| Usage | Admin Ops counters | Scanner (`datausageinfo`): delayed. Unknown usage keeps the last value, never 0 (`client.KeepLastUsage`). A count from before the store's last start is unknown |
+| Usage | Admin Ops counters | Scanner (`datausageinfo`): delayed. Unknown usage keeps the last value, never 0 (`client.KeepLastUsage`) |
 | Extra keys | child RGW user | IAM user with no identity policy, reaching only what a bucket policy grants |
 | Key rotation | new access + secret | new secret, access key unchanged |
 | Website | yes | gated off (`caps.website = false`) until per-bucket DNS serving is verified |

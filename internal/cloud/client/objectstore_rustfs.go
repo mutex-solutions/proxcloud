@@ -659,104 +659,25 @@ func (r *rustfsBackend) CreateBucket(ctx context.Context, o CreateBucketOpts) (m
 	return d, nil
 }
 
-// rustfsUsage is what the store says of its buckets' sizes; no buckets means unavailable (503 while scanning, rustfs#8924).
-// It says so of a count it cannot finish too (tmpDir in the platform BOM): its own marks for complete do not tell.
-type rustfsUsage struct {
-	Buckets map[string]rustfsBucketUsage `json:"buckets_usage"`
-	// Pending are the buckets the last count did not get through, or that changed while it did.
-	Pending []string `json:"usage_snapshot_pending_buckets"`
-	// Walks are what the store counted of buckets that changed meanwhile.
-	Walks map[string]struct {
-		Usage rustfsBucketUsage `json:"usage"`
-		At    rustfsTime        `json:"completed_at"`
-	} `json:"usage_snapshot_bucket_observations"`
-	store rustfsInfo
-}
-
-type rustfsBucketUsage struct {
+// rustfsUsage is the scanner's per-bucket snapshot; nil means unavailable (503 while scanning, rustfs#8924).
+type rustfsUsage map[string]struct {
 	Size    int64 `json:"size"`
 	Objects int64 `json:"objects_count"`
-	// State is empty in the answer of a RustFS that does not say where a figure is from.
-	State string `json:"usage_value_state"`
-	// Counted is the count the figure is from. One the store keeps by adding up what it takes and deletes has none.
-	Counted *struct {
-		At rustfsTime `json:"certified_at"`
-	} `json:"usage_certification"`
 }
 
-type rustfsTime struct {
-	Secs int64 `json:"secs_since_epoch"`
-}
-
-// rustfsInfo is how long the store runs. now is its own clock: the times of its counts are of that one too.
-type rustfsInfo struct {
-	Info struct {
-		Servers []struct {
-			Uptime int64 `json:"uptime"`
-		} `json:"servers"`
-	} `json:"info"`
-	now time.Time
-}
-
-func (i *rustfsInfo) answered(h http.Header) {
-	if at, err := http.ParseTime(h.Get("Date")); err == nil {
-		i.now = at
+func (r *rustfsBackend) usage(ctx context.Context) rustfsUsage {
+	var snap struct {
+		Buckets rustfsUsage `json:"buckets_usage"`
 	}
+	if err := r.adminDo(ctx, "GET", "/datausageinfo", nil, nil, &snap); err != nil {
+		return nil
+	}
+	return snap.Buckets
 }
 
-// uptime is the one of the server that started last, in seconds. 0 = the store does not say.
-func (i *rustfsInfo) uptime() (last int64) {
-	for _, s := range i.Info.Servers {
-		if s.Uptime > 0 && (last == 0 || s.Uptime < last) {
-			last = s.Uptime
-		}
-	}
-	return last
-}
-
-// rustfsFirstCount bounds the wait for a store's first count after a start: 500,000 objects took 109 minutes. A store that
-// cannot count at all would hold its sizes for good, so its figures are taken again after that, as they are.
-// ponytail: a store that needs longer (some 6 million objects) shows old sizes from then to the end of that count.
-const rustfsFirstCount = 24 * 60 * 60
-
-func (r *rustfsBackend) usage(ctx context.Context) (use rustfsUsage) {
-	if err := r.adminDo(ctx, "GET", "/datausageinfo", nil, nil, &use); err != nil {
-		return rustfsUsage{}
-	}
-	// Read second: a store that restarts between the two then looks younger than its figures, and not older.
-	use.store.now = time.Now()
-	err := r.adminDo(ctx, "GET", "/info", nil, nil, &use.store)
-	var refused *adminError
-	if err != nil && (!errors.As(err, &refused) || refused.Status >= 500) {
-		return rustfsUsage{}
-	}
-	return use
-}
-
-// bucket gives a bucket's figures, and whether the store has counted them since it started. Until then it answers with its
-// last count from before, plus what it took and deleted since: the changes between that count and the start are lost in it,
-// and a bucket emptied in that time would be billed again. A bucket that is written to all the time keeps such a figure
-// also after the count (RustFS 1.0.7), so the count itself is taken for it.
-func (u *rustfsUsage) bucket(name string) (rustfsBucketUsage, bool) {
-	b, ok := u.Buckets[name]
-	up := u.store.uptime()
-	if !ok || up == 0 {
-		return b, ok
-	}
-	started := u.store.now.Unix() - up // or a second later: both are whole seconds, rounded down
-	walk := u.Walks[name]
-	switch {
-	case b.Counted != nil && !slices.Contains(u.Pending, name):
-		return b, b.Counted.At.Secs > started
-	case walk.At.Secs > started:
-		return walk.Usage, true
-	}
-	return b, b.State == "" || b.Counted == nil && up >= rustfsFirstCount
-}
-
-// data builds a bucket's cache row. usageUnknown tells the sync to keep the last value instead of writing 0 or an old size.
-func (r *rustfsBackend) data(name string, use *rustfsUsage, quota int64) map[string]any {
-	u, known := use.bucket(name)
+// data builds a bucket's cache row. usageUnknown tells the sync to keep the last value instead of writing 0.
+func (r *rustfsBackend) data(name string, use rustfsUsage, quota int64) map[string]any {
+	u, known := use[name]
 	d := bucketData(BackendRustFS, name, u.Objects, u.Size)
 	if !known {
 		d["usageUnknown"] = true
@@ -776,8 +697,7 @@ func (r *rustfsBackend) GetBucket(ctx context.Context, name string) (map[string]
 	if err != nil {
 		return nil, err
 	}
-	use := r.usage(ctx)
-	return r.data(name, &use, quota), nil
+	return r.data(name, r.usage(ctx), quota), nil
 }
 
 // ListBuckets is the sync/billing read. A bucket whose quota cannot be read still lists, with its usage flagged
@@ -796,7 +716,7 @@ func (r *rustfsBackend) ListBuckets(ctx context.Context) ([]map[string]any, erro
 		if isAdminNotFound(err) {
 			continue
 		}
-		d := r.data(name, &use, quota)
+		d := r.data(name, use, quota)
 		if err != nil {
 			d["usageUnknown"] = true
 		}
