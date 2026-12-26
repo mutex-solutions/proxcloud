@@ -111,7 +111,7 @@ site.
   certificate shows its true state again.
 - **Databases:** expired backups leave the platform's store, a silent connection whose other end is gone ends after
   about 90 seconds (#1211), and after the loss of a machine the proxies of a MariaDB database move after 30 seconds and
-  take no replica's room.
+  ask for far less room, so that a replica finds its own again more often (chart 0.7.3).
 - **Kubernetes nodes and servers:** a clone that meets a busy storage or a disk of a failed clone is made again.
 - **Billing:** a payment pays its order (#1235), and hours are billed at the size a bucket had in them.
 - **Servers that ProxCloud did not create** have their boot disk read from the boot order.
@@ -135,17 +135,17 @@ site.
 - The platform upgrade from 0.17.x: 3 minutes on a quiet site with three members of etcd, 4 to 8 minutes while API
   processes were killed, and 9 to 13 while a `system` and a `kamaji` machine lost their power. Then the object store was
   away as long as its machine (up to 366 seconds), a PostgreSQL with three instances for 13 seconds and customer
-  webhooks for 32 to 60. Later three more sites took 3 to 4 minutes, with every record right.
+  webhooks for 32 to 60. Later runs on three sites took 3 to 4 minutes, with every record right.
 - The same with the last build, which lacked only database chart 0.7.3. On three quiet sites it took 5 minutes: the
   three members of etcd were replaced one after the other, 16 to 23 seconds apart, object storage did not answer for 22
   to 37 seconds, and there was no other gap over 5 seconds. With killed API processes it took 8 minutes: the members 61
-  and 142 seconds apart, object storage 37 seconds. With the power cuts it took 13: object storage was away for 332
-  seconds, the metrics API of a cluster with three API servers for 62, of one with a single API server for 11, and a
-  PostgreSQL with three instances for 14. All 748,000 records of the six sites were there.
+  and 142 seconds apart, object storage 37 seconds. On two sites with the power cuts it took 10 and 13: object storage was away for up to
+  332 seconds, the metrics API of a cluster with three API servers for up to 66, of one with a single API server for 11, and a
+  PostgreSQL for 14. All 748,000 records of the six sites were there.
 - A new portal on a platform of 0.17.1 for an hour, then the upgrade (one site, twice): customers made and deleted
   clusters and databases and changed node groups and disks. The upgrade restarted no machine, no customer pod and no
   database process, and every record was there.
-- The platform upgrade from 0.16.1: 21 and 24 minutes. The metrics API of a customer cluster with three API servers was
+- The platform upgrade from 0.16.1: 20 to 24 minutes. The metrics API of a customer cluster with three API servers was
   away in pieces, the longest 154 and 91 seconds, with one API server for 29 seconds, and object storage for 13 to 31. A
   run from 0.16.1 with killed API processes and two cancels passed too.
 - The move of customer clusters to chart 0.3.2: the metrics API and webhooks were away for 9 to 26 seconds with one API
@@ -166,7 +166,7 @@ site.
 ### Not verified
 
 - Anything of the candidate's own commit, its images and its tag's workflows, when these notes were written.
-- On a site: database chart 0.7.3, the switch of #1206, the warning of #1167, a Kubernetes provider with two Proxmox
+- On a site: the way back to v0.17.1 with the backup, database chart 0.7.3, the switch of #1206, the warning of #1167, a Kubernetes provider with two Proxmox
   clusters, TCP keepalive on load balancers, a certificate of the real Let's Encrypt and a real zone at Cloudflare.
 
 ### Known issues
@@ -175,7 +175,9 @@ site.
   has counted it again: minutes, and hours on a large store. Earlier versions do the same.
 - **After a Remove of the platform, or of object storage with its data, projects go on paying for the buckets and images
   that went with it**, and the deletion of such a project may never end. Have customers delete their buckets and images
-  first.
+  first. After a Remove and a new install a project from before has to rotate its S3 key before it can make a bucket.
+- **Now and then a read of the object store gets no answer for 60 seconds**, about one in 250,000 on test sites under load, as
+  in 0.17.1. A repeated read works, and no object was lost.
 - **An object store and the container registry are one pod each**, away as long as the machine they run on, unless a
   second `system` machine that reaches the storage takes them over.
 - **From 0.16.x the metrics API of customer clusters is away in pieces** during the platform upgrade.

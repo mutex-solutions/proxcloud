@@ -486,8 +486,8 @@ ends for a database that is not ready. The app chart, the installer's pin and th
 before the cut ran on ten test sites under load: five upgraded from `0.17.1`, four from `0.17.0` and two runs from `0.16.1`, with none of the
 records of 70 targets missing or changed. On eight sites the machine of the primary of a MariaDB with three instances lost its power three
 times, and none of about 73,000 confirmed rows was missing. A later build, which lacked
-only database chart 0.7.3, upgraded five sites from `0.17.x`: the members of etcd were replaced one after the other, and object storage did not answer
-for 22 to 37 seconds. Not run: database chart 0.7.3, a certificate of the real Let's Encrypt and a real zone at Cloudflare. Before its tag, the hand-started
+only database chart 0.7.3, upgraded six sites from `0.17.x`: the members of etcd were replaced one after the other, and object storage did not answer
+for 22 to 37 seconds on four of them, and for up to 332 on the two where machines lost their power. Not run: the way back to `v0.17.1` with the backup, database chart 0.7.3, a certificate of the real Let's Encrypt and a real zone at Cloudflare. Before its tag, the hand-started
 nightly run of `test.yml` has to pass on its commit and a lab round on CI's images of that commit; neither had run when its pull request was
 opened. The lists are in the [release notes of v0.18.0-rc.1](releases/v0.18.0-rc.1.md).
 
