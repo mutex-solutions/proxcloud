@@ -153,6 +153,11 @@ class RowsTests(unittest.TestCase):
             self.assertIn(newest, versions)
         self.assertIn(re.search(r"^kubernetes:\n  version: (\S+)", (ROOT / bu.BOM).read_text(), re.M).group(1), versions)
 
+    def test_every_alpine_pin_has_the_form_its_row_looks_for(self):
+        # Else the run on main says "does not list the pinned version", after the merge.
+        self.assertEqual([(e["row"].name, e["version"]) for e in bu.pins([ROOT], bu.ROWS)
+                          if e["version"].endswith("-alpine") and not re.fullmatch(e["row"].match, e["version"])], [])
+
     def test_a_new_component_without_a_row_is_found_wherever_it_is_pinned(self):
         bom = (ROOT / bu.BOM).read_text(encoding="utf-8")
         image = "quay.io/new/thing:v1.0.0@" + A
@@ -346,6 +351,12 @@ generated: "2026-12-25T00:00:00Z"
             judged("kubernetes", "1.35.9", Web(self.KUBERNETES))
         with self.assertRaisesRegex(bu.Unreadable, "lists no release"):
             judged("kubernetes", "1.35.9", Web(github("kubernetes/kubernetes", ("nightly", "2026-12-25T00:00:00Z"))))
+
+    def test_an_alpine_tag_is_compared_with_tags_of_its_form(self):
+        urls, *_ = oci_image(bu.HUB, "library/haproxy", "3.0.33-alpine", "2026-12-18T00:00:00Z")
+        web = Web({**urls, "https://registry-1.docker.io/v2/library/haproxy/tags/list?n=1000": b'{"tags": ["3.0-alpine", "3.0.32-alpine", "3.0.33-alpine", "3.0.34"]}'})
+        for pinned, newer in (("3.0-alpine", None), ("3.0.33-alpine", None), ("3.0.32-alpine", "3.0.33-alpine")):
+            self.assertEqual(judged("haproxy-databases", pinned, web)["newer"], newer, pinned)
 
     def test_a_tag_that_was_built_again_is_behind(self):
         urls, index, *_ = oci_image("ghcr.io", "cloudnative-pg/postgresql", "18.7-standard-trixie", "2026-12-20T00:00:00Z")
