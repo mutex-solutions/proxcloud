@@ -91,6 +91,14 @@
       # An ACL on a path replaces what its parent passes down, so the mint grant alone takes SDN.* away from /sdn/zones.
       - {path: /sdn/zones, role: ProxCloudPlatform, propagate: 1, user: proxcloud@pve, token: proxcloud@pve!platform}
       - {path: /nodes, role: ProxCloudKubeMint, propagate: 0, user: proxcloud@pve, token: proxcloud@pve!platform}
+    # GPUs for the nodes of tenant clusters: these rows on every PCI mapping of NVIDIA cards whose id begins with k8s- (Proxmox
+    # has no other mark for them), so that the portal may let the token of a cluster use it. Never on /mapping/pci itself.
+    # The same rows as pve.KubernetesGPUACLs (internal/cloud/pve/access.go); a test keeps them equal.
+    kube_gpu_acls:
+      - {path: /mapping/pci/, role: PVEMappingUser, propagate: 0, user: capmox@pve, token: ""}
+      - {path: /mapping/pci/, role: ProxCloudKubeMint, propagate: 0, user: proxcloud@pve, token: proxcloud@pve!platform}
+      # A row on a path replaces what its parent passes down, the platform role too.
+      - {path: /mapping/pci/, role: ProxCloudPlatform, propagate: 0, user: proxcloud@pve, token: proxcloud@pve!platform}
     # sandbox.enabled: the sandbox cluster's CAPMOX token, with the grants the portal gives a tenant cluster's token
     # (MintClusterTokens, internal/cloud/pve/access.go). Token rows only for it: capmox@pve already holds these paths
     # through split_acls, and a user row on a child path would replace what the user inherits there. The last two rows
@@ -293,6 +301,12 @@
       failed_when: not pc_tokens.stat.exists
       loop: "{{ ['platform', 'packer'] + (['capi', 'csi', 'gateway'] if pc.mode == 'split' else []) + ([pc.sandbox.token] if pc_sandbox_on else []) }}"
 
+    - name: Read the PCI mappings
+      when: pc.mode == 'split'
+      check_mode: false
+      ansible.builtin.uri: {url: "{{ pc_api }}/cluster/mapping/pci"}
+      register: pc_mappings
+
     - name: Grant the missing ACLs
       ansible.builtin.uri:
         url: "{{ pc_api }}/access/acl"
@@ -300,7 +314,7 @@
         body_format: form-urlencoded
         body: "{{ item }}"
       changed_when: true
-      loop: "{{ pc_id.results[3].json.data | pc_acl_missing(acls + nas_acls + (split_acls + nas_mint_acls if pc.mode == 'split' else []) + (sandbox_acls + sandbox_iso_user_acls if pc_sandbox_on else []) + (sandbox_entry_acls if pc_entry_on else [])) }}"
+      loop: "{{ pc_id.results[3].json.data | pc_acl_missing(acls + nas_acls + (split_acls + nas_mint_acls + (pc_mappings.json.data | pc_kubernetes_gpu_acls(kube_gpu_acls)) if pc.mode == 'split' else []) + (sandbox_acls + sandbox_iso_user_acls if pc_sandbox_on else []) + (sandbox_entry_acls if pc_entry_on else [])) }}"
       loop_control: {label: "{{ item.path }} {{ item.roles }}"}
 
     # A row of the portal's user or token on a single store, zone or vnet replaces what /storage and /sdn/zones pass down

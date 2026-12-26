@@ -153,7 +153,7 @@ class DiskFloorTests(unittest.TestCase):
         self.assertEqual(build.DEFAULT_BUILD_DISK_GIB, 5)  # Owner decision 2026-11-14; it was 20.
         self.assertEqual(set(build.IMAGES), {"debian-12", "debian-13", "ubuntu-2404", "ubuntu-2604",
                                              "debian-13-desktop", "cachyos", "cachyos-desktop", "ubuntu-2404-desktop",
-                                             "ubuntu-2604-desktop", "omarchy"})
+                                             "ubuntu-2604-desktop", "ubuntu-2404-nvidia", "ubuntu-2604-nvidia", "omarchy"})
         # An OS installed from its ISO has no vendor-image base to grow: Packer makes its disk (test_build_network.py).
         self.assertEqual({o for o, image in build.IMAGES.items() if image.get("iso")}, {"omarchy"})
         for os_slug in build.IMAGES:
@@ -221,14 +221,16 @@ class DiskFloorTests(unittest.TestCase):
 
     def test_ubuntu_2604_gets_six_gib_a_desktop_twenty_and_the_other_os_five(self):
         """Ubuntu 26.04 has a separate /boot: at 5 GiB its first lab build had under 1 GiB free after the upgrade.
+        With the NVIDIA driver and Docker both Ubuntus use 3 to 4 GiB in the build, and get 10.
         A desktop slug gets 20 GiB: room for the desktop. The size is the smallest root disk of a server made from
         it; it does not limit the flavor, and the texts that give the size must say so."""
         self.assertEqual(build.BUILD_DISK_GIB_BY_OS, {"ubuntu-2604": 6, "debian-13-desktop": 20, "cachyos-desktop": 20,
-                                                      "ubuntu-2404-desktop": 20, "ubuntu-2604-desktop": 20, "omarchy": 40})
+                                                      "ubuntu-2404-desktop": 20, "ubuntu-2604-desktop": 20, "omarchy": 40,
+                                                      "ubuntu-2404-nvidia": 10, "ubuntu-2604-nvidia": 10})
         self.assertEqual({o: build.build_disk_gib(o) for o in build.IMAGES},
                          {"debian-12": 5, "debian-13": 5, "ubuntu-2404": 5, "ubuntu-2604": 6,
                           "debian-13-desktop": 20, "cachyos": 5, "cachyos-desktop": 20, "ubuntu-2404-desktop": 20,
-                          "ubuntu-2604-desktop": 20, "omarchy": 40})
+                          "ubuntu-2604-desktop": 20, "ubuntu-2404-nvidia": 10, "ubuntu-2604-nvidia": 10, "omarchy": 40})
         root = Path(build.__file__).resolve().parent.parent
         for path in ("images/build.py", "images/README.md", "docs/template-build-disk.md"):
             text = " ".join((root / path).read_text().replace("\n# ", " ").split())

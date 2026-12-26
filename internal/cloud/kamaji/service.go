@@ -800,6 +800,17 @@ func (s *Service) PatchClusterChartValues(ctx context.Context, clusterID string,
 	})
 }
 
+// LiveValues reads the chart values of a cluster and the chart it is pinned to. A cluster that is gone or being deleted is
+// ErrNoCluster.
+func (s *Service) LiveValues(ctx context.Context, clusterID string) (values map[string]any, chartVersion string, err error) {
+	app, err := s.liveApp(ctx, clusterID)
+	if err != nil {
+		return nil, "", err
+	}
+	values, _ = dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
+	return values, digStr(app, "spec", "source", "targetRevision"), nil
+}
+
 // ClusterValues is one managed cluster's id and live chart values.
 type ClusterValues struct {
 	ID     string
@@ -808,19 +819,22 @@ type ClusterValues struct {
 	// limits they carry now (liveReplicas), and LiveSize the size of a machine the autoscaler adds there. They can be more than the values say until ArgoCD has applied those. Read by ReadLive alone.
 	Live     map[string]map[string]int
 	LiveSize map[string]MachineSize
+	// LiveGPUs are the cards of a machine of a group, as its MachineDeployments name them (AnnotationGPUs).
+	LiveGPUs map[string]MachineGPUs
 }
 
 // MachineSize is the size of a node group's machine.
 type MachineSize struct{ Cores, MemoryMiB, DiskGiB int }
 
 // Groups are the cluster's node groups: those of its values, and after them those that left the values while their
-// MachineDeployments are still there (a delete that failed or has not run yet). The autoscaler still grows such a one.
+// MachineDeployments are still there (a delete that failed or has not run yet). The autoscaler still grows such a one, and it
+// still makes the machines, with their cards, that it asks for.
 func (c ClusterValues) Groups() []GroupPlacement {
 	out := GroupPlacements(c.Values)
 	for _, name := range slices.Sorted(maps.Keys(c.Live)) {
 		if !slices.ContainsFunc(out, func(g GroupPlacement) bool { return g.Name == name }) {
 			size := c.LiveSize[name]
-			out = append(out, GroupPlacement{Name: name, Autoscale: true, Cores: size.Cores, MemoryMiB: size.MemoryMiB, DiskGiB: size.DiskGiB})
+			out = append(out, GroupPlacement{Name: name, Autoscale: true, Cores: size.Cores, MemoryMiB: size.MemoryMiB, DiskGiB: size.DiskGiB, GPUs: c.LiveGPUs[name]})
 		}
 	}
 	return out
@@ -843,14 +857,15 @@ func (s *Service) ListClusterValues(ctx context.Context) ([]ClusterValues, error
 	return out, nil
 }
 
-// ReadLive fills Live and LiveSize of clusters from one list of the MachineDeployments of the whole management cluster: of
-// those whose autoscaler was ever turned on, since it goes by the limits on the objects and not by the values. With no such
-// cluster nothing is read.
-func (s *Service) ReadLive(ctx context.Context, clusters []ClusterValues) error {
+// ReadLive fills Live, LiveSize and LiveGPUs of clusters from one list of the MachineDeployments of the whole management
+// cluster: of those whose autoscaler was ever turned on, since it goes by the limits on the objects and not by the values, and
+// with gpus the groups with GPUs of all: a card is one or none, so also what a fixed group is still to give back counts. With
+// nothing to look for nothing is read.
+func (s *Service) ReadLive(ctx context.Context, clusters []ClusterValues, gpus bool) error {
 	scales := func(c ClusterValues) bool {
 		return Autoscales(c.Values) || dig(c.Values, "autoscaler", "enabled") == true
 	}
-	if !slices.ContainsFunc(clusters, scales) {
+	if len(clusters) == 0 || !gpus && !slices.ContainsFunc(clusters, scales) {
 		return nil
 	}
 	mds, err := s.api.ListCRsAllNamespaces(ctx, capiGroup, capiVersion, "machinedeployments", labelNodeGroup)
@@ -858,19 +873,41 @@ func (s *Service) ReadLive(ctx context.Context, clusters []ClusterValues) error 
 		return err
 	}
 	for i := range clusters {
-		if !scales(clusters[i]) {
+		if !gpus && !scales(clusters[i]) {
 			continue
 		}
-		_, clusters[i].Live, _ = liveReplicas(clusters[i].ID, mds)
-		clusters[i].LiveSize = map[string]MachineSize{}
+		_, live, _ := liveReplicas(clusters[i].ID, mds)
+		size, cards := map[string]MachineSize{}, map[string]MachineGPUs{}
 		for _, md := range mds {
 			if group, node := groupNode(clusters[i].ID, md); node != "" {
-				a, b := clusters[i].LiveSize[group], liveSize(md)
-				clusters[i].LiveSize[group] = MachineSize{max(a.Cores, b.Cores), max(a.MemoryMiB, b.MemoryMiB), max(a.DiskGiB, b.DiskGiB)}
+				a, b := size[group], liveSize(md)
+				size[group] = MachineSize{max(a.Cores, b.Cores), max(a.MemoryMiB, b.MemoryMiB), max(a.DiskGiB, b.DiskGiB)}
+				if c := liveGPUs(md); c.Count > 0 {
+					cards[group] = c
+				}
 			}
 		}
+		if !scales(clusters[i]) {
+			if maps.DeleteFunc(live, func(group string, _ map[string]int) bool { return cards[group].Count == 0 }); len(live) == 0 {
+				continue
+			}
+		}
+		clusters[i].Live, clusters[i].LiveSize, clusters[i].LiveGPUs = live, size, cards
 	}
 	return nil
+}
+
+// AnnotationGPUs is on every MachineDeployment of a node group with GPUs, "<mapping>:<count>:<model>": the object can outlive its
+// group in the values, and names the cards of its machines nowhere else that the portal may read.
+const AnnotationGPUs = "proxcloud.io/machine-gpus"
+
+func liveGPUs(md map[string]any) MachineGPUs {
+	parts := strings.Split(digStr(md, "metadata", "annotations", AnnotationGPUs), ":")
+	if len(parts) != 3 {
+		return MachineGPUs{}
+	}
+	n, _ := strconv.Atoi(parts[1])
+	return MachineGPUs{Mapping: parts[0], Count: n, Model: parts[2]}
 }
 
 // liveSize is the size of the machines a MachineDeployment makes, by the annotations the autoscaler reads for a group
@@ -1044,7 +1081,7 @@ func (s *Service) PruneMachineDeployments(ctx context.Context, projectID, cluste
 }
 
 // pruneMachineDeployments is PruneMachineDeployments; replacedOnly leaves the objects of a group that left the values
-// and never had an autoscaler to the node group edits and upgrades, as before (the later pass, pruneReplaced).
+// and never had an autoscaler, nor GPUs, to the node group edits and upgrades, as before (the later pass, pruneReplaced).
 func (s *Service) pruneMachineDeployments(ctx context.Context, projectID, clusterID string, replacedOnly bool) ([]string, error) {
 	// Under the cluster's lock, so no change of the values falls between their read and the deletes. The later pass
 	// does not wait for a change that runs: the next pass tries again.
@@ -1091,8 +1128,8 @@ func (s *Service) pruneMachineDeployments(ctx context.Context, projectID, cluste
 
 // dueMachineDeployments names the MachineDeployments of mds that values no longer render and that may be deleted now.
 //
-// One of a group that left the values is due at once. For replacedOnly only when it carries the limits of an autoscaler:
-// that one still grows, and holds room of other customers, until it is gone. One of a group the values still hold is
+// One of a group that left the values is due at once. For replacedOnly only when it carries the limits of an autoscaler, or
+// cards: that one still grows, or holds what other customers wait for, until it is gone. One of a group the values still hold is
 // due only when the group's rendered MachineDeployments have as many ready replicas as the group's machineCount, or as
 // its machinePlacement places if it autoscales (its machineCount is the minimum, and an edit that moves the group places
 // what runs): the group then has its count without this object's workers. A rendered object counts its status.readyReplicas up to
@@ -1146,7 +1183,7 @@ func dueMachineDeployments(clusterID string, values map[string]any, mds []map[st
 			continue
 		}
 		count, kept := want[group]
-		if (kept && ready[group] < count) || (!kept && replacedOnly && digStr(md, "metadata", "annotations", AnnotationMaxSize) == "") {
+		if (kept && ready[group] < count) || (!kept && replacedOnly && digStr(md, "metadata", "annotations", AnnotationMaxSize) == "" && liveGPUs(md).Count == 0) {
 			continue
 		}
 		due = append(due, name)
@@ -1157,7 +1194,7 @@ func dueMachineDeployments(clusterID string, values map[string]any, mds []map[st
 // pruneReplaced is the later pass of PruneMachineDeployments, run for each cluster by the services sync and by the
 // read of a project's clusters (ClusterSyncProvider.List), with no request of the tenant: it deletes the
 // MachineDeployments of a kept node group that the values no longer render, once the group's workers on its other
-// nodes are ready, and those of a removed group with an autoscaler that the edit could not delete. Without it they would
+// nodes are ready, and those of a removed group with an autoscaler or GPUs that the edit could not delete. Without it they would
 // stay, and be billed, until the cluster's next node group edit or upgrade.
 // app and mds are the pass's own reads and only say whether there is something to do; the delete reads again, under
 // the cluster's lock, and leaves the cluster to the next pass while a change of it runs. Best effort: what fails is

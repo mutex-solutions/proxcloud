@@ -59,8 +59,9 @@ on("POST /admin/service/proxmox/auth", ({ query, opts }) => {
 // ceph-s3 connection check on the Add dialog's unsaved values.
 on("POST /admin/service/object-store/test", () => ({ data: { ok: true } }))
 
+// A copy, as an answer over the network is: a page that does not read again must not see what another call changed.
 on("GET /admin/service/:id", ({ params }) => ({
-  data: db.services.find((s) => s.id === params.id) ?? notFound("Cloud provider"),
+  data: structuredClone(db.services.find((s) => s.id === params.id) ?? notFound("Cloud provider")),
 }))
 
 on("PUT /admin/service/:id", ({ params, opts }) => {
@@ -110,6 +111,12 @@ on("PUT /admin/service/:id/attach-policy", ({ params, opts }) => {
   const v = (opts.body as Doc | undefined)?.attachToNewProjects
   if (typeof v !== "boolean") throw new ApiError(400, 400, "attachToNewProjects must be true or false")
   ;(svc.config ??= {}).attachToNewProjects = v
+  return { data: svc }
+})
+
+on("PUT /admin/service/:id/nvidia-driver", ({ params, opts }) => {
+  const svc = db.services.find((s) => s.id === params.id) ?? notFound("Cloud provider")
+  ;((svc.config ??= {}).nvidiaDriver ??= {}).geforce = (opts.body as Doc).geforce
   return { data: svc }
 })
 

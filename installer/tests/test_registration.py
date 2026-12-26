@@ -6,10 +6,13 @@ Run with the existing installer venv: python installer/tests/test_registration.p
 import copy
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 import yaml
@@ -229,6 +232,127 @@ esac
                 self.assertNotIn("WARNING: gateway MAC announcements were not verified on healthy", result.stdout)
                 self.assertEqual((root / "inventory-alias" / Path(path).name).read_text(), f"{key} = 1\n")
                 self.assertEqual((root / "inventory-alias" / "running").read_text(), "1\n")
+
+
+class NodesWithGPUsTests(unittest.TestCase):
+    """The steps of stage 60 that say on the Kubernetes provider whether nodes can have GPUs, with a kubectl that shows a Deployment
+    and a portal that takes one request."""
+    STEPS = ["Read the Cluster API provider for Proxmox that runs", "Read the providers with the Kubernetes one", "Find the Kubernetes provider whose nodes can have GPUs",
+             "Say on the Kubernetes provider that its nodes can have GPUs", "Report that nodes with GPUs stay off"]
+    CREATED = next(item for item in TASKS["Register the managed-service providers"]["loop"] if item["config"]["provider"] == "kamaji")
+    SAID = [("/api/v1/admin/service/k8s-1/gpu-node-groups", {"proxmoxServiceId": "pve-1"})]
+
+    @staticmethod
+    def row(cluster=None, id="k8s-1", compute="pve-1", **more):
+        return {"id": id, "name": "Fixture Kubernetes", "type": "CLOUD",
+                "config": {"provider": "kamaji", "cluster": {"proxmoxServiceId": compute, "versions": {}, **(cluster or {})}, **more}}
+
+    @staticmethod
+    def deployment(image, generation=3, **status):
+        return json.dumps({"metadata": {"generation": generation}, "spec": {"replicas": 1, "template": {"spec": {"containers": [
+            {"name": "proxy", "image": "example.org/proxy:v1"}, {"name": "manager", "image": image}]}}},
+            "status": {"observedGeneration": 3, "replicas": 1, "updatedReplicas": 1, "availableReplicas": 1, **status}})
+
+    @staticmethod
+    def image(build):
+        return "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.%s@sha256:%s" % (build, "a" * 64)
+
+    def run_steps(self, deployment, rows, answer=200):
+        rows = [{"id": "pve-1", "name": "Fixture", "type": "CLOUD", "config": {"provider": "proxmox"}}, *rows]
+        puts = []
+
+        class Portal(BaseHTTPRequestHandler):
+            def do(self):
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or "null")
+                status, data = 200, {"data": rows}
+                if self.command == "PUT":
+                    puts.append((self.path, body))
+                    status, data = answer, {"errors": {"message": "This provider has its nodes on another Proxmox provider"}}
+                raw = json.dumps(data).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+            do_GET = do_PUT = do
+            log_message = lambda *a: None  # noqa: E731
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Portal)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "kubectl").write_text('#!/bin/sh\n[ "$KUBECONFIG" = /root/services.kubeconfig ] && [ -n "$DEPLOYMENT" ] || exit 1\nprintf %s "$DEPLOYMENT"\n')
+            (root / "kubectl").chmod(0o755)
+            play = {"hosts": "localhost", "connection": "local", "gather_facts": False, "environment": {"PATH": f"{root}:/usr/bin:/bin", "DEPLOYMENT": deployment},
+                    "vars": {"pc": {"mode": "split", "provider": {"name": "Fixture"}}, "api_key": {"id": "pk", "secretKey": "NOT-IN-ANY-ANSWER"},
+                             "pc_service": {"id": "pve-1"}, "pc_svc_api": "http://127.0.0.1:%d/api/v1" % srv.server_port},
+                    "tasks": [TASKS[name] for name in self.STEPS]}
+            (root / "play.yml").write_text(yaml.safe_dump([play]))
+            result = subprocess.run([str(Path(sys.executable).with_name("ansible-playbook")), "-i", "localhost,", str(root / "play.yml")],
+                                    cwd=INSTALLER, capture_output=True, text=True, timeout=60,
+                                    env={"ANSIBLE_CONFIG": str(INSTALLER / "ansible.cfg"), "PATH": "/usr/bin:/bin", "HOME": directory})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return puts, " ".join(result.stdout.split())
+
+    def filtered(self, deployment, *rows):
+        return f.gpu_node_groups(list(rows), deployment, "Fixture Kubernetes", "pve-1")
+
+    def test_a_new_and_an_upgraded_site_get_the_key(self):
+        """Nothing of the row goes back with it: what the operator saves meanwhile stays (the portal's tests)."""
+        self.assertNotIn("gpuNodeGroups", self.CREATED["config"]["cluster"])  # a create does not know what runs
+        self.assertIn("proxmoxServiceId", self.CREATED["config"]["cluster"])  # and says whose nodes these are
+        puts, out = self.run_steps(self.deployment(self.image("5")), [self.row({"rootVolumeGiB": 80, "workerFirewall": True})])
+        self.assertEqual(puts, self.SAID)
+        self.assertNotIn("stay off on Fixture", out)
+        self.assertEqual(self.filtered(self.deployment(self.image("12")), self.row()), {"id": "k8s-1"})
+
+    def test_a_site_whose_provider_ignores_gpus_gets_none(self):
+        for image in (self.image("2"), self.image("4"), "registry.k8s.io/capmox/cluster-api-provider-proxmox:v0.9.2",
+                      "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.5@pending"):
+            self.assertEqual(self.filtered(self.deployment(image), self.row()), {}, image)
+        puts, out = self.run_steps(self.deployment(self.image("4")), [self.row()])
+        self.assertEqual(puts, [])
+        self.assertNotIn("stay off on Fixture", out)
+
+    def test_a_rollout_that_has_not_finished_gets_none(self):
+        """The Deployment names pc.5, and the pod of pc.4 is the one that works."""
+        for what in ({"replicas": 2, "unavailableReplicas": 1}, {"updatedReplicas": 0}, {"availableReplicas": 0}, {"observedGeneration": 2}, {"generation": 4}):
+            self.assertIn("does not run its new image alone yet", self.filtered(self.deployment(self.image("5"), **what), self.row())["why"], what)
+        off = json.loads(self.deployment(self.image("5"), replicas=0, updatedReplicas=0, availableReplicas=0))
+        off["spec"]["replicas"] = 0
+        self.assertIn("why", self.filtered(json.dumps(off), self.row()))
+        for deployment, why in ((self.deployment(self.image("5"), replicas=2, unavailableReplicas=1), "does not run its new image alone yet"),
+                                ("", "could not be read")):  # "": kubectl fails
+            puts, out = self.run_steps(deployment, [self.row()])
+            self.assertEqual(puts, [])
+            self.assertIn("Node groups with GPUs stay off on Fixture Kubernetes: the Deployment capmox-system/capmox-controller-manager " + why, out)
+
+    def test_what_is_there_stays(self):
+        for value in (False, True):
+            self.assertEqual(self.filtered(self.deployment(self.image("5")), self.row({"gpuNodeGroups": value})), {})
+        self.assertEqual(self.filtered(self.deployment(self.image("5")), self.row({"gpuNodeGroups": None})), {"id": "k8s-1"})
+
+    def test_only_the_row_of_this_site_is_told(self):
+        """A name says nothing: another row can have it."""
+        ours, new = self.row(), self.deployment(self.image("5"))
+        for other in (self.row(id="k8s-2", compute="pve-2"), self.row(id="k8s-2", platformInstallationId="pi-1"), {**self.row(id="k8s-2"), "type": "OTHER"},
+                      {"id": "db", "name": "Fixture Kubernetes", "type": "CLOUD", "config": {"provider": "dbaas"}}, {"id": "none", "name": "Fixture Kubernetes", "type": "CLOUD"},
+                      {"id": "bare", "name": "Fixture Kubernetes", "type": "CLOUD", "config": {"provider": "kamaji"}}):
+            self.assertEqual(self.filtered(new, other, ours), {"id": "k8s-1"}, other)
+            self.assertIn("0 Kubernetes providers have the name", self.filtered(new, other)["why"], other)
+        puts, out = self.run_steps(new, [ours, self.row(id="k8s-2")])
+        self.assertEqual(puts, [])
+        self.assertIn("stay off on Fixture Kubernetes: 2 Kubernetes providers have the name Fixture Kubernetes", out)
+
+    def test_a_refused_request_does_not_stop_the_run(self):
+        puts, out = self.run_steps(self.deployment(self.image("5")), [self.row()], answer=409)
+        self.assertEqual(puts, self.SAID)
+        self.assertIn("Node groups with GPUs stay off on Fixture Kubernetes: the portal answered This provider has its nodes on another Proxmox provider.", out)
+
+    def test_the_build_is_the_one_the_portal_wants(self):
+        go = (INSTALLER.parent / "internal/platformlife/capmox.go").read_text()
+        self.assertEqual(f.CAPMOX_GIVES_GPUS, int(re.search(r"^const capmoxGivesGPUs = (\d+)$", go, re.M)[1]))
 
 
 class StageRenderTests(unittest.TestCase):

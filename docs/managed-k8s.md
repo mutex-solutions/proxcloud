@@ -21,7 +21,7 @@ cluster's API, and Kamaji runs the cluster's control plane as pods there
 > **Block volumes (proxmox-csi) come through the CSI gateway**, which keeps every PVE credential out of the tenant
 > cluster: a new cluster gets them when the portal runs the gateway (on in the installer's split mode), the compute
 > provider holds its token and the Kubernetes provider pins chart 0.1.7 or later. Without the gateway a cluster gets
-> no block volumes: see [section 9](#9-how-a-cluster-lands-on-proxmox). Not available: GPU node groups. [Autoscaling](#autoscaling-a-node-group) ran once on a test site. Not run: the
+> no block volumes: see [section 9](#9-how-a-cluster-lands-on-proxmox). [Node groups with GPUs](#gpu-node-groups) have not run with a card yet. [Autoscaling](#autoscaling-a-node-group) ran once on a test site. Not run: the
 > installer's split mode end to end, and a NAS the workers reach without SNAT (the lab has none).
 
 Code: `internal/cloud/kamaji` (config, values builder, Application builder,
@@ -105,7 +105,9 @@ Seed-file twin of the form: `deploy/seed/external-service-dev.json`
 | DataStore | `config.cluster.dataStoreName` | Kamaji DataStore name (default `default`). |
 | DNS zone | `config.cluster.dnsZone` | Optional. API FQDN = `<clusterId>.<zone>`. Cluster ids (`pc-c-<8hex>`) never change, and a cluster made before this format keeps the id it has; nothing reads the prefix. |
 | Version → image matrix | `config.cluster.versions` | Curated map `k8s version → node image id`: the only versions offered to customers. Textarea grammar: `1.35.4=<image-id>` per line. |
-| Image variants | `config.cluster.imageVariants` | Alternative node-image builds of the same version, e.g. a GPU build. Grammar: `1.35.4@nvidia=<image-id>`. |
+| Image variants | `config.cluster.imageVariants` | Alternative node-image builds of the same version. Grammar: `1.35.4@nvidia=<image-id>`. A line of `nvidia` is the pin for [node groups with GPUs](#gpu-node-groups), which need none: they take the newest node image with the NVIDIA driver, which the portal can make from v0.19.0 ([template-updates.md](template-updates.md#4a-images-with-the-nvidia-driver-from-v0190)). |
+| Node groups with GPUs | `config.cluster.gpuNodeGroups` | From v0.19.0, no form field, default `false`. `true`: the site **can** give nodes GPUs, because its services cluster runs CAPMOX `v0.9.2-pc.5` or later; an older build ignores the cards and makes nodes without them. A managed-services run writes it at every run, and no save of the provider changes it there. The installer writes it where it is absent (stage 60, after a look at the build that runs), and leaves a `false`. On a site made by hand you do, with [one call](api.md#provider-region--apiv1adminservice). A save that does not name it keeps it. A JSON boolean: any other value is a 400. |
+| Not offered | `config.notOffered` | From v0.19.0, API only: a list of what customers cannot get new here, `["kubernetes-gpu"]` or nothing. With that name [new node groups with GPUs](#gpu-node-groups), and more nodes for one that is there, answer 403; everything that runs goes on. It says that you do not **want** to, where the line above says that the site can. No run and no installer touches it. Any other value is a 400. |
 | Proxmox provider of the workers | `config.cluster.proxmoxServiceId` | The id of one Proxmox provider: new clusters get their workers there. Needed only with `pveApiUrl` and several Proxmox providers. ProxCloud writes it where it is certain; else set it through the API. See [Which Proxmox a cluster is on](#which-proxmox-a-cluster-is-on). |
 | Worker firewall for new clusters | `config.cluster.workerFirewall` | Optional, API only, default `false`. A JSON boolean: the save answers 400 to any other value. `true`: every new cluster's workers go behind the Proxmox VM firewall. **Not verified on a lab**; see [Worker firewall](#worker-firewall). |
 | RWX dataset size | `config.cluster.rwxGiB` | Optional, API or installer (`services.kamaji.rwx_gib`). See [section 9](#9-how-a-cluster-lands-on-proxmox). |
@@ -205,7 +207,7 @@ nodes that share no network. While the key is empty, that quota room is held on 
 ### Values the save refuses
 
 A create of a Kubernetes provider (the managed-services install registers its provider through the same check) and
-an update that sends the `cluster` block answer `400` with the field and the reason when one of these three keys has
+an update that sends the `cluster` block answer `400` with the field and the reason when one of these keys has
 a value that cannot be used. **Not verified on a lab**: the tests run on the handlers.
 
 | Key | Accepted | Why |
@@ -213,6 +215,7 @@ a value that cannot be used. **Not verified on a lab**: the tests run on the han
 | `nodeStartupTimeoutSeconds` | `0`, or a whole number from 900 to 86400 (digits in a string are read as the number) | Cluster API deletes a worker with no Node this long after the newest of its creation and its VM being ready. The floor of 900 s is the 15 minutes the status sync gives a running machine to join before it asks for attention, so the repair never deletes a machine the product still calls "joining". On the lab of 2026-11-19 (nested, loaded) the slowest worker was provisioned 5 min 23 s after its create. Nothing was measured on slow real storage: where one clone takes longer than 15 minutes, set more than the floor, or `0`. Above a day use `0`. |
 | `repairMaxUnhealthy` | a whole number, 1 or more | A percentage is rounded down by Cluster API: 40 % of one or two machines is 0, and nothing is replaced. |
 | `workerFirewall` | `true` or `false` | Any other value (`"yes"`, `1`) reads as off while the operator believes new clusters are protected. |
+| `gpuNodeGroups` | `true` or `false` | The same: any other value reads as off. |
 
 A lab round saved `30`, `-5`, `"40%"` and `"yes"` with 200 before this check existed. A value like these that is
 already stored does not break anything that reads the provider: it is read as the default (1800 s, a guard of 1,
@@ -488,7 +491,7 @@ paths and never reaches a tenant. The first match in this order wins:
 | `node_not_ready` | Phase Running, `NodeReady` not True | The node joined but is not Ready. Check it with kubectl. If its server was deleted, use Replace in the table of node groups: it is offered there once the group needs attention, 20 minutes after the node stopped. | 20 min; at once when CAPMOX has given the machine up (reason `VMProvisionFailed`), as it does when another VM of the project has the number of its VM, on another Proxmox node |
 | `waiting_control_plane` | Phase Pending and the control plane is not Ready | Waiting for the control plane. | never |
 | `creating_vm` | Reason `Cloning`, `WaitingForDiskReconciliation`, `WaitingForStaticIPAllocation`, `WaitingForBootstrapDataReconciliation`, or no ProxmoxMachine condition yet | Creating the virtual machine. | by bound |
-| `starting_vm` | Reason `WaitingForVMPowerUp`, `WaitingForCloudInit`, `WaitingForBootstrapReady`, `WaitingForClusterAPIMachineAddresses` | Starting the virtual machine. | by bound |
+| `starting_vm` | Reason `WaitingForVMPowerUp`, `WaitingForCloudInit`, `WaitingForBootstrapReady`, `WaitingForClusterAPIMachineAddresses`; from build `v0.9.2-pc.5` of the provider also a machine with cards whose Proxmox node has none free: its start is asked for again until a card is free or the health check replaces the machine ([Cards for a machine](managed-services.md#cards-for-a-machine)) | Starting the virtual machine. | by bound |
 | `not_joined` | Phase Provisioned, or `NodeHealthy` with reason `NodeDoesNotExist` | Inside the bound: "The machine runs but has not joined the cluster yet." With attention: "The machine runs but has not joined the cluster: most likely it could not reach the cluster's endpoint. Contact the operator, who can read the join error of the machine and check the path from your network to the endpoint. A machine that failed to join does not try again by itself: once the cause is repaired, use Replace on that machine in the list of instances below, which makes a new machine in its place and keeps the node count." The tenant gets the likely cause, not a finding: the machine's own join error goes to the operator only ([A worker that does not join](#a-worker-that-does-not-join)). The tenant cannot see or repair that path, so the text does not ask them to check it ([Reaching the platform](#9-how-a-cluster-lands-on-proxmox)) | 15 min |
 | `provisioning` | Anything else, and a machine that Cluster API has not made yet | Preparing the machine. | by bound |
 | `control_plane_stalled` | No endpoint, or the control plane has no status or is `Provisioning`, 15 min after the create | The control plane is taking longer than expected. Wait, delete and recreate, or contact the operator. | n/a |
@@ -802,8 +805,8 @@ to 79 seconds while the platform's network agent was replaced beside it.
     ```bash
     kubectl get tenantcontrolplanes -A -o custom-columns='NAME:.metadata.name,CPU:.spec.controlPlane.deployment.resources.apiServer.requests.cpu,STATUS:.status.kubernetesResources.version.status'
     ```
-- **The request:** the API server 30m, the controller manager 10m, the scheduler and the konnectivity server 5m each. Charts 0.2.2, 0.3.0, 0.3.1
-  and 0.3.2 have it. No release pins the first three. Do not set 0.2.2 or 0.3.0 as a provider's `chartVersion`: they do not tell the portal that Kamaji has got
+- **The request:** the API server 30m, the controller manager 10m, the scheduler and the konnectivity server 5m each. Chart 0.2.2 has it, and every
+  chart from 0.3.0 on. No release pins 0.2.2, 0.3.0 or 0.3.1. Do not set 0.2.2 or 0.3.0 as a provider's `chartVersion`: they do not tell the portal that Kamaji has got
   it. 0.3.1 does, but only 0.3.2 also stops
   [the storage driver from formatting a disk that holds data](#a-storage-driver-that-can-format-a-disk), which is worse than an API that is away for a minute.
 - **A site of the installer** registers the chart of its checkout for a new provider, and `make install` moves its own sandbox cluster to
@@ -883,8 +886,8 @@ back at 1 within 11 and a half minutes after they were gone. The rest of this se
 the management cluster), of the cluster's Kubernetes minor. A new group starts at its minimum. A node is added when a
 pod does not fit by what it *requests*, and removed when it has been less than half requested for about 10 minutes and
 its pods fit elsewhere. A node that holds a pod of `kube-system` without a disruption budget (`metrics-server`, for
-example) can stay about an hour longer. A pod without requests never adds a node. The minimum is 1 or more. Control plane nodes and
-GPU flavors do not autoscale, nor do node groups on shared workers
+example) can stay about an hour longer. A pod without requests never adds a node. The minimum is 1 or more. Control plane nodes
+do not autoscale, nor do node groups on shared workers
 (`node group "x": autoscaling is not available on this provider`).
 
 **A chart below 0.2.0.** The switch is refused with 409. For an existing cluster the text says to apply the platform
@@ -1031,6 +1034,132 @@ machine is ready, or 30 minutes after it was first found enabled.
 `cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size` and `...-max-size` annotations of the cluster's
 MachineDeployments. Do not scale a MachineDeployment by hand: the autoscaler takes the size as its own.
 
+### GPU node groups
+
+From v0.19.0 a customer can pick a flavor with an NVIDIA GPU for a node group, at create and in `SET_NODE_GROUPS`. **Not run with a
+card yet.** A site that updates and does nothing refuses such a group as before, now with the reason. It needs, in this order:
+
+1. **The platform.** CAPMOX `v0.9.2-pc.5` or later on the services cluster, and `config.cluster.gpuNodeGroups` on the Kubernetes provider.
+   A managed-services upgrade brings both. On a site of the installer `make services` brings the build and the `make upgrade` after it writes the key (`make install` does
+   both). It writes nothing while an older pod still runs, and says so: run `make upgrade` again when the rollout has finished. On a site made by hand
+   look at the Deployment `capmox-system/capmox-controller-manager`, then call `PUT /api/v1/admin/service/<Kubernetes provider>/gpu-node-groups` with `{}`. The portal also goes by the platform BOM (`images.capmox`): on a managed platform by the
+   one that its last run installed, on another site by the one of this release. While that names an older
+   build, every new group is refused, whatever the key says. And cluster chart 0.3.3 or later as `config.argocd.chartVersion`; clusters
+   that exist take the platform update first. **No platform BOM pins this build or this chart yet.** On a managed platform every run sets
+   the chart back to the one of its BOM, so there such a group has to wait for a release that pins both.
+2. **The cards.** A mapping whose id begins with `k8s-`, with `"kubernetes": true` in the Proxmox provider's `gpus`
+   ([Connect a cloud](../web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#cards-for-kubernetes-nodes)).
+3. **The rights.** Run the managed-services script again as root on a node (or `make upgrade` of the installer) once the mapping is there: it writes
+   [the rows in Proxmox](proxmox-permissions.md#gpus-for-kubernetes-nodes) that let a cluster's token use it.
+4. **The node image.** A node template with the driver for each Kubernetes version: Ubuntu 26.04 with the NVIDIA driver, the Container Toolkit and
+   `nvidia` as containerd's default runtime, on each Proxmox node that is to run such nodes. **Add NVIDIA driver** on **System > Template updates** makes it from
+   the plain node image, and again for each newer one ([how](template-updates.md#4a-images-with-the-nvidia-driver-from-v0190)). It is found in the pool `pc-templates` by three
+   tags: `pc-k8s`, `pc-k8s-<version>` with dashes (`pc-k8s-1-36-3`) and `pc-k8s-os-ubuntu-2604-nvidia`
+   ([installed state](template-updates.md#2-discovery-read-only)).
+5. **GeForce cards.** For a card of that line turn on **Offer the images for GeForce cards too** on the Proxmox provider's **GPU** tab
+   (`config.nvidiaDriver.geforce`, [one switch for servers and nodes](../web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#geforce-cards)). It is off without that, and new
+   groups with such a card are refused: NVIDIA licenses GeForce software for cards you own and not for data centres (clause 2.8 of
+   [its licence](https://www.nvidia.com/en-us/drivers/nvidia-license/)), so it is your decision. A card is one by the name that Proxmox shows for it, or for want of a name:
+   `update-pciids` on the node fetches the newest list of names.
+6. **A flavor** with the model of the mapping, and a price rule for it.
+7. **[The Check](#check-what-is-missing)**, before you tell a customer.
+
+#### Check what is missing
+
+**Platform setup, step 8 (Managed services)** has six rows once a mapping is marked, and so has
+`POST /api/v1/admin/service/proxmox/auth?checks=all&externalServiceId=<the Proxmox provider>`. Each one asks what a request of a customer would be judged by. The test of a connection that you have not saved yet asks the Proxmox of that connection.
+They warn and never fail, and nothing waits for them.
+A provider that you closed with `config.notOffered` is looked at like the others, and a warning calls it *closed by you*: so you can prepare it, look here, and open it when no row warns.
+
+| Row | It warns when |
+|---|---|
+| `kubernetes-gpu:provider` | the CAPMOX build ignores GPUs, `config.cluster.gpuNodeGroups` is not true, the chart is older than 0.3.3, the clusters share their worker network, or no Kubernetes provider that is turned on puts its nodes on this Proxmox. That you closed one with `config.notOffered` is no warning: the row names it |
+| `kubernetes-gpu:cards` | a mapping has no `alias`, is not in Proxmox or is hidden from the token, or something is wrong with one of its entries: the message names the node, the card and what to do. A card older than Turing is one of these |
+| `kubernetes-gpu:rights` | the portal token lacks `Permissions.Modify`, `Mapping.Use` or `Mapping.Audit` on a mapping, or `capmox@pve` has no `PVEMappingUser` there |
+| `kubernetes-gpu:image` | no version is on offer, a version on offer has no node image with the driver, a Proxmox node with cards does not have it, or your own line `imageVariants.nvidia` names a template that cannot serve. Without a Kubernetes provider to look for it is no warning and says so: `kubernetes-gpu:provider` warns then |
+| `kubernetes-gpu:geforce` | GeForce cards are in a mapping and `nvidiaDriver.geforce` is not true, or a node did not say what its cards are |
+| `kubernetes-gpu:price` | no active flavor has the model, `config.cluster.flavors` of a Kubernetes provider allows none that has, or no price rule of an enabled public plan bills its GPUs in this region and on this provider |
+
+It cannot say whether the smoke-test network reaches the internet, where the packages of the node image come from. How many cards are free, and who has
+the others, is in `GET /admin/service/{id}/gpu-info` under `kubernetes`.
+
+**What the portal decides.** The customer picks the flavor and nothing else; an `imageVariant` sent with it is ignored.
+
+| Part | How |
+|---|---|
+| Node image | The newest published template with the driver on each Proxmox node, looked up when it is needed and stored on no provider. A line of `config.cluster.imageVariants.nvidia` for the version wins: it is your pin, and the way back from a bad driver. It is refused when a template it names is gone or has no driver |
+| Cards | The mapping of the flavor's model, and as many cards per node as the flavor says. Which ones is up to Proxmox, when the node starts |
+| Taint | On when the cluster has a group without GPUs at that moment, so that pods without a card stay off. The last group without GPUs can then not be removed, because the DNS and the add-ons run there. In a cluster of GPU groups alone there is no taint, and a group that is added later does not bring one |
+| Place | On Proxmox nodes with the image, the room and enough free cards. A card is taken while a VM names it, and also while a node is to get it that has none yet: an autoscaled group holds the cards for its maximum from the start, idle or not, and a node that is replaced keeps its own. A removed group holds what its MachineDeployments still ask for until they are gone |
+| Quota | `quota.gpu` of the project, or the provider's default, over all of its locations: servers, servers being built or going back to a backup or a snapshot, and each node group at its maximum. A read that fails refuses |
+| Proxmox token | `PVEMappingUser` on the mapping for `capmox@pve!<clusterId>`, written with the cluster's first group on it, gone with the token |
+
+**A group keeps what it got.** The size, the cards, the image and the taint of a group with GPUs come from the cluster's values and not from
+the catalog. An operator can give a flavor a second card or a model another mapping: groups that exist stay as they are, and new ones get
+the new numbers. A customer can change the count, the bounds, the labels and the disk. Another disk replaces the nodes. Another flavor, from
+one with a GPU, to one, or between two, is refused: make a new group. A group without GPUs stays one when its flavor gets a card. The nodes are
+billed, and counted in the quota, as the model the group was made with, also when the mapping's model gets another name in `gpus`. Only an upgrade
+changes the image: a group whose nodes never came up from a wrong one takes no corrected line, make it again.
+
+**Only what is new is judged.** `gpuNodeGroups`, the chart and the image are asked for a new group. What you offer (`config.notOffered`), GeForce cards, free cards and
+the quota are asked for a new group and for more cards: a higher count or maximum than the one that is set, also while nodes above a lowered maximum still run. The minimum of an autoscaled group is 1, as in every group. So with every card in use, with
+all of it closed or over a limit that was lowered, the other groups can be edited, a GPU group can grow within its maximum, can be made smaller or removed, and the cluster can be
+upgraded. To stop new demand for cards, set `config.notOffered`; to have the cards back, the customers have to remove their groups.
+
+**An upgrade** needs the image with the driver for the new version on every Proxmox node where a GPU group has nodes or holds cards, and is
+refused before anything changes if it is missing. Clusters without such a group do not wait for it. Nodes with GPUs are replaced
+one at a time per Proxmox node, the old one first.
+
+**What an operator reads.** `GET /admin/service/{id}/gpu-info` counts the cards held for nodes that are not made yet as in use. When a node
+offers no card although some look free, the same answer and the API log (`a Proxmox node offers no GPUs for Kubernetes nodes`) say why.
+
+**Do not go back** to a version before v0.19.0 while a cluster has a GPU group: that version refuses every node group edit of the cluster, and
+gives cards of the mapping to servers.
+
+**Before you put an older CAPMOX back** (`kubectl set image`, or an older pin in the installer) save `config.notOffered: ["kubernetes-gpu"]` on the
+Kubernetes provider and have the customers remove their GPU groups. The older build ignores the cards, also for a node that Cluster API makes in the
+place of one that has them. The portal does not see the change: it goes by the BOM and by `gpuNodeGroups`, which stays `true`, and would take new groups
+whose nodes come without cards.
+
+### GPU node groups in the cluster chart
+
+From cluster chart 0.3.3 a node group can have NVIDIA cards: `machineGPUs: {mapping, count, model, taint}` in the values. The portal
+writes them ([above](#gpu-node-groups)). A cluster without such a group renders what 0.3.2 rendered, but for the chart's own
+version on the Deployment of its control plane. So a move from 0.3.2 replaces no node, changes no add-on and restarts no API
+server.
+
+It needs two things that the chart cannot check:
+
+- a node template with the NVIDIA driver, the NVIDIA Container Toolkit and `nvidia` as containerd's default runtime
+  (`machineImageId`);
+- a build of Cluster API's Proxmox provider that reads the annotation `vm.proxcloud.io/hostpci` (CAPMOX `v0.9.2-pc.5` or later). Any other build ignores it,
+  and the nodes come up without a card. The portal therefore writes no such group on a site with an older build. The autoscaler takes such nodes for ones that are not ready. By its own defaults more than 3
+  of them that are also more than 45 % of the cluster's nodes stop its scaling for the whole cluster.
+
+| Part | What such a group gets |
+|---|---|
+| Cards | `count` cards (1 to 16) of the PCI mapping `mapping` for every machine, whichever are free on its Proxmox node when it starts. They are in the machine template as `vm.proxcloud.io/hostpci: "<mapping>:<count>"`, and Cluster API copies that to the machines. The group's MachineDeployments name them as `proxcloud.io/machine-gpus: "<mapping>:<count>:<model>"`, by which the portal knows the cards of one that outlives its group |
+| Node labels | `nvidia.com/gpu.present=true`, `cluster-api/accelerator=<model>` and `proxcloud.io/gpu-model=<model>`. They win over a label of the group with one of these names |
+| Taint | With `taint: true`: `nvidia.com/gpu=present:NoSchedule`, so that pods without a card stay off. A group without GPUs that has a machine has to be in the cluster then, for its DNS and add-ons; without one the chart renders nothing |
+| Autoscaler | `gpu-type` and `gpu-count` in the capacity annotations, so a group grows for a pod that asks for `nvidia.com/gpu`. The minimum may be 0, beside a group without GPUs that has a machine; it has to be written, a missing one is refused |
+| Replacement | Always the old machine first, then the new one, one at a time on each Proxmox node: with every card in use a new machine could never start. A group on one Proxmox node with one machine is away until the new one is ready |
+
+What the cluster gets beside it:
+
+- **The device plugin of NVIDIA** (`addons.nvidiaDevicePlugin`, on by default), by which a pod asks for `nvidia.com/gpu`. The
+  customer turns it off under **Manage add-ons** (`SET_ADDONS`) to run the whole GPU Operator. That installs nothing in its place: install the Operator yourself, with
+  `driver.enabled=false` and `toolkit.enabled=false`. With neither, no pod gets a card, and the autoscaler takes the nodes for ones
+  that are not ready.
+- **The admission plugin `ExtendedResourceToleration`**, only with a tainted group: a pod that asks for a card gets the toleration
+  by itself when it is made. A pod that was made before the API servers run the plugin does not get it later: make it again, or
+  write the toleration into it. The first such group restarts the cluster's API servers once, and so does removing the last one.
+- **A toleration of MetalLB's speaker**, only with a tainted group: a Service with `externalTrafficPolicy: Local` is announced from
+  nodes that run its pods, and those may be GPU nodes alone. The speakers restart one after the other then, and
+  an address can move for a moment.
+
+All four values are part of the group's templates. Another count or mapping replaces its machines, and so do another model and the
+taint; no other group is touched. So write them when the group is made and keep them.
+
 ### A node group that is removed
 
 The chart renders one MachineDeployment per node group and per node of the group's image,
@@ -1066,8 +1195,9 @@ replacements (before 0.1.13, [placement](#9-how-a-cluster-lands-on-proxmox)).
 The object is then deleted with no request of the tenant, by the next pass that reads the cluster: the services sync
 (every 15 minutes), or any list of the project's clusters or read of one cluster, which run the same read
 (`kamaji.ClusterSyncProvider.List`). Such a pass deletes only the object of a group that is still in the values;
-what a removed group left behind stays the node group edits' and the upgrades' to delete. One exception: a removed group
-whose MachineDeployment carries the limits of an autoscaler is deleted by such a pass too, because it can still grow. It reads the cluster's
+what a removed group left behind stays the node group edits' and the upgrades' to delete. Two exceptions: a removed group
+whose MachineDeployment carries the limits of an autoscaler is deleted by such a pass too, because it can still grow, and so is one with GPUs,
+because its cards are held until it is gone. It reads the cluster's
 MachineDeployments and then its values again before it deletes, under the cluster's lock ([two changes of one
 cluster](#a-node-group-that-is-removed)), so no change of the cluster falls between that read and the delete; while a
 change of the cluster runs, the pass leaves the cluster to the next one. A delete that fails there is logged

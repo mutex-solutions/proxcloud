@@ -37,6 +37,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -63,6 +64,8 @@ const (
 	serverJobGiveUp = time.Hour
 	// serverCreateFailed is what a failed create's row says when the failure has no message for its tenant.
 	serverCreateFailed = "The server could not be created. Create it again; if it fails again, contact support."
+	// serverCreateGPUGone is for a create whose cards were set apart for Kubernetes nodes before its VM was made.
+	serverCreateGPUGone = "The GPU chosen for this server is reserved for Kubernetes nodes now. Create the server again, or choose another flavor."
 	// serverCreateUnproven is for a create that may have made its server (pve.ErrBuildUnproven).
 	serverCreateUnproven = "The platform was updated while this server was created and cannot tell whether it was made. Look for a server of this name in the list before you create it again."
 )
@@ -473,6 +476,9 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 			msg = he.Msg
 		}
 		return h.failServerJob(ctx, jobs, j, &b, row, msg, "project_refused")
+	}
+	if slices.ContainsFunc(b.Plan.Req.GPUMappingIDs, func(id string) bool { return es.PVEKubernetesGPUAliasOf(id) != "" }) {
+		return h.failServerJob(ctx, jobs, j, &b, row, serverCreateGPUGone, "gpu_set_apart")
 	}
 
 	// A run: its clone is recorded before it is made.

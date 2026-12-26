@@ -115,7 +115,7 @@ func (r *Repo) Upsert(ctx context.Context, res *CloudResource, merge func(cached
 // here, on the row found for update under the id lock: a compare on an earlier read let a row committed in between,
 // or one the read failed to return, be written after all. A row of another project gives ExternalIDHeldError before
 // the merge and before any write, so nothing of that row reaches res either. A row of the project keeps everything
-// but its data and updatedAt.
+// but its data and updatedAt. A user-scoped SSH key must instead belong to the same user and no project.
 func (r *Repo) UpsertOwn(ctx context.Context, res *CloudResource, merge func(cached, fresh map[string]any)) (*CloudResource, error) {
 	return r.upsert(ctx, res, merge, true)
 }
@@ -139,6 +139,9 @@ func (r *Repo) upsert(ctx context.Context, res *CloudResource, merge func(cached
 			return ErrRowGone
 		}
 		if found {
+			if own && res.Type == TypeKeypair && (cur.Type != TypeKeypair || cur.ProjectID != "" || res.UserID == "" || cur.UserID != res.UserID) {
+				return &ExternalIDHeldError{ExternalID: res.ExternalID, ProjectID: cur.ProjectID, RowID: id}
+			}
 			if own && res.ProjectID != "" && cur.ProjectID != res.ProjectID {
 				return &ExternalIDHeldError{ExternalID: res.ExternalID, ProjectID: cur.ProjectID, RowID: id}
 			}
@@ -421,6 +424,9 @@ func (r *Repo) PageByProjectAndType(ctx context.Context, projectID, resourceType
 // PageByUserAndType keyset-pages a user-scoped resource type (KEYPAIR carries userId, blank projectId).
 func (r *Repo) PageByUserAndType(ctx context.Context, userID, resourceType string, p paging.Params) ([]CloudResource, *string, *string, error) {
 	filter := pgdoc.M{"userId": userID}
+	if resourceType == TypeKeypair {
+		filter["$or"] = []pgdoc.M{{"projectId": ""}, {"projectId": nil}}
+	}
 	if resourceType != "" {
 		filter["type"] = resourceType
 	}

@@ -182,7 +182,9 @@ The shape is documented in the header of `proxmox.go`:
     "importStorage": "nas-templates",                    // store with import content for customer images; absent = none
     "isoStorage": "local",                               // Kubernetes workers' bootstrap ISOs: node-local only (managed-k8s.md)
     "templates": {},                                     // optional pins or overlays on the discovered OS templates
-    "gpus": {},                                          // {mappingId: {"alias": "nvidia-4090"}}
+    "gpus": {},                                          // {mappingId: {"alias": "nvidia-4090"}}; "kubernetes": true: for Kubernetes nodes, not servers
+    "nvidiaDriver": {"geforce": true,                    // servers and Kubernetes nodes with the NVIDIA driver may have GeForce cards; absent = off
+                     "licence": {"by": "…", "at": "…"}}, // who confirmed NVIDIA's licence; written by Add NVIDIA driver only, a save keeps it
     "overcommit": {"cpu": 4},
     "reservedPlatformMemory": {"pve1": 16384},           // MiB per node held for the platform's autoscaled groups; written by a platform run only, a save keeps it
     "metrics": {"source": "none"},
@@ -239,7 +241,11 @@ Typed accessors used by the rest of the code:
 | `PVEImportUnknownSizeMaxGiB()` | `importUnknownSizeMaxGiB` | how large an image whose server states no size may get, spooled on the portal; absent = such a URL is refused |
 | `PVEVolumeProfileFunc()` | `storageProfiles`, `capabilities`, `storageClasses` | resolves each synced disk's own profile and storage class |
 | `PVETemplates()`, `PVEImageCatalog()`, `PVEImages()` | `templates` | OS templates servers are cloned from: discovered from cluster tags ([images/README.md](../images/README.md)); an entry with `vmid` + `node` pins one, any other entry overlays `name`, `osDistro`, `minDiskGb`. `minDiskGb` can ask for more than the template's own disk, never for less: a clone is at least that large, so the image list states it as the minimum (`PVEImages`) and a create counts it in the quota (a pin's is read again at the create) |
-| `PVEGPUAliases()` / `PVEGPUMappingsFor(alias)` | `gpus` | PCI mapping ids per GPU alias |
+| `PVEGPUAliases()` / `PVEGPUMappingsFor(alias)` | `gpus` | PCI mapping ids per GPU alias: all of them / those whose cards go to servers |
+| `PVEGPUFor(alias)` | `gpus` | what gets cards of a model: `server`, `kubernetes` |
+| `PVEGPUAliasOf(id)` / `PVEServerGPUAliasOf(id)` / `PVEKubernetesGPUAliasOf(id)` | `gpus` | GPU alias of a mapping: of either kind (billing, quota) / for servers / for Kubernetes nodes |
+| `PVENvidiaLicence()` | `nvidiaDriver.licence` | who confirmed, and when, that NVIDIA's licence applies to whoever runs the site: without it the portal makes no image with the driver ([template-updates.md](template-updates.md#4a-images-with-the-nvidia-driver-from-v0190)) |
+| `PVENvidiaGeForce()` | `nvidiaDriver.geforce` (default off, only `true` turns it on) | whether GeForce cards may go to machines with the image that has the NVIDIA driver inside: servers and node groups with GPUs |
 | `PVEOvercommitCPU()` | `overcommit.cpu` (default 4) | scheduler CPU overcommit |
 | `PVEDefaultQuota()` | `provisioning.quota` | quota of every project without its own (applied live) |
 | `MetricsSource()` | `metrics.source` | `pve` (the Proxmox default), `prometheus` or `none` |
@@ -820,7 +826,7 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   and put back on any failure. The disk donor VM is named like an image build for the seconds it exists
   (`pc-img-build-rebuild-<unix>-<server>`, the time the rebuild began): sync and billing skip it, and a donor the
   rebuild could not destroy goes with the stale build sweep below. 409 with snapshots on the server, or when the
-  image needs a bigger disk.
+  image needs a bigger disk, or has the NVIDIA driver inside and does not go with the server's cards (**The NVIDIA driver image**, below).
   A rebuild holds the project's lease for its whole run, as a resize does: a delete of the server or a volume
   change in the project started meanwhile waits for it (409 after a minute). After the donor clone it reads the
   server again: if its smbios uuid or created stamp changed (PVE gave the vmid to another VM), it answers 409
@@ -889,9 +895,10 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   actions answer `409`. Creation runs vzdump in snapshot mode, zstd, with the store's retention left out so it
   cannot remove a tenant's archive. `notes-template` stamps each archive with the project and the provider
   (`proxcloud project=<id> service=<id> server=<name>`), and every action lists the store and goes on only with an
-  archive carrying this project's stamp and not another provider's, so a volid from elsewhere is 404. An archive made
-  before v0.17.1 names no provider and counts as this one's: on a store that two Proxmox clusters share, both list
-  it for their server of that VM number, and deleting either server deletes it. Give each cluster a store, or a
+  archive carrying this project's stamp and not another provider's, so a volid from elsewhere is 404. With one Proxmox
+  provider, archives from before v0.17.1 still count as its own. With several, the portal lists, restores or deletes
+  such an archive for a server only if their machine UUIDs match; if either UUID is unreadable, the log names the
+  archive. Deleting the whole project still removes its archives across all clusters. Give each cluster a store, or a
   Proxmox Backup Server namespace, of its own. A cluster that is removed and added again is a new provider: the
   portal neither lists nor deletes the archives that name the old one. At most 7
   per server; 409 when the store lacks room for the server's provisioned disks plus `storageHeadroomPct`. Restore runs
@@ -909,7 +916,9 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   wait out a restore (PVE cuts the config to `{memory: 128}` while its task runs), so the bill and the row's age carry on. A
   failed restore task after that point leaves the VM with that cut-down config and its disks destroyed: their rows are
   archived and the bill for them stops, the task's answer says so (409), and another restore brings the server back (it
-  stays stopped). What a killed task had already written is freed right after, and by that retry or the server's delete if
+  stays stopped). With several Proxmox providers that retry needs a backup that names its provider (made by v0.17.1 or later):
+  the cut-down config has no UUID that could prove an older one, so the older ones are left out of the list, stay on the
+  store when the server is deleted, and are named in the log. What a killed task had already written is freed right after, and by that retry or the server's delete if
   that fails. Such a retry skips the volume and NIC checks, and its quota check counts the server by its rows. Backups go with their
   server, on delete and on project teardown, and a failure stops either: PVE lets the token delete an archive only through
   `VM.Backup` on its VM, so on a server delete they go after protection is off, the volumes have moved and a hard stop has
@@ -957,11 +966,41 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   Without it the cards are used in the order of their addresses and `gpuSameSocket` is refused for two or more. A server
   that runs is never changed; `POST /admin/service/{id}/server/{vmid}/sort-gpus` gives a stopped one the same cards in
   order. A resize to a flavor with another GPU model or count, and a rollback or restore to a card that another server
-  has by now, are refused with 409; a server whose restore failed keeps its cards for the next one. A server made from an image never takes the `hostpciN` and `numaN` of the image.
+  has by now or that is set apart for Kubernetes nodes, are refused with 409; a server whose restore failed keeps its cards for the next one. A server made from an image never takes the `hostpciN` and `numaN` of the image.
   A server's GPUs, for billing, quota, a resize and a restore, are its `hostpciN` entries on a mapping in `gpus`. When
   they are fewer than its `g-<model>x<n>` tag says, its other passed-through devices count too, up to that number
   (`gpuDevs`): a mapping can leave `gpus` while a server still uses it. They count as the tag's model, or, when the
   model was renamed in `gpus` since, as the one of the server's GPUs that are still there.
+- **GPUs for Kubernetes nodes** (`"kubernetes": true` in `gpus`; `gpu_kubernetes.go`, from v0.19.0). The nodes of a group are copies of
+  one machine template, so none can be given a card of its own: the template names a mapping with many cards, and Proxmox
+  picks a free one at each start. The placement, the inventory and the capacity of servers leave such a mapping out, billing and
+  quota count its cards by the alias like all others. What a node of Proxmox can offer is its entries, minus the
+  `hostpciN` of every VM that names the mapping (`GPUPools`). It offers none while the mapping is not sound there: an entry that is not exactly
+  one address, that names no IOMMU group, that the scan refused or has not seen, or that does not fit the hardware (Proxmox compares every entry
+  with it before each start, `check-node`; a mapping missing from that answer is not sound either); two entries on one card or in one IOMMU group;
+  another GPU in the group of a card, also one without a mapping (`peers=` in the description, which the scan writes for these mappings only); another mapping of Proxmox on one of
+  the cards or groups; a VM with one of the cards by its address; a card that is not from NVIDIA or older than Turing, by its device id. The other nodes go on.
+  A server's card counts as held as soon as a VM has any mapping that names the card or its group, so a card that is in both
+  kinds of mapping by mistake is never given out twice. A VM made by hand that has a card through the mapping is counted while it is there; the scan
+  only takes that card from servers (`refused=held-by-name`), and only where it knows which one it is. The mark is read again under the place lock, so a create that waited for it does not pick such a
+  card. A queued build whose card was set apart before its clone fails, and a restore or a rollback to a config that names such a mapping answers 409.
+  A node group with a GPU flavor gets these cards (`project/cloud_kamaji_gpu.go`): the placement counts them per Proxmox node, those promised to
+  workers that have none yet included (`kamajiPendingGPUs`), under the place lock. Promises are counted against the same read of the VMs as the cards
+  in use: a worker that is deleted, or cloned without its cards so far, keeps its promise
+  ([managed-k8s.md](managed-k8s.md#gpu-node-groups)).
+- **The NVIDIA driver image** (`pve/nvidia.go`, `nvidiaImageErr`). The catalog slugs `ubuntu-2604-nvidia` and
+  `ubuntu-2404-nvidia` ([images/README.md](../images/README.md#the-nvidia-driver)) are checked against the cards. At create:
+  every card of the flavor's model, the chosen ones again under the placement lock, and once more after the clone, right
+  before they are attached (`CreateServerReq.CardsOK`). At rebuild: the server's own, under the project's lease before the
+  donor clone, and again in both later looks at the config (`RebuildReq.CardsOK`), whose digest the detach carries. 409 for a card that the driver does not support:
+  the `id` of its mapping entry is not of NVIDIA, or its device id is below `1e02`, the first of Turing. 409 for a GeForce or Titan card
+  unless `config.nvidiaDriver.geforce` is `true`: the name of the device at the entry's address in
+  `GET /nodes/{node}/hardware/pci` says it, and a card without a name counts as one. A node that does not answer within
+  10 seconds is left out; if no card of the model can be read, the answer is 503. With the switch on no node is asked.
+  Proxmox leaves a mapping that the token has no right on out of its list without an error, so a chosen or own card whose
+  mapping has no entry on its node is a 503 too, with the switch on or off.
+  Nothing else is looked at: another image, a project's own image, a flavor without a GPU and a server that exists.
+  A node group with GPUs asks for the same switch, of all cards of its mapping (`kamajiNoGeForce`, `project/cloud_kamaji_gpu.go`).
 - **Subnets** (`ADD_SUBNET {cidr?, snat?}`, `REMOVE_SUBNET {cidr}`, `SET_SNAT {cidr, snat}` on a NETWORK): a vnet
   holds several subnets, from the same `cidrPool` with the same overlap check, and the project's isolation
   ACCEPT covers them all. A server picks one with `networkInterfaces[0].subnet`. A subnet with an allocated
@@ -1730,7 +1769,10 @@ The quota counts cached rows, and a server's row holds its flavor only when its 
 still building names none, and the quota skips it). A server create therefore takes
 the project's quota lock (`pg_advisory_xact_lock`, key `pve-quota:<service>:<project>`), checks the quota against the
 rows **and** the reservations of the creates still building, and writes its own reservation
-(`pveQuotaReservation`) before the lock is released (`reservePVEServer`). The reservation is deleted when the create
+(`pveQuotaReservation`) before the lock is released (`reservePVEServer`). GPUs are counted over all of a project's locations, so
+they are checked before that under a lock of the project (`gpu-quota:<project>`, `gpuQuotaLock`), held until the reservation is
+there: against the rows, the reservations of every location and the node groups of the project's clusters at their maximum
+(`gpusUsed`). A node group takes the same steps (`kamajiHoldGPUs`). The place lock always comes before this one. The reservation is deleted when the create
 job ends, after the server's rows are written or the build failed. A create that answered `202` holds it for as long
 as its row may stay pending (24 hours, `pve.PendingRowKeep`, set when the job is queued), so a create that waits in the
 queue, on a busy clone or for the next process keeps its quota and its GPU mappings; a dead job's is released by the
@@ -1745,13 +1787,15 @@ reservation stands, and goes with it when a later try removes it. A server's dis
 disks are read only after that. A GPU create also records the PCI mappings it picked (`pvePlaced`, under the place lock), and no other create
 picks them meanwhile (`GPUHolds`, read before the VMs): the free devices are read off the VMs' configs, and a server that
 is still being cloned has none in its config yet. A restore or a rollback to a config with GPUs holds them the same way
-(`holdGPUsBack`, one row per request with the server's `vmid`, no quota amounts): while a restore runs, and for good after a failed
-one, the VM's config is cut down to `{memory: 128}` and names no card. The row goes when the action ended and the config
+(`holdGPUsBack`, one row per request with the server's `vmid`): while a restore runs, and for good after a failed
+one, the VM's config is cut down to `{memory: 128}` and names no card. The row also says how many GPUs of each model the server then has
+(`gpus`). They are checked against the quota under the lock of the GPUs, and what the server's own row does not say yet counts as in use, for as long
+as a restore can take (2 hours and 5 minutes); not for the next restore of the same server. The row goes when the action ended and the config
 names the cards again (`settleGPUHold`, which also takes the rows of failed attempts before it), or with the server; after 25 minutes it only counts while the config is cut
 down. A check reads the reservations first, then the rows, then what the project's
 clusters may grow into: a create that ends in between has its row by then. The server create of a project whose clusters
 may grow is checked later than any other: under the place lock, with the one read of the management clusters that its
-placement needs too, and that read is not made while the quota's lock is held. Every other check of the same quota (a volume, a resize, a restore, a
+placement needs too, and that read is not made while the quota's lock is held. Every other check of the same quota (a volume, a resize, a restore but for its GPUs, a
 cluster's node group) counts the reservations too, but is itself still a check followed by an act. A public address is
 checked against `floatingIps` and taken in one step per project (`pveTakePublicIP`). The table is
 created by the first create of each API pod, outside the transaction (a missing table aborts it); a create that could

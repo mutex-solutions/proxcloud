@@ -88,6 +88,9 @@ type Handler struct {
 	// client from the provider's kubeconfig). Set via SetKamaji (nil = kamaji provisioning +
 	// cluster writes are unavailable).
 	kamajiFor func(es *externalservice.ExternalService) (*kamaji.Service, error)
+	// nodesGetGPUs says whether the Cluster API provider for Proxmox that makes the nodes of a Kubernetes provider attaches GPUs;
+	// installationID is its managed-services installation, "" without one. Set via SetNodesGetGPUs (nil = it does not).
+	nodesGetGPUs func(ctx context.Context, installationID string) (bool, error)
 	// kamajiReleaseJobs queues a deleted cluster's release (cloud_kamaji_release.go). nil: the sync's sweep alone.
 	kamajiReleaseJobs interface {
 		Enqueue(ctx context.Context, kind, key string, payload []byte, maxAttempts int) (string, error)
@@ -238,6 +241,11 @@ func (h *Handler) SetCephCreds(r *cephcred.Repo, keys *cephcred.KeyRepo) {
 // the KUBERNETES_CLUSTER write surface for kamaji providers).
 func (h *Handler) SetKamaji(f func(es *externalservice.ExternalService) (*kamaji.Service, error)) {
 	h.kamajiFor = f
+}
+
+// SetNodesGetGPUs wires the check that node groups with GPUs wait for (platformlife.Store.NodesGetGPUs).
+func (h *Handler) SetNodesGetGPUs(f func(ctx context.Context, installationID string) (bool, error)) {
+	h.nodesGetGPUs = f
 }
 
 // SetDbaas wires the dbaas Managed-Database service factory (enables dbaas provisioning and the

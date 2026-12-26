@@ -59,7 +59,10 @@ spec:
   dataStoreName: {{ .Values.kamajiControlPlane.dataStoreName | default "default" }}
   replicas: {{ .Values.kamajiControlPlane.replicas }}
   version: {{ printf "v%s" (.Values.kubernetesVersion | trimPrefix "v") | quote }}
-  {{- with .Values.kamajiControlPlane.admissionControllers }}
+  {{- $admission := .Values.kamajiControlPlane.admissionControllers }}
+  {{- /* From chart 0.3.3, beside a GPU group with the taint: a pod that asks for nvidia.com/gpu gets its toleration by itself. */}}
+  {{- if eq (include "pkc.gpus" .) "taint" }}{{- $admission = append ($admission | default list) "ExtendedResourceToleration" | uniq }}{{- end }}
+  {{- with $admission }}
   admissionControllers: {{ toJson . }}
   {{- end }}
   addons:

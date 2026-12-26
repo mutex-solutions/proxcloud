@@ -110,7 +110,7 @@ Each step: who does it, the exact command or call, the check after it, our time.
 **Reading the setup status.** `GET $API/admin/setup/status?live=1&serviceId=<id>` also runs the connection test, and
 every row of it becomes an item of the step it is about: `zone`, `cidr-pool`, `frr`, `public-networks`,
 `store-reach`, `other-clusters` and `tenant-dns` go to `network`; `storage-profile`, `import-store`, `boot-iso` and
-`csi-vmid` to `storage`; every other row, `token` and `privileges:…` among them, to `connect`
+`csi-vmid` to `storage`; `kubernetes-gpu:…` (from v0.19.0, only with cards for Kubernetes nodes) to `managed`; every other row, `token` and `privileges:…` among them, to `connect`
 ([api.md, Platform setup](api.md#platform-setup--apiv1adminsetup)). A row keeps its id, except `zone`, `cidr-pool`
 and `storage-profile`, which take the place and the id of the items `zone`, `cidrPool` and `defaultProfile`. A `warn`
 row is an item in state `attention` and makes its step `attention`; a `fail` row is an item in state `todo`. So a

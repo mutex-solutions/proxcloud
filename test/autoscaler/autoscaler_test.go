@@ -105,16 +105,16 @@ func (c *cluster) size(md string, want int, limit time.Duration, why string) {
 // load is a Deployment of the workload cluster whose pods fill a machine each and run only on one group's machines.
 func (c *cluster) load(name string, pods int, selector object) {
 	c.t.Helper()
-	c.loadOf(name, pods, selector, "3", "6Gi")
+	c.loadOf(name, pods, selector, object{"cpu": "3", "memory": "6Gi"})
 }
 
-func (c *cluster) loadOf(name string, pods int, selector object, cpu, memory string) {
+func (c *cluster) loadOf(name string, pods int, selector, needs object, tolerations ...any) {
 	c.t.Helper()
 	labels := object{"load": name}
 	c.apply([]object{{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": object{"name": name, "namespace": "default"}, "spec": object{
 		"replicas": pods, "selector": object{"matchLabels": labels}, "template": object{"metadata": object{"labels": labels}, "spec": object{
-			"nodeSelector": selector, "terminationGracePeriodSeconds": 0,
-			"containers": []any{object{"name": "x", "image": "registry.k8s.io/pause:3.10", "resources": object{"requests": object{"cpu": cpu, "memory": memory, "ephemeral-storage": "1Gi"}}}}}}}}})
+			"nodeSelector": selector, "terminationGracePeriodSeconds": 0, "tolerations": tolerations,
+			"containers": []any{object{"name": "x", "image": "registry.k8s.io/pause:3.10", "resources": object{"limits": needs, "requests": object{"ephemeral-storage": "1Gi"}}}}}}}}})
 }
 
 // autoscalerIsFine waits for the running autoscaler and reads its log: it holds its lease, knows every flag and no
@@ -174,6 +174,7 @@ func TestAutoscaler(t *testing.T) {
 			starts(c)
 			if minor == full {
 				scales(c)
+				cards(c)
 			}
 		})
 	}
@@ -237,7 +238,7 @@ func boots(c *cluster) {
 	pve1, pve2, node := release+"-burst-pve1", release+"-burst-pve2", c.name+"-control-plane"
 	c.hold(true)
 	c.kubectl("taint", "node", node, "proxcloud.io/unsecured=:PreferNoSchedule") // the autoscaler's own pod runs there
-	c.loadOf("addons", 2, object{"proxcloud.io/node-group": "burst"}, "100m", "70Mi")
+	c.loadOf("addons", 2, object{"proxcloud.io/node-group": "burst"}, object{"cpu": "100m", "memory": "70Mi"})
 	c.apply(c.render(release, quick+"    startup-taint: proxcloud.io/unsecured\n", scaledGroup("burst", 1, 0, 3, 2)))
 	c.autoscalerIsFine()
 	expect := func(why string) {
@@ -348,5 +349,65 @@ func scales(c *cluster) {
 		return c.kubectl("get", "node", node, "-o", `jsonpath={.spec.unschedulable}{range .spec.taints[?(@.effect=="NoSchedule")]}{.key}{end}`)
 	})
 	c.size(pve1, 2, time.Minute, "a fixed group again")
+	c.log()
+}
+
+// cards: a group with GPUs and no machine grows for a pod that asks for as many as a machine has, by one machine although its
+// cards show only a while after its node is Ready, and is empty again without the pod. A pod that asks for none, or for more
+// than one machine has, adds nothing.
+func cards(c *cluster) {
+	const more = "    autoscale: true\n    machineCountMin: 0\n    machineCountMax: 2\n    machinePlacement: {pve1: 0, pve2: 0}\n    machinePlacementMax: {pve1: 1, pve2: 1}\n" +
+		"    machineGPUs: {mapping: k8s-nvidia-test, count: 2, model: nvidia-test, taint: true}"
+	c.apply(c.render(release, quick, fixedGroup("fixed", 1, 0), fixedGroup("burst", 2, 0), group("cards", more)))
+	c.autoscalerIsFine()
+	c.size(release+"-fixed-pve1", 1, 3*time.Minute, "an ordinary node")
+	// ExtendedResourceToleration adds it in a customer's cluster; kind's API server does not have the plugin on.
+	tolerates := object{"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"}
+	machines := func() int { return c.replicas(release+"-cards-pve1") + c.replicas(release+"-cards-pve2") }
+	// The autoscaler's own verdict: a while without a new machine could be one in which it has not looked yet.
+	declined := func(pod, why string) {
+		c.t.Helper()
+		c.eventually(3*time.Minute, "no machine for the pod "+pod+": "+why, func() string {
+			events, _ := c.get("/api/v1/namespaces/default/events?fieldSelector=reason%3DNotTriggerScaleUp")["items"].([]any)
+			var said []string
+			for _, e := range events {
+				if message := text(e, "message"); strings.HasPrefix(text(e, "involvedObject", "name"), pod+"-") {
+					if strings.Contains(message, why) {
+						return ""
+					}
+					said = append(said, message)
+				}
+			}
+			return fmt.Sprintf("%d machines with cards, the autoscaler says %q", machines(), said)
+		})
+	}
+	c.loadOf("no-card", 1, object{"proxcloud.io/node-group": "cards"}, object{"cpu": "1", "memory": "1Gi"})
+	c.loadOf("three-cards", 1, object{}, object{"nvidia.com/gpu": "3"}, tolerates)
+	declined("no-card", "untolerated taint")
+	declined("three-cards", "Insufficient nvidia.com/gpu")
+	if n := machines(); n != 0 {
+		c.t.Fatalf("%d machines with cards before a pod needs one", n)
+	}
+
+	c.loadOf("two-cards", 1, object{}, object{"nvidia.com/gpu": "2"}, tolerates)
+	c.eventually(3*time.Minute, "a pod that asks for two cards gets a machine", func() string {
+		if machines() == 0 {
+			return "no machine with cards"
+		}
+		return ""
+	})
+	for end := time.Now().Add(cardsAfter + 30*time.Second); time.Now().Before(end); time.Sleep(5 * time.Second) {
+		if n := machines(); n != 1 {
+			c.t.Fatalf("%d machines for one pod: its node is Ready, and its cards are not there yet\n%s", n, c.log())
+		}
+	}
+	c.kubectl("rollout", "status", "deployment/two-cards", "--timeout=2m")
+	c.kubectl("delete", "deployment", "no-card", "three-cards", "two-cards")
+	c.eventually(5*time.Minute, "nothing needs a card", func() string {
+		if n := machines(); n != 0 {
+			return fmt.Sprintf("%d machines with cards", n)
+		}
+		return ""
+	})
 	c.log()
 }

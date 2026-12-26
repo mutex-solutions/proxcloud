@@ -205,7 +205,7 @@ func TestPeerFenceInstallation(t *testing.T) {
 		return rig.mustAddPVE(t, pveBody(region, region, newMemberPVE(t, 0, region+"="+ip).url,
 			pgdoc.M{"network": pgdoc.M{"cidrPool": pool}, "importStorage": "templates"}, nil))
 	}
-	first := add("east", "10.200.200.207", "10.11.0.0/16")
+	first := add("east", "10.200.200.206", "10.11.0.0/16")
 	second := add("west", "198.51.100.3", "10.12.0.0/16")
 	body := func(rev int64) string {
 		return strings.NewReplacer(
@@ -315,8 +315,8 @@ func TestPeerFenceInstallation(t *testing.T) {
 	run(platformlife.RunApply, "")
 	// Save a new node range over the old MetalLB range without applying it. Live VIPs must stay reachable.
 	updated := strings.NewReplacer(
-		"10.200.200.200-10.200.200.220", "10.200.200.210-10.200.200.230",
-		"10.200.200.30-10.200.200.49", "10.200.200.200-10.200.200.209",
+		"10.200.200.200-10.200.200.220", "10.200.200.220-10.200.200.230", `"proxyAddress":"10.200.200.210"`, `"proxyAddress":"10.200.200.220"`,
+		"10.200.200.30-10.200.200.49", "10.200.200.200-10.200.200.211",
 	).Replace(body(1))
 	rig.peerCall(t, "PUT", base+"/"+id, updated)
 	rig.wantPeers(t, first, saved...)

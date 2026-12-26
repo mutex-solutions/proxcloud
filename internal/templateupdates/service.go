@@ -43,7 +43,8 @@ type Service struct {
 	DB        *pgdoc.DB
 	Receipts  PGReceipts
 	Smokes    PGSmokes
-	VMEnabled bool // PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED: the executor runs only when set
+	Nvidia    PGNvidia // the images with the NVIDIA driver (nvidia_service.go)
+	VMEnabled bool     // PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED: the executor runs only when set
 	// SandboxEnabled is PROXCLOUD_TEMPLATE_UPDATES_SANDBOX_ENABLED: the sandbox mirror runner and its endpoints.
 	SandboxEnabled bool
 	Sandbox        PGSandbox
