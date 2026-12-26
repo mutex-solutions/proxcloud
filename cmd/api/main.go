@@ -1269,7 +1269,7 @@ func run() error {
 			prRunner := &platformlife.Runner{
 				Jobs: jobStore, State: platformStore, CertificateKeys: blobKeys, Log: log, Preflight: adminH.PlatformPreflight, SkipRolloutGate: cfg.Jobs.PlatformSkipRolloutGate,
 				Imports:  platformlife.TemplateUpdates{Service: tuSvc},
-				Register: adminH.PlatformRegister, Disable: adminH.PlatformDisable, Attach: adminH.PlatformAttach,
+				Register: adminH.PlatformRegister, Disable: adminH.PlatformDisable, DataGone: adminH.PlatformDataGone, Attach: adminH.PlatformAttach,
 				SandboxSite: adminH.PlatformSandboxSite, BlockVolumes: adminH.PlatformBlockVolumes,
 				// The wake token of a platform's functions on its sandbox provider (FunctionsExist and EndFunctions:
 				// wireFunctionRecords below).

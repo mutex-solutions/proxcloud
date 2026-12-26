@@ -673,3 +673,21 @@ func TestListFolderClosesItsConnection(t *testing.T) {
 		t.Errorf("%d connections opened, %d closed", opened.Load(), closed.Load())
 	}
 }
+
+// A project that was attached to a store of an earlier install is deleted: the store that is there now knows neither its user
+// nor its policy. One that fails is asked again.
+func TestRustFSPurgeOfAUserTheStoreDoesNotKnow(t *testing.T) {
+	status := http.StatusNotFound
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+	defer srv.Close()
+	cc, err := NewRustFS(t.Context(), ObjectStoreConfig{S3Endpoint: srv.URL, Region: "us-east-1", AdminAccessKey: "AK", AdminSecretKey: "SK", RGWUID: "pc-p1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cc.PurgeProjectUser(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if status = http.StatusServiceUnavailable; cc.PurgeProjectUser(t.Context()) == nil {
+		t.Fatal("a store that fails has purged the user")
+	}
+}

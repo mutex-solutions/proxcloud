@@ -434,7 +434,10 @@ func (r *rustfsBackend) PurgeProjectUser(ctx context.Context) error {
 	if err := r.adminDo(ctx, "DELETE", "/remove-user", urlValues("accessKey", r.uid), nil, nil); err != nil && !isAdminNotFound(err) {
 		return err
 	}
-	return r.adminDo(ctx, "DELETE", "/remove-canned-policy", urlValues("name", r.uid), nil, nil)
+	if err := r.adminDo(ctx, "DELETE", "/remove-canned-policy", urlValues("name", r.uid), nil, nil); err != nil && !isAdminNotFound(err) {
+		return err
+	}
+	return nil // also on a store that an install has built since the project was attached: it knows neither
 }
 
 // CreateChildKey creates an IAM user with no identity policy: it reaches nothing until a bucket grants it.

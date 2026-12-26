@@ -2538,7 +2538,9 @@ Three pieces are in this build:
   - an apply deletes the store Applications on the seed (`pc-platform-objectstore`,
     `pc-platform-objectstore-internal`, `pc-platform-services-gateway`) with ArgoCD's resources finalizer, deletes
     the recorded store volumes with the CSI token, and drops the store records (its component rows, volumes and
-    claim journal) at stage `cluster`, before the rest of the reconcile;
+    claim journal) at stage `cluster`, before the rest of the reconcile. Before the first delete it sets the object
+    storage provider `DISABLED`, as a Remove does. The customers' buckets end with the records
+    ([What a Remove ends](#what-a-remove-ends));
   - for an apply whose settings keep the store pair enabled the approval changes nothing: a completed pair needs
     none, and an incomplete claim journal is refused with it too. `part: "seed"` does not take the approval.
   The runner asks again at every start and resume, so a Remove that an earlier portal started without the approval
@@ -3475,7 +3477,9 @@ The run:
    as soon as its row exists;
 2. sets the installation's providers `DISABLED` (the rows stay) and notes on each row the status it
    had (`config.platformStatusBeforeRemove`). The next install gives a row with that note its
-   status back in stage 10. A provider you disabled yourself has no note and stays disabled;
+   status back in stage 10, so a provider you had disabled yourself stays disabled. A provider that you
+   pointed at a cluster or store of your own is left as it is, except for the sandbox provider
+   ([What a Remove ends](#a-provider-that-you-pointed-at-your-own-cluster-or-store));
 3. deletes the Application `pc-platform` on the seed without a cascade, then the Cluster API
    Cluster, and waits until Cluster API has deleted every machine. When the seed showed no Cluster
    before the Application was deleted, the run looks once more before it goes on: a sync that was
@@ -3500,7 +3504,8 @@ The run:
    keeps using it: to delete it, clear it on the provider
    (`PUT /api/v1/admin/service/{id}` with `{"config": {"csiGatewayTokenId": ""}}`) and run
    `pveum user token remove csi@pve gateway-<8 hex>` as root on a node;
-6. wipes the stored secrets, the recorded status and the last tenant path test.
+6. wipes the stored secrets, the recorded status and the last tenant path test, and in the same write ends what the
+   projects had there ([What a Remove ends](#what-a-remove-ends)).
 
 Because the two tokens the install's root command made are gone, a new install on the same Proxmox
 cluster runs its own root command and enrolls: that command stops only on a token of the fixed id
@@ -3560,6 +3565,86 @@ refused with `400 invalid_confirmation`). It changes two cases:
 In both cases ProxCloud cannot see tenant clusters or databases on the platform: any that exist lose
 their control planes and volumes with the machines. Tenant worker VMs live in the projects' pools
 and are not deleted by this; delete those clusters from the projects first where you can.
+
+#### What a Remove ends
+
+What a Remove deleted is neither shown nor billed any more, in any project, from the moment the run succeeds. The hour in
+which it ends is the last one billed.
+
+| What a project had | After a finished Remove |
+|---|---|
+| Images in the container registry | The row and the bill end. The deletes and the pins of functions that waited for the registry are forgotten |
+| Buckets of the managed store | The rows and the bill end |
+| Kubernetes clusters and databases | A Remove refuses while the platform has any. With the option for a missing seed or a cluster that does not answer it cannot see them: they are lost with the platform, and their rows and bills end |
+| Kubernetes, databases, buckets or registry images at a provider you pointed at your own cluster or store | It was never the platform's: it stays, and is billed ([below](#a-provider-that-you-pointed-at-your-own-cluster-or-store)) |
+| Sandboxes, functions | They ended earlier: the instances of functions before the platform cluster was deleted, sandboxes when their machines were gone. A function stays listed, at zero instances |
+| Servers, volumes, load balancers, file shares, addresses | They are on Proxmox or on the file server, which a Remove leaves alone: they stay, and are billed |
+
+- **Only the last step of a Remove ends the first three**, the one that wipes its records. A Remove that failed or was cancelled
+  before it ends none of them, whatever it has deleted: start it again. While a run deletes, the providers are `DISABLED` and the customers' consoles no longer offer the
+  services, but what was there is billed until the run has succeeded, so finish a Remove that stopped. A cancel that comes
+  after the run has wiped its records stops nothing any more. A platform, a store or a registry that does not
+  answer is an outage: everything stays and is billed on, at the size that was read last.
+- **A project can be deleted.** Its deletion asks nothing of a provider whose data is gone. While the platform is only away
+  it waits, as before.
+- **The providers stay disabled.** The time the data was deleted is in `config.platformDataGoneAt`. While the run holds a
+  provider you cannot change its connection or turn a store or registry back on. Once the data is gone, only the next
+  install can bring that provider back. For a cluster or store of your own add a new provider.
+- **The machines of a lost Kubernetes cluster stay** in the project and are billed as servers. Once the cluster has left the
+  console, the project can delete them there. Its load balancer and its volumes it cannot delete: they are billed until the
+  project is deleted.
+- **Snapshots and paused sandboxes** are images in the template registry, which a Remove does not touch. They are billed until
+  the project is deleted.
+- **The next install** starts empty. When it registers a service again (stage `register`), that provider is asked again. What ended
+  does not come back, also when that install fails.
+
+The same holds for the buckets alone when [object storage is switched off](managed-object-storage.md) with its data: they
+end when the apply has deleted the volumes, at stage `cluster`, whatever becomes of the rest of the apply. The databases'
+backup settings and the users that projects had on the internal store go with it.
+
+**A Remove or a switch-off by a release before v0.18.1** left the charges running. Upgrading the portal does not change them.
+
+- **You switched off object storage and the platform still runs.** Leave storage off. Send
+  `{"kind":"apply","deleteData":"delete the data"}` to `POST /api/v1/admin/platform/installations/{id}/runs`.
+  The old switch-off kept the store's root keys. They prevent you from enabling storage again, but let the apply identify
+  the provider and end the bucket charges. An ordinary apply does not.
+- **You removed the platform.** Before installing again, check each disabled store and registry. The old Remove erased
+  the keys. Another Remove cannot tell a deleted store from a replacement at the same addresses, even if the provider
+  has a previous status on record. This also applies if you switched off storage or disabled the provider first.
+  For each provider use `POST /api/v1/admin/platform/installations/{id}/removed-provider/{serviceId}`. Replace
+  `{serviceId}` in the path and body with the original provider id:
+  - **You verified the data is gone:** `{"confirm":"end billing for {serviceId}"}` ends charges now, on that id.
+    It does not delete any data at the store. You do not need to build and delete new stores.
+  - **The provider serves a replacement:** `{"confirm":"keep {serviceId}"}` leaves the bills running and the provider
+    under your control. A later install cannot take it over. If unsure, do neither: the charges continue.
+  - For clusters and databases lost with the platform, repeat `{"kind":"remove"}` over the runs API while the
+    original cluster API address is still in the settings. The page does not offer Remove for a removed installation.
+
+There is no automatic refund for earlier charges.
+
+##### A provider that you pointed at your own cluster or store
+
+**The first Remove disables the sandbox provider wherever it points.** If you give it another kubeconfig and switch it on
+when the platform is gone, repeating that Remove leaves it on. This does not make the row yours: a new install can take it over.
+
+For the other providers the run checks the connection an apply gave them: for Kubernetes and databases the address in the
+kubeconfig (`https://<API VIP>:6443`), for object storage both addresses at the gateway and the store's own admin key, for the
+registry its host and its signing key. You may have given a provider another one, before the Remove or after an earlier one. What
+customers have there is yours:
+
+- The provider keeps its status, its resources and their bills, and the deletion of a project asks it. The run writes
+  `config.platformReplaced` on it and a line in the log (`platform: a provider has another connection than managed services gave it`).
+  From then on no run disables it, ends anything there or takes it over.
+- A database provider loses the backup settings of the platform's internal store, which goes with the platform.
+- An install that registers the same service stops with `provider_conflict` while your provider has the name it wants: rename yours, then
+  apply again.
+- Resources that were still on the platform's own cluster or store when you changed the connection stay at the provider too, until the
+  provider sync finds that yours does not have them.
+
+A **disabled** store or registry whose keys no longer match stays disabled and billed until you confirm what happened
+as described above. If a new install would give that provider's billed rows to another connection, registration stops
+with `provider_conflict`. Check the old providers before installing again. For a cluster or store of your own,
+use a separate provider from the start.
 
 ## 8. Credentials and the seed backup
 

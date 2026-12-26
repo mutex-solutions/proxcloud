@@ -106,7 +106,7 @@ func errNotAttached(id string) error {
 // tenantWriteService builds the bucket WriteService for a ceph-s3 provider — the
 // only kind that still writes through this seam (proxmox/kamaji/dbaas fork before
 // reaching it).
-func (h *Handler) tenantWriteService(ctx context.Context, w http.ResponseWriter, p *Project, svcID string) (*providers.WriteService, string, bool) {
+func (h *Handler) tenantWriteService(ctx context.Context, w http.ResponseWriter, p *Project, svcID string, create bool) (*providers.WriteService, string, bool) {
 	es, err := h.esSvc.Get(ctx, svcID)
 	if err != nil || es == nil {
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "cloud service not available")
@@ -120,12 +120,28 @@ func (h *Handler) tenantWriteService(ctx context.Context, w http.ResponseWriter,
 		h.fail(w, httpx.BadRequest("Resource writes are not supported on this provider"))
 		return nil, "", false
 	}
+	// The provider is off, or a run is about to delete the store: what is there can be read and deleted, and nothing is added.
+	if create && es.IsDisabled() {
+		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "Object storage is switched off at this location, so no bucket can be created there"))
+		return nil, "", false
+	}
 	cc, err := h.cephClientForProject(ctx, es, p, region)
 	if err != nil {
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "cloud client not ready")
 		return nil, "", false
 	}
-	return providers.NewWriteService(cc, h.cloud), region, true
+	ws := providers.NewWriteService(cc, h.cloud)
+	ws.LockProvider = func(ctx context.Context) error {
+		current, err := h.esSvc.LockBillingProvider(ctx, es)
+		if err != nil {
+			return err
+		}
+		if !current {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, "Object storage changed during bucket creation. Check the bucket list before trying again")
+		}
+		return nil
+	}
+	return ws, region, true
 }
 
 // failWebsite maps the static-website surface's errors: asking a non-S3 bucket for a website is a
@@ -652,7 +668,7 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 		h.pveCreate(w, r, u, proj, es, req.Type, req.Data)
 		return
 	}
-	ws, region, ok := h.tenantWriteService(r.Context(), w, proj, svcID)
+	ws, region, ok := h.tenantWriteService(r.Context(), w, proj, svcID, true)
 	if !ok {
 		return
 	}
@@ -891,7 +907,7 @@ func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 			httpx.Accepted(w)
 			return
 		}
-		ws, _, ok := h.tenantWriteService(r.Context(), w, proj, svcID)
+		ws, _, ok := h.tenantWriteService(r.Context(), w, proj, svcID, false)
 		if !ok {
 			return
 		}

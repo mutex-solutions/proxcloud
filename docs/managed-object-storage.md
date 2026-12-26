@@ -451,11 +451,19 @@ none.
   stores' disks without asking. Upgrade the portal before you use Remove on such a site. A Remove that `v0.16.0`
   started and the new portal resumes stops with `object_store_preserved`; what it already deleted is gone.
 - **Switching off** without a Remove is an API step: a save with `deleteData: "delete the data"` turns the block to
-  `{"enabled": false}`, and an apply with the same approval deletes the store Applications and the recorded volumes.
+  `{"enabled": false}`, and an apply with the same approval disables the object storage provider and deletes the store
+  Applications and the recorded volumes. From then on the portal makes no bucket there (`409`); a program that has a
+  project's S3 keys can write until the store itself is gone.
   Object storage cannot be enabled again on that platform.
-- **Buckets stay on the bills after a switch-off or a Remove**, with the last size that was read, because the portal cannot tell a store that
-  is gone from one that does not answer. Let the customers delete their buckets before, or set the price of the rule for object storage to
-  `0` right after. After a Remove the same holds for the images of the [container registry](managed-services.md#container-registry).
+- **From v0.18.1 the bills end with the data.** When the Remove succeeds or the apply deletes the volumes, every project stops
+  paying for its buckets. The hour in which that happens is the last one billed, and a project that is attached to the
+  provider can be deleted. A run that failed or was cancelled before that ends nothing, although the console no longer offers
+  the store to the customers: start it again. A store that does not answer is billed on, at the sizes read last
+  ([What a Remove ends](managed-services.md#what-a-remove-ends)).
+- **Earlier releases kept billing for deleted buckets and registry images** at the last size read. If you switched off the stores
+  and the platform still runs, leave them off. Start another apply over the API with `{"kind":"apply","deleteData":"delete the data"}`.
+  If you removed the platform, the old keys are gone. Confirm which disabled providers lost their data before installing
+  again ([steps for a removed platform](managed-services.md#what-a-remove-ends)).
 - **Sites that used the installer's object store** are a different path: the installer pins its own RustFS VM
   (`45-object-store.yml`, 1.0.4); the platform's store is a separate instance and does not adopt it.
 

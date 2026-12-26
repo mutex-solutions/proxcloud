@@ -459,7 +459,12 @@ and at no other time. In particular none of these is billed, then or later:
   billed: they hold storage and addresses whatever the VM does. A **stopped** server is billed in
   full, like a running one: it holds its node's resources). `BUILD` is the one state billed back,
   from the server's creation, once it is up;
-- the time a provider's metering, or one project's on it, was stale (see *Metering staleness*).
+- the time a provider's metering, or one project's on it, was stale (see *Metering staleness*);
+- the time after a Remove of managed services that succeeded, for what the project had there, or after an apply
+  deleted the object storage that was switched off. The run archives the rows with that time, in
+  the write that drops its record of it, like those of a deleted resource, so what they ran since their last
+  charge is billed. An outage, or a run that stopped half way, ends no row
+  ([managed-services.md](managed-services.md#what-a-remove-ends)).
 
 A watermark moves only when a pass moves it, so "not billed later" needs a pass to move it while
 nothing accrues. That is what the charge does (`billingjob/stopped.go`):

@@ -228,7 +228,10 @@ existing routes.
 **Cascade order executed by the job** (unchanged code, stated as the contract):
 
 1. final charge for the interval up to `billingStoppedAt`;
-2. project functions (all sandbox locations, records, rows);
+2. project functions (all sandbox locations, records, rows); then the stored keys on
+   every provider whose data a finished Remove, or an apply that switched object
+   storage off, has deleted: no later step asks such a provider
+   ([managed-services.md](managed-services.md#what-a-remove-ends));
 3. sandboxes, their namespace, custom templates, paused-sandbox rows;
 4. Kamaji and DBaaS clusters, their finalization and project namespaces, the
    project's backup user on the internal store (its backups there go after
