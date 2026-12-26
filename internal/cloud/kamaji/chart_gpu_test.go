@@ -2,6 +2,7 @@ package kamaji
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -14,6 +15,9 @@ import (
 // add-on. The sums are of `helm template pc-c-1 -n pc-p1 --api-versions cilium.io/v2` (Helm goldenHelm) of the chart 0.3.2 as
 // published (the digest that the platform BOM pins).
 func TestChartWithoutGPUsIsThePublishedChart(t *testing.T) {
+	// Counts that are no whole number: 0 for one that is missing, and a fraction is cut. Only a group with GPUs refuses them.
+	odd := strings.Replace(fmt.Sprintf(placementGroup, "none", "pve1=9210", 1), "    machineCount: 1\n", "", 1) +
+		strings.Replace(fmt.Sprintf(placementGroup, "half", "pve1=9210,pve2=9211", 1), "machineCount: 1\n", "machineCount: 1.5\n", 1)
 	stamp := func(version string) string { return `{proxcloud.io/cluster-chart: "` + version + `"}` }
 	for name, tc := range map[string]struct {
 		values, sum string
@@ -22,6 +26,7 @@ func TestChartWithoutGPUsIsThePublishedChart(t *testing.T) {
 		"tenant":     {oldTenant, "a2ac109dca3de24d7c8fe0c879197ef89057c9f7d9540ae91b2c2c61c4f5e1e6"},
 		"platform":   {oldPlatform, "3773453434a6ce1bb2eea450b814ba5f1f56db8643fd3550d6adcfacf8a781e4"},
 		"autoscaled": {placementValues(autoscaledGroup) + "machineHealthCheck: {nodeStartupTimeoutSeconds: 1800}\n", "f28ba2875bb2337617569be041a90d1d8b25479ec53f7e33dc0b1c1159b8ed3a"},
+		"odd counts": {placementValues(odd), "8101d98b2223fbe56b375ac38519a3fd18df1438929616ad4043736a92c8bb5c"},
 		"every add-on": {"addons: {certManager: {enabled: true}, nginxGatewayFabric: {enabled: true}}\n" +
 			"proxmox: {metallb: {speakerTolerations: [{key: a, operator: Exists}]}, rwx: {server: 192.0.2.5, share: /x}}\n", "1ab0dc7456ddc1b37f424f4fd686dcec02410bdd5ed59301acb4bf02aba4afe9"},
 	} {
@@ -207,8 +212,80 @@ func TestChartGPUGroupFromZero(t *testing.T) {
 	if len(taints) != 3 || digStr(taints[2].(map[string]any), "value") != "present" {
 		t.Errorf("the nodes register %v", taints)
 	}
+	// The group beside it autoscales and has no machineCount: its minimum of 1 or more is the machine that zero and the taint need.
+	scaled := strings.Replace(ordinaryGroup, "    machineCount: 1\n", "    autoscale: true\n    machineCountMin: 1\n    machineCountMax: 2\n", 1)
+	if got, want := autoscaleRows(mustRenderCluster(t, placementValues(scaled+gpuGroup(twoCards, fromZero)))),
+		(map[string]asRow{"gpu-pve1": {-1, "0", "2"}, "gpu-pve2": {-1, "0", "1"}, "workers-pve1": {-1, "1", "2"}}); scaled == ordinaryGroup || !reflect.DeepEqual(got, want) {
+		t.Errorf("beside a group that autoscales: shares %v, want %v", got, want)
+	}
 	if placed := autoscaleRows(mustRenderCluster(t, placementValues(ordinaryGroup+gpuGroup(twoCards, fromZero+"    machinePlacement: {pve1: 0, pve2: 0}\n    machinePlacementMax: {pve2: 3}\n")))); placed["gpu-pve1"] != (asRow{-1, "0", "0"}) || placed["gpu-pve2"] != (asRow{-1, "0", "3"}) {
 		t.Errorf("placed shares %v", placed)
+	}
+}
+
+// What the portal writes is what the chart takes, and what it reads back of a group with GPUs writes the same again: the
+// machines of an edit that changes nothing have the same templates.
+func TestGPUNodeGroupValuesRoundTrip(t *testing.T) {
+	cards := MachineGPUs{Mapping: "k8s-nvidia-3090", Count: 2, Model: "nvidia-3090", Taint: true}
+	d := ClusterDefaults{ImageVariants: map[string]map[string]string{"nvidia": {"1.35.10": "pve1=9310,pve2=9311"}}}
+	gpu := NodeGroup{Name: "gpu", FlavorID: "g2", ImageVariant: "nvidia", RootVolumeGiB: 60, Cores: 4, MemoryMiB: 8192, Tags: []string{"proxcloud", "g-nvidia-3090x2"}, GPUs: &cards}
+	asked, plain := gpu, NodeGroup{Name: "workers", FlavorID: "s", Count: 1, RootVolumeGiB: 30, Cores: 2, MemoryMiB: 4096, ImageID: "pve1=9210"}
+	asked.Count = 2
+	render := func(groups ...NodeGroup) (map[string]any, []map[string]any) {
+		raw, err := json.Marshal(map[string]any{"nodeGroups": NodeGroupValues(d, "1.35.10", groups)}) // as the API server hands it back
+		if err != nil {
+			t.Fatal(err)
+		}
+		var values map[string]any
+		if err := json.Unmarshal(raw, &values); err != nil {
+			t.Fatal(err)
+		}
+		return values, mustRenderCluster(t, string(raw))
+	}
+	values, objs := render(plain, asked)
+	if got := dig(named(t, objs, "ProxmoxMachineTemplate", "pc-c-1-gpu-pve1-"), "spec", "template", "metadata", "annotations", "vm.proxcloud.io/hostpci"); got != "k8s-nvidia-3090:2" {
+		t.Errorf("the cards in the machine template: %v", got)
+	}
+	// What is left of the group once it is out of the values is its MachineDeployments.
+	if got := liveGPUs(find(objs, "MachineDeployment", "pc-c-1-gpu-pve1")); got != (MachineGPUs{Mapping: cards.Mapping, Count: cards.Count, Model: cards.Model}) {
+		t.Errorf("the cards on the MachineDeployment: %+v", got)
+	}
+	if got := liveGPUs(find(objs, "MachineDeployment", "pc-c-1-workers-pve1")); got.Count != 0 {
+		t.Errorf("the group without GPUs names cards: %+v", got)
+	}
+	back := GPUNodeGroups(values)
+	if len(back) != 1 || !reflect.DeepEqual(back["gpu"], gpu) {
+		t.Fatalf("read back %+v, want %+v", back, gpu)
+	}
+	if g := GroupPlacements(values); g[0].GPUs != (MachineGPUs{}) || g[1].GPUs != cards {
+		t.Errorf("placements %+v", g)
+	}
+	again := back["gpu"]
+	again.Count = 2
+	if v, o := render(plain, again); !reflect.DeepEqual(v, values) || !reflect.DeepEqual(o, objs) {
+		t.Errorf("written again it differs:\n%v\n%v", v, values)
+	}
+
+	// The portal refuses what the chart would not render.
+	if err := cards.Validate(); err != nil {
+		t.Error(err)
+	}
+	for name, bad := range map[string]MachineGPUs{"mapping": {Mapping: "a:1", Count: 1, Model: "m"}, "short mapping": {Mapping: "a", Count: 1, Model: "m"}, "no card": {Mapping: "k8s-a", Model: "m"},
+		"17 cards": {Mapping: "k8s-a", Count: 17, Model: "m"}, "model": {Mapping: "k8s-a", Count: 1, Model: "RTX 3090"}, "no model": {Mapping: "k8s-a", Count: 1}} {
+		if bad.Validate() == nil {
+			t.Errorf("%s: %+v passes", name, bad)
+		}
+		bad.Taint = false
+		g := asked
+		g.GPUs = &bad
+		raw, _ := json.Marshal(map[string]any{"nodeGroups": NodeGroupValues(d, "1.35.10", []NodeGroup{plain, g})})
+		if _, err := renderCluster(t, string(raw)); err == nil {
+			t.Errorf("%s: the chart renders %+v", name, bad)
+		}
+	}
+	// Another image for one variant leaves the provider's own map alone.
+	if e := d.WithImage("nvidia", "1.36.3", "pve1=9600"); e.ImageFor("1.36.3", "nvidia") != "pve1=9600" || e.ImageFor("1.35.10", "nvidia") == "" || d.ImageFor("1.36.3", "nvidia") != "" {
+		t.Errorf("%v, %v", e.ImageVariants, d.ImageVariants)
 	}
 }
 
@@ -242,6 +319,8 @@ func TestChartRefusesBadGPUValues(t *testing.T) {
 		"no minimum":            {minimum(""), `node group "gpu": machineCountMin "": a whole number`},
 		"mistyped minimum":      {minimum("    machineCountMin: mistyped\n"), `node group "gpu": machineCountMin "mistyped": a whole number`},
 		"minimum of -0.5":       {minimum("    machineCountMin: -0.5\n"), `node group "gpu": machineCountMin "-0.5": a whole number`},
+		"minimum of \"08\"":     {minimum("    machineCountMin: \"08\"\n"), `node group "gpu": machineCountMin "08": a whole number`},
+		"fixed count of \"08\"": {strings.Replace(with("", ""), "machineCount: 2", "machineCount: \"08\"", 1), `node group "gpu": machineCount "08": a whole number`},
 		"mistyped fixed count":  {strings.Replace(with("", ""), "machineCount: 2", "machineCount: two", 1), `node group "gpu": machineCount "two": a whole number`},
 		"zero without cards":    {ordinaryGroup + gpuGroup("{}", fromZero), `node group "gpu": machineCountMin must be 1 or more`},
 		"below zero":            {ordinaryGroup + gpuGroup(twoCards, strings.Replace(fromZero, "Min: 0", "Min: -1", 1)), `node group "gpu": machineCountMin must be 1 or more`},

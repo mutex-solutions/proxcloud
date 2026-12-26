@@ -164,6 +164,10 @@ func validateAddonChartTransition(app map[string]any, target string) error {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict,
 			"A node group of this cluster autoscales, which needs platform version "+AutoscaleChartVersion+" or later. Give the group a fixed size first.")
 	}
+	// An older chart ignores the cards, and replaces every node that has them by one without.
+	if len(GPUNodeGroups(values)) > 0 && !ChartHasGPUs(target) {
+		return refuse("node groups with GPUs need", GPUChartVersion)
+	}
 	raw := dig(app, "spec", "source", "helm", "valuesObject", "addons")
 	if raw == nil {
 		return nil

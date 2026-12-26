@@ -2,6 +2,7 @@ package pve
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -21,9 +22,9 @@ func scanned(node, path, group string) string {
 	return entry(node, path, group) + ",description=proxcloud socket=0 at=pci0000:15/" + at + " peers=none"
 }
 
-func readPools(t *testing.T, site *gpuSite, holds func(context.Context) ([]GPUHold, error)) map[string]GPUPool {
+func readPools(t *testing.T, site *gpuSite, holds func(context.Context) ([]GPUHold, error), promises ...func(context.Context) (GPUPending, error)) map[string]GPUPool {
 	t.Helper()
-	pools, err := site.service(t).GPUPools(context.Background(), kubeP40s, holds)
+	pools, err := site.service(t).GPUPools(context.Background(), kubeP40s, holds, append(promises, nil)[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +99,7 @@ func TestGPUPoolsOfferNothingBesideABadEntry(t *testing.T) {
 	// The caller leaves in the middle: an error, and not nodes that do not answer, which would be kept as the answer.
 	ctx, leave := context.WithCancel(context.Background())
 	site.asked = leave
-	if pools, err := site.service(t).GPUPools(ctx, kubeP40s, nil); err == nil {
+	if pools, err := site.service(t).GPUPools(ctx, kubeP40s, nil, nil); err == nil {
 		t.Errorf("a caller that left got %+v", pools)
 	}
 	// The mapping itself: an id that the scan does not know, and a second mapping of the model.
@@ -130,16 +131,41 @@ func TestGPUPoolsCount(t *testing.T) {
 			t.Error("the holds were read after the VMs")
 		}
 		// 101 is being restored and its config names its cards again: it has two, not four.
-		return []GPUHold{{Node: "n1", MappingIDs: []string{"k8s-p40"}}, {Node: "n1", MappingIDs: []string{"k8s-p40", "k8s-p40"}, VMID: 101, AtWork: true}}, nil
+		return []GPUHold{{Node: "n1", MappingIDs: []string{"k8s-p40", "k8s-p40"}, VMID: 101, AtWork: true}}, nil
 	}
-	pools := readPools(t, site, holds)
+	promises := func(context.Context) (GPUPending, error) {
+		if len(site.reads) != 0 {
+			t.Error("what the clusters are to have was read after the VMs")
+		}
+		return func(vms []ClusterResource, has func(int, string) int) []GPUHold {
+			if len(vms) != len(site.vms) || has(101, "k8s-p40") != 2 || has(900, "k8s-p40") != 1 || has(102, "k8s-p40") != 0 || has(103, "k8s-p40") != 0 || has(7, "k8s-p40") != 0 {
+				t.Errorf("%d VMs; 101 has %d cards, 900 %d, 102 %d", len(vms), has(101, "k8s-p40"), has(900, "k8s-p40"), has(102, "k8s-p40"))
+			}
+			return []GPUHold{{Node: "n1", MappingIDs: []string{"k8s-p40"}, Name: "a node to come"}}
+		}, nil
+	}
+	pools := readPools(t, site, holds, promises)
 	n1, n2, n3 := pools["n1 k8s-p40"], pools["n2 k8s-p40"], pools["n3 k8s-p40"]
 	if len(n1.Cards) != 5 || len(n1.Holders) != 4 || n1.Free() != 1 {
 		t.Errorf("n1: %+v", n1)
 	}
+	if !slices.ContainsFunc(n1.Holders, func(h GPUHolder) bool { return h.VMID == 0 && h.Name == "a node to come" }) {
+		t.Errorf("who holds a card without a VM: %+v", n1.Holders)
+	}
 	if n2.Free() != 2 {
 		t.Errorf("n2: %+v", n2)
 	}
+	if free := (GPUPools{n1, n2, n3}).Free(); len(free) != 1 || !maps.Equal(free["k8s-p40"], map[string]int{"n1": 1, "n2": 2, "n3": 0}) {
+		t.Errorf("free per node: %v", free)
+	}
+	// New nodes get the first of two mappings of a model, as the pools count it, and none of a model without one.
+	site.maps["k8s-p40-b"] = site.maps["k8s-p40"][:1]
+	for alias, want := range map[string]string{"p40": "k8s-p40", "other": ""} {
+		if id, err := site.service(t).KubernetesGPUMapping(context.Background(), alias, kubeP40s); err != nil || id != want {
+			t.Errorf("the mapping of %s is %q (%v), want %q", alias, id, err, want)
+		}
+	}
+	delete(site.maps, "k8s-p40-b")
 	if !n3.NodeDown || n3.Free() != 0 || !strings.Contains(strings.Join(n3.Problems(), "|"), "does not answer") {
 		t.Errorf("n3 does not answer: %+v", n3)
 	}

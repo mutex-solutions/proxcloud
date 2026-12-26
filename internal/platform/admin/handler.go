@@ -79,11 +79,13 @@ type Handler struct {
 	defaultRegion string                                                          // fallback region (cfg.DefaultRegion)
 	pveFor        func(es *externalservice.ExternalService) (*pve.Service, error) // SetProxmox; nil in tests → pve reads degrade to empty
 	// gpuHolds answers the GPUs of the servers being built (SetGPUHolds; nil: only those of finished servers show).
-	gpuHolds      func(ctx context.Context, es *externalservice.ExternalService) ([]pve.GPUHold, error)
-	adminIssuer   string
-	adminClientID string
-	activation    *billing.ActivationService // bp activate/suspend/resume orchestration (nil → 501)
-	projectCloud  *ProjectCloudOps           // live per-project cloud legs (nil → those endpoints stay 501)
+	gpuHolds func(ctx context.Context, es *externalservice.ExternalService) ([]pve.GPUHold, error)
+	// kubernetesGPUHolds answers the GPUs of the cluster nodes that are not made yet (SetKubernetesGPUHolds; nil: as above).
+	kubernetesGPUHolds func(ctx context.Context, es *externalservice.ExternalService) (pve.GPUPending, error)
+	adminIssuer        string
+	adminClientID      string
+	activation         *billing.ActivationService // bp activate/suspend/resume orchestration (nil → 501)
+	projectCloud       *ProjectCloudOps           // live per-project cloud legs (nil → those endpoints stay 501)
 	// inviteToProject invites a user to a project (admin user-create projectIds loop).
 	inviteToProject func(ctx context.Context, u *user.User, email, projectID string) error
 	// keycloak makes and removes logins for operator-created users (SetKeycloak; nil = Create
@@ -197,6 +199,11 @@ func (h *Handler) SetProxmox(f func(es *externalservice.ExternalService) (*pve.S
 // SetGPUHolds wires the GPUs of the servers being built into gpu-info.
 func (h *Handler) SetGPUHolds(f func(ctx context.Context, es *externalservice.ExternalService) ([]pve.GPUHold, error)) {
 	h.gpuHolds = f
+}
+
+// SetKubernetesGPUHolds wires the GPUs that the clusters' node groups hold for nodes that are not made yet into gpu-info.
+func (h *Handler) SetKubernetesGPUHolds(f func(ctx context.Context, es *externalservice.ExternalService) (pve.GPUPending, error)) {
+	h.kubernetesGPUHolds = f
 }
 
 func (h *Handler) SetKamaji(f func(es *externalservice.ExternalService) (*kamaji.Service, error)) {

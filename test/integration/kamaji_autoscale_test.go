@@ -66,6 +66,11 @@ func (k *scaleKube) ListCRsAllNamespaces(context.Context, string, string, string
 	return k.mds, nil
 }
 
+// DeleteCR fails, as on a management cluster whose ClusterRole is older than the delete.
+func (k *scaleKube) DeleteCR(_ context.Context, _, _, plural, _, name string) error {
+	return fmt.Errorf("%s %s is forbidden", plural, name)
+}
+
 // scaleRig is quotaRig on a provider pinned to chart 0.2.0, over a Proxmox node with room: what a cluster whose node
 // groups autoscale needs to be made and edited end to end.
 type scaleRig struct {
@@ -85,6 +90,10 @@ type scaleRig struct {
 	zone string
 	// vms are more rows of /cluster/resources, each with a comma before it.
 	vms string
+	// site answers more reads of Proxmox, by path, before the ones below; acl hears of each row that is written, or taken
+	// away with del, and an error there is Proxmox's 403.
+	site func(path string) (body string, ok bool)
+	acl  func(path, role, token string, del bool) error
 }
 
 func newScaleRig(t *testing.T, quota pgdoc.M) *scaleRig {
@@ -119,6 +128,11 @@ func newScaleRig(t *testing.T, quota pgdoc.M) *scaleRig {
 				data[path] = strings.TrimSuffix(data[path], "]") + s
 			}
 		}
+		if r.site != nil {
+			if body, ok := r.site(path); ok && req.Method == http.MethodGet {
+				data[path] = body
+			}
+		}
 		if path == "/cluster/resources" {
 			data[path] = strings.TrimSuffix(data[path], "]") + r.vms + "]"
 		}
@@ -130,6 +144,12 @@ func newScaleRig(t *testing.T, quota pgdoc.M) *scaleRig {
 		}
 		if r.zone == "unlisted" {
 			data["/cluster/sdn/zones"] = "[]"
+		}
+		if req.Method == http.MethodPut && path == "/access/acl" && r.acl != nil {
+			if err := r.acl(req.PostFormValue("path"), req.PostFormValue("roles"), req.PostFormValue("tokens"), req.PostFormValue("delete") == "1"); err != nil {
+				http.Error(w, err.Error(), http.StatusForbidden)
+				return
+			}
 		}
 		switch body, ok := data[path]; {
 		case r.zone == "unreadable" && path == "/cluster/sdn/zones":

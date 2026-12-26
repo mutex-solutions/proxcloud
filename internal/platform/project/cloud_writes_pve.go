@@ -1757,7 +1757,11 @@ func (h *Handler) pveBulkAction(w http.ResponseWriter, r *http.Request, proj *Pr
 		if h.pveFlavors != nil {
 			if fls, err := h.pveFlavors.List(ctx, true); err == nil {
 				for i := range fls {
-					result = append(result, fls[i].LiveShape(es.ID, region))
+					row := fls[i].LiveShape(es.ID, region)
+					if fls[i].GPUCount > 0 { // servers and node groups get different cards
+						row["data"].(map[string]any)["gpuFor"] = es.PVEGPUFor(fls[i].GPUModel)
+					}
+					result = append(result, row)
 				}
 			}
 		}

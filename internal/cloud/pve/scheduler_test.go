@@ -191,6 +191,20 @@ func TestPlaceReplicas(t *testing.T) {
 	if fit != 2 || got["pve3"] != 2 {
 		t.Errorf("storage on one node: %v fit %d", got, fit)
 	}
+	// Cards: two each, and the odd one of a node is of no use. What is taken is gone for the next group of the same map.
+	cards := req(store(900, 900, 900))
+	cards.Cards, cards.CardsEach = map[string]int{"pve1": 5, "pve2": 1}, 2
+	got, vms, fit = PlaceReplicas(three, nil, cards, nil, 3, false)
+	if fit != 2 || got["pve1"] != 2 || sum(got) != 2 || cards.Cards["pve1"] != 1 {
+		t.Errorf("two cards each: %v fit %d, left %v", got, fit, cards.Cards)
+	}
+	if _, _, fit = PlaceReplicas(three, vms, cards, nil, 1, false); fit != 0 {
+		t.Errorf("another group got %d on cards that are taken", fit)
+	}
+	cards.Cards = nil // a mapping that Proxmox does not have
+	if _, _, fit = PlaceReplicas(three, nil, cards, nil, 1, false); fit != 0 {
+		t.Errorf("%d placed without a card", fit)
+	}
 }
 
 func TestRemoveReplicas(t *testing.T) {

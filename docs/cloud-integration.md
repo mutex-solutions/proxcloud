@@ -241,6 +241,7 @@ Typed accessors used by the rest of the code:
 | `PVEVolumeProfileFunc()` | `storageProfiles`, `capabilities`, `storageClasses` | resolves each synced disk's own profile and storage class |
 | `PVETemplates()`, `PVEImageCatalog()`, `PVEImages()` | `templates` | OS templates servers are cloned from: discovered from cluster tags ([images/README.md](../images/README.md)); an entry with `vmid` + `node` pins one, any other entry overlays `name`, `osDistro`, `minDiskGb`. `minDiskGb` can ask for more than the template's own disk, never for less: a clone is at least that large, so the image list states it as the minimum (`PVEImages`) and a create counts it in the quota (a pin's is read again at the create) |
 | `PVEGPUAliases()` / `PVEGPUMappingsFor(alias)` | `gpus` | PCI mapping ids per GPU alias: all of them / those whose cards go to servers |
+| `PVEGPUFor(alias)` | `gpus` | what gets cards of a model: `server`, `kubernetes` |
 | `PVEGPUAliasOf(id)` / `PVEServerGPUAliasOf(id)` / `PVEKubernetesGPUAliasOf(id)` | `gpus` | GPU alias of a mapping: of either kind (billing, quota) / for servers / for Kubernetes nodes |
 | `PVENvidiaGeForce()` | `nvidiaDriver.geforce` (default off, only `true` turns it on) | whether servers with a GeForce card may use the image with the NVIDIA driver |
 | `PVEOvercommitCPU()` | `overcommit.cpu` (default 4) | scheduler CPU overcommit |
@@ -950,7 +951,10 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   kinds of mapping by mistake is never given out twice. A VM made by hand that has a card through the mapping is counted while it is there; the scan
   only takes that card from servers (`refused=held-by-name`), and only where it knows which one it is. The mark is read again under the place lock, so a create that waited for it does not pick such a
   card. A queued build whose card was set apart before its clone fails, and a restore or a rollback to a config that names such a mapping answers 409.
-  Node groups with a GPU flavor are still refused.
+  A node group with a GPU flavor gets these cards (`project/cloud_kamaji_gpu.go`): the placement counts them per Proxmox node, those promised to
+  workers that have none yet included (`kamajiPendingGPUs`), under the place lock. Promises are counted against the same read of the VMs as the cards
+  in use: a worker that is deleted, or cloned without its cards so far, keeps its promise
+  ([managed-k8s.md](managed-k8s.md#gpu-node-groups)).
 - **The NVIDIA driver image** (`pve/nvidia.go`, `nvidiaImageErr`). The catalog slugs `ubuntu-2604-nvidia` and
   `ubuntu-2404-nvidia` ([images/README.md](../images/README.md#the-nvidia-driver)) are checked against the cards. At create:
   every card of the flavor's model, the chosen ones again under the placement lock, and once more after the clone, right
@@ -1731,7 +1735,10 @@ The quota counts cached rows, and a server's row holds its flavor only when its 
 still building names none, and the quota skips it). A server create therefore takes
 the project's quota lock (`pg_advisory_xact_lock`, key `pve-quota:<service>:<project>`), checks the quota against the
 rows **and** the reservations of the creates still building, and writes its own reservation
-(`pveQuotaReservation`) before the lock is released (`reservePVEServer`). The reservation is deleted when the create
+(`pveQuotaReservation`) before the lock is released (`reservePVEServer`). GPUs are counted over all of a project's locations, so
+they are checked before that under a lock of the project (`gpu-quota:<project>`, `gpuQuotaLock`), held until the reservation is
+there: against the rows, the reservations of every location and the node groups of the project's clusters at their maximum
+(`gpusUsed`). A node group takes the same steps (`kamajiHoldGPUs`). The place lock always comes before this one. The reservation is deleted when the create
 job ends, after the server's rows are written or the build failed. A create that answered `202` holds it for as long
 as its row may stay pending (24 hours, `pve.PendingRowKeep`, set when the job is queued), so a create that waits in the
 queue, on a busy clone or for the next process keeps its quota and its GPU mappings; a dead job's is released by the
@@ -1746,13 +1753,15 @@ reservation stands, and goes with it when a later try removes it. A server's dis
 disks are read only after that. A GPU create also records the PCI mappings it picked (`pvePlaced`, under the place lock), and no other create
 picks them meanwhile (`GPUHolds`, read before the VMs): the free devices are read off the VMs' configs, and a server that
 is still being cloned has none in its config yet. A restore or a rollback to a config with GPUs holds them the same way
-(`holdGPUsBack`, one row per request with the server's `vmid`, no quota amounts): while a restore runs, and for good after a failed
-one, the VM's config is cut down to `{memory: 128}` and names no card. The row goes when the action ended and the config
+(`holdGPUsBack`, one row per request with the server's `vmid`): while a restore runs, and for good after a failed
+one, the VM's config is cut down to `{memory: 128}` and names no card. The row also says how many GPUs of each model the server then has
+(`gpus`). They are checked against the quota under the lock of the GPUs, and what the server's own row does not say yet counts as in use, for as long
+as a restore can take (2 hours and 5 minutes); not for the next restore of the same server. The row goes when the action ended and the config
 names the cards again (`settleGPUHold`, which also takes the rows of failed attempts before it), or with the server; after 25 minutes it only counts while the config is cut
 down. A check reads the reservations first, then the rows, then what the project's
 clusters may grow into: a create that ends in between has its row by then. The server create of a project whose clusters
 may grow is checked later than any other: under the place lock, with the one read of the management clusters that its
-placement needs too, and that read is not made while the quota's lock is held. Every other check of the same quota (a volume, a resize, a restore, a
+placement needs too, and that read is not made while the quota's lock is held. Every other check of the same quota (a volume, a resize, a restore but for its GPUs, a
 cluster's node group) counts the reservations too, but is itself still a check followed by an act. A public address is
 checked against `floatingIps` and taken in one step per project (`pveTakePublicIP`). The table is
 created by the first create of each API pod, outside the transaction (a missing table aborts it); a create that could

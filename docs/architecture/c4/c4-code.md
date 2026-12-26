@@ -694,6 +694,10 @@ Invariants:
 | `pveResizeDemand` | `internal/platform/project/cloud_writes_pve.go:591` | Resize demand = new flavor minus cached flavor for vCPUs, RAM and boot disk |
 | `Handler.enforcePVEGPUQuota` | `cloud_writes_pve.go:605` | GPU quota per model; a resize frees the replaced flavor's GPUs first |
 | `kamajiEnforceQuota` / `kamajiSiblingGap` | `internal/platform/project/cloud_kamaji_create.go` | Kubernetes worker quota: rows and `prev`, plus the sibling clusters' requested workers (`ListClusterValues` less their worker rows), read and written under `kamajiPlaceLock` |
+| `kamajiSettleGPUs` / `kamajiKeepGPUs` | `internal/platform/project/cloud_kamaji_gpu.go` | What a new node group with GPUs gets (mapping, driver image, taint) or why it is refused; one that exists is filled from the cluster's live values |
+| `Handler.gpusUsed` / `kamajiHoldGPUs` | `internal/platform/project/cloud_kamaji_gpu.go` | GPUs of a project over all locations: rows, reservations, node groups at their maximum; the check and the hold of a node group, under `gpuQuotaLock`. A restore and a rollback take the same lock (`holdGPUsBack`) |
+| `kamajiPendingGPUs` / `Service.GPUPools` | `internal/platform/project/cloud_kamaji_placement.go`, `internal/cloud/pve/gpu_kubernetes.go` | The cards promised to workers that have none yet, counted against the same read of the VMs as the cards in use |
+| `platformlife.Store.NodesGetGPUs` | `internal/platformlife/capmox.go` | Whether the CAPMOX build that a Kubernetes provider's nodes are made with attaches cards: by the platform's installed BOM, else by this release's |
 | `kamajiApplyPlacement` / `kamajiOneNode` | `internal/platform/project/cloud_kamaji_placement.go` | Where a cluster's workers go: spread over the nodes with room, or all on one node when the zone of its network is `simple` |
 | `Handler.SpreadClusters` | `internal/platform/project/cloud_kamaji_placement.go` | The clusters whose workers are on several nodes of a `simple` zone, for the operator's cluster list |
 | `kamaji.Announcers` / `Service.SetFixedNodesAnnounce` | `internal/cloud/kamaji/values.go`, `service.go` | The node groups that answer for a customer cluster's own MetalLB addresses, when its owner chose the fixed ones |
@@ -906,7 +910,10 @@ sequenceDiagram
     H-->>SPA: the first answer's status and the server as it is now, Idempotency-Replayed: true
   end
   H->>H: flavor, template, project network required
-  H->>R: reservePVEServer: project quota lock, GPU quota and enforcePVEQuota over rows + reservations, insert reservation (503 if usage unreadable)
+  opt GPU flavor with a limit
+    H->>R: gpuQuotaLock per project, held until the reservation is there; GPU quota over the rows and reservations of every location and the node groups at their maximum
+  end
+  H->>R: reservePVEServer: project quota lock, enforcePVEQuota over rows + reservations, insert reservation (503 if usage unreadable)
   H->>PVE: storage detection (storage + cluster resources), template config
   H->>H: profile refuses boot disks (capacity class or bootDisk false): 409
   H->>H: profile nodes = nodes where its storage is active (409 when none)

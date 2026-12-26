@@ -1314,7 +1314,8 @@ Quota usage: `GET /api/v1/project/{id}/quota-usage` answers the limits that appl
 for a Proxmox project, what is in use against them: `compute` (`instances`, `cores`, `ramMb`), `storage`
 (`gigabytes`) and `network`. Each figure is `{used, reserved, limit}`, with a negative `limit` for none. `reserved`
 (from v0.17.0, 0 before) is the room between the workers and the maximum of clusters that autoscale: the quota check
-counts it as in use.
+counts it as in use. `gpu` has `limits`, `usage` and, from v0.19.0, `reserved` per GPU model, over all of the project's locations:
+`reserved` is what the node groups of its clusters may have beyond the nodes that run, and counts as in use too.
 `network.floatingIps` is the count the quota check itself uses (the project's public address allocations, not the
 `FLOATING_IP` rows, which the metering derives from them a sample later), and `network.addresses` lists those
 addresses, so the list is always as long as `used`: each has `ip`, `networkId`, `since`, a `kind` and what holds
@@ -1503,8 +1504,11 @@ the `dns-ownership` routes, which always need a named service, answer
 `GET /api/v1/project/{id}/gpu-capacity` answers `{visible, region, capacity, warnings}`; `capacity` is empty while the operator does
 not show it to the project. Per GPU model it has `available` and `total`, `maxPerServer` (the most one new server can get) and
 `maxOnOneSocket` (the same with `gpuSameSocket`). These are the cards for servers. A model with cards set apart for Kubernetes
-nodes also has `kubernetes: {available, total, maxPerServer}` (from v0.19.0), where `maxPerServer` is the most one node can get. A
-model that only Kubernetes nodes have answers 0 for servers. The operator's view is `GET /api/v1/admin/service/{id}/gpu-info`
+nodes also has `kubernetes: {available, total, maxPerServer}` (from v0.19.0), where `maxPerServer` is the most one node can get. Cards
+held for nodes that are not made yet are not `available`, and `inUse` counts them. While the clusters cannot be read none is `available`
+there, and `warnings` says so. A
+model that only Kubernetes nodes have answers 0 for servers. `LIST_FLAVORS` says for a flavor with a GPU what can get it,
+`data.gpuFor`: `server`, `kubernetes`, both or none (from v0.19.0). The operator's view is `GET /api/v1/admin/service/{id}/gpu-info`
 (`admin:service:read`): `cards` has every card for servers, `kubernetes` the others, per Proxmox node and mapping: `{node,
 mapping, model, addresses, total, inUse, free, holders: [{vmid, name}], problems}`. `free` is 0 there while the mapping has a problem
 that only the operator can mend on that node
@@ -1631,7 +1635,30 @@ cluster: a create or an edit whose `max` does not fit is refused, and so is a se
 | 409 | `A node group of this cluster autoscales, which needs platform version 0.2.0 or later. Give the group a fixed size first.` (`APPLY_PLATFORM_UPDATE`, where the operator went back to an older chart) |
 | 503 | `proxmox cluster unavailable` (`max` is raised and the free room cannot be read) |
 | 409 | `Another change is being placed on this provider. Try again in a moment.` (a cluster create or edit, a server create or `ENABLE_PROTECTION`: one placement at a time on a Proxmox provider, and this one waited 30 s) |
-| 503 | `Free capacity cannot be checked right now. Try again in a moment.` (a server create on a site where a node group was ever set to autoscale, while the management cluster does not answer) |
+| 503 | `Free capacity cannot be checked right now. Try again in a moment.` (a server create on a site where a node group was ever set to autoscale, or ever had GPUs, while the management cluster does not answer) |
+
+From v0.19.0 a node group can have NVIDIA GPUs: it is one whose `flavorId` names a flavor with a GPU for which `LIST_FLAVORS` answers
+`gpuFor` with `kubernetes`. The portal picks the node image, so an `imageVariant` sent with it is ignored, and
+`node_groups[]` answers `gpu_model` and `gpu_count` (per node). It counts in the GPU quota at its `count` or `max`. Refusals of a
+new group, or of more nodes; a group that exists is otherwise not judged again
+([managed-k8s.md](managed-k8s.md#gpu-node-groups)):
+
+| HTTP | Text |
+|---|---|
+| 409 | `Node groups with GPUs are not available on this Kubernetes service yet. Ask the operator to update its Proxmox provider for Cluster API to v0.9.2-pc.5 or later: an older one makes the nodes without their GPUs.` |
+| 409 | `Node groups with GPUs are not turned on for this Kubernetes service. Ask the operator to set config.cluster.gpuNodeGroups.` |
+| 409 | `Node groups with GPUs need a newer platform version of this cluster. Apply the platform update on the cluster page, then add the node group.` |
+| 409 | `Node groups with GPUs need platform version 0.3.3, and this Kubernetes service offers 0.3.2. Contact the operator.` |
+| 409 | `The node image with the NVIDIA driver for Kubernetes 1.36.3 is not ready on this site. Ask the operator to make it.` (`UPGRADE` of a cluster with such a group too) |
+| 409 | `The node image with the NVIDIA driver that the operator chose for Kubernetes 1.36.3 cannot be used. Contact the operator.` (`UPGRADE` too) |
+| 409 | `Node group "x": the node image with the NVIDIA driver for Kubernetes 1.36.3 is not on the Proxmox node pve2, where the group has its GPUs. Ask the operator to put it there.` (`UPGRADE`) |
+| 409 | `Node group "x": this site has no nvidia-3090 GPUs for Kubernetes nodes. Choose another flavor, or ask the operator to set cards apart for them.` |
+| 409 | `Node group "x": only 1 of 2 new workers can get their GPUs (1 x nvidia-3090 on one Proxmox node that has the node image with the driver). …` |
+| 409 | `GPU quota exceeded for nvidia-3090: 2 in use, 1 requested, limit 2` |
+| 409 | `Another request for GPUs in this project is being checked. Try again in a moment.` (a server with a GPU too; it waited 30 s) |
+| 409 | `Node group "x": a node group cannot change its flavor from or to one with a GPU. Make a new node group, and remove this one when its work has moved.` |
+| 409 | `The cluster's DNS and add-ons need a node group without GPUs: its GPU nodes only take pods that ask for a GPU. Keep one, or remove the GPU node groups too.` |
+| 409 | `The operator must first let the portal give this cluster's Proxmox token the GPUs. The node groups were not changed, and trying again does not help until then.` |
 
 From v0.17.0 `{"action": "SET_HA", "data": {"ha": true}}` gives an existing cluster three control plane replicas. It
 answers `{"result": "UPDATING"}`, with a `warning` when the portal does not know how many members the shared etcd has.

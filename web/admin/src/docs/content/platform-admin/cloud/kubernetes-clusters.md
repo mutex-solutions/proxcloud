@@ -114,6 +114,22 @@ Things to know:
 - **One storage name per cluster.** A node where the cluster's worker storage is not active gets no worker.
 - **Local volumes are not followed.** A tenant who scales a group below the number of nodes it runs on is warned in the console; ProxCloud does not read PersistentVolumes.
 
+## Node groups with GPUs
+
+From v0.19.0 a customer can pick a flavor with an NVIDIA GPU for a node group. It is off until you turn it on. It has not run with a card yet. You need, in this order:
+
+1. The Proxmox provider for Cluster API (CAPMOX) at `v0.9.2-pc.5` or later on the services cluster. An older build ignores the cards, and the nodes come without them. So ProxCloud refuses such a group, also with the switch of step 5 on, while the platform run or, without managed services, this release brings an older build.
+2. Cluster chart 0.3.3 or later on the Kubernetes provider. A cluster that exists takes its platform update first. With managed services every platform run sets the version to the one of its release: wait for a release that brings both.
+3. A mapping with cards for Kubernetes ([Cards for Kubernetes nodes](/docs/platform-admin/cloud/connect-a-cloud#cards-for-kubernetes-nodes)), and the rows in Proxmox that let a cluster's token use it. The commands are in `docs/proxmox-permissions.md`, "GPUs for Kubernetes nodes".
+4. A node template of Ubuntu 26.04 with the NVIDIA driver for each Kubernetes version you offer, in the pool `pc-templates` with three tags: `pc-k8s`, `pc-k8s-<version>` with dashes (`pc-k8s-1-36-3`) and `pc-k8s-os-ubuntu-2604-nvidia`.
+5. `"gpuNodeGroups": true` in the `cluster` block of the Kubernetes provider, through the API.
+
+ProxCloud finds the node image and the mapping by itself. To hold a version on one image, name it under **Image variants** as `nvidia`; that line wins.
+
+- **Groups that exist keep what they got.** Give a flavor a second card, or a model another mapping: only new groups get it.
+- **An upgrade of a cluster with GPU nodes needs the driver image for the new version** on every Proxmox node where the group has nodes or holds cards. Until then it is refused, and other clusters go on.
+- **A refusal for want of cards** although some look free: `gpu-info` says which node offers none, and why. Cards held for the maximum of a group are not free, also while no node uses them.
+
 ## Block volumes
 
 With block volumes a cluster has one StorageClass per storage profile of the Proxmox provider that holds boot disks, and one of them is its default: a PersistentVolumeClaim becomes a disk on Proxmox. Three things have to be there, and the card **Block volumes of tenant Kubernetes clusters** on the **Connection** tab of the Proxmox provider and of the Kubernetes provider says which one is missing.

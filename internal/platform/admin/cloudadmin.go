@@ -342,7 +342,17 @@ func (h *Handler) gpuRegion(ctx context.Context, ps *pve.Service, es *externalse
 	cards, err := ps.GPUCards(ctx, "", es.PVEServerGPUAliasOf, holds)
 	var pools pve.GPUPools
 	if err == nil && es.PVEHasKubernetesGPUs() { // it reads the mappings once more, which no other site has to pay for
-		pools, err = ps.GPUPools(ctx, es.PVEKubernetesGPUAliasOf, holds)
+		pools, err = ps.GPUPools(ctx, es.PVEKubernetesGPUAliasOf, holds, func(ctx context.Context) (pve.GPUPending, error) {
+			if h.kubernetesGPUHolds == nil {
+				return nil, nil
+			}
+			held, herr := h.kubernetesGPUHolds(ctx, es)
+			if herr != nil { // the operator still wants to see the cards
+				slog.Warn("gpu info: read the clusters", "serviceId", es.ID, "err", herr)
+				out.Problems = append(out.Problems, "The clusters could not be read, so the GPUs held for nodes that are not made yet show as free: "+herr.Error())
+			}
+			return held, nil
+		})
 	}
 	if err != nil {
 		slog.Warn("gpu info: read the cards", "serviceId", es.ID, "err", err)
