@@ -181,6 +181,14 @@ test("one location adds no switch or parameter to any request", async ({ page })
   expect(requests.some((url) => url.searchParams.has("location"))).toBe(false)
 })
 
+test("a DNS provider that stands first does not take the place of the one that makes servers", async ({ page }) => {
+  await open(page, "/p/p1/servers", { "/project/p1/resource-types": [
+    { ...places[0], provider: "powerdns", serviceId: "dns", resourceTypes: ["DNS_ZONE"] }, places[0],
+  ] })
+  await page.getByRole("link", { name: "Create server" }).click()
+  await expect(page.getByRole("button", { name: /image-of-a/ })).toBeVisible()
+})
+
 test("the switch orders choices, keeps links and a changed form, and follows a server link", async ({ page }) => {
   await open(page, "/p/p1/servers", two)
   await expect(placeButton(page)).toHaveAccessibleName("Location: City a")
@@ -489,6 +497,9 @@ test("without a provider, project counts keep cached lists and details but not C
   await page.getByRole("link", { name: "Servers", exact: true }).click()
   await page.getByRole("link", { name: "web-b" }).click()
   await expect(page.getByRole("heading", { name: "web-b" })).toBeVisible()
+  await page.getByRole("tab", { name: "Security" }).click()
+  await expect(page.getByText("cannot be read while its location is switched off")).toBeVisible()
+  await expect(page.getByText("No security groups attached")).toHaveCount(0)
   await page.getByRole("link", { name: "Load balancers", exact: true }).click()
   await page.getByRole("link", { name: "lb-of-b" }).click()
   await expect(page.getByRole("heading", { name: "lb-of-b" })).toBeVisible()

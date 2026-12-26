@@ -1113,7 +1113,9 @@ function SecurityTab({
         <Skeleton className="h-40" />
       ) : !attached.data?.length ? (
         <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">
-          No security groups attached to this server.
+          {attached.data
+            ? "No security groups attached to this server."
+            : "The security groups of this server cannot be read" + (scope ? "." : " while its location is switched off.")}
         </p>
       ) : (
         <Card className="overflow-hidden py-0">

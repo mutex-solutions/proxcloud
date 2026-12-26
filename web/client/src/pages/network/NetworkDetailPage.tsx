@@ -157,12 +157,12 @@ function NetworkServers({ pid, resourceId }: { pid: string; resourceId: string }
   })
 
   if (isLoading) return <Skeleton className="h-40" />
-  if (error) {
+  if (error || !data) {
     return (
-      <div className="border bg-card p-6 text-sm text-muted-foreground">{(error as Error).message}</div>
+      <div className="border bg-card p-6 text-sm text-muted-foreground">{(error as Error)?.message ?? "The servers of this network cannot be read while its location is switched off."}</div>
     )
   }
-  const servers = data?.result ?? []
+  const servers = data.result ?? []
   return (
     <Card>
       <CardContent className="pt-6">

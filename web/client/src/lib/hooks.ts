@@ -164,7 +164,8 @@ function useCloudProvider(pid: string) {
   const at = useContext(LocationContext)?.current.location
   return at
     ? data?.find((entry) => entry.serviceId === at)
-    : data?.find((candidate) => !isObjectProvider(candidate.provider) && candidate.provider !== "kamaji" && candidate.provider !== "dbaas" && candidate.provider !== "sandbox") ?? data?.[0]
+    // A DNS or file storage provider can stand first too, and it takes no server, network or volume.
+    : data?.find((candidate) => candidate.provider === "proxmox") ?? data?.find((candidate) => !isObjectProvider(candidate.provider) && candidate.provider !== "kamaji" && candidate.provider !== "dbaas" && candidate.provider !== "sandbox") ?? data?.[0]
 }
 
 export function useCloudScope(pid: string): CloudScope | undefined {
