@@ -226,7 +226,7 @@ jobs:
           - shard: other-b
             run: '^TestLB'
             skip: 'UDP|^TestLBApplianceServesWhatIsRecorded$'
-            expect: TestLBApplianceTLS TestLBFirstApplianceServesAlone TestLBPairConfigsPassTheirChecks TestLBSingleApplianceInstalls
+            expect: TestLBApplianceTLS TestLBFirstApplianceServesAlone TestLBPairConfigsPassTheirChecks TestLBSingleApplianceInstalls TestLBStepsEndTheirLoops
     # The UDP tests fail instead of skipping when the guest has no IPVS.
     env:
       LB_UDP_REQUIRE_IPVS: "1"

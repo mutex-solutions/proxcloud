@@ -343,7 +343,7 @@ about 41 minutes, 30 of them the nine real-guest load balancer tests):
   | `udp-a` | `^TestLBApplianceUDP$` | | `TestLBApplianceUDP` (285) |
   | `udp-b` | `^TestLB.*UDP` | `UDPStopStart\|^TestLBApplianceUDP$` | `TestLBApplianceUDPChanges` (269), `TestLBApplianceUDPClientBeforeListener` (125) |
   | `other-a` | `^TestLBApplianceServesWhatIsRecorded$` | | `TestLBApplianceServesWhatIsRecorded` (301) |
-  | `other-b` | `^TestLB` | `UDP\|^TestLBApplianceServesWhatIsRecorded$` | `TestLBFirstApplianceServesAlone` (145), `TestLBApplianceTLS` (138), `TestLBPairConfigsPassTheirChecks` (25), `TestLBSingleApplianceInstalls` (21) |
+  | `other-b` | `^TestLB` | `UDP\|^TestLBApplianceServesWhatIsRecorded$` | `TestLBFirstApplianceServesAlone` (145), `TestLBApplianceTLS` (138), `TestLBPairConfigsPassTheirChecks` (25), `TestLBSingleApplianceInstalls` (21), `TestLBStepsEndTheirLoops` (0, it starts no guest) |
 
   A shard of one test names it anchored at both ends, and the shard of the rest skips it by the
   same anchored name, so a new guest test lands in exactly one shard whatever its name: one with
@@ -587,6 +587,16 @@ so that no test installs from a distribution mirror while it runs:
   same, the failure says `package mirror` if the mirror does not answer the guest.
   Without the variables (a local run) both tests run on the plain image and need the
   mirror.
+- **Each step has its own bound.** `TestLBApplianceServesWhatIsRecorded` and
+  `TestLBApplianceUDP` give every numbered step a deadline (`guestAgent.steps`), and the
+  installation has one of its own. Each step that ends is a line with the seconds it took
+  and its bound, and a failure adds the processes of the guest at that moment. A step at its
+  bound is a hang or a loop until those lines show otherwise: do not raise the bound first.
+  All the bounds of a test together are longer than the 35 minutes `go test` has in a pull
+  request: a guest that is slow in every step ends there, with the lines of the steps before
+  it. Until v0.18.0
+  one deadline covered the whole test, and an install that took ten minutes instead of
+  twenty seconds was reported as whatever step the time ran out in.
 - **A package a test needs and the images lack fails that test**, with the files to add
   it to. Without that, the test would install it from the mirror in every run, unseen.
 
