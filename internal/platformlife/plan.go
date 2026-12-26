@@ -1004,7 +1004,7 @@ const evictRow = "evictAfterSeconds"
 const storeTmpRow = "objectstore.tmpDir"
 
 // storeRestart is what the restart of both stores for it means: a row of the plan (Classify) and a line of effects say it.
-const storeRestart = "Each of the two object stores is one pod and restarts once: object storage does not answer until the pods are back, about 14 seconds on a test cluster of one machine and longer when a pod comes back on another machine. " +
+const storeRestart = "Each of the two object stores is one pod and restarts once: it does not answer until its pod is back, about 14 seconds on a test cluster of one machine and longer when the pod comes back on another machine. " +
 	"A transfer that is open is cut and must be repeated, and a database backup that runs meanwhile can fail and must be started again. The objects stay."
 
 // k3sVersion splits "v1.35.10+k3s1" into major, minor, patch and the k3s build.
@@ -1278,7 +1278,9 @@ func Classify(from, to *BOM) []PlanChange {
 	if f, t := find(from, ClusterWorkload, objectStoreTenant), find(to, ClusterWorkload, objectStoreTenant); f != nil && t != nil && f.TmpDir != t.TmpDir {
 		out = append(out, PlanChange{Cluster: ClusterName, Name: storeTmpRow, To: t.TmpDir, Class: ClassChart, Stage: stageWorkloadPlatform,
 			Impact: storeRestart + " Without a place for temporary files a store stops counting once one of its buckets has several thousand folders, and the sizes of all its buckets stay at an old count: too small after uploads, too large after deletions. " +
-				"Afterwards it counts again, and bills use the real sizes, which can be much larger. With the built-in billing no hour before that is billed at them, and nothing billed before is changed; " +
+				"Afterwards it counts them again, for minutes, and for hours with several hundred thousand objects. Until then they have the sizes of its last count, changed by what is written and deleted after the restart, and a bucket that was emptied since can be charged at its old size. " +
+				"A bucket that is written to all the time can keep a wrong size after the count too, and be charged at it, until the store counts it in a pause of its writes. " +
+				"The others are billed at their real sizes then, which can be much larger. With the built-in billing no hour before that is billed at them, and nothing billed before is changed; " +
 				"with a price by the month the running month is charged at a larger size."})
 	}
 	// A third-party chart moves in a release of its own: the seed's charts sync after its k3s (stage 5a), the platform

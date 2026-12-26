@@ -237,11 +237,17 @@ After a ProxCloud upgrade, step 4 compares the installed platform release with t
 
 The row `evictAfterSeconds` names controllers whose pods are replaced once, because from this release on they leave a lost machine after 30 seconds and not after 300. No database, customer cluster or object store restarts for it.
 
-The row `objectstore.tmpDir` is there where object storage runs. Both object stores restart once for it, and afterwards they count the sizes of all buckets rightly again: see [Sizes of buckets that change](#sizes-of-buckets-that-change).
+The row `objectstore.tmpDir` is there where object storage runs. Both object stores restart once for it, and afterwards they count all their buckets again: see [Sizes of buckets that change](#sizes-of-buckets-that-change).
 
 ### Sizes of buckets that change
 
-On a platform release before 0.18.0 an object store stops counting once one of its buckets has several thousand folders. The consoles then show an old size for the buckets of that store, and bills use it: **far too small for a bucket that grew, too large for one from which much was deleted**, and right for one that did not change. The upgrade of the platform to 0.18.0 repairs it; an update of ProxCloud alone does not. The first count after it takes a while, about 16 minutes for a bucket of 180,000 objects on a test machine. Until then the last size stays.
+On a platform release before 0.18.0 an object store stops counting once one of its buckets has several thousand folders. The consoles then show an old size for the buckets of that store, and bills use it: **far too small for a bucket that grew, too large for one from which much was deleted**, and right for one that did not change. The upgrade of the platform to 0.18.0 repairs it; an update of ProxCloud alone does not. Both stores restart once for it and then count all their buckets again.
+
+**The count takes minutes, and hours on a large store**: on test machines 16 minutes with 180,000 objects and 109 minutes with 500,000, for buckets to which nothing was written meanwhile. A store stops one count after 30 minutes and goes on in a later one. The line `Scanner cycle deadline expired` in its log says that the count is still under way, and is no fault.
+
+**Until then all buckets of the store have the size of its last count from before the restart, changed by what is written and deleted after it, and each hourly charge uses it.** A bucket that was emptied shortly before the upgrade can be charged at its old size for these hours, and on a store that had stopped counting also one that was emptied long before. With a price by the month the running month is charged at that size. Nothing of it is taken off later.
+
+**A bucket that is written to all the time can stay wrong after the count too, and is charged so**, until the store counts it in a pause of its writes.
 
 **Then bills use the counted sizes**, from the first sync that reads them. With the built-in billing no hour before is billed at them, and nothing billed before is changed. With a price by the month the running month is charged at a larger size, and a smaller one takes nothing off. If a separate rating service bills for you, ask its operator first whether it honors the sizes of the past: one that does not bills all hours since its last charge at the new size. Tell customers with much data before you upgrade. Quotas of buckets were not affected.
 

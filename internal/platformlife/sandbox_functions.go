@@ -594,7 +594,7 @@ func (in *Installation) featureRows(changes []PlanChange, to *BOM) []PlanChange 
 	if st := in.Status.Sandbox; st != nil && in.Spec.sandboxMode() == st.Placement {
 		mode = st.Placement
 	}
-	stores := in.Spec.ObjectStore.enabled() && !in.Status.storeInventory().empty() // the journal of a claim comes before the claim
+	stores := in.storesBegun()
 	out := changes[:0:0]
 	for _, row := range changes {
 		if row.Cluster == ClusterWorkload && row.Name == servicesGateway && row.Class == ClassChart {

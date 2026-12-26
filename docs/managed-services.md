@@ -4383,7 +4383,7 @@ settings ask for three and one runs, etcd grows in this upgrade, and [the API se
    [leave a lost machine sooner](#a-system-machine-that-is-off) (the row `evictAfterSeconds`); with MariaDB also its operator, in wave 4. For some seconds no database fails over and no volume is attached.
 5. Stage 9, wave 2: `capi-tenant` moves to chart 0.1.9, and nothing restarts. Then the members of the customers' etcd are replaced for their CPU request
    (the row `etcd.cpu`): `kamaji-etcd-2`, `-1` and `-0`, each only when all three are healthy and a machine has [room for it](#three-members-of-etcd), and a leader hands over first.
-   Where the object stores run both restart once, at the same time, for their place for temporary files (the row `objectstore.tmpDir`,
+   Where the object stores run both restart once, in the same wave, for their place for temporary files (the row `objectstore.tmpDir`,
    [why](managed-object-storage.md#the-size-of-a-large-bucket)).
 6. Stage 9, wave 3: `platform` moves to chart 0.1.9, which gives the Databases provider more rights: on pods, volume claims and connections of MariaDB, and to delete the object of a PostgreSQL or MariaDB database. With object storage its gateway moves to chart
    0.4.0, which renders what runs already. Nothing restarts in this wave.
@@ -4395,7 +4395,7 @@ The plan also lists the [container registry](#container-registry) as `added`. No
 |---|---|
 | Three members of etcd | No interruption expected. In the upgrades to 0.17.0 the members were replaced in the same way, and no request on a new connection failed where the `kamaji` machines had processor time to spare |
 | One member of etcd (`etcdMembers: 1`) | The one member restarts: the API of every cluster stops for about 10 to 16 seconds, that of some for minutes, and in a separate sandbox cluster no sandbox starts or stops meanwhile. Tell the customers first. The plan says it in **What customers notice**, and refuses the upgrade while a cluster has several control planes |
-| Object storage runs | It does not answer while the two stores restart: 13.3 to 14.0 seconds in six restarts on a test cluster of one machine. Longer when a pod comes back on another `system` machine, because its volume moves with it: not measured. A transfer that is open is cut. A database backup that runs meanwhile can fail: start it again. Afterwards [the sizes of buckets](managed-object-storage.md#the-size-of-a-large-bucket) can change to the real ones, mostly larger, and bills with them |
+| Object storage runs | Each of the two stores restarts once, not always at the same moment, and does not answer meanwhile: 13.3 to 14.0 seconds in six restarts on a test cluster of one machine. Longer when a pod comes back on another `system` machine, because its volume moves with it: not measured. A transfer that is open is cut. A database backup that runs meanwhile can fail: start it again. Then each store counts its buckets again, for minutes, and for hours with several hundred thousand objects. Until that is through [the sizes of buckets](managed-object-storage.md#the-size-of-a-large-bucket) go on from its last count, and afterwards they are the real ones, mostly larger. A bucket that is written to all the time can stay wrong for longer. Bills follow the sizes all the time |
 
 **Afterwards press Bump all soon**, on the page of the Kubernetes provider, at a quiet hour, best in the same maintenance window. Tell the owners first: it is each
 cluster's platform update. New clusters request CPU, and the existing ones do not

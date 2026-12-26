@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -24,8 +25,8 @@ import (
 
 // The size the portal reads and bills follows a bucket with thousands of folders. RustFS keeps its count of a bucket and
 // reads it back for the next one; above 1 MiB it does that through a temporary file, for which the pod's read-only root has
-// no place but the BOM's tmpDir. The volume here comes from a store without it, where no count ends any more: the BOM's
-// store counts it, and what was deleted before its start is not billed again while it does.
+// no place but the BOM's tmpDir. The volume here comes from a store without it, where no count ends any more, also not after
+// a restart: the BOM's store counts it, what was written and what was deleted.
 func TestRustFSCountsALargeBucketAgain(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
@@ -107,32 +108,32 @@ func TestRustFSCountsALargeBucketAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rows := map[string]map[string]any{} // the portal's, as each sync leaves them
-	// sync waits for a read of both buckets that ok takes: their rows, and which of them the store has a number for.
-	sync := func(what string, ok func(known map[string]bool) bool) {
+	fault := func() {
 		t.Helper()
+		if err := wait.ForLog("Read-only file system (os error 30)").WithStartupTimeout(time.Minute).WaitUntilReady(ctx, c); err != nil {
+			t.Fatalf("the store does not miss a directory for temporary files: %v", err)
+		}
+	}
+	// sizes is what a sync reads: the number of objects of each bucket the store has a count for.
+	sizes := func() map[string]any {
+		out := map[string]any{}
+		list, _ := cc.ListBuckets(ctx) // an error: not up yet
+		for _, b := range list {
+			if b["usageUnknown"] == nil {
+				out[b["bucketName"].(string)] = b["objectCount"]
+			}
+		}
+		return out
+	}
+	counted := func(what string, large, small int64) {
+		t.Helper()
+		want, got := map[string]any{"large": large, "small": small}, map[string]any{}
 		for deadline := time.Now().Add(90 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
-			list, err := cc.ListBuckets(ctx)
-			if err != nil {
-				continue // not up yet
-			}
-			known := map[string]bool{}
-			for _, b := range list {
-				name := b["bucketName"].(string)
-				known[name] = b["usageUnknown"] == nil
-				client.KeepLastUsage(rows[name], b)
-				rows[name] = b
-			}
-			if ok(known) {
+			if got = sizes(); maps.Equal(got, want) {
 				return
 			}
 		}
-		t.Fatalf("%s: rows %v", what, rows)
-	}
-	counted := func(large, small int64) func(map[string]bool) bool {
-		return func(known map[string]bool) bool {
-			return known["large"] && known["small"] && rows["large"]["objectCount"] == large && rows["small"]["objectCount"] == small
-		}
+		t.Fatalf("%s: %v, want %v", what, got, want)
 	}
 
 	start(noTmpDir)
@@ -146,31 +147,27 @@ func TestRustFSCountsALargeBucketAgain(t *testing.T) {
 	}
 	put("small", 1, 0)
 	start(noTmpDir)
-	sync("a small store counts without a directory", counted(0, 2))
+	counted("a small store counts without a directory", 0, 2)
 	put("large", 6000, 0)
 
-	// The fault, or this test proves nothing: no count ends from here on, and after a restart those of all buckets are old ones.
-	if err := wait.ForLog("Read-only file system (os error 30)").WithStartupTimeout(time.Minute).WaitUntilReady(ctx, c); err != nil {
-		t.Fatalf("the store does not miss a directory for temporary files: %v", err)
-	}
-	start(noTmpDir)
-	sync("a count from before the start is no number", func(known map[string]bool) bool { return len(known) == 2 && !known["small"] })
+	// The fault, or this test proves nothing: from here on no count ends, and a restart does not help.
+	fault()
+	put("large", 5, 6000)
 	for _, name := range names {
 		if _, err := root.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: awsv2.String("small"), Key: object(0, name)}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	sync("the store takes off what is deleted", func(known map[string]bool) bool { return known["small"] && rows["small"]["objectCount"] == int64(0) })
+	start(noTmpDir)
+	fault()
+	if got := sizes(); got["large"] == int64(12010) {
+		t.Fatalf("the store counts without a directory for temporary files: %v", got)
+	}
 
 	start(tmpDir)
-	sync("the BOM's store counts the volume", func(known map[string]bool) bool {
-		if n := rows["small"]["sizeInBytes"]; n != int64(0) {
-			t.Fatalf("the empty bucket is billed for %v bytes again", n)
-		}
-		return counted(12000, 0)(known)
-	})
-	put("large", 5, 6000)
+	counted("the BOM's store counts the volume", 12010, 0)
+	put("large", 5, 6005)
 	put("small", 1, 1)
 	start(tmpDir)
-	sync("and once more", counted(12010, 2))
+	counted("and once more", 12020, 2)
 }

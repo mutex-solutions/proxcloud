@@ -244,7 +244,8 @@ func TestStoreTmpDirMoveInThePlan(t *testing.T) {
 				t.Fatalf("from %s, %s: %+v %+v", release, name, up.Changes, up.Effects)
 			}
 			if c := up.Changes[i]; c.Class != ClassChart || c.Stage != stageWorkloadPlatform || c.Blocking != "" || c.To != storeTmpDir || !strings.Contains(c.Impact, storeRestart) ||
-				!strings.Contains(c.Impact, "no hour before that is billed at them") {
+				!strings.Contains(c.Impact, "a bucket that was emptied since can be charged at its old size") ||
+				!strings.Contains(c.Impact, "A bucket that is written to all the time can keep a wrong size after the count too") || !strings.Contains(c.Impact, "no hour before that is billed at them") {
 				t.Errorf("from %s: %+v", release, c)
 			}
 			// From 0.16.1 the gateway's pods are replaced as well.

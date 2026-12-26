@@ -137,8 +137,9 @@ Services tab, are under the region key of the Proxmox provider (`config.regions`
   does not write to the store: the name of a bucket deleted past the portal stays in the project's policy until a bucket
   of that name is created through the portal. One made by hand with the root key before that is open to this project. A bucket
   bills on `size_gb` (used, rounded up to whole GB) at 0.0000274 per GB-hour (0.02 per GB-month), storage only.
-  After a restart of the store the last size stays too, until the store has counted again: a count from before the restart
-  misses what was written and deleted since.
+  After a restart the store goes on from its last count until it has counted again, and longer for a bucket that is written to all
+  the time: that misses what was written and deleted between that count and the restart, and
+  [bills use it meanwhile](#the-size-of-a-large-bucket).
   On a platform release before 0.18.0 [the sizes can be wrong, and far too small](#the-size-of-a-large-bucket).
 
 ### The size of a large bucket
@@ -165,13 +166,30 @@ files have no name there and are gone when they are closed, also after a crash.
   kubectl -n store-tenant logs deploy/objectstore | grep 'Read-only file system (os error 30)'
   ```
 
-  The portal cannot see it: the store marks its answers complete all the same.
+  The portal cannot see it: the store marks its answers complete all the same. A store that has not restarted since its bucket grew can
+  have no such line yet.
 - **The upgrade of the platform to 0.18.0 repairs it.** An update of the portal alone does not, nor does an apply on an older release. Both
-  stores restart once for it ([for how long](managed-services.md#what-stops-and-for-how-long)). A minute later each begins to count again. On
-  test machines, with the stores' image and a volume with this fault, the sizes were right 2 minutes after the start with a bucket of 12,000
-  objects, and 16 minutes after it with one of 180,000.
-- **Until then the portal keeps the size it had.** Two sizes can be off for these minutes, and the next sync after the count corrects them: a
-  sync in the first minute can still take the old count, and a bucket that is written to is shown with the old count and the new objects.
+  stores restart once for it ([for how long](managed-services.md#what-stops-and-for-how-long)). A minute later each begins to count again.
+- **The count takes minutes, and hours on a large store.** RustFS cuts one count after 30 minutes and goes on in a later one. On test machines,
+  with the stores' image, its default settings and a volume with this fault, the sizes of all buckets to which nothing was written meanwhile were right this long
+  after the start:
+
+  | Objects in the store | Sizes right after |
+  |---|---|
+  | 12,000 | 2 minutes |
+  | 180,000 | 16 minutes |
+  | 500,000 | 109 minutes |
+
+  The line `Scanner cycle deadline expired` in the log of the store says that a count was cut and is still under way. It is no fault, and on a
+  store of this size it comes again in later counts.
+- **Until then all buckets of the store have the size of its last count from before the restart**, with what was written and deleted since the
+  restart, and each hourly charge uses it. So **a bucket that was emptied shortly before the restart can be charged at its old size for these
+  hours**. On a store that had stopped counting the last count can be old: there it is also a bucket that was emptied long before. With a price by
+  the month the running month is charged at that size. The count corrects the size, and nothing that was charged is taken off. The same
+  holds for every other restart of a store.
+- **A bucket that is written to all the time can stay wrong after the count too**, too large or too small, and is charged so. The store goes on
+  adding to its old count there, until it counts the bucket in a pause of its writes. In a test an emptied bucket in which one object was
+  overwritten again and again kept its old size until the writes stopped, while a bucket beside it was right after the first count.
 - **Bills use the counted size then**, from the first sync that reads it: it can be much larger, or smaller. With the built-in billing no hour
   before is billed at it, and nothing billed before is changed, also not where the size was too large. With a price by the month the running
   month is charged at a larger size, as after every growth, and a smaller one takes nothing off. A
