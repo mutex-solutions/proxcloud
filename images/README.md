@@ -2,7 +2,7 @@
 
 `images/build.py` turns a vendor cloud image into a template the portal can clone (one OS without a cloud image is installed from its release ISO instead, see [Omarchy](#omarchy-experimental-installed-from-its-iso)). The installer runs it from the first management host (`installer/playbooks/20-templates.yml`), and `.github/workflows/vm-templates.yml` runs it on a self-hosted runner on a schedule. Both use the dedicated `images@pve!packer` token; the installer grants `ProxCloudImages`, or an operator can provision equivalent scoped rights ([docs/proxmox-permissions.md](../docs/proxmox-permissions.md)). Installer inventory settings and Actions Secrets are separate configuration paths, not automatically synchronized.
 
-**Validation boundary:** Debian 13 and Ubuntu 24.04 OS cloud-image canaries completed build, guest-agent smoke and cleanup on a development PVE 9.2 host on 2026-11-10 with static IP/public DNS and no DHCP. Debian 12 and Ubuntu 26.04 are additional source-supported OS options; their canaries and both Kubernetes OS/static ISO build/reboot/Goss paths still require runtime acceptance. `debian-13-desktop`, `ubuntu-2404-desktop`, `ubuntu-2604-desktop`, `cachyos`, `cachyos-desktop` and the experimental `omarchy` are source-supported only: none of them has been built, so their runtime acceptance is owed. These changes do not publish portable QCOW2 downloads or prove a clean platform install from released image/chart artifacts. See the [OS baseline and acceptance gates](<../docs/template-os-baseline.md>).
+**Validation boundary:** Debian 13 and Ubuntu 24.04 OS cloud-image canaries completed build, guest-agent smoke and cleanup on a development PVE 9.2 host on 2026-11-10 with static IP/public DNS and no DHCP. Debian 12 and Ubuntu 26.04 are additional source-supported OS options; their canaries and both Kubernetes OS/static ISO build/reboot/Goss paths still require runtime acceptance. `debian-13-desktop`, `ubuntu-2404-desktop`, `ubuntu-2604-desktop`, `cachyos`, `cachyos-desktop` and the experimental `omarchy` are source-supported only: none of them has been built, so their runtime acceptance is owed. `ubuntu-2404-nvidia` and `ubuntu-2604-nvidia` were built from their scripts in plain QEMU, without Proxmox and without a card ([what ran](<../docs/template-os-baseline.md>)). These changes do not publish portable QCOW2 downloads or prove a clean platform install from released image/chart artifacts. See the [OS baseline and acceptance gates](<../docs/template-os-baseline.md>).
 
 ## OS choices and safe defaults
 
@@ -15,6 +15,8 @@
 | `debian-13-desktop` | [Debian trixie latest generic amd64](<https://cloud.debian.org/images/cloud/trixie/latest/>), SHA512SUMS; Xfce and LightDM are installed by the build | `debian` |
 | `ubuntu-2404-desktop` | The `ubuntu-2404` image and checksum; GNOME and GDM (`ubuntu-desktop-minimal`) are installed by the build | `ubuntu` |
 | `ubuntu-2604-desktop` | The `ubuntu-2604` image and checksum; GNOME and GDM (`ubuntu-desktop-minimal`) are installed by the build | `ubuntu` |
+| `ubuntu-2404-nvidia` | The `ubuntu-2404` image and checksum; the [NVIDIA driver](#the-nvidia-driver), Docker and the NVIDIA Container Toolkit are installed by the build | `ubuntu` |
+| `ubuntu-2604-nvidia` | The `ubuntu-2604` image and checksum; the same | `ubuntu` |
 | `cachyos` | [CachyOS Server Edition 2026.11.30, generic x86-64](<https://github.com/CachyOS/Server-Edition/releases/tag/2026.11.30>), SHA256SUMS and a digest pinned in the builder | `cachyos` |
 | `cachyos-desktop` | The same CachyOS image and pin; KDE Plasma and SDDM are installed by the build | `cachyos` |
 | `omarchy` (experimental) | [Omarchy 4.5.0 release ISO](<https://iso.omarchy.org/omarchy-4.5.0-x86.iso>), a SHA256 pinned in the builder; installed unattended, not cloned | `omarchy` |
@@ -29,7 +31,7 @@
 
 Ubuntu 26.04 uses the reviewed dated official cloud-image release, **not an invented rolling `resolute/current` URL**. A new source date needs review. Vendor checksum files are read at build time; a checksum change changes the cached import name. The native [OS builder](<build.py>) is independent of Kubernetes image-builder: Debian OS support does not imply a Debian Kubernetes target.
 
-The manual [OS workflow](<../.github/workflows/vm-templates.yml>) offers one of these ten slugs or explicit `all`, defaulting to **`debian-13` only** for a bounded canary. Schedule/push events and legacy blank manual input retain **only `debian-13 ubuntu-2404`**. `all` selects the four server images of Debian and Ubuntu and nothing else: `debian-13-desktop`, `ubuntu-2404-desktop`, `ubuntu-2604-desktop`, `cachyos`, `cachyos-desktop` and `omarchy` build only when chosen by name. OS/node loops are serial, sharing one build IP and the cross-workflow concurrency group. Prefer one OS dispatch at a time for canaries. The [installer defaults](<../installer/playbooks/group_vars/all/defaults.yml>) remain `[debian-13, ubuntu-2404]`; adding catalog choices does not expand an existing installation's build list.
+The manual [OS workflow](<../.github/workflows/vm-templates.yml>) offers one of these twelve slugs or explicit `all`, defaulting to **`debian-13` only** for a bounded canary. Schedule/push events and legacy blank manual input build **`debian-13 ubuntu-2404 ubuntu-2604-nvidia ubuntu-2404-nvidia`**: the two with the driver are there because a kernel or driver fix reaches new servers only through a new image. `all` selects the four server images of Debian and Ubuntu and nothing else: `debian-13-desktop`, `ubuntu-2404-desktop`, `ubuntu-2604-desktop`, `cachyos`, `cachyos-desktop` and `omarchy` build only when chosen by name. OS/node loops are serial, sharing one build IP and the cross-workflow concurrency group. Prefer one OS dispatch at a time for canaries. The [installer defaults](<../installer/playbooks/group_vars/all/defaults.yml>) remain `[debian-13, ubuntu-2404]`; adding catalog choices does not expand an existing installation's build list.
 
 ```text
 build.py build --os debian-13 --node pve1 --storage nas-templates --import-storage nas-templates \
@@ -39,10 +41,10 @@ build.py build --os debian-13 --node pve1 --storage nas-templates --import-stora
 | Step | What happens |
 |---|---|
 | Base | The vendor image is downloaded to the store with `import` content, once per upstream checksum. A fresh, stopped base VM is created with a cloud-init drive, a graphical display (`vga: std`), a serial port (`serial0`) and the agent flag. Its imported `scsi0` is grown to at least **5 GiB** and read back before template conversion or first boot; larger vendor disks are not shrunk. |
-| Packer | `packer/template.pkr.hcl` clones the base, runs the scripts of the OS (`scripts` in `packer/os/<slug>.pkrvars.hcl`; by default `scripts/base.sh` and `scripts/cleanup.sh`), and converts the clone to a template. CachyOS starts with `scripts/base-arch.sh` instead. A desktop slug adds its desktop script and `scripts/desktop-check.sh`, which stops the build unless the display manager runs and the kernel has a driver for the display. |
+| Packer | `packer/template.pkr.hcl` clones the base, runs the scripts of the OS (`scripts` in `packer/os/<slug>.pkrvars.hcl`; by default `scripts/base.sh` and `scripts/cleanup.sh`), and converts the clone to a template. CachyOS starts with `scripts/base-arch.sh` instead. An NVIDIA slug adds `scripts/nvidia.sh` and `scripts/nvidia-server.sh`. A desktop slug adds its desktop script and `scripts/desktop-check.sh`, which stops the build unless the display manager runs and the kernel has a driver for the display. |
 | Smoke test | A clone boots on the same bridge/access VLAN as the build, and the guest agent must report the address cloud-init configured. The clone is then destroyed. |
 | Publish | Only after smoke success is the build NIC (`net0`) removed, then public tags applied. Failed cleanup cannot publish; tenant/server create supplies its own NIC. |
-| Prune | Versions past `--keep` (default 2) on that node are destroyed. Customer VMs are full clones, so nothing references them. A template without a `pc-v-*` tag is never pruned. |
+| Prune | Versions past `--keep` (default 2) on that node are destroyed. Customer VMs are full clones, so nothing references them. A template without a `pc-v-*` tag, or whose `pc-public` tag you took off, is never pruned: delete it yourself. |
 
 A catalog entry with `"iso": True` replaces the first two rows: there is no base, Packer creates the VM and the ISO installs into it ([Omarchy](#omarchy-experimental-installed-from-its-iso)). Smoke test, publish, tags and prune are the same code.
 
@@ -50,8 +52,8 @@ A catalog entry with `"iso": True` replaces the first two rows: there is no base
 
 - `qemu-guest-agent` installed and enabled (the sync reads VM addresses from it)
 - a cloud-init drive, and an image that logs in with `sshkeys` or `cipassword` alone
-- a scsi boot disk that can be resized; **new native OS templates have a 5 GiB virtual disk** (`ubuntu-2604` 6 GiB, the desktop slugs 20 GiB, `omarchy` 40 GiB) and **new Kubernetes node templates 8 GiB** (virtual capacity, not guaranteed guest free space). Templates built before 2026-11 have 20 GiB and stay valid; a server or node gets the size its user asks for
-- clean state: cloud-init, machine-id, SSH host keys, logs and SSH keys all cleared, and no self-signed TLS key from the build (`ssl-cert-snakeoil`)
+- a scsi boot disk that can be resized; **new native OS templates have a 5 GiB virtual disk** (`ubuntu-2604` 6 GiB, the NVIDIA slugs 10 GiB, the desktop slugs 20 GiB, `omarchy` 40 GiB) and **new Kubernetes node templates 8 GiB** (virtual capacity, not guaranteed guest free space). Templates built before 2026-11 have 20 GiB and stay valid; a server or node gets the size its user asks for
+- clean state: cloud-init, machine-id, SSH host keys, logs and SSH keys all cleared, no self-signed TLS key from the build (`ssl-cert-snakeoil`), and nothing of Docker's and containerd's first start (their names for themselves)
 - no build NIC on published OS/Kubernetes templates: server creation and CAPMOX's `NetworkDevices` configuration create the tenant's `net0` before first boot
 
 ### Native OS build disk and admission
@@ -59,6 +61,70 @@ A catalog entry with `"iso": True` replaces the first two rows: there is no base
 `DEFAULT_BUILD_DISK_GIB = 5` in the [native builder](<build.py>) (20 until 2026-11; sizes, reasons and the lab confirmations still owed are in [template build disk sizes](<../docs/template-build-disk.md>)) is an artifact floor, not an IaaS flavor default or an existing-VM resize. The grow-only absolute `PUT /resize` runs only for the exact newly created, stopped, non-template base in `pc-templates`, after import and before conversion/Packer. A null synchronous resize result is read back without waiting on a nonexistent task; a valid asynchronous task must finish first. Missing/malformed size, failed resize/task, changed identity, or inadequate readback prevents Packer and publication. Existing `base` command reuse returns its VMID unchanged; existing templates, provider pins and tenant disks are not migrated by this change. Do not attach this floor to a name-prefix repair loop.
 
 Vendor cloud-init must grow the guest partition/filesystem on first boot; the PVE virtual-disk readback alone does not prove that happened. Before admitting a new artifact, prove guest root capacity, normal APT dist-upgrade and all unchanged provisioning/smoke/cleanup gates. The Ubuntu 26.04 canary that booted/reached SSH but ran out of space in APT is **not accepted**. The floor and FakePVE regressions are source changes only, not an executed test/build result. See [disk sizing, scope and operator acceptance](<../docs/template-build-disk.md>) for the failure boundary and review gates.
+
+## The NVIDIA driver
+
+`ubuntu-2604-nvidia` and `ubuntu-2404-nvidia` are the server images with everything a GPU server needs: a server made from one with a GPU flavor runs `nvidia-smi` and `docker run --gpus all …` without another step. No Proxmox host needs a driver. **No server with a card has been made from them yet** ([what ran](<../docs/template-os-baseline.md>)).
+
+**Licence.** The driver is NVIDIA's software and comes under [NVIDIA's licence](<https://www.nvidia.com/en-us/drivers/nvidia-license/>), not under ProxCloud's. ProxCloud hands out no NVIDIA file: the build fetches the packages from Ubuntu and NVIDIA straight to your site. So the licence is between you, who run the site, and NVIDIA. `build.py` says that and builds these slugs only with `--accept-nvidia-licence`; the installer passes it when the site's file says so:
+
+```yaml
+proxcloud:
+  templates:
+    os: [debian-13, ubuntu-2404, ubuntu-2604-nvidia]
+    accept_nvidia_licence: true   # without it stage 20 stops before it builds anything
+```
+
+The licence text is also in the image, in `/usr/share/doc/nvidia-kernel-common-620-server/copyright`, and the login message names both places.
+
+**What is inside.** The same scripts build both, and both archives had the same branch when they were compared on 2026-12-26:
+
+| Package | Ubuntu 24.04 | Ubuntu 26.04 |
+|---|---|---|
+| Kernel (`linux-virtual`) | 6.8.0-163 | 7.0.0-56 |
+| Module (`linux-modules-nvidia-620-server-open-generic`), built and signed by Ubuntu for that kernel | 620.70.06 | 620.70.06 |
+| Libraries and `nvidia-smi` (`nvidia-headless-no-dkms-620-server-open`, `nvidia-utils-620-server`) | 620.70.06 | 620.70.06 |
+| Docker (`docker.io`, `docker-compose-v2`, `docker-buildx`), of Ubuntu | 29.1.3 | 29.1.3 |
+| NVIDIA Container Toolkit, of NVIDIA's repository, key checked by its fingerprint, version pinned in the script | 1.20.3 | 1.20.3 |
+
+- **Branch 620, the open module.** A long-term branch, to September 2029. A driver runs programs built for an older CUDA, so one branch serves them all. It is in the archive of both releases, with a module for each of their kernels, so nothing is compiled on a server and there is no DKMS.
+- **Cards: Turing and newer**, that is a PCI device id of `1e02` or higher. The portal refuses the image for an older card (Tesla P40, V100, GTX 10) at create and rebuild. Plain images go on working with these.
+- **GeForce cards: off until the operator turns them on**, with `"nvidiaDriver": {"geforce": true}` in the provider's config ([how](<../web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#servers-with-the-nvidia-driver>)).
+
+**Kernel and driver are held back from apt.** Module and libraries must be the same release, and a module is built for one kernel. apt alone does not keep them together: the module asks for the driver's files only in "at least" its version, and the kernel asks for no module. cloud-init's package upgrade at the first boot, unattended upgrades or `apt upgrade` could therefore leave a server whose `nvidia-smi` fails. So they are held (`apt-mark hold`), and one command moves them:
+
+```bash
+sudo proxcloud-gpu upgrade   # then reboot
+```
+
+It first compares what Ubuntu has published. When kernel, module and libraries are not there as one set, which can happen for some hours, it changes nothing and says so. It upgrades these packages and no other, and holds them again when it ends, fails or is stopped; a unit does the same at every boot, for a power cut in the middle. `proxcloud-gpu check` compares the kernel that boots next with the libraries. It also changes nothing when apt cannot say what Ubuntu has. Held are the kernel's packages and those whose names end in a driver branch (`…-620`, `…-620-server`, `…-620-server-open`). All others are upgraded as on every server: Docker, the Container Toolkit, CUDA and `nvidia-settings` among them. A hold that you set on another package stays yours.
+
+**What this costs:** a server that lives long gets kernel fixes only when its user runs the command. To give the hold up, for another driver say: `sudo systemctl disable proxcloud-gpu-hold && sudo proxcloud-gpu unhold`.
+
+**Network.** The build guest needs `nvidia.github.io` beside Ubuntu's archive. So does every server made from the image, at each `apt update`: that is where the Container Toolkit gets its fixes. On a site that filters outgoing traffic, allow it.
+
+### Taking a driver image out of the catalog
+
+A portal older than these images offers them with every GPU flavor, so take them out before you roll one back on a site with GeForce or old cards. In this order:
+
+1. Take the slugs out of `proxcloud.templates.os`, and pause the workflow `vm-templates.yml` if you run it: its weekly run builds them too. The next build would make a new version and publish it.
+2. In the provider's `templates` config, remove the entries of these slugs that have a `vmid`. Such a pin offers its VM whatever its tags are.
+3. Take the tag `pc-public` off every version on every node, or delete these templates: with the newest gone, the portal offers the one before it. Customers' servers are full clones and need none of them.
+4. Look at **Create server** in the client portal: neither image is in the list. Roll back after that.
+
+### On a server of your own
+
+The same driver without the image, on a server made from the plain `ubuntu-2404` or `ubuntu-2604` image, in a few minutes. Whoever runs it installs NVIDIA's software, under NVIDIA's licence:
+
+```bash
+base=https://raw.githubusercontent.com/mutex-solutions/proxcloud/main/images/packer/scripts
+curl -fsSLO "$base/nvidia.sh" && sudo sh nvidia.sh                  # driver, Container Toolkit, proxcloud-gpu
+curl -fsSLO "$base/nvidia-server.sh" && sudo sh nvidia-server.sh    # Docker, and the hold
+sudo reboot
+nvidia-smi
+```
+
+The second script restarts Docker if the server has it already: containers without a restart policy stay stopped. Without Docker, leave that script out and run `sudo proxcloud-gpu hold` in its place; the unit that holds again at every boot and the login message come with the second script only. The root disk needs about 2 GiB of room. A server with another kernel than Ubuntu's generic one is refused before anything is installed. On 24.04 with the hardware enablement kernel the script ends with an error that names the kernel without a module: it is made for the kernel that the image comes with. For a Tesla P40, a V100 or a GTX 10 card take the long-term branch before it with NVIDIA's own module: `sudo NVIDIA_BRANCH=580-server sh nvidia.sh`.
 
 ## Omarchy (experimental, installed from its ISO)
 

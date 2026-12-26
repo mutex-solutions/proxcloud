@@ -110,6 +110,27 @@ done. The **Protection** tab shows its state.
 On the server's **Network** tab, attach a public IP from a public network the project may use, then reboot:
 the guest brings the address up at boot, and it becomes the default route. Detach gives the address back.
 
+## Servers with an NVIDIA driver inside
+
+If your operator offers them, the images `ubuntu-2604-nvidia` and `ubuntu-2404-nvidia` have the NVIDIA driver, Docker and the NVIDIA Container Toolkit installed. Create the server with one of them and a flavor with a GPU, log in and run:
+
+```bash
+nvidia-smi
+sudo docker run --rm --gpus all ubuntu nvidia-smi
+```
+
+The driver is NVIDIA's software, under [NVIDIA's licence](https://www.nvidia.com/en-us/drivers/nvidia-license/). The text is also on the server, in `/usr/share/doc/nvidia-kernel-common-620-server/copyright`.
+
+**Kernel and driver are updated with a command of their own.** They have to match, so `apt upgrade` and the nightly updates leave both alone and update everything else. To move both to the newest pair, run this and reboot:
+
+```bash
+sudo proxcloud-gpu upgrade
+```
+
+If Ubuntu has not published the new kernel and its driver together yet, the command changes nothing and says so; run it again some hours later. Do it now and then: it is also how the server gets security fixes for its kernel.
+
+**When it is refused.** A create or rebuild with these images answers `409` for a card that the driver does not support (older than Turing, a Tesla P40 or V100 for example), and for a GeForce card if your operator has not turned that on. A plain image goes with every card. On a plain `ubuntu-2604` or `ubuntu-2404` server you can install the same driver yourself in a few minutes: [the two scripts](https://github.com/mutex-solutions/proxcloud/blob/main/images/README.md#on-a-server-of-your-own) are the ones that make the image.
+
 ## Servers with several GPUs
 
 A server gets the free GPUs that sit closest together, in the order of their places in the host. If the free ones are on two CPU sockets, the server is created on both, and its page shows which GPUs share a socket, for example "On 2 CPU sockets: GPUs 0-2 | GPU 3". To refuse that, check **Only create the server if all its GPUs share one CPU socket** in the create wizard (`gpuSameSocket: true` in the API, which then answers `409`).

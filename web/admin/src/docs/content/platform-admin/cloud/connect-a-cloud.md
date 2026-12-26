@@ -86,6 +86,7 @@ The provider's **Connection** tab has a **Proxmox resources** card with one JSON
 | `storageProfiles` | Named storage profiles mapping nodes to a Proxmox storage (`"*"` for every node where the storage is active), with an optional `label` shown to clients, capability flags (`shared`, `snapshots`, `thin`, `liveMigrate`, `replication`) and the caps `bootDisk` and `dbaas` (both on unless set to `false`). Flavors and volumes refer to a profile by its slug. The save is checked against the cluster; see *Storage* below. |
 | `templates` | Optional. OS templates are discovered from their tags in the cluster; an entry here overlays one (`name`, `osDistro`, `minDiskGb`), and `vmid` + `node` pin it: `{slug: {vmid, node, name, osDistro, minDiskGb}}`. `minDiskGb` is only needed to ask for more than the template's own disk: a server is never made smaller than that disk, and it is what counts against the project's quota. |
 | `gpus` | GPU PCI mappings by mapping id, each with the model `alias` used everywhere GPU-related, e.g. `{"<mapping-id>": {"alias": "nvidia-4090"}}`. |
+| `nvidiaDriver` | `{"geforce": true}` offers the image with the NVIDIA driver for GeForce cards too; see *Servers with the NVIDIA driver* below. Off when it is absent. |
 | `metadata` | Server seeds (cloud-init user-data delivery), all optional: `url` (the API as tenant networks reach it), `isoStorage`, `forceIso`, `vendorData`. |
 
 Set **Backup store** (`backupStorage`) and **Import store** (`importStorage`) in **Platform setup → Storage**. The
@@ -219,6 +220,17 @@ Run it once, and again after you add, move or remove a card, change its mapping,
 The **GPU cards** table on the provider's GPU tab lists every card: its node and address, CPU socket, PCIe switch, link, who holds it and what is wrong with it. The link is the most that the card and its slot both take. Two equal cards can differ in it several times over, and ProxCloud does not choose by it.
 
 Servers that exist keep their cards in the order they have. **Sort GPUs** in that table gives a stopped server the same cards in the order of the table. Ask its owner first: programs in the guest may name GPUs by number.
+
+### Servers with the NVIDIA driver
+
+Two images have the NVIDIA driver, Docker and the NVIDIA Container Toolkit inside: `ubuntu-2604-nvidia` and `ubuntu-2404-nvidia`. You build them on your site like the other templates, with `make templates` or the workflow; [images/README.md](https://github.com/mutex-solutions/proxcloud/blob/main/images/README.md#the-nvidia-driver) says how, and what they hold. ProxCloud hands out no NVIDIA file: the packages go from Ubuntu and NVIDIA straight to your site, and NVIDIA's licence applies to you, who run it. The build asks for your yes.
+
+Once built, customers see them like any image. They go with a GPU flavor whose card the driver supports:
+
+- **Turing and newer.** For an older card, a Tesla P40 or V100 say, a create or rebuild with these images is refused. Plain images go on working with it.
+- **GeForce and Titan cards only after you turn them on.** NVIDIA licenses GeForce software for cards you own and not for data centres (clause 2.8 of [its licence](https://www.nvidia.com/en-us/drivers/nvidia-license/)). If that fits your site, save `{"geforce": true}` in the **NVIDIA driver image** block of the **Proxmox resources** card. Until then a create or rebuild with a driver image and such a card is refused, and the customer reads that the operator has not turned it on. ProxCloud tells such a card by the name that Proxmox shows for it; a card without a name counts as one. A new workstation card can be without a name when the node's list of PCI names is older than the card: `update-pciids` on the node fetches the newest list.
+
+Servers that exist, plain images, customers' own images and passthrough are not touched by the switch, and a customer who installs the driver by hand is not looked at. If you already offer an image of your own under one of these two names, the same rules apply to it.
 
 ### Per-project GPU quota
 

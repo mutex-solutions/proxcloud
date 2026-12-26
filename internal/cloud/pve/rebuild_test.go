@@ -307,7 +307,7 @@ func rebuildAfterTheVMIDChangedHands(t *testing.T, other string) {
 }
 
 // The project's lease does not hold off an edit in Proxmox. When the VM no longer boots from the disk the rebuild chose,
-// the rebuild must leave that disk alone: it is data now. The edit can land while the donor is cloned or while the
+// the rebuild must leave that disk alone: it is data now. So it must when the VM got a card that the image does not go with. The edit can land while the donor is cloned or while the
 // server stops, and the detach carries the digest of the config it was decided on, for one still later.
 func TestRebuildStopsWhenTheBootDiskChanged(t *testing.T) {
 	const before = `"sata0":"local-zfs:vm-101-disk-0,size=8G","scsi0":"local-zfs:vm-101-disk-1,size=8G","digest":"d1","smbios1":"uuid=x","tags":"proxcloud"`
@@ -320,6 +320,8 @@ func TestRebuildStopsWhenTheBootDiskChanged(t *testing.T) {
 		{"the boot order, during the clone", clonePath, `"boot":"order=scsi0;sata0",` + before, false, 0, 0},
 		{"the disk, during the clone", clonePath, `"boot":"order=sata0;scsi0",` + strings.Replace(before, "disk-0", "disk-7", 1), false, 0, 0},
 		{"the boot order, during the stop", stopPath, `"boot":"order=scsi0;sata0",` + before, false, 1, 1},
+		{"a card the image does not go with, during the clone", clonePath, `"boot":"order=sata0;scsi0","hostpci0":"mapping=old",` + before, false, 0, 0},
+		{"a card the image does not go with, during the stop", stopPath, `"boot":"order=sata0;scsi0","hostpci0":"mapping=old",` + before, false, 1, 1},
 		{"after the last look: Proxmox refuses the detach by its digest", "", "", true, 1, 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -350,7 +352,14 @@ func TestRebuildStopsWhenTheBootDiskChanged(t *testing.T) {
 				start(w, r)
 			}
 			_, c := fakePVE(t, routes)
-			gone, err := (&Service{C: c, PoolPrefix: "tp-"}).RebuildServer(context.Background(), rebuildReq)
+			req := rebuildReq
+			req.CardsOK = func(_ context.Context, node string, cfg VMConfig) error {
+				if node != "pve1" || cfg.Str("hostpci0") != "" {
+					return conflictf("the image does not go with %q on %q", cfg.Str("hostpci0"), node)
+				}
+				return nil
+			}
+			gone, err := (&Service{C: c, PoolPrefix: "tp-"}).RebuildServer(context.Background(), req)
 			if err == nil || gone != "" || len(writes) != 0 {
 				t.Fatalf("destroyed %q, err %v, writes %v: want an error and the server's config untouched", gone, err, writes)
 			}

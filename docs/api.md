@@ -177,6 +177,24 @@ tenant `userData` with its own `users` list wins, as for every other login user.
 exposed to brute force: prefer a normal user (it gets `sudo`). The console shows a warning when the username is
 `root`.
 
+### The image with the NVIDIA driver and the server's card
+
+A create or a rebuild with `imageId` `ubuntu-2604-nvidia` or `ubuntu-2404-nvidia` and a GPU is checked against the card
+([images/README.md](../images/README.md#the-nvidia-driver)). A refusal makes no server and changes no disk:
+
+| Status | Message begins with | When |
+|---|---|---|
+| `409` | `The driver image does not support this card` | The card is older than Turing, or not of NVIDIA |
+| `409` | `The operator of this site has not turned on the driver image for GeForce cards` | It is a GeForce or Titan card and `config.nvidiaDriver.geforce` of the provider is not `true` |
+| `503` | `The host of this GPU model does not answer` | Only while that switch is off: no node with a card of the model could be asked what it is |
+| `503` | `The GPUs of this server cannot be read right now` | Proxmox does not show the PCI mapping of one of the server's cards on its node |
+
+A create looks at every card of the flavor's model, and at the chosen ones again right before the server gets them. When their
+mapping has another card by then, a create that was answered `202` ends with the server in `ERROR` and the same message. A rebuild
+looks at the server's own cards before it copies the new disk, after that, and once more when the server has stopped: if it is
+refused only then, the server is started again with its old disk. A flavor without a GPU, every other image and the project's own
+images are never refused for this.
+
 ### A sandbox create that does not fit answers `409`
 
 `POST /api/v1/project/{id}/cloud` with `"type": "SANDBOX"` checks the free capacity of the sandbox cluster before it
