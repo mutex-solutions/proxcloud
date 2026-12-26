@@ -348,7 +348,7 @@ func TestGPUNodeGroupRefusals(t *testing.T) {
 		{"the switch is off", gpu1, "are not turned on", k8s(pgdoc.M{"config.cluster.gpuNodeGroups": false}), k8s(pgdoc.M{"config.cluster.gpuNodeGroups": true})},
 		{"the switch is a word", gpu1, "are not turned on", k8s(pgdoc.M{"config.cluster.gpuNodeGroups": "true"}), k8s(pgdoc.M{"config.cluster.gpuNodeGroups": true})},
 		{"shared workers", gpu1, "its clusters share their worker network",
-			k8s(pgdoc.M{"config.cluster.sharedWorkers": pgdoc.M{"pool": "w", "bridge": "v1", "gateway": "10.100.0.1", "prefix": 24, "first": "10.100.0.10", "last": "10.100.0.90"}}), k8s(pgdoc.M{"config.cluster.sharedWorkers": nil})},
+			k8s(pgdoc.M{"config.cluster.sharedWorkers": pgdoc.M{"pool": "w", "bridge": "v1", "gateway": "10.100.0.1", "prefix": 24, "first": "10.100.0.10", "last": "10.100.0.249"}}), k8s(pgdoc.M{"config.cluster.sharedWorkers": nil})},
 		{"no image", gpu1, "for Kubernetes 1.35.10 is not ready", templates(map[string]string{"pve1=9500": "1.36.3"}), templates(both)},
 		{"a pin on a template that is gone", gpu1, "that the operator chose for Kubernetes 1.35.10 cannot be used",
 			k8s(pgdoc.M{"config.cluster.imageVariants": pgdoc.M{"nvidia": pgdoc.M{"1.35.10": "pve1=9500,pve2=9777"}}}), k8s(pgdoc.M{"config.cluster.imageVariants": pgdoc.M{}})},
