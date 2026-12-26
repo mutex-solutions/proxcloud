@@ -328,8 +328,8 @@ class ReleaseLineTests(unittest.TestCase):
             if branches and path.name != "release-base.yml":  # it judges pull requests into a line only (below)
                 self.assertEqual(branches, ["main", "release/**"], path.name)
                 checked.append(path.name)
-        self.assertEqual(len(checked), 13, checked)
-        self.assertLessEqual(set(GATES) | {"bom-verify.yml", "helm.yml"}, set(checked))
+        self.assertEqual(len(checked), 14, checked)
+        self.assertLessEqual(set(GATES) | {"bom-verify.yml", "helm.yml", "migration-tool.yml"}, set(checked))
 
     def test_a_merge_into_a_release_line_is_tested_built_and_scanned_and_writes_no_cache(self):
         for name in GATES:
@@ -1182,6 +1182,39 @@ class SecuritySummaryArtifactTests(unittest.TestCase):
         ])
         self.assertEqual(sorted(out["ids"].split(",")), ["5", "7"])
         self.assertEqual(out["count"], "2")
+
+
+class MigrationToolTests(unittest.TestCase):
+    def test_the_tested_cd_is_published_only_on_request_from_main(self):
+        flow = workflow("migration-tool.yml")
+        self.assertEqual(set(flow["on"]), {"pull_request", "workflow_dispatch"})
+        self.assertIs(flow["on"]["workflow_dispatch"]["inputs"]["publish"]["default"], False)
+        jobs = flow["jobs"]
+        self.assertEqual({job["runs-on"] for job in jobs.values()}, {"ubuntu-24.04"})
+        self.assertEqual(flow["permissions"], {"contents": "read"})
+        for job in ("publish", "attest"):
+            self.assertEqual(jobs[job]["if"], "github.event_name == 'workflow_dispatch' && inputs.publish && "
+                             "github.repository == 'mutex-solutions/proxcloud' && github.ref == 'refs/heads/main'")
+            self.assertIn("build", needs_of(jobs[job]))
+            self.assertIn("needs.build.outputs.sums", str(jobs[job]))
+        self.assertIn("publish", needs_of(jobs["attest"]))
+        self.assertIn("actions/attest-build-provenance@", str(jobs["attest"]))
+        self.assertIn("gh attestation verify", str(jobs["attest"]))
+
+    def test_the_live_root_has_the_release_scan_and_an_sbom(self):
+        flow = workflow("migration-tool.yml")
+        expected = {k: v for k, v in workflow("security-scan.yml")["env"].items() if k.startswith("TRIVY_")}
+        self.assertEqual({k: v for k, v in flow["env"].items() if k.startswith("TRIVY_")}, expected)
+        script = "\n".join(step.get("run", "") for step in flow["jobs"]["build"]["steps"])
+        for part in ("images/migrate/smoke.py", "--ignore-unfixed=false", "--exit-on-eol 1", "--severity HIGH,CRITICAL",
+                     "check_scan_report.py --db-metadata", "--expected-image-id", "--format cyclonedx",
+                     "sha256sum pc-migrate.iso packages.tsv sbom.cdx.json"):
+            self.assertIn(part, script)
+        recipe = (ROOT / "images/migrate/Containerfile").read_text()
+        self.assertRegex(recipe, r"FROM debian:trixie-slim@sha256:[0-9a-f]{64}\n")
+        self.assertRegex(recipe, r"snapshot=\d{8}T\d{6}Z;")
+        for helper in ("rhsrvany.exe", "pnp_wait.exe"):
+            self.assertIn("test -s /usr/share/virt-tools/" + helper, recipe)
 
 
 class AutoscalerImageTests(unittest.TestCase):

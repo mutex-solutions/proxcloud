@@ -1,0 +1,14 @@
+#!/bin/sh
+# initramfs-tools boot=pc-live. Only the first optical drive can supply the root.
+mountroot() {
+    for i in $(seq 1 60); do
+        [ -b /dev/sr0 ] && break
+        sleep 1
+    done
+    mkdir -p /run/cd /run/system /run/ram
+    mount -t iso9660 -o ro,nodev,nosuid /dev/sr0 /run/cd || panic 'No tool CD'
+    /bin/busybox mount -t squashfs -o loop,ro /run/cd/live/system.squashfs /run/system || panic 'No tool root'
+    mount -t tmpfs -o size=60% tmpfs /run/ram || panic 'No writable memory'
+    mkdir /run/ram/upper /run/ram/work
+    mount -t overlay -o lowerdir=/run/system,upperdir=/run/ram/upper,workdir=/run/ram/work overlay "${rootmnt}" || panic 'No live root'
+}
