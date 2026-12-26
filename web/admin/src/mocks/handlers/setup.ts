@@ -160,6 +160,11 @@ on("GET /admin/setup/status", ({ query }) => {
   return { data: { serviceId: p.id, live, seedUrl, steps: [...steps, goLiveStep(p, steps), managedStep(p)], restoreOnlyDatabaseEngines: [], unpricedDatabaseEngines } }
 })
 
+on("GET /admin/setup/esxi-script", ({ query }) => {
+  const action = query.get("disconnect") === "true" ? "disconnect" : "connect"
+  return { data: new Response(`# ProxCloud: ${action} a trusted ESXi source (mock).`, { headers: { "Content-Type": "text/plain" } }) }
+})
+
 // The script the API generates (pve.PlatformSetupScript), shortened: the same inputs and the same refusal.
 on("GET /admin/setup/proxmox-script", ({ query }) => {
   const tokenId = query.get("tokenId") || "proxcloud@pve!platform"
