@@ -301,6 +301,21 @@ func TestGPUSwitchesStayBesideAnotherSave(t *testing.T) {
 			t.Errorf("%s, then another save: %s, %v", tc.turn, name, cfg)
 		}
 	}
+	// The whole block of the driver stays, not only the keys that this version knows, also when the save sends it as it read it. One
+	// that changes the block sets it.
+	put("pve", `{"name":"old"}`)
+	beside("pve", `{"name":"new"}`, "pve", `{"config":{"nvidiaDriver":{"geforce":false,"other":"kept"}}}`)
+	if name, cfg := stored("pve"); name != "new" || fmt.Sprint(cfg["nvidiaDriver"]) != "map[geforce:false other:kept]" {
+		t.Errorf("a save beside a new key of the driver's block: %s, %v", name, cfg)
+	}
+	beside("pve", `{"config":{"nvidiaDriver":{"geforce":false,"other":"kept"}}}`, "pve", `{"config":{"nvidiaDriver":{"geforce":false,"other":"newer"}}}`)
+	if _, cfg := stored("pve"); fmt.Sprint(cfg["nvidiaDriver"]) != "map[geforce:false other:newer]" {
+		t.Errorf("a save that sends the block as it read it: %v", cfg)
+	}
+	put("pve", `{"config":{"nvidiaDriver":{"geforce":true}}}`)
+	if _, cfg := stored("pve"); fmt.Sprint(cfg["nvidiaDriver"]) != "map[geforce:true]" {
+		t.Errorf("a save that changes the block: %v", cfg)
+	}
 	// The switch written last: the name stays, as every save writes only what its body has.
 	put("k8s", `{"name":"old","config":{"notOffered":[]}}`)
 	beside("k8s", `{"config":{"cluster":{"dnsZone":"b.example"}}}`, "k8s", `{"config":{"notOffered":["kubernetes-gpu"]}}`)

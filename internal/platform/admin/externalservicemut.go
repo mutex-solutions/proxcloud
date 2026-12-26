@@ -1261,10 +1261,11 @@ var installationConfig = [][]string{{"cluster", "gpuNodeGroups"}}
 // FillLocations).
 var filledConfig = [][]string{{"region"}, {externalservice.ProxmoxServiceIDKey}, {"cluster", externalservice.ProxmoxServiceIDKey}, {"sandbox", externalservice.ProxmoxServiceIDKey}}
 
-// switchConfig are the keys of a provider's config that decide whether customers get GPUs on nodes. A save that leaves one as it
-// read it takes the one the row has by then, or it would open again what somebody closed meanwhile. config.nvidiaDriver is the
-// third: its two keys have their own rules (keepNvidiaDriver).
-var switchConfig = [][]string{{"notOffered"}, {"cluster", "gpuNodeGroups"}}
+// switchConfig are the keys of a provider's config that decide whether customers get GPUs on nodes, and the image with the NVIDIA
+// driver on GeForce cards. A save that leaves one as it read it takes the one the row has by then, or it would open again what
+// somebody closed meanwhile. Two keys of config.nvidiaDriver have rules of their own for a save that changes the block
+// (keepNvidiaDriver).
+var switchConfig = [][]string{{"notOffered"}, {"nvidiaDriver"}, {"cluster", "gpuNodeGroups"}}
 
 // providerRead is what a save found in the row it read, taken before the change is applied: a value that the change left
 // alone gives way to the one the row has when it is written (writeProvider).
@@ -1533,8 +1534,8 @@ func keepClosed(stored, cfg map[string]any, was map[string]bool, installed []str
 	}
 }
 
-// keepNvidiaDriver gives cfg the operator's two answers in config.nvidiaDriver of stored, whatever the save has in its place,
-// null or nothing at all: who confirmed NVIDIA's licence, which only "Add NVIDIA driver" writes (templatenvidia.go), and the
+// keepNvidiaDriver gives cfg the operator's two answers in config.nvidiaDriver of stored, whatever a save that changes the block has
+// in its place (one that does not has the stored block by now: keepSwitches), null or nothing at all: who confirmed NVIDIA's licence, which only "Add NVIDIA driver" writes (templatenvidia.go), and the
 // GeForce switch, which that call and externalServiceUpdateNvidiaDriver write, when the save leaves it as it read it (was).
 func keepNvidiaDriver(stored, cfg map[string]any, was bool) {
 	from, _ := stored["nvidiaDriver"].(map[string]any)
