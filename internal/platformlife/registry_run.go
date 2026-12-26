@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 )
 
 const (
@@ -92,10 +93,11 @@ func (x *acq) registryPrepare(ctx context.Context, seed, wl *kamajik8s.Client) e
 
 // registryResize follows a size that was changed while no volume was there (registryFixed). The size of a claim that waits
 // for its volume cannot be changed: the run deletes it, which holds nothing yet, once the Application asks for the new
-// size, and ArgoCD makes it again.
+// size, and ArgoCD makes it again. A sync of the source before may still try then, and makes the old claim once more: so
+// every look until the registry runs compares the claim, and not the record alone.
 func (x *acq) registryResize(ctx context.Context, seed, wl *kamajik8s.Client) error {
 	built, size := x.in.Status.Registry.SizeGiB, x.in.Spec.Registry.SizeGiB
-	if built == size {
+	if built == size && x.in.Status.Registry.Applied {
 		return nil
 	}
 	claim, err := wl.GetCore(ctx, "persistentvolumeclaims", FeatureRegistry, registryClaim)
@@ -103,7 +105,13 @@ func (x *acq) registryResize(ctx context.Context, seed, wl *kamajik8s.Client) er
 		return classify(CodeWorkloadUnreachable, err)
 	}
 	if claim != nil && !storeQuantity(str(claim, "spec", "resources", "requests", "storage"), size) {
-		if str(claim, "spec", "volumeName") != "" { // it came between the save and this run
+		if str(claim, "spec", "volumeName") != "" { // it came between the save and this run, or with the claim that was made once more
+			if have, ok := sandbox.ParseMemBytes(dig(claim, "spec", "resources", "requests", "storage")); ok && int(have>>30) != built {
+				built = int(have >> 30) // the settings may only go back to the recorded one (registryFixed)
+				if err := x.save(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Registry.SizeGiB = built }); err != nil {
+					return err
+				}
+			}
 			return permanent(CodeComponentUnhealthy, "The registry's volume is there with %d GiB, and this release does not change its size: set spec.registry.sizeGiB back to %d and apply again.", built, built)
 		}
 		app, err := seed.GetApplication(ctx, argoNamespace, registryApp)
@@ -116,9 +124,13 @@ func (x *acq) registryResize(ctx context.Context, seed, wl *kamajik8s.Client) er
 		if err := x.check(ctx); err != nil {
 			return err
 		}
-		if err := wl.DeleteCoreUID(ctx, "persistentvolumeclaims", FeatureRegistry, registryClaim, str(claim, "metadata", "uid")); err != nil {
-			return classify(CodeWorkloadUnreachable, err)
+		// As it was read, without a volume: one that came since then keeps the UID, and the StorageClass would delete it with the claim.
+		if err := wl.DeleteCoreRevision(ctx, "persistentvolumeclaims", FeatureRegistry, registryClaim, str(claim, "metadata", "resourceVersion")); err != nil {
+			return classify(CodeWorkloadUnreachable, err) // a claim that changed is a passing error: the next look reads it again
 		}
+	}
+	if built == size {
+		return nil
 	}
 	return x.save(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Registry.SizeGiB = size })
 }

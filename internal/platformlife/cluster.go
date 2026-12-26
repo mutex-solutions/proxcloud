@@ -734,6 +734,19 @@ func (x *acq) applied(ctx context.Context, seed *kamajik8s.Client, a appOf) (liv
 	return again, ok || lastSyncIsCurrent(again) || onlyPruneLeft(again), nil
 }
 
+// synced waits until ArgoCD has put the settings of a, which this run or one before it wrote, on the cluster (applied).
+func (x *acq) synced(ctx context.Context, seed *kamajik8s.Client, a appOf) error {
+	live, synced, err := x.applied(ctx, seed, a)
+	if err != nil || synced {
+		return err
+	}
+	state, detail, _ := appState(live)
+	if _, err := x.resync(ctx, seed, a, live, false, CodeComponentUnhealthy, detail); err != nil {
+		return err
+	}
+	return waiting(CodeComponentUnhealthy, "Waiting for ArgoCD to sync %s with its new settings (%s). %s", a.name(), state, clip(detail))
+}
+
 // moved records, on an upgrade run, components that passed their gate at the target BOM's version. status.bom names
 // the BOM the platform left until the whole run has succeeded (stage 11), so between the two the components say what
 // runs. Nothing on a run that stays on its BOM: stage 11 writes its record.

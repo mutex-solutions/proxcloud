@@ -467,6 +467,23 @@ func (x *acq) etcdLook(ctx context.Context, s *etcdStore) error {
 	if err != nil {
 		return err
 	}
+	if want > 1 && s.idle(certs) {
+		// Until ArgoCD has synced the source of the Application, the StatefulSet has the template before it, which every pod runs.
+		// So the store is read again after that. One member needs no such look: the wave waits until ArgoCD has replaced it.
+		a, err := x.etcdApp(x.in.renderEtcd())
+		if err != nil {
+			return err
+		}
+		if err := s.write(ctx, a); err != nil { // nothing but the block syncPolicy.automated can be missing
+			return err
+		}
+		if err := x.synced(ctx, s.seed, a); err != nil {
+			return err
+		}
+		if err := s.read(ctx); err != nil {
+			return err
+		}
+	}
 	if s.idle(certs) {
 		return s.toolsDone(ctx) // a run may have ended before it could
 	}
@@ -667,8 +684,8 @@ func (s *etcdStore) current(i int) bool {
 	return p != nil && dig(p, "metadata", "deletionTimestamp") == nil && s.target() != "" && str(p, "metadata", "labels", "controller-revision-hash") == s.target()
 }
 
-// idle: a store with nothing to do. It is not asked anything then, so that an apply which repairs something else does not
-// need every member.
+// idle: a store with nothing to do, as far as the objects that were read say (etcdLook asks for the sync). It is not asked
+// anything then, so that an apply which repairs something else does not need every member.
 func (s *etcdStore) idle(certs *etcdCerts) bool {
 	e, n := s.x.etcdRecord(), s.x.in.Spec.etcdMembers()
 	rest := 0 // the partition of one member; three rest above the last one

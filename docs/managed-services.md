@@ -4383,6 +4383,7 @@ settings ask for three and one runs, etcd grows in this upgrade, and [the API se
    [leave a lost machine sooner](#a-system-machine-that-is-off) (the row `evictAfterSeconds`); with MariaDB also its operator, in wave 4. For some seconds no database fails over and no volume is attached.
 5. Stage 9, wave 2: `capi-tenant` moves to chart 0.1.9, and nothing restarts. Then the members of the customers' etcd are replaced for their CPU request
    (the row `etcd.cpu`): `kamaji-etcd-2`, `-1` and `-0`, each only when all three are healthy and a machine has [room for it](#three-members-of-etcd), and a leader hands over first.
+   That takes one to two minutes of the stage, calculated from the 10 to 16 seconds of one restart and not measured.
 6. Stage 9, wave 3: `platform` moves to chart 0.1.9, which gives the Databases provider more rights: on pods, volume claims and connections of MariaDB, and to delete the object of a PostgreSQL or MariaDB database. With object storage its gateway moves to chart
    0.4.0, which renders what runs already. Nothing restarts.
 7. Stage 10: the two providers get their new charts. From here on a new cluster has a CPU request and the storage driver of chart 0.3.2.
@@ -5446,7 +5447,8 @@ it, and can lose their leader for a moment.
 7. The first two members are replaced, one at a time, only when all three answer and none of their pods is being deleted. The
    first one also waits until no API server knows it alone: the message names the cluster it waits for.
 
-A later change of etcd, such as a new image, replaces the members in the same way, from the last to the first. The upgrade from
+A later change of etcd, such as a new image, replaces the members in the same way, from the last to the first. The run begins
+with them once ArgoCD has written the change to the StatefulSet. The upgrade from
 0.17.0 to 0.17.1 does not change it. The one from 0.17.x to 0.18.0 does, for the CPU request above: the plan
 has the row `etcd.cpu`. Three members are replaced one at a time, and the customer APIs keep serving. A single member restarts, and
 every customer API is away for that; while a tenant cluster there has several control planes such an upgrade is refused, until

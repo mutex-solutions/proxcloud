@@ -638,6 +638,7 @@ func (p *platform) pod(runs bool) {
 func TestRollPausesTheAutoscaler(t *testing.T) {
 	const kamajiMD = capiNS + "machinedeployments/pc-platform-kamaji-pve2"
 	p := scaledRoll(t)
+	p.seed.lag = 0 // it counts the looks
 	look := func(what, message string, paused any, step int) {
 		t.Helper()
 		end, s := p.once(), p.stage(stageCluster)
