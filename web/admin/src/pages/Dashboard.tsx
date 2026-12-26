@@ -17,6 +17,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { useAdminList, useAdminStats } from "@/lib/hooks"
 import { fmtMoney, fmtMoneyTight } from "@/lib/format"
+import { gpuByModel, gpuKinds, type GpuRegionCapacity } from "@/lib/gpu-capacity"
 import { cn } from "@/lib/utils"
 import { hasPermission, useAdminMe } from "@/lib/auth"
 import { SETUP_READ_PERMS, SETUP_STEPS, setupStatusQuery, stateView } from "@/pages/setup/shared"
@@ -39,28 +40,29 @@ function sumTotals(total?: Record<string, number>): number {
 }
 
 // GPU capacity (gpu-info) — one row block per cloud provider; hides itself when
-// the provider reports no GPU devices.
-type GpuRegionCapacity = { region: string; gpus: Array<{ name: string; total: number; inUse: number }> }
-
+// the provider reports no GPU devices. A bar has the cards for servers and those for Kubernetes nodes, the line below it each.
 function ServiceGpuRows({ svc }: { svc: { id: string; name?: string } }) {
   const q = useAdminList<GpuRegionCapacity>(`/admin/service/${svc.id}/gpu-info`, !!svc.id)
   if (q.isLoading) return <Skeleton className="h-10" />
-  const rows = (q.data?.data ?? []).flatMap((r) => r.gpus.map((g) => ({ ...g, region: r.region })))
+  const rows = (q.data?.data ?? []).flatMap((r) => gpuByModel([r]).map((g) => ({ ...g, region: r.region })))
   if (rows.length === 0) return null
   return (
     <div className="space-y-2">
       <p className="text-eyebrow">{svc.name ?? svc.id}</p>
       {rows.map((g) => {
-        const pct = g.total ? Math.round((g.inUse / g.total) * 100) : 0
+        const inUse = g.total - g.free
+        const pct = g.total ? Math.round((inUse / g.total) * 100) : 0
+        const kinds = gpuKinds(g, (c) => c.total - c.free)
         return (
-          <div key={`${g.region}-${g.name}`} className="flex items-center gap-3 text-sm">
+          <div key={`${g.region}-${g.model}`} className="flex items-center gap-3 text-sm">
             <span className="w-56 truncate font-mono text-xs">
-              {g.name} <span className="text-muted-foreground">· {g.region}</span>
+              {g.model} <span className="text-muted-foreground">· {g.region}</span>
+              {kinds ? <span className="block whitespace-normal font-sans text-muted-foreground">Used: {kinds}</span> : null}
             </span>
             <div
               className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted"
               role="meter"
-              aria-label={`${g.name} GPUs in use in ${g.region}`}
+              aria-label={`${g.model} GPUs in use in ${g.region}`}
               aria-valuenow={pct}
               aria-valuemin={0}
               aria-valuemax={100}
@@ -74,7 +76,7 @@ function ServiceGpuRows({ svc }: { svc: { id: string; name?: string } }) {
               />
             </div>
             <span className="w-24 text-right font-mono text-xs tabular-nums text-muted-foreground">
-              {g.inUse}/{g.total} used
+              {inUse}/{g.total} used
             </span>
           </div>
         )

@@ -196,7 +196,7 @@ Always run **Test** after you change the source. A misconfigured source doesn't 
 
 GPUs are exposed through Proxmox PCI resource mappings, one mapping per card. List each mapping under the `gpus` block with its model alias, e.g. `nvidia-a6000`. That alias is the shared vocabulary for pricing rules (`gpu_model`), flavors (System → Flavors (Proxmox)), this capacity view and project quotas.
 
-The provider's **GPU** tab shows capacity per model: the cards in the mappings for that alias, and how many of them are not free: a server has them, the scan refused them, or their node does not answer. The same tab lists **unpriced flavors**, meaning flavors that match no enabled public price rule and would therefore bill zero. The dashboard shows the same capacity as a per-model usage bar.
+The provider's **GPU** tab shows capacity per model: the cards in the mappings for that alias, and how many of them are not free: a server has them, the scan refused them, or their node does not answer. The same tab lists **unpriced flavors**, meaning flavors that match no enabled public price rule and would therefore bill zero. The dashboard has a usage bar per model. It counts the cards for servers and those [for Kubernetes nodes](#cards-for-kubernetes-nodes) together, and a line below a model that has the second kind gives each.
 
 ### Where the cards sit
 
@@ -289,7 +289,7 @@ The portal keeps beside it, in `nvidiaDriver.licence`, who confirmed NVIDIA's li
 
 ### Per-project GPU quota
 
-On a project's **Quota** tab, set per-model device limits (`nvidia-a6000 → 4`, or `*` as a catch-all). ProxCloud enforces them when servers are created or resized through the client portal or API, and when a Kubernetes cluster gets a node group with GPUs. They count over all of the project's locations, and a node group counts at its maximum. A request that would exceed the limit is rejected with a clear error. No entry means unlimited.
+On a project's **Quota** tab, set per-model device limits (`nvidia-a6000 → 4`, or `*` as a catch-all). ProxCloud enforces them when servers with GPUs are created, resized or restored through the client portal or API, and when a Kubernetes cluster gets a node group with GPUs or a higher maximum for one. They count over all of the project's locations, and a node group counts at its maximum: the page shows what it holds beyond the nodes that run. A request that would exceed the limit is rejected with a clear error. No entry means unlimited.
 
 ## PowerDNS: Test connection
 

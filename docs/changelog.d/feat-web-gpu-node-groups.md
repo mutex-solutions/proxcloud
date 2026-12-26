@@ -24,7 +24,8 @@
   switch for servers and for node groups, and the dialog **Add NVIDIA driver** has it too.
   Its own call, `PUT /api/v1/admin/service/{id}/nvidia-driver`, changes that key alone, so the switch and a save of the GPU mappings at the same
   time both stay ([docs](docs/api.md#provider-region--apiv1adminservice)).
-- **Quota & usage** shows the GPUs that node groups hold as reserved, and the free cards for Kubernetes nodes.
+- **Quota & usage** shows the GPUs that node groups hold as reserved, and the free cards for Kubernetes nodes. A project's **Quota** tab in the admin
+  console counts them too, and its free GPUs and the usage bars of the dashboard have the cards for Kubernetes nodes.
 
 ### Fixed
 
