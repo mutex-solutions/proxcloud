@@ -18,6 +18,8 @@ type Service struct {
 	C          *Client
 	ServiceID  string
 	PoolPrefix string
+	// CheckBackupUUID requires proof for server backups without a provider stamp on a multi-cluster site.
+	CheckBackupUUID bool
 	// HolderLock serialises holder use per project across API replicas (ShedLock.Wait). Nil = no lock: tools and tests.
 	HolderLock func(ctx context.Context, name string, atMostFor, wait time.Duration) (release func(), acquired bool, err error)
 	// HolderOperations is mandatory in cmd/api; nil retains standalone tool compatibility.
