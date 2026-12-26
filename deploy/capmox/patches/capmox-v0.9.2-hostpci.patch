@@ -1,0 +1,975 @@
+Attach cards of a Proxmox PCI mapping to a machine (ProxCloud patch on v0.9.2, not from upstream; applied after clone-left-disk).
+
+The API of the provider has no field for PCI devices. The annotation vm.proxcloud.io/hostpci of a ProxmoxMachine names them:
+"MAPPING:COUNT", COUNT cards (1 to 16) of the PCI mapping MAPPING (an id of at most 128 characters). It stands in
+spec.template.metadata of the ProxmoxMachineTemplate, and Cluster API copies it to every machine it makes from the template
+(GenerateTemplate, controllers/external/util.go), so the CRD stays upstream's. A machine without the annotation gets none of what
+follows but the repair of the delete, also when its template has cards.
+
+What the VM gets, with the CPU and memory settings, before its first start:
+- hostpci0 to hostpci(COUNT-1), each "mapping=MAPPING,pcie=1". Another hostpciN, which the template had, is removed: COUNT is what
+  the machine asked for.
+- machine=q35, which pcie=1 needs. A q35 of the template stays as it is, its version and options too.
+They go into the one request with the network device. The machine stays at this step (Cloning) until its VM has them: the write that
+records the task can be lost, and a machine whose request Proxmox refused waited for a network device for ever then. A setting that
+Proxmox stores in another way than it was asked for is asked for once more and holds nothing up.
+Which card it is Proxmox decides at every start (choose_hostpci_devices in PVE/QemuServer/PCI.pm): one of the mapping on the VM's
+node that no VM has and none that starts at the same moment has reserved.
+
+The provider never starts the VM of a machine that asked for cards without them:
+- Two machines and one free card. Proxmox starts one VM. The start of the other ends with "could not find a free device for
+  'hostpci0'", or with "PCI device '...' already in use by VMID '...'" where the node has one entry. The text goes into the
+  condition of the machine, whose reason stays WaitingForVMPowerUp. It keeps its VM, and a good minute later the start is asked
+  for again, for as long as the Machine is there, as v0.9.2 does after every failed start.
+- The node has no entry in the mapping any more ("PCI device mapping not found for 'MAPPING'"), or one that does not fit the
+  hardware ("PCI device mapping invalid ..."): the same. The VM starts when the mapping is right again.
+- Proxmox refuses the setting ("Permission check failed (/mapping/pci/MAPPING, Mapping.Use)"): that task is one that failed, so
+  the machine is given up with this text (TaskFailed), as after every other setting that fails.
+- An older build of the provider or somebody by hand can have left the VM without the cards. So the config is looked at once more
+  right before the start, and what is missing is written first.
+- Somebody else started the VM: a node that boots does so with a clone that is not configured yet, as the node templates have
+  onboot=1. A VM that runs, is paused, halted or hibernated takes no card. As long as the machine was never ready, such a VM is
+  asked what it was started with (/pending: its config shows the settings too that wait for the next start). Without the cards it is
+  not changed, not resumed and not reported ready. The condition says so, and a minute later it is looked at again: once somebody
+  has stopped it, it gets its cards and is started. With its cards it is taken as it is, as v0.9.2 does with every VM that runs.
+- A value of another form: the machine is given up (VMProvisionFailed) before a VM is made. A comma or a second option in it would
+  be read by Proxmox. The text does not repeat the value, which can be longer than a condition. A machine that was reported ready is
+  not given up for it.
+- A clone that is made again (clone-retry, clone-left-disk) has another VM ID. Its VM gets the cards, and nothing is written to
+  the VM that has the old ID.
+- The VM was replaced: another one has its VM ID and the machine's name. v0.9.2 finds a VM by these two and records its SMBIOS UUID
+  anew at every look, so that VM would lose its cards, be started, and be destroyed with the machine. For a machine with cards the
+  UUID on record is compared first (ownVM of delete-identity). When it differs, the machine is given up (VMProvisionFailed), or only
+  the look fails if the machine was ready before; the record and the VM stay, and the delete leaves the VM alone.
+- A machine that was ready is left as it is: neither the machine type nor a card changes while its VM runs.
+
+The delete writes nothing about cards, so it needs no right on the mapping, and the mapping can be gone. Proxmox gives the cards
+back when the VM has stopped. One repair in the client's DeleteVM: it stopped a VM only when QEMU reported it as "running".
+Proxmox destroys no VM that has a process ("VM ID is running - destroy failed"), so one that is paused, or that KVM halted on an
+error, stayed for ever, with its machine in Deleting, and would have kept its cards. Every VM that has a process is now stopped
+first. The comparison of delete-identity comes before that, as it did.
+
+The rights of the token: Mapping.Use on /mapping/pci/MAPPING and VM.Config.HWType on the VM (check_hostpci_perm in
+PVE/API2/Qemu.pm). To remove a card of the template it needs the same right on that card's mapping, and no token can remove one that
+is given by its PCI address: such a machine is given up. The templates of ProxCloud have no cards.
+
+Not covered: a machine without cards still takes over a VM that has its ID and its name, as in v0.9.2. The provider does not count
+cards. Whoever sets the replicas has to know how many a node has, and a machine more waits as above. Two VMs that start at the
+same moment and want several cards can each reserve a part: both starts fail then and are asked for again. A machine that waits
+longer than the startup timeout of a MachineHealthCheck is replaced by it, and the new one waits too.
+
+diff --git a/internal/service/vmservice/clone_retry_test.go b/internal/service/vmservice/clone_retry_test.go
+index 752e838..a9b8ff2 100644
+--- a/internal/service/vmservice/clone_retry_test.go
++++ b/internal/service/vmservice/clone_retry_test.go
+@@ -85,7 +85,8 @@ type cloneSite struct {
+ 	lowest  int64          // the lowest VM ID there is
+ 	answers []error        // what the requests for a clone get, nil is a clone; one with an error makes none
+ 	configs int
+-	asked   int // how often the pool was read
++	refuse  string // how the tasks that configure a VM end, "" is a success
++	asked   int    // how often the pool was read
+ 	vms     map[int64]*lutherproxmox.VirtualMachine
+ 	tasks   map[string]*lutherproxmox.Task
+ 	outside map[int64]bool // the VMs outside the machine's pool, which the token may not read
+@@ -153,12 +154,18 @@ func newCloneSite(t *testing.T, exits ...string) *cloneSite {
+ 	pve.EXPECT().FindVMResource(mock.Anything, mock.Anything).Return(nil, errors.New("unable to find VM")).Maybe()
+ 	pve.EXPECT().CheckID(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, id int64) (bool, error) { return s.vms[id] == nil, nil }).Maybe()
+ 	pve.EXPECT().HasActiveTask(mock.Anything, mock.Anything).Return(false, nil).Maybe()
+-	pve.EXPECT().ConfigureVM(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, vm *lutherproxmox.VirtualMachine, _ ...proxmox.VirtualMachineOption) (*lutherproxmox.Task, error) {
++	configure := func(_ context.Context, vm *lutherproxmox.VirtualMachine, options ...proxmox.VirtualMachineOption) (*lutherproxmox.Task, error) {
+ 		s.configs++
+-		vm.VirtualMachineConfig.Description = "test vm"
+-		s.tasks["config"] = &lutherproxmox.Task{UPID: "config", Type: "qmconfig", IsCompleted: true, IsSuccessful: true}
++		s.tasks["config"] = &lutherproxmox.Task{UPID: "config", Type: "qmconfig", IsCompleted: true, IsSuccessful: s.refuse == "", IsFailed: s.refuse != "", ExitStatus: s.refuse}
++		if s.refuse == "" {
++			vm.VirtualMachineConfig.Description = "test vm"
++			setOptions(vm.VirtualMachineConfig, options)
++		}
+ 		return s.tasks["config"], nil
+-	}).Maybe()
++	}
++	for n := range 20 { // the mock takes a list of options one by one
++		pve.EXPECT().ConfigureVM(mock.Anything, mock.Anything, slices.Repeat([]any{mock.Anything}, n+1)...).RunAndReturn(configure).Maybe()
++	}
+ 	pve.EXPECT().DeleteVM(mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, _ string, id int64, own func(*lutherproxmox.VirtualMachine) bool) (*lutherproxmox.Task, error) {
+ 		switch vm := s.vms[id]; {
+ 		case id < 100:
+diff --git a/internal/service/vmservice/hostpci.go b/internal/service/vmservice/hostpci.go
+new file mode 100644
+index 0000000..10eae8a
+--- /dev/null
++++ b/internal/service/vmservice/hostpci.go
+@@ -0,0 +1,178 @@
++/*
++Copyright 2023-2026 IONOS Cloud.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package vmservice
++
++import (
++	"context"
++	"fmt"
++	"maps"
++	"regexp"
++	"slices"
++	"strconv"
++	"strings"
++	"time"
++
++	lutherproxmox "github.com/luthermonson/go-proxmox"
++	"github.com/pkg/errors"
++	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/utils/ptr"
++	"sigs.k8s.io/cluster-api/util/conditions"
++
++	infrav1 "github.com/ionos-cloud/cluster-api-provider-proxmox/api/v1alpha2"
++	"github.com/ionos-cloud/cluster-api-provider-proxmox/internal/service/taskservice"
++	"github.com/ionos-cloud/cluster-api-provider-proxmox/pkg/proxmox"
++	"github.com/ionos-cloud/cluster-api-provider-proxmox/pkg/scope"
++)
++
++// hostPCIAnnotation gives a machine cards: "MAPPING:COUNT", COUNT cards of the Proxmox PCI mapping MAPPING. It stands in
++// spec.template.metadata of the machine template, and Cluster API copies it to every machine it makes from it.
++const hostPCIAnnotation = "vm.proxcloud.io/hostpci"
++
++// hostPCIValue: the id of a mapping as Proxmox allows it, and 1 to 16, what Proxmox passes to one VM. Proxmox has no limit for the
++// id. Its errors name it, and they have to fit into a condition.
++var hostPCIValue = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9_-]{1,127}):([1-9]|1[0-6])$`)
++
++// pendingConfig asks Proxmox which settings a VM has and which wait for its next start. Replaced in tests.
++var pendingConfig = (*lutherproxmox.VirtualMachine).Pending
++
++// hasCards reports whether the machine asks for cards. One that does not is treated as if this file were not there.
++func hasCards(machine *infrav1.ProxmoxMachine) bool {
++	_, ok := machine.Annotations[hostPCIAnnotation]
++	return ok
++}
++
++// cardsOf returns the hostpciN settings of the machine's cards, none for a machine without the annotation. Which card it gets
++// is Proxmox's choice at each start of the VM: one of the mapping on its node that no other VM has.
++func cardsOf(machine *infrav1.ProxmoxMachine) (map[string]string, error) {
++	if !hasCards(machine) {
++		return nil, nil
++	}
++	parts := hostPCIValue.FindStringSubmatch(machine.Annotations[hostPCIAnnotation])
++	if parts == nil {
++		// Without the value, which can be longer than a condition.
++		return nil, errors.Errorf("annotation %s is not MAPPING:COUNT with a count of 1 to 16", hostPCIAnnotation)
++	}
++	count, _ := strconv.Atoi(parts[2]) // the expression has checked it
++	cards := make(map[string]string, count)
++	for i := range count {
++		cards[fmt.Sprintf("hostpci%d", i)] = "mapping=" + parts[1] + ",pcie=1"
++	}
++	return cards, nil
++}
++
++// cardOptions returns what the config of a VM lacks for the machine's cards, and only for a machine that has some: the machine
++// type q35, which pcie=1 needs, a hostpciN for each card, and no other one, such as one that the template had.
++func cardOptions(machine *infrav1.ProxmoxMachine, config *lutherproxmox.VirtualMachineConfig) (options []proxmox.VirtualMachineOption, err error) {
++	cards, err := cardsOf(machine)
++	if err != nil || len(cards) == 0 {
++		return nil, err
++	}
++
++	if !strings.Contains(config.Machine, "q35") {
++		options = append(options, proxmox.VirtualMachineOption{Name: "machine", Value: "q35"})
++	}
++	for _, name := range slices.Sorted(maps.Keys(cards)) {
++		if config.HostPCIs[name] != cards[name] {
++			options = append(options, proxmox.VirtualMachineOption{Name: name, Value: cards[name]})
++		}
++	}
++	var others []string
++	for _, name := range slices.Sorted(maps.Keys(config.HostPCIs)) {
++		if cards[name] == "" {
++			others = append(others, name)
++		}
++	}
++	if len(others) > 0 {
++		options = append(options, proxmox.VirtualMachineOption{Name: "delete", Value: strings.Join(others, ",")})
++	}
++	return options, nil
++}
++
++// attachCards gives a stopped VM the cards it lacks, right before it is started. It has them since its configuration, unless
++// a build without cards has configured it, or somebody took them away. No task: nothing is missing.
++func attachCards(ctx context.Context, machineScope *scope.MachineScope) (*lutherproxmox.Task, error) {
++	if !machineScope.VirtualMachine.IsStopped() {
++		return nil, nil
++	}
++	options, err := cardOptions(machineScope.ProxmoxMachine, machineScope.VirtualMachine.VirtualMachineConfig)
++	if err != nil || len(options) == 0 {
++		return nil, err
++	}
++	return machineScope.InfraCluster.ProxmoxClient.ConfigureVM(ctx, machineScope.VirtualMachine, options...)
++}
++
++// checkLiveVM stops at a VM that runs, is paused or is hibernated, and lacks the cards of a machine that was never ready. Such a
++// VM was not started by the provider: a node that boots starts a clone that is not configured yet when its template has onboot=1.
++// It takes no card until it is stopped, and it is neither changed, resumed nor reported ready before that.
++func checkLiveVM(ctx context.Context, machineScope *scope.MachineScope) error {
++	machine, vm := machineScope.ProxmoxMachine, machineScope.VirtualMachine
++	if !hasCards(machine) || ptr.Deref(machine.Status.Initialization.Provisioned, false) || vm.IsStopped() {
++		return nil
++	}
++
++	// The config that was read with the VM has the settings too that wait for the next start.
++	settings, err := pendingConfig(vm, ctx)
++	if err != nil {
++		return errors.Wrapf(err, "cannot read what vm %d was started with", vm.VMID)
++	}
++	config := &lutherproxmox.VirtualMachineConfig{HostPCIs: map[string]string{}}
++	for _, setting := range ptr.Deref(settings, nil) {
++		value, _ := setting.Value.(string) // none for a setting that only waits
++		switch {
++		case value == "":
++		case setting.Key == "machine":
++			config.Machine = value
++		case strings.HasPrefix(setting.Key, "hostpci"):
++			config.HostPCIs[setting.Key] = value
++		}
++	}
++	missing, err := cardOptions(machine, config)
++	if err != nil || len(missing) == 0 {
++		return err
++	}
++
++	text := fmt.Sprintf("vm %d is not stopped and lacks the cards of annotation %s: it gets them once it is stopped", vm.VMID, hostPCIAnnotation)
++	conditions.Set(machine, metav1.Condition{
++		Type:    infrav1.ProxmoxMachineVirtualMachineProvisionedCondition,
++		Status:  metav1.ConditionFalse,
++		Reason:  conditions.GetReason(machine, infrav1.ProxmoxMachineVirtualMachineProvisionedCondition),
++		Message: text,
++	})
++	return taskservice.NewRequeueError(text, time.Minute)
++}
++
++// checkSameVM ends a machine with cards whose VM was replaced: the VM that has its VM ID and its name now has another SMBIOS
++// UUID than the one on record. It would lose the cards it has, and be destroyed with the machine.
++func checkSameVM(machineScope *scope.MachineScope, vm *lutherproxmox.VirtualMachine) error {
++	if !hasCards(machineScope.ProxmoxMachine) || machineScope.GetProviderID() == "" || ownVM(machineScope, vm) {
++		return nil
++	}
++	return giveUp(machineScope, errors.Errorf("vm %d has the name of this machine and another SMBIOS UUID: the machine's own vm is gone, and this one is left alone", vm.VMID))
++}
++
++// giveUp ends a machine that was never ready, with err as the reason. One that was is left as it is: its node may work.
++func giveUp(machineScope *scope.MachineScope, err error) error {
++	if !ptr.Deref(machineScope.ProxmoxMachine.Status.Initialization.Provisioned, false) {
++		conditions.Set(machineScope.ProxmoxMachine, metav1.Condition{
++			Type:    infrav1.ProxmoxMachineVirtualMachineProvisionedCondition,
++			Status:  metav1.ConditionFalse,
++			Reason:  infrav1.ProxmoxMachineVirtualMachineProvisionedVMProvisionFailedReason,
++			Message: err.Error(),
++		})
++	}
++	return err
++}
+diff --git a/internal/service/vmservice/hostpci_test.go b/internal/service/vmservice/hostpci_test.go
+new file mode 100644
+index 0000000..93df85f
+--- /dev/null
++++ b/internal/service/vmservice/hostpci_test.go
+@@ -0,0 +1,557 @@
++/*
++Copyright 2023-2026 IONOS Cloud.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package vmservice
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"strings"
++	"testing"
++
++	lutherproxmox "github.com/luthermonson/go-proxmox"
++	"github.com/stretchr/testify/mock"
++	"github.com/stretchr/testify/require"
++	"k8s.io/apimachinery/pkg/apis/meta/v1/validation"
++	"k8s.io/apimachinery/pkg/util/validation/field"
++
++	infrav1 "github.com/ionos-cloud/cluster-api-provider-proxmox/api/v1alpha2"
++	"github.com/ionos-cloud/cluster-api-provider-proxmox/internal/service/taskservice"
++	"github.com/ionos-cloud/cluster-api-provider-proxmox/pkg/cloudinit"
++	"github.com/ionos-cloud/cluster-api-provider-proxmox/pkg/proxmox"
++	"github.com/ionos-cloud/cluster-api-provider-proxmox/pkg/proxmox/proxmoxtest"
++)
++
++const (
++	oneCard  = "k8s-nvidia-3090:1"
++	twoCards = "k8s-nvidia-3090:2"
++	card     = "mapping=k8s-nvidia-3090,pcie=1"
++
++	// What Proxmox says at the start of a VM (PVE/QemuServer/PCI.pm).
++	noFreeCard = "could not find a free device for 'hostpci0'"
++	noMapping  = "PCI device mapping not found for 'k8s-nvidia-3090'"
++
++	refused = "Permission check failed (/mapping/pci/k8s-nvidia-3090, Mapping.Use)"
++)
++
++// setOptions does with a VM's config what Proxmox does with the options for cards and network devices.
++func setOptions(config *lutherproxmox.VirtualMachineConfig, options []proxmox.VirtualMachineOption) {
++	for _, option := range options {
++		switch {
++		case option.Name == "machine":
++			config.Machine = option.Value.(string)
++		case option.Name == "delete":
++			for name := range strings.SplitSeq(option.Value.(string), ",") {
++				delete(config.HostPCIs, name)
++			}
++		case strings.HasPrefix(option.Name, "hostpci"):
++			if config.HostPCIs == nil {
++				config.HostPCIs = map[string]string{}
++			}
++			config.HostPCIs[option.Name] = option.Value.(string)
++		case strings.HasPrefix(option.Name, "net"):
++			config.Nets = map[string]string{option.Name: strings.Replace(option.Value.(string), "virtio,", "virtio=BC:24:11:00:00:01,", 1)}
++		}
++	}
++}
++
++// cardNode is a Proxmox node with cards in its mapping. A VM starts when there is a free one for each hostpciN it has.
++type cardNode struct {
++	t      *testing.T
++	cards  int
++	why    string // why no VM with cards can start, "" when one can
++	sites  []*cloneSite
++	starts int
++}
++
++func (n *cardNode) free() int {
++	free := n.cards
++	for _, s := range n.sites {
++		for _, vm := range s.vms {
++			if vm.IsRunning() {
++				free -= len(vm.VirtualMachineConfig.HostPCIs)
++			}
++		}
++	}
++	return free
++}
++
++// machine is a machine on the node, with the value of the annotation. Like those of a cluster it has a disk, a network device with
++// an address, and bootstrap data. Its template has no network device: that comes in one request with the cards.
++func (n *cardNode) machine(value string, exits ...string) *cloneSite {
++	s := newCloneSite(n.t, exits...)
++	s.update(func(m *infrav1.ProxmoxMachine) {
++		m.Annotations = map[string]string{hostPCIAnnotation: value}
++		m.Spec.Disks = &infrav1.Storage{BootVolume: &infrav1.DiskSize{Disk: "scsi0", SizeGB: 50}}
++		m.Spec.Network.NetworkDevices = []infrav1.NetworkDevice{{Name: infrav1.DefaultNetworkDevice, Bridge: new("vmbr0"), DefaultIPv4: new(true)}}
++	})
++	pools, err := GetInClusterIPPoolRefs(context.Background(), s.base)
++	require.NoError(n.t, err)
++	createIPAddress(n.t, s.store, s.base, infrav1.DefaultNetworkDevice, "10.0.0.10", 0, pools.IPv4)
++	createBootstrapSecret(n.t, s.store, s.base, cloudinit.FormatCloudConfig)
++	getISOInjector = func(*lutherproxmox.VirtualMachine, []byte, cloudinit.Renderer, cloudinit.Renderer) isoInjector {
++		return FakeISOInjector{}
++	}
++	n.t.Cleanup(func() { getISOInjector = defaultISOInjector })
++	n.sites = append(n.sites, s)
++	pve := s.base.InfraCluster.ProxmoxClient.(*proxmoxtest.MockClient)
++	pve.EXPECT().StartVM(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, vm *lutherproxmox.VirtualMachine) (*lutherproxmox.Task, error) {
++		n.starts++
++		require.NotEmpty(n.t, vm.VirtualMachineConfig.HostPCIs, "started without its cards")
++		require.Equal(n.t, "q35", vm.VirtualMachineConfig.Machine)
++		exit := n.why
++		if exit == "" && n.free() < len(vm.VirtualMachineConfig.HostPCIs) {
++			exit = noFreeCard
++		}
++		if exit == "" {
++			vm.Status, vm.QMPStatus = lutherproxmox.StatusVirtualMachineRunning, lutherproxmox.StatusVirtualMachineRunning
++		}
++		task := &lutherproxmox.Task{UPID: lutherproxmox.UPID(fmt.Sprintf("start-%d", n.starts)), Type: "qmstart", IsCompleted: true, IsSuccessful: exit == "", IsFailed: exit != "", ExitStatus: exit}
++		s.tasks[string(task.UPID)] = task
++		return task, nil
++	}).Maybe()
++	s.tasks["result"] = newTask()
++	pve.EXPECT().ResizeDisk(mock.Anything, mock.Anything, "scsi0", "50G").Return(newTask(), nil).Maybe()
++	pve.EXPECT().TagVM(mock.Anything, mock.Anything, "ip_net0_10.0.0.10").Return(newTask(), nil).Maybe()
++	return s
++}
++
++// toStart goes on until the next look starts the VM.
++func (s *cloneSite) toStart() {
++	for range 6 {
++		if s.reason() == infrav1.ProxmoxMachineVirtualMachineProvisionedWaitingForBootstrapDataReconciliationReason {
++			return
++		}
++		require.NoError(s.t, s.reconcile())
++	}
++	s.t.Fatalf("the machine is at %s: %s", s.reason(), s.message())
++}
++
++// configured brings a new machine to where its VM is started next.
++func (n *cardNode) configured(value string) *cloneSite {
++	s := n.machine(value)
++	s.toStart()
++	require.Equal(n.t, 1, s.configs)
++	return s
++}
++
++func (s *cloneSite) vm() *lutherproxmox.VirtualMachine {
++	return s.vms[s.machine().GetVirtualMachineID()]
++}
++
++func TestCardOptions(t *testing.T) {
++	q35 := proxmox.VirtualMachineOption{Name: "machine", Value: "q35"}
++	hostpci := func(i int) proxmox.VirtualMachineOption {
++		return proxmox.VirtualMachineOption{Name: fmt.Sprintf("hostpci%d", i), Value: card}
++	}
++	none := func(name string) proxmox.VirtualMachineOption {
++		return proxmox.VirtualMachineOption{Name: "delete", Value: name}
++	}
++	for _, tc := range []struct {
++		name    string
++		value   string // no annotation when empty
++		machine string
++		has     map[string]string
++		want    []proxmox.VirtualMachineOption
++	}{
++		{name: "a machine without cards is left as it is"},
++		{name: "and so are the cards of its template", machine: "pc-i440fx-9.2", has: map[string]string{"hostpci0": card}},
++		{name: "one card", value: oneCard, want: []proxmox.VirtualMachineOption{q35, hostpci(0)}},
++		{name: "two cards", value: twoCards, machine: "pc-i440fx-9.2+pve1", want: []proxmox.VirtualMachineOption{q35, hostpci(0), hostpci(1)}},
++		{name: "a q35 of the template stays", value: oneCard, machine: "pc-q35-9.2,viommu=intel", want: []proxmox.VirtualMachineOption{hostpci(0)}},
++		{name: "nothing is missing", value: twoCards, machine: "q35", has: map[string]string{"hostpci0": card, "hostpci1": card}},
++		{name: "one is missing", value: twoCards, machine: "q35", has: map[string]string{"hostpci1": card}, want: []proxmox.VirtualMachineOption{hostpci(0)}},
++		{name: "more in the template", value: oneCard, machine: "q35", has: map[string]string{"hostpci0": "mapping=other,pcie=1", "hostpci2": card, "hostpci1": card},
++			want: []proxmox.VirtualMachineOption{hostpci(0), none("hostpci1,hostpci2")}},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			machine := &infrav1.ProxmoxMachine{}
++			if tc.value != "" {
++				machine.Annotations = map[string]string{hostPCIAnnotation: tc.value}
++			}
++			options, err := cardOptions(machine, &lutherproxmox.VirtualMachineConfig{Machine: tc.machine, HostPCIs: tc.has})
++			require.NoError(t, err)
++			require.Equal(t, tc.want, options)
++		})
++	}
++
++	machine := &infrav1.ProxmoxMachine{}
++	machine.Annotations = map[string]string{hostPCIAnnotation: "k8s-nvidia-3090:16"}
++	cards, err := cardsOf(machine)
++	require.NoError(t, err)
++	require.Len(t, cards, 16)
++	require.Equal(t, card, cards["hostpci15"])
++}
++
++// Nothing is made for a machine whose cards cannot be told, it says why, and it can be deleted.
++func TestCards_BadValue(t *testing.T) {
++	for _, value := range []string{"", "k8s-nvidia-3090", ":1", "k8s-nvidia-3090:", "k8s-nvidia-3090:0", "k8s-nvidia-3090:01", "k8s-nvidia-3090:17", "k8s-nvidia-3090:-1",
++		"k8s-nvidia-3090:1,x-vga=1", "k8s-nvidia-3090,pcie=0:1", "k8s-nvidia-3090:1\n", " k8s-nvidia-3090:1", "0000:16:00.0",
++		strings.Repeat("no colon ", 4000), "k" + strings.Repeat("8", 128) + ":1"} {
++		t.Run(value[:min(len(value), 30)], func(t *testing.T) {
++			s := (&cardNode{t: t, cards: 1}).machine(value)
++			require.ErrorContains(t, s.reconcile(), hostPCIAnnotation)
++			require.NoError(t, s.reconcile())
++			require.Zero(t, s.clones)
++			require.Equal(t, infrav1.ProxmoxMachineVirtualMachineProvisionedVMProvisionFailedReason, s.reason())
++			require.Contains(t, s.message(), "not MAPPING:COUNT")
++			require.Empty(t, validation.ValidateConditions(s.machine().Status.Conditions, field.NewPath("conditions"))) // the API server takes them
++			s.remove()
++			require.Empty(t, s.deleted)
++		})
++	}
++}
++
++// Proxmox gives the last card to one of two VMs that start at the same moment. The other machine keeps its VM, says what it
++// waits for, asks again a minute later, and starts once the card is free.
++func TestCards_TwoMachinesForTheLastCard(t *testing.T) {
++	node := &cardNode{t: t, cards: 1}
++	first, second := node.configured(oneCard), node.configured(oneCard)
++	require.NoError(t, first.reconcile())
++	require.NoError(t, second.reconcile())
++	require.True(t, first.vm().IsRunning())
++
++	for starts := 2; starts < 5; starts++ {
++		require.Equal(t, starts, node.starts)
++		require.NoError(t, second.look()) // the start has failed
++		require.Contains(t, second.message(), noFreeCard)
++		require.ErrorContains(t, second.look(), "last task failed") // and the next one waits
++		require.Equal(t, starts, node.starts)
++		require.NoError(t, second.reconcile())
++		require.NoError(t, second.reconcile())
++		require.False(t, second.vm().IsRunning())
++		require.Equal(t, infrav1.ProxmoxMachineVirtualMachineProvisionedWaitingForVMPowerUpReason, second.reason())
++	}
++	require.NoError(t, second.look())
++
++	first.remove()
++	require.Equal(t, 1, node.free())
++	require.NoError(t, second.reconcile())
++	require.NoError(t, second.reconcile())
++	require.True(t, second.vm().IsRunning())
++	require.Equal(t, 1, second.clones)
++	require.Equal(t, 1, second.configs)
++}
++
++// A machine whose clone failed gets its cards on the VM of the next clone, and the VM that has the first ID now is not touched.
++func TestCards_CloneMadeAgain(t *testing.T) {
++	node := &cardNode{t: t, cards: 2}
++	s := node.machine(twoCards, storageBusyExit)
++	require.NoError(t, s.reconcile())
++	require.Error(t, s.reconcile())
++	s.addVM(124, "another-vm")
++	require.NoError(t, s.reconcile())
++	require.NoError(t, s.reconcile())
++	require.Equal(t, int64(125), s.machine().GetVirtualMachineID())
++	require.Equal(t, 1, s.configs)
++	require.Equal(t, map[string]string{"hostpci0": card, "hostpci1": card}, s.vm().VirtualMachineConfig.HostPCIs)
++	require.Empty(t, s.vms[124].VirtualMachineConfig.HostPCIs)
++
++	s.toStart()
++	require.NoError(t, s.reconcile())
++	require.True(t, s.vm().IsRunning())
++	require.Zero(t, node.free())
++}
++
++// The node has no entry in the mapping any more: the VM is not started without the card, and not made again. It starts when the
++// entry is back.
++func TestCards_NodeLostTheMapping(t *testing.T) {
++	node := &cardNode{t: t, cards: 1, why: noMapping}
++	s := node.configured(oneCard)
++	for range 7 {
++		require.NoError(t, s.reconcile())
++		require.False(t, s.vm().IsRunning())
++	}
++	require.Contains(t, s.message(), noMapping)
++	require.Equal(t, infrav1.ProxmoxMachineVirtualMachineProvisionedWaitingForVMPowerUpReason, s.reason())
++
++	node.why = ""
++	for range 3 {
++		require.NoError(t, s.reconcile())
++		if s.vm().IsRunning() {
++			break
++		}
++	}
++	require.True(t, s.vm().IsRunning())
++	require.Equal(t, 1, s.clones)
++}
++
++// Proxmox refuses the cards, here because the token may not use the mapping, and with them the network device. The machine is given
++// up with that text, also when the write that records the task was lost with it: the VM is configured until it has its cards.
++func TestCards_Refused(t *testing.T) {
++	for _, lost := range []bool{false, true} {
++		node := &cardNode{t: t, cards: 1}
++		s := node.machine(oneCard)
++		require.NoError(t, s.reconcile())
++		s.refuse, s.lose[writeStatus] = refused, lost
++		require.NoError(t, s.reconcile())
++		s.lose = map[string]bool{}
++		require.Equal(t, 1, s.configs)
++		for range 8 {
++			require.NoError(t, s.reconcile())
++		}
++		require.Zero(t, node.starts)
++		require.Equal(t, infrav1.ProxmoxMachineVirtualMachineProvisionedTaskFailedReason, s.reason())
++		require.Equal(t, "qmconfig: "+refused, s.message())
++		s.remove()
++		require.Equal(t, []int64{124}, s.deleted)
++	}
++}
++
++// The write that records the task was lost, and the task has worked: the VM is not configured again.
++func TestCards_WriteLost(t *testing.T) {
++	for _, write := range []string{writeStatus, writeConditions, writeSpec} {
++		node := &cardNode{t: t, cards: 1}
++		s := node.machine(oneCard)
++		require.NoError(t, s.reconcile())
++		s.lose[write] = true
++		require.NoError(t, s.reconcile())
++		s.lose = map[string]bool{}
++		s.toStart()
++		require.NoError(t, s.reconcile())
++		require.True(t, s.vm().IsRunning())
++		require.Equal(t, 1, s.configs)
++	}
++}
++
++// Proxmox stores another setting in its own way, here the description, so the VM never has it as the machine says. It is asked for
++// once more, and does not keep a machine that has its cards.
++func TestCards_AnotherSettingDiffers(t *testing.T) {
++	s := (&cardNode{t: t, cards: 1}).machine(oneCard)
++	s.update(func(m *infrav1.ProxmoxMachine) { m.Spec.Description = new("test vm\n") })
++	s.toStart()
++	require.NoError(t, s.reconcile())
++	require.True(t, s.vm().IsRunning())
++	require.Equal(t, 2, s.configs)
++}
++
++// A build that does not know the annotation has configured the VM: it gets its cards before its first start.
++func TestCards_ConfiguredByAnOlderBuild(t *testing.T) {
++	node := &cardNode{t: t, cards: 1}
++	s := node.configured(oneCard)
++	s.vm().VirtualMachineConfig.HostPCIs, s.vm().VirtualMachineConfig.Machine = nil, ""
++	require.NoError(t, s.reconcile())
++	require.Zero(t, node.starts)
++	require.NoError(t, s.reconcile())
++	require.Equal(t, 1, node.starts)
++	require.True(t, s.vm().IsRunning())
++}
++
++// liveStates are the VMs that take no card.
++var liveStates = map[string]func(*lutherproxmox.VirtualMachine){
++	"running":    func(vm *lutherproxmox.VirtualMachine) { vm.Status, vm.QMPStatus = "running", "running" },
++	"paused":     func(vm *lutherproxmox.VirtualMachine) { vm.Status, vm.QMPStatus = "running", "paused" },
++	"halted":     func(vm *lutherproxmox.VirtualMachine) { vm.Status, vm.QMPStatus = "running", "internal-error" },
++	"hibernated": func(vm *lutherproxmox.VirtualMachine) { vm.Lock = "suspended" },
++}
++
++// startedWith is Proxmox's answer to the question what a live VM has and what waits for its next start.
++func startedWith(t *testing.T, answer string) {
++	t.Helper()
++	settings := &lutherproxmox.PendingConfiguration{}
++	require.NoError(t, json.Unmarshal([]byte(answer), settings))
++	pendingConfig = func(*lutherproxmox.VirtualMachine, context.Context) (*lutherproxmox.PendingConfiguration, error) {
++		return settings, nil
++	}
++	t.Cleanup(func() { pendingConfig = (*lutherproxmox.VirtualMachine).Pending })
++}
++
++const (
++	without     = `[{"key":"memory","value":4096},{"key":"onboot","value":1}]`
++	onlyPending = `[{"key":"memory","value":4096},{"key":"machine","value":"pc-i440fx-9.2","pending":"q35"},{"key":"hostpci0","pending":"` + card + `"}]`
++	withCard    = `[{"key":"memory","value":4096},{"key":"machine","value":"q35"},{"key":"hostpci0","value":"` + card + `"}]`
++)
++
++// A VM that somebody else started, such as a node that boots, has no cards. It is not configured, started, resumed or reported
++// ready, and the machine says why. Once it is stopped it gets its cards.
++func TestCards_LiveVMWithout(t *testing.T) {
++	steps := map[string]func(*cardNode) *cloneSite{
++		"before its configuration": func(n *cardNode) *cloneSite {
++			s := n.machine(oneCard)
++			require.NoError(n.t, s.reconcile())
++			return s
++		},
++		"configured by an older build": func(n *cardNode) *cloneSite {
++			s := n.configured(oneCard)
++			s.vm().VirtualMachineConfig.HostPCIs, s.vm().VirtualMachineConfig.Machine = nil, ""
++			return s
++		},
++		"after a start that failed": func(n *cardNode) *cloneSite {
++			n.why = noMapping
++			s := n.configured(oneCard)
++			for range 3 {
++				require.NoError(n.t, s.reconcile())
++			}
++			n.why, n.starts = "", 0
++			require.Nil(n.t, s.machine().Status.TaskRef)
++			require.Equal(n.t, infrav1.ProxmoxMachineVirtualMachineProvisionedWaitingForVMPowerUpReason, s.reason())
++			s.vm().VirtualMachineConfig.HostPCIs = nil
++			return s
++		},
++	}
++	for step, bring := range steps {
++		for state, set := range liveStates {
++			for _, answer := range []string{without, onlyPending} {
++				t.Run(step+", "+state, func(t *testing.T) {
++					node := &cardNode{t: t, cards: 1}
++					s := bring(node)
++					stopped, configs, reason := *s.vm(), s.configs, s.reason()
++					set(s.vm())
++					startedWith(t, answer)
++					for range 3 {
++						err := s.reconcile() // a call that starts, resumes or changes the VM fails the test
++						requeue := new(taskservice.RequeueError)
++						require.ErrorAs(t, err, &requeue)
++						require.Contains(t, s.message(), "vm 124 is not stopped and lacks the cards")
++					}
++					require.Equal(t, configs, s.configs)
++					require.Zero(t, node.starts)
++
++					*s.vm() = stopped
++					if reason == infrav1.ProxmoxMachineVirtualMachineProvisionedCloningReason {
++						s.toStart()
++					}
++					for range 2 {
++						if !s.vm().IsRunning() {
++							require.NoError(t, s.reconcile())
++						}
++					}
++					require.True(t, s.vm().IsRunning())
++					require.Equal(t, 1, node.starts)
++				})
++			}
++		}
++	}
++}
++
++// A live VM with its cards is one that Proxmox has started with them. The status of the machine was lost, or somebody started the
++// VM by hand. Nothing is written to it.
++func TestCards_LiveVMWith(t *testing.T) {
++	startedWith(t, withCard)
++	s := (&cardNode{t: t, cards: 1}).machine(oneCard)
++	require.NoError(t, s.reconcile())
++	liveStates["running"](s.vm())
++	vm, err := ReconcileVM(context.Background(), s.load())
++	require.NoError(t, err)
++	require.Equal(t, infrav1.VirtualMachineStateReady, vm.State)
++	require.Zero(t, s.configs)
++
++	s = (&cardNode{t: t, cards: 1}).configured(oneCard)
++	liveStates["paused"](s.vm())
++	resumed := &lutherproxmox.Task{UPID: "resume", Type: "qmresume", IsCompleted: true, IsSuccessful: true}
++	s.base.InfraCluster.ProxmoxClient.(*proxmoxtest.MockClient).EXPECT().ResumeVM(mock.Anything, s.vm()).Return(resumed, nil).Once()
++	require.NoError(t, s.reconcile())
++	require.Equal(t, 1, s.configs)
++}
++
++// A machine that was ready is left as it is, whatever became of its annotation or of the config of its VM.
++func TestCards_ReadyMachine(t *testing.T) {
++	for _, value := range []string{"broken", twoCards} {
++		machineScope, proxmoxClient, _ := setupReconcilerTestWithCondition(t, infrav1.ProxmoxMachineVirtualMachineProvisionedWaitingForBootstrapReadyReason)
++		machineScope.SetAnnotation(hostPCIAnnotation, value)
++		vm := newRunningVM()
++		machineScope.SetVirtualMachineID(int64(vm.VMID))
++		machineScope.SetReady()
++		proxmoxClient.EXPECT().GetVM(context.Background(), "node1", int64(123)).Return(vm, nil).Once() // the mock fails the test on every other call
++		_, err := ReconcileVM(context.Background(), machineScope)
++		require.NoError(t, err)
++		require.False(t, machineScope.HasFailed())
++	}
++}
++
++// Somebody destroyed the machine's VM and made another one with its VM ID and its name. That one keeps its cards, is not started and
++// not taken for the machine's, and outlives the machine.
++func TestCards_VMReplaced(t *testing.T) {
++	const other = "uuid=00000000-0000-0000-0000-000000000001"
++	replace := func(s *cloneSite) {
++		s.addVM(124, s.base.Name())
++		s.vms[124].VirtualMachineConfig.SMBios1 = other
++		s.vms[124].VirtualMachineConfig.HostPCIs = map[string]string{"hostpci1": "0000:16:00.0"}
++	}
++	node := &cardNode{t: t, cards: 1, why: noMapping}
++	configured, waiting := node.configured(oneCard), node.configured(oneCard)
++	for range 3 {
++		require.NoError(t, waiting.reconcile())
++	}
++	require.Equal(t, infrav1.ProxmoxMachineVirtualMachineProvisionedWaitingForVMPowerUpReason, waiting.reason())
++	node.why, node.starts = "", 0
++
++	for _, s := range []*cloneSite{configured, waiting} {
++		own := s.machine().Spec.ProviderID
++		require.NotEmpty(t, own)
++		replace(s)
++		require.ErrorContains(t, s.reconcile(), "another SMBIOS UUID")
++		for range 3 {
++			require.NoError(t, s.reconcile())
++		}
++		require.Equal(t, infrav1.ProxmoxMachineVirtualMachineProvisionedVMProvisionFailedReason, s.reason())
++		require.Equal(t, own, s.machine().Spec.ProviderID)
++		require.Equal(t, 1, s.configs)
++		require.Zero(t, node.starts)
++		s.remove()
++		require.Empty(t, s.deleted)
++		require.Equal(t, map[string]string{"hostpci1": "0000:16:00.0"}, s.vms[124].VirtualMachineConfig.HostPCIs)
++	}
++
++	// The same after the machine was ready: its node is not given up, and the other VM is not taken over.
++	s := node.configured(oneCard)
++	s.update(func(m *infrav1.ProxmoxMachine) { m.Status.Initialization.Provisioned = new(true) })
++	own, reason := s.machine().Spec.ProviderID, s.reason()
++	replace(s)
++	require.ErrorContains(t, s.reconcile(), "another SMBIOS UUID")
++	require.Equal(t, own, s.machine().Spec.ProviderID)
++	require.Equal(t, reason, s.reason())
++	s.remove()
++	require.Empty(t, s.deleted)
++}
++
++// A machine without cards follows its VM by VM ID and name, as before: an operator can have restored a node with another UUID.
++func TestCards_NoneAskedFor(t *testing.T) {
++	machineScope, proxmoxClient, _ := setupReconcilerTestWithCondition(t, infrav1.ProxmoxMachineVirtualMachineProvisionedWaitingForBootstrapReadyReason)
++	vm := newRunningVM()
++	vm.VirtualMachineConfig.SMBios1 = "uuid=" + testBiosUUID
++	machineScope.SetVirtualMachineID(int64(vm.VMID))
++	machineScope.SetProviderID("00000000-0000-0000-0000-000000000001")
++	machineScope.SetReady()
++	proxmoxClient.EXPECT().GetVM(context.Background(), "node1", int64(123)).Return(vm, nil).Once()
++	_, err := ReconcileVM(context.Background(), machineScope)
++	require.NoError(t, err)
++	require.Equal(t, "proxmox://"+testBiosUUID, machineScope.GetProviderID())
++}
++
++// The delete asks Proxmox to destroy the VM and nothing else, so it needs no right on the mapping and no mapping: a running VM,
++// and one that waits for a card. The cards are free when the VM is gone.
++func TestCards_Delete(t *testing.T) {
++	node := &cardNode{t: t, cards: 1}
++	running, waiting := node.configured(oneCard), node.configured(oneCard)
++	for _, s := range []*cloneSite{running, waiting, waiting} {
++		require.NoError(t, s.reconcile())
++	}
++	require.Contains(t, waiting.message(), noFreeCard)
++	starts := node.starts
++
++	waiting.remove()
++	require.Equal(t, []int64{124}, waiting.deleted)
++	require.Zero(t, node.free())
++	node.why = noMapping
++	running.remove()
++	require.Equal(t, []int64{124}, running.deleted)
++	require.Equal(t, 1, node.free())
++	require.Equal(t, 1, running.configs)
++	require.Equal(t, 1, waiting.configs)
++	require.Equal(t, starts, node.starts)
++}
+diff --git a/internal/service/vmservice/power.go b/internal/service/vmservice/power.go
+index d17dda0..80b1baf 100644
+--- a/internal/service/vmservice/power.go
++++ b/internal/service/vmservice/power.go
+@@ -38,7 +38,10 @@ func reconcilePowerState(ctx context.Context, machineScope *scope.MachineScope)
+ 
+ 	machineScope.V(4).Info("ensuring machine is started")
+ 
+-	t, err := startVirtualMachine(ctx, machineScope.InfraCluster.ProxmoxClient, machineScope.VirtualMachine)
++	t, err := attachCards(ctx, machineScope)
++	if err == nil && t == nil {
++		t, err = startVirtualMachine(ctx, machineScope.InfraCluster.ProxmoxClient, machineScope.VirtualMachine)
++	}
+ 	if err != nil {
+ 		conditions.Set(machineScope.ProxmoxMachine, metav1.Condition{
+ 			Type:    infrav1.ProxmoxMachineVirtualMachineProvisionedCondition,
+diff --git a/internal/service/vmservice/vm.go b/internal/service/vmservice/vm.go
+index a5b80ce..652e1fe 100644
+--- a/internal/service/vmservice/vm.go
++++ b/internal/service/vmservice/vm.go
+@@ -72,6 +72,11 @@ func ReconcileVM(ctx context.Context, scope *scope.MachineScope) (infrav1.Virtua
+ 
+ 	restoreClone(scope)
+ 
++	// Before anything is made: a machine whose cards cannot be told is given up and never started without them.
++	if _, err := cardsOf(scope.ProxmoxMachine); err != nil && !ptr.Deref(scope.ProxmoxMachine.Status.Initialization.Provisioned, false) {
++		return vm, giveUp(scope, err)
++	}
++
+ 	// If there is an in-flight task associated with this VM then do not
+ 	// reconcile the VM until the task is completed.
+ 	if inFlight, err := taskservice.ReconcileInFlightTask(ctx, scope); err != nil || inFlight {
+@@ -93,6 +98,10 @@ func ReconcileVM(ctx context.Context, scope *scope.MachineScope) (infrav1.Virtua
+ 		return vm, err
+ 	}
+ 
++	if err := checkLiveVM(ctx, scope); err != nil {
++		return vm, err
++	}
++
+ 	// Recover IP/address status for already-running machines (e.g. restored from
+ 	// backup) whose status was lost. This is read-only and a no-op during normal
+ 	// provisioning; it does not advance the provisioning state machine below.
+@@ -295,6 +304,10 @@ func ensureVirtualMachine(ctx context.Context, machineScope *scope.MachineScope)
+ 		return true, err
+ 	}
+ 
++	if err := checkSameVM(machineScope, vmRef); err != nil {
++		return false, err
++	}
++
+ 	// make sure spec.providerID is always set.
+ 	biosUUID := extractUUID(vmRef.VirtualMachineConfig.SMBios1)
+ 	machineScope.SetProviderID(biosUUID)
+@@ -563,6 +576,13 @@ func reconcileVirtualMachineConfig(ctx context.Context, machineScope *scope.Mach
+ 		vmOptions = append(vmOptions, proxmox.VirtualMachineOption{Name: optionMemory, Value: memory})
+ 	}
+ 
++	// Cards
++	cards, err := cardOptions(machineScope.ProxmoxMachine, vmConfig)
++	if err != nil {
++		return false, err
++	}
++	vmOptions = append(vmOptions, cards...)
++
+ 	// Description
+ 	if machineScope.ProxmoxMachine.Spec.Description != nil {
+ 		if machineScope.VirtualMachine.VirtualMachineConfig.Description != *machineScope.ProxmoxMachine.Spec.Description {
+@@ -616,6 +636,12 @@ func reconcileVirtualMachineConfig(ctx context.Context, machineScope *scope.Mach
+ 
+ 	machineScope.ProxmoxMachine.Status.TaskRef = new(string(task.UPID))
+ 
++	// A machine with cards leaves this step only when its VM has them. The write of this task can be lost, and nobody learns then
++	// that Proxmox refused it: no card and no network device, which the next steps would wait for without an end.
++	if len(cards) > 0 {
++		return true, nil
++	}
++
+ 	conditions.Set(machineScope.ProxmoxMachine, metav1.Condition{
+ 		Type:   infrav1.ProxmoxMachineVirtualMachineProvisionedCondition,
+ 		Status: metav1.ConditionFalse,
+diff --git a/pkg/proxmox/goproxmox/api_client.go b/pkg/proxmox/goproxmox/api_client.go
+index e19860c..233bb3e 100644
+--- a/pkg/proxmox/goproxmox/api_client.go
++++ b/pkg/proxmox/goproxmox/api_client.go
+@@ -291,7 +291,9 @@ func (c *APIClient) DeleteVM(ctx context.Context, nodeName string, vmID int64, o
+ 		return nil, ErrVMNotOwn
+ 	}
+ 
+-	if vm.IsRunning() {
++	// Not IsRunning, which is false for a paused VM or one that KVM halted on an error: Proxmox destroys none of them before it is
++	// stopped, and their cards stay taken.
++	if vm.Status == proxmox.StatusVirtualMachineRunning {
+ 		if _, err = vm.Stop(ctx); err != nil {
+ 			return nil, fmt.Errorf("cannot stop vm id %d: %w", vmID, err)
+ 		}
+diff --git a/pkg/proxmox/goproxmox/api_client_test.go b/pkg/proxmox/goproxmox/api_client_test.go
+index 154dd89..26f9c13 100644
+--- a/pkg/proxmox/goproxmox/api_client_test.go
++++ b/pkg/proxmox/goproxmox/api_client_test.go
+@@ -658,6 +658,7 @@ func TestProxmoxAPIClient_DeleteVM(t *testing.T) {
+ 		{name: "delete fails", node: "test", vmID: 102, fails: true,
+ 			err: "cannot delete vm with id 102: not authorized to access endpoint: 403 Forbidden"},
+ 		{name: "another vm has the id", node: "test", vmID: 103, fails: true, err: ErrVMNotOwn.Error()}, // no stop and no delete is registered for it
++		{name: "halted on an error", node: "test", vmID: 104},
+ 	}
+ 	// DeleteVM only proceeds once CheckID reports the target VMID as taken. PVE returns the
+ 	// taken VMID in the "errors.vmid" field of a 400 on /cluster/nextid, and pve-manager
+@@ -704,6 +705,22 @@ func TestProxmoxAPIClient_DeleteVM(t *testing.T) {
+ 					newJSONResponder(200, proxmox.VirtualMachineConfig{CPU: "kvm64"}))
+ 				httpmock.RegisterResponder(http.MethodGet, `=~/nodes/test/qemu/102/config`,
+ 					newJSONResponder(200, proxmox.VirtualMachineConfig{CPU: "kvm64"}))
++				// Its QEMU process is there and has its cards. Proxmox destroys no VM like that.
++				httpmock.RegisterResponder(http.MethodGet, `=~/nodes/test/qemu/104/status/current`,
++					newJSONResponder(200, proxmox.VirtualMachine{Node: "test", VMID: 104, Status: "running", QMPStatus: "internal-error"}))
++				httpmock.RegisterResponder(http.MethodGet, `=~/nodes/test/qemu/104/config`,
++					newJSONResponder(200, map[string]any{"hostpci0": "mapping=k8s-nvidia-3090,pcie=1"}))
++				stopped := false
++				httpmock.RegisterResponder(http.MethodPost, `=~/nodes/test/qemu/104/status/stop`, func(r *http.Request) (*http.Response, error) {
++					stopped = true
++					return newJSONResponder(200, "UPID:test:000D6BDB:041E0A55:654A5A1D:qmstop:104:root@pam:")(r)
++				})
++				httpmock.RegisterResponder(http.MethodDelete, `=~/nodes/test/qemu/104`, func(r *http.Request) (*http.Response, error) {
++					if !stopped {
++						return newJSONResponder(500, nil)(r)
++					}
++					return newJSONResponder(200, upid)(r)
++				})
+ 				httpmock.RegisterResponder(http.MethodGet, `=~/cluster/status`,
+ 					newJSONResponder(200,
+ 						proxmox.NodeStatuses{{Name: "test"}, {Name: "test2"}}))
