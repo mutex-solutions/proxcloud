@@ -183,7 +183,7 @@ The shape is documented in the header of `proxmox.go`:
     "isoStorage": "local",                               // Kubernetes workers' bootstrap ISOs: node-local only (managed-k8s.md)
     "templates": {},                                     // optional pins or overlays on the discovered OS templates
     "gpus": {},                                          // {mappingId: {"alias": "nvidia-4090"}}; "kubernetes": true: for Kubernetes nodes, not servers
-    "nvidiaDriver": {"geforce": true,                    // the image with the NVIDIA driver goes with GeForce cards too; absent = off
+    "nvidiaDriver": {"geforce": true,                    // servers and Kubernetes nodes with the NVIDIA driver may have GeForce cards; absent = off
                      "licence": {"by": "…", "at": "…"}}, // who confirmed NVIDIA's licence; written by Add NVIDIA driver only, a save keeps it
     "overcommit": {"cpu": 4},
     "reservedPlatformMemory": {"pve1": 16384},           // MiB per node held for the platform's autoscaled groups; written by a platform run only, a save keeps it
@@ -245,7 +245,7 @@ Typed accessors used by the rest of the code:
 | `PVEGPUFor(alias)` | `gpus` | what gets cards of a model: `server`, `kubernetes` |
 | `PVEGPUAliasOf(id)` / `PVEServerGPUAliasOf(id)` / `PVEKubernetesGPUAliasOf(id)` | `gpus` | GPU alias of a mapping: of either kind (billing, quota) / for servers / for Kubernetes nodes |
 | `PVENvidiaLicence()` | `nvidiaDriver.licence` | who confirmed, and when, that NVIDIA's licence applies to whoever runs the site: without it the portal makes no image with the driver ([template-updates.md](template-updates.md#4a-images-with-the-nvidia-driver-from-v0190)) |
-| `PVENvidiaGeForce()` | `nvidiaDriver.geforce` (default off, only `true` turns it on) | whether servers with a GeForce card may use the image with the NVIDIA driver |
+| `PVENvidiaGeForce()` | `nvidiaDriver.geforce` (default off, only `true` turns it on) | whether GeForce cards may go to machines with the image that has the NVIDIA driver inside: servers and node groups with GPUs |
 | `PVEOvercommitCPU()` | `overcommit.cpu` (default 4) | scheduler CPU overcommit |
 | `PVEDefaultQuota()` | `provisioning.quota` | quota of every project without its own (applied live) |
 | `MetricsSource()` | `metrics.source` | `pve` (the Proxmox default), `prometheus` or `none` |

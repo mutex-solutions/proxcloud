@@ -511,12 +511,6 @@ func kamajiMore(prev, next []kamaji.GroupPlacement, running map[string]map[strin
 	in := func(groups []kamaji.GroupPlacement, name string) bool {
 		return slices.ContainsFunc(groups, func(g kamaji.GroupPlacement) bool { return g.Name == name })
 	}
-	limit := func(g kamaji.GroupPlacement) int { // what is configured, without the shares that wait for workers to leave
-		if g.Autoscale {
-			return g.Max
-		}
-		return g.Count
-	}
 	left := slices.Clone(prev)
 	for _, g := range next {
 		added, best := !in(prev, g.Name), -1
@@ -526,8 +520,8 @@ func kamajiMore(prev, next []kamaji.GroupPlacement, running map[string]map[strin
 				_, runs := kamajiKept(p, running[p.Name])
 				has = max(has, runs)
 			}
-			if (p.Name == g.Name || (added && !in(next, p.Name))) && g.Count <= has && limit(g) <= limit(p) &&
-				(best < 0 || limit(p) < limit(left[best])) { // the smallest that will do, so the order of next does not matter
+			if (p.Name == g.Name || (added && !in(next, p.Name))) && g.Count <= has && g.Limit() <= p.Limit() &&
+				(best < 0 || p.Limit() < left[best].Limit()) { // the smallest that will do, so the order of next does not matter
 				best = i
 			}
 		}
@@ -1115,7 +1109,7 @@ type kamajiPlacer struct {
 	quota func(groups []kamaji.NodeGroup) error
 	// chartPin is the provider's chart for new clusters: what a platform update would bring this cluster to.
 	chartPin string
-	// driverImage is kamajiDriverImage for a version, read when a cluster with GPUs is upgraded.
+	// driverImage is KamajiDriverImage for a version, read when a cluster with GPUs is upgraded.
 	driverImage func(d kamaji.ClusterDefaults, version string) (string, error)
 }
 
@@ -1196,7 +1190,11 @@ func (h *Handler) kamajiPlacer(ctx context.Context, ks *kamaji.Service, compute 
 			if err != nil {
 				return "", errPVEUnavailable
 			}
-			return kamajiDriverImage(ctx, ps, d, version)
+			rows, err := ps.C.ClusterResources(ctx, "vm")
+			if err != nil {
+				return "", errPVEUnavailable.WithCause(err)
+			}
+			return KamajiDriverImage(rows, d, version)
 		},
 		// Best effort: a scale-down must work while Proxmox does not answer.
 		freeMem: func() map[string]int64 {

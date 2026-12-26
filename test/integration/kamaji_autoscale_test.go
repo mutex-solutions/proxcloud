@@ -94,6 +94,8 @@ type scaleRig struct {
 	// away with del, and an error there is Proxmox's 403.
 	site func(path string) (body string, ok bool)
 	acl  func(path, role, token string, del bool) error
+	// away are Proxmox nodes that do not answer: Proxmox's 595 for what is asked of them.
+	away map[string]bool
 }
 
 func newScaleRig(t *testing.T, quota pgdoc.M) *scaleRig {
@@ -151,7 +153,10 @@ func newScaleRig(t *testing.T, quota pgdoc.M) *scaleRig {
 				return
 			}
 		}
+		node, _, _ := strings.Cut(strings.TrimPrefix(path, "/nodes/"), "/")
 		switch body, ok := data[path]; {
+		case r.away[node]:
+			w.WriteHeader(595)
 		case r.zone == "unreadable" && path == "/cluster/sdn/zones":
 			http.Error(w, "the cluster is not ready", http.StatusInternalServerError)
 		case req.Method == http.MethodGet && ok:

@@ -1238,6 +1238,15 @@ func (s *Service) AnswerPVENvidiaDriver(ctx context.Context, id, acceptedBy stri
 	return before, now, err
 }
 
+// NvidiaDriverErr refuses a config.nvidiaDriver whose switch for GeForce cards is neither on nor off: "true" in quotes counts as off.
+func NvidiaDriverErr(cfg map[string]any) error {
+	d, isBlock := cfg["nvidiaDriver"].(map[string]any)
+	if _, set := d["geforce"].(bool); cfg["nvidiaDriver"] == nil || isBlock && (set || d["geforce"] == nil) {
+		return nil
+	}
+	return errors.New(`config.nvidiaDriver must be {"geforce": true} or {"geforce": false}, without quotes around the value`)
+}
+
 // PVEGPUAliasOf names the GPU model of a PCI mapping ("" = the mapping is not a GPU), of either kind: what a machine has is
 // billed and counted in the quota whichever way it got it. Which cards there are to hand out is a question to the two below.
 func (e *ExternalService) PVEGPUAliasOf(mappingID string) string {

@@ -118,7 +118,8 @@ resources:
 |---|---|
 | Only 1 of 2 new workers can get their GPUs … | The free cards do not suffice, or not on one host. Ask for fewer nodes, pick another flavor, or contact the operator. |
 | GPU quota exceeded for … | Lower the count or the maximum, remove a server with a GPU, or ask for a higher quota. |
-| Node groups with GPUs are not available on this Kubernetes service yet, or are not turned on. | Contact the operator. |
+| Node groups with GPUs are not available on this Kubernetes service yet, or are not turned on, or are not offered at this location. | Contact the operator, or choose another location. |
+| … the operator of this site has not turned on the driver image for GeForce cards. | Make a node group with another GPU model, or contact the operator. |
 | Node groups with GPUs need a newer platform version of this cluster. | Apply the **Platform update** on the cluster page, then add the node group. |
 | The node image with the NVIDIA driver for Kubernetes … is not ready on this site. | Contact the operator. For an upgrade, the cluster stays as it is until then. |
 

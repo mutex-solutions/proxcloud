@@ -4,8 +4,8 @@
   409 and what the operator has to do. For servers with a GPU the quota check changes: see Changed.
 - **Turn node groups with GPUs on in this order** ([docs](docs/managed-k8s.md#gpu-node-groups)): CAPMOX `v0.9.2-pc.5` or later, cluster chart
   0.3.3, a mapping with cards for Kubernetes and [its rows in Proxmox](docs/proxmox-permissions.md#gpus-for-kubernetes-nodes), a node template with the
-  driver, then `config.cluster.gpuNodeGroups: true` on the Kubernetes provider. An older CAPMOX makes the nodes without their cards, so the
-  switch does nothing while the platform BOM pins one.
+  driver. An older CAPMOX makes the nodes without their cards, so `config.cluster.gpuNodeGroups` on the Kubernetes provider does nothing while the platform
+  BOM pins one.
 - **Do not go back to an older version while a cluster has such a group.** That version refuses every node group edit of the cluster.
 
 ### Added

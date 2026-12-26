@@ -740,7 +740,7 @@ func carries(from, mid, cur Embedded) bool {
 // capmoxSwapImpact is the impact of the images.capmox row.
 func capmoxSwapImpact(from, to *BOM) string {
 	_, v, _ := strings.Cut(to.CAPI.Seed.Infrastructure, ":")
-	identity, back := "", "ghcr.io/ionos-cloud/cluster-api-provider-proxmox:"+v
+	identity, untouched, back := "", "no VM", "ghcr.io/ionos-cloud/cluster-api-provider-proxmox:"+v
 	if capmoxBuild(to) >= capmoxChecksIdentity {
 		identity = " It also deletes no VM that is not the machine's: one that took the number of a machine deleted a moment before stays."
 	}
@@ -751,15 +751,27 @@ func capmoxSwapImpact(from, to *BOM) string {
 		identity += " It ends the deletion of a machine whose VM number went to a VM outside the machine's pool, which hung before; the node group then makes a new machine in its place. " +
 			"And it goes past a disk that a failed clone left under a free VM number."
 	}
+	if capmoxBuild(to) >= capmoxGivesGPUs {
+		identity += " It attaches GPUs to the nodes of a node group that asks for them, and the run then turns on config.cluster.gpuNodeGroups of the Kubernetes provider: " +
+			"customers can make such a group only where you set cards apart for Kubernetes nodes. A machine that hung in Deleting because its VM was paused or halted is finished, " +
+			"and its VM is stopped and destroyed."
+		untouched = "no other VM"
+	}
 	if from.Images.CAPMOX != "" {
 		back = from.Images.CAPMOX
+	}
+	before := "The way back, by hand on each of the two clusters: "
+	if capmoxBuild(to) >= capmoxGivesGPUs && capmoxBuild(from) < capmoxGivesGPUs {
+		before = "The older build gives no node its GPUs, not even one that Cluster API makes in the place of a node that has them, and the portal goes by this run and does not see " +
+			"the image that is put back. So before the way back save \"notOffered\": [\"kubernetes-gpu\"] in the config of the Kubernetes provider, and have the customers remove their node " +
+			"groups with GPUs. Then, by hand on each of the two clusters: "
 	}
 	return "The Deployment " + capmoxNamespace + "/" + capmoxDeploy + " (the Cluster API provider for Proxmox) gets this image on the seed at the start of stage " +
 		stageCluster + " and on the platform cluster at the start of stage " + stageWorkloadPlatform + ". The provider version stays " + v + ": the image is that version " +
 		"built with go-proxmox v0.12.0, which deletes machines on pve-manager 9.2.30 and later (the upstream " + v + " image deletes none there)." + identity + " Each cluster starts " +
 		"one new provider pod and removes the old one when the new one is Ready; while they change, Cluster API creates, repairs and deletes no machine. " +
-		"No pod of a tenant restarts and no VM is touched. The run goes on only when the new pod is available: before it replaces or deletes any machine. " +
-		"The way back, by hand on each of the two clusters: kubectl -n " + capmoxNamespace + " set image deploy/" + capmoxDeploy + " " + capmoxContainer +
+		"No pod of a tenant restarts and " + untouched + " is touched. The run goes on only when the new pod is available: before it replaces or deletes any machine. " +
+		before + "kubectl -n " + capmoxNamespace + " set image deploy/" + capmoxDeploy + " " + capmoxContainer +
 		"=" + back + ". Not tried on a lab."
 }
 

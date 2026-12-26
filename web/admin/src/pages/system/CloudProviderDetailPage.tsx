@@ -330,7 +330,7 @@ function ProxmoxConfigCard({ id, provider }: TabProps) {
             ) : null}
             <div className="flex items-center justify-between">
               <p className="truncate pr-4 font-mono text-[10px] text-muted-foreground" title={b.hint}>{b.hint}</p>
-              <Button size="sm" variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left" onClick={() => submit(b.key)} disabled={save.isPending}>Save {b.label.toLowerCase()}</Button>
+              <Button size="sm" variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left" onClick={() => submit(b.key)} disabled={save.isPending}>Save {b.label.startsWith("NVIDIA") ? b.label : b.label.toLowerCase()}</Button>
             </div>
           </div>
         ))}

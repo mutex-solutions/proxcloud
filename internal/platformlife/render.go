@@ -1021,6 +1021,12 @@ func ProviderBodies(b *BOM, in RenderInput, kubeconfig string) (kubernetes, data
 	if slices.Contains(in.Cluster.Autoscaled, groupKamaji) {
 		cluster["controlPlaneRequests"] = slices.ContainsFunc(in.Cluster.NodeGroups, func(g RenderNodeGroup) bool { return g.Name == groupKamaji && g.Max > 0 })
 	}
+	// Nodes can have GPUs: this run has put the build of the provider for Proxmox in place that attaches them. Written only then, so
+	// that a row on an older build keeps what it has; NodesGetGPUs refuses there whatever it says. Whether the operator wants to
+	// offer them is config.notOffered, which no run touches.
+	if givesGPUs(b) {
+		cluster["gpuNodeGroups"] = true
+	}
 	kubernetes = map[string]any{
 		"name": in.Name + " Kubernetes", "type": "CLOUD", "status": "PUBLIC",
 		"config": map[string]any{

@@ -241,6 +241,8 @@ To move cards from servers to Kubernetes:
 3. Make the new mapping under **Datacenter → Resource Mappings**, with one entry per card.
 4. Copy `gpu-scan.py` of this version to each of its nodes and run it there as root with `--apply`, [as above](#where-the-cards-sit). It writes what it finds, a refusal too, into each entry.
 5. Add the mapping to `gpus` with `"kubernetes": true`.
+6. Run the script of step 2 of [Managed services](/docs/platform-admin/managed-services) again as root on a node. For every mapping of NVIDIA cards whose id begins with `k8s-` it lets the portal give a cluster's Proxmox token the cards. If it says that the mappings could not be read, run it again. On a site of the installer `make upgrade` does it.
+7. Open **Platform setup**, step 8. Its rows `kubernetes-gpu:…` say what is still missing, on this side and on the Kubernetes provider's.
 
 Proxmox may pick any entry, and it starts no VM with the mapping while one entry on that node does not fit the hardware. So **one bad entry takes the whole mapping out on its node**; the other nodes go on. The node offers no card while:
 
@@ -251,6 +253,8 @@ Proxmox may pick any entry, and it starts no VM with the mapping while one entry
 - Proxmox finds that a card has moved or is gone, or does not show the mapping any more;
 - a VM has one of the cards by its PCI address;
 - a card is not from NVIDIA, or older than Turing: the driver image for nodes will not support it.
+
+**GeForce cards.** Every Kubernetes node with a GPU runs NVIDIA's driver, and NVIDIA licenses GeForce software for cards you own and not for data centres (clause 2.8 of [its licence](https://www.nvidia.com/en-us/drivers/nvidia-license/)). If that fits your site, save `{"geforce": true}`, without quotes around `true`, in the **NVIDIA driver image** block of the **Proxmox resources** card. Until then a new node group with such a card, and more nodes for one that is there, are refused, and the customer reads that the operator has not turned it on. Nodes that run stay, also when you turn it off again. ProxCloud tells such a card by the name that Proxmox shows for it, and a card without a name counts as one: `update-pciids` on the node fetches the newest list of names.
 
 `GET /api/v1/admin/service/{id}/gpu-info` has these cards under `kubernetes`, and so has the MCP tool `get_gpu_capacity`: per node the cards, how many are in use and by whom, how many are free, and each problem with what to do. A card that a cluster holds for a node that is not made yet is in use too, the maximum of an autoscaled node group included. The **GPU cards** table lists the cards for servers only.
 

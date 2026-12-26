@@ -137,6 +137,18 @@ grant '/sdn/zones' 'ProxCloudKubeMint' 1
 grant '/sdn/zones' 'ProxCloudPlatform' 1
 grant '/nodes' 'ProxCloudKubeMint' 0
 grant '/pool/proxcloud-seed' 'NoAccess' 1
+# GPUs for the nodes of tenant clusters: every PCI mapping of NVIDIA cards whose id begins with k8s-. The portal may then let
+# the token of a cluster use it. Run this script again after such a mapping was made
+PC_GPUS=$(pvesh get /cluster/mapping/pci --output-format json | perl -MJSON::PP -e 'my $l = eval { decode_json(join "", <STDIN>) }; ref $l eq "ARRAY" or exit 1; for (@$l) { print "$_->{id}\n" if $_->{id} =~ /^k8s-[A-Za-z0-9_-]+$/ && grep { /(^|,)id=10de:/i } @{ $_->{map} || [] } }') || {
+  PC_GPUS=
+  echo "The PCI mappings could not be read, so the rows for GPUs of Kubernetes nodes were not written. If this site has such cards, run this script again." >&2
+}
+for PC_GPU in $PC_GPUS; do
+  echo "The GPUs of the PCI mapping $PC_GPU can go to Kubernetes nodes."
+  pveum acl modify "/mapping/pci/$PC_GPU" --users 'capmox@pve' --roles 'PVEMappingUser' --propagate 0
+  grant "/mapping/pci/$PC_GPU" 'ProxCloudKubeMint' 0
+  grant "/mapping/pci/$PC_GPU" 'ProxCloudPlatform' 0
+done
 # a row of this user or token on a single store, zone or vnet replaces what /storage and /sdn/zones pass down there, the
 # mint role too, and a tenant cluster on that store is then refused. The mint role is written next to each such row,
 # for the one that holds the row (a row for the other would replace what that one inherits), propagated as the row is

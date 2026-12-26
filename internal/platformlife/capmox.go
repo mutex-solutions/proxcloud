@@ -51,7 +51,8 @@ func capmoxBuild(b *BOM) int {
 // NodesGetGPUs says whether the provider that makes the nodes of a Kubernetes provider's clusters attaches GPUs to them: on a
 // managed platform (installationID) by the BOM that its last run installed, and without one, on a site of the installer
 // or one made by hand, by the build that this release pins, the one that site is to run. The operator says that it does run
-// (config.cluster.gpuNodeGroups): the portal's account on the services cluster may not read Deployments.
+// (config.cluster.gpuNodeGroups), or the installer, which looks: the portal's account on the services cluster may not read
+// Deployments.
 func (s *Store) NodesGetGPUs(ctx context.Context, installationID string) (bool, error) {
 	if installationID == "" {
 		cur, err := Current()
@@ -68,7 +69,10 @@ func (s *Store) NodesGetGPUs(ctx context.Context, installationID string) (bool, 
 	return ok && givesGPUs(b.BOM), nil
 }
 
-func givesGPUs(b *BOM) bool { return capmoxBuild(b) >= capmoxGivesGPUs }
+// givesGPUs wants the build at a digest: one that is not published yet is a name, and ensureCAPMOXImage puts nothing in place.
+func givesGPUs(b *BOM) bool {
+	return capmoxBuild(b) >= capmoxGivesGPUs && strings.Contains(b.Images.CAPMOX, "@sha256:")
+}
 
 // providerMemory is the memory limit of the Cluster API providers that keep every Secret of their cluster in memory: the
 // one for Proxmox reads its credentials and the machines' bootstrap data through a cache, and the one for Kamaji

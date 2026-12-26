@@ -26,8 +26,10 @@ package externalservice
 //	      "workerMtu":         1450,                       // EVPN vnets
 //	      "controlPlaneRequests": true                     // new control planes state the CPU and memory they need; written
 //	                                                       // by a platform run whose kamaji group autoscales
-//	      "gpuNodeGroups":     true                        // the Proxmox provider for Cluster API gives nodes their GPUs
+//	      "gpuNodeGroups":     true                        // the Proxmox provider for Cluster API gives nodes their GPUs;
+//	                                                       // written by a platform run, and by the installer where it is absent
 //	    },
+//	    "notOffered": ["kubernetes-gpu"], // what the operator does not offer here (Offers); absent = everything is offered
 //	    "namespacePlacement": {           // optional: pins every pod of pc-* (the tenant control planes) to a node
 //	                                      // group through the PodNodeSelector/PodTolerationRestriction annotations
 //	      "nodeSelector": {"node-restriction.kubernetes.io/proxcloud-node-group": "kamaji"},
@@ -43,6 +45,7 @@ package externalservice
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -54,6 +57,25 @@ import (
 func (e *ExternalService) IsKamaji() bool { return e.Provider() == "kamaji" }
 
 func (e *ExternalService) KamajiRegion() string { return e.providerRegion() }
+
+// OfferKubernetesGPUs is the name of new node groups with GPUs, and of more GPUs for one that is there, in config.notOffered of
+// a Kubernetes provider.
+const OfferKubernetesGPUs = "kubernetes-gpu"
+
+// Offers reports whether customers can get something new of a kind from this provider: config.notOffered lists what the operator
+// has closed. What is there goes on. No platform run writes the list, so an upgrade opens nothing that was closed.
+func (e *ExternalService) Offers(name string) bool {
+	return !slices.Contains(strList(e.Config["notOffered"]), name)
+}
+
+// KamajiNotOfferedErr refuses a config.notOffered of a kamaji provider that would close nothing.
+func KamajiNotOfferedErr(cfg map[string]any) error {
+	names, isList := cfg["notOffered"].([]any)
+	if cfg["notOffered"] == nil || isList && !slices.ContainsFunc(names, func(n any) bool { return n != OfferKubernetesGPUs }) {
+		return nil
+	}
+	return fmt.Errorf("config.notOffered must be a list, and %q is the only name that it can have on a Kubernetes provider: anything else closes nothing", OfferKubernetesGPUs)
+}
 
 // KamajiConfig assembles the kamaji.Config for kamaji.New: the decrypted management kubeconfig
 // (secret.kubeconfig) + the argocd/cluster config blocks with their defaults.

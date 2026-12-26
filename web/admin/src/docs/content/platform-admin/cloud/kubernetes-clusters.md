@@ -116,13 +116,17 @@ Things to know:
 
 ## Node groups with GPUs
 
-From v0.19.0 a customer can pick a flavor with an NVIDIA GPU for a node group. It is off until you turn it on. It has not run with a card yet. You need, in this order:
+From v0.19.0 a customer can pick a flavor with an NVIDIA GPU for a node group. Nobody can until you set cards apart for it. It has not run with a card yet. You need, in this order:
 
-1. The Proxmox provider for Cluster API (CAPMOX) at `v0.9.2-pc.5` or later on the services cluster. An older build ignores the cards, and the nodes come without them. So ProxCloud refuses such a group, also with the switch of step 5 on, while the platform run or, without managed services, this release brings an older build.
+1. The Proxmox provider for Cluster API (CAPMOX) at `v0.9.2-pc.5` or later on the services cluster. An older build ignores the cards, and the nodes come without them, so ProxCloud refuses such a group while the platform run or, without managed services, this release brings an older build. An upgrade of managed services brings the build and then writes `"gpuNodeGroups": true` in the `cluster` block of the Kubernetes provider. On a site of the installer `make services` brings the build, and the `make upgrade` after it writes the key. If the new build does not run yet, it writes nothing and says so: run `make upgrade` again. On a site made by hand look at the build that runs, then call `PUT /api/v1/admin/service/<Kubernetes provider>/gpu-node-groups` with `{}`.
 2. Cluster chart 0.3.3 or later on the Kubernetes provider. A cluster that exists takes its platform update first. With managed services every platform run sets the version to the one of its release: wait for a release that brings both.
-3. A mapping with cards for Kubernetes ([Cards for Kubernetes nodes](/docs/platform-admin/cloud/connect-a-cloud#cards-for-kubernetes-nodes)), and the rows in Proxmox that let a cluster's token use it. The commands are in `docs/proxmox-permissions.md`, "GPUs for Kubernetes nodes".
+3. A mapping with cards for Kubernetes, and the script of step 2 of Managed services run once more after it ([Cards for Kubernetes nodes](/docs/platform-admin/cloud/connect-a-cloud#cards-for-kubernetes-nodes)). For GeForce cards also the switch that is described there.
 4. A node template of Ubuntu 26.04 with the NVIDIA driver for each Kubernetes version you offer, in the pool `pc-templates` with three tags: `pc-k8s`, `pc-k8s-<version>` with dashes (`pc-k8s-1-36-3`) and `pc-k8s-os-ubuntu-2604-nvidia`.
-5. `"gpuNodeGroups": true` in the `cluster` block of the Kubernetes provider, through the API.
+5. A flavor with the model of these cards, and a price rule for it.
+
+**Platform setup**, step 8, checks all of it: the rows `kubernetes-gpu:…` say what is missing. They warn and hold up nothing. A provider that you closed (below) is checked too, so you can prepare it first and open it when nothing is missing. One thing they cannot see is whether the smoke-test network reaches the internet, where the driver comes from.
+
+To close it again without touching the groups that run, save `"notOffered": ["kubernetes-gpu"]` in the config of the Kubernetes provider, through the API: new groups with GPUs and more nodes for those that are there are refused. An upgrade does not open it. Do the same, and have the customers remove their groups with GPUs, before you ever put an older build of the Cluster API provider back: ProxCloud does not notice that change, and the nodes would come without their cards.
 
 ProxCloud finds the node image and the mapping by itself. To hold a version on one image, name it under **Image variants** as `nvidia`; that line wins.
 

@@ -22,6 +22,7 @@ BUILTIN = {
     "NoAccess": set(),
     "PVEAuditor": {"Datastore.Audit", "Sys.Audit", "VM.Audit"},
     "PVETemplateUser": {"VM.Audit", "VM.Clone"},
+    "PVEMappingUser": {"Mapping.Use"},
     "PVEDatastoreAdmin": {"Datastore.Allocate", "Datastore.AllocateSpace", "Datastore.AllocateTemplate", "Datastore.Audit"},
 }
 
@@ -30,6 +31,7 @@ class PVE:
     def __init__(self):
         self.roles = {k: set(v) for k, v in BUILTIN.items()}
         self.users, self.groups, self.pools, self.acl = {}, {}, [], []  # users: id → token names; groups: id → members
+        self.mappings = []
         self.log = []  # (write, could the portal token create a token for each service user afterwards)
 
     def privs(self, ugid, path):
@@ -63,6 +65,8 @@ class PVE:
             return self.acl
         if path == "access/groups":
             return [{"groupid": g} for g in self.groups]
+        if path == "cluster/mapping/pci":
+            return self.mappings
         if path == "access/permissions":
             return {q["path"]: {p: 1 for p in self.privs(q["userid"], q["path"])}}
         raise KeyError(path)
@@ -176,6 +180,7 @@ class IdentityMigration(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr)
         self.narrow(pve)
         self.assertEqual(pve.roles["ProxCloudKubeMint"], {"Permissions.Modify"})
+        self.assertFalse([x for x in pve.acl if x["path"].startswith("/mapping/pci/")])  # it has no such mapping
 
         older(pve)
         self.assertTrue(pve.can_mint(TOKEN, "root@pam"))  # what the lab measured
@@ -216,6 +221,24 @@ class IdentityMigration(unittest.TestCase):
         r = stage10(pve, self.site)
         self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr)
         self.assertEqual(len(pve.acl), before + 6)
+
+    def test_a_mapping_of_gpus_for_kubernetes_nodes_gets_its_rows(self):
+        """Mappings of other cards get none."""
+        pve = PVE()
+        gpu = "id=10de:2204,iommugroup=16,node=pve1,path=0000:16:00.0"
+        pve.mappings = [{"id": "k8s-nvidia-3090", "map": [gpu]}, {"id": "gpu-pve1-1700", "map": [gpu]},
+                        {"id": "k8s-nic", "map": ["id=15b3:1017,node=pve1,path=0000:81:00.0"]}]
+        r = stage10(pve, self.site)
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr)
+        at = "/mapping/pci/k8s-nvidia-3090"
+        self.assertEqual(sorted((x["path"], x["ugid"], x["roleid"], x["propagate"]) for x in pve.acl if x["path"].startswith("/mapping/pci/")),
+                         sorted([(at, "capmox@pve", "PVEMappingUser", 0), (at, PORTAL, "ProxCloudKubeMint", 0), (at, TOKEN, "ProxCloudKubeMint", 0),
+                                 (at, PORTAL, "ProxCloudPlatform", 0), (at, TOKEN, "ProxCloudPlatform", 0)]))
+        self.assertLessEqual({"Permissions.Modify", "Mapping.Use", "Mapping.Audit"}, pve.privs(TOKEN, at))
+        self.assertNotIn("Permissions.Modify", pve.privs(TOKEN, "/mapping/pci") | pve.privs(TOKEN, "/mapping/pci/k8s-nic"))
+        after = list(pve.acl)
+        self.assertEqual(stage10(pve, self.site).returncode, 0)
+        self.assertEqual(pve.acl, after)
 
     def test_a_run_that_stops_half_way_leaves_minting_on(self):
         pve = PVE()

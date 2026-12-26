@@ -705,6 +705,24 @@ func TestClassifyProviderImages(t *testing.T) {
 	if got := capmoxSwapImpact(pc2, pc4); !strings.Contains(got, "ends the deletion of a machine") || strings.Contains(capmoxSwapImpact(pc2, pc3), "ends the deletion") {
 		t.Errorf("only build 4 ends such a deletion: %s", got)
 	}
+	pc5 := copyBOM(cur.BOM)
+	pc5.Images.CAPMOX = "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.5@sha256:5"
+	if got, before := capmoxSwapImpact(pc4, pc5), capmoxSwapImpact(pc3, pc4); !strings.Contains(got, "It attaches GPUs to the nodes") || !strings.Contains(got, "no other VM is touched") ||
+		strings.Contains(before, "attaches GPUs") || !strings.Contains(before, "and no VM is touched") {
+		t.Errorf("only build 5 attaches GPUs, and ends a machine whose VM is halted: %s", got)
+	}
+	// The way back to a build without GPUs is more than the image: the portal would go on taking groups that get none.
+	pc6 := copyBOM(cur.BOM)
+	pc6.Images.CAPMOX = "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.6@sha256:6"
+	const first, set = `save "notOffered": ["kubernetes-gpu"] in the config of the Kubernetes provider, and have the customers remove their node groups with GPUs`, "kubectl -n capmox-system set image"
+	if got := capmoxSwapImpact(pc4, pc5); strings.Index(got, first) < 0 || strings.Index(got, first) > strings.Index(got, set) || strings.Contains(got, "The way back, by hand") {
+		t.Errorf("the way back from build 5 to 4 does not begin with the node groups: %s", got)
+	}
+	for _, pair := range [][2]*BOM{{pc3, pc4}, {pc5, pc6}} {
+		if got := capmoxSwapImpact(pair[0], pair[1]); strings.Contains(got, first) || !strings.Contains(got, "The way back, by hand on each of the two clusters: "+set) {
+			t.Errorf("a way back that keeps what nodes get, from %s: %s", pair[1].Images.CAPMOX, got)
+		}
+	}
 	upstream := copyBOM(cur.BOM)
 	upstream.Images.CAPMOX = ""
 	if got := capmoxSwapImpact(upstream, pc1); strings.Contains(got, "It also deletes") || !strings.Contains(c.Impact, "It also deletes") {

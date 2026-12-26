@@ -9,7 +9,7 @@ package project
 // that works.
 //
 // So only what is new is judged: a group that is made, or more cards for one that is there. An edit of another group, a smaller
-// group and an upgrade pass with every card in use, and with the switch off.
+// group and an upgrade pass with every card in use, and with any switch off.
 
 import (
 	"cmp"
@@ -49,6 +49,18 @@ type kamajiTarget struct {
 	values             map[string]any // its live chart values, nil for one about to be made
 }
 
+// grown are the node groups with GPUs that the cluster has and that groups ask more nodes for: a higher count or maximum than the
+// one that is set, also where more nodes still run because a lower maximum has not made them leave yet.
+func (c kamajiTarget) grown(groups []kamaji.NodeGroup) []*kamaji.NodeGroup {
+	var out []*kamaji.NodeGroup
+	for _, live := range kamaji.GroupPlacements(c.values) {
+		if i := slices.IndexFunc(groups, func(g kamaji.NodeGroup) bool { return g.Name == live.Name }); live.GPUs.Count > 0 && i >= 0 && groups[i].Most() > live.Limit() {
+			out = append(out, &groups[i])
+		}
+	}
+	return out
+}
+
 // kamajiKeepGPUs fills in a node group with GPUs that the cluster has, from its live values; its image stays where the values are
 // written (applyNodeGroupImages). Only another disk is the customer's to ask for, and replaces the nodes as in every group.
 func kamajiKeepGPUs(ng *kamaji.NodeGroup, live kamaji.NodeGroup) error {
@@ -77,15 +89,54 @@ func errKamajiGPUFlavor(group string) error {
 
 // kamajiSettleGPUs decides what the portal chooses for the node groups of fresh, the ones with GPUs among groups that are new,
 // and refuses them where the site, the cluster or the model cannot have such a group. It asks Proxmox for the mapping and the
-// node image. Which cards are free is asked when the nodes are placed (kamajiCapacity.placeNew), the quota by kamajiHoldGPUs.
+// node image. What the operator offers, and whether GeForce cards are among it, is asked for more nodes of a group that is there
+// too, as it is now and not as the request found it before it waited for the place lock. Which cards are free is asked when the
+// nodes are placed (kamajiCapacity.placeNew), the quota by kamajiHoldGPUs.
 func (h *Handler) kamajiSettleGPUs(ctx context.Context, compute *externalservice.ExternalService, d kamaji.ClusterDefaults, c kamajiTarget, groups []kamaji.NodeGroup, fresh []*kamaji.NodeGroup) error {
 	ordinary := slices.ContainsFunc(groups, func(g kamaji.NodeGroup) bool { return g.GPUs == nil })
 	if !ordinary && slices.ContainsFunc(groups, func(g kamaji.NodeGroup) bool { return g.GPUs.Taint }) {
 		return gpuConflict("The cluster's DNS and add-ons need a node group without GPUs: its GPU nodes only take pods that ask for a GPU. Keep one, or remove the GPU node groups too.")
 	}
-	if len(fresh) == 0 {
+	more := slices.Concat(fresh, c.grown(groups))
+	if len(more) == 0 {
 		return nil
 	}
+	offered, geForce, err := h.kamajiGPUsOffered(ctx, c.ks.ServiceID(), compute.ID)
+	if err != nil {
+		return err
+	}
+	if !offered {
+		return httpx.NewError(http.StatusForbidden, http.StatusForbidden, "New node groups with GPUs, and more nodes for one that is there, are not offered at this location.")
+	}
+	if len(fresh) > 0 {
+		if err := h.kamajiFreshGPUs(ctx, compute, d, c, ordinary, fresh); err != nil {
+			return err
+		}
+	}
+	if geForce {
+		return nil
+	}
+	return h.kamajiNoGeForce(ctx, compute, more)
+}
+
+// kamajiGPUsOffered says whether the operator offers node groups with GPUs on a Kubernetes provider (config.notOffered) and GeForce
+// cards on the Proxmox provider that has the cards (config.nvidiaDriver.geforce). Both come from one read of the providers: an
+// operator who closes the one and opens the other after it never had both open, and two reads could find them so.
+func (h *Handler) kamajiGPUsOffered(ctx context.Context, kubernetesID, computeID string) (offered, geForce bool, err error) {
+	rows, err := h.esSvc.List(ctx)
+	for i := range rows {
+		switch rows[i].ID {
+		case kubernetesID:
+			offered = rows[i].Offers(externalservice.OfferKubernetesGPUs)
+		case computeID:
+			geForce = rows[i].PVENvidiaGeForce()
+		}
+	}
+	return offered, geForce, err
+}
+
+// kamajiFreshGPUs is the part of kamajiSettleGPUs that is about new groups alone. ordinary: the cluster has a group without GPUs.
+func (h *Handler) kamajiFreshGPUs(ctx context.Context, compute *externalservice.ExternalService, d kamaji.ClusterDefaults, c kamajiTarget, ordinary bool, fresh []*kamaji.NodeGroup) error {
 	// The operator's switch alone is not enough: an older provider makes the nodes without their GPUs, and nobody would be told.
 	attached := false
 	if h.nodesGetGPUs != nil {
@@ -109,7 +160,11 @@ func (h *Handler) kamajiSettleGPUs(ctx context.Context, compute *externalservice
 	if err != nil {
 		return errPVEUnavailable
 	}
-	image, err := kamajiDriverImage(ctx, ps, d, c.version)
+	rows, err := ps.C.ClusterResources(ctx, "vm")
+	if err != nil {
+		return errPVEUnavailable.WithCause(err)
+	}
+	image, err := KamajiDriverImage(rows, d, c.version)
 	if err != nil {
 		return err
 	}
@@ -131,15 +186,43 @@ func (h *Handler) kamajiSettleGPUs(ctx context.Context, compute *externalservice
 	return nil
 }
 
-// kamajiDriverImage is the node image with the NVIDIA driver for a Kubernetes version, "<node>=<template>,…": the line the
+// kamajiNoGeForce refuses cards of NVIDIA's GeForce line for the groups, where the operator has not turned them on: every node of
+// such a group runs NVIDIA's driver, and its licence for GeForce software is about cards that one owns. A card is one by the name
+// that its Proxmox node has for it, or for want of a name. A node that does not answer is left out while another one has cards of
+// the mapping.
+func (h *Handler) kamajiNoGeForce(ctx context.Context, compute *externalservice.ExternalService, groups []*kamaji.NodeGroup) error {
+	ps, err := h.pveFor(compute)
+	if err != nil {
+		return errPVEUnavailable
+	}
+	seen := map[string]bool{}
+	for _, ng := range groups {
+		if seen[ng.GPUs.Mapping] {
+			continue
+		}
+		seen[ng.GPUs.Mapping] = true
+		cards, err := ps.DriverCards(ctx, []string{ng.GPUs.Mapping}, "", true)
+		switch {
+		case err != nil:
+			return upstreamErr(computeBackend, err)
+		case len(cards.GeForce) > 0:
+			return gpuConflict("Node group %q gets no %s GPUs: the operator of this site has not turned on the driver image for GeForce cards. Make a node group with another GPU model, or contact the operator.", ng.Name, ng.GPUs.Model).
+				WithCause(fmt.Errorf("config.nvidiaDriver.geforce is off, and by their names, or for want of one, these are GeForce cards: %s", strings.Join(cards.GeForce, ", ")))
+		case len(cards.Other) == 0 && len(cards.Silent) > 0:
+			return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable,
+				fmt.Sprintf("Node group %q: the hosts of the %s GPUs do not answer, so it cannot be checked whether they may be used. Try again later.", ng.Name, ng.GPUs.Model)).
+				WithCause(fmt.Errorf("no answer from %s", strings.Join(cards.Silent, ", ")))
+		}
+	}
+	return nil
+}
+
+// KamajiDriverImage is the node image with the NVIDIA driver for a Kubernetes version, "<node>=<template>,…": the line the
 // operator wrote on the provider (config.cluster.imageVariants.nvidia), which is his pin and his way back from a bad driver,
 // else the newest published template of each node. It is found when it is needed and stored nowhere but in the cluster that
 // gets it. The pin is looked at too: a template that is gone, or one without the driver, gives nodes whose cards no pod gets.
-func kamajiDriverImage(ctx context.Context, ps *pve.Service, d kamaji.ClusterDefaults, version string) (string, error) {
-	rows, err := ps.C.ClusterResources(ctx, "vm")
-	if err != nil {
-		return "", errPVEUnavailable.WithCause(err)
-	}
+// rows are the VMs of Proxmox.
+func KamajiDriverImage(rows []pve.ClusterResource, d kamaji.ClusterDefaults, version string) (string, error) {
 	line := d.ImageFor(version, gpuImageVariant)
 	if line == "" {
 		if line = templateupdates.KubernetesVersionsValue(rows, gpuImageOS, version); line == "" {
