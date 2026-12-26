@@ -783,11 +783,30 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 		}
 	}
 	certs, ok := h.lbApplyCerts(ctx, proj, lb)
-	if !ok {
-		return nil
-	}
 	config := pve.RenderHAProxy(lb.LBSpec)
 	hash := lbHash(config)
+	if lb.AppliedHash != "" && (!ok || (hash != lb.AppliedHash && lb.Status == lbStatusDown)) {
+		// It serves the config of before, or should: nothing is pushed without the certificates, and a change may have to
+		// wait. DOWN can be of the pass that started the VM, and it would stay for as long as that lasts.
+		serving, why, err := ps.HAProxyServing(ctx, vm.Node, vm.VMID, lb.AppliedHash)
+		if err != nil {
+			slog.Warn("load balancer: state", "project", proj.ID, "lb", lb.ID, "err", err)
+			why = "The load balancer's VM does not answer"
+		}
+		switch {
+		case serving:
+			if lb.Status = lbStatusActive; ok {
+				lb.StatusMessage = ""
+			}
+		case ok: // the message can be of the pass that started the VM too
+			lb.Status, lb.StatusMessage = lbStatusDown, why+". The platform is loading the configuration again."
+		case err == nil || lb.Status == lbStatusDown:
+			lb.Status, lb.StatusMessage = lbStatusDown, lb.StatusMessage+". "+why
+		}
+	}
+	if !ok { // the message is the one about the certificate
+		return nil
+	}
 	if hash == lb.AppliedHash {
 		// The recorded hash is the product's word that the appliance serves this config, so ask it. One that does
 		// not (HAProxy stopped, or running the package's own config) is pushed again below, which starts HAProxy
@@ -833,7 +852,10 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 			lb.Status, lb.StatusMessage = lbStatusError, "The load balancer's VM did not become ready. Its image needs the guest agent, and HAProxy and socat installed or reachable from its repositories."
 		case lb.AppliedHash == "":
 			lb.Status, lb.StatusMessage = lbStatusBuild, ""
-		case hash != lb.AppliedHash: // the last config is served meanwhile; one found not served keeps its message
+		case hash != lb.AppliedHash && lb.Status == lbStatusDown: // the last config was found not served: the message says why
+			lb.StatusMessage += " A change waits for the load balancer's VM: " + lbHeldWhy(err) + "; " + lbRetrySays() + "."
+			lb.waiting = true
+		case hash != lb.AppliedHash: // the last config is served meanwhile
 			lb.StatusMessage = "A change waits for the load balancer's VM: " + lbHeldWhy(err) + ". The configuration of before the change is served meanwhile; " + lbRetrySays() + "."
 			lb.waiting = true
 		default: // the config was found not served and cannot be loaded now: tried again too

@@ -862,7 +862,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     - `mayServe`, of a certificate the portal got: places as in `places` that do not name it, and were not seen with what they are to serve now. They
       may still serve a certificate they named before, so a revocation waits for them too.
     - A certificate that is known to be revoked goes into service nowhere any more, as one that has ended: a load balancer whose
-      listener names it takes no change until the new one is there.
+      listener names it takes no change until the new one is there. Its `status` and `appliances` say how its VMs are meanwhile
+      (`ACTIVE` while they serve what they have), and its `statusMessage` names the certificate.
     - `POST .../certificates/check` with `{names, authority, keyType}`: a list of items, one for each domain that has to be proved
       and one for a limit that would hold the order back now. It changes nothing. `429` past 20 a minute for a project, over all API replicas
       and beside the count of `dns-lookup`. The console asks every ten seconds while a form is open and something is left to do.

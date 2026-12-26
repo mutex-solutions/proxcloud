@@ -618,7 +618,47 @@ func TestLBClusterStateConverges(t *testing.T) {
 	if ans := state(moved); ans.Services[0].State != lbgw.StateBuilding || ans.Services[0].Address != vipA {
 		t.Fatalf("the controller is answered %+v", ans.Services[0])
 	}
-	f.set("302", func(g *lbGuest) { g.upgrading = false })
+	// Neither is it ready after a pass that ends early, with the holder up and nothing new known of what it runs: the project
+	// is suspended while the pass is at work, or Proxmox refuses a firewall rule, which the row does not hide either.
+	hold2 := make(chan struct{})
+	f.mu.Lock()
+	f.gate = hold2
+	f.mu.Unlock()
+	go h.lbClusterConverge(ctx, "c1", true)
+	until("a pass at its first read", func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.gated > 0
+	})
+	project := func(status string) {
+		if _, err := db.C("project").SetByID(ctx, "p1", pgdoc.M{"status": status}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	project(StatusDisabled)
+	f.mu.Lock()
+	f.gate = nil
+	f.mu.Unlock()
+	close(hold2)
+	until("the end of that pass", func() bool { return lbClusterPassed(ctx, h, "c1") })
+	if s := read().Cluster.Services[0]; s.State != lbgw.StateBuilding || strings.Contains(loaded("302"), ":30084") {
+		t.Fatalf("ready before the holder serves it, after a pass the suspension ended: %+v", s)
+	}
+	project(StatusEnabled)
+	refuse := func(what string) {
+		f.mu.Lock()
+		f.refuse = what
+		f.mu.Unlock()
+	}
+	refuse("GET firewall/rules")
+	until("a pass that Proxmox refuses a rule", func() bool { return lbClusterPassed(ctx, h, "c1") })
+	f.set("302", func(g *lbGuest) { g.upgrading = false }) // the holder could take it now
+	until("another one", func() bool { return lbClusterPassed(ctx, h, "c1") })
+	lb = read()
+	if s := lb.Cluster.Services[0]; s.State != lbgw.StateBuilding || lb.Status != lbStatusActive || !strings.Contains(lb.StatusMessage, "A change waits (appliance 302: ") || strings.Contains(loaded("302"), ":30084") {
+		t.Fatalf("ready before the holder serves it, after a pass that failed: %+v, %s %q %+v", s, lb.Status, lb.StatusMessage, lb.Appliances)
+	}
+	refuse("")
 	converge("ready once the holder serves it", func(lb *loadBalancer) bool {
 		return lb.Status == lbStatusActive && lb.StatusMessage == "" && lb.Cluster.Services[0].State == lbgw.StateReady && strings.Contains(loaded("302"), worker1+":30084 check")
 	})

@@ -237,6 +237,8 @@ type pairWire struct {
 	gate   chan struct{}
 	gated  int
 	gateOn string
+	// refuse is a request Proxmox answers 500, as "METHOD path below the VM"; "" is none.
+	refuse string
 	// meet, for an appliance, makes its HAProxy apply wait until its UDP apply has been asked for: two pushes that
 	// are made one after the other never meet (the apply says so after 5 s and goes on).
 	meet map[string]chan struct{}
@@ -647,6 +649,11 @@ func (f *pairWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(rest, "agent/") && (g.stopped || g.paused || g.agentDown) {
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte(`{"data":null,"message":"QEMU guest agent is not running\n"}`))
+		return
+	}
+	if f.refuse != "" && r.Method+" "+rest == f.refuse {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"data":null,"message":"cannot write the firewall config\n"}`))
 		return
 	}
 	mac := func(nic string) string { return fmt.Sprintf("bc:24:11:00:%s:%s", nic, vm[1:]) }
