@@ -2,8 +2,8 @@ package platformlife
 
 // databases.go — spec.databases: the database engines an installation runs an operator for beyond PostgreSQL. Each
 // engine is one optional component of the BOM, its operator, on the dbaas node group (databaseEngines). An engine the
-// settings do not name renders nothing (BOM.For). This release installs the operators only: the databases provider
-// still offers PostgreSQL alone (ProviderBodies).
+// settings do not name renders nothing (BOM.For). To install an engine and to sell it are two things: the databases
+// provider gets the catalog entry of each engine in `engines`, closed unless `offer` names it too (ProviderBodies).
 
 import (
 	"context"
@@ -19,9 +19,11 @@ import (
 // GroupDBaaS is the node group of the databases and of their engines' operators.
 const GroupDBaaS = "dbaas"
 
-// DatabasesSpec is spec.databases. PostgreSQL is always there and is not named.
+// DatabasesSpec is spec.databases. PostgreSQL is always there and is not named. Engines are those a run installs the operator
+// of, which stays. Offer are those of them that customers may create a database of; leaving one out hurts no database.
 type DatabasesSpec struct {
 	Engines []string `json:"engines,omitempty"`
+	Offer   []string `json:"offer,omitempty"`
 }
 
 func (d *DatabasesSpec) engines() []string {
@@ -31,18 +33,32 @@ func (d *DatabasesSpec) engines() []string {
 	return d.Engines
 }
 
+func (d *DatabasesSpec) offer() []string {
+	if d == nil {
+		return nil
+	}
+	return d.Offer
+}
+
 // databaseEngine is an engine spec.databases may name: the feature that marks its operator's BOM component, the name of
 // that component and of its chart, the chart's own repository, the namespace the operator must run in, and the CRD of its
 // databases. The database chart's NetworkPolicy lets operators in by namespace name
 // (deploy/charts/database-cluster/templates/networkpolicy.yaml).
+//
+// label is its name in a text. chart is the first database chart it is sold with: the ones before have defects a customer
+// would meet. version and replicas are what a run writes into an empty place in the provider's catalog.
 type databaseEngine struct {
 	engine, feature, operator, repo, namespace, crd string
+
+	label, chart, version string
+	replicas              []any
 }
 
 // databaseEngines is the closed list. An engine needs its row here, its component in the BOM, its values in
 // componentPart and its row in thirdPartyMoves (plan.go).
 var databaseEngines = []databaseEngine{
-	{dbaas.EngineMariaDB, "db-mariadb", "mariadb-operator", "https://helm.mariadb.com/mariadb-operator", "mariadb-operator", "mariadbs.k8s.mariadb.com"},
+	{dbaas.EngineMariaDB, "db-mariadb", "mariadb-operator", "https://helm.mariadb.com/mariadb-operator", "mariadb-operator", "mariadbs.k8s.mariadb.com",
+		"MariaDB", "0.7.0", "11.8", []any{1, 3}},
 }
 
 func databaseEngineOf(name string) *databaseEngine {
@@ -52,6 +68,17 @@ func databaseEngineOf(name string) *databaseEngine {
 		}
 	}
 	return nil
+}
+
+// sellable: b pins a database chart that e is sold with. By the pin alone, so an engine goes on sale with the release that
+// brings the chart, and BOM.Validate refuses no release that has the operator and not yet the chart.
+func (e *databaseEngine) sellable(b *BOM) bool {
+	return versionAtLeast(b.TenantCharts.Database.Version, e.chart)
+}
+
+// sold reports whether a run on b puts e on sale for the settings d.
+func (e *databaseEngine) sold(b *BOM, d *DatabasesSpec) bool {
+	return slices.Contains(d.offer(), e.engine) && e.sellable(b)
 }
 
 // databaseOperatorOf is the engine c is the operator of, or nil. By the names as well as the feature: an entry that
@@ -121,6 +148,104 @@ func adoptStaging(row, body map[string]any) {
 	}
 }
 
+// catalogEntries are the entries of config.database.engines for the engines whose operator b has. closed says whether a
+// customer may create a database: it stops that and nothing else, so an engine that is off sale keeps its entry
+// (dbaas.EngineOffer).
+func catalogEntries(b *BOM, d *DatabasesSpec) map[string]any {
+	out := map[string]any{}
+	for i := range databaseEngines {
+		if e := &databaseEngines[i]; b.Feature(e.feature) != nil {
+			out[e.engine] = map[string]any{"versions": []any{e.version}, "default": e.version, "replicas": e.replicas, "closed": !e.sold(b, d)}
+		}
+	}
+	return out
+}
+
+// adoptCatalog writes the body's entries on the row of the databases provider: the whole entry where the row has none that
+// names a version, else `closed` alone. The versions, the default and the replicas that are there stay: an operator may
+// have changed them.
+func adoptCatalog(row, body map[string]any) {
+	has, _ := dig(row, "config", "database", "engines").(map[string]any) // there since PostgreSQL's replicas were written
+	for _, e := range databaseEngines {
+		entry, _ := dig(body, "config", "database", "engines", e.engine).(map[string]any)
+		if has == nil || entry == nil {
+			continue
+		}
+		if old, _ := has[e.engine].(map[string]any); len(namedVersions(old)) > 0 {
+			old["closed"] = entry["closed"]
+		} else {
+			has[e.engine] = entry
+		}
+	}
+}
+
+// closeCatalog takes every engine a platform can run the operator of off sale in the config of a provider, for a Remove: the
+// operators go with the cluster, whoever installed them, and the next installation may not ask for them. Its stage register
+// opens what its settings sell. false: there was nothing to close.
+func closeCatalog(config map[string]any) (changed bool) {
+	for _, e := range databaseEngines {
+		if entry, ok := dig(config, "database", "engines", e.engine).(map[string]any); ok && entry["closed"] != true {
+			entry["closed"], changed = true, true
+		}
+	}
+	return changed
+}
+
+// namedVersions are the versions of an entry of config.database.engines.
+func namedVersions(entry map[string]any) []string {
+	var out []string
+	list, _ := entry["versions"].([]any)
+	for _, v := range list {
+		if s, ok := v.(string); ok && s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// saleVersions are the versions customers can create a database of while e is on sale. config is that of the databases provider
+// (nil: there is none yet), whose own versions a run keeps, but nobody creates a retired one, which is listed for restores.
+// Empty: to put e on sale would sell nothing.
+func (e *databaseEngine) saleVersions(config map[string]any) []string {
+	entry, _ := dig(config, "database", "engines", e.engine).(map[string]any)
+	named := namedVersions(entry)
+	if len(named) == 0 {
+		return []string{e.version} // the run writes the entry
+	}
+	return slices.DeleteFunc(named, func(v string) bool { return dbaas.VersionRetired(e.engine, v) })
+}
+
+// onSale reports whether customers can create a database of e now, by the config of the databases provider.
+func (e *databaseEngine) onSale(config map[string]any) bool {
+	entry, _ := dig(config, "database", "engines", e.engine).(map[string]any)
+	return len(namedVersions(entry)) > 0 && entry["closed"] != true && len(e.saleVersions(config)) > 0
+}
+
+// SaleVersions are the versions of each engine that managed services can sell which customers could create a database of
+// (saleVersions). An engine with none is there: its entry on the databases provider has to be corrected before a sale.
+func SaleVersions(config map[string]any) map[string][]string {
+	out := map[string][]string{}
+	for i := range databaseEngines {
+		out[databaseEngines[i].engine] = databaseEngines[i].saleVersions(config)
+	}
+	return out
+}
+
+// SaleOnOlderChart is why a save must not turn the config was of a platform's databases provider into next, or "": it would sell an
+// engine on a database chart from before the one that engine is sold with, where the platform had set a newer one. A page
+// that was opened before an upgrade sends the chart from then. A provider that is on the older chart already is not refused.
+func SaleOnOlderChart(was, next map[string]any) string {
+	had, sent := str(was, "argocd", "chartVersion"), str(next, "argocd", "chartVersion")
+	for i := range databaseEngines {
+		if e := &databaseEngines[i]; e.onSale(next) && versionAtLeast(had, e.chart) && !versionAtLeast(sent, e.chart) {
+			return fmt.Sprintf("Nothing was saved: this would make new databases with database chart %q. The platform has set chart %s and sells %s, which needs %s or later. "+
+				"A page that was opened before an upgrade of the platform sends the chart from then: load it again. To go back to an older chart on purpose, take %s off sale first: in the platform's settings with an apply, or with \"closed\": true where you installed its operator yourself.",
+				sent, had, e.label, e.chart, e.label)
+		}
+	}
+	return ""
+}
+
 // problems is what BOM.Validate refuses of c as e's operator.
 func (e *databaseEngine) problems(c *Component) []string {
 	var out []string
@@ -153,19 +278,30 @@ func (d *DatabasesSpec) problems() []string {
 			out = append(out, fmt.Sprintf("spec.databases.engines: %s is listed twice", name))
 		}
 	}
+	for i, name := range d.offer() {
+		switch {
+		case name == dbaas.EnginePostgreSQL:
+			out = append(out, "spec.databases.offer: postgresql is always on sale, leave it out")
+		case !slices.Contains(d.Engines, name):
+			out = append(out, fmt.Sprintf("spec.databases.offer: %q is not in spec.databases.engines, which installs its operator: name it there too", name))
+		case slices.Contains(d.Offer[:i], name):
+			out = append(out, fmt.Sprintf("spec.databases.offer: %s is listed twice", name))
+		}
+	}
 	return out
 }
 
 // KeepDatabases makes a spec sent for an installed platform keep the stored block when it names none, as KeepSandbox
-// does: a client from before the block must not drop an engine by leaving it out.
+// does: a client from before the block must not drop an engine by leaving it out. A block is taken as it is sent: one
+// without `offer` takes every engine off sale.
 func KeepDatabases(old, next *Spec) {
 	if next.Databases == nil {
 		next.Databases = old.Databases
 	}
 }
 
-// DatabaseProblems is why the installation's BOM cannot run an engine of spec.databases, or nil: a platform an earlier
-// release installed has no operator component before its upgrade. The record alone cannot say it, so Validate does not:
+// DatabaseProblems is why the installation's BOM cannot run or sell an engine of spec.databases, or nil: a platform an earlier
+// release installed has no operator component before its upgrade, or an older database chart. The record alone cannot say it, so Validate does not:
 // the save and the Check's spec row both ask here, as for SandboxProblems.
 func (in *Installation) DatabaseProblems() []string {
 	bom, err := bomOf(in)
@@ -178,8 +314,19 @@ func (in *Installation) DatabaseProblems() []string {
 	}
 	var out []string
 	for _, name := range in.Spec.Databases.engines() {
-		if e := databaseEngineOf(name); e != nil && bom.Feature(e.feature) == nil {
+		e := databaseEngineOf(name)
+		switch {
+		case e == nil:
+		case bom.Feature(e.feature) == nil:
 			out = append(out, fmt.Sprintf("spec.databases.engines: the platform's BOM (release %s) has no operator for %s. Upgrade the platform to release %s first, then add the engine", bom.Release, name, cur.Release))
+		case slices.Contains(in.Spec.Databases.offer(), name) && !e.sellable(bom):
+			why := fmt.Sprintf("spec.databases.offer: the platform's BOM (release %s) pins database chart %s, and %s is sold from chart %s on. ", bom.Release, bom.TenantCharts.Database.Version, e.label, e.chart)
+			if e.sellable(cur.BOM) {
+				why += "Upgrade the platform to release " + cur.Release + " first, then put it on sale"
+			} else {
+				why += "Leave it out of offer: this release does not sell it"
+			}
+			out = append(out, why)
 		}
 	}
 	return out
@@ -217,11 +364,93 @@ func (in *Installation) databaseChanges() []PlanChange {
 			continue
 		}
 		wave := c.Wave
-		out = append(out, PlanChange{Cluster: c.Cluster, Name: c.Name, To: c.Chart.Version, Class: ClassAdded, Stage: stageWorkloadPlatform, Wave: &wave,
-			Impact: fmt.Sprintf("The apply installs the operator of %s with its CRDs on the node group %s, in namespace %s. No database restarts and no machine is replaced. "+
-				"This release installs the operator alone: the databases provider offers PostgreSQL only.", e.engine, GroupDBaaS, c.Namespace)})
+		row := PlanChange{Cluster: c.Cluster, Name: c.Name, To: c.Chart.Version, Class: ClassAdded, Stage: stageWorkloadPlatform, Wave: &wave,
+			Impact: fmt.Sprintf("The apply installs the operator of %s with its CRDs on the node group %s, in namespace %s. No database restarts and no machine is replaced.", e.engine, GroupDBaaS, c.Namespace)}
+		if !e.sold(bom, in.Spec.Databases) {
+			row.Impact += " It does not put " + e.label + " on sale: spec.databases.offer does not name it."
+		}
+		out = append(out, row)
 	}
 	return out
+}
+
+// unpricedText is what the Check and the plan say of the price of e's databases, "" when a rule matches them. unpriced are, by
+// engine, the versions on sale (SaleVersions) that no rule matches; nil: not checked.
+func (e *databaseEngine) unpricedText(unpriced map[string][]string) string {
+	switch free := unpriced[e.engine]; {
+	case unpriced == nil:
+		return "Whether a price rule matches " + e.label + " databases was not checked: usage that matches no rule is billed as zero. Look under Price plans."
+	case len(free) > 0:
+		return "No price rule of an enabled public price plan matches " + e.label + " " + strings.Join(free, " and ") + " databases, so they would be billed as zero. Add one under Price plans first, or one at 0 to give them away knowingly."
+	}
+	return ""
+}
+
+// retiredText says that nobody can create a database of e whatever the settings say, and what to correct.
+func (e *databaseEngine) retiredText(config map[string]any) string {
+	entry, _ := dig(config, "database", "engines", e.engine).(map[string]any)
+	return fmt.Sprintf("Customers can create no %s database although the settings sell it: the databases provider lists only versions that are out of support (%s), which are there for restores. "+
+		"An apply keeps the versions you set. Add %s to Engines on the provider's page under Cloud providers.", e.label, strings.Join(namedVersions(entry), ", "), e.version)
+}
+
+// DatabaseSale are the Check's rows for the engines the settings put on sale, none without one: database-versions where the databases
+// provider with this config lists nothing that can be created, and else database-price. They warn and never fail: to give databases
+// away is the operator's call. config and unpriced are as for NeedSale.
+func (in *Installation) DatabaseSale(config map[string]any, unpriced map[string][]string) (out []Check) {
+	var free, priced []string
+	for _, name := range in.Spec.Databases.offer() {
+		e := databaseEngineOf(name)
+		if e == nil {
+			continue
+		}
+		if len(e.saleVersions(config)) == 0 {
+			out = append(out, Check{ID: "database-versions", Status: CheckWarn, Message: e.retiredText(config)})
+		} else if text := e.unpricedText(unpriced); text != "" {
+			free = append(free, text)
+		} else {
+			priced = append(priced, "A price rule matches "+e.label+" databases.")
+		}
+	}
+	if len(free)+len(priced) > 0 {
+		c := Check{ID: "database-price", Status: CheckOK, Message: strings.Join(append(free, priced...), "\n")}
+		if len(free) > 0 {
+			c.Status = CheckWarn
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// NeedSale adds a row databases.<engine> for each engine the apply puts on sale or takes off, and for one that the settings sell and
+// nobody could create. config is that of the databases provider as it is now (nil: no run has made one), so a sale that somebody
+// changed by hand shows too, and a second plan has no row. unpriced is as for unpricedText.
+func (p *Plan) NeedSale(in *Installation, config map[string]any, unpriced map[string][]string) {
+	b, ok := Lookup(p.Target.SHA256)
+	if !ok {
+		return
+	}
+	bom := b.BOM.For(in.Spec)
+	for i := range databaseEngines {
+		e := &databaseEngines[i]
+		now, sold := e.onSale(config), e.sold(bom, in.Spec.Databases)
+		nothing := sold && len(e.saleVersions(config)) == 0
+		if bom.Feature(e.feature) == nil || now == sold && !nothing {
+			continue
+		}
+		// The run writes the provider in the middle of its stages, and nothing takes that back when a later one fails.
+		const when = " That holds from the moment the apply writes the databases provider, also when a later step of it fails."
+		c := PlanChange{Name: "databases." + e.engine, From: "not on sale", To: "on sale", Class: ClassRecordOnly, Stage: stageRegister,
+			Impact: "Customers can then create " + e.label + " databases, in every project that has the databases provider." + when}
+		if nothing {
+			c.To, c.Impact = c.From, e.retiredText(config)
+		} else if now {
+			c.From, c.To = c.To, c.From
+			c.Impact = "Customers can then create no empty " + e.label + " database any more. Those that exist go on, with their backups, and a backup can still be restored into a new one." + when
+		} else if text := e.unpricedText(unpriced); text != "" {
+			c.Impact += " " + text
+		}
+		p.Changes = append(p.Changes, c)
+	}
 }
 
 // databaseOperators takes on the operators of the engines the settings ask for, before the waves apply them. An

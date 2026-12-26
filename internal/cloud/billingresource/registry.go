@@ -84,8 +84,8 @@ func registrySizes(v any) (out []registrySize) {
 	return out
 }
 
-// RegistrySizes is a REGISTRY row's `sizes` with one more measurement: the whole GB that are billed, each with the time it
-// was first measured at. A measurement that is not newer than the last one takes its place.
+// RegistrySizes is a REGISTRY row's `sizes` with one more measurement: the whole GB that are billed, each with the time at
+// which the portal first stored it. A measurement that is not newer than the last one takes its place.
 //
 // ponytail: one entry per change, so a project that crosses a whole GB at every measurement keeps 2016 of them. Keep the
 // last one of each hour if rows ever get that large.

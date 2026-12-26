@@ -13,4 +13,6 @@ type: application
 # 0.1.7 lets it patch a volume claim: RESIZE_STORAGE of a database whose disk is full, which CloudNativePG does not enlarge.
 # 0.1.8 lets it make a Connection of mariadb-operator: a new password of a MariaDB database is handed out only once a login
 # with it worked.
-version: 0.1.8
+# 0.1.9 lets it delete the object of a database's operator (CloudNativePG, mariadb-operator): the removal of a database that
+# is not ready.
+version: 0.1.9

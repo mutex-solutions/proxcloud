@@ -124,6 +124,9 @@ type loadBalancer struct {
 	// waiting is the last apply's word that a change is still to reach an appliance that could not take it now: the
 	// platform tries again by itself (lbRetry).
 	waiting bool
+	// started is the last pair apply's word that it started the stopped VM of an appliance: it is DEGRADED until a later
+	// apply reads that one.
+	started bool
 	// certGens is the generation of each certificate the last apply read for its config (lbApplyCerts).
 	certGens map[string]int
 }
@@ -561,22 +564,36 @@ func lbHash(config string) string {
 // project that is not enabled). It is the only writer of what an appliance runs, one at a time per balancer. A change
 // an appliance could not take now is tried again by the platform itself, every 20 s for two minutes (lbRetry), and
 // after that at the next services sync or change, or check of the certificates when one is missing: the caller is
-// answered at once, and the row says what waits and when it is tried again (lbRetrySays).
+// answered at once, and the row says what waits and when it is tried again (lbRetrySays). An appliance of a pair whose
+// stopped VM the apply started is looked at again in the same way, until the pair is whole.
 func (h *Handler) pveLBApply(ctx context.Context, es *externalservice.ExternalService, proj *Project, externalID string) (string, error) {
 	status, waiting, err := h.lbApplyOnce(ctx, es, proj, externalID)
 	if waiting {
-		h.lbRetry(externalID, func(ctx context.Context) bool {
-			// It builds nothing, so it is bound as an apply's lock is.
-			ctx, cancel := context.WithTimeout(ctx, lbLockMaxFor)
-			defer cancel()
-			_, waiting, err := h.lbApplyOnce(ctx, es, proj, externalID)
-			if err != nil {
-				slog.Warn("load balancer: retry of a change that waits", "project", proj.ID, "lb", externalID, "err", err)
-			}
-			return waiting
-		})
+		h.lbApplyAgain(es, proj, externalID)
 	}
 	return status, err
+}
+
+// lbApplyAgain queues the platform's own retries (lbRetry) of a tenant's balancer, until a pass finds it ACTIVE with nothing
+// waiting, or gone, or its project off. The reason a pass gives does not end them: a guest that boots answers before
+// keepalived and HAProxy run, so the pass that meets it reads "keepalived is fault", or a push fails, and the pair is whole
+// some seconds later.
+//
+// It takes over from a loop that runs, with all the tries: that one may have begun for something else, long before this
+// change. With the few tries it has left it could end before lbHoldWindow is over, and the appliance that waits behind a
+// silent one, the one that holds the address, would not get the change before the next services sync.
+func (h *Handler) lbApplyAgain(es *externalservice.ExternalService, proj *Project, externalID string) {
+	h.lbRetries.Delete(externalID)
+	h.lbRetry(externalID, func(ctx context.Context) bool {
+		// It builds nothing, so it is bound as an apply's lock is.
+		ctx, cancel := context.WithTimeout(ctx, lbLockMaxFor)
+		defer cancel()
+		status, waiting, err := h.lbApplyOnce(ctx, es, proj, externalID)
+		if err != nil {
+			slog.Warn("load balancer: retry of an apply", "project", proj.ID, "lb", externalID, "err", err)
+		}
+		return waiting || (status != "" && status != lbStatusActive)
+	})
 }
 
 // lbEnabledProject is the project as it is now, nil when it is suspended or on its way out: its appliances are not
@@ -633,8 +650,9 @@ func (h *Handler) WaitForLoadBalancers(ctx context.Context, p *Project) error {
 	return errors.Join(errs...)
 }
 
-// lbApplyOnce is one apply under the balancer's lock. waiting: it left a change an appliance could not take now, or
-// another apply holds the lock, which may have read a certificate before its new content was stored.
+// lbApplyOnce is one apply under the balancer's lock. waiting: it left a change an appliance could not take now, an
+// appliance of a pair is down only because it could not be read (lbUnreachable), or another apply holds the lock, which
+// may have read a certificate before its new content was stored.
 func (h *Handler) lbApplyOnce(ctx context.Context, es *externalservice.ExternalService, proj *Project, externalID string) (status string, waiting bool, err error) {
 	return h.lbApplyWhen(ctx, es, proj, externalID, nil)
 }
@@ -687,7 +705,8 @@ func (h *Handler) lbApplyWhen(ctx context.Context, es *externalservice.ExternalS
 	if off {
 		return "", false, err
 	}
-	return lb.Status, lb.waiting, err
+	// An appliance the pass has just started, or whose guest agent does not answer yet, is back in a minute or so.
+	return lb.Status, lb.waiting || slices.ContainsFunc(lb.Appliances, lbUnreachable), err
 }
 
 func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, lb *loadBalancer) error {
@@ -764,11 +783,30 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 		}
 	}
 	certs, ok := h.lbApplyCerts(ctx, proj, lb)
-	if !ok {
-		return nil
-	}
 	config := pve.RenderHAProxy(lb.LBSpec)
 	hash := lbHash(config)
+	if lb.AppliedHash != "" && (!ok || (hash != lb.AppliedHash && lb.Status == lbStatusDown)) {
+		// It serves the config of before, or should: nothing is pushed without the certificates, and a change may have to
+		// wait. DOWN can be of the pass that started the VM, and it would stay for as long as that lasts.
+		serving, why, err := ps.HAProxyServing(ctx, vm.Node, vm.VMID, lb.AppliedHash)
+		if err != nil {
+			slog.Warn("load balancer: state", "project", proj.ID, "lb", lb.ID, "err", err)
+			why = "The load balancer's VM does not answer"
+		}
+		switch {
+		case serving:
+			if lb.Status = lbStatusActive; ok {
+				lb.StatusMessage = ""
+			}
+		case ok: // the message can be of the pass that started the VM too
+			lb.Status, lb.StatusMessage = lbStatusDown, why+". The platform is loading the configuration again."
+		case err == nil || lb.Status == lbStatusDown:
+			lb.Status, lb.StatusMessage = lbStatusDown, lb.StatusMessage+". "+why
+		}
+	}
+	if !ok { // the message is the one about the certificate
+		return nil
+	}
 	if hash == lb.AppliedHash {
 		// The recorded hash is the product's word that the appliance serves this config, so ask it. One that does
 		// not (HAProxy stopped, or running the package's own config) is pushed again below, which starts HAProxy
@@ -814,7 +852,10 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 			lb.Status, lb.StatusMessage = lbStatusError, "The load balancer's VM did not become ready. Its image needs the guest agent, and HAProxy and socat installed or reachable from its repositories."
 		case lb.AppliedHash == "":
 			lb.Status, lb.StatusMessage = lbStatusBuild, ""
-		case hash != lb.AppliedHash: // the last config is served meanwhile; one found not served keeps its message
+		case hash != lb.AppliedHash && lb.Status == lbStatusDown: // the last config was found not served: the message says why
+			lb.StatusMessage += " A change waits for the load balancer's VM: " + lbHeldWhy(err) + "; " + lbRetrySays() + "."
+			lb.waiting = true
+		case hash != lb.AppliedHash: // the last config is served meanwhile
 			lb.StatusMessage = "A change waits for the load balancer's VM: " + lbHeldWhy(err) + ". The configuration of before the change is served meanwhile; " + lbRetrySays() + "."
 			lb.waiting = true
 		default: // the config was found not served and cannot be loaded now: tried again too

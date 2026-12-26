@@ -668,8 +668,10 @@ of certificates in the project's own zones, `owner` `cert/<id>`, each there for 
   CNAME are put back together, at the record that has `replaced`.
 - `POST /api/v1/project/{id}/dns-lookup` with `{"name": "shop.example.org"}` (`project:cloud_resource:read`) says who serves a
   name in public: `{name, zone, nameServers, provider, signed, alias, addresses, pointer, here}`. `provider` is `cloudflare` or
-  absent, `signed` says that the registry has a DS record, `here` is the zone of this project that holds the name. `502` when no
-  resolver answers, `429` past 20 a minute for a project, over all API replicas.
+  absent, `signed` says that the registry has a DS record, `here` is the zone of this project that holds the name. The answer is
+  what the public DNS says: the public resolvers are asked (`1.1.1.1`, `8.8.8.8`), whatever the `ownershipResolvers` of the DNS
+  provider are. A name that only the operator's network knows has no `addresses`, and `zone` is the public domain above it, when
+  there is one. `502` when no resolver answers, `429` past 20 a minute for a project, over all API replicas.
 
 **Deleting a resource of one type (`?type=`).**
 `DELETE /api/v1/project/{id}/cloud/{resourceId}` deletes whatever resource the id
@@ -860,9 +862,11 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     - `mayServe`, of a certificate the portal got: places as in `places` that do not name it, and were not seen with what they are to serve now. They
       may still serve a certificate they named before, so a revocation waits for them too.
     - A certificate that is known to be revoked goes into service nowhere any more, as one that has ended: a load balancer whose
-      listener names it takes no change until the new one is there.
+      listener names it takes no change until the new one is there. Its `status` and `appliances` say how its VMs are meanwhile
+      (`ACTIVE` while they serve what they have), and its `statusMessage` names the certificate.
     - `POST .../certificates/check` with `{names, authority, keyType}`: a list of items, one for each domain that has to be proved
-      and one for a limit that would hold the order back now. It changes nothing.
+      and one for a limit that would hold the order back now. It changes nothing. `429` past 20 a minute for a project, over all API replicas
+      and beside the count of `dns-lookup`. The console asks every ten seconds while a form is open and something is left to do.
     - An **item** is `id`, `kind` (`dns`, `cname`, `dns-credential`, `dns-token`, `certificate`), `title`, `message`, `values` (`{label, value}`, a
       record to copy), `state` (`READY`, `WAITING` for something, or `CONFLICT`: no waiting helps, take the name out) and `required` (`false`:
       nothing waits for it). `dns-token`: a DNS token of the project proves the name, and `values`, where the site has a site zone, is the
@@ -888,7 +892,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
       `items` that are still to be done, and `status`: `ISSUING`; `WAITING` for a limit or for somebody; `ACTIVE`; `RENEW_FAILED`: the
       content of before is in service; `ACTION_NEEDED`: a first try failed, or the site no longer offers the authority.
       A failed try is repeated after 1, 2, 4, 8, 16 and then every 24 hours; one that waits for its DNS looks every five
-      minutes, and at once when a token is stored or checked, at a `renew`, and when a `GET` finds that what it waited for is done. A way
+      minutes, and at once when a token is stored or checked, at a `renew`, and when a `GET` finds that what it waited for is done. For that a
+      `GET` uses what the public DNS said within the last 20 seconds, and asks again after them. A way
       that was closed before a renewal, such as a zone that was deleted, makes the renewal `WAITING` with the reason: nothing is ordered,
       and the certificate of before stays in service.
     - `public`, of a certificate with content the portal got: `false` when that content is of an authority no client trusts. `acme` may
@@ -1379,7 +1384,8 @@ Container registry tokens: `GET` and `POST {name, push, expiresAt?}` on `/api/v1
 `DELETE /api/v1/project/{id}/registry/tokens/{tokenId}`, all with `project:cloud_resource:api_access`. A token is the
 password of `docker login`; the user name can be anything. `POST` answers `{id, token, projectId, kind, name, hint, push,
 sub, createdAt, expiresAt}` and is the only answer with the token in it: a `pcr_` token is stored as its SHA-256 (`id`,
-which `DELETE` takes, never the token). `sub` is the member who made it. `expiresAt` is absent when the token has no end.
+which `DELETE` takes, never the token). `sub` is the member who made it. Where his organization [requires SSO](auth.md#container-registry-logins)
+of him the token is refused, as an API token of his is. `expiresAt` is absent when the token has no end.
 It needs a `name` of 1 to 100 characters, refuses a key it does not know and an `expiresAt` that is over (`400`), a
 suspended project, one that is being deleted and a registry the operator disabled (`409`), and a project without a
 container registry (`404`). `GET` lists the same fields without `token`, and `lastUsedAt`; it works without a registry
@@ -1648,7 +1654,11 @@ restore on a machine's disk) into a MariaDB database at create, with `SET_BACKUP
 managed-services platform keep the key at half of the disk of its machines. To change it by hand, send the whole `config.database` back
 with this one key changed ([the command](managed-dbaas.md#one-key-of-the-database-block)): `PUT /api/v1/admin/service/{id}`
 replaces that block, and a body with this key alone deletes the engines, the backup store and the rest. `0` or `null` takes the
-figure away. Of all keys of the block only this one and `mariadbStagingGiByRun` stay when the body leaves them out. When the
+figure away. Of all keys of the block only this one, `mariadbStagingGiByRun` and the `closed` of an engine that is in the body stay
+when the body leaves them out, and on a managed-services platform's provider the entry that a run wrote for an engine of
+`status.databaseEngines` when `engines` leaves it out. Any other engine that `engines` leaves out is not offered any more, whatever its
+`closed` said. A save that would sell MariaDB there on a database chart before 0.7.0, where the platform had set 0.7.0 or later, is a
+`409` that names both: a page opened before an upgrade sends the chart from then. When the
 provider has no such key, or no longer, the same requests take the figure out of the database, and the chart's default of 20
 holds. From chart 0.7.0 on a changed figure makes a new backup object, which takes one full backup
 ([managed-dbaas.md](managed-dbaas.md#a-mariadb-database-from-chart-070)).
@@ -1714,6 +1724,8 @@ is `unavailable`.
 
 A MariaDB database is restored with the `root` password of its source. A create with `restoreFrom` of a database that is not in the project any more
 answers `400`; for a MariaDB database it works until the periodic sweep has removed that password, some minutes after the delete, and answers `409` from then on.
+The backups of a deleted database stay in the platform's own store for as many days as it kept them, and about two more, and cannot be restored
+([managed-dbaas.md](managed-dbaas.md#when-backup-files-leave-the-store)). Before v0.18.0 they stayed for good.
 A backup that was taken while the database had one instance, or of which that is not known, goes into one instance only: its entry in
 `LIST_BACKUPS` has `restoreMaxReplicas: 1`, and a create with `restoreFrom` and more `replicas` answers `400` with the reason.
 `database.restore_max_replicas` says the same of the newest backup, which a restore without a choice takes. Both are absent where there is no limit.
@@ -2020,8 +2032,8 @@ service enabled wins: `compute` for Proxmox, `kubernetes` for Kamaji, `database`
 service. If none qualifies, the provider uses the first region by name.
 
 **A PowerDNS provider** is tested with `POST /api/v1/admin/service/{id}/test-dns` (`admin:service:manage`, from v0.18.0), with
-its stored key. It changes nothing and is not in the audit log. The answer is `version` and `checks`, a list of `id`,
-`status` (`ok`, `warn`, `fail`) and `message` ([the rows](cloud-integration.md#powerdns-zones)). `400` with the reason when
+its stored key, and so are the resolvers it names. It changes nothing and is not in the audit log. The answer is `version` and
+`checks`, a list of `id`, `status` (`ok`, `warn`, `fail`) and `message` ([the rows](cloud-integration.md#powerdns-zones)). `400` with the reason when
 the API does not answer, refuses the key or has no server of that id, and for a provider of another kind.
 
 **A `dns-hosted` provider** (from v0.18.0) lets the projects it is attached to connect domains at Cloudflare. `config.siteZone` and
@@ -2141,13 +2153,15 @@ none saved every step that needs one is `blocked`.
 {"data": {"serviceId": "svc-1", "live": false, "seedUrl": "https://api.example.com", "steps": [
   {"id": "connect", "state": "done", "summary": "Provider lab is saved", "items": [{"id": "provider", "state": "done", "message": "Provider lab is saved"}]},
   {"id": "catalog", "state": "todo", "summary": "No flavor in the catalog: tenants cannot create a server", "items": []}
-], "unpricedDatabaseEngines": ["mariadb"]}}
+], "restoreOnlyDatabaseEngines": [], "unpricedDatabaseEngines": ["mariadb"]}}
 ```
 
-`unpricedDatabaseEngines` (v0.18.0) lists the engines that managed services can sell (today `mariadb`) and that no rule of an
-enabled public price plan prices for the databases provider: their databases would be billed as zero. The rule of the autoscale
+`unpricedDatabaseEngines` (v0.18.0) lists the engines that managed services can sell (today `mariadb`) and of which a version that
+customers could create has no rule in an enabled public price plan for the databases provider: its databases would be billed as zero. The
+versions are those of the provider's entry without the ones out of support, or 11.8 while there is no entry. The rule of the autoscale
 fee alone does not count. Before that provider exists, only plans for every provider count. `[]`: each has a rule. `null`: not
-checked. It is in no step and changes no state.
+checked. `restoreOnlyDatabaseEngines` (v0.18.0) lists those of which the entry names only versions out of support: they are there for
+restores, and nobody can create a database, also while the engine is on sale. Both are in no step and change no state.
 
 The steps, in order: `connect`, `network`, `storage`, `templates`, `catalog`,
 `golive`, `managed`. `managed` is optional and read from the database only: the
@@ -2359,11 +2373,13 @@ are several, `errors.details.problems`.
   `config.platformInstallationId` is refused a status other than DISABLED while the job scheduler is off (`409`), on
   top of its release gates; `config.sandbox.mode: shared` on a sandbox provider tells the portal that its identity
   holds namespaced rights only where it bound them.
-- `spec.databases {engines[]}` names the database engines beyond PostgreSQL the platform runs an operator for: today
-  `mariadb`. An unknown engine, `postgresql` or one listed twice is `400 invalid_installation`, and so is an engine the
-  installed release's BOM has no operator for (the message names the release to upgrade to). A PUT of an installed
-  platform without the block keeps the stored one; `{}` empties it. `status.databaseEngines` lists the engines a run
-  took on; a save that drops one of them is `409 fixed_fields`. The databases provider still offers PostgreSQL only
+- `spec.databases {engines[], offer[]}` names the database engines beyond PostgreSQL the platform runs an operator for, today
+  `mariadb`, and with `offer` (from v0.18.0) those of them that customers may create a database of. An unknown engine, `postgresql`
+  or one listed twice is `400 invalid_installation`, and so is an engine the installed release's BOM has no operator for, one in
+  `offer` that is not in `engines`, and one in `offer` while that BOM pins a database chart before 0.7.0 (the message names the
+  release to upgrade to). A PUT of an installed platform without the block keeps the stored one. A block is taken as it is sent: without
+  `offer` nothing but PostgreSQL is on sale after the next apply, and `{}` empties it. `status.databaseEngines` lists the engines a
+  run took on; a save that drops one of them from `engines` is `409 fixed_fields`. A change of `offer` hurts no database
   ([managed-services.md](managed-services.md#database-engines-beyond-postgresql)).
 - `spec.registry {enabled, host, address, sizeGiB, defaultQuotaGiB, portalURL, portalCA, tls {mode, acmeEmail}}` asks for the
   platform's container registry ([managed-services.md](managed-services.md#container-registry)). It is `400
@@ -2512,7 +2528,9 @@ are several, `errors.details.problems`.
   on; `ok` while it runs), `spec`, `network`, `bridge`, `isolation`, `tenant-network`, `tenant-path`, `csi-vmid`, `sandbox` (present while `spec.sandbox` asks for sandboxes: whether the portal token can make pool `proxcloud-sbx` and open it for the sandbox machines, and whether the pool is free; a warning when the ACL row of a built shared group is gone), `functions-portal` (present while `spec.sandbox.functions` is enabled: `fail` while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as sandbox-proxy would verify it, as on a compose portal in TLS mode `internal` that still serves Traefik's default certificate; `warn` when the API got no certificate from there; the route opens that one TLS connection), `credentials`, `machines`, `kamaji-cpu`, `nodes`, `certificates`, `capacity`,
   `privileges:capi`, `privileges:csi`, `privileges:kubemint`, `mint-scope`, `pool-fence`,
   `token-scope`, `iso-store-visibility`, `boot-iso-grant`, `boot-iso`, `placement`, `boot-store`,
-  `pve-api-rule`, `seed-backup`, `argocd-access`, `images`, `block-volumes` (always there, `ok` or `warn`: whether tenant
+  `pve-api-rule`, `seed-backup`, `argocd-access`, `images`, `database-price` (from v0.18.0, present while `spec.databases.offer` names an engine: a `warn` when no price
+  rule matches a version of it that customers can create, or that was not checked), `database-versions` (from v0.18.0, in its place, a `warn`,
+  when the databases provider lists only versions of the engine that are out of support, so nobody can create one), `block-volumes` (always there, `ok` or `warn`: whether tenant
   clusters get block volumes, with the text of `GET /api/v1/admin/service/{id}/block-volumes`), and while `spec.objectStore` is enabled with the platform
   cluster readable: `object-store-copy` (always a `warn`: no copy outside the host), `object-store-address` (`fail`
   when a LoadBalancer Service other than the store gateway's own has `gatewayIP` or asks for it, `warn` when the
@@ -2697,7 +2715,12 @@ are several, `errors.details.problems`.
   machines, else `workload-platform`. `from` is what answers on the platform now, which can differ from
   `status.clusters[].announcers` after a run that was cancelled or on a restored database. The row is in `upgrade.changes` when the upgrade does it; an upgrade alone has none. It holds
   `{cluster, name: "object-store", to, class: "added", stage: "workload-platform", impact}` while the settings enable
-  the store pair, the BOM has it and no apply has finished with it yet. It also holds
+  the store pair, the BOM has it and no apply has finished with it yet. It holds
+  `{name: "databases.<engine>", from, to, class: "record only", stage: "register", impact}` (from v0.18.0) while the apply puts a
+  database engine on sale or takes it off: `from` and `to` are `not on sale` and `on sale`, by what the databases provider says now and
+  what `spec.databases` asks for, and `impact` says when no price rule matches its databases. Stage `register` writes it, and a run that
+  fails in a later step does not take it back. Both are `not on sale` when the settings sell an engine of which the provider lists only
+  versions out of support. The row is there for a new installation too. It also holds
   `{cluster, name: "sandbox", from, to, class: "machines", stage: "cluster", impact}` with
   `{name: "sandbox-pool", class: "site"}` and `{name: "sandbox-access", class: "site"}` while `spec.sandbox` differs
   from what a run built (adding lists the machines per node, the pool and the ACL row or token; `to: "off"` lists what
@@ -2986,7 +3009,10 @@ control planes state the CPU and memory they need; a `PUT /api/v1/admin/service/
 spans fewer than three PVE nodes), `config.database.scheduling.{zoneKey,antiAffinity,machines}` (from v0.17.0, by the
 Proxmox nodes and machines of that group; the block's other keys stay), on a platform that runs MariaDB
 `config.database.mariadbStagingGi` (from v0.18.0: half of the disk of the `dbaas` machines, unless somebody set another figure
-than the one of the run before, which is in `config.database.mariadbStagingGiByRun` and which no `PUT` changes), the kubeconfig, the object store's
+than the one of the run before, which is in `config.database.mariadbStagingGiByRun` and which no `PUT` changes) and
+`config.database.engines.mariadb.closed` (`true` unless `spec.databases.offer` names the engine; the whole entry when the row has none;
+a Remove sets it to `true`),
+the kubeconfig, the object store's
 `secret.adminAccessKey` and `secret.adminSecretKey` and the database row's
 `secret.backupAccessKey` and `secret.backupSecretKey` when the body carries them
 (sealed; a re-apply after a Remove mints new keys), and leaves the name,

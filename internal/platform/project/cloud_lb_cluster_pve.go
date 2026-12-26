@@ -708,9 +708,13 @@ func (h *Handler) lbClusterApply(ctx context.Context, es *externalservice.Extern
 	// ponytail: Served is one digest per Service, of what the holder of that pass served. After a failover onto an
 	// appliance that was further behind than the one that held the address, a Service changed in between reads
 	// ready one pass early; record the digests per appliance if a drill ever shows it.
+	//
+	// The holder's own hashes are the proof that it took this config. A pass that ended early, or pushed nothing, may have
+	// found it up again and says nothing of what it runs, and the row's hash (AppliedHash) may be the standby's.
+	hasConfig := lbHasConfig(lb)
 	holderUp := func(current bool) bool {
 		return slices.ContainsFunc(lb.Appliances, func(a lbAppliance) bool {
-			return a.State == lbAppUp && a.HoldsVIP && (!current || !lbAppWaits(a))
+			return a.State == lbAppUp && a.HoldsVIP && (!current || (hasConfig(a) && !lbAppWaits(a)))
 		})
 	}
 	served := lb.Status == lbStatusActive || lb.Status == lbStatusDegraded

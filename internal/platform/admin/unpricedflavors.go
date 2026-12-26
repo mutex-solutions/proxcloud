@@ -9,6 +9,7 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 
@@ -17,9 +18,9 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
-	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
+	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -122,10 +123,27 @@ func (h *Handler) unpricedFlavorsOf(ctx context.Context, es *externalservice.Ext
 	return out
 }
 
-// unpricedDatabaseEngines is the same guard for the database engines the settings of managed services put on sale
-// (spec.databases): those whose databases no rule of an enabled public plan prices, never nil once it was checked. The
-// databases provider may not exist yet (""): then a plan that names its providers does not cover it.
-func (h *Handler) unpricedDatabaseEngines(ctx context.Context, databasesID string) ([]string, error) {
+// databasesConfig is the config of a platform's databases provider, nil when there is none yet ("") or it was deleted: the next
+// run makes it then.
+func (h *Handler) databasesConfig(ctx context.Context, databasesID string) (map[string]any, error) {
+	if databasesID == "" || h.esSvc == nil {
+		return nil, nil
+	}
+	es, err := h.esSvc.Get(ctx, databasesID)
+	if errors.Is(err, externalservice.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return es.Config, nil
+}
+
+// unpricedDatabases is the same guard for the database engines the settings of managed services put on sale (spec.databases):
+// by engine, the versions on sale (platformlife.SaleVersions of the provider's config) whose databases no rule of an enabled
+// public plan prices, never nil once it was checked. The databases provider may not exist yet (""): then a plan that names
+// its providers does not cover it.
+func (h *Handler) unpricedDatabases(ctx context.Context, databasesID string, config map[string]any) (map[string][]string, error) {
 	if h.pricing == nil {
 		return nil, nil
 	}
@@ -146,9 +164,13 @@ func (h *Handler) unpricedDatabaseEngines(ctx context.Context, databasesID strin
 			rules = append(rules, more...)
 		}
 	}
-	out := []string{}
-	if !databasePriced(rules, dbaas.EngineMariaDB, "11.8") {
-		out = append(out, dbaas.EngineMariaDB)
+	out := map[string][]string{}
+	for engine, versions := range platformlife.SaleVersions(config) {
+		for _, v := range versions {
+			if !databasePriced(rules, engine, v) {
+				out[engine] = append(out[engine], v)
+			}
+		}
 	}
 	return out, nil
 }

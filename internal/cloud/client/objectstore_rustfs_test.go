@@ -536,6 +536,9 @@ func TestEnsureProjectBackupUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	joined := strings.Join(fa.calls, "\n")
+	if strings.Contains(joined, "lifecycle") { // a store that hangs there would use up the time of the calls that a database needs
+		t.Errorf("a create waits for the rules that end old backups:\n%s", joined)
+	}
 	for _, want := range []string{
 		"HEAD /cnpg-backups-p1", "PUT /cnpg-backups-p1?versioning",
 		"add-user?accessKey=cnpg-backup-p1&format=json",

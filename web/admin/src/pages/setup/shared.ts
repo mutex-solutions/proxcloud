@@ -8,7 +8,8 @@ export type SetupItem = { id: string; state: SetupState; message: string }
 export type SetupStep = { id: string; state: SetupState; summary: string; items: SetupItem[] }
 // seedUrl: where a URL seed is fetched from (config.metadata.url, else the API's own base URL; "" = none).
 // unpricedDatabaseEngines: the engines managed services can sell whose databases no price rule prices; null = not checked.
-export type SetupStatus = { serviceId: string; live: boolean; seedUrl?: string; steps: SetupStep[]; unpricedDatabaseEngines?: string[] | null }
+// restoreOnlyDatabaseEngines: those of which the databases provider lists only versions that are there for restores.
+export type SetupStatus = { serviceId: string; live: boolean; seedUrl?: string; steps: SetupStep[]; unpricedDatabaseEngines?: string[] | null; restoreOnlyDatabaseEngines?: string[] }
 
 // One row of POST /admin/service/proxmox/auth?checks=all and of POST /admin/service/{id}/test-dns.
 export type PVECheck = { id: string; status: "ok" | "warn" | "fail"; message: string }

@@ -20,24 +20,27 @@ test("the engines field warns of what does not work, and links to why", async ({
   await expect((await guide).getByRole("heading", { name: "Engines a platform does not have" })).toBeInViewport()
 })
 
-// The form does not send back what a platform run wrote into config.database.backup (dbaasConfigBlocks).
-test("the form of a provider with the platform's own backup store says not to save it", async ({ page }) => {
+test("the form of a platform's own provider says what an apply writes over and where MariaDB is sold", async ({ page }) => {
   await expect(async () => {
     await page.goto("/system/cloud-providers")
     await page.getByRole("button", { name: "Add provider" }).waitFor({ timeout: 10_000 })
   }).toPass({ timeout: 25_000 })
-  const provider = (id: string, backup: object) => ({ [`GET /admin/service/${id}`]: { id, name: id, type: "CLOUD", status: "PUBLIC", config: {
-    provider: "dbaas", region: "az1", regions: { az1: {} }, services: { database: { az1: true } }, argocd: { chartVersion: "0.6.4" },
-    database: { egressFence: true, backup, engines: { postgresql: { versions: ["18"], default: "18", replicas: [1, 3] } } } } } })
-  const store = { endpoint: "http://store.example.com:9000", bucket: "backups", pathStyle: true }
-  await recordCalls(page, { ...provider("svc-platform", { ...store, platformManaged: true, storeNamespace: "store" }), ...provider("svc-own", store) })
-  const warning = page.getByRole("note").filter({ hasText: "Do not save this form." })
+  const provider = (id: string, by: object) => ({ [`GET /admin/service/${id}`]: { id, name: id, type: "CLOUD", status: "PUBLIC", config: {
+    ...by, provider: "dbaas", region: "az1", regions: { az1: {} }, services: { database: { az1: true } }, argocd: { chartVersion: "0.6.4" },
+    database: { egressFence: true, engines: { postgresql: { versions: ["18"], default: "18", replicas: [1, 3] } } } } } })
+  await recordCalls(page, { ...provider("svc-platform", { platformInstallationId: "pi-1" }), ...provider("svc-own", {}) })
+  const warning = page.getByRole("note").filter({ hasText: "A managed-services platform wrote this provider." })
   await navigate(page, "/system/cloud-providers/svc-platform")
   await page.getByRole("tab", { name: "Connection" }).click()
   await expect(page.getByLabel(/^Engines/)).toHaveValue("postgresql=18@1,3")
-  await expect(warning).toContainText("the portal then refuses every action on these databases until the next apply of the platform")
+  // TestSellMariaDBFromTheConsoleToTheCustomer (test/integration) holds the server to both halves.
+  await expect(warning).toContainText("Where an apply has installed MariaDB's operator and written its entry here, the tick Sell MariaDB on the page Managed services decides")
+  await expect(warning).toContainText("Where none has, a new MariaDB line here puts it on sale with this save, and taking the line out ends the sale.")
+  const removing = page.getByText("Removing an engine or version stops it being offered")
+  await expect(removing).toContainText("(for MariaDB read the box above)") // its entry stays when an apply wrote it
   await navigate(page, "/system/cloud-providers/svc-own")
   await page.getByRole("tab", { name: "Connection" }).click()
   await expect(page.getByLabel(/^Engines/)).toHaveValue("postgresql=18@1,3")
   await expect(warning).toHaveCount(0)
+  await expect(removing).not.toContainText("MariaDB")
 })

@@ -207,14 +207,19 @@ func (h *Handler) CertificateDoor(ctx context.Context, o *acme.Order) (string, e
 // certLookEvery is how often a page that is open may have an order look again at a DNS that seems to be ready.
 const certLookEvery = 30 * time.Second
 
-// certHurry has the orders of a project that waited for its DNS look again: a token came or was mended.
-func (h *Handler) certHurry(ctx context.Context, projectID string) {
+// certHurry has the orders of a project that waited for its DNS look again: a token came or was mended. With ready it is only
+// the orders of these certificates, whose DNS access is there now: every other one goes on waiting as long as its last try says.
+func (h *Handler) certHurry(ctx context.Context, projectID string, ready ...string) {
 	if h.certOrders == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	if err := h.certOrders.Hurry(ctx, pgdoc.M{"projectId": projectID, "reason": pgdoc.M{"$in": []string{acme.ReasonDoor, acme.ReasonWrite}}}); err != nil {
+	match := pgdoc.M{"projectId": projectID, "reason": pgdoc.M{"$in": []string{acme.ReasonDoor, acme.ReasonWrite}}}
+	if len(ready) > 0 {
+		match["certificateId"], match["reason"] = pgdoc.M{"$in": ready}, acme.ReasonDoor
+	}
+	if err := h.certOrders.Hurry(ctx, match); err != nil {
 		slog.Warn("certificates: the orders that wait for a DNS token look again in some minutes only", "project", projectID, "err", err)
 	}
 }
@@ -742,7 +747,8 @@ func (h *Handler) certFill(ctx context.Context, p *Project, certs []lbCertificat
 	if err != nil {
 		return err
 	}
-	var waits []string // the names whose DNS an order waits for: all are looked at together, since the page asks often
+	// The names whose DNS an order waits for. All are looked at together, and at what was looked up lately, since the page asks often.
+	var waits []string
 	for i := range certs {
 		if o := open[certs[i].ID]; certs[i].ACME != nil && (o.Reason == acme.ReasonDoor || o.Reason == acme.ReasonWrite) {
 			waits = append(waits, certs[i].ACME.Names...)
@@ -750,11 +756,11 @@ func (h *Handler) certFill(ctx context.Context, p *Project, certs []lbCertificat
 	}
 	var doors map[string]dnsnames.Door
 	if h.dnsCreds != nil && len(waits) > 0 {
-		if doors, err = h.certLook(ctx, p.ID, waits, dnsnames.AtPublic); err != nil {
+		if doors, err = h.certLook(ctx, p.ID, waits, dnsnames.AtLately); err != nil {
 			return err
 		}
 	}
-	hurry := false
+	var ready []string // the certificates whose order waits for a DNS access that is there now
 	for i := range certs {
 		c, v := &certs[i], &views[i]
 		if c.ACME == nil {
@@ -777,7 +783,9 @@ func (h *Handler) certFill(ctx context.Context, p *Project, certs []lbCertificat
 				if v.Items, err = h.certDoorItems(ctx, p.ID, c.ACME.Names, doors, false); err != nil {
 					return err
 				}
-				hurry = hurry || o.Reason == acme.ReasonDoor && len(v.Items) == 0 && (o.TriedAt == nil || now.Sub(*o.TriedAt) > certLookEvery)
+				if o.Reason == acme.ReasonDoor && len(v.Items) == 0 && (o.TriedAt == nil || now.Sub(*o.TriedAt) > certLookEvery) {
+					ready = append(ready, c.ID)
+				}
 			}
 			if item, waits := certOrderItem(o, c.ACME.Names); waits {
 				v.Items = append(v.Items, item)
@@ -800,8 +808,8 @@ func (h *Handler) certFill(ctx context.Context, p *Project, certs []lbCertificat
 			}
 		}
 	}
-	if hurry { // else the order says for minutes what is not true any more
-		h.certHurry(ctx, p.ID)
+	if len(ready) > 0 { // else the order says for minutes what is not true any more
+		h.certHurry(ctx, p.ID, ready...)
 	}
 	return nil
 }
@@ -1052,6 +1060,10 @@ func (h *Handler) certCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	ask, err := h.certAskOf(&req)
 	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	if err := h.allowDNSLookup(r.Context(), p.ID, "certificates"); err != nil { // it asks resolvers, and Cloudflare with the site's token too
 		h.fail(w, err)
 		return
 	}

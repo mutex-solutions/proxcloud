@@ -852,6 +852,32 @@ func TestCertificateLoopAndBalancers(t *testing.T) {
 	if !x.serves("301", last) || !x.serves("302", last) {
 		t.Error("an appliance does not serve the content of now")
 	}
+
+	// The standby takes new content and the holder cannot. By the next try the standby is off: the pass starts it and brings the
+	// holder up to date, so nothing is behind any more. The platform looks at the VM it started again by itself.
+	every, tries := lbRetryEvery, lbRetryTries
+	lbRetryEvery, lbRetryTries = 100*time.Millisecond, 100
+	defer func() { lbRetryEvery, lbRetryTries = every, tries }()
+	again := func() bool { _, running := x.h.lbRetries.Load("lb-abc"); return running }
+	last = x.replace(cert.ID, lbcerttest.New(t, key, until.Add(3*time.Hour), "www.example.org"), 0)
+	x.f.set("302", func(g *lbGuest) { g.upgrading = true })
+	x.h.certTried = nil
+	if pass(); !x.serves("301", last) || x.serves("302", last) || again() {
+		t.Fatalf("the holder is busy: %+v, tried again before five minutes are over: %v", x.row("abc").Appliances, again())
+	}
+	x.f.set("302", func(g *lbGuest) { g.upgrading = false })
+	x.f.set("301", func(g *lbGuest) { g.stopped, g.agentDown = true, true })
+	x.h.certTried = nil
+	if pass(); !x.serves("302", last) || x.row("abc").Appliances[0].Reason != lbReasonStarting {
+		t.Fatalf("the standby was off: %+v", x.row("abc").Appliances)
+	}
+	x.f.set("301", func(g *lbGuest) { g.agentDown = false })
+	for end := time.Now().Add(20 * time.Second); x.row("abc").Status != lbStatusActive || again(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("after the start of the standby: %s %q, tried again: %v", x.row("abc").Status, x.row("abc").StatusMessage, again())
+		}
+	}
+	quiet("in order again")
 }
 
 // A pass that finds a balancer behind and then waits for its lock asks again once it has it: another replica may have brought

@@ -34,6 +34,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/internal/sandboxproxy"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -47,6 +48,12 @@ const (
 )
 
 var registryTokenRe = regexp.MustCompile(`^` + registryTokenPrefix + `[0-9a-f]{40}$`)
+
+// SetTokenGuard wires the sign-in rules of the organizations (sso.Service.GuardToken) for tokens that act as a member: "" lets him in,
+// else it is why not. nil: the site has no such rules.
+func (h *Handler) SetTokenGuard(guard func(ctx context.Context, sub string) string) {
+	h.tokenGuard = guard
+}
 
 // SetRegistryTokens wires the registry_tokens collection (nil = the token service refuses every token).
 func (h *Handler) SetRegistryTokens(s *pgdoc.Store) { h.regTokens = s }
@@ -419,9 +426,10 @@ func (h *Handler) registryPassFor(r *http.Request, scopes []string) (string, tim
 }
 
 // registryLoginProject is the login's project. A member's token needs its member's right to API credentials there, the
-// right it was made with; a cluster's, a build's and a function's login hang on no member. A cluster's token needs its
-// cluster, however that went away. While the project waits for its deletion its images are still pulled, as the deletion
-// can be cancelled; once that has begun they are not.
+// right it was made with, and ends like his API tokens where his organization requires single sign-on; a cluster's, a
+// build's and a function's login hang on no member. A cluster's token needs its cluster, however that went away. While the
+// project waits for its deletion its images are still pulled, as the deletion can be cancelled; once that has begun they
+// are not.
 func (h *Handler) registryLoginProject(ctx context.Context, tok *registryToken) (*Project, error) {
 	proj, err := h.svc.GetProjectByID(ctx, tok.ProjectID)
 	var he *httpx.HTTPError
@@ -460,5 +468,15 @@ func (h *Handler) registryLoginProject(ctx context.Context, tok *registryToken) 
 	if err != nil || !may {
 		return nil, registryDenied("the member who made this token may no longer use the project's registry: make a new token")
 	}
-	return proj, nil
+	if h.tokenGuard == nil {
+		return proj, nil
+	}
+	switch code := h.tokenGuard(ctx, tok.Sub); code {
+	case "":
+		return proj, nil
+	case sso.RefusedUnavailable:
+		return nil, errors.New("the sign-in rules of the organizations could not be read")
+	default:
+		return nil, registryDenied(code + ": the member who made this token has to sign in through the identity provider of the organization, so tokens of this member do not work")
+	}
 }

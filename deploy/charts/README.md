@@ -392,7 +392,7 @@ Published charts:
   store in its name, because the operator refuses another one on an existing object. A MariaDB with backups takes one full
   backup with the chart update. See [backups](../../docs/managed-dbaas.md#the-backups-of-a-mariadb-database).
 
-  0.6.4 is published and pinned by the platform BOM from 0.18.0 on; 0.6.3 is published and pinned by no release. 0.6.4 also limits the log that the primary of a PostgreSQL or FerretDB database with several instances and backups keeps for
+  0.6.3 and 0.6.4 are published and pinned by no release: the platform BOM of 0.18.0 pins 0.7.2. 0.6.4 also limits the log that the primary of a PostgreSQL or FerretDB database with several instances and backups keeps for
   one that does not read it, to a quarter of the disk (`max_slot_wal_keep_size`). A running database takes it with a reload. See
   [when the disk is full](../../docs/managed-dbaas.md#when-the-disk-is-full). It also lets the volumes of a MySQL database
   grow with its storage (`enableVolumeExpansion`). See [a larger disk for mysql](../../docs/managed-dbaas.md#a-larger-disk-for-mysql).
@@ -404,7 +404,16 @@ Published charts:
   and backups its binary logs expire, and a replica that cannot follow is made again. The chart update restarts a MariaDB,
   replaces its proxies, and takes one full backup where it has backups. One with several instances needs 0.6.2, 0.6.3 or 0.6.4 fully applied
   and every instance ready before. See
-  [a MariaDB database from chart 0.7.0](../../docs/managed-dbaas.md#a-mariadb-database-from-chart-070).
+  [a MariaDB database from chart 0.7.0](../../docs/managed-dbaas.md#a-mariadb-database-from-chart-070). No release pins 0.7.0.
+
+  0.7.1 of `database-cluster` lets the backup jobs of a MariaDB, and with them the repair of a replica, run on a machine whose memory
+  databases have taken. They asked for 128 MiB there and waited for ever. A backup no longer stops the replica that it reads. From 0.7.0 the update restarts no instance; the proxies are replaced, as by
+  every chart update. No release pins 0.7.1.
+
+  0.7.2 of `database-cluster` sets `sync_binlog=1` for a MariaDB of several instances: a commit is answered once the binary log is on the disk.
+  Up to 0.7.1 a power cut of the primary's machine could take the last answered commit, and replicas could miss later writes without an
+  error. The update restarts the instances, the replicas first, and repairs no replica that lacks rows already:
+  [look before you move one](../../docs/managed-dbaas.md#a-mariadb-whose-replicas-lack-rows).
 
 ## Publishing
 
@@ -430,17 +439,18 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.7.0`, Kubernetes `0.3.2`, platform
-`0.1.8`, sandbox `0.2.8`, services gateway `0.4.1` and registry `0.1.0`. Services gateway `0.4.1` takes a newer build of the
+the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.7.2`, Kubernetes `0.3.2`, platform
+`0.1.9`, sandbox `0.2.8`, services gateway `0.4.1` and registry `0.1.0`. Services gateway `0.4.1` takes a newer build of the
 HAProxy image, the same HAProxy 3.2.29; `0.4.0` can serve
 pages from buckets without cookies, off by default; `0.3.3` finishes the uploads and
 downloads it holds when a pod is replaced, for up to 295 seconds; `0.3.2` takes the chunked uploads of current AWS
-clients. Platform `0.1.8` lets the Database provider make a Connection of mariadb-operator, with which it checks a new
+clients. Platform `0.1.9` lets the Database provider delete the object of a database's operator, which the removal of a
+database that is not ready needs; `0.1.8` lets the Database provider make a Connection of mariadb-operator, with which it checks a new
 password of a MariaDB database; `0.1.7` lets the Database provider enlarge a volume claim, which the growth of a full database disk
 needs; `0.1.6` lets the Database provider delete a pod and a volume claim, which the rebuild of a database
 instance needs; `0.1.5` names the machines that answer for the load balancer addresses
 (`platform.metallb.nodeSelectors`; empty renders what `0.1.4` rendered).
-Database `0.7.0` makes MariaDB ready to be sold and changes no other engine.
+Database `0.7.2` has a MariaDB of several instances write its binary log to the disk before it answers a commit. Database `0.7.1` lets the backup jobs of a MariaDB run on a machine whose memory databases have taken; no release pins it. Database `0.7.0` makes MariaDB ready to be sold and changes no other engine; no release pins it.
 Database `0.6.4` lets the backup schedule of a MariaDB change, limits the log that a PostgreSQL or
 FerretDB database keeps for an instance that does not read it, and lets the volumes of a MySQL database grow. Database `0.6.3` turns TCP keepalive on. Database `0.6.2` keeps the machine of a database that an eviction would stop, and restarts a PostgreSQL or
 FerretDB database of several instances through a switchover, and with three instances confirms its writes once a replica
@@ -454,7 +464,7 @@ Database `0.5.3` passes the path-style flag to the Barman base restore command. 
 `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`, absent in `v0.7.0`).
 The split installer packages the checkout's chart and registers that version for a new provider. It skips
 existing providers. The platform BOM on `main` pins Kubernetes `0.3.2` (tenant clusters and a new
-`pc-sandbox`) and `0.2.1` (the platform cluster), database `0.6.4`, platform `0.1.7`, services gateway `0.4.0`, registry `0.1.0` and sandbox `0.2.7`
+`pc-sandbox`) and `0.2.1` (the platform cluster), database `0.7.2`, platform `0.1.9`, services gateway `0.4.0`, registry `0.1.0` and sandbox `0.2.7`
 by digest; that of 0.17.1 pins Kubernetes `0.2.1` for all three, database `0.6.2`, platform `0.1.5`, services gateway `0.3.3`, no registry and the same sandbox chart.
 Chart versions are independent of the app's version. A published version is never replaced: a
 tag whose version is published with the same content is skipped, one whose version is

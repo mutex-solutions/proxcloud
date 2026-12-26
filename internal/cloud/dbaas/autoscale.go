@@ -67,7 +67,8 @@ func (s *Service) AutoscaleTick(ctx context.Context, projectID string, diskUsage
 			}
 		}
 		// claims is only of a database that waits with a full disk, whose volumes its operator does not enlarge.
-		newDiskGi, diskGi, claims := 0, 0, []volumeClaim(nil)
+		// askedGi is the size the cluster was asked about for them, when fromGi was stored.
+		newDiskGi, diskGi, fromGi, askedGi, claims := 0, 0, 0, 0, []volumeClaim(nil)
 		if caps["RESIZE_STORAGE"] && volumesStay(app) == nil && diskUsage != nil && intAt(auto, "maxStorageGi") > 0 {
 			ratios, derr := diskUsage(ctx, ns)
 			if derr != nil {
@@ -92,7 +93,8 @@ func (s *Service) AutoscaleTick(ctx context.Context, projectID string, diskUsage
 						if slices.ContainsFunc(claims, func(c volumeClaim) bool { return min(c.asked, c.has) < diskGi }) {
 							newDiskGi, next = 0, diskGi
 						}
-						ferr = s.growClaims(ctx, ns, cnpgClusterName(engine, dbID), claims, next, true)
+						fromGi, askedGi = diskGi, next
+						ferr = s.growClaims(ctx, ns, cnpgClusterName(engine, dbID), claims, askedGi, true)
 					}
 					if ferr != nil {
 						newDiskGi, claims = 0, nil
@@ -130,7 +132,9 @@ func (s *Service) AutoscaleTick(ctx context.Context, projectID string, diskUsage
 				if storage != nil {
 					cur := intAt(storage, "sizeGi")
 					diskGi = cur
-					if next := s.nextDisk(auto, cur); next > cur {
+					// After a resize or with a new ceiling since, nothing is stored, because it would be billed: the cluster
+					// may refuse that size, and the volumes may not have the one of the resize yet. The next tick looks first.
+					if next := s.nextDisk(auto, cur); next > cur && (claims == nil || cur == fromGi && next == askedGi) {
 						held := holdForImage(app, claims != nil)
 						if storage["sizeGi"] = next; held() == nil {
 							diskGi, changed = next, true

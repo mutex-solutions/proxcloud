@@ -677,6 +677,34 @@ func TestSetScaleAndMergePatchCore(t *testing.T) {
 	}
 }
 
+// An object is deleted only at the revision it was read at: a changed one is a Conflict, one that is gone already is no error.
+func TestDeleteCoreRevision(t *testing.T) {
+	var got string
+	answer := http.StatusOK
+	c := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		got = r.Method + " " + r.URL.Path + " " + string(body)
+		w.WriteHeader(answer)
+		_, _ = w.Write([]byte("{}"))
+	})
+	for status, want := range map[int]string{http.StatusOK: "gone", http.StatusNotFound: "gone", http.StatusConflict: "changed", http.StatusForbidden: "failed"} {
+		answer = status
+		err := c.DeleteCoreRevision(t.Context(), "secrets", "ns", "a", "7")
+		says := "failed"
+		if err == nil {
+			says = "gone"
+		} else if Conflict(err) {
+			says = "changed"
+		}
+		if says != want || !strings.HasPrefix(got, "DELETE /api/v1/namespaces/ns/secrets/a ") || !strings.Contains(got, `"preconditions":{"resourceVersion":"7"}`) {
+			t.Errorf("%d: %s, want %s: %s", status, says, want, got)
+		}
+	}
+	if err := c.DeleteCoreRevision(t.Context(), "secrets", "ns", "a", ""); err == nil {
+		t.Error("deleted without a revision, so whatever is there now")
+	}
+}
+
 // SetContainerImage is `kubectl set image`: one strategic merge patch of the Deployment that names the container and
 // its image and nothing else, so the API server keeps every other container and field. A missing one is NotFound.
 func TestSetContainerImage(t *testing.T) {

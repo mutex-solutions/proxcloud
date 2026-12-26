@@ -96,6 +96,8 @@ type fnCluster struct {
 	beforePolicy func()
 	// beforeSecretPatch is the same for the next patch of a Secret.
 	beforeSecretPatch func()
+	// onApply, when set, runs once inside the next apply of a Deployment.
+	onApply func()
 	// siteWide answers the read of the site-wide internet allow (nil: it is there, as with every chart of this
 	// release).
 	siteWide func(context.Context) (map[string]any, error)
@@ -339,6 +341,10 @@ func (c *fnCluster) ApplyCR(_ context.Context, _, _, plural string, obj map[stri
 		}
 		c.policies[key] = obj
 		return nil
+	}
+	if on := c.onApply; on != nil {
+		c.onApply = nil
+		on()
 	}
 	if err := c.called("ApplyCR"); err != nil {
 		return err

@@ -276,7 +276,6 @@ func (j *Job) Run(ctx context.Context) (int, error) {
 		cancel()
 	}
 	j.sweepKamajiOrphans(ctx)
-	j.sweepDbaasOrphans(ctx)
 	j.detectProxmoxCapabilities(ctx)
 	return total, nil
 }
@@ -914,13 +913,30 @@ func (j *Job) syncDbaasService(ctx context.Context, p *project.Project, es *exte
 	return st.Created + st.Updated
 }
 
-// sweepDbaasOrphans runs each dbaas provider's service-level orphan sweep once per sync cycle:
-// deleted databases whose ArgoCD cascade has finished (LB Service gone) get their marker + auth
-// secrets reaped and (when the project namespace empties out) the namespace GC'd.
-func (j *Job) sweepDbaasOrphans(ctx context.Context) {
+// SweepDatabases runs each dbaas provider's service-level orphan sweep: deleted databases whose ArgoCD cascade has finished
+// (LB Service gone) get their marker + auth secrets reaped and (when the project namespace empties out) the namespace
+// GC'd. A maintenance job, as ExpireBackups is, so that a site which charges nothing cleans up too.
+func (j *Job) SweepDatabases(ctx context.Context) {
+	j.eachDbaas(ctx, func(es *externalservice.ExternalService, ds *dbaas.Service) {
+		if pending, err := ds.FinalizeAllOrphans(ctx); err != nil {
+			j.log.Warn("syncjob: dbaas orphan sweep", "serviceId", es.ID, "pending", pending, "err", err)
+		}
+	})
+}
+
+// ExpireBackups gives the backup buckets on the platform's own store their expiry rules (dbaas.ExpireOldBackups).
+func (j *Job) ExpireBackups(ctx context.Context) {
+	j.eachDbaas(ctx, func(es *externalservice.ExternalService, ds *dbaas.Service) {
+		if err := ds.ExpireOldBackups(ctx); err != nil {
+			j.log.Warn("syncjob: expiry of deleted database backups", "serviceId", es.ID, "err", err)
+		}
+	})
+}
+
+func (j *Job) eachDbaas(ctx context.Context, do func(*externalservice.ExternalService, *dbaas.Service)) {
 	services, err := j.services.ListByType(ctx, externalservice.TypeCloud)
 	if err != nil {
-		j.log.Error("syncjob: list services for dbaas sweep", "err", err)
+		j.log.Error("syncjob: list services for the upkeep of databases", "err", err)
 		return
 	}
 	for i := range services {
@@ -930,12 +946,9 @@ func (j *Job) sweepDbaasOrphans(ctx context.Context) {
 		}
 		ds, err := j.dbaasFor(es)
 		if err != nil {
-			j.log.Error("syncjob: build dbaas service for sweep", "serviceId", es.ID, "err", err)
+			j.log.Error("syncjob: build dbaas service for the upkeep of databases", "serviceId", es.ID, "err", err)
 			continue
 		}
-		pending, err := ds.FinalizeAllOrphans(ctx)
-		if err != nil {
-			j.log.Warn("syncjob: dbaas orphan sweep", "serviceId", es.ID, "pending", pending, "err", err)
-		}
+		do(es, ds)
 	}
 }

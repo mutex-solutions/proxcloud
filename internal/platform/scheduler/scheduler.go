@@ -99,7 +99,7 @@ const (
 	// LostMachinesSpec: every 15 seconds, a maintenance job: machines of a managed platform that Proxmox says are off.
 	LostMachinesSpec = "*/15 * * * * *"
 
-	// DNSNamesSpec: every minute at :10, a maintenance job: DNS records the portal wants that do not stand yet.
+	// DNSNamesSpec: every minute at :10, two maintenance jobs, for each group of zones one: DNS records the portal wants that do not stand yet.
 	DNSNamesSpec = "10 * * * * *"
 
 	// CertificatesSpec: every minute at :20, a maintenance job: certificates the portal gets by itself are ordered and
@@ -107,6 +107,11 @@ const (
 	CertificatesSpec = "20 * * * * *"
 	// CertificatePlacesSpec: every minute at :35, a maintenance job: places that do not run the certificate of now yet.
 	CertificatePlacesSpec = "35 * * * * *"
+
+	// DatabaseSweepSpec: every 15 minutes, a maintenance job: what a deleted managed database leaves on its cluster.
+	DatabaseSweepSpec = "5 4/15 * * * *"
+	// BackupExpirySpec: every 15 minutes, a maintenance job: the lifecycle rules of the backup buckets on the platform's store.
+	BackupExpirySpec = "5 9/15 * * * *"
 )
 
 // Job is a lock-guarded scheduled task.

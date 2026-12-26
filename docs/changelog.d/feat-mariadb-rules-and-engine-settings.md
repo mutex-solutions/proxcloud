@@ -19,7 +19,7 @@
   installation with 160 GiB disks for the `dbaas` machines; without it with 40 GiB as before.
 - **An engine can be taken off sale without hurting its databases**: `"closed": true` in the provider's
   `config.database.engines` stops new, empty databases and nothing else: a backup can still be restored into a new one
-  ([details](docs/managed-dbaas.md#provider-registration)).
+  ([details](docs/managed-dbaas.md#provider-registration)). On a managed-services platform the tick does it for MariaDB.
 - **The page of a MariaDB database shows how many instances are ready** and, while it is not ready, what its operator says.
 - `config.database.mariadbStagingGi`: the room on a database machine's disk for the copies of a MariaDB backup or restore.
 

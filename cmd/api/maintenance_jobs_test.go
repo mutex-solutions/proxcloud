@@ -1,7 +1,10 @@
 package main
 
 import (
+	"fmt"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,14 +20,43 @@ func TestMaintenanceJobs(t *testing.T) {
 		}
 		return out
 	}
-	if got := names(maintenanceJobs(nil, nil, nil, nil)); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames", "certificates", "certificatePlaces"}) {
+	if got := names(maintenanceJobs(nil, nil, nil, nil, nil)); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames", "dnsNamesPowerDNS", "certificates", "certificatePlaces", "databaseSweep", "backupExpiry"}) {
 		t.Errorf("without managed services: %v", got)
 	}
-	jobs := maintenanceJobs(nil, nil, nil, &platformlife.LostMachines{})
-	if got := names(jobs); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames", "certificates", "certificatePlaces", "platformLostMachines"}) {
+	jobs := maintenanceJobs(nil, nil, nil, nil, &platformlife.LostMachines{})
+	if got := names(jobs); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames", "dnsNamesPowerDNS", "certificates", "certificatePlaces", "databaseSweep", "backupExpiry", "platformLostMachines"}) {
 		t.Fatalf("with managed services: %v", got)
 	}
-	if j := jobs[4]; j.Spec != scheduler.LostMachinesSpec || j.AtMostFor != time.Minute || j.AtLeastFor != 10*time.Second || j.Fn == nil {
+	if j := jobs[7]; j.Spec != scheduler.LostMachinesSpec || j.AtMostFor != time.Minute || j.AtLeastFor != 10*time.Second || j.Fn == nil {
 		t.Errorf("%+v", j)
+	}
+}
+
+// docs/jobs-scheduling.md lists every maintenance job with the times it has here, and no other one.
+func TestMaintenanceJobsAreDocumented(t *testing.T) {
+	doc, err := os.ReadFile("../../docs/jobs-scheduling.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, part, _ := strings.Cut(string(doc), "\n### Maintenance jobs\n")
+	part, _, _ = strings.Cut(part, "\n### ")
+	short := func(d time.Duration) string {
+		if d%time.Minute == 0 {
+			return fmt.Sprintf("%dm", d/time.Minute)
+		}
+		return fmt.Sprintf("%ds", d/time.Second)
+	}
+	jobs := maintenanceJobs(nil, nil, nil, nil, &platformlife.LostMachines{})
+	for _, j := range jobs {
+		row := func(line string) bool {
+			c := strings.Split(line, " | ")
+			return len(c) == 5 && c[0] == "| `"+j.Name+"`" && c[1] == "`"+j.Spec+"`" && c[3] == short(j.AtMostFor)+" / "+short(j.AtLeastFor)
+		}
+		if !slices.ContainsFunc(strings.Split(part, "\n"), row) {
+			t.Errorf("no row for %s, %s, %s / %s", j.Name, j.Spec, short(j.AtMostFor), short(j.AtLeastFor))
+		}
+	}
+	if n := strings.Count(part, "\n| `"); n != len(jobs) {
+		t.Errorf("%d jobs in the table, want %d", n, len(jobs))
 	}
 }

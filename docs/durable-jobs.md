@@ -176,7 +176,8 @@ transaction that ends the try.
   A time the authority names is waited for and is no failure.
 - Before each try `Engine.Door` says whether the project can prove the names: today, whether a DNS token of it reaches each domain.
   When not, no order reaches the authority. The try waits for five minutes with the reason `dns_access`, and somebody who stores
-  or checks a token sets it going at once (`Engine.Hurry`; not one that the authority asked to wait). An order for a certificate that is
+  or checks a token sets it going at once (`Engine.Hurry`; not one that the authority asked to wait), and so does whoever reads
+  that certificate once the access is there, for its own order alone. An order for a certificate that is
   gone, asks for something else or has newer content by then ends there (`SUPERSEDED`).
 - Whoever deletes a certificate, or changes what it asks for, ends its order in the same transaction (`Engine.Locked`, `Cancel`): no
   record is written and no certificate made for it any more, and what a try had written is still removed.

@@ -26,6 +26,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
@@ -48,8 +50,8 @@ const (
 	// run that is a little early still counts as the next one.
 	functionUnreadyAfter = 30 * time.Second
 	// functionFinishBound is how long one caller may take to bring a function in line with a settled deployment, and
-	// functionFinishMargin how much longer its mark on the record keeps the others out: room for the clocks of two
-	// portal processes to differ. A caller that died is replaced after both.
+	// functionFinishMargin how much longer its mark on the record keeps the others out: room for a call that the
+	// cluster still works on when the caller gives up. A caller that died is replaced after both.
 	functionFinishBound  = time.Minute
 	functionFinishMargin = 30 * time.Second
 )
@@ -520,21 +522,27 @@ func (h *Handler) closeDeployment(ctx context.Context, fs *function.Service, dep
 //
 // One caller at a time does it: a call of the cluster that another one makes late, when the function has gone on to its
 // next deployment, would hit that one. The caller marks the record (finishingUntil), and its calls end before the mark
-// does. Whoever finds a mark leaves the function to its writer. If that one fails, or dies, the deploy sync settles the
-// deployment again. No lock of the database is held meanwhile: sandbox commands can hold every connection that such
-// locks have for minutes, and a slow cluster would hold them here.
+// does. The mark is set and compared on the database's clock: those of two replicas may differ. Whoever finds a mark
+// leaves the function to its writer. If that one fails, or dies, the deploy sync settles the deployment again. No lock of
+// the database is held meanwhile: sandbox commands can hold every connection that such locks have for minutes, and a slow
+// cluster would hold them here.
 func (h *Handler) finishDeployment(ctx context.Context, fs *function.Service, dep *functionDeployment) {
 	l := slog.With("function", dep.FunctionID, "deployment", dep.ID)
-	now := time.Now().UTC().Truncate(time.Microsecond) // as exact as the database compares
-	work, cancel := context.WithDeadline(ctx, now.Add(functionFinishBound))
+	work, cancel := context.WithTimeout(ctx, functionFinishBound) // counts from before the mark, so it ends before the mark does
 	defer cancel()
-	until := now.Add(functionFinishBound + functionFinishMargin)
-	won, err := h.fns.SetFieldsOne(work, pgdoc.M{"_id": dep.FunctionID, "deployingId": dep.ID,
-		"$or": []pgdoc.M{{"finishingUntil": nil}, {"finishingUntil": pgdoc.M{"$lt": now}}}}, pgdoc.M{"finishingUntil": until}, nil)
+	mark := h.fns.DB().Pool.QueryRow
+	if tx, err := h.fns.DB().Tx(work); err == nil { // the caller's transaction
+		mark = tx.QueryRow
+	}
+	var until string // the mark as it is stored: it is taken away by its value
+	err := mark(work, `UPDATE "`+h.fns.Name()+`" SET doc = doc || jsonb_build_object('finishingUntil', clock_timestamp()+$3*interval '1 microsecond')
+	 WHERE id=$1 AND doc->>'deployingId'=$2 AND coalesce((doc->>'finishingUntil')::timestamptz < clock_timestamp(), true)
+	 RETURNING doc->>'finishingUntil'`, dep.FunctionID, dep.ID, (functionFinishBound + functionFinishMargin).Microseconds()).Scan(&until)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return
+	}
 	if err != nil {
 		l.Warn("function: mark a settled deployment", "err", err)
-	}
-	if err != nil || !won {
 		return
 	}
 	defer func() { // the mark went with the claim, or the claim stays and the next caller need not wait

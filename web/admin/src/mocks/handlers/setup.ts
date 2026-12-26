@@ -118,7 +118,7 @@ on("GET /admin/setup/status", ({ query }) => {
     const blocked = (id: string) => ({ id, state: "blocked", summary: "Needs a saved Proxmox provider", items: [] })
     return {
       data: {
-        serviceId: "", live: false, seedUrl: MOCK_API_BASE, unpricedDatabaseEngines,
+        serviceId: "", live: false, seedUrl: MOCK_API_BASE, restoreOnlyDatabaseEngines: [], unpricedDatabaseEngines,
         steps: [{ id: "connect", state: "todo", summary: "No Proxmox provider is saved", items: [] }, blocked("network"), blocked("storage"), blocked("templates"), catalogStep(), blocked("golive"), blocked("managed")],
       },
     }
@@ -151,7 +151,7 @@ on("GET /admin/setup/status", ({ query }) => {
     templatesStep(p, live),
     catalogStep(p),
   ]
-  return { data: { serviceId: p.id, live, seedUrl, steps: [...steps, goLiveStep(p, steps), managedStep(p)], unpricedDatabaseEngines } }
+  return { data: { serviceId: p.id, live, seedUrl, steps: [...steps, goLiveStep(p, steps), managedStep(p)], restoreOnlyDatabaseEngines: [], unpricedDatabaseEngines } }
 })
 
 // The script the API generates (pve.PlatformSetupScript), shortened: the same inputs and the same refusal.

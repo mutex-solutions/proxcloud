@@ -694,7 +694,7 @@ func TestTheSweepLeavesWhatWentToAnotherProject(t *testing.T) {
 			}
 		}
 		passing = true
-		w.Sweep(ctx)
+		w.Sweep(ctx, InInternet)
 		if passing {
 			t.Fatal("the hook did not run")
 		}
@@ -900,8 +900,8 @@ func TestTheSiteTakesNamesWhileWorkWaits(t *testing.T) {
 	change := func(ctx context.Context) error {
 		return w.Store.DB().WithTx(ctx, func(tc context.Context) error { return w.Store.DB().LockXact(tc, SiteNames) })
 	}
-	if err := w.lock(ctx, []string{"dns-zone:a"}, func(ctx context.Context) error {
-		if err := w.lock(ctx, []string{"dns-zone:b"}, func(context.Context) error { return nil }); err != nil {
+	if err := w.lock(ctx, "p1", nil, []string{"dns-zone:a"}, func(ctx context.Context) error {
+		if err := w.lock(ctx, "p1", nil, []string{"dns-zone:b"}, func(context.Context) error { return nil }); err != nil {
 			t.Errorf("work in two zones at a time: %v", err)
 		}
 		short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)

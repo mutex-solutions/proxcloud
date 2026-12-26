@@ -67,7 +67,7 @@ RULES = (
     # CHANGELOG.md is read by a Go test too (TestEveryReleaseHasItsPreviousBOM), but only a release pull request
     # edits it (change log fragments, assemble_changelog.py check), and a release sets the BOM's release line,
     # which runs go-test: the file alone selects only the script tests that read it.
-    ("docs", r"docs/(managed-services|proxmox-permissions|vm-artifact-publishing|billing|managed-k8s|cloud-integration)\.md$", ("go_test",)),
+    ("docs", r"docs/(managed-services|proxmox-permissions|vm-artifact-publishing|billing|managed-k8s|cloud-integration|jobs-scheduling)\.md$", ("go_test",)),
     # Its Helm example is rendered by deploy/tests/test_compose_production.py, a step of go-test.
     ("docs", r"docs/update-check\.md$", ("go_test",)),
     ("docs", r"docs/releases/|(CHANGELOG|SECURITY)\.md$", ("installer",)),
@@ -106,6 +106,8 @@ RULES = (
     # Read by TestMenuURLPlaceholders (internal/platform/admin): the API offers what the client portal fills.
     ("web_client", r"web/client/src/lib/menu-url-placeholders\.json$", ("go_test",)),
     ("web_admin", r"web/admin/", ("spa:admin", "web-admin", "filesystem")),
+    # Read by TestSellMariaDBFromTheConsoleToTheCustomer (test/integration): what the settings page sends to the API.
+    ("web_admin", r"web/admin/e2e-smoke/platform-sell-mariadb\.json$", ("go_test",)),
     # Read by TestWriteToolsAreClassified (internal/platform/mcp): the docs list of destructive replace tools.
     ("web_admin", r"web/admin/src/docs/content/reference/mcp-server\.md$", ("go_test",)),
     # web/Dockerfile, nginx.conf, the entrypoint, web/tests: both console images, and the installer job

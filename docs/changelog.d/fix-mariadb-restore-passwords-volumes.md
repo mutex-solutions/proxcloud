@@ -2,9 +2,9 @@
 
 - **Deleting a MariaDB database now deletes its volumes**, also while the project has other databases. They stayed for good.
   The provider's credential needs `get` and `delete` on volume claims for it, as for the rebuild of an instance: a
-  managed-services platform gets them with `proxcloud-platform` 0.1.6 or later, once the platform BOM names it, a database
+  managed-services platform gets them with its upgrade to this release (`proxcloud-platform` 0.1.9), a database
   cluster you run yourself with `deploy/dbaas-cluster/rbac.yaml`. Until then the volumes stay, and with them the database's
-  secrets and the project's namespace. The API's log says so, and each sync tries again.
+  secrets and the project's namespace. The API's log says so, and each sweep tries again.
 - **Volumes of MariaDB databases that were deleted before this version stay** while the project has a database. The guide has the
   [commands that list them](docs/managed-dbaas.md#the-volumes-of-a-deleted-mariadb-database).
 - **A MariaDB copy that was restored from the console or through the API before this version and never started is not repaired by the upgrade.** Leave copies

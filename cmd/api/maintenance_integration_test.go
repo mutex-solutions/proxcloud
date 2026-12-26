@@ -12,10 +12,16 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/syncjob"
 	"github.com/mutex-solutions/proxcloud/internal/config"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platform/scheduler"
+	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
 // timerDB is a PostgreSQL of this test's own (the other databases of this package are opt-in and CI has none).
@@ -104,5 +110,52 @@ func TestStopDrainsMaintenance(t *testing.T) {
 	time.Sleep(1500 * time.Millisecond)
 	if n := len(started); n != 0 {
 		t.Errorf("%d runs after the stop", n)
+	}
+}
+
+// upkeepCluster is a database cluster that nobody has a database on.
+type upkeepCluster struct {
+	dbaas.K8sAPI
+	sweeps *atomic.Int32
+}
+
+func (c upkeepCluster) ListSecretsAllNamespaces(context.Context, string) ([]map[string]any, error) {
+	c.sweeps.Add(1)
+	return nil, nil
+}
+
+// A site with the scheduler off, as installed, cleans up after deleted databases and gives its backup buckets their rules
+// all the same, by the jobs that main registers.
+func TestBackupUpkeepRunsWithBillingOff(t *testing.T) {
+	db := timerDB(t)
+	if _, err := db.C("externalService").InsertOne(t.Context(), pgdoc.M{"_id": "db", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic, "config": pgdoc.M{"provider": "dbaas"}}); err != nil {
+		t.Fatal(err)
+	}
+	var sweeps, rules atomic.Int32
+	services := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key"))
+	databases := syncjob.New(project.NewRepo(db), services, cloud.NewRepo(db), nil).WithDbaasFactory(func(es *externalservice.ExternalService) (*dbaas.Service, error) {
+		return dbaas.NewWithAPI(upkeepCluster{sweeps: &sweeps}, dbaas.Config{
+			BackupProjects: func(context.Context) ([]string, error) { return []string{"p1"}, nil },
+			ExpireBackups:  func(context.Context, string, []string, time.Time) error { rules.Add(1); return nil },
+		}, es.ID), nil
+	})
+	if _, err := databases.Run(t.Context()); err != nil || sweeps.Load() != 0 || rules.Load() != 0 {
+		t.Fatalf("the services sync does it, which needs the scheduler: %v, %d sweeps, %d buckets", err, sweeps.Load(), rules.Load())
+	}
+	var jobs []scheduler.Job
+	for _, j := range maintenanceJobs(nil, nil, nil, databases, nil) {
+		if j.Name == "databaseSweep" || j.Name == "backupExpiry" {
+			j.Spec = "* * * * * *" // instead of every 15 minutes
+			jobs = append(jobs, j)
+		}
+	}
+	log, l := slog.New(slog.DiscardHandler), lock.New(db)
+	sched, maintenance := scheduler.New(l), scheduler.New(l)
+	registerMaintenance(maintenance, jobs, log)
+	startTimers(&config.Config{}, sched, maintenance, log)
+	time.Sleep(3500 * time.Millisecond)
+	drainTimers(t.Context(), log, sched, maintenance)
+	if sweeps.Load() == 0 || rules.Load() == 0 {
+		t.Errorf("%d sweeps and %d buckets with the scheduler off", sweeps.Load(), rules.Load())
 	}
 }

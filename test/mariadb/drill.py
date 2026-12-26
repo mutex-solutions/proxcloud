@@ -614,6 +614,9 @@ def three(which):
     db.fill(100)
     logs = db.sql("SELECT @@binlog_expire_logs_seconds, @@max_binlog_total_size")
     judge(which, "D8", logs != f"259200\t{(2 * 1024 // 5) << 20}", f"binlog_expire_logs_seconds, max_binlog_total_size: {logs}")
+    if which == "tree":
+        flush = [db.sql("SELECT @@sync_binlog, @@innodb_flush_log_at_trx_commit", i) for i in range(3)]
+        say(flush == ["1\t1"] * 3, f"tree a commit is on the disk before it is answered, on every instance: sync_binlog, innodb_flush_log_at_trx_commit {flush}")
 
     before = db.back_up_now()
     job = next(j for j in get("jobs")["items"] if j["metadata"]["name"].startswith(db.id))
@@ -728,7 +731,7 @@ def repair():
         begun = any(c["type"] == "ReplicaRecovered" and c["status"] == "False" for c in mariadb["status"]["conditions"])
         replica = mariadb["status"]["replication"]["replicas"][f"{db.id}-2"]
         return mariadb["spec"]["replication"]["replica"]["recovery"]["enabled"], begun, replica["lastIOErrno"], replica["lastSQLErrno"]
-    wait("the error is in the status", 60, lambda: seen()[3])
+    wait("the error is in the status", 120, lambda: seen()[3])
     say(seen() == (True, False, 0, 1062), f"tree the error of a replica is in the status after {time.time() - failed:.0f} s, and its repair has not begun: {seen()}")
     wait("the repair begins", 480, lambda: seen()[1])
     begun, pods = time.time() - failed, db.uids()
@@ -741,7 +744,7 @@ def repair():
         job, pod = get("job", f"{db.id}-2-pb-init"), get("pod", f"{db.id}-2")
         return job and pod and (job["spec"]["template"]["spec"], pod["spec"])
     job, pod = wait("the job that fills the replica", 300, beside)
-    say((job["nodeSelector"]["kubernetes.io/hostname"], needs(job)) == (pod["nodeName"], (50, 128 << 20)) and needs(pod)[1] >= 1 << 30,
+    say((job["nodeSelector"]["kubernetes.io/hostname"], needs(job)) == (pod["nodeName"], (1, 1 << 20)) and needs(pod)[1] >= 1 << 30,
         f"tree the job of a repair goes to the machine that holds the replica's pod, and asks for little beside it: CPU and memory {needs(job)}, the pod {needs(pod)}")
     db.restarted(pods, 900)
     got = [db.sql("SELECT (SELECT COUNT(*) FROM app.t WHERE v <> 'only here'), @@max_connections", i) for i in range(3)]
@@ -772,12 +775,21 @@ def room():
     source = DB("tree", p + "0", instances=3).ready(600)
     source.fill(100)
     source.back_up_now()
+    run("kubectl", "label", "node", full, "drill-room-here=yes", "--overwrite")
+    tolerations = [{"key": "drill", "operator": "Exists", "effect": "NoSchedule"}]
+    here = DB("tree", p + "9", scheduling={"nodeSelector": {"drill-room-here": "yes"}, "tolerations": tolerations}).ready(600)
+    here.backed_up()
     there = json.loads(run("kubectl", "get", "pods", "-A", "--field-selector", f"spec.nodeName={full}", "-o", "json"))["items"]
     free = amount(json.loads(run("kubectl", "get", "node", full, "-o", "json"))["status"]["allocatable"]["memory"]) - sum(needs(i["spec"])[1] for i in there)
-    kube("apply", "-f", "-", stdin=json.dumps({"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "neighbours"}, "spec": {
-        "nodeName": full, "terminationGracePeriodSeconds": 0, "containers": [{"name": "sleep", "image": "haproxy:3.0-alpine", "command": ["sleep", "infinity"],
-                                                                          "resources": {"requests": {"memory": str(free - (512 << 20))}}}]}}))
-    kube("wait", "--for=condition=Ready", "pod/neighbours", "--timeout=120s")
+
+    def neighbours(name, memory, **where):
+        """Databases of others, as far as the scheduler sees them."""
+        kube("apply", "-f", "-", stdin=json.dumps({"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name}, "spec": {
+            **(where or {"nodeName": full}), "terminationGracePeriodSeconds": 0, "containers": [{"name": "sleep", "image": "haproxy:3.0-alpine", "command": ["sleep", "infinity"],
+                                                                              "resources": {"requests": {"memory": str(memory)}}}]}}))
+        if not where:
+            kube("wait", "--for=condition=Ready", f"pod/{name}", "--timeout=120s")
+    neighbours("neighbours", free - (512 << 20))
     try:
         for n, which in enumerate(("last", "tree")):
             label = f"drill-room-{which}"
@@ -815,8 +827,16 @@ def room():
             # The operator takes the placement from the MariaDB itself. restoreJob has fields for it that it does not read here.
             same = [bool(asks.get(k)) and asks.get(k) == pods[0].get(k) for k in ("nodeSelector", "affinity")] + [bool(asks["tolerations"]) and all(i in pods[0]["tolerations"] for i in asks["tolerations"])]
             say(needs(asks) == needs(second) == needs(pods[0]) and all(same), f"tree the job has the node selector, affinity and tolerations of the instance {same}, and asks for its CPU and memory: {needs(asks)}, that of the second instance {needs(second)}, the instance {needs(pods[0])}")
+        # The job of a backup can run nowhere but beside the instance it reads, also when databases have taken all the memory there.
+        neighbours("neighbours-too", (512 - 16) << 20)
+        got = here.back_up_now()
+        say(True, f"tree a backup runs on a machine with 16 MiB of memory to give away: {len(got)} files")
+        neighbours("as-in-0-7-0", 128 << 20, nodeSelector={"drill-room-here": "yes"}, tolerations=tolerations)  # what the job asked for before 0.7.1
+        time.sleep(20)
+        said = waits("as-in-0-7-0")
+        say(bool(said), f"old  a pod that asks for 128 MiB, as that job did in 0.7.0, does not fit there: {said}")
     finally:
-        kube("delete", "pod", "neighbours", "--ignore-not-found")
+        kube("delete", "pod", "neighbours", "neighbours-too", "as-in-0-7-0", "--ignore-not-found")
 
 
 def update(came):

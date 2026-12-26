@@ -2,6 +2,7 @@ package platformlife
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -225,6 +226,22 @@ func TestApplyPreset(t *testing.T) {
 		in = bare(func(s *Spec) { s.Network.Bridge, s.Clusters[0].ControlPlane.Replicas = "vmbr1", given })
 		if err := ApplyPreset(PresetStandard, &in.Spec, false); err != nil || in.Spec.Clusters[0].ControlPlane.Replicas != want || in.Spec.Clusters[0].NodeGroups[0].Count != 2 {
 			t.Errorf("standard where the release builds one, %d given: %+v %v", given, in.Spec.Clusters[0], err)
+		}
+	}
+
+	// Standard gives the dbaas machines the larger disk where MariaDB is on sale, and nobody else.
+	for _, tc := range []struct {
+		preset string
+		spec   *DatabasesSpec
+		want   string
+	}{{PresetStandard, sellsMariaDB(), "[40 40 160]"}, {PresetStandard, withMariaDB(), "[40 40 40]"}, {PresetHomelab, sellsMariaDB(), "[40 40 40]"}} {
+		in = bare(func(s *Spec) { s.Network.Bridge, s.Databases = "vmbr1", tc.spec })
+		var disks []int
+		for _, g := range apply(tc.preset, in).NodeGroups {
+			disks = append(disks, g.DiskGiB)
+		}
+		if fmt.Sprint(disks) != tc.want {
+			t.Errorf("%s with %+v: disks %v, want %s", tc.preset, tc.spec, disks, tc.want)
 		}
 	}
 
