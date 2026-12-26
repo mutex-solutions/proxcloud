@@ -44,6 +44,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
@@ -350,6 +351,7 @@ type SmokePVE interface {
 	FreeVMID(ctx context.Context, from int) (int, error)
 	PassOver(ctx context.Context, node string, src int, o pve.CloneOpts, err error) error
 	GetVMStatus(ctx context.Context, node string, vmid int) (*pve.VMStatus, error)
+	Nodes(ctx context.Context) ([]pve.Node, error)
 	WaitTask(ctx context.Context, upid pve.UPID) error
 	StorageContents(ctx context.Context, node, storage, content string, vmid int) ([]pve.StorageContent, error)
 	DeleteStorageVolume(ctx context.Context, node, storage, vol string) error
@@ -368,13 +370,21 @@ type SmokeExecutor struct {
 	Blocked func(ctx context.Context, digest string) (bool, error)
 	// Upstream reports whether the current verified catalog withdrew the digest (nil = never).
 	Upstream func(ctx context.Context, digest string) (bool, error)
+	// Others lists the VMs that other jobs of the provider have on its smoke-test network (Service.SmokeVMs; nil = none).
+	Others func(ctx context.Context, jobID string, p SmokePayload) ([]SmokeVM, error)
 	// Bounds (defaults: clone task 30m, boot 5m, cloud-init 10m, guest command 60s, poll 5s).
 	TaskWait, BootTimeout, CloudInitTimeout, ExecTimeout, Poll time.Duration
 	// FreeWait is the pause before a kept volume is freed again (default 1m).
 	FreeWait time.Duration
-	// GrowGiB is how much the test VM's root disk is grown (default 8 GiB).
+	// GrowGiB is how much the test VM's root disk is grown (0: 8 GiB; below 0: not at all, and its growth is not checked).
 	GrowGiB int
-	now     func() time.Time
+	// Template reads the template that is cloned and proves what it is (nil: the import the payload names). The payload has
+	// no package, tag or digest then (nvidia.go).
+	Template func(ctx context.Context) (pve.VMConfig, error)
+	// Then runs last, in the VM that passed every check: another check, or what makes a template of the VM, which is not
+	// removed then (nil: nothing).
+	Then func(ctx context.Context, f Fence, vmid int) error
+	now  func() time.Time
 }
 
 func (x *SmokeExecutor) defaults() {
@@ -396,7 +406,7 @@ func (x *SmokeExecutor) defaults() {
 	if x.Poll <= 0 {
 		x.Poll = 5 * time.Second
 	}
-	if x.GrowGiB <= 0 {
+	if x.GrowGiB == 0 {
 		x.GrowGiB = 8
 	}
 	if x.now == nil {
@@ -443,7 +453,10 @@ func (x *SmokeExecutor) guard(ctx context.Context, f Fence) error {
 // other errors are retried (this attempt's test VM is removed before returning).
 func (x *SmokeExecutor) Run(ctx context.Context, jobID string, p SmokePayload, f Fence) (err error) {
 	x.defaults()
-	if err := p.Validate(); err != nil {
+	if x.Template == nil {
+		err = p.Validate()
+	}
+	if err != nil {
 		return permanent(SmokeInvalidPayload, "the smoke job payload failed validation")
 	}
 	r, err := x.Receipts.LoadSmoke(ctx, jobID)
@@ -460,15 +473,8 @@ func (x *SmokeExecutor) Run(ctx context.Context, jobID string, p SmokePayload, f
 		// The result is recorded; only the test VM's removal is left.
 		return x.finishCleanup(ctx, f, jobID, p, r)
 	}
-	// A new acquisition never trusts an earlier attempt's test VM (its SSH key is gone with that
-	// process, and its state is unknown): remove it and start over.
-	if r.VMID > 0 {
-		if err := x.destroyOwned(ctx, f, jobID, p, r.VMID, r); err != nil && !noteLeft(r, err) {
-			return err
-		}
-		if err := x.checkpoint(ctx, f, r, SmokeQueued, func(n *SmokeReceipt) { n.VMID = 0 }); err != nil {
-			return err
-		}
+	if err := x.dropEarlier(ctx, f, jobID, p, r); err != nil {
+		return err
 	}
 	defer func() {
 		// Cleanup is always attempted: on a retryable error, the attempt's test VM goes now rather
@@ -493,6 +499,80 @@ func (x *SmokeExecutor) Run(ctx context.Context, jobID string, p SmokePayload, f
 		return x.record(ctx, f, jobID, p, r, SmokeFail, sf.code, sf.msg, checks)
 	}
 	return ferr
+}
+
+// dropEarlier removes the test VM of an earlier attempt. A new acquisition never trusts it: its SSH key is gone with that
+// process, and its state is unknown.
+func (x *SmokeExecutor) dropEarlier(ctx context.Context, f Fence, jobID string, p SmokePayload, r *SmokeReceipt) error {
+	if r.VMID == 0 {
+		return nil
+	}
+	if err := x.destroyOwned(ctx, f, jobID, p, r.VMID, r); err != nil && !noteLeft(r, err) {
+		return err
+	}
+	return x.checkpoint(ctx, f, r, SmokeQueued, func(n *SmokeReceipt) { n.VMID = 0 })
+}
+
+// SmokeVM is the VM of a smoke test, or of a job that adds the NVIDIA driver, that has been started and not removed.
+type SmokeVM struct {
+	ID       string // it is named and tagged with (SmokeVMName)
+	Node     string
+	VMID     int
+	Starting bool // its job runs now, and starts it if it has not yet
+}
+
+// errAddressTaken: the runner puts the job off (smokeLockRetry) and spends no attempt.
+var errAddressTaken = errors.New("the VM of another job still has the smoke-test network's address")
+
+// addressFree refuses a start beside the VM of another job when the smoke-test network has one address. The provider's lock
+// keeps the jobs apart, but it goes with the process that holds it, and the VM stays: until that job's next attempt or its
+// clean-up has removed it, nobody else starts one. A VM that Proxmox reports as stopped holds no address, and neither does one
+// whose node is offline or was taken out of the cluster: a test VM does not start with its node (onboot=0). When a node that is
+// there does not say, the job waits for the answer: that is no fault of its own.
+func (x *SmokeExecutor) addressFree(ctx context.Context, jobID string, p SmokePayload) error {
+	if x.Others == nil || p.Network.IP == "" {
+		return nil
+	}
+	others, err := x.Others(ctx, jobID, p)
+	if err != nil {
+		return err
+	}
+	for _, o := range others {
+		has, err := x.hasAddress(ctx, o)
+		if err != nil {
+			nodes, nerr := x.PVE.Nodes(ctx)
+			if nerr != nil {
+				return nerr // the provider does not answer at all
+			}
+			if !slices.ContainsFunc(nodes, func(n pve.Node) bool { return n.Node == o.Node && n.Status != "offline" }) {
+				continue
+			}
+			return fmt.Errorf("%w: VM %d on %s, which could not be read: %v", errAddressTaken, o.VMID, o.Node, err)
+		}
+		if has {
+			return fmt.Errorf("%w: VM %d on %s", errAddressTaken, o.VMID, o.Node)
+		}
+	}
+	return nil
+}
+
+// hasAddress tells whether o is still the VM of its job and runs, or is about to.
+func (x *SmokeExecutor) hasAddress(ctx context.Context, o SmokeVM) (bool, error) {
+	cfg, err := x.PVE.GetVMConfig(ctx, o.Node, o.VMID)
+	if pve.IsNotFound(err) || pve.IsForbidden(err) { // it is gone (owned)
+		return false, nil
+	}
+	if err != nil || isTemplate(cfg) || !smokeMine(cfg, o.ID) {
+		return false, err
+	}
+	if o.Starting {
+		return true, nil
+	}
+	st, err := x.PVE.GetVMStatus(ctx, o.Node, o.VMID)
+	if err != nil {
+		return false, err
+	}
+	return st.Status != "stopped", nil
 }
 
 // record commits the result (fenced), then removes the test VM.
@@ -579,7 +659,13 @@ func (x *SmokeExecutor) test(ctx context.Context, f Fence, jobID string, p Smoke
 		}
 	}
 	// The template must still be exactly this import (read only, never changed).
-	tcfg, err := importTemplateBy(ctx, x.PVE, TemplateName(p.importPayload()), p.Digest, p.Node, p.TemplateVMID)
+	read := x.Template
+	if read == nil {
+		read = func(ctx context.Context) (pve.VMConfig, error) {
+			return importTemplateBy(ctx, x.PVE, TemplateName(p.importPayload()), p.Digest, p.Node, p.TemplateVMID)
+		}
+	}
+	tcfg, err := read(ctx)
 	var le *LifecycleError
 	if errors.As(err, &le) {
 		return checks, failed(SmokeTemplateMismatch, le.Message)
@@ -606,6 +692,9 @@ func (x *SmokeExecutor) test(ctx context.Context, f Fence, jobID string, p Smoke
 		return checks, failed(SmokeTemplateMismatch, "the template has no readable scsi0 size")
 	}
 	checks.TemplateDiskBytes = base
+	if err := x.addressFree(ctx, jobID, p); err != nil {
+		return checks, err
+	}
 
 	// 1. Clone (VMID recorded before the call), into pool pc-templates, full, on the template's node.
 	pub, fp, err := ephemeralKey()
@@ -695,21 +784,27 @@ func (x *SmokeExecutor) test(ctx context.Context, f Fence, jobID string, p Smoke
 		return checks, err
 	}
 	// 3. Grow the root disk: cloud-init's growpart must extend the root filesystem.
-	if err := x.guard(ctx, f); err != nil {
-		return checks, err
-	}
-	up, err = x.PVE.ResizeDisk(ctx, p.Node, r.VMID, "scsi0", fmt.Sprintf("+%dG", x.GrowGiB))
-	if err == nil {
-		err = x.wait(ctx, up)
-	}
-	if err != nil {
-		if refused(err) {
-			return checks, failed(SmokeResizeFailed, "Proxmox refused to grow the smoke VM's disk")
+	if x.GrowGiB > 0 {
+		if err := x.guard(ctx, f); err != nil {
+			return checks, err
 		}
+		up, err = x.PVE.ResizeDisk(ctx, p.Node, r.VMID, "scsi0", fmt.Sprintf("+%dG", x.GrowGiB))
+		if err == nil {
+			err = x.wait(ctx, up)
+		}
+		if err != nil {
+			if refused(err) {
+				return checks, failed(SmokeResizeFailed, "Proxmox refused to grow the smoke VM's disk")
+			}
+			return checks, err
+		}
+	}
+	// 4. Start. The record says so first, and then the others are read: of two jobs that both lost sight of the lock, one at
+	// least sees the other.
+	if err := x.checkpoint(ctx, f, r, SmokeBooting, nil); err != nil {
 		return checks, err
 	}
-	// 4. Start.
-	if err := x.checkpoint(ctx, f, r, SmokeBooting, nil); err != nil {
+	if err := x.addressFree(ctx, jobID, p); err != nil {
 		return checks, err
 	}
 	if err := x.guard(ctx, f); err != nil {
@@ -824,7 +919,7 @@ cloudInit:
 	if root <= 0 {
 		return checks, failed(SmokeDiskUnverifiable, "the guest agent did not report the root filesystem size")
 	}
-	if root <= base {
+	if x.GrowGiB > 0 && root <= base {
 		return checks, failed(SmokeDiskNotGrown, fmt.Sprintf("the root filesystem (%d bytes) did not grow past the template disk (%d bytes) after a %d GiB grow", root, base, x.GrowGiB))
 	}
 	// 8. Kubernetes node image: kubelet (of the right version) and containerd are present.
@@ -848,6 +943,9 @@ cloudInit:
 			return checks, failed(SmokeK8sVersion, fmt.Sprintf("kubelet reports %q, the artifact is Kubernetes %s", checks.Kubelet, p.KubernetesVersion))
 		}
 	}
+	if x.Then != nil {
+		return checks, x.Then(ctx, f, r.VMID)
+	}
 	return checks, nil
 }
 
@@ -866,13 +964,17 @@ func (x *SmokeExecutor) cloudInitReason(ctx context.Context, f Fence, p SmokePay
 	if err != nil || len(out) > 64<<10 || json.Unmarshal([]byte(out), &v) != nil || len(v.V1.Errors) == 0 {
 		return ""
 	}
-	reason := strings.Map(func(c rune) rune {
+	return ": " + clip(printable(strings.Join(v.V1.Errors, "; ")), 300)
+}
+
+// printable is a guest's text with every control character as a space.
+func printable(s string) string {
+	return strings.ToValidUTF8(strings.Map(func(c rune) rune {
 		if c < ' ' || c == 0x7f {
 			return ' '
 		}
 		return c
-	}, strings.Join(v.V1.Errors, "; "))
-	return ": " + clip(strings.ToValidUTF8(reason, "?"), 300)
+	}, s), "?")
 }
 
 // rootFSBytes reads the "/" filesystem size from guest-get-fsinfo, falling back to df through the
@@ -1179,20 +1281,21 @@ func (x *SmokeExecutor) destroyOwned(ctx context.Context, f Fence, jobID string,
 
 var diskKeyRE = regexp.MustCompile(`^(scsi|virtio|ide|sata|efidisk|tpmstate|unused)\d+$`)
 
-// ownVolumes lists the volumes a test VM's config names that carry its VMID ("local-zfs:vm-9215-disk-0",
-// "local:9215/vm-9215-disk-0.qcow2", its cloud-init drive): what its destroy must remove.
+// ownVolumes lists the volumes a test VM's or a template's config names that carry its VMID ("local-zfs:vm-9215-disk-0",
+// "local:9215/vm-9215-disk-0.qcow2", a template's "local-zfs:base-9215-disk-0", its cloud-init drive): what its destroy must remove.
 func ownVolumes(cfg pve.VMConfig, vmid int) []string {
 	var out []string
 	for _, k := range slices.Sorted(maps.Keys(cfg)) {
 		vol, _, _ := strings.Cut(cfg.Str(k), ",")
-		if _, name, ok := strings.Cut(vol, ":"); ok && diskKeyRE.MatchString(k) && strings.Contains(name, fmt.Sprintf("vm-%d-", vmid)) {
+		if _, name, ok := strings.Cut(vol, ":"); ok && diskKeyRE.MatchString(k) &&
+			(strings.Contains(name, fmt.Sprintf("vm-%d-", vmid)) || strings.Contains(name, fmt.Sprintf("base-%d-", vmid))) {
 			out = append(out, vol)
 		}
 	}
 	return out
 }
 
-// leftVolumes: the test VM is gone and Proxmox kept volumes of it. A later look cannot prove whose a volume named for
+// leftVolumes: the VM is gone and Proxmox kept volumes of it. A later look cannot prove whose a volume named for
 // a free VMID is, so this is reported once, as a warning on the smoke record.
 type leftVolumes struct {
 	node string
@@ -1202,8 +1305,8 @@ type leftVolumes struct {
 }
 
 func (e *leftVolumes) Error() string {
-	return fmt.Sprintf("Proxmox removed test VM %d but these volumes of it are left or could not be checked: %s. On %s look with `pvesm list <store> --vmid %d` "+
-		"and remove each with `pvesm free <volume>`%s", e.vmid, strings.Join(e.vols, ", "), e.node, e.vmid, e.note)
+	return fmt.Sprintf("Proxmox removed VM %d but these volumes of it are left or could not be checked: %s. On %s look with `pvesm list <store> --vmid %d` "+
+		"and remove each with `pvesm free <volume>`, unless a VM has that number by now and its config names the volume%s", e.vmid, strings.Join(e.vols, ", "), e.node, e.vmid, e.note)
 }
 
 // noteLeft puts a leftVolumes error on the receipt as a warning (saved by the caller's next checkpoint) and reports
@@ -1384,6 +1487,29 @@ func (s PGSmokes) Latest(ctx context.Context, serviceID, node string, vmid int, 
 	return &r, nil
 }
 
+// SmokeVMs lists the VMs that other jobs of p's provider started on its smoke-test address and that their records do not know as
+// removed: of smoke tests and of the jobs that add the NVIDIA driver, whose record has two. jobID is the id the caller's own VM is
+// named with. A VM that is only being cloned is not among them: its job looks here itself before the start.
+func (s *Service) SmokeVMs(ctx context.Context, jobID string, p SmokePayload) ([]SmokeVM, error) {
+	if err := s.Smokes.Ensure(ctx); err != nil {
+		return nil, err
+	}
+	if err := s.Nvidia.Ensure(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.Pool.Query(ctx, `SELECT v.id, v.doc->'payload'->>'node', (v.doc->>'vmid')::int,
+	 coalesce(v.doc->>'step'=$1 AND j.state='running' AND j.lease_until>clock_timestamp(), false)
+	 FROM (SELECT id AS job, id, doc FROM "templateUpdateSmoke"
+	  UNION ALL SELECT n.id, part->>'id', part FROM "templateNvidia" n, LATERAL (VALUES (n.doc->'build'),(n.doc->'smoke')) parts(part)) v
+	 LEFT JOIN durable_job j ON j.id::text=v.job
+	 WHERE v.id<>$3 AND (v.doc->>'vmid')::int>0 AND v.doc->>'step' IN ($1,$2)
+	 AND v.doc->'payload'->>'serviceId'=$4 AND v.doc->'payload'->'network'->>'ip'=$5`, SmokeBooting, SmokeCleaning, jobID, p.ServiceID, p.Network.IP)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[SmokeVM])
+}
+
 // ForTemplate lists every smoke of a template, newest first (count = the next key suffix).
 func (s PGSmokes) ForTemplate(ctx context.Context, serviceID, node string, vmid int, digest string) ([]SmokeReceipt, error) {
 	out := []SmokeReceipt{}
@@ -1401,24 +1527,5 @@ func (s PGSmokes) Recent(ctx context.Context, limit int64) ([]SmokeReceipt, erro
 
 // DeadUncleaned lists DEAD smoke jobs whose receipt is not cleaned (the runner's dead-job pass).
 func (s PGSmokes) DeadUncleaned(ctx context.Context) ([]string, error) {
-	if err := s.DB.C(SmokeCollection).Ensure(ctx); err != nil {
-		return nil, err
-	}
-	rows, err := s.DB.Pool.Query(ctx, `SELECT j.id::text FROM durable_job j JOIN "templateUpdateSmoke" t ON t.id=j.id::text
-	 WHERE j.kind=$1 AND j.state='dead' AND j.last_error<>'cleaned_up' AND coalesce((t.doc->>'cleaned')::boolean,false)=false
-	 AND (j.last_error<>'cleanup_pending' OR j.finished_at IS NULL OR j.finished_at < clock_timestamp()-$2*interval '1 microsecond')
-	 ORDER BY j.finished_at NULLS FIRST LIMIT 20`, durablejobs.TemplateUpdateSmoke, cleanupRetryAfter.Microseconds())
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+	return deadUncleaned(ctx, s.DB, durablejobs.TemplateUpdateSmoke, SmokeCollection)
 }

@@ -22,8 +22,12 @@ export type GpuCapacityUsage = {
   visible: boolean
   region?: string
   // maxPerServer: the most one new server can get, since free GPUs can be on several hosts. maxOnOneSocket: the same when
-  // they must share a CPU socket (gpuSameSocket).
-  capacity: Array<{ model: string; available: number; total: number; maxPerServer?: number; maxOnOneSocket?: number }>
+  // they must share a CPU socket (gpuSameSocket). kubernetes: the same for the nodes of clusters, which get other cards;
+  // absent when the model has none for them, and maxPerServer there is the most one node can get.
+  capacity: Array<{
+    model: string; available: number; total: number; maxPerServer?: number; maxOnOneSocket?: number
+    kubernetes?: { available: number; total: number; maxPerServer: number }
+  }>
   warnings: string[]
 }
 
@@ -224,6 +228,8 @@ export type ProjectQuotaUsage = {
   gpu: {
     limits: Record<string, number>
     usage: Record<string, number>
+    // What the node groups of clusters may still get beyond their nodes that run. It counts as in use.
+    reserved?: Record<string, number>
     // False means the cache could not provide a trustworthy usage snapshot.
     // Limits remain useful for display, but the UI must not treat missing usage as zero.
     usageAvailable: boolean
@@ -247,6 +253,8 @@ export type Location = {
   region?: string
   displayName?: string
   resourceTypes?: string[]
+  /** Of a Kubernetes location: the Proxmox service that gets the workers. Absent where a create of a cluster is refused. */
+  computeServiceId?: string
   /** Backing provider: "proxmox" | "ceph-s3" | "rustfs" | "kamaji" | "dbaas" | "powerdns" | "dns-hosted". */
   provider?: string
   serviceName?: string

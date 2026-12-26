@@ -269,6 +269,16 @@ nodeGroups:
     # nodeLabels: {key: value}            # the kubelet sets these itself: a node can claim any of them
     # machineLabels: {node-restriction.kubernetes.io/key: value}  # CAPI sets these on the Node; the kubelet cannot
     # taints: [{key: k, value: v, effect: NoSchedule}]
+    # -- From chart 0.3.3. Every machine of the group gets count (1 to 16) cards of the Proxmox PCI mapping, whichever are
+    # free on its node when it starts. machineImageId then names a template with the NVIDIA driver, the container toolkit and
+    # nvidia as containerd's default runtime, and Cluster API's Proxmox provider has to be a build that reads the annotation
+    # vm.proxcloud.io/hostpci: with another one the machines come without a card. model is a name for the cards, a label on the
+    # nodes. taint: true gives the nodes nvidia.com/gpu=present:NoSchedule, so that only pods that ask for a card (or tolerate
+    # it) run there; it needs a group without GPUs that has a machine, and the first such group restarts the API servers once
+    # (one more admission plugin) and MetalLB's speakers one after the other (they tolerate it). Written when the group is
+    # made and kept: a change of any of the four replaces its machines. A machine is always replaced by deleting it first.
+    # With autoscale machineCountMin may be 0, beside a group without GPUs that has a machine.
+    # machineGPUs: {mapping: k8s-example, count: 1, model: nvidia-example, taint: true}
     # -- From chart 0.1.18, each part of the group's machine template (setting one replaces the group's machines):
     # pool: the group's Proxmox pool instead of proxmox.pool; addresses: the group's own address ranges inside the
     # network (an InClusterIPPool <release>-<group>; net0 takes its address there and none from proxmox.network.addresses);
@@ -333,6 +343,8 @@ addonCharts:
   nginxGatewayFabric: {repoURL: "oci://ghcr.io/nginx/charts", chart: nginx-gateway-fabric, version: "2.8.1"}
   # From chart 0.1.18: the sandbox chart, for addons.sandbox only.
   sandbox: {repoURL: "oci://ghcr.io/mutex-solutions/charts", chart: proxcloud-sandbox, version: "0.1.0"}
+  # From chart 0.3.3: for a cluster with a GPU node group only.
+  nvidiaDevicePlugin: {repoURL: "https://nvidia.github.io/k8s-device-plugin", chart: nvidia-device-plugin, version: "0.20.2"}
   nfsCsi: {repoURL: "https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts", chart: csi-driver-nfs, version: "4.13.6"}
 
 # -- Images of the services-side proxmox-csi controller (proxmox.csi.gateway), the versions of chart proxmoxCsi above.
@@ -348,6 +360,10 @@ addons:
   metricsServer: {enabled: true}
   certManager: {enabled: false}
   nginxGatewayFabric: {enabled: false}
+  # -- From chart 0.3.3. NVIDIA's device plugin, by which pods ask for nvidia.com/gpu. Rendered only when a node group has
+  # machineGPUs. Turn it off for the whole GPU Operator (with its driver and toolkit off: both are in the node image). With
+  # neither, no pod gets a card, and the autoscaler takes the nodes of such a group for ones that are not ready.
+  nvidiaDevicePlugin: {enabled: true}
   # Legacy compatibility only: preserves an existing release on a chart bump. Not offered at create.
   ingress: {enabled: false}
   # -- From chart 0.1.18. The platform-owned sandbox cluster only: the sandbox chart (addonCharts.sandbox) in mode

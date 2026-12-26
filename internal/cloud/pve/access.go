@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"path"
@@ -102,6 +103,7 @@ const (
 	roleCSI        = "ProxCloudCSI"
 	roleTemplate   = "PVETemplateUser"
 	roleISOStorage = "PVEDatastoreAdmin"
+	roleMapping    = "PVEMappingUser"
 )
 
 // ClusterTokenScope is what one tenant cluster's tokens may touch.
@@ -110,6 +112,7 @@ type ClusterTokenScope struct {
 	BootStorage        string // where CAPMOX clones the workers' boot disks
 	ISOStorage         string // where CAPMOX uploads the bootstrap ISO
 	Zone, Vnet         string
+	GPUMappings        []string // the PCI mappings of its node groups with GPUs
 }
 
 // ClusterTokens are the tokens of one cluster. CAPMOX stays on the management side. No CSI token is minted: tenant
@@ -145,7 +148,27 @@ func (c *Client) MintClusterTokens(ctx context.Context, clusterID string, sc Clu
 			return t, err
 		}
 	}
-	return t, nil
+	return t, c.GrantClusterGPUs(ctx, clusterID, sc.GPUMappings)
+}
+
+// GrantClusterGPUs lets a cluster's CAPMOX token give machines the cards of mappings. The rows go with the token
+// (DeleteAPIToken). Proxmox wants Permissions.Modify of the caller on each mapping's path, and a token has no more than its
+// user: capmox@pve needs the role there too. When one is refused, those before it are taken back.
+func (c *Client) GrantClusterGPUs(ctx context.Context, clusterID string, mappings []string) error {
+	row := func(ctx context.Context, mapping string, del bool) error {
+		return c.SetACL(ctx, "/mapping/pci/"+mapping, roleMapping, []string{capiUser + "!" + clusterID}, del)
+	}
+	for i, id := range mappings {
+		if err := row(ctx, id, false); err != nil {
+			for _, done := range mappings[:i] {
+				if uerr := row(context.WithoutCancel(ctx), done, true); uerr != nil {
+					slog.Warn("pve: take back the GPUs of a cluster token", "cluster", clusterID, "mapping", done, "err", uerr)
+				}
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 // SandboxPool holds the sandbox machines of a managed platform (platformlife, spec.sandbox): the node group `sandbox` of
@@ -592,6 +615,45 @@ func ManagedACLs(portalTokenID, boot, iso, importStorage string) []ManagedACL {
 		acls = append(acls, ManagedACL{"/storage/" + importStorage, KubeMintRole, false, portal, portalTokenID})
 	}
 	return acls
+}
+
+// KubernetesGPUACLs are the rows on a PCI mapping whose cards go to Kubernetes nodes, for the portal token portalTokenID: what
+// GrantClusterGPUs needs to give the token of a cluster its row there. A cluster's token has no more than its user, so
+// capmox@pve has the role. Proxmox takes Permissions.Modify alone for such a row, and a row on the mapping replaces what
+// /mapping/pci passes down, so the platform role stands there again. Never on /mapping/pci itself: with Permissions.Modify a
+// stolen portal token can give anybody the devices of the mappings below. ManagedSetupScript and installer stage 10
+// (kube_gpu_acls) write the same rows; a test keeps them equal.
+func KubernetesGPUACLs(portalTokenID, mapping string) []ManagedACL {
+	portal, _, _ := strings.Cut(portalTokenID, "!")
+	path := "/mapping/pci/" + mapping
+	return []ManagedACL{
+		{path, roleMapping, false, capiUser, ""},
+		{path, KubeMintRole, false, portal, portalTokenID},
+		{path, PlatformRole, false, portal, portalTokenID},
+	}
+}
+
+// KubernetesGPURights says what of KubernetesGPUACLs is missing on a mapping, one line each: for the portal by what its token
+// may do there, for capmox@pve by the row, which Proxmox shows only to a token that may write it.
+func (c *Client) KubernetesGPURights(ctx context.Context, mapping string) ([]string, error) {
+	path := "/mapping/pci/" + mapping
+	missing, err := c.MissingPrivileges(ctx, []PrivCheck{{Path: path, Privs: []string{"Mapping.Audit", "Mapping.Use", "Permissions.Modify"}}})
+	if err != nil {
+		return nil, err
+	}
+	if len(missing) > 0 {
+		return []string{"The portal token lacks " + missing[0]}, nil
+	}
+	acls, err := c.ListACL(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(acls, func(a ACLEntry) bool {
+		return a.Path == path && a.Type == "user" && a.UGID == capiUser && a.RoleID == roleMapping
+	}) {
+		return []string{capiUser + " has no " + roleMapping + " on " + path + ", and the token of a cluster has no more than its user"}, nil
+	}
+	return nil, nil
 }
 
 // CAPIPrivileges is what CAPITokenID must hold, per ACL path, for the platform's CAPMOX and for the job that builds

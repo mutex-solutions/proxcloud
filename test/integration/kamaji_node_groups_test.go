@@ -128,6 +128,11 @@ type mdKube struct {
 	err  error
 }
 
+// GetApplication answers a cluster without live node groups: these tests go by the row.
+func (k *mdKube) GetApplication(context.Context, string, string) (map[string]any, error) {
+	return map[string]any{}, k.err
+}
+
 func (k *mdKube) ListMachineDeployments(context.Context, string, string) ([]map[string]any, error) {
 	return k.mds, k.err
 }

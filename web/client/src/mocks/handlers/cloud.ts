@@ -41,8 +41,9 @@ on("GET /project/:pid/gpu-capacity", ({ opts }) => ({
     // region catalog: nvidia-a10 has a project limit (quota tile + region-free note); the rest
     // have no limit (region availability tiles), incl. a sold-out model.
     capacity: [
-      { model: "nvidia-a10", available: 3, total: 4 },
+      { model: "nvidia-a10", available: 3, total: 4, kubernetes: { available: 0, total: 1, maxPerServer: 0 } },
       { model: "nvidia-a100-80gb", available: 7, total: 16, maxPerServer: 4, maxOnOneSocket: 3 },
+      { model: "nvidia-h100", available: 0, total: 0, kubernetes: { available: 2, total: 4, maxPerServer: 1 } }, // for nodes alone
       { model: "nvidia-l40s", available: 0, total: 24 },
     ],
     warnings: [],

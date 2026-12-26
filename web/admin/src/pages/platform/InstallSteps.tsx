@@ -24,6 +24,7 @@ import {
   AUTOSCALE_HINT, CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomAutoscales, bomBuildsThree, bomServesPages, bomOffersFunctions, bomOffersRegistry, bomOffersSandboxes, bomSellsMariaDB, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, mariadbCeiling, mariadbNow, mariadbOwnRoom, mariadbRoomTooLarge, plannedMemory, sandboxRoom, sellMariaDB, sizeVaries, specToForm, switchAutoscale, validate,
   STORE_PRESERVED, bomOffersStore, type BOM, type Check, type Form, type GroupForm, type Installation, type MachineForm, type OperatorCertificate, type Plan, type Preset, type Problem, type SandboxForm, type SiteNode, type TenantProbe, type Upgrade, type UpgradePart,
 } from "./model"
+import { PeerFences } from "@/pages/system/PeerFences"
 import { AttachChoice } from "./Tenants"
 import { ManagedS3Settings } from "./ManagedS3Settings"
 import { RegistrySettings } from "./RegistrySettings"
@@ -564,6 +565,7 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
     onSuccess: (saved) => {
       toast.success("Settings saved")
       qc.setQueryData(SITE_KEY, saved.siteChanges ?? null)
+      void qc.invalidateQueries({ queryKey: ["es-live", serviceId, "peer-fence"] })
       onDirty(false)
       onConflict(false)
       return qc.invalidateQueries({ queryKey: PLATFORM_KEY })
@@ -803,6 +805,7 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
           </AlertDescription>
         </Alert>
       ) : null}
+      {serviceId ? <PeerFences serviceId={serviceId} /> : null}
       {site ? (
         <Alert role="status">
           <AlertTitle>The save also changed the provider</AlertTitle>
@@ -881,7 +884,8 @@ export function IdentitiesStep({ installation, tokenId, canManage }: { installat
         It is made for the boot store <code>{boot}</code> and the ISO store <code>{iso}</code>: after changing either in step 1, run it again.
         It prints no secret. Its last line starts with <code>{ENROLL_PREFIX}</code> and carries the secrets of the tokens it made: paste that line below.
         When one of the two tokens exists already and is not this installation's, the command stops before it changes anything and prints
-        the command that removes the token, for you to run once you know nothing else uses it. GPU permissions stay with the script of Platform setup.
+        the command that removes the token, for you to run once you know nothing else uses it. The script of Platform setup gives the
+        permissions for GPUs of servers. This command gives those for GPUs of Kubernetes nodes: run it again after you made a mapping of such cards.
       </p>
       {script.isLoading ? <Skeleton className="h-40" /> : null}
       <ErrorNote title="The command could not be generated" error={script.error} />

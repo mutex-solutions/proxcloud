@@ -96,6 +96,15 @@ export function proxmoxFormToBody(f: ProxmoxFormState) {
   }
 }
 
+// The connection-test body for the form's unsaved values: the same mapping as the provider it would save.
+export function authBody(f: ProxmoxFormState) {
+  const c = proxmoxFormToBody(f).config
+  return {
+    apiUrl: c.apiUrl, apiUrls: c.apiUrls, tokenId: c.tokenId, tokenSecret: f.tokenSecret.trim(),
+    caCert: c.caCert, fingerprint: c.fingerprint, insecureTls: c.insecureTls,
+  }
+}
+
 export function proxmoxFormFromService(svc: { name?: string; config?: Record<string, any> }): ProxmoxFormState {
   const cfg = svc.config ?? {}
   const regions = Object.keys((cfg.regions as Record<string, unknown>) ?? {})

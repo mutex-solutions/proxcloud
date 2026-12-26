@@ -198,6 +198,55 @@ def pve_acl_missing(rows, wanted):
     return missing
 
 
+def kubernetes_gpu_acls(mappings, rows):
+    """rows for each PCI mapping (GET /cluster/mapping/pci) whose cards go to Kubernetes nodes, with its id after their path. Its id
+    begins with k8s-, and one without an NVIDIA card is somebody else's. kubernetesGPUMappings of
+    internal/cloud/pve/setupscript.go has the same rule."""
+    import re
+    ids = [m["id"] for m in mappings or [] if m["id"].startswith("k8s-")
+           and any(re.search(r"(^|,)id=10de:", entry, re.I) for entry in m.get("map") or [])]
+    return [{**row, "path": row["path"] + i} for i in ids for row in rows]
+
+
+CAPMOX_GIVES_GPUS = 5  # capmoxGivesGPUs of internal/platformlife/capmox.go
+
+
+def gpu_node_groups(services, deployment, name, compute):
+    """May the portal hear that the nodes of the Kubernetes provider `name` get their GPUs (config.cluster.gpuNodeGroups)? {"id": its row}
+    for yes, {"why": text} where the operator has to look, {} where there is nothing to say: the key is there, or the build ignores GPUs.
+    services: GET /admin/service. deployment: that of the Cluster API provider for Proxmox as JSON, "" for one that could not be read.
+    compute: the id of this site's Proxmox provider. Names are not unique and can be changed, so the row has to be the one of this site:
+    on this Proxmox provider, and of no managed-services installation, whose runs write the key themselves."""
+    import json
+    import re
+
+    def cluster(row):
+        block = row["config"].get("cluster")
+        return block if isinstance(block, dict) else {}
+
+    rows = [r for r in services or [] if r.get("name") == name and r.get("type") == "CLOUD" and (r.get("config") or {}).get("provider") == "kamaji"
+            and not r["config"].get("platformInstallationId") and cluster(r).get("proxmoxServiceId") == compute]
+    if len(rows) == 1 and cluster(rows[0]).get("gpuNodeGroups") is not None:
+        return {}
+    try:
+        found = json.loads(deployment)
+    except ValueError:
+        return {"why": "the Deployment capmox-system/capmox-controller-manager could not be read"}
+    spec, status = found["spec"], found.get("status") or {}
+    image = next((c["image"] for c in spec["template"]["spec"]["containers"] if c["name"] == "manager"), "")
+    build = re.search(r"-pc\.(\d+)@sha256:", image)
+    if not build or int(build[1]) < CAPMOX_GIVES_GPUS:
+        return {}
+    # The image is what is asked for. An older pod may still be the one that works.
+    pods = spec.get("replicas", 1)
+    if not pods or status.get("observedGeneration") != found["metadata"]["generation"] or any(
+            status.get(k, 0) != pods for k in ("replicas", "updatedReplicas", "availableReplicas")):
+        return {"why": "the Deployment capmox-system/capmox-controller-manager does not run its new image alone yet"}
+    if len(rows) != 1:
+        return {"why": "%d Kubernetes providers have the name %s and their nodes on this site's Proxmox provider, not one" % (len(rows), name)}
+    return {"id": rows[0]["id"]}
+
+
 def boot_iso_problem(storages, iso, boot):
     """Why `iso` cannot hold bootstrap ISOs (kubeadm join tokens) for workers booting from `boot`, or "". CAPMOX takes
     the first iso store its token sees, in no fixed order, so the token must see one, and a node-local one. Mirrors
@@ -712,6 +761,8 @@ class FilterModule:
             "pc_template_nodes": template_nodes,
             "pc_node_stock": node_stock,
             "pc_acl_missing": pve_acl_missing,
+            "pc_kubernetes_gpu_acls": kubernetes_gpu_acls,
+            "pc_gpu_node_groups": gpu_node_groups,
             "pc_boot_iso_problem": boot_iso_problem,
             "pc_iso_stores": iso_stores,
             "pc_visible_stores": visible_stores,

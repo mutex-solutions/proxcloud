@@ -64,13 +64,13 @@ func TestRestoreGPUDemand(t *testing.T) {
 	h := &Handler{}
 	noGPU := pve.VMConfig{"cores": "2"}
 	oneGPU := pve.VMConfig{"hostpci0": "mapping=map1,pcie=1"}
-	if err := h.enforcePVEGPURestore(context.Background(), proj, es, oneGPU, oneGPU); err != nil {
+	if _, err := h.enforcePVEGPURestore(context.Background(), proj, es, "101", oneGPU, oneGPU); err != nil {
 		t.Fatalf("the server's own card: %v", err)
 	}
-	if err := h.enforcePVEGPURestore(context.Background(), proj, es, oneGPU, noGPU); err != nil {
+	if _, err := h.enforcePVEGPURestore(context.Background(), proj, es, "101", oneGPU, noGPU); err != nil {
 		t.Fatalf("dropping a card: %v", err)
 	}
-	err := h.enforcePVEGPURestore(context.Background(), proj, es, noGPU, oneGPU)
+	_, err := h.enforcePVEGPURestore(context.Background(), proj, es, "101", noGPU, oneGPU)
 	var he *httpx.HTTPError
 	if !errors.As(err, &he) || he.Status != http.StatusServiceUnavailable {
 		t.Fatalf("a card coming back must be checked: %v", err)
@@ -78,10 +78,10 @@ func TestRestoreGPUDemand(t *testing.T) {
 	// One of its two cards came through a mapping that gpus no longer has.
 	twoGPUs := pve.VMConfig{"hostpci0": "mapping=map1,pcie=1", "hostpci1": "mapping=old,pcie=1", "tags": "g-nvidia-p40x2"}
 	he = nil
-	if err := h.enforcePVEGPURestore(context.Background(), proj, es, oneGPU, twoGPUs); !errors.As(err, &he) || he.Status != http.StatusServiceUnavailable {
+	if _, err := h.enforcePVEGPURestore(context.Background(), proj, es, "101", oneGPU, twoGPUs); !errors.As(err, &he) || he.Status != http.StatusServiceUnavailable {
 		t.Fatalf("the second card coming back must be checked: %v", err)
 	}
-	if err := h.enforcePVEGPURestore(context.Background(), proj, es, twoGPUs, twoGPUs); err != nil {
+	if _, err := h.enforcePVEGPURestore(context.Background(), proj, es, "101", twoGPUs, twoGPUs); err != nil {
 		t.Fatalf("the server's own two cards: %v", err)
 	}
 }

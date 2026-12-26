@@ -29,9 +29,10 @@ import {
   useProjectQuota, usePublicNetworks, useUIMenu,
 } from "@/lib/hooks"
 import type { FlavorCategory, ImageGrouping } from "@/lib/hooks"
-import { type BillingResource, HOURS_PER_MONTH, monthlyPrice, priceError, pricesPending, projectImages as ownProjectImages, usePricePreview } from "./serverFields"
+import { DriverImageNote } from "./DriverImageNote"
+import { type BillingResource, HOURS_PER_MONTH, isDriverImage, monthlyPrice, priceError, pricesPending, projectImages as ownProjectImages, usePricePreview } from "./serverFields"
 import { fmtBytes, fmtGiB, fmtMiB, fmtMoney, fmtRate } from "@/lib/format"
-import { gpuCapacityViolations, gpuFromFlavor, serverQuotaViolations, volumeBatchQuotaViolations } from "@/lib/quota"
+import { flavorIsFor, gpuCapacityViolations, gpuFromFlavor, serverQuotaViolations, volumeBatchQuotaViolations } from "@/lib/quota"
 import type { CloudResource, Location, QuotaMetric } from "@/lib/types"
 import { isObjectProvider } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -115,6 +116,7 @@ type Flavor = {
     ephemeral?: number
     swap?: number
     extra_specs?: Record<string, unknown>
+    gpuFor?: string[]
   }
 }
 
@@ -226,9 +228,10 @@ export default function CreateServerPage() {
   const imageGroups = useImageGroups()
   // Volume-backed servers cannot use flavors with local ephemeral/swap disk (the backend
   // rejects them at create) — hide them from the wizard only; the shared LIST_FLAVORS
-  // list keeps them for the RESIZE picker of pre-existing image-backed servers.
+  // list keeps them for the RESIZE picker of pre-existing image-backed servers. A size whose GPUs only the nodes of
+  // clusters get is hidden too.
   const bootableFlavors = useMemo(
-    () => (flavors.data ?? []).filter((f) => !(f.data?.ephemeral ?? 0) && !(f.data?.swap ?? 0)),
+    () => (flavors.data ?? []).filter((f) => !(f.data?.ephemeral ?? 0) && !(f.data?.swap ?? 0) && flavorIsFor("server", f)),
     [flavors.data],
   )
   const flavorSections = useMemo(() => buildFlavorSections(bootableFlavors, flavorCats.data ?? []), [bootableFlavors, flavorCats.data])
@@ -240,11 +243,14 @@ export default function CreateServerPage() {
     [ownImages, serviceId],
   )
   const allImages = useMemo<TemplateImage[]>(() => [...(images.data ?? []), ...projectImages], [images.data, projectImages])
-  // Curated groups only hold the catalog, so the project's images get a section of their own.
+  // Curated groups only hold the catalog, so the project's images get a section of their own. Until both the catalog and its
+  // groups are read nothing is offered: a group can leave out any image, so none may be picked or sent before.
+  const imagesPending = images.isLoading || imageGroups.isLoading
   const imageSections = useMemo(() => {
+    if (imagesPending) return []
     const catalog = images.data?.length ? buildImageSections(images.data, imageGroups.data) : []
     return projectImages.length ? [...catalog, { label: "Your images", items: projectImages }] : catalog
-  }, [images.data, imageGroups.data, projectImages])
+  }, [images.data, imageGroups.data, imagesPending, projectImages])
   const canMakeNetwork = useCanCreate("NETWORK")
   const networks = useCloudList(pid, "NETWORK")
   const keypairs = useCloudList(pid, "KEYPAIR")
@@ -253,10 +259,9 @@ export default function CreateServerPage() {
   const netsVisible = project?.publicNetworksVisible === true
   const networkRows = (networks.data ?? []).filter((row) => sameService(row, { serviceId }) && (netsVisible || isPrivateNetwork(row)))
 
-  const [imageId, setImageId] = useState<string>()
+  const [pickedImageId, setImageId] = useState<string>()
   const [flavorId, setFlavorId] = useState<string>() // = flavor externalId
-  const [rootSizeGiB, setRootSizeGiB] = useState(1)
-  const [rootSizeTouched, setRootSizeTouched] = useState(false)
+  const [typedRootSizeGiB, setTypedRootSizeGiB] = useState<number>() // until then the size follows the flavor and the image
   const [rootVolumeType, setRootVolumeType] = useState("")
   const [dataVolumes, setDataVolumes] = useState<DataVolumeDraft[]>([])
   const [netIds, setNetIds] = useState<string[]>([])
@@ -296,8 +301,40 @@ export default function CreateServerPage() {
     enabled: !!pid && !!scope && features.has("userData"),
   })
   const editableMetadata = (metadataOptions.data ?? []).filter((o) => o.userEditable)
-  const selectedImage = allImages.find((image) => String(image.id) === imageId)
   const selectedFlavor = bootableFlavors.find((flavor) => flavor.externalId === flavorId)
+  const selectedGpu = gpuFromFlavor(selectedFlavor?.data?.extra_specs)
+  // Images with the NVIDIA driver inside, the newest first. A flavor with an NVIDIA GPU (by the operator's name for the model)
+  // shows them first and takes the first one while no image is picked. Whether one goes with the card is only known to the API,
+  // which looks at the card, whatever its name, when the server is made: what it refused stays out for that GPU model at that
+  // location (noDriver, its words) until the page is left, for a picked image too.
+  const driverImages = useMemo(
+    () => imageSections.flatMap((s) => s.items).filter((im) => isDriverImage(im.id)).sort((a, b) => String(b.id).localeCompare(String(a.id))),
+    [imageSections],
+  )
+  const [refusedDrivers, setRefusedDrivers] = useState<Record<string, string>>({})
+  const gpuKey = (f?: Flavor) => {
+    const model = gpuFromFlavor(f?.data?.extra_specs)?.model
+    return model ? `${serviceId}/${model}` : ""
+  }
+  const wantsDriver = (f?: Flavor) => !!gpuFromFlavor(f?.data?.extra_specs)?.model.startsWith("nvidia-") && !refusedDrivers[gpuKey(f)]
+  const noDriver = refusedDrivers[gpuKey(selectedFlavor)]
+  const imageFor = (f?: Flavor): TemplateImage | undefined => {
+    if (!pickedImageId) return wantsDriver(f) ? driverImages[0] : undefined
+    return isDriverImage(pickedImageId) && refusedDrivers[gpuKey(f)] ? undefined : allImages.find((image) => String(image.id) === pickedImageId)
+  }
+  const selectedImage = imageFor(selectedFlavor)
+  const imageId = selectedImage && String(selectedImage.id)
+  const rootSizeGiB = typedRootSizeGiB ?? rootDefaultDisk(selectedFlavor, selectedImage)
+  const offersDriver = wantsDriver(selectedFlavor) && driverImages.length > 0
+  const shownImageSections = offersDriver
+    ? [
+        { label: "With the NVIDIA driver", items: driverImages },
+        ...imageSections.map((s) => ({ ...s, items: s.items.filter((im) => !isDriverImage(im.id)) })).filter((s) => s.items.length > 0),
+      ]
+    : imageSections
+  // An operator's own image can have a driver too, and its name is all there is to tell.
+  const lacksDriver = offersDriver && !!selectedImage && (images.data ?? []).includes(selectedImage) &&
+    !/nvidia|cuda|gpu/i.test(`${selectedImage.id} ${selectedImage.name}`)
   const minimumRootSizeGiB = imageMinimumDisk(selectedImage)
   // A profile that refuses boot disks (HDD capacity storage) is not offered for the boot volume.
   const availableVolumeTypes = useMemo(
@@ -319,7 +356,6 @@ export default function CreateServerPage() {
     ...volume,
     type: resolveVolumeType(volume.type),
   }))
-  const selectedGpu = gpuFromFlavor(selectedFlavor?.data?.extra_specs)
   const gpuCapacityVisible = project?.gpuCapacityVisible === true
   const computeQuotaViolations = serverQuotaViolations(projectQuota.data, selectedFlavor)
   // One GPU is on one socket whatever the host is, so the choice is only for two or more.
@@ -473,7 +509,9 @@ export default function CreateServerPage() {
     navigate(`/p/${pid}/servers`)
   }
   const create = useMutation({
-    mutationFn: async () => {
+    // refusable: the GPU model and location (gpuKey) that a driver image is sent for, "" when none is. The answer is about that,
+    // and the form can show something else by then.
+    mutationFn: async (_refusable: string) => {
       // Refresh immediately before submit as well as checking on flavor change.
       // This narrows the race window; the cluster scheduler remains the final authority.
       const latestQuota = await projectQuota.refetch()
@@ -502,7 +540,12 @@ export default function CreateServerPage() {
       toast.success(`Server "${name.trim()}" is being created`)
       toServers()
     },
-    onError: (e: Error) => {
+    onError: (e: Error, refusable) => {
+      // The two refusals of a driver image for good (docs/api.md, "The image with the NVIDIA driver and the server's card").
+      if (refusable && e instanceof ApiError && e.status === 409 &&
+        /^(The driver image does not support this card|The operator of this site has not turned on the driver image)/.test(e.message)) {
+        setRefusedDrivers((r) => ({ ...r, [refusable]: e.message }))
+      }
       // 409 with Retry-After: the first try of this submission is still building the server.
       if (e instanceof ApiError && e.status === 409 && e.headers?.has("Retry-After")) {
         toast.info(`Server "${name.trim()}" is still being created`)
@@ -512,6 +555,13 @@ export default function CreateServerPage() {
       toast.error(e.message)
     },
   })
+
+  // A typed size grows to what a newly picked image needs, and is never made smaller.
+  const growRootSize = (im?: TemplateImage) => setTypedRootSizeGiB((typed) => typed === undefined ? typed : Math.max(typed, imageMinimumDisk(im)))
+  const pickImage = (im: TemplateImage) => {
+    setImageId(String(im.id))
+    growRootSize(im)
+  }
 
   const ready =
     !!scope && !!imageId && !!selectedFlavor && availableVolumeTypes.length > 0 &&
@@ -590,8 +640,7 @@ export default function CreateServerPage() {
                         setLocKey(locOf(l))
                         setImageId(undefined)
                         setFlavorId(undefined)
-                        setRootSizeGiB(1)
-                        setRootSizeTouched(false)
+                        setTypedRootSizeGiB(undefined)
                         setRootVolumeType("")
                         setDataVolumes([])
                         setNetIds([])
@@ -608,34 +657,35 @@ export default function CreateServerPage() {
             </Section>}
 
             <Section n={picker ? 2 : 1} title="Image" done={!!selectedImage}>
-              {images.isLoading || imageGroups.isLoading ? (
+              {imagesPending ? (
                 <Skeleton className="h-40" />
               ) : !allImages.length ? (
                 <p className="text-sm text-muted-foreground">No images available.</p>
               ) : (
                 <div className="grid gap-4 p-px lg:max-h-96 lg:overflow-y-auto lg:pr-1">
-                  {imageSections.map((sec) => (
+                  {noDriver && driverImages.length > 0 ? (
+                    <Alert>
+                      <CircleAlert />
+                      <AlertTitle>No image with the NVIDIA driver for {selectedGpu?.model}</AlertTitle>
+                      <AlertDescription>{noDriver}</AlertDescription>
+                    </Alert>
+                  ) : null}
+                  {shownImageSections.map((sec) => (
                     <div key={sec.label || "__all__"} className="grid gap-2">
                       {sec.label ? <div className="text-eyebrow">{sec.label}</div> : null}
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 2xl:grid-cols-3">
                         {sec.items.map((im) => {
                           const selected = imageId === String(im.id)
+                          const refused = !!noDriver && isDriverImage(im.id)
                           return (
                             <button
                               key={String(im.id)}
                               type="button"
                               aria-pressed={selected}
-                              className={optionCardClass(selected)}
-                              onClick={() => {
-                                setImageId(String(im.id))
-                                if (selectedFlavor) {
-                                  setRootSizeGiB((current) =>
-                                    rootSizeTouched
-                                      ? Math.max(current, imageMinimumDisk(im))
-                                      : rootDefaultDisk(selectedFlavor, im),
-                                  )
-                                }
-                              }}
+                              disabled={refused}
+                              title={refused ? noDriver : undefined}
+                              className={cn(optionCardClass(selected), refused && "cursor-not-allowed opacity-50")}
+                              onClick={() => pickImage(im)}
                             >
                               <div className="flex items-start justify-between gap-2">
                                 <span className="text-sm font-medium">{String(im.name ?? im.id)}</span>
@@ -658,6 +708,16 @@ export default function CreateServerPage() {
                   ))}
                 </div>
               )}
+              {isDriverImage(imageId) ? (
+                <div className="mt-3"><DriverImageNote gpu={selectedFlavor && !!selectedGpu} /></div>
+              ) : lacksDriver ? (
+                <div className="mt-3 flex flex-wrap items-center gap-3 text-sm" role="status">
+                  <span>This image has no GPU driver.</span>
+                  <Button type="button" variant="outline" size="sm" onClick={() => pickImage(driverImages[0])}>
+                    Use {String(driverImages[0].name ?? driverImages[0].id)}
+                  </Button>
+                </div>
+              ) : null}
             </Section>
 
             <Section
@@ -699,11 +759,7 @@ export default function CreateServerPage() {
                               )}
                               onClick={() => {
                                 setFlavorId(f.externalId)
-                                setRootSizeGiB((current) =>
-                                  rootSizeTouched
-                                    ? Math.max(current, imageMinimumDisk(selectedImage))
-                                    : rootDefaultDisk(f, selectedImage),
-                                )
+                                growRootSize(imageFor(f))
                               }}
                             >
                               <div className="flex items-start justify-between gap-2">
@@ -762,6 +818,11 @@ export default function CreateServerPage() {
                   ) : null}
                 </div>
               )}
+              {selectedImage && !pickedImageId ? (
+                <p className="mt-3 text-sm text-muted-foreground" role="status">
+                  Image: {String(selectedImage.name ?? selectedImage.id)}, picked for the GPU of this flavor. You can pick another one above.
+                </p>
+              ) : null}
             </Section>
 
             <Section
@@ -811,10 +872,7 @@ export default function CreateServerPage() {
                           step={1}
                           value={rootSizeGiB}
                           disabled={!selectedFlavor || !selectedImage}
-                          onChange={(event) => {
-                            setRootSizeTouched(true)
-                            setRootSizeGiB(Number(event.target.value))
-                          }}
+                          onChange={(event) => setTypedRootSizeGiB(Number(event.target.value))}
                         />
                         <p className={cn("text-xs text-muted-foreground", !rootSizeValid && "text-destructive-text")}>
                           Defaults from the flavor; minimum {minimumRootSizeGiB} GiB for the selected image.
@@ -1363,7 +1421,7 @@ export default function CreateServerPage() {
                     Fits the project quota as of now.
                   </p>
                 ) : null}
-                <Button className="w-full" onClick={() => create.mutate()} disabled={blocked}>
+                <Button className="w-full" onClick={() => create.mutate(isDriverImage(imageId) ? gpuKey(selectedFlavor) : "")} disabled={blocked}>
                   <Server className="size-4" />
                   {create.isPending ? "Creating…" : "Create server"}
                 </Button>

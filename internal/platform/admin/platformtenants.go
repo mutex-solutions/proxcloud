@@ -21,6 +21,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
@@ -86,11 +87,13 @@ func (h *Handler) platformOfferVersion(w http.ResponseWriter, r *http.Request) {
 		if err := h.repo.db.LockXact(ctx, "platform-run:"+in.ID); err != nil {
 			return err
 		}
-		row, err := h.repo.FindDoc(ctx, externalServiceCollection, id)
+		// Locked: an operator's save of the provider in between would be taken back.
+		var row pgdoc.M
+		found, err := h.repo.c(externalServiceCollection).GetForUpdate(ctx, id, &row)
 		if err != nil {
 			return err
 		}
-		if row == nil {
+		if !found {
 			return serviceNotFoundErr(id)
 		}
 		before = providerVersions(row)
