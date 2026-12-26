@@ -58,7 +58,7 @@ applications:
           valuesObject:
             clusterctl:
               enabled: true
-              image: ghcr.io/mutex-solutions/proxcloud-clusterctl:v1.14.4-4@sha256:dd5e718470c88293cc792b819cb297372126adebb52006b6b2edff2fa5b64525
+              image: ghcr.io/mutex-solutions/proxcloud-clusterctl:v1.14.4-5@sha256:4a9b1b28b843f550d9e09eddf54c8ceff1e565a33adc732561b5e8ae3cd33353
               providers:
                 bootstrap: kubeadm:v1.14.4
                 controlPlane: kubeadm:v1.14.4
@@ -778,7 +778,7 @@ applications:
             clusterctl:
               clusterResourceSet: true
               enabled: true
-              image: ghcr.io/mutex-solutions/proxcloud-clusterctl:v1.14.4-4@sha256:dd5e718470c88293cc792b819cb297372126adebb52006b6b2edff2fa5b64525
+              image: ghcr.io/mutex-solutions/proxcloud-clusterctl:v1.14.4-5@sha256:4a9b1b28b843f550d9e09eddf54c8ceff1e565a33adc732561b5e8ae3cd33353
               nodeSelector:
                 node-restriction.kubernetes.io/proxcloud-node-group: system
               providers:
