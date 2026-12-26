@@ -199,6 +199,8 @@ on("GET /admin/project/:id/gpu-usage", ({ params }) => ({
           ? { "nvidia-l40s": 1 }
           : {},
     usageAvailable: params.id !== "prj-0002",
+    reserved: {},
+    reservedAvailable: true,
   },
 }))
 

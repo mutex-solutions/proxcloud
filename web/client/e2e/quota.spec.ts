@@ -37,6 +37,10 @@ test("dashboard shows the full region GPU catalog with per-model capacity", asyn
   const l40s = page.getByRole("meter", { name: "GPU / nvidia-l40s quota" })
   await expect(l40s).toHaveAttribute("aria-valuemax", "24")
   await expect(l40s).toHaveAttribute("aria-valuetext", "24 used of 24")
+  // Cards set apart for Kubernetes nodes are named apart, and a model that only nodes get is no "0 of 0".
+  await expect(page.getByText("0 of 1 free for Kubernetes nodes", { exact: true })).toBeVisible()
+  await expect(page.getByRole("meter", { name: "GPU / nvidia-h100 quota" })).toHaveAttribute("aria-valuetext", "2 used of 4")
+  await expect(page.getByText("Free: 0 of 0 for servers, 2 of 4 for Kubernetes nodes", { exact: true })).toBeVisible()
 })
 
 test("dashboard applies wildcard GPU quota only when no exact model limit exists", async ({ page }) => {

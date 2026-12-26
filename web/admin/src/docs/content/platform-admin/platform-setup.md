@@ -56,4 +56,4 @@ Enabled when steps 2 to 5 are done and step 6 is done or knowingly skipped, on a
 
 ## 8. Managed services (optional)
 
-Kubernetes clusters and databases for tenants need a platform cluster. This step shows whether one is installed and links to **System → Managed services**, where it is set up; see [Managed services](/docs/platform-admin/managed-services). It comes after Go live and never holds it back.
+Kubernetes clusters and databases for tenants need a platform cluster. This step shows whether one is installed and links to **System → Managed services**, where it is set up; see [Managed services](/docs/platform-admin/managed-services). It comes after Go live and never holds it back. Once you set [GPU cards apart for Kubernetes nodes](/docs/platform-admin/cloud/connect-a-cloud#cards-for-kubernetes-nodes), the rows `kubernetes-gpu:…` of this step say what is still missing before a customer can use them.

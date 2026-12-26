@@ -17,6 +17,11 @@ rm -f /etc/ssh/ssh_host_*
 # two servers may share that key: the key, its certificate and the hash link to it go. Elsewhere this removes nothing.
 rm -f /etc/ssl/private/ssl-cert-snakeoil.key /etc/ssl/certs/ssl-cert-snakeoil.pem
 find /etc/ssl/certs -lname ssl-cert-snakeoil.pem -delete
+# Docker names its engine, and containerd itself, at the first start: no two servers may share those names either.
+if [ -d /var/lib/docker ]; then
+  systemctl stop docker.socket docker.service containerd.service
+  rm -rf /var/lib/docker /var/lib/containerd
+fi
 truncate -s 0 /etc/machine-id
 rm -f /var/lib/dbus/machine-id
 find /var/log -type f -exec truncate -s 0 {} +

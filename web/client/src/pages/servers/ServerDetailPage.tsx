@@ -42,15 +42,16 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import { isValidServerName, SERVER_NAME_RULE } from "@/lib/server-name"
 import { fmtBytes, fmtDateTime, fmtGiB, fmtMiB, fmtMoney, fmtRate, timeAgo } from "@/lib/format"
-import { sameGpus } from "@/lib/quota"
+import { gpuFromFlavor, sameGpus } from "@/lib/quota"
 import { sameService, useCloudFeatures, useCloudList, useCloudResource, useCloudScope, useFirewallNotEnforcing, useProjectId, usePublicNetworks, useServiceScope } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
 import { ServerProtection } from "./ServerProtection"
 import { ClusterMachine, ServerDeleteVolumes } from "./ServersPage"
 import {
-  HOURS_PER_MONTH, monthlyPrice, projectImages, serverAddresses, serverBuilding, serverFault, serverFlavorParts, serverGpu,
+  HOURS_PER_MONTH, isDriverImage, monthlyPrice, projectImages, serverAddresses, serverBuilding, serverFault, serverFlavorParts, serverGpu,
   serverName, serverStatus, useServerCluster, type PricePreview, type ServerAddress,
 } from "./serverFields"
+import { DriverImageNote } from "./DriverImageNote"
 
 const ACTION_LABELS: Record<string, string> = {
   START: "Start", STOP: "Stop", SOFTREBOOT: "Reboot", HARDREBOOT: "Hard reboot", RESIZE: "Resize", RENAME: "Rename",
@@ -668,6 +669,7 @@ export function ServerDetailPage() {
               </SelectContent>
             </Select>
           )}
+          {isDriverImage(rebuildImage) ? <DriverImageNote gpu={!!gpuFromFlavor(flavorSpecs)} /> : null}
           <DialogFooter>
             <Button variant="outline" onClick={closeForm}>
               Cancel

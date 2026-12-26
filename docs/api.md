@@ -114,8 +114,8 @@ know whether the server exists. With the header:
 |---|---|
 | never seen in this project from this caller | the create runs |
 | used by a request that still runs | `409`, `Retry-After: 10`; nothing is created |
-| used by a create that succeeded, same body | the status of the first answer and the resource it created **as it is now**, with the response header `Idempotency-Replayed: true`; nothing is created |
-| used with a different body | `422` |
+| used by a create that succeeded, same body and provider | the status of the first answer and the resource it created **as it is now**, with the response header `Idempotency-Replayed: true`; nothing is created |
+| used with a different body or provider | `422` |
 | used by a create that failed | the create runs again (a failure frees the key, and so does a server whose build failed after its `202`) |
 | used by a create whose resource was deleted since | `409` |
 
@@ -125,7 +125,8 @@ member of the project who sends the same key and body gets a create of their own
 when its request never finished (the API pod was restarted): until then a retry is answered `409`. What is stored is
 a hash of the key, an HMAC-SHA256 of the body under a key derived from the platform's encryption key
 (`proxcloud.encryption.default.key`, so a server's `adminPass` in the body cannot be tested against what is stored),
-the status and the resource's id, never the body or the answer. A replay therefore answers the
+the requested provider (`x-service-id`, else `?serviceId=`, else empty), the status and the resource's id, never the
+body or the answer. Older records without a provider field still compare only the body. A replay answers the
 resource's row: a secret that a create shows once (a generated private key) is not shown again. Without the header
 a create behaves as before. A create body is at most 1 MiB (`413`).
 
@@ -176,6 +177,24 @@ script part, so sshd offers root's password even when the tenant's `userData` ha
 tenant `userData` with its own `users` list wins, as for every other login user. Root password login over SSH is
 exposed to brute force: prefer a normal user (it gets `sudo`). The console shows a warning when the username is
 `root`.
+
+### The image with the NVIDIA driver and the server's card
+
+A create or a rebuild with `imageId` `ubuntu-2604-nvidia` or `ubuntu-2404-nvidia` and a GPU is checked against the card
+([images/README.md](../images/README.md#the-nvidia-driver)). A refusal makes no server and changes no disk:
+
+| Status | Message begins with | When |
+|---|---|---|
+| `409` | `The driver image does not support this card` | The card is older than Turing, or not of NVIDIA |
+| `409` | `The operator of this site has not turned on the driver image for GeForce cards` | It is a GeForce or Titan card and `config.nvidiaDriver.geforce` of the provider is not `true` |
+| `503` | `The host of this GPU model does not answer` | Only while that switch is off: no node with a card of the model could be asked what it is |
+| `503` | `The GPUs of this server cannot be read right now` | Proxmox does not show the PCI mapping of one of the server's cards on its node |
+
+A create looks at every card of the flavor's model, and at the chosen ones again right before the server gets them. When their
+mapping has another card by then, a create that was answered `202` ends with the server in `ERROR` and the same message. A rebuild
+looks at the server's own cards before it copies the new disk, after that, and once more when the server has stopped: if it is
+refused only then, the server is started again with its old disk. A flavor without a GPU, every other image and the project's own
+images are never refused for this.
 
 ### A sandbox create that does not fit answers `409`
 
@@ -1121,9 +1140,10 @@ several findings puts one on each line of `message`. Rows after `connect` or
 | `storage-profile` | Stored provider: a default storage profile is configured and exists | `fail` |
 | `frr` | Stored provider with an EVPN zone: `frr-pythontools` is installed on every online node | `warn` |
 | `tenant-dns` | Stored provider whose tenant networks have no DHCP (absent otherwise): no DNS server of an online node, which servers and load balancers there are given when neither they nor their OS template have a `nameserver`, is in a management network of the nodes, `blockedCidrs`, `sandboxCidrs` or `cidrPool`, or is a loopback address, which makes a server ask itself. The message names the DNS server, the node and the network. `warn` too when a node has no IPv4 DNS server, or when its DNS servers or a node's networks could not be read. `ok` does not mean that the DNS servers answer: nothing is asked. On a VLAN zone the site's router decides whether a management network is reached, so the row can warn where names resolve. A `nameserver` set on a server or an OS template is not read: the row can warn where every template has one that is reached, and be `ok` where a template has one that is not ([DNS servers of customer servers](cloud-integration.md#dns-servers-of-customer-servers)) | `warn` |
+| `kubernetes-gpu:provider`, `:cards`, `:rights`, `:image`, `:geforce`, `:price` | From v0.19.0. Stored provider with a mapping of [cards for Kubernetes nodes](managed-k8s.md#check-what-is-missing) (absent otherwise): what is missing before a customer can make a node group with GPUs, on the connection that is tested. A mapping marked without an `alias` has `:cards` alone | `warn` |
 | `other-clusters` | Only with another Proxmox provider: this cluster is not registered twice. Stored provider: also its region, address ranges, VLAN tags and ASN are its own, the ASN as Proxmox has it ([Several Proxmox clusters](cloud-integration.md#several-proxmox-clusters)). It is in `warnings` too | `warn` |
 
-The rows from `version` to `tenant-dns` exist only in `checks`: they never turn the default
+The rows from `version` to `kubernetes-gpu:price` exist only in `checks`: they never turn the default
 call into a `400` and never add to `warnings`.
 
 **After the save, the same two reads run on every services sync.** A site passes `firewall-datacenter` and
@@ -1269,7 +1289,9 @@ token and ACLs. Query: `tokenId` (default `proxcloud@pve!platform`), `gpu`
 `PVEDatastoreAdmin` on that store). `managedServices=true` adds the identities
 of managed services: the CAPI and CSI users and tokens, pool `proxcloud-seed`,
 their roles and ACLs, with `bootStorage` (required) and `isoStorage` (default
-`local`), and with `importStorage` the mint role on that store too; either store
+`local`), and with `importStorage` the mint role on that store too. From v0.19.0 it also gives the portal and `capmox@pve` their rows on every PCI
+mapping of NVIDIA cards whose id begins with `k8s-`
+([GPUs for Kubernetes nodes](proxmox-permissions.md#gpus-for-kubernetes-nodes)), found when the script runs. Either store
 without `managedServices=true` is a `400`. `installation=<id>` answers the root
 command of that managed-services installation instead: the stores are the
 installation's, `tokenId` defaults to its provider's, and the command marks the
@@ -1296,7 +1318,8 @@ Quota usage: `GET /api/v1/project/{id}/quota-usage` answers the limits that appl
 for a Proxmox project, what is in use against them: `compute` (`instances`, `cores`, `ramMb`), `storage`
 (`gigabytes`) and `network`. Each figure is `{used, reserved, limit}`, with a negative `limit` for none. `reserved`
 (from v0.17.0, 0 before) is the room between the workers and the maximum of clusters that autoscale: the quota check
-counts it as in use.
+counts it as in use. `gpu` has `limits`, `usage` and, from v0.19.0, `reserved` per GPU model, over all of the project's locations:
+`reserved` is what the node groups of its clusters may have beyond the nodes that run, and counts as in use too.
 `network.floatingIps` is the count the quota check itself uses (the project's public address allocations, not the
 `FLOATING_IP` rows, which the metering derives from them a sample later), and `network.addresses` lists those
 addresses, so the list is always as long as `used`: each has `ip`, `networkId`, `since`, a `kind` and what holds
@@ -1482,6 +1505,20 @@ still take an empty `serviceId` for none and use the project's object store, and
 the `dns-ownership` routes, which always need a named service, answer
 `404 DNS service not found on this project`.
 
+`GET /api/v1/project/{id}/gpu-capacity` answers `{visible, region, capacity, warnings}`; `capacity` is empty while the operator does
+not show it to the project. Per GPU model it has `available` and `total`, `maxPerServer` (the most one new server can get) and
+`maxOnOneSocket` (the same with `gpuSameSocket`). These are the cards for servers. A model with cards set apart for Kubernetes
+nodes also has `kubernetes: {available, total, maxPerServer}` (from v0.19.0), where `maxPerServer` is the most one node can get. Cards
+held for nodes that are not made yet are not `available`, and `inUse` counts them. While the clusters cannot be read none is `available`
+there, and `warnings` says so. A
+model that only Kubernetes nodes have answers 0 for servers. `LIST_FLAVORS` says for a flavor with a GPU what can get it,
+`data.gpuFor`: `server`, `kubernetes`, both or none (from v0.19.0; never `kubernetes` for a model whose name does not begin with
+`nvidia-`, which no node group gets). The operator's view is `GET /api/v1/admin/service/{id}/gpu-info`
+(`admin:service:read`): `cards` has every card for servers, `kubernetes` the others, per Proxmox node and mapping: `{node,
+mapping, model, addresses, total, inUse, free, holders: [{vmid, name}], problems}`. `free` is 0 there while the mapping has a problem
+that only the operator can mend on that node
+([Cards for Kubernetes nodes](../web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#cards-for-kubernetes-nodes)).
+
 `GET /api/v1/project/{id}/resource-types` lists the project's locations, one per service and region, each with the
 `resourceTypes` it can create. The location of a managed Kubernetes service also has `computeServiceId` (from v0.18.0): the
 Proxmox service that gets the workers of a new cluster, whose flavors, quota and networks the create uses. It is absent when a
@@ -1603,7 +1640,34 @@ cluster: a create or an edit whose `max` does not fit is refused, and so is a se
 | 409 | `A node group of this cluster autoscales, which needs platform version 0.2.0 or later. Give the group a fixed size first.` (`APPLY_PLATFORM_UPDATE`, where the operator went back to an older chart) |
 | 503 | `proxmox cluster unavailable` (`max` is raised and the free room cannot be read) |
 | 409 | `Another change is being placed on this provider. Try again in a moment.` (a cluster create or edit, a server create or `ENABLE_PROTECTION`: one placement at a time on a Proxmox provider, and this one waited 30 s) |
-| 503 | `Free capacity cannot be checked right now. Try again in a moment.` (a server create on a site where a node group was ever set to autoscale, while the management cluster does not answer) |
+| 503 | `Free capacity cannot be checked right now. Try again in a moment.` (a server create on a site where a node group was ever set to autoscale, or ever had GPUs, while the management cluster does not answer) |
+
+From v0.19.0 a node group can have NVIDIA GPUs: it is one whose `flavorId` names a flavor with a GPU for which `LIST_FLAVORS` answers
+`gpuFor` with `kubernetes`. The portal picks the node image, so an `imageVariant` sent with it is ignored, and
+`node_groups[]` answers `gpu_model` and `gpu_count` (per node). It counts in the GPU quota at its `count` or `max`. The add-on
+`nvidiaDevicePlugin`, by which pods ask for a GPU, is on until the `addons` of a create or of `SET_ADDONS` have it as `false`; it is
+installed only beside such a group. Refusals of a new group, or of more nodes; a group that exists is otherwise not judged again
+([managed-k8s.md](managed-k8s.md#gpu-node-groups)):
+
+| HTTP | Text |
+|---|---|
+| 403 | `New node groups with GPUs, and more nodes for one that is there, are not offered at this location.` (`config.notOffered` of the provider has `kubernetes-gpu`; a higher count or maximum of a group too) |
+| 409 | `Node group "x" gets no nvidia-3090 GPUs: the operator of this site has not turned on the driver image for GeForce cards. Make a node group with another GPU model, or contact the operator.` (a higher count or maximum too; `config.nvidiaDriver.geforce` of the Proxmox provider) |
+| 503 | `Node group "x": the hosts of the nvidia-3090 GPUs do not answer, so it cannot be checked whether they may be used. Try again later.` (only while GeForce cards are not turned on) |
+| 409 | `Node groups with GPUs are not available on this Kubernetes service yet. Ask the operator to update its Proxmox provider for Cluster API to v0.9.2-pc.5 or later: an older one makes the nodes without their GPUs.` |
+| 409 | `Node groups with GPUs are not turned on for this Kubernetes service. Ask the operator to set config.cluster.gpuNodeGroups.` |
+| 409 | `Node groups with GPUs need a newer platform version of this cluster. Apply the platform update on the cluster page, then add the node group.` |
+| 409 | `Node groups with GPUs need platform version 0.3.3, and this Kubernetes service offers 0.3.2. Contact the operator.` |
+| 409 | `The node image with the NVIDIA driver for Kubernetes 1.36.3 is not ready on this site. Ask the operator to make it.` (`UPGRADE` of a cluster with such a group too) |
+| 409 | `The node image with the NVIDIA driver that the operator chose for Kubernetes 1.36.3 cannot be used. Contact the operator.` (`UPGRADE` too) |
+| 409 | `Node group "x": the node image with the NVIDIA driver for Kubernetes 1.36.3 is not on the Proxmox node pve2, where the group has its GPUs. Ask the operator to put it there.` (`UPGRADE`) |
+| 409 | `Node group "x": this site has no nvidia-3090 GPUs for Kubernetes nodes. Choose another flavor, or ask the operator to set cards apart for them.` |
+| 409 | `Node group "x": only 1 of 2 new workers can get their GPUs (1 x nvidia-3090 on one Proxmox node that has the node image with the driver). …` |
+| 409 | `GPU quota exceeded for nvidia-3090: 2 in use, 1 requested, limit 2` |
+| 409 | `Another request for GPUs in this project is being checked. Try again in a moment.` (a server with a GPU too; it waited 30 s) |
+| 409 | `Node group "x": a node group cannot change its flavor from or to one with a GPU. Make a new node group, and remove this one when its work has moved.` |
+| 409 | `The cluster's DNS and add-ons need a node group without GPUs: its GPU nodes only take pods that ask for a GPU. Keep one, or remove the GPU node groups too.` |
+| 409 | `The operator must first let the portal give this cluster's Proxmox token the GPUs. The node groups were not changed, and trying again does not help until then.` |
 
 From v0.17.0 `{"action": "SET_HA", "data": {"ha": true}}` gives an existing cluster three control plane replicas. It
 answers `{"result": "UPDATING"}`, with a `warning` when the portal does not know how many members the shared etcd has.
@@ -2006,6 +2070,48 @@ When an advance has already published a node and then cannot start its next job,
 did is shown and audited; `next` is then `advance`. The states and the rules:
 [template-updates.md](template-updates.md#publish-on-all-nodes).
 
+### Images with the NVIDIA driver — `/api/v1/admin/template-updates/nvidia`
+
+From v0.19.0. The portal adds the NVIDIA driver to plain Ubuntu images that a Proxmox provider offers
+([template-updates.md](template-updates.md#4a-images-with-the-nvidia-driver-from-v0190)).
+
+`GET …/nvidia?serviceId=…` (`admin:service:read`):
+
+```json
+{"serviceId": "…", "vmUpdatesEnabled": true,
+ "licence": {"by": "…", "at": "2026-12-26T10:00:00Z"},
+ "geforce": {"on": false, "cards": ["pve1 0000:01:00.0 (gpu-pve1-0100)"], "silentNodes": []},
+ "lines": [{"line": "ubuntu-2604", "os": "ubuntu-2604", "variant": "os", "nodes": ["pve1", "pve2"]},
+           {"line": "ubuntu-2604-k8s-1.37.4", "os": "ubuntu-2604", "variant": "kubernetes", "kubernetesVersion": "1.37.4", "nodes": ["pve1"]}],
+ "images": [{"id": "…", "line": "ubuntu-2604", "variant": "os", "node": "pve1", "state": "offered", "step": "succeeded", "vmid": 9310,
+             "templateName": "ubuntu-2604-nvidia-202612261200", "version": "202612261200", "driver": "620.70.06", "packages": ["…"],
+             "baseName": "pc-ubuntu-2604-202612200000", "baseVmid": 9200, "requestedBy": "…", "createdAt": "…", "updatedAt": "…", "users": []}]}
+```
+
+- `lines` are the plain images that can get the driver, with the nodes that have one. `licence` is absent until somebody confirmed it.
+  `networkProblem` says why no image can be made (no smoke-test network).
+- `images` are the jobs, newest first: every image that is there and the newest 50 others. `state` is `running` (`step`: `queued`, `building`,
+  `installing`, `cleaning`, `testing`, `published`), `failed` (`code`, `message`), `offered`, `not_offered` (its catalog tag was taken off by
+  hand or it was withdrawn before deletion) or `gone`. `users` names what still clones from it. For node images this includes desired and
+  applied worker images. If the portal cannot read the clusters, `usageProblem` explains why usage is unknown. Do not treat an empty `users`
+  list as permission to delete in that case. `warnings` lists what the job could not clean up and the commands to do it.
+- `geforce.cards` are the GeForce cards of the provider's GPU mappings, and those without a name; `silentNodes` did not say what they have.
+
+`POST …/nvidia` (`admin:service:manage`) with `{"serviceId", "lines": ["ubuntu-2604", …], "acceptLicence": true, "geforce": false}` queues one job per
+line and node and answers `{"jobs": [{"id", "line", "node"}]}`. A job of the same line and node that has not ended is answered instead of a second
+one; one that the portal had started by itself (`requestedBy` `system:plain-image`) is the caller's from then on. `acceptLicence` says that NVIDIA's licence applies to you, who run the site; it is needed once per provider. `geforce`
+sets `config.nvidiaDriver.geforce`; without it the switch stays as it is. Errors carry `errors.details.code`: `409` `licence_not_accepted`,
+`line_missing` (no such plain image is published), `smoke_network_unset`, `smoke_network_invalid`, `smoke_network_management_bridge`,
+`vm_updates_disabled`, `provider_missing`, `provider_disabled` or `provider_incomplete`; `400` `no_lines` or `base_unusable` (a plain image without
+a usable name in Proxmox); `502` `pve_unreadable` or `smoke_network_unverified` (a node's networks could not be read). A call that is
+refused starts no job and keeps neither the yes nor the switch.
+
+`DELETE …/nvidia/{id}` (`admin:service:manage`) destroys the image with the disks its config names: `{"action": "delete", "changed": [9310],
+"complete": true}`, or `"unchanged": true` when it was gone already; `warnings` names a disk that Proxmox kept. `409` `not_made`, `job_running`,
+`linked_clones` (`details.vmids`), `template_in_use` (`details.users`) or `busy` (an image is being published, deleted or
+given to a node group; try again); `404` `not_found`; `502` `clusters_unreadable` (the clusters that may use a Kubernetes node
+image cannot be read). `PUT /api/v1/admin/service/{id}` answers `409` for the same moment when it changes `config.templates`.
+
 ### Projects whose metering waits — `GET /api/v1/admin/service/{id}`
 
 A Proxmox provider's answer has `meteringWaits` while the per-minute sampler cannot prove the VMs of one or more
@@ -2030,6 +2136,22 @@ Until then, changing `config.services` can change the effective region. The firs
 service enabled wins: `compute` for Proxmox, `kubernetes` for Kamaji, `database` for managed databases,
 `object-store` for Ceph S3 and RustFS, `shares` for TrueNAS and `dns` for PowerDNS and `dns-hosted`. Sandbox accepts any enabled
 service. If none qualifies, the provider uses the first region by name.
+
+**The nodes of a Kubernetes provider can have GPUs** (from v0.19.0): `PUT /api/v1/admin/service/{id}/gpu-node-groups`
+(`admin:service:manage`) writes `config.cluster.gpuNodeGroups: true` where the key is absent, and nothing else. Call it once you have seen that
+the services cluster runs CAPMOX `v0.9.2-pc.5` or later; the installer does ([GPU node groups](managed-k8s.md#gpu-node-groups)). The body is `{}`, or
+`{"proxmoxServiceId": "<id>"}` for a provider that has to have its nodes on that Proxmox provider. The answer is `{"id": …, "gpuNodeGroups": true}`, or
+`false` where an operator saved that before: it stays. `400` for another kind of provider and for one without a `cluster` block, `409` for
+the provider of a managed-services installation, whose runs write the key, and for one on another Proxmox provider.
+
+A `PUT /api/v1/admin/service/{id}` that does not name `config.notOffered`, `config.nvidiaDriver` or `config.cluster.gpuNodeGroups` leaves it as it is,
+also when somebody else changes it at the same time. `400` for a `config.nvidiaDriver.geforce` that is neither `true` nor `false`.
+
+**The NVIDIA driver and GeForce cards** (from v0.19.0): `PUT /api/v1/admin/service/{id}/nvidia-driver`
+`{"geforce": true}` (`admin:service:manage`) sets `config.nvidiaDriver.geforce` of a Proxmox provider and nothing else, so it takes back
+nothing that another save changes at the same time, and such a save keeps it. It is one switch for servers with a driver image and for node groups
+with GPUs ([GeForce cards](../web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#geforce-cards)). The answer is the provider. `400` for another kind of
+provider, a value that is not `true` or `false`, or any other key. `PUT /api/v1/admin/service/{id}` takes the key too.
 
 **A PowerDNS provider** is tested with `POST /api/v1/admin/service/{id}/test-dns` (`admin:service:manage`, from v0.18.0), with
 its stored key, and so are the resolvers it names. It changes nothing and is not in the audit log. The answer is `version` and
@@ -2204,7 +2326,7 @@ does not block go-live.
   store; the published OS images; and the imported templates by lifecycle
   state. `zone`, `cidr-pool`, `frr`, `public-networks`, `store-reach`, `other-clusters` and `tenant-dns` go to
   `network`, `storage-profile`, `import-store`, `boot-iso` and `csi-vmid` to `storage`,
-  every other row to `connect`. A row that asks what a database item asks
+  from v0.19.0 the rows `kubernetes-gpu:…` to `managed`, every other row to `connect`. A row that asks what a database item asks
   takes that item's place and id: `zone` the item `zone`, `cidr-pool` the item `cidrPool`,
   `storage-profile` the item `defaultProfile`. A cluster that does not answer
   is a failed `connect` item, not a failed request, and the database items stay.
@@ -3011,6 +3133,8 @@ an adopted row it rewrites `config.argocd`, `config.namespacePlacement`,
 `config.cluster.controlPlaneRequests` (true while the `kamaji` group autoscales: new
 control planes state the CPU and memory they need; a `PUT /api/v1/admin/service/{id}` does not change it, nor
 `config.reservedPlatformMemory` and `config.sandbox.maxMachines` of the Proxmox provider),
+from v0.19.0 `config.cluster.gpuNodeGroups` (true once the run's BOM pins a CAPMOX build that attaches GPUs, from `v0.9.2-pc.5` on;
+with an older one the key stays as it is, and a `PUT` does not change it on a row of an installation. `config.notOffered` is the operator's, and no run writes it),
 `config.database.{egressFence,backup,lbAddressPool,storageClasses}`,
 `config.database.engines.postgresql.replicas` (`[1, 3]`; before v0.17.0 `[1]` when the dbaas group
 spans fewer than three PVE nodes), `config.database.scheduling.{zoneKey,antiAffinity,machines}` (from v0.17.0, by the
@@ -3187,7 +3311,7 @@ resource of one type" under [Route groups](#route-groups)).
 | `404` | Resource not found. Also the answer, with or without a credential, for a path no route serves under any method (`not_found`; `NOT_FOUND` under `/admin-api/v1`); a path a route serves answers `401` without a credential, whatever the method. |
 | `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. An operation on a server still being built answers `The server is still being created. Try again in a moment`. During control plane creation, `GET_KUBECONFIG` and `ROTATE_KUBECONFIG` answer `The control plane is still being created. Try again in a moment.` if the control plane or its Secret is missing. Both answers include `Retry-After: 10`: repeat the request after 10 seconds while that header is present. See [when to stop retrying a kubeconfig download or rotation](managed-k8s.md#downloading-the-kubeconfig). Missing or foreign projects, servers and clusters answer `404`. |
 | `413` | The request body is larger than the route accepts (1 MiB unless the route has its own bound, see [configuration.md](configuration.md#server)). |
-| `422` | An `Idempotency-Key` was sent again with a different request body. |
+| `422` | An `Idempotency-Key` was sent again with a different request body or provider. |
 | `429` | Too many mutating requests from this principal; `Retry-After` and the message say how many seconds to wait. The resource list (`POST /api/v1/project/{id}/resource`) and a call of `/mcp` itself are not counted; an MCP tool call is counted as the request it runs, and its `429` is the tool's error text ([configuration.md](configuration.md#server)). |
 | `501` | The endpoint exists but the capability is **not enabled / not configured in this deployment** — the code path drives a subsystem (cloud orchestration, an external provider) that this deployment has not wired up. It is a deliberate "not implemented here" response, not a runtime error. |
 | `503` | Something the answer depends on does not answer now. `Your access could not be checked right now. Try again in a moment.` means that the account, the membership, the role or the project could not be read: it is no refusal, what was asked for was not done, and the same request can be sent again. An attempt that a limit counts was made all the same: after a DNS verification or a DNS zone create that ended this way the next one waits for its cooldown (`429`), and the ownership proof stays usable. |

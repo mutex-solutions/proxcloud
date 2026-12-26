@@ -212,6 +212,13 @@ func TestPlanDefaults(t *testing.T) {
 					t.Fatalf("%d rules, want the 7 base and 7 GPU ones", len(w.Rules))
 				}
 			}},
+		{"GPUs for Kubernetes alone bring the GPU rules", withProvider(map[string]any{"gpus": map[string]any{"k8s-4090": map[string]any{"alias": "nvidia-4090", "kubernetes": true}}}),
+			map[string]string{defaultsPricePlan: stateTodo},
+			func(t *testing.T, w defaultsWrite, _ []defaultsItem) {
+				if len(w.Rules) != 14 {
+					t.Fatalf("%d rules, want the 7 base and 7 GPU ones", len(w.Rules))
+				}
+			}},
 		{"quota merge keeps GPU limits and set values", withProvider(map[string]any{"provisioning": map[string]any{"quota": map[string]any{"gpu": gpuLimits, "servers": float64(50)}}}),
 			map[string]string{defaultsQuota: stateTodo},
 			func(t *testing.T, w defaultsWrite, _ []defaultsItem) {

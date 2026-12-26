@@ -32,6 +32,9 @@ const (
 	// TemplateUpdateSandbox mirrors a built-in sandbox template image into the sandbox registry and points the
 	// prepull DaemonSets at it, or rolls that back (internal/templateupdates, sandbox*.go). External-effect kind.
 	TemplateUpdateSandbox = "templateupdate.sandbox/v1"
+	// TemplateUpdateNvidia adds the NVIDIA driver to a published plain image on one Proxmox node and publishes the result as a
+	// template of its own (internal/templateupdates, nvidia*.go). External-effect kind, its own runner.
+	TemplateUpdateNvidia = "templateupdate.nvidia/v1"
 	// PlatformRun runs one apply or remove of a managed-services installation (internal/platformlife). External-effect
 	// kind: every stage commits its intent and result through Checkpoint and waits through Defer. It has no cleanup
 	// pass (not in ClaimDeadKinds) and is never replayed: the Managed services page starts a new run instead.
@@ -114,16 +117,17 @@ func known(kind string) bool { return kind == Billing || kind == Selftest || Ext
 // dedicated runner that renews its lease and commits each step through Checkpoint; the DB-only
 // Worker refuses to register them.
 func External(kind string) bool {
-	return kind == TemplateUpdateVM || kind == ProviderAttach || kind == TemplateUpdateSmoke || kind == TemplateUpdateSandbox ||
+	return kind == TemplateUpdateVM || kind == ProviderAttach || kind == TemplateUpdateSmoke || kind == TemplateUpdateSandbox || kind == TemplateUpdateNvidia ||
 		kind == PlatformRun || kind == KamajiRelease || kind == ServerCreate || kind == ServerPower || kind == CertificateIssue
 }
 
 // ClaimDeadKinds are the kinds ClaimDead re-acquires for a cleanup: the template update runner's
 // (its dead-job pass cleans their Proxmox leftovers), the sandbox mirror runner's (its dead-job
-// pass deletes the job's worker pods and restores a pin the DaemonSets never ran) and the server
+// pass deletes the job's worker pods and restores a pin the DaemonSets never ran), the driver image runner's (its dead-job
+// pass removes what was not published) and the server
 // create runner's (its dead-job pass fails the create and releases what it held). A dead bulk
 // attach (ProviderAttach) is deliberately not one: it has no cleanup pass.
-var ClaimDeadKinds = []string{TemplateUpdateVM, TemplateUpdateSmoke, TemplateUpdateSandbox, ServerCreate}
+var ClaimDeadKinds = []string{TemplateUpdateVM, TemplateUpdateSmoke, TemplateUpdateSandbox, TemplateUpdateNvidia, ServerCreate}
 
 // Checkpoint commits fn (DB-only writes: a step receipt) only while j's acquisition still owns an
 // unexpired lease, exactly like Complete but without acknowledging the job. A runner calls it

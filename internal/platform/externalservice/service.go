@@ -92,6 +92,11 @@ func (s *Service) List(ctx context.Context) ([]ExternalService, error) {
 	return all, nil
 }
 
+// HasOtherProxmox checks the whole site, including providers not attached to a project, without loading their secrets.
+func (s *Service) HasOtherProxmox(ctx context.Context, id string) (bool, error) {
+	return s.repo.col.Exists(ctx, pgdoc.M{"config.provider": "proxmox", "_id": pgdoc.M{"$ne": id}})
+}
+
 // ListByType mirrors listByType(type): services of one type, decrypted.
 func (s *Service) ListByType(ctx context.Context, t string) ([]ExternalService, error) {
 	all, err := s.repo.FindByType(ctx, t)

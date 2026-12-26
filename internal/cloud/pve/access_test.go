@@ -52,7 +52,7 @@ func TestMintClusterTokens(t *testing.T) {
 	})
 	sc := ClusterTokenScope{
 		Pool: "pc-p1", TemplatePool: "pc-templates", BootStorage: "local-zfs",
-		ISOStorage: "nas", Zone: "z1", Vnet: "v1",
+		ISOStorage: "nas", Zone: "z1", Vnet: "v1", GPUMappings: []string{"k8s-a", "k8s-b"},
 	}
 	got, err := c.MintClusterTokens(context.Background(), "pc-c-1", sc)
 	if err != nil {
@@ -62,7 +62,7 @@ func TestMintClusterTokens(t *testing.T) {
 		t.Errorf("tokens = %+v", got)
 	}
 	for _, want := range []string{"/sdn/zones/z1/v1 ProxCloudCAPI capmox@pve!pc-c-1", "/sdn/zones/localnetwork ProxCloudCAPI capmox@pve!pc-c-1",
-		"/storage/local-zfs ProxCloudCAPI capmox@pve!pc-c-1"} {
+		"/storage/local-zfs ProxCloudCAPI capmox@pve!pc-c-1", "/mapping/pci/k8s-a PVEMappingUser capmox@pve!pc-c-1", "/mapping/pci/k8s-b PVEMappingUser capmox@pve!pc-c-1"} {
 		if !slices.Contains(acls, want) {
 			t.Errorf("capi grants = %v, want %s", acls, want)
 		}

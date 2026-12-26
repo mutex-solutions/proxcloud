@@ -130,7 +130,8 @@
              | selectattr('node', 'eq', node) | selectattr('tags', 'defined')
              | selectattr('tags', 'search', 'pc-img-' ~ e.os ~ '(;|$)') | selectattr('tags', 'search', 'pc-v-')
              | sort(attribute='tags') | list }}
-      ansible.builtin.set_fact: {pc_entry_source: "{{ (copies | last).vmid }}"}
+      # A published one first: a template that was withdrawn by hand keeps its other tags, and can sort last.
+      ansible.builtin.set_fact: {pc_entry_source: "{{ ((copies | selectattr('tags', 'search', 'pc-public') | list or copies) | last).vmid }}"}
     # net0 is the public side and carries the default route; net1 sits on the sandbox vnet. Both are filtered by the VM
     # firewall: the Proxmox provider's sync opens the listener and nothing else.
     - name: Create the VM

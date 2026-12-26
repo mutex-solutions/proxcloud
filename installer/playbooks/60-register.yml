@@ -652,6 +652,45 @@
             backupSecretKey: "{{ lookup('ansible.builtin.file', pc_gen ~ '/rustfs-cnpg-secret') | trim }}"
       loop_control: {label: "{{ item.name }}"}
 
+    # Nodes with GPUs (config.cluster.gpuNodeGroups): only a build of the Cluster API provider for Proxmox from -pc.5 on attaches
+    # the cards, and an older one makes the nodes without them and says nothing. The portal's account may not look at that
+    # Deployment, so this stage does, on a new site and on one that is upgraded (pc_gpu_node_groups). A key that is there stays: false
+    # is the operator's word, and the portal writes only where it is absent, whatever is saved since the read here.
+    - name: Read the Cluster API provider for Proxmox that runs
+      when: pc.mode == 'split'
+      ansible.builtin.command:
+        argv: [kubectl, -n, capmox-system, get, deploy, capmox-controller-manager, -o, json]
+      environment: {KUBECONFIG: /root/services.kubeconfig}
+      register: pc_capmox
+      changed_when: false
+      failed_when: false
+    - name: Read the providers with the Kubernetes one
+      when: pc.mode == 'split'
+      proxcloud_api: *api
+      register: pc_services
+    - name: Find the Kubernetes provider whose nodes can have GPUs
+      when: pc.mode == 'split'
+      ansible.builtin.set_fact:
+        pc_gpu_nodes: "{{ pc_services.json.data | pc_gpu_node_groups(pc_capmox.stdout | default('', true), pc.provider.name ~ ' Kubernetes', pc_service.id) }}"
+    - name: Say on the Kubernetes provider that its nodes can have GPUs
+      when: pc.mode == 'split' and pc_gpu_nodes.id is defined
+      proxcloud_api:
+        access_key: "{{ api_key.id }}"
+        secret_key: "{{ api_key.secretKey }}"
+        url: "{{ pc_svc_api }}/admin/service/{{ pc_gpu_nodes.id }}/gpu-node-groups"
+        method: PUT
+        body: {proxmoxServiceId: "{{ pc_service.id }}"}
+        ok_status: [200, 400, 404, 409]
+      register: pc_gpu_said
+    # Nothing else depends on it, so it does not stop an upgrade.
+    - name: Report that nodes with GPUs stay off
+      when: pc.mode == 'split' and (pc_gpu_nodes.why is defined or pc_gpu_said.status | default(200) != 200)
+      ansible.builtin.debug:
+        msg: >-
+          Node groups with GPUs stay off on {{ pc.provider.name }} Kubernetes:
+          {{ pc_gpu_nodes.why | default('the portal answered ' ~ (pc_gpu_said.json.errors.message | default(pc_gpu_said.status | default('')))) }}.
+          If this site has GPUs for Kubernetes nodes, correct that and run make upgrade again. Nothing else depends on it.
+
 - name: Retire the PVE API forward
   hosts: mgmt[0]
   become: true

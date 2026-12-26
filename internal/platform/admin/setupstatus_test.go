@@ -419,8 +419,23 @@ func TestSetupStatusManaged(t *testing.T) {
 			}
 		})
 	}
-	// Gone live stays done whatever the managed step says, and without a provider the step cannot start.
+	// What GPUs for Kubernetes nodes lack is an item of this step, and of no other: they hold up nobody who goes live.
 	s := base()
+	s.PlatformOn, s.Installation = true, in(platformlife.PhaseReady)
+	s.Live = &setupLive{Nodes: 1, ImportNodes: []string{"pve1"}, Images: 1, Checks: []PVECheck{{ID: "kubernetes-gpu:cards", Status: checkOK, Message: "fine"},
+		{ID: "kubernetes-gpu:rights", Status: checkWarn, Message: "no right"}, {ID: "privileges:/pool", Status: checkOK, Message: "fine"}}}
+	withGPUs := setupStatus(s)
+	if m := withGPUs[len(withGPUs)-1]; m.State != stateAttention || m.Summary != "no right" || len(m.Items) != 3 {
+		t.Errorf("managed with GPUs: %+v", m)
+	}
+	if c := withGPUs[0]; c.State != stateDone || len(c.Items) != 2 {
+		t.Errorf("connect: %+v", c)
+	}
+	if got := goLive(withGPUs); got.State != want.State {
+		t.Errorf("go live with GPUs that lack something: %+v", got)
+	}
+	// Gone live stays done whatever the managed step says, and without a provider the step cannot start.
+	s = base()
 	s.Provider.Config["attachToNewProjects"] = true
 	s.PlatformOn, s.Installation = true, in(platformlife.PhaseFailed)
 	if steps := setupStatus(s); goLive(steps).State != stateDone {
