@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useContext, useMemo, useState } from "react"
 import { Link, useNavigate } from "react-router-dom"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
@@ -20,7 +20,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { apiFetch } from "@/lib/api"
-import { useCloudCursorList, useCloudFeatures, useCloudScope, useProjectId } from "@/lib/hooks"
+import { LocationContext, useCloudCursorList, useCloudFeatures, useCloudScope, useProjectId, useCanCreate } from "@/lib/hooks"
 import { timeAgo } from "@/lib/format"
 import type { CloudResource } from "@/lib/types"
 import { Badge } from "@/components/ui/badge"
@@ -88,6 +88,8 @@ const ACTION_VERB: Record<PendingRow["action"], string> = {
 
 export function ServersPage() {
   const pid = useProjectId()
+  const canCreate = useCanCreate("SERVER")
+  const createURL = `/p/${pid}/servers/new${useContext(LocationContext)?.search ?? ""}`
   const scope = useCloudScope(pid)
   const navigate = useNavigate()
   const qc = useQueryClient()
@@ -297,11 +299,11 @@ export function ServersPage() {
             <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching} aria-label="Refresh">
               <RefreshCw className={isFetching ? "size-4 animate-spin" : "size-4"} />
             </Button>
-            <Button size="sm" asChild>
-              <Link to={`/p/${pid}/servers/new`}>
+            {canCreate && <Button size="sm" asChild>
+              <Link to={createURL}>
                 <Plus className="size-4" /> Create server
               </Link>
-            </Button>
+            </Button>}
           </>
         }
       />
@@ -310,12 +312,13 @@ export function ServersPage() {
 
       {!isLoading && !data.length ? (
         <EmptyState
+          resourceType="SERVER"
           icon={Server}
           title="No servers yet"
           hint="Create your first virtual machine — it will boot in this project's region."
-          action={
+          action={canCreate &&
             <Button asChild>
-              <Link to={`/p/${pid}/servers/new`}>
+              <Link to={createURL}>
                 <Plus className="size-4" /> Create server
               </Link>
             </Button>
@@ -341,7 +344,7 @@ export function ServersPage() {
         </>
       )}
 
-      <Dialog open={!!pending} onOpenChange={(o) => !o && setPending(null)}>
+      <Dialog open={!!pending} onOpenChange={(o) => !o && setPending(null)} hasDraft={pending?.action === "DELETE" && deleteVolumes}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{pending ? ACTION_VERB[pending.action] : ""} server</DialogTitle>

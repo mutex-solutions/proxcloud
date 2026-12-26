@@ -78,8 +78,36 @@ base currency.
 
 ### Project locations
 
-`GET /api/v1/project/{id}/resource-types` lists the locations of the project's providers with the resource types each
-offers. A location of an object store carries, for a caller who may read the project's API access:
+`GET /api/v1/project/{id}/resource-types` lists the project's providers in attachment order, followed by enabled
+Proxmox providers with no offerings, even if they have no rows. Each entry has its `serviceId`, `region` and the
+`resourceTypes` it offers. A Proxmox provider lists only the region the project uses.
+
+- `location` is the ID of the Proxmox provider, not a region name. Group entries by this ID. A missing `location`
+  means the service applies everywhere or has no assigned location.
+- On projects with several locations, linked providers share the location's `name`, `displayName`, `country` and `order`.
+  Sort the choices by `order`, then display name and ID. Keep using the entry's own `serviceId` and `region` for
+  `x-service-id` and `x-region-id` when creating a resource. `location` does not select a provider for writes.
+- `counts` gives the number of project rows by type and `TOTAL` for that location. It repeats on each provider at the
+  same location: do not add these counts together. A missing type has zero rows. An entry without a location has
+  project-wide counts. A type with rows can still be listed after the provider stops offering new ones.
+
+`GET /api/v1/init/{projectId}` includes `menu.hiddenServices` when the operator hides services across the site.
+Keep these pages hidden even when they have rows. A service missing from `menu.items` for lack of an offering can
+still have rows at the selected location. Keep its list and details available, without offering Create.
+
+`POST /api/v1/project/{id}/resource?type=SERVER&location={locationId}` filters before paging. Keep the location on each
+page. Only rows known to belong to a different location are left out. Rows without a provider and rows of disabled,
+detached or unassigned providers appear in every location. `location=` with no ID, or an ID outside the project,
+returns `400`. An attached location with no rows returns an empty list. Without `location` the list still covers the
+whole project. SSH keys, certificates and search stay global. Cloud hits in `GET /api/v1/search/{projectId}` include
+`data.serviceId`. Match it to the provider's `location` before opening the list or detail page.
+
+`GET /api/v1/project/{id}/resources/counts?location={locationId}` returns the same counts as the location entry, including
+all security groups in the list. Without `location` it still discounts the default group of each provider. When there
+are no entries in `resource-types`, use `GET /api/v1/project/{id}/resources/counts?includeDefaultGroups=true` for the
+project-wide list sizes. Cached lists and details need no provider headers.
+
+An object store entry also carries, for a caller who may read the project's API access:
 
 - `s3Endpoint`: the address S3 clients use.
 - `s3Region`: the region they sign with. It can differ from the location's `region`: a store installed by Managed

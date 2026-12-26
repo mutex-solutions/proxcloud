@@ -133,27 +133,15 @@ func (h *Handler) listLocation(r *http.Request, p *Project) (of pgdoc.M, elsewhe
 	if !q.Has("location") {
 		return of, nil, nil
 	}
-	at, known, elsewhere := q.Get("location"), false, []string{}
-	for _, id := range p.ServiceIDs() {
-		es, err := h.esSvc.Get(r.Context(), id)
-		if errors.Is(err, externalservice.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return nil, nil, err
-		}
-		its, err := h.esSvc.LocationOf(r.Context(), es)
-		if err != nil {
-			return nil, nil, err
-		}
-		known = known || its == at
-		if its != "" && its != at && !es.IsDisabled() {
-			elsewhere = append(elsewhere, es.ID)
-		}
+	providers, err := h.projectProviders(r, p)
+	if err != nil {
+		return nil, nil, err
 	}
-	if at == "" || !known {
+	at := q.Get("location")
+	if at == "" || !slices.ContainsFunc(providers, func(es projectProvider) bool { return es.location == at }) {
 		return nil, nil, httpx.BadRequest("location must be the id of a Proxmox service of this project")
 	}
+	elsewhere = otherLocations(providers, at)
 	of["serviceId"] = pgdoc.M{"$nin": elsewhere}
 	return of, elsewhere, nil
 }

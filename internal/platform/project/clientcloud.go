@@ -61,9 +61,15 @@ func (h *Handler) initUI(w http.ResponseWriter, r *http.Request) {
 			features[es.ID] = cloudFeatures(es)
 		}
 	}
+	hidden := h.svc.HiddenServices(r.Context())
+	menu := map[string]any{"items": h.uiMenuItems(r, hidden)}
+	if len(hidden) != 0 {
+		// An absent item can also mean that the last provider stopped offering new resources.
+		menu["hiddenServices"] = hidden
+	}
 	out := map[string]any{
 		"id":          p.ID,
-		"menu":        map[string]any{"items": h.uiMenuItems(r)},
+		"menu":        menu,
 		"features":    features,
 		"kycRequests": []any{},
 	}
@@ -111,7 +117,7 @@ func cloudFeatures(es *externalservice.ExternalService) []string {
 
 // uiMenuItems builds the service menu items: for each non-disabled CLOUD service, add a menu
 // item per service-name that has at least one enabled region.
-func (h *Handler) uiMenuItems(r *http.Request) map[string]any {
+func (h *Handler) uiMenuItems(r *http.Request, hidden []string) map[string]any {
 	// Base provider items first (admin Custom Menu docs, the "More" section);
 	// service items are merged AFTER and overwrite colliding slugs.
 	items := map[string]any{}
@@ -156,7 +162,7 @@ func (h *Handler) uiMenuItems(r *http.Request) map[string]any {
 		}
 	}
 	// Operator switch: a hidden service never reaches the client menu.
-	for _, name := range h.svc.HiddenServices(r.Context()) {
+	for _, name := range hidden {
 		delete(items, name)
 	}
 	return items
@@ -500,7 +506,7 @@ func (h *Handler) projectInit(w http.ResponseWriter, r *http.Request) {
 // search returns the prefilled search items the project header search box filters CLIENT-SIDE
 // (there is no query param — the FE filters the full set). Aggregates three search sources, each
 // gated on its feature: cloud-resource search (feature "search") groups the project's cloud
-// resources by type → {type, data:{name,…,id,region}}; project search (feature "search") → every
+// resources by type → {type, data:{name,…,id,serviceId,region}}; project search (feature "search") → every
 // project the user can see as {type:"PROJECT", data:{id,name}}; bill search (feature
 // "billing"&"search") → the billing profile's bills as {type:"BILL", data:{id,status}}.
 func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
@@ -521,6 +527,7 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 				cr := &resources[i]
 				vals := searchValuesForResource(cr)
 				vals["id"] = cr.ID
+				vals["serviceId"] = cr.ServiceID
 				vals["region"] = cr.Region
 				items = append(items, map[string]any{"type": cr.Type, "data": vals})
 			}

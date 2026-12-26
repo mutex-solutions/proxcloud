@@ -3,6 +3,7 @@ package cloud
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -411,10 +412,20 @@ func (r *Repo) FindAllByUserID(ctx context.Context, userID string) ([]CloudResou
 	return r.findAll(ctx, pgdoc.M{"userId": userID})
 }
 
-// PageByProjectAndType keyset-pages a project's cached resources (optionally one type), cursor on
-// _id / newest-first — the BE-paged cloud-resource list (SERVER/VOLUME/… at scale).
-func (r *Repo) PageByProjectAndType(ctx context.Context, projectID, resourceType string, p paging.Params) ([]CloudResource, *string, *string, error) {
+// ListByProjectAndType excludes services in other locations before taking a page. A missing serviceId matches $nin.
+func (r *Repo) ListByProjectAndType(ctx context.Context, projectID, resourceType string, elsewhere []string, p paging.Params) ([]CloudResource, *string, *string, error) {
 	filter := pgdoc.M{"projectId": projectID}
+	if len(elsewhere) != 0 {
+		filter["serviceId"] = pgdoc.M{"$nin": elsewhere}
+	}
+	if !p.Active {
+		// Keep the original query and row order for full lists. The location is already filtered in the database.
+		rows, err := r.findAll(ctx, filter)
+		if resourceType != "" {
+			rows = slices.DeleteFunc(rows, func(row CloudResource) bool { return row.Type != resourceType })
+		}
+		return rows, nil, nil, err
+	}
 	if resourceType != "" {
 		filter["type"] = resourceType
 	}
@@ -635,4 +646,30 @@ func (r *Repo) CountByType(ctx context.Context, projectID string) (map[string]in
 	}
 	counter["TOTAL"] = total
 	return counter, nil
+}
+
+// CountsByService reads the raw list sizes for all of a project's providers in one query, including rows without one.
+func (r *Repo) CountsByService(ctx context.Context, projectID string) (map[string]map[string]int64, error) {
+	if err := r.resources.Ensure(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := r.db.Pool.Query(ctx,
+		`SELECT coalesce(doc->>'serviceId',''), coalesce(doc->>'type',''), count(*) FROM "cloudResource" WHERE doc->>'projectId' = $1 GROUP BY 1,2`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]map[string]int64{}
+	for rows.Next() {
+		var id, typ string
+		var n int64
+		if err := rows.Scan(&id, &typ, &n); err != nil {
+			return nil, err
+		}
+		if out[id] == nil {
+			out[id] = map[string]int64{}
+		}
+		out[id][typ] = n
+	}
+	return out, rows.Err()
 }

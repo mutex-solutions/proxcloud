@@ -23,6 +23,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
+	"github.com/mutex-solutions/proxcloud/internal/platform/platformconfig"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -48,7 +49,7 @@ func newClusterSite(t *testing.T, providers ...string) *clusterSite {
 	orgRepo, billingRepo, users := org.NewRepo(db), billing.NewRepo(db), user.NewRepo(db)
 	s := &clusterSite{db: db, repo: cloud.NewRepo(db), fake: map[string]*rowsPVE{}}
 	esSvc := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key"))
-	h := project.NewHandler(project.NewService(project.NewRepo(db), orgRepo, billingRepo, users, nil), project.NewPolicy(org.NewPolicy(orgRepo)),
+	h := project.NewHandler(project.NewService(project.NewRepo(db), orgRepo, billingRepo, users, platformconfig.NewRepo(db)), project.NewPolicy(org.NewPolicy(orgRepo)),
 		org.NewService(orgRepo, billingRepo, nil), users, audit.NewService(audit.NewRepo(db), slog.Default()), billingRepo, s.repo, esSvc, nil, nil, "r")
 	h.SetIdempotency(db.C("cloudIdempotency"), "test-key")
 	services, bindings := map[string]*pve.Service{}, []any{}

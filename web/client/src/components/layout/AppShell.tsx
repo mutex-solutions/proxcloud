@@ -1,11 +1,16 @@
+import { useQuery } from "@tanstack/react-query"
 import { matchRoutes, NavLink, Outlet, useLocation, useNavigate, useParams } from "react-router-dom"
 import {
   Boxes, BarChart3, BookOpen, Camera, Check, ChevronsUpDown, Database, DatabaseZap, FileClock, FolderKanban, HardDrive,
-  Image, KeyRound, LayoutDashboard, LogOut, Monitor, Moon, Network, Package, Scale,
+  Image, KeyRound, LayoutDashboard, MapPin, LogOut, Monitor, Moon, Network, Package, Scale,
   ExternalLink, Search as SearchIcon, Server, Settings, Shield, ShieldCheck, SquareFunction, SquareTerminal, Sun, UserCircle, Users, Wallet, FolderTree, Globe } from "lucide-react"
 import { useEffect, useState } from "react"
+import { apiFetch } from "@/lib/api"
 import { useAuth } from "@/lib/auth"
-import { useCloudFeatures, useFeatures, useLocations, useProjects, useProjectInit, useProjectServices, useUIMenu, type CloudFeature } from "@/lib/hooks"
+import {
+  LocationContext, locationName, useLocationSwitch, useCloudFeatures, useFeatures, useLocations,
+  useProjects, useProjectInit, useProjectServices, useUIMenu, type CloudFeature,
+} from "@/lib/hooks"
 import { EmptyState } from "@/components/empty-state"
 import { useTheme, type ThemePref } from "@/lib/theme"
 import { Button } from "@/components/ui/button"
@@ -31,6 +36,8 @@ type Item = {
   // gating: hidden unless the /init menu carries the service enabled, and/or
   // the /features flag is present. No gate = always visible.
   service?: string
+  // Pages that follow the location switch, and the rows that keep them visible.
+  resourceType?: string
   feature?: string
   // hidden unless the compute provider serves it (/init features).
   cloudFeature?: CloudFeature
@@ -46,20 +53,20 @@ function navGroups(pid: string): Group[] {
   return [
     {
       label: "Overview",
-      items: [{ to: `${p}/dashboard`, label: "Dashboard", icon: LayoutDashboard }],
+      items: [{ to: `${p}/dashboard`, resourceType: "TOTAL", label: "Dashboard", icon: LayoutDashboard }],
     },
     {
       label: "Compute",
       items: [
-        { to: `${p}/servers`, label: "Servers", icon: Server, service: "compute" },
+        { to: `${p}/servers`, resourceType: "SERVER", label: "Servers", icon: Server, service: "compute" },
         { to: `${p}/keypairs`, label: "Key pairs", icon: KeyRound, service: "compute" },
-        { to: `${p}/images`, label: "Images", icon: Image, service: "image" },
+        { to: `${p}/images`, resourceType: "IMAGE", label: "Images", icon: Image, service: "image" },
       ],
     },
     {
       label: "Storage",
       items: [
-        { to: `${p}/volumes`, label: "Volumes", icon: HardDrive, service: "volumev3" },
+        { to: `${p}/volumes`, resourceType: "VOLUME", label: "Volumes", icon: HardDrive, service: "volumev3" },
         { to: `${p}/snapshots`, label: "Snapshots", icon: Camera, service: "volumev3", cloudFeature: "volumeSnapshots" },
         { to: `${p}/object-storage`, label: "Object storage", icon: Database, service: "object-store" },
         { to: `${p}/s3-keys`, label: "S3 access keys", icon: KeyRound, service: "object-store" },
@@ -70,10 +77,10 @@ function navGroups(pid: string): Group[] {
     {
       label: "Network",
       items: [
-        { to: `${p}/networks`, label: "Networks", icon: Network, service: "network" },
-        { to: `${p}/load-balancers`, label: "Load balancers", icon: Scale, service: "network" },
+        { to: `${p}/networks`, resourceType: "NETWORK", label: "Networks", icon: Network, service: "network" },
+        { to: `${p}/load-balancers`, resourceType: "LOAD_BALANCER", label: "Load balancers", icon: Scale, service: "network" },
         { to: `${p}/certificates`, label: "Certificates", icon: ShieldCheck, service: "network" },
-        { to: `${p}/security-groups`, label: "Security groups", icon: Shield, service: "network" },
+        { to: `${p}/security-groups`, resourceType: "SECURITY_GROUP", label: "Security groups", icon: Shield, service: "network" },
       ],
     },
     {
@@ -109,11 +116,8 @@ function navGroups(pid: string): Group[] {
   ]
 }
 
-// Applies the admin-driven gates: /init menu.items (service keys, admin's cloud
-// provider Services toggles) + /features flags. While either query is loading,
-// nothing is filtered out (avoids a nav flash); once loaded, a service absent
-// or disabled hides its items, an absent feature hides feature-gated items.
-// The menu and the routes (pageHidden) share this one check, so a page the menu hides cannot be opened by its URL.
+// The menu and routes share one check. A provider can stop offering a type without hiding existing rows;
+// an explicit site-wide hide still wins, including before a detail link looks up its row.
 function useNavGate(pid: string) {
   const init = useUIMenu(pid)
   const locations = useLocations(pid)
@@ -122,12 +126,31 @@ function useNavGate(pid: string) {
   const services = useProjectServices(pid)
   const functionsOn = !!services.data?.some((s) => s.functions)
   const items = init.data?.menu?.items
+  const places = locations.data?.filter((entry) => entry.location) ?? []
+  // With no enabled provider there is no entry to carry the project's retained row counts.
+  const noProviders = locations.data?.length === 0
+  const counts = useQuery({
+    queryKey: ["locations", pid, "counts"],
+    queryFn: () => apiFetch<Record<string, number>>(`/project/${pid}/resources/counts?includeDefaultGroups=true`),
+    enabled: noProviders,
+  })
   const featureSet = features ? new Set(features) : undefined
-  const allows = (it: Item) => {
+  const allows = (it: Item, at?: string) => {
     if (it.waitForMenu && !items) return false
-    // A link of the operator's custom menu sits under its own name in lower case: one called "Registry" is no registry.
-    const service = it.service ? items?.[it.service] : undefined
-    if (it.service && items && !(service?.enabled === true && service.newMenuItem !== true)) return false
+    const type = it.resourceType
+    // Before resolving a deep link, rows anywhere in the project suffice. Then check only the selected location.
+    const retained = type && (noProviders ? counts.data?.[type] : locations.data?.some((entry) =>
+      (!at || entry.location === at) && entry.counts?.[type]
+    ))
+    if (it.service && init.data?.menu?.hiddenServices?.includes(it.service)) return false
+    if (it.service && items) {
+      const service = items[it.service]
+      // An operator's custom link with the same name is not an enabled service.
+      if (service ? service.enabled !== true || service.newMenuItem === true : !retained) return false
+    }
+    if ((places.length || noProviders) && type && type !== "TOTAL" && !retained && !places.some((entry) =>
+      (!at || entry.location === at) && entry.resourceTypes?.includes(type === "LOAD_BALANCER" ? "NETWORK" : type)
+    )) return false
     if (it.feature && featureSet && !featureSet.has(it.feature)) return false
     if (it.cloudFeature && !cloudFeatures.has(it.cloudFeature)) return false
     // Unlike the gates above, hidden also while the services load: an entry nobody offers must not flash.
@@ -135,11 +158,10 @@ function useNavGate(pid: string) {
     return true
   }
   // Until /init and the locations have answered, the provider's features are unknown: a route waits, the menu does not.
-  return { items, allows, pending: init.isPending || locations.isPending, servicesPending: services.isPending }
+  return { items, allows, pending: init.isPending || locations.isPending || counts.isLoading, servicesPending: services.isPending }
 }
 
-function useGatedNavGroups(pid: string): Group[] {
-  const { items, allows } = useNavGate(pid)
+function gatedNavGroups(pid: string, { items, allows }: ReturnType<typeof useNavGate>, at?: string): Group[] {
   // Admin Custom Menu items (newMenuItem:true) render as a trailing "More" group.
   const more: Group[] = []
   if (items) {
@@ -158,22 +180,13 @@ function useGatedNavGroups(pid: string): Group[] {
     }
   }
   return navGroups(pid)
-    .map((g) => ({ ...g, items: g.items.filter(allows) }))
+    .map((g) => ({ ...g, items: g.items.filter((it) => allows(it, at)) }))
     .filter((g) => g.items.length > 0)
     .concat(more)
 }
 
-// The menu item a path belongs to, the page itself or one below it (a bucket, a cluster), when the menu hides it.
-// "pending" while the gates are still loading: the page must not start its requests before the answer.
-function usePageHidden(pid: string, pathname: string): Item | "pending" | undefined {
-  const { allows, pending, servicesPending } = useNavGate(pid)
-  // Matched as the router matches: it opens /Registry too, and a check of the raw text would let that one through.
-  const pages = navGroups(":pid").flatMap((g) => g.items).map((item) => ({ path: `${item.to}/*`, item }))
-  const item = matchRoutes(pages, pathname)?.[0].route.item
-  if (!item || !(item.service || item.feature || item.cloudFeature)) return undefined
-  if (pending || (item.functions && servicesPending)) return "pending"
-  return allows(item) ? undefined : item
-}
+// Match the same paths as the router, including a resource below the page and case variants.
+const pages = navGroups(":pid").flatMap((g) => g.items).map((item) => ({ path: `${item.to}/*`, item }))
 
 const THEME_OPTIONS: Array<{ value: ThemePref; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { value: "light", label: "Light", icon: Sun },
@@ -213,8 +226,18 @@ export function AppShell() {
   const location = useLocation()
   const { data: projects } = useProjects()
   const current = projects?.find((p) => p.id === pid)
-  const gatedGroups = useGatedNavGroups(pid)
-  const hidden = usePageHidden(pid, location.pathname)
+  const gate = useNavGate(pid)
+  const match = matchRoutes(pages, location.pathname)?.[0]
+  const item = match?.route.item
+  const detail = match?.params["*"]?.split("/")[0]
+  const rowId = detail?.toLowerCase() === "new" ? undefined : detail
+  // Wait for the project-wide gate before looking up a deep link. The row can then move us to its own location.
+  const waiting = item && (item.service || item.feature || item.cloudFeature) && (gate.pending || (item.functions && gate.servicesPending))
+  const base = !waiting && item?.resourceType && gate.allows(item) ? match?.pathnameBase : undefined
+  const { pending, selection, searchPlaces } = useLocationSwitch(pid, base, rowId)
+  const at = selection?.current.location
+  const gatedGroups = gatedNavGroups(pid, gate, at)
+  const hidden = item && !gate.allows(item, at) ? item : undefined
   const [searchOpen, setSearchOpen] = useState(false)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -279,6 +302,33 @@ export function AppShell() {
                 </DropdownMenuContent>
               </DropdownMenu>
             </SidebarMenuItem>
+            {selection && (
+              <SidebarMenuItem>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <SidebarMenuButton
+                      aria-label={`Location: ${locationName(selection.current)}`}
+                      tooltip={`Location: ${locationName(selection.current)}`}
+                      className="h-9 border border-sidebar-border bg-card font-medium group-data-[collapsible=icon]:border-0 group-data-[collapsible=icon]:bg-transparent"
+                    >
+                      <MapPin className="size-4" />
+                      <span className="truncate">{locationName(selection.current)}</span>
+                      <ChevronsUpDown className="ml-auto size-3.5 text-muted-foreground" />
+                    </SidebarMenuButton>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent className="w-56" align="start">
+                    <DropdownMenuLabel className="text-eyebrow py-1">Location</DropdownMenuLabel>
+                    {selection.choices.map((place) => (
+                      <DropdownMenuItem key={place.location} onClick={() => selection.select(place.location)} aria-current={place.location === at}>
+                        <span className="truncate">{locationName(place)}</span>
+                        <span className="text-muted-foreground">{place.country}</span>
+                        {place.location === at && <Check className="ml-auto size-4" />}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </SidebarMenuItem>
+            )}
           </SidebarMenu>
         </SidebarHeader>
 
@@ -295,7 +345,7 @@ export function AppShell() {
                         tooltip={it.label}
                         isActive={location.pathname.startsWith(it.to)}
                       >
-                        <NavLink to={it.to}>
+                        <NavLink to={selection && it.resourceType ? it.to + selection.search : it.to}>
                           <it.icon className="size-4" />
                           <span>{it.label}</span>
                         </NavLink>
@@ -371,11 +421,11 @@ export function AppShell() {
             </DropdownMenu>
           </div>
         </header>
-        <SearchModal pid={pid} open={searchOpen} onOpenChange={setSearchOpen} />
+        <SearchModal pid={pid} places={searchPlaces} open={searchOpen} onOpenChange={setSearchOpen} />
         <main className="flex-1 px-4 py-6 md:px-6">
           <div className="mx-auto w-full max-w-6xl">
             <ProjectStatusNotice pid={pid} init={init} />
-            {hidden === "pending" ? null : hidden && menu.isLoadingError ? (
+            {pending || waiting ? null : hidden && menu.isLoadingError ? (
               // Not read is not the same as not offered: do not say that the operator left it out.
               <EmptyState
                 title="This project's menu could not be loaded"
@@ -388,7 +438,9 @@ export function AppShell() {
                 hint="Your operator has not enabled it for this project's location."
               />
             ) : (
-              <Outlet />
+              <LocationContext.Provider value={selection}>
+                <Outlet key={at} />
+              </LocationContext.Provider>
             )}
           </div>
         </main>

@@ -239,6 +239,12 @@ export type ProjectQuotaUsage = {
 }
 
 export type Location = {
+  /** The Proxmox provider this service belongs to. Absent for a shared or unassigned service. */
+  location?: string
+  name?: string
+  country?: string
+  order?: number
+  counts?: Record<string, number>
   /** Only supplied on an enabled S3 location for callers with API access. */
   s3Endpoint?: string
   /** The region S3 requests are signed with, sent with s3Endpoint. It can differ from `region`. */
