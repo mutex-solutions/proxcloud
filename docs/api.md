@@ -2142,7 +2142,7 @@ changes in the audit log. An invalid body or a product of another provider retur
 | Provider | Service names | Exceptions |
 |---|---|---|
 | Proxmox | `compute`, `volume`, `load-balancer` | Independent switches. Cluster workers, volumes and balancers requested by a cluster continue. |
-| Kubernetes | `kubernetes`, `kubernetes-gpu` | Existing clusters can change groups and scale. The GPU policy applies to new GPU groups only. It does not enable GPU support. |
+| Kubernetes | `kubernetes`, `kubernetes-gpu` | `kubernetes` stops new clusters only. `kubernetes-gpu` stops new GPU groups and increases to their node count or autoscaling maximum. Scaling within that maximum and upgrades still work. Neither switch installs GPU support. |
 | Databases | `database` | A restore from a backup is allowed. |
 | Sandbox | `sandbox`, `functions` | Separate switches. A function can still deploy, wake and scale. |
 | Ceph S3 or RustFS | `object-store` | Only new buckets are refused. |
@@ -2150,7 +2150,7 @@ changes in the audit log. An invalid body or a product of another provider retur
 | PowerDNS or hosted DNS | `dns` | Existing zones keep working, including record edits and token changes. |
 | Registry | `registry` | Refuse a user or cluster token only if the project has neither images nor a current or revoked customer token on this registry. If either check fails, allow the request. Build logins keep working and do not count. |
 
-New orders return `403` with the product and provider. This does not change `config.services`, the client menu or metering.
+A refused order returns `403`, for example `Servers are not offered at this location.` This does not change `config.services`, the client menu or metering.
 
 ### Provider region — `/api/v1/admin/service`
 
@@ -2170,8 +2170,8 @@ the services cluster runs CAPMOX `v0.9.2-pc.5` or later; the installer does ([GP
 `false` where an operator saved that before: it stays. `400` for another kind of provider and for one without a `cluster` block, `409` for
 the provider of a managed-services installation, whose runs write the key, and for one on another Proxmox provider.
 
-A `PUT /api/v1/admin/service/{id}` that does not name `config.notOffered`, `config.nvidiaDriver` or `config.cluster.gpuNodeGroups` leaves it as it is,
-also when somebody else changes it at the same time. `400` for a `config.nvidiaDriver.geforce` that is neither `true` nor `false`.
+`PUT /api/v1/admin/service/{id}` always keeps `config.notOffered`, even if the request sends an old list. Use [New resources](#new-resources) to change it.
+Omitting `config.nvidiaDriver` or `config.cluster.gpuNodeGroups` keeps the latest value, including concurrent changes. `400` for a `config.nvidiaDriver.geforce` that is neither `true` nor `false`.
 
 **The NVIDIA driver and GeForce cards** (from v0.19.0): `PUT /api/v1/admin/service/{id}/nvidia-driver`
 `{"geforce": true}` (`admin:service:manage`) sets `config.nvidiaDriver.geforce` of a Proxmox provider and nothing else, so it takes back

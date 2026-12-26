@@ -2,6 +2,9 @@ package externalservice
 
 import "slices"
 
+// OfferKubernetesGPUs covers new GPU node groups and increases in their count or maximum.
+const OfferKubernetesGPUs = "kubernetes-gpu"
+
 // Offered is only for new customer resources. In particular it has no bearing on
 // ServiceEnabledInRegion (inventory and metering) or the function scaler.
 func (e *ExternalService) Offered(service string) bool {
@@ -25,7 +28,7 @@ func (e *ExternalService) CanSetOffer(service string) bool {
 	switch service {
 	case "compute", "volume", "load-balancer":
 		return e.IsProxmox()
-	case "kubernetes", "kubernetes-gpu":
+	case "kubernetes", OfferKubernetesGPUs:
 		return e.IsKamaji()
 	case "database":
 		return e.IsDbaas()

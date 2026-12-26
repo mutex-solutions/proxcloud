@@ -1267,7 +1267,7 @@ function PowerDNSTest({ id }: { id: string }) {
 
 const products: Record<string, Record<string, string>> = {
   proxmox: { compute: "Servers", volume: "Volumes", "load-balancer": "Load balancers" },
-  kamaji: { kubernetes: "Kubernetes clusters" },
+  kamaji: { kubernetes: "Kubernetes clusters", "kubernetes-gpu": "GPU node groups" },
   dbaas: { database: "Databases" },
   sandbox: { sandbox: "Sandboxes", functions: "Functions" },
   truenas: { shares: "File shares" },
@@ -1286,7 +1286,7 @@ function OffersTab({ id, provider }: TabProps) {
       <CardHeader>
         <CardTitle>Allow new resources</CardTitle>
         <p className="text-sm text-muted-foreground">
-          Changes take effect immediately. They do not install services or affect existing resources, sync or billing.
+          Changes take effect immediately. Existing resources keep running. These switches do not install services or change sync or billing.
           {kind === "proxmox" && " Clusters can still add workers, volumes and load balancers."}
           {kind === "dbaas" && " Customers can still restore a database from backup."}
           {kind === "sandbox" && " Existing functions can still deploy, wake and scale."}
@@ -1301,14 +1301,14 @@ function OffersTab({ id, provider }: TabProps) {
               checked={!provider.config?.notOffered?.includes(service)}
               disabled={save.isPending}
               onCheckedChange={(offered) => {
-                if (!offered && !window.confirm(`Turn off “${label}” for new orders on ${provider.name ?? id}? Existing resources are not affected.`)) return
+                if (!offered && !window.confirm(`Turn off “${label}” for new orders on ${provider.name ?? id}? Existing resources keep running.`)) return
                 save.mutate({ path: `/admin/service/${id}/offer`, body: { service, offered } })
               }}
             />
             <Label htmlFor={`offer-${service}`}>{label}</Label>
           </div>
         ))}
-        {kind === "kamaji" && <Note>GPU node groups: not installed.</Note>}
+        {kind === "kamaji" && <Note>Turning off GPU node groups also blocks increases to their node count or autoscaling maximum. Groups can still scale within that maximum.</Note>}
         {kind === "proxmox" && <Note>Server imports from customer disks: not installed.</Note>}
       </CardContent>
     </Card>

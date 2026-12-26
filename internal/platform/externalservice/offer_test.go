@@ -16,6 +16,12 @@ func TestOffered(t *testing.T) {
 			}
 		}
 	}
+	for _, closed := range []any{[]string{"kubernetes-gpu"}, []any{"kubernetes-gpu"}} {
+		k := ExternalService{Config: map[string]any{"provider": "kamaji", "notOffered": closed}}
+		if k.Offered(OfferKubernetesGPUs) || !k.Offered("kubernetes") || k.CanSetOffer("gpu") {
+			t.Fatal("the GPU switch must be independent of new clusters")
+		}
+	}
 	es := ExternalService{Config: map[string]any{"provider": "proxmox"}}
 	es.Config["notOffered"] = []any{"compute"}
 	if es.Offered("compute") || !es.Offered("volume") || !es.ServiceEnabledInRegion("compute", "r") {

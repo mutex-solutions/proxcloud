@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
-	"github.com/mutex-solutions/proxcloud/internal/platform/pveflavor"
 )
 
 func TestProviderOffer(t *testing.T) {
@@ -26,6 +25,9 @@ func TestProviderOffer(t *testing.T) {
 	}
 	if code, out := r.do(t, "POST", "/admin/service", `{"name":"Zones","config":{"provider":"powerdns","notOffered":["dns"]}}`); code != 200 {
 		t.Fatalf("provider closed at creation: %d %v", code, out)
+	}
+	if code, out := r.do(t, "POST", "/admin/service", `{"name":"Clusters","config":{"provider":"kamaji","notOffered":["kubernetes","kubernetes-gpu"]}}`); code != 200 {
+		t.Fatalf("both Kubernetes offers closed at creation: %d %v", code, out)
 	}
 	mustInsert(t, r.db, "externalService", pgdoc.M{"_id": "compute", "type": "CLOUD", "name": "West", "config": pgdoc.M{
 		"provider": "proxmox", "services": pgdoc.M{"compute": pgdoc.M{"r1": true}},
@@ -103,7 +105,7 @@ func TestProviderOfferCloud(t *testing.T) {
 				t.Fatal(err)
 			}
 			body := fmt.Sprintf(`{"type":%q,"data":{"restoreFrom":null}}`, c.kind)
-			if code, out := f.do(sbxA, "POST", "/project/pa/cloud?serviceId="+id, body); code != 403 || !strings.Contains(out, "not offered in West") {
+			if code, out := f.do(sbxA, "POST", "/project/pa/cloud?serviceId="+id, body); code != 403 || !strings.Contains(out, "are not offered at this location.") {
 				t.Fatalf("create: %d %s", code, out)
 			}
 		})
@@ -125,7 +127,7 @@ func TestProviderOfferVolumeFollowsServer(t *testing.T) {
 		}
 	}
 	mustInsert(t, f.db, "cloudResource", pgdoc.M{"_id": "server", "type": "SERVER", "projectId": "pa", "serviceId": "closed"})
-	if code, out := f.do(sbxA, "POST", "/project/pa/cloud?serviceId=open", `{"type":"VOLUME","data":{"serverId":"server","sizeGiB":5}}`); code != 403 || !strings.Contains(out, "not offered in closed") {
+	if code, out := f.do(sbxA, "POST", "/project/pa/cloud?serviceId=open", `{"type":"VOLUME","data":{"serverId":"server","sizeGiB":5}}`); code != 403 || !strings.Contains(out, "Volumes are not offered at this location.") {
 		t.Fatalf("selected the wrong offer: %d %s", code, out)
 	}
 }
@@ -134,7 +136,7 @@ func TestProviderOfferMCP(t *testing.T) {
 	db, router := bucketMCPFixture(t)
 	mustInsert(t, db, "externalService", pgdoc.M{"_id": "s3", "name": "West", "type": "CLOUD", "config": pgdoc.M{"provider": "ceph-s3", "notOffered": []string{"object-store"}}})
 	out := callBucketMCP(t, router, "fixture-owner", "create_bucket", map[string]any{"id": "p1", "serviceId": "s3", "bucketName": "example"}, true)
-	if !strings.Contains(out, "403") || !strings.Contains(out, "not offered in West") {
+	if !strings.Contains(out, "403") || !strings.Contains(out, "Buckets are not offered at this location.") {
 		t.Fatal(out)
 	}
 }
@@ -222,8 +224,8 @@ func TestProviderOfferRegistry(t *testing.T) {
 	if code, out := f.use(sbxA, "pa", "c-a", "shop"); code != 409 || f.api.writes != 0 {
 		t.Errorf("registry changed during cluster access: %d %s", code, out)
 	}
-	if code, out := f.do(sbxA, "POST", "/project/pa/registry/tokens", `{"name":"first"}`); code != 403 || !strings.Contains(out, "not offered in East") {
-		t.Errorf("first token on another registry: %d, want 403 naming East", code)
+	if code, out := f.do(sbxA, "POST", "/project/pa/registry/tokens", `{"name":"first"}`); code != 403 || !strings.Contains(out, "Registry tokens for new customers are not offered at this location.") {
+		t.Errorf("first token on another registry: %d %s", code, out)
 	}
 }
 
@@ -293,39 +295,28 @@ func TestProviderOfferRegistryReadFailure(t *testing.T) {
 }
 
 func TestProviderOfferWorkers(t *testing.T) {
-	r := newScaleRig(t, pgdoc.M{"servers": 10})
-	if err := pveflavor.New(r.db).Save(t.Context(), &pveflavor.Flavor{Slug: "gpu", VCPUs: 2, RAMMb: 4096, DiskGb: 30, Active: true, GPUCount: 1, GPUModel: "gpu"}); err != nil {
-		t.Fatal(err)
-	}
+	r := newGPURig(t, pgdoc.M{"servers": 10})
+	r.sees("")
 	r.set("externalService", "pve", pgdoc.M{"config.notOffered": []string{"compute", "volume", "load-balancer"}})
-	r.set("externalService", "k8s", pgdoc.M{"config.notOffered": []string{"kubernetes-gpu"}})
-	if _, _, code, out := r.make("gpu", scaled("gpu", 1, 2)); code != 403 || !strings.Contains(out, "not offered") {
+	r.offer([]any{"kubernetes-gpu"})
+	const refused = "New node groups with GPUs, and more nodes for one that is there, are not offered at this location."
+	if _, _, code, out := r.make("gpu", cpu1+","+gpu1); code != 403 || !strings.Contains(out, refused) {
 		t.Errorf("GPU group on create: %d %s", code, out)
 	}
-	row, id, code, out := r.make("plain", scaled("s2-medium", 1, 2))
-	if code != 200 {
-		t.Fatalf("plain workers: %d %s", code, out)
-	}
-	r.set("externalService", "k8s", pgdoc.M{"config.notOffered": []string{"kubernetes", "kubernetes-gpu"}})
-	if code, out := r.edit(row, scaled("gpu", 1, 2)); code != 403 || !strings.Contains(out, "not offered") {
+	row, _, code, out := r.make("plain", scaled("s2-medium", 1, 2))
+	r.ok("plain workers", code, out)
+	r.offer([]any{"kubernetes", "kubernetes-gpu"})
+	if code, out := r.edit(row, cpu1+","+gpu1); code != 403 || !strings.Contains(out, refused) {
 		t.Errorf("new GPU group: %d %s", code, out)
 	}
-	if code, out := r.edit(row, scaled("s2-medium", 1, 4)); code != 200 {
-		t.Errorf("autoscale: %d %s", code, out)
-	}
-	// A live GPU group, not yet in the cache, must reach the ordinary worker
-	// validation. This chart still refuses GPU flavors there, not by policy.
-	app, err := r.kube.GetApplication(t.Context(), "", id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	values := app["spec"].(pgdoc.M)["source"].(pgdoc.M)["helm"].(pgdoc.M)["valuesObject"].(pgdoc.M)
-	values["nodeGroups"].([]any)[0].(pgdoc.M)["machineFlavor"] = "gpu"
-	if err := r.kube.ApplyApplication(t.Context(), app); err != nil {
-		t.Fatal(err)
-	}
-	if code, out := r.edit(row, scaled("gpu", 1, 4)); code != 400 || !strings.Contains(out, "GPU flavors") {
-		t.Errorf("existing GPU group: %d %s", code, out)
+	code, out = r.edit(row, scaled("s2-medium", 1, 4))
+	r.ok("autoscale", code, out)
+	r.offer([]any{"kubernetes"})
+	code, out = r.edit(row, cpu1+","+gpu1)
+	r.ok("new GPU group on an existing cluster", code, out)
+	r.offer([]any{"kubernetes", "kubernetes-gpu"})
+	if code, out := r.edit(row, cpu1+","+gpuGroup("gpu", "g1", 2)); code != 403 || !strings.Contains(out, refused) {
+		t.Errorf("more GPUs: %d %s", code, out)
 	}
 }
 

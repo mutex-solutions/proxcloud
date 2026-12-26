@@ -4,13 +4,14 @@
 
 Open **System > Cloud providers**, choose the provider and select **New resources**. Turn off a product and confirm. The change takes effect immediately. Turn it back on to accept new orders again. You need **Manage external services**.
 
-Customers can still see and manage what they have. The console, API, MCP and E2B reject new orders on this provider with `403` and name the product and provider. The setting does not change sync, metering or billing.
+Customers can still see and manage what they have. The console, API, MCP and E2B reject new orders on this provider with `403` and name the product, for example `Servers are not offered at this location.` The setting does not change sync, metering or billing.
 
 | Turn off | What still works |
 |---|---|
 | Servers | Existing server actions, images, networks and volumes. Cluster workers can still start. |
 | Volumes or load balancers | Existing resources and requests from running Kubernetes clusters. |
 | Kubernetes clusters | Worker replacement, node group changes, autoscaling and upgrades. |
+| GPU node groups | Existing groups can shrink, upgrade and scale within their maximum. New GPU groups and increases to the node count or maximum are refused. |
 | Databases | Backups, resize and restores, even though a restore creates a database. |
 | Buckets, file shares or DNS zones | Existing data, access keys, settings and records. |
 | Sandboxes | Running sandboxes and functions. |

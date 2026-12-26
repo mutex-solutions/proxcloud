@@ -126,7 +126,9 @@ From v0.19.0 a customer can pick a flavor with an NVIDIA GPU for a node group. N
 
 **Platform setup**, step 8, checks all of it: the rows `kubernetes-gpu:…` say what is missing. They warn and hold up nothing. A provider that you closed (below) is checked too, so you can prepare it first and open it when nothing is missing. One thing they cannot see is whether the smoke-test network reaches the internet, where the driver comes from.
 
-To close it again without touching the groups that run, save `"notOffered": ["kubernetes-gpu"]` in the config of the Kubernetes provider, through the API: new groups with GPUs and more nodes for those that are there are refused. An upgrade does not open it. Do the same, and have the customers remove their groups with GPUs, before you ever put an older build of the Cluster API provider back: ProxCloud does not notice that change, and the nodes would come without their cards.
+To stop new GPU orders, turn off **GPU node groups** under [New resources](/docs/platform-admin/cloud/service-availability#stop-new-orders) on the Kubernetes provider. This also blocks increases to the node count or autoscaling maximum. Existing groups can still scale within that maximum. Upgrades keep the setting.
+
+Before you revert to an older Cluster API provider, turn off **GPU node groups** and have customers remove their GPU groups. ProxCloud does not detect the rollback, and new nodes would come without their cards.
 
 ProxCloud finds the node image and the mapping by itself. To hold a version on one image, add a second line for that version to **Kubernetes versions**, such as `1.36.3@nvidia=pve1=9500,pve2=9501`; that line wins.
 

@@ -693,7 +693,7 @@ func TestGPUNodeGroupRaisedWhileItsNodesLeave(t *testing.T) {
 }
 
 // A request that waited for the place lock goes by what the operator has set by then. In the first case he closes the location and then
-// opens GeForce cards, for servers, so never both were open. In the second the site cannot give nodes GPUs any more.
+// opens GeForce cards, for servers, so never both were open. In the second the site cannot give nodes GPUs any more. In the third the operator reopens the offer.
 func TestGPUNodeGroupThatWaitedGetsWhatIsOfferedNow(t *testing.T) {
 	r := newGPURig(t, nil)
 	r.sees("")
@@ -705,14 +705,16 @@ func TestGPUNodeGroupThatWaitedGetsWhatIsOfferedNow(t *testing.T) {
 	} {
 		for _, now := range []struct {
 			geForce bool // at first
+			closed  []any
 			set     func()
 			status  int
 			text    string
 		}{
-			{false, func() { r.offer([]any{"kubernetes-gpu"}); r.geForce(true) }, http.StatusForbidden, "are not offered at this location"},
-			{true, func() { r.set("externalService", "k8s", pgdoc.M{"config.cluster.gpuNodeGroups": false}) }, http.StatusConflict, "are not turned on for this Kubernetes service"},
+			{false, nil, func() { r.offer([]any{"kubernetes-gpu"}); r.geForce(true) }, http.StatusForbidden, "are not offered at this location"},
+			{true, nil, func() { r.set("externalService", "k8s", pgdoc.M{"config.cluster.gpuNodeGroups": false}) }, http.StatusConflict, "are not turned on for this Kubernetes service"},
+			{true, []any{"kubernetes-gpu"}, func() { r.offer(nil) }, http.StatusOK, ""},
 		} {
-			r.offer(nil)
+			r.offer(now.closed)
 			r.geForce(now.geForce)
 			release, ok, err := r.h.PlaceLock(context.Background(), "pve")
 			if err != nil || !ok {

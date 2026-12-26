@@ -384,7 +384,8 @@ TLS to the cluster (`pve.TLSConfigFor`, `internal/cloud/pve/client.go`): a
 ### Stop new orders
 
 Under **System → Cloud providers**, open the provider and choose **New resources**. Switch off the product and confirm.
-The API refuses new orders on that provider with `403`. It does not hide the page or stop actions, sync, metering or billing.
+The API refuses new orders on that provider with `403`. It does not hide the page or stop sync, metering or billing.
+On a Kubernetes provider, **GPU node groups** also controls increases to the node count or autoscaling maximum. Scaling within the maximum continues.
 The [offer route](api.md#new-resources) updates `config.notOffered`, a list of product names. A missing list changes nothing.
 Managed services keeps the list when it updates a provider. Older API versions ignore it: upgrade all replicas before using it.
 

@@ -116,22 +116,6 @@ func kamajiRemovedKeysErr(cfg map[string]any) *httpx.HTTPError {
 		"and send it again (docs/managed-k8s.md)")
 }
 
-// gpuSwitchErr refuses a config.notOffered of a Kubernetes provider, or a config.nvidiaDriver of a Proxmox provider, that would not do
-// what it says.
-func gpuSwitchErr(cfg map[string]any) *httpx.HTTPError {
-	var err error
-	switch cfg["provider"] {
-	case "kamaji":
-		err = externalservice.KamajiNotOfferedErr(cfg)
-	case "proxmox":
-		err = externalservice.NvidiaDriverErr(cfg)
-	}
-	if err != nil {
-		return httpx.BadRequest(err.Error())
-	}
-	return nil
-}
-
 // kamajiClusterErr refuses a kamaji cluster block whose worker repair or worker firewall value cannot be used: read as
 // sent, a 30 second startup timeout deletes machines that are still cloning, and "yes" for the firewall means off.
 // It also refuses a new allowedCidrs entry Kubernetes 1.36 would refuse (storedCluster: the block being replaced, nil
@@ -398,13 +382,13 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 	if herr := kamajiClusterErr(cfg, nil); herr != nil {
 		return nil, herr
 	}
-	if herr := gpuSwitchErr(cfg); herr != nil {
-		return nil, herr
-	}
 	if herr := h.kamajiLoadBalancerErr(ctx, cfg, nil); herr != nil {
 		return nil, herr
 	}
 	if cfg["provider"] == "proxmox" {
+		if err := externalservice.NvidiaDriverErr(cfg); err != nil {
+			return nil, httpx.BadRequest(err.Error())
+		}
 		if err := externalservice.ValidatePVENetwork(cfg["network"], nil); err != nil {
 			return nil, httpx.BadRequest(err.Error())
 		}
@@ -651,9 +635,9 @@ func (h *Handler) applyServiceConnectionBody(req *http.Request, doc pgdoc.M) *ht
 		for k, v := range c {
 			cfg[k] = v
 		}
-		if hasKey(c, "notOffered") || hasKey(c, "nvidiaDriver") {
-			if herr := gpuSwitchErr(cfg); herr != nil {
-				return herr
+		if hasKey(c, "nvidiaDriver") && cfg["provider"] == "proxmox" {
+			if err := externalservice.NvidiaDriverErr(cfg); err != nil {
+				return httpx.BadRequest(err.Error())
 			}
 		}
 		if _, ok := c["cluster"]; ok { // the body's cluster block replaced the stored one
@@ -1328,7 +1312,7 @@ var filledConfig = [][]string{{"region"}, {externalservice.ProxmoxServiceIDKey},
 // driver on GeForce cards. A save that leaves one as it read it takes the one the row has by then, or it would open again what
 // somebody closed meanwhile. Two keys of config.nvidiaDriver have rules of their own for a save that changes the block
 // (keepNvidiaDriver).
-var switchConfig = [][]string{{"notOffered"}, {"nvidiaDriver"}, {"cluster", "gpuNodeGroups"}}
+var switchConfig = [][]string{{"nvidiaDriver"}, {"cluster", "gpuNodeGroups"}}
 
 // providerRead is what a save found in the row it read, taken before the change is applied: a value that the change left
 // alone gives way to the one the row has when it is written (writeProvider).

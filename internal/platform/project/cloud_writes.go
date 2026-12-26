@@ -500,16 +500,17 @@ var createOffer = map[string]string{
 
 var offerLabels = map[string]string{
 	"compute": "Servers", "volume": "Volumes", "load-balancer": "Load balancers",
-	"kubernetes": "Kubernetes clusters", "kubernetes-gpu": "New GPU node groups", "database": "Databases",
+	"kubernetes": "Kubernetes clusters", "database": "Databases",
 	"shares": "File shares", "object-store": "Buckets", "dns": "DNS zones", "registry": "Registry tokens for new customers",
 	"sandbox": "Sandboxes", "functions": "Functions",
+	externalservice.OfferKubernetesGPUs: "New node groups with GPUs, and more nodes for one that is there,",
 }
 
 func requireOffer(es *externalservice.ExternalService, service string) error {
-	if service == "" || es.Offered(service) {
+	if service == "" || es != nil && es.Offered(service) {
 		return nil
 	}
-	return httpx.Forbidden(offerLabels[service] + " are not offered in " + cmp.Or(es.Name, strAny(es.Config["region"]), "this location"))
+	return httpx.Forbidden(offerLabels[service] + " are not offered at this location.")
 }
 
 func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {

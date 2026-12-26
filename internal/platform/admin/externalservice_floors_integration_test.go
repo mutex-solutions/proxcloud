@@ -287,16 +287,16 @@ func TestGPUSwitchesStayBesideAnotherSave(t *testing.T) {
 	row("k8s", kamaji(map[string]any{"dnsZone": "a.example"}))
 	row("pve", map[string]any{"provider": "proxmox", "nvidiaDriver": map[string]any{"geforce": true}})
 	for _, tc := range []struct {
-		id, turn string
-		want     func(cfg map[string]any) bool
+		id, path, turn string
+		want           func(cfg map[string]any) bool
 	}{
-		{"k8s", `{"config":{"notOffered":["kubernetes-gpu"]}}`, func(cfg map[string]any) bool { return fmt.Sprint(cfg["notOffered"]) == "[kubernetes-gpu]" }},
-		{"k8s", `{"config":{"notOffered":[]}}`, func(cfg map[string]any) bool { return fmt.Sprint(cfg["notOffered"]) == "[]" }},
-		{"pve", `{"config":{"nvidiaDriver":{"geforce":false}}}`, func(cfg map[string]any) bool { return fmt.Sprint(cfg["nvidiaDriver"]) == "map[geforce:false]" }},
-		{"pve", `{"config":{"nvidiaDriver":{"geforce":true}}}`, func(cfg map[string]any) bool { return fmt.Sprint(cfg["nvidiaDriver"]) == "map[geforce:true]" }},
+		{"k8s", "k8s/offer", `{"service":"kubernetes-gpu","offered":false}`, func(cfg map[string]any) bool { return fmt.Sprint(cfg["notOffered"]) == "[kubernetes-gpu]" }},
+		{"k8s", "k8s/offer", `{"service":"kubernetes-gpu","offered":true}`, func(cfg map[string]any) bool { return fmt.Sprint(cfg["notOffered"]) == "[]" }},
+		{"pve", "pve", `{"config":{"nvidiaDriver":{"geforce":false}}}`, func(cfg map[string]any) bool { return fmt.Sprint(cfg["nvidiaDriver"]) == "map[geforce:false]" }},
+		{"pve", "pve", `{"config":{"nvidiaDriver":{"geforce":true}}}`, func(cfg map[string]any) bool { return fmt.Sprint(cfg["nvidiaDriver"]) == "map[geforce:true]" }},
 	} {
 		put(tc.id, `{"name":"old"}`)
-		beside(tc.id, `{"name":"new"}`, tc.id, tc.turn)
+		beside(tc.id, `{"name":"new"}`, tc.path, tc.turn)
 		if name, cfg := stored(tc.id); name != "new" || !tc.want(cfg) {
 			t.Errorf("%s, then another save: %s, %v", tc.turn, name, cfg)
 		}
@@ -316,10 +316,10 @@ func TestGPUSwitchesStayBesideAnotherSave(t *testing.T) {
 	if _, cfg := stored("pve"); fmt.Sprint(cfg["nvidiaDriver"]) != "map[geforce:true]" {
 		t.Errorf("a save that changes the block: %v", cfg)
 	}
-	// The switch written last: the name stays, as every save writes only what its body has.
-	put("k8s", `{"name":"old","config":{"notOffered":[]}}`)
-	beside("k8s", `{"config":{"cluster":{"dnsZone":"b.example"}}}`, "k8s", `{"config":{"notOffered":["kubernetes-gpu"]}}`)
-	if _, cfg := stored("k8s"); fmt.Sprint(cfg["notOffered"]) != "[kubernetes-gpu]" || cfg["cluster"].(map[string]any)["dnsZone"] != "b.example" {
+	// A stale connection form cannot reopen either offer, even if the second changed after the save began.
+	put("k8s/offer", `{"service":"kubernetes","offered":false}`)
+	beside("k8s", `{"config":{"notOffered":[],"cluster":{"dnsZone":"b.example"}}}`, "k8s/offer", `{"service":"kubernetes-gpu","offered":false}`)
+	if _, cfg := stored("k8s"); fmt.Sprint(cfg["notOffered"]) != "[kubernetes kubernetes-gpu]" || cfg["cluster"].(map[string]any)["dnsZone"] != "b.example" {
 		t.Errorf("a cluster block saved beside the switch: %v", cfg)
 	}
 

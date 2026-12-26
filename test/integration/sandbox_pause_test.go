@@ -576,10 +576,10 @@ func TestE2BSlowSiteHeldLifecycleKeepsNamedCaptureAndPinnedCreate(t *testing.T) 
 	if ok, err := f.db.C("externalService").SetByID(t.Context(), "sbx", pgdoc.M{"config.notOffered": []string{"sandbox"}}, nil); err != nil || !ok {
 		t.Fatal(err)
 	}
-	if c, b := f.e2b(key, http.MethodPost, "/v2/sandboxes", `{"templateID":"late","timeout":60}`); c != 403 || !strings.Contains(b, "Sandboxes are not offered in sbx") {
+	if c, b := f.e2b(key, http.MethodPost, "/v2/sandboxes", `{"templateID":"late","timeout":60}`); c != 403 || !strings.Contains(b, "Sandboxes are not offered at this location.") {
 		t.Errorf("closed while pending: %d %s", c, b)
 	}
-	if c, b := f.do(sbxA, http.MethodPost, "/project/pa/cloud", `{"type":"SANDBOX","data":{"template":"late","timeoutSeconds":60}}`); c != 403 || !strings.Contains(b, "Sandboxes are not offered in sbx") {
+	if c, b := f.do(sbxA, http.MethodPost, "/project/pa/cloud", `{"type":"SANDBOX","data":{"template":"late","timeoutSeconds":60}}`); c != 403 || !strings.Contains(b, "Sandboxes are not offered at this location.") {
 		t.Errorf("native create while pending: %d %s", c, b)
 	}
 	if ok, err := f.db.C("externalService").SetByID(t.Context(), "sbx", nil, []string{"config.notOffered"}); err != nil || !ok {
