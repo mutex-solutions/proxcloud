@@ -85,6 +85,9 @@ type CreateServerReq struct {
 	SpreadGroup string
 	// LoadBalancerID marks the VM as a load balancer's appliance ("" for a tenant's server).
 	LoadBalancerID string
+	// CardsOK is asked right before GPUMappingIDs are attached (nil = not asked): a queue and the clone can take minutes, in
+	// which a mapping can get another card. An error undoes the create and is its answer.
+	CardsOK func(ctx context.Context) error `json:"-"`
 	// StillWanted is asked once more just before the build gets its name (nil = not asked): an error undoes the
 	// create and is its answer. The platform passes its gate on new usage, so a project that started its deletion
 	// during the minutes of a create does not end up with a server its teardown has already passed by.
@@ -206,6 +209,11 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 		params[k] = v
 	}
 	if len(req.GPUMappingIDs) > 0 {
+		if req.CardsOK != nil {
+			if err := req.CardsOK(ctx); err != nil {
+				return nil, undo(err)
+			}
+		}
 		for k, v := range GPUCreateParams(req.GPUMappingIDs) {
 			params[k] = v
 		}
@@ -1289,6 +1297,9 @@ type RebuildReq struct {
 	TemplateNode        string
 	ImageSlug           string
 	SourceOK            func(ctx context.Context) error // as CreateServerReq's
+	// CardsOK says whether the image goes with the cards in the server's config cfg (nil = not asked). It is asked before the
+	// clone, and again on each later look before the old disk goes: its cards can change meanwhile.
+	CardsOK func(ctx context.Context, node string, cfg VMConfig) error
 	// Reseed runs once the new disk is in, before the first boot (nil = PVE's own drive).
 	Reseed func(ctx context.Context, node string, vmid int) error
 }
@@ -1337,6 +1348,9 @@ func (s *Service) RebuildServer(ctx context.Context, req RebuildReq) (string, er
 	if err == nil {
 		err = sameVM(ctx, vm, cfg) // unchanged below holds the rest to this config
 	}
+	if err == nil && req.CardsOK != nil {
+		err = req.CardsOK(ctx, node, cfg)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -1384,6 +1398,11 @@ func (s *Service) RebuildServer(ctx context.Context, req RebuildReq) (string, er
 		}
 		if !configsOfOneVM(now, cfg) || bootSlot(now) != slot || now.Str(slot) != oldVal {
 			return "", conflictf("Server %s changed while its new disk was copied, so nothing was changed on it", vm.Name)
+		}
+		if req.CardsOK != nil {
+			if err := req.CardsOK(ctx, node, now); err != nil {
+				return "", err
+			}
 		}
 		return now.Str("digest"), nil
 	}

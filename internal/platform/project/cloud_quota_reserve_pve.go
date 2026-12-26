@@ -9,7 +9,8 @@ package project
 // the rows it stood for are written. One whose create died with its pod runs out by itself (ExpiresAt). A create that
 // answered 202 holds it until its job ends, as long as its row may be pending (cloud_server_job_pve.go).
 //
-// A cluster's create and node group edit hold theirs the same way (kamajiHoldQuota), and a cluster's own volume is
+// A cluster's create and node group edit hold theirs the same way (kamajiHoldQuota), their GPUs in reservations of
+// their own (kamajiHoldGPUs), and a cluster's own volume is
 // checked and registered under the same lock (CSIDiskQuota). Every other check of the same quota (a volume, a resize)
 // reads the reservations too, without taking the lock: it sees a building server, and is itself still check-then-act.
 // A public address is checked and taken in one step (pveTakePublicIP).
@@ -47,8 +48,10 @@ type PVEReservation struct {
 	// Node is where a building server was placed: every later placement counts it there (pveQueuedServers).
 	Node string `json:"node,omitempty"`
 	// VMID is set on a hold of GPUMappings alone, for a server that a restore or a rollback gives them back to
-	// (holdGPUsBack). It takes no quota, and the server counts as the VM it is.
-	VMID int `json:"vmid,omitempty"`
+	// (holdGPUsBack). The server counts as the VM it is, and in the quota by its row; of GPUs, how many of each model it
+	// then has, what the row does not say yet counts too (gpusUsed).
+	VMID int            `json:"vmid,omitempty"`
+	GPUs map[string]int `json:"gpus,omitempty"`
 	// Ended is set on such a hold when its request is over and the server did not come back.
 	Ended bool `json:"ended,omitempty"`
 	// Holder names what the platform builds the server for (a load balancer's id), "" for a tenant's server.
@@ -104,24 +107,21 @@ func (r *PVEReservationRepo) dropHolder(ctx context.Context, svcID, projectID, h
 	return err
 }
 
-// reserved is what the project's building servers hold on the provider, as usage.
-func (h *Handler) pveReserved(ctx context.Context, projectID, svcID string) (pveQuotaDemand, map[string]int, error) {
-	gpus := map[string]int{}
+// pveReserved is what the project's building servers hold on the provider, as usage. Their GPUs count in every location
+// (gpusUsed).
+func (h *Handler) pveReserved(ctx context.Context, projectID, svcID string) (pveQuotaDemand, error) {
 	if h.pveReservations == nil {
-		return pveQuotaDemand{}, gpus, nil
+		return pveQuotaDemand{}, nil
 	}
 	rows, err := h.pveReservations.active(ctx, pgdoc.M{"serviceId": svcID, "projectId": projectID}, time.Now().UTC())
 	if err != nil {
-		return pveQuotaDemand{}, nil, err
+		return pveQuotaDemand{}, err
 	}
 	var u pveQuotaDemand
 	for _, r := range rows {
 		u.VCPUs, u.RAMMb, u.DiskGb, u.Servers = u.VCPUs+r.VCPUs, u.RAMMb+r.RAMMb, u.DiskGb+r.DiskGb, u.Servers+r.Servers
-		if r.GPUCount > 0 {
-			gpus[r.GPUModel] += r.GPUCount
-		}
 	}
-	return u, gpus, nil
+	return u, nil
 }
 
 func pveQuotaLock(svcID, projectID string) string { return "pve-quota:" + svcID + ":" + projectID }
@@ -133,16 +133,23 @@ func pveQuotaLock(svcID, projectID string) string { return "pve-quota:" + svcID 
 // by itself, so a holder has one reservation: a new attempt takes the place of the one before, whose process died with
 // it. Without that, the attempts of a build that ends its process added up until they filled the project's quota (issue
 // #1195). The one before is never a build still at work: one runs at a time per balancer (lbBuildLock).
+//
+// GPUs are counted over all of the project's locations, so they are checked under a lock of their own (gpuQuotaLock), which
+// holds until the reservation is there. Not in its transaction: the check may read a management cluster.
 func (h *Handler) reservePVEServer(ctx context.Context, proj *Project, es *externalservice.ExternalService, d pveQuotaDemand, gpuModel string, gpuCount int, holder string) (id string, release func(), herr *httpx.HTTPError) {
-	check := func(ctx context.Context) *httpx.HTTPError {
-		if gpuCount > 0 {
-			if err := h.checkPVEGPUQuota(ctx, proj, es, gpuModel, gpuCount, nil); err != nil {
-				return err
-			}
+	if _, limited := gpuLimitFor(pveQuotaLimits(proj, es), gpuModel); limited && gpuCount > 0 {
+		unlock, herr := h.gpuQuotaLock(ctx, proj.ID)
+		if herr != nil {
+			return "", nil, herr
 		}
-		return h.enforcePVEQuota(ctx, proj, es, d)
+		defer unlock()
+		if herr := h.checkPVEGPUQuota(ctx, proj, es, gpuModel, gpuCount, nil); herr != nil {
+			return "", nil, herr
+		}
 	}
-	return h.holdPVEQuota(ctx, proj, es, d, gpuModel, gpuCount, holder, check)
+	return h.holdPVEQuota(ctx, proj, es, d, gpuModel, gpuCount, holder, func(ctx context.Context) *httpx.HTTPError {
+		return h.enforcePVEQuota(ctx, proj, es, d)
+	})
 }
 
 // holdPVEQuota runs check and records d as held, in one step per project (reservePVEServer).
@@ -257,14 +264,15 @@ func gpuHolds(svcID, serverExtID string) pgdoc.M {
 	return pgdoc.M{"serviceId": svcID, "vmid": vmid}
 }
 
-// holdGPUsBack holds the cards that a restore or a rollback of cr to target gives it, and refuses it when one of them has
-// gone to another server since: two servers would name one card, and only the first of them would start. While a restore
-// runs, and for good when it failed, the VM's config names no card, so without the hold a create would get them and the
-// next restore, the only way back, would be refused.
+// holdGPUsBack holds the cards that a restore or a rollback of cr from cur to target gives it, and refuses it when one of them
+// has gone to another server since: two servers would name one card, and only the first of them would start. A card that is set
+// apart for Kubernetes nodes by now goes to no server, so not to this one either. While a restore runs, and for good when it
+// failed, the VM's config names no card, so without the hold a create would get them and the next restore, the only way
+// back, would be refused. The hold counts in the project's GPU quota too, and is refused where that has no room for it.
 //
-// It is one step with the creates, under the place lock. Each request has a hold of its own, so that one that ends does
+// It is one step with the creates, under the place lock, and then under that of the quota. Each request has a hold of its own, so that one that ends does
 // not take that of another which is about to begin. settleGPUHold ends it.
-func (h *Handler) holdGPUsBack(ctx context.Context, ps *pve.Service, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, target pve.VMConfig, request string) error {
+func (h *Handler) holdGPUsBack(ctx context.Context, ps *pve.Service, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, cur, target pve.VMConfig, request string) error {
 	if !pve.HasPassthrough(target) {
 		return nil
 	}
@@ -275,12 +283,16 @@ func (h *Handler) holdGPUsBack(ctx context.Context, ps *pve.Service, proj *Proje
 	if vm == nil {
 		return serverLookupErr(nil)
 	}
-	work, unlock, err := h.placeLockRequest(ctx, es.ID)
+	work, now, unlock, err := h.placeLockFresh(ctx, es, ps)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	cards, err := h.gpuCards(work, ps, es, "")
+	if model := pve.KubernetesGPUIn(target, now.PVEKubernetesGPUAliasOf); model != "" {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict,
+			fmt.Sprintf("This server had a %s GPU then that is reserved for Kubernetes nodes now, so it cannot go back to that state. Ask your operator", model))
+	}
+	cards, err := h.gpuCards(work, ps, now, "")
 	if err != nil {
 		return err
 	}
@@ -296,14 +308,20 @@ func (h *Handler) holdGPUsBack(ctx context.Context, ps *pve.Service, proj *Proje
 		}
 		ids = append(ids, card.MappingID)
 	}
-	if h.pveReservations == nil || len(ids) == 0 {
+	unquota, err := h.enforcePVEGPURestore(work, proj, now, cr.ExternalID, cur, target)
+	defer unquota()
+	if err != nil {
+		return err
+	}
+	gpus := pve.GPUCounts(target, now.PVEGPUAliasOf)
+	if h.pveReservations == nil || len(ids) == 0 && len(gpus) == 0 {
 		return nil
 	}
-	now := time.Now().UTC()
+	at := time.Now().UTC()
 	id := gpuHoldID(es.ID, cr.ExternalID, request)
 	// It does not run out: a failed restore can wait for the next one as long as its server is there.
 	if err := h.pveReservations.col.Upsert(work, id, PVEReservation{ID: id, ServiceID: es.ID, ProjectID: proj.ID, Node: vm.Node, VMID: vm.VMID,
-		GPUMappings: ids, CreatedAt: now, ExpiresAt: now.AddDate(100, 0, 0)}); err != nil {
+		GPUMappings: ids, GPUs: gpus, CreatedAt: at, ExpiresAt: at.AddDate(100, 0, 0)}); err != nil {
 		slog.Error("hold the GPUs of a restore", "project", proj.ID, "server", cr.ExternalID, "err", err)
 		return errQuotaUsageUnavailable()
 	}
@@ -345,9 +363,10 @@ func (h *Handler) settleGPUHold(ctx context.Context, ps *pve.Service, proj *Proj
 	}
 }
 
-// gpuCards reads the provider's GPU cards with who holds them (pve.Service.GPUCards), the holds of GPUHolds included.
+// gpuCards reads the provider's GPU cards for servers with who holds them (pve.Service.GPUCards), the holds of GPUHolds
+// included.
 func (h *Handler) gpuCards(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, alias string) (pve.GPUCards, error) {
-	return ps.GPUCards(ctx, alias, es.PVEGPUAliasOf, func(ctx context.Context) ([]pve.GPUHold, error) { return h.GPUHolds(ctx, es) })
+	return ps.GPUCards(ctx, alias, es.PVEServerGPUAliasOf, func(ctx context.Context) ([]pve.GPUHold, error) { return h.GPUHolds(ctx, es) })
 }
 
 // addressOverQuota is the floatingIps quota's refusal, told apart from a pool that has no address.
@@ -375,20 +394,16 @@ func (h *Handler) pveTakePublicIP(ctx context.Context, proj *Project, es *extern
 	return ip, err
 }
 
-// checkPVEGPUQuota is enforcePVEGPUQuota with the building servers' GPUs counted.
+// checkPVEGPUQuota is enforcePVEGPUQuota with all that the project was promised counted (gpusUsed).
 func (h *Handler) checkPVEGPUQuota(ctx context.Context, proj *Project, es *externalservice.ExternalService, gpuModel string, gpuCount int, replaced *cloud.CloudResource) *httpx.HTTPError {
 	model := cloud.NormalizeGPUAlias(gpuModel)
 	limit, limited := gpuLimitFor(pveQuotaLimits(proj, es), model)
 	if !limited {
 		return nil
 	}
-	_, building, err := h.pveReserved(ctx, proj.ID, es.ID) // before the rows, as in pveHeldAndRows
+	usage, _, err := h.gpusUsed(ctx, proj.ID, "")
 	if err != nil {
-		return errQuotaUsageUnavailable()
-	}
-	usage, err := h.cloud.GPUUsageByProject(ctx, proj.ID)
-	if err != nil {
-		return errQuotaUsageUnavailable()
+		return errQuotaUsageUnavailable().WithCause(err)
 	}
 	used := usage[model]
 	if replaced != nil {
@@ -400,10 +415,8 @@ func (h *Handler) checkPVEGPUQuota(ctx context.Context, proj *Project, es *exter
 			}
 		}
 	}
-	used += building[model]
 	if used+gpuCount > limit {
-		return httpx.NewError(http.StatusConflict, http.StatusConflict,
-			fmt.Sprintf("GPU quota exceeded for %s: %d in use, %d requested, limit %d", model, used, gpuCount, limit))
+		return errGPUQuota(model, used, gpuCount, limit)
 	}
 	return nil
 }

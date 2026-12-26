@@ -42,7 +42,7 @@ export const services: Doc[] = [
       templates: {
         "ubuntu-24": { vmid: 9000, node: "pve1", name: "Ubuntu 24.04", osDistro: "ubuntu", minDiskGb: 10 },
       },
-      gpus: { "a100-80gb": { alias: "nvidia-a100-80gb" }, "l40s": { alias: "nvidia-l40s" } },
+      gpus: { "a100-80gb": { alias: "nvidia-a100-80gb" }, "l40s": { alias: "nvidia-l40s" }, "k8s-l40s": { alias: "nvidia-l40s", kubernetes: true } },
       features: {
         components: [
           { name: "volume-backup", enabled: true },
@@ -122,6 +122,14 @@ export const gpuInfoByService: Record<string, Doc[]> = {
         { node: "pve1", address: "0000:86:00.0", mapping: "gpu2", model: "nvidia-l40s", socket: 1, group: "61", link: "5.0 GT/s x16", free: false, holders: [{ vmid: 131, name: "train-1" }], problems: [] },
         { node: "pve2", address: "0000:41:00.0", mapping: "gpu3", model: "nvidia-l40s", socket: null, group: "12", free: true, holders: [], problems: ["Not scanned: its place in the machine is unknown. Run gpu-scan.py on the node"] },
         { node: "pve2", address: "0000:42:00.0", mapping: "gpu4", model: "nvidia-l40s", socket: 0, group: "13", link: "16.0 GT/s x16", free: false, holders: [{ vmid: 132, name: "train-2", untilStop: true }], problems: ["Held by server train-2 (VM 132) until it stops: a GPU was removed from it in Proxmox while it runs. To end this, stop the server or revert the pending change in Proxmox"] },
+      ],
+      // For the nodes of clusters: one pool with a worker of two cards and a card held for a node that is not made yet, and one
+      // that offers nothing.
+      kubernetes: [
+        { node: "pve3", mapping: "k8s-l40s", model: "nvidia-l40s", addresses: ["0000:01:00.0", "0000:21:00.0", "0000:61:00.0", "0000:81:00.0"], total: 4, inUse: 3, free: 1,
+          holders: [{ vmid: 231, name: "pc-c-train-gpu-x7k2p" }, { vmid: 231, name: "pc-c-train-gpu-x7k2p" }, { vmid: 0, name: "a node of cluster pc-c-train that has none yet" }], problems: [] },
+        { node: "pve4", mapping: "k8s-l40s", model: "nvidia-l40s", addresses: ["0000:01:00.0", "0000:02:00.0"], total: 2, inUse: 0, free: 0, holders: [],
+          problems: ["0000:01:00.0: It is in one IOMMU group with 0000:02:00.0, so only one VM can have both. Take it out of this mapping: it can be a card for servers"] },
       ],
       problems: [],
     },

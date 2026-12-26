@@ -9,6 +9,9 @@ Run as root on every node with GPUs, once, and again after a card, a firmware se
 It writes nothing else: no mapping is made, renamed or removed, and no VM or card is touched. Text of your own in a
 description stays, only the part from "proxcloud" on is replaced. A card without a mapping is printed with the command
 that makes one. Needs python3 and pvesh, which a Proxmox node has.
+
+A card for servers has a mapping of its own. A mapping whose id begins with "k8s-" holds the cards for Kubernetes nodes,
+many on one node, one entry per card.
 """
 import argparse
 import glob
@@ -21,6 +24,7 @@ import sys
 SYS, PVE = "/sys", "/etc/pve"
 NVIDIA = "0x10de"
 CLASSES = ("0x0300", "0x0302", "0x0380", "0x1200")  # VGA, 3D, other display, accelerator (AMD Instinct is one of the last two)
+POOL = "k8s-"  # how the id of a mapping for Kubernetes nodes begins: Proxmox has no field for what the portal's gpus say
 OURS = re.compile(r"(^| )proxcloud( [a-z]+=\S*)+")
 
 
@@ -109,11 +113,19 @@ def scan(mappings, node):
             if f.get("node") == node:
                 for a in f.get("path", "").split(";"):
                     mapped.setdefault(norm(a), []).append(m["id"])
-    held = {}  # address -> the VMs ProxCloud does not know of
+    # address -> the VMs ProxCloud does not know of: those that have the card, and those that have it by a mapping for
+    # Kubernetes only. The portal counts the latter itself while they are there, so to it they refuse the card to servers alone.
+    held, by_pool = {}, {}
     for vmid, ours, mapping, addrs in vm_devices():
         if not ours:
-            for a in addrs + [a for a, ids in mapped.items() if mapping in ids]:
-                held.setdefault(a, []).append(vmid)
+            pool = mapping.startswith(POOL)
+            named = [a for a, ids in mapped.items() if mapping in ids]
+            # Of several cards for Kubernetes the VM has one, and only Proxmox knows which, so none is marked. But a card that
+            # another mapping names too could go to a server by that one.
+            if pool and len(named) > 1:
+                named = [a for a in named if set(mapped[a]) != {mapping}]
+            for a in addrs + named:
+                (by_pool if pool else held).setdefault(a, []).append(vmid)
 
     def gpu(d):
         """A GPU to hand out. The display of the board is none, unless a mapping names it."""
@@ -134,18 +146,23 @@ def scan(mappings, node):
         others = [f"{os.path.basename(o)} (class {read(o, 'class')})" for o in member
                   if os.path.basename(o).rpartition(".")[0] not in peers and not read(o, "class").startswith(("0x0600", "0x0604"))]
         peers.discard(addr.rpartition(".")[0])
+        gpus = [os.path.basename(o) for o in member if os.path.basename(o).rpartition(".")[0] in peers and gpu(o)]
         numa, warn, refused = read(d, "numa_node"), [], ""
         socket = socket_of(numa)
         if socket == "?":
             warn.append("the firmware does not say which CPU socket it is on: turn NUMA on")
         if peers:
-            warn.append("in one IOMMU group with " + ", ".join(sorted(peers)) + ": only one server can get them, together")
+            warn.append("in one IOMMU group with " + ", ".join(sorted(peers)) + ": only one server can get them, together, and no mapping for "
+                        "Kubernetes")
         if others:
             refused = "shared-group"
             warn.append("REFUSED: its IOMMU group also holds " + ", ".join(others) + ". Move the card to another slot")
         if held.get(addr):
             refused = refused or "held-by-vm"
             warn.append("REFUSED: used by VM " + ", ".join(sorted(set(held[addr]))) + ", which ProxCloud did not make")
+        if by_pool.get(addr):
+            refused = refused or "held-by-name"
+            warn.append("REFUSED to servers: used by VM " + ", ".join(sorted(set(by_pool[addr]))) + ", which ProxCloud did not make")
         ids = {k: read(d, k)[2:] for k in ("vendor", "device", "subsystem_vendor", "subsystem_device")}
         entry = f"node={node},path={addr},id={ids['vendor']}:{ids['device']}"
         if ids["subsystem_vendor"]:
@@ -156,7 +173,7 @@ def scan(mappings, node):
         text = f"proxcloud socket={socket} numa={numa or '?'}" + (f" link={best}" if best else "")
         text += (f" refused={refused}" if refused else "") + " at=" + os.path.relpath(real, f"{SYS}/devices")
         cards.append({"addr": addr, "group": group, "socket": socket, "link": best, "warn": warn, "text": text, "entry": entry,
-                      "mappings": mapped.get(addr, [])})
+                      "mappings": mapped.get(addr, []), "peers": gpus})
     return cards
 
 
@@ -184,13 +201,19 @@ def main():
               f"{', '.join(c['mappings']) or 'none'}")
         for w in c["warn"]:
             print(f"    {w}")
-        if len(c["mappings"]) > 1:
+        if len(c["mappings"]) > 1 and any(m.startswith(POOL) for m in c["mappings"]):
+            print("    a mapping for Kubernetes has to be the only one that names this card, and once: until then it gives out no card of "
+                  "this node. Delete no mapping that a VM still has")
+        elif len(c["mappings"]) > 1:
             print("    several mappings name this card: keep one in the provider's gpus, and delete none that a VM still has")
         if not c["mappings"] and " refused=" not in c["text"]:
             print(f"    to offer it: pvesh create /cluster/mapping/pci --id gpu-{node}-{re.sub('[:.]', '', c['addr'])} "
                   f"--map '{c['entry']},description={c['text']}'")
     written = 0
     text = {c["addr"]: c["text"] for c in cards}
+    # A server can get the cards of one group together, a Kubernetes node cannot: its mapping also says which others there are,
+    # with a mapping or without.
+    pooled = {c["addr"]: c["text"] + " peers=" + (";".join(c["peers"]) or "none") for c in cards}
     for m in mappings:
         for e in map(fields, m["map"]):
             for a in e.get("path", "").split(";") if e.get("node") == node else []:
@@ -203,18 +226,30 @@ def main():
         entries = [e for e in m["map"] if mine(e)]
         if not entries:
             continue
-        if sum(fields(e).get("node") == node for e in m["map"]) > 1 or ";" in fields(entries[0])["path"]:
+        pool = m["id"].startswith(POOL)
+        if pool:
+            for vmid, ours, mapping, _ in vm_devices():
+                if mapping == m["id"] and not ours:
+                    print(f"mapping {m['id']}: VM {vmid}, which ProxCloud did not make, has a card of it. ProxCloud counts that card only "
+                          "if its token may see the VM")
+        if pool and any(";" in fields(e)["path"] for e in entries):
+            print(f"mapping {m['id']} has an entry that names several devices. It is left as it is: make one entry per card")
+            continue
+        if not pool and (sum(fields(e).get("node") == node for e in m["map"]) > 1 or ";" in fields(entries[0])["path"]):
             print(f"mapping {m['id']} names several devices of this node, so Proxmox picks one when a VM starts and ProxCloud cannot "
                   "choose. It is left as it is: make one mapping per card")
             continue
         # Read again: the digest is that of the whole mapping file, and each write changes it.
         now = json.loads(pvesh("get", f"/cluster/mapping/pci/{m['id']}", "--output-format", "json")) if args.apply else m
-        new = [described(e, text[norm(fields(e)["path"])]) if mine(e) else e for e in now["map"]]
+        texts = pooled if pool else text
+        new = [described(e, texts[norm(fields(e)["path"])]) if mine(e) else e for e in now["map"]]
         if new == now["map"]:
             continue
         written += 1
         if not args.apply:
-            print(f"mapping {m['id']}: {fields(next(e for e in new if mine(e)))['description']}")
+            for e in new:
+                if e not in now["map"]:
+                    print(f"mapping {m['id']}: {fields(e)['description']}")
             continue
         cmd = ["set", f"/cluster/mapping/pci/{m['id']}", "--digest", now["digest"]]
         for e in new:

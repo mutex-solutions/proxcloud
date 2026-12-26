@@ -16,6 +16,10 @@ const GatewayFabricChartVersion = "0.1.10"
 const GatewayFabricAddon = "nginxGatewayFabric"
 const LegacyIngressAddon = "ingress"
 
+// DevicePluginAddon is NVIDIA's device plugin, by which the pods of a cluster ask for GPUs. A customer turns it off to run NVIDIA's
+// GPU Operator, which brings its own. No chart before GPUChartVersion has it.
+const DevicePluginAddon = "nvidiaDevicePlugin"
+
 // ChartHasGatewayFabric follows the existing CSI chart-capability convention: prerelease/build
 // suffixes are accepted for separately pinned operator builds, never inferred from "latest".
 func ChartHasGatewayFabric(v string) bool {
@@ -127,6 +131,9 @@ func MergeAddonValues(chartVersion string, current map[string]any, picks map[str
 				continue
 			}
 		}
+		if _, sent := picks[name]; name == DevicePluginAddon && !exists && !sent && !ChartHasGPUs(chartVersion) {
+			continue // an older chart has no such add-on: only a pick is stored, for the update that brings it
+		}
 		out[name] = map[string]any{"enabled": enabled}
 	}
 	if legacyExists {
@@ -163,6 +170,10 @@ func validateAddonChartTransition(app map[string]any, target string) error {
 	if Autoscales(values) && !ChartHasAutoscale(target) {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict,
 			"A node group of this cluster autoscales, which needs platform version "+AutoscaleChartVersion+" or later. Give the group a fixed size first.")
+	}
+	// An older chart ignores the cards, and replaces every node that has them by one without.
+	if len(GPUNodeGroups(values)) > 0 && !ChartHasGPUs(target) {
+		return refuse("node groups with GPUs need", GPUChartVersion)
 	}
 	raw := dig(app, "spec", "source", "helm", "valuesObject", "addons")
 	if raw == nil {

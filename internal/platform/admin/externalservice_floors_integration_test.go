@@ -227,6 +227,269 @@ func TestProviderSaveKeepsWhatARunWrote(t *testing.T) {
 	}
 }
 
+// Two saves of one provider at the same time, from two consoles or two API replicas: an operator turns a switch that says what customers
+// get of GPUs, and another change of the row that began before it is written after it. Both stay, in either order.
+func TestGPUSwitchesStayBesideAnotherSave(t *testing.T) {
+	ctx := context.Background()
+	pgc, err := tcpostgres.Run(ctx, "postgres:17-alpine", tcpostgres.WithDatabase("admin"), tcpostgres.WithUsername("u"), tcpostgres.WithPassword("p"), tcpostgres.BasicWaitStrategies())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = testcontainers.TerminateContainer(pgc) })
+	dsn, _ := pgc.ConnectionString(ctx, "sslmode=disable")
+	db, err := pgdoc.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close(ctx) })
+	if err := db.C(externalServiceCollection).Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{repo: NewRepo(db)}
+	r := chi.NewRouter()
+	h.routeExternalServiceMut(r)
+	send := func(path string, body io.Reader) (int, string) {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/service/"+path, body).WithContext(httpx.WithRC(ctx, &httpx.RequestContext{SigV4KeyID: "pk-test"})))
+		return w.Code, w.Body.String()
+	}
+	put := func(path, body string) {
+		t.Helper()
+		if code, answer := send(path, strings.NewReader(body)); code != http.StatusOK {
+			t.Fatalf("%s %s: %d %s", path, body, code, answer)
+		}
+	}
+	// beside sends a save whose body arrives only after it has read the provider and first has been saved.
+	beside := func(path, body, firstPath, first string) {
+		t.Helper()
+		late := io.MultiReader(readerFunc(func([]byte) (int, error) { put(firstPath, first); return 0, io.EOF }), strings.NewReader(body))
+		if code, answer := send(path, late); code != http.StatusOK {
+			t.Fatalf("%s %s: %d %s", path, body, code, answer)
+		}
+	}
+	stored := func(id string) (name string, cfg map[string]any) {
+		t.Helper()
+		doc, err := h.repo.FindDoc(ctx, externalServiceCollection, id)
+		if err != nil || doc == nil {
+			t.Fatal(doc, err)
+		}
+		return str(doc["name"]), doc["config"].(map[string]any)
+	}
+	row := func(id string, cfg map[string]any) {
+		t.Helper()
+		if err := h.repo.InsertDocKeepID(ctx, externalServiceCollection, pgdoc.M{"_id": id, "name": "old", "config": cfg}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kamaji := func(cluster map[string]any) map[string]any {
+		return map[string]any{"provider": "kamaji", "cluster": cluster}
+	}
+	row("k8s", kamaji(map[string]any{"dnsZone": "a.example"}))
+	row("pve", map[string]any{"provider": "proxmox", "nvidiaDriver": map[string]any{"geforce": true}})
+	for _, tc := range []struct {
+		id, turn string
+		want     func(cfg map[string]any) bool
+	}{
+		{"k8s", `{"config":{"notOffered":["kubernetes-gpu"]}}`, func(cfg map[string]any) bool { return fmt.Sprint(cfg["notOffered"]) == "[kubernetes-gpu]" }},
+		{"k8s", `{"config":{"notOffered":[]}}`, func(cfg map[string]any) bool { return fmt.Sprint(cfg["notOffered"]) == "[]" }},
+		{"pve", `{"config":{"nvidiaDriver":{"geforce":false}}}`, func(cfg map[string]any) bool { return fmt.Sprint(cfg["nvidiaDriver"]) == "map[geforce:false]" }},
+		{"pve", `{"config":{"nvidiaDriver":{"geforce":true}}}`, func(cfg map[string]any) bool { return fmt.Sprint(cfg["nvidiaDriver"]) == "map[geforce:true]" }},
+	} {
+		put(tc.id, `{"name":"old"}`)
+		beside(tc.id, `{"name":"new"}`, tc.id, tc.turn)
+		if name, cfg := stored(tc.id); name != "new" || !tc.want(cfg) {
+			t.Errorf("%s, then another save: %s, %v", tc.turn, name, cfg)
+		}
+	}
+	// The whole block of the driver stays, not only the keys that this version knows, also when the save sends it as it read it. One
+	// that changes the block sets it.
+	put("pve", `{"name":"old"}`)
+	beside("pve", `{"name":"new"}`, "pve", `{"config":{"nvidiaDriver":{"geforce":false,"other":"kept"}}}`)
+	if name, cfg := stored("pve"); name != "new" || fmt.Sprint(cfg["nvidiaDriver"]) != "map[geforce:false other:kept]" {
+		t.Errorf("a save beside a new key of the driver's block: %s, %v", name, cfg)
+	}
+	beside("pve", `{"config":{"nvidiaDriver":{"geforce":false,"other":"kept"}}}`, "pve", `{"config":{"nvidiaDriver":{"geforce":false,"other":"newer"}}}`)
+	if _, cfg := stored("pve"); fmt.Sprint(cfg["nvidiaDriver"]) != "map[geforce:false other:newer]" {
+		t.Errorf("a save that sends the block as it read it: %v", cfg)
+	}
+	put("pve", `{"config":{"nvidiaDriver":{"geforce":true}}}`)
+	if _, cfg := stored("pve"); fmt.Sprint(cfg["nvidiaDriver"]) != "map[geforce:true]" {
+		t.Errorf("a save that changes the block: %v", cfg)
+	}
+	// The switch written last: the name stays, as every save writes only what its body has.
+	put("k8s", `{"name":"old","config":{"notOffered":[]}}`)
+	beside("k8s", `{"config":{"cluster":{"dnsZone":"b.example"}}}`, "k8s", `{"config":{"notOffered":["kubernetes-gpu"]}}`)
+	if _, cfg := stored("k8s"); fmt.Sprint(cfg["notOffered"]) != "[kubernetes-gpu]" || cfg["cluster"].(map[string]any)["dnsZone"] != "b.example" {
+		t.Errorf("a cluster block saved beside the switch: %v", cfg)
+	}
+
+	// What the installer says of a site's nodes: written where nothing is, alone, whatever is saved at the same time.
+	const said = "k8s/gpu-node-groups"
+	nodes := func() any { _, cfg := stored("k8s"); return cfg["cluster"].(map[string]any)["gpuNodeGroups"] }
+	beside("k8s", `{"name":"new"}`, said, `{}`)
+	if nodes() != true {
+		t.Errorf("a save that began before the installer: %v", nodes())
+	}
+	put("k8s", `{"config":{"cluster":{"dnsZone":"c.example","rootVolumeGiB":80}}}`) // a page opened before it
+	if nodes() != true {
+		t.Errorf("a cluster block without the key took it away: %v", nodes())
+	}
+	put("k8s", `{"config":{"cluster":{"dnsZone":"c.example","rootVolumeGiB":80,"gpuNodeGroups":false}}}`)
+	code, answer := send(said, strings.NewReader(`{}`)) // the operator said no after the installer had read the row
+	if _, cfg := stored("k8s"); code != http.StatusOK || !strings.Contains(answer, `"gpuNodeGroups":false`) || nodes() != false || cfg["cluster"].(map[string]any)["rootVolumeGiB"] != float64(80) {
+		t.Errorf("the operator's no: %d %s, %v", code, answer, cfg)
+	}
+	if _, err := h.repo.SetFields(ctx, externalServiceCollection, "k8s", pgdoc.M{"config.cluster": pgdoc.M{"dnsZone": "c.example", "proxmoxServiceId": "pve"}}); err != nil {
+		t.Fatal(err)
+	}
+	if code, answer := send(said, strings.NewReader(`{"proxmoxServiceId":"pve-2"}`)); code != http.StatusConflict || nodes() != nil {
+		t.Errorf("a provider with its nodes on another Proxmox: %d %s, %v", code, answer, nodes())
+	}
+	// The operator's no, written while the call waits for the row.
+	done := make(chan struct{})
+	err = db.WithTx(ctx, func(tx context.Context) error {
+		if _, err := h.repo.c(externalServiceCollection).SetByID(tx, "k8s", pgdoc.M{"config.cluster.gpuNodeGroups": false}, nil); err != nil {
+			return err
+		}
+		go func() { defer close(done); code, answer = send(said, strings.NewReader(`{}`)) }()
+		time.Sleep(500 * time.Millisecond) // it waits for the row by now
+		return nil
+	})
+	<-done
+	if err != nil || code != http.StatusOK || nodes() != false {
+		t.Errorf("a no beside the installer: %d %s, %v, %v", code, answer, nodes(), err)
+	}
+	if _, err := h.repo.SetFields(ctx, externalServiceCollection, "k8s", pgdoc.M{"config.cluster": pgdoc.M{"dnsZone": "c.example", "proxmoxServiceId": "pve"}}); err != nil {
+		t.Fatal(err)
+	}
+	put(said, `{"proxmoxServiceId":"pve"}`)
+	if _, cfg := stored("k8s"); nodes() != true || cfg["cluster"].(map[string]any)["dnsZone"] != "c.example" {
+		t.Errorf("after it was said: %v", cfg)
+	}
+
+	managed := kamaji(map[string]any{})
+	managed[platformlife.ProviderMarker] = "pi-1"
+	row("run", managed)
+	row("bare", map[string]any{"provider": "kamaji"})
+	for path, want := range map[string]int{"run": 409, "bare": 400, "pve": 400, "gone": 404} {
+		if code, answer := send(path+"/gpu-node-groups", strings.NewReader(`{}`)); code != want {
+			t.Errorf("%s: %d %s, want %d", path, code, answer, want)
+		}
+	}
+	if _, cfg := stored("run"); len(cfg["cluster"].(map[string]any)) != 0 {
+		t.Errorf("the row of an installation: %v", cfg)
+	}
+}
+
+// The GeForce switch and a save of the provider, from two consoles or two API replicas: what each changed stays, whichever is
+// written last. The first save reads the provider before the switch is turned and writes after it.
+func TestGeForceSwitchAndProviderSaveCross(t *testing.T) {
+	ctx := context.Background()
+	pgc, err := tcpostgres.Run(ctx, "postgres:17-alpine", tcpostgres.WithDatabase("admin"), tcpostgres.WithUsername("u"), tcpostgres.WithPassword("p"), tcpostgres.BasicWaitStrategies())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = testcontainers.TerminateContainer(pgc) })
+	dsn, _ := pgc.ConnectionString(ctx, "sslmode=disable")
+	db, err := pgdoc.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close(ctx) })
+	if err := db.C(externalServiceCollection).Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{repo: NewRepo(db)}
+	for _, doc := range []pgdoc.M{
+		{"_id": "pve", "name": "p", "config": map[string]any{"provider": "proxmox", "gpus": map[string]any{}}, "secret": map[string]any{"tokenSecret": "x"}},
+		{"_id": "k8s", "name": "k", "config": map[string]any{"provider": "kamaji"}},
+	} {
+		if err := h.repo.InsertDocKeepID(ctx, externalServiceCollection, doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := chi.NewRouter()
+	h.routeExternalServiceMut(r)
+	rc := httpx.WithRC(ctx, &httpx.RequestContext{SigV4KeyID: "pk-test"})
+	send := func(path string, body io.Reader) (int, string) {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/service/"+path, body).WithContext(rc))
+		return w.Code, w.Body.String()
+	}
+	turn := func(on bool) {
+		t.Helper()
+		code, answer := send("pve/nvidia-driver", strings.NewReader(fmt.Sprintf(`{"geforce":%v}`, on)))
+		// The console puts the answer into its cache, by its id.
+		if code != http.StatusOK || !strings.Contains(answer, `"id":"pve"`) || !strings.Contains(answer, fmt.Sprintf(`"geforce":%v`, on)) || strings.Contains(answer, "tokenSecret") {
+			t.Errorf("turn it to %v: %d %s", on, code, answer)
+		}
+	}
+	mapping := func(alias string) string {
+		return `{"config":{"gpus":{"k8s-1":{"alias":"` + alias + `","kubernetes":true}}}}`
+	}
+	stored := func(alias string, on bool, when string) {
+		t.Helper()
+		doc, err := h.repo.FindDoc(ctx, externalServiceCollection, "pve")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := doc["config"].(map[string]any)
+		m, _ := cfg["gpus"].(map[string]any)["k8s-1"].(map[string]any)
+		if m["alias"] != alias || geforceOn(cfg) != on {
+			t.Errorf("%s: %v, want the mapping %s and the switch %v", when, cfg, alias, on)
+		}
+	}
+	for i, on := range []bool{true, false} {
+		alias := fmt.Sprintf("nvidia-%d", i)
+		// The body is read only after the save has read the provider.
+		turned := io.MultiReader(readerFunc(func([]byte) (int, error) { turn(on); return 0, io.EOF }), strings.NewReader(mapping(alias)))
+		if code, answer := send("pve", turned); code != http.StatusOK {
+			t.Fatalf("save: %d %s", code, answer)
+		}
+		stored(alias, on, "a mapping saved beside the switch")
+	}
+	// The other way round: the switch waits for a write that holds the row, and keeps what it changed, in the switch's own block too.
+	done := make(chan struct{})
+	if err := db.WithTx(ctx, func(tx context.Context) error {
+		if _, err := h.repo.SetFields(tx, externalServiceCollection, "pve", pgdoc.M{
+			"config.gpus": map[string]any{"k8s-1": map[string]any{"alias": "nvidia-late"}}, "config.nvidiaDriver": map[string]any{"geforce": false, "other": "kept"},
+		}); err != nil {
+			return err
+		}
+		go func() { defer close(done); turn(true) }()
+		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			var waits bool
+			if err := db.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&waits); err != nil || waits {
+				return err
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("the switch does not wait for the row")
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	stored("nvidia-late", true, "the switch turned beside a save")
+	if doc, err := h.repo.FindDoc(ctx, externalServiceCollection, "pve"); err != nil || doc["config"].(map[string]any)["nvidiaDriver"].(map[string]any)["other"] != "kept" {
+		t.Errorf("the switch took another key of its block away: %v, %v", doc, err)
+	}
+	// A save that names the switch sets it.
+	if code, answer := send("pve", strings.NewReader(`{"config":{"nvidiaDriver":{"geforce":false}}}`)); code != http.StatusOK {
+		t.Fatalf("save: %d %s", code, answer)
+	}
+	stored("nvidia-late", false, "a save that turns it off")
+
+	for path, want := range map[string]int{`pve/nvidia-driver {}`: 400, `pve/nvidia-driver {"geforce":"yes"}`: 400, `pve/nvidia-driver {"geforce":true,"gpus":{}}`: 400,
+		`k8s/nvidia-driver {"geforce":true}`: 400, `gone/nvidia-driver {"geforce":true}`: 404} {
+		id, body, _ := strings.Cut(path, " ")
+		if code, answer := send(id, strings.NewReader(body)); code != want {
+			t.Errorf("%s: %d %s, want %d", path, code, answer, want)
+		}
+	}
+	stored("nvidia-late", false, "after what was refused")
+}
+
 type readerFunc func([]byte) (int, error)
 
 func (f readerFunc) Read(p []byte) (int, error) { return f(p) }

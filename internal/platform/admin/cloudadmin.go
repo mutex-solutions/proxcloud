@@ -150,7 +150,9 @@ type GPURegionCapacity struct {
 	Gpus   []GPUModelCapacity `json:"gpus"`
 	// Cards is every card, by node, socket and address: the order in which a server gets them.
 	Cards []GPUCardView `json:"cards"`
-	// Problems are those that belong to no card.
+	// Kubernetes is the cards set apart for Kubernetes nodes, by node and mapping. Gpus and Cards have none of them.
+	Kubernetes []GPUPoolView `json:"kubernetes"`
+	// Problems are those that belong to no card and no such mapping.
 	Problems []string `json:"problems"`
 }
 
@@ -166,6 +168,22 @@ type GPUCardView struct {
 	Link    string `json:"link,omitempty"`
 	Free    bool   `json:"free"`
 	// Holders are the VMs that have it; vmid 0 is a server being built.
+	Holders  []GPUCardHolder `json:"holders"`
+	Problems []string        `json:"problems"`
+}
+
+// GPUPoolView is the cards of a Kubernetes mapping on one node, for the operator. Proxmox gives a machine any free one of
+// them, so what a machine has is a number of cards and not which.
+type GPUPoolView struct {
+	Node      string   `json:"node"`
+	Mapping   string   `json:"mapping"`
+	Model     string   `json:"model"`
+	Addresses []string `json:"addresses"`
+	Total     int      `json:"total"`
+	InUse     int      `json:"inUse"`
+	// Free is what new nodes can get: 0 while a problem spoils the mapping on this node.
+	Free int `json:"free"`
+	// Holders has a machine once for each card that it has.
 	Holders  []GPUCardHolder `json:"holders"`
 	Problems []string        `json:"problems"`
 }
@@ -309,16 +327,33 @@ func (h *Handler) gpuInfo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) gpuRegion(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) GPURegionCapacity {
-	out := GPURegionCapacity{Region: es.PVERegion(), Gpus: []GPUModelCapacity{}, Cards: []GPUCardView{}, Problems: []string{}}
+	out := GPURegionCapacity{Region: es.PVERegion(), Gpus: []GPUModelCapacity{}, Cards: []GPUCardView{}, Kubernetes: []GPUPoolView{}, Problems: []string{}}
 	aliases := es.PVEGPUAliases()
 	if len(aliases) == 0 {
 		return out
+	}
+	for _, id := range es.PVEGPUMarksNotRead() {
+		out.Problems = append(out.Problems, "The provider's gpus have a kubernetes value for the mapping "+id+" that is neither true nor false, so its cards go to servers. Write true or false, without quotes")
 	}
 	var holds func(context.Context) ([]pve.GPUHold, error)
 	if h.gpuHolds != nil {
 		holds = func(ctx context.Context) ([]pve.GPUHold, error) { return h.gpuHolds(ctx, es) }
 	}
-	cards, err := ps.GPUCards(ctx, "", es.PVEGPUAliasOf, holds)
+	cards, err := ps.GPUCards(ctx, "", es.PVEServerGPUAliasOf, holds)
+	var pools pve.GPUPools
+	if err == nil && es.PVEHasKubernetesGPUs() { // it reads the mappings once more, which no other site has to pay for
+		pools, err = ps.GPUPools(ctx, es.PVEKubernetesGPUAliasOf, holds, func(ctx context.Context) (pve.GPUPending, error) {
+			if h.kubernetesGPUHolds == nil {
+				return nil, nil
+			}
+			held, herr := h.kubernetesGPUHolds(ctx, es)
+			if herr != nil { // the operator still wants to see the cards
+				slog.Warn("gpu info: read the clusters", "serviceId", es.ID, "err", herr)
+				out.Problems = append(out.Problems, "The clusters could not be read, so the GPUs held for nodes that are not made yet show as free: "+herr.Error())
+			}
+			return held, nil
+		})
+	}
 	if err != nil {
 		slog.Warn("gpu info: read the cards", "serviceId", es.ID, "err", err)
 		out.Problems = append(out.Problems, "The GPU cards could not be read from Proxmox: "+err.Error())
@@ -345,6 +380,15 @@ func (h *Handler) gpuRegion(ctx context.Context, ps *pve.Service, es *externalse
 			v.Holders = append(v.Holders, GPUCardHolder(by))
 		}
 		out.Cards = append(out.Cards, v)
+	}
+	for _, p := range pools {
+		mapped[p.MappingID] = true
+		v := GPUPoolView{Node: p.Node, Mapping: p.MappingID, Model: p.Alias, Addresses: append([]string{}, p.Cards...), Total: len(p.Cards), InUse: len(p.Holders),
+			Free: p.Free(), Holders: []GPUCardHolder{}, Problems: p.Problems()}
+		for _, by := range p.Holders {
+			v.Holders = append(v.Holders, GPUCardHolder(by))
+		}
+		out.Kubernetes = append(out.Kubernetes, v)
 	}
 	for _, node := range slices.Sorted(maps.Keys(unchecked)) {
 		out.Problems = append(out.Problems, "Node "+node+" did not check its mappings against its hardware: it does not answer, or the token may not ask it")

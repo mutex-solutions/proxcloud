@@ -403,6 +403,32 @@ func TestKamajiClusterSettingsValidatedOnSave(t *testing.T) {
 			t.Errorf("update %s: %#v", cluster, herr)
 		}
 	}
+	// config.notOffered, with the block or without it: a word closes nothing.
+	const closesNothing = `config.notOffered must be a list, and "kubernetes-gpu" is the only name`
+	for body, want := range map[string]string{
+		`{"notOffered":"kubernetes-gpu"}`: closesNothing, `{"notOffered":["gpu"],"cluster":{}}`: closesNothing, `{"notOffered":["kubernetes-gpu"]}`: "", `{"notOffered":null}`: "",
+	} {
+		if herr := put(stored(map[string]any{}), `{"config":`+body+`}`); (herr == nil) != (want == "") || herr != nil && !strings.Contains(herr.Msg, want) {
+			t.Errorf("update %s: %#v", body, herr)
+		}
+	}
+	rec0 := httptest.NewRecorder()
+	h.externalServiceCreate(rec0, httptest.NewRequest(http.MethodPost, "/service", strings.NewReader(`{"name":"k","config":{"provider":"kamaji","notOffered":["gpu"]}}`)).WithContext(ctx))
+	if rec0.Code != http.StatusBadRequest || !strings.Contains(rec0.Body.String(), "config.notOffered must be a list") {
+		t.Errorf("create: %d %s", rec0.Code, rec0.Body.String())
+	}
+	// The GeForce switch of a Proxmox provider: "true" in quotes would read as off, and nobody would be told.
+	for value, bad := range map[string]bool{`{"geforce":"true"}`: true, `{"geforce":1}`: true, `true`: true, `[]`: true, `{"geforce":true}`: false, `{"geforce":false}`: false, `{}`: false, `null`: false} {
+		herr := put(pgdoc.M{"config": pgdoc.M{"provider": "proxmox"}}, `{"config":{"nvidiaDriver":`+value+`}}`)
+		if (herr != nil) != bad || bad && !strings.Contains(herr.Msg, `config.nvidiaDriver must be {"geforce": true}`) {
+			t.Errorf("nvidiaDriver %s: %#v", value, herr)
+		}
+	}
+	rec0 = httptest.NewRecorder()
+	h.externalServiceCreate(rec0, httptest.NewRequest(http.MethodPost, "/service", strings.NewReader(`{"name":"p","config":{"provider":"proxmox","nvidiaDriver":{"geforce":"true"}}}`)).WithContext(ctx))
+	if rec0.Code != http.StatusBadRequest || !strings.Contains(rec0.Body.String(), "config.nvidiaDriver must be") {
+		t.Errorf("create: %d %s", rec0.Code, rec0.Body.String())
+	}
 	if herr := put(stored(map[string]any{}), `{"config":{"cluster":{"nodeStartupTimeoutSeconds":1800,"repairMaxUnhealthy":1,"workerFirewall":true}}}`); herr != nil {
 		t.Fatalf("valid values: %#v", herr)
 	}
@@ -618,6 +644,28 @@ func TestKeepFilled(t *testing.T) {
 			if got := fmt.Sprint(doc); got != fmt.Sprint(at(block, tc.want)) {
 				t.Errorf("%q, read %v, saved %v, stored %v: %s, want %v", block, tc.read, tc.saved, tc.stored, got, tc.want)
 			}
+		}
+	}
+}
+
+// Whether nodes can have GPUs is what a run writes on the row of its installation: a page that was opened before the run does not
+// take it away, nor does somebody else's false. On any other row it is what the save says.
+func TestSaveKeepsGPUNodeGroupsOfAnInstallation(t *testing.T) {
+	for _, tc := range []struct{ installation, stored, saved, want any }{
+		{"pi-1", true, nil, true}, {"pi-1", true, false, true}, {"pi-1", nil, true, nil},
+		{nil, true, nil, nil}, {nil, nil, true, true}, {"", true, false, false},
+	} {
+		row := func(v any) map[string]any {
+			cluster := map[string]any{"dnsZone": "x"}
+			if v != nil {
+				cluster["gpuNodeGroups"] = v
+			}
+			return map[string]any{"platformInstallationId": tc.installation, "cluster": cluster}
+		}
+		saved := row(tc.saved)
+		keepRunOwned(row(tc.stored), saved)
+		if got := saved["cluster"].(map[string]any)["gpuNodeGroups"]; got != tc.want {
+			t.Errorf("installation %v, stored %v, saved %v: %v, want %v", tc.installation, tc.stored, tc.saved, got, tc.want)
 		}
 	}
 }

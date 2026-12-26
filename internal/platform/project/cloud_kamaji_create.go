@@ -218,24 +218,45 @@ func kamajiRootGiB(name string, prev []kamaji.NodeGroup, def int) int {
 
 // kamajiHydrateGroups fills what the client does not choose: VM size and tags from the flavor. Run on
 // create and on every node group change, because the values carry them. prev is what the cluster runs now.
-func (h *Handler) kamajiHydrateGroups(ctx context.Context, compute *externalservice.ExternalService, d kamaji.ClusterDefaults, clusterID string, groups, prev []kamaji.NodeGroup) error {
+//
+// A group with GPUs that the cluster has is filled from the cluster's live values instead, and one that is new gets the rest
+// from kamajiSettleGPUs. A group without GPUs stays one when the operator gives its flavor some: its nodes work.
+func (h *Handler) kamajiHydrateGroups(ctx context.Context, compute *externalservice.ExternalService, d kamaji.ClusterDefaults, c kamajiTarget, groups, prev []kamaji.NodeGroup) error {
 	total := 0
 	profile := compute.PVEDefaultStorageProfile()
+	runs, _, _ := prevGroupIndex(c.values)
+	cards := kamaji.GPUNodeGroups(c.values)
+	var fresh []*kamaji.NodeGroup
 	for i := range groups {
 		ng := &groups[i]
+		// No more of one group than refuses the request: a sum of what the client sent could wrap to a number that passes,
+		// here and in the quota.
+		total += min(ng.Most(), kamajiMaxWorkers+1)
+		if live, has := cards[ng.Name]; has {
+			if err := kamajiKeepGPUs(ng, live); err != nil {
+				return err
+			}
+			continue
+		}
 		fl, err := h.kamajiGroupFlavor(ctx, ng, prev)
 		if err != nil {
 			return err
 		}
-		// ponytail: GPU workers need hostpci in the machine template, which CAPMOX has no field for.
-		if fl.GPUCount > 0 {
-			return httpx.BadRequest(fmt.Sprintf("node group %q: GPU flavors are not available for node groups yet", ng.Name))
+		flavor, there := runs[ng.Name]
+		gpus := fl.GPUCount > 0 && !(there && flavor == ng.FlavorID)
+		if gpus && there {
+			return errKamajiGPUFlavor(ng.Name)
 		}
 		ng.Cores, ng.MemoryMiB = fl.VCPUs, fl.RAMMb
 		if ng.RootVolumeGiB == 0 {
 			ng.RootVolumeGiB = kamajiRootGiB(ng.Name, prev, max(d.RootVolumeGiB, fl.DiskGb))
 		}
-		tags := []string{pve.TagManaged, pve.FlavorTag(fl.Slug), "pc-k8s-" + clusterID}
+		tags := []string{pve.TagManaged, pve.FlavorTag(fl.Slug), "pc-k8s-" + c.id}
+		if gpus {
+			ng.GPUs = &kamaji.MachineGPUs{Count: fl.GPUCount, Model: cloud.NormalizeGPUAlias(fl.GPUModel)}
+			tags = append(tags, pve.GPUTag(ng.GPUs.Model, ng.GPUs.Count))
+			fresh = append(fresh, ng)
+		}
 		p := fl.StorageProfile
 		if p == "" {
 			p = profile
@@ -244,9 +265,6 @@ func (h *Handler) kamajiHydrateGroups(ctx context.Context, compute *externalserv
 			tags = append(tags, pve.ProfileTag(p))
 		}
 		ng.Tags = tags
-		// No more of one group than refuses the request: a sum of what the client sent could wrap to a number that passes,
-		// here and in the quota.
-		total += min(ng.Most(), kamajiMaxWorkers+1)
 	}
 	if total > kamajiMaxWorkers {
 		if slices.ContainsFunc(groups, autoscales) {
@@ -254,7 +272,7 @@ func (h *Handler) kamajiHydrateGroups(ctx context.Context, compute *externalserv
 		}
 		return httpx.BadRequest(fmt.Sprintf("A cluster holds at most %d workers", kamajiMaxWorkers))
 	}
-	return nil
+	return h.kamajiSettleGPUs(ctx, compute, d, c, groups, fresh)
 }
 
 // kamajiEnforceQuota gates workers like servers: they land in the project's pool and count once synced. Workers on a
@@ -502,7 +520,7 @@ func kamajiQuotaClusters(ctx context.Context, ks *kamaji.Service, limits map[str
 	}
 	clusters, err := ks.ListClusterValues(ctx)
 	if err == nil {
-		err = ks.ReadLive(ctx, clusters)
+		err = ks.ReadLive(ctx, clusters, false)
 	}
 	if err != nil {
 		return nil, errQuotaUsageUnavailable().WithCause(err)
@@ -673,6 +691,9 @@ func kamajiValueGroups(values map[string]any) []kamaji.NodeGroup {
 	out := nodeGroupsOf(kamaji.NodeGroupsFromValues(values), false)
 	for i, g := range kamaji.GroupPlacements(values) {
 		out[i].Cores, out[i].MemoryMiB, out[i].RootVolumeGiB = g.Cores, g.MemoryMiB, g.DiskGiB
+		if g.GPUs.Count > 0 {
+			out[i].GPUs = &g.GPUs
+		}
 	}
 	return out
 }
@@ -799,11 +820,20 @@ func kamajiStaying(mds []kamaji.MachineDeployment, named map[string]bool) func(n
 	}
 }
 
-// KamajiCheckNodeGroups vets a node group edit: flavors and sizes against what the cluster's row says it runs, the
+// KamajiCheckNodeGroups vets a node group edit: flavors and sizes against what the cluster's row says it runs, GPUs against its
+// live values (a row can be 15 minutes old, and a group it does not name yet would be taken for a new one), the
 // quota against its worker rows and its MachineDeployments too (kamajiEnforceQuota). What the edit adds is held until
 // release, never nil, is called: once the values are written, or the edit is refused.
 func (h *Handler) KamajiCheckNodeGroups(ctx context.Context, proj *Project, compute *externalservice.ExternalService, d kamaji.ClusterDefaults, ks *kamaji.Service, cr *cloud.CloudResource, groups []kamaji.NodeGroup) (release func(), err error) {
-	if err := h.kamajiHydrateGroups(ctx, compute, d, cr.ExternalID, groups, nodeGroupsFromCache(cr)); err != nil {
+	values, chart, err := ks.LiveValues(ctx, cr.ExternalID)
+	if err != nil && !errors.Is(err, kamaji.ErrNoCluster) {
+		err = errKamajiUnavailable.WithCause(err)
+	}
+	if err != nil {
+		return func() {}, err
+	}
+	target := kamajiTarget{ks: ks, id: cr.ExternalID, version: digAnyStr(values, "kubernetesVersion"), chart: chart, values: values}
+	if err := h.kamajiHydrateGroups(ctx, compute, d, target, groups, nodeGroupsFromCache(cr)); err != nil {
 		return func() {}, err
 	}
 	return h.kamajiHoldQuota(ctx, proj, compute, d, ks, cr, groups)
@@ -812,11 +842,15 @@ func (h *Handler) KamajiCheckNodeGroups(ctx context.Context, proj *Project, comp
 // kamajiHoldQuota is kamajiEnforceQuota for an edit, or for a new cluster (a cr without an id), with what it adds to the
 // cluster's live values held against the rest of the project from the check on, as a server create holds its own
 // (reservePVEServer): a server created between the check and the write of the values would take the same room. From the
-// write on the values hold it (kamajiReserve), which finds a new cluster by its row.
+// write on the values hold it (kamajiReserve), which finds a new cluster by its row. GPUs are checked and held first, by
+// kamajiHoldGPUs: they are counted over all of the project's locations.
 func (h *Handler) kamajiHoldQuota(ctx context.Context, proj *Project, compute *externalservice.ExternalService, d kamaji.ClusterDefaults, ks *kamaji.Service, cr *cloud.CloudResource, groups []kamaji.NodeGroup) (release func(), err error) {
-	release = func() {}
 	if d.Shared != nil {
-		return release, nil
+		return func() {}, nil
+	}
+	release, err = h.kamajiHoldGPUs(ctx, proj, compute, ks, cr.ExternalID, groups)
+	if err != nil {
+		return release, err
 	}
 	limits := pveQuotaLimits(proj, compute)
 	clusters, err := kamajiQuotaClusters(ctx, ks, limits)
@@ -858,7 +892,8 @@ func (h *Handler) kamajiHoldQuota(ctx context.Context, proj *Project, compute *e
 	case herr != nil:
 		return release, herr
 	}
-	return held, nil
+	gpus := release
+	return func() { held(); gpus() }, nil
 }
 
 // kamajiWorkerDemand is what groups add on top of prev, one that autoscales at its maximum. A group that carries its size
@@ -920,7 +955,8 @@ func (h *Handler) kamajiNetwork(ctx context.Context, proj *Project, compute *ext
 // they ask for is held until release, never nil, is called.
 func (h *Handler) kamajiAdmitCluster(ctx context.Context, proj *Project, compute *externalservice.ExternalService, ks *kamaji.Service, spec *kamaji.ClusterSpec) (release func(), err error) {
 	d := ks.Config().Defaults
-	if err := h.kamajiHydrateGroups(ctx, compute, d, spec.ID, spec.NodeGroups, nil); err != nil {
+	target := kamajiTarget{ks: ks, id: spec.ID, version: spec.Version, chart: ks.Config().ChartVersion}
+	if err := h.kamajiHydrateGroups(ctx, compute, d, target, spec.NodeGroups, nil); err != nil {
 		return func() {}, err
 	}
 	return h.kamajiHoldQuota(ctx, proj, compute, d, ks, &cloud.CloudResource{}, spec.NodeGroups)
@@ -1066,7 +1102,7 @@ func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, com
 	} else {
 		toks, terr := ps.C.MintClusterTokens(ctx, spec.ID, pve.ClusterTokenScope{
 			Pool: in.Pool, TemplatePool: pve.TemplatePool, BootStorage: storage,
-			ISOStorage: compute.PVEBootISOStorage(), Zone: zone, Vnet: in.Bridge,
+			ISOStorage: compute.PVEBootISOStorage(), Zone: zone, Vnet: in.Bridge, GPUMappings: kamajiGPUMappings(spec.NodeGroups),
 		})
 		if terr != nil {
 			err = kamajiMintErr(terr)

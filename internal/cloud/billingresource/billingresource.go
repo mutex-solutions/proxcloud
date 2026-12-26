@@ -123,18 +123,23 @@ func stampResourceValues(brs []*billingapi.BillingResource, cr *cloud.CloudResou
 		if b.CreatedAt != nil {
 			b.Values["createdAt"] = *b.CreatedAt
 		}
-		// region/service_id are FILTER attributes: applyFilter looks up AttributeTypeByName on the
-		// resource's type, so the value MUST be matched by a declared attribute or the filter errors
-		// out (vs the previous benign no-match when the key was absent). We declare
-		// them as "string" attributes idempotently.
-		// When the resource has no type we leave the values unset (a filter then benignly no-matches).
-		if b.BillingResourceType != nil {
-			ensureStringAttr(b.BillingResourceType, "region")
-			ensureStringAttr(b.BillingResourceType, "service_id")
-			b.Values["region"] = cr.Region
-			b.Values["service_id"] = cr.ServiceID
-		}
+		StampLocation(b, cr.Region, cr.ServiceID)
 	}
+}
+
+// StampLocation gives a resource its region and its provider, for the rules of a price plan that filter by them.
+//
+// Both are FILTER attributes: applyFilter looks up AttributeTypeByName on the resource's type, so the value MUST be matched
+// by a declared attribute or the filter errors out (vs the previous benign no-match when the key was absent). We declare
+// them as "string" attributes idempotently. When the resource has no type we leave the values unset (a filter then
+// benignly no-matches).
+func StampLocation(b *billingapi.BillingResource, region, serviceID string) {
+	if b.BillingResourceType == nil {
+		return
+	}
+	ensureStringAttr(b.BillingResourceType, "region")
+	ensureStringAttr(b.BillingResourceType, "service_id")
+	b.Values["region"], b.Values["service_id"] = region, serviceID
 }
 
 // ensureStringAttr adds a `string` ResourceAttribute named `name` to the type if absent (idempotent),

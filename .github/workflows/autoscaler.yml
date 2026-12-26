@@ -4,7 +4,7 @@ name: autoscaler
 # images, in kind (test/autoscaler; no Proxmox, no secret). One job per Kubernetes minor of the chart's image map: each
 # image starts on its own minor with every argument the product gives it, adds no second machine while a cluster's first
 # one starts, and adds one for a pod that needs it; on 1.36 the hand-over of a running group, the limits, a node that is
-# not Ready and the clean-up of an interrupted removal run too (about 18 minutes, the others 7).
+# not Ready, the clean-up of an interrupted removal and a GPU group from 0 run too (about 23 minutes, the others 7).
 # Every night on main, by hand, and on a pull request that changes what it tests. Never a required check (it has a
 # `paths` filter).
 on:

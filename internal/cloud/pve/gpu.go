@@ -104,23 +104,28 @@ func GPUCounts(cfg VMConfig, aliasOf func(mappingID string) string) map[string]i
 //
 // Their model is the tag's. When none of the known ones has it, the model was renamed in gpus since the server was made, and
 // they get the name of the first known one: under the old name the server would be billed, and counted in the quota, as
-// another model.
+// another model. Not a node of a cluster: its node group, the labels of the node and what the project's quota holds for it keep
+// the model that the group was made with, so all its GPUs have the tag's.
 //
 // ponytail: a server whose GPU was swapped for a NIC by hand counts the NIC until its g- tag is mended. Read what the
 // mapping points at if that ever happens.
 func gpuDevs(cfg VMConfig, aliasOf func(mappingID string) string) []hostPCIDev {
 	devs := hostPCI(cfg)
+	model, made := gpuFromTags(cfg.Str("tags"))
+	model = cloud.NormalizeGPUAlias(model)
+	node := made > 0 && WorkerCluster(cfg.Str("tags")) != ""
 	var known []string // the models that gpus names
 	for i, d := range devs {
 		if d.mapping != "" {
 			devs[i].alias = aliasOf(d.mapping)
 		}
 		if devs[i].alias != "" {
+			if node {
+				devs[i].alias = model
+			}
 			known = append(known, devs[i].alias)
 		}
 	}
-	model, made := gpuFromTags(cfg.Str("tags"))
-	model = cloud.NormalizeGPUAlias(model)
 	if len(known) > 0 && !slices.Contains(known, model) {
 		model = known[0]
 	}

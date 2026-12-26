@@ -7,6 +7,7 @@
 | Native OS (`debian-12`, `debian-13`, `ubuntu-2404`) | **5 GiB** | `DEFAULT_BUILD_DISK_GIB` in the [native builder](<../images/build.py>) | 20 GiB |
 | Native OS `ubuntu-2604` | **6 GiB** | `BUILD_DISK_GIB_BY_OS` in the [native builder](<../images/build.py>) (see [below](#first-lab-build-of-each-image-type-must-confirm)) | 5 GiB (2026-11-14), 20 GiB before |
 | Native OS `debian-13-desktop`, `cachyos-desktop`, `ubuntu-2404-desktop`, `ubuntu-2604-desktop` | **20 GiB** | `BUILD_DISK_GIB_BY_OS` in the [native builder](<../images/build.py>) (see [desktop templates](#desktop-templates-20-gib)) | new slugs (2026-12) |
+| Native OS `ubuntu-2404-nvidia`, `ubuntu-2604-nvidia` | **10 GiB** | `BUILD_DISK_GIB_BY_OS` (see [with the NVIDIA driver](#with-the-nvidia-driver-10-gib)) | new slugs (2026-12) |
 | Native OS `cachyos` | **5 GiB** | `DEFAULT_BUILD_DISK_GIB` | new slug (2026-12) |
 | Native OS `omarchy` (installed from its ISO) | **40 GiB** | `BUILD_DISK_GIB_BY_OS`; the same size is written in the [ISO template](<../images/packer/iso/omarchy.pkr.hcl>) and in the partition table of its [installer answers](<../images/packer/iso/user_configuration.json>), and a test keeps the three equal | new slug (2026-12) |
 | Kubernetes node (`ubuntu-2404`, `ubuntu-2604`) | **8 GiB** | `K8S_BUILD_DISK_GIB` in the [Kubernetes build configuration](<../images/k8s-build-config.py>) | 20 GiB |
@@ -39,6 +40,19 @@ The native builder still only grows: a vendor disk larger than the size of its O
 `omarchy` has 40 GiB, the disk of upstream's own unattended-install example. It is not built from a vendor image, so nothing is grown: Packer creates the disk at that size and the installer partitions all of it. 40 GiB is not on the sanitizer's allowlist and is not meant to be: no Omarchy image is exported. A server from this template gets a root disk of at least 40 GiB, which the quota counts; it does not limit the flavor (a create with a 10 GiB flavor is accepted).
 
 `cachyos` keeps the 5 GiB default. Its image has 513 MiB of boot partitions, so the root filesystem is about 4.5 GiB; if its first build fails the 1 GiB admission, it gets 6 GiB as `ubuntu-2604` did.
+
+### With the NVIDIA driver: 10 GiB
+
+Measured on 2026-12-26 by running the scripts of the slugs in plain QEMU on the vendor images, grown to 10 GiB (`df -Pk /`, used KiB):
+
+| Slug | After `base.sh` | After `nvidia.sh` | After `nvidia-server.sh` | After `cleanup.sh` | Disk, compressed |
+| --- | --- | --- | --- | --- | --- |
+| `ubuntu-2404-nvidia` | 2,272,464 | 3,115,324 | 3,626,048 | 2,865,068 | 1.07 GiB |
+| `ubuntu-2604-nvidia` | 2,957,760 | 3,806,992 | 4,320,160 | 3,378,092 | 1.41 GiB |
+
+An image that the portal makes from a plain one ([Add NVIDIA driver](<template-updates.md#4a-images-with-the-nvidia-driver-from-v0190>)) has the same 10 GiB, or the plain image's disk if that is larger; a Kubernetes node image too (`nvidiaDiskGiB` in [`nvidia.go`](<../internal/templateupdates/nvidia.go>)).
+
+The driver and the Container Toolkit take about 0.8 GiB, 446 MiB of it the CUDA library, and Docker 0.5 GiB. The root filesystem of a 10 GiB disk is 8.6 GiB on both, so the 1 GiB admission is far away. A smaller disk would build too; 10 GiB is the root disk of the smallest seeded flavor, and the container images that such a server is for are larger than what would be saved. The size is not on the sanitizer's allowlist and is not meant to be: no driver image is exported.
 
 ### What must fail loudly
 

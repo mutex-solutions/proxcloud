@@ -8,6 +8,8 @@ Everything here lives under the **Compute** group in the sidebar.
 
 Create a server from **Compute → Servers**. Each machine is a Proxmox VE virtual machine cloned from an **image** (the operating system to boot), sized by a **flavor** (vCPUs, RAM, optional GPU, and a default root-disk size), attached to one of your project's **networks**, given a **key pair** for SSH login (injected by cloud-init), and protected by one or more **security groups**. Pick a flavor that matches the workload, then set the root-disk size; it can't go below what the image needs. The flavor decides which storage the root disk lives on, and the root disk is deleted with the server. ProxCloud places the server on a host where that storage has room for the root disk; if no host has room, or the image can only be cloned on a host where the flavor's storage isn't available, the create is refused with the reason and nothing is created. Try another flavor or ask your operator. Add data disks after launch from **Storage → Volumes** (see [Block Volumes](/docs/guides/volumes)).
 
+**With a GPU** (from v0.19.0): if your operator offers images with the NVIDIA driver inside, a flavor with an NVIDIA GPU puts them first and picks one as long as you have not picked an image yourself. Any other image works too; the form then says that it has no driver. The driver is NVIDIA's software, and the form links NVIDIA's licence. The driver does not go with every card, which is checked when you press **Create server**. If yours is refused, nothing was made: the page says why and no longer offers these images for that GPU model. Flavors whose GPUs are only for the nodes of Kubernetes clusters are not listed here.
+
 To make a server reachable from the internet, attach a public IP on its **Network** tab (see [Public IP](#public-ip) below and [Networking](/docs/guides/networks)).
 
 ## Power actions
@@ -110,6 +112,27 @@ done. The **Protection** tab shows its state.
 On the server's **Network** tab, attach a public IP from a public network the project may use, then reboot:
 the guest brings the address up at boot, and it becomes the default route. Detach gives the address back.
 
+## Servers with an NVIDIA driver inside
+
+If your operator offers them, the images `ubuntu-2604-nvidia` and `ubuntu-2404-nvidia` have the NVIDIA driver, Docker and the NVIDIA Container Toolkit installed. Create the server with one of them and a flavor with a GPU, log in and run:
+
+```bash
+nvidia-smi
+sudo docker run --rm --gpus all ubuntu nvidia-smi
+```
+
+The driver is NVIDIA's software, under [NVIDIA's licence](https://www.nvidia.com/en-us/drivers/nvidia-license/). The text is also on the server, in `/usr/share/doc/nvidia-kernel-common-620-server/copyright`.
+
+**Kernel and driver are updated with a command of their own.** They have to match, so `apt upgrade` and the nightly updates leave both alone and update everything else. To move both to the newest pair, run this and reboot:
+
+```bash
+sudo proxcloud-gpu upgrade
+```
+
+If Ubuntu has not published the new kernel and its driver together yet, the command changes nothing and says so; run it again some hours later. Do it now and then: it is also how the server gets security fixes for its kernel.
+
+**When it is refused.** A create or rebuild with these images answers `409` for a card that the driver does not support (older than Turing, a Tesla P40 or V100 for example), and for a GeForce card if your operator has not turned that on. A plain image goes with every card. On a plain `ubuntu-2604` or `ubuntu-2404` server you can install the same driver yourself in a few minutes: [the two scripts](https://github.com/mutex-solutions/proxcloud/blob/main/images/README.md#on-a-server-of-your-own) are the ones that make the image.
+
 ## Servers with several GPUs
 
 A server gets the free GPUs that sit closest together, in the order of their places in the host. If the free ones are on two CPU sockets, the server is created on both, and its page shows which GPUs share a socket, for example "On 2 CPU sockets: GPUs 0-2 | GPU 3". To refuse that, check **Only create the server if all its GPUs share one CPU socket** in the create wizard (`gpuSameSocket: true` in the API, which then answers `409`).
@@ -117,7 +140,7 @@ A server gets the free GPUs that sit closest together, in the order of their pla
 - Set `CUDA_DEVICE_ORDER=PCI_BUS_ID` in the server, so that CUDA numbers the GPUs as the server's page does.
 - **Resize** keeps the GPUs. It only goes to a flavor with the same GPU model and count.
 - A stopped server keeps its GPUs and is billed for them. Delete it to give them back.
-- A rollback or a restore is refused while another server uses a GPU that this one had then. A server whose restore failed keeps its GPUs for the next one, until you delete it.
+- A rollback or a restore is refused while another server uses a GPU that this one had then, and when your operator has reserved that GPU for Kubernetes nodes since. A server whose restore failed keeps its GPUs for the next one, until you delete it.
 
 ## Spread groups
 

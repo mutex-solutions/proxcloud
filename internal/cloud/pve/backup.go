@@ -20,7 +20,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 const (
@@ -30,6 +33,9 @@ const (
 	backupLockWaitMin   = 60
 	maxBackupsPerServer = 7 // ponytail: a fixed cap keeps tenants from filling the shared store, make it a quota once backups are billed
 )
+
+// RestoreGrace is how long a restore or a rollback can take, with what the API does around it.
+func RestoreGrace() time.Duration { return backupTimeout + opTimeout }
 
 // ServerBackup is one archive as the API shows it. ID is the volid the other actions take.
 type ServerBackup struct {
@@ -86,17 +92,45 @@ func parseVMConf(raw string) VMConfig {
 	return cfg
 }
 
-// ownedBackups keeps the archives stamped for projectID, newest first, without those another provider made. One that
-// names no provider is kept: on a store of one cluster it is this one's.
-func ownedBackups(rows []StorageContent, projectID, serviceID string) []ServerBackup {
+// ownedBackups keeps this project's archives, newest first. On a site with several providers a VM number
+// alone cannot identify an old backup. Only project teardown (vm == nil) ends the project on every cluster.
+func (s *Service) ownedBackups(ctx context.Context, rows []StorageContent, projectID string, vm *ClusterResource) []ServerBackup {
 	stamp := backupStamp(projectID)
+	readUUID := func(cfg VMConfig, err error) (uuid.UUID, error) {
+		if err != nil {
+			return uuid.Nil, err
+		}
+		return uuid.Parse(vmConfigUUID(cfg))
+	}
+	currentUUID := sync.OnceValues(func() (uuid.UUID, error) {
+		return readUUID(s.C.GetVMConfigCurrent(ctx, vm.Node, vm.VMID))
+	})
 	out := []ServerBackup{}
 	for _, r := range rows {
 		rest, ok := strings.CutPrefix(r.Notes, stamp)
-		by, named := strings.CutPrefix(rest, backupService)
-		if by, _, _ = strings.Cut(by, " "); ok && (!named || by == serviceID) {
-			out = append(out, ServerBackup{ID: r.VolID, CreatedAt: int64(r.CTime), SizeBytes: r.Size})
+		if !ok {
+			continue
 		}
+		if by, named := strings.CutPrefix(rest, backupService); named {
+			if id, _, _ := strings.Cut(by, " "); id != s.ServiceID {
+				continue
+			}
+		} else if vm != nil && s.CheckBackupUUID {
+			current, err := currentUUID()
+			if err != nil || current == uuid.Nil {
+				slog.Warn("backup: skipping old archive, no usable server UUID", "serviceId", s.ServiceID, "vmid", vm.VMID, "archive", r.VolID, "err", err)
+				continue
+			}
+			archived, err := readUUID(s.C.BackupConfig(ctx, vm.Node, r.VolID))
+			if err != nil || archived == uuid.Nil {
+				slog.Warn("backup: skipping old archive, no usable archive UUID", "serviceId", s.ServiceID, "vmid", vm.VMID, "archive", r.VolID, "err", err)
+				continue
+			}
+			if archived != current {
+				continue
+			}
+		}
+		out = append(out, ServerBackup{ID: r.VolID, CreatedAt: int64(r.CTime), SizeBytes: r.Size})
 	}
 	slices.SortFunc(out, func(a, b ServerBackup) int { return int(b.CreatedAt - a.CreatedAt) })
 	return out
@@ -112,7 +146,7 @@ func (s *Service) ListServerBackups(ctx context.Context, projectID, externalID, 
 	if err != nil {
 		return nil, err
 	}
-	return ownedBackups(rows, projectID, s.ServiceID), nil
+	return s.ownedBackups(ctx, rows, projectID, vm), nil
 }
 
 // CreateServerBackup archives a pool VM to the store and waits for it. A store that is not shared would
@@ -653,7 +687,7 @@ func (s *Service) DeleteProjectBackups(ctx context.Context, projectID, store str
 	if err != nil {
 		return err
 	}
-	for _, b := range ownedBackups(rows, projectID, s.ServiceID) {
+	for _, b := range s.ownedBackups(ctx, rows, projectID, nil) {
 		if err := s.deleteArchive(ctx, nodes[i].Node, store, b.ID); err != nil {
 			return fmt.Errorf("pve teardown: backup %s: %w", b.ID, err)
 		}
