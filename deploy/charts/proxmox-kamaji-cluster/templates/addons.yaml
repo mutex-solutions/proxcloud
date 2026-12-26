@@ -53,7 +53,12 @@ replicas (the chart's top-level replicaCount; it has no controller.replicaCount)
 {{- $proxies = append $proxies (dict "key" "proxmoxCsi" "ns" "csi-proxmox" "values" (dict "existingConfigSecret" "proxmox-csi-plugin" "storageClass" $classes "node" (dict "tolerations" (list (dict "operator" "Exists"))) "replicaCount" $tenantController)) }}
 {{- end }}
 {{- $speaker := dict "frr" (dict "enabled" false) }}
-{{- with .Values.proxmox.metallb.speakerTolerations }}{{- $_ := set $speaker "tolerations" . }}{{- end }}
+{{- /* From chart 0.3.3 the speaker tolerates the taint of a GPU group too: only a node with a speaker answers for a Service with
+externalTrafficPolicy Local, and the pods of such a Service may run on GPU nodes alone. */ -}}
+{{- $gpus := include "pkc.gpus" . }}
+{{- $speakerTolerations := .Values.proxmox.metallb.speakerTolerations }}
+{{- if eq $gpus "taint" }}{{- $speakerTolerations = append ($speakerTolerations | default list) (dict "key" "nvidia.com/gpu" "operator" "Exists" "effect" "NoSchedule") | uniq }}{{- end }}
+{{- with $speakerTolerations }}{{- $_ := set $speaker "tolerations" . }}{{- end }}
 {{- $metallb := dict "speaker" $speaker "frrk8s" (dict "enabled" false) }}
 {{- /* controllerNodeSelector and controllerTolerations (from chart 0.1.20): where MetalLB's controller may run. Its
 ClusterRole may rewrite the ValidatingWebhookConfiguration metallb-webhook-configuration, whose Service points at the
@@ -91,6 +96,12 @@ NGINX Gateway Fabric's Service class is left as it is in both modes. */ -}}
 {{- if $fabric }}
 {{- $fabricValues := dict "nginxGateway" (dict "gatewayClassName" "nginx" "gatewayControllerName" "gateway.nginx.org/nginx-gateway-controller" "productTelemetry" (dict "enable" false)) "nginx" (dict "service" (dict "type" "LoadBalancer" "externalTrafficPolicy" "Local")) "gateways" (list) }}
 {{- $proxies = append $proxies (dict "key" "nginxGatewayFabric" "ns" "nginx-gateway" "values" $fabricValues) }}
+{{- end }}
+{{- /* addons.nvidiaDevicePlugin (from chart 0.3.3): only beside a node group with GPUs. Driver, toolkit and containerd's nvidia
+runtime are in the node image. Its chart runs on nodes labelled nvidia.com/gpu.present=true. It tolerates every taint: a group
+may carry others than its GPU's, and without the plugin its cards cannot be asked for. */ -}}
+{{- if and $gpus (.Values.addons.nvidiaDevicePlugin | default dict).enabled }}
+{{- $proxies = append $proxies (dict "key" "nvidiaDevicePlugin" "ns" "nvidia-device-plugin" "values" (dict "tolerations" (list (dict "operator" "Exists")))) }}
 {{- end }}
 {{- /* addons.sandbox (from chart 0.1.18): the platform-owned sandbox cluster (pc-sandbox) gets the sandbox chart in mode
 separate, with the values the platform's run writes. Off by default: no tenant cluster has it. */ -}}

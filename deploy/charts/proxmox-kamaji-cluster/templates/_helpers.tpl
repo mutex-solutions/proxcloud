@@ -12,6 +12,14 @@
 {{- range .Values.nodeGroups }}{{- if .autoscale }}{{- $on = true }}{{- end }}{{- end -}}
 {{- if $on }}true{{ end -}}
 {{- end -}}
+{{- /* "" when no node group has GPUs (machineGPUs), "taint" when a group that has them keeps ordinary pods off, else "true". */ -}}
+{{- define "pkc.gpus" -}}
+{{- $gpus := "" -}}
+{{- range .Values.nodeGroups }}{{- with .machineGPUs }}
+{{- if .taint }}{{- $gpus = "taint" }}{{- else if not $gpus }}{{- $gpus = "true" }}{{- end }}
+{{- end }}{{- end -}}
+{{- $gpus -}}
+{{- end -}}
 {{- /*
 The shares of one count over the PVE nodes of a group, as JSON {<node>: <machines>}: the placement map when there is
 one, else an even split, the first nodes taking the remainder. Input: group, key (the map's value name), countKey (the

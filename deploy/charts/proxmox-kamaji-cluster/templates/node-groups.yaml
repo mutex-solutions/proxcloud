@@ -69,12 +69,31 @@ taint and the cordon a removal it did not finish left behind.
 The annotations are on the MachineDeployment's metadata, in no template: no machine is replaced for them. The capacity
 ones tell the autoscaler what a machine of a node that has none yet looks like; the memory is 90 % of the VM's, on the
 low side on purpose, and the disk 80 %, so that such a machine never turns out too small for the pod it was added for.
+
+machineGPUs (from chart 0.3.3) gives every machine of a group count cards of one Proxmox PCI mapping. CAPMOX's API has no
+field for them, so they travel as the annotation vm.proxcloud.io/hostpci: "<mapping>:<count>" in the machine template's
+spec.template.metadata, which Cluster API copies to every machine it makes from it (GenerateTemplate,
+controllers/external/util.go). A CAPMOX build that knows it attaches the cards. Another one ignores it, and the machine
+comes without a card: whoever writes the values has to know the build. The template's name hashes the spec alone, so the
+annotation is hashed with it, for such a group only: another count or mapping replaces the group's machines, and every
+other group keeps its names. The Node gets the label by which NVIDIA's device plugin finds it, the one by which the
+autoscaler knows a GPU node whose cards are not there yet (cluster-api/accelerator, or it adds one more meanwhile) and one
+with the model. Such a machine is always replaced by deleting it first: with every card in use one more could never start.
+The cards are in the autoscaler's capacity annotations, so a group of 0 machines grows for a pod that asks for
+nvidia.com/gpu.
+taint keeps pods that ask for no card off the group. The API server adds the toleration to those that do (cluster.yaml,
+ExtendedResourceToleration). It is part of the bootstrap template: changing it replaces the machines. Cluster DNS and the
+add-ons then need another group that has a machine, and so does a group with machineCountMin 0, for the autoscaler grows
+nothing while no node is Ready.
 */ -}}
 {{- $root := . }}
 {{- $net := .Values.proxmox.network }}
 {{- $mhc := .Values.machineHealthCheck | default dict }}
 {{- $startup := $mhc.nodeStartupTimeoutSeconds | default 0 }}
 {{- $autoscaler := include "pkc.autoscaler" . }}
+{{- $ordinary := false }}
+{{- /* A group without GPUs that has a machine; below, one that autoscales has a minimum of 1 or more. */}}
+{{- range .Values.nodeGroups }}{{- if and (not .machineGPUs) (or .autoscale (gt (int .machineCount) 0)) }}{{- $ordinary = true }}{{- end }}{{- end }}
 {{- $options := list "scaledownutilizationthreshold" "scaledowngpuutilizationthreshold" "scaledownunneededtime" "scaledownunreadytime" "maxnodeprovisiontime" "maxnodestartuptime" }}
 {{- if not (regexMatch "^[0-9]+$" (toString $startup)) }}
 {{- fail (printf "machineHealthCheck.nodeStartupTimeoutSeconds %q: a whole number of seconds, 0 for no health check" (toString $startup)) }}
@@ -89,6 +108,21 @@ low side on purpose, and the disk 80 %, so that such a machine never turns out t
 {{- $pins := splitList "," (required (printf "node group %s: machineImageId is required" $ng.name) $ng.machineImageId) }}
 {{- $pinNodes := list }}
 {{- range $pin := $pins }}{{- $pinNodes = append $pinNodes (index (splitList "=" $pin) 0) }}{{- end }}
+{{- $gpus := $ng.machineGPUs }}
+{{- $model := toString ($gpus | default dict).model }}
+{{- $hostpci := "" }}
+{{- $tainted := false }}
+{{- if $gpus }}
+{{- if include "pkc.kubeadm" $root }}{{- fail (printf "node group %s: machineGPUs needs controlPlane.kind kamaji, no other cluster gets the device plugin" $ng.name) }}{{- end }}
+{{- /* YAML makes a boolean of on, yes and true without quotes. */}}
+{{- if not (and (kindIs "string" $gpus.mapping) (regexMatch "^[A-Za-z][A-Za-z0-9_-]+$" (toString $gpus.mapping))) }}{{- fail (printf "node group %s: machineGPUs.mapping %q: the id of a Proxmox PCI mapping, a string" $ng.name (toString $gpus.mapping)) }}{{- end }}
+{{- if not (regexMatch "^([1-9]|1[0-6])$" (toString $gpus.count)) }}{{- fail (printf "node group %s: machineGPUs.count %q: 1 to 16, what Proxmox passes to one VM" $ng.name (toString $gpus.count)) }}{{- end }}
+{{- if not (and (kindIs "string" $gpus.model) (regexMatch "^[A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?$" $model)) }}{{- fail (printf "node group %s: machineGPUs.model %q: a label value, a string" $ng.name $model) }}{{- end }}
+{{- if not (kindIs "bool" ($gpus.taint | default false)) }}{{- fail (printf "node group %s: machineGPUs.taint %q: true or false" $ng.name (toString $gpus.taint)) }}{{- end }}
+{{- $hostpci = printf "%s:%d" $gpus.mapping (int $gpus.count) }}
+{{- $tainted = $gpus.taint }}
+{{- if and $tainted (not $ordinary) }}{{- fail (printf "node group %s: machineGPUs.taint needs a node group without GPUs that has a machine, where cluster DNS and the add-ons run" $ng.name) }}{{- end }}
+{{- end }}
 {{- $count := int $ng.machineCount }}
 {{- $max := $count }}
 {{- $countKey := "machineCount" }}
@@ -96,9 +130,11 @@ low side on purpose, and the disk 80 %, so that such a machine never turns out t
 {{- $count = int $ng.machineCountMin }}
 {{- $max = int $ng.machineCountMax }}
 {{- $countKey = "machineCountMin" }}
-{{- if lt $count 1 }}{{- fail (printf "node group %q: machineCountMin must be 1 or more with autoscale" $ng.name) }}{{- end }}
-{{- if lt $max $count }}{{- fail (printf "node group %q: machineCountMax must be machineCountMin or more" $ng.name) }}{{- end }}
+{{- if lt $count (ternary 0 1 (and $ordinary (ne $hostpci ""))) }}{{- fail (printf "node group %q: machineCountMin must be 1 or more with autoscale, or 0 for a group with machineGPUs beside one without that has a machine" $ng.name) }}{{- end }}
+{{- if lt $max (max $count 1) }}{{- fail (printf "node group %q: machineCountMax must be machineCountMin or more, and at least 1" $ng.name) }}{{- end }}
 {{- end }}
+{{- /* int makes 0 of a count that is missing or mistyped, and with 0 a GPU group loses its machines. */}}
+{{- if and $gpus (not (regexMatch "^[0-9]+$" (toString (get $ng $countKey)))) }}{{- fail (printf "node group %q: %s %q: a whole number, 0 or more" $ng.name $countKey (toString (get $ng $countKey))) }}{{- end }}
 {{- range $k, $v := $ng.autoscalingOptions }}
 {{- if not (has $k $options) }}{{- fail (printf "node group %s: autoscalingOptions has no option %q" $ng.name $k) }}{{- end }}
 {{- end }}
@@ -130,13 +166,23 @@ low side on purpose, and the disk 80 %, so that such a machine never turns out t
 {{- end }}
 {{- with $ng.dnsServers }}{{- $_ := set $device "dnsServers" . }}{{- end }}
 {{- $_ := set $machine "network" (dict "networkDevices" (list $device)) }}
-{{- $mtName := printf "%s-%s" $base (toJson $machine | sha256sum | trunc 8) }}
+{{- $mtName := printf "%s-%s" $base (printf "%s%s" (toJson $machine) $hostpci | sha256sum | trunc 8) }}
 {{- $labels := dict "proxcloud.io/node-group" $ng.name "topology.kubernetes.io/region" $root.Values.proxmox.region "topology.kubernetes.io/zone" $node }}
 {{- range $k, $v := $ng.nodeLabels }}{{- $_ := set $labels $k $v }}{{- end }}
+{{- $taints := $ng.taints }}
+{{- $gpuLabels := dict }}
+{{- if $gpus }}{{- $gpuLabels = dict "nvidia.com/gpu.present" "true" "cluster-api/accelerator" $model "proxcloud.io/gpu-model" $model }}{{- end }}
+{{- range $k, $v := $gpuLabels }}{{- $_ := set $labels $k $v }}{{- end }}
+{{- if $tainted }}
+{{- /* In place of one of the group with the same key and effect: the API server refuses a Node with both. */}}
+{{- $taints = list }}
+{{- range $t := $ng.taints }}{{- if not (and (eq $t.key "nvidia.com/gpu") (eq $t.effect "NoSchedule")) }}{{- $taints = append $taints $t }}{{- end }}{{- end }}
+{{- $taints = append $taints (dict "key" "nvidia.com/gpu" "value" "present" "effect" "NoSchedule") }}
+{{- end }}
 {{- $labelArg := list }}
 {{- range $k := keys $labels | sortAlpha }}{{- $labelArg = append $labelArg (printf "%s=%s" $k (get $labels $k)) }}{{- end }}
 {{- $nodeReg := dict "name" "{{ local_hostname }}" "kubeletExtraArgs" (list (dict "name" "provider-id" "value" "proxmox://'{{ ds.meta_data.instance_id }}'") (dict "name" "node-labels" "value" (join "," $labelArg))) }}
-{{- with $ng.taints }}{{- $_ := set $nodeReg "taints" . }}{{- end }}
+{{- with $taints }}{{- $_ := set $nodeReg "taints" . }}{{- end }}
 {{- $annotations := dict }}
 {{- if or $ng.autoscale (and $autoscaler (gt $maxReplicas 0)) }}
 {{- $_ := set $annotations "cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size" (toString $replicas) }}
@@ -147,13 +193,18 @@ low side on purpose, and the disk 80 %, so that such a machine never turns out t
 {{- $_ := set $annotations (printf "%s/cpu" $capacity) (toString (int $ng.machineCores)) }}
 {{- $_ := set $annotations (printf "%s/memory" $capacity) (printf "%dMi" (div (mul (int $ng.machineMemoryMiB) 9) 10)) }}
 {{- $_ := set $annotations (printf "%s/ephemeral-disk" $capacity) (printf "%dMi" (div (mul (int $ng.machineRootVolume.diskSize) 1024 8) 10)) }}
-{{- $nodeLabels := merge (dict) ($ng.machineLabels | default dict) $labels }}
+{{- if $gpus }}
+{{- $_ := set $annotations (printf "%s/gpu-type" $capacity) "nvidia.com/gpu" }}
+{{- $_ := set $annotations (printf "%s/gpu-count" $capacity) (toString (int $gpus.count)) }}
+{{- end }}
+{{- /* The first one wins. The labels of the cards are the kubelet's: Cluster API copies no machine label of those names to a Node. */}}
+{{- $nodeLabels := merge (dict) $gpuLabels ($ng.machineLabels | default dict) $labels }}
 {{- $labelList := list }}
 {{- range $k := keys $nodeLabels | sortAlpha }}{{- $labelList = append $labelList (printf "%s=%v" $k (get $nodeLabels $k)) }}{{- end }}
 {{- $_ := set $annotations (printf "%s/labels" $capacity) (join "," $labelList) }}
 {{- /* Not the startup taint: it comes off before a pod can run, and with it no pod would ever fit the new machine. */}}
 {{- $taintList := list }}
-{{- range $t := $ng.taints }}
+{{- range $t := $taints }}
 {{- if ne $t.key "proxcloud.io/unsecured" }}{{- $taintList = append $taintList (printf "%s=%v:%s" $t.key ($t.value | default "") $t.effect) }}{{- end }}
 {{- end }}
 {{- with $taintList }}{{- $_ := set $annotations (printf "%s/taints" $capacity) (join "," .) }}{{- end }}
@@ -170,6 +221,9 @@ metadata:
     helm.sh/resource-policy: keep
 spec:
   template:
+    {{- with $hostpci }}
+    metadata: {annotations: {vm.proxcloud.io/hostpci: {{ . | quote }}}}
+    {{- end }}
     spec: {{ toJson $machine }}
 ---
 apiVersion: bootstrap.cluster.x-k8s.io/v1beta2
@@ -200,7 +254,7 @@ spec:
   {{- if not $ng.autoscale }}
   replicas: {{ $replicas }}
   {{- end }}
-  {{- if has $node ($ng.deleteFirstOn | default list) }}
+  {{- if or $gpus (has $node ($ng.deleteFirstOn | default list)) }}
   rollout:
     strategy:
       type: RollingUpdate
