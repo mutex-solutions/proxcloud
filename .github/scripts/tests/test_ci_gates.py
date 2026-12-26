@@ -566,6 +566,7 @@ class BomUpstreamTests(unittest.TestCase):
             for folder in [".github/scripts"] + (["tree/.github/scripts"] if script else []):
                 Path(tmp, folder).mkdir(parents=True)
                 Path(tmp, folder, "bom_upstream.py").write_text("import sys\nprint(*sys.argv)\nsys.exit(1)\n")
+            Path(tmp, ".github/scripts/retry.sh").symlink_to(ROOT / ".github/scripts/retry.sh")
             result = subprocess.run(["bash", "-c", step["run"]], cwd=tmp, capture_output=True, text=True,
                                     env={"PATH": "/usr/bin:/bin", "RUNNER_TEMP": tmp, "TREE": "tree", "NAME": "release/v0.17", "OUT": "line"})
             return result.returncode, result.stdout.split()

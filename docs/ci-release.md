@@ -378,6 +378,16 @@ about 41 minutes, 30 of them the nine real-guest load balancer tests):
   guests (about 10 minutes), and those cycles are the evidence for the fix of the stop/start race
   (#477); a pull request that lowers such a count must carry the detection arithmetic, as #477's
   tables did.
+- **Downloads.** `go`, `docker pull`, `helm`, `packer init` and Trivy's database download have no second try of their
+  own, so one lost answer of a mirror fails a job. The workflows run them through `.github/scripts/retry.sh`: three
+  tries, ten seconds apart, five minutes each. The Go jobs fetch the modules and the PostgreSQL image of the
+  integration tests that way before a test starts, the image only where the runner lacks it. A test that starts
+  another image from a registry calls `pullImage` first (`test/integration/registry_tokens_test.go`): Testcontainers
+  hides why a pull broke off, and the test then says `No such image`. A test with a time budget of its own takes it from
+  `budgetAfterPull`, which starts it when the image is there. The charts that the Go tests render have three
+  tries in `internal/platformlife/chartcache_test.go`. Pins and checksums are checked after the download as before.
+  The helper is for downloads only, never for a test. `npm`, `pip`, `curl --retry`, the Playwright download and the
+  package steps of the test images have tries of their own.
 - **Superseded runs are cancelled on pull requests only.** `test.yml` and `docker.yml` have a
   `concurrency` group per pull request with `cancel-in-progress`; a run of `main`, of a tag or of
   a manual dispatch has a group of its own and is never cancelled or queued behind another.
