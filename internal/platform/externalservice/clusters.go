@@ -234,6 +234,21 @@ type PVEPeer struct {
 	Held    []string
 }
 
+// PublicOverlap includes addresses still in use after the operator narrowed a public pool.
+func (p PVEPeer) PublicOverlap(prefix netip.Prefix) string {
+	if !prefix.Addr().Is4() {
+		return ""
+	}
+	for _, c := range p.claims() {
+		if c.kind == claimPublic || c.kind == claimPrivate {
+			if shared := common(c.spans, []Span{prefixSpan(prefix)}); len(shared) > 0 {
+				return addresses(shared[0])
+			}
+		}
+	}
+	return ""
+}
+
 func (p PVEPeer) claims() []claim {
 	out := p.Network.claims()
 	var pools []Span

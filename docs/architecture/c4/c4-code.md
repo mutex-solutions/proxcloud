@@ -452,7 +452,11 @@ sequenceDiagram
   `ZoneIDFor(projectId)`. The same rule set still applies, because exit nodes leak
   every VRF into the default table and the VRF alone is not a wall.
 
-**Managed rule set in the cluster firewall**, top to bottom (first match wins):
+**Managed rule set in the cluster firewall**, top to bottom (first match wins). Here `blockedCidrs` includes
+`network.peerBlockedCidrs` at read time (`ExternalService.PVENetworkConfig`). Only an explicit
+`PUT /service/{id}/peer-fence` writes the peer list. The handler checks the proposed CIDRs under
+`PVEProvidersLock` (`admin/peer_fence.go`). Sync uses the saved list without regenerating it.
+See [Several Proxmox clusters](../../cloud-integration.md#several-proxmox-clusters).
 
 1. Two per project, comment `proxcloud:isolation:<projectId>`: `FORWARD ACCEPT` and `IN
    ACCEPT`, both `source=<project subnets> dest=<project subnets>` (absent when the project

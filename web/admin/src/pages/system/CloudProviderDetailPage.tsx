@@ -42,6 +42,7 @@ import {
   kamajiFormValid,
   type KamajiFormState,
 } from "./kamajiForm"
+import { PeerFences } from "./PeerFences"
 import { ProxmoxProviderForm } from "./proxmoxProvider"
 import {
   proxmoxNetworkConfig,
@@ -2308,6 +2309,7 @@ export default function CloudProviderDetailPage() {
         description={`${p.type ?? "CLOUD"} provider ${id}`}
         actions={<StatusBadge status={p.status} />}
       />
+      {p.config?.provider === "proxmox" ? <PeerFences serviceId={id} /> : null}
       {p.provisionError ? (
         <p role="alert" className="mb-4 border border-destructive/40 p-3 text-sm text-destructive">
           Project <span className="font-mono">{p.provisionError.projectId}</span> could not be provisioned on this

@@ -788,7 +788,7 @@ In the console the button is **Turn on high availability** on the cluster's page
 ### CPU of a hosted control plane
 
 From cluster chart 0.2.2 a hosted control plane requests a little CPU: 50m for each replica, or 140m where the `kamaji` machines of the platform
-[autoscale](managed-services.md#node-autoscaling), and there 135m on charts 0.2.0 and 0.2.1. The platform BOM pins 0.3.2 from 0.18.0 on, so new
+[autoscale](managed-services.md#node-autoscaling), and there 135m on charts 0.2.0 and 0.2.1. The platform BOM pins 0.3.2 in 0.18.0 and 0.3.3 on `main`, so new
 clusters have the request, and existing ones get it with their platform update. A pod without a request gets what the others leave when its machine is busy, so those control planes
 get slow first. On test sites with two cores of 2.0 GHz for each `kamaji` machine, a cluster with one API server was away for up
 to 79 seconds while the platform's network agent was replaced beside it.
@@ -807,7 +807,7 @@ to 79 seconds while the platform's network agent was replaced beside it.
     ```
 - **The request:** the API server 30m, the controller manager 10m, the scheduler and the konnectivity server 5m each. Chart 0.2.2 has it, and every
   chart from 0.3.0 on. No release pins 0.2.2, 0.3.0 or 0.3.1. Do not set 0.2.2 or 0.3.0 as a provider's `chartVersion`: they do not tell the portal that Kamaji has got
-  it. 0.3.1 does, but only 0.3.2 also stops
+  it. 0.3.1 does, but only 0.3.2 or later also stops
   [the storage driver from formatting a disk that holds data](#a-storage-driver-that-can-format-a-disk), which is worse than an API that is away for a minute.
 - **A site of the installer** registers the chart of its checkout for a new provider, and `make install` moves its own sandbox cluster to
   that chart, outside of the order below. Give an etcd that runs there [a request of its own](install.md#a-cpu-request-for-an-etcd-that-runs) first,
@@ -857,8 +857,8 @@ to 79 seconds while the platform's network agent was replaced beside it.
   | One after the other, the cluster of three first: four rounds on two sites | 10 to 79 seconds | 2 seconds, and none (measured in two of them) |
   | One after the other, the cluster of one first, as **Bump all** does now: six rounds on two sites | none in five, 5.8 seconds once | 0 to 14.5 seconds |
 
-  Two other sites noticed nothing when both moved at once. These moves went to chart 0.3.1. The BOM pins 0.3.2, which renders the control plane as 0.3.1 does,
-  but for the version on its Deployment, and brings [another storage driver](#a-storage-driver-that-can-format-a-disk).
+  Two other sites noticed nothing when both moved at once. These moves went to chart 0.3.1. For a cluster without GPUs, 0.3.2 and 0.3.3 render the control plane as 0.3.1 does,
+  but for the version on its Deployment, and bring [another storage driver](#a-storage-driver-that-can-format-a-disk).
 
   Measured before that with the real programs (Kubernetes 1.36.8, etcd 3.6.18) in the cgroups a kubelet makes, on three "machines" of two threads at
   2.0 GHz held to 1.2 cores and 55 to 75 percent busy. This is no test site: no network agent, no Kamaji, no nested virtualization.
@@ -1045,8 +1045,8 @@ card yet.** A site that updates and does nothing refuses such a group as before,
    look at the Deployment `capmox-system/capmox-controller-manager`, then call `PUT /api/v1/admin/service/<Kubernetes provider>/gpu-node-groups` with `{}`. The portal also goes by the platform BOM (`images.capmox`): on a managed platform by the
    one that its last run installed, on another site by the one of this release. While that names an older
    build, every new group is refused, whatever the key says. And cluster chart 0.3.3 or later as `config.argocd.chartVersion`; clusters
-   that exist take the platform update first. **No platform BOM pins this build or this chart yet.** On a managed platform every run sets
-   the chart back to the one of its BOM, so there such a group has to wait for a release that pins both.
+   that exist take the platform update first. The `0.19.0-dev` BOM pins both. On a managed platform upgrade to a release with
+   both pins: changing the chart by hand does not upgrade CAPMOX, and every run sets the chart back to the one in its BOM.
 2. **The cards.** A mapping whose id begins with `k8s-`, with `"kubernetes": true` in the Proxmox provider's `gpus`
    ([Connect a cloud](../web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#cards-for-kubernetes-nodes)).
 3. **The rights.** Run the managed-services script again as root on a node (or `make upgrade` of the installer) once the mapping is there: it writes
@@ -2662,7 +2662,7 @@ then lost; only a backup or a snapshot brings it back.
    the same, and to have a backup of the data.
 3. **Get the provider's chart version to 0.3.2 or later, before any bump.** The provider's page says it as **Provider pin**. A bump moves a cluster to that version,
    whatever it is.
-   - **On a managed-services platform the version is the BOM's.** Upgrade the platform to 0.18.0 or later, whose BOM pins 0.3.2. Every platform run, also one for a changed setting, writes the
+   - **On a managed-services platform the version is the BOM's.** Upgrade the platform to 0.18.0 or later for chart 0.3.2 or newer. Every platform run, also one for a changed setting, writes the
      version of its BOM to the provider, so an older BOM sets back what you typed there. If you cannot upgrade the platform yet, set 0.3.2 on the page, look at it
      again after each run, and know that the etcd of the control planes then has [no CPU request beside theirs](#cpu-of-a-hosted-control-plane): only a BOM that pins such a chart gives it one.
    - **On a site that the installer built** the version stays what it is until you change it on the page. Give the etcd that runs

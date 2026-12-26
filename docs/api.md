@@ -1141,7 +1141,7 @@ several findings puts one on each line of `message`. Rows after `connect` or
 | `frr` | Stored provider with an EVPN zone: `frr-pythontools` is installed on every online node | `warn` |
 | `tenant-dns` | Stored provider whose tenant networks have no DHCP (absent otherwise): no DNS server of an online node, which servers and load balancers there are given when neither they nor their OS template have a `nameserver`, is in a management network of the nodes, `blockedCidrs`, `sandboxCidrs` or `cidrPool`, or is a loopback address, which makes a server ask itself. The message names the DNS server, the node and the network. `warn` too when a node has no IPv4 DNS server, or when its DNS servers or a node's networks could not be read. `ok` does not mean that the DNS servers answer: nothing is asked. On a VLAN zone the site's router decides whether a management network is reached, so the row can warn where names resolve. A `nameserver` set on a server or an OS template is not read: the row can warn where every template has one that is reached, and be `ok` where a template has one that is not ([DNS servers of customer servers](cloud-integration.md#dns-servers-of-customer-servers)) | `warn` |
 | `kubernetes-gpu:provider`, `:cards`, `:rights`, `:image`, `:geforce`, `:price` | From v0.19.0. Stored provider with a mapping of [cards for Kubernetes nodes](managed-k8s.md#check-what-is-missing) (absent otherwise): what is missing before a customer can make a node group with GPUs, on the connection that is tested. A mapping marked without an `alias` has `:cards` alone | `warn` |
-| `other-clusters` | Only with another Proxmox provider: this cluster is not registered twice. Stored provider: also its region, address ranges, VLAN tags and ASN are its own, the ASN as Proxmox has it ([Several Proxmox clusters](cloud-integration.md#several-proxmox-clusters)). It is in `warnings` too | `warn` |
+| `other-clusters` | Only with another Proxmox provider: this cluster is not registered twice. Stored provider: also checks its region, address ranges, VLAN tags and live ASN, and reports missing or conflicting peer fences ([Several Proxmox clusters](cloud-integration.md#several-proxmox-clusters)). It is in `warnings` too | `warn` |
 
 The rows from `version` to `kubernetes-gpu:price` exist only in `checks`: they never turn the default
 call into a `400` and never add to `warnings`.
@@ -1313,6 +1313,16 @@ read ([managed-services.md](managed-services.md#the-path-from-tenants-to-the-pla
 `400`. The script and what it does are in
 [proxmox-permissions.md](proxmox-permissions.md#portal-token-script) and
 [Managed services](proxmox-permissions.md#managed-services).
+
+ESXi source script: `GET /api/v1/admin/setup/esxi-script` (`admin:service:read`)
+returns a [script to run on one node](proxmox-permissions.md#esxi-import-sources)
+as `text/plain`. Supply `storage`, `host` and `username`. `tokenId` defaults to
+`proxcloud@pve!platform`. `skipCertVerification` and `disconnect` default to
+`false`. Set `skipCertVerification=true` only on a fully trusted network. Run connect
+again to grant missing permissions. For removal, set `disconnect=true` with the same
+storage ID, host and user. The script asks for the ID on the node and refuses to
+remove a source used by a local VM. Never send a password. The endpoint rejects
+extra or repeated parameters and request bodies.
 
 Quota usage: `GET /api/v1/project/{id}/quota-usage` answers the limits that apply to the project (`limits`) and,
 for a Proxmox project, what is in use against them: `compute` (`instances`, `cores`, `ramMb`), `storage`
@@ -2209,6 +2219,21 @@ change from or to this kind.
 The two answers stand beside `config` in the body. They are not stored, and each is an `UPDATE` event of the provider in
 the audit log with `resourceMetadata.operation`. A Proxmox provider stored while another exists gets
 `config.attachToNewProjects: false` when the body does not say.
+
+**Peer fence** (`/api/v1/admin/service/{id}/peer-fence`, Proxmox only):
+
+- `GET` (`admin:service:read`) returns `serviceId`, `current` (saved CIDRs), `proposed` (the full
+  replacement), `unfenced` (proposed ranges not covered by the saved rules) and `warnings` (including
+  skipped ranges and why). Empty lists are omitted. With no peer and no saved list, `data` is `null`.
+- `PUT` (`admin:service:manage`) takes one field, `confirmPeerBlockedCidrs`. Send the exact `proposed`
+  array in order. The portal checks again and replaces **only this provider's**
+  `config.network.peerBlockedCidrs`. A mismatch returns `409` with the new `errors.details.peerFence`;
+  review it before sending a new request. A missing or null field is a `400`. Send `[]` to remove the
+  list, even after deleting the last peer. Run a provider sync to apply either change.
+
+An ordinary provider save ignores `peerBlockedCidrs` in the network block. Neither that save nor an
+installation change updates a peer list. The installer's `config.installerNetwork` supplies `platformCidrs`,
+`loadBalancers`, `ingress` and `sandboxIngress` for the [proposal](cloud-integration.md#several-proxmox-clusters).
 
 `config.proxmoxServiceId` of a `dbaas`, `ceph-s3`, `rustfs` or `truenas` provider names the Proxmox provider it belongs
 to; an id that is no Proxmox provider is a `400`.

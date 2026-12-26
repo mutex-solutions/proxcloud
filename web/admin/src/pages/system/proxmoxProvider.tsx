@@ -13,7 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { apiFetch } from "@/lib/api"
-import type { ProxmoxFormState, PVEIsolation } from "./proxmoxForm"
+import { authBody, type ProxmoxFormState, type PVEIsolation } from "./proxmoxForm"
 
 type PVEAuthResponse = {
   version?: string
@@ -47,17 +47,10 @@ export function ProxmoxProviderForm({
     setTestError(null)
     setTestWarnings([])
     try {
-      const q = serviceId && !form.tokenSecret.trim() ? `?externalServiceId=${encodeURIComponent(serviceId)}` : ""
+      const q = serviceId ? `?externalServiceId=${encodeURIComponent(serviceId)}` : ""
       const res = await apiFetch<PVEAuthResponse>(`/admin/service/proxmox/auth${q}`, {
         method: "POST",
-        body: {
-          apiUrl: form.apiUrl.trim(),
-          tokenId: form.tokenId.trim(),
-          tokenSecret: form.tokenSecret.trim(),
-          fingerprint: form.fingerprint.trim(),
-          caCert: form.caCert.trim(),
-          insecureTls: form.insecureTls,
-        },
+        body: authBody(form),
       })
       setTestWarnings(res.warnings ?? [])
       const nodes = res.nodes?.length ?? 0
@@ -173,7 +166,7 @@ export function ProxmoxProviderForm({
       </div>
       {testWarnings.length ? (
         <ul className="list-disc space-y-1 pl-5 text-xs text-warning-text">
-          {testWarnings.map((w) => <li key={w}>{w}</li>)}
+          {testWarnings.map((w) => <li key={w} className="whitespace-pre-line">{w}</li>)}
         </ul>
       ) : null}
       <p className="text-xs text-muted-foreground">

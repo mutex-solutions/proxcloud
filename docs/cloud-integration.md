@@ -297,6 +297,34 @@ config (ProxCloud never changes a controller that exists). The ASNs compared are
 those the controllers of both clusters have; when they cannot be read, the row says
 so and the config counts.
 
+**Tenant access between locations.** The portal never adds or removes a peer fence on its own.
+With one Proxmox provider there is nothing to set up. With several, review **each location** before
+routing traffic between them. A fence applies only to tenants leaving that location.
+
+1. Run **Test connection** on a saved provider. The `other-clusters` row checks the connection you
+   entered. It lists addresses that tenants may reach and explains which ranges it left out. This
+   compares settings and node addresses, not live traffic. For an installer site, check the
+   [stage 60 registration](install.md#proxmox-endpoints-and-cluster-ca-stage-60).
+2. Open **Peer fence** on the provider or its managed-services settings page. The proposal uses
+   **saved** settings: peer Proxmox APIs and nodes, management networks, tenant pools, seeds,
+   platform APIs and nodes, and sandbox workers. It does not copy a peer's `blockedCidrs`.
+3. Check that no public service still uses an address on the list. In particular, a saved change
+   to a load balancer pool does not retire live addresses in the old pool. Check DNS and any
+   missing nodes before replacing a fence. Choose **Fence these addresses** to replace this
+   location's peer list with exactly the proposal. If the list changed, review the new one first.
+4. **Run a provider sync** to apply the saved list. On VLANs, enforce the same rules on the router.
+   Proxmox cannot filter traffic it does not route.
+
+The proposal skips ranges that overlap a public pool, a held public address, a load balancer,
+a registered public ingress or the local sandbox network. That includes the sandbox entry's public
+address, the management ingress, S3 and website endpoints, and registry addresses. An unresolved
+public endpoint holds up the proposal. Keep sites apart until you have checked every warning.
+
+Upgrades, settings saves, platform runs, syncs and provider deletions leave the saved list alone.
+Use **Refresh proposal** after a change. If it differs, confirm a new list or choose **Remove peer
+fence** to clear the old one. Your local rules stay. Sync again. On a provider without projects,
+sync will not narrow existing rules: follow the isolation check before removing old rules by hand.
+
 **A further provider is held back.** Stored without `attachToNewProjects`, it gets
 `false`: new projects come to it when the operator turns the policy on or attaches
 them.

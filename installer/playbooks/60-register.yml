@@ -54,12 +54,13 @@
     # Connection is resolved after GET /admin/service, before either POST or PUT. Keep non-installer trust
     # settings unless the site explicitly supplies them; the transport consumes caCert, not "clusterCA".
     provider: "{{ provider_base | combine({'config': provider_base.config | combine(pc_provider_connection)}) }}"
-    # Only the already installer-owned fields plus connection settings participate in PUT. The API merges
-    # top-level config keys, so services, capabilities, rotated tokenId and unrelated operator settings stay.
+    # Keep network keys outside the inventory so a saved peer fence does not trigger a PUT on every run.
+    saved_network: "{{ stored.network | default({}, true) }}"
     provider_update: >-
       {{ (provider_base.config | dict2items | selectattr('key', 'in',
-           ['network', 'storageProfiles', 'defaultStorageProfile', 'storageClasses', 'templates', 'backupStorage', 'importStorage'])
-          | items2dict) | combine(pc_provider_connection) }}
+           ['storageProfiles', 'defaultStorageProfile', 'storageClasses', 'templates', 'backupStorage', 'importStorage', 'installerNetwork'])
+          | items2dict) | combine(pc_provider_connection)
+          | combine({'network': saved_network | combine(provider_base.config.network)}) }}
     provider_base:
       name: "{{ pc.provider.name }}"
       type: CLOUD
@@ -75,6 +76,12 @@
           image: "{{ {pc.provider.region: true} }}"
         tokenId: proxcloud@pve!platform
         poolPrefix: "{{ pc.pve.pool_prefix }}"
+        # The installer has no installation row. Peers need the services machines, not the operator's blocked list.
+        installerNetwork:
+          platformCidrs: "{{ ([pc.services.network.endpoint] + pc.services.network.nodes) | pc_ip_cidrs if pc.mode == 'split' else [] }}"
+          loadBalancers: "{{ [pc.services.network.metallb] if pc.mode == 'split' else [] }}"
+          ingress: "{{ pc_first_mgmt_ip }}"
+          sandboxIngress: "{{ pc.sandbox.entry.public.address | split('/') | first if pc_sandbox_edge_on and pc.sandbox.entry.public.bridge else '' }}"
         network:
           defaultZone: "{{ pc.network.default_zone }}"
           zones: "{{ {pc.network.default_zone: zone} }}"
