@@ -55,9 +55,19 @@ All writes require `admin:service:manage` and `admin:project:update`. A successf
 
 `POST /api/v1/admin/migrations` takes `serviceId`, `projectId`, `node`, `storage` (target) and `disks`, an ordered array of 1–16 distinct volume IDs such as `files:import/system.qcow2`.
 Use raw, qcow2 or vmdk files already on an import store. Each virtual disk may be up to 200 GiB. Do not change the files during the copy.
+Set `firmware` to match the source: `bios` (default) or `uefi`. UEFI uses OVMF and keeps a separate variables disk (`vm.disks.efidisk0`) on the target store. It counts as 1 GiB of disk quota. Do not include it in `disks`.
 The project must be active and attached to an enabled provider. The record holds one server and its disk quota until cancellation. Copies run one at a time per store, across the cluster for shared storage and per node for local storage.
 
-`checking` and `copying` lead to `ready`: a stopped VM in the migration pool, not a running project server. Check `vm.disks` for the target volumes and `disks` for each task ID and result.
+`checking` and `copying` lead to `ready`: a stopped VM in the migration pool, not a running project server. Check `vm.disks` for the target volumes and `disks` for each copy task ID and result. Without a repair ISO, `repair.status` is `skipped`. Changing the provider does not turn repair on for an existing job.
+
+**Optional Linux repair.** Put the [repair CD](../images/migrate/CONTRACT.md) on the provider's `config.isoStorage` (default `local`). Set `config.migration.toolISO` to its file name and `config.migration.toolISOSHA256` to its 64-digit SHA-256 in hex. Do not replace that file while a job uses it. If the node's ISO listing has no `sha256`, mount the same ISO directory read-only on every API worker at `/var/lib/proxcloud/migration/<serviceId>/<node>/<store>` (use `shared` instead of `<node>` for shared storage). The worker checks the ISO before creating the VM and again before booting the CD. A bad digest at the first check puts the job in `attention` without allocating disks.
+
+With the ISO set, include `network` in the POST body. Supply a free fixed IPv4 `address`, `prefix` (1–30), `gateway` on the same subnet, and optionally `dns` (up to three IPv4 addresses) and `mac` (lowercase unicast). The job generates a MAC if omitted. It records the settings in `repair.network` for the final VM. This step does not reserve the address or attach a card.
+
+Between `copying` and `ready`, `repairing` boots only the CD with no network card. `repair.inspection` shows the system and network cards. Repair requires Linux, a clean file system, the first disk as boot disk and one card. Windows is not supported. The CD sets the disk driver and network, disables cloud-init and reports `repair.agent`: `installed`, `firstBoot` (needs the guest's package sources) or `absent`. The worker shuts down the VM and checks that all repair settings and the CD are gone before `ready`. It never boots the copied system.
+
+The worker allows five minutes for the CD to start, 40 minutes each for inspection and repair, and five minutes for shutdown and cleanup. A timeout, invalid answer or uncertain result leads to `attention`. Retry always takes a fresh copy.
+
 `POST /api/v1/admin/migrations/{id}/cancel` takes `{"revision": 5}` with the current revision. `cancelling` waits for the task to end before removing the verified copy. `cancelled` releases the hold. Source files stay in place.
 `POST /api/v1/admin/migrations/{id}/retry` takes the same body. It removes a failed copy that never reached `ready` and starts again. A disabled provider still allows cleanup, but must be enabled to start another copy. A stale revision or unavailable action returns 409.
 

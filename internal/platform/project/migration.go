@@ -17,11 +17,13 @@ import (
 )
 
 type MigrationRequest struct {
-	ServiceID string   `json:"serviceId"`
-	ProjectID string   `json:"projectId"`
-	Node      string   `json:"node"`
-	Storage   string   `json:"storage"`
-	Disks     []string `json:"disks"`
+	ServiceID string            `json:"serviceId"`
+	ProjectID string            `json:"projectId"`
+	Node      string            `json:"node"`
+	Storage   string            `json:"storage"`
+	Firmware  string            `json:"firmware,omitempty"`
+	Disks     []string          `json:"disks"`
+	Network   *MigrationNetwork `json:"network,omitempty"`
 }
 
 type Migration struct {
@@ -30,8 +32,10 @@ type Migration struct {
 	ProjectID string          `json:"projectId"`
 	Node      string          `json:"node"`
 	Storage   string          `json:"storage"`
+	Firmware  string          `json:"firmware"`
 	Disks     []migrationDisk `json:"disks"`
 	VM        pve.StagedVM    `json:"vm"`
+	Repair    migrationRepair `json:"repair"`
 	State     string          `json:"state"`
 	Reason    string          `json:"reason,omitempty"`
 	Revision  int64           `json:"revision"`
@@ -54,6 +58,9 @@ func (m *Migration) diskGiB() int {
 	n := 0
 	for _, d := range m.Disks {
 		n += gibUp(d.Bytes)
+		if d.EFI {
+			n++ // The variables disk rounds up separately.
+		}
 	}
 	return n
 }
@@ -138,13 +145,20 @@ func (h *Handler) CreateMigration(ctx context.Context, req MigrationRequest) (*M
 		}
 	}
 	m := &Migration{ID: pgdoc.NewID(), ProjectID: req.ProjectID, ServiceID: req.ServiceID, Node: req.Node, Storage: req.Storage, State: "checking", Revision: 1, CreatedAt: time.Now().UTC()}
-	m.UpdatedAt = m.CreatedAt
+	m.UpdatedAt, m.Firmware = m.CreatedAt, req.Firmware
+	m.defaults()
+	if m.Firmware != "bios" && m.Firmware != "uefi" {
+		return nil, httpx.BadRequest("Choose bios or uefi for the guest firmware")
+	}
 	proj, err := h.migrationProject(ctx, m)
 	if err != nil {
 		return nil, err
 	}
 	es, ps, err := h.migrationProvider(ctx, m)
 	if err != nil {
+		return nil, err
+	}
+	if err := m.planRepair(es, req.Network); err != nil {
 		return nil, err
 	}
 	stores, err := ps.C.NodeStorages(ctx, m.Node)
@@ -168,7 +182,7 @@ func (h *Handler) CreateMigration(ctx context.Context, req MigrationRequest) (*M
 		if err != nil {
 			return nil, httpx.BadRequest(errMigrationSource.Error())
 		}
-		d := pve.StagingCopy{Source: vol, Storage: m.Storage, Slot: fmt.Sprintf("virtio%d", i), Bytes: size}
+		d := pve.StagingCopy{Source: vol, Storage: m.Storage, Slot: fmt.Sprintf("virtio%d", i), Bytes: size, EFI: i == 0 && m.Firmware == "uefi"}
 		m.Disks = append(m.Disks, migrationDisk{StagingCopy: d, CTime: ctime})
 	}
 	// Warm the same collections as a server create before the quota transaction.
@@ -210,9 +224,22 @@ func (h *Handler) queueMigration(ctx context.Context, m *Migration) error {
 	return err
 }
 
+// Older records have neither field. Never infer a plan from today's provider.
+func (m *Migration) defaults() {
+	if m.Firmware == "" {
+		m.Firmware = "bios"
+	}
+	if m.Repair.ISO == "" && m.Repair.Status == "" {
+		m.Repair.Status = "skipped"
+	}
+}
+
 func (h *Handler) Migrations(ctx context.Context) ([]Migration, error) {
 	rows := []Migration{}
 	err := h.migrations.Find(ctx, nil, &rows, pgdoc.Sort(pgdoc.Desc("createdAt")))
+	for i := range rows {
+		rows[i].defaults()
+	}
 	return rows, err
 }
 
@@ -222,6 +249,7 @@ func (h *Handler) Migration(ctx context.Context, id string) (*Migration, error) 
 	if err == nil && !ok {
 		err = httpx.NotFound("Migration not found")
 	}
+	m.defaults()
 	return &m, err
 }
 
@@ -237,8 +265,9 @@ func (h *Handler) MigrationAction(ctx context.Context, id string, revision int64
 		if !ok {
 			return httpx.NotFound("Migration not found")
 		}
+		m.defaults()
 		idle := m.State == "ready" || m.State == "attention"
-		if m.Revision != revision || (!idle && m.State != "checking" && m.State != "copying") ||
+		if m.Revision != revision || (!idle && m.State != "checking" && m.State != "copying" && m.State != "repairing") ||
 			(retry && (m.State != "attention" || m.WasReady)) || (idle && m.unresolved() && m.VM.Task.UPID == "") {
 			return httpx.NewError(409, 409, "This action does not match the migration or its revision")
 		}
