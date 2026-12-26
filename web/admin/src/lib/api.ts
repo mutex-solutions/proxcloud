@@ -63,12 +63,13 @@ function renewSession(recovery: SessionRecovery): Promise<string | undefined> {
   return renewing
 }
 
-async function send(path: string, method: string, headers: Record<string, string>, body?: BodyInit): Promise<Response> {
+async function send(path: string, method: string, headers: Record<string, string>, body?: BodyInit, signal?: AbortSignal): Promise<Response> {
   const request = (token?: string) =>
     fetch(`${config.apiUrl}${path}`, {
       method,
       headers: token ? { ...headers, Authorization: `Bearer ${token}` } : headers,
       body,
+      signal,
     })
   const token = tokenProvider()
   const resp = await request(token)
@@ -96,6 +97,7 @@ export type ReqOpts = {
   headers?: Record<string, string>
   // when true, return the raw Response of a success (downloads); a failure throws ApiError as for every other call
   raw?: boolean
+  signal?: AbortSignal // ends the request, as when the page that asked is gone
 }
 
 // Mock mode (frontend dev without a backend): src/mocks installs a handler at
@@ -130,7 +132,7 @@ export async function apiFetchEnvelope<T = unknown>(path: string, opts: ReqOpts 
     body = JSON.stringify(opts.body)
   }
 
-  const resp = await send(path, opts.method ?? (body !== undefined ? "POST" : "GET"), headers, body)
+  const resp = await send(path, opts.method ?? (body !== undefined ? "POST" : "GET"), headers, body, opts.signal)
 
   if (opts.raw && resp.ok) return { data: resp as unknown as T }
 
@@ -159,7 +161,7 @@ export async function apiFetchRaw<T = unknown>(path: string, opts: ReqOpts = {})
     headers["Content-Type"] = "application/json"
     body = JSON.stringify(opts.body)
   }
-  const resp = await send(path, opts.method ?? (body !== undefined ? "POST" : "GET"), headers, body)
+  const resp = await send(path, opts.method ?? (body !== undefined ? "POST" : "GET"), headers, body, opts.signal)
   if (!resp.ok) throw new ApiError(resp.status, resp.status, await resp.text())
   return (await resp.json()) as T
 }
