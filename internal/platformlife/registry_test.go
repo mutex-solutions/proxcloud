@@ -18,6 +18,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -755,7 +756,7 @@ func TestRegistryAnotherSizeBeforeTheVolume(t *testing.T) {
 	registryAnswers(t, time.Now().AddDate(0, 2, 0), nil)
 	waits := func(size string) map[string]any {
 		c := meta(registryClaim, nil)
-		c["metadata"].(map[string]any)["uid"] = "uid-" + size
+		c["metadata"].(map[string]any)["uid"], c["metadata"].(map[string]any)["resourceVersion"] = "uid-"+size, "7"
 		c["spec"] = map[string]any{"resources": map[string]any{"requests": map[string]any{"storage": size}}}
 		return c
 	}
@@ -780,6 +781,10 @@ func TestRegistryAnotherSizeBeforeTheVolume(t *testing.T) {
 	if _, in, _ := p.state.snapshot(); p.wl.obj(registryPVC+registryClaim) != nil || !asked || in.Status.Registry.SizeGiB != 1024 {
 		t.Fatalf("the claim that waits with the old size is still there: %+v", in.Status.Registry)
 	}
+	p.wl.put(registryPVC+registryClaim, waits("100Gi")) // by a sync of the source before that still tried
+	if p.once(); p.wl.obj(registryPVC+registryClaim) != nil {
+		t.Fatal("the claim of the old size that ArgoCD made once more is still there")
+	}
 	p.wl.put(registryPVC+registryClaim, waits("1Ti")) // ArgoCD's, as the API server writes 1024Gi
 	p.once()
 	if p.wl.obj(registryPVC+registryClaim) == nil {
@@ -792,6 +797,33 @@ func TestRegistryAnotherSizeBeforeTheVolume(t *testing.T) {
 	p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Status.Registry.SizeGiB = 100 })
 	if end := p.until(4); end != "fail:"+CodeComponentUnhealthy || p.wl.obj(registryPVC+registryClaim) == nil || !strings.Contains(p.stage(stageWorkloadPlatform).Message, "set spec.registry.sizeGiB back to 100") {
 		t.Errorf("a claim with a volume: %s: %+v", end, p.stage(stageWorkloadPlatform))
+	}
+	// The same, of a claim that was made once more after the run had recorded the new size: the settings can go back to it.
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Status.Registry.SizeGiB = 50 })
+	p.start(t, "", "")
+	end := p.until(4)
+	if _, in, _ := p.state.snapshot(); end != "fail:"+CodeComponentUnhealthy || in.Status.Registry.SizeGiB != 100 || !strings.Contains(p.stage(stageWorkloadPlatform).Message, "set spec.registry.sizeGiB back to 100") {
+		t.Errorf("a claim with a volume that came after the record: %s, recorded %+v: %+v", end, in.Status.Registry, p.stage(stageWorkloadPlatform))
+	}
+	// Its volume comes while the run reads the Application, after it read the claim without one: the same claim, with its data.
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Status.Registry.SizeGiB = 50 })
+	p.wl.put(registryPVC+registryClaim, waits("100Gi"))
+	p.start(t, "", "")
+	var read, bound atomic.Bool
+	p.wl.onRead = func(path string) { read.Store(path == registryPVC+registryClaim) } // the last read of the cluster
+	p.seed.onRead = func(path string) {
+		asks := dig(p.seed.objs[registryAppObj], "spec", "source", "helm", "valuesObject", "storage", "sizeGiB") == float64(50) // before it the claim is left alone
+		if path == registryAppObj && asks && read.Load() && !bound.Swap(true) {
+			c := waits("100Gi")
+			c["metadata"].(map[string]any)["resourceVersion"] = "8"
+			c["spec"].(map[string]any)["volumeName"] = "pvc-reg"
+			p.wl.put(registryPVC+registryClaim, c)
+		}
+	}
+	end = p.until(4)
+	if _, in, _ := p.state.snapshot(); !bound.Load() || p.wl.obj(registryPVC+registryClaim) == nil || end != "fail:"+CodeComponentUnhealthy || in.Status.Registry.SizeGiB != 100 ||
+		!strings.Contains(p.stage(stageWorkloadPlatform).Message, "set spec.registry.sizeGiB back to 100") {
+		t.Errorf("a volume that came between the two reads (%t): %s, recorded %+v: %+v", bound.Load(), end, in.Status.Registry, p.stage(stageWorkloadPlatform))
 	}
 }
 

@@ -604,7 +604,7 @@ func (x *acq) sandboxCluster(ctx context.Context, seed, wl *kamajik8s.Client) er
 		app = again
 	}
 	// Until ArgoCD has written these settings the machines are the old ones, all Running, and nothing takes their place.
-	if err := x.sandboxSynced(ctx, seed, app); err != nil {
+	if err := x.synced(ctx, seed, appOf{c: Component{Name: SandboxClusterName, Chart: Chart{Version: str(app, "spec", "source", "targetRevision")}}, obj: app}); err != nil {
 		return err
 	}
 	if mds, err = sandboxDeployments(ctx, wl); err != nil { // read again: they name the machine templates of these settings only now
@@ -686,20 +686,6 @@ func (x *acq) sandboxCluster(ctx context.Context, seed, wl *kamajik8s.Client) er
 	// identities it makes. Waited for here, where the deadline is the long one.
 	_, _, err = x.sandboxKubeconfigs(ctx, wl)
 	return sandboxStarting(err)
-}
-
-// sandboxSynced waits until ArgoCD has synced app, the Application of the separate sandbox cluster as this run wrote it.
-func (x *acq) sandboxSynced(ctx context.Context, seed *kamajik8s.Client, app map[string]any) error {
-	a := appOf{c: Component{Name: SandboxClusterName, Chart: Chart{Version: str(app, "spec", "source", "targetRevision")}}, obj: app}
-	live, synced, err := x.applied(ctx, seed, a)
-	if err != nil || synced {
-		return err
-	}
-	state, detail, _ := appState(live)
-	if _, err := x.resync(ctx, seed, a, live, false, CodeComponentUnhealthy, detail); err != nil {
-		return err
-	}
-	return waiting(CodeComponentUnhealthy, "Waiting for ArgoCD to sync %s with its new settings (%s). %s", SandboxClusterName, state, clip(detail))
 }
 
 // sandboxMachinesStall is how long stage workload-platform waits for the machines of the separate sandbox cluster to
