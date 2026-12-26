@@ -36,8 +36,6 @@ mariadb:
   stagingGi: 80
   haproxy:
     replicas: 2
-    cpu: "250m"
-    memoryGi: 1
 restartedAt: "2026-08-03T00:00:00Z"
 # Object-store backup (BuildValues emits this at CREATE whenever the provider has an
 # object store). Plain http endpoint on purpose: a lab RustFS needs no TLS.

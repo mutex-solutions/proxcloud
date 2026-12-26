@@ -454,6 +454,7 @@ of its own below `DRILL_DIR` (or the temporary directory) with a cluster whose n
   after five minutes, and a restart asked for after that ends. The job of the repair runs beside the replica's own pod.
 - **A machine without room for the database**, for a restore: on 0.6.4 the volume is made there and the database never starts;
   on the chart of the tree the job waits, and goes to a machine that has the room. The jobs of the other instances ask for as much.
+  A new proxy starts beside the old one on that machine; a pod that asks for 1 GiB, as a proxy did before chart 0.7.3, does not.
 - **The portal's part**, which a chart alone cannot do: `drill.py portal` runs the portal's own code
   (`TestMariaDBDrillPortal`) as the service account of `deploy/dbaas-cluster/rbac.yaml`. It makes databases with one and with
   three instances, and one as v0.17 left it, and restores them, also after they were deleted. It resets passwords, and deletes databases with and

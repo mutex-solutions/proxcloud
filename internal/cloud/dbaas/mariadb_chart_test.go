@@ -68,6 +68,8 @@ func TestChartMariaDBConnections(t *testing.T) {
 	most := slices.IndexFunc(ParamsFor(EngineMariaDB), func(p Param) bool { return p.Name == "max_connections" })
 	if cfg := digStr(objects["ConfigMap -haproxy"], "data", "haproxy.cfg"); !strings.Contains(cfg, "\n  maxconn "+ParamsFor(EngineMariaDB)[most].Max+"\n") {
 		t.Errorf("the proxy does not take the %s connections that max_connections can be set to:\n%s", ParamsFor(EngineMariaDB)[most].Max, cfg)
+	} else if strings.Contains(cfg, "tune.") {
+		t.Errorf("a fixed size of the network buffers slows a load from afar down, from 10 ms away to 8 MiB a second instead of 300:\n%s", cfg)
 	}
 }
 
@@ -191,6 +193,111 @@ func TestChartMariaDBStaging(t *testing.T) {
 	}
 }
 
+// A proxy asks a machine for little, so that one that moves leaves an instance there the room it needs to come back
+// (chart 0.7.3). The portal sets none of it. A key of the charts before, where somebody set it, is still the request and the
+// limit, a 0 too. Values kept from such a chart (helm --reuse-values) have its two keys and no resources.
+func TestChartMariaDBProxyResources(t *testing.T) {
+	for name, c := range map[string]struct {
+		set  map[string]any
+		want string
+	}{
+		"nothing set":              {nil, `{"limits":{"cpu":"2","memory":"3Gi"},"requests":{"cpu":"100m","memory":"64Mi"}}`},
+		"the old memoryGi":         {map[string]any{"memoryGi": 2}, `{"limits":{"cpu":"2","memory":"2Gi"},"requests":{"cpu":"100m","memory":"2Gi"}}`},
+		"the old cpu":              {map[string]any{"cpu": 1}, `{"limits":{"cpu":"1","memory":"3Gi"},"requests":{"cpu":"1","memory":"64Mi"}}`},
+		"both old ones":            {map[string]any{"cpu": "250m", "memoryGi": 0.5}, `{"limits":{"cpu":"250m","memory":"0.5Gi"},"requests":{"cpu":"250m","memory":"0.5Gi"}}`},
+		"the old memoryGi is 0":    {map[string]any{"memoryGi": 0}, `{"limits":{"cpu":"2","memory":"0Gi"},"requests":{"cpu":"100m","memory":"0Gi"}}`},
+		"the old cpu is 0":         {map[string]any{"cpu": 0}, `{"limits":{"cpu":"0","memory":"3Gi"},"requests":{"cpu":"0","memory":"64Mi"}}`},
+		"the old ones are null":    {map[string]any{"cpu": nil, "memoryGi": nil}, `{"limits":{"cpu":"2","memory":"3Gi"},"requests":{"cpu":"100m","memory":"64Mi"}}`},
+		"values kept from 0.7.2":   {map[string]any{"cpu": "250m", "memoryGi": 1, "resources": nil}, `{"limits":{"cpu":"250m","memory":"1Gi"},"requests":{"cpu":"250m","memory":"1Gi"}}`},
+		"one new key":              {map[string]any{"resources": map[string]any{"requests": map[string]any{"memory": "96Mi"}}}, `{"limits":{"cpu":"2","memory":"3Gi"},"requests":{"cpu":"100m","memory":"96Mi"}}`},
+		"an old key and a new one": {map[string]any{"memoryGi": 0, "resources": map[string]any{"requests": map[string]any{"cpu": "50m", "memory": "96Mi"}}}, `{"limits":{"cpu":"2","memory":"0Gi"},"requests":{"cpu":"50m","memory":"0Gi"}}`},
+	} {
+		objects := mariaDBChart(t, "11.8", 3, func(_ *Config, values map[string]any) {
+			if c.set != nil {
+				values["mariadb"] = map[string]any{"haproxy": c.set}
+			}
+		})
+		containers := dig(objects["Deployment -haproxy"], "spec", "template", "spec", "containers").([]any)
+		if got := asJSON(t, containers[0].(map[string]any)["resources"]); got != c.want {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+}
+
+// The pods that clients connect to leave a lost machine after 30 seconds and not after Kubernetes' 300 (chart 0.7.3): MariaDB's
+// proxies and the FerretDB frontend. What the site sets stays, and for a key it sets itself for NoExecute there is no second
+// one. Kubernetes takes the first toleration that fits, so one for every taint does not hold them there.
+func TestChartProxiesLeaveALostMachine(t *testing.T) {
+	const notReady, unreachable = "node.kubernetes.io/not-ready", "node.kubernetes.io/unreachable"
+	own := func(key string) map[string]any {
+		return map[string]any{"key": key, "operator": "Exists", "effect": "NoExecute", "tolerationSeconds": 30}
+	}
+	dedicated := map[string]any{"key": "dedicated", "operator": "Equal", "value": "database", "effect": "NoSchedule"}
+	every := map[string]any{"operator": "Exists"}
+	longer := map[string]any{"key": unreachable, "operator": "Exists", "effect": "NoExecute", "tolerationSeconds": 90}
+	noEffect := map[string]any{"key": notReady, "operator": "Exists"}
+	schedule := map[string]any{"key": notReady, "operator": "Exists", "effect": "NoSchedule"}
+	for name, c := range map[string]struct{ site, want []any }{
+		"nothing set":                       {nil, []any{own(notReady), own(unreachable)}},
+		"another taint":                     {[]any{dedicated}, []any{own(notReady), own(unreachable), dedicated}},
+		"every taint":                       {[]any{every}, []any{own(notReady), own(unreachable), every}},
+		"one of the two":                    {[]any{dedicated, longer}, []any{own(notReady), dedicated, longer}},
+		"one of the two without an effect":  {[]any{noEffect}, []any{own(unreachable), noEffect}},
+		"one of the two for new pods alone": {[]any{schedule}, []any{own(notReady), own(unreachable), schedule}},
+		"both":                              {[]any{longer, noEffect}, []any{longer, noEffect}},
+	} {
+		for _, engine := range []string{EngineMariaDB, EngineFerretDB} {
+			for _, instances := range []int{1, 3} {
+				values, found := BuildValues(testConfig(), chartSpec(engine, instances)), 0
+				values["scheduling"] = map[string]any{"nodeSelector": map[string]any{"pool": "database"}, "tolerations": c.site}
+				for _, d := range renderChart(t, values) {
+					if d["kind"] != "Deployment" {
+						continue
+					}
+					found++
+					pod := dig(d, "spec", "template", "spec").(map[string]any)
+					if got := asJSON(t, pod["tolerations"]); got != asJSON(t, c.want) || asJSON(t, pod["nodeSelector"]) != `{"pool":"database"}` {
+						t.Errorf("%s, %s, %d instances: the tolerations are %s, the node selector %v", name, engine, instances, got, pod["nodeSelector"])
+					}
+				}
+				if found != 1 {
+					t.Errorf("%s has %d Deployments", engine, found)
+				}
+			}
+		}
+	}
+}
+
+// The two proxies of a MariaDB go to two machines where they can (chart 0.7.3): without a rule both went to the emptier one of
+// two. By the machine too, because a node without the zone's label counts for no zone. The rule is a soft one, also
+// where the instances have a hard one: on one machine a hard one keeps the second proxy Pending. Without matchLabelKeys the
+// proxies that an update replaces count too, and both new ones could go to one of two machines.
+func TestChartMariaDBProxiesApart(t *testing.T) {
+	term := func(key string) string {
+		return `{"podAffinityTerm":{"labelSelector":{"matchLabels":{"app.kubernetes.io/instance":"pc-d-abc12345","app.kubernetes.io/name":"mariadb-haproxy"}},` +
+			`"matchLabelKeys":["pod-template-hash"],"topologyKey":"` + key + `"},"weight":100}`
+	}
+	const machine, zone = "kubernetes.io/hostname", "topology.kubernetes.io/zone"
+	for _, c := range []struct {
+		zoneKey   string
+		instances int
+		want      string
+	}{
+		{machine, 3, `{"podAntiAffinity":{"preferredDuringSchedulingIgnoredDuringExecution":[` + term(machine) + `]}}`},
+		{zone, 3, `{"podAntiAffinity":{"preferredDuringSchedulingIgnoredDuringExecution":[` + term(machine) + `,` + term(zone) + `]}}`},
+		{zone, 1, `null`},
+	} {
+		for _, strictness := range []string{"required", "preferred"} {
+			objects := mariaDBChart(t, "11.8", c.instances, func(_ *Config, values map[string]any) {
+				values["scheduling"] = map[string]any{"zoneKey": c.zoneKey, "antiAffinity": strictness}
+			})
+			if got := asJSON(t, dig(objects["Deployment -haproxy"], "spec", "template", "spec", "affinity")); got != c.want {
+				t.Errorf("%s, %d instances, %s: %s", c.zoneKey, c.instances, strictness, got)
+			}
+		}
+	}
+}
+
 // MariaDB and its proxy are named by tag and digest where a new database can get them. The operator reads the version from
 // the tag.
 func TestChartMariaDBImages(t *testing.T) {
@@ -207,11 +314,12 @@ func TestChartMariaDBImages(t *testing.T) {
 }
 
 // Chart 0.7.0 is MariaDB's: every other engine renders the objects of 0.6.4, so that nothing of theirs restarts with it. A
-// later chart that means to change one replaces its sum here, which is printed.
+// later chart that means to change one replaces its sum here, which is printed. FerretDB's is that of 0.7.3, where its
+// frontend leaves a lost machine early; its instances are as before.
 func TestChartOtherEnginesRenderAsOn064(t *testing.T) {
 	for engine, want := range map[string]string{
 		EnginePostgreSQL: "e42696c3f32fbf8d", EngineMySQL: "0d984b1db83d72e0", EngineValkey: "5d2032c7e4abad51",
-		EngineFerretDB: "ddf9ec3bebb876af", EngineOpenSearch: "b0ada482ab0d323d", EngineKafka: "65266530c12d91f9",
+		EngineFerretDB: "831ffa6696bc3648", EngineOpenSearch: "b0ada482ab0d323d", EngineKafka: "65266530c12d91f9",
 	} {
 		raw := ""
 		for _, instances := range []int{1, 3} {

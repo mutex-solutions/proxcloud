@@ -415,6 +415,18 @@ Published charts:
   error. The update restarts the instances, the replicas first, and repairs no replica that lacks rows already:
   [look before you move one](../../docs/managed-dbaas.md#a-mariadb-whose-replicas-lack-rows).
 
+  0.7.3 of `database-cluster` has each proxy of a MariaDB ask for 100m CPU and 64 MiB of memory (`mariadb.haproxy.resources`), where it asked for
+  250m and 1 GiB. After the loss of a machine a proxy could take the room of a replica on another one, and the replica waited for ever. A proxy
+  may take 2 CPUs and 3 GiB ([what it takes](../../docs/managed-dbaas.md#a-mariadb-database-from-chart-070)). `mariadb.haproxy.cpu` and
+  `mariadb.haproxy.memoryGi` still are the request and the limit where you set them. Take them out to get the new figures, also when you copied
+  them from the example file, which had `250m` and `1`. The two proxies of a database go to two machines where both have room, and
+  they leave a lost machine after 30 seconds, not after 300; so does the frontend of a FerretDB. A toleration for
+  `node.kubernetes.io/not-ready` or `node.kubernetes.io/unreachable` that you set in `scheduling.tolerations` stands instead
+  ([how long a database is away](../../docs/managed-dbaas.md#when-a-database-machine-is-lost-mariadb)). From 0.7.2 the update restarts no
+  instance; the proxies are replaced, as by every chart update, and the frontend of a FerretDB is replaced too, which closes open
+  connections. The other engines render what 0.7.2 did. A replica that waits already is not freed by the update of its own database:
+  [what to do](../../docs/managed-dbaas.md#a-mariadb-replica-that-waits-for-room).
+
 ## Publishing
 
 `.github/workflows/helm.yml` gives each chart its own tag-driven release, because their
@@ -439,7 +451,7 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.7.2`, Kubernetes `0.3.2`, platform
+the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.7.3`, Kubernetes `0.3.2`, platform
 `0.1.9`, sandbox `0.2.8`, services gateway `0.4.1` and registry `0.1.0`. Services gateway `0.4.1` takes a newer build of the
 HAProxy image, the same HAProxy 3.2.29; `0.4.0` can serve
 pages from buckets without cookies, off by default; `0.3.3` finishes the uploads and
@@ -450,7 +462,7 @@ password of a MariaDB database; `0.1.7` lets the Database provider enlarge a vol
 needs; `0.1.6` lets the Database provider delete a pod and a volume claim, which the rebuild of a database
 instance needs; `0.1.5` names the machines that answer for the load balancer addresses
 (`platform.metallb.nodeSelectors`; empty renders what `0.1.4` rendered).
-Database `0.7.2` has a MariaDB of several instances write its binary log to the disk before it answers a commit. Database `0.7.1` lets the backup jobs of a MariaDB run on a machine whose memory databases have taken; no release pins it. Database `0.7.0` makes MariaDB ready to be sold and changes no other engine; no release pins it.
+Database `0.7.3` has the proxies of a MariaDB ask for little and keep to two machines, and they and the frontend of a FerretDB leave a lost machine after half a minute; a MariaDB database on it needs Kubernetes 1.31 or newer. Database `0.7.2` has a MariaDB of several instances write its binary log to the disk before it answers a commit. Database `0.7.1` lets the backup jobs of a MariaDB run on a machine whose memory databases have taken; no release pins it. Database `0.7.0` makes MariaDB ready to be sold and changes no other engine; no release pins it.
 Database `0.6.4` lets the backup schedule of a MariaDB change, limits the log that a PostgreSQL or
 FerretDB database keeps for an instance that does not read it, and lets the volumes of a MySQL database grow. Database `0.6.3` turns TCP keepalive on. Database `0.6.2` keeps the machine of a database that an eviction would stop, and restarts a PostgreSQL or
 FerretDB database of several instances through a switchover, and with three instances confirms its writes once a replica
