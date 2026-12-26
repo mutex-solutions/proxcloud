@@ -450,6 +450,8 @@ none.
   Without it the server refuses the Remove. **`v0.16.0` does not refuse a Remove of a completed pair**: it deletes both
   stores' disks without asking. Upgrade the portal before you use Remove on such a site. A Remove that `v0.16.0`
   started and the new portal resumes stops with `object_store_preserved`; what it already deleted is gone.
+  After a Remove and a new install, the store does not know the S3 users of projects from before: a bucket create
+  answers `409` and asks you to rotate the project's S3 credentials, which makes the user again.
 - **Switching off** without a Remove is an API step: a save with `deleteData: "delete the data"` turns the block to
   `{"enabled": false}`, and an apply with the same approval deletes the store Applications and the recorded volumes.
   Object storage cannot be enabled again on that platform.

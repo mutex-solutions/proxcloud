@@ -449,6 +449,23 @@ func (c *createRecorder) Failed(err error) { c.err = err }
 // it only a create that worked leaves a trace, and an operator cannot see that a tenant was turned away, nor why. body
 // is the request, read for the type and the name alone (the rest may hold secrets). errorMessage is what the tenant
 // was answered; internalReason is the backend's own error, which only an operator's query returns (audit.Filter).
+// bucketCreateConflict is the 409 answer for the object-store errors a bucket create can hand back to the caller.
+// ErrStoreUserMissing means the store was installed again and does not know the project's S3 user until its
+// credentials are rotated.
+func bucketCreateConflict(err error) *httpx.HTTPError {
+	switch {
+	case errors.Is(err, client.ErrBucketNameTaken):
+		return httpx.NewError(http.StatusConflict, http.StatusConflict,
+			"Bucket name is already taken — S3 bucket names are globally unique")
+	case errors.Is(err, client.ErrStoreUserMissing):
+		return httpx.NewError(http.StatusConflict, http.StatusConflict,
+			"The object store does not know this project's S3 user, for example because it was installed again. Rotate the S3 credentials of this project, then try again")
+	case errors.Is(err, client.ErrProjectQuotaExceeded):
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, err.Error())
+	}
+	return nil
+}
+
 func (h *Handler) cloudCreateFailed(u *user.User, p *Project, rec *createRecorder, body []byte) {
 	status := rec.Status()
 	if status < http.StatusBadRequest {
@@ -678,13 +695,8 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// The ceph-s3 bucket namespace is GLOBAL (no RGW tenants — see client.ObjectStoreConfig), so a name may
 		// already be owned by this or another project. That is a client-correctable conflict, not a 500.
-		if errors.Is(err, client.ErrBucketNameTaken) {
-			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict,
-				"Bucket name is already taken — S3 bucket names are globally unique"))
-			return
-		}
-		if errors.Is(err, client.ErrProjectQuotaExceeded) {
-			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, err.Error()))
+		if herr := bucketCreateConflict(err); herr != nil {
+			h.fail(w, herr)
 			return
 		}
 		if errors.Is(err, client.ErrObjectStoreBusy) {
