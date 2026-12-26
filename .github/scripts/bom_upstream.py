@@ -196,7 +196,7 @@ ROWS = (
         (image("ghcr.io/ferretdb/ferretdb", DATABASE),
          (DATABASE, r"(?P<ref>ghcr\.io/ferretdb/postgres-documentdb:[0-9.-]+-ferretdb-%s)" % _V)), match=r"\d+\.\d+\.\d+"),
     Row("haproxy-databases", "oci:docker.io/library/haproxy", 2,
-        (image("docker.io/library/haproxy", "deploy/charts/database-cluster/values.yaml"),), match=r"\d+\.\d+-alpine"),
+        (image("docker.io/library/haproxy", "deploy/charts/database-cluster/values.yaml"),), match=r"\d+\.\d+(?:\.\d+)?-alpine"),
     # The S3 gateway pins a digest without a tag; its README names the version of that digest (pins() compares them).
     Row("haproxy", "oci:docker.io/library/haproxy", 2,
         (("deploy/charts/proxcloud-services-gateway/values.yaml", r"^image: (?P<ref>docker\.io/library/haproxy@sha256:[0-9a-f]{64})"),
@@ -552,6 +552,8 @@ def day_of(stamp):
 def judge_version(entry, listed, up):
     """Fills in newer, since, newest and rebuilt of one pinned version."""
     row, pinned = entry["row"], entry["version"]
+    if pinned.endswith("-alpine"):  # 3.0-alpine follows its line by itself, 3.0.33-alpine does not: compared with tags of the same form
+        listed = [r for r in listed if r[0].count(".") == pinned.count(".")] or listed
     entry.update(newer=None, since=None, newest=max(listed, key=lambda r: numbers(r[0]))[0], rebuilt=None)
     match = re.fullmatch(row.match, pinned)
     here = numbers(match.group(1) if match and match.lastindex else pinned)
