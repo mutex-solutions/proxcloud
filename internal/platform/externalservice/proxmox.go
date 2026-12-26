@@ -82,6 +82,7 @@ package externalservice
 //	    "importUnknownSizeMaxGiB": 20,         // spool limit for a URL that states no size; absent = refuse such a URL
 //	    "gpus": {},                            // Phase 6 — {mappingId: {"alias": "nvidia-4090"}}; with "kubernetes": true the
 //	                                           // cards of the mapping go to Kubernetes nodes and to no server
+//	    "nvidiaDriver": {"geforce": true},     // the image with the NVIDIA driver goes with GeForce cards too; absent = off
 //	    "overcommit": {"cpu": 4},              // scheduler capacity multiplier
 //	    "reservedPlatformMemory": {"pve1": 16384}, // MiB per node the platform's own node groups may still grow into,
 //	                                           // written by a platform run: kept free by every placement
@@ -1166,6 +1167,23 @@ func (e *ExternalService) PVEGPUMappingsFor(alias string) []string {
 		}
 	}
 	return out
+}
+
+// PVENvidiaGeForce is config.nvidiaDriver.geforce: the operator offers the image with the NVIDIA driver for GeForce cards.
+// NVIDIA licenses GeForce software for cards one owns and not for data centres, so only true turns it on.
+func (e *ExternalService) PVENvidiaGeForce() bool {
+	d, _ := e.Config["nvidiaDriver"].(map[string]any)
+	on, _ := d["geforce"].(bool)
+	return on
+}
+
+// NvidiaDriverErr refuses a config.nvidiaDriver whose switch for GeForce cards is neither on nor off: "true" in quotes counts as off.
+func NvidiaDriverErr(cfg map[string]any) error {
+	d, isBlock := cfg["nvidiaDriver"].(map[string]any)
+	if _, set := d["geforce"].(bool); cfg["nvidiaDriver"] == nil || isBlock && (set || d["geforce"] == nil) {
+		return nil
+	}
+	return errors.New(`config.nvidiaDriver must be {"geforce": true} or {"geforce": false}, without quotes around the value`)
 }
 
 // PVEGPUAliasOf names the GPU model of a PCI mapping ("" = the mapping is not a GPU), of either kind: what a machine has is

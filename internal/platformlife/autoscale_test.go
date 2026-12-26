@@ -295,6 +295,44 @@ func TestAutoscaleRender(t *testing.T) {
 	}
 }
 
+// A run says on its Kubernetes provider that nodes can have GPUs once its BOM installs a build that attaches them, also on the row
+// that it adopts, and whatever is there. An older build, or one that is not published yet, leaves the row alone. What the operator
+// does not offer stays his with either.
+func TestGPUNodeGroupsFlag(t *testing.T) {
+	for image, want := range map[string]any{
+		"example.org/capmox:v0.9.2-pc.5@sha256:1": true, "example.org/capmox:v0.9.2-pc.12@sha256:1": true,
+		"example.org/capmox:v0.9.2-pc.4@sha256:1": nil, "example.org/capmox:v0.9.2-pc.5@pending": nil, "": nil,
+	} {
+		b := copyBOM(embedded(t))
+		b.Images.CAPMOX = image
+		in := renderInput()
+		k, d := ProviderBodies(b, in, "kc")
+		if got := dig(k, "config", "cluster", "gpuNodeGroups"); got != want {
+			t.Errorf("%q: a new provider says %v, want %v", image, got, want)
+		}
+		if dig(d, "config", "cluster") != nil {
+			t.Errorf("%q: the database provider has a cluster block", image)
+		}
+		for _, was := range []any{nil, false, true} {
+			cluster := map[string]any{"rootVolumeGiB": 50}
+			if was != nil {
+				cluster["gpuNodeGroups"] = was
+			}
+			row := map[string]any{"name": k["name"], "config": map[string]any{"provider": "kamaji", ProviderMarker: in.ID, "cluster": cluster, "notOffered": []any{"kubernetes-gpu"}}}
+			got, err := AdoptProvider([]map[string]any{row}, k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if now := dig(got, "config", "cluster", "gpuNodeGroups"); want != nil && now != want || want == nil && now != was {
+				t.Errorf("%q: a row with %v says %v", image, was, now)
+			}
+			if !reflect.DeepEqual(dig(got, "config", "notOffered"), []any{"kubernetes-gpu"}) {
+				t.Errorf("%q: the run opened what the operator closed: %v", image, got["config"])
+			}
+		}
+	}
+}
+
 // The provider flag: absent on a platform that never autoscaled its kamaji group, so nothing changes for it; true with
 // it, and false again after, also on the row a run adopts.
 func TestControlPlaneRequestsFlag(t *testing.T) {

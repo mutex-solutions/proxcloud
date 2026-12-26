@@ -1116,9 +1116,10 @@ several findings puts one on each line of `message`. Rows after `connect` or
 | `storage-profile` | Stored provider: a default storage profile is configured and exists | `fail` |
 | `frr` | Stored provider with an EVPN zone: `frr-pythontools` is installed on every online node | `warn` |
 | `tenant-dns` | Stored provider whose tenant networks have no DHCP (absent otherwise): no DNS server of an online node, which servers and load balancers there are given when neither they nor their OS template have a `nameserver`, is in a management network of the nodes, `blockedCidrs`, `sandboxCidrs` or `cidrPool`, or is a loopback address, which makes a server ask itself. The message names the DNS server, the node and the network. `warn` too when a node has no IPv4 DNS server, or when its DNS servers or a node's networks could not be read. `ok` does not mean that the DNS servers answer: nothing is asked. On a VLAN zone the site's router decides whether a management network is reached, so the row can warn where names resolve. A `nameserver` set on a server or an OS template is not read: the row can warn where every template has one that is reached, and be `ok` where a template has one that is not ([DNS servers of customer servers](cloud-integration.md#dns-servers-of-customer-servers)) | `warn` |
+| `kubernetes-gpu:provider`, `:cards`, `:rights`, `:image`, `:geforce`, `:price` | From v0.19.0. Stored provider with a mapping of [cards for Kubernetes nodes](managed-k8s.md#check-what-is-missing) (absent otherwise): what is missing before a customer can make a node group with GPUs, on the connection that is tested. A mapping marked without an `alias` has `:cards` alone | `warn` |
 | `other-clusters` | Only with another Proxmox provider: this cluster is not registered twice. Stored provider: also its region, address ranges, VLAN tags and ASN are its own, the ASN as Proxmox has it ([Several Proxmox clusters](cloud-integration.md#several-proxmox-clusters)). It is in `warnings` too | `warn` |
 
-The rows from `version` to `tenant-dns` exist only in `checks`: they never turn the default
+The rows from `version` to `kubernetes-gpu:price` exist only in `checks`: they never turn the default
 call into a `400` and never add to `warnings`.
 
 **After the save, the same two reads run on every services sync.** A site passes `firewall-datacenter` and
@@ -1264,7 +1265,9 @@ token and ACLs. Query: `tokenId` (default `proxcloud@pve!platform`), `gpu`
 `PVEDatastoreAdmin` on that store). `managedServices=true` adds the identities
 of managed services: the CAPI and CSI users and tokens, pool `proxcloud-seed`,
 their roles and ACLs, with `bootStorage` (required) and `isoStorage` (default
-`local`), and with `importStorage` the mint role on that store too; either store
+`local`), and with `importStorage` the mint role on that store too. From v0.19.0 it also gives the portal and `capmox@pve` their rows on every PCI
+mapping of NVIDIA cards whose id begins with `k8s-`
+([GPUs for Kubernetes nodes](proxmox-permissions.md#gpus-for-kubernetes-nodes)), found when the script runs. Either store
 without `managedServices=true` is a `400`. `installation=<id>` answers the root
 command of that managed-services installation instead: the stores are the
 installation's, `tokenId` defaults to its provider's, and the command marks the
@@ -1621,6 +1624,9 @@ new group, or of more nodes; a group that exists is otherwise not judged again
 
 | HTTP | Text |
 |---|---|
+| 403 | `New node groups with GPUs, and more nodes for one that is there, are not offered at this location.` (`config.notOffered` of the provider has `kubernetes-gpu`; a higher count or maximum of a group too) |
+| 409 | `Node group "x" gets no nvidia-3090 GPUs: the operator of this site has not turned on the driver image for GeForce cards. Make a node group with another GPU model, or contact the operator.` (a higher count or maximum too; `config.nvidiaDriver.geforce` of the Proxmox provider) |
+| 503 | `Node group "x": the hosts of the nvidia-3090 GPUs do not answer, so it cannot be checked whether they may be used. Try again later.` (only while GeForce cards are not turned on) |
 | 409 | `Node groups with GPUs are not available on this Kubernetes service yet. Ask the operator to update its Proxmox provider for Cluster API to v0.9.2-pc.5 or later: an older one makes the nodes without their GPUs.` |
 | 409 | `Node groups with GPUs are not turned on for this Kubernetes service. Ask the operator to set config.cluster.gpuNodeGroups.` |
 | 409 | `Node groups with GPUs need a newer platform version of this cluster. Apply the platform update on the cluster page, then add the node group.` |
@@ -2039,6 +2045,16 @@ service enabled wins: `compute` for Proxmox, `kubernetes` for Kamaji, `database`
 `object-store` for Ceph S3 and RustFS, `shares` for TrueNAS and `dns` for PowerDNS and `dns-hosted`. Sandbox accepts any enabled
 service. If none qualifies, the provider uses the first region by name.
 
+**The nodes of a Kubernetes provider can have GPUs** (from v0.19.0): `PUT /api/v1/admin/service/{id}/gpu-node-groups`
+(`admin:service:manage`) writes `config.cluster.gpuNodeGroups: true` where the key is absent, and nothing else. Call it once you have seen that
+the services cluster runs CAPMOX `v0.9.2-pc.5` or later; the installer does ([GPU node groups](managed-k8s.md#gpu-node-groups)). The body is `{}`, or
+`{"proxmoxServiceId": "<id>"}` for a provider that has to have its nodes on that Proxmox provider. The answer is `{"id": …, "gpuNodeGroups": true}`, or
+`false` where an operator saved that before: it stays. `400` for another kind of provider and for one without a `cluster` block, `409` for
+the provider of a managed-services installation, whose runs write the key, and for one on another Proxmox provider.
+
+A `PUT /api/v1/admin/service/{id}` that does not name `config.notOffered`, `config.nvidiaDriver` or `config.cluster.gpuNodeGroups` leaves it as it is,
+also when somebody else changes it at the same time. `400` for a `config.nvidiaDriver.geforce` that is neither `true` nor `false`.
+
 **A PowerDNS provider** is tested with `POST /api/v1/admin/service/{id}/test-dns` (`admin:service:manage`, from v0.18.0), with
 its stored key. It changes nothing and is not in the audit log. The answer is `version` and `checks`, a list of `id`,
 `status` (`ok`, `warn`, `fail`) and `message` ([the rows](cloud-integration.md#powerdns-zones)). `400` with the reason when
@@ -2209,7 +2225,7 @@ does not block go-live.
   store; the published OS images; and the imported templates by lifecycle
   state. `zone`, `cidr-pool`, `frr`, `public-networks`, `store-reach`, `other-clusters` and `tenant-dns` go to
   `network`, `storage-profile`, `import-store`, `boot-iso` and `csi-vmid` to `storage`,
-  every other row to `connect`. A row that asks what a database item asks
+  from v0.19.0 the rows `kubernetes-gpu:…` to `managed`, every other row to `connect`. A row that asks what a database item asks
   takes that item's place and id: `zone` the item `zone`, `cidr-pool` the item `cidrPool`,
   `storage-profile` the item `defaultProfile`. A cluster that does not answer
   is a failed `connect` item, not a failed request, and the database items stay.
@@ -2998,6 +3014,8 @@ an adopted row it rewrites `config.argocd`, `config.namespacePlacement`,
 `config.cluster.controlPlaneRequests` (true while the `kamaji` group autoscales: new
 control planes state the CPU and memory they need; a `PUT /api/v1/admin/service/{id}` does not change it, nor
 `config.reservedPlatformMemory` and `config.sandbox.maxMachines` of the Proxmox provider),
+from v0.19.0 `config.cluster.gpuNodeGroups` (true once the run's BOM pins a CAPMOX build that attaches GPUs, from `v0.9.2-pc.5` on;
+with an older one the key stays as it is, and a `PUT` does not change it on a row of an installation. `config.notOffered` is the operator's, and no run writes it),
 `config.database.{egressFence,backup,lbAddressPool,storageClasses}`,
 `config.database.engines.postgresql.replicas` (`[1, 3]`; before v0.17.0 `[1]` when the dbaas group
 spans fewer than three PVE nodes), `config.database.scheduling.{zoneKey,antiAffinity,machines}` (from v0.17.0, by the

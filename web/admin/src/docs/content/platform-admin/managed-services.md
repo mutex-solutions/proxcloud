@@ -75,7 +75,7 @@ Paste that line into **The PC-ENROLL line the command printed** and press **Stor
 
 If one of the two tokens exists already and was not made for this installation, the command stops before it changes anything and prints the command that removes the token. Something else may use that token, so check first; ProxCloud never removes it. The same happens when a secret is stored but no longer opens its token, because the token was removed and made again.
 
-If you change the boot store or the ISO store, run the command again. **Enter the two secrets by hand instead** is for a token made another way.
+If you change the boot store or the ISO store, run the command again. Run it again too after you made a mapping of [GPU cards for Kubernetes nodes](/docs/platform-admin/cloud/connect-a-cloud#cards-for-kubernetes-nodes): it adds the permissions for each one that Proxmox has by then. **Enter the two secrets by hand instead** is for a token made another way.
 
 Saving the settings in step 1 also adds the installation's own addresses to the provider's blocked networks, and sets a default tenant zone that does not exist yet to be created without DHCP. When you correct an address or a range, the next save takes the entries of the old one off again; entries you wrote yourself are never removed. The page says what it changed. The install itself writes the firewall rule that lets the platform reach the Proxmox API.
 

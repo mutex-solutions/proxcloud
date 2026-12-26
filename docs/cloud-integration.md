@@ -183,6 +183,7 @@ The shape is documented in the header of `proxmox.go`:
     "isoStorage": "local",                               // Kubernetes workers' bootstrap ISOs: node-local only (managed-k8s.md)
     "templates": {},                                     // optional pins or overlays on the discovered OS templates
     "gpus": {},                                          // {mappingId: {"alias": "nvidia-4090"}}; "kubernetes": true: for Kubernetes nodes, not servers
+    "nvidiaDriver": {"geforce": true},                   // nodes with the NVIDIA driver may have GeForce cards; absent = off
     "overcommit": {"cpu": 4},
     "reservedPlatformMemory": {"pve1": 16384},           // MiB per node held for the platform's autoscaled groups; written by a platform run only, a save keeps it
     "metrics": {"source": "none"},
@@ -240,6 +241,7 @@ Typed accessors used by the rest of the code:
 | `PVEVolumeProfileFunc()` | `storageProfiles`, `capabilities`, `storageClasses` | resolves each synced disk's own profile and storage class |
 | `PVETemplates()`, `PVEImageCatalog()`, `PVEImages()` | `templates` | OS templates servers are cloned from: discovered from cluster tags ([images/README.md](../images/README.md)); an entry with `vmid` + `node` pins one, any other entry overlays `name`, `osDistro`, `minDiskGb`. `minDiskGb` can ask for more than the template's own disk, never for less: a clone is at least that large, so the image list states it as the minimum (`PVEImages`) and a create counts it in the quota (a pin's is read again at the create) |
 | `PVEGPUAliases()` / `PVEGPUMappingsFor(alias)` | `gpus` | PCI mapping ids per GPU alias: all of them / those whose cards go to servers |
+| `PVENvidiaGeForce()` | `nvidiaDriver.geforce` (default off, only `true` turns it on) | whether GeForce cards may go to machines with the image that has the NVIDIA driver inside: node groups with GPUs |
 | `PVEGPUFor(alias)` | `gpus` | what gets cards of a model: `server`, `kubernetes` |
 | `PVEGPUAliasOf(id)` / `PVEServerGPUAliasOf(id)` / `PVEKubernetesGPUAliasOf(id)` | `gpus` | GPU alias of a mapping: of either kind (billing, quota) / for servers / for Kubernetes nodes |
 | `PVEOvercommitCPU()` | `overcommit.cpu` (default 4) | scheduler CPU overcommit |

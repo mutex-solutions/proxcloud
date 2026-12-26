@@ -227,6 +227,145 @@ func TestProviderSaveKeepsWhatARunWrote(t *testing.T) {
 	}
 }
 
+// Two saves of one provider at the same time, from two consoles or two API replicas: an operator turns a switch that says what customers
+// get of GPUs, and another change of the row that began before it is written after it. Both stay, in either order.
+func TestGPUSwitchesStayBesideAnotherSave(t *testing.T) {
+	ctx := context.Background()
+	pgc, err := tcpostgres.Run(ctx, "postgres:17-alpine", tcpostgres.WithDatabase("admin"), tcpostgres.WithUsername("u"), tcpostgres.WithPassword("p"), tcpostgres.BasicWaitStrategies())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = testcontainers.TerminateContainer(pgc) })
+	dsn, _ := pgc.ConnectionString(ctx, "sslmode=disable")
+	db, err := pgdoc.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close(ctx) })
+	if err := db.C(externalServiceCollection).Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{repo: NewRepo(db)}
+	r := chi.NewRouter()
+	h.routeExternalServiceMut(r)
+	send := func(path string, body io.Reader) (int, string) {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/service/"+path, body).WithContext(httpx.WithRC(ctx, &httpx.RequestContext{SigV4KeyID: "pk-test"})))
+		return w.Code, w.Body.String()
+	}
+	put := func(path, body string) {
+		t.Helper()
+		if code, answer := send(path, strings.NewReader(body)); code != http.StatusOK {
+			t.Fatalf("%s %s: %d %s", path, body, code, answer)
+		}
+	}
+	// beside sends a save whose body arrives only after it has read the provider and first has been saved.
+	beside := func(path, body, firstPath, first string) {
+		t.Helper()
+		late := io.MultiReader(readerFunc(func([]byte) (int, error) { put(firstPath, first); return 0, io.EOF }), strings.NewReader(body))
+		if code, answer := send(path, late); code != http.StatusOK {
+			t.Fatalf("%s %s: %d %s", path, body, code, answer)
+		}
+	}
+	stored := func(id string) (name string, cfg map[string]any) {
+		t.Helper()
+		doc, err := h.repo.FindDoc(ctx, externalServiceCollection, id)
+		if err != nil || doc == nil {
+			t.Fatal(doc, err)
+		}
+		return str(doc["name"]), doc["config"].(map[string]any)
+	}
+	row := func(id string, cfg map[string]any) {
+		t.Helper()
+		if err := h.repo.InsertDocKeepID(ctx, externalServiceCollection, pgdoc.M{"_id": id, "name": "old", "config": cfg}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kamaji := func(cluster map[string]any) map[string]any {
+		return map[string]any{"provider": "kamaji", "cluster": cluster}
+	}
+	row("k8s", kamaji(map[string]any{"dnsZone": "a.example"}))
+	row("pve", map[string]any{"provider": "proxmox", "nvidiaDriver": map[string]any{"geforce": true}})
+	for _, tc := range []struct {
+		id, turn string
+		want     func(cfg map[string]any) bool
+	}{
+		{"k8s", `{"config":{"notOffered":["kubernetes-gpu"]}}`, func(cfg map[string]any) bool { return fmt.Sprint(cfg["notOffered"]) == "[kubernetes-gpu]" }},
+		{"k8s", `{"config":{"notOffered":[]}}`, func(cfg map[string]any) bool { return fmt.Sprint(cfg["notOffered"]) == "[]" }},
+		{"pve", `{"config":{"nvidiaDriver":{"geforce":false}}}`, func(cfg map[string]any) bool { return fmt.Sprint(cfg["nvidiaDriver"]) == "map[geforce:false]" }},
+		{"pve", `{"config":{"nvidiaDriver":{"geforce":true}}}`, func(cfg map[string]any) bool { return fmt.Sprint(cfg["nvidiaDriver"]) == "map[geforce:true]" }},
+	} {
+		put(tc.id, `{"name":"old"}`)
+		beside(tc.id, `{"name":"new"}`, tc.id, tc.turn)
+		if name, cfg := stored(tc.id); name != "new" || !tc.want(cfg) {
+			t.Errorf("%s, then another save: %s, %v", tc.turn, name, cfg)
+		}
+	}
+	// The switch written last: the name stays, as every save writes only what its body has.
+	put("k8s", `{"name":"old","config":{"notOffered":[]}}`)
+	beside("k8s", `{"config":{"cluster":{"dnsZone":"b.example"}}}`, "k8s", `{"config":{"notOffered":["kubernetes-gpu"]}}`)
+	if _, cfg := stored("k8s"); fmt.Sprint(cfg["notOffered"]) != "[kubernetes-gpu]" || cfg["cluster"].(map[string]any)["dnsZone"] != "b.example" {
+		t.Errorf("a cluster block saved beside the switch: %v", cfg)
+	}
+
+	// What the installer says of a site's nodes: written where nothing is, alone, whatever is saved at the same time.
+	const said = "k8s/gpu-node-groups"
+	nodes := func() any { _, cfg := stored("k8s"); return cfg["cluster"].(map[string]any)["gpuNodeGroups"] }
+	beside("k8s", `{"name":"new"}`, said, `{}`)
+	if nodes() != true {
+		t.Errorf("a save that began before the installer: %v", nodes())
+	}
+	put("k8s", `{"config":{"cluster":{"dnsZone":"c.example","rootVolumeGiB":80}}}`) // a page opened before it
+	if nodes() != true {
+		t.Errorf("a cluster block without the key took it away: %v", nodes())
+	}
+	put("k8s", `{"config":{"cluster":{"dnsZone":"c.example","rootVolumeGiB":80,"gpuNodeGroups":false}}}`)
+	code, answer := send(said, strings.NewReader(`{}`)) // the operator said no after the installer had read the row
+	if _, cfg := stored("k8s"); code != http.StatusOK || !strings.Contains(answer, `"gpuNodeGroups":false`) || nodes() != false || cfg["cluster"].(map[string]any)["rootVolumeGiB"] != float64(80) {
+		t.Errorf("the operator's no: %d %s, %v", code, answer, cfg)
+	}
+	if _, err := h.repo.SetFields(ctx, externalServiceCollection, "k8s", pgdoc.M{"config.cluster": pgdoc.M{"dnsZone": "c.example", "proxmoxServiceId": "pve"}}); err != nil {
+		t.Fatal(err)
+	}
+	if code, answer := send(said, strings.NewReader(`{"proxmoxServiceId":"pve-2"}`)); code != http.StatusConflict || nodes() != nil {
+		t.Errorf("a provider with its nodes on another Proxmox: %d %s, %v", code, answer, nodes())
+	}
+	// The operator's no, written while the call waits for the row.
+	done := make(chan struct{})
+	err = db.WithTx(ctx, func(tx context.Context) error {
+		if _, err := h.repo.c(externalServiceCollection).SetByID(tx, "k8s", pgdoc.M{"config.cluster.gpuNodeGroups": false}, nil); err != nil {
+			return err
+		}
+		go func() { defer close(done); code, answer = send(said, strings.NewReader(`{}`)) }()
+		time.Sleep(500 * time.Millisecond) // it waits for the row by now
+		return nil
+	})
+	<-done
+	if err != nil || code != http.StatusOK || nodes() != false {
+		t.Errorf("a no beside the installer: %d %s, %v, %v", code, answer, nodes(), err)
+	}
+	if _, err := h.repo.SetFields(ctx, externalServiceCollection, "k8s", pgdoc.M{"config.cluster": pgdoc.M{"dnsZone": "c.example", "proxmoxServiceId": "pve"}}); err != nil {
+		t.Fatal(err)
+	}
+	put(said, `{"proxmoxServiceId":"pve"}`)
+	if _, cfg := stored("k8s"); nodes() != true || cfg["cluster"].(map[string]any)["dnsZone"] != "c.example" {
+		t.Errorf("after it was said: %v", cfg)
+	}
+
+	managed := kamaji(map[string]any{})
+	managed[platformlife.ProviderMarker] = "pi-1"
+	row("run", managed)
+	row("bare", map[string]any{"provider": "kamaji"})
+	for path, want := range map[string]int{"run": 409, "bare": 400, "pve": 400, "gone": 404} {
+		if code, answer := send(path+"/gpu-node-groups", strings.NewReader(`{}`)); code != want {
+			t.Errorf("%s: %d %s, want %d", path, code, answer, want)
+		}
+	}
+	if _, cfg := stored("run"); len(cfg["cluster"].(map[string]any)) != 0 {
+		t.Errorf("the row of an installation: %v", cfg)
+	}
+}
+
 type readerFunc func([]byte) (int, error)
 
 func (f readerFunc) Read(p []byte) (int, error) { return f(p) }

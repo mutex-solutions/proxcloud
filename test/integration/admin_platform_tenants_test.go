@@ -170,11 +170,25 @@ func TestPlatformOfferKubernetesVersion(t *testing.T) {
 		t.Fatalf("a refused offer changed the provider: %v", v)
 	}
 
-	// Published: the version is added beside the operator's own.
+	// Published: the version is added beside the operator's own, and beside a save of the provider that is written while the offer comes.
 	tags = strings.Join([]string{pve.TagManaged, templateupdates.TagK8sPublished, templateupdates.TagK8sImport,
 		templateupdates.TagK8sVersion + strings.ReplaceAll(version, ".", "-"), pve.TagTemplateVersion + tag.BuildVersion[:12]}, ";")
-	if d := call("admin-sub", http.StatusOK, ""); d["offered"] != true || d["line"] != "pve1=9212" || d["version"] != version {
-		t.Fatalf("published: %v", d)
+	var d map[string]any
+	done := make(chan struct{})
+	err = db.WithTx(ctx, func(tx context.Context) error {
+		if _, err := db.C("externalService").SetByID(tx, "svc-k8s", pgdoc.M{"config.notOffered": []any{"kubernetes-gpu"}}, nil); err != nil {
+			return err
+		}
+		go func() { defer close(done); d = call("admin-sub", http.StatusOK, "") }()
+		time.Sleep(500 * time.Millisecond) // it waits for the row by now
+		return nil
+	})
+	<-done
+	if err != nil || d["offered"] != true || d["line"] != "pve1=9212" || d["version"] != version {
+		t.Fatalf("published: %v, %v", d, err)
+	}
+	if es, err := externalservice.NewService(externalservice.NewRepo(db), enc).Get(ctx, "svc-k8s"); err != nil || es.Offers(externalservice.OfferKubernetesGPUs) {
+		t.Fatalf("the offer of a version opened what the operator closed: %v, %v", es, err)
 	}
 	if v := versions(); v[version] != "pve1=9212" || v["1.34.2"] != "pve1=9300" {
 		t.Fatalf("versions after the offer: %v", v)

@@ -746,3 +746,15 @@ func TestPVEKubernetesGPUMappings(t *testing.T) {
 		t.Errorf("aliases %v", got)
 	}
 }
+
+// Only true turns the driver image on for GeForce cards: a word or a number is no decision about a licence.
+func TestPVENvidiaGeForce(t *testing.T) {
+	for _, tt := range []struct {
+		driver any
+		want   bool
+	}{{nil, false}, {map[string]any{}, false}, {map[string]any{"geforce": true}, true}, {map[string]any{"geforce": false}, false}, {map[string]any{"geforce": "true"}, false}, {true, false}} {
+		if got := (&ExternalService{Config: map[string]any{"nvidiaDriver": tt.driver}}).PVENvidiaGeForce(); got != tt.want {
+			t.Errorf("%v: %v", tt.driver, got)
+		}
+	}
+}

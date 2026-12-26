@@ -617,6 +617,45 @@ func ManagedACLs(portalTokenID, boot, iso, importStorage string) []ManagedACL {
 	return acls
 }
 
+// KubernetesGPUACLs are the rows on a PCI mapping whose cards go to Kubernetes nodes, for the portal token portalTokenID: what
+// GrantClusterGPUs needs to give the token of a cluster its row there. A cluster's token has no more than its user, so
+// capmox@pve has the role. Proxmox takes Permissions.Modify alone for such a row, and a row on the mapping replaces what
+// /mapping/pci passes down, so the platform role stands there again. Never on /mapping/pci itself: with Permissions.Modify a
+// stolen portal token can give anybody the devices of the mappings below. ManagedSetupScript and installer stage 10
+// (kube_gpu_acls) write the same rows; a test keeps them equal.
+func KubernetesGPUACLs(portalTokenID, mapping string) []ManagedACL {
+	portal, _, _ := strings.Cut(portalTokenID, "!")
+	path := "/mapping/pci/" + mapping
+	return []ManagedACL{
+		{path, roleMapping, false, capiUser, ""},
+		{path, KubeMintRole, false, portal, portalTokenID},
+		{path, PlatformRole, false, portal, portalTokenID},
+	}
+}
+
+// KubernetesGPURights says what of KubernetesGPUACLs is missing on a mapping, one line each: for the portal by what its token
+// may do there, for capmox@pve by the row, which Proxmox shows only to a token that may write it.
+func (c *Client) KubernetesGPURights(ctx context.Context, mapping string) ([]string, error) {
+	path := "/mapping/pci/" + mapping
+	missing, err := c.MissingPrivileges(ctx, []PrivCheck{{Path: path, Privs: []string{"Mapping.Audit", "Mapping.Use", "Permissions.Modify"}}})
+	if err != nil {
+		return nil, err
+	}
+	if len(missing) > 0 {
+		return []string{"The portal token lacks " + missing[0]}, nil
+	}
+	acls, err := c.ListACL(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(acls, func(a ACLEntry) bool {
+		return a.Path == path && a.Type == "user" && a.UGID == capiUser && a.RoleID == roleMapping
+	}) {
+		return []string{capiUser + " has no " + roleMapping + " on " + path + ", and the token of a cluster has no more than its user"}, nil
+	}
+	return nil, nil
+}
+
 // CAPIPrivileges is what CAPITokenID must hold, per ACL path, for the platform's CAPMOX and for the job that builds
 // the seed (MissingPrivileges with a client on that token). boot and iso as for ManagedACLs.
 func CAPIPrivileges(boot, iso string) []PrivCheck {

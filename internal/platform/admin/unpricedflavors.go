@@ -76,11 +76,10 @@ func (h *Handler) unpricedFlavorsOf(ctx context.Context, es *externalservice.Ext
 			gpuRules = append(gpuRules, rule)
 		}
 	}
-	var instanceType *pricing.BillingResourceType
+	var instanceType *billingapi.BillingResourceType
 	for _, t := range billingresource.Catalog() {
 		if t.ResourceType == "instance" {
-			// Catalog speaks the billingapi wire contract; the engine wants its own type.
-			instanceType = pricing.FromAPIResourceType(t)
+			instanceType = t
 			break
 		}
 	}
@@ -90,7 +89,7 @@ func (h *Handler) unpricedFlavorsOf(ctx context.Context, es *externalservice.Ext
 		if fls, ferr := h.pveFlavors.List(ctx, false); ferr == nil {
 			for _, f := range fls {
 				model, count := cloud.GPUFromFlavor(f.ExtraSpecs())
-				res := &pricing.BillingResource{
+				server := &billingapi.BillingResource{
 					ResourceType: "instance",
 					Values: map[string]any{
 						"instance_type": f.Slug, "vcpus": f.VCPUs, "ram_mb": f.RAMMb,
@@ -100,6 +99,8 @@ func (h *Handler) unpricedFlavorsOf(ctx context.Context, es *externalservice.Ext
 					},
 					BillingResourceType: instanceType,
 				}
+				billingresource.StampLocation(server, es.PVERegionInEffect(h.defaultRegion), es.ID) // a rule can be for this site alone
+				res := pricing.FromAPIResource(server)
 				matchesAny := func(set []pricing.PricePlanRule) bool {
 					for _, tu := range pricePlanTimeUnits {
 						if rs, err := engine.ApplyPricePlanRules(set, res, tu); err == nil && len(rs) > 0 {

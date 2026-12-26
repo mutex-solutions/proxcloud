@@ -49,7 +49,7 @@ installer's split path end to end; dated lab reports below remain historical.
 |---|---|---|
 | 00 | `00-preflight.yml` | Version, firewall, FRR, reach, refuses a Proxmox node as management host, refuses a tenant network the portal would refuse at stage 60 (see `network.kind`), detects storage and proposes profiles, pins the API certificate, fio class suggestion. |
 | 05 | `05-storage.yml` | With a NAS: creates `nas-templates`, `nas-capacity`, `nas-backup` over NFS. |
-| 10 | `10-pve-identity.yml` | Roles, users, privilege-separated tokens, ACLs and pools. |
+| 10 | `10-pve-identity.yml` | Roles, users, privilege-separated tokens, ACLs and pools. `mode: split`: also the rows on each PCI mapping of [GPUs for Kubernetes nodes](proxmox-permissions.md#gpus-for-kubernetes-nodes) (from v0.19.0), so run `make upgrade` or `make services` after you made one. |
 | 25 | `25-mgmt-vms.yml` | `placement: pve-vm` only: the management VMs. |
 | 20 | `20-templates.yml` | OS templates through [images/build.py](../images/README.md), from the first management host. |
 | 30 | `30-mgmt-cluster.yml` | k3s, always with `--cluster-init`. |
@@ -60,7 +60,7 @@ installer's split path end to end; dated lab reports below remain historical.
 | 55 | `55-sandbox-cluster.yml` | `mode: split` with `sandbox.enabled`: the sandbox cluster's vnet, the cluster from the kamaji chart, then `deploy/sandbox-cluster` on it. See "Sandbox cluster" below. |
 | 55 | `55-sandbox-registry.yml` | `sandbox.registry.address` set: the sandbox registry (Zot on the services cluster, its bucket on the object store), the images of `deploy/templates/images.yaml` copied in and pre-pulled on every sandbox node. Also run by `make upgrade`. See "Sandbox registry" below. |
 | 56 | `56-sandbox-edge.yml` | `sandbox.enabled`: the public entry of sandbox ports: `sandbox-proxy` and its MetalLB address, the wildcard certificate on the services cluster and its copy, the DNS record and TSIG key on PowerDNS, the HAProxy entry appliance. Also run by `make upgrade`. See "Sandbox ports" below. |
-| 60 | `60-register.yml` | Best-effort gateway MAC announcements for `simple` SDN zones, logins, an Admin-API key, the Proxmox provider, fio suggestions; on the first run `deploy/seed/seed-operator.py` (platform and billing configuration, flavors, public price plan, quota). Prints the URLs. |
+| 60 | `60-register.yml` | Best-effort gateway MAC announcements for `simple` SDN zones, logins, an Admin-API key, the Proxmox provider, fio suggestions; on the first run `deploy/seed/seed-operator.py` (platform and billing configuration, flavors, public price plan, quota). `mode: split`: looks which build of the Cluster API provider for Proxmox the services cluster runs, and once `v0.9.2-pc.5` or later is the only one that runs, has the portal write `config.cluster.gpuNodeGroups: true` on the Kubernetes provider `<provider name> Kubernetes` of this site where the key is absent (from v0.19.0; stage 50 brings the build, so `make services` comes before `make upgrade`; [GPU node groups](managed-k8s.md#gpu-node-groups)). While its rollout has not finished, or if two providers of this site have that name, it writes nothing, says why and goes on: run `make upgrade` again. Prints the URLs. |
 
 Stage 40 no longer installs, waits for, upgrades or removes the RabbitMQ operator.
 Existing brokers/operators/PVCs remain for recovery; new sites need none.

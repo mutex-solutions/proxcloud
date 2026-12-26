@@ -38,6 +38,7 @@ type gpuRig struct {
 	acls      []string                  // the rows on mappings that are there
 	forbid    string                    // the path of the rows that Proxmox refuses, or the start of it
 	reads     func()                    // runs once, before the next read of the mappings
+	names     map[string]string         // node → what it calls its cards, "GeForce RTX 3090" without an entry
 }
 
 const (
@@ -60,6 +61,7 @@ func newGPURig(t *testing.T, quota pgdoc.M) *gpuRig {
 	r.set("externalService", "k8s", pgdoc.M{"config.cluster.gpuNodeGroups": true, "config.cluster.rootVolumeGiB": 30,
 		"config.cluster.versions": pgdoc.M{"1.35.10": "pve1=9200,pve2=9201", "1.36.3": "pve1=9200,pve2=9201"}})
 	r.gpus(pgdoc.M{"k8s-nvidia-3090": pgdoc.M{"alias": "nvidia-3090", "kubernetes": true}})
+	r.geForce(true)
 	for _, f := range []pveflavor.Flavor{{Slug: "g1", GPUModel: "NVIDIA_3090", GPUCount: 1}, {Slug: "g2", GPUModel: "nvidia-3090", GPUCount: 2},
 		{Slug: "amd", GPUModel: "amd-mi300", GPUCount: 1}, {Slug: "g4090", GPUModel: "nvidia-4090", GPUCount: 1}} {
 		r.flavor(f)
@@ -112,6 +114,18 @@ func (r *gpuRig) gpus(m pgdoc.M) {
 	r.set("externalService", "pve", pgdoc.M{"config.gpus": m})
 }
 
+// geForce is the operator's switch for GeForce cards, nil for one that nobody has touched.
+func (r *gpuRig) geForce(on any) {
+	r.t.Helper()
+	r.set("externalService", "pve", pgdoc.M{"config.nvidiaDriver": pgdoc.M{"geforce": on}})
+}
+
+// offer is what the operator has closed on the Kubernetes provider, nil for nothing.
+func (r *gpuRig) offer(names any) {
+	r.t.Helper()
+	r.set("externalService", "k8s", pgdoc.M{"config.notOffered": names})
+}
+
 func (r *gpuRig) answer(path string) (string, bool) {
 	if f := r.reads; f != nil && path == "/cluster/mapping/pci" {
 		r.reads = nil
@@ -129,6 +143,21 @@ func (r *gpuRig) answer(path string) (string, bool) {
 				entries = append(entries, fmt.Sprintf(`"node=%s,path=0000:%[2]s:00.0,id=10de:2204,iommugroup=%[2]s,description=proxcloud socket=0 at=pci0000:00/0000:%[2]s:00.0 peers=none"`, node, bus))
 			}
 			rows = append(rows, fmt.Sprintf(`{"id":%q,"checks":[],"map":[%s]}`, id, strings.Join(entries, ",")))
+		}
+		return "[" + strings.Join(rows, ",") + "]", true
+	case strings.HasPrefix(path, "/nodes/") && strings.HasSuffix(path, "/hardware/pci"):
+		node := strings.Split(path, "/")[2]
+		name, named := r.names[node]
+		if !named {
+			name = "GA102 [GeForce RTX 3090]"
+		}
+		var rows []string
+		for _, cards := range r.cards {
+			for _, card := range cards {
+				if at, bus, _ := strings.Cut(card, " "); at == node {
+					rows = append(rows, fmt.Sprintf(`{"id":"0000:%s:00.0","device_name":%q}`, bus, name))
+				}
+			}
 		}
 		return "[" + strings.Join(rows, ",") + "]", true
 	case strings.HasPrefix(path, "/nodes/") && strings.HasSuffix(path, "/config"):
@@ -533,6 +562,166 @@ func TestGPUNodeGroupOnlyNewDemandIsJudged(t *testing.T) {
 	r.pin("0.3.2")
 	if code, body := r.call(http.MethodPost, "/project/p1/cloud/"+rowID+"/action", `{"action":"APPLY_PLATFORM_UPDATE","data":{}}`); code != http.StatusConflict || !strings.Contains(body, "node groups with GPUs need chart 0.3.3") {
 		t.Errorf("back to 0.3.2: %d %s", code, body)
+	}
+}
+
+// What the operator has not opened: node groups with GPUs at this location, and GeForce cards. Both are asked for a new group and
+// for more nodes of one that is there. Everything else goes on, and a card that is no GeForce card needs no switch.
+func TestGPUNodeGroupGetsWhatTheOperatorOffers(t *testing.T) {
+	r := newGPURig(t, nil)
+	r.templates["pve1=9600"], r.templates["pve2=9601"] = "1.36.3", "1.36.3"
+	r.sees("")
+	gpu := func(min, max int) string {
+		return fmt.Sprintf(`{"name":"gpu","flavorId":"g1","autoscale":true,"min":%d,"max":%d,"rootVolumeGiB":60}`, min, max)
+	}
+	fixed := gpuGroup("fixed", "g1", 1)
+	rowID, id, code, body := r.make("a", cpu1+","+gpu(1, 2)+","+fixed)
+	r.ok("create", code, body)
+	const geForce = "gets no nvidia-3090 GPUs: the operator of this site has not turned on the driver image for GeForce cards. Make a node group with another GPU model"
+	for _, tc := range []struct {
+		name       string
+		status     int
+		text       string
+		shut, open func()
+	}{
+		{"not offered here", http.StatusForbidden, "are not offered at this location", func() { r.offer([]any{"kubernetes-gpu"}) }, func() { r.offer(nil) }},
+		{"GeForce, never asked", http.StatusConflict, geForce, func() { r.geForce(nil) }, func() { r.geForce(true) }},
+		{"GeForce, off", http.StatusConflict, geForce, func() { r.geForce(false) }, func() { r.geForce(true) }},
+		{"GeForce, a word", http.StatusConflict, geForce, func() { r.geForce("true") }, func() { r.geForce(true) }},
+		{"cards without a name", http.StatusConflict, geForce, func() { r.geForce(false); r.names = map[string]string{"pve1": "", "pve2": ""} }, func() { r.geForce(true); r.names = nil }},
+		{"a GeForce card among others", http.StatusConflict, geForce, func() { r.geForce(false); r.names = map[string]string{"pve1": "GA102GL [RTX A6000]"} }, func() { r.geForce(true); r.names = nil }},
+		{"no host answers", http.StatusServiceUnavailable, "the hosts of the nvidia-3090 GPUs do not answer",
+			func() { r.geForce(false); r.away = map[string]bool{"pve1": true, "pve2": true} }, func() { r.geForce(true); r.away = nil }},
+	} {
+		tc.shut()
+		before := r.values(id)
+		refused := func(what string, code int, body string) {
+			t.Helper()
+			if code != tc.status || !strings.Contains(body, tc.text) {
+				t.Errorf("%s, %s: %d %s, want %d %q", tc.name, what, code, body, tc.status, tc.text)
+			}
+		}
+		_, _, code, body := r.make("b", cpu1+","+gpu1)
+		refused("a new cluster", code, body)
+		code, body = r.edit(rowID, cpu1+","+gpu(1, 2)+","+fixed+","+gpuGroup("more", "g1", 1))
+		refused("a new group", code, body)
+		code, body = r.edit(rowID, cpu1+","+gpu(1, 3)+","+fixed)
+		refused("a higher maximum", code, body)
+		code, body = r.edit(rowID, cpu1+","+gpu(1, 2)+","+gpuGroup("fixed", "g1", 2))
+		refused("a higher count", code, body)
+		if !reflect.DeepEqual(r.values(id), before) || len(r.kube.apps) != 1 {
+			t.Errorf("%s: a refused request changed something", tc.name)
+		}
+		if tc.status != http.StatusServiceUnavailable {
+			for _, edit := range [][2]string{{"the plain group", cpu2 + "," + gpu(1, 2)}, {"a minimum within the maximum", cpu2 + "," + gpu(2, 2)}, {"a lower maximum", cpu1 + "," + gpu(1, 1)}} {
+				code, body := r.edit(rowID, edit[1]+","+fixed)
+				r.ok(tc.name+", "+edit[0], code, body)
+			}
+			rowB, _, code, body := r.make("plain", cpu1)
+			r.ok(tc.name+", a cluster without GPUs", code, body)
+			code, body = r.upgrade(rowB, "1.36.3")
+			r.ok(tc.name+", its upgrade", code, body)
+			if code, body := r.call(http.MethodDelete, "/project/p1/cloud/"+rowB, ""); code != http.StatusAccepted {
+				t.Fatalf("delete: %d %s", code, body)
+			}
+		}
+		tc.open()
+		code, body = r.edit(rowID, cpu1+","+gpu(1, 2)+","+fixed)
+		r.ok(tc.name+", open again", code, body)
+	}
+	r.geForce(false)
+	r.names = map[string]string{"pve1": "GA102GL [RTX A6000]", "pve2": "GA102GL [RTX A6000]"}
+	code, body = r.edit(rowID, cpu1+","+gpu(1, 3)+","+fixed)
+	r.ok("other cards need no switch", code, body)
+	r.offer([]any{"kubernetes-gpu"})
+	code, body = r.upgrade(rowID, "1.36.3")
+	r.ok("the upgrade of a cluster with GPUs where they are not offered", code, body)
+	code, body = r.edit(rowID, cpu1)
+	r.ok("the GPU groups removed", code, body)
+}
+
+// A lower maximum makes no node leave at once. While the nodes above it still run, a higher maximum is new demand all the same: the
+// group would keep it after they have left.
+func TestGPUNodeGroupRaisedWhileItsNodesLeave(t *testing.T) {
+	r := newGPURig(t, nil)
+	r.sees("")
+	gpu := func(max int) string {
+		return cpu1 + fmt.Sprintf(`,{"name":"gpu","flavorId":"g1","autoscale":true,"min":1,"max":%d,"rootVolumeGiB":60}`, max)
+	}
+	rowID, id, code, body := r.make("a", gpu(3))
+	r.ok("create", code, body)
+	r.kube.mds = []map[string]any{r.deployed(id, "gpu", 3, 3)}
+	r.hostpci = map[string]map[string]int{"pve1": {"701": 1, "702": 1, "703": 1}}
+	r.sees(id)
+	code, body = r.edit(rowID, gpu(1))
+	r.ok("the maximum lowered to 1", code, body)
+	if g := kamaji.GroupPlacements(r.values(id))[1]; g.Max != 1 || g.Most() < 3 {
+		t.Fatalf("a maximum of %d, %d nodes held; want 1 and at least the 3 that run", g.Max, g.Most())
+	}
+	for _, tc := range []struct {
+		text       string
+		status     int
+		shut, open func()
+	}{
+		{"are not offered at this location", http.StatusForbidden, func() { r.offer([]any{"kubernetes-gpu"}) }, func() { r.offer(nil) }},
+		{"has not turned on the driver image for GeForce cards", http.StatusConflict, func() { r.geForce(false) }, func() { r.geForce(true) }},
+	} {
+		tc.shut()
+		if code, body := r.edit(rowID, gpu(2)); code != tc.status || !strings.Contains(body, tc.text) {
+			t.Errorf("a maximum of 2 while 3 still run: %d %s, want %d %q", code, body, tc.status, tc.text)
+		}
+		code, body = r.edit(rowID, gpu(1))
+		r.ok("the maximum as it is", code, body)
+		tc.open()
+	}
+	code, body = r.edit(rowID, gpu(2))
+	r.ok("a maximum of 2 with both open", code, body)
+}
+
+// A request that waited for the place lock goes by what the operator has set by then. In the first case he closes the location and then
+// opens GeForce cards, for servers, so never both were open. In the second the site cannot give nodes GPUs any more.
+func TestGPUNodeGroupThatWaitedGetsWhatIsOfferedNow(t *testing.T) {
+	r := newGPURig(t, nil)
+	r.sees("")
+	rowID, _, code, body := r.make("a", cpu1)
+	r.ok("create", code, body)
+	for name, call := range map[string]func() (int, string){
+		"an edit":   func() (int, string) { return r.edit(rowID, cpu1+","+gpu1) },
+		"a cluster": func() (int, string) { _, _, code, body := r.make("b", cpu1+","+gpu1); return code, body },
+	} {
+		for _, now := range []struct {
+			geForce bool // at first
+			set     func()
+			status  int
+			text    string
+		}{
+			{false, func() { r.offer([]any{"kubernetes-gpu"}); r.geForce(true) }, http.StatusForbidden, "are not offered at this location"},
+			{true, func() { r.set("externalService", "k8s", pgdoc.M{"config.cluster.gpuNodeGroups": false}) }, http.StatusConflict, "are not turned on for this Kubernetes service"},
+		} {
+			r.offer(nil)
+			r.geForce(now.geForce)
+			release, ok, err := r.h.PlaceLock(context.Background(), "pve")
+			if err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			type answer struct {
+				code int
+				body string
+			}
+			done := make(chan answer, 1)
+			go func() { code, body := call(); done <- answer{code, body} }()
+			select {
+			case a := <-done:
+				t.Fatalf("%s went past the lock: %d %s", name, a.code, a.body)
+			case <-time.After(time.Second):
+			}
+			now.set()
+			release()
+			if a := <-done; a.code != now.status || !strings.Contains(a.body, now.text) {
+				t.Errorf("%s that waited: %d %s, want %d %q", name, a.code, a.body, now.status, now.text)
+			}
+			r.set("externalService", "k8s", pgdoc.M{"config.cluster.gpuNodeGroups": true})
+		}
 	}
 }
 

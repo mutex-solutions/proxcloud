@@ -513,18 +513,26 @@ type GroupPlacement struct {
 	GPUs         MachineGPUs // Count 0: none
 }
 
+// Limit is what the group is configured for: its count, or with Autoscale its maximum, without the shares that wait for
+// machines to leave.
+func (g GroupPlacement) Limit() int {
+	if g.Autoscale {
+		return g.Max
+	}
+	return g.Count
+}
+
 // Most is the most machines the group has or may make: its count, or with Autoscale its maximum, or its shares of the
 // maximum where they sum to more. They do while more run than a lowered maximum allows (LowerMax): those machines leave
 // only when they are no longer needed, and hold their part of the project's quota until then.
 func (g GroupPlacement) Most() int {
-	if !g.Autoscale {
-		return g.Count
-	}
 	sum := 0
-	for _, n := range g.PlacementMax {
-		sum += n
+	if g.Autoscale {
+		for _, n := range g.PlacementMax {
+			sum += n
+		}
 	}
-	return max(g.Max, sum)
+	return max(g.Limit(), sum)
 }
 
 // GroupPlacements reads the node groups of chart values (live Application values, or NodeGroupValues' output under

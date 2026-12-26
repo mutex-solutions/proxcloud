@@ -304,6 +304,18 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 		// The check reads the siblings' live values for the quota and this cluster's MachineDeployments, so it runs
 		// under the place lock and the values patch that records the edit comes after it (cloud_kamaji_create.go).
 		compute, release, err := h.kamajiHoldCompute(r.Context(), func() (*externalservice.ExternalService, error) {
+			// The Kubernetes provider as it is now, the second time with the lock held, as for a create.
+			now, err := h.esSvc.Get(r.Context(), es.ID)
+			if err != nil {
+				return nil, err
+			}
+			if ks, err = h.kamajiFor(now); err != nil {
+				return nil, err
+			}
+			es, d = now, ks.Config().Defaults
+			if err := validateNodeGroupShapes(groups, d); err != nil {
+				return nil, httpx.BadRequest(err.Error())
+			}
 			return h.kamajiComputeOf(r.Context(), proj, recorded, d)
 		})
 		if err != nil {

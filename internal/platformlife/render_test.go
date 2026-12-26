@@ -562,11 +562,15 @@ func TestProviderBodiesCarryStage60Keys(t *testing.T) {
 		t.Fatalf("stage 60's provider loop has %d items, want 2", len(loop))
 	}
 	k8s, db := ProviderBodies(embedded(t), renderInput(), plantKubeconfig)
+	k8sAdded := []string{"config.namespacePlacement", "config.attachToNewProjects", "config.platformInstallationId"}
+	if givesGPUs(embedded(t)) { // stage 60 looks at the build that runs, in a step after this one
+		k8sAdded = append(k8sAdded, "config.cluster.gpuNodeGroups")
+	}
 	for i, c := range []struct {
 		body           map[string]any
 		added, removed []string
 	}{
-		{k8s, []string{"config.namespacePlacement", "config.attachToNewProjects", "config.platformInstallationId"}, nil},
+		{k8s, k8sAdded, nil},
 		{db, []string{"config.namespacePlacement", "config.attachToNewProjects", "config.platformInstallationId", "config.database.egressFence", "config.database.scheduling"},
 			[]string{"config.database.backup", "secret.backupAccessKey", "secret.backupSecretKey"}},
 	} {

@@ -127,6 +127,7 @@ var checkSteps = map[string]struct{ step, replaces string }{
 	"import-store":    {stepStorage, ""},
 	"boot-iso":        {stepStorage, ""},
 	"csi-vmid":        {stepStorage, ""},
+	"kubernetes-gpu":  {stepManaged, ""}, // and any other id by its part before the colon
 }
 
 var checkStates = map[string]string{checkOK: stateDone, checkWarn: stateAttention, checkFail: stateTodo}
@@ -138,7 +139,8 @@ func withChecks(step string, items []setupItem, l *setupLive) []setupItem {
 		return items
 	}
 	for _, c := range l.Checks {
-		place := checkSteps[c.ID]
+		id, _, _ := strings.Cut(c.ID, ":")
+		place := checkSteps[id]
 		if place.step == "" {
 			place.step = stepConnect
 		}
@@ -182,7 +184,7 @@ func setupStatus(s setupSnapshot) []setupStep {
 }
 
 // managedStep is the optional step after go live: the phase of the provider's managed-services installation, from the
-// database only (the Managed services page reads the live state).
+// database only (the Managed services page reads the live state), and with live what GPUs for Kubernetes nodes need.
 func managedStep(s setupSnapshot) setupStep {
 	it := setupItem{ID: "installation", State: stateTodo}
 	switch in := s.Installation; {
@@ -206,7 +208,7 @@ func managedStep(s setupSnapshot) setupStep {
 			it.Message = "Managed services " + in.Name + " are a draft: finish and install them on the Managed services page"
 		}
 	}
-	return newStep(stepManaged, it.Message, it)
+	return newStep(stepManaged, it.Message, withChecks(stepManaged, []setupItem{it}, s.Live)...)
 }
 
 func connectStep(s setupSnapshot) setupStep {
@@ -597,6 +599,7 @@ func (h *Handler) readSetupLive(ctx context.Context, es *externalservice.Externa
 	l.Checks = test.Checks
 	if test.Version != "" {
 		l.Checks = append(l.Checks, h.otherClustersCheck(ctx, es.PVEConfig(), es)...)
+		l.Checks = append(l.Checks, h.kubernetesGPUChecks(ctx, es.PVEConfig(), es)...)
 	}
 	if h.pveFor == nil {
 		l.ImportErr = "Proxmox access is not wired in this API"
