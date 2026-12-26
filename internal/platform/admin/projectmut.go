@@ -435,10 +435,6 @@ func (h *Handler) projectAddExternalService(w http.ResponseWriter, r *http.Reque
 	} else {
 		err = h.projectCloud.Bootstrap(r.Context(), id, esID)
 	}
-	if errors.Is(err, externalservice.ErrPVESetupSync) {
-		httpx.WriteError(w, question("setup_sync", externalservice.ErrPVESetupSync.Error()))
-		return
-	}
 	if shared := (*externalservice.SharedRangesError)(nil); errors.As(err, &shared) {
 		httpx.WriteError(w, question("shared_tenant_range", shared.Error()))
 		return

@@ -11,10 +11,9 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { apiFetch } from "@/lib/api"
-import type { CloudProvider } from "@/pages/system/CloudProvidersPage"
 import { BulkAttachDialog } from "@/pages/system/ProviderProjectsTab"
 import { CopyBlock, ErrorNote, LINK, StateBadge, StepCard } from "./common"
-import { errMsg, isAdditionalCluster, useInvalidateSetup, type SetupStatus, type SetupStep } from "./shared"
+import { errMsg, useInvalidateSetup, type SetupStatus, type SetupStep } from "./shared"
 
 type Doc = Record<string, any>
 type DefaultsItem = { id: string; state: string; message: string; preview?: any }
@@ -198,13 +197,8 @@ const PREREQS = [["connect", "2. Connect"], ["network", "3. Network"], ["storage
 const passes = (state?: string) => state === "done" || state === "attention"
 type Outcome = { label: string; ok: boolean; message: string }
 
-// Compare the two provider reads using server times, not the browser clock.
-function advanced(before?: string, after?: string) {
-  return !!after && Date.parse(after) > (before ? Date.parse(before) : 0)
-}
-
-export function GoLiveStep({ status, serviceId, clusters }: { status?: SetupStatus; serviceId: string; clusters: CloudProvider[] }) {
-  const chooseProjects = isAdditionalCluster(clusters, serviceId)
+export function GoLiveStep({ status, chooseProjects, providerName }: { status?: SetupStatus; chooseProjects: boolean; providerName?: string }) {
+  const serviceId = status?.serviceId ?? ""
   const qc = useQueryClient()
   const [picker, setPicker] = useState(false)
   const [runId, setRunId] = useState("")
@@ -222,29 +216,14 @@ export function GoLiveStep({ status, serviceId, clusters }: { status?: SetupStat
   const ready = !!serviceId && !!step && live && !open.length && !unread && step.state !== "blocked" && (passes(catalog?.state) || skipCatalog)
 
   const go = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (): Promise<Outcome[]> => {
       const base = `/admin/service/${serviceId}`
-      const current = (await apiFetch<CloudProvider[]>("/admin/service")).filter((p) => p.config?.provider === "proxmox")
-      const before = current.find((p) => p.id === serviceId)?.config
-      if (!before || chooseProjects !== isAdditionalCluster(current, serviceId)) throw new Error("The cluster list changed. Check again.")
       if (chooseProjects) {
-        // The scheduler can advance the same timestamps. Require a positive result from this request first.
         const result = await apiFetch<{ serviceId: string; ready: boolean }>(`/admin/job/external-service/sync?serviceId=${encodeURIComponent(serviceId)}`, { method: "POST" })
         if (result?.serviceId !== serviceId || result.ready !== true) {
           throw new Error("This sync did not confirm the cluster is ready. Check the provider and try again.")
         }
-        const saved = await apiFetch<CloudProvider>(base)
-        const after = saved.config
-        if (saved.id !== serviceId || after?.provider !== "proxmox" || saved.status === "DISABLED" ||
-          !advanced(before.firewallEnforced?.at, after.firewallEnforced?.at) ||
-          !advanced(before.networkChanges?.at, after.networkChanges?.at) ||
-          !advanced(before.capabilities?.detectedAt, after.capabilities?.detectedAt)) {
-          throw new Error("No fresh firewall, network and storage results for this cluster. Check the connection and sync again.")
-        }
-        if (after.firewallEnforced?.ok !== true || after.networkChanges?.ok !== true) {
-          throw new Error(after.firewallEnforced?.reason || after.networkChanges?.reason || "Check the cluster firewall and network settings.")
-        }
-        return { provider: saved, results: [{ label: "Provider sync", ok: true, message: "completed" }] }
+        return [{ label: "Provider sync", ok: true, message: "completed" }]
       }
       const out: Outcome[] = []
       await apiFetch(`${base}/attach-policy`, { method: "PUT", body: { attachToNewProjects: true } })
@@ -267,10 +246,10 @@ export function GoLiveStep({ status, serviceId, clusters }: { status?: SetupStat
       } catch (e) {
         out.push({ label: "Existing projects", ok: false, message: errMsg(e) })
       }
-      return { results: out, provider: undefined }
+      return out
     },
-    onSuccess: ({ provider }) => {
-      if (provider) setPicker(true)
+    onSuccess: () => {
+      if (chooseProjects) setPicker(true)
     },
     onSettled: () => invalidate(serviceId),
   })
@@ -324,14 +303,14 @@ export function GoLiveStep({ status, serviceId, clusters }: { status?: SetupStat
       <ErrorNote title="Go live stopped" error={go.error} />
       {go.data ? (
         <ul className="grid gap-1 text-sm" aria-label="Go live results">
-          {go.data.results.map((o) => <li key={o.label} className={o.ok ? "" : "text-destructive"}>{o.label}: {o.message}</li>)}
+          {go.data.map((o) => <li key={o.label} className={o.ok ? "" : "text-destructive"}>{o.label}: {o.message}</li>)}
         </ul>
       ) : null}
-      {picker && go.data?.provider && (
+      {picker && chooseProjects && go.isSuccess && (
         <BulkAttachDialog
           projectsOnly
           serviceId={serviceId}
-          providerName={go.data.provider.name || serviceId}
+          providerName={providerName || serviceId}
           onClose={() => setPicker(false)}
           onStarted={(run) => {
             setPicker(false)
@@ -342,7 +321,7 @@ export function GoLiveStep({ status, serviceId, clusters }: { status?: SetupStat
         />
       )}
       {chooseProjects ? (
-        go.data?.provider && (
+        go.isSuccess && (
           <div className="grid gap-1 border-t pt-4 text-sm">
             {runId && <p>Attach run {runId} started.</p>}
             <Link className={LINK} to={`/system/cloud-providers/${serviceId}?tab=projects`}>View progress and the policy for new projects</Link>

@@ -7,17 +7,18 @@ const first = {
     network: { cidrPool: "10.100.0.0/15", zones: { overlay: {}, tags: { kind: "vlan", vlanMin: 100, vlanMax: 284 } } },
   },
 }
-const synced = (at: string) => ({
-  id: "second", name: "New cluster", additionalCluster: true, config: {
-    provider: "proxmox", region: "east", attachToNewProjects: false,
-    capabilities: { detectedAt: at }, firewallEnforced: { ok: true, at }, networkChanges: { ok: true, at },
-  },
-})
-const second = synced("2026-01-03T00:00:00Z")
+const second = {
+  id: "second", name: "New cluster", additionalCluster: true,
+  config: { provider: "proxmox", region: "east", attachToNewProjects: false, capabilities: { detectedAt: "2026-01-03T00:00:00Z" } },
+}
 const status = (serviceId: string) => ({
   serviceId, live: true,
-  steps: ["connect", "network", "storage", "templates", "catalog", "golive"].map((id) => ({ id, state: id === "golive" ? "todo" : "done", items: [] })),
+  steps: ["connect", "network", "storage", "templates", "catalog", "golive"].map((id) => ({
+    id, state: id === "golive" ? "todo" : "done",
+    items: id === "golive" ? [{ id: serviceId === second.id ? "projects" : "attachPolicy", state: "todo", message: "Not attached" }] : [],
+  })),
 })
+const listDown = { apiError: { status: 503, message: "Provider list unavailable" } }
 const syncPath = "/admin/job/external-service/sync?serviceId=second"
 const syncResult = { serviceId: second.id, ready: true }
 const setup = {
@@ -44,6 +45,7 @@ test("the first region is pve; adding a cluster starts blank and leaves other st
   const region = page.getByLabel("Region", { exact: true })
   await expect(region).toHaveValue("")
   await expect(page.getByRole("tab", { name: /3\. Network/ })).toBeDisabled()
+  await expect(page.getByText(/automatic attachment off/)).toBeVisible()
   await expect(page.getByRole("link", { name: /Name the first location/ })).toHaveAttribute("href", "/system/cloud-providers/existing")
   await region.fill("east")
   await page.getByLabel("Provider name").fill(second.name)
@@ -63,6 +65,46 @@ test("the first region is pve; adding a cluster starts blank and leaves other st
   expect((await calls(page, "POST", "/admin/service"))[0].body.config).toMatchObject({
     region: "east", regions: { east: { displayName: "East", country: "US" } }, attachToNewProjects: false,
   })
+})
+
+test("Connect works without the provider list and only a current multi-node check skips confirmation", async ({ page }) => {
+  await recordCalls(page, {
+    "GET /admin/setup/status": status(first.id), "GET /admin/service": listDown, "POST /admin/service": second,
+    "GET /admin/setup/status?live=1&serviceId=second": status(second.id),
+    "POST /admin/service/proxmox/auth": {
+      nodes: [{ node: "one" }, { node: "two" }], checks: [{ id: "nodes", status: "ok", message: "Two nodes found" }],
+    },
+  })
+  await navigate(page, "/setup?tab=connect")
+  await expect(page.getByText("The cluster list could not be read")).toBeVisible()
+  await page.getByRole("button", { name: "Add another cluster" }).click()
+  await expect(page.getByLabel("Region", { exact: true })).toHaveValue("")
+  await expect(page.getByLabel("Provider name")).toHaveValue("")
+  await expect(page.getByText(/You cannot merge two regions/)).toBeVisible()
+  await expect(page.getByRole("link", { name: /Name the first location/ })).toHaveCount(0)
+  await page.getByLabel("Region", { exact: true }).fill("east")
+  await page.getByLabel("Provider name").fill(second.name)
+  const url = page.getByLabel("API URL", { exact: true })
+  await url.fill("https://example.invalid")
+  await page.getByLabel(/^Token secret/).fill("unused")
+  const save = page.getByRole("button", { name: "Save provider" })
+  const questions: string[] = []
+  page.on("dialog", async (d) => { questions.push(d.message()); await d.dismiss() })
+  await save.click()
+  expect(questions[0]).toContain("separate region")
+  await page.getByRole("button", { name: "Run the checks" }).click()
+  const checks = page.getByRole("list", { name: "Connection checks" })
+  await expect(checks).toContainText("Two nodes found")
+  await url.fill("https://other.invalid")
+  await expect(checks).toHaveCount(0)
+  await save.click()
+  expect(questions[1]).toContain("separate region")
+  expect(await calls(page, "POST", "/admin/service")).toHaveLength(0)
+  await page.getByRole("button", { name: "Re-check" }).click()
+  await page.getByLabel("Location display name").fill("East")
+  await save.click()
+  await expect(page).toHaveURL(/serviceId=second/)
+  expect(questions).toHaveLength(2)
 })
 
 test("Add provider starts a further region blank and asks about a possible duplicate separately", async ({ page }) => {
@@ -200,23 +242,22 @@ test("switching clusters discards edits and preserves an existing implicit ASN",
   expect(await calls(page, "PUT", /service/)).toHaveLength(0)
 })
 
-for (const failure of ["rejected", "empty", "skipped", "other result", "wrong provider", "disabled", "partial", "stale network", "failed firewall", "paused network"]) {
-  test(`a ${failure} sync cannot open the second cluster`, async ({ page }) => {
-    // Even when this run skips the provider, another run can advance every timestamp.
-    const fresh = synced("2026-01-04T00:00:00Z")
-    if (failure === "failed firewall") fresh.config.firewallEnforced.ok = false
-    if (failure === "paused network") fresh.config.networkChanges.ok = false
-    if (failure === "stale network") fresh.config.networkChanges = second.config.networkChanges
-    await recordCalls(page, {
-      ...setup,
-      [`POST ${syncPath}`]: failure === "rejected" ? { apiError: { status: 500, message: "Sync failed" } }
-        : failure === "empty" ? {}
-        : failure === "skipped" ? { ...syncResult, ready: false }
-        : failure === "other result" ? { ...syncResult, serviceId: first.id } : syncResult,
-      "GET /admin/service/second": failure === "wrong provider" ? { ...fresh, id: first.id }
-        : failure === "disabled" ? { ...fresh, status: "DISABLED" }
-        : failure === "partial" ? { ...fresh, config: { ...fresh.config, capabilities: second.config.capabilities } } : fresh,
-    })
+test("an additional cluster gets no guessed ranges when the list is unavailable", async ({ page }) => {
+  await recordCalls(page, { ...setup, "GET /admin/service": listDown })
+  await navigate(page, "/setup?tab=network&serviceId=second")
+  await expect(page.getByLabel("Project range (cidrPool)")).toHaveValue("")
+  await expect(page.getByLabel("EVPN ASN")).toHaveValue("")
+  await expect(page.getByRole("button", { name: "Save network" })).toBeDisabled()
+})
+
+for (const [failure, result] of Object.entries({
+  rejected: { apiError: { status: 500, message: "Sync failed" } },
+  empty: {},
+  skipped: { ...syncResult, ready: false },
+  mismatched: { ...syncResult, serviceId: first.id },
+})) {
+  test(`the second cluster stays closed after a sync error: ${failure}`, async ({ page }) => {
+    await recordCalls(page, { ...setup, [`POST ${syncPath}`]: result })
     await navigate(page, "/setup?tab=golive&serviceId=second")
     await page.getByRole("button", { name: "Go live", exact: true }).click()
     await expect(page.getByText("Go live stopped")).toBeVisible()
@@ -241,21 +282,28 @@ test("the original cluster keeps first-install setup when another cluster is add
   expect((await calls(page, "POST", /bulk-attach\/preview/))[0].body.scope).toEqual({ mode: "all" })
 })
 
-test("a newly missing provider cannot open the first-install attach policy", async ({ page }) => {
-  await recordCalls(page, { ...setup, "GET /admin/setup/status": status(first.id) })
-  await navigate(page, "/setup?tab=golive&serviceId=existing")
-  await expect(page.getByText(/Turns on the attach policy/)).toBeVisible()
-  await recordCalls(page, { ...setup, "GET /admin/setup/status": status(first.id), "GET /admin/service": [second] })
+test("one cluster can finish Network and Go live when the provider list returns 503", async ({ page }) => {
+  await recordCalls(page, {
+    "GET /admin/setup/status": status(first.id), "GET /admin/service": listDown,
+    "GET /admin/service/existing": { ...first, config: { provider: "proxmox" } },
+    "PUT /admin/service/existing": {}, "PUT /admin/service/existing/attach-policy": {},
+    "POST /admin/job/external-service/sync": {}, "POST /admin/service/existing/bulk-attach/preview": { toAttach: 0 },
+  })
+  await navigate(page, "/setup?tab=network")
+  await expect(page.getByText("The cluster list could not be read")).toBeVisible()
+  await expect(page.getByLabel("Project range (cidrPool)")).toHaveValue("10.100.0.0/16")
+  await page.getByRole("button", { name: "Save network" }).click()
+  await expect.poll(() => calls(page, "PUT", "/admin/service/existing")).toHaveLength(1)
+  await page.getByRole("tab", { name: /7\. Go live/ }).click()
   await page.getByRole("button", { name: "Go live", exact: true }).click()
-  await expect(page.getByText("The cluster list changed. Check again.")).toBeVisible()
-  expect(await calls(page, "PUT", /attach-policy/)).toHaveLength(0)
-  expect(await calls(page, "POST", /bulk-attach/)).toHaveLength(0)
+  await expect(page.getByRole("list", { name: "Go live results" })).toContainText("Existing projects")
+  expect((await calls(page, "PUT", "/admin/service/existing/attach-policy"))[0].body).toEqual({ attachToNewProjects: true })
+  expect(await calls(page, "POST", /sync$/)).toHaveLength(1)
 })
 
-test("a held-back cluster still needs its own sync and a project choice after the original is removed", async ({ page }) => {
+test("without a provider list, an additional cluster still needs its own sync and a project choice", async ({ page }) => {
   await recordCalls(page, {
-    ...setup, "GET /admin/service": [second], [`POST ${syncPath}`]: { ...syncResult, ready: false },
-    "GET /admin/service/second": synced("2026-01-04T00:00:00Z"),
+    ...setup, "GET /admin/service": listDown, [`POST ${syncPath}`]: { ...syncResult, ready: false },
   })
   await navigate(page, "/setup?tab=golive&serviceId=second")
   await page.getByRole("button", { name: "Go live", exact: true }).click()
@@ -266,7 +314,7 @@ test("a held-back cluster still needs its own sync and a project choice after th
 
   const base = "/admin/service/second/bulk-attach"
   await recordCalls(page, {
-    ...setup, "GET /admin/service": [second], "GET /admin/service/second": synced("2026-01-04T00:00:00Z"),
+    ...setup, "GET /admin/service": listDown,
     [`GET ${base}/candidates`]: [{ id: "one", name: "First project" }, { id: "two", name: "Second project" }],
     [`POST ${base}/preview`]: { toAttach: 1, inScope: 1, alreadyAttached: 0, deleting: 0 }, [`POST ${base}`]: { id: "run" },
   })
@@ -277,7 +325,8 @@ test("a held-back cluster still needs its own sync and a project choice after th
   expect(await calls(page, "POST", /bulk-attach/)).toHaveLength(0)
   const order = await page.evaluate(() => (window as unknown as { __calls: {path: string}[] }).__calls.map((c) => c.path))
   expect(order.indexOf(syncPath)).toBeGreaterThan(-1)
-  expect(order.indexOf("/admin/service/second")).toBeGreaterThan(order.indexOf(syncPath))
+  expect(order.findIndex((path) => path.startsWith(`${base}/candidates`))).toBeGreaterThan(order.indexOf(syncPath))
+  expect(await calls(page, "GET", "/admin/service/second")).toHaveLength(0)
   await picker.getByRole("checkbox", { name: "Second project" }).click()
   const attach = picker.getByRole("button", { name: "Attach", exact: true })
   await attach.click()
@@ -291,7 +340,7 @@ test("a held-back cluster still needs its own sync and a project choice after th
   expect(await calls(page, "PUT", /attach-policy/)).toHaveLength(0)
 })
 
-test("reopening Go live reports the sync and chosen project with automatic attachment off", async ({ page }) => {
+test("reopening Go live reports the chosen project with automatic attachment off", async ({ page }) => {
   await page.evaluate(async (provider) => {
     const dbPath = "/src/mocks/db.ts"
     const { db } = await import(/* @vite-ignore */ dbPath)
@@ -303,7 +352,7 @@ test("reopening Go live reports the sync and chosen project with automatic attac
   const url = "/setup?tab=golive&serviceId=second"
   await navigate(page, url)
   const checks = page.getByRole("list", { name: "Checks of this step" })
-  await expect(checks).toContainText("Sync this cluster")
+  await expect(checks).toContainText("No project is attached to this cluster yet")
   await page.getByText("Go live without a complete catalog").click()
   await page.getByRole("button", { name: "Go live", exact: true }).click()
   const picker = page.getByRole("dialog")
@@ -317,7 +366,6 @@ test("reopening Go live reports the sync and chosen project with automatic attac
   const before = (await statusReads()).length
   await navigate(page, url)
   await expect.poll(async () => (await statusReads()).length).toBeGreaterThan(before)
-  await expect(checks).toContainText("This cluster passed the sync checks")
   await expect(checks).toContainText("Projects are attached to this cluster")
   await expect(checks).not.toContainText("attachPolicy")
   // The mock has no scheduler. It still warns, but Go live is no longer To do.

@@ -69,7 +69,6 @@ export type CloudProvider = {
     apiUrl?: string
     provider?: string
     network?: Record<string, any>
-    capabilities?: { detectedAt?: string }
     // Proxmox: what the services sync last read about the site's firewall (absent until it has). ok false = no
     // security group, address filter or isolation rule is enforced there; reason says why. warning names the product's
     // rules that Proxmox skips (they name an IP set that is gone).

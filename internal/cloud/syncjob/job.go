@@ -283,13 +283,7 @@ func (j *Job) RunWithResult(ctx context.Context, serviceID string) (int, bool, e
 		cancel()
 	}
 	j.sweepKamajiOrphans(ctx)
-	ready := j.detectProxmoxCapabilities(ctx, serviceID)
-	if serviceID != "" {
-		if err := j.services.SetPVESetupSync(ctx, serviceID, ready); err != nil {
-			return total, false, err
-		}
-	}
-	return total, ready, nil
+	return total, j.detectProxmoxCapabilities(ctx, serviceID), nil
 }
 
 // detectProxmoxCapabilities re-detects every proxmox provider's storage capabilities once per

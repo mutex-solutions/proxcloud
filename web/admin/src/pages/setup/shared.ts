@@ -2,13 +2,6 @@
 // (docs/api.md "Platform setup"), the state labels, and the reads.
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { apiFetch } from "@/lib/api"
-import type { CloudProvider } from "@/pages/system/CloudProvidersPage"
-
-// A single older provider keeps first-install setup. If several predate the marker, never guess which is first.
-export function isAdditionalCluster(clusters: CloudProvider[], serviceId: string) {
-  const provider = clusters.find((p) => p.id === serviceId)
-  return provider?.additionalCluster ?? clusters.some((p) => p.id !== serviceId && !p.additionalCluster)
-}
 
 export type SetupState = "done" | "attention" | "todo" | "blocked" | "unknown"
 export type SetupItem = { id: string; state: SetupState; message: string }

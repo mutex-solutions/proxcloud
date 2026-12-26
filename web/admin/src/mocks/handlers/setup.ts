@@ -85,8 +85,7 @@ function goLiveStep(p: Doc, steps: Doc[]) {
     attach.message += ` although these steps are open: ${open.join(", ")}`
   }
   const items: Doc[] = [attach]
-  if (additional) items.unshift(item("sync", p.config.setupSyncReady && p.status !== "DISABLED", "This cluster passed the sync checks", "Sync this cluster before choosing projects"))
-  if (items.some((i) => i.state === "todo")) {
+  if (attach.state === "todo") {
     if (open.length) return { id: "golive", state: "blocked", summary: `Finish these steps first: ${open.join(", ")}`, items }
     if (unread.length) return { id: "golive", state: "unknown", summary: `These steps could not be checked: ${unread.join(", ")}`, items }
   }
@@ -558,11 +557,5 @@ on("POST /admin/job/external-service/sync", ({ query }) => {
   const serviceId = query.get("serviceId")
   if (!serviceId) return { data: undefined }
   const p = db.services.find((s) => s.id === serviceId && isPve(s))
-  const ready = !!p && p.status !== "DISABLED"
-  if (p) p.config.setupSyncReady = ready
-  if (p && ready) {
-    const at = new Date().toISOString()
-    p.config = { ...p.config, capabilities: { ...p.config.capabilities, detectedAt: at }, firewallEnforced: { ok: true, at }, networkChanges: { ok: true, at } }
-  }
-  return { data: { serviceId, ready } }
+  return { data: { serviceId, ready: !!p && p.status !== "DISABLED" } }
 })

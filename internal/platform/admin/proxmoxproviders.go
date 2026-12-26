@@ -169,7 +169,6 @@ func (h *Handler) newProxmox(ctx context.Context, doc pgdoc.M, a providerAnswers
 			// Keep the setup flow chosen at creation, even if the original provider is removed later.
 			additional := len(others) > 0
 			doc["additionalCluster"] = additional
-			delete(es.Config, "setupSyncReady") // only the sync writes this result
 			if additional && es.Config[externalservice.AttachPolicyKey] == nil {
 				es.Config[externalservice.AttachPolicyKey] = false
 			}

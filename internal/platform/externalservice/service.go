@@ -62,12 +62,6 @@ func (s *Service) SetTemplateImage(ctx context.Context, id, tmpl, from, to strin
 	return s.repo.SetTemplateImage(ctx, id, tmpl, from, to)
 }
 
-// SetPVESetupSync records one requested sync, not the independent checks a scheduled run can refresh.
-func (s *Service) SetPVESetupSync(ctx context.Context, id string, ready bool) error {
-	_, err := s.repo.col.SetFieldsOne(ctx, pgdoc.M{"_id": id, "config.provider": "proxmox"}, pgdoc.M{"config.setupSyncReady": ready}, nil)
-	return err
-}
-
 // SetProvisionError records a failed provisioning on the row, or with a nil err clears the record.
 func (s *Service) SetProvisionError(ctx context.Context, id, projectID string, cause error) error {
 	if cause == nil {

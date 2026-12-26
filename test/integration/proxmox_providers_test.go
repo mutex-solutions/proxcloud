@@ -211,91 +211,23 @@ func TestProxmoxRegionIsSetOnce(t *testing.T) {
 	}
 }
 
-func TestAdditionalClusterSurvivesRemovalOfFirst(t *testing.T) {
+func TestSetupAdditionalClusterSurvivesRemovalOfFirst(t *testing.T) {
 	rig := newAttachRig(t)
 	a := rig.mustAddPVE(t, pveBody("A", "first", deadPVE, pgdoc.M{"attachToNewProjects": false}, nil))
-	b := rig.mustAddPVE(t, pveBody("B", "second", deadPVE, pgdoc.M{"attachToNewProjects": false, "setupSyncReady": true}, pgdoc.M{"differentCluster": true, "additionalCluster": false}))
+	b := rig.mustAddPVE(t, pveBody("B", "second", deadPVE, nil, pgdoc.M{"differentCluster": true, "additionalCluster": false}))
 	if rig.stored(t, a)["additionalCluster"] != false {
 		t.Fatal("the first provider lost its initial setup")
 	}
 	if code, out := rig.do(t, http.MethodDelete, "/admin/service/"+a, ""); code != http.StatusOK {
 		t.Fatalf("delete first: %d %v", code, out)
 	}
-	if code, out := rig.do(t, http.MethodPut, "/admin/service/"+b, `{"name":"Renamed","additionalCluster":false,"config":{"setupSyncReady":true}}`); code != http.StatusOK {
+	if code, out := rig.do(t, http.MethodPut, "/admin/service/"+b, `{"name":"Renamed","additionalCluster":false}`); code != http.StatusOK {
 		t.Fatalf("rename second: %d %v", code, out)
 	}
 	row := rig.stored(t, b)
 	cfg := row["config"].(pgdoc.M)
-	if row["additionalCluster"] != true || cfg["setupSyncReady"] == true || cfg["attachToNewProjects"] != false {
+	if row["additionalCluster"] != true || cfg["attachToNewProjects"] != false {
 		t.Fatal("the remaining provider must still require project selection")
-	}
-}
-
-func TestAdditionalClusterRequiresSetupSync(t *testing.T) {
-	rig := newAttachRig(t)
-	first, second := newMemberPVE(t, 0, "one=192.0.2.1"), newMemberPVE(t, 0, "two=192.0.2.2")
-	rig.projectH.SetProxmox(func(es *externalservice.ExternalService) (*pve.Service, error) {
-		return pve.NewService(es.PVEConfig(), es.ID, es.PVEPoolPrefix())
-	})
-	a := rig.mustAddPVE(t, pveBody("First", "first", first.url, pgdoc.M{"attachToNewProjects": false}, nil))
-	b := rig.mustAddPVE(t, pveBody("Second", "second", second.url, nil, nil))
-	put := func(id, path, body string, want int) {
-		t.Helper()
-		if code, out := rig.do(t, http.MethodPut, "/admin/service/"+id+path, body); code != want {
-			t.Errorf("save %s%s: %d %v, want %d", id, path, code, out, want)
-		}
-	}
-	const on = `{"attachToNewProjects":true}`
-	put(a, "/attach-policy", on, http.StatusOK)
-	if err := rig.esSvc.SetPVESetupSync(t.Context(), a, true); err != nil {
-		t.Fatal(err)
-	}
-	put(b, "/attach-policy", on, http.StatusConflict)
-	put(b, "", `{"config":{"attachToNewProjects":true,"setupSyncReady":true}}`, http.StatusConflict)
-	put(b, "/update", `{"config":{"attachToNewProjects":null}}`, http.StatusConflict)
-	if rig.stored(t, b)["config"].(pgdoc.M)["attachToNewProjects"] != false {
-		t.Error("the second cluster's policy changed before its sync")
-	}
-	rig.project(t, "chosen", "org", project.StatusEnabled, a)
-	manual := "/admin/project/chosen/external-service/" + b
-	bulk := "/admin/service/" + b + "/bulk-attach"
-	if code, out := rig.do(t, http.MethodPost, manual, ""); code != http.StatusConflict || !strings.Contains(fmt.Sprint(out["errors"]), "Go live") {
-		t.Errorf("manual attach before sync: %d %v", code, out)
-	}
-	if code, out := rig.do(t, http.MethodPost, bulk, `{"scope":{"mode":"all"}}`); code != http.StatusBadRequest || !strings.Contains(fmt.Sprint(out["errors"]), "Go live") {
-		t.Errorf("bulk attach before sync: %d %v", code, out)
-	}
-	if rig.load(t, "chosen").HasService(b) || second.writes.Load() != 0 {
-		t.Error("the second cluster was provisioned before its sync")
-	}
-	if err := rig.esSvc.SetPVESetupSync(t.Context(), b, true); err != nil {
-		t.Fatal(err)
-	}
-	if code, out := rig.do(t, http.MethodPost, manual, ""); code != http.StatusOK || !rig.load(t, "chosen").HasService(b) {
-		t.Fatalf("manual attach after sync: %d %v", code, out)
-	}
-	put(b, "/attach-policy", on, http.StatusOK)
-	bootstrap := func(id string, wantSecond bool) {
-		t.Helper()
-		rig.project(t, id, "org", project.StatusEnabled)
-		if err := rig.projectH.EnableAndBootstrap(t.Context(), rig.load(t, id)); err != nil {
-			t.Fatal(err)
-		}
-		if p := rig.load(t, id); !p.HasService(a) || p.HasService(b) != wantSecond || len(p.ProvisionFailures) != 0 {
-			t.Errorf("automatic attach for %s: %v, failures %v, want second=%v", id, p.ServiceIDs(), p.ProvisionFailures, wantSecond)
-		}
-	}
-	bootstrap("ready", true)
-	put(b, "", `{"config":{"services":{"compute":{"second":false}}}}`, http.StatusOK)
-	bootstrap("compute-off", false) // a previous sync cannot override the switch
-	put(b, "", `{"config":{"services":{"compute":{"second":true}}}}`, http.StatusOK)
-	if err := rig.esSvc.SetPVESetupSync(t.Context(), b, false); err != nil {
-		t.Fatal(err)
-	}
-	writes := second.writes.Load()
-	bootstrap("waiting", false) // even with the policy still on
-	if code, out := rig.do(t, http.MethodPost, manual, ""); code != http.StatusOK || !rig.load(t, "chosen").HasService(b) || second.writes.Load() != writes {
-		t.Errorf("existing binding after failed sync: %d %v, new writes: %d", code, out, second.writes.Load()-writes)
 	}
 }
 

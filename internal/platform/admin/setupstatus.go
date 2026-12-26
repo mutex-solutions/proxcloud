@@ -404,7 +404,7 @@ func catalogStep(s setupSnapshot) setupStep {
 	return newStep(stepCatalog, "Flavors, prices, quota and region are set", items...)
 }
 
-// goLiveStep checks the first provider's attach policy or a further provider's sync and project bindings.
+// goLiveStep checks the first provider's attach policy or a further provider's project bindings.
 // It waits for connect, network, storage and templates. A warning there does not hold it back, but a state that was
 // not read does: go live is then unknown, not todo. An incomplete catalog and an idle scheduler only warn.
 func goLiveStep(s setupSnapshot, steps []setupStep) setupStep {
@@ -421,35 +421,24 @@ func goLiveStep(s setupSnapshot, steps []setupStep) setupStep {
 			unread = append(unread, st.ID)
 		}
 	}
-	var items []setupItem
-	var attach setupItem
+	attach := checkItem("attachPolicy", p.AttachToNewProjects(), "New projects are attached to the provider", "New projects are not attached to the provider yet (attach policy off)")
 	if s.AdditionalCluster {
-		message := "Sync this cluster before choosing projects"
-		if !p.ServiceEnabledInRegion("compute", p.PVERegion()) {
-			message = "Turn on Compute in the provider's Services tab, then sync this cluster"
-		}
-		items = append(items, checkItem("sync", p.PVESetupReady(), "This cluster passed the sync checks", message))
 		attach = checkItem("projects", s.HasProjects, "Projects are attached to this cluster", "No project is attached to this cluster yet")
-	} else {
-		attach = checkItem("attachPolicy", p.AttachToNewProjects(), "New projects are attached to the provider", "New projects are not attached to the provider yet (attach policy off)")
 	}
-	if attach.State == stateDone && len(open) > 0 {
+	switch {
+	case attach.State == stateDone && len(open) > 0:
 		attach.State = stateAttention
 		attach.Message += " although these steps are open: " + strings.Join(open, ", ")
-	}
-	items = append(items, attach)
-	if slices.ContainsFunc(items, func(it setupItem) bool { return it.State == stateTodo }) {
-		if len(open) > 0 {
-			return setupStep{ID: stepGoLive, State: stateBlocked, Summary: "Finish these steps first: " + strings.Join(open, ", "), Items: items}
+	case attach.State == stateTodo && len(open) > 0:
+		return setupStep{ID: stepGoLive, State: stateBlocked, Summary: "Finish these steps first: " + strings.Join(open, ", "), Items: []setupItem{attach}}
+	case attach.State == stateTodo && len(unread) > 0:
+		msg := "These steps could not be checked: " + strings.Join(unread, ", ")
+		if s.Live == nil {
+			msg += "; ask again with live=1"
 		}
-		if len(unread) > 0 {
-			msg := "These steps could not be checked: " + strings.Join(unread, ", ")
-			if s.Live == nil {
-				msg += "; ask again with live=1"
-			}
-			return setupStep{ID: stepGoLive, State: stateUnknown, Summary: msg, Items: items}
-		}
+		return setupStep{ID: stepGoLive, State: stateUnknown, Summary: msg, Items: []setupItem{attach}}
 	}
+	items := []setupItem{attach}
 	if catalog == stateTodo {
 		items = append(items, setupItem{ID: "catalog", State: stateAttention, Message: "Catalog and pricing is not complete: usage that matches no rule is billed as zero"})
 	}

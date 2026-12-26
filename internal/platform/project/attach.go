@@ -246,9 +246,6 @@ func (h *Handler) CanAttach(es *externalservice.ExternalService) error {
 			return errors.New("managed databases are not wired in this API")
 		}
 	case es.IsProxmox():
-		if es.NeedsPVESetupSync() {
-			return externalservice.ErrPVESetupSync
-		}
 		if h.pveFor == nil {
 			return errors.New("Proxmox is not wired in this API")
 		}

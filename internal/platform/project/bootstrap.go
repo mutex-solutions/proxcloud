@@ -126,7 +126,7 @@ func (h *Handler) provisionAll(ctx context.Context, p *Project) error {
 		// A provider whose attach policy is off is not provisioned automatically (config.attachToNewProjects): like a
 		// disabled one it is left out here, so a failure recorded while it was on is not retried either. The operator
 		// attaches it per project or in bulk (internal/providerattach).
-		if services[i].IsDisabled() || !services[i].AttachToNewProjects() || services[i].NeedsPVESetupSync() {
+		if services[i].IsDisabled() || !services[i].AttachToNewProjects() {
 			continue
 		}
 		switch {
@@ -246,8 +246,8 @@ func (h *Handler) BootstrapProxmoxOnto(ctx context.Context, p *Project, es *exte
 	if p.HasService(es.ID) {
 		return nil // already bound: nothing to write
 	}
-	if err := h.CanAttach(es); err != nil {
-		return err
+	if h.pveFor == nil {
+		return fmt.Errorf("bootstrap proxmox: proxmox service not configured")
 	}
 	ps, err := h.pveFor(es)
 	if err != nil {

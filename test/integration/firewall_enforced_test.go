@@ -132,12 +132,12 @@ func TestSyncReadyForSetup(t *testing.T) {
 			t.Fatalf("failed read %q: ready=%v, want %v, err=%v", failPath, ready, want, err)
 		}
 	}
-	status := func(sync, attached, step string) {
+	status := func(want string) {
 		t.Helper()
 		code, steps := call(http.MethodGet, "/admin/setup/status?serviceId=second", "")
 		got := setupStatusStates(steps)
-		if code != http.StatusOK || got["golive/sync"] != sync || got["golive/projects"] != attached || got["golive"] != step || got["golive/attachPolicy"] != "" {
-			t.Fatalf("Go live: %d %v, want sync=%s projects=%s step=%s", code, got, sync, attached, step)
+		if code != http.StatusOK || got["golive/projects"] != want || got["golive"] != want || got["golive/sync"] != "" || got["golive/attachPolicy"] != "" {
+			t.Fatalf("Go live: %d %v, want projects and step %s", code, got, want)
 		}
 	}
 	check("", true) // legacy provider without a services map
@@ -148,31 +148,19 @@ func TestSyncReadyForSetup(t *testing.T) {
 		}
 	}
 	compute(false)
-	_, steps := call(http.MethodGet, "/admin/setup/status?serviceId=second", "")
-	for _, step := range steps {
-		if step.ID == "golive" && (!strings.Contains(step.Summary, "Compute") || !strings.Contains(step.Summary, "Services")) {
-			t.Errorf("Go live should name the switch that's off: %s", step.Summary)
-		}
-	}
 	check("", false) // storage and firewall checks still run, but inventory and metering skip this provider
 	compute(true)
-	status("todo", "todo", "todo") // enabling Compute is not a sync
 	check("", true)
-	status("done", "todo", "todo") // the project belongs to the first cluster only
+	status("todo") // the project belongs to the first cluster only
 	if ok, err := projects.AppendBinding(t.Context(), "chosen", pgdoc.M{"serviceId": "second", "provider": "proxmox", "region": "second"}, nil); err != nil || !ok {
 		t.Fatalf("attach: %v, %v", ok, err)
 	}
-	status("done", "done", "done")
+	status("done")
 	if es, err := services.Get(t.Context(), "second"); err != nil || es.AttachToNewProjects() {
 		t.Fatalf("automatic attachment must stay off: %v", err)
 	}
 	check("/storage", false)
-	status("todo", "done", "todo") // previous stored checks do not prove this sync
-	site.set(func(f *fwSite) { f.failPath = "" })
-	if _, err := job.Run(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	status("todo", "done", "todo") // a scheduled sync cannot replace the requested result
+	status("done") // a failed sync does not undo a project binding
 	check("/cluster/firewall/options", false)
 	check("/cluster/sdn/zones", false)
 	if _, err := db.C("externalService").SetByID(t.Context(), "second", pgdoc.M{"status": externalservice.StatusDisabled}, nil); err != nil {

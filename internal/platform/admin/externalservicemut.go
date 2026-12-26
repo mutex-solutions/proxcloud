@@ -891,29 +891,17 @@ func decodeAttachPolicy(req *http.Request) (bool, *httpx.HTTPError) {
 // SetAttachPolicy writes config.attachToNewProjects alone (jsonb_set on the stored doc; a doc without a config object
 // gets one). False when there is no such provider.
 func (r *Repo) SetAttachPolicy(ctx context.Context, id string, on bool) (bool, error) {
-	var updated bool
-	err := r.db.WithTx(ctx, func(ctx context.Context) error {
-		// Check the sync result under the same row lock as the policy write.
-		var es externalservice.ExternalService
-		found, err := r.c(externalServiceCollection).GetForUpdate(ctx, id, &es)
-		if err != nil || !found {
-			return err
+	tag, err := r.db.Pool.Exec(ctx, `UPDATE "externalService" SET doc=jsonb_set(
+	   CASE WHEN jsonb_typeof(doc->'config')='object' THEN doc ELSE jsonb_set(doc,'{config}','{}'::jsonb,true) END,
+	   '{config,`+externalservice.AttachPolicyKey+`}',to_jsonb($2::boolean),true) WHERE id=$1`, id, on)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
+			return false, nil
 		}
-		if on && es.NeedsPVESetupSync() {
-			return question("setup_sync", externalservice.ErrPVESetupSync.Error())
-		}
-		set := pgdoc.M{"config." + externalservice.AttachPolicyKey: on}
-		if es.Config == nil {
-			set = pgdoc.M{"config": pgdoc.M{externalservice.AttachPolicyKey: on}}
-		}
-		updated, err = r.c(externalServiceCollection).SetByID(ctx, id, set, nil)
-		return err
-	})
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
-		return false, nil
+		return false, err
 	}
-	return updated, err
+	return tag.RowsAffected() == 1, nil
 }
 
 // externalServiceUpdateNvidiaDriver handles PUT /{id}/nvidia-driver of a Proxmox provider: {"geforce": true|false} sets
@@ -1279,10 +1267,11 @@ var installationConfig = [][]string{{"cluster", "gpuNodeGroups"}}
 // FillLocations).
 var filledConfig = [][]string{{"region"}, {externalservice.ProxmoxServiceIDKey}, {"cluster", externalservice.ProxmoxServiceIDKey}, {"sandbox", externalservice.ProxmoxServiceIDKey}}
 
-// switchConfig holds the attach policy and the switches for services and GPU images. A save that leaves one as it read it
-// takes the one the row has by then, or it would open again what somebody closed meanwhile. Two keys of config.nvidiaDriver
-// have rules of their own for a save that changes the block (keepNvidiaDriver).
-var switchConfig = [][]string{{"notOffered"}, {"nvidiaDriver"}, {"cluster", "gpuNodeGroups"}, {externalservice.AttachPolicyKey}}
+// switchConfig are the keys of a provider's config that decide whether customers get GPUs on nodes, and the image with the NVIDIA
+// driver on GeForce cards. A save that leaves one as it read it takes the one the row has by then, or it would open again what
+// somebody closed meanwhile. Two keys of config.nvidiaDriver have rules of their own for a save that changes the block
+// (keepNvidiaDriver).
+var switchConfig = [][]string{{"notOffered"}, {"nvidiaDriver"}, {"cluster", "gpuNodeGroups"}}
 
 // providerRead is what a save found in the row it read, taken before the change is applied: a value that the change left
 // alone gives way to the one the row has when it is written (writeProvider).
@@ -1421,13 +1410,6 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 		}
 		keepSwitches(stored, cfg, was.switches)
 		keepRunOwned(stored, cfg)
-		// A connection save can enable the policy too, including by resetting it to the default (null).
-		if now["additionalCluster"] == true && stored[externalservice.AttachPolicyKey] == false && cfg[externalservice.AttachPolicyKey] != false {
-			es := externalservice.ExternalService{Config: cfg, Status: str(doc["status"])}
-			if es.IsProxmox() && !es.PVESetupReady() {
-				return question("setup_sync", externalservice.ErrPVESetupSync.Error())
-			}
-		}
 		keepFilled(stored, cfg, was.filled)
 		keepNvidiaDriver(stored, cfg, was.geforce)
 		if chosen {

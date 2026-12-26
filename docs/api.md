@@ -2330,7 +2330,7 @@ does not block go-live.
   that apply to the provider and their `instance` rules, the default quota
   (`done` only when it sets every limit the defaults item would add, so a quota
   with only per-model `gpu` limits is `todo`), the region row, the business name, address and country of the billing
-  configuration, and the attach policy. Rows are not counted: the Compose seed
+  configuration, and the attach policy or project bindings. Rows are not counted: the Compose seed
   writes the billing and platform configuration, and a fresh install shows no
   step done. `templates` is `unknown` unless the provider configuration pins a
   template.
@@ -2353,15 +2353,11 @@ does not block go-live.
   runs the connection checks. An open catalog and a job scheduler that is
   off (`PROXCLOUD_JOBS_SCHEDULER_ENABLED`) are `attention` items: they block
   nothing. An attach policy that is on while steps are open is `attention`.
-  For a further cluster, `POST /api/v1/admin/job/external-service/sync?serviceId=...` runs the full sync and returns
-  `202` with `data: {serviceId, ready}`. Only this run's storage, firewall, network and inventory checks count. A skipped
-  provider is not ready. Without `serviceId` the response is still an empty `202`. Setup checks the result and reads the
-  provider again before offering projects. It does not enable automatic attachment. For this cluster, Go live reports
-  `sync` (the last sync requested for this provider) and `projects` (at least one project is attached) instead of
-  `attachPolicy`. Both must be done. A scheduled sync does not change this result.
-  A newly registered additional cluster needs Compute enabled in its region and a successful sync requested for its own
-  `serviceId` before it can receive projects. Until then, attaching a project or turning on automatic attachment returns
-  `409` (`reason: setup_sync`); a bulk attach fails its preflight with `400`. Existing bindings are unchanged.
+  For an additional cluster, `golive` reports `projects` instead of `attachPolicy`. This item is done once a project
+  is attached. Setup runs `POST /api/v1/admin/job/external-service/sync?serviceId=...` before offering projects.
+  The full sync returns `202` with `data: {serviceId, ready}` for the requested provider. Only this run's storage,
+  firewall, network and inventory checks count. A skipped provider or one with Compute off is not ready.
+  Without `serviceId` the response is still an empty `202`. Setup leaves automatic attachment unchanged.
 - **Server seeds.** `network` has the item `seeds`: `done` once the operator
   chose how servers get their seed, that is `config.metadata.forceIso` is
   `true`, or is `false` with a seed URL, or `config.metadata.url` is set;

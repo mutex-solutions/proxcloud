@@ -8,7 +8,6 @@ package externalservice
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -24,18 +23,6 @@ const PVEProvidersLock = "proxmox-providers"
 
 // DefaultASN is the ASN of an EVPN zone that names none (pve.Service.EnsureZone).
 const DefaultASN = 65000
-
-var ErrPVESetupSync = errors.New("Run Go live in Platform setup for this cluster before attaching projects")
-
-// PVESetupReady requires a requested sync and a provider the inventory and usage jobs still read.
-func (e *ExternalService) PVESetupReady() bool {
-	return e.Config["setupSyncReady"] == true && !e.IsDisabled() && e.ServiceEnabledInRegion("compute", e.PVERegion())
-}
-
-// NeedsPVESetupSync holds back new bindings only on clusters registered as additional. Older providers keep their policy.
-func (e *ExternalService) NeedsPVESetupSync() bool {
-	return e.AdditionalCluster != nil && *e.AdditionalCluster && e.IsProxmox() && !e.PVESetupReady()
-}
 
 // PVERegionInEffect is the region the provider's resources carry: its own, or fallback (PROXCLOUD_DEFAULT_REGION),
 // which a project is bound with when the provider names none. It is the key as the callers use it, blanks and all: they

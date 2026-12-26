@@ -44,7 +44,9 @@ type Kind = "simple" | "vlan" | "evpn"
 // Match the server's defaults for older EVPN zones, including those called "overlay".
 const evpnASN = (z?: Doc) => z && (!z.kind || z.kind === "evpn" || z.kind === "overlay") ? Number(z.asn) || 65000 : undefined
 
-function networkDefaults(peers: CloudProvider[]) {
+function networkDefaults(peers?: CloudProvider[]) {
+  // Without the list, keep saved values but do not guess which ranges are free.
+  if (!peers) return { pool: "", vlanMin: "", vlanMax: "", asn: "" }
   // The original cluster may finish Network last. Reserve its defaults until it has its own range and zone.
   const pools = peers.map((p) => cidr4(String(p.config?.network?.cidrPool || (p.additionalCluster ? "" : "10.100.0.0/16"))))
   let pool = ""
@@ -75,7 +77,7 @@ function networkDefaults(peers: CloudProvider[]) {
   }
 }
 
-export function NetworkStep({ step, serviceId, seedUrl, peers }: { step?: SetupStep; serviceId: string; seedUrl: string; peers: CloudProvider[] }) {
+export function NetworkStep({ step, serviceId, seedUrl, peers }: { step?: SetupStep; serviceId: string; seedUrl: string; peers?: CloudProvider[] }) {
   const q = useStoredProvider(serviceId)
   const cfg: Doc = q.data?.config ?? {}
   return (
@@ -94,7 +96,7 @@ export function NetworkStep({ step, serviceId, seedUrl, peers }: { step?: SetupS
   )
 }
 
-function NetworkForm({ serviceId, cfg, peers: others }: { serviceId: string; cfg: Doc; peers: CloudProvider[] }) {
+function NetworkForm({ serviceId, cfg, peers: others }: { serviceId: string; cfg: Doc; peers?: CloudProvider[] }) {
   const [defaults] = useState(() => networkDefaults(others))
   const invalidate = useInvalidateSetup()
   const cluster = useClusterInfo(serviceId)
