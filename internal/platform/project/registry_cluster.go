@@ -109,7 +109,7 @@ func (h *Handler) registryClusterAccess(w http.ResponseWriter, r *http.Request) 
 // is revoked all the same: the tokens to revoke are read before the Secret, the Secret before the new token is made, and
 // the write names the Secret's version.
 func (h *Handler) giveClusterRegistryAccess(ctx context.Context, u *user.User, p *Project, cr *cloud.CloudResource, namespace string) (*registryToken, error) {
-	reg, err := h.registryTakesTokens(ctx, p)
+	reg, err := h.customerRegistry(ctx, p)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +144,7 @@ func (h *Handler) giveClusterRegistryAccess(ctx context.Context, u *user.User, p
 	if name == "" {
 		name = cr.ExternalID
 	}
-	made := &registryToken{ProjectID: p.ID, Kind: registry.KindCluster, Name: name + " / " + namespace,
+	made := &registryToken{ProjectID: p.ID, RegistryID: reg.ID, Kind: registry.KindCluster, Name: name + " / " + namespace,
 		ServiceID: cr.ServiceID, RefID: cr.ExternalID, Namespace: namespace}
 	token, err := h.newRegistryToken(ctx, made)
 	if err != nil {
@@ -177,7 +177,7 @@ func (h *Handler) giveClusterRegistryAccess(ctx context.Context, u *user.User, p
 		return nil, err
 	}
 	if !there {
-		h.dropClusterRegistryTokens(ctx, cr)
+		h.dropClusterRegistryTokens(ctx, p, cr)
 		return nil, conflict("The cluster was deleted in the meantime")
 	}
 	if there, err = h.regTokens.Exists(ctx, pgdoc.M{"_id": made.ID}); err != nil {
@@ -285,11 +285,11 @@ func clusterUnread(cause error) error {
 
 // dropClusterRegistryTokens tidies up after a cluster's delete. The token service refuses these tokens already
 // (registryLoginProject), so a failure leaves a dead line in the project's list and nothing else.
-func (h *Handler) dropClusterRegistryTokens(ctx context.Context, cr *cloud.CloudResource) {
+func (h *Handler) dropClusterRegistryTokens(ctx context.Context, p *Project, cr *cloud.CloudResource) {
 	if h.regTokens == nil {
 		return
 	}
-	if _, err := h.regTokens.DeleteMany(ctx, registryClusterTokens(cr)); err != nil {
+	if _, err := h.revokeCustomerRegistryTokens(ctx, p, registryClusterTokens(cr)); err != nil {
 		slog.Warn("registry: tokens of a deleted cluster stay in the project's list", "cluster", cr.ExternalID, "err", err)
 	}
 }

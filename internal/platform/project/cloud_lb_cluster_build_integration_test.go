@@ -553,6 +553,9 @@ func TestLBClusterBuildsItsPair(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx := context.Background()
 			s := newLBBuildSite(t, 2, network)
+			if ok, err := s.db.C("externalService").SetByID(ctx, "svc", pgdoc.M{"config.notOffered": []string{"compute", "load-balancer"}}, nil); err != nil || !ok {
+				t.Fatal(err)
+			}
 			if ans := s.put("web"); ans[0].State != lbgw.StateBuilding || ans[0].Message != "" {
 				t.Fatalf("the first answer: %+v", ans)
 			}
@@ -1276,7 +1279,7 @@ func TestPinnedImageStatesTheDiskACreateAccepts(t *testing.T) {
 	s.quota(pgdoc.M{"diskGb": 20})
 	es, proj := s.site()
 	w := httptest.NewRecorder()
-	s.h.pveBulkAction(w, httptest.NewRequest(http.MethodPost, "/", nil), proj, es, "PUBLIC_IMAGES")
+	s.h.pveBulkAction(w, httptest.NewRequest(http.MethodPost, "/", nil), proj, es, cloudActionRequest{Action: "PUBLIC_IMAGES"})
 	var ans struct {
 		Data struct {
 			Result []struct {

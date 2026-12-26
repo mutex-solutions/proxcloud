@@ -81,7 +81,7 @@ func TestPVEStateSyncReadsEachVMOncePerPass(t *testing.T) {
 	}))
 	defer srv.Close()
 	mustInsert(t, db, "project", pgdoc.M{"_id": "default", "status": "ENABLED", "services": []any{pgdoc.M{"serviceId": "provider"}}})
-	mustInsert(t, db, "externalService", pgdoc.M{"_id": "provider", "type": "CLOUD", "status": "PUBLIC", "config": pgdoc.M{"provider": "proxmox", "apiUrl": srv.URL, "region": "region", "services": pgdoc.M{"compute": pgdoc.M{"region": true}}}})
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "provider", "type": "CLOUD", "status": "PUBLIC", "config": pgdoc.M{"provider": "proxmox", "notOffered": []string{"compute"}, "apiUrl": srv.URL, "region": "region", "services": pgdoc.M{"compute": pgdoc.M{"region": true}}}})
 	repo := cloud.NewRepo(db)
 	for _, id := range vms {
 		if _, err := repo.Insert(ctx, &cloud.CloudResource{ID: fmt.Sprintf("row%d", id), ServiceID: "provider", ProjectID: "default", Region: "region", Type: cloud.TypeServer, ExternalID: fmt.Sprint(id), Data: map[string]any{"pveUUID": uuid(id), "server": map[string]any{"status": "ACTIVE"}}}); err != nil {

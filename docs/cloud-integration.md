@@ -409,6 +409,17 @@ TLS to the cluster (`pve.TLSConfigFor`, `internal/cloud/pve/client.go`): a
 `pvenode cert info` prints); with no fingerprint the system CA pool is used;
 `insecureTls` skips verification and is a last resort.
 
+### Stop new orders
+
+Under **System → Cloud providers**, open the provider and choose **New resources**. Switch off the product and confirm.
+The API refuses new orders on that provider with `403`. It does not hide the page or stop sync, metering or billing.
+On a Kubernetes provider, **GPU node groups** also controls increases to the node count or autoscaling maximum. Scaling within the maximum continues.
+The [offer route](api.md#new-resources) updates `config.notOffered`, a list of product names. A missing list changes nothing.
+Managed services keeps the list when it updates a provider. Older API versions ignore it: upgrade all replicas before using it.
+
+Leave **Sync and metering** (formerly **Services**) alone to keep reading live resources. Turning off `compute` there stops
+Proxmox inventory and metering. After 30 minutes without a verified sample, running servers stop being billed.
+
 ### Per-service toggles and the customer portal
 
 `config.services` is a nested map of `slug → { region → bool }`. It drives what

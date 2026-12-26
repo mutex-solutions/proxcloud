@@ -14,11 +14,12 @@ import (
 // PoolMember is one member row of GET /pools/{poolid}.
 type PoolMember struct {
 	ID      string `json:"id"`   // "qemu/101" | "storage/pve1/local-zfs"
-	Type    string `json:"type"` // "qemu" | "lxc" | "storage"
+	Type    string `json:"type"` // "qemu" | "lxc" | "storage" | "network"
 	VMID    int    `json:"vmid"`
 	Name    string `json:"name"` // of a VM; empty while Proxmox has no status of it
 	Node    string `json:"node"`
 	Storage string `json:"storage"`
+	Network string `json:"network,omitempty"`
 	// Template is 1 for a VM template. A pool also holds what was cloned into it or moved there by hand.
 	Template int `json:"template"`
 }
@@ -83,6 +84,11 @@ func (c *Client) AddVMsToPool(ctx context.Context, poolID string, vmids ...int) 
 // RemoveVMsFromPool removes VMs from a pool.
 func (c *Client) RemoveVMsFromPool(ctx context.Context, poolID string, vmids ...int) error {
 	return c.poolVMs(ctx, poolID, vmids, true)
+}
+
+// moveStagedVM changes membership in one call. Ordinary adds must never take a VM from another pool.
+func (c *Client) moveStagedVM(ctx context.Context, poolID string, vmid int) error {
+	return c.put(ctx, "/pools", formVals{"poolid": poolID, "vms": strconv.Itoa(vmid), "allow-move": "1"}.values(), nil)
 }
 
 func (c *Client) poolVMs(ctx context.Context, poolID string, vmids []int, del bool) error {
