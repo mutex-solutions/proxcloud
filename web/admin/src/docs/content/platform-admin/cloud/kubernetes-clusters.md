@@ -128,7 +128,7 @@ From v0.19.0 a customer can pick a flavor with an NVIDIA GPU for a node group. N
 
 To close it again without touching the groups that run, save `"notOffered": ["kubernetes-gpu"]` in the config of the Kubernetes provider, through the API: new groups with GPUs and more nodes for those that are there are refused. An upgrade does not open it. Do the same, and have the customers remove their groups with GPUs, before you ever put an older build of the Cluster API provider back: ProxCloud does not notice that change, and the nodes would come without their cards.
 
-ProxCloud finds the node image and the mapping by itself. To hold a version on one image, name it under **Image variants** as `nvidia`; that line wins.
+ProxCloud finds the node image and the mapping by itself. To hold a version on one image, add a second line for that version to **Kubernetes versions**, such as `1.36.3@nvidia=pve1=9500,pve2=9501`; that line wins.
 
 - **Groups that exist keep what they got.** Give a flavor a second card, or a model another mapping: only new groups get it.
 - **An upgrade of a cluster with GPU nodes needs the driver image for the new version** on every Proxmox node where the group has nodes or holds cards. Until then it is refused, and other clusters go on.
