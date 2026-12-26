@@ -2845,7 +2845,7 @@ stay on `v0.17.1`. Before the tag, the push runs of its commit, the hand-started
 lab round on CI's images of it have to pass; none of them had run when its pull request was opened. What ran on test
 sites are builds of `main` from shortly before the cut. With `c20ef4ef` ten sites upgraded under load, nine from 0.17.x and
 two runs from `0.16.1`, with none of the records of 70 targets missing or changed. With `fd86d215`, which lacked only
-database chart 0.7.3, five sites upgraded from 0.17.x
+database chart 0.7.3, six sites upgraded from 0.17.x
 ([figures](releases/v0.18.0-rc.1.md#verified-on-test-sites)). The pull request after its tag adds
 `deploy/platform/previous/0.18.0-rc.1.yaml` and keeps the branch at `0.18.0-dev`.
 

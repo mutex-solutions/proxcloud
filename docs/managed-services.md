@@ -4321,8 +4321,8 @@ the code and its tests do; [the lab tests it still owes](#what-the-upgrade-still
 listed at its end.
 
 Builds of `main` from shortly before the cut of `release/v0.18` ran the upgrade to the BOM of 0.18.0 on ten test sites under load, nine from 0.17.x and
-two runs from 0.16.1, and the last of them, which lacked only database chart 0.7.3, from 0.17.x again on five. From 0.17.x it took 3 to 13 minutes, the longest where the machines of the groups `system` and `kamaji` lost their power meanwhile;
-from 0.16.1 it took 21 and 24. None of the records of 70 targets was missing or changed
+two runs from 0.16.1, and the last of them, which lacked only database chart 0.7.3, from 0.17.x again on six. From 0.17.x it took 3 to 13 minutes, the longest where the machines of the groups `system` and `kamaji` lost their power meanwhile;
+from 0.16.1 it took 20 to 24. None of the records of 70 targets was missing or changed
 ([what customers noticed](releases/v0.18.0-rc.1.md#verified-on-test-sites)).
 
 A ProxCloud upgrade does not change an installed platform. The platform stays on the BOM that
@@ -4401,7 +4401,7 @@ The plan also lists the [container registry](#container-registry) as `added`. No
 |---|---|
 | Three members of etcd | No interruption expected. In the upgrades to 0.17.0 the members were replaced in the same way, and no request on a new connection failed where the `kamaji` machines had processor time to spare |
 | One member of etcd (`etcdMembers: 1`) | The one member restarts: the API of every cluster stops for about 10 to 16 seconds, that of some for minutes, and in a separate sandbox cluster no sandbox starts or stops meanwhile. Tell the customers first. The plan says it in **What customers notice**, and refuses the upgrade while a cluster has several control planes |
-| Object storage runs | Each of the two stores restarts once, not always at the same moment, and does not answer meanwhile: 22 to 37 seconds in upgrades on four test sites under load, and 13.3 to 14.0 in six restarts on a test cluster of one machine. When the machine of a store is lost meanwhile, as long as that is away: 332 seconds on one site. A transfer that is open is cut. A database backup that runs meanwhile can fail: start it again. Then each store counts its buckets again, for minutes, and for hours with several hundred thousand objects. Until that is through [the sizes of buckets](managed-object-storage.md#the-size-of-a-large-bucket) go on from its last count, and afterwards they are the real ones, mostly larger. A bucket that is written to all the time can stay wrong for longer. Bills follow the sizes all the time |
+| Object storage runs | Each of the two stores restarts once, not always at the same moment, and does not answer meanwhile: 22 to 37 seconds in upgrades on four test sites under load, and 13.3 to 14.0 in six restarts on a test cluster of one machine. When the machine of a store is lost meanwhile, as long as that is away: up to 332 seconds on two sites. A transfer that is open is cut. A database backup that runs meanwhile can fail: start it again. Then each store counts its buckets again, for minutes, and for hours with several hundred thousand objects. Until that is through [the sizes of buckets](managed-object-storage.md#the-size-of-a-large-bucket) go on from its last count, and afterwards they are the real ones, mostly larger. A bucket that is written to all the time can stay wrong for longer. Bills follow the sizes all the time |
 
 **Afterwards press Bump all soon**, on the page of the Kubernetes provider, at a quiet hour, best in the same maintenance window. Tell the owners first: it is each
 cluster's platform update. New clusters request CPU, and the existing ones do not
