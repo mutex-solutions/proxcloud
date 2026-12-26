@@ -452,14 +452,23 @@ func TestAutoscalePlanRows(t *testing.T) {
 		t.Fatalf("off: %+v %q", row, p.Blocking)
 	}
 
-	// system restarts the stores once, and only with object storage.
+	// system restarts the stores once, and only where a run has begun to install them.
 	in = builtPlatform(t)
 	in.group("system").Autoscale = scale(1, 3)
 	const answers = " Its machines answer for the load balancer addresses: one that is added can disturb every address for some seconds, so choose a minimum that rarely needs more."
 	if row, _ = planRow(t, in, nil, "system"); row == nil || row.Impact != runs+answers {
 		t.Fatalf("system: %+v", row)
 	}
-	in.Spec.ObjectStore = &ObjectStoreSpec{Enabled: true}
+	// This apply is the first to ask for them: no row of the whole plan speaks of a restart, those of an upgrade included.
+	in.Spec.ObjectStore, in.Status.BOM = &ObjectStoreSpec{Enabled: true}, &BOMRef{Release: "0.17.1", SHA256: previousSHA256["0.17.1"]}
+	row, p = planRow(t, in, nil, "system")
+	if row == nil || row.Impact != runs+answers || p.Upgrade == nil || !slices.ContainsFunc(p.Changes, func(c PlanChange) bool { return c.Name == "object-store" }) {
+		t.Fatalf("system and object storage in one apply: %+v", p)
+	}
+	if said := fmt.Sprintf("%+v %+v", p.Changes, *p.Upgrade); strings.Contains(said, "restart once") || strings.Contains(said, "restarts once") {
+		t.Fatalf("a restart of stores that do not exist: %s", said)
+	}
+	storesInstalled(in)
 	if c := in.autoscaleChanges(nil); len(c) != 1 || c[0].Impact != runs+answers+" Both object stores restart once." {
 		t.Fatalf("system with object storage: %+v", c)
 	}

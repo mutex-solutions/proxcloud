@@ -237,6 +237,20 @@ After a ProxCloud upgrade, step 4 compares the installed platform release with t
 
 The row `evictAfterSeconds` names controllers whose pods are replaced once, because from this release on they leave a lost machine after 30 seconds and not after 300. No database, customer cluster or object store restarts for it.
 
+The row `objectstore.tmpDir` is there where object storage runs. Both object stores restart once for it, and afterwards they count all their buckets again: see [Sizes of buckets that change](#sizes-of-buckets-that-change).
+
+### Sizes of buckets that change
+
+On a platform release before 0.18.0 an object store stops counting once one of its buckets has several thousand folders. The consoles then show an old size for the buckets of that store, and bills use it: **far too small for a bucket that grew, too large for one from which much was deleted**, and right for one that did not change. The upgrade of the platform to 0.18.0 repairs it; an update of ProxCloud alone does not. Both stores restart once for it and then count all their buckets again.
+
+**The count takes minutes, and hours on a large store**: on test machines 16 minutes with 180,000 objects and 109 minutes with 500,000, for buckets to which nothing was written meanwhile. A store stops one count after 30 minutes and goes on in a later one. The line `Scanner cycle deadline expired` in its log says that the count is still under way, and is no fault.
+
+**Until then all buckets of the store have the size of its last count from before the restart, changed by what is written and deleted after it, and each hourly charge uses it.** A bucket that was emptied shortly before the upgrade can be charged at its old size for these hours, and on a store that had stopped counting also one that was emptied long before. With a price by the month the running month is charged at that size. Nothing of it is taken off later.
+
+**A bucket that is written to all the time can stay wrong after the count too, and is charged so**, until the store counts it in a pause of its writes.
+
+**Then bills use the counted sizes**, from the first sync that reads them. With the built-in billing no hour before is billed at them, and nothing billed before is changed. With a price by the month the running month is charged at a larger size, and a smaller one takes nothing off. If a separate rating service bills for you, ask its operator first whether it honors the sizes of the past: one that does not bills all hours since its last charge at the new size. Tell customers with much data before you upgrade. Quotas of buckets were not affected.
+
 ### What stops for customers
 
 | Service | This release, from 0.16.x |
@@ -244,11 +258,11 @@ The row `evictAfterSeconds` names controllers whose pods are replaced once, beca
 | Kubernetes clusters | No interruption expected, with one control plane replica or three. The API servers of each cluster are replaced once, one cluster at a time; on a test cluster no request on a new connection failed. A connection that stays open is closed once, and a request on it in that moment can get a 503. In a cluster with one node, webhooks, `kubectl logs` and `exec` fail for some seconds. |
 | The same, on a platform that keeps one member of etcd | The API of every cluster stops for about 10 to 16 seconds, for some clusters for minutes. Tell their owners first. |
 | Databases | No interruption expected, with one instance or several: none restarts. On a test cluster no write failed. |
-| Object storage | An upload or a download that is still open 30 seconds after its gateway pod was told to stop is cut and must be repeated. New requests can fail for some seconds: 1.8 to 17 seconds in upgrades on test sites. |
+| Object storage | An upload or a download that is still open 30 seconds after its gateway pod was told to stop is cut and must be repeated. New requests can fail for some seconds: 1.8 to 17 seconds in upgrades on test sites. To 0.18.0 the two stores restart once as well, see below. |
 | Sandboxes and functions | Running ones stay. A connection that is still open two minutes after its proxy was replaced is cut, and DNS lookups fail on a machine while its network agent restarts. |
 | Servers, networks, load balancers, and the nodes and workloads of customer clusters | Not touched. |
 
-From 0.17.x to 0.18.0 less moves: no database is replaced, and no API server, unless your settings raise etcd from one member to three with it. The three members of etcd are replaced one at a time, and no interruption is expected. On a platform that keeps one member that member restarts, and the second line of the table holds. The upgrade is refused while a member would find no machine with 50m of CPU that no pod requests, or with 50m and 256 MiB of memory for each of the three when etcd grows in the same upgrade: add a machine to the group `kamaji` first. Object storage does not restart: its gateway's new version runs as the one before. The plan also lists **registry** as added, and nothing of it is installed until you ask for it.
+From 0.17.x to 0.18.0 less moves: no database is replaced, and no API server, unless your settings raise etcd from one member to three with it. The three members of etcd are replaced one at a time, and no interruption is expected. On a platform that keeps one member that member restarts, and the second line of the table holds. The upgrade is refused while a member would find no machine with 50m of CPU that no pod requests, or with 50m and 256 MiB of memory for each of the three when etcd grows in the same upgrade: add a machine to the group `kamaji` first. **Object storage stops for a short time**: each of its two stores restarts once, for about 14 seconds on a test cluster of one machine, and longer when it comes back on another machine. A transfer that is open is cut and must be repeated, and a database backup that runs meanwhile can fail and must be started again. The gateway does not restart. The plan also lists **registry** as added, and nothing of it is installed until you ask for it.
 
 **After the upgrade to 0.18.0 press Bump all soon**, at a quiet hour, on the page of the Kubernetes provider under **Cloud providers**. It is each cluster's platform update: tell the owners first. New clusters then request CPU for their API servers, and the ones that run do not until their platform update. Until you move them, a new cluster, an update or a drained `kamaji` machine can take the API of such a cluster away, on test sites for up to 79 seconds. The plan has the line **Kubernetes clusters, afterwards** for it, and the provider's page counts the clusters that are still pinned to an older chart. The same update replaces the storage driver of clusters with block volumes, which can format a disk that holds data: see [Clusters whose storage driver can format a disk](/docs/platform-admin/cloud/kubernetes-clusters#clusters-whose-storage-driver-can-format-a-disk).
 

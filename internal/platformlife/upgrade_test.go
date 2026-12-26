@@ -32,7 +32,9 @@ func upgradingTo(t *testing.T, edit func(*BOM)) (p *platform, from, to BOMRef) {
 	return p, from, to
 }
 
-// start begins the installation's next apply as StartRun does, with every stage up to the seed's platform done.
+// start begins the installation's next apply as StartRun does, with every stage up to the seed's platform done. From here on
+// ArgoCD takes some reads to sync what is written, as a real one does (fakeSeed.lag): a step that takes the source it wrote for
+// what runs ends too early. A test that counts single looks sets the lag to 0.
 func (p *platform) start(t *testing.T, target, confirm string) {
 	t.Helper()
 	var err error
@@ -52,7 +54,7 @@ func (p *platform) start(t *testing.T, target, confirm string) {
 	p.jobs = &fakeJobs{}
 	p.r.Jobs = p.jobs
 	p.seed.mu.Lock()
-	p.seed.applied = nil
+	p.seed.applied, p.seed.lag = nil, 3
 	p.seed.mu.Unlock()
 	p.upTo(stageSeedPlatform)
 }

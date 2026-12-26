@@ -131,4 +131,15 @@ type: application
 # miss any number of later writes without an error. Every instance restarts for it, as from 0.6.4 to 0.7.0. It repairs no replica
 # that lacks rows already. No release pins 0.7.1. Never pin a server without the fix of MDEV-33465 (10.6.19, 10.11.9, 11.4.3 have
 # it) and never set init_rpl_role: with either a restarted primary can cut answered commits off its own log.
-version: 0.7.2
+#
+# 0.7.3 has each HAProxy of a mariadb ask for 100m CPU and 64 MiB (mariadb.haproxy.resources), where it asked for 250m and 1 GiB. After
+# the loss of a machine a proxy took the room of a replica on another one, and the replica, whose volume cannot move, waited for ever.
+# Now that takes 64 MiB, and nothing keeps the room of a replica. The limits are 2 CPUs and 3 GiB, which is no promise for 5,000
+# connections whose network buffers are all full. Give those buffers no fixed size: with one, a load from 10 ms away fell from more than
+# 300 MiB a second to 8. haproxy.cpu and haproxy.memoryGi still are the request and the limit where they are set.
+# The proxies, and the frontend of a ferretdb, leave a lost machine 30 seconds after Kubernetes called it lost, not 300, and the two
+# proxies of a mariadb go to two machines where both have room; before, nothing asked for that. When both were on the lost machine,
+# nobody could write for 350 seconds, although another instance had taken over after 75. From 0.7.2 the proxies are replaced, as by
+# every bump, and so is the frontend of a ferretdb; no instance restarts, and the other engines render what 0.7.2 did. A mariadb whose
+# replica waits already does not get out by its own bump: a sync replaces the proxies last.
+version: 0.7.3

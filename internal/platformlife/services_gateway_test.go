@@ -277,7 +277,12 @@ func TestServicesGatewayMoveInThePlan(t *testing.T) {
 	if r := row(validInstallation(t)); r != nil {
 		t.Errorf("a row for a gateway that does not run: %+v", r)
 	}
-	if r := row(storeRunInstallation(t)); r == nil || r.Class != ClassChart || r.Blocking != "" || !strings.Contains(r.Impact, "30 seconds") {
+	in := storeRunInstallation(t)
+	if r := row(in); r != nil {
+		t.Errorf("a row for a gateway that this apply is the first to install: %+v", r)
+	}
+	storesInstalled(in)
+	if r := row(in); r == nil || r.Class != ClassChart || r.Blocking != "" || !strings.Contains(r.Impact, "30 seconds") {
 		t.Errorf("the move with object storage: %+v", r)
 	}
 	c.UpgradeFrom = nil
@@ -290,6 +295,7 @@ func TestServicesGatewayMoveInThePlan(t *testing.T) {
 // row and announces no interruption. From the versions before it the pods are replaced.
 func TestServicesGatewayMoveThatRendersTheSame(t *testing.T) {
 	old, cur, in := copyBOM(embedded(t)), copyBOM(embedded(t)), storeRunInstallation(t)
+	storesInstalled(in)
 	c := comp(t, cur, ClusterWorkload, servicesGateway)
 	if c.Chart.Version != storePagesChart || !slices.Equal(c.UpgradeFrom, []string{"0.3.1", "0.3.2", "0.3.3"}) {
 		t.Fatalf("the BOM pins gateway chart %s, upgradeFrom %v", c.Chart.Version, c.UpgradeFrom)

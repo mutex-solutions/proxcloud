@@ -915,6 +915,11 @@ type fakeSeed struct {
 	listEnvelopes map[string]map[string]any // optional list envelopes by collection path; items come from the named objects
 	extra         map[string]bool           // more tokens that are the service account's (rotated ones)
 	unsynced      map[string]bool           // Applications ArgoCD does not sync
+	// lag is how many reads of an Application after a change of its source ArgoCD takes to sync it, as a real one does: until
+	// then the status is of the source before, and at the last read but one it has compared (argoLater). 0: a sync at once.
+	lag   int
+	late  map[string]int // the reads left, by Application
+	taken map[string]any // the source it syncs then
 	// resources is what ArgoCD's comparison lists per Application (status.resources). pruneOnly are Applications that
 	// stay OutOfSync after a sync that succeeded (they never prune): "current" = the last sync was of the source the
 	// Application has, anything else = it was of an earlier one. applied is every Application apply, <name>@<revision>.
@@ -948,6 +953,80 @@ type fakeSeed struct {
 	metrics  func() string         // of the first etcd member
 	agents   func(path string) int // the status the konnectivity server at that path of the pod proxy answers with
 	onDelete func(path string, obj map[string]any)
+}
+
+// argoTakes is what ArgoCD does about an Application that was written: a sync at once, or in some reads (lag). Called with the lock.
+func (f *fakeSeed) argoTakes(app map[string]any) {
+	name, source := str(app, "metadata", "name"), dig(app, "spec", "source")
+	switch automated := dig(app, "spec", "syncPolicy", "automated") != nil; {
+	case f.lag == 0 || automated && sameJSON(source, dig(app, "status", "operationState", "syncResult", "source")): // self-heal
+		delete(f.late, name)
+		f.argoSyncs(app)
+	case !automated && sameJSON(source, dig(app, "status", "sync", "comparedTo", "source")):
+		delete(f.late, name)
+	case f.late[name] == 0 || !sameJSON(source, f.taken[name]):
+		if f.late == nil {
+			f.late, f.taken = map[string]int{}, map[string]any{}
+		}
+		f.late[name], f.taken[name] = f.lag, source
+	}
+}
+
+// syncing: a sync of an Application is on its way.
+func (f *fakeSeed) syncing() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, n := range f.late {
+		if n > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// argoLater is the next read of an Application whose sync is on its way. Without automated sync it ends with the comparison.
+// Called with the lock.
+func (f *fakeSeed) argoLater(app map[string]any) {
+	name, automated := str(app, "metadata", "name"), dig(app, "spec", "syncPolicy", "automated") != nil
+	f.late[name]--
+	switch {
+	case f.late[name] == 0 && automated:
+		f.argoSyncs(app)
+	case f.late[name] <= 1: // it differs, and nothing is synced yet
+		resources, _ := dig(app, "status", "resources").([]any)
+		if r, ok := f.resources[name]; ok {
+			resources = r
+		}
+		app["status"] = map[string]any{"health": map[string]any{"status": "Healthy"}, "operationState": dig(app, "status", "operationState"),
+			"sync":      map[string]any{"status": "OutOfSync", "comparedTo": map[string]any{"source": dig(app, "spec", "source")}},
+			"resources": append(slices.Clone(resources), map[string]any{"kind": "ConfigMap", "name": "changed", "status": "OutOfSync"})}
+	}
+}
+
+// argoSyncs is a sync of an Application that succeeded. Called with the lock.
+func (f *fakeSeed) argoSyncs(app map[string]any) {
+	name, source := str(app, "metadata", "name"), dig(app, "spec", "source")
+	status := map[string]any{"health": map[string]any{"status": "Healthy"}, "operationState": map[string]any{"phase": "Succeeded", "syncResult": map[string]any{"source": source}},
+		"sync": map[string]any{"status": "Synced", "comparedTo": map[string]any{"source": source}}}
+	if res, ok := f.resources[name]; ok {
+		status["resources"] = res
+	}
+	if last, ok := f.pruneOnly[name]; ok && dig(app, "spec", "syncPolicy", "automated") != nil {
+		status["sync"].(map[string]any)["status"] = "OutOfSync"
+		if last != "current" {
+			source = map[string]any{"targetRevision": last}
+		}
+		status["operationState"] = map[string]any{"phase": "Succeeded", "syncResult": map[string]any{"source": source}}
+	}
+	app["status"] = status
+	if f.onApply != nil {
+		f.onApply(app)
+	}
+	if f.argo != nil {
+		if objs := f.argo(app); objs != nil {
+			f.argoSync(name, objs)
+		}
+	}
 }
 
 // argoSync is a sync of Application name without prune: every rendered object is written (the status a controller set
@@ -1120,6 +1199,11 @@ func (f *fakeSeed) serve(w http.ResponseWriter, r *http.Request) {
 		if uid := str(opts, "preconditions", "uid"); uid != "" && uid != str(f.objs[r.URL.Path], "metadata", "uid") { // as the API server
 			w.WriteHeader(http.StatusConflict)
 			fmt.Fprint(w, `{"message":"the UID in the precondition does not match the UID in record"}`)
+			return
+		}
+		if obj, rv := f.objs[r.URL.Path], str(opts, "preconditions", "resourceVersion"); obj != nil && rv != "" && rv != str(obj, "metadata", "resourceVersion") {
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprint(w, `{"message":"the ResourceVersion in the precondition does not match the ResourceVersion in record"}`)
 			return
 		}
 		if d, ok := f.refuse["DELETE "+r.URL.Path]; ok {
@@ -1405,7 +1489,9 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 		}
 		if spec, ok := body["spec"].(map[string]any); ok { // an Application's values: ArgoCD then syncs the new source
 			cur["spec"] = mergePatch(cur["spec"], spec)
-			if name := str(cur, "metadata", "name"); strings.HasPrefix(path, appsPath) && !f.unsynced[name] {
+			if name := str(cur, "metadata", "name"); strings.HasPrefix(path, appsPath) && !f.unsynced[name] && f.lag > 0 {
+				f.argoTakes(cur)
+			} else if strings.HasPrefix(path, appsPath) && !f.unsynced[name] {
 				source := dig(cur, "spec", "source")
 				cur["status"] = map[string]any{"health": map[string]any{"status": "Healthy"}, "sync": map[string]any{"status": "Synced", "comparedTo": map[string]any{"source": source}},
 					"operationState": map[string]any{"phase": "Succeeded", "syncResult": map[string]any{"source": source}}, "resources": dig(cur, "status", "resources")}
@@ -1475,30 +1561,9 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 		if body["kind"] == "Application" {
 			f.applied = append(f.applied, name+"@"+str(body, "spec", "source", "targetRevision"))
 		}
-		if body["kind"] == "Application" && !f.unsynced[name] {
-			source := dig(body, "spec", "source")
-			status := map[string]any{"health": map[string]any{"status": "Healthy"}, "operationState": map[string]any{"phase": "Succeeded", "syncResult": map[string]any{"source": source}},
-				"sync": map[string]any{"status": "Synced", "comparedTo": map[string]any{"source": source}}}
-			if res, ok := f.resources[name]; ok {
-				status["resources"] = res
-			}
-			if last, ok := f.pruneOnly[name]; ok && dig(body, "spec", "syncPolicy", "automated") != nil {
-				status["sync"].(map[string]any)["status"] = "OutOfSync"
-				if last != "current" {
-					source = map[string]any{"targetRevision": last}
-				}
-				status["operationState"] = map[string]any{"phase": "Succeeded", "syncResult": map[string]any{"source": source}}
-			}
-			body["status"] = status
-		}
 		f.objs[path] = body
-		if body["kind"] == "Application" && f.onApply != nil && !f.unsynced[name] {
-			f.onApply(body)
-		}
-		if body["kind"] == "Application" && f.argo != nil && !f.unsynced[name] {
-			if objs := f.argo(body); objs != nil {
-				f.argoSync(name, objs)
-			}
+		if body["kind"] == "Application" && !f.unsynced[name] {
+			f.argoTakes(body)
 		}
 		answer(body)
 	case r.Method != http.MethodGet:
@@ -1511,7 +1576,9 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, noAgent)
 		}
 	case f.objs[path] != nil:
-		if sync := f.argoCompare(path[strings.LastIndex(path, "/")+1:]); sync != "" && strings.HasPrefix(path, appsPath) {
+		if name := path[strings.LastIndex(path, "/")+1:]; f.late[name] > 0 && strings.HasPrefix(path, appsPath) {
+			f.argoLater(f.objs[path])
+		} else if sync := f.argoCompare(name); sync != "" && strings.HasPrefix(path, appsPath) {
 			f.objs[path]["status"].(map[string]any)["sync"].(map[string]any)["status"] = sync
 		}
 		answer(f.objs[path])

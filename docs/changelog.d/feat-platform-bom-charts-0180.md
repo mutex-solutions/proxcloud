@@ -1,14 +1,14 @@
 ### Upgrade notes
 
 - **The platform's upgrade from 0.17.x to 0.18.0 replaces no machine and no database, and no customer API server on a site that keeps its number of etcd members.** It replaces the three members of the
-  customers' etcd, one at a time, because etcd requests CPU from now on. No interruption is expected. The run then writes the new charts on the
+  customers' etcd, one at a time, because etcd requests CPU from now on. That takes about one to two minutes (calculated, not measured), and no interruption is expected. The run then writes the new charts on the
   Kubernetes and the Databases provider ([the order](docs/managed-services.md#what-stops-and-for-how-long)).
 - **On a platform that keeps one member of etcd (`etcdMembers: 1`) that member restarts**: the API of every customer cluster stops for about 10 to 16
   seconds, and that of some for minutes. Tell the customers first. The plan says so, and refuses the upgrade while a cluster has several control planes.
 - **The upgrade is refused while a member of etcd finds no room for its request**, 50m of CPU that no pod of its machine requests. When etcd grows from one member to three
   in the same upgrade all three need it, with 256 MiB of memory each. This can be so where the `kamaji` machines
   autoscale. Add a machine to the group `kamaji` first ([details](docs/managed-services.md#three-members-of-etcd)).
-- **Object storage does not restart**: from 0.17.x its gateway chart 0.4.0 renders what runs already.
+- **Where object storage runs, both stores restart once**, for their place for temporary files. The gateway does not from 0.17.x: its chart 0.4.0 renders what runs already.
 - **Press Bump all soon after the platform's upgrade**, at a quiet hour, on the page of the Kubernetes provider. It also brings the clusters
   [the storage driver that formats no disk with data](docs/managed-k8s.md#a-storage-driver-that-can-format-a-disk). It is each cluster's platform update: tell the owners first, and
   look at clusters far behind the pin, where it changes more than the API servers. New clusters request CPU for their API servers
@@ -34,7 +34,7 @@
 - **The platform BOM and the installer name build `v0.9.2-pc.4` of the Cluster API provider for Proxmox** (was `-pc.2`), and the clusterctl image `v1.14.4-4` that carries it
   is built from this release's source. A platform gets the build with its upgrade: the provider restarts once and no machine is replaced. On a test site two machines that had hung
   in `Deleting` for five hours were gone 27 seconds after it started, and new nodes took their place. A site of the installer gets it with `make services` or `make install`; `make upgrade` does not run stage 50.
-- **The platform BOM names the charts of this release**: `proxmox-kamaji-cluster` 0.3.2 for customer clusters (was 0.2.1), `database-cluster` 0.7.2 (was
+- **The platform BOM names the charts of this release**: `proxmox-kamaji-cluster` 0.3.2 for customer clusters (was 0.2.1), `database-cluster` 0.7.3 (was
   0.6.2), `proxcloud-platform` 0.1.9 (was 0.1.5), `proxcloud-services-gateway` 0.4.0 (was 0.3.3) and, new, `proxcloud-registry` 0.1.0. The platform cluster itself stays on `proxmox-kamaji-cluster` 0.2.1. The upgrade itself moves no existing cluster or
   database to its chart. A platform update does, and for a PostgreSQL or FerretDB database also more instances or backups turned on.
 - **The plan of an upgrade names what is left to do**: the line **Kubernetes clusters, afterwards**. The page of the Kubernetes provider counts the clusters that are still

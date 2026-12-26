@@ -67,11 +67,13 @@ func TestKamajiCPU(t *testing.T) {
 					t.Errorf("class %s: %+v", class, p.Upgrade.Effects[0])
 				}
 			}
-			// The controllers that leave a lost machine sooner run in the groups system and dbaas: no word about kamaji for them.
-			rows := []PlanChange{{Cluster: ClusterName, Name: evictRow, Class: ClassChart}}
-			p := Plan{Upgrade: &Upgrade{Changes: rows, Effects: in.effects(rows)}}
-			if p.NeedKamajiCPU(t.Context(), in, capi); p.Upgrade.Effects[0].Interrupts {
-				t.Errorf("%s alone: %+v", evictRow, p.Upgrade.Effects[0])
+			// The controllers that leave a lost machine sooner and the object stores run in the groups system and dbaas: no word about kamaji for them.
+			for _, name := range []string{evictRow, storeTmpRow} {
+				rows := []PlanChange{{Cluster: ClusterName, Name: name, Class: ClassChart}}
+				p := Plan{Upgrade: &Upgrade{Changes: rows, Effects: in.effects(rows)}}
+				if p.NeedKamajiCPU(t.Context(), in, capi); p.Upgrade.Effects[0].Interrupts {
+					t.Errorf("%s alone: %+v", name, p.Upgrade.Effects[0])
+				}
 			}
 			if len(plan.Upgrade.Blocking) != blocking {
 				t.Errorf("blocked: %q", plan.Upgrade.Blocking)
@@ -149,23 +151,105 @@ func cpuMove(t *testing.T, members, planes int) (*platform, *etcdWorld) {
 	return p, p.etcd
 }
 
-// The move that only gives three members their CPU request replaces them one at a time, and no client feels it. The next
-// apply has nothing to do and asks etcd nothing.
+// The move that only gives three members their CPU request replaces them one at a time, and no client feels it, however long
+// ArgoCD takes to sync the new template: until then every pod runs the one the StatefulSet has. The next apply has nothing to do
+// and asks etcd nothing.
 func TestEtcdCPUMoveReplacesMembersOneByOne(t *testing.T) {
-	p, w := cpuMove(t, 3, 3)
-	servers := w.apiPods("pc-a", "a-kamaji-cp")
-	if end := p.until(40); end != "complete" || !slices.Equal(w.apiPods("pc-a", "a-kamaji-cp"), servers) || len(w.broken) != 0 || !slices.Equal(w.parts, []int{3, 2, 1, 0, 3}) {
-		t.Fatalf("%s, felt %v, partitions %v: %+v", end, w.broken, w.parts, p.stage(stageWorkloadPlatform))
+	for lag := range 7 {
+		p, w := cpuMove(t, 3, 3)
+		p.seed.lag = lag
+		w.lead = 2 // the first to go
+		servers := w.apiPods("pc-a", "a-kamaji-cp")
+		if end := p.until(40); end != "complete" || !slices.Equal(w.apiPods("pc-a", "a-kamaji-cp"), servers) || len(w.broken) != 0 || !slices.Equal(w.parts, []int{3, 2, 1, 0, 3}) {
+			t.Fatalf("a sync after %d reads: %s, felt %v, partitions %v: %+v", lag, end, w.broken, w.parts, p.stage(stageWorkloadPlatform))
+		}
+		p.requestCPU(t)
+		p.apply(t)
+		if end := p.until(40); end != "complete" || len(w.asked) != 0 || len(w.broken) != 0 {
+			t.Errorf("an apply after it: %s, asked %v, felt %v", end, w.asked, w.broken)
+		}
 	}
+}
+
+// requestCPU fails unless every member of etcd runs with its CPU request.
+func (p *platform) requestCPU(t *testing.T) {
+	t.Helper()
 	for i := range 3 {
 		if got := jsonOf(p.wl.obj(etcdPods + etcdPod(i))["spec"]); !strings.Contains(got, `"cpu":"50m"`) {
 			t.Errorf("%s runs %s", etcdPod(i), got)
 		}
 	}
-	p.apply(t)
-	if end := p.until(40); end != "complete" || len(w.asked) != 0 || len(w.broken) != 0 {
-		t.Errorf("an apply after it: %s, asked %v, felt %v", end, w.asked, w.broken)
+}
+
+// The new template is written and does not come by itself: its sync ended Failed, or somebody took syncPolicy.automated away.
+// The run starts it, and the members are replaced after it.
+func TestEtcdCPUMoveBringsTheSyncItWaitsFor(t *testing.T) {
+	const app = "pc-platform-kamaji-etcd"
+	for name, edit := range map[string]func(p *platform, app map[string]any){
+		"failed": func(p *platform, o map[string]any) {
+			source := dig(o, "spec", "source")
+			o["status"] = map[string]any{"health": map[string]any{"status": "Healthy"}, "sync": map[string]any{"status": "OutOfSync", "comparedTo": map[string]any{"source": source}},
+				"operationState": map[string]any{"phase": "Failed", "message": "one or more objects failed to apply", "syncResult": map[string]any{"source": source}}}
+			p.seed.onSync = func(name string) {
+				if name == app {
+					p.seed.argoSyncs(o)
+				}
+			}
+		},
+		"no automated sync": func(p *platform, o map[string]any) {
+			delete(dig(o, "spec", "syncPolicy").(map[string]any), "automated")
+			delete(p.seed.unsynced, app)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, w := cpuMove(t, 3, 1)
+			p.seed.unsynced[app] = true
+			p.until(1) // it writes the source, and waits
+			edit(p, p.seed.obj(etcdApp))
+			if end := p.until(40); end != "complete" || len(w.broken) != 0 || !slices.Equal(w.parts, []int{3, 2, 1, 0, 3}) {
+				t.Fatalf("%s, felt %v, partitions %v, syncs %v: %+v", end, w.broken, w.parts, p.seed.syncs, p.stage(stageWorkloadPlatform))
+			}
+			p.requestCPU(t)
+		})
 	}
+}
+
+// A site whose upgrade ended before its members were replaced (builds between 0.17.1 and 0.18.0): the StatefulSet has the new
+// template, and every pod runs the one before. The next apply replaces them. The plan before it has no row for that, because
+// the record and the settings agree, and still refuses the apply while a member would find no room.
+func TestEtcdMembersThatWereLeftBehindAreReplaced(t *testing.T) {
+	p, w := cpuMove(t, 3, 3)
+	p.seed.unsynced["pc-platform-kamaji-etcd"] = true
+	p.until(1) // it writes the source, and ends there
+	p.seed.mu.Lock()
+	delete(p.seed.unsynced, "pc-platform-kamaji-etcd")
+	p.seed.argoSyncs(p.seed.objs[etcdApp])
+	p.seed.mu.Unlock()
+	p.apply(t)
+	if template := jsonOf(p.wl.obj(etcdSts)); !strings.Contains(template, `"cpu":"50m"`) || strings.Contains(jsonOf(p.wl.obj(etcdPods + etcdPod(0))["spec"]), `"cpu":"50m"`) {
+		t.Fatalf("not the site after the fault: %s", template)
+	}
+
+	_, in, sec := p.state.snapshot()
+	_, wl := RollClients(t.Context(), in, sec)
+	planned := func() Plan {
+		plan := must(PlanFor(in, ""))
+		plan.NeedEtcd(in, func(b *BOM) EtcdRead { return ReadEtcd(t.Context(), in, b, RollSite{Workload: wl}) })
+		return plan
+	}
+	if plan := planned(); len(plan.Changes) != 0 || len(plan.Blocking) != 0 {
+		t.Errorf("the plan: %+v, refused %v", plan.Changes, plan.Blocking)
+	}
+	p.full("pc-platform-kamaji-pve2", 49)
+	if plan := planned(); len(plan.Blocking) != 1 || !strings.Contains(plan.Blocking[0], "kamaji-etcd-2 requests 50m of CPU") {
+		t.Errorf("without room: %v", plan.Blocking)
+	}
+	p.full("pc-platform-kamaji-pve2", 150)
+
+	if end := p.until(40); end != "complete" || len(w.broken) != 0 || !slices.Equal(w.parts, []int{3, 2, 1, 0, 3}) {
+		t.Fatalf("%s, felt %v, partitions %v: %+v", end, w.broken, w.parts, p.stage(stageWorkloadPlatform))
+	}
+	p.requestCPU(t)
 }
 
 // A single member restarts for it, once, and with it the one API server of a cluster stands without its etcd: what the plan

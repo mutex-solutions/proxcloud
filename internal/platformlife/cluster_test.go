@@ -65,6 +65,27 @@ type platform struct {
 	etcd *etcdWorld
 }
 
+// once is env's, again for as long as ArgoCD has a sync on its way: one look for every read a slow one takes (fakeSeed.lag).
+func (p *platform) once() string {
+	p.t.Helper()
+	end := p.env.once()
+	for n := 0; n < 50 && strings.HasPrefix(end, "defer:") && p.seed.syncing(); n++ {
+		end = p.env.once()
+	}
+	return end
+}
+
+// until is env's, with this once.
+func (p *platform) until(n int) string {
+	p.t.Helper()
+	for range n {
+		if end := p.once(); !strings.HasPrefix(end, "defer:") {
+			return end
+		}
+	}
+	return p.jobs.last()
+}
+
 func newPlatform(t *testing.T, kind string) *platform {
 	t.Helper()
 	p := &platform{env: newEnv(t, kind)}

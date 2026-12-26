@@ -454,6 +454,7 @@ of its own below `DRILL_DIR` (or the temporary directory) with a cluster whose n
   after five minutes, and a restart asked for after that ends. The job of the repair runs beside the replica's own pod.
 - **A machine without room for the database**, for a restore: on 0.6.4 the volume is made there and the database never starts;
   on the chart of the tree the job waits, and goes to a machine that has the room. The jobs of the other instances ask for as much.
+  A new proxy starts beside the old one on that machine; a pod that asks for 1 GiB, as a proxy did before chart 0.7.3, does not.
 - **The portal's part**, which a chart alone cannot do: `drill.py portal` runs the portal's own code
   (`TestMariaDBDrillPortal`) as the service account of `deploy/dbaas-cluster/rbac.yaml`. It makes databases with one and with
   three instances, and one as v0.17 left it, and restores them, also after they were deleted. It resets passwords, and deletes databases with and
@@ -809,7 +810,7 @@ tags and pinned by no release, and in `0.3.2`, whose storage driver formats no d
 ([why](managed-k8s.md#a-storage-driver-that-can-format-a-disk)).
 
 Five versions the BOM of `main` names were published for `0.18.0`, each by its own tag: `proxmox-kamaji-cluster` `0.3.2`, pinned after test sites had shown
-the move to `0.3.1`, which replaces the same pods of the control planes ([what they measured](managed-k8s.md#cpu-of-a-hosted-control-plane)), `database-cluster` `0.7.2`,
+the move to `0.3.1`, which replaces the same pods of the control planes ([what they measured](managed-k8s.md#cpu-of-a-hosted-control-plane)), `database-cluster` `0.7.3`,
 `proxcloud-platform` `0.1.9` (`upgradeFrom` `0.1.2` to `0.1.5`), `proxcloud-services-gateway` `0.4.0` (`upgradeFrom` `0.3.1` to `0.3.3`) and `proxcloud-registry` `0.1.0`,
 a component of its own that is only added. The platform cluster stays on `proxmox-kamaji-cluster` `0.2.1`: a later version would only add a move that changes nothing there.
 
@@ -1466,7 +1467,8 @@ could not be tagged until the next release commit dropped `-dev`. `release/v0.15
 with that BOM, and the pull request after the cut set the BOM on `main` to `0.16.0-dev`. `release/v0.16` was cut
 from `main` at `37d2f5ec` with that BOM, and `main` moved to `0.17.0-dev` after the release `v0.16.1`. `release/v0.17`
 was cut from `main` at `f664a70b` with that BOM, and the pull request after the cut set the BOM on `main` to
-`0.18.0-dev`, so `main` cannot be tagged until the next release commit drops `-dev`. The release branch `release/v0.14`, cut at
+`0.18.0-dev`. `release/v0.18` was cut from `main` at `f73983b2` with that BOM, and the pull request after that cut set `main` to
+`0.19.0-dev`, so `main` cannot be tagged until the next release commit drops `-dev`. The release branch `release/v0.14`, cut at
 the tag `v0.14.0`, was set to `0.14.1-dev` with the same kept BOM (#702), so it could not be tagged
 either: the commit of the candidate `v0.14.1-rc.1` sets its release to `0.14.1-rc.1` (checked on
 2026-12-05 on that commit: `--release` prints `all pins match`, on the BOM and on the thirty-two
