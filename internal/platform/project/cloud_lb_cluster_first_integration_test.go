@@ -115,16 +115,16 @@ func testLBClusterFirstAppliance(t *testing.T) {
 		}
 		return lb
 	}
-	var statuses []string // every status the row was read with
+	// Every status the row was read with, after each try of a pass: one that failed saves its row too, and may have
+	// written the ERROR that this test says is never there.
+	var statuses []string
 	converge := func(what string, done func(*loadBalancer) bool) *loadBalancer {
 		t.Helper()
 		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
-			if !lbClusterPassed(ctx, h, "c1") {
-				continue // another pass is at work: the row may still be the one of before
-			}
+			ran, err := lbClusterTry(ctx, h, "c1")
 			lb := read()
 			statuses = append(statuses, lb.Status)
-			if done(lb) {
+			if ran && err == nil && done(lb) { // else the row may still be the one of before
 				return lb
 			}
 		}

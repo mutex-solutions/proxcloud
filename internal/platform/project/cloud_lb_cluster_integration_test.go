@@ -38,13 +38,19 @@ import (
 // fake ran the state read's script, which makes a pass take longer. So a test's converge reads the row only after a
 // pass of its own.
 func lbClusterPassed(ctx context.Context, h *Handler, clusterID string) bool {
+	ran, _ := lbClusterTry(ctx, h, clusterID)
+	return ran
+}
+
+// lbClusterTry is lbClusterPassed with the error the pass ended with. A test's converge takes no answer from a pass that
+// failed: the row lists what a pass decided before the appliances have it.
+func lbClusterTry(ctx context.Context, h *Handler, clusterID string) (ran bool, err error) {
 	release, ok, err := h.sdnLock.Hold(ctx, "lbc-"+clusterID, lbcLease, 0)
 	if err != nil || !ok {
-		return false
+		return false, err
 	}
 	defer release()
-	_ = h.lbClusterPass(ctx, clusterID, true)
-	return true
+	return true, h.lbClusterPass(ctx, clusterID, true)
 }
 
 // A cluster's balancer from the gateway's state to its release, against Postgres and a fake Proxmox with the pair's
@@ -137,8 +143,8 @@ func TestLBClusterStateConverges(t *testing.T) {
 	converge := func(what string, done func(*loadBalancer) bool) *loadBalancer {
 		t.Helper()
 		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
-			if !lbClusterPassed(ctx, h, "c1") {
-				continue // another pass is at work: the row may still be the one of before
+			if ran, err := lbClusterTry(ctx, h, "c1"); !ran || err != nil {
+				continue // another pass is at work, or this one failed: the row may still be the one of before
 			}
 			if lb := read(); done(lb) {
 				return lb
@@ -327,12 +333,15 @@ func TestLBClusterStateConverges(t *testing.T) {
 		}
 		return row.LockUntil
 	}
-	lockedUntil := func() time.Time { return lockUntil("lbc-c1") }
+	// left is how long a lock is still held, zero or less when it is free. It is asked by the clock the lock is written
+	// with, the database's as this process measured it (lock.ShedLock.Now), which is up to a few milliseconds beside
+	// the process's own: by time.Now() a lock released a moment ago read as held ("a lock outlived its pass", red in CI).
+	left := func(name string) time.Duration { return lockUntil(name).Sub(h.sdnLock.Now(ctx)) }
 	// quiet waits for the passes the PUTs started in the background to end, and returns the count.
 	quiet := func() int {
 		t.Helper()
 		for last, same := passes(), 0; ; time.Sleep(100 * time.Millisecond) {
-			if now := passes(); now != last || lockedUntil().After(time.Now()) {
+			if now := passes(); now != last || left("lbc-c1") > 0 {
 				last, same = now, 0
 			} else if same++; same == 5 {
 				return now
@@ -374,6 +383,7 @@ func TestLBClusterStateConverges(t *testing.T) {
 	for i := 0; i < 6; i++ {
 		state(a)
 	}
+	until("the look of a PUT a minute after the last one", func() bool { return passes() > base })
 	if got := quiet() - base; got != perPass {
 		t.Fatalf("six equal PUTs a minute after the last look started %d passes, want one", got/perPass)
 	}
@@ -417,9 +427,13 @@ func TestLBClusterStateConverges(t *testing.T) {
 	// N3-9 (v0.11.0-rc.2 drill): the balancer's own lock (lb-<id>), which the pass takes inside the cluster's, was
 	// still taken for three minutes whatever happened to its holder, so a change the API was applying when it stopped
 	// went live 190 to 209 s later. It is a lease now, like the cluster's.
+	//
+	// The leases are short for these two steps only. A pass whose lease no extend reached in time stops where it is, and
+	// a second without an answer of the database is no fault of the steps after them.
 	lease, rowLease := lbcLease, lbLease
-	lbcLease, lbLease = 1500*time.Millisecond, 1500*time.Millisecond
-	defer func() { lbcLease, lbLease = lease, rowLease }()
+	longLeases := func() { lbcLease, lbLease = lease, rowLease }
+	defer longLeases() // a failed check must not leave them to the next test
+	lbcLease, lbLease = 3*time.Second, 3*time.Second
 	gate := make(chan struct{})
 	var openGate sync.Once
 	open := func() {
@@ -436,30 +450,30 @@ func TestLBClusterStateConverges(t *testing.T) {
 	f.mu.Unlock()
 	passDone := make(chan struct{})
 	go func() { h.lbClusterConverge(ctx, "c1", true); close(passDone) }()
-	until("a pass in the middle of its work", func() bool { return lockedUntil().After(time.Now()) && lockUntil("lb-"+ext).After(time.Now()) })
-	first, firstRow := lockedUntil(), lockUntil("lb-"+ext)
-	if left := time.Until(first); left > lbcLease {
-		t.Fatalf("an API that dies now leaves the cluster locked for %s, want a lease (%s) at most", left, lbcLease)
+	until("a pass in the middle of its work", func() bool { return left("lbc-c1") > 0 && left("lb-"+ext) > 0 })
+	first, firstRow := lockUntil("lbc-c1"), lockUntil("lb-"+ext)
+	if d := left("lbc-c1"); d > lbcLease {
+		t.Fatalf("an API that dies now leaves the cluster locked for %s, want a lease (%s) at most", d, lbcLease)
 	}
-	if left := time.Until(firstRow); left > lbLease {
-		t.Fatalf("an API that dies now leaves the balancer locked for %s, want a lease (%s) at most", left, lbLease)
+	if d := left("lb-" + ext); d > lbLease {
+		t.Fatalf("an API that dies now leaves the balancer locked for %s, want a lease (%s) at most", d, lbLease)
 	}
 	time.Sleep(2 * lbcLease) // the pass works on, longer than a lease
-	if now := lockedUntil(); !now.After(time.Now()) || !now.After(first) {
+	if now := lockUntil("lbc-c1"); left("lbc-c1") <= 0 || !now.After(first) {
 		t.Fatalf("a pass still at work lost its lock: until %s, first %s", now, first)
 	}
-	if now := lockUntil("lb-" + ext); !now.After(time.Now()) || !now.After(firstRow) {
+	if now := lockUntil("lb-" + ext); left("lb-"+ext) <= 0 || !now.After(firstRow) {
 		t.Fatalf("a pass still at work lost the balancer's lock: until %s, first %s", now, firstRow)
 	}
 	open()
 	<-passDone
-	if lockedUntil().After(time.Now()) || lockUntil("lb-"+ext).After(time.Now()) {
+	if left("lbc-c1") > 0 || left("lb-"+ext) > 0 {
 		t.Fatal("a lock outlived its pass")
 	}
 	// The locks of a pass whose API died in its apply: held, extended by nobody. The state the controller sends
 	// meanwhile is stored and not applied; it is applied by a PUT a lease later.
 	for _, name := range []string{"lbc-c1", "lb-" + ext} {
-		if ok, err := h.sdnLock.Lock(ctx, name, lbcLease, time.Now().UTC()); err != nil || !ok {
+		if ok, err := h.sdnLock.Lock(ctx, name, lbcLease, h.sdnLock.Now(ctx)); err != nil || !ok {
 			t.Fatalf("lock %s: %v %v", name, ok, err)
 		}
 	}
@@ -489,6 +503,7 @@ func TestLBClusterStateConverges(t *testing.T) {
 		return strings.Contains(f.files[len(f.files)-1], worker1+":30080 check")
 	})
 	quiet()
+	longLeases()
 
 	// Two changes 2 to 3 s apart (review of #439): the second arrives while the pass of the first is at work. Its PUT
 	// finds the cluster's lock held and starts no pass, and the state was applied only when the controller sent it
@@ -500,7 +515,7 @@ func TestLBClusterStateConverges(t *testing.T) {
 	f.gate = hold
 	f.mu.Unlock()
 	state(svc("a", 80, 30085))
-	until("the first change's pass in the middle of its work", func() bool { return passes() > base && lockedUntil().After(time.Now()) })
+	until("the first change's pass in the middle of its work", func() bool { return passes() > base && left("lbc-c1") > 0 })
 	state(svc("a", 80, 30086)) // stored; the pass at work read the state before it
 	f.mu.Lock()
 	f.gate = nil
@@ -523,7 +538,7 @@ func TestLBClusterStateConverges(t *testing.T) {
 	f.mu.Unlock()
 	base = passes()
 	state(svc("a", 80, 30087))
-	until("the first change's pass in the middle of its work", func() bool { return passes() > base && lockedUntil().After(time.Now()) })
+	until("the first change's pass in the middle of its work", func() bool { return passes() > base && left("lbc-c1") > 0 })
 	state(svc("a", 80, 30088)) // stored; the look after the first pass finds it
 	f.mu.Lock()
 	f.gate, f.gateOn = gate2, worker1+":30087 check" // the passes after the one that applies the first change
@@ -572,7 +587,7 @@ func TestLBClusterStateConverges(t *testing.T) {
 	}
 	close(stop)
 	<-flapped
-	if lockedUntil().After(time.Now()) {
+	if left("lbc-c1") > 0 {
 		t.Fatal("the converge of a changing state kept its lock")
 	}
 	state(a)
@@ -788,11 +803,13 @@ func TestLBClusterStateConverges(t *testing.T) {
 	}
 
 	// The release revokes the credential before anything else: while a converge holds the cluster, the rest waits for
-	// the next sweep, but no PUT can build anything any more.
-	held, ok, err := h.sdnLock.Wait(ctx, "lbc-c1", time.Minute, 5*time.Second)
+	// the next sweep, but no PUT can build anything any more. The converge keeps the lock for as long as it works, as a
+	// real one does, however long the release's 30 s of asking take on a busy machine.
+	held, ok, err := h.sdnLock.Hold(ctx, "lbc-c1", lbcLease, 30*time.Second)
 	if err != nil || !ok {
 		t.Fatalf("lock: %v %v", ok, err)
 	}
+	defer held() // a failed check must not leave it extending the lock
 	if err := h.LBReleaseCluster(ctx, "svc", "p1", "c1"); err == nil {
 		t.Fatal("the release went on while a converge ran")
 	}
