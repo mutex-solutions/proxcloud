@@ -113,10 +113,21 @@ func (h *Handler) kamajiSettleGPUs(ctx context.Context, compute *externalservice
 			return err
 		}
 	}
-	if geForce {
-		return nil
+	if !geForce {
+		if err := h.kamajiNoGeForce(ctx, compute, more); err != nil {
+			return err
+		}
 	}
-	return h.kamajiNoGeForce(ctx, compute, more)
+	if len(fresh) > 0 {
+		image, err := h.kamajiDriverImageNow(ctx, compute, d, c.version)
+		if err != nil {
+			return err
+		}
+		for _, ng := range fresh {
+			ng.ImageVariant, ng.ImageID = gpuImageVariant, image
+		}
+	}
+	return nil
 }
 
 // kamajiGPUsOffered says whether the operator offers node groups with GPUs on a Kubernetes provider (config.notOffered) and GeForce
@@ -160,14 +171,6 @@ func (h *Handler) kamajiFreshGPUs(ctx context.Context, compute *externalservice.
 	if err != nil {
 		return errPVEUnavailable
 	}
-	rows, err := ps.C.ClusterResources(ctx, "vm")
-	if err != nil {
-		return errPVEUnavailable.WithCause(err)
-	}
-	image, err := KamajiDriverImage(rows, d, c.version)
-	if err != nil {
-		return err
-	}
 	for _, ng := range fresh {
 		if !strings.HasPrefix(ng.GPUs.Model, "nvidia-") {
 			return gpuConflict("Node group %q: %s GPUs are not available for node groups, only NVIDIA ones are. Choose another flavor.", ng.Name, ng.GPUs.Model)
@@ -181,7 +184,7 @@ func (h *Handler) kamajiFreshGPUs(ctx context.Context, compute *externalservice.
 		if err := ng.GPUs.Validate(); err != nil {
 			return gpuConflict("Node group %q: %v. Contact the operator.", ng.Name, err)
 		}
-		ng.GPUs.Taint, ng.ImageVariant, ng.ImageID = ordinary, gpuImageVariant, image
+		ng.GPUs.Taint = ordinary
 	}
 	return nil
 }
@@ -240,6 +243,65 @@ func KamajiDriverImage(rows []pve.ClusterResource, d kamaji.ClusterDefaults, ver
 		}
 	}
 	return line, nil
+}
+
+// kamajiImagesKey carries what kamajiDriverImageNow holds for a request.
+type kamajiImagesKey struct{}
+
+// kamajiImagesWait is how long a request waits for a delete or another assignment of a node image.
+const kamajiImagesWait = 10 * time.Second
+
+// kamajiHoldImages holds the node image lock from the first driver image lookup through the write of the cluster values.
+// Changes that do not pick a driver image never take the lock.
+func kamajiHoldImages(ctx context.Context) (held context.Context, release func()) {
+	var unlock func()
+	return context.WithValue(ctx, kamajiImagesKey{}, &unlock), func() {
+		if unlock != nil {
+			unlock()
+		}
+	}
+}
+
+// Read Proxmox after taking the lock: a concurrent delete may just have removed the image.
+func (h *Handler) kamajiDriverImageNow(ctx context.Context, compute *externalservice.ExternalService, d kamaji.ClusterDefaults, version string) (string, error) {
+	ps, err := h.pveFor(compute)
+	if err != nil {
+		return "", errPVEUnavailable
+	}
+	if unlock, ok := ctx.Value(kamajiImagesKey{}).(*func()); ok && *unlock == nil {
+		wait, cancel := context.WithTimeout(ctx, kamajiImagesWait)
+		defer cancel()
+		release, err := templateupdates.HoldNvidiaNodeImages(wait, h.cloud.DB(), version)
+		if errors.Is(err, context.DeadlineExceeded) {
+			return "", gpuConflict("An image with the NVIDIA driver is being assigned or deleted. Try again in a minute.")
+		}
+		if err != nil {
+			return "", err
+		}
+		*unlock = release
+	}
+	rows, err := ps.C.ClusterResources(ctx, "vm")
+	if err != nil {
+		return "", errPVEUnavailable.WithCause(err)
+	}
+	image, err := KamajiDriverImage(rows, d, version)
+	if err != nil {
+		return "", err
+	}
+	// Cluster inventory can lag even after a successful destroy. Verify every selected pin on its node,
+	// including the withdrawal tag written before a destroy whose result may still be unknown.
+	pins := kamaji.ImageTemplates(image)
+	for _, row := range rows {
+		if row.VMID == 0 || pins[row.Node] != row.VMID {
+			continue
+		}
+		cfg, err := ps.C.GetVMConfig(ctx, row.Node, row.VMID)
+		row.Tags = cfg.Str("tags")
+		if err != nil || cfg.Str("name") != row.Name || cfg.Int("template") != 1 || !templateupdates.ServesKubernetes(row, gpuImageOS, version) {
+			return "", gpuConflict("The node image with the NVIDIA driver for Kubernetes %s cannot be used. Check the image and try again.", version).WithCause(err)
+		}
+	}
+	return image, nil
 }
 
 // kamajiGPUsStay refuses an image, for the upgrade of a node group with GPUs, that is not on every Proxmox node where the

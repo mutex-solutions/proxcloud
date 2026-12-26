@@ -119,7 +119,7 @@ func TestGPUPoolsOfferNothingBesideABadEntry(t *testing.T) {
 func TestGPUPoolsCount(t *testing.T) {
 	site := &gpuSite{
 		maps: map[string][]string{"k8s-p40": {
-			scanned("n1", "0000:16:00.0", "1"), scanned("n1", "0000:17:00.0", "2"), scanned("n1", "0000:18:00.0", "3"), scanned("n1", "0000:19:00.0", "4"), scanned("n1", "0000:1a:00.0", "5"),
+			scanned("n1", "0000:16:00.0", "1"), scanned("n1", "0000:17:00.0", "2"), scanned("n1", "0000:18:00.0", "3"), scanned("n1", "0000:19:00.0", "4"), scanned("n1", "0000:1a:00.0", "5"), scanned("n1", "0000:1b:00.0", "6"),
 			scanned("n2", "0000:16:00.0", "1"), scanned("n2", "0000:17:00.0", "2"), scanned("n3", "0000:16:00.0", "1")}},
 		vms: map[string][]string{
 			"n1/101": {"mapping=k8s-p40,pcie=1", "mapping=k8s-p40,pcie=1"}, "n1/900": {"mapping=k8s-p40"}, "n1/102": {},
@@ -131,7 +131,7 @@ func TestGPUPoolsCount(t *testing.T) {
 			t.Error("the holds were read after the VMs")
 		}
 		// 101 is being restored and its config names its cards again: it has two, not four.
-		return []GPUHold{{Node: "n1", MappingIDs: []string{"k8s-p40", "k8s-p40"}, VMID: 101, AtWork: true}}, nil
+		return []GPUHold{{Node: "n1", MappingIDs: []string{"k8s-p40"}}, {Node: "n1", MappingIDs: []string{"k8s-p40", "k8s-p40"}, VMID: 101, AtWork: true}}, nil
 	}
 	promises := func(context.Context) (GPUPending, error) {
 		if len(site.reads) != 0 {
@@ -146,11 +146,13 @@ func TestGPUPoolsCount(t *testing.T) {
 	}
 	pools := readPools(t, site, holds, promises)
 	n1, n2, n3 := pools["n1 k8s-p40"], pools["n2 k8s-p40"], pools["n3 k8s-p40"]
-	if len(n1.Cards) != 5 || len(n1.Holders) != 4 || n1.Free() != 1 {
+	if len(n1.Cards) != 6 || len(n1.Holders) != 5 || n1.Free() != 1 {
 		t.Errorf("n1: %+v", n1)
 	}
-	if !slices.ContainsFunc(n1.Holders, func(h GPUHolder) bool { return h.VMID == 0 && h.Name == "a node to come" }) {
-		t.Errorf("who holds a card without a VM: %+v", n1.Holders)
+	for _, name := range []string{"a server being built", "a node to come"} {
+		if !slices.ContainsFunc(n1.Holders, func(h GPUHolder) bool { return h.VMID == 0 && h.Name == name }) {
+			t.Errorf("%s holds a card without a VM: %+v", name, n1.Holders)
+		}
 	}
 	if n2.Free() != 2 {
 		t.Errorf("n2: %+v", n2)
@@ -172,7 +174,7 @@ func TestGPUPoolsCount(t *testing.T) {
 	if slices.Contains(site.reads, "check n3") {
 		t.Error("a node that does not answer was asked again")
 	}
-	if total, free, perNode := (GPUPools{n1, n2, n3}).Count("p40"); total != 8 || free != 3 || perNode != 2 {
+	if total, free, perNode := (GPUPools{n1, n2, n3}).Count("p40"); total != 9 || free != 3 || perNode != 2 {
 		t.Errorf("%d cards, %d free, %d for one node", total, free, perNode)
 	}
 	if total, _, _ := (GPUPools{n1}).Count("other"); total != 0 {

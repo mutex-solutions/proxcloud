@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -282,6 +283,11 @@ func (h *Handler) templateUpdatesWithdraw(w http.ResponseWriter, r *http.Request
 // its image when the provider's map moves on), and the node image of a managed-services platform. A Kubernetes
 // provider that names no Proxmox provider counts for every one. A read error refuses the delete.
 func (h *Handler) templateUsers(ctx context.Context, serviceID, node string, vmid int) ([]string, error) {
+	return h.templateUsersWithClusters(ctx, serviceID, node, vmid, nil)
+}
+
+// A driver image may be named only in the live values. Share one read of each Kubernetes provider across the images on a page.
+func (h *Handler) templateUsersWithClusters(ctx context.Context, serviceID, node string, vmid int, live *nodeImageUsage) ([]string, error) {
 	names := func(image any) bool {
 		s, _ := image.(string)
 		return kamaji.ImageTemplates(s)[node] == vmid
@@ -290,31 +296,83 @@ func (h *Handler) templateUsers(ctx context.Context, serviceID, node string, vmi
 	if err != nil {
 		return nil, err
 	}
+	providers := map[string]*externalservice.ExternalService{}
+	for i := range services {
+		if services[i].IsProxmox() {
+			providers[services[i].ID] = &services[i]
+		}
+	}
+	target := providers[serviceID]
+	root := func(es *externalservice.ExternalService) string {
+		if fp, ok := live.roots[es.ID]; ok {
+			return fp
+		}
+		var fp string
+		if ps, err := h.pveFor(es); err == nil {
+			fp = ps.C.ClusterCAFingerprint(ctx, node)
+		}
+		live.roots[es.ID] = fp
+		return fp
+	}
+	// Two registrations may use different nodes of one cluster. Only distinct, known roots rule out a matching pin.
+	onSite := func(recorded string) bool {
+		owner := providers[recorded]
+		if recorded == serviceID || owner == nil || target == nil || slices.ContainsFunc(owner.PVEConfig().Endpoints(), target.PVEAnswersAt) {
+			return true
+		}
+		a, b := root(owner), root(target)
+		return a == "" || b == "" || a == b
+	}
 	out := []string{}
 	for i := range services {
 		es := &services[i]
 		if !es.IsKamaji() {
 			continue
 		}
+		if live != nil {
+			// The default may have moved since these clusters were created.
+			uses, ok := live.clusters[es.ID]
+			if !ok {
+				if h.kamajiFor == nil {
+					err = errors.New("Kubernetes access is not wired")
+				} else if ks, e := h.kamajiFor(es); e != nil {
+					err = e
+				} else {
+					uses, err = ks.NodeImageUsers(ctx)
+				}
+				if err != nil {
+					slog.WarnContext(ctx, "driver image: read the clusters", "serviceId", es.ID, "err", err)
+					return nil, &templateupdates.LifecycleError{Status: http.StatusBadGateway, Code: "clusters_unreadable",
+						Message: fmt.Sprintf("The clusters of Kubernetes provider %q could not be read. A node group may use this image.", es.Name)}
+				}
+				live.clusters[es.ID] = uses
+			}
+			for _, u := range uses {
+				if names(u.Image) && onSite(u.Compute) {
+					out = append(out, fmt.Sprintf("cluster %s of project %s, node group %s", u.Cluster, u.Project, u.Group))
+				}
+			}
+		}
 		d := es.KamajiConfig().Defaults
-		if d.ProxmoxServiceID != "" && d.ProxmoxServiceID != serviceID && !slices.ContainsFunc(services, func(p externalservice.ExternalService) bool {
-			return p.ID == serviceID && p.PVEAnswersAt(d.PVEAPIURL) // the same Proxmox cluster, registered twice
-		}) {
+		mayHold := target == nil || target.MayHoldWorkers(d)
+		if !mayHold && live == nil {
 			continue
 		}
+		// Only ask Proxmox about a registration when the node and VMID match.
+		pinned := func(image string) bool { return names(image) && (mayHold || onSite(d.ProxmoxServiceID)) }
 		for version, image := range d.Versions {
-			if names(image) {
+			if pinned(image) {
 				out = append(out, fmt.Sprintf("Kubernetes provider %q, version %s", es.Name, version))
 			}
 		}
 		for variant, byVersion := range d.ImageVariants {
 			for version, image := range byVersion {
-				if names(image) {
+				if pinned(image) {
 					out = append(out, fmt.Sprintf("Kubernetes provider %q, image variant %s of version %s", es.Name, variant, version))
 				}
 			}
 		}
-		if h.cloud == nil {
+		if live != nil || h.cloud == nil {
 			continue
 		}
 		clusters, err := h.cloud.FindByServiceAndType(ctx, es.ID, cloud.TypeKubernetesCluster)
@@ -341,13 +399,13 @@ func (h *Handler) templateUsers(ctx context.Context, serviceID, node string, vmi
 			for _, c := range in.Status.Clusters {
 				used = used || c.Templates[node] == vmid
 			}
-			if in.ServiceID == serviceID && used {
+			if used && (in.ServiceID == serviceID || live != nil && onSite(in.ServiceID)) {
 				out = append(out, fmt.Sprintf("managed-services platform %q", in.Name))
 			}
 		}
 	}
 	slices.Sort(out)
-	return out, nil
+	return slices.Compact(out), nil
 }
 
 func (h *Handler) templateUpdatesDelete(w http.ResponseWriter, r *http.Request) {

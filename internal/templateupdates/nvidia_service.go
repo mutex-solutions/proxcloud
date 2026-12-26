@@ -31,7 +31,7 @@ const NvidiaLicence = "The NVIDIA driver is NVIDIA's software. NVIDIA's licence 
 var ErrNvidiaLicence = &LifecycleError{Status: http.StatusConflict, Code: "licence_not_accepted", Message: NvidiaLicence + ". Confirm it with acceptLicence: true"}
 
 // errNvidiaBusy: another call or a job holds NvidiaImagesLock.
-var errNvidiaBusy = lcErr(http.StatusConflict, "busy", "An image with the driver is being published or deleted on this provider at the moment; try again in a minute")
+var errNvidiaBusy = lcErr(http.StatusConflict, "busy", "An image with the driver is being published, deleted or given to a node group. Try again in a minute")
 
 // nvidiaRetryAfter is when a follow-up run that failed is tried once more by itself: Ubuntu publishes a kernel some hours
 // before its driver module at times.
@@ -386,14 +386,15 @@ type NvidiaImage struct {
 	UpdatedAt   time.Time `json:"updatedAt"`
 	Warnings    []string  `json:"warnings,omitempty"`
 	// Users name what still clones from the template (TemplateUsers): it cannot be deleted.
-	Users []string `json:"users"`
+	Users        []string `json:"users"`
+	UsageProblem string   `json:"usageProblem,omitempty"` // the users could not be checked; deletion is unsafe
 }
 
 // nvidiaListed bounds the jobs without an image that the page shows; an image that is there is always listed.
 const nvidiaListed = 50
 
 // NvidiaImages lists a provider's jobs, newest first. rows are its cluster's VMs.
-func (s *Service) NvidiaImages(ctx context.Context, serviceID string, rows []pve.ClusterResource, users TemplateUsers) ([]NvidiaImage, error) {
+func (s *Service) NvidiaImages(ctx context.Context, serviceID string, rows []pve.ClusterResource, serverUsers, nodeUsers TemplateUsers) ([]NvidiaImage, error) {
 	recs, err := s.Nvidia.NvidiaOf(ctx, serviceID)
 	if err != nil {
 		return nil, err
@@ -427,7 +428,18 @@ func (s *Service) NvidiaImages(ctx context.Context, serviceID string, rows []pve
 			if r.offered(rows) {
 				v.State = "offered"
 			}
-			if v.Users, err = users(ctx, serviceID, p.Node, r.VMID); err != nil {
+			users := serverUsers
+			if p.Variant == "kubernetes" {
+				users = nodeUsers
+			}
+			names, err := users(ctx, serviceID, p.Node, r.VMID)
+			var le *LifecycleError
+			switch {
+			case err == nil:
+				v.Users = names
+			case p.Variant == "kubernetes" && errors.As(err, &le) && le.Code == "clusters_unreadable":
+				v.UsageProblem = le.Message
+			default:
 				return nil, err
 			}
 		}
@@ -465,6 +477,19 @@ func (s *Service) DeleteNvidia(ctx context.Context, pv DeletePVE, users Template
 		return nil, errNvidiaBusy
 	}
 	defer release()
+	if p.Variant == "kubernetes" {
+		// Bound the second connection wait even if the advisory lock pool is full.
+		wait, cancel := context.WithTimeout(ctx, time.Second)
+		unlock, ok, err := s.DB.TryAdvisoryLock(wait, NvidiaNodeImagesLock(p.KubernetesVersion))
+		cancel()
+		if errors.Is(err, context.DeadlineExceeded) || err == nil && !ok {
+			return nil, errNvidiaBusy
+		}
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+	}
 	if r, err = s.Nvidia.LoadNvidia(ctx, id); err != nil {
 		return nil, err
 	}
@@ -519,6 +544,20 @@ func (s *Service) DeleteNvidia(ctx context.Context, pv DeletePVE, users Template
 		}
 		if cfg, gone, err = read(); err != nil {
 			return nil, err
+		}
+	}
+	// A lost destroy response or an interrupted wait does not stop the task. Take the image out of
+	// selection on the node first. A retry can finish the delete even if this process dies.
+	if !gone && p.Variant == "kubernetes" && !hasTagValue(cfg.Str("tags"), pve.TagTemplateWithdrawn) {
+		tags := editTags(cfg.Str("tags"), nil, []string{pve.TagTemplateWithdrawn})
+		if err := setTags(ctx, pv, p.Node, r.VMID, cfg, tags); err != nil {
+			return nil, err
+		}
+		if cfg, gone, err = read(); err != nil {
+			return nil, err
+		}
+		if !gone && !hasTagValue(cfg.Str("tags"), pve.TagTemplateWithdrawn) {
+			return nil, lcErr(http.StatusConflict, "template_mismatch", "The template changed during deletion. Check it and try again.")
 		}
 	}
 	if gone {

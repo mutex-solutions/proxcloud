@@ -20,9 +20,9 @@
   `internal/templateupdates/nvidia.go`).
 - **An image is offered only when a machine made from it has booted and its kernel, driver module and libraries fit.** A job that fails or is cut
   off removes what it had made. The test has no card: run `nvidia-smi` on a first server with a GPU.
-- **The images follow the plain ones.** When a newer plain image or a newer Kubernetes version is published, the portal adds the driver to it too, until
-  you delete all images of that kind (one server line, or all Kubernetes node images). The two newest server images of each node stay; a
-  node image stays until you delete it.
+- **The images follow the plain ones.** The portal adds the driver to newer versions of each server image you select. It follows new
+  Kubernetes versions only after you make a Kubernetes node image with the driver. Delete all images of one server line or all Kubernetes
+  node images to stop following them. The portal keeps the two newest server images per node and all node images until you delete them.
 - The switch for GeForce cards (`config.nvidiaDriver.geforce`) is in the same dialog when the site has such a card. It is the one of the
   provider's **GPU** tab.
 
@@ -37,6 +37,10 @@ not with a card.
 
 ### Fixed
 
+- **Template updates** protects both worker images during a rollout. To check image use, update the management role from
+  `deploy/mgmt-cluster/rbac.yaml` or use `proxcloud-platform` 0.1.10 or later. While clusters cannot be read, node images cannot be deleted
+  but server images remain available. **Add NVIDIA driver** leaves the GeForce setting alone if a refresh hides its switch.
+- The dashboard and the project's **Quota** tab warn when the portal cannot read cluster reservations and may show reserved GPUs as free.
 - A command that the portal runs in a guest and that a signal killed (no memory left, for example) counted as a success. It is a failure now, for
   the scripts above, the smoke tests, and what the portal does in a load balancer's appliance (`internal/cloud/pve/agent.go`).
 - Two smoke tests could run on the one static address of the smoke-test network when the portal had stopped in the middle of the first.

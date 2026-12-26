@@ -1,9 +1,11 @@
 // GET /admin/service/{id}/gpu-info (cloudadmin.go gpuInfo), as far as the numbers go: the cards of a region by model. gpus are the
-// cards for servers, kubernetes those set apart for the nodes of clusters, by Proxmox node and mapping. No card is both.
+// cards for servers, kubernetes those set apart for the nodes of clusters, by Proxmox node and mapping. No card is both. problems say
+// why the numbers may be wrong: when the clusters cannot be read, a card held for one of their nodes counts as free.
 export type GpuRegionCapacity = {
   region: string
   gpus: Array<{ name: string; total: number; inUse: number }>
   kubernetes?: Array<{ model: string; total: number; free: number }>
+  problems?: string[]
 }
 
 export type GpuCount = { total: number; free: number }

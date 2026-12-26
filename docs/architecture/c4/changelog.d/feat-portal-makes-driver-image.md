@@ -8,6 +8,13 @@
   of a dead process left running, whose lock is gone.
 - New lock per provider, `templateupdate-nvidia-images:<service>`: deletes and publishes of these images, the look for newer plain
   images, and a save that changes `config.templates`. The publish also takes the lifecycle lock of the plain image's import.
+- Node image selection and deletion share `templateupdate-nvidia-nodes:<version>` across provider registrations. Selection verifies each
+  template on its node. Deletion tags it withdrawn before starting the task so a lost response cannot put it back in use.
+- The admin API checks Applications, MachineDeployments, active MachineSets and pending ProxmoxMachines against each cluster's recorded
+  compute provider. For matching pins across registrations, it compares the Proxmox cluster root fingerprints, not just API addresses.
+  The management role adds list access to MachineSets and ProxmoxMachineTemplates (`proxcloud-platform` 0.1.10).
+- Only upgrades of clusters with GPU groups refresh the worker image cache. The refresh runs after placement unlocks and reads only
+  the changed Kubernetes provider, with a ten-second deadline.
 - The API image has four scripts of `images/` in it (`images/embed.go`), the files that Packer and image-builder run. The network and cloud part of
   `images/k8s-build-cleanup.sh` moved into `images/k8s-node-cleanup.sh`, which both run.
 - New relation, inside the site: a guest that the API started on the smoke-test network fetches packages from Ubuntu's archive and

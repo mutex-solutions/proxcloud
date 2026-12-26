@@ -1249,6 +1249,9 @@ export default function ProjectDetailPage() {
                       })}
                     </div>
                   )}
+                  {(gpuInfo.data?.data ?? []).flatMap((r) => r.problems ?? []).map((p) => (
+                    <p key={p} role="status" className="break-words text-sm text-destructive">{p}</p>
+                  ))}
                 </div>
 
                 <div className="border-t pt-4">

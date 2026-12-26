@@ -98,7 +98,8 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 		return
 	}
 	defer release()
-	ctx = kamajiReadOnce(ctx)
+	ctx, releaseImages := kamajiHoldImages(kamajiReadOnce(ctx))
+	defer releaseImages()
 	unhold, err := h.kamajiAdmitCluster(ctx, proj, compute, ks, &spec)
 	defer unhold() // once the row is there: the quota finds the cluster by it
 	if err != nil {
@@ -242,6 +243,12 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "managed kubernetes is not available")
 		return true
 	}
+	// A committed change needs only this provider's rows. Never wait on another site or hold placement for the refresh.
+	refreshGroups := func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), kamajiReadTimeout)
+		defer cancel()
+		h.refreshKamajiProvider(ctx, proj.ID, es, ks)
+	}
 	switch action {
 	case "GET_KUBECONFIG":
 		kc, err := ks.AdminKubeconfig(r.Context(), proj.ID, cr.ExternalID)
@@ -273,15 +280,24 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			return true
 		}
 		defer release()
-		placer := h.kamajiPlacer(r.Context(), ks, compute, proj, cr)
+		ctx, releaseImages := kamajiHoldImages(r.Context())
+		defer releaseImages()
+		placer := h.kamajiPlacer(ctx, ks, compute, proj, cr)
+		var hasGPUs bool
 		err = ks.PatchClusterChartValues(r.Context(), cr.ExternalID, func(values map[string]any, chartVersion string) error {
+			hasGPUs = len(kamaji.GPUNodeGroups(values)) > 0
 			return kamajiUpgradeValues(values, chartVersion, version, d, placer)
 		})
 		if err != nil {
 			h.fail(w, err)
 			return true
 		}
+		releaseImages() // the Application now protects the pin; do not hold the lock through the sync
 		kamajiPruneMachineDeployments(r.Context(), ks, proj.ID, cr.ExternalID)
+		if hasGPUs {
+			release()
+			refreshGroups()
+		}
 		httpx.OK(w, map[string]any{"result": "UPGRADING"})
 		return true
 
@@ -323,7 +339,9 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			return true
 		}
 		defer release()
-		r = r.WithContext(kamajiReadOnce(r.Context()))
+		ctx, releaseImages := kamajiHoldImages(kamajiReadOnce(r.Context()))
+		defer releaseImages()
+		r = r.WithContext(ctx)
 		// What the edit adds is held until the values are written, or the edit is refused.
 		unhold, err := h.KamajiCheckNodeGroups(r.Context(), proj, compute, d, ks, cr, groups)
 		defer func() { unhold() }()
@@ -338,8 +356,10 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			unhold, err = h.kamajiHoldQuota(r.Context(), proj, compute, d, ks, cr, groups)
 			return err
 		}
+		var hadGPUs bool
 		err = ks.PatchClusterChartValues(r.Context(), cr.ExternalID, func(values map[string]any, chartVersion string) error {
 			had := kamaji.GPUNodeGroups(values)
+			hadGPUs = len(had) > 0
 			if err := kamajiSetGroupsValues(values, chartVersion, groups, d, placer); err != nil {
 				return err
 			}
@@ -352,11 +372,15 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, err)
 			return true
 		}
+		releaseImages() // the Application now protects the pin; do not hold the lock through the sync
 		kamajiPruneMachineDeployments(r.Context(), ks, proj.ID, cr.ExternalID)
-		// The quota falls back to the cluster's row when the management cluster does not answer (kamajiReserve), so the new
-		// bounds go there now and not with the next sync.
-		if slices.ContainsFunc(groups, autoscales) || slices.ContainsFunc(nodeGroupsWanted(cr), autoscales) {
-			h.refreshKamajiClusters(context.WithoutCancel(r.Context()), proj)
+		// Keep both the quota fallback (kamajiReserve) and the node images on the row current, including after a group is removed.
+		if hadGPUs || slices.ContainsFunc(groups, func(g kamaji.NodeGroup) bool { return g.GPUs != nil }) ||
+			slices.ContainsFunc(groups, autoscales) || slices.ContainsFunc(nodeGroupsWanted(cr), autoscales) {
+			unhold() // the next placement counts the live groups, not these reservations too
+			unhold = func() {}
+			release()
+			refreshGroups()
 		}
 		httpx.OK(w, map[string]any{"result": "UPDATING"})
 		return true
@@ -718,9 +742,13 @@ func (h *Handler) refreshKamajiClusters(ctx context.Context, p *Project) {
 		if err != nil {
 			continue
 		}
-		if _, err := providers.Reconcile(ctx, ks.SyncProvider(es.KamajiRegion(), p.ID), h.cloud, es.ID, time.Now().UTC()); err != nil {
-			slog.Warn("kamaji: live cluster list refresh", "project", p.ID, "service", svcID, "err", err)
-		}
+		h.refreshKamajiProvider(ctx, p.ID, es, ks)
+	}
+}
+
+func (h *Handler) refreshKamajiProvider(ctx context.Context, projectID string, es *externalservice.ExternalService, ks *kamaji.Service) {
+	if _, err := providers.Reconcile(ctx, ks.SyncProvider(es.KamajiRegion(), projectID), h.cloud, es.ID, time.Now().UTC()); err != nil {
+		slog.Warn("kamaji: live cluster list refresh", "project", projectID, "service", es.ID, "err", err)
 	}
 }
 

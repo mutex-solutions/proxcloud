@@ -1092,14 +1092,27 @@ Node images stay until the operator deletes them: a node group that names one cl
 
 `DELETE /admin/template-updates/nvidia/{id}` destroys one image with the disks its config names. It is refused (409) while a linked clone
 uses its disk (`linked_clones`) or something names it (`template_in_use`, `details.users`: a node group, a version or image variant of a
-Kubernetes provider, a platform, an entry of `config.templates`). Servers are full clones and are not touched. An image that is already gone
-frees its record only (`unchanged: true`).
+Kubernetes provider, a platform, an entry of `config.templates`). The check uses each cluster's recorded Proxmox provider, not the
+current default. If no record exists it counts the cluster on every provider. Two registrations can reach one Proxmox cluster at different
+addresses. If a worker names the same node and VMID through another registration, deletion stays blocked unless the portal can read
+and distinguish the two cluster root certificates (`pve-root-ca.pem`).
+
+During a rollout the portal checks both the Application and what Cluster API can still clone, including a removed group whose
+MachineDeployment is still there. A retained template alone is not a user.
+
+The management account needs to list MachineSets and ProxmoxMachineTemplates. Apply the updated `deploy/mgmt-cluster/rbac.yaml` or
+use `proxcloud-platform` chart 0.1.10 or later. If the portal cannot check the clusters, it shows `usageProblem` on node images and
+refuses their deletion with 502 `clusters_unreadable`. Server images remain available. Servers are full clones and are not touched.
+An image that is already gone frees its record only (`unchanged: true`).
 
 One lock per provider (`templateupdate-nvidia-images:<service>`, shared by all replicas) is held by a delete, by the removal of older images,
 by the publish and by the look for newer plain images; a save of the provider that changes `config.templates` takes it too. A delete or
-such a save that finds it taken answers 409 (`busy`): try again in a minute. What the delete goes by (the record, the template, the pins and the
-other users) is read while it has the lock. So no image is destroyed because of something that was read before a pin was saved, or before
-another delete gave its VM number to a new one.
+such a save that finds it taken answers 409 (`busy`): try again in a minute.
+
+A node image delete also takes a lock per Kubernetes version, across registrations and sites. A cluster create, group edit or upgrade
+that selects a driver image holds this lock until it writes the Application. It waits up to 10 seconds, then returns 409. The portal
+checks the selected templates on their own nodes because the cluster inventory can lag. Before asking Proxmox to destroy a node image,
+it tags the template `pc-tu-withdrawn`. If the delete is interrupted, the template stays out of selection. Retry **Delete** to finish.
 
 **Not run on a Proxmox host yet:** see [Open items](#7-open-items).
 

@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -23,13 +25,16 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/admin"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pveflavor"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
+	"github.com/mutex-solutions/proxcloud/internal/templateupdates"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
+	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
 // gpuRig is scaleRig on a site that gives Kubernetes nodes GPUs: two Proxmox nodes, a mapping of RTX 3090 with three cards on pve1
@@ -167,6 +172,10 @@ func (r *gpuRig) answer(path string) (string, bool) {
 		return "[" + strings.Join(rows, ",") + "]", true
 	case strings.HasPrefix(path, "/nodes/") && strings.HasSuffix(path, "/config"):
 		p := strings.Split(path, "/")
+		if v := r.templates[p[2]+"="+p[4]]; v != "" {
+			image := templateupdates.NvidiaPayload{OS: "ubuntu-2604", Variant: "kubernetes", KubernetesVersion: v, BuildVersion: "202612250000"}
+			return fmt.Sprintf(`{"template":1,"name":%q,"tags":%q}`, image.Name(), image.Tags()), true
+		}
 		n, ok := r.hostpci[p[2]][p[4]]
 		if !ok {
 			return "", false
@@ -189,7 +198,7 @@ func (r *gpuRig) sees(id string) {
 	for _, pin := range slices.Sorted(maps.Keys(r.templates)) {
 		node, vmid, _ := strings.Cut(pin, "=")
 		v := r.templates[pin]
-		r.vms += fmt.Sprintf(`,{"type":"qemu","template":1,"vmid":%s,"node":%q,"pool":"pc-templates","name":"ubuntu-2604-nvidia-kube-v%s","tags":"pc-k8s;pc-k8s-%s;pc-k8s-os-ubuntu-2604-nvidia;pc-v-202612250000"}`,
+		r.vms += fmt.Sprintf(`,{"type":"qemu","template":1,"vmid":%s,"node":%q,"pool":"pc-templates","name":"ubuntu-2604-nvidia-kube-v%s-202612250000","tags":"pc-k8s;pc-k8s-%s;pc-k8s-os-ubuntu-2604-nvidia;pc-v-202612250000"}`,
 			vmid, node, v, strings.ReplaceAll(v, ".", "-"))
 	}
 	for node, vms := range r.hostpci {
@@ -918,6 +927,432 @@ func TestGPUNodeGroupUpgradeNeedsTheImageOnEveryNode(t *testing.T) {
 	r.ok("a cluster without GPUs", code, body)
 	code, body = r.upgrade(rowID, "1.36.3")
 	r.ok("its upgrade", code, body)
+}
+
+type upgradeKube struct {
+	*scaleKube
+	afterWrite func(context.Context, string)
+}
+
+func (k *upgradeKube) ListApplications(ctx context.Context, ns, selector string) ([]map[string]any, error) {
+	if k.afterWrite != nil {
+		k.afterWrite(ctx, selector)
+	}
+	return k.scaleKube.ListApplications(ctx, ns, selector)
+}
+
+// Placement may read sibling providers before the write. A cache refresh afterwards must not wait for them.
+func TestNodeGroupRefreshAfterWrite(t *testing.T) {
+	r := newGPURig(t, pgdoc.M{"gpu": pgdoc.M{"*": 2}})
+	r.secondProvider()
+	r.templates["pve1=9600"], r.templates["pve2=9601"] = "1.36.3", "1.36.3"
+	r.sees("")
+	k := &upgradeKube{scaleKube: r.kube}
+	r.h.SetKamaji(func(es *externalservice.ExternalService) (*kamaji.Service, error) {
+		return kamaji.NewWithAPI(k, es.KamajiConfig(), es.ID), nil
+	})
+	for _, tc := range []struct {
+		name, groups, edit string
+		want               int
+	}{
+		{"CPU upgrade", cpu1, "", 0},
+		{"GPU upgrade", gpu1, "", 1},
+		{"add GPU group", cpu1, cpu1 + "," + gpu1, 1},
+	} {
+		row, _, code, body := r.make("test", tc.groups)
+		r.ok("create", code, body)
+		reads := 0
+		r.kube.onApply = func() {
+			k.afterWrite = func(ctx context.Context, selector string) {
+				if strings.Contains(selector, kamaji.LabelService+"=k8s2") {
+					t.Errorf("%s contacted the other provider after the write", tc.name)
+					// Simulate a provider that never answers, with a safety timeout for the test.
+					wait, cancel := context.WithTimeout(ctx, time.Second)
+					defer cancel()
+					<-wait.Done()
+					return
+				}
+				reads++
+				if _, ok := ctx.Deadline(); !ok {
+					t.Errorf("%s: refresh has no deadline", tc.name)
+				}
+				if n, err := r.db.C("pveQuotaReservation").Count(ctx, pgdoc.M{}); err != nil || n != 0 {
+					t.Errorf("%s: refresh kept %d quota holds beside the live groups: %v", tc.name, n, err)
+				}
+				unlock, ok, err := lock.New(r.db).Hold(ctx, "k8s-place-pve", time.Minute, 0)
+				if err != nil || !ok {
+					t.Errorf("%s: refresh still holds the placement lock: %v", tc.name, err)
+				} else {
+					unlock()
+				}
+			}
+		}
+		if tc.edit != "" {
+			code, body = r.edit(row, tc.edit)
+		} else {
+			code, body = r.upgrade(row, "1.36.3")
+		}
+		r.ok(tc.name, code, body)
+		if k.afterWrite == nil || reads != tc.want {
+			t.Errorf("%s: %d refreshes after the write, want %d", tc.name, reads, tc.want)
+		}
+		k.afterWrite = nil
+	}
+}
+
+// The management cluster can still be running an older revision than Argo wants.
+type driverKube struct {
+	*scaleKube
+	objects map[string][]map[string]any
+}
+
+func (k driverKube) ListCRsAllNamespaces(_ context.Context, _, _, plural, _ string) ([]map[string]any, error) {
+	return k.objects[plural], nil
+}
+
+// A destroy accepted by Proxmox whose result could not be read. Its config is still there.
+type interruptedDestroy struct {
+	*pve.Client
+	tags   string
+	finish func()
+}
+
+func (p *interruptedDestroy) SetVMConfig(_ context.Context, _ string, _ int, params map[string]string, _ ...string) (pve.UPID, error) {
+	p.tags = params["tags"]
+	return "", nil
+}
+
+func (*interruptedDestroy) DeleteVMConfigDisks(context.Context, string, int) (pve.UPID, error) {
+	return "destroy", nil
+}
+
+func (p *interruptedDestroy) WaitTask(_ context.Context, up pve.UPID) error {
+	if up == "destroy" {
+		if p.finish == nil {
+			return context.Canceled
+		}
+		p.finish()
+	}
+	return nil
+}
+
+// The image with the driver that a node group has, or is about to get, is in use: the page says so right after the group is made or
+// the cluster is upgraded, and a delete is refused, also while the cluster's row is older than the cluster and between the choice of
+// the image and the write of the values. An operator who was first has his delete, and the customer hears that there is no image.
+func TestDriverImageOfANodeGroupIsNotDeleted(t *testing.T) {
+	r := newGPURig(t, nil)
+	ctx := context.Background()
+	svc := &templateupdates.Service{Jobs: durablejobs.New(r.db), DB: r.db, Nvidia: templateupdates.PGNvidia{DB: r.db}, VMEnabled: true}
+	if err := errors.Join(svc.Jobs.Ensure(ctx), svc.Nvidia.Ensure(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	// Images that the portal made: 9500 and 9501 for 1.35.10, 9600 and 9601 for 1.36.3.
+	made := map[string]string{"pve1=9500": "1.35.10", "pve2=9501": "1.35.10", "pve1=9600": "1.36.3", "pve2=9601": "1.36.3"}
+	members := []string{}
+	for pin, version := range made {
+		node, id, _ := strings.Cut(pin, "=")
+		vmid, _ := strconv.Atoi(id)
+		p := templateupdates.NvidiaPayload{Version: 1, ServiceID: "pve", Node: node, OS: "ubuntu-2604", Variant: "kubernetes", KubernetesVersion: version, BaseVMID: 9200,
+			BaseName: "ubuntu-2604-kube-v" + version, BuildVersion: "202612250000"}
+		if err := svc.Nvidia.SaveNvidia(ctx, &templateupdates.NvidiaReceipt{ID: id, Payload: p, Step: templateupdates.NvidiaSucceeded, VMID: vmid}); err != nil {
+			t.Fatal(err)
+		}
+		if id == "9600" {
+			p.ServiceID = "pve-b"
+			if err := svc.Nvidia.SaveNvidia(ctx, &templateupdates.NvidiaReceipt{ID: "alias", Payload: p, Step: templateupdates.NvidiaSucceeded, VMID: vmid}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		members = append(members, fmt.Sprintf(`{"type":"qemu","node":%q,"vmid":%d}`, node, vmid))
+	}
+	r.secondSite()
+	r.set("externalService", "pve", pgdoc.M{"config.apiUrl": "https://pve.invalid"})
+	r.set("externalService", "pve-b", pgdoc.M{"config.apiUrls": []string{"https://pve.invalid/api2/json"}})
+	ps, err := r.proxmox(&externalservice.ExternalService{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := &interruptedDestroy{Client: ps.C}
+	root := strings.Repeat("ab", 32)
+	r.scaleRig.site = func(path string) (string, bool) {
+		if path == "/nodes/pve1/certificates/info" {
+			return fmt.Sprintf(`[{"filename":"pve-root-ca.pem","fingerprint":%q}]`, root), true
+		}
+		if path == "/nodes/pve1/qemu/9500/config" && pending.tags != "" {
+			return fmt.Sprintf(`{"template":1,"name":"ubuntu-2604-nvidia-kube-v1.35.10-202612250000","tags":%q}`, pending.tags), true
+		}
+		if path == "/pools/pc-templates" {
+			return `{"members":[` + strings.Join(members, ",") + `]}`, true
+		}
+		return r.answer(path)
+	}
+	r.templates = made
+	r.sees("")
+
+	console := admin.NewHandler(admin.NewRepo(r.db), nil, nil, nil, nil, nil, cloud.NewRepo(r.db), nil, nil, externalservice.NewService(externalservice.NewRepo(r.db), textcrypt.New("test-key")),
+		"r1", attachIss, attachCid)
+	console.SetProxmox(r.proxmox)
+	live := driverKube{r.kube, map[string][]map[string]any{}}
+	console.SetKamaji(func(es *externalservice.ExternalService) (*kamaji.Service, error) {
+		return kamaji.NewWithAPI(live, es.KamajiConfig(), es.ID), nil
+	})
+	console.SetTemplateUpdates(svc)
+	router := chi.NewRouter()
+	console.Routes(router)
+	operator := func(method, path string) (int, string) {
+		w, req := httptest.NewRecorder(), httptest.NewRequest(method, nvidiaPath+path, nil)
+		router.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "op-sub", Issuer: attachIss, Azp: attachCid})))
+		return w.Code, w.Body.String()
+	}
+	used := func(what string, want map[string]string) {
+		t.Helper()
+		before := r.kube.asked.Load()
+		_, body := operator(http.MethodGet, "?serviceId=pve")
+		if n := r.kube.asked.Load() - before; n != 1 {
+			t.Errorf("%s: listed clusters %d times for four images, want once", what, n)
+		}
+		var view struct {
+			Data struct{ Images []templateupdates.NvidiaImage }
+		}
+		if err := json.Unmarshal([]byte(body), &view); err != nil || len(view.Data.Images) != len(made) {
+			t.Fatalf("%s: %v %s", what, err, body)
+		}
+		for _, i := range view.Data.Images {
+			if i.State != "offered" || strings.Join(i.Users, "; ") != want[i.ID] {
+				t.Errorf("%s: image %s is %s, used by %q, want %q", what, i.ID, i.State, i.Users, want[i.ID])
+			}
+		}
+	}
+	del := func(what, id string, status int, text string) {
+		t.Helper()
+		if code, body := operator(http.MethodDelete, "/"+id); code != status || !strings.Contains(body, text) {
+			t.Errorf("%s: %d %s, want %d %q", what, code, body, status, text)
+		}
+	}
+	busy := func(id string) {
+		r.kube.before = func() { del("a delete while the group gets the image", id, http.StatusConflict, "busy") }
+	}
+
+	rowImage := func(rowID, image string) *cloud.CloudResource {
+		t.Helper()
+		row, err := cloud.NewRepo(r.db).FindByID(ctx, rowID)
+		if err != nil || row == nil {
+			t.Fatal(row, err)
+		}
+		groups := row.Data["cluster"].(map[string]any)["node_groups"].([]any)
+		var got string
+		for _, group := range groups {
+			g := group.(map[string]any)
+			if g["name"] == "gpu" {
+				got, _ = g["image_id"].(string)
+			}
+		}
+		if got != image {
+			t.Errorf("stored GPU image %q, want %q", got, image)
+		}
+		return row
+	}
+
+	busy("9500")
+	rowID, id, code, body := r.make("a", cpu1+","+gpu1)
+	r.ok("create", code, body)
+	first := "cluster " + id + " of project p1, node group gpu"
+	used("made with its cluster", map[string]string{"9500": first, "9501": first})
+	// A missing cache row is not proof that the provider has no clusters.
+	r.set("cloudResource", rowID, pgdoc.M{"serviceId": "other"})
+	del("cluster without its row", "9500", http.StatusConflict, "cluster "+id)
+	r.set("cloudResource", rowID, pgdoc.M{"serviceId": "k8s"})
+
+	plain, plainID, code, body := r.make("b", cpu1)
+	r.ok("a cluster without GPUs", code, body)
+	busy("9500")
+	code, body = r.edit(plain, cpu1+","+gpu1)
+	r.ok("a GPU group for it", code, body)
+	second := "cluster " + plainID + " of project p1, node group gpu"
+	both := strings.Join(slices.Sorted(slices.Values([]string{first, second})), "; ")
+	used("a group of a fixed size added", map[string]string{"9500": both, "9501": both})
+
+	rowImage(plain, "pve1=9500,pve2=9501")
+	older := rowImage(rowID, "pve1=9500,pve2=9501")
+	r.kube.before = func() {
+		del("upgrade", "9600", http.StatusConflict, "busy")
+		del("upgrade through a second registration", "alias", http.StatusConflict, "busy")
+	}
+	code, body = r.upgrade(rowID, "1.36.3")
+	r.ok("upgrade", code, body)
+	rowImage(rowID, "pve1=9600,pve2=9601")
+	users := map[string]string{"9600": first, "9601": first, "9500": second, "9501": second}
+	used("upgraded", users)
+	del("the image of the upgraded group", "9600", http.StatusConflict, "of project p1, node group gpu")
+
+	del("same cluster registered twice", "alias", http.StatusConflict, "template_in_use")
+	r.set("externalService", "pve-b", pgdoc.M{"config.apiUrls": []string{"https://other.invalid"}})
+	r.set("externalService", "k8s", pgdoc.M{"config.cluster.imageVariants": pgdoc.M{"nvidia": pgdoc.M{"1.36.3": "pve1=9600"}}})
+	del("provider pin at a different address", "alias", http.StatusConflict, "image variant nvidia")
+	// Changing the provider's default does not move the workers already made.
+	r.set("externalService", "k8s", pgdoc.M{"config.cluster.proxmoxServiceId": "pve-b", "config.cluster.imageVariants": pgdoc.M{}})
+	del("original compute", "9600", http.StatusConflict, first)
+	del("different addresses of the same cluster", "alias", http.StatusConflict, first)
+	// The managed platform makes its machines from the same image. The cases below hold for its pin too.
+	platforms := platformlife.NewStore(r.db, textcrypt.New("test-key"))
+	if err := platforms.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	managed := &platformlife.Installation{Name: "managed", ServiceID: "pve"}
+	managed.Spec.NodeImage.Templates = map[string]int{"pve1": 9600}
+	if err := platforms.Create(ctx, managed); err != nil {
+		t.Fatal(err)
+	}
+	console.SetPlatform(platforms)
+	del("platform on the same cluster at a different address", "alias", http.StatusConflict, `managed-services platform \"managed\"`)
+	// A second endpoint can have its own leaf certificate. Only distinct cluster roots rule out the worker.
+	for _, tc := range []struct {
+		what, fingerprint string
+		status            int
+		text              string
+	}{
+		{"same root", strings.Repeat("AB:", 31) + "AB", http.StatusConflict, first},
+		{"unknown root", "", http.StatusConflict, first},
+		{"invalid root", "invalid", http.StatusConflict, first},
+		{"another site with the same VM number", strings.Repeat("cd", 32), http.StatusBadGateway, "pve_tag_write_failed"},
+	} {
+		owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Path != "/api2/json/nodes/pve1/certificates/info" {
+				http.NotFound(w, req)
+				return
+			}
+			fmt.Fprintf(w, `{"data":[{"filename":"pve-ssl.pem","fingerprint":%q},{"filename":"pve-root-ca.pem","fingerprint":%q}]}`, strings.Repeat("ef", 32), tc.fingerprint)
+		}))
+		console.SetProxmox(func(es *externalservice.ExternalService) (*pve.Service, error) {
+			if es.ID == "pve" {
+				return pve.NewService(pve.Config{APIURL: owner.URL, TokenID: pve.DefaultPlatformTokenID, Secret: "s"}, es.ID, "pc-")
+			}
+			return r.proxmox(es)
+		})
+		del(tc.what, "alias", tc.status, tc.text)
+		owner.Close()
+	}
+	console.SetProxmox(r.proxmox)
+	console.SetPlatform(nil)
+	cloudKey, marker := kamaji.CloudSecretName(id), kamaji.MarkerSecretName(id)
+	cloudRecord, markerRecord := r.kube.records[cloudKey], r.kube.records[marker]
+	delete(r.kube.records, cloudKey)
+	delete(r.kube.records, marker)
+	del("an older cluster without a compute record", "9600", http.StatusConflict, first)
+	r.kube.records[cloudKey], r.kube.records[marker] = cloudRecord, markerRecord
+	r.set("externalService", "k8s", pgdoc.M{"config.cluster.proxmoxServiceId": "pve"})
+
+	// A sync that had read the clusters before the upgrade writes its row after it.
+	r.set("cloudResource", rowID, pgdoc.M{"data": older.Data})
+	used("a sync wrote an older row", users)
+	del("the image of a group whose row is older", "9600", http.StatusConflict, "cluster "+id+" of project p1, node group gpu")
+	server := templateupdates.NvidiaPayload{ServiceID: "pve", Node: "pve1", OS: "ubuntu-2604", Variant: "os", BuildVersion: "202612250000"}
+	if err := svc.Nvidia.SaveNvidia(ctx, &templateupdates.NvidiaReceipt{ID: "server", Payload: server, Step: templateupdates.NvidiaSucceeded, VMID: 9700}); err != nil {
+		t.Fatal(err)
+	}
+	r.vms += fmt.Sprintf(`,{"type":"qemu","template":1,"vmid":9700,"node":"pve1","pool":"pc-templates","name":%q,"tags":%q}`, server.Name(), server.Tags())
+	r.kube.listErr = errors.New("the management cluster is away")
+	before := r.kube.asked.Load()
+	code, body = operator(http.MethodGet, "?serviceId=pve")
+	var partial struct {
+		Data struct {
+			Images []struct{ ID, State, UsageProblem string }
+		}
+	}
+	if err := json.Unmarshal([]byte(body), &partial); code != http.StatusOK || err != nil || len(partial.Data.Images) != 5 || r.kube.asked.Load()-before != 1 {
+		t.Errorf("mixed image list: %d %s, %v", code, body, err)
+	}
+	for _, i := range partial.Data.Images {
+		if i.State != "offered" || (i.UsageProblem == "") != (i.ID == "server") {
+			t.Errorf("wrong image or usage during an outage: %+v", i)
+		}
+	}
+	del("clusters that cannot be read", "9600", http.StatusBadGateway, "clusters_unreadable")
+	r.kube.listErr = nil
+
+	// Only the applied group still needs its old image. Argo has not caught up yet.
+	code, body = r.edit(plain, cpu1)
+	r.ok("the GPU group of the other cluster removed", code, body)
+	rowImage(plain, "")
+	code, body = r.edit(rowID, cpu1+","+gpu1)
+	r.ok("the row as the cluster is", code, body)
+	md := r.deployed(id, "gpu", 1, 0)
+	md["metadata"].(map[string]any)["namespace"] = kamaji.NamespaceFor("p1")
+	md["spec"].(map[string]any)["template"] = map[string]any{"spec": map[string]any{"infrastructureRef": map[string]any{"kind": "ProxmoxMachineTemplate", "name": "old"}}}
+	live.objects["machinedeployments"] = []map[string]any{md}
+	live.objects["proxmoxmachinetemplates"] = []map[string]any{{"metadata": map[string]any{"name": "old", "namespace": kamaji.NamespaceFor("p1")},
+		"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"sourceNode": "pve1", "templateID": 9500}}}}}
+	del("upgrade not yet applied", "9500", http.StatusConflict, first)
+	delete(live.objects, "machinedeployments")
+	live.objects["machinesets"] = []map[string]any{md}
+	del("old set still active", "9500", http.StatusConflict, first)
+	delete(live.objects, "proxmoxmachinetemplates")
+	del("unresolved applied image", "9500", http.StatusBadGateway, "clusters_unreadable")
+	md["spec"].(map[string]any)["replicas"] = 0
+	pm := map[string]any{"metadata": md["metadata"], "spec": map[string]any{"sourceNode": "pve1", "templateID": 9500}}
+	live.objects["proxmoxmachines"] = []map[string]any{pm}
+	del("clone not finished", "9500", http.StatusConflict, first)
+	pm["status"] = map[string]any{"conditions": []any{map[string]any{"type": "VirtualMachineProvisioned", "status": "True"}}}
+	// This fake refuses the tag write. No users remain to stop the delete.
+	del("an image that nobody has", "9500", http.StatusBadGateway, "pve_tag_write_failed")
+	unused := func(context.Context, string, string, int) ([]string, error) { return nil, nil }
+	if _, err := svc.DeleteNvidia(ctx, pending, unused, "9500"); !errors.Is(err, context.Canceled) {
+		t.Errorf("interrupted wait: %v", err)
+	}
+	_, _, code, body = r.make("pending", cpu1+","+gpu1)
+	r.refused("interrupted destroy", code, body, "cannot be used")
+
+	// A delete that is on its way has the lock. No group gets an image meanwhile, and one without GPUs does not wait.
+	key := templateupdates.NvidiaNodeImagesLock("1.35.10")
+	started, finish := make(chan struct{}), make(chan struct{})
+	pending.finish = func() {
+		close(started)
+		<-finish
+		// Leave the old inventory row in place after Proxmox has finished the delete.
+		delete(r.templates, "pve1=9500")
+		pending.tags = ""
+	}
+	deleted := make(chan error, 1)
+	go func() {
+		_, err := svc.DeleteNvidia(ctx, pending, unused, "9500")
+		deleted <- err
+	}()
+	finishDelete := sync.OnceFunc(func() { close(finish) })
+	defer finishDelete()
+	select {
+	case <-started:
+	case err := <-deleted:
+		t.Fatalf("delete never reached the task wait: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("delete did not start")
+	}
+	code, body = r.edit(plain, cpu2)
+	r.ok("a group without GPUs", code, body)
+	short, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	code, body = r.callWith(short, "k8s", http.MethodPost, "/project/p1/cloud/"+plain+"/action", `{"action":"SET_NODE_GROUPS","data":{"nodeGroups":[`+cpu2+","+gpu1+`]}}`)
+	r.refused("a delete that takes long", code, body, "An image with the NVIDIA driver is being assigned or deleted")
+	type answer struct {
+		code int
+		body string
+	}
+	done := make(chan answer, 1)
+	go func() {
+		code, body := r.edit(plain, cpu2+","+gpu1)
+		done <- answer{code, body}
+	}()
+	select {
+	case a := <-done:
+		t.Fatalf("the group did not wait for the delete: %d %s", a.code, a.body)
+	case <-time.After(500 * time.Millisecond):
+	}
+	finishDelete()
+	if err := <-deleted; err != nil {
+		t.Fatal(err)
+	}
+	a := <-done
+	r.refused("after the delete", a.code, a.body, "cannot be used")
+	holdLock(t, r.db, key)() // nobody keeps it
 }
 
 // secondSite gives the project another Proxmox, pve-b, with cards for servers.

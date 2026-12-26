@@ -73,7 +73,7 @@ func TestPGNvidiaJobs(t *testing.T) {
 	none := func(context.Context, string, string, int) ([]string, error) { return []string{}, nil }
 	images := func(users TemplateUsers) []NvidiaImage {
 		t.Helper()
-		out, err := s.NvidiaImages(ctx, "svc-pve", pv.rows(), users)
+		out, err := s.NvidiaImages(ctx, "svc-pve", pv.rows(), users, users)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -285,7 +285,7 @@ func TestPGNvidiaSaysWhatIsLeft(t *testing.T) {
 	if did, err := r.RunOnce(ctx); !did || err != nil {
 		t.Fatal(did, err)
 	}
-	v, err := s.NvidiaImages(ctx, "svc-pve", pv.rows(), nobody)
+	v, err := s.NvidiaImages(ctx, "svc-pve", pv.rows(), nobody, nobody)
 	if err != nil || len(v) != 2 || v[0].State != "offered" || v[1].State != "gone" {
 		t.Fatalf("%+v %v", v, err)
 	}
@@ -300,7 +300,7 @@ func TestPGNvidiaSaysWhatIsLeft(t *testing.T) {
 	if err := s.Nvidia.SaveNvidia(ctx, test); err != nil {
 		t.Fatal(err)
 	}
-	if v, err = s.NvidiaImages(ctx, "svc-pve", pv.rows(), nobody); err != nil || !slices.Contains(v[0].Warnings, "of the build VM") || len(v[0].Warnings) != 1+len(test.Smoke.Warnings)+len(test.Warnings) {
+	if v, err = s.NvidiaImages(ctx, "svc-pve", pv.rows(), nobody, nobody); err != nil || !slices.Contains(v[0].Warnings, "of the build VM") || len(v[0].Warnings) != 1+len(test.Smoke.Warnings)+len(test.Warnings) {
 		t.Errorf("%q %v", v[0].Warnings, err)
 	}
 }

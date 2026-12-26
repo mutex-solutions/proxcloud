@@ -1109,7 +1109,7 @@ type kamajiPlacer struct {
 	quota func(groups []kamaji.NodeGroup) error
 	// chartPin is the provider's chart for new clusters: what a platform update would bring this cluster to.
 	chartPin string
-	// driverImage is KamajiDriverImage for a version, read when a cluster with GPUs is upgraded.
+	// driverImage is kamajiDriverImageNow for a version, read when a cluster with GPUs is upgraded.
 	driverImage func(d kamaji.ClusterDefaults, version string) (string, error)
 }
 
@@ -1186,15 +1186,7 @@ func (h *Handler) kamajiPlacer(ctx context.Context, ks *kamaji.Service, compute 
 		},
 		oneNode: func(bridge string) (bool, error) { return h.kamajiOneNode(ctx, compute, bridge) },
 		driverImage: func(d kamaji.ClusterDefaults, version string) (string, error) {
-			ps, err := h.pveFor(compute)
-			if err != nil {
-				return "", errPVEUnavailable
-			}
-			rows, err := ps.C.ClusterResources(ctx, "vm")
-			if err != nil {
-				return "", errPVEUnavailable.WithCause(err)
-			}
-			return KamajiDriverImage(rows, d, version)
+			return h.kamajiDriverImageNow(ctx, compute, d, version)
 		},
 		// Best effort: a scale-down must work while Proxmox does not answer.
 		freeMem: func() map[string]int64 {

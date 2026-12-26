@@ -39,13 +39,14 @@ function sumTotals(total?: Record<string, number>): number {
   return Object.values(total ?? {}).reduce((a, b) => a + Number(b || 0), 0)
 }
 
-// GPU capacity (gpu-info) — one row block per cloud provider; hides itself when
-// the provider reports no GPU devices. A bar has the cards for servers and those for Kubernetes nodes, the line below it each.
+// Show each provider's GPU counts and any warnings, even if the provider could not list its cards.
 function ServiceGpuRows({ svc }: { svc: { id: string; name?: string } }) {
   const q = useAdminList<GpuRegionCapacity>(`/admin/service/${svc.id}/gpu-info`, !!svc.id)
   if (q.isLoading) return <Skeleton className="h-10" />
-  const rows = (q.data?.data ?? []).flatMap((r) => gpuByModel([r]).map((g) => ({ ...g, region: r.region })))
-  if (rows.length === 0) return null
+  const regions = q.data?.data ?? []
+  const rows = regions.flatMap((r) => gpuByModel([r]).map((g) => ({ ...g, region: r.region })))
+  const problems = regions.flatMap((r) => r.problems ?? [])
+  if (!rows.length && !problems.length) return null
   return (
     <div className="space-y-2">
       <p className="text-eyebrow">{svc.name ?? svc.id}</p>
@@ -81,6 +82,9 @@ function ServiceGpuRows({ svc }: { svc: { id: string; name?: string } }) {
           </div>
         )
       })}
+      {problems.map((p) => (
+        <p key={p} role="status" className="break-words text-xs text-destructive">{p}</p>
+      ))}
     </div>
   )
 }

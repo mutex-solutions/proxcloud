@@ -162,16 +162,19 @@ offer (driver and Container Toolkit). You need no build machine, no graphics car
 An image is offered as soon as a machine made from it has passed its test. The test has no graphics card, so make one server with a
 GPU flavor and run `nvidia-smi` on it before you tell customers.
 
-- **It goes on by itself.** When you publish a newer plain image or a newer Kubernetes version, the portal adds the driver to that one too.
+- **Automatic updates.** The portal adds the driver to newer versions of the plain images you selected. It follows new Kubernetes
+  versions only after you make a Kubernetes node image with the driver. Selecting only server images does not start node builds.
   A run that failed is tried once more after a day; the button tries at once.
 - **To stop it**, delete all images of that kind with the driver: those of one server line, or all Kubernetes node images of all versions
   together. A run that has begun by itself then ends with `not_followed` and offers nothing. To keep its image, choose
   **Add NVIDIA driver** for the same line while it is on its way: no second run starts, and what it makes is offered whatever you delete.
 - **Old images.** The two newest server images of each node stay. Kubernetes node images stay until you delete them. **Delete…** is off while a
-  node group or a provider still names the image; servers made from it are not touched.
+  provider or node group needs the image, including the old image during an upgrade. Servers made from it are not touched. If the portal
+  cannot check the clusters, it disables deletion of node images only. The management account needs the updated `deploy/mgmt-cluster/rbac.yaml`
+  or `proxcloud-platform` chart 0.1.10 or later. If deletion stops partway through, the image stays out of use. Retry **Delete…** to finish.
 - **When you withdraw a plain image**, the image made from it stays: delete it too. The portal does not go back to the older plain image by itself;
   use the button if you want one made from it.
-- **A yellow line under an image** names a disk that Proxmox did not remove, and the command to remove it.
+- **A disk warning under an image** names a disk that Proxmox did not remove, and the command to remove it.
 - **Kubernetes.** A node group with a GPU flavor gets the newest node image with the driver by itself
   ([Node groups with GPUs](/docs/platform-admin/cloud/kubernetes-clusters#node-groups-with-gpus)); no other node group does. A new image changes no
   group that is there: such a group takes one with the next Kubernetes upgrade.

@@ -38,6 +38,7 @@ type NvidiaImage = {
   createdAt: string
   warnings?: string[]
   users: string[]
+  usageProblem?: string
 }
 export type NvidiaView = {
   serviceId: string
@@ -77,8 +78,9 @@ export function NvidiaImagesCard({ canManage }: { canManage: boolean }) {
     refetchInterval: (q) => (q.state.data?.images.some((i) => i.state === "running") ? 10_000 : false),
   })
   const [adding, setAdding] = useState(false)
-  const [deleting, setDeleting] = useState<NvidiaImage | null>(null)
+  const [deletingId, setDeletingId] = useState("")
   const v = view.data
+  const deleting = v?.images.find((i) => i.id === deletingId && i.vmid)
   // The provider's GPU tab has the same GeForce switch.
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["tu-nvidia"] })
@@ -105,8 +107,8 @@ export function NvidiaImagesCard({ canManage }: { canManage: boolean }) {
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
         <p className="text-xs text-muted-foreground">
-          Made on this site from a plain Ubuntu image it already offers, for servers and for Kubernetes nodes. After the first time, the
-          portal adds the driver to each newer plain image and each newer Kubernetes version by itself.
+          The portal adds the driver to newer versions of the Ubuntu images you select here.
+          It follows new Kubernetes versions only after you make a Kubernetes node image with the driver.
         </p>
         {view.error && (
           <Alert variant="destructive"><AlertTitle>The driver images could not be read</AlertTitle><AlertDescription>{errText(view.error)}</AlertDescription></Alert>
@@ -136,12 +138,13 @@ export function NvidiaImagesCard({ canManage }: { canManage: boolean }) {
                             : <Badge variant="outline">Deleted</Badge>}
                     {i.state === "failed" && <div className="mt-1">{i.code && <span className="font-mono">{i.code}: </span>}{i.message}</div>}
                     {i.users.length > 0 && <div className="mt-1 text-muted-foreground">In use: {i.users.join("; ")}</div>}
+                    {i.usageProblem && <div className="mt-1 text-warning-text">{i.usageProblem}</div>}
                     {i.warnings?.map((w) => <div key={w} className="mt-1 text-warning-text">{w}</div>)}
                   </TableCell>
                   <TableCell className="text-right">
                     {!!i.vmid && (
-                      <Button size="sm" variant="outline" disabled={!canManage || !v.vmUpdatesEnabled || i.users.length > 0}
-                        title={i.users.length > 0 ? "Something still makes machines from it" : undefined} onClick={() => setDeleting(i)}>Delete…</Button>
+                      <Button size="sm" variant="outline" disabled={!canManage || !v.vmUpdatesEnabled || !!i.usageProblem || i.users.length > 0}
+                        title={i.users.length > 0 ? "Something still makes machines from it" : undefined} onClick={() => setDeletingId(i.id)}>Delete…</Button>
                     )}
                   </TableCell>
                 </TableRow>
@@ -152,7 +155,7 @@ export function NvidiaImagesCard({ canManage }: { canManage: boolean }) {
         {v?.images.some((i) => i.state === "offered") && <NoCardNote />}
       </CardContent>
       {adding && v && <AddDialog view={v} onClose={() => setAdding(false)} onQueued={refresh} />}
-      {deleting && <DeleteDialog image={deleting} onClose={() => setDeleting(null)} onDone={() => { setDeleting(null); refresh() }} />}
+      {deleting && <DeleteDialog image={deleting} onClose={() => setDeletingId("")} onDone={() => { setDeletingId(""); refresh() }} />}
     </Card>
   )
 }
@@ -176,7 +179,7 @@ function AddDialog({ view, onClose, onQueued }: { view: NvidiaView; onClose: () 
   const count = view.lines.filter((l) => lines.includes(l.line)).reduce((n, l) => n + l.nodes.length, 0)
   const add = useMutation({
     mutationFn: () => apiFetch<{ jobs: { id: string; line: string; node: string }[] }>(PATH, {
-      method: "POST", body: { serviceId: view.serviceId, lines, ...(view.licence ? {} : { acceptLicence: accept }), ...(geforce !== view.geforce.on ? { geforce } : {}) },
+      method: "POST", body: { serviceId: view.serviceId, lines, ...(view.licence ? {} : { acceptLicence: accept }), ...(hasGeForce && geforce !== view.geforce.on ? { geforce } : {}) },
     }),
     onSettled: onQueued,
   })
@@ -264,6 +267,7 @@ function AddDialog({ view, onClose, onQueued }: { view: NvidiaView; onClose: () 
 
 function DeleteDialog({ image, onClose, onDone }: { image: NvidiaImage; onClose: () => void; onDone: () => void }) {
   const del = useMutation({ mutationFn: () => apiFetch(`${PATH}/${encodeURIComponent(image.id)}`, { method: "DELETE" }), onSuccess: onDone })
+  const blocked = image.usageProblem || (image.users.length > 0 && `In use: ${image.users.join("; ")}`)
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent>
@@ -276,10 +280,11 @@ function DeleteDialog({ image, onClose, onDone }: { image: NvidiaImage; onClose:
               : `When no image of ${lineLabel(image.line)} with the driver is left on any node, the portal stops adding the driver to newer ones.`}
           </DialogDescription>
         </DialogHeader>
+        {blocked && <p role="status" className="text-sm text-warning-text">{blocked}</p>}
         {del.error && <Alert variant="destructive"><AlertTitle>Not deleted</AlertTitle><AlertDescription>{errText(del.error)}</AlertDescription></Alert>}
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button variant="destructive" disabled={del.isPending} onClick={() => del.mutate()}>Delete template</Button>
+          <Button variant="destructive" disabled={del.isPending || !!blocked} onClick={() => del.mutate()}>Delete template</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

@@ -33,6 +33,7 @@ async function open(page: Page, v: unknown, overrides: Record<string, unknown> =
 
 test("the first image: the licence is asked, the GeForce switch is off, and every server line is picked", async ({ page }) => {
   const region = await open(page, view(), { [`POST ${PATH}`]: { jobs: [{ id: "a", line: "ubuntu-2604", node: "pve1" }, { id: "b", line: "ubuntu-2604-k8s-1.37.4", node: "pve1" }] } })
+  await expect(region).toContainText("It follows new Kubernetes versions only after you make a Kubernetes node image with the driver.")
   await region.getByRole("button", { name: "Add NVIDIA driver" }).click()
   const dialog = page.getByRole("dialog")
   const add = dialog.getByRole("button", { name: "Add driver" })
@@ -106,6 +107,26 @@ test("the GeForce switch is one, here and on the provider's GPU tab", async ({ p
   expect((await calls(page, "POST", PATH)).map((c) => c.body.geforce)).toEqual([true, undefined])
 })
 
+// A poll can remove the switch when a silent node answers and reports no GeForce cards.
+test("a GeForce switch that goes away while the dialog is open is not sent", async ({ page }) => {
+  await page.clock.install()
+  const site = (silentNodes: string[]) => view({
+    licence: { by: "admin@example.com", at: "2026-12-26T10:00:00Z" }, geforce: { on: false, cards: [], silentNodes },
+    images: [image("run", { state: "running", step: "installing", vmid: undefined, templateName: undefined, driver: undefined })],
+  })
+  const region = await open(page, site(["pve1"]))
+  await region.getByRole("button", { name: "Add NVIDIA driver" }).click()
+  const dialog = page.getByRole("dialog")
+  await dialog.getByRole("switch").click()
+  await expect(dialog.getByRole("switch")).toBeChecked()
+  await recordCalls(page, { "GET /admin/service": [provider], [`GET ${PATH}`]: site([]), [`POST ${PATH}`]: { jobs: [{ id: "a", line: "ubuntu-2604", node: "pve1" }] } })
+  await page.clock.fastForward(10_000)
+  await expect(dialog.getByRole("switch")).toHaveCount(0)
+  await dialog.getByRole("button", { name: "Add driver" }).click()
+  await expect(dialog.getByRole("status")).toContainText("One image is being made")
+  expect((await calls(page, "POST", PATH)).map((c) => c.body)).toEqual([{ serviceId: provider.id, lines: ["ubuntu-2604", "ubuntu-2404"] }])
+})
+
 test("a site whose cards Proxmox does not name can set the switch too", async ({ page }) => {
   const region = await open(page, view({ geforce: { on: true, cards: [], silentNodes: ["all nodes"] } }))
   await region.getByRole("button", { name: "Add NVIDIA driver" }).click()
@@ -144,6 +165,30 @@ test("the table shows the progress, the reason of a failure and what uses an ima
   await expect(dialog).toContainText("servers made from it are not touched. When no image of Ubuntu 26.04 server with the driver is left on any node")
   await dialog.getByRole("button", { name: "Delete template" }).click()
   await expect(dialog.getByRole("alert")).toContainText(message)
+})
+
+test("an unreadable cluster blocks only node image deletion, including a confirmation already open", async ({ page }) => {
+  await page.clock.install()
+  const problem = "The clusters could not be read. A node group may use this image."
+  const site = (usageProblem?: string) => view({ images: [
+    image("node", { vmid: 9309, line: "ubuntu-2604-k8s-1.37.4", usageProblem }),
+    image("server", { vmid: 9311 }),
+    image("run", { state: "running", vmid: undefined, templateName: undefined }),
+  ] })
+  const region = await open(page, site())
+  const node = region.getByRole("row").filter({ hasText: "VM 9309" })
+  await node.getByRole("button", { name: "Delete…" }).click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog.getByRole("button", { name: "Delete template" })).toBeEnabled()
+  await recordCalls(page, { "GET /admin/service": [provider], [`GET ${PATH}`]: site(problem) })
+  await page.clock.fastForward(10_000)
+  await expect(dialog.getByRole("button", { name: "Delete template" })).toBeDisabled()
+  await expect(dialog).toContainText(problem)
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  await expect(node.getByRole("button", { name: "Delete…" })).toBeDisabled()
+  await expect(node).toContainText(problem)
+  await expect(region.getByRole("row").filter({ hasText: "VM 9311" }).getByRole("button", { name: "Delete…" })).toBeEnabled()
+  await expect(region.getByRole("button", { name: "Add NVIDIA driver" })).toBeEnabled()
 })
 
 test("a site that cannot make one says why, and the button is off", async ({ page }) => {

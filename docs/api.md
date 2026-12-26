@@ -2091,7 +2091,9 @@ From v0.19.0. The portal adds the NVIDIA driver to plain Ubuntu images that a Pr
   `networkProblem` says why no image can be made (no smoke-test network).
 - `images` are the jobs, newest first: every image that is there and the newest 50 others. `state` is `running` (`step`: `queued`, `building`,
   `installing`, `cleaning`, `testing`, `published`), `failed` (`code`, `message`), `offered`, `not_offered` (its catalog tag was taken off by
-  hand) or `gone`. `users` names what still clones from it. `warnings` has what the job could not clean up, each with the command to do it.
+  hand or it was withdrawn before deletion) or `gone`. `users` names what still clones from it. For node images this includes desired and
+  applied worker images. If the portal cannot read the clusters, `usageProblem` explains why usage is unknown. Do not treat an empty `users`
+  list as permission to delete in that case. `warnings` lists what the job could not clean up and the commands to do it.
 - `geforce.cards` are the GeForce cards of the provider's GPU mappings, and those without a name; `silentNodes` did not say what they have.
 
 `POST …/nvidia` (`admin:service:manage`) with `{"serviceId", "lines": ["ubuntu-2604", …], "acceptLicence": true, "geforce": false}` queues one job per
@@ -2105,8 +2107,9 @@ refused starts no job and keeps neither the yes nor the switch.
 
 `DELETE …/nvidia/{id}` (`admin:service:manage`) destroys the image with the disks its config names: `{"action": "delete", "changed": [9310],
 "complete": true}`, or `"unchanged": true` when it was gone already; `warnings` names a disk that Proxmox kept. `409` `not_made`, `job_running`,
-`linked_clones` (`details.vmids`), `template_in_use` (`details.users`) or `busy` (an image is being published or deleted on this provider; try
-again); `404` `not_found`. `PUT /api/v1/admin/service/{id}` answers `409` for the same moment when it changes `config.templates`.
+`linked_clones` (`details.vmids`), `template_in_use` (`details.users`) or `busy` (an image is being published, deleted or
+given to a node group; try again); `404` `not_found`; `502` `clusters_unreadable` (the clusters that may use a Kubernetes node
+image cannot be read). `PUT /api/v1/admin/service/{id}` answers `409` for the same moment when it changes `config.templates`.
 
 ### Projects whose metering waits — `GET /api/v1/admin/service/{id}`
 

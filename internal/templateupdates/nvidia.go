@@ -65,9 +65,16 @@ const (
 // nvidiaFollowUp is who asked for a run that follows a newer plain image (FollowNvidia).
 const nvidiaFollowUp = "system:plain-image"
 
-// NvidiaImagesLock is the lock under which images with the driver are deleted, a save pins one in the provider's config, and it
-// is decided whether the plain images are still followed: what one of them read is still so when it acts.
+// NvidiaImagesLock serializes deletes, publishes, changes to config.templates and follow-up decisions.
 func NvidiaImagesLock(serviceID string) string { return "templateupdate-nvidia-images:" + serviceID }
+
+// NvidiaNodeImagesLock also covers a delete through another registration of the same Proxmox cluster.
+// ponytail: serialize by Kubernetes version across sites until Proxmox exposes a stable cluster ID.
+func NvidiaNodeImagesLock(version string) string { return "templateupdate-nvidia-nodes:" + version }
+
+func HoldNvidiaNodeImages(ctx context.Context, db *pgdoc.DB, version string) (release func(), err error) {
+	return holdLock(ctx, db.TryAdvisoryLock, NvidiaNodeImagesLock(version))
+}
 
 // NvidiaPayload is the frozen, secret-free job payload: one plain template on one node, and the version of what is made.
 type NvidiaPayload struct {

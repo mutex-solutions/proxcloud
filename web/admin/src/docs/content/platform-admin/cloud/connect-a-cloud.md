@@ -198,6 +198,8 @@ GPUs are exposed through Proxmox PCI resource mappings, one mapping per card. Li
 
 The provider's **GPU** tab shows capacity per model: the cards in the mappings for that alias, and how many of them are not free: a server has them, the scan refused them, or their node does not answer. The same tab lists **unpriced flavors**, meaning flavors that match no enabled public price rule and would therefore bill zero. The dashboard has a usage bar per model. It counts the cards for servers and those [for Kubernetes nodes](#cards-for-kubernetes-nodes) together, and a line below a model that has the second kind gives each.
 
+If the portal cannot read the clusters, cards reserved for future nodes may appear free. The dashboard and the project's **Quota** tab show a warning next to the counts. Check again when the clusters respond, even if the project's own usage is available.
+
 ### Where the cards sit
 
 A server with several GPUs is fastest when they share a CPU socket, and slowest when the guest sees cards of two sockets in a mixed order. ProxCloud picks the closest free cards and gives them to the server in the order of their places. For that it needs to know where each card is, which the Proxmox API does not say. Run the scan that ships with the installer as root on every node with GPUs:
@@ -253,7 +255,7 @@ Proxmox may pick any entry, and it starts no VM with the mapping while one entry
 - the scan refused an entry or found another GPU in its IOMMU group, also one without a mapping;
 - Proxmox finds that a card has moved or is gone, or does not show the mapping any more;
 - a VM has one of the cards by its PCI address;
-- a card is not from NVIDIA, or older than Turing: the driver image for nodes will not support it.
+- a card is not from NVIDIA, or older than Turing: the driver image for nodes does not support it.
 
 **GeForce cards** go to Kubernetes nodes only once you turn them on, as for servers: [GeForce cards](#geforce-cards).
 

@@ -20,6 +20,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -77,7 +78,7 @@ func (h *Handler) templateUpdatesNvidiaGet(w http.ResponseWriter, r *http.Reques
 	if l, accepted := es.PVENvidiaLicence(); accepted {
 		out.Licence = &l
 	}
-	if out.Images, err = h.templateUpdates.NvidiaImages(ctx, es.ID, rows, h.nvidiaUsers); err != nil {
+	if out.Images, err = h.templateUpdates.NvidiaImages(ctx, es.ID, rows, h.nvidiaUsers(false), h.nvidiaUsers(true)); err != nil {
 		templateUpdatesErr(w, err)
 		return
 	}
@@ -104,21 +105,38 @@ func geForceOf(ctx context.Context, es *externalservice.ExternalService, ps *pve
 	return out
 }
 
+// Share provider reads across the images on one page, never across deletes.
+type nodeImageUsage struct {
+	clusters map[string][]kamaji.NodeImageUse
+	roots    map[string]string
+}
+
 // nvidiaUsers is templateUsers, and the server images that the provider's own config names by VMID. That config is read when it is
 // asked, not when the call began: a delete asks under NvidiaImagesLock, so a pin that was saved in between counts.
-func (h *Handler) nvidiaUsers(ctx context.Context, serviceID, node string, vmid int) ([]string, error) {
-	out, err := h.templateUsers(ctx, serviceID, node, vmid)
-	if err != nil {
-		return nil, err
+func (h *Handler) nvidiaUsers(nodeImage bool) templateupdates.TemplateUsers {
+	var live *nodeImageUsage
+	if nodeImage {
+		live = &nodeImageUsage{clusters: make(map[string][]kamaji.NodeImageUse), roots: make(map[string]string)}
 	}
-	es, err := h.esSvc.Get(ctx, serviceID)
-	if err != nil {
-		return nil, err
+	var readErr error // do not retry a failed provider once per image on this page
+	return func(ctx context.Context, serviceID, node string, vmid int) ([]string, error) {
+		if readErr != nil {
+			return nil, readErr
+		}
+		out, err := h.templateUsersWithClusters(ctx, serviceID, node, vmid, live)
+		if err != nil {
+			readErr = err
+			return nil, err
+		}
+		es, err := h.esSvc.Get(ctx, serviceID)
+		if err != nil {
+			return nil, err
+		}
+		for _, slug := range pinnedAs(es, node, vmid) {
+			out = append(out, "the provider's templates, entry "+slug)
+		}
+		return out, nil
 	}
-	for _, slug := range pinnedAs(es, node, vmid) {
-		out = append(out, "the provider's templates, entry "+slug)
-	}
-	return out, nil
 }
 
 // pinnedAs lists the slugs under which config.templates names template vmid on node.
@@ -225,7 +243,8 @@ func (h *Handler) templateUpdatesNvidiaDelete(w http.ResponseWriter, r *http.Req
 		templateUpdatesErr(w, err)
 		return
 	}
-	res, err := h.templateUpdates.DeleteNvidia(r.Context(), ps.C, h.nvidiaUsers, id)
+	users := h.nvidiaUsers(rec.Payload.Variant == "kubernetes")
+	res, err := h.templateUpdates.DeleteNvidia(r.Context(), ps.C, users, id)
 	if err != nil {
 		templateUpdatesErr(w, err)
 		return
