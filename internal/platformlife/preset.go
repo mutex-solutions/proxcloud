@@ -8,7 +8,12 @@ package platformlife
 // machine of the smallest size, standard separate with two machines and a system machine. A preset never adds the
 // block: sandboxes are off until the operator asks for them.
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
+)
 
 const (
 	PresetHomelab  = "homelab"
@@ -23,6 +28,7 @@ type presetSize struct{ cores, memoryMiB, diskGiB int }
 // (upgradeControlPlaneMiB, as in standard), and the dbaas machine 4 cores and 8 GiB, because a database engine's operator
 // and proxies run there beside the databases (spec.databases). standard is three control plane machines and at least two
 // machines per group, with the sizes the form has always started from.
+// Where MariaDB is on sale (spec.databases.offer), standard gives a dbaas machine a larger disk (standardMariaDBDiskGiB).
 //
 // Sandboxes (measured on the spike of 2026-11-21: a node's own pods ask for about one core, an idle sandbox takes 35 to
 // 50 MiB): homelab's one machine of 2 cores and 4 GiB holds ONE sandbox of one vCPU, which is what a lab of 5 GiB nodes
@@ -41,6 +47,10 @@ var presets = map[string]struct {
 	PresetStandard: {presetSize{2, 6144, 30}, presetSize{2, upgradeControlPlaneMiB, 30}, presetSize{4, 8192, 40}, presetSize{4, 8192, 40}, 3, 2,
 		SandboxSeparate, presetSize{4, 8192, 40}, presetSize{minCores, minMemMiB, 30}, 2},
 }
+
+// standardMariaDBDiskGiB is the system disk of a dbaas machine of standard where MariaDB is on sale: a backup and a restore
+// are copied there first, so the disk says how much data can be backed up (mariaDBStaging). Nobody else pays for it.
+const standardMariaDBDiskGiB = 160
 
 func (z presetSize) fill(cores, mem, disk *int) {
 	if *cores == 0 {
@@ -108,6 +118,9 @@ func ApplyPreset(preset string, s *Spec, three bool) error {
 			size := p.group
 			if name == GroupDBaaS {
 				size = p.dbaas
+				if preset == PresetStandard && slices.Contains(s.Databases.offer(), dbaas.EngineMariaDB) {
+					size.diskGiB = standardMariaDBDiskGiB
+				}
 			}
 			size.fill(&g.Cores, &g.MemoryMiB, &g.DiskGiB)
 			oneNode = oneNode && len(g.Nodes) == 1 && g.Nodes[0] == s.Seed.Node

@@ -392,7 +392,7 @@ Published charts:
   store in its name, because the operator refuses another one on an existing object. A MariaDB with backups takes one full
   backup with the chart update. See [backups](../../docs/managed-dbaas.md#the-backups-of-a-mariadb-database).
 
-  0.6.4 is published and pinned by the platform BOM from 0.18.0 on; 0.6.3 is published and pinned by no release. 0.6.4 also limits the log that the primary of a PostgreSQL or FerretDB database with several instances and backups keeps for
+  0.6.3 and 0.6.4 are published and pinned by no release: the platform BOM of 0.18.0 pins 0.7.2. 0.6.4 also limits the log that the primary of a PostgreSQL or FerretDB database with several instances and backups keeps for
   one that does not read it, to a quarter of the disk (`max_slot_wal_keep_size`). A running database takes it with a reload. See
   [when the disk is full](../../docs/managed-dbaas.md#when-the-disk-is-full). It also lets the volumes of a MySQL database
   grow with its storage (`enableVolumeExpansion`). See [a larger disk for mysql](../../docs/managed-dbaas.md#a-larger-disk-for-mysql).
@@ -463,7 +463,7 @@ Database `0.5.3` passes the path-style flag to the Barman base restore command. 
 `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`, absent in `v0.7.0`).
 The split installer packages the checkout's chart and registers that version for a new provider. It skips
 existing providers. The platform BOM on `main` pins Kubernetes `0.3.2` (tenant clusters and a new
-`pc-sandbox`) and `0.2.1` (the platform cluster), database `0.6.4`, platform `0.1.7`, services gateway `0.4.0`, registry `0.1.0` and sandbox `0.2.7`
+`pc-sandbox`) and `0.2.1` (the platform cluster), database `0.7.2`, platform `0.1.8`, services gateway `0.4.0`, registry `0.1.0` and sandbox `0.2.7`
 by digest; that of 0.17.1 pins Kubernetes `0.2.1` for all three, database `0.6.2`, platform `0.1.5`, services gateway `0.3.3`, no registry and the same sandbox chart.
 Chart versions are independent of the app's version. A published version is never replaced: a
 tag whose version is published with the same content is skipped, one whose version is

@@ -80,6 +80,7 @@ counts under both names and a deleted file under its own) and matches them again
 | `web/client/**` (its bundled Markdown under `src/docs/content` included) | `spa-smoke (client)` | web | filesystem, web-client |
 | of which `web/client/src/lib/menu-url-placeholders.json` (a Go test reads it) | also `go-test` | as above | as above |
 | `web/admin/**` (the same) | `spa-smoke (admin)` | admin | filesystem, web-admin |
+| of which `web/admin/e2e-smoke/platform-sell-mariadb.json` (a Go test reads it) | also `go-test` | as above | as above |
 | other `web/**` (`Dockerfile`, `nginx.conf`, entrypoint, `web/tests`) | `installer` | web, admin | filesystem, web-client, web-admin (`base-images` for the Dockerfile) |
 | `.github/**` (workflows, scripts, their tests) | everything | everything | everything |
 | anything else (root `Makefile`, `.dockerignore`, `docker-compose.yml`, a new top-level directory, a file under `docs/` that is not Markdown) | everything | everything | everything |
@@ -101,8 +102,8 @@ Rules behind the table:
   does not select its image. It also fails on a tracked symbolic link, which would show a file
   under a path the diff does not list.
 - **Tests read across directories**, so the test jobs are wider than the image jobs: Go tests
-  render the charts under `deploy/`, read installer playbooks, three documents and one console
-  file (`web/client/src/lib/menu-url-placeholders.json`); the script tests of the `installer`
+  render the charts under `deploy/`, read installer playbooks, three documents and two console
+  files (`web/client/src/lib/menu-url-placeholders.json` and `web/admin/e2e-smoke/platform-sell-mariadb.json`); the script tests of the `installer`
   job read Go sources, Dockerfiles, workflows, `CHANGELOG.md`, `SECURITY.md` and `docs/releases/`. A Go test
   that starts reading another document or file under `web/` must add it to `RULES`:
   `test_ci_changes.py` finds such a read in the Go tests and fails until the row exists.
@@ -808,7 +809,7 @@ tags and pinned by no release, and in `0.3.2`, whose storage driver formats no d
 ([why](managed-k8s.md#a-storage-driver-that-can-format-a-disk)).
 
 Five versions the BOM of `main` names were published for `0.18.0`, each by its own tag: `proxmox-kamaji-cluster` `0.3.2`, pinned after test sites had shown
-the move to `0.3.1`, which replaces the same pods of the control planes ([what they measured](managed-k8s.md#cpu-of-a-hosted-control-plane)), `database-cluster` `0.6.4`,
+the move to `0.3.1`, which replaces the same pods of the control planes ([what they measured](managed-k8s.md#cpu-of-a-hosted-control-plane)), `database-cluster` `0.7.2`,
 `proxcloud-platform` `0.1.8` (`upgradeFrom` `0.1.2` to `0.1.5`), `proxcloud-services-gateway` `0.4.0` (`upgradeFrom` `0.3.1` to `0.3.3`) and `proxcloud-registry` `0.1.0`,
 a component of its own that is only added. The platform cluster stays on `proxmox-kamaji-cluster` `0.2.1`: a later version would only add a move that changes nothing there.
 

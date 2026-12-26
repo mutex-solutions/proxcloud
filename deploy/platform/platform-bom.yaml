@@ -45,7 +45,7 @@ capi:
   workload: {core: "cluster-api:v1.14.4", bootstrap: "kubeadm:v1.14.4", controlPlane: "kamaji:v0.22.0", infrastructure: "proxmox:v0.9.2", ipam: "in-cluster:v1.1.1", addon: "helm:v0.6.4"}
 tenantCharts:                      # what the providers pin for new tenant clusters and databases
   kubernetes: {repo: ghcr.io/mutex-solutions/charts, name: proxmox-kamaji-cluster, version: 0.3.2, digest: sha256:0510e9e443484b412a6a8f1ca72d573268d8dc3a241e0200ead0905f54c77039}
-  database:   {repo: ghcr.io/mutex-solutions/charts, name: database-cluster, version: 0.6.4, digest: sha256:a0b1fa326649ebffce13f005443e1cd2c8a8d893906883d74344a94cf3d751b8}
+  database:   {repo: ghcr.io/mutex-solutions/charts, name: database-cluster, version: 0.7.2, digest: sha256:61b85b7860723f88b8d3cd9b33d5df1410e6c3d4f25b67cc07ff730a8c7020ab}
 # Per component: cluster seed | workload; wave: applied and health-gated in ascending order per cluster (also the
 # upgrade order); install: application (default) | helmchart (the seed's ArgoCD only, the bootstrap exception);
 # group: the workload node group its pods go to ("" = system, "all" = a DaemonSet everywhere); stateful: prune off,

@@ -214,7 +214,7 @@ func (x *acq) renderInput() RenderInput {
 		store = sp.ObjectStore.clone()
 		store.AdminSources = store.adminSources(sp.Seed.APISources)
 	}
-	in := RenderInput{Etcd: x.in.renderEtcd(), Registry: x.in.renderRegistry(x.sec), ObjectStore: store, ArgoCD: sp.Access.ArgoCD, ID: x.in.ID, ServiceID: x.in.ServiceID, Name: x.in.Name, Region: region, RegionName: str(x.es.Config, "regions", region, "displayName"),
+	in := RenderInput{Etcd: x.in.renderEtcd(), Registry: x.in.renderRegistry(x.sec), ObjectStore: store, Databases: sp.Databases, ArgoCD: sp.Access.ArgoCD, ID: x.in.ID, ServiceID: x.in.ServiceID, Name: x.in.Name, Region: region, RegionName: str(x.es.Config, "regions", region, "displayName"),
 		PVEAPIURL: sp.PVEAPIURL, BootStorage: sp.Storage.Boot, SeedAddress: sp.Seed.Address, SSHKeys: sp.Seed.SSHKeys, SeedAPISources: sp.Seed.APISources, NetworkPrefix: sp.Network.Prefix, Templates: templates, WorkerMTU: mtu,
 		Network: RenderNetwork{Bridge: sp.Network.Bridge, VLAN: sp.Network.VLAN, Gateway: sp.Network.Gateway, Prefix: prefix.Bits(), DNS: sp.Network.DNS, MTU: sp.Network.MTU},
 		Cluster: RenderCluster{Endpoint: c.Endpoint, NodeRange: []string{c.NodeRange}, MetalLBRange: c.MetalLBRange,
@@ -2981,22 +2981,25 @@ const ProviderMarker = "platformInstallationId"
 // providers disabled; a row the operator disabled has no such key and stays as it is.
 const providerStatusBefore = "platformStatusBeforeRemove"
 
-// DisableProvider sets a provider row DISABLED for a Remove and notes the status it had; false = it was disabled already.
+// DisableProvider sets a provider row DISABLED for a Remove, notes the status it had and takes the database engines off sale
+// whose operators go with the cluster (closeCatalog); false = it was so already.
 func DisableProvider(row map[string]any) bool {
 	cfg, _ := row["config"].(map[string]any)
+	closed := closeCatalog(cfg)
 	was := str(row, "status")
 	if cfg == nil || was == "DISABLED" {
-		return false
+		return closed
 	}
 	cfg[providerStatusBefore], row["status"] = was, "DISABLED"
 	return true
 }
 
 // providerOwned are the config keys stage 10 rewrites on a row it adopts. Everything else is written when the row is
-// created and is the operator's from then on: its name, its status, the node image versions, the attach policy. Three
+// created and is the operator's from then on: its name, its status, the node image versions, the attach policy. Four
 // things a run still does there: it adds a Kubernetes version the row does not name (OfferVersion), it applies a
-// changed spec.tenants.attach (Runner.Attach), and it keeps config.database.mariadbStagingGi at half of the disk of the
-// dbaas machines unless somebody set another figure (adoptStaging).
+// changed spec.tenants.attach (Runner.Attach), it keeps config.database.mariadbStagingGi at half of the disk of the
+// dbaas machines unless somebody set another figure (adoptStaging), and it adds the engines of spec.databases to
+// config.database.engines and says of each whether it is on sale (adoptCatalog).
 //
 // Of a sandbox provider the run owns the mode and the domain: both say what the cluster is, not what the operator
 // chose on the row. A row adopted after sandboxes were switched off and built again with the other placement would
@@ -3075,6 +3078,7 @@ func AdoptProvider(rows []map[string]any, body map[string]any) (map[string]any, 
 		at[path[len(path)-1]] = v
 	}
 	adoptStaging(found, body)
+	adoptCatalog(found, body)
 	// Sandboxes are built again: the row has a placement, and the caller stores its kubeconfig (SandboxProviderOff).
 	if sb, ok := dig(found, "config", "sandbox").(map[string]any); ok {
 		delete(sb, externalservice.SandboxOffSinceKey)

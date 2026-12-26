@@ -87,6 +87,7 @@ export type CloudProvider = {
     defaultQuotaGiB?: number
     // false = new projects are not attached to this provider automatically (absent = attached).
     attachToNewProjects?: boolean
+    platformInstallationId?: string // the managed-services installation whose runs write this provider
   }
 }
 

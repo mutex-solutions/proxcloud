@@ -392,6 +392,9 @@ none.
 - **Switching off** without a Remove is an API step: a save with `deleteData: "delete the data"` turns the block to
   `{"enabled": false}`, and an apply with the same approval deletes the store Applications and the recorded volumes.
   Object storage cannot be enabled again on that platform.
+- **Buckets stay on the bills after a switch-off or a Remove**, with the last size that was read, because the portal cannot tell a store that
+  is gone from one that does not answer. Let the customers delete their buckets before, or set the price of the rule for object storage to
+  `0` right after. After a Remove the same holds for the images of the [container registry](managed-services.md#container-registry).
 - **Sites that used the installer's object store** are a different path: the installer pins its own RustFS VM
   (`45-object-store.yml`, 1.0.4); the platform's store is a separate instance and does not adopt it.
 

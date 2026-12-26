@@ -824,7 +824,27 @@ func (h *Handler) PlatformPreflight(ctx context.Context, in *platformlife.Instal
 			checks = append(checks, platformlife.Check{ID: platformlife.CodeObjectStorePreserved, Status: platformlife.CheckFail, Message: platformlife.ErrObjectStorePreserved.Error()})
 		}
 	}
+	if in.Spec.Databases != nil {
+		config, unpriced, _ := h.platformSale(ctx, in) // nil when it was not read: the row says that it was not checked
+		checks = append(checks, in.DatabaseSale(config, unpriced)...)
+	}
 	return append(checks, h.platformBlockVolumesCheck(ctx, in, es)), nil
+}
+
+// platformSale is what the Check and the plan compare spec.databases with: the config of the databases provider, and the versions
+// of its engines without a price rule (unpricedDatabases; nil when the price plans could not be read).
+func (h *Handler) platformSale(ctx context.Context, in *platformlife.Installation) (config map[string]any, unpriced map[string][]string, err error) {
+	id := ""
+	if p := in.Status.Providers; p != nil {
+		id = p.Database
+	}
+	if config, err = h.databasesConfig(ctx, id); err != nil {
+		return nil, nil, err
+	}
+	if unpriced, err = h.unpricedDatabases(ctx, id, config); err != nil {
+		unpriced = nil
+	}
+	return config, unpriced, nil
 }
 
 func (h *Handler) platformPlan(w http.ResponseWriter, r *http.Request) {
@@ -843,6 +863,13 @@ func (h *Handler) platformPlan(w http.ResponseWriter, r *http.Request) {
 	if in.ObjectStoreBlocked() {
 		httpx.OK(w, plan)
 		return
+	}
+	if in.Spec.Databases != nil {
+		config, unpriced, err := h.platformSale(r.Context(), in)
+		if platformStoreErr(w, err) { // a plan without the row would say that nothing changes
+			return
+		}
+		plan.NeedSale(in, config, unpriced)
 	}
 	// An installed platform's change adds machines: the capacity row says whether they fit, as stage 1 of the apply will.
 	if in.Installed() && len(plan.Changes) > 0 {

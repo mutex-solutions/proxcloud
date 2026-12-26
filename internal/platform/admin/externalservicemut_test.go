@@ -628,3 +628,57 @@ func TestDNSTestIsNotAudited(t *testing.T) {
 		t.Error("the PowerDNS connection test is audited as a change")
 	}
 }
+
+// Whether a database engine is on sale is written by a platform run and by an operator. A save that does not change it, or
+// leaves it out as the console does, keeps what the row has when it is written; one that changes it wins.
+func TestKeepClosed(t *testing.T) {
+	at := func(closed any) map[string]any {
+		entry := map[string]any{"versions": []any{"11.8"}}
+		if closed != nil {
+			entry["closed"] = closed
+		}
+		return map[string]any{"database": map[string]any{"engines": map[string]any{"mariadb": entry, "odd": "no entry"}}}
+	}
+	for _, tc := range []struct{ read, saved, stored, want any }{
+		{true, nil, true, true},           // the console, on an engine off sale
+		{false, nil, true, true},          // the console, open since before the apply that took it off
+		{true, nil, false, false},         // the same, put on sale
+		{false, false, true, true},        // a save that changes something else, with an apply during it
+		{true, true, nil, nil},            // the key is gone since
+		{true, false, true, false},        // an operator opens it
+		{nil, true, nil, true},            // an operator closes it
+		{nil, map[string]any{}, nil, nil}, // only a JSON true closes
+	} {
+		was, doc := readOf(pgdoc.M{"config": at(tc.read)}), at(tc.saved)
+		keepClosed(at(tc.stored), doc, was.closed, []string{"mariadb"})
+		if got := fmt.Sprint(doc); got != fmt.Sprint(at(tc.want)) {
+			t.Errorf("read %v, saved %v, stored %v: %s, want closed %v", tc.read, tc.saved, tc.stored, got, tc.want)
+		}
+	}
+	// A save that leaves the whole entry out: that of an engine whose operator a run installed stays, perhaps written since the
+	// page was opened. Any other goes, whether somebody closed or opened it before: FerretDB, which has no operator, and MariaDB
+	// with an operator that was installed by hand, on a platform's provider as on another.
+	for _, tc := range []struct {
+		installed []string
+		closed    any
+		want      string
+	}{
+		{[]string{"mariadb"}, true, "map[closed:true versions:[11.8]]"}, {[]string{"mariadb"}, false, "map[closed:false versions:[11.8]]"}, {[]string{"mariadb"}, nil, "map[]"},
+		{[]string{"other"}, false, "map[]"}, {nil, true, "map[]"}, {nil, false, "map[]"},
+	} {
+		doc := map[string]any{"database": map[string]any{"engines": map[string]any{"postgresql": map[string]any{"versions": []any{"18"}}}}}
+		keepClosed(at(tc.closed), doc, nil, tc.installed)
+		if got := fmt.Sprint(databaseEngines(doc)["mariadb"]); got != tc.want || databaseEngines(doc)["postgresql"] == nil {
+			t.Errorf("installed %v, closed %v: %v", tc.installed, tc.closed, doc)
+		}
+	}
+	for _, none := range []map[string]any{{}, {"database": map[string]any{}}, {"database": map[string]any{"engines": map[string]any{}}}} {
+		doc := map[string]any{"cluster": map[string]any{}}
+		if keepClosed(none, doc, nil, []string{"mariadb"}); len(doc) != 1 {
+			t.Errorf("a provider without databases: %v", doc)
+		}
+		if keepClosed(none, none, nil, []string{"mariadb"}); databaseEngines(none)["mariadb"] != nil {
+			t.Errorf("an engine out of nothing: %v", none)
+		}
+	}
+}

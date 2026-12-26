@@ -1108,20 +1108,43 @@ var filledConfig = [][]string{{"region"}, {externalservice.ProxmoxServiceIDKey},
 // providerRead is what a save found in the row it read, taken before the change is applied: a value that the change left
 // alone gives way to the one the row has when it is written (writeProvider).
 type providerRead struct {
-	token     [2]string // gatewayToken
-	filled    []string  // the values of filledConfig
-	compute   string    // kamajiCompute
-	endpoints []string  // of a Proxmox provider
+	token     [2]string       // gatewayToken
+	filled    []string        // the values of filledConfig
+	compute   string          // kamajiCompute
+	endpoints []string        // of a Proxmox provider
+	closed    map[string]bool // the database engines that are off sale
+	argocd    string          // config.argocd as JSON: the chart of new databases and clusters
 }
 
 func readOf(doc pgdoc.M) providerRead {
 	cfg, _ := doc["config"].(map[string]any)
-	was := providerRead{token: gatewayToken(doc), compute: kamajiCompute(cfg), endpoints: (&externalservice.ExternalService{Config: cfg}).PVEConfig().Endpoints()}
+	was := providerRead{token: gatewayToken(doc), compute: kamajiCompute(cfg), endpoints: (&externalservice.ExternalService{Config: cfg}).PVEConfig().Endpoints(), closed: map[string]bool{}, argocd: asJSON(cfg["argocd"])}
 	for _, path := range filledConfig {
 		block, _ := configBlock(cfg, path)
 		was.filled = append(was.filled, str(block[path[len(path)-1]]))
 	}
+	for name, entry := range databaseEngines(cfg) {
+		was.closed[name] = entry["closed"] == true
+	}
 	return was
+}
+
+func asJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// databaseEngines are the entries of config.database.engines, by engine.
+func databaseEngines(cfg map[string]any) map[string]map[string]any {
+	db, _ := cfg["database"].(map[string]any)
+	engines, _ := db["engines"].(map[string]any)
+	out := map[string]map[string]any{}
+	for name, e := range engines {
+		if entry, ok := e.(map[string]any); ok {
+			out[name] = entry
+		}
+	}
+	return out
 }
 
 // configBlock is the map of cfg that holds the last key of path, which has one or two.
@@ -1192,8 +1215,21 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 		if err := h.holdSiteZone(ctx, cfg, stored); err != nil {
 			return err
 		}
+		installed, err := h.installedEngines(ctx, stored)
+		if err != nil {
+			return err
+		}
 		chosen := kamajiCompute(cfg) != was.compute
 		keepStaging(stored, cfg)
+		keepClosed(stored, cfg, was.closed, installed)
+		if str(stored[platformlife.ProviderMarker]) != "" {
+			if now := stored["argocd"]; now != nil && asJSON(cfg["argocd"]) == was.argocd {
+				cfg["argocd"] = now // the save left it alone, and a run writes it
+			}
+			if why := platformlife.SaleOnOlderChart(stored, cfg); why != "" {
+				return httpx.NewError(http.StatusConflict, http.StatusConflict, why)
+			}
+		}
 		keepRunOwned(stored, cfg)
 		keepFilled(stored, cfg, was.filled)
 		if chosen {
@@ -1275,6 +1311,52 @@ func keepStaging(stored, cfg map[string]any) {
 		to[platformlife.StagingKey] = gi
 	} else {
 		delete(to, platformlife.StagingKey)
+	}
+}
+
+// installedEngines are the database engines whose operator the runs of a managed-services platform installed, for the config of
+// a provider that one of them wrote: only of these does a run write the entry. None for any other provider, and for an engine
+// that the operator of the site listed, with an operator of their own or without one (FerretDB).
+func (h *Handler) installedEngines(ctx context.Context, config map[string]any) ([]string, error) {
+	id := str(config[platformlife.ProviderMarker])
+	if id == "" || h.platform == nil {
+		return nil, nil
+	}
+	in, err := h.platform.Get(ctx, id)
+	if errors.Is(err, platformlife.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return in.Status.DatabaseEngines, nil
+}
+
+// keepClosed gives each database engine of cfg the `closed` that stored has, unless the save changes it: a platform run writes
+// it too (platformlife, adoptCatalog), and a page that was open across an apply must not put an engine on sale again. A save
+// that leaves the key out does not change it: the console never sends it. was is what the save read. The entry of an engine in
+// installed (installedEngines) stays when the save leaves it out as a whole: a run wrote it, perhaps after the page was opened,
+// and without it the engine's databases cannot be restored. Its sale ends with the tick, not here. Every other entry goes,
+// whatever its `closed` says: to take its line out is how an operator ends its sale.
+func keepClosed(stored, cfg map[string]any, was map[string]bool, installed []string) {
+	now := databaseEngines(stored)
+	db, _ := cfg["database"].(map[string]any)
+	if engines, ok := db["engines"].(map[string]any); ok {
+		for _, name := range installed {
+			if _, sent := engines[name]; !sent && now[name]["closed"] != nil {
+				engines[name] = now[name]
+			}
+		}
+	}
+	for name, entry := range databaseEngines(cfg) {
+		if v, sent := entry["closed"]; sent && (v == true) != was[name] {
+			continue
+		}
+		if v, has := now[name]["closed"]; has {
+			entry["closed"] = v
+		} else {
+			delete(entry, "closed")
+		}
 	}
 }
 
