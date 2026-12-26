@@ -30,6 +30,7 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/mutex-solutions/proxcloud/internal/acme"
+	"github.com/mutex-solutions/proxcloud/internal/acme/acmetest"
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames/cftest"
@@ -133,7 +134,7 @@ func (f *certNamesFixture) answer(c net.Conn) {
 func newCertNamesFixture(t *testing.T) *certNamesFixture {
 	t.Setenv("PEBBLE_VA_NOSLEEP", "1")
 	t.Setenv("PEBBLE_WFE_NONCEREJECT", "0")
-	t.Setenv("PEBBLE_AUTHZREUSE", "0") // else a renewal needs no proof
+	t.Setenv("PEBBLE_AUTHZREUSE", "100") // with acmetest.EveryProof, without which a renewal needs no proof
 	f := &certNamesFixture{hostedFixture: newHostedFixture(t), public: map[string]string{}, ns: map[string]string{certHere: "ns.example.net", "part.example.org": "ns.example.net"}}
 	ctx := t.Context()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -186,7 +187,7 @@ func newCertNamesFixture(t *testing.T) *certNamesFixture {
 	db := pebbledb.NewMemoryStore()
 	issuer := ca.New(quiet, db, "", "ecdsa", 0, 1, map[string]ca.Profile{"default": {Description: "test", ValidityPeriod: 90 * 24 * 3600}})
 	front := wfe.New(quiet, db, va.New(quiet, 0, 0, true, resolvers[0], db), issuer, nil, true, false, 0, 0)
-	srv := httptest.NewTLSServer(front.Handler())
+	srv := httptest.NewTLSServer(acmetest.EveryProof(front.Handler(), db))
 	t.Cleanup(srv.Close)
 	trust := x509.NewCertPool()
 	trust.AddCert(srv.Certificate())

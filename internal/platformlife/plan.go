@@ -40,7 +40,7 @@ const (
 // From and To the counts, with Stage and Impact), or the cluster firewall rule a run writes because Proxmox does not
 // hold it (Name pve-api-rule, class site: Plan.ListAPIAccess), or the address of the platform cluster's ArgoCD (Name
 // access.argocd, class chart: From and To the URLs), or the control plane's memory that an upgrade is refused for (Name
-// controlPlane.memory, class refused: Plan.NeedControlPlaneMemory), or the CPU request the tenants' etcd gets (Name etcd.cpu, class chart), or machines the settings give another size (Name
+// controlPlane.memory, class refused: Plan.NeedControlPlaneMemory), or the CPU request the tenants' etcd gets (Name etcd.cpu, class chart), or the place for temporary files the object stores get (Name objectstore.tmpDir, class chart), or machines the settings give another size (Name
 // controlPlane.size or size/<group>, class machines: Plan.NeedRecord), or a database engine that goes on sale or off (Name
 // databases.<engine>, class record only: Plan.NeedSale). From "" is an install, To "" a removal. Class and Wave
 // are set in an upgrade plan only (Class also on the address), Stage and Impact there, on a count, on the rule and on
@@ -1000,6 +1000,13 @@ func thirdPartyImpact(c *Component) string {
 // evictRow is the plan row of a move that changes how long components stay on a lost machine (Component.EvictAfterSeconds).
 const evictRow = "evictAfterSeconds"
 
+// storeTmpRow is the plan row of a move that gives the object stores a place for temporary files (Component.TmpDir).
+const storeTmpRow = "objectstore.tmpDir"
+
+// storeRestart is what the restart of both stores for it means: a row of the plan (Classify) and a line of effects say it.
+const storeRestart = "Each of the two object stores is one pod and restarts once: it does not answer until its pod is back, about 14 seconds on a test cluster of one machine and longer when the pod comes back on another machine. " +
+	"A transfer that is open is cut and must be repeated, and a database backup that runs meanwhile can fail and must be started again. The objects stay."
+
 // k3sVersion splits "v1.35.10+k3s1" into major, minor, patch and the k3s build.
 func k3sVersion(v string) (n [4]int, err error) {
 	core, build, ok := strings.Cut(v, "+k3s")
@@ -1266,6 +1273,15 @@ func Classify(from, to *BOM) []PlanChange {
 		out = append(out, PlanChange{Cluster: ClusterName, Name: evictRow, To: strings.Join(early, ", "), Class: ClassChart, Stage: stageWorkloadPlatform,
 			Impact: "These controllers start on another machine sooner when theirs is lost. Each of their pods is replaced once for it (mariadb-operator only where MariaDB is on). " +
 				"No database, no customer API server, no object store and no machine restarts. For some seconds no database is created, changed or failed over, no backup starts, and no volume is attached or made."})
+	}
+	// The stores get a place for temporary files: their pods are replaced for it, and no other row says so while their chart stays.
+	if f, t := find(from, ClusterWorkload, objectStoreTenant), find(to, ClusterWorkload, objectStoreTenant); f != nil && t != nil && f.TmpDir != t.TmpDir {
+		out = append(out, PlanChange{Cluster: ClusterName, Name: storeTmpRow, To: t.TmpDir, Class: ClassChart, Stage: stageWorkloadPlatform,
+			Impact: storeRestart + " Without a place for temporary files a store stops counting once one of its buckets has several thousand folders, and the sizes of all its buckets stay at an old count: too small after uploads, too large after deletions. " +
+				"Afterwards it counts them again, for minutes, and for hours with several hundred thousand objects. Until then they have the sizes of its last count, changed by what is written and deleted after the restart, and a bucket that was emptied since can be charged at its old size. " +
+				"A bucket that is written to all the time can keep a wrong size after the count too, and be charged at it, until the store counts it in a pause of its writes. " +
+				"The others are billed at their real sizes then, which can be much larger. With the built-in billing no hour before that is billed at them, and nothing billed before is changed; " +
+				"with a price by the month the running month is charged at a larger size."})
 	}
 	// A third-party chart moves in a release of its own: the seed's charts sync after its k3s (stage 5a), the platform
 	// cluster's after the roll, so in one run the old chart would meet the new Kubernetes first.

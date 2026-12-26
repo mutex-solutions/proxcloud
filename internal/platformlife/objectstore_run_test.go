@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -40,6 +41,11 @@ func storeRunInstallation(t *testing.T) *Installation {
 		Host: "s3.example.invalid", GatewayIP: "10.200.200.205", TLSSecretRef: "edge.tls", PathStyle: true,
 	}
 	return in
+}
+
+// storesInstalled records what a run leaves of an object store.
+func storesInstalled(in *Installation) {
+	in.Status.Components = append(in.Status.Components, ComponentStatus{Name: objectStoreTenant})
 }
 
 func TestStoreRootsGeneratedAndSealed(t *testing.T) {
@@ -168,6 +174,88 @@ func TestStoreChartValues(t *testing.T) {
 		v2["mode"].(map[string]any)["standalone"].(map[string]any)["existingClaim"].(map[string]any)["dataClaim"] != "objectstore-internal-data" ||
 		v2["secret"].(map[string]any)["existingSecret"] != "objectstore-internal-root" {
 		t.Fatalf("internal values %v %v", v2, err)
+	}
+}
+
+// The place for temporary files comes with the platform release. An apply on a kept one, also with a newer portal, renders
+// its stores as before: another pod would restart them, and no plan says so.
+func TestStoreTmpDirComesWithTheBOM(t *testing.T) {
+	prev, err := Previous()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ri := renderInput()
+	ri.ObjectStore = storeRunInstallation(t).Spec.ObjectStore
+	kept := 0
+	for _, b := range append(prev, must(Current())) {
+		has := versionAtLeast(b.Release, "0.18.0") // its candidates too
+		for _, c := range b.Components {
+			if !isStoreComponent(c.Name) {
+				continue
+			}
+			kept++
+			v, err := storeChartValues(b.BOM, ri, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			env, want := v["extraEnv"].([]any), 4
+			if has {
+				want = 5
+			}
+			if got := containerEnv(map[string]any{"env": env})["TMPDIR"]; len(env) != want || has != (got == storeTmpDir) {
+				t.Errorf("%s %s: TMPDIR %q in %v", b.Release, c.Name, got, env)
+			}
+		}
+	}
+	if kept < 14 { // two of this BOM and of each since 0.16.0-rc.1
+		t.Fatalf("%d store components", kept)
+	}
+}
+
+// The plan and what customers are told name the restart, where a store can be and only there: not where the same apply is the
+// first that asks for object storage.
+func TestStoreTmpDirMoveInThePlan(t *testing.T) {
+	cur := must(Current())
+	// Stores that a run has begun to install may be there, also when nothing but its journal says so.
+	records := map[string]func(*Installation){
+		"installed":    storesInstalled,
+		"begun":        func(in *Installation) { in.Status.StoreClaims = &StoreClaimJournal{} },
+		"first enable": func(*Installation) {},
+		"off":          func(in *Installation) { in.Spec.ObjectStore = nil },
+	}
+	for _, release := range []string{"0.16.1", "0.17.1"} {
+		for name, record := range records {
+			in := storeRunInstallation(t)
+			record(in)
+			in.Status.BOM = &BOMRef{Release: release, SHA256: previousSHA256[release]}
+			_, up, err := move(in, cur.SHA256)
+			if err != nil || up == nil {
+				t.Fatalf("no move from %s: %v", release, err)
+			}
+			i := slices.IndexFunc(up.Changes, func(c PlanChange) bool { return c.Name == storeTmpRow })
+			e := slices.IndexFunc(up.Effects, func(e Effect) bool { return e.Service == "Object storage" })
+			if name == "first enable" || name == "off" { // no store that restarts, and no gateway either
+				if i >= 0 || e >= 0 || slices.ContainsFunc(up.Changes, func(c PlanChange) bool { return c.Name == servicesGateway }) {
+					t.Errorf("from %s, %s: %+v %+v", release, name, up.Changes, up.Effects)
+				}
+				continue
+			}
+			if i < 0 || e < 0 {
+				t.Fatalf("from %s, %s: %+v %+v", release, name, up.Changes, up.Effects)
+			}
+			if c := up.Changes[i]; c.Class != ClassChart || c.Stage != stageWorkloadPlatform || c.Blocking != "" || c.To != storeTmpDir || !strings.Contains(c.Impact, storeRestart) ||
+				!strings.Contains(c.Impact, "a bucket that was emptied since can be charged at its old size") ||
+				!strings.Contains(c.Impact, "A bucket that is written to all the time can keep a wrong size after the count too") || !strings.Contains(c.Impact, "no hour before that is billed at them") {
+				t.Errorf("from %s: %+v", release, c)
+			}
+			// From 0.16.1 the gateway's pods are replaced as well.
+			if what := up.Effects[e]; !what.Interrupts || !strings.HasPrefix(what.What, storeRestart) || strings.Contains(what.What, "The two pods of the gateway") != (release == "0.16.1") {
+				t.Errorf("from %s customers are told: %+v", release, what)
+			}
+		}
+	}
+	if rows := Classify(cur.BOM, cur.BOM); len(rows) != 0 {
+		t.Errorf("no move: %+v", rows)
 	}
 }
 

@@ -741,7 +741,7 @@ func (in *Installation) autoscaleChanges(r *AutoscaleRead) []PlanChange {
 			}
 		case g.Name == GroupSystem:
 			c.Impact += " Its machines answer for the load balancer addresses: one that is added can disturb every address for some seconds, so choose a minimum that rarely needs more."
-			if !once && in.Spec.ObjectStore.enabled() {
+			if !once && in.storesBegun() {
 				c.Impact += " Both object stores restart once."
 			}
 		case g.Name == GroupDBaaS:

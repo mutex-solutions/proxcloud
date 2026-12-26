@@ -50,6 +50,11 @@ const (
 	// store's :9000. Each Source admits only the admin sources (LB loadBalancerSourceRanges + HAProxy src ACL).
 	storeAdminTenantPort   = 9443
 	storeAdminInternalPort = 9444
+	// storeTmpDir is RustFS's own directory for unfinished writes, on the data volume: the chart gives the pod a read-only
+	// root and no /tmp. RustFS makes it at each start, before it reads a bucket. Its temporary files have no name there
+	// (O_TMPFILE), so its own cleaning does not see them and a crash leaves none. An emptyDir would hold up `kubectl drain`,
+	// and one with a limit would have the pod evicted at it.
+	storeTmpDir = "/data/.rustfs.sys/tmp"
 )
 
 var (
@@ -175,6 +180,15 @@ func storeChartValues(b *BOM, in RenderInput, c Component) (map[string]any, erro
 	if slices.Contains(in.Cluster.Autoscaled, GroupSystem) { // a store keeps its machine
 		annotations[safeToEvict] = "false"
 	}
+	env := []any{
+		map[string]any{"name": "RUSTFS_FTP_ENABLE", "value": "false"},
+		map[string]any{"name": "RUSTFS_FTPS_ENABLE", "value": "false"},
+		map[string]any{"name": "RUSTFS_SFTP_ENABLE", "value": "false"},
+		map[string]any{"name": "RUSTFS_WEBDAV_ENABLE", "value": "false"},
+	}
+	if c.TmpDir != "" { // an apply of an older BOM renders as it did
+		env = append(env, map[string]any{"name": "TMPDIR", "value": c.TmpDir})
+	}
 	return map[string]any{
 		"fullnameOverride": c.Name,
 		"replicaCount":     1,
@@ -198,12 +212,7 @@ func storeChartValues(b *BOM, in RenderInput, c Component) (map[string]any, erro
 		"config": map[string]any{"rustfs": map[string]any{
 			"obs_log_directory": "", "console_enable": "false", "log_level": storeLogLevel, "obs_environment": "production",
 		}},
-		"extraEnv": []any{
-			map[string]any{"name": "RUSTFS_FTP_ENABLE", "value": "false"},
-			map[string]any{"name": "RUSTFS_FTPS_ENABLE", "value": "false"},
-			map[string]any{"name": "RUSTFS_SFTP_ENABLE", "value": "false"},
-			map[string]any{"name": "RUSTFS_WEBDAV_ENABLE", "value": "false"},
-		},
+		"extraEnv": env,
 	}, nil
 }
 

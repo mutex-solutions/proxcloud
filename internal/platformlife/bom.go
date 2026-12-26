@@ -125,8 +125,11 @@ type Component struct {
 	Feature string `yaml:"feature,omitempty" json:"feature,omitempty"`
 	// EvictAfterSeconds is how long the component's pods stay on a machine that Kubernetes has called lost, in place of
 	// the 300 seconds it gives every pod. Only for the components of evictable: single pods without a volume.
-	EvictAfterSeconds int            `yaml:"evictAfterSeconds,omitempty" json:"evictAfterSeconds,omitempty"`
-	Values            map[string]any `yaml:"values,omitempty" json:"values,omitempty"` // Helm values the component always gets
+	EvictAfterSeconds int `yaml:"evictAfterSeconds,omitempty" json:"evictAfterSeconds,omitempty"`
+	// TmpDir is where an object store puts its temporary files (storeTmpDir). Empty in the BOMs of the releases before it:
+	// their stores have no place for any, and render as they did.
+	TmpDir string         `yaml:"tmpDir,omitempty" json:"tmpDir,omitempty"`
+	Values map[string]any `yaml:"values,omitempty" json:"values,omitempty"` // Helm values the component always gets
 }
 
 const (
@@ -458,6 +461,9 @@ func (b *BOM) Validate() error {
 		if n := c.EvictAfterSeconds; n != 0 && (c.Cluster != ClusterWorkload || !slices.Contains(evictable, c.Name) || n < 10 || n > 300) {
 			bad("%s: evictAfterSeconds %d: 10 to 300, and only for %s on the workload cluster", field, n, strings.Join(evictable, ", "))
 		}
+		if c.TmpDir != "" && (c.Cluster != ClusterWorkload || !isStoreComponent(c.Name) || c.TmpDir != storeTmpDir) {
+			bad("%s: tmpDir %q: only for the object stores, and only %s", field, c.TmpDir, storeTmpDir)
+		}
 		chart(field, c.Chart)
 		for _, v := range c.UpgradeFrom {
 			version(field+".upgradeFrom", v)
@@ -489,8 +495,8 @@ func (b *BOM) Validate() error {
 	// The stores must not share namespace ownership with any other workload
 	// component, including one selected only for a different feature.
 	if tenantStore != nil || internalStore != nil {
-		if tenantStore == nil || internalStore == nil || tenantStore.Namespace == internalStore.Namespace || tenantStore.Chart != internalStore.Chart {
-			bad("feature %q requires objectstore and objectstore-internal in distinct namespaces with the same chart pin", FeatureObjectStore)
+		if tenantStore == nil || internalStore == nil || tenantStore.Namespace == internalStore.Namespace || tenantStore.Chart != internalStore.Chart || tenantStore.TmpDir != internalStore.TmpDir {
+			bad("feature %q requires objectstore and objectstore-internal in distinct namespaces with the same chart pin and tmpDir", FeatureObjectStore)
 		} else {
 			for _, c := range b.Components {
 				if c.Cluster == ClusterWorkload && c.Name != objectStoreTenant && c.Name != objectStoreInternal &&
