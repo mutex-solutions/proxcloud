@@ -32,7 +32,7 @@
 ### Added
 
 - **Database chart `database-cluster` 0.7.0 makes MariaDB ready to be sold.** Every other engine renders what 0.6.4 did. The release has it as
-  0.7.2, whose backup jobs also run on a machine that databases have filled, and leave the replica that they read running.
+  0.7.3, whose backup jobs also run on a machine that databases have filled, and leave the replica that they read running.
   - With several instances a commit is on the disk of the primary before it is answered (`sync_binlog=1`). Before, a power cut of its
     machine could take the last answered commit, and replicas could miss later writes without an error. It costs one more flush of the
     disk: in a test a single writer got half as many commits a second, and 16 writers 30 to 45 % fewer.
