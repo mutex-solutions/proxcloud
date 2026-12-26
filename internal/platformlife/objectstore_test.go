@@ -60,6 +60,7 @@ func TestObjectStoreDeclarations(t *testing.T) {
 		"other chart":      func(c *Component) { c.Chart.Name = "other" },
 		"moving pin":       func(c *Component) { c.Chart.Version = "0.0.0+latest" },
 		"pending":          func(c *Component) { c.Chart.Digest = pendingDigest },
+		"tmpDir elsewhere": func(c *Component) { c.TmpDir = "/tmp" }, // on the read-only root
 	} {
 		t.Run(name, func(t *testing.T) {
 			bad := withObjectStores(t, base)
@@ -71,6 +72,8 @@ func TestObjectStoreDeclarations(t *testing.T) {
 			want := "feature"
 			if name == "pending" {
 				want = "digest pending"
+			} else if name == "tmpDir elsewhere" {
+				want = "tmpDir"
 			}
 			if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("want an error containing %q, got %v", want, err)
@@ -84,6 +87,7 @@ func TestObjectStoreDeclarations(t *testing.T) {
 		"tenant namespace in use":   func(b *BOM) { comp(t, b, ClusterWorkload, "objectstore").Namespace = "kamaji-system" },
 		"internal namespace in use": func(b *BOM) { comp(t, b, ClusterWorkload, "objectstore-internal").Namespace = "kamaji-system" },
 		"different pins":            func(b *BOM) { comp(t, b, ClusterWorkload, "objectstore").Chart.Digest = b.TenantCharts.Database.Digest },
+		"tmpDir of one":             func(b *BOM) { comp(t, b, ClusterWorkload, "objectstore-internal").TmpDir = storeTmpDir }, // Classify compares the tenant store's
 	} {
 		bad := withObjectStores(t, base)
 		edit(bad)

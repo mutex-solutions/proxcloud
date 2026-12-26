@@ -351,6 +351,9 @@ func (b *cephBackend) adminDo(ctx context.Context, method, path string, q url.Va
 	if out == nil {
 		return nil
 	}
+	if o, ok := out.(interface{ answered(http.Header) }); ok {
+		o.answered(resp.Header)
+	}
 	// A caller that wants an answer never gets a cut off or empty one as "nothing there": the sync would archive every
 	// bucket of the project.
 	if err == nil {

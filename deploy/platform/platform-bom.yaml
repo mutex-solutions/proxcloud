@@ -207,6 +207,7 @@ components:
     group: system
     stateful: true
     feature: objectstore
+    tmpDir: /data/.rustfs.sys/tmp   # where RustFS unpacks its count of a large bucket: without it the store stops counting its buckets
   - name: objectstore-internal     # internal RustFS store for platform backups, only with spec.objectStore (feature objectstore)
     cluster: workload
     wave: 2
@@ -215,6 +216,7 @@ components:
     group: system
     stateful: true
     feature: objectstore
+    tmpDir: /data/.rustfs.sys/tmp
   - name: kamaji
     cluster: workload
     wave: 3

@@ -8,7 +8,7 @@
 - **The upgrade is refused while a member of etcd finds no room for its request**, 50m of CPU that no pod of its machine requests. When etcd grows from one member to three
   in the same upgrade all three need it, with 256 MiB of memory each. This can be so where the `kamaji` machines
   autoscale. Add a machine to the group `kamaji` first ([details](docs/managed-services.md#three-members-of-etcd)).
-- **Object storage does not restart**: from 0.17.x its gateway chart 0.4.0 renders what runs already.
+- **Where object storage runs, both stores restart once**, for their place for temporary files. The gateway does not from 0.17.x: its chart 0.4.0 renders what runs already.
 - **Press Bump all soon after the platform's upgrade**, at a quiet hour, on the page of the Kubernetes provider. It also brings the clusters
   [the storage driver that formats no disk with data](docs/managed-k8s.md#a-storage-driver-that-can-format-a-disk). It is each cluster's platform update: tell the owners first, and
   look at clusters far behind the pin, where it changes more than the API servers. New clusters request CPU for their API servers

@@ -137,6 +137,49 @@ Services tab, are under the region key of the Proxmox provider (`config.regions`
   does not write to the store: the name of a bucket deleted past the portal stays in the project's policy until a bucket
   of that name is created through the portal. One made by hand with the root key before that is open to this project. A bucket
   bills on `size_gb` (used, rounded up to whole GB) at 0.0000274 per GB-hour (0.02 per GB-month), storage only.
+  After a restart of the store the last size stays too, until the store has counted again: a count from before the restart
+  misses what was written and deleted since.
+  On a platform release before 0.18.0 [the sizes can be wrong, and far too small](#the-size-of-a-large-bucket).
+
+### The size of a large bucket
+
+**On a platform release before 0.18.0 a store stops counting once one of its buckets has several thousand folders** (it happened with
+6,000 and not with 4,000, of two objects each). From then on the sizes of *all* buckets of that store, which the consoles show and bills
+use, can be wrong. Each restart puts the store back to its last count, and from there it only adds what is written and takes off what is
+deleted:
+
+- **A bucket that grew is shown too small**, and it still changes. On a test site a bucket of 89,288 objects and 2.63 GB was shown with 12,463
+  objects and 0.36 GB. A bucket made after the last count can stay at 0.
+- **A bucket from which much was deleted can be shown too large**, up to its old size when it is empty.
+- A bucket that did not change is right.
+
+RustFS keeps its count of each bucket and reads it back for the next one. Above 1 MiB it does that through a temporary file. The pods of
+the stores have a read-only root and no writable `/tmp`, so it failed each time. From platform release 0.18.0 on both stores have
+`TMPDIR=/data/.rustfs.sys/tmp`: the directory on the data volume that RustFS makes at every start for unfinished writes. The temporary
+files have no name there and are gone when they are closed, also after a crash.
+
+- **To see whether a store has stopped counting**, look for this line in its log. It comes about once a minute. For the internal store the
+  names are `store-internal` and `objectstore-internal`:
+
+  ```
+  kubectl -n store-tenant logs deploy/objectstore | grep 'Read-only file system (os error 30)'
+  ```
+
+  The portal cannot see it: the store marks its answers complete all the same.
+- **The upgrade of the platform to 0.18.0 repairs it.** An update of the portal alone does not, nor does an apply on an older release. Both
+  stores restart once for it ([for how long](managed-services.md#what-stops-and-for-how-long)). A minute later each begins to count again. On
+  test machines, with the stores' image and a volume with this fault, the sizes were right 2 minutes after the start with a bucket of 12,000
+  objects, and 16 minutes after it with one of 180,000.
+- **Until then the portal keeps the size it had.** Two sizes can be off for these minutes, and the next sync after the count corrects them: a
+  sync in the first minute can still take the old count, and a bucket that is written to is shown with the old count and the new objects.
+- **Bills use the counted size then**, from the first sync that reads it: it can be much larger, or smaller. With the built-in billing no hour
+  before is billed at it, and nothing billed before is changed, also not where the size was too large. With a price by the month the running
+  month is charged at a larger size, as after every growth, and a smaller one takes nothing off. A
+  [separate rating service](billing.md#resources-whose-values-change) has to honor the sizes of the past that it is sent, or it bills all hours since its last
+  charge at the new one. Tell customers with much data before the upgrade.
+- **Quotas of buckets are not affected**: the store counts for them apart. On the same volume, with the size shown too small by half,
+  uploads were refused at the quota.
+- A RustFS VM of the Ansible installer does not have the fault: its root is writable.
 
 ### Clients
 

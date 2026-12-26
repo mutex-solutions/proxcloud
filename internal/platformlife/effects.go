@@ -69,9 +69,17 @@ func (in *Installation) effects(changes []PlanChange) []Effect {
 		out = append(out, Effect{Service: "Addresses of clusters and databases", Interrupts: true, What: "A platform machine that joins during this run, because the settings change or a group autoscales, can answer for " +
 			"these addresses: all of them can then fail for some seconds, and an open connection can be cut, with several replicas too."})
 	}
-	if gateway, ok := row(servicesGateway); ok && rollsGateway(gateway) {
-		out = append(out, Effect{Service: "Object storage", Interrupts: true, What: "The stores keep running. The two pods of the gateway are replaced one after the other: an upload or a " +
-			"download that is still open " + gatewayDrain(gateway.From) + " later is cut and must be repeated, and new requests can fail for some seconds: 1.8 to 17 seconds in upgrades on test sites."})
+	gateway, ok := row(servicesGateway)
+	if rolls := ok && rollsGateway(gateway); rolls || moves(storeTmpRow) {
+		what := "The stores keep running."
+		if moves(storeTmpRow) {
+			what = storeRestart
+		}
+		if rolls {
+			what += " The two pods of the gateway are replaced one after the other: an upload or a " +
+				"download that is still open " + gatewayDrain(gateway.From) + " later is cut and must be repeated, and new requests can fail for some seconds: 1.8 to 17 seconds in upgrades on test sites."
+		}
+		out = append(out, Effect{Service: "Object storage", Interrupts: true, What: what})
 	}
 	if st := in.Status.Sandbox; st != nil && in.Spec.sandboxMode() == st.Placement {
 		e := Effect{Service: "Sandboxes and functions", What: "Running sandboxes stay."}

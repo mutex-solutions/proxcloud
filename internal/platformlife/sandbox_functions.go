@@ -586,18 +586,19 @@ func rollsGateway(row PlanChange) bool { return row.From != "0.3.3" || row.To !=
 // featureRows makes the rows Classify gave for the components of a feature say what the move does to this
 // installation. Classify compares the two BOMs as they are, and a feature's component is rendered for some
 // installations only (BOM.For): the sandbox chart is an Application of the platform cluster with placement shared, an
-// add-on of pc-sandbox with separate, and nothing without sandboxes; the services gateway is nothing without object
-// storage.
+// add-on of pc-sandbox with separate, and nothing without sandboxes; the services gateway and what changes in the stores
+// are nothing where no run has begun to install them, also when this apply is to (storeEnableChange says that).
 func (in *Installation) featureRows(changes []PlanChange, to *BOM) []PlanChange {
 	c := to.Feature(FeatureSandbox)
 	mode := "" // what a run built and the settings keep: only that is moved (a chart installed by this apply is the sandbox row's)
 	if st := in.Status.Sandbox; st != nil && in.Spec.sandboxMode() == st.Placement {
 		mode = st.Placement
 	}
+	stores := in.Spec.ObjectStore.enabled() && !in.Status.storeInventory().empty() // the journal of a claim comes before the claim
 	out := changes[:0:0]
 	for _, row := range changes {
 		if row.Cluster == ClusterWorkload && row.Name == servicesGateway && row.Class == ClassChart {
-			if in.Spec.ObjectStore.enabled() {
+			if stores {
 				row.Impact = "The object storage gateway moves to the new chart version. Its two pods are replaced one after the other: new requests go to the pod " +
 					"that serves, and a transfer still open when its pod stops after " + gatewayDrain(row.From) + " is cut and must be repeated by the client. The address, the certificate " +
 					"and the stores do not change unless the release notes say so."
@@ -606,7 +607,10 @@ func (in *Installation) featureRows(changes []PlanChange, to *BOM) []PlanChange 
 				}
 				out = append(out, row)
 			}
-			continue // without object storage nothing of the chart runs (BOM.For)
+			continue // nothing of the chart runs
+		}
+		if row.Name == storeTmpRow && !stores {
+			continue
 		}
 		if c == nil || row.Cluster != c.Cluster || row.Name != c.Name || row.Class != ClassChart {
 			out = append(out, row)

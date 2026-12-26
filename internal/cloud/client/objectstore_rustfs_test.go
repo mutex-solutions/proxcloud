@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -226,6 +227,68 @@ func TestRustFSListBuckets(t *testing.T) {
 		}
 		if !c.wantErr && !reflect.DeepEqual(names, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, names, c.want)
+		}
+	}
+}
+
+// A bucket of 20 GB is emptied and the store restarts before it has counted again: it answers with the count from before
+// (scanner_epoch is past the one of the bucket's certification, as RustFS 1.0.7 answered) until the next is through. The
+// row keeps what it had, so the deleted objects are not billed again. The new count is taken, larger or smaller.
+func TestRustFSUsageAfterARestart(t *testing.T) {
+	answer := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch strings.TrimPrefix(r.URL.Path, "/rustfs/admin/v3/") {
+		case "info-canned-policy":
+			_, _ = io.WriteString(w, `{"policy":{"Statement":[{"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::photos"]}]}}`)
+		case "datausageinfo":
+			_, _ = io.WriteString(w, answer)
+		default:
+			_, _ = io.WriteString(w, `{"quota":null}`)
+		}
+	}))
+	defer srv.Close()
+	cc, err := NewRustFS(t.Context(), ObjectStoreConfig{S3Endpoint: srv.URL, Region: "us-east-1", AdminAccessKey: "AK", AdminSecretKey: "SK", RGWUID: "pc-p1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage := func(epoch int, gb, objects int64, state, counted string) string {
+		if counted != "" {
+			counted = `,"usage_certification":{"epoch":` + counted + `,"cycle":7}`
+		}
+		return fmt.Sprintf(`{"scanner_epoch":%d,"usage_snapshot_complete":%t,"buckets_usage":{"photos":{"size":%d,"objects_count":%d,"usage_value_state":%q%s}}}`,
+			epoch, state != "observed", gb<<30, objects, state, counted)
+	}
+	row := map[string]any{}
+	for _, c := range []struct {
+		name, answer string
+		gb, objects  int64
+	}{
+		{"counted before the portal knew the bucket", usage(3, 20, 2, "certified", "2"), 20, 2}, // better than 0
+		{"counted", usage(3, 20, 2, "certified", "3"), 20, 2},
+		{"emptied, not counted yet", usage(3, 0, 0, "observed", ""), 0, 0},
+		{"restarted", usage(4, 20, 2, "certified", "3"), 0, 0},
+		{"while other buckets are counted", usage(4, 20, 2, "carried", "3"), 0, 0},
+		{"counted again", usage(4, 0, 0, "certified", "4"), 0, 0},
+		{"filled, not counted yet", usage(4, 5, 1, "observed", ""), 5, 1},
+		{"restarted again", usage(5, 0, 0, "certified", "4"), 5, 1},
+		{"counted, and more is there", usage(5, 7, 3, "certified", "5"), 7, 3},
+		{"not touched since", usage(5, 7, 3, "carried", "5"), 7, 3},
+		{"a store that does not say when it counted", `{"buckets_usage":{"photos":{"size":1073741824,"objects_count":1}}}`, 1, 1},
+	} {
+		answer = c.answer
+		list, err := cc.ListBuckets(t.Context())
+		if err != nil || len(list) != 1 {
+			t.Fatalf("%s: %v %v", c.name, list, err)
+		}
+		KeepLastUsage(row, list[0])
+		row = list[0]
+		bill, err := billingresource.NewBucketProvider().GetBillingInformation(t.Context(), billingapi.BillingContext{},
+			&cloud.CloudResource{ID: "r1", ProjectID: "p1", Type: cloud.TypeBucket, ExternalID: "photos", Data: row})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := bill[0].Values["size_gb"]; row["sizeInBytes"] != c.gb<<30 || row["objectCount"] != c.objects || got != float64(c.gb) {
+			t.Errorf("%s: %v bytes, %v objects, %v GB billed, want %d GB and %d objects", c.name, row["sizeInBytes"], row["objectCount"], got, c.gb, c.objects)
 		}
 	}
 }

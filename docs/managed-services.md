@@ -4312,7 +4312,7 @@ where the `kamaji` machines had processor time to spare, unless it names a test 
 | Nodes, workloads and load balancers of customer clusters; servers | Not touched | – | – |
 | `kubectl logs`, `exec` and webhooks of a cluster with one node | Some seconds, while its konnectivity agent is replaced | – | Webhooks: 1 to 3 seconds, twice |
 | Metrics API of a cluster (`kubectl top`, HorizontalPodAutoscaler) | Some seconds, while its API servers are replaced | The same | Up to 30 seconds with one replica, 8 to 29 seconds with three |
-| Object storage | The gateway's two pods are replaced one after the other. New requests can fail for some seconds. An upload or a download still open 30 seconds later is cut | – | New requests: 1.8 to 4.6 seconds in the runs before the candidate, 3 to 13 in those of the candidate and 4 and 17 in the two to 0.17.0, which count sites short of processor time too. One open upload was cut |
+| Object storage | The gateway's two pods are replaced one after the other. New requests can fail for some seconds. An upload or a download still open 30 seconds later is cut. To 0.18.0 the two stores restart once too (the table of 0.18.0 below) | – | New requests: 1.8 to 4.6 seconds in the runs before the candidate, 3 to 13 in those of the candidate and 4 and 17 in the two to 0.17.0, which count sites short of processor time too. One open upload was cut |
 | Sandboxes and functions | Running ones stay. A connection still open two minutes after its `sandbox-proxy` was replaced is cut. On the platform cluster DNS lookups fail on a machine while Cilium restarts there | – | In twenty-one upgrades no new request to a sandbox failed, and the running sandbox went on. Functions: not measured |
 | The portal and its API, in the portal's own upgrade before | No customer service goes through it | – | 2.5 to 3.8 seconds away (Compose, one machine, five replacements) |
 
@@ -4354,8 +4354,10 @@ settings ask for three and one runs, etcd grows in this upgrade, and [the API se
    [leave a lost machine sooner](#a-system-machine-that-is-off) (the row `evictAfterSeconds`); with MariaDB also its operator, in wave 4. For some seconds no database fails over and no volume is attached.
 5. Stage 9, wave 2: `capi-tenant` moves to chart 0.1.8, and nothing restarts. Then the members of the customers' etcd are replaced for their CPU request
    (the row `etcd.cpu`): `kamaji-etcd-2`, `-1` and `-0`, each only when all three are healthy and a machine has [room for it](#three-members-of-etcd), and a leader hands over first.
+   Where the object stores run both restart once, at the same time, for their place for temporary files (the row `objectstore.tmpDir`,
+   [why](managed-object-storage.md#the-size-of-a-large-bucket)).
 6. Stage 9, wave 3: `platform` moves to chart 0.1.8, which gives the Databases provider more rights on pods, volume claims and connections of MariaDB. With object storage its gateway moves to chart
-   0.4.0, which renders what runs already. Nothing restarts.
+   0.4.0, which renders what runs already. Nothing restarts in this wave.
 7. Stage 10: the two providers get their new charts. From here on a new cluster has a CPU request and the storage driver of chart 0.3.2.
 
 The plan also lists the [container registry](#container-registry) as `added`. Nothing of it is installed until the settings ask for it.
@@ -4364,6 +4366,7 @@ The plan also lists the [container registry](#container-registry) as `added`. No
 |---|---|
 | Three members of etcd | No interruption expected. In the upgrades to 0.17.0 the members were replaced in the same way, and no request on a new connection failed where the `kamaji` machines had processor time to spare |
 | One member of etcd (`etcdMembers: 1`) | The one member restarts: the API of every cluster stops for about 10 to 16 seconds, that of some for minutes, and in a separate sandbox cluster no sandbox starts or stops meanwhile. Tell the customers first. The plan says it in **What customers notice**, and refuses the upgrade while a cluster has several control planes |
+| Object storage runs | It does not answer while the two stores restart: 13.3 to 14.0 seconds in six restarts on a test cluster of one machine. Longer when a pod comes back on another `system` machine, because its volume moves with it: not measured. A transfer that is open is cut. A database backup that runs meanwhile can fail: start it again. Afterwards [the sizes of buckets](managed-object-storage.md#the-size-of-a-large-bucket) can change to the real ones, mostly larger, and bills with them |
 
 **Afterwards press Bump all soon**, on the page of the Kubernetes provider, at a quiet hour, best in the same maintenance window. Tell the owners first: it is each
 cluster's platform update. New clusters request CPU, and the existing ones do not
@@ -4544,6 +4547,7 @@ lists every difference. The upgrade is allowed when every difference is one of t
 | seed `capi`, platform cluster `capi-tenant` (chart `proxcloud-platform`) | chart | The Application moves to the new chart version. ArgoCD syncs, and runs the clusterctl hook again, only when the new chart renders an object differently; the hook then finds every provider at its version and changes nothing |
 | platform cluster `platform` (chart `proxcloud-platform`) | chart | The Application moves to the new chart version. ArgoCD syncs what the new chart renders differently of provider RBAC, tenant AppProjects and the MetalLB pool. To 0.1.5 (the 0.17.0 BOM) it renders the same objects: the machines that answer for the load balancer addresses are named by a later run ([Which machines answer for the addresses](#which-machines-answer-for-the-addresses)). To 0.1.7 (the 0.18.0 BOM) it renders more rights of the Databases provider: to delete a pod and to change or delete a volume claim, for the rebuild of a database instance and the growth of a full disk |
 | platform cluster `etcd.cpu` | chart | No component moves: from the BOM that first names a cluster chart whose control planes request CPU (that of 0.18.0) the customers' etcd requests it too, and its members are replaced for it ([Three members of etcd](#three-members-of-etcd)). A BOM that moves the chart of `kamaji-etcd` as well has only that row |
+| platform cluster `objectstore.tmpDir` | chart | No component moves: from the BOM that first gives the two object stores a place for temporary files (that of 0.18.0) their pods have the variable `TMPDIR`, and both are replaced once for it ([The size of a large bucket](managed-object-storage.md#the-size-of-a-large-bucket)). In the plan only where a run has begun to install the stores, not where this apply is the first to ask for them |
 | seed `pc-platform` (chart `proxmox-kamaji-cluster`) | chart | The Application moves to the new chart version. ArgoCD syncs the Cluster API objects of the platform cluster that the new chart renders differently, after the check that no machine is replaced (below). On a move that replaces machines it moves with the first step of the roll. The 0.12.0 BOM moves it from 0.1.16 to 0.1.19, which renders the same objects for a platform without a sandbox group; the 0.17.0 BOM to 0.2.1, which renders the same objects for a platform without a group that [autoscales](#node-autoscaling) |
 | platform cluster `barman-cloud` (chart `plugin-barman-cloud`, in `cnpg`'s namespace), new in the 0.16.0 BOM | added | The CloudNativePG backup plugin joins `cnpg`'s namespace with its `barmancloud.cnpg.io` CRDs and its controller. It starts no engine pod and no database restarts; no machine is replaced ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval) and [managed-object-storage.md](managed-object-storage.md)) |
 | platform cluster `objectstore`, `objectstore-internal` (chart `rustfs`, feature `objectstore`) and `services-gateway` (chart `proxcloud-services-gateway`), new in the 0.16.0 BOM | added | Nothing, on a platform whose settings hold no enabled `spec.objectStore`: the components are rendered only for that setting (`BOM.For`), and the record does not list them. With an enabled store block a move that replaces no machine applies them ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval)). Every other addition is refused |
@@ -5080,8 +5084,8 @@ The BOM of 0.18.0 moves the two tenant charts and two of ProxCloud's own charts:
 `tenantCharts.database` 0.6.2 to 0.6.4, `proxcloud-platform` 0.1.5 to 0.1.8 (`capi`, `capi-tenant`, `platform`) and `proxcloud-services-gateway` 0.3.3 to 0.4.0. It adds the
 component `registry` (chart `proxcloud-registry` 0.1.0, only with [`spec.registry`](#container-registry)). The platform cluster's own chart
 (`pc-platform`) stays at 0.2.1, so no machine is replaced. From 0.17.0-rc.1, 0.17.0 and 0.17.1 the plan has eleven rows: `images.clusterctl` and `images.capmox`, of kind provider image, the release and the two tenant charts, record
-only, the three of the platform chart, `etcd.cpu` and `evictAfterSeconds`, all of kind chart, and `registry`, added. With object storage the row of `services-gateway` comes on top. [What stops](#what-stops-and-for-how-long) lists them in the order of the run. From
-0.16.0-rc.1, 0.16.0 and 0.16.1 it is the plan described for 0.17.0-rc.1 above with these versions, with `registry` and `evictAfterSeconds`, and without `etcd.cpu`: `kamaji-etcd` moves there and takes the request with
+only, the three of the platform chart, `etcd.cpu` and `evictAfterSeconds`, all of kind chart, and `registry`, added. With object storage the rows of `services-gateway` and `objectstore.tmpDir` come on top. [What stops](#what-stops-and-for-how-long) lists them in the order of the run. From
+0.16.0-rc.1, 0.16.0 and 0.16.1 it is the plan described for 0.17.0-rc.1 above with these versions, with `registry`, `evictAfterSeconds` and, with object storage, `objectstore.tmpDir`, and without `etcd.cpu`: `kamaji-etcd` moves there and takes the request with
 it. The other 44 kept BOMs are refused and move to 0.16.1 first.
 
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
@@ -5130,9 +5134,10 @@ wrote stays in the installed entry, and the next hop's row may replace it), a `n
 an installed key, and a map merges key by key, at any depth (`resources.limits.cpu`, `telemetry.disabled`).
 Two moves have a row today, `kamaji` and `kamaji-etcd` ([A Kamaji and etcd move](#a-kamaji-and-etcd-move));
 [A Cilium move](#a-cilium-move) says why Cilium needs none. A move with no row changes no values; any value the
-row does not name, in the installed entry or in the target, is refused. One thing is outside this rule: `evictAfterSeconds` of a
-component adds tolerations to its pods, also when its chart stays, and has a row of its own in the plan
-([Controllers that leave a lost machine sooner](#a-system-machine-that-is-off)). The
+row does not name, in the installed entry or in the target, is refused. Two things are outside this rule, and each has a row of its own in the plan, also when the chart stays: `evictAfterSeconds` of a
+component adds tolerations to its pods
+([Controllers that leave a lost machine sooner](#a-system-machine-that-is-off)), and `tmpDir` of the two object stores adds the variable
+`TMPDIR` ([The size of a large bucket](managed-object-storage.md#the-size-of-a-large-bucket)). The
 release that moves a chart writes the delta in the same pull request as its `upgradeFrom`.
 
 A third-party chart moves only in an upgrade that changes no k3s, Kubernetes version or node image.
