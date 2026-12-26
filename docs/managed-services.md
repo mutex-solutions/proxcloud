@@ -519,7 +519,7 @@ stops and changes nothing when:
 - the rule priorities 1400 and 1401 or the routing table 140 hold anything but the leg's own rules and route, or any
   other policy rule uses table 140, also while that table is empty: the leg's route would take that rule's traffic.
 
-It adds the leg's own address, route, rules and SNAT rule and configures nothing anew, so what else is on
+It adds the leg's own address, route, rules, SNAT rule and NAT chain and configures nothing anew, so what else is on
 the bridge or on the port under it stays as it is. Two runs at once wait for each other, and the second
 finds the leg of the first.
 
@@ -543,6 +543,9 @@ bare() { sed 's,/.*,,' | sort -u; }
 rule() { ip -N rule show pref "$1" | sed 's/^[0-9]*:[[:space:]]*//; s/[[:space:]]*$//'; }
 num() { local IFS=.; set -- $1; echo $(((10#$1 << 24) + (10#$2 << 16) + (10#$3 << 8) + 10#$4)); }
 host() { local n=$(($(num "$1") - $(num "${2%/*}"))); [ $n -gt 0 ] && [ $n -lt $(((1 << (32 - ${2#*/})) - 1)) ]; }
+# the line of the leg file for the leg $1 that translates before every rule of iptables does: the kernel asks the NAT chains in the order of
+# their priority, and the first that translates decides. The table "nat" of iptables has 100. In one step, so there is no moment without it
+chain() { echo "echo 'add table ip proxcloud_leg; delete table ip proxcloud_leg; table ip proxcloud_leg { chain postrouting { type nat hook postrouting priority 90; ip saddr $PC_POOL ip daddr $PC_NET oifname \"$PC_BR\" snat to $1; }; }' | nft -f - 2>/dev/null || true"; }
 # all that must hold before a change, from what the node says now. PC_WAS: the addresses of the bridge; PC_HAS: the leg this node has or had
 look() {
   local says f a c d x
@@ -570,7 +573,7 @@ look() {
     x="-s $PC_POOL -d $PC_NET -o $PC_BR -j SNAT --to-source $a"
     c="($c|iptables( -w)? -t nat -[CIA] POSTROUTING( 1)? $x|grep -q [.]|true)( 2>/dev/null)?"
     c="($c|[{] echo '[*]nat'; echo '-D POSTROUTING $x'; echo '-I POSTROUTING 1 $x'; echo COMMIT; [}] [|] iptables-restore -w -n)"
-    x=$(echo "$d" | grep -vxE "auto $PC_BR|iface $PC_BR( inet (manual|static))?|address $a(/32)?|post-up $c( ?(;|&&|[|][|]?) ?$c)*" || true)
+    x=$(echo "$d" | grep -vxF -e "post-up $(chain "$a")" | grep -vxE "auto $PC_BR|iface $PC_BR( inet (manual|static))?|address $a(/32)?|post-up $c( ?(;|&&|[|][|]?) ?$c)*" || true)
     [ -n "$a" ] && [ -z "$x" ] && echo "$d" | grep -q '^iface ' && echo "$d" | grep -qE '^(address|post-up ip addr) ' ||
       stop "$f is not one leg on $PC_BR for $PC_POOL to $PC_NET${x:+. Not a part of it: $(echo "$x" | sed 's/.*/"&"/' | paste -sd ' ' -)}. This command replaces the file. If those lines are something else, move them to a file of another name there, below a line \"iface $PC_BR\" of their own: without that line every reload fails and drops them. If they are the leg in other words, or if the file is not for this platform, move the whole file out of /etc/network/interfaces.d. Then reload nothing and run this again"
     says="$says $a"
@@ -622,8 +625,10 @@ exec 9>>/run/network/.lock
 flock -w 120 9 || stop "a network reload, or another run of this command, has not ended"
 look; free -c 1 -w 1
 PC_ROUTE="$PC_NET dev $PC_BR( proto [a-z]+)?( scope link)? src $PC_LEG( linkdown)?[[:space:]]*"
-# the SNAT rule goes to the first place at every reload, in one step: the hook of another interface may have put a wider
-# rule before it. No backslash in the file: ifupdown2 makes a space of it
+# the hook of another interface may put a wider SNAT rule first at every reload. A connection that a tenant opens before the
+# leg's rule is first again would get that rule's source and keep it for every further try. So the leg has a NAT chain of its
+# own, which comes before all of them and which no reload takes away. The rule of iptables is for a node without nft, and goes
+# to the first place in one step. No backslash in the file: ifupdown2 makes a space of it
 cat > /etc/network/.proxcloud-tenant-leg.new <<LEG
 # Written by the ProxCloud node leg command. The address is a /32 of its own stanza: a reload keeps it.
 iface $PC_BR
@@ -632,6 +637,7 @@ iface $PC_BR
     post-up ip rule add pref 1400 $PC_R0 2>/dev/null || true
     post-up ip rule add pref 1401 $PC_R1 2>/dev/null || true
     post-up iptables -w -t nat -C POSTROUTING $PC_SNAT 2>/dev/null && { echo '*nat'; echo '-D POSTROUTING $PC_SNAT'; echo '-I POSTROUTING 1 $PC_SNAT'; echo COMMIT; } | iptables-restore -w -n || iptables -w -t nat -I POSTROUTING 1 $PC_SNAT
+    post-up $(chain "$PC_LEG")
 LEG
 mv /etc/network/.proxcloud-tenant-leg.new "$PC_F"
 # only now: one of the two files is there at every moment. The old one is kept, where no reload reads it
@@ -645,8 +651,9 @@ sed -n 's/^ *post-up //p' "$PC_F" | bash || true # what a reload runs
 ip -4 route show table 140 | xargs | grep -qxE "$PC_ROUTE" || fail "the route"
 [ "$(rule 1400)" = "$PC_R0" ] && [ "$(rule 1401)" = "$PC_R1" ] || fail "the two rules"
 [ "$(iptables -w -t nat -S POSTROUTING 1)" = "-A POSTROUTING $PC_SNAT" ] || fail "the SNAT rule, as the first one of POSTROUTING"
+nft list chain ip proxcloud_leg postrouting 2>/dev/null | grep -q " snat to $PC_LEG$" || echo "NOTE: the leg has no NAT chain of its own, because this node has no working nft (package nftables). A NAT rule that anything puts before the leg's, if only for a moment of a network reload, then gives connections of tenants another source, and they fail. Install the package and run this command again."
 [ -n "$PC_HAS" ] || echo "New: the platform sees $PC_LEG as the source of all tenant traffic that takes this leg, also from subnets with SNAT off. The allowedCidrs of the databases must hold it."
-echo "The leg $PC_LEG on $PC_BR is set up and stays over network reloads and reboots. This command opens no connection: now test the path from a tenant (docs/managed-services.md, \"Test the tenant path\"). A rule of this node with a priority below 1400 (ip rule) can still send tenants another way, and so can a NAT rule that is put before the leg's later. If this node has such rules of its own, test again after the next network reload."
+echo "The leg $PC_LEG on $PC_BR is set up and stays over network reloads and reboots. This command opens no connection: now test the path from a tenant (docs/managed-services.md, \"Test the tenant path\"). A rule of this node with a priority below 1400 (ip rule) can still send tenants another way. If this node has such rules of its own, test again after the next network reload."
 NODE_LEG
 )"
 ```
@@ -759,6 +766,8 @@ connection tracking on, not on a Proxmox node:
 | made with `ip addr add` | lost at every reload; without it 0 of 3 connections opened |
 | the file `pc-tenant-leg` of the earlier docs | 3 of 6,075 new connections failed in 8 reloads, the slowest took 4.0 s |
 | the command's file (in a container) | 0 of 5,630 failed in 8 reloads, the slowest took 0.019 s |
+| the command's file before v0.18, and a hook that puts a wider NAT rule first at every reload (in a container) | 93 of 2,169 failed in 40 reloads: they did not open in the 8 seconds they were given |
+| the same with the file of v0.18 | 0 of 2,259 failed in 40 reloads, the slowest took 0.003 s |
 
 Taking over a leg made by hand failed no connection in 6 runs. CI runs the command against that
 ifupdown2 (`TestNodeLeg`). Not run: a real SDN Apply and a real reboot of a Proxmox node with the
@@ -775,15 +784,24 @@ database sees before and after).
 - The platform sees the leg's address as the source of every tenant that comes over it, also of subnets with SNAT off: a
   database's `allowedCidrs` must hold it (`192.0.2.2/32`), where they held the node's address or
   the tenant's subnet before.
-- That holds while no wider SNAT rule comes before the leg's. The command puts the leg's rule first, and every network
-  reload puts it first again, also when the hook of the port under the bridge has just inserted a wider one. (A
-  connection that a tenant opens between the two hooks can fail.) A rule that is inserted **later** still wins: by a
-  service, or at every reload by the hook of an interface that comes up after the bridge. Tenants are then cut off, or
-  the platform sees another address. On a node with NAT rules of your own look after a network reload:
-  `iptables -w -t nat -S POSTROUTING 1` must end with `--to-source <leg>`. Then test the tenant path once more.
-- A NAT rule of your own that lets some tenant traffic on this bridge pass without NAT, or with another source, would no
-  longer apply. The command stops and names such rules when they stand in `POSTROUTING`. It does not look into chains that
-  `POSTROUTING` jumps to, and a rule you add later loses its place at the next network reload.
+- No NAT rule in the `nat` table of iptables comes before the leg's, wherever it stands: not one that the hook of another
+  interface puts first in the middle of a network reload, and not one that a service adds later. The leg has a NAT chain of
+  its own in the nftables table `ip proxcloud_leg`, which the kernel asks first (priority 90, iptables has 100) and which
+  a reload does not take away. The same rule stands in `POSTROUTING` too, for a node without `nft`. The chain needs:
+  - a leg file written by the command of v0.18 or later. The update changes nothing on a node: run the command there again,
+    with the address empty (`grep -c proxcloud_leg /etc/network/interfaces.d/zz-proxcloud-tenant-leg` prints 1 when it is new);
+  - the tool `nft`, package `nftables`. Debian installs it by default and Proxmox's own firewall package needs it. Where it
+    is missing the command says so.
+
+  Without the chain a wider rule that a reload puts first, if only for a moment, gives the connections that tenants open in
+  that moment another source, and they never open. One that something puts first after the leg's hook has run cuts tenants off.
+- A connection that a tenant began while a wider rule came first, before the command ran, keeps the source it got for all
+  its tries. It ends at its client's deadline, and the next one opens, unless it comes from the same source port within two
+  minutes.
+- A NAT rule of your own that lets some tenant traffic on this bridge pass without NAT, or with another source, does not
+  apply any longer, also when you add it later. The command stops and names such rules when they stand in `POSTROUTING`. It does not
+  look into chains that `POSTROUTING` jumps to, nor into nftables tables of your own. A NAT chain there with a priority
+  below 90 comes before the leg's.
 - One platform bridge per node: the file's name, the routing table 140 and the rule priorities 1400 and
   1401 are fixed, so a second installation with another platform bridge gets no leg on the same node.
 - Another address: undo the leg first, then run the command with the new one. Databases whose
@@ -793,8 +811,8 @@ database sees before and after).
   own and passes the leg by. ProxCloud makes no such zone.
 - The path may be closed when the command ends with `NOT IN PLACE`: run it again.
 
-Undo, as root on the node. It reads its values from the command's file, removes the leg's own address,
-route, rules and SNAT rule (every copy of it) and nothing else, needs no reload, and closes the path of the tenants on that
+Undo, as root on the node. It reads its values from the command's file, also from one of before v0.18, removes the leg's own address,
+route, rules, NAT chain and SNAT rule (every copy of it) and nothing else, needs no reload, and closes the path of the tenants on that
 node. It removes the file first. When it would take somebody else's rule or route along, when the file is not
 exactly as the command wrote it or cannot be removed, or when the node's addresses, rules or routes cannot be read, it
 stops, says why and changes nothing. When a part of the leg cannot be removed after that, it ends with `NOT COMPLETE`
@@ -814,13 +832,15 @@ flock -w 120 9 || stop "the command or a network reload has not ended"
 TEXT=$(sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//; /^(#|$)/d' "$F")
 set -- $(echo "$TEXT" | sed -n 's/^iface //p; s,^address \(.*\)/32$,\1,p; s/.* pref 1400 from \(.*\) to \(.*\) lookup 140 .*/\1 \2/p')
 SNAT="-s $3 -d $4 -o $1 -j SNAT --to-source $2"
-# every line, or the file is not this command's to remove
-[ "$TEXT" = "iface $1
+# every line in its place, or the file is not this command's to remove. One from before v0.18 has all but the last
+V017="iface $1
 address $2/32
 post-up ip route replace $4 dev $1 src $2 table 140
 post-up ip rule add pref 1400 from $3 to $4 lookup 140 2>/dev/null || true
 post-up ip rule add pref 1401 from $2 to $4 lookup 140 2>/dev/null || true
-post-up iptables -w -t nat -C POSTROUTING $SNAT 2>/dev/null && { echo '*nat'; echo '-D POSTROUTING $SNAT'; echo '-I POSTROUTING 1 $SNAT'; echo COMMIT; } | iptables-restore -w -n || iptables -w -t nat -I POSTROUTING 1 $SNAT" ] ||
+post-up iptables -w -t nat -C POSTROUTING $SNAT 2>/dev/null && { echo '*nat'; echo '-D POSTROUTING $SNAT'; echo '-I POSTROUTING 1 $SNAT'; echo COMMIT; } | iptables-restore -w -n || iptables -w -t nat -I POSTROUTING 1 $SNAT"
+[ "$TEXT" = "$V017" ] || [ "$TEXT" = "$V017
+post-up echo 'add table ip proxcloud_leg; delete table ip proxcloud_leg; table ip proxcloud_leg { chain postrouting { type nat hook postrouting priority 90; ip saddr $3 ip daddr $4 oifname \"$1\" snat to $2; }; }' | nft -f - 2>/dev/null || true" ] ||
   stop "$F is not as the command wrote it. Move the lines that are yours to a file of another name there, below a line \"iface $1\" of their own. If a line of the leg is missing or changed, move the whole file out of there. Then run the node leg command, which writes its file anew, and this again"
 # before any filter: a read that failed is not an empty one
 RULES=$(ip -N rule show) && ADDRS=$(ip -4 -o addr show) && ROUTES=$(ip -N -4 -o route show table all) || stop "the rules, addresses or routes of this node could not be read"
@@ -845,6 +865,8 @@ while [ -z "$LEFT" ]; do
   echo "$NAT" | grep -qxF -e "-A POSTROUTING $SNAT" || break
   try iptables -w -t nat -D POSTROUTING $SNAT
 done
+# "add" of a table that is there changes nothing, so the delete fails only when the table stays
+if command -v nft >/dev/null; then try nft add table ip proxcloud_leg; try nft delete table ip proxcloud_leg; fi
 try ip rule del pref 1400 from "$3" to "$4" lookup 140
 try ip rule del pref 1401 from "$2" to "$4" lookup 140
 # the address and the route went with the bridge, if it is gone

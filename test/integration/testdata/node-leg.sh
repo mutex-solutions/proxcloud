@@ -63,12 +63,13 @@ hand() { # <further words of the route>: a leg as the docs before v0.17 made it
 have() { ip -4 -o addr show dev plat140 | awk '{print $4}' | xargs; }
 rules() { ip rule | grep -c 'lookup 140' || true; }
 snat() { iptables -t nat -S POSTROUTING | grep -c -- "--to-source $LEG" || true; }
-gone() { eq address "$(have)" ""; eq route "$(ip route show table 140 2>/dev/null || true)" ""; eq rules "$(rules)" 0; eq SNAT "$(snat)" 0; }
+first_nat() { nft list chain ip proxcloud_leg postrouting 2>/dev/null | grep ' snat to ' | xargs || true; } # the leg's NAT chain
+gone() { eq address "$(have)" ""; eq route "$(ip route show table 140 2>/dev/null || true)" ""; eq rules "$(rules)" 0; eq SNAT "$(snat)" 0; eq tables "$(nft list tables | grep -c proxcloud || true)" 0; }
 kept() { cmp "$1" /etc/network/pc-tenant-leg.replaced; } # the operator's file is moved away, not lost
 intact() { # the whole leg, each part once, and written in the command's file only
   eq address "$(have)" "$LEG/32"
   eq route "$(ip route show table 140 | awk '{print $1, $3, $NF}')" "192.168.140.0/24 plat140 $LEG"
-  eq rules "$(rules)" 2; eq SNAT "$(snat)" 1
+  eq rules "$(rules)" 2; eq SNAT "$(snat)" 1; eq "the leg's NAT chain" "$(first_nat)" "ip saddr 10.100.0.0/16 ip daddr 192.168.140.0/24 oifname plat140 snat to $LEG"
   eq files "$(ls /etc/network/interfaces.d | xargs)" "sdn zz-proxcloud-tenant-leg"
 }
 
@@ -90,9 +91,9 @@ guests() { # a tenant's server on vten1 and a platform machine on VLAN 140 of vm
   bridge vlan del dev veth101i0 vid 1; bridge vlan add dev veth101i0 vid 140 pvid untagged
   ip -n plat addr add 192.168.140.101/24 dev eth0; ip -n plat link set eth0 up
   ip netns exec plat python3 -c 'import socket
-s = socket.create_server(("", 6443), backlog=512)
+s = socket.create_server(("", 6443), backlog=512); open("/run/listens", "w").close()
 while True: s.accept()[0].close()' & SERVER=$!
-  sleep .5
+  ready $SERVER test -e /run/listens
 }
 
 # The router of the platform VLAN announces an IPv6 prefix (after guests). took: the node has an address from it.
@@ -106,21 +107,42 @@ for i in range(3): s.sendto(m, ("ff02::1", 0, 0, port)); time.sleep(.2)'
 }
 took() { ip -6 addr show dev plat140 | grep -c 2001:db8:140: || true; }
 
-# A client of the tenant opens a connection every 10 ms while "$@" runs. The first SYN must get through: the kernel
-# sends the second after a second, which is too late here. FAILED is the count of connections that did not open.
+# A client of the tenant opens a connection every 10 ms while "$@" runs, one after the other. The first SYN must get through:
+# the kernel sends the second after a second, which is too late here. FAILED is the count of connections that did not open.
 traffic() {
-  ip netns exec tenant python3 -c 'import signal, socket, time
+  rm -f /run/tries
+  ip netns exec tenant python3 -c 'import signal, socket, sys, time
 go = True
 def stop(*a):
     global go; go = False
-signal.signal(signal.SIGTERM, stop); ok = bad = 0
-while go:
+signal.signal(signal.SIGTERM, stop); ok = bad = 0; tries = open("/run/tries", "ab", 0)
+while go or (ok < 20 and not bad): # a busy machine may open few in the time
+    tries.write(b"."); t = time.time()
     try: socket.create_connection(("192.168.140.101", 6443), 0.9).close(); ok += 1
-    except OSError: bad += 1
+    except OSError as e: bad += 1; print("connection %d: %s after %.1f s" % (ok + bad, e, time.time() - t), file=sys.stderr)
     time.sleep(.01)
 print(ok, bad)' > /run/traffic & local client=$!
-  sleep .4; "$@"; sleep .4; kill $client; wait $client
+  ready $client test -e /run/tries
+  sleep .4; "$@"; sleep .4; kill $client; wait $client; rm /run/tries
   read -r OPENED FAILED < /run/traffic
+}
+
+ready() { # <pid> <command>: until the command succeeds, for 60 seconds at most and only while the process lives
+  local p=$1 end=$((SECONDS+60)); shift
+  until "$@"; do
+    kill -0 "$p" 2>/dev/null || { echo "the process ended before: $*"; return 1; }
+    [ $SECONDS -lt $end ] || { echo "not within 60 seconds: $*"; return 1; }
+    sleep .05
+  done
+}
+
+# For the hook of a reload: it stays here until the client of traffic has begun a connection after this moment and has seen
+# it open or fail. So each reload has one in the gap, however slow the machine is. /run/gaps counts them.
+gap() {
+  [ -e /run/tries ] || return 0
+  local n end=$((SECONDS+60)); n=$(stat -c %s /run/tries)
+  until [ "$(stat -c %s /run/tries)" -ge $((n+2)) ]; do [ $SECONDS -lt $end ] || return 1; sleep .05; done
+  echo >> /run/gaps
 }
 
 blocked() { # until the command waits for the lock of ifupdown2 (a mount namespace is a case)
@@ -137,6 +159,6 @@ stops() { # <file of /leg> <words of the message>: the command stops, says why a
   everything > /run/after; diff /run/before /run/after
 }
 everything() {
-  ip -4 -o addr; ip -4 route show table all; ip rule; iptables -t nat -S
+  ip -4 -o addr | sed -E 's/[0-9]+sec/some sec/g'; ip -4 route show table all; ip rule; iptables -t nat -S; nft -s list ruleset
   tail -n +1 /etc/network/interfaces /etc/network/interfaces.d/*; ls -A /etc/network
 }
