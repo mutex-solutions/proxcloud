@@ -105,7 +105,7 @@ A certificate is renewed one third of its lifetime before its end, or earlier wh
 - **The portal gets no certificates from this authority now.** Your provider turned that off. The certificate serves until it ends, and nothing renews it: **Replace** it with files of your own in time. If your site offers another authority, you can also save the certificate once under **Names**: the portal then gets it from there.
 - **Not publicly trusted.** The certificate in use is of a test authority, and browsers refuse it. The note goes when one of a public authority has taken its place, not when you ask for that.
 - **The certificate is revoked, and may still be in use.** See [When a key may have leaked](#when-a-key-may-have-leaked). It is put into service nowhere any more, as one that has ended, and the load balancer takes no change until the new one is there.
-- **The certificate ended.** It is put into service nowhere any more, and a load balancer whose listener names it takes no change. Renew it, or take it off the listener.
+- **The certificate ended.** It is put into service nowhere any more, and a load balancer whose listener names it takes no change. Renew it, or take it off the listener. Until then the load balancer serves what it has, and its status goes on saying how its VMs are: `active` beside this message means that they are in order and only a change waits. `degraded` or `down` means that something is wrong with one, and the page says what: the portal starts a VM that stopped, and puts anything else right only when the certificate is there.
 
 While your project is suspended, its certificates are renewed, and the load balancers get them when it is active again.
 

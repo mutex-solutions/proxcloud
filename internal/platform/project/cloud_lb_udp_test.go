@@ -459,6 +459,17 @@ func TestLBPairUDPTableThatDiffers(t *testing.T) {
 		t.Errorf("the pass after that loaded %q", loads)
 	}
 
+	// Another UDP config on the standby, in a pass that ends at Proxmox and can load nothing: it does not serve what was applied.
+	path, was := lbGuestLVSFiles[0], ""
+	f.set("301", func(g *lbGuest) { was, g.disk[path] = g.disk[path], g.disk[path]+"# by hand\n" })
+	f.refuse = "GET firewall/rules"
+	if err := h.lbApplyPair(ctx, es, proj, cr, lb); err == nil || lb.Status != lbStatusDegraded || lb.Appliances[0].State != lbAppDown ||
+		!strings.Contains(lb.Appliances[0].Reason, "is not the one that was applied") {
+		t.Errorf("another UDP config on the standby: %v, %s %q", err, lb.Status, lb.StatusMessage)
+	}
+	f.refuse = ""
+	f.set("301", func(g *lbGuest) { g.disk[path] = was })
+
 	// The holder alone: it is pushed, the standby is not.
 	f.set("302", func(g *lbGuest) { g.staleLimit = 5 })
 	if loads := apply(); !slices.Equal(loads, []string{"302 lvs reload"}) || lb.Status != lbStatusActive || lb.StatusMessage != "" {

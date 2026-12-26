@@ -1037,3 +1037,229 @@ func TestLBCertificateSameFilesAfterAStop(t *testing.T) {
 		}
 	}
 }
+
+// A certificate that ended, or that is not there any more, keeps every change from the load balancer, for as long as nobody
+// looks after it. The row says how the VMs are all the same: one that stopped is started, and the next pass finds it up, with
+// who holds the address and nothing pushed. Until v0.18 it read down from then on, while it served.
+func TestLBStateWithoutItsCertificate(t *testing.T) {
+	ctx := context.Background()
+	every, tries := lbRetryEvery, lbRetryTries
+	defer func() { lbRetryEvery, lbRetryTries = every, tries }()
+	lbRetryEvery, lbRetryTries = 50*time.Millisecond, 400
+	for _, pair := range []bool{true, false} {
+		x := newCertFixture(t)
+		key, until := lbcerttest.EC(t, elliptic.P256()), time.Now().Add(72*time.Hour)
+		cert := x.upload("web", lbcerttest.New(t, key, until, "www.example.org"))
+		row := x.balancer("abc", "203.0.113.10")
+		vms := map[string]string{"301": "302", "302": "301"} // and the other one
+		less := lbStatusDegraded
+		if !pair {
+			vms, less = map[string]string{"301": ""}, lbStatusDown
+			if _, err := x.h.lbEdit(ctx, x.es, "lb-abc", func(lb *loadBalancer) { lb.HA, lb.VIPs, lb.Appliances = false, nil, nil }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := x.save(row, tlsListener(443, cert.ID)); err != nil {
+			t.Fatal(err)
+		}
+		x.apply(lbStatusActive)
+		served, mark := x.row("abc").AppliedHash, 0
+		waits := "" // the reason of an appliance that is up
+		plain := map[string]any{"port": 8080, "protocol": "http", "pool": "web"}
+		for _, c := range []struct {
+			name, says, never string // never: the status of one that never served
+			fault             func() (bool, error)
+		}{
+			{"ended", "web ended on", lbStatusBuild, func() (bool, error) {
+				return x.h.lbCerts.SetByID(ctx, cert.ID, pgdoc.M{"issued": pgdoc.M{"names": []string{"www.example.org"}}, "notAfter": time.Now().Add(-time.Hour)}, nil)
+			}},
+			{"gone", "not a certificate of this project", lbStatusError, func() (bool, error) { return x.h.lbCerts.DeleteByID(ctx, cert.ID) }},
+		} {
+			if ok, err := c.fault(); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			mark = x.writes()
+			// pass is one apply. It has written only what is named, and holder is the appliance the address is on.
+			pass := func(what, status, holder string, wrote ...string) *loadBalancer {
+				t.Helper()
+				got, waiting, err := x.h.lbApplyOnce(ctx, x.es, x.proj, "lb-abc")
+				lb := x.row("abc")
+				x.f.mu.Lock()
+				log := slices.Clone(x.f.log[mark:])
+				x.f.mu.Unlock()
+				says := c.says
+				if !pair && len(wrote) > 0 { // one VM has no other place to say it
+					says = "starting it"
+				}
+				if err != nil || got != status || lb.Status != status || waiting != (pair && len(wrote) > 0) || !strings.Contains(lb.StatusMessage, says) || lb.AppliedHash != served || !slices.Equal(log, wrote) {
+					t.Fatalf("pair %v, %s, %s: %s %q %v, waiting %v, wrote %v", pair, c.name, what, got, lb.StatusMessage, err, waiting, log)
+				}
+				gens := []map[string]int{lb.CertGenerations}
+				for i, a := range lb.Appliances {
+					if gens = append(gens[:i], a.CertGenerations); a.HoldsVIP != (a.ServerID == holder) {
+						t.Fatalf("%s, %s: the address is on %s: %+v", c.name, what, holder, lb.Appliances)
+					}
+					if status == lbStatusActive && (a.State != lbAppUp || a.Reason != waits || a.Role != map[bool]string{true: "MASTER", false: "BACKUP"}[a.HoldsVIP]) {
+						t.Fatalf("%s, %s: %+v", c.name, what, a)
+					}
+				}
+				for _, g := range gens { // it still serves what it was seen with
+					if g[cert.ID] != 1 {
+						t.Fatalf("pair %v, %s, %s: seen with %v", pair, c.name, what, gens)
+					}
+				}
+				mark += len(wrote)
+				return lb
+			}
+			holder := map[bool]string{true: "302"}[pair]
+			pass("nothing stopped", lbStatusActive, holder)
+			stop := func(vm string) {
+				x.f.set(vm, func(g *lbGuest) { g.stopped, g.agentDown, g.role, g.holds = true, true, "BACKUP", !pair })
+				if holder = vms[vm]; pair {
+					x.f.set(holder, func(g *lbGuest) { g.role, g.holds = "MASTER", true })
+				}
+			}
+			for _, vm := range []string{"302", "301"} {
+				if _, there := vms[vm]; !there {
+					continue
+				}
+				stop(vm)
+				if lb := pass(vm+" is started", less, holder, vm+" start"); pair && !slices.ContainsFunc(lb.Appliances, func(a lbAppliance) bool {
+					return a.ServerID == vm && a.State == lbAppDown && a.Reason == lbReasonStarting
+				}) {
+					t.Fatalf("%s, %s is started: %+v", c.name, vm, lb.Appliances)
+				}
+				if !pair {
+					if lb := pass("it boots", less, holder); !strings.Contains(lb.StatusMessage, "does not answer") {
+						t.Fatalf("%s, it boots: %q", c.name, lb.StatusMessage)
+					}
+				}
+				x.f.set(vm, func(g *lbGuest) { g.agentDown = false })
+				pass(vm+" is back", lbStatusActive, holder)
+
+				// What is wrong on an appliance is on the row, and nothing is done about it, as nothing is pushed: HAProxy is not
+				// running, or it runs another config, all of whose binds it listens on.
+				wrong := func(on, says string, change func(*lbGuest)) {
+					t.Helper()
+					var was lbGuest
+					x.f.set(on, func(g *lbGuest) { was = *g; change(g) })
+					lb := pass(says+" on "+on, less, holder)
+					why := lb.StatusMessage
+					for _, a := range lb.Appliances {
+						if a.ServerID == on {
+							why = a.Reason
+						}
+					}
+					if !strings.Contains(why, says) {
+						t.Fatalf("%s, %s on %s: %q %+v", c.name, says, on, lb.StatusMessage, lb.Appliances)
+					}
+					x.f.set(on, func(g *lbGuest) { g.haproxy, g.file, g.loaded = was.haproxy, was.file, was.loaded })
+					pass(on+" is in order again", lbStatusActive, holder)
+				}
+				wrong(vm, "HAProxy is not running", func(g *lbGuest) { g.haproxy = false })
+				other := func(g *lbGuest) { g.file, g.loaded = "frontend web\n    bind :80\n", "frontend web\n    bind :80\n" }
+				wrong(vm, "configuration file is not the one that was applied", other)
+				if pair {
+					wrong(holder, "configuration file is not the one that was applied", other)
+				}
+			}
+			if c.name == "ended" { // a change waits with it from here on
+				if err := x.save(row, tlsListener(443, cert.ID), plain); err != nil {
+					t.Fatal(err)
+				}
+				waits = lbWaitsPrefix + "a certificate of the load balancer keeps it back"
+				pass("a change was saved", lbStatusActive, holder)
+			}
+			if !pair {
+				continue
+			}
+			// The platform's own retries end with the pass that finds the pair whole.
+			stop("301")
+			x.apply(less)
+			x.f.set("301", func(g *lbGuest) { g.agentDown = false })
+			for end := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				if _, running := x.h.lbRetries.Load("lb-abc"); !running {
+					break
+				}
+				if time.Now().After(end) {
+					t.Fatalf("%s: the platform goes on looking at a pair that is whole: %+v", c.name, x.row("abc"))
+				}
+			}
+			mark++ // the start
+			pass("after the retries", lbStatusActive, holder)
+
+			// The address moves between two passes. Another replica answers GET_HEALTH, which the page asks every ten seconds: it
+			// writes who holds the address and what the pair is, and leaves the message about the certificate.
+			replica := x.handler()
+			health := func(status, holder string) {
+				t.Helper()
+				if _, herr := replica.lbPairHealth(ctx, x.es, x.proj, x.row("abc")); herr != nil {
+					t.Fatal(herr)
+				}
+				lb := x.row("abc")
+				if i := slices.IndexFunc(lb.Appliances, func(a lbAppliance) bool { return a.HoldsVIP }); lb.Status != status || !strings.Contains(lb.StatusMessage, c.says) || lb.Appliances[i].ServerID != holder {
+					t.Fatalf("%s, a health read after the address moved to %s: %s %q, %+v", c.name, holder, lb.Status, lb.StatusMessage, lb.Appliances)
+				}
+			}
+			x.f.set("302", func(g *lbGuest) { g.agentDown, g.role, g.holds = true, "BACKUP", false })
+			x.f.set("301", func(g *lbGuest) { g.role, g.holds = "MASTER", true })
+			health(lbStatusDegraded, "301")
+			x.f.set("302", func(g *lbGuest) { g.agentDown = false })
+			health(lbStatusActive, "301")
+			x.f.set("301", func(g *lbGuest) { g.role, g.holds = "BACKUP", false })
+			x.f.set("302", func(g *lbGuest) { g.role, g.holds = "MASTER", true })
+			health(lbStatusActive, "302")
+			pass("after the health reads", lbStatusActive, holder)
+
+			// The row's own hash is recorded only once a pair was seen in order: one that took its configurations, and was out of
+			// order until the certificate went, is what its appliances are, with both of them or with one.
+			was := x.row("abc")
+			for _, status := range []string{lbStatusActive, lbStatusDegraded} {
+				if _, err := x.h.lbEdit(ctx, x.es, "lb-abc", func(lb *loadBalancer) {
+					lb.Status, lb.AppliedHash = lbStatusDown, ""
+					if status == lbStatusDegraded { // the standby took nothing yet
+						lb.Appliances[0] = lbAppliance{ServerID: "301", PrivateIP: "10.0.0.31", State: lbAppBuilding}
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+				x.apply(status)
+				if lb := x.row("abc"); lb.AppliedHash != "" || !strings.Contains(lb.StatusMessage, c.says) || x.writes() != mark {
+					t.Fatalf("%s, no hash on the row: %q %+v", c.name, lb.StatusMessage, lb.Appliances)
+				}
+			}
+			// One that never got a configuration is being built, whatever stopped its VM, and the status stays the certificate's.
+			if _, err := x.h.lbEdit(ctx, x.es, "lb-abc", func(lb *loadBalancer) {
+				lb.Status, lb.AppliedHash = lbStatusBuild, ""
+				for i := range lb.Appliances {
+					lb.Appliances[i] = lbAppliance{ServerID: lb.Appliances[i].ServerID, PrivateIP: lb.Appliances[i].PrivateIP, State: lbAppDown}
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			x.apply(c.never)
+			for _, a := range x.row("abc").Appliances {
+				if a.State != lbAppBuilding || a.Reason == "" || x.writes() != mark {
+					t.Fatalf("%s, never served: %+v", c.name, a)
+				}
+			}
+			if _, err := x.h.lbEdit(ctx, x.es, "lb-abc", func(lb *loadBalancer) { *lb = *was }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Another certificate on the listener: everything that waited is loaded.
+		other := x.upload("other", lbcerttest.New(t, key, until, "www.example.org"))
+		if err := x.save(row, tlsListener(443, other.ID), plain); err != nil {
+			t.Fatal(err)
+		}
+		x.apply(lbStatusActive)
+		if lb := x.row("abc"); lb.StatusMessage != "" || lb.AppliedHash == served {
+			t.Fatalf("pair %v, with another certificate: %q", pair, lb.StatusMessage)
+		}
+		for vm := range vms {
+			if !x.serves(vm, other) {
+				t.Errorf("%s does not serve the other certificate", vm)
+			}
+		}
+	}
+}

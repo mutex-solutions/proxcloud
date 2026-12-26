@@ -552,6 +552,13 @@ func lbSpecOnceIssued(spec pve.LBSpec, certs map[string]*lbCertificate) pve.LBSp
 	return spec
 }
 
+// lbKeepsConfig is in the message of every apply that had to do without the certificates (lbApplyCerts).
+const lbKeepsConfig = ". The load balancer keeps the configuration it serves until "
+
+// lbCertsOut says that the last apply did without the certificates, whatever was wrong with them: the row's message is
+// about that until an apply has them all. CertsHeld is of those alone that the platform waits for.
+func lbCertsOut(lb *loadBalancer) bool { return strings.Contains(lb.StatusMessage, lbKeepsConfig) }
+
 // lbApplyCerts is lbResolveCerts for an apply. ok false: a certificate is missing or cannot be opened, the row says
 // so, and the appliances keep the config they serve.
 func (h *Handler) lbApplyCerts(ctx context.Context, proj *Project, lb *loadBalancer) (files []pve.LBCertFile, ok bool) {
@@ -564,7 +571,7 @@ func (h *Handler) lbApplyCerts(ctx context.Context, proj *Project, lb *loadBalan
 	lb.CertsHeld = errors.As(err, &later)
 	switch {
 	case lb.CertsHeld:
-		lb.StatusMessage = string(later) + ". The load balancer keeps the configuration it serves until then"
+		lb.StatusMessage = string(later) + lbKeepsConfig + "then"
 		return nil, false
 	case err != nil:
 		slog.Warn("load balancer: certificates", "project", proj.ID, "lb", lb.ID, "err", err)
@@ -573,7 +580,7 @@ func (h *Handler) lbApplyCerts(ctx context.Context, proj *Project, lb *loadBalan
 		lb.certGens = lbCertGens(lb, certs)
 		return files, true
 	}
-	lb.StatusMessage = why + ". The load balancer keeps the configuration it serves until its listeners name certificates of the project"
+	lb.StatusMessage = why + lbKeepsConfig + "its listeners name certificates of the project"
 	if lb.AppliedHash == "" {
 		lb.Status = lbStatusError
 	}
