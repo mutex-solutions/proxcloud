@@ -31,5 +31,7 @@
   row was read again. After a restore that failed they stay counted for up to 2 hours, as the server's cards stay its own.
 - **A node group whose flavor got a GPU later can be edited again.** Every node group edit of such a cluster was refused. The group stays one without GPUs.
 - `gpu-info` and `gpu-capacity` count the cards held for nodes that are not made yet as in use.
+- `GET /api/v1/admin/project/{id}/gpu-usage` answers what node groups hold beyond their nodes as `reserved`, as the customer's `quota-usage` does, and
+  `reservedAvailable: false` when it could not be read.
 - A server create that fails because its card went to Kubernetes meanwhile also names the other way out: another flavor.
 - The cluster chart 0.3.3 refuses a count of a GPU group that is written as `"08"`. It took it for 0, which removes the group's nodes.

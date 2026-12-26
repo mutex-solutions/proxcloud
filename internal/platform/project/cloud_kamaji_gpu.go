@@ -431,6 +431,15 @@ func (h *Handler) kamajiGPUsHeld(ctx context.Context, rows []cloud.CloudResource
 	return out, nil
 }
 
+// ProjectGPUsHeld is kamajiGPUsHeld over all clusters of a project, for the operator's view of its quota.
+func (h *Handler) ProjectGPUsHeld(ctx context.Context, projectID string) (map[string]int, error) {
+	rows, err := h.cloud.FindAllByProjectID(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	return h.kamajiGPUsHeld(ctx, rows, "")
+}
+
 // kamajiClusterGPUs is the most GPUs of each model that a cluster's node groups may have: by its values, or by what its
 // MachineDeployments still allow where that is more (ReadLive), also those of a group that has left the values.
 func kamajiClusterGPUs(c kamaji.ClusterValues) map[string]int {

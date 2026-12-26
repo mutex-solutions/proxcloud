@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"slices"
@@ -17,14 +18,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/admin"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pveflavor"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // gpuRig is scaleRig on a site that gives Kubernetes nodes GPUs: two Proxmox nodes, a mapping of RTX 3090 with three cards on pve1
@@ -841,6 +846,38 @@ func TestGPUNodeOfARenamedModelCountsOnce(t *testing.T) {
 	if code, body := r.callOn("pve", http.MethodGet, "/project/p1/quota-usage", ""); code != http.StatusOK || !strings.Contains(body, `"usage":{"nvidia-3090":1}`) || !strings.Contains(body, `"reserved":{"nvidia-3090":1}`) {
 		t.Errorf("quota usage: %d %s", code, body)
 	}
+}
+
+// The operator's view of a project's GPU quota has the numbers that the customer reads and the check counts: an autoscaled group at
+// its maximum. What cannot be read is no zero.
+func TestOperatorSeesTheGPUsOfNodeGroups(t *testing.T) {
+	r := newGPURig(t, pgdoc.M{"gpu": pgdoc.M{"nvidia-3090": 3}})
+	r.sees("")
+	console := admin.NewHandler(admin.NewRepo(r.db), nil, nil, nil, nil, nil, cloud.NewRepo(r.db), nil, nil, nil, "r1", attachIss, attachCid)
+	console.SetProjectGPUsHeld(r.h.ProjectGPUsHeld)
+	router := chi.NewRouter()
+	console.Routes(router)
+	sees := func(want string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/admin/project/p1/gpu-usage", nil)
+		router.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "op-sub", Issuer: attachIss, Azp: attachCid})))
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), want) {
+			t.Errorf("%d %s, want %s", w.Code, w.Body, want)
+		}
+	}
+	sees(`{"usage":{},"usageAvailable":true,"reserved":{},"reservedAvailable":true}`)
+	rowID, id, code, body := r.make("a", cpu1+`,{"name":"gpu","flavorId":"g1","autoscale":true,"min":1,"max":3,"rootVolumeGiB":60}`)
+	r.ok("up to three", code, body)
+	mustInsert(t, r.db, "cloudResource", pgdoc.M{"_id": "w1", "serviceId": "pve", "projectId": "p1", "type": cloud.TypeServer, "externalId": "100",
+		"data": pgdoc.M{"server": pgdoc.M{"name": id + "-gpu-pve1-x-y", "flavor": pgdoc.M{"vcpus": 4, "ram": 8192, "extra_specs": pgdoc.M{"pci_passthrough:alias": "nvidia-3090:1"}}}}})
+	sees(`{"usage":{"nvidia-3090":1},"usageAvailable":true,"reserved":{"nvidia-3090":2},"reservedAvailable":true}`)
+	code, body = r.edit(rowID, cpu1+`,{"name":"gpu","flavorId":"g1","autoscale":true,"min":1,"max":3,"rootVolumeGiB":60},`+gpuGroup("more", "g1", 1))
+	r.refused("one more", code, body, "GPU quota exceeded for nvidia-3090: 3 in use, 1 requested, limit 3")
+	r.kube.mu.Lock()
+	r.kube.listErr = errors.New("the management cluster is away")
+	r.kube.mu.Unlock()
+	sees(`{"usage":{"nvidia-3090":1},"usageAvailable":true,"reserved":{},"reservedAvailable":false}`)
 }
 
 // The nodes of a GPU group stay on their Proxmox nodes in an upgrade, so the new image has to be on each of them; a plain

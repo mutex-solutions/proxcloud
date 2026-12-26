@@ -692,6 +692,7 @@ func run() error {
 	adminH.SetProxmox(pveWithHolderLock)
 	adminH.SetGPUHolds(projectH.GPUHolds)
 	adminH.SetKubernetesGPUHolds(projectH.KubernetesGPUHolds)
+	adminH.SetProjectGPUsHeld(projectH.ProjectGPUsHeld)
 	// Public Admin API (/admin-api/v1 — SigV4 hmac_keys or the admin-api OIDC realm).
 	// Per-organization SSO: on when a Keycloak service account for the customer realm is configured.
 	var ssoH *sso.Handler

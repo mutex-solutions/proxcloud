@@ -11,7 +11,8 @@
 - Every MachineDeployment of a GPU group names its cards (`proxcloud.io/machine-gpus`). `ReadLive` reads them, so a group that left the values holds its
   cards and its quota until its objects are gone, and the later pass deletes these objects too.
 - The GPU quota has a lock of its own per project (`gpu-quota:<project>`), taken after the place lock by servers, node groups, restores and rollbacks
-  alike, and counts servers, builds, restores and node groups in every location (`gpusUsed`).
+  alike, and counts servers, builds, restores and node groups in every location (`gpusUsed`). The operator's `GET /admin/project/{id}/gpu-usage`
+  answers what node groups hold too (`ProjectGPUsHeld`).
 - The portal writes one more row for a cluster's CAPMOX token, `PVEMappingUser` on the mapping (`GrantClusterGPUs`).
 - New provider key `config.cluster.gpuNodeGroups`, off by default. It counts only while the platform BOM pins a CAPMOX build that attaches cards
   (`platformlife.Store.NodesGetGPUs`).
