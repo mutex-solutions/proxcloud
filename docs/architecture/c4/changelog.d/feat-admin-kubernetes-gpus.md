@@ -1,15 +1,13 @@
 ## 2026-12-26: The operator sets up GPUs for Kubernetes nodes
 
 **What changed**
-- New provider key `config.notOffered` of a Kubernetes provider (`ExternalService.Offers`); its one name today is `kubernetes-gpu`. A new node
-  group with GPUs, and more nodes for one that is there, answer 403 with it. No platform run and no installer writes it.
+- `ExternalService.Offered` checks `kubernetes-gpu` separately from `kubernetes`. Under the placement lock, `kamajiSettleGPUs` reads the current offer and GeForce setting together for new GPU groups and increases to their node count or maximum.
 - `config.nvidiaDriver.geforce` of the Proxmox provider is asked for both too (`kamajiNoGeForce`). A card is a GeForce card by its name in
   `GET /nodes/{node}/hardware/pci` (`internal/cloud/pve/nvidia.go`), a new read of the portal with the right it has (`Sys.Audit` on `/`).
 - `config.cluster.gpuNodeGroups` belongs to the platform run on the row of an installation (`providerOwned`, `installationConfig`): it is true once the
   run's BOM pins a CAPMOX build that attaches cards, at a digest. On a site of the installer stage 60 reads the Deployment on the services
   cluster, and once its rollout has ended calls the new `PUT /admin/service/{id}/gpu-node-groups`, which writes the key where it is absent, with the row locked.
-- A save of a provider keeps `config.notOffered`, `config.nvidiaDriver` and that key as the locked row has them, unless the save changes them (`switchConfig`,
-  and `keepNvidiaDriver` for the second, where the answer about the licence is kept whatever the save says).
+- A provider save always keeps `config.notOffered` from the locked row (`keepRunOwned`). `switchConfig` protects unchanged `config.nvidiaDriver` and `config.cluster.gpuNodeGroups` settings. `keepNvidiaDriver` preserves the licence answer.
 - New ACL rows on `/mapping/pci/<mapping>`, for each mapping of NVIDIA cards whose id begins with `k8s-`: `PVEMappingUser` for `capmox@pve`,
   `ProxCloudKubeMint` and `ProxCloudPlatform` for the portal's user and token (`KubernetesGPUACLs`). The managed-services script, which now also reads
   the mappings with `pvesh`, and installer stage 10 write them.

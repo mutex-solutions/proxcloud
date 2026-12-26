@@ -553,6 +553,9 @@ func TestLBClusterBuildsItsPair(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx := context.Background()
 			s := newLBBuildSite(t, 2, network)
+			if ok, err := s.db.C("externalService").SetByID(ctx, "svc", pgdoc.M{"config.notOffered": []string{"compute", "load-balancer"}}, nil); err != nil || !ok {
+				t.Fatal(err)
+			}
 			if ans := s.put("web"); ans[0].State != lbgw.StateBuilding || ans[0].Message != "" {
 				t.Fatalf("the first answer: %+v", ans)
 			}

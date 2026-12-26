@@ -421,7 +421,12 @@ func (h *Handler) e2bCreate(w http.ResponseWriter, r *http.Request) {
 		e2bFail(w, err)
 		return
 	}
-	// The native create's checks, in its order: suspension, the provider's state, the release gates, then the quota.
+	// Refuse a new sandbox before waiting for a snapshot. Resume also uses
+	// sandboxUsageGate, but does not need an open offer.
+	if err := requireOffer(c.es, "sandbox"); err != nil {
+		e2bFail(w, err)
+		return
+	}
 	if err := h.sandboxUsageGate(r.Context(), c.proj, c.es); err != nil {
 		e2bFail(w, err)
 		return

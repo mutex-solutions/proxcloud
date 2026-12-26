@@ -116,7 +116,8 @@ func TestServicesSyncReadsManagedObjectStore(t *testing.T) {
 	if at, err := time.Parse(time.RFC3339, since["until"].(string)); err != nil || time.Since(at) > time.Minute || since["sizeInBytes"] != 0.0 {
 		t.Errorf("pastUsage %v, want size 0 until the sync that first saw data", since)
 	}
-	syncTo("after an upload with an S3 client", 9*gib, 9*gib)
+	configure(pgdoc.M{"config.notOffered": []string{"object-store"}})
+	syncTo("after an upload with new buckets off", 9*gib, 9*gib)
 	if got := firstPast(); !reflect.DeepEqual(got, since) {
 		t.Errorf("pastUsage starts with %v, want %v", got, since)
 	}

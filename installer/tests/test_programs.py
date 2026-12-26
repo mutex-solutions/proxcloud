@@ -168,7 +168,8 @@ class ManagementHostTests(unittest.TestCase):
             done = subprocess.run([str(Path(sys.executable).parent / "ansible-playbook"), "-i", str(site / "hosts.yml"), "-e", "pc_site_dir=%s" % site,
                                    *args, *(str(PLAYBOOKS / b) for b in books), d + "/stage.yml"], cwd=INSTALLER, capture_output=True, text=True,
                                   env={**os.environ, "ANSIBLE_CONFIG": str(INSTALLER / "ansible.cfg")})
-            return done.returncode, done.stdout + done.stderr, re.findall(r"REACHED (\S+ \S+)", done.stdout)
+            # Ansible asks the hosts side by side: they answer in any order.
+            return done.returncode, done.stdout + done.stderr, sorted(re.findall(r"REACHED (\S+ \S+)", done.stdout))
 
     def test_a_run_without_stage_25_finds_the_vms(self):
         vm = {"servers": 3, "ips": ["192.0.2.30/24", "192.0.2.31/24", "192.0.2.32/24"], "gateway": "192.0.2.1", "user": "debian"}

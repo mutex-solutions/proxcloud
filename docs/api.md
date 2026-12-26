@@ -78,8 +78,36 @@ base currency.
 
 ### Project locations
 
-`GET /api/v1/project/{id}/resource-types` lists the locations of the project's providers with the resource types each
-offers. A location of an object store carries, for a caller who may read the project's API access:
+`GET /api/v1/project/{id}/resource-types` lists the project's providers in attachment order, followed by enabled
+Proxmox providers with no offerings, even if they have no rows. Each entry has its `serviceId`, `region` and the
+`resourceTypes` it offers. A Proxmox provider lists only the region the project uses.
+
+- `location` is the ID of the Proxmox provider, not a region name. Group entries by this ID. A missing `location`
+  means the service applies everywhere or has no assigned location.
+- On projects with several locations, linked providers share the location's `name`, `displayName`, `country` and `order`.
+  Sort the choices by `order`, then display name and ID. Keep using the entry's own `serviceId` and `region` for
+  `x-service-id` and `x-region-id` when creating a resource. `location` does not select a provider for writes.
+- `counts` gives the number of project rows by type and `TOTAL` for that location. It repeats on each provider at the
+  same location: do not add these counts together. A missing type has zero rows. An entry without a location has
+  project-wide counts. A type with rows can still be listed after the provider stops offering new ones.
+
+`GET /api/v1/init/{projectId}` includes `menu.hiddenServices` when the operator hides services across the site.
+Keep these pages hidden even when they have rows. A service missing from `menu.items` for lack of an offering can
+still have rows at the selected location. Keep its list and details available, without offering Create.
+
+`POST /api/v1/project/{id}/resource?type=SERVER&location={locationId}` filters before paging. Keep the location on each
+page. Only rows known to belong to a different location are left out. Rows without a provider and rows of disabled,
+detached or unassigned providers appear in every location. `location=` with no ID, or an ID outside the project,
+returns `400`. An attached location with no rows returns an empty list. Without `location` the list still covers the
+whole project. SSH keys, certificates and search stay global. Cloud hits in `GET /api/v1/search/{projectId}` include
+`data.serviceId`. Match it to the provider's `location` before opening the list or detail page.
+
+`GET /api/v1/project/{id}/resources/counts?location={locationId}` returns the same counts as the location entry, including
+all security groups in the list. Without `location` it still discounts the default group of each provider. When there
+are no entries in `resource-types`, use `GET /api/v1/project/{id}/resources/counts?includeDefaultGroups=true` for the
+project-wide list sizes. Cached lists and details need no provider headers.
+
+An object store entry also carries, for a caller who may read the project's API access:
 
 - `s3Endpoint`: the address S3 clients use.
 - `s3Region`: the region they sign with. It can differ from the location's `region`: a store installed by Managed
@@ -1415,9 +1443,10 @@ at once.
 
 Container registry tokens: `GET` and `POST {name, push, expiresAt?}` on `/api/v1/project/{id}/registry/tokens`, and
 `DELETE /api/v1/project/{id}/registry/tokens/{tokenId}`, all with `project:cloud_resource:api_access`. A token is the
-password of `docker login`; the user name can be anything. `POST` answers `{id, token, projectId, kind, name, hint, push,
+password of `docker login`; the user name can be anything. `POST` answers `{id, token, projectId, registryId, kind, name, hint, push,
 sub, createdAt, expiresAt}` and is the only answer with the token in it: a `pcr_` token is stored as its SHA-256 (`id`,
-which `DELETE` takes, never the token). `sub` is the member who made it. Where his organization [requires SSO](auth.md#container-registry-logins)
+which `DELETE` takes, never the token). `registryId` names the provider at issue and is absent on older tokens.
+`sub` is the member who made it. Where his organization [requires SSO](auth.md#container-registry-logins)
 of him the token is refused, as an API token of his is. `expiresAt` is absent when the token has no end.
 It needs a `name` of 1 to 100 characters, refuses a key it does not know and an `expiresAt` that is over (`400`), a
 suspended project, one that is being deleted and a registry the operator disabled (`409`), and a project without a
@@ -2136,6 +2165,31 @@ projects. It is read at each request, and absent when no project waits:
 its resources on this provider are not billed until it is proved again, and that time is not billed later
 ([billing.md](billing.md#metering-staleness)). `reason` names VMs and nodes, for the operator.
 
+### New resources
+
+`PUT /api/v1/admin/service/{id}/offer` needs `admin:service:manage`. Change one product at a time:
+
+```json
+{"service":"database","offered":false}
+```
+
+`false` adds the name to `config.notOffered`; `true` removes it. You can set the initial list when you register a provider.
+After that, only the offer route changes it. The API returns the updated provider (`200`) and records
+changes in the audit log. An invalid body or a product of another provider returns `400`; a missing provider returns `404`.
+
+| Provider | Service names | Exceptions |
+|---|---|---|
+| Proxmox | `compute`, `volume`, `load-balancer` | Independent switches. Cluster workers, volumes and balancers requested by a cluster continue. |
+| Kubernetes | `kubernetes`, `kubernetes-gpu` | `kubernetes` stops new clusters only. `kubernetes-gpu` stops new GPU groups and increases to their node count or autoscaling maximum. Scaling within that maximum and upgrades still work. Neither switch installs GPU support. |
+| Databases | `database` | A restore from a backup is allowed. |
+| Sandbox | `sandbox`, `functions` | Separate switches. A function can still deploy, wake and scale. |
+| Ceph S3 or RustFS | `object-store` | Only new buckets are refused. |
+| TrueNAS | `shares` | Existing shares stay usable. |
+| PowerDNS or hosted DNS | `dns` | Existing zones keep working, including record edits and token changes. |
+| Registry | `registry` | Refuse a user or cluster token only if the project has neither images nor a current or revoked customer token on this registry. If either check fails, allow the request. Build logins keep working and do not count. |
+
+A refused order returns `403`, for example `Servers are not offered at this location.` This does not change `config.services`, the client menu or metering.
+
 ### Provider region — `/api/v1/admin/service`
 
 When `config.regions` names more than one region, set `config.region` to the one the provider should use.
@@ -2154,8 +2208,8 @@ the services cluster runs CAPMOX `v0.9.2-pc.5` or later; the installer does ([GP
 `false` where an operator saved that before: it stays. `400` for another kind of provider and for one without a `cluster` block, `409` for
 the provider of a managed-services installation, whose runs write the key, and for one on another Proxmox provider.
 
-A `PUT /api/v1/admin/service/{id}` that does not name `config.notOffered`, `config.nvidiaDriver` or `config.cluster.gpuNodeGroups` leaves it as it is,
-also when somebody else changes it at the same time. `400` for a `config.nvidiaDriver.geforce` that is neither `true` nor `false`.
+`PUT /api/v1/admin/service/{id}` always keeps `config.notOffered`, even if the request sends an old list. Use [New resources](#new-resources) to change it.
+Omitting `config.nvidiaDriver` or `config.cluster.gpuNodeGroups` keeps the latest value, including concurrent changes. `400` for a `config.nvidiaDriver.geforce` that is neither `true` nor `false`.
 
 **The NVIDIA driver and GeForce cards** (from v0.19.0): `PUT /api/v1/admin/service/{id}/nvidia-driver`
 `{"geforce": true}` (`admin:service:manage`) sets `config.nvidiaDriver.geforce` of a Proxmox provider and nothing else, so it takes back
