@@ -2988,6 +2988,11 @@ smoke-tested, because the tests would clone beside the build. That gate is kept.
   stays for the clusters that exist, an apply leaves it deleted; the stage's item says that the
   version was offered before. To offer it again, call `POST …/kubernetes-version` or copy the line
   from **Publish on all nodes** into the provider.
+- **GPUs for the nodes of clusters** (from v0.19.0). Once a run's BOM pins a provider build that attaches GPUs (`v0.9.2-pc.5` or later), stage 10
+  writes `config.cluster.gpuNodeGroups: true` on the Kubernetes provider, at every run. That opens nothing on a site without cards that are
+  set apart for Kubernetes. The rest is yours: [GPU node groups](managed-k8s.md#gpu-node-groups). To keep such groups closed, set
+  `config.notOffered`, which no run touches. The way back to an older provider build begins with that key: the plan of the upgrade
+  has the steps in the impact of `images.capmox`.
 - *When you upgrade ProxCloud on a site that stays on a 0.8.x BOM:* the first apply after the
   upgrade adds the BOM's Kubernetes version to the provider when the provider does not name it and
   a node image of it is published on every node the platform cluster uses. That includes an image
@@ -6710,6 +6715,10 @@ the way past [a disk that a failed clone left](#a-disk-that-a-failed-clone-left)
   when the pool answers without the number, the deletion ends and no VM is touched. Earlier builds try for ever. An
   installed platform gets it with the upgrade to a release that names the build
   ([what it does and does not cover](managed-k8s.md#a-worker-that-does-not-join)).
+- **From build `-pc.5` on (from v0.19.0) the provider can attach GPU cards to a machine**
+  ([Cards for a machine](#cards-for-a-machine)). An installed platform gets it with the upgrade to a release that names the
+  build. For machines without cards one thing changes then: the delete of a machine whose VM is paused, or that KVM halted on an
+  error, now ends. A machine that hung in `Deleting` for that reason is finished, and its VM is stopped and destroyed.
 - **The installer path** (`mode: split`) sets the same image on the mgmt cluster and on the services cluster in
   stage 50, at every run.
 
@@ -6734,6 +6743,50 @@ group, the tag of the old Kubernetes version in dashed form, for example `pc-k8s
 disk of another VM (a `vm-9999-pvc-…` volume of a database must have moved to the new machine first), then stop
 and destroy that VM. The provider's next try finds the id free and finishes the delete. Then **Retry** the run.
 Never remove the machine's finalizer instead: that leaves the VM running.
+
+### Cards for a machine
+
+From v0.19.0, with provider build `v0.9.2-pc.5` or newer. Tested in the build of the provider's image, not on a lab or with a
+card yet. What a site needs before a customer can have such a node group is in [GPU node groups](managed-k8s.md#gpu-node-groups).
+
+A ProxmoxMachine with the annotation `vm.proxcloud.io/hostpci: "<mapping>:<count>"` gets `count` cards (1 to 16) of that Proxmox PCI
+mapping, whose id has at most 128 characters. The annotation stands in `spec.template.metadata` of the machine template, and Cluster API
+copies it to the machines. An older build ignores it and makes a machine without a card.
+
+- **The VM** gets `machine: q35` and `hostpci0`, `hostpci1` and so on before its first start, and no other `hostpciN` that the
+  template had. Proxmox picks a free card of the mapping on the VM's node at every start. Keep cards out of the template: to remove one,
+  the token needs the right on that card's mapping too, and it can never remove one that is given by its PCI address.
+- **The provider never starts it without its cards.** When none is free there, two machines want the last one, or the node has no entry in
+  the mapping any more, the start fails and is asked for again a good minute later, on the same VM, for as long as the machine is there.
+- **A health check can replace a machine that waits.** The portal's clusters have one for each node group of two or more machines. A
+  machine without a Node after the startup timeout, 30 minutes by default, is deleted with its VM and cloned again, and the new one waits
+  too. That repeats while no card is free, as long as not more machines of the group than the guard allows are without a Node
+  ([what the health check does](managed-k8s.md#a-worker-that-does-not-join)).
+- **A Proxmox node that boots can start the VM itself**, in the short time before the VM is configured, because node templates have
+  `onboot: 1`. That VM has no cards. The provider does not change it, does not resume it if it is paused, and does not report the machine
+  ready. The condition says so.
+- **A VM that replaced the machine's is left alone.** When another VM has the machine's VM ID and its name, and another SMBIOS UUID, the
+  provider does not configure it, start it or delete it.
+- **The VM of a machine that was ready is left as it is.** Another count or mapping needs a new machine.
+- **The delete** needs neither the mapping nor a right on it. The cards are free once the VM has stopped.
+- **The token** of the cluster needs `Mapping.Use` on `/mapping/pci/<mapping>`, beside the rights it has. The portal writes that row with
+  the cluster's first node group on the mapping ([the rows it needs itself](proxmox-permissions.md#gpus-for-kubernetes-nodes)).
+- **The provider does not count cards.** Whoever sets the number of machines has to know how many cards a node has.
+
+Read what a machine waits for with
+`kubectl -n <namespace> get proxmoxmachine <machine> -o jsonpath='{.status.conditions}'` on the cluster that manages it:
+
+| Text in the condition `VirtualMachineProvisioned` | What to do |
+|---|---|
+| `could not find a free device for 'hostpciN'`, or `PCI device '…' already in use by VMID '…'` when the node has one card in the mapping | Other VMs of the node have the cards: free one, or lower the number of machines. Waiting helps only when a VM with a card goes before the health check replaces the machine. Or the machine asks for more cards than the node has in the mapping: then lower its count, which makes a new machine |
+| `device '…' assigned more than once` | The node has one card in the mapping, and the machine asks for more. Lower its count, which makes a new machine |
+| `PCI device mapping not found for '<mapping>'` | The node has no entry in the mapping. Add its cards to it again |
+| `PCI device mapping invalid (hardware probably changed)` | One entry of the node does not fit its hardware, and Proxmox starts no VM with the mapping there. Correct or remove that entry |
+| `is not responding; recovering it may need a host reboot` | The card does not answer. Take its entry out of the mapping, or restart the node |
+| `Permission check failed (/mapping/pci/<mapping>, Mapping.Use)` | The machine is given up. Give the token the right, then replace the machine |
+| `annotation vm.proxcloud.io/hostpci is not MAPPING:COUNT with a count of 1 to 16` | The machine is given up before a VM is made. Correct the machine template, then replace the machine |
+| `vm <id> is not stopped and lacks the cards of annotation vm.proxcloud.io/hostpci` | Something else than the provider started the VM. Stop it in Proxmox: a minute later the provider gives it its cards and starts it. Or replace the machine |
+| `vm <id> has the name of this machine and another SMBIOS UUID` | The machine's own VM is gone, and the machine is given up. Look in Proxmox whose VM that is, then replace the machine. The VM stays |
 
 ## Known issue: no PostgreSQL database on a node image built before 2026-11-16
 

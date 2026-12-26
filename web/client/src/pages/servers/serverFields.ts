@@ -7,6 +7,9 @@ import { apiFetch, type CloudScope } from "@/lib/api"
 import { fmtMiB } from "@/lib/format"
 import type { CloudResource } from "@/lib/types"
 
+// The images of the catalog with the NVIDIA driver inside, by their slug (internal/cloud/pve/nvidia.go, NvidiaImage).
+export const isDriverImage = (id: unknown) => /^ubuntu-(2404|2604)-nvidia$/.test(String(id ?? ""))
+
 export function serverName(r: CloudResource): string {
   return (r.data?.server?.name as string) ?? r.name ?? r.id
 }

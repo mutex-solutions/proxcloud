@@ -37,13 +37,15 @@ class TemplateDiskSizeTests(unittest.TestCase):
         self.assertEqual(vm_sanitize.VIRTUAL_BYTES, {"os": (5 << 30, 6 << 30, LEGACY), "kubernetes": (8 << 30, LEGACY)})
         self.assertEqual(build.DEFAULT_BUILD_DISK_GIB << 30, vm_sanitize.VIRTUAL_BYTES["os"][0])
         # A per-OS build size the sanitizer does not accept would build templates that can never be exported. Of the
-        # slugs with no export at all, the desktop ones use the legacy size; the ISO-installed one has a size of its own.
+        # slugs with no export at all, the desktop ones use the legacy size; the ISO-installed one and those with the
+        # NVIDIA driver have a size of their own.
         self.assertEqual({build.build_disk_gib(o) << 30 for o in vm_sanitize.OS} | {LEGACY},
                          set(vm_sanitize.VIRTUAL_BYTES["os"]))
         self.assertTrue(set(vm_sanitize.OS) <= set(build.IMAGES))
         self.assertEqual({o: build.build_disk_gib(o) for o in build.IMAGES
-                          if build.build_disk_gib(o) << 30 not in vm_sanitize.VIRTUAL_BYTES["os"]}, {"omarchy": 40})
-        self.assertNotIn("omarchy", vm_sanitize.OS)
+                          if build.build_disk_gib(o) << 30 not in vm_sanitize.VIRTUAL_BYTES["os"]},
+                         {"omarchy": 40, "ubuntu-2404-nvidia": 10, "ubuntu-2604-nvidia": 10})
+        self.assertFalse({"omarchy", "ubuntu-2404-nvidia", "ubuntu-2604-nvidia"} & set(vm_sanitize.OS))
         self.assertTrue(set(build.BUILD_DISK_GIB_BY_OS) <= set(build.IMAGES))
         self.assertEqual(k8s_config.K8S_BUILD_DISK_GIB << 30, vm_sanitize.VIRTUAL_BYTES["kubernetes"][0])
         self.assertEqual(k8s_copy_policy.VIRTUAL_BYTES, vm_sanitize.VIRTUAL_BYTES["kubernetes"])

@@ -79,6 +79,11 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 		h.fail(w, httpx.BadRequest(err.Error()))
 		return
 	}
+	for i := range spec.NodeGroups { // the portal picks the image of a group with GPUs (kamajiSettleGPUs)
+		if fl, herr := h.pveFlavorOf(r.Context(), spec.NodeGroups[i].FlavorID); herr == nil && fl.GPUCount > 0 {
+			spec.NodeGroups[i].ImageVariant = ""
+		}
+	}
 	if spec.HA {
 		if err := haRefusal(h.kamajiHA(r.Context(), es)); err != nil {
 			h.fail(w, err)
@@ -86,12 +91,6 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 		}
 	}
 	if err := kamajiCreateAllowed(ks, &spec); err != nil {
-		h.fail(w, err)
-		return
-	}
-	// GPU worker quota rides the same platform gate as servers (Phase K re-checks
-	// against PVE mapping capacity too).
-	if err := h.enforceGPUQuotaForNodeGroups(r.Context(), proj, es.ID, spec.NodeGroups, nil); err != nil {
 		h.fail(w, err)
 		return
 	}
@@ -124,7 +123,8 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 		return
 	}
 	defer release()
-	ctx = kamajiReadOnce(ctx)
+	ctx, releaseImages := kamajiHoldImages(kamajiReadOnce(ctx))
+	defer releaseImages()
 	unhold, err := h.kamajiAdmitCluster(ctx, proj, compute, ks, &spec)
 	defer unhold() // once the row is there: the quota finds the cluster by it
 	if err != nil {
@@ -268,6 +268,12 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "managed kubernetes is not available")
 		return true
 	}
+	// A committed change needs only this provider's rows. Never wait on another site or hold placement for the refresh.
+	refreshGroups := func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), kamajiReadTimeout)
+		defer cancel()
+		h.refreshKamajiProvider(ctx, proj.ID, es, ks)
+	}
 	switch action {
 	case "GET_KUBECONFIG":
 		kc, err := ks.AdminKubeconfig(r.Context(), proj.ID, cr.ExternalID)
@@ -299,15 +305,24 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			return true
 		}
 		defer release()
-		placer := h.kamajiPlacer(r.Context(), ks, compute, proj, cr)
+		ctx, releaseImages := kamajiHoldImages(r.Context())
+		defer releaseImages()
+		placer := h.kamajiPlacer(ctx, ks, compute, proj, cr)
+		var hasGPUs bool
 		err = ks.PatchClusterChartValues(r.Context(), cr.ExternalID, func(values map[string]any, chartVersion string) error {
+			hasGPUs = len(kamaji.GPUNodeGroups(values)) > 0
 			return kamajiUpgradeValues(values, chartVersion, version, d, placer)
 		})
 		if err != nil {
 			h.fail(w, err)
 			return true
 		}
+		releaseImages() // the Application now protects the pin; do not hold the lock through the sync
 		kamajiPruneMachineDeployments(r.Context(), ks, proj.ID, cr.ExternalID)
+		if hasGPUs {
+			release()
+			refreshGroups()
+		}
 		httpx.OK(w, map[string]any{"result": "UPGRADING"})
 		return true
 
@@ -334,6 +349,18 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 		// The check reads the siblings' live values for the quota and this cluster's MachineDeployments, so it runs
 		// under the place lock and the values patch that records the edit comes after it (cloud_kamaji_create.go).
 		compute, release, err := h.kamajiHoldCompute(r.Context(), func() (*externalservice.ExternalService, error) {
+			// The Kubernetes provider as it is now, the second time with the lock held, as for a create.
+			now, err := h.esSvc.Get(r.Context(), es.ID)
+			if err != nil {
+				return nil, err
+			}
+			if ks, err = h.kamajiFor(now); err != nil {
+				return nil, err
+			}
+			es, d = now, ks.Config().Defaults
+			if err := validateNodeGroupShapes(groups, d); err != nil {
+				return nil, httpx.BadRequest(err.Error())
+			}
 			return h.kamajiComputeOf(r.Context(), proj, info.ComputeServiceID, d)
 		})
 		if err != nil {
@@ -341,19 +368,13 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			return true
 		}
 		defer release()
-		r = r.WithContext(kamajiReadOnce(r.Context()))
+		ctx, releaseImages := kamajiHoldImages(kamajiReadOnce(r.Context()))
+		defer releaseImages()
+		r = r.WithContext(ctx)
 		// What the edit adds is held until the values are written, or the edit is refused.
 		unhold, err := h.KamajiCheckNodeGroups(r.Context(), proj, compute, d, ks, cr, groups)
 		defer func() { unhold() }()
 		if err != nil {
-			h.fail(w, err)
-			return true
-		}
-		// GPU gate on the DELTA vs the cluster's current groups. It asks for nothing today: KamajiCheckNodeGroups has
-		// just refused every GPU flavor (kamajiHydrateGroups).
-		// ponytail: the baseline is the row's replicas, which kamajiEnforceQuota no longer trusts alone. Take it from the
-		// worker rows as there when a node group can hold a GPU flavor.
-		if err := h.enforceGPUQuotaForNodeGroups(r.Context(), proj, es.ID, groups, nodeGroupsFromCache(cr)); err != nil {
 			h.fail(w, err)
 			return true
 		}
@@ -364,8 +385,14 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			unhold, err = h.kamajiHoldQuota(r.Context(), proj, compute, d, ks, cr, groups)
 			return err
 		}
+		var hadGPUs bool
 		err = ks.PatchClusterChartValues(r.Context(), cr.ExternalID, func(values map[string]any, chartVersion string) error {
+			had := kamaji.GPUNodeGroups(values)
+			hadGPUs = len(had) > 0
 			if err := kamajiSetGroupsValues(values, chartVersion, groups, d, placer); err != nil {
+				return err
+			}
+			if err := h.kamajiGrantGPUs(r.Context(), compute, cr.ExternalID, had, groups); err != nil {
 				return err
 			}
 			return h.kamajiMarkScaled(r.Context(), es.ID, groups)
@@ -374,11 +401,15 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, err)
 			return true
 		}
+		releaseImages() // the Application now protects the pin; do not hold the lock through the sync
 		kamajiPruneMachineDeployments(r.Context(), ks, proj.ID, cr.ExternalID)
-		// The quota falls back to the cluster's row when the management cluster does not answer (kamajiReserve), so the new
-		// bounds go there now and not with the next sync.
-		if slices.ContainsFunc(groups, autoscales) || slices.ContainsFunc(nodeGroupsWanted(cr), autoscales) {
-			h.refreshKamajiClusters(context.WithoutCancel(r.Context()), proj)
+		// Keep both the quota fallback (kamajiReserve) and the node images on the row current, including after a group is removed.
+		if hadGPUs || slices.ContainsFunc(groups, func(g kamaji.NodeGroup) bool { return g.GPUs != nil }) ||
+			slices.ContainsFunc(groups, autoscales) || slices.ContainsFunc(nodeGroupsWanted(cr), autoscales) {
+			unhold() // the next placement counts the live groups, not these reservations too
+			unhold = func() {}
+			release()
+			refreshGroups()
 		}
 		httpx.OK(w, map[string]any{"result": "UPDATING"})
 		return true
@@ -592,7 +623,8 @@ func rotateNodeGroupImages(values map[string]any, d kamaji.ClusterDefaults, vers
 // provider's image of today, or none. A group whose variant is UNCHANGED keeps its image, whatever the operator has made
 // of the version since: the chart names the machine template by its image, so another one replaces the group's workers,
 // and only an upgrade is asked for that. It takes today's image only when that costs no machine that ever came up
-// (kamajiImageCostsNothing). A changed-variant or new group must resolve, else the request is refused — falling back
+// (kamajiImageCostsNothing), and one with GPUs never: an image that names more nodes may name plain templates there, and nothing
+// here looks. A changed-variant or new group must resolve, else the request is refused — falling back
 // would stamp a variant the pool doesn't actually run, and the values must never lie about what a pool boots.
 func applyNodeGroupImages(rendered []any, prevImage, prevVariant map[string]string, version string, byNode bool, built func() map[string]bool) error {
 	for _, raw := range rendered {
@@ -604,7 +636,7 @@ func applyNodeGroupImages(rendered []any, prevImage, prevVariant map[string]stri
 		name, _ := g["name"].(string)
 		variant, _ := g["imageVariant"].(string)
 		if prev := prevImage[name]; prev != "" && variant == prevVariant[name] {
-			if !kamajiImageCostsNothing(prev, img, byNode, built) {
+			if g["machineGPUs"] != nil || !kamajiImageCostsNothing(prev, img, byNode, built) {
 				g["machineImageId"] = prev
 			}
 			continue
@@ -670,11 +702,11 @@ func digAnyStr(m map[string]any, keys ...string) string {
 }
 
 // nodeGroupsFromCache rebuilds the cluster's current node groups off the sync cache — the
-// baseline the GPU-quota delta subtracts. It deliberately reports each group at the replica
+// baseline a quota delta subtracts. It deliberately reports each group at the replica
 // count the sync last saw when it has one (falling back to the declared count / autoscale min).
 // That count is the Machines that existed then, up to 15 minutes ago, not the workers the usage
 // counts now, so kamajiEnforceQuota does not trust it alone.
-// Never the max of an autoscale group: gpuUsage counts actual worker VMs, so subtracting it at max would credit
+// Never the max of an autoscale group: the usage counts actual worker VMs, so subtracting it at max would credit
 // headroom the project never held and let an edit slip past the limit.
 func nodeGroupsFromCache(cr *cloud.CloudResource) []kamaji.NodeGroup {
 	return nodeGroupsOnRow(cr, true)
@@ -739,9 +771,13 @@ func (h *Handler) refreshKamajiClusters(ctx context.Context, p *Project) {
 		if err != nil {
 			continue
 		}
-		if _, err := providers.Reconcile(ctx, ks.SyncProvider(es.KamajiRegion(), p.ID), h.cloud, es.ID, time.Now().UTC()); err != nil {
-			slog.Warn("kamaji: live cluster list refresh", "project", p.ID, "service", svcID, "err", err)
-		}
+		h.refreshKamajiProvider(ctx, p.ID, es, ks)
+	}
+}
+
+func (h *Handler) refreshKamajiProvider(ctx context.Context, projectID string, es *externalservice.ExternalService, ks *kamaji.Service) {
+	if _, err := providers.Reconcile(ctx, ks.SyncProvider(es.KamajiRegion(), projectID), h.cloud, es.ID, time.Now().UTC()); err != nil {
+		slog.Warn("kamaji: live cluster list refresh", "project", projectID, "service", es.ID, "err", err)
 	}
 }
 

@@ -102,6 +102,7 @@ function useEsSave(id: string, onDone?: () => void) {
       }
       qc.invalidateQueries({ queryKey: ["admin-get", `/admin/service/${id}`] })
       qc.invalidateQueries({ queryKey: ["es-live", id] })
+      qc.invalidateQueries({ queryKey: ["tu-nvidia", id] }) // the dialog Add NVIDIA driver has the GeForce switch and the cards
       toast.success("Saved")
       onDone?.()
     },
@@ -1547,8 +1548,14 @@ type GpuCard = {
   node: string; address: string; mapping: string; model: string; socket: number | null; switch?: string; group?: string
   link?: string; free: boolean; holders: Array<{ vmid: number; name: string; untilStop?: boolean }>; problems: string[]
 }
+// The cards of one mapping for Kubernetes nodes on one Proxmox node. Proxmox gives a node of a cluster any of them, so who has
+// which is not known, only how many are taken.
+type GpuPool = {
+  node: string; mapping: string; model: string; addresses: string[]; total: number; inUse: number; free: number
+  holders: Array<{ vmid: number; name: string }>; problems: string[]
+}
 type GpuRegionCapacity = {
-  region: string; gpus: Array<{ name: string; total: number; inUse: number }>; cards?: GpuCard[]; problems?: string[]
+  region: string; gpus: Array<{ name: string; total: number; inUse: number }>; cards?: GpuCard[]; kubernetes?: GpuPool[]; problems?: string[]
 }
 // ── Storage (detected capabilities + per-storage class override) ─────────────
 // config.capabilities is written by detection (services sync / Re-detect / profile save);
@@ -1759,16 +1766,109 @@ function GpuCards({ id, regions }: { id: string; regions: GpuRegionCapacity[] })
   )
 }
 
+// Who has the cards of a pool. A VM with two of them is in holders twice.
+function heldBy(p: GpuPool): string[] {
+  const names = p.holders.map((h) => (h.vmid ? `${h.name} (${h.vmid})` : h.name))
+  return names.length === 0 ? ["—"] : [...new Set(names)].map((name) => {
+    const n = names.filter((x) => x === name).length
+    return n > 1 ? `${name} × ${n}` : name
+  })
+}
+
+// The cards set apart for the nodes of Kubernetes clusters (config.gpus, "kubernetes": true). No server gets one.
+function KubernetesGpus({ regions }: { regions: GpuRegionCapacity[] }) {
+  const pools = regions.flatMap((r) => r.kubernetes ?? [])
+  if (pools.length === 0) return null
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-eyebrow">GPUs for Kubernetes nodes</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-sm text-muted-foreground">
+          Only node groups with a GPU flavor get these cards, and Proxmox picks one when the node starts. A card held for a node that
+          is not made yet is in use too, up to the maximum of an autoscaled group, also while it is idle. A node with a problem offers none.
+        </p>
+        <div className="overflow-x-auto">
+          <Table aria-label="GPUs for Kubernetes nodes">
+            <TableHeader>
+              <TableRow>
+                <TableHead>Node and mapping</TableHead>
+                <TableHead>Model</TableHead>
+                <TableHead className="text-right">In use</TableHead>
+                <TableHead className="text-right">Free</TableHead>
+                <TableHead className="text-right">Total</TableHead>
+                <TableHead>Held by</TableHead>
+                <TableHead>Problems</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {pools.map((p) => (
+                <TableRow key={`${p.node}/${p.mapping}`}>
+                  <TableCell className="min-w-48 max-w-64 whitespace-normal">
+                    <span className="font-medium">{p.node}</span> <span className="font-mono text-xs">{p.mapping}</span>
+                    <div className="font-mono text-[10px] text-muted-foreground">{p.addresses.join(", ")}</div>
+                  </TableCell>
+                  <TableCell className="font-mono text-xs">{p.model}</TableCell>
+                  <TableCell className="text-right tabular-nums">{p.inUse}</TableCell>
+                  <TableCell className="text-right tabular-nums">{p.free}</TableCell>
+                  <TableCell className="text-right tabular-nums">{p.total}</TableCell>
+                  <TableCell className="min-w-48 whitespace-normal text-sm">
+                    {heldBy(p).map((line) => <div key={line}>{line}</div>)}
+                  </TableCell>
+                  <TableCell className="min-w-56 max-w-md whitespace-normal text-xs text-destructive">
+                    {p.problems.map((x) => <div key={x}>{x}</div>)}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+// config.nvidiaDriver.geforce, the operator's answer to a clause of NVIDIA's licence that only he can weigh. Its own call sets
+// it: a save of the whole config would take back GPU mappings that somebody else saves at the same time.
+function GeForceSwitch({ id, provider }: TabProps) {
+  const save = useEsSave(id)
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-eyebrow">Images with the NVIDIA driver</CardTitle>
+      </CardHeader>
+      <CardContent className="flex items-start justify-between gap-6">
+        <div className="space-y-1">
+          <Label htmlFor="gpu-geforce">Offer the images for GeForce cards too</Label>
+          <p id="gpu-geforce-why" className="text-sm text-muted-foreground">
+            NVIDIA licenses GeForce software for cards you own and not for data centres (clause 2.8 of{" "}
+            <a className="underline" href="https://www.nvidia.com/en-us/drivers/nvidia-license/" target="_blank" rel="noreferrer">its licence</a>).
+            Turn this on if that fits your site. While it is off, no server with a GeForce or Titan card can be made or rebuilt from
+            an image with the driver inside, and no node group of a Kubernetes cluster can be made with one or be enlarged. Servers and node
+            groups that exist, plain images and other cards are not touched.
+          </p>
+        </div>
+        <Switch
+          id="gpu-geforce" aria-describedby="gpu-geforce-why" disabled={save.isPending}
+          checked={asObj(asObj(provider.config).nvidiaDriver).geforce === true}
+          onCheckedChange={(geforce) => save.mutate({ path: `/admin/service/${id}/nvidia-driver`, body: { geforce } })}
+        />
+      </CardContent>
+    </Card>
+  )
+}
+
 type UnpricedFlavor = { region: string; id: string; name: string; gpuModel?: string; gpuCount?: number; reason?: string }
 
-function GpuTab({ id }: { id: string }) {
+function GpuTab({ id, provider }: TabProps) {
   const capQ = useAdminGet<GpuRegionCapacity[]>(`/admin/service/${id}/gpu-info`)
   const unpricedQ = useAdminGet<UnpricedFlavor[]>(`/admin/service/${id}/unpriced-flavors`)
   return (
     <div className="space-y-4">
       <Card>
         <CardHeader>
-          <CardTitle className="text-eyebrow">GPU capacity</CardTitle>
+          <CardTitle className="text-eyebrow">GPU capacity for servers</CardTitle>
         </CardHeader>
         <CardContent>
           {capQ.isLoading ? (
@@ -1819,6 +1919,8 @@ function GpuTab({ id }: { id: string }) {
         </CardContent>
       </Card>
       <GpuCards id={id} regions={capQ.data ?? []} />
+      <KubernetesGpus regions={capQ.data ?? []} />
+      {Object.keys(asObj(asObj(provider.config).gpus)).length > 0 ? <GeForceSwitch id={id} provider={provider} /> : null}
       <Card>
         <CardHeader>
           <CardTitle className="text-eyebrow">Unpriced flavors</CardTitle>
@@ -2298,7 +2400,7 @@ export default function CloudProviderDetailPage() {
           <FirewallFileCard id={id} />
         </TabsContent>
         <TabsContent value="gpu" className="mt-4">
-          <GpuTab id={id} />
+          <GpuTab id={id} provider={p} />
         </TabsContent>
         <TabsContent value="metrics" className="mt-4">
           <MetricsTab id={id} provider={p} />

@@ -25,7 +25,8 @@ BOM = yaml.safe_load((ROOT / "deploy/platform/platform-bom.yaml").read_text())
 UPSTREAM = "https://github.com/ionos-cloud/cluster-api-provider-proxmox"
 PATCHES = ["capmox-%s-go-proxmox-v0.12.0.patch" % VERSIONS["capmox"], "capmox-%s-modules.patch" % VERSIONS["capmox"],
            "capmox-%s-delete-identity.patch" % VERSIONS["capmox"], "capmox-%s-clone-retry.patch" % VERSIONS["capmox"],
-           "capmox-%s-delete-outside-pool.patch" % VERSIONS["capmox"], "capmox-%s-clone-left-disk.patch" % VERSIONS["capmox"]]
+           "capmox-%s-delete-outside-pool.patch" % VERSIONS["capmox"], "capmox-%s-clone-left-disk.patch" % VERSIONS["capmox"],
+           "capmox-%s-hostpci.patch" % VERSIONS["capmox"]]
 VERSION = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+-pc\.[0-9]+$")
 
 
@@ -180,6 +181,36 @@ class PinTests(unittest.TestCase):
         ours = re.findall(r"^\+func (Test\w+)\(", text.split("diff --git a/internal/controller/proxmoxmachine_pace_test.go")[1].split("diff --git ")[0], flags=re.M)
         self.assertEqual(ours, ["TestRefusedClone_IsAskedForLessAndLess", "TestMoreThanClonesChanged"])
         self.assertIn("go test -run '^(%s)$' ./internal/controller; \\\n" % "|".join(ours), DOCKERFILE)
+
+    def test_the_cards_patch_attaches_mapped_cards_and_starts_no_vm_without_them(self):
+        text = (IMAGE / "patches" / PATCHES[6]).read_text()
+        self.assertEqual(re.findall(r"^\+\+\+ b/(\S+)$", text, flags=re.M),
+                         ["internal/service/vmservice/clone_retry_test.go", "internal/service/vmservice/hostpci.go",
+                          "internal/service/vmservice/hostpci_test.go", "internal/service/vmservice/power.go",
+                          "internal/service/vmservice/vm.go", "pkg/proxmox/goproxmox/api_client.go",
+                          "pkg/proxmox/goproxmox/api_client_test.go"])
+        # The cluster chart writes the annotation, from 0.3.3 on: one name for both.
+        name = re.search(r'^\+const hostPCIAnnotation = "([^"]+)"$', text, flags=re.M).group(1)
+        self.assertEqual(name, "vm.proxcloud.io/hostpci")
+        chart = "".join(path.read_text() for path in (ROOT / "deploy/charts/proxmox-kamaji-cluster/templates").glob("*.yaml"))
+        written = set(re.findall(r"annotations:\s*\{?(vm\.proxcloud\.io/[a-z0-9-]+):", chart))
+        self.assertEqual(written, {name} if "machineGPUs" in chart else set())
+        # What a mapping and a count may be, as the chart has it. A comma would bring another option into the VM's config.
+        value = re.compile(re.search(r"^\+var hostPCIValue = regexp\.MustCompile\(`(.+)`\)$", text, flags=re.M).group(1))
+        for good in ("k8s-nvidia-3090:1", "K8s_a:16"):
+            self.assertTrue(value.fullmatch(good), good)
+        for bad in ("", "k8s-nvidia-3090", "k8s-nvidia-3090:0", "k8s-nvidia-3090:17", "k8s-nvidia-3090,pcie=0:1", "0000:16:00.0",
+                    "k%s:1" % ("8" * 128)):
+            self.assertIsNone(value.fullmatch(bad), bad)
+        # Its tests run in the build.
+        for case in ("a machine without cards is left as it is", "two cards", "a q35 of the template stays", "more in the template",
+                     "halted on an error"):
+            self.assertIn('{name: "%s"' % case, text)
+        for test in ("CardOptions", "Cards_BadValue", "Cards_TwoMachinesForTheLastCard", "Cards_CloneMadeAgain", "Cards_NodeLostTheMapping",
+                     "Cards_Refused", "Cards_WriteLost", "Cards_AnotherSettingDiffers", "Cards_ConfiguredByAnOlderBuild",
+                     "Cards_LiveVMWithout", "Cards_LiveVMWith", "Cards_ReadyMachine", "Cards_VMReplaced", "Cards_NoneAskedFor",
+                     "Cards_Delete"):
+            self.assertIn("\n+func Test%s(" % test, text)
 
     def test_the_binary_is_built_from_the_patched_source_and_says_which_modules_it_links(self):
         env = DOCKERFILE.split("\nENV CGO_ENABLED=0 ", 1)[1].split("\n\n", 1)[0].replace("\\\n", " ").split()

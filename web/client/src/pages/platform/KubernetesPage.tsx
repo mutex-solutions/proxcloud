@@ -1,11 +1,12 @@
 // Managed Kubernetes (kamaji provider) — list/create/manage clusters. The cloud scope for
 // cluster CRUD is a KAMAJI location (the create wizard offers a picker when the project has
-// more than one); the flavor picker for node groups reads the project's Proxmox (compute)
-// service and mirrors CreateServerPage's flavor gating:
+// more than one); the flavor picker for node groups reads the Proxmox (compute) service that
+// gets the cluster's nodes and mirrors CreateServerPage's flavor gating:
 // quota + region GPU capacity + no ephemeral/swap flavors + the admin's kubernetesFlavorIds
-// allowlist. Actions map to Go cloud_kamaji.go: create/delete + GET_KUBECONFIG / UPGRADE /
+// allowlist. A flavor with a GPU is offered when the site has cards for the nodes of clusters (gpuFor), and gated by
+// those: servers get others. Actions map to Go cloud_kamaji.go: create/delete + GET_KUBECONFIG / UPGRADE /
 // SET_NODE_GROUPS / SET_HA / SET_FIXED_NODES_ANNOUNCE / SET_OIDC / GET_LOAD_BALANCER / RELEASE_LOAD_BALANCER_ADDRESS / ENABLE_BLOCK_VOLUMES.
-import { useCallback, useMemo, useState } from "react"
+import { type ReactNode, useCallback, useMemo, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
@@ -36,7 +37,7 @@ import { fmtMiB, fmtMoney, timeAgo } from "@/lib/format"
 import {
   useCloudList, useCloudScope, useLocations, useProject, useProjectGpuCapacity, useProjectId, useProjectQuota, useProjectServices,
 } from "@/lib/hooks"
-import { gpuCapacityViolations, serverQuotaViolations } from "@/lib/quota"
+import { flavorIsFor, gpuFromFlavor, kubernetesGpus, serverQuotaViolations } from "@/lib/quota"
 import type { CloudResource, Location, ProjectService, QuotaMetric } from "@/lib/types"
 import { isPrivateNetwork, networkName } from "../network/networkFields"
 import { ApplianceList, type ClusterCertificate, ClusterServices, type Health, type LB } from "../network/LoadBalancersPage"
@@ -45,10 +46,12 @@ import { type BillingResource, monthlyPrice, priceError, serverName, serverStatu
 type Cluster = Record<string, any>
 type BlockVolumes = ProjectService["kubernetesBlockVolumes"]
 type HAOffer = ProjectService["kubernetesHA"]
+type Gpu = { model: string; count: number }
 type NodeGroupRow = {
   name: string
   flavorId: string
   variant: string // curated image-variant name ("" = the version's default image)
+  gpu?: Gpu // of each node. The portal picks the node image of such a group, and it keeps its flavor
   count: string
   autoscale: boolean
   min: string
@@ -73,6 +76,7 @@ type Flavor = {
     ephemeral?: number
     swap?: number
     extra_specs?: Record<string, unknown>
+    gpuFor?: string[]
   }
 }
 // What the node-group flavor Select renders — precomputed at page level so the create wizard
@@ -80,8 +84,10 @@ type Flavor = {
 type FlavorOption = {
   id: string
   name: string
-  spec?: string // "4 vCPU · 8 GiB RAM"
-  blocked?: boolean // exceeds project quota or region GPU capacity — must not be picked
+  spec?: string // "4 vCPU · 8 GiB RAM · 1 × nvidia-3090"
+  blocked?: string // why it must not be picked: the project's quota, or too few free GPUs
+  gpu?: Gpu
+  gpusFree?: string // "2 of 3", where the operator shows it
 }
 // A pickable cluster network: one of the project's own networks.
 type NetworkOption = {
@@ -125,11 +131,14 @@ const emptyGroup: NodeGroupRow = {
 
 // Curated add-on menu — keys mirror the backend's kamaji.ClusterAddons (an unknown key is a 400).
 // `on` is the default state, kept in line with the chart's own defaults.
-const ADDONS = [
+// Where a cluster has no node group with GPUs, the one marked gpu is not shown or sent: it is installed beside such a group alone.
+const ADDONS: { key: string; label: string; hint: string; on: boolean; gpu?: boolean }[] = [
   { key: "metricsServer", label: "Metrics Server", hint: "kubectl top and autoscaling (HPA) metrics", on: true },
   { key: "certManager", label: "cert-manager", hint: "TLS certificates from Let's Encrypt or private CAs", on: false },
   { key: "nginxGatewayFabric", label: "NGINX Gateway Fabric", hint: "Gateway API controller and nginx GatewayClass; create Gateway/HTTPRoute and TLS listeners separately. Where the platform's load balancer serves the cluster, each Gateway takes a public address, billed", on: false },
-] as const
+  { key: "nvidiaDevicePlugin", label: "NVIDIA device plugin", hint: "Pods ask for GPUs through it. Turn it off only to install NVIDIA's GPU Operator yourself, with its driver and toolkit off: the node image has both", on: true, gpu: true },
+]
+const addonsFor = (gpus: boolean) => ADDONS.filter((a) => gpus || !a.gpu)
 const defaultAddons = () => Object.fromEntries(ADDONS.map((a) => [a.key, a.on])) as Record<string, boolean>
 const chartAtLeast = (version: string, minMinor: number, minPatch: number) => {
   const match = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(version)
@@ -288,7 +297,7 @@ function groupsToData(groups: NodeGroupRow[]) {
   return groups.map((g) => ({
     name: g.name.trim(),
     flavorId: g.flavorId,
-    ...(g.variant ? { imageVariant: g.variant } : {}),
+    ...(g.variant && !g.gpu ? { imageVariant: g.variant } : {}),
     ...(g.autoscale
       ? { autoscale: true, min: Number(g.min), max: Number(g.max) }
       : { count: Number(g.count) }),
@@ -306,6 +315,7 @@ function rowsToSyncGroups(rows: NodeGroupRow[]): Cluster[] {
     name: g.name.trim(),
     flavor_id: g.flavorId,
     ...(g.variant ? { image_variant: g.variant } : {}),
+    ...(g.gpu ? { gpu_model: g.gpu.model, gpu_count: g.gpu.count } : {}),
     // dataGroupsToRows falls back to 120 when this is absent — the patch must carry it, or
     // re-opening the editor before the next sync silently resizes every pool's root disk.
     ...(Number(g.rootDisk) > 0 ? { root_volume_gib: Number(g.rootDisk) } : {}),
@@ -359,6 +369,10 @@ function groupHostsInUse(g: Cluster): number {
   return Math.max(placed, Math.min(hosts, Number((g.autoscale ? g.replicas : g.count) ?? 0)))
 }
 
+// groupGpu — the GPUs of each node of a synced node group.
+const groupGpu = (g: Cluster): Gpu | undefined =>
+  Number(g.gpu_count) > 0 ? { model: String(g.gpu_model ?? ""), count: Number(g.gpu_count) } : undefined
+
 // dataGroupsToRows prefills the edit dialog from the cached cluster payload (snake_case sync shape).
 // Every field the editor can send has to come back here — SET_NODE_GROUPS is a full replace, so a
 // field displayed empty but actually set would be silently wiped on save.
@@ -372,6 +386,7 @@ function dataGroupsToRows(c: Cluster): NodeGroupRow[] {
     name: String(g.name ?? ""),
     flavorId: String(g.flavor_id ?? ""),
     variant: String(g.image_variant ?? ""),
+    gpu: groupGpu(g),
     count: String((g.autoscale && Number(g.replicas)) || (g.count ?? 1)),
     autoscale: g.autoscale === true,
     min: String(Number(g.min) || (g.count ?? 1)),
@@ -392,17 +407,14 @@ function useKubernetesData(pid: string) {
   const qc = useQueryClient()
   const locations = useLocations(pid)
   const services = useProjectServices(pid)
-  const project = useProject(pid).project
 
-  // Cluster CRUD scope = a kamaji location; flavors come from the Proxmox service.
+  // Cluster CRUD scope = a kamaji location.
   const kLocs = useMemo(
     () => (locations.data ?? []).filter((l) => l.provider === "kamaji" && l.serviceId && l.region),
     [locations.data],
   )
   const kLoc = kLocs[0]
-  const computeLoc = locations.data?.find((l) => l.provider === "proxmox")
   const kScope: CloudScope | undefined = kLoc?.serviceId && kLoc?.region ? { serviceId: kLoc.serviceId, region: kLoc.region } : undefined
-  const computeScope: CloudScope | undefined = computeLoc?.serviceId && computeLoc?.region ? { serviceId: computeLoc.serviceId, region: computeLoc.region } : undefined
 
   // Curated versions live on the kamaji service DTO — per service, so per selected location.
   const versionsFor = useCallback(
@@ -465,58 +477,6 @@ function useKubernetesData(pid: string) {
     // clusters stop the polling.
     refetchInterval: (query) => clusterPollMs((query.state.data ?? []).map(cluster)),
   })
-  const flavors = useQuery({
-    queryKey: ["bulk-action", pid, "LIST_FLAVORS", computeScope?.serviceId],
-    queryFn: () =>
-      apiFetch<{ result?: Flavor[] }>(`/project/${pid}/cloud/action`, {
-        method: "POST",
-        body: { action: "LIST_FLAVORS" },
-        cloud: computeScope,
-      }),
-    enabled: !!pid && !!computeScope,
-    // A flavor with local ephemeral/swap disk is not offered — same filter the server create
-    // wizard applies.
-    select: (d) => (d?.result ?? []).filter((f) => !(f.data?.ephemeral ?? 0) && !(f.data?.swap ?? 0)),
-  })
-  // Same gating inputs CreateServerPage uses: live compute/GPU quota + region GPU capacity
-  // (capacity only fetched when the operator made it visible to the project).
-  const projectQuota = useProjectQuota(pid, computeScope)
-  const gpuCapacity = useProjectGpuCapacity(pid, computeScope, project?.gpuCapacityVisible === true)
-
-  // Node-group flavor options, filtered and gated exactly like the create-server wizard:
-  //  - no local ephemeral/swap disk,
-  //  - only ids on the kamaji service's kubernetesFlavorIds allowlist when one is configured,
-  //  - flavors that exceed the project quota or the region's GPU capacity cannot be picked.
-  const flavorOptionsFor = useCallback(
-    (kamajiServiceId?: string, editing = false): FlavorOption[] => {
-      // What is reserved may be the edited cluster's own room up to its maximum: only the server can tell.
-      const quota = projectQuota.data
-      const used = (m?: QuotaMetric) => m && { ...m, reserved: 0 }
-      const c = editing ? quota?.compute : undefined
-      const free = quota && c ? { ...quota, compute: { instances: used(c.instances), cores: used(c.cores), ramMb: used(c.ramMb) } } : quota
-      const allow = new Set(
-        (services.data?.find((s) => s.id === kamajiServiceId)?.kubernetesFlavorIds ?? []).filter(Boolean),
-      )
-      return (flavors.data ?? [])
-        .filter((f) => !(f.data?.ephemeral ?? 0) && !(f.data?.swap ?? 0))
-        .filter((f) => allow.size === 0 || allow.has(f.externalId ?? "") || allow.has(f.data?.id ?? ""))
-        .map((f) => {
-          const id = f.externalId ?? f.data?.id ?? ""
-          const blocked =
-            serverQuotaViolations(free, f).length > 0 ||
-            gpuCapacityViolations(gpuCapacity.data, f).length > 0
-          const spec = [
-            f.data?.vcpus != null ? `${f.data.vcpus} vCPU` : "",
-            f.data?.ram ? `${fmtMiB(f.data.ram)} RAM` : "",
-          ]
-            .filter(Boolean)
-            .join(" · ")
-          return { id, name: f.data?.name ?? id, spec, blocked }
-        })
-        .filter((o) => !!o.id)
-    },
-    [services.data, flavors.data, projectQuota.data, gpuCapacity.data],
-  )
   const invalidate = useCallback(
     () => void qc.invalidateQueries({ queryKey: ["cloud", pid, "KUBERNETES_CLUSTER"] }),
     [qc, pid],
@@ -538,17 +498,86 @@ function useKubernetesData(pid: string) {
   )
 
   return {
-    kLocs, kScope, computeScope, clusters,
-    versionsFor, variantsFor, platformVersionFor, blockVolumesFor, haFor, rowServiceId, rowScope, flavorOptionsFor,
+    kLocs, kScope, clusters,
+    versionsFor, variantsFor, platformVersionFor, blockVolumesFor, haFor, rowServiceId, rowScope,
     invalidate, patchCluster,
   }
+}
+
+// useNodeFlavors: the flavors for the node groups of a cluster on a Kubernetes service. Flavors, quota and free GPUs are those
+// of the Proxmox service that gets its nodes (computeId): a project can have several, and each has its own. editing: of a
+// cluster that runs.
+function useNodeFlavors(pid: string, kamajiServiceId: string | undefined, computeId: string | undefined, editing = false): FlavorOption[] {
+  const locations = useLocations(pid)
+  const services = useProjectServices(pid)
+  const project = useProject(pid).project
+  // Without a name for it the project's only one is meant; of several none, as a create is refused then.
+  const computes = (locations.data ?? []).filter((l) => l.provider === "proxmox")
+  const compute = computeId ? computes.find((l) => l.serviceId === computeId)
+    : new Set(computes.map((l) => l.serviceId)).size === 1 ? computes[0] : undefined
+  const computeScope: CloudScope | undefined = compute?.serviceId && compute.region ? { serviceId: compute.serviceId, region: compute.region } : undefined
+
+  const flavors = useQuery({
+    queryKey: ["bulk-action", pid, "LIST_FLAVORS", computeScope?.serviceId],
+    queryFn: () =>
+      apiFetch<{ result?: Flavor[] }>(`/project/${pid}/cloud/action`, {
+        method: "POST",
+        body: { action: "LIST_FLAVORS" },
+        cloud: computeScope,
+      }),
+    enabled: !!pid && !!computeScope,
+    // A flavor with local ephemeral/swap disk is not offered — same filter the server create
+    // wizard applies.
+    select: (d) => (d?.result ?? []).filter((f) => !(f.data?.ephemeral ?? 0) && !(f.data?.swap ?? 0)),
+  })
+  // Same gating inputs CreateServerPage uses: live compute/GPU quota + region GPU capacity
+  // (capacity only fetched when the operator made it visible to the project).
+  const projectQuota = useProjectQuota(pid, computeScope)
+  const gpuCapacity = useProjectGpuCapacity(pid, computeScope, project?.gpuCapacityVisible === true)
+
+  // Node-group flavor options, filtered and gated exactly like the create-server wizard:
+  //  - no local ephemeral/swap disk,
+  //  - only ids on the kamaji service's kubernetesFlavorIds allowlist when one is configured,
+  //  - no flavor whose GPUs are for servers alone,
+  //  - flavors that exceed the project quota or the GPUs free for nodes cannot be picked.
+  return useMemo(() => {
+    // What is reserved may be the edited cluster's own room up to its maximum: only the server can tell.
+    const quota = projectQuota.data
+    const used = (m?: QuotaMetric) => m && { ...m, reserved: 0 }
+    const c = editing ? quota?.compute : undefined
+    const free = quota && c
+      ? { ...quota, compute: { instances: used(c.instances), cores: used(c.cores), ramMb: used(c.ramMb) }, gpu: { ...quota.gpu, reserved: {} } }
+      : quota
+    const allow = new Set(
+      (services.data?.find((s) => s.id === kamajiServiceId)?.kubernetesFlavorIds ?? []).filter(Boolean),
+    )
+    return (flavors.data ?? [])
+      .filter((f) => !(f.data?.ephemeral ?? 0) && !(f.data?.swap ?? 0) && flavorIsFor("kubernetes", f))
+      .filter((f) => allow.size === 0 || allow.has(f.externalId ?? "") || allow.has(f.data?.id ?? ""))
+      .map((f) => {
+        const id = f.externalId ?? f.data?.id ?? ""
+        const gpu = gpuFromFlavor(f.data?.extra_specs)
+        const cards = gpu && kubernetesGpus(gpuCapacity.data, gpu.model)
+        const blocked = serverQuotaViolations(free, f).length > 0 ? "exceeds project quota"
+          : gpu && cards && gpu.count > cards.maxPerServer ? "not enough free GPUs" : undefined
+        const spec = [
+          f.data?.vcpus != null ? `${f.data.vcpus} vCPU` : "",
+          f.data?.ram ? `${fmtMiB(f.data.ram)} RAM` : "",
+          gpu ? `${gpu.count} × ${gpu.model}` : "",
+        ]
+          .filter(Boolean)
+          .join(" · ")
+        return { id, name: f.data?.name ?? id, spec, blocked, gpu, gpusFree: cards && `${cards.available} of ${cards.total}` }
+      })
+      .filter((o) => !!o.id)
+  }, [services.data, flavors.data, projectQuota.data, gpuCapacity.data, kamajiServiceId, editing])
 }
 
 export default function KubernetesPage() {
   const pid = useProjectId()
   const navigate = useNavigate()
   const {
-    kLocs, kScope, clusters, versionsFor, variantsFor, platformVersionFor, blockVolumesFor, haFor, rowServiceId, rowScope, flavorOptionsFor, invalidate,
+    kLocs, kScope, clusters, versionsFor, variantsFor, platformVersionFor, blockVolumesFor, haFor, rowServiceId, rowScope, invalidate,
   } = useKubernetesData(pid)
   const { data, isLoading, isError, error, refetch, isFetching } = clusters
 
@@ -558,10 +587,7 @@ export default function KubernetesPage() {
   const createScope: CloudScope | undefined =
     createLoc?.serviceId && createLoc?.region ? { serviceId: createLoc.serviceId, region: createLoc.region } : undefined
   const createVersions = useMemo(() => versionsFor(createLoc?.serviceId), [versionsFor, createLoc?.serviceId])
-  const createFlavorOptions = useMemo(
-    () => flavorOptionsFor(createLoc?.serviceId),
-    [flavorOptionsFor, createLoc?.serviceId],
-  )
+  const createFlavorOptions = useNodeFlavors(pid, createLoc?.serviceId, createLoc?.computeServiceId)
 
   // The project's own networks (cached NETWORK resources, default cloud scope = the compute service)
   // feed the network picker. Only private ones: shared networks are no place for worker nodes.
@@ -796,10 +822,14 @@ export function KubernetesClusterDetailPage() {
   const navigate = useNavigate()
   const { resourceId = "" } = useParams()
   const {
-    clusters, versionsFor, variantsFor, platformVersionFor, blockVolumesFor, haFor, rowServiceId, rowScope, flavorOptionsFor, invalidate, patchCluster,
+    kLocs, clusters, versionsFor, variantsFor, platformVersionFor, blockVolumesFor, haFor, rowServiceId, rowScope, invalidate, patchCluster,
   } = useKubernetesData(pid)
   // A load balancer's page links to its cluster by the cluster's id.
   const resource = (clusters.data ?? []).find((r) => r.id === resourceId || r.externalId === resourceId)
+  // A cluster stays on the Proxmox it was made on, and its nodes tell which one. The location names the one of new clusters.
+  const kamajiServiceId = resource && rowServiceId(resource)
+  const node = (useCloudList(pid, "SERVER").data ?? []).find((r) => resource?.externalId && serverName(r).startsWith(`${resource.externalId}-`))
+  const flavors = useNodeFlavors(pid, kamajiServiceId, node?.serviceId ?? kLocs.find((l) => l.serviceId === kamajiServiceId)?.computeServiceId, true)
   const [deleteOpen, setDeleteOpen] = useState(false)
 
   const del = useMutation({
@@ -864,7 +894,7 @@ export function KubernetesClusterDetailPage() {
           platformVersion={platformVersionFor(rowServiceId(resource))}
           blockVolumes={blockVolumesFor(rowServiceId(resource))}
           haOffer={haFor(rowServiceId(resource))}
-          flavors={flavorOptionsFor(rowServiceId(resource), true)}
+          flavors={flavors}
          
           onDeleted={() => setDeleteOpen(true)}
           onPatch={(patch) => patchCluster(resource.id, patch)}
@@ -1065,6 +1095,7 @@ function ClusterFormDialog({
   const ha = haAsked && haOffer?.available !== false // the location may change after the switch was set
   const [groups, setGroups] = useState<NodeGroupRow[]>([{ ...emptyGroup }])
   const [addons, setAddons] = useState<Record<string, boolean>>(defaultAddons)
+  const offeredAddons = addonsFor(groups.some((g) => g.gpu))
   const gatewayAvailable = gatewayFabricChartSupported(platformVersion) && gatewayFabricKubernetesSupported(version)
   const [oidcOpen, setOidcOpen] = useState(false)
   const [oidc, setOidc] = useState<OidcDraft>({ ...emptyOidc })
@@ -1100,7 +1131,7 @@ function ClusterFormDialog({
         name: name.trim(),
         version,
         ha,
-        addons,
+        addons: Object.fromEntries(offeredAddons.map((a) => [a.key, addons[a.key]])),
         nodeGroups: groupsToData(groups),
         ...(networkId ? { networkId } : {}),
         ...(oidc.issuerUrl.trim() ? { oidc: oidcToBody(oidc) } : {}),
@@ -1146,7 +1177,7 @@ function ClusterFormDialog({
                   onLocKey(k)
                   // Offered flavors and image variants can differ per location — clear picks so
                   // a stale one from the previous location can't be submitted here.
-                  setGroups(groups.map((g) => ({ ...g, flavorId: "", variant: "" })))
+                  setGroups(groups.map((g) => ({ ...g, flavorId: "", variant: "", gpu: undefined })))
                 }}
               >
                 <SelectTrigger>
@@ -1223,7 +1254,7 @@ function ClusterFormDialog({
               </p>
               {!gatewayAvailable && <p className="text-xs text-muted-foreground">Gateway Fabric needs platform chart 0.1.10+ and Kubernetes 1.32+. The backend rechecks the selected provider before provisioning.</p>}
             </div>
-            {ADDONS.map((a) => (
+            {offeredAddons.map((a) => (
               <div key={a.key} className="flex items-center justify-between gap-3">
                 <div>
                   <Label htmlFor={`addon-${a.key}`} className="text-sm">{a.label}</Label>
@@ -1355,9 +1386,13 @@ function OidcFields({
 }
 
 function NodeGroupsEditor({
-  groups, setGroups, flavors, variants,
+  groups, setGroups, flavors, variants, live = [], pluginOff = false,
 }: {
   groups: NodeGroupRow[]
+  // The cluster's NVIDIA device plugin is turned off.
+  pluginOff?: boolean
+  // The groups the cluster has: one of them can go neither to a flavor with GPUs nor away from one.
+  live?: NodeGroupRow[]
   setGroups: (g: NodeGroupRow[]) => void
   flavors: FlavorOption[]
   // Image-variant names offered for the cluster's version ("" = default is always offered).
@@ -1365,6 +1400,23 @@ function NodeGroupsEditor({
 }) {
   const set = (i: number, patch: Partial<NodeGroupRow>) =>
     setGroups(groups.map((g, j) => (j === i ? { ...g, ...patch } : g)))
+  const liveOf = (g: NodeGroupRow) => live.find((x) => x.flavorId && x.name === g.name.trim())
+  const keepsGpus = (g: NodeGroupRow) => !!liveOf(g)?.gpu && liveOf(g)?.flavorId === g.flavorId
+  const gpuText = (g: NodeGroupRow) => {
+    const free = flavors.find((o) => o.id === g.flavorId)?.gpusFree
+    return [
+      `Each node gets ${g.gpu?.count} × ${g.gpu?.model}. The NVIDIA driver is in the node image.`,
+      ...(keepsGpus(g)
+        ? ["The group keeps this flavor: for other GPUs, or none, add a new group. Another disk size replaces its nodes, the old one first."]
+        : [
+            free ? `${free} GPUs for Kubernetes nodes are free now.` : "",
+            groups.some((x) => !x.gpu)
+              ? "Its nodes take only pods with a limit on nvidia.com/gpu, and the cluster then has to keep a node group without GPUs."
+              : "The cluster has no node group without GPUs, so its nodes take every pod.",
+          ]),
+      pluginOff ? "The NVIDIA device plugin of this cluster is off (Manage add-ons), so pods get GPUs only through a GPU Operator of your own." : "",
+    ].filter(Boolean).join(" ")
+  }
   return (
     <div className="grid gap-3">
       <div className="flex items-center justify-between">
@@ -1380,33 +1432,38 @@ function NodeGroupsEditor({
               <Label htmlFor={`ng-name-${i}`}>Name</Label>
               <Input id={`ng-name-${i}`} value={g.name} onChange={(e) => set(i, { name: e.target.value })} placeholder="workers" />
             </div>
-            <div className="grid gap-2">
+            <div className="grid min-w-0 gap-2">
               <Label>Flavor</Label>
-              <Select value={g.flavorId} onValueChange={(v) => set(i, { flavorId: v })}>
-                <SelectTrigger>
+              <Select value={g.flavorId} onValueChange={(v) => set(i, { flavorId: v, gpu: flavors.find((o) => o.id === v)?.gpu })} disabled={keepsGpus(g)}>
+                <SelectTrigger className="w-full min-w-0">
                   <SelectValue placeholder={flavors.length ? "Pick a flavor" : "No flavors available"} />
                 </SelectTrigger>
                 <SelectContent>
                   {/* An existing group's flavor that is no longer offered (allowlist change,
                       catalog drift) stays visible and submittable — SET_NODE_GROUPS is a full
                       replace and must not silently drop untouched groups. */}
-                  {g.flavorId && !flavors.some((o) => o.id === g.flavorId) ? (
+                  {g.flavorId && (keepsGpus(g) || !flavors.some((o) => o.id === g.flavorId)) ? (
                     <SelectItem value={g.flavorId}>
                       <span className="font-mono text-xs">{g.flavorId}</span>
                     </SelectItem>
                   ) : null}
-                  {flavors.map((o) => (
-                    <SelectItem key={o.id} value={o.id} disabled={o.blocked}>
-                      {o.name}
-                      {o.spec ? <span className="text-xs text-muted-foreground"> {o.spec}</span> : null}
-                      {o.blocked ? <span className="text-xs text-destructive"> exceeds project quota</span> : null}
-                    </SelectItem>
-                  ))}
+                  {/* A running group with GPUs has what it got, whatever the flavor says now and however many GPUs are free. */}
+                  {keepsGpus(g) ? null : flavors.map((o) => {
+                    const blocked = o.gpu && liveOf(g) && !liveOf(g)?.gpu ? "only for a new node group" : o.blocked
+                    return (
+                      <SelectItem key={o.id} value={o.id} disabled={!!blocked}>
+                        {o.name}
+                        {o.spec ? <span className="text-xs text-muted-foreground"> {o.spec}</span> : null}
+                        {blocked ? <span className="text-xs text-destructive"> {blocked}</span> : null}
+                      </SelectItem>
+                    )
+                  })}
                 </SelectContent>
               </Select>
             </div>
           </div>
-          {(variants.length > 0 || g.variant) && (
+          {g.gpu ? <p className="text-xs text-muted-foreground" data-testid={`ng-gpu-${i}`}>{gpuText(g)}</p> : null}
+          {!g.gpu && (variants.length > 0 || g.variant) && (
             <div className="grid gap-2">
               <Label>Node image</Label>
               {/* "default" is a sentinel — a Radix SelectItem value can't be the empty string. */}
@@ -1427,8 +1484,8 @@ function NodeGroupsEditor({
                 </SelectContent>
               </Select>
               <p className="text-xs text-muted-foreground">
-                Alternative node image builds for this version (GPU drivers etc.). Upgrades keep the
-                pool on its selected image line.
+                Alternative node image builds for this version. Upgrades keep the pool on its selected image line. A
+                flavor with a GPU brings its own.
               </p>
             </div>
           )}
@@ -1437,7 +1494,8 @@ function NodeGroupsEditor({
               <Label htmlFor={`ng-autoscale-${i}`} className="text-sm">Autoscale</Label>
               <p id={`ng-autoscale-hint-${i}`} className="text-xs text-muted-foreground">
                 {g.autoscale && !limitsProblem(g)
-                  ? `Up to ${g.max} ${Number(g.max) === 1 ? "node" : "nodes"}. Each is billed as a server while it runs.`
+                  ? `Up to ${g.max} ${Number(g.max) === 1 ? "node" : "nodes"}. Each is billed as a server while it runs.${
+                      g.gpu ? ` The GPUs for all of them are held from the start and count in your GPU quota (${Number(g.max) * g.gpu.count}).` : ""}`
                   : "Adds nodes when pods do not fit and removes them when they are not needed."}
               </p>
             </div>
@@ -1471,7 +1529,7 @@ function NodeGroupsEditor({
             </div>
             <div className="grid gap-2">
               <Label htmlFor={`ng-taints-${i}`}>Taints (key=val:Effect, comma-separated)</Label>
-              <Input id={`ng-taints-${i}`} className="font-mono text-xs" value={g.taints} onChange={(e) => set(i, { taints: e.target.value })} placeholder="gpu=true:NoSchedule" />
+              <Input id={`ng-taints-${i}`} className="font-mono text-xs" value={g.taints} onChange={(e) => set(i, { taints: e.target.value })} placeholder="dedicated=batch:NoSchedule" />
             </div>
           </div>
         </div>
@@ -1577,6 +1635,11 @@ function ClusterDetail({
 
   // Add-on picks stamped at create (absent = the platform defaults).
   const addonStates = (c.addons as Record<string, boolean>) ?? null
+  const hasGpus = groups.some(groupGpu)
+  const allGpus = hasGpus && groups.every(groupGpu)
+  const offeredAddons = addonsFor(hasGpus)
+  // The device plugin runs unless it was turned off: a cluster can have got its node group with GPUs after its add-ons.
+  const shownAddons = offeredAddons.filter((a) => addonStates?.[a.key] ?? a.gpu)
 
   // Opt-in platform update: offered when the provider's pinned platform version is known and this cluster sits on
   // another one, or when its load balancer controller is the one of an earlier release (lb_controller_update: the
@@ -1612,17 +1675,19 @@ function ClusterDetail({
   const [haOpen, setHaOpen] = useState(false)
   const cpReplicas = Number(c.cp_replicas) || 0
   const singleReplica = cpReplicas > 0 && cpReplicas < 3
-  // Prefill from the synced picks, menu keys only; a cluster created before the addons menu
-  // existed starts on the defaults (which mirror the chart's own).
-  const [addonsDraft, setAddonsDraft] = useState<Record<string, boolean>>(() => {
-    const synced = (c.addons as Record<string, boolean>) ?? {}
-    return Object.fromEntries(ADDONS.map((a) => [a.key, synced[a.key] ?? a.on]))
-  })
+  // What was changed in the dialog, and nothing else: the API keeps an add-on that is not named, and to name one that somebody
+  // else has changed meanwhile would take that back. A cluster created before the add-ons menu existed shows the defaults
+  // (which mirror the chart's own).
+  const [addonsDraft, setAddonsDraft] = useState<Record<string, boolean>>({})
+  const addonOn = (a: (typeof ADDONS)[number]) => addonStates?.[a.key] ?? a.on
+  const setAddon = (a: (typeof ADDONS)[number], on: boolean) =>
+    setAddonsDraft((d) => Object.fromEntries(Object.entries({ ...d, [a.key]: on }).filter(([key, v]) => key !== a.key || v !== addonOn(a))))
   const current = (c.version as string) ?? ""
   // Only versions the server would accept (same major; same minor higher patch, or minor+1) —
   // never offer downgrades or multi-minor jumps that would just 400. A target must also carry
-  // every image variant the cluster's pools use, or the upgrade would 400 on the variant check.
-  const usedVariants = [...new Set(groups.map((g) => String(g.image_variant ?? "")).filter(Boolean))]
+  // every image variant the cluster's pools use, or the upgrade would 400 on the variant check. The image of a pool with
+  // GPUs is looked up when it is needed and is in no list here: the server refuses the upgrade while there is none.
+  const usedVariants = [...new Set(groups.filter((g) => !groupGpu(g)).map((g) => String(g.image_variant ?? "")).filter(Boolean))]
   const upgradeTargets = versions.filter(
     (v) => isUpgradeTarget(current, v) && usedVariants.every((va) => variantsForVersion(v).includes(va)),
   )
@@ -1769,8 +1834,7 @@ function ClusterDetail({
               Configure OIDC
             </Button>
             <Button size="sm" variant="outline" onClick={() => {
-              const latest = (c.addons as Record<string, boolean>) ?? {}
-              setAddonsDraft(Object.fromEntries(ADDONS.map((a) => [a.key, latest[a.key] ?? a.on])))
+              setAddonsDraft({})
               setAddonsOpen(true)
             }}>
               Manage add-ons
@@ -1868,11 +1932,11 @@ function ClusterDetail({
           {addonStates && (
             <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
               <span>Add-ons:</span>
-              {ADDONS.filter((a) => addonStates[a.key]).map((a) => (
+              {shownAddons.map((a) => (
                 <Badge key={a.key} variant="outline">{a.label}</Badge>
               ))}
               {legacyIngress && <Badge variant="outline">Legacy ingress-nginx — migration required</Badge>}
-              {ADDONS.every((a) => !addonStates[a.key]) && !legacyIngress ? <span>none</span> : null}
+              {!shownAddons.length && !legacyIngress ? <span>none</span> : null}
             </div>
           )}
 
@@ -1946,7 +2010,10 @@ function ClusterDetail({
                   groups.map((g, i) => (
                     <TableRow key={(g.name as string) ?? i}>
                       <TableCell className="font-medium">{(g.name as string) || "—"}</TableCell>
-                      <TableCell className="font-mono text-xs">{(g.flavor_id as string) || "—"}</TableCell>
+                      <TableCell className="font-mono text-xs">
+                        {(g.flavor_id as string) || "—"}
+                        {groupGpu(g) ? <div className="text-muted-foreground">{groupGpu(g)?.count} × {groupGpu(g)?.model} per node</div> : null}
+                      </TableCell>
                       <TableCell className="font-mono text-sm">
                         {g.autoscale ? `${g.min}–${g.max} (auto)` : (g.count ?? g.replicas ?? "—")}
                       </TableCell>
@@ -2054,7 +2121,7 @@ function ClusterDetail({
               </DialogDescription>
             </DialogHeader>
             <div className="grid gap-3 py-2">
-              {ADDONS.map((a) => (
+              {offeredAddons.map((a) => (
                 <div key={a.key} className="flex items-center justify-between gap-3">
                   <div>
                     <Label htmlFor={`m-addon-${a.key}`} className="text-sm">{a.label}</Label>
@@ -2063,8 +2130,8 @@ function ClusterDetail({
                   <Switch
                     id={`m-addon-${a.key}`}
                     disabled={a.key === "nginxGatewayFabric" && (legacyIngress || !gatewayFabricAvailable)}
-                    checked={addonsDraft[a.key] ?? false}
-                    onCheckedChange={(on) => setAddonsDraft({ ...addonsDraft, [a.key]: on })}
+                    checked={addonsDraft[a.key] ?? addonOn(a)}
+                    onCheckedChange={(on) => setAddon(a, on)}
                   />
                 </div>
               ))}
@@ -2083,10 +2150,12 @@ function ClusterDetail({
             <DialogFooter>
               <Button variant="outline" onClick={() => setAddonsOpen(false)}>Cancel</Button>
               <Button
+                disabled={!Object.keys(addonsDraft).length}
                 onClick={() => {
                   act("SET_ADDONS", { addons: addonsDraft })
                     .then(() => {
                       onPatch({ addons: { ...(addonStates ?? {}), ...addonsDraft } })
+                      void qc.invalidateQueries({ queryKey: ["cloud", pid, "KUBERNETES_CLUSTER"] })
                       toast.success("Add-on changes are being applied")
                       setAddonsOpen(false)
                     })
@@ -2109,11 +2178,11 @@ function ClusterDetail({
                   Updates the cluster's managed platform components from{" "}
                   <span className="font-mono">{chartVersion}</span> to{" "}
                   <span className="font-mono">{platformVersion}</span>. This does not migrate existing ingress traffic or convert Ingress resources to Gateway API. Components restart with a
-                  rolling update; if the node template changed, worker nodes are replaced one at a
-                  time (a new node comes up and is drained into before the old one is removed).
+                  rolling update; if the node template changed, worker nodes are
+                  replaced{allGpus ? "" : `${hasGpus ? ", those without GPUs" : ""} one at a time (a new node comes up and is drained into before the old one is removed)`}.
                   The hosted API server can be replaced once: requests to it can then fail for some seconds. If another
                   cluster at this location is being updated just now, you are asked to try again in a few minutes.
-                  Your Kubernetes version, workloads and data are untouched.
+                  Your Kubernetes version and what you deployed stay as they are. {NODE_DISK_LOST}
                 </DialogDescription>
               ) : (
                 <DialogDescription>
@@ -2125,6 +2194,7 @@ function ClusterDetail({
                 </DialogDescription>
               )}
             </DialogHeader>
+            {hasGpus && chartUpdate ? <GpuNodesReplaced /> : null}
             <DialogFooter>
               <Button variant="outline" onClick={() => setPlatformOpen(false)}>Cancel</Button>
               <Button
@@ -2151,11 +2221,23 @@ function ClusterDetail({
               <DialogTitle>Upgrade cluster</DialogTitle>
               <DialogDescription>
                 The control plane upgrades first: its new API servers start before the old ones stop, and requests to
-                the API can fail for some seconds. Then node groups rotate to the new version's image — a new node comes up and is drained into before the old one is removed.
-                All groups roll at once, so the project needs temporary capacity for one extra instance per
-                node group; at the quota ceiling the rollout waits until room frees up, then continues.
+                the API can fail for some seconds. Then all node groups rotate to the new version's image at once.{" "}
+                {allGpus ? null : (
+                  <>
+                    {hasGpus ? "In a group without GPUs a" : "A"} new node comes up and is drained into before the old one is
+                    removed, so the project needs temporary capacity for one extra instance per {hasGpus ? "such group" : "node group"}; at
+                    the quota ceiling the rollout waits until room frees up, then continues.{" "}
+                  </>
+                )}
+                {NODE_DISK_LOST}
               </DialogDescription>
             </DialogHeader>
+            {hasGpus && upgradeTargets.length > 0 ? (
+              <GpuNodesReplaced>
+                {" "}The new version needs its node image with the NVIDIA driver on this site. Without it the upgrade is refused, and the
+                cluster stays as it is.
+              </GpuNodesReplaced>
+            ) : null}
             {upgradeTargets.length === 0 ? (
               <p className="py-2 text-sm text-muted-foreground">
                 This cluster is up to date — none of the offered versions is a valid upgrade
@@ -2274,7 +2356,7 @@ function ClusterDetail({
             initial={dataGroupsToRows(c)}
             flavors={flavors}
             variants={variantsForVersion(current)}
-           
+            pluginOff={addonStates?.nvidiaDevicePlugin === false}
             onClose={() => setEditOpen(false)}
             onSubmit={async (rows) => {
               await act("SET_NODE_GROUPS", { nodeGroups: groupsToData(rows) })
@@ -2299,6 +2381,19 @@ function ClusterDetail({
           />
         )}
     </>
+  )
+}
+
+const NODE_DISK_LOST = "Persistent volumes are kept; what is on the own disk of a replaced node is lost."
+
+// What replacing the nodes means for those with GPUs, where the text above it is about the others.
+function GpuNodesReplaced({ children }: { children?: ReactNode }) {
+  return (
+    <p role="note" className="border border-warning/40 bg-warning/5 p-3 text-sm" data-testid="k8s-gpu-nodes-replaced">
+      For nodes with GPUs the old node goes first, because the new one needs its GPUs. That is one
+      at a time per host, so a group on several hosts can miss several nodes at once, and a group with one node is away until the
+      new one is ready.{children}
+    </p>
   )
 }
 
@@ -2479,9 +2574,10 @@ function OidcEditDialog({
 }
 
 function EditNodeGroupsDialog({
-  initial, flavors, variants, onClose, onSubmit,
+  initial, flavors, variants, pluginOff, onClose, onSubmit,
 }: {
   initial: NodeGroupRow[]
+  pluginOff: boolean
   flavors: FlavorOption[]
   variants: string[]
   onClose: () => void
@@ -2522,7 +2618,7 @@ function EditNodeGroupsDialog({
             remaining groups.
           </DialogDescription>
         </DialogHeader>
-        <NodeGroupsEditor groups={groups} setGroups={setGroups} flavors={flavors} variants={variants} />
+        <NodeGroupsEditor groups={groups} setGroups={setGroups} flavors={flavors} variants={variants} live={initial} pluginOff={pluginOff} />
         {emptied.map((g) => (
           <p key={g.name} role="alert" className="border border-warning/50 bg-warning/5 p-3 text-sm">
             {hostsText(g)}

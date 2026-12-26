@@ -22,6 +22,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { ApiError, apiFetch } from "@/lib/api"
+import { NvidiaImagesCard } from "@/components/NvidiaImagesCard"
 import { TemplateCatalogPanel } from "@/components/TemplateCatalogPanel"
 import { useTemplateCatalog, type CatalogStatus } from "@/lib/useTemplateCatalog"
 import { hasPermission, useAdminMe } from "@/lib/auth"
@@ -246,6 +247,8 @@ export default function TemplateUpdatesPage() {
       <GitHubCard status={status.data} loading={status.isLoading} />
 
       <TemplateCatalogPanel data={catalog.data} loading={catalog.isLoading} error={catalog.error} canManage={canManage} />
+
+      <NvidiaImagesCard canManage={canManage} />
 
       {configured && (
         <Tabs value={tab} onValueChange={setTab} className="mt-4">

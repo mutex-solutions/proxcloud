@@ -107,6 +107,26 @@ func (c *Client) Nodes(ctx context.Context) ([]Node, error) {
 	return out, nil
 }
 
+// ClusterCAFingerprint reads the cluster-wide root, not the node's own API certificate.
+// An empty result is unknown and cannot distinguish two registrations.
+func (c *Client) ClusterCAFingerprint(ctx context.Context, node string) string {
+	var certs []struct{ Filename, Fingerprint string }
+	if err := c.get(ctx, "/nodes/"+url.PathEscape(node)+"/certificates/info", nil, &certs); err != nil {
+		return ""
+	}
+	for _, cert := range certs {
+		if cert.Filename == "pve-root-ca.pem" {
+			fp := strings.ToLower(strings.ReplaceAll(cert.Fingerprint, ":", ""))
+			if sha256Fingerprint.MatchString(fp) {
+				return fp
+			}
+		}
+	}
+	return ""
+}
+
+var sha256Fingerprint = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
 // NextID reserves nothing — it just returns the lowest free VMID. Racy by nature;
 // a server's create and a rebuild ask again when another create took the id (cloneRefused, vmidTaken).
 // A number whose volumes are still on a storage (PassOver) is free to Proxmox and of no use: the answer is then a free one

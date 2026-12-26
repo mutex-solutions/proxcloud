@@ -755,8 +755,11 @@ func TestGPUCreateWithoutVisibleMappings(t *testing.T) {
 	if err := s.h.pveFlavors.Save(ctx, &pveflavor.Flavor{Slug: "gpu-2", Name: "gpu-2", VCPUs: 1, RAMMb: 1024, DiskGb: 10, GPUModel: "nvidia-a6000", GPUCount: 2, Active: true}); err != nil {
 		t.Fatal(err)
 	}
+	gpus := pgdoc.M{"gpu1": pgdoc.M{"alias": "nvidia-a6000"}, "gpu2": pgdoc.M{"alias": "nvidia-a6000"}}
+	if _, err := s.db.C("externalService").SetByID(ctx, "svc", pgdoc.M{"config.gpus": gpus}, nil); err != nil {
+		t.Fatal(err)
+	}
 	es, proj := s.site()
-	es.Config["gpus"] = map[string]any{"gpu1": map[string]any{"alias": "nvidia-a6000"}, "gpu2": map[string]any{"alias": "nvidia-a6000"}}
 	create := func() *httpx.HTTPError {
 		t.Helper()
 		_, _, _, err := s.h.pvePlanServer(ctx, nil, proj, es, map[string]any{"name": "one", "flavorId": "gpu-2", "imageId": "debian", "networkIds": []any{"net-1"}}, nil)

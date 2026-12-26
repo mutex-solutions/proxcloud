@@ -10,6 +10,9 @@ package pve
 //
 // Text of the operator before "proxcloud" is not read. What is missing or damaged stays unknown (Socket -1): such cards
 // are handed out in the order of their addresses, and never as cards known to share a socket.
+//
+// The cards for Kubernetes nodes are not in here (gpu_kubernetes.go), but a card that both name counts as held as soon as
+// a node has it (GPUSlot.takers).
 
 import (
 	"cmp"
@@ -31,7 +34,8 @@ type GPUSlot struct {
 	Alias     string // the GPU model
 	// Addrs are the card's PCI addresses ("0000:16:00.0"). More than one: the mapping holds several cards of the node,
 	// Proxmox picks one of them at start, and the place is unknown.
-	Addrs []string
+	Addrs  []string
+	device string // its vendor and device id ("10de:2204")
 	// Group is the card's IOMMU group ("" = none or unknown): its cards can only go to one VM together.
 	Group  string
 	groups []string // of every entry
@@ -43,6 +47,9 @@ type GPUSlot struct {
 	Link   string // the fastest link the card and its slot both take ("16.0 GT/s x16"), "" = unknown
 	// Refused is why the scan says the card cannot be handed out (gpuRefusals), "" = it can.
 	Refused string
+	// peers are the other GPUs that the scan found in its IOMMU group, mapped or not: addresses separated by ";", or "none".
+	// Only the entries of a mapping for Kubernetes nodes say it. "" = not known.
+	peers string
 	// Holders are the VMs that have the card, or one of its IOMMU group, and the servers being built with it.
 	Holders []GPUHolder
 	// NodeDown: the node does not answer, so who holds the card is not known.
@@ -70,6 +77,8 @@ type GPUHold struct {
 	MappingIDs []string
 	// VMID is the server of a restore or a rollback, 0 for one being built.
 	VMID int
+	// Name says who the cards are for in a GPUPending.
+	Name string
 	// AtWork: that restore or rollback may still run, or its process is gone. Later the hold counts for as long as the VM
 	// is what a failed restore leaves (restoreCutDown).
 	AtWork bool
@@ -84,10 +93,18 @@ func (g GPUSlot) Free() bool {
 	return len(g.Addrs) > 0 && len(g.Holders) == 0 && g.Refused == "" && !g.NodeDown && g.SameAs == ""
 }
 
+// heldByName is what the scan writes on a card that a VM which ProxCloud did not make has only through a mapping for
+// Kubernetes nodes. It takes the card from servers; GPUPools counts such a VM itself, for as long as it is there.
+const (
+	heldByName = "held-by-name"
+	heldByVM   = "A VM that ProxCloud did not make uses it. Take it out of that VM, then scan the node again"
+)
+
 // gpuRefusals are the words of the scan's refused= and what they mean.
 var gpuRefusals = map[string]string{
 	"shared-group": "Its IOMMU group also holds another device of the host, so it cannot be passed through alone. Move the card to another slot, then scan the node again",
-	"held-by-vm":   "A VM that ProxCloud did not make uses it. Take it out of that VM, then scan the node again",
+	"held-by-vm":   heldByVM,
+	heldByName:     heldByVM,
 }
 
 // Problems says what an operator has to mend on the card.
@@ -161,7 +178,7 @@ func slotOf(mappingID, alias, entry string) GPUSlot {
 	for _, kv := range splitCommaKV(entry) {
 		f[kv[0]] = kv[1]
 	}
-	g := GPUSlot{MappingID: mappingID, Alias: alias, Node: f["node"], Addrs: pciAddrs(f["path"]), Socket: -1}
+	g := GPUSlot{MappingID: mappingID, Alias: alias, Node: f["node"], Addrs: pciAddrs(f["path"]), device: f["id"], Socket: -1}
 	if v := f["iommugroup"]; v != "" && v != "-1" {
 		g.Group, g.groups = v, []string{v}
 	}
@@ -180,7 +197,7 @@ func slotOf(mappingID, alias, entry string) GPUSlot {
 	if !gpuPath.MatchString(d["at"]) || !strings.HasSuffix(d["at"], "/"+g.Addrs[0]) {
 		return g
 	}
-	g.At = d["at"]
+	g.At, g.peers = d["at"], d["peers"]
 	if n, err := strconv.Atoi(d["socket"]); err == nil && n >= 0 {
 		g.Socket = n
 	}
@@ -275,11 +292,36 @@ func (s *Service) GPUCards(ctx context.Context, alias string, aliasOf GPUAliasFu
 	if len(cards) == 0 {
 		return nil, nil
 	}
+	uses, _, silent, err := s.gpuUses(ctx, nodes, holds)
+	if err != nil {
+		return nil, err
+	}
+	for _, u := range uses {
+		cards.hold(u.node, u.devs, u.by)
+	}
+	for i := range cards {
+		cards[i].NodeDown = silent[cards[i].Node]
+	}
+	return cards, nil
+}
+
+// gpuUse is the passed-through devices that a VM, or a hold, has on a node.
+type gpuUse struct {
+	node string
+	devs []hostPCIDev
+	by   GPUHolder
+}
+
+// gpuUses reads who has which devices on nodes, the holds first. A VM can be in it several times: with a hold, with what
+// it runs with and with what its config says, in this order. rows is the list of VMs it went by, and silent are the nodes that
+// do not answer.
+func (s *Service) gpuUses(ctx context.Context, nodes map[string]bool, holds func(context.Context) ([]GPUHold, error)) (uses []gpuUse, rows []ClusterResource, silent map[string]bool, err error) {
+	hold := func(node string, devs []hostPCIDev, by GPUHolder) { uses = append(uses, gpuUse{node, devs, by}) }
 	cutDown := map[int][]hostPCIDev{} // what a VM holds if a failed restore left it cut down
 	if holds != nil {
 		held, err := holds(ctx)
 		if err != nil {
-			return nil, err
+			return nil, nil, nil, err
 		}
 		for _, b := range held {
 			var devs []hostPCIDev
@@ -288,20 +330,19 @@ func (s *Service) GPUCards(ctx context.Context, alias string, aliasOf GPUAliasFu
 			}
 			switch {
 			case b.VMID == 0:
-				cards.hold(b.Node, devs, GPUHolder{Name: "a server being built"})
+				hold(b.Node, devs, GPUHolder{Name: "a server being built"})
 			case b.AtWork:
-				cards.hold(b.Node, devs, GPUHolder{VMID: b.VMID, Name: beingRestored})
+				hold(b.Node, devs, GPUHolder{VMID: b.VMID, Name: beingRestored})
 			default:
 				cutDown[b.VMID] = append(cutDown[b.VMID], devs...)
 			}
 		}
 	}
-	rows, err := s.C.ClusterResources(ctx, "vm")
-	if err != nil {
-		return nil, err
+	if rows, err = s.C.ClusterResources(ctx, "vm"); err != nil {
+		return nil, nil, nil, err
 	}
 	// A node that does not answer is asked once, and not at all when Proxmox knows: each read of it waits.
-	silent := map[string]bool{}
+	silent = map[string]bool{}
 	for _, r := range rows {
 		if r.Type != "qemu" || r.Template == 1 || !nodes[r.Node] || silent[r.Node] {
 			continue
@@ -332,26 +373,23 @@ func (s *Service) GPUCards(ctx context.Context, alias string, aliasOf GPUAliasFu
 		cancel()
 		switch {
 		case IsNotFound(err): // gone since the list, or since the first read: what that one named stays held in this answer
-			cards.hold(r.Node, hostPCI(cfg), GPUHolder{VMID: r.VMID, Name: r.Name})
+			hold(r.Node, hostPCI(cfg), GPUHolder{VMID: r.VMID, Name: r.Name})
 		case IsNodeUnreachable(err), err != nil && late:
 			silent[r.Node] = true
 		case err != nil: // counting its card as free would give it away
-			return nil, err
+			return nil, nil, nil, err
 		default:
 			if restoreCutDown(cfg) {
-				cards.hold(r.Node, cutDown[r.VMID], GPUHolder{VMID: r.VMID, Name: beingRestored})
+				hold(r.Node, cutDown[r.VMID], GPUHolder{VMID: r.VMID, Name: beingRestored})
 			}
 			// Hold what the running VM currently has first (UntilStop: true), then what its pending-applied config
 			// keeps (UntilStop: false): a card in both stays normal, a card removed while running stays UntilStop,
 			// and a card added in pending is held too.
-			cards.hold(r.Node, hostPCI(cur), GPUHolder{VMID: r.VMID, Name: r.Name, UntilStop: true})
-			cards.hold(r.Node, hostPCI(cfg), GPUHolder{VMID: r.VMID, Name: r.Name})
+			hold(r.Node, hostPCI(cur), GPUHolder{VMID: r.VMID, Name: r.Name, UntilStop: true})
+			hold(r.Node, hostPCI(cfg), GPUHolder{VMID: r.VMID, Name: r.Name})
 		}
 	}
-	for i := range cards {
-		cards[i].NodeDown = silent[cards[i].Node]
-	}
-	return cards, nil
+	return uses, rows, silent, nil
 }
 
 // beingRestored stands for the name of a server whose config is not back.

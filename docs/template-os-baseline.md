@@ -13,6 +13,7 @@ This separates two independent image paths. **Source support is not runtime acce
 | Debian 13 with a desktop (`debian-13-desktop`) | Added option; official generic amd64, SHA512; Xfce and LightDM installed by the build | Not supported | None yet: source-supported, runtime acceptance owed |
 | Ubuntu 24.04 with a desktop (`ubuntu-2404-desktop`) | Added option; the `ubuntu-2404` image and checksum; `ubuntu-desktop-minimal` (GNOME, GDM) installed by the build | Not supported | None yet: source-supported, runtime acceptance owed |
 | Ubuntu 26.04 with a desktop (`ubuntu-2604-desktop`) | Added option; the `ubuntu-2604` image and checksum; `ubuntu-desktop-minimal` (GNOME, GDM) installed by the build | Not supported | None yet: source-supported, runtime acceptance owed |
+| Ubuntu with the NVIDIA driver (`ubuntu-2404-nvidia`, `ubuntu-2604-nvidia`) | Added options; the `ubuntu-2404` and `ubuntu-2604` images and checksums; driver, Docker and NVIDIA Container Toolkit installed by the build | Not supported | The scripts in plain QEMU on both images, no Proxmox and no card, 2026-12-26 ([below](#ubuntu-2404-nvidia-and-ubuntu-2604-nvidia)); the portal's own job on published images, the same way ([below](#images-the-portal-adds-the-driver-to)) |
 | CachyOS server (`cachyos`) | Added option; official Server Edition 2026.11.30, generic x86-64, pinned SHA256 | Not supported | None yet: source-supported, runtime acceptance owed |
 | CachyOS with a desktop (`cachyos-desktop`) | Added option; the same image and pin; KDE Plasma and SDDM installed by the build | Not supported | None yet: source-supported, runtime acceptance owed |
 | Omarchy (`omarchy`), desktop only, **experimental** | Added option in a second builder mode: the official 4.5.0 release ISO, pinned SHA256, installed unattended (no cloud image exists) | Not supported | None yet: source-supported, first build owed |
@@ -40,8 +41,8 @@ Kubernetes `K8S_OS` accepts exactly `ubuntu-2404` or `ubuntu-2604`. It binds mak
 
 ## Bounded defaults and publication semantics
 
-- The [OS workflow](<../.github/workflows/vm-templates.yml>) manual selector defaults to **one OS, `debian-13`**. Options are `debian-13`, `debian-12`, `ubuntu-2404`, `ubuntu-2604`, `debian-13-desktop`, `ubuntu-2404-desktop`, `ubuntu-2604-desktop`, `cachyos`, `cachyos-desktop`, `omarchy`, `all`. Only explicit `all` expands to four, the server images of Debian and Ubuntu; the six slugs added later build only when chosen by name.
-- Schedule/push events and legacy blank manual input retain the old pair, `debian-13 ubuntu-2404`, not a new four-build burst. All OS/node loops remain serial; both image workflows share one concurrency group per build target.
+- The [OS workflow](<../.github/workflows/vm-templates.yml>) manual selector defaults to **one OS, `debian-13`**. Options are `debian-13`, `debian-12`, `ubuntu-2404`, `ubuntu-2604`, `debian-13-desktop`, `ubuntu-2404-desktop`, `ubuntu-2604-desktop`, `ubuntu-2604-nvidia`, `ubuntu-2404-nvidia`, `cachyos`, `cachyos-desktop`, `omarchy`, `all`. Only explicit `all` expands to four, the server images of Debian and Ubuntu; the desktop slugs, CachyOS and Omarchy build only when chosen by name.
+- Schedule/push events and legacy blank manual input build the old pair, `debian-13 ubuntu-2404`, and the two with the NVIDIA driver, whose kernel and driver reach new servers through a new image only. All OS/node loops remain serial; both image workflows share one concurrency group per build target.
 - The [installer defaults](<../installer/playbooks/group_vars/all/defaults.yml>) remain the old two native OS options. An operator may opt into another slug without changing default platform installation behavior.
 - The [Kubernetes workflow](<../.github/workflows/k8s-node-templates.yml>) and direct wrapper default `K8S_OS` to **`ubuntu-2604` for new builds**; `ubuntu-2404` remains explicit. The workflow's network default remains **static**; the direct script's legacy network default remains DHCP, so specify static for no-DHCP sites.
 - The portal's [template updates](<template-updates.md>) discover, import and smoke-test the exported `cachyos` and `cachyos-desktop` packages beside the Debian and Ubuntu ones. A rolling release has no `VERSION_ID`: the smoke test expects `ID=cachyos`, no version and `BUILD_ID=rolling`. Importing one is the operator's choice; it is not runtime acceptance of the slug (below).
@@ -58,6 +59,39 @@ These are follow-up gates, **not actions performed by this source-only implement
 4. Verify final guest cleanup: no build Netplan/static address, seed/cloud-init cache or installer secrets, temporary builder password/sudo grant/SSH keys, or machine identity. Keep low-privilege runner behavior, private mode0700 run/files0600 and detailed-log redaction intact; never print passwords or export seed artifacts.
 5. Prove the exact run-owned uploaded seed ISO detached/deleted and storage absence before **any** template clone/tag. Prove `net0` removed/read back before per-node clone and each template publication. Any cleanup ambiguity fails closed. SIGKILL/cancellation/host loss still needs owner-reviewed exact-resource recovery, not prefix deletion.
 6. Only after acceptance, review the produced OS-qualified VMIDs and explicitly choose whether to change a provider version-image pin. Canary build acceptance alone is not an end-to-end cluster provisioning/worker bootstrap or released-platform-install result.
+
+### `ubuntu-2404-nvidia` and `ubuntu-2604-nvidia`
+
+On 2026-12-26 the scripts of both slugs ran in throwaway QEMU VMs on the vendor images, as Packer runs them, and clones of the result were booted. **No Proxmox and no NVIDIA card was involved.** On both releases:
+
+| Checked | Result |
+|---|---|
+| Build | `base.sh`, `nvidia.sh`, `nvidia-server.sh` and `cleanup.sh` end with 0; the module of the newest kernel is 620.70.06, as the libraries; one kernel flavour ([space used](<template-build-disk.md#with-the-nvidia-driver-10-gib>)) |
+| Boot without a card | No failed unit; Docker runs a container; the driver module loads as far as "No NVIDIA GPU found"; `nouveau` is off; two clones have different Docker engine ids |
+| First boot with cloud-init's package upgrade, of a template one kernel behind the archive | Kernel and driver are kept back, all other packages go up. Without the hold the same boot moved the kernel and the module |
+| `apt-get dist-upgrade`, and unattended upgrades with the updates pocket allowed | Kernel and driver are kept back |
+| A driver built again for the installed kernel, from a local repository of empty packages | Held: nothing would change. Without the hold apt would replace 14 (26.04) and 17 (24.04) packages |
+| `proxcloud-gpu upgrade` | Moves kernel and module, and after the reboot they match. Without the new module package, and with newer libraries over the same kernel, it changes nothing. The hold is back after a SIGTERM, and at the next boot after a power cut |
+| The same with newer libraries over the same module on a machine where apt speaks French, and with an `apt-cache` that fails (containers of both releases, packages of the real archives and empty ones from a local repository) | It changes nothing. `nvidia-settings` and a package that the user holds keep their own state through `hold`, `upgrade` and `unhold` |
+| The two scripts by hand on the plain image | Same result; a Docker container that was there stays |
+
+**Owed**, with `os=ubuntu-2604-nvidia` first and then `ubuntu-2404-nvidia`: a build on Proxmox (Packer's login, the smoke clone, the tags); then, on a server with a card, `nvidia-smi` with exit 0 and `docker run --rm --gpus all ubuntu nvidia-smi`, both without a step by the user; a card with a large memory window under SeaBIOS; and `proxcloud-gpu upgrade` from one driver release to the next, which the archive did not offer on that day.
+
+### Images the portal adds the driver to
+
+On 2026-12-26 the job of **Add NVIDIA driver** ([template-updates.md](<template-updates.md#4a-images-with-the-nvidia-driver-from-v0190>)) ran as the API has it, with a stand-in for Proxmox that starts its VMs in plain QEMU (SeaBIOS, 2 vCPU, 2 GiB) and speaks to their guest agents. **No Proxmox and no NVIDIA card was involved.** The plain images were published ones:
+
+| Plain image | Result |
+|---|---|
+| `ubuntu-2604-os`, newest of the day | Published after its smoke test: driver 620.70.06, kernel 7.0.0-56. A clone boots without a failed unit, has a machine id and a Docker engine id of its own, runs a container, and holds kernel and driver |
+| `ubuntu-2604-k8s-1.35.12` of 2026-12-25 | Published after its smoke test: the same driver and kernel, containerd with `nvidia` as its default runtime and `SystemdCgroup` kept. On a clone `kubeadm init` brings the node up, with etcd and the control plane running under the NVIDIA runtime on a machine without a card; the images that the build had pulled are still there |
+| `ubuntu-2604-k8s-1.37.2` of 2026-11-16, one kernel behind the archive | The same, and the clone boots the newer kernel, whose module the job installed (7.0.0-43 to 7.0.0-56) |
+
+- A job took four to six minutes, more than two of them the download and installation of the driver.
+- The first try on a node image failed: image-builder holds every package of a node image, and `nvidia.sh` asked apt for a newer `curl`. It now leaves the tools that are there as they are.
+- Without a way to the internet `apt-get update` ends with 0. The job therefore asks apt to count every failed source as an error, but for the Kubernetes source of a node image, which it leaves out since then (both seen in containers of both releases, not in the runs above).
+
+**Owed:** everything on a Proxmox host, and a server and a node with a card ([open items](<template-updates.md#7-open-items>)).
 
 ### Owed for `debian-13-desktop`, `cachyos` and `cachyos-desktop`
 
