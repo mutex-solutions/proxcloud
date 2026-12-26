@@ -103,6 +103,16 @@ on("POST /admin/service/:id/metrics-test", () => ({
   data: { ok: true, trafficSeries: 42, monthStartSeries: 39, warnings: [] },
 }))
 
+on("PUT /admin/service/:id/offer", ({ params, opts }) => {
+  const svc = db.services.find((s) => s.id === params.id) ?? notFound("Cloud provider")
+  const { service, offered } = opts.body as { service: string; offered: boolean }
+  const closed = new Set<string>(svc.config.notOffered)
+  if (offered) closed.delete(service)
+  else closed.add(service)
+  svc.config.notOffered = [...closed]
+  return { data: svc }
+})
+
 // ─── Attach policy + bulk attach to existing projects ─────────────────────────
 // The mock runs a whole bulk attach synchronously on start (no progress phase).
 

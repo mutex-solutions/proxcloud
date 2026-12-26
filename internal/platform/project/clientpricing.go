@@ -13,6 +13,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
+	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -54,7 +55,8 @@ var pricingTimeUnits = []string{"minute", "hour", "month"}
 // pricingSingle handles POST /pricing/{projectId}/service/{esId}: rate one
 // BillingResource (the request body) → single PricingResource.
 func (h *Handler) pricingSingle(w http.ResponseWriter, r *http.Request) {
-	profile, err := h.previewProfile(r)
+	esID := chi.URLParam(r, "externalServiceId")
+	profile, region, err := h.previewProfile(r, esID)
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -68,8 +70,7 @@ func (h *Handler) pricingSingle(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.BadRequest("invalid request body"))
 		return
 	}
-	esID := chi.URLParam(r, "externalServiceId")
-	dto, err := h.priceResource(r.Context(), chi.URLParam(r, "projectId"), esID, profile, req)
+	dto, err := h.priceResource(r.Context(), chi.URLParam(r, "projectId"), esID, region, profile, req)
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -81,7 +82,8 @@ func (h *Handler) pricingSingle(w http.ResponseWriter, r *http.Request) {
 // list of BillingResources → a list of PricingResource (each carrying its resourceId). A resource that a rule cannot rate
 // carries an error and leaves the others their price; a failed read fails the request.
 func (h *Handler) pricingTypes(w http.ResponseWriter, r *http.Request) {
-	profile, err := h.previewProfile(r)
+	esID := chi.URLParam(r, "externalServiceId")
+	profile, region, err := h.previewProfile(r, esID)
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -95,10 +97,9 @@ func (h *Handler) pricingTypes(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.BadRequest("invalid request body"))
 		return
 	}
-	esID := chi.URLParam(r, "externalServiceId")
 	out := make([]pricingResourceDTO, 0, len(req.BillingResources))
 	for _, br := range req.BillingResources {
-		dto, err := h.priceResource(r.Context(), chi.URLParam(r, "projectId"), esID, profile, br)
+		dto, err := h.priceResource(r.Context(), chi.URLParam(r, "projectId"), esID, region, profile, br)
 		var refused *httpx.HTTPError
 		if errors.As(err, &refused) && refused.Status == http.StatusUnprocessableEntity {
 			dto = pricingResourceDTO{ResourceID: br.ResourceID, BillingCycles: []pricingCycleDTO{}, Error: refused.Msg}
@@ -111,17 +112,29 @@ func (h *Handler) pricingTypes(w http.ResponseWriter, r *http.Request) {
 	httpx.List(w, r, out)
 }
 
-// previewProfile is pricingProfile for the project of a preview request.
-func (h *Handler) previewProfile(r *http.Request) (*billing.BillingProfile, error) {
-	u, err := h.users.Require(r.Context(), httpx.RC(r.Context()).Sub)
+// previewProfile resolves the chosen service once per request, using the same region as a create.
+func (h *Handler) previewProfile(r *http.Request, esID string) (*billing.BillingProfile, string, error) {
+	ctx := r.Context()
+	u, err := h.users.Require(ctx, httpx.RC(ctx).Sub)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	proj, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "projectId"))
+	proj, err := h.svc.GetProject(ctx, u.Sub, chi.URLParam(r, "projectId"))
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return h.pricingProfile(r.Context(), proj)
+	if !proj.HasService(esID) {
+		return nil, "", errNotAttached(esID)
+	}
+	profile, err := h.pricingProfile(ctx, proj)
+	if err != nil || profile == nil {
+		return nil, "", err
+	}
+	es, err := h.esSvc.Get(ctx, esID)
+	if err != nil {
+		return nil, "", err
+	}
+	return profile, h.pveRegion(proj, es), nil
 }
 
 // pricingProfile resolves the project's BillingProfile: nil when nothing has a price here (billing is not set up, or the
@@ -154,18 +167,26 @@ func (h *Handler) resolveBillingProfileID(ctx context.Context, proj *Project) (s
 // select the profile's price plans (public + scoped to the external service), apply every plan's rules
 // per time unit, sum the net amounts converted to a monthly figure. A server, plan or rule that cannot be read, or a rule that
 // cannot rate the resource, is an error: a sum without it would show a price that is too low.
-func (h *Handler) priceResource(ctx context.Context, projectID, esID string, profile *billing.BillingProfile, req pricingResourceReq) (pricingResourceDTO, error) {
-	values, err := h.resourceValues(ctx, projectID, req)
+func (h *Handler) priceResource(ctx context.Context, projectID, esID, region string, profile *billing.BillingProfile, req pricingResourceReq) (pricingResourceDTO, error) {
+	// Location is not a flavor input. Drop it before deciding whether to read a cached server.
+	delete(req.Values, "region")
+	delete(req.Values, "service_id")
+	values, region, err := h.resourceValues(ctx, projectID, esID, region, req)
 	if err != nil {
 		return pricingResourceDTO{}, err
 	}
-	res := &pricing.BillingResource{
+	if values == nil {
+		values = map[string]any{}
+	}
+	br := &billingapi.BillingResource{
 		ResourceID:          req.ResourceID,
 		ResourceType:        req.ResourceType,
 		Values:              values,
 		DisplayPrice:        true,
 		BillingResourceType: billingResourceTypeFor(req.ResourceType),
 	}
+	billingresource.StampLocation(br, region, esID)
+	res := pricing.FromAPIResource(br)
 
 	var planIDs []string
 	includePublic := true
@@ -211,25 +232,24 @@ func (h *Handler) priceResource(ctx context.Context, projectID, esID string, pro
 	return dto, nil
 }
 
-// resourceValues returns the request's values, or — when the FE sends an instance resource with no
-// values — derives them from the cached server's flavor (vcpus/ram/disk) so the per-vCPU/RAM rules
-// still rate. Non-instance types fall back to whatever the request carried. The server must be the
-// project's own: a resource id of another project is rated as if no server were named, so the
-// preview cannot be used to read what another tenant runs. A failed read is an error, not "no server".
-func (h *Handler) resourceValues(ctx context.Context, projectID string, req pricingResourceReq) (map[string]any, error) {
+// An estimate with its own values uses the region of a new server. A saved server supplies both
+// its flavor and the region on its bill, even when blank. Another project's id is a miss, not a
+// way to read its flavor. A failed read is an error, not a miss.
+func (h *Handler) resourceValues(ctx context.Context, projectID, esID, region string, req pricingResourceReq) (map[string]any, string, error) {
 	if len(req.Values) > 0 || req.ResourceID == "" || (req.ResourceType != "instance" && req.ResourceType != "") {
-		return req.Values, nil
+		return req.Values, region, nil
 	}
 	cr, err := h.cloud.FindByID(ctx, req.ResourceID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if resourceOwnedBy(cr, projectID) {
-		if vals := instanceValuesFromServer(cr); vals != nil {
-			return vals, nil
-		}
+	if !resourceOwnedBy(cr, projectID) || billingResourceTypeName(cr.Type) != "instance" {
+		return req.Values, region, nil
 	}
-	return req.Values, nil
+	if cr.ServiceID != esID {
+		return nil, "", httpx.NewError(http.StatusConflict, http.StatusConflict, "The server does not belong to the selected provider")
+	}
+	return instanceValuesFromServer(cr), cr.Region, nil
 }
 
 // instanceValuesFromServer builds the "instance" billing-resource attribute values (instance_type/
@@ -298,19 +318,17 @@ func (h *Handler) attachPricePlan(ctx context.Context, proj *Project, cr *cloud.
 	if rt == "instance" {
 		req.Values = instanceValuesFromServer(cr)
 	}
-	if dto, err := h.priceResource(ctx, proj.ID, cr.ServiceID, profile, req); err == nil {
+	if dto, err := h.priceResource(ctx, proj.ID, cr.ServiceID, cr.Region, profile, req); err == nil {
 		cr.PricePlan = dto
 	}
 }
 
 // billingResourceTypeFor looks up a resource type's attribute schema in the catalog (nil when the
 // type isn't billed — the engine then treats every attribute reference as not-found and skips).
-func billingResourceTypeFor(resourceType string) *pricing.BillingResourceType {
+func billingResourceTypeFor(resourceType string) *billingapi.BillingResourceType {
 	for _, t := range billingresource.Catalog() {
 		if t.ResourceType == resourceType {
-			// The catalog speaks the billingapi wire contract (resolution side); the engine wants
-			// its own type.
-			return pricing.FromAPIResourceType(t)
+			return t
 		}
 	}
 	return nil

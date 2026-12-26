@@ -793,6 +793,29 @@ test("repository totals include both registries elsewhere before billing has cou
   expect(services.sort()).toEqual(["other", "reg-b"])
 })
 
+for (const disabled of [false, true]) test(`two registries without a location switch: ${disabled ? "name the only enabled one" : "choose the second"}`, async ({ page }) => {
+  const answers = managedAnswers(true)
+  const other = { ...managed("a")[3], serviceId: "other", serviceName: "Other" }
+  if (!disabled) answers["/project/p1/resource-types"] = [places[0], ...managed("a"), other]
+  answers["/project/p1/service"] = [{ id: "reg-a", provider: "registry" }, { id: "other", provider: "registry", status: disabled ? "DISABLED" : "PUBLIC" }]
+  const sent = await open(page, "/p/p1/registry", answers)
+  await expect(page.getByText("No repositories yet")).toBeVisible()
+  await expect(placeButton(page)).toHaveCount(0)
+  const picker = page.getByRole("combobox", { name: "Provider" })
+  if (disabled) await expect(picker).toHaveCount(0)
+  else {
+    await picker.click()
+    const info = page.waitForRequest((r) => r.method() === "GET" && r.url().endsWith("/registry"))
+    await page.getByRole("option", { name: /Other/ }).click()
+    expect((await info).headers()["x-service-id"]).toBe("other")
+  }
+  await page.getByRole("tab", { name: "Access tokens" }).click()
+  await page.getByRole("button", { name: "New access token" }).click()
+  await page.getByLabel("Name", { exact: true }).fill("testapp")
+  await page.getByRole("button", { name: "Create token" }).click()
+  await expect.poll(() => sent[0]?.service).toBe(disabled ? "reg-a" : "other")
+})
+
 test("registry lists, tags and cluster access use the chosen provider, not the first registry", async ({ page }) => {
   const answers = managedAnswers()
   const other = { ...managed("b")[3], serviceId: "other", serviceName: "Other" }

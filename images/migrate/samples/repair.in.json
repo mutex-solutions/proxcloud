@@ -1,0 +1,1 @@
+{"version":1,"disks":2,"os":"linux","network":{"mac":"02:00:00:00:00:01","address":"192.0.2.20","prefix":24,"gateway":"192.0.2.1","dns":["192.0.2.53"]}}

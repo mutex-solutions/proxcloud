@@ -6,7 +6,7 @@
 // allowlist. A flavor with a GPU is offered when the site has cards for the nodes of clusters (gpuFor), and gated by
 // those: servers get others. Actions map to Go cloud_kamaji.go: create/delete + GET_KUBECONFIG / UPGRADE /
 // SET_NODE_GROUPS / SET_HA / SET_FIXED_NODES_ANNOUNCE / SET_OIDC / GET_LOAD_BALANCER / RELEASE_LOAD_BALANCER_ADDRESS / ENABLE_BLOCK_VOLUMES.
-import { type ReactNode, useCallback, useMemo, useState } from "react"
+import { type ReactNode, useCallback, useContext, useMemo, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
@@ -35,7 +35,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import { fmtMiB, fmtMoney, timeAgo } from "@/lib/format"
 import {
-  useCloudList, useCloudScope, useLocations, useProject, useProjectGpuCapacity, useProjectId, useProjectQuota, useProjectServices,
+  LocationContext, locationName, sameService, useCloudList, useCloudScope, useDialogChange, useListLocation, useLocations, useProject,
+  useProjectGpuCapacity, useProjectId, useProjectQuota, useProjectServices,
 } from "@/lib/hooks"
 import { flavorIsFor, gpuFromFlavor, kubernetesGpus, serverQuotaViolations } from "@/lib/quota"
 import type { CloudResource, Location, ProjectService, QuotaMetric } from "@/lib/types"
@@ -232,7 +233,7 @@ function clusterPollMs(clusters: Cluster[]): number | false {
 }
 
 // Stable key for a location picker — the API array order is not stable, so never key by index.
-const locKeyOf = (l: Location) => `${l.serviceId ?? ""}::${l.region ?? ""}`
+const locKeyOf = (l: Location) => `${l.serviceId}::${l.region}::${l.computeServiceId ?? ""}`
 
 // Newest-first semver sort for the curated version list.
 function sortVersions(vs: string[]): string[] {
@@ -410,7 +411,7 @@ function useKubernetesData(pid: string) {
 
   // Cluster CRUD scope = a kamaji location.
   const kLocs = useMemo(
-    () => (locations.data ?? []).filter((l) => l.provider === "kamaji" && l.serviceId && l.region),
+    () => (locations.data ?? []).filter((l) => l.provider === "kamaji" && l.serviceId && l.region && l.resourceTypes?.includes("KUBERNETES_CLUSTER")),
     [locations.data],
   )
   const kLoc = kLocs[0]
@@ -467,11 +468,14 @@ function useKubernetesData(pid: string) {
     [kLoc?.serviceId, kLocs],
   )
 
+  // Keep the list and its optimistic detail edits on the same location key.
+  const location = useListLocation("KUBERNETES_CLUSTER")
+  const queryKey = useMemo(() => ["cloud", pid, "KUBERNETES_CLUSTER", ...(location ? [location] : [])], [pid, location])
   const clusters = useQuery({
-    queryKey: ["cloud", pid, "KUBERNETES_CLUSTER"],
+    queryKey,
     queryFn: () =>
-      apiFetch<CloudResource[]>(`/project/${pid}/resource?type=KUBERNETES_CLUSTER`, { method: "POST", cloud: kScope }),
-    enabled: !!pid && !!kScope,
+      apiFetch<CloudResource[]>(`/project/${pid}/resource?type=KUBERNETES_CLUSTER${location}`, { method: "POST", cloud: kScope }),
+    enabled: !!pid,
     // While anything is provisioning/rolling, poll — the list is a live read-through off the
     // management cluster, so each tick reflects real progress. Quiet (and broken-but-stable)
     // clusters stop the polling.
@@ -488,13 +492,13 @@ function useKubernetesData(pid: string) {
   // the first edit. The next (live read-through) refetch overwrites with truth, which is fine.
   const patchCluster = useCallback(
     (id: string, patch: Record<string, any>) => {
-      qc.setQueryData<CloudResource[]>(["cloud", pid, "KUBERNETES_CLUSTER"], (rows) =>
+      qc.setQueryData<CloudResource[]>(queryKey, (rows) =>
         rows?.map((r) =>
           r.id === id ? { ...r, data: { ...r.data, cluster: { ...(r.data?.cluster ?? {}), ...patch } } } : r,
         ),
       )
     },
-    [qc, pid],
+    [qc, queryKey],
   )
 
   return {
@@ -507,14 +511,16 @@ function useKubernetesData(pid: string) {
 // useNodeFlavors: the flavors for the node groups of a cluster on a Kubernetes service. Flavors, quota and free GPUs are those
 // of the Proxmox service that gets its nodes (computeId): a project can have several, and each has its own. editing: of a
 // cluster that runs.
-function useNodeFlavors(pid: string, kamajiServiceId: string | undefined, computeId: string | undefined, editing = false): FlavorOption[] {
-  const locations = useLocations(pid)
+function useNodeFlavors(pid: string, kamajiServiceId: string | undefined, computeId: string | undefined, editing = false) {
+  // The worker binding can name a different compute service. Never infer it from a filtered list of one.
+  const locations = useLocations(pid, { all: true })
   const services = useProjectServices(pid)
   const project = useProject(pid).project
   // Without a name for it the project's only one is meant; of several none, as a create is refused then.
+  const selection = useContext(LocationContext)
   const computes = (locations.data ?? []).filter((l) => l.provider === "proxmox")
   const compute = computeId ? computes.find((l) => l.serviceId === computeId)
-    : new Set(computes.map((l) => l.serviceId)).size === 1 ? computes[0] : undefined
+    : !selection && new Set(computes.map((l) => l.serviceId)).size === 1 ? computes[0] : undefined
   const computeScope: CloudScope | undefined = compute?.serviceId && compute.region ? { serviceId: compute.serviceId, region: compute.region } : undefined
 
   const flavors = useQuery({
@@ -540,7 +546,7 @@ function useNodeFlavors(pid: string, kamajiServiceId: string | undefined, comput
   //  - only ids on the kamaji service's kubernetesFlavorIds allowlist when one is configured,
   //  - no flavor whose GPUs are for servers alone,
   //  - flavors that exceed the project quota or the GPUs free for nodes cannot be picked.
-  return useMemo(() => {
+  const options = useMemo(() => {
     // What is reserved may be the edited cluster's own room up to its maximum: only the server can tell.
     const quota = projectQuota.data
     const used = (m?: QuotaMetric) => m && { ...m, reserved: 0 }
@@ -571,6 +577,7 @@ function useNodeFlavors(pid: string, kamajiServiceId: string | undefined, comput
       })
       .filter((o) => !!o.id)
   }, [services.data, flavors.data, projectQuota.data, gpuCapacity.data, kamajiServiceId, editing])
+  return { options, computeScope, canMakeNetwork: compute?.resourceTypes?.includes("NETWORK") }
 }
 
 export default function KubernetesPage() {
@@ -581,37 +588,42 @@ export default function KubernetesPage() {
   } = useKubernetesData(pid)
   const { data, isLoading, isError, error, refetch, isFetching } = clusters
 
-  // The create wizard's chosen kamaji location (auto-selects the sole one; picker when several).
+  // Pin the provider and its worker binding when opening. A refresh must not retarget an open form.
+  const [createOpen, setCreateOpen] = useState(false)
   const [createLocKey, setCreateLocKey] = useState("")
-  const createLoc = kLocs.find((l) => locKeyOf(l) === createLocKey) ?? kLocs[0]
+  const createLoc = kLocs.find((l) => locKeyOf(l) === createLocKey) ?? (createOpen ? undefined : kLocs[0])
+  const openCreate = () => {
+    if (!createLoc) return
+    setCreateLocKey(locKeyOf(createLoc))
+    setCreateOpen(true)
+  }
   const createScope: CloudScope | undefined =
     createLoc?.serviceId && createLoc?.region ? { serviceId: createLoc.serviceId, region: createLoc.region } : undefined
   const createVersions = useMemo(() => versionsFor(createLoc?.serviceId), [versionsFor, createLoc?.serviceId])
-  const createFlavorOptions = useNodeFlavors(pid, createLoc?.serviceId, createLoc?.computeServiceId)
+  const { options: createFlavorOptions, computeScope, canMakeNetwork } = useNodeFlavors(pid, createLoc?.serviceId, createLoc?.computeServiceId)
 
-  // The project's own networks (cached NETWORK resources, default cloud scope = the compute service)
-  // feed the network picker. Only private ones: shared networks are no place for worker nodes.
-  const networksQ = useCloudList(pid, "NETWORK")
+  // Detached services' networks appear on every list, but cannot host this cluster's workers.
+  const selection = useContext(LocationContext)
+  const networksQ = useCloudList(selection && !computeScope ? "" : pid, "NETWORK", "", false, computeScope)
   const networkOptions = useMemo<NetworkOption[]>(() => {
     return (networksQ.data ?? [])
-      .filter(isPrivateNetwork)
+      .filter((r) => isPrivateNetwork(r) && sameService(r, computeScope))
       .map((r): NetworkOption => {
         const id = ((r.data?.network as Record<string, unknown> | undefined)?.id as string) || r.externalId || ""
         return { id, name: networkName(r), dhcp: (r.data?.network as Record<string, unknown> | undefined)?.dhcp === true }
       })
       .filter((n) => !!n.id)
-  }, [networksQ.data])
+  }, [networksQ.data, computeScope])
 
   // A project that has no network yet gets one from inside the form, made as the Networks page makes it with its
   // defaults (the next free range, the provider's default for outbound internet).
   const qc = useQueryClient()
-  const networkScope = useCloudScope(pid)
+  const defaultScope = useCloudScope(pid)
   const createNetwork = async (name: string) => {
-    await apiFetch(`/project/${pid}/cloud`, { method: "POST", cloud: networkScope, body: { type: "NETWORK", data: { name } } })
+    await apiFetch(`/project/${pid}/cloud`, { method: "POST", cloud: selection ? computeScope : defaultScope, body: { type: "NETWORK", data: { name } } })
     await qc.invalidateQueries({ queryKey: ["cloud", pid, "NETWORK"] })
   }
 
-  const [createOpen, setCreateOpen] = useState(false)
   const [toDelete, setToDelete] = useState<CloudResource | null>(null)
 
   const del = useMutation({
@@ -731,7 +743,7 @@ export default function KubernetesPage() {
             <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching} aria-label="Refresh">
               <RefreshCw className={isFetching ? "size-4 animate-spin" : "size-4"} />
             </Button>
-            <Button size="sm" onClick={() => setCreateOpen(true)} disabled={!kScope}>
+            <Button size="sm" onClick={openCreate} disabled={!kScope}>
               <Plus className="size-4" /> Create cluster
             </Button>
           </>
@@ -740,11 +752,12 @@ export default function KubernetesPage() {
 
       {!isLoading && !isError && !data?.length ? (
         <EmptyState
+          resourceType="KUBERNETES_CLUSTER"
           icon={Boxes}
           title="No Kubernetes clusters yet"
           hint="Create a managed cluster — pick a version and node groups; the control plane is provisioned for you."
           action={
-            <Button onClick={() => setCreateOpen(true)} disabled={!kScope}>
+            <Button onClick={openCreate} disabled={!kScope}>
               <Plus className="size-4" /> Create cluster
             </Button>
           }
@@ -773,15 +786,16 @@ export default function KubernetesPage() {
          
           networks={networkOptions}
           networksLoading={networksQ.isLoading}
-          onCreateNetwork={createNetwork}
+          onCreateNetwork={createScope && (!selection || (computeScope && canMakeNetwork)) ? createNetwork : undefined}
           locations={kLocs}
-          locKey={createLoc ? locKeyOf(createLoc) : ""}
+          workersHere={!!createLoc?.location && createLoc.computeServiceId === createLoc.location}
+          locKey={createLoc && (!selection || computeScope) ? locKeyOf(createLoc) : ""}
           onLocKey={setCreateLocKey}
           onClose={() => setCreateOpen(false)}
           onSubmit={async (body) => {
             // Target the CHOSEN location explicitly — with several kamaji locations the first
             // one in the API array is not necessarily the one the user picked.
-            if (!createScope) throw new Error("Select a location first")
+            if (!createScope || (selection && !computeScope)) throw new Error("Select a provider first")
             await apiFetch(`/project/${pid}/cloud`, {
               method: "POST",
               body: { type: "KUBERNETES_CLUSTER", data: body },
@@ -828,8 +842,22 @@ export function KubernetesClusterDetailPage() {
   const resource = (clusters.data ?? []).find((r) => r.id === resourceId || r.externalId === resourceId)
   // A cluster stays on the Proxmox it was made on, and its nodes tell which one. The location names the one of new clusters.
   const kamajiServiceId = resource && rowServiceId(resource)
-  const node = (useCloudList(pid, "SERVER").data ?? []).find((r) => resource?.externalId && serverName(r).startsWith(`${resource.externalId}-`))
-  const flavors = useNodeFlavors(pid, kamajiServiceId, node?.serviceId ?? kLocs.find((l) => l.serviceId === kamajiServiceId)?.computeServiceId, true)
+  const provider = kLocs.find((l) => l.serviceId === kamajiServiceId)
+  const selection = useContext(LocationContext)
+  const listPath = `/p/${pid}/kubernetes${selection?.search ?? ""}`
+  const servers = useCloudList(selection && !resource ? "" : pid, "SERVER", "", resource ? clusterPollMs([cluster(resource)]) : false, selection ? "all" : undefined)
+  const workers = useMemo(() => {
+    const id = resource?.externalId
+    if (!id || !servers.data) return []
+    const marked = servers.data.filter((r) => r.data?.server?.k8sCluster === id)
+    // Older rows have only the machine name. Never let a similar name override a cluster marker.
+    return marked.length ? marked : servers.data.filter((r) => !r.data?.server?.k8sCluster && serverName(r).startsWith(`${id}-`))
+  }, [resource?.externalId, servers.data])
+  const locating = selection && servers.isLoading
+  const computeId = workers.find((r) => r.serviceId)?.serviceId ?? provider?.computeServiceId
+  const workersHere = servers.isSuccess && !!resource?.serviceId && !!provider?.location &&
+    (!selection || workers.length > 0) && computeId === provider.location && workers.every((r) => r.serviceId === computeId)
+  const { options: flavors, computeScope } = useNodeFlavors(pid, kamajiServiceId, locating ? undefined : computeId, true)
   const [deleteOpen, setDeleteOpen] = useState(false)
 
   const del = useMutation({
@@ -838,7 +866,7 @@ export function KubernetesClusterDetailPage() {
     onSuccess: () => {
       toast.success("Cluster deletion requested")
       setTimeout(invalidate, 1500)
-      navigate(`/p/${pid}/kubernetes`)
+      navigate(listPath)
     },
     onError: (e: Error) => toast.error(e.message),
   })
@@ -855,7 +883,7 @@ export function KubernetesClusterDetailPage() {
         }
         actions={
           <>
-            <Button variant="outline" size="sm" onClick={() => navigate(`/p/${pid}/kubernetes`)}>
+            <Button variant="outline" size="sm" onClick={() => navigate(listPath)}>
               <ArrowLeft className="size-4" /> All clusters
             </Button>
             <Button
@@ -871,7 +899,7 @@ export function KubernetesClusterDetailPage() {
         }
       />
 
-      {clusters.isLoading ? (
+      {clusters.isLoading || locating ? (
         <div className="py-20 text-center text-muted-foreground">Loading…</div>
       ) : !resource ? (
         <EmptyState
@@ -879,7 +907,7 @@ export function KubernetesClusterDetailPage() {
           title="Cluster not found"
           hint="It may have been deleted, or the link is stale."
           action={
-            <Button variant="outline" onClick={() => navigate(`/p/${pid}/kubernetes`)}>
+            <Button variant="outline" onClick={() => navigate(listPath)}>
               <ArrowLeft className="size-4" /> Back to clusters
             </Button>
           }
@@ -888,6 +916,10 @@ export function KubernetesClusterDetailPage() {
         <ClusterDetail
           pid={pid}
           scope={rowScope(resource)}
+          computeScope={selection ? computeScope : undefined}
+          workers={servers.isLoading ? undefined : workers}
+          workersHere={workersHere}
+          locationLabel={selection && provider?.location ? locationName(selection.current) : resource.region}
           resource={resource}
           versions={versionsFor(rowServiceId(resource))}
           variantsForVersion={(v) => variantsFor(rowServiceId(resource), v)}
@@ -933,7 +965,8 @@ type ClusterLBView = {
 // ClusterLoadBalancer — which Services of type LoadBalancer get a public address (the cluster's mode, read off its
 // values), what that costs, and the cluster's load balancer once a Service built it. The balancer is a row of the
 // project's compute service, so its health is read in that scope, as on the load balancer page.
-function ClusterLoadBalancer({ pid, mode, gatewayFabric, view, release, resourceId }: {
+function ClusterLoadBalancer({ pid, computeScope, mode, gatewayFabric, view, release, resourceId }: {
+  computeScope?: CloudScope
   pid: string; mode: string; gatewayFabric: boolean; view: () => Promise<{ result?: any }>
   release: (address: string) => Promise<unknown>; resourceId: string
 }) {
@@ -951,7 +984,7 @@ function ClusterLoadBalancer({ pid, mode, gatewayFabric, view, release, resource
     },
     onError: (e: Error) => toast.error(e.message),
   })
-  const computeScope = useCloudScope(pid)
+  const fallback = useCloudScope(pid)
   const q = useQuery({
     queryKey: ["k8s-lb", pid, resourceId],
     queryFn: async () => ((await view()).result ?? null) as ClusterLBView,
@@ -965,7 +998,7 @@ function ClusterLoadBalancer({ pid, mode, gatewayFabric, view, release, resource
     queryKey: ["lb-health", pid, v?.balancerId],
     queryFn: async () =>
       ((await apiFetch<{ result?: Health[] }>(`/project/${pid}/cloud/${v?.balancerId}/action`, {
-        method: "POST", body: { action: "GET_HEALTH", data: {} }, cloud: computeScope,
+        method: "POST", body: { action: "GET_HEALTH", data: {} }, cloud: computeScope ?? fallback,
       })).result ?? []),
     enabled: !!v?.balancerId && lb?.status === "ACTIVE",
     refetchInterval: 15000,
@@ -1063,8 +1096,9 @@ function ClusterLoadBalancer({ pid, mode, gatewayFabric, view, release, resource
 
 // ── create/edit form ─────────────────────────────────────────────────────────
 function ClusterFormDialog({
-  title, submitLabel, versions, platformVersion, blockVolumes, haOffer, variantsForVersion, flavors, networks, networksLoading, onCreateNetwork, locations, locKey, onLocKey, onClose, onSubmit,
+  title, submitLabel, versions, platformVersion, blockVolumes, haOffer, variantsForVersion, flavors, networks, networksLoading, onCreateNetwork, locations, workersHere, locKey, onLocKey, onClose, onSubmit,
 }: {
+  workersHere: boolean
   title: string
   submitLabel: string
   versions: string[]
@@ -1083,6 +1117,7 @@ function ClusterFormDialog({
   onSubmit: (body: Record<string, any>) => Promise<void>
 }) {
   const [name, setName] = useState("")
+  const selection = useContext(LocationContext)
   // Derived, not effect-reset: switching location swaps the curated list, and a stale pick
   // that is no longer offered falls back to the default.
   // The default is the LOWEST offered version (the list is newest first). A provider record lists its versions and
@@ -1122,7 +1157,7 @@ function ClusterFormDialog({
   }
 
   const valid =
-    !!name.trim() && !!version && groups.length > 0 && groups.every(groupValid) && (!addons.nginxGatewayFabric || gatewayAvailable)
+    !!locKey && !!name.trim() && !!version && groups.length > 0 && groups.every(groupValid) && (!addons.nginxGatewayFabric || gatewayAvailable)
 
   const submit = async () => {
     setPending(true)
@@ -1157,45 +1192,46 @@ function ClusterFormDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-4 py-2">
-          {locations.length === 1 && (
+          {!locKey && <p role="alert">This provider is no longer available. Close the form and try again.</p>}
+          {locKey && locations.length === 1 && (
             <p className="text-xs text-muted-foreground">
-              Availability zone: <span className="font-medium">{locations[0].displayName || locations[0].region}</span>
+              Location: <span className="font-medium">{selection && locations[0].location ? locationName(selection.current) : locations[0].displayName || locations[0].region}</span>
               {locations[0].displayName && locations[0].displayName !== locations[0].region
                 ? <> (<span className="font-mono">{locations[0].region}</span>)</>
-                : null}{" "}
-              — the entire cluster (control plane and every worker node) lives in this zone. A
-              cluster never spans zones; for another zone, create a cluster there.
+                : null}
+              {workersHere && " — the control plane and all worker nodes run here. A cluster never spans two locations."}
             </p>
           )}
           {locations.length > 1 && (
             <div className="grid gap-2">
-              <Label>Location</Label>
+              <Label htmlFor="k8s-provider">{selection ? "Provider" : "Location"}</Label>
               <Select
                 value={locKey}
                 onValueChange={(k) => {
                   if (k === locKey) return
                   onLocKey(k)
+                  setNetworkId("")
+                  setMadeNetwork("")
                   // Offered flavors and image variants can differ per location — clear picks so
                   // a stale one from the previous location can't be submitted here.
                   setGroups(groups.map((g) => ({ ...g, flavorId: "", variant: "", gpu: undefined })))
                 }}
               >
-                <SelectTrigger>
+                <SelectTrigger id="k8s-provider">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   {locations.map((l) => (
                     <SelectItem key={locKeyOf(l)} value={locKeyOf(l)}>
                       {l.displayName || l.region}
-                      {l.serviceName ? ` — ${l.serviceName}` : ""}
+                      {l.serviceName || selection ? ` — ${l.serviceName || l.serviceId}` : ""}
                       {l.displayName && l.displayName !== l.region ? ` (${l.region})` : ""}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
               <p className="text-xs text-muted-foreground">
-                A cluster lives entirely in ONE zone (it never spans zones) — offered versions
-                and flavors may differ per zone.
+                {workersHere && "A cluster never spans two locations. "}Versions and sizes can differ by provider.
               </p>
             </div>
           )}
@@ -1386,7 +1422,7 @@ function OidcFields({
 }
 
 function NodeGroupsEditor({
-  groups, setGroups, flavors, variants, live = [], pluginOff = false,
+  groups, setGroups: updateGroups, flavors, variants, live = [], pluginOff = false,
 }: {
   groups: NodeGroupRow[]
   // The cluster's NVIDIA device plugin is turned off.
@@ -1398,6 +1434,8 @@ function NodeGroupsEditor({
   // Image-variant names offered for the cluster's version ("" = default is always offered).
   variants: string[]
 }) {
+  // Add and remove are buttons; replacing a group need not change the count.
+  const setGroups = useDialogChange(updateGroups) ?? updateGroups
   const set = (i: number, patch: Partial<NodeGroupRow>) =>
     setGroups(groups.map((g, j) => (j === i ? { ...g, ...patch } : g)))
   const liveOf = (g: NodeGroupRow) => live.find((x) => x.flavorId && x.name === g.name.trim())
@@ -1540,9 +1578,13 @@ function NodeGroupsEditor({
 
 // ── cluster detail body (the manage surface, rendered by the detail page) ────
 function ClusterDetail({
-  pid, scope, resource, versions, variantsForVersion, platformVersion, blockVolumes, haOffer, flavors, onDeleted, onPatch,
+  pid, scope, computeScope, workers, workersHere, locationLabel, resource, versions, variantsForVersion, platformVersion, blockVolumes, haOffer, flavors, onDeleted, onPatch,
 }: {
   pid: string
+  computeScope?: CloudScope
+  workers?: CloudResource[]
+  workersHere: boolean
+  locationLabel?: string
   scope: CloudScope | undefined
   resource: CloudResource
   versions: string[]
@@ -1567,29 +1609,24 @@ function ClusterDetail({
   const attention = clusterAttention(c)
   const cpAttention = c.attention as Progress | undefined
 
-  // The cluster's worker VMs — regular SERVER resources whose names are prefixed with the
-  // cluster id (CAPI machine names: <clusterID>-<group>-<hash>-<suffix>). AWS-style: list them
-  // right here, click through to the server's own page.
   // The security group of the workers, when the operator put them behind the Proxmox firewall: an ordinary group of
   // the project named k8s-<cluster id>.
-  const groupsQ = useCloudList(pid, "SECURITY_GROUP")
-  const workerGroup = (groupsQ.data ?? []).find((g) => resource.externalId && g.data?.securityGroup?.name === `k8s-${resource.externalId}`)
-  const serversQ = useCloudList(pid, "SERVER", "", clusterPollMs([c]))
+  const groupsQ = useCloudList(pid, "SECURITY_GROUP", "", false, computeScope)
+  const workerGroup = (groupsQ.data ?? []).find((g) => resource.externalId && sameService(g, computeScope) && g.data?.securityGroup?.name === `k8s-${resource.externalId}`)
   const instances = useMemo(() => {
-    const prefix = (resource.externalId || "") + "-"
-    if (prefix === "-") return []
-    return (serversQ.data ?? [])
-      .filter((r) => serverName(r).startsWith(prefix))
+    const prefix = `${resource.externalId}-`
+    return (workers ?? [])
+      .filter((r) => sameService(r, computeScope))
       .map((r) => {
         // <clusterID>-<group>-<machineset-hash>-<rand> → the group is everything between the
         // cluster id and the last two dash segments.
-        const rest = serverName(r).slice(prefix.length)
+        const rest = serverName(r).startsWith(prefix) ? serverName(r).slice(prefix.length) : "—"
         const parts = rest.split("-")
         const group = parts.length > 2 ? parts.slice(0, -2).join("-") : rest
         return { r, name: serverName(r), group, status: serverStatus(r), ips: serverIPs(r).join(", ") }
       })
       .sort((a, b) => a.name.localeCompare(b.name))
-  }, [serversQ.data, resource.externalId])
+  }, [workers, resource.externalId, computeScope])
 
   // Provisioning/rollout progress — a plain-language checklist of what the platform is doing,
   // derived from the synced state (which the page polls live while anything is in flight).
@@ -1747,7 +1784,7 @@ function ClusterDetail({
     onSuccess: () => {
       toast.success("Replacing the node: a new machine is being created in its place")
       setReplaceOf(null)
-      void serversQ.refetch()
+      void qc.invalidateQueries({ queryKey: ["cloud", pid, "SERVER"] })
     },
     onError: (e: Error, m) => {
       // The last Ready node of a group: the server asks first. The dialog stays open with the warning.
@@ -1802,12 +1839,12 @@ function ClusterDetail({
           </div>
 
           <p className="text-xs text-muted-foreground">
-            {resource.region ? (
-              <>Availability zone: <span className="font-medium">{resource.region}</span> (the whole cluster lives here)</>
+            {locationLabel ? (
+              <>Location: <span className="font-medium">{locationLabel}</span>{workersHere && " (the whole cluster lives here)"}</>
             ) : null}
             {(c.network_id as string) ? (
               <>
-                {resource.region ? " · " : ""}Network: <span className="font-mono">{c.network_id as string}</span>
+                {locationLabel ? " · " : ""}Network: <span className="font-mono">{c.network_id as string}</span>
               </>
             ) : null}
           </p>
@@ -1970,6 +2007,7 @@ function ClusterDetail({
 
           <ClusterLoadBalancer
             pid={pid}
+            computeScope={computeScope}
             mode={(c.load_balancer as string) || ""}
             gatewayFabric={addonStates?.nginxGatewayFabric === true}
             view={() => act("GET_LOAD_BALANCER")}
@@ -2074,7 +2112,7 @@ function ClusterDetail({
                 {instances.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={5} className="text-center text-sm text-muted-foreground">
-                      {serversQ.isLoading ? "Loading instances…" : "No worker instances yet."}
+                      {workers ? "No worker instances yet." : "Loading instances…"}
                     </TableCell>
                   </TableRow>
                 ) : (
@@ -2215,7 +2253,7 @@ function ClusterDetail({
         </Dialog>
 
         {/* Upgrade */}
-        <Dialog open={upgradeOpen} onOpenChange={setUpgradeOpen}>
+        <Dialog open={upgradeOpen} onOpenChange={setUpgradeOpen} hasDraft={!!target}>
           <DialogContent>
             <DialogHeader>
               <DialogTitle>Upgrade cluster</DialogTitle>

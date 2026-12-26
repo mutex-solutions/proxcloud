@@ -84,6 +84,7 @@ func (h *Handler) routeExternalServiceMut(r chi.Router) {
 	r.Put("/service/{id}/configuration", h.externalServiceUpdateConfiguration)
 	// config.attachToNewProjects only (the rest of config is kept as stored).
 	r.Put("/service/{id}/attach-policy", h.externalServiceUpdateAttachPolicy)
+	r.Put("/service/{id}/offer", h.externalServiceOffer)
 	// config.nvidiaDriver.geforce only.
 	r.Put("/service/{id}/nvidia-driver", h.externalServiceUpdateNvidiaDriver)
 	// config.cluster.gpuNodeGroups only, where it is absent.
@@ -115,22 +116,6 @@ func kamajiRemovedKeysErr(cfg map[string]any) *httpx.HTTPError {
 	return httpx.BadRequest("config.cluster." + strings.Join(keys, ", config.cluster.") + " no longer exist: tenant block " +
 		"volumes go through the CSI gateway and no PVE address is given to tenants. Remove them from the cluster block " +
 		"and send it again (docs/managed-k8s.md)")
-}
-
-// gpuSwitchErr refuses a config.notOffered of a Kubernetes provider, or a config.nvidiaDriver of a Proxmox provider, that would not do
-// what it says.
-func gpuSwitchErr(cfg map[string]any) *httpx.HTTPError {
-	var err error
-	switch cfg["provider"] {
-	case "kamaji":
-		err = externalservice.KamajiNotOfferedErr(cfg)
-	case "proxmox":
-		err = externalservice.NvidiaDriverErr(cfg)
-	}
-	if err != nil {
-		return httpx.BadRequest(err.Error())
-	}
-	return nil
 }
 
 // kamajiClusterErr refuses a kamaji cluster block whose worker repair or worker firewall value cannot be used: read as
@@ -306,9 +291,18 @@ func (h *Handler) externalServiceCreate(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
-	if cfg, _ := body["config"].(map[string]any); cfg[platformlife.ProviderMarker] != nil && cfg[platformlife.ProviderMarker] != "" {
+	cfg, _ := body["config"].(map[string]any)
+	if cfg[platformlife.ProviderMarker] != nil && cfg[platformlife.ProviderMarker] != "" {
 		httpx.WriteError(w, httpx.BadRequest("config."+platformlife.ProviderMarker+" is set by a managed-services run only"))
 		return
+	}
+	if raw := cfg["notOffered"]; raw != nil {
+		es := externalservice.ExternalService{Config: cfg}
+		names, ok := raw.([]any)
+		if !ok || slices.ContainsFunc(names, func(name any) bool { return !es.CanSetOffer(str(name)) }) {
+			httpx.WriteError(w, httpx.BadRequest("config.notOffered must list services of this provider"))
+			return
+		}
 	}
 	doc, err := h.createExternalService(r.Context(), body)
 	if httpx.WriteError(w, err) {
@@ -394,13 +388,13 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 	if herr := kamajiClusterErr(cfg, nil); herr != nil {
 		return nil, herr
 	}
-	if herr := gpuSwitchErr(cfg); herr != nil {
-		return nil, herr
-	}
 	if herr := h.kamajiLoadBalancerErr(ctx, cfg, nil); herr != nil {
 		return nil, herr
 	}
 	if cfg["provider"] == "proxmox" {
+		if err := externalservice.NvidiaDriverErr(cfg); err != nil {
+			return nil, httpx.BadRequest(err.Error())
+		}
 		if err := externalservice.ValidatePVENetwork(cfg["network"], nil); err != nil {
 			return nil, httpx.BadRequest(err.Error())
 		}
@@ -647,9 +641,9 @@ func (h *Handler) applyServiceConnectionBody(req *http.Request, doc pgdoc.M) *ht
 		for k, v := range c {
 			cfg[k] = v
 		}
-		if hasKey(c, "notOffered") || hasKey(c, "nvidiaDriver") {
-			if herr := gpuSwitchErr(cfg); herr != nil {
-				return herr
+		if hasKey(c, "nvidiaDriver") && cfg["provider"] == "proxmox" {
+			if err := externalservice.NvidiaDriverErr(cfg); err != nil {
+				return httpx.BadRequest(err.Error())
 			}
 		}
 		if _, ok := c["cluster"]; ok { // the body's cluster block replaced the stored one
@@ -833,6 +827,59 @@ func (h *Handler) externalServiceUpdateConfiguration(w http.ResponseWriter, r *h
 		doc["status"] = body["status"]
 		return nil
 	})
+}
+
+// externalServiceOffer changes one product on the locked row. Unlike a connection
+// save this needs no live provider, even when the site is closing for maintenance.
+func (h *Handler) externalServiceOffer(w http.ResponseWriter, r *http.Request) {
+	if !h.require(w, r, externalServiceManagePerm) {
+		return
+	}
+	var body struct {
+		Service string `json:"service"`
+		Offered *bool  `json:"offered"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF || body.Service == "" || body.Offered == nil {
+		httpx.WriteError(w, httpx.BadRequest("Provide a service name and offered: true or false"))
+		return
+	}
+	id := chi.URLParam(r, "id")
+	var doc pgdoc.M
+	err := h.repo.db.WithTx(r.Context(), func(ctx context.Context) error {
+		store := h.repo.c(externalServiceCollection)
+		found, err := store.GetForUpdate(ctx, id, &doc)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return serviceNotFoundErr(id)
+		}
+		es := externalservice.ExternalService{Config: ensureConfig(doc)}
+		if !es.CanSetOffer(body.Service) {
+			return httpx.BadRequest("Choose a service of this provider")
+		}
+		if es.Offered(body.Service) == *body.Offered {
+			audit.NoEvent(ctx)
+			return nil
+		}
+		names := es.NotOffered()
+		if *body.Offered {
+			names = slices.DeleteFunc(names, func(name string) bool { return name == body.Service })
+		} else {
+			names = append(names, body.Service)
+		}
+		es.Config["notOffered"] = names
+		field := "offered." + body.Service
+		audit.RecordSnapshots(ctx, pgdoc.M{field: !*body.Offered}, pgdoc.M{field: *body.Offered})
+		_, err = store.SetByID(ctx, id, pgdoc.M{"config.notOffered": names}, nil)
+		return err
+	})
+	if !httpx.WriteError(w, err) {
+		shapeExternalService(doc)
+		httpx.OK(w, doc)
+	}
 }
 
 // externalServiceUpdateAttachPolicy handles PUT /{id}/attach-policy: {"attachToNewProjects": true|false} sets
@@ -1255,8 +1302,8 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 // console sends a config block back as it read it, which may have been before the run. The same goes for
 // networkApplied and tenantPath, written at a network apply and by the state sync after it: without them nobody looks for the
 // tenants' path any more. And for the room for a MariaDB backup that a run wrote, by which the next one knows its own figure
-// (keepStaging). Only a confirmed peer fence can change peerBlockedCidrs. A form can carry an old copy.
-var runOwnedConfig = [][]string{{"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}, {"networkApplied"}, {"tenantPath"},
+// (keepStaging). Only a confirmed peer fence can change peerBlockedCidrs, and only the offer route notOffered. A form can carry an old copy.
+var runOwnedConfig = [][]string{{"notOffered"}, {"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}, {"networkApplied"}, {"tenantPath"},
 	{"database", platformlife.StagingRunKey}, {"network", "peerBlockedCidrs"}}
 
 // installationConfig are more such keys, on the row of a managed-services installation: a run writes that the site can give nodes
@@ -1271,7 +1318,7 @@ var filledConfig = [][]string{{"region"}, {externalservice.ProxmoxServiceIDKey},
 // driver on GeForce cards. A save that leaves one as it read it takes the one the row has by then, or it would open again what
 // somebody closed meanwhile. Two keys of config.nvidiaDriver have rules of their own for a save that changes the block
 // (keepNvidiaDriver).
-var switchConfig = [][]string{{"notOffered"}, {"nvidiaDriver"}, {"cluster", "gpuNodeGroups"}}
+var switchConfig = [][]string{{"nvidiaDriver"}, {"cluster", "gpuNodeGroups"}}
 
 // providerRead is what a save found in the row it read, taken before the change is applied: a value that the change left
 // alone gives way to the one the row has when it is written (writeProvider).

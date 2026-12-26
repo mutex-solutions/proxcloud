@@ -187,7 +187,7 @@ func TestPlatformOfferKubernetesVersion(t *testing.T) {
 	if err != nil || d["offered"] != true || d["line"] != "pve1=9212" || d["version"] != version {
 		t.Fatalf("published: %v, %v", d, err)
 	}
-	if es, err := externalservice.NewService(externalservice.NewRepo(db), enc).Get(ctx, "svc-k8s"); err != nil || es.Offers(externalservice.OfferKubernetesGPUs) {
+	if es, err := externalservice.NewService(externalservice.NewRepo(db), enc).Get(ctx, "svc-k8s"); err != nil || es.Offered(externalservice.OfferKubernetesGPUs) {
 		t.Fatalf("the offer of a version opened what the operator closed: %v, %v", es, err)
 	}
 	if v := versions(); v[version] != "pve1=9212" || v["1.34.2"] != "pve1=9300" {

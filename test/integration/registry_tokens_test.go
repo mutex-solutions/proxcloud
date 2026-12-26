@@ -161,6 +161,11 @@ func (f *regFixture) addSecondRegistry(t *testing.T) {
 
 func TestRegistryLocations(t *testing.T) {
 	f := newRegFixture(t)
+	// Tokens issued before the upgrade had no registry ID.
+	id, _ := f.mint(sbxA, "pa", `{"name":"legacy"}`)
+	if ok, err := f.db.C("registry_tokens").SetByID(t.Context(), id, nil, []string{"registryId"}); err != nil || !ok {
+		t.Fatal("remove registry scope:", err)
+	}
 	f.addSecondRegistry(t)
 	f.h.SetRegistryHTTPForTest(&http.Client{Transport: registryStub(func(string) string { return `{"repositories":["pa/app"]}` })})
 	check := func(path string, status int, part string) string {
@@ -177,7 +182,6 @@ func TestRegistryLocations(t *testing.T) {
 	check("registry/repositories?location=east&serviceId=reg", 404, "")
 	check("registry/repositories?location=east&serviceId=reg2", 200, `"app"`)
 	check("registry/tags?location=unknown", 400, "location")
-	f.mint(sbxA, "pa", `{"name":"legacy"}`)
 	code, body := f.do(sbxA, "POST", "/project/pa/registry/tokens?serviceId=reg2", `{"name":"east-only"}`)
 	if code != 200 {
 		t.Fatal(code, body)
@@ -194,7 +198,9 @@ func TestRegistryLocations(t *testing.T) {
 			t.Errorf("login for %s: %d, want %d", host, got, want)
 		}
 	}
-	check("registry/tokens?location=east", 200, "east-only")
+	if body := check("registry/tokens?location=east", 200, "east-only"); !strings.Contains(body, "legacy") {
+		t.Error("the project-wide token is missing from the second registry")
+	}
 	if body := check("registry/tokens?serviceId=reg", 200, "legacy"); strings.Contains(body, "east-only") {
 		t.Error("the list ignored the registry picker")
 	}

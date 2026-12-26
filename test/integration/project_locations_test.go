@@ -288,8 +288,10 @@ func TestProjectLocations(t *testing.T) {
 			s.insert(t, "linked", cloud.TypeKubernetesCluster, "existing", nil)
 			set("externalService", "linked", pgdoc.M{"config.services.kubernetes.r-b": false})
 			get("/project/p1/resource-types", &places)
-			if slices.ContainsFunc(places.Data, func(entry locationEntry) bool { return entry.ServiceID == "linked" }) {
-				t.Error("closed Kubernetes provider still offered")
+			if !slices.ContainsFunc(places.Data, func(entry locationEntry) bool {
+				return entry.Location == "a" && entry.ServiceID == "linked" && entry.Counts[cloud.TypeKubernetesCluster] == 1 && len(entry.ResourceTypes) == 0
+			}) {
+				t.Errorf("expected the existing cluster's location without a Kubernetes offer: %+v", places)
 			}
 			type service struct{ ID, Location string }
 			var services struct{ Data []service }
@@ -304,6 +306,36 @@ func TestProjectLocations(t *testing.T) {
 			}
 			if list("type=KEYPAIR&location=other") != list("type=KEYPAIR") {
 				t.Error("keys are global")
+			}
+
+			// Only the database provider is attached in c. Another project's database must not keep c visible.
+			mustInsert(t, s.db, "externalService", proxmoxRow("c", "r-c"))
+			mustInsert(t, s.db, "externalService", pgdoc.M{"_id": "db", "type": "CLOUD", "status": "PUBLIC", "config": pgdoc.M{
+				"provider": "dbaas", "proxmoxServiceId": "c", "regions": pgdoc.M{"r-db": pgdoc.M{}},
+				"services": pgdoc.M{"database": pgdoc.M{"r-db": true}},
+			}})
+			set("project", "p1", pgdoc.M{"services": []pgdoc.M{{"serviceId": "a"}, {"serviceId": "b"}, {"serviceId": "db", "region": "r-db"}}})
+			id := s.insert(t, "db", cloud.TypeDatabaseCluster, "orders", nil)
+			for _, change := range []pgdoc.M{
+				{"config.regions": pgdoc.M{}},
+				{"config.regions.r-db": pgdoc.M{}, "config.services.database.r-db": false},
+			} {
+				set("externalService", "db", change)
+				get("/project/p1/resource-types", &places)
+				if !slices.ContainsFunc(places.Data, func(entry locationEntry) bool {
+					return entry.Location == "c" && entry.ServiceID == "db" && entry.Counts[cloud.TypeDatabaseCluster] == 1 && len(entry.ResourceTypes) == 0
+				}) {
+					t.Errorf("closed database location missing after %v: %+v", change, places)
+				}
+			}
+			var databases struct{ Data []cloud.CloudResource }
+			if err := json.Unmarshal([]byte(list("type=DATABASE_CLUSTER&location=c")), &databases); err != nil || len(databases.Data) != 1 || databases.Data[0].ID != id {
+				t.Fatalf("retained database: %+v, %v", databases, err)
+			}
+			set("cloudResource", id, pgdoc.M{"projectId": "other"})
+			get("/project/p1/resource-types", &places)
+			if len(places.Data) != 2 {
+				t.Errorf("another project's database kept a closed location: %+v", places)
 			}
 		})
 	}

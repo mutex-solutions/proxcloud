@@ -290,7 +290,7 @@ func TestRegistryUseInClusterMissingLegacySecret(t *testing.T) {
 			if tc.conflict != "" {
 				f.addSecondRegistry(t)
 			}
-			code, body := f.use(sbxA, "pa", "c-a", "shop")
+			code, body := f.do(sbxA, "POST", "/project/pa/registry/cluster-access?serviceId=reg", `{"clusterId":"c-a","namespace":"shop"}`)
 			if tc.conflict != "" {
 				f.want("shared Secret", code, http.StatusConflict, body, tc.conflict)
 				if f.api.writes != 1 || len(f.tokens("pa")) != 1 {
@@ -306,6 +306,31 @@ func TestRegistryUseInClusterMissingLegacySecret(t *testing.T) {
 			f.want("old login", code, http.StatusUnauthorized, msg, "revoked")
 			f.onlyToken("replacement")
 		})
+	}
+}
+
+func TestRegistryCustomerWritesNeedAChoice(t *testing.T) {
+	f := newClusterFixture(t)
+	f.addSecondRegistry(t)
+	code, body := f.do(sbxA, "POST", "/project/pa/registry/tokens", `{"name":"ambiguous"}`)
+	if code != http.StatusBadRequest || !strings.Contains(body, "x-service-id") {
+		t.Errorf("unnamed token: %d, want 400 with the registry selector", code)
+	}
+	code, body = f.use(sbxA, "pa", "c-a", "shop")
+	f.want("unnamed cluster access", code, http.StatusBadRequest, body, "x-service-id")
+	if ok, err := f.db.C("externalService").SetByID(t.Context(), "reg", pgdoc.M{"status": externalservice.StatusDisabled}, nil); err != nil || !ok {
+		t.Fatal("disable the first registry:", err)
+	}
+	code, body = f.use(sbxA, "pa", "c-a", "shop")
+	f.want("one disabled registry", code, http.StatusBadRequest, body, "x-service-id")
+	if f.api.writes != 0 || len(f.tokens("pa")) != 0 {
+		t.Fatal("an unnamed request changed the Secret or tokens")
+	}
+	if _, err := f.h.IssueRegistryToken(t.Context(), "pa", "pa/functions/fn-1", "build", time.Now().Add(time.Hour), "att"); err != nil {
+		t.Fatal(err)
+	}
+	if rows := f.tokens("pa"); len(rows) != 1 || rows[0]["registryId"] != nil {
+		t.Fatal("build logins must not name a registry")
 	}
 }
 
@@ -621,8 +646,8 @@ func TestRegistryUseInClusterSameIDTwice(t *testing.T) {
 		t.Fatalf("delete: %d %s", code, body)
 	}
 	check("the twin deleted", map[string]int{"the first": http.StatusOK, "the twin": http.StatusUnauthorized})
-	if n := len(f.tokens("pa")); n != 1 {
-		t.Errorf("%d tokens, want the first cluster's", n)
+	if found, err := f.db.C("registry_tokens").Exists(t.Context(), pgdoc.M{"_id": hashOf(tokens["the twin"])}); err != nil || found {
+		t.Errorf("deleted cluster's login hash: found=%v, err=%v", found, err)
 	}
 }
 
@@ -639,8 +664,9 @@ func TestRegistryUseInClusterDeletedMeanwhile(t *testing.T) {
 		before := f.api.writes
 		code, body := f.use(sbxA, "pa", id, "shop")
 		f.want(what, code, status, body, msg)
-		if n := len(f.tokens("pa")); n != 0 || f.api.writes-before != writes {
-			t.Errorf("%s: %d tokens left, %d writes, want 0 and %d", what, n, f.api.writes-before, writes)
+		n, err := f.db.C("registry_tokens").Count(ctx, pgdoc.M{"projectId": "pa", "kind": "cluster"})
+		if err != nil || n != 0 || f.api.writes-before != writes {
+			t.Errorf("%s: %d cluster tokens left, %d writes, want 0 and %d: %v", what, n, f.api.writes-before, writes, err)
 		}
 		f.api.before = nil
 	}

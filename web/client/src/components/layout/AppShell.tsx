@@ -86,9 +86,9 @@ function navGroups(pid: string): Group[] {
     {
       label: "Platform",
       items: [
-        { to: `${p}/kubernetes`, label: "Kubernetes", icon: Boxes, service: "kubernetes" },
+        { to: `${p}/kubernetes`, resourceType: "KUBERNETES_CLUSTER", label: "Kubernetes", icon: Boxes, service: "kubernetes" },
         // DatabaseZap: plain Database is taken by object storage above.
-        { to: `${p}/databases`, label: "Databases", icon: DatabaseZap, service: "database" },
+        { to: `${p}/databases`, resourceType: "DATABASE_CLUSTER", label: "Databases", icon: DatabaseZap, service: "database" },
         { to: `${p}/sandboxes`, resourceType: "SANDBOX", label: "Sandboxes", icon: SquareTerminal, service: "sandbox" },
         { to: `${p}/functions`, resourceType: "FUNCTION", label: "Functions", icon: SquareFunction, service: "sandbox", functions: true },
         { to: `${p}/registry`, resourceType: "REGISTRY", label: "Container registry", icon: Package, service: "registry", waitForMenu: true },
@@ -148,13 +148,15 @@ function useNavGate(pid: string) {
       // An operator's custom link with the same name is not an enabled service.
       if (service ? service.enabled !== true || service.newMenuItem === true : !retained) return false
     }
+    // As in useLocations, a managed provider without a location is available everywhere.
+    const providers = type === "KUBERNETES_CLUSTER" || type === "DATABASE_CLUSTER" ? locations.data : places
     // Keep the site menu on single-location projects. A function needs a sandbox service that runs functions here.
     if (type && !retained && ["BUCKET", "SHARE", "SANDBOX", "FUNCTION", "REGISTRY"].includes(type)) {
       if (at && !locations.data?.some((entry) => (!entry.location || entry.location === at) &&
         entry.resourceTypes?.includes(it.functions ? "SANDBOX" : type) &&
         (!it.functions || functionsOn.some((s) => s.id === entry.serviceId)))) return false
-    } else if ((places.length || noProviders) && type && type !== "TOTAL" && !retained && !places.some((entry) =>
-      (!at || entry.location === at) && entry.resourceTypes?.includes(type === "LOAD_BALANCER" ? "NETWORK" : type)
+    } else if ((places.length || noProviders) && type && type !== "TOTAL" && !retained && !providers?.some((entry) =>
+      (!at || !entry.location || entry.location === at) && entry.resourceTypes?.includes(type === "LOAD_BALANCER" ? "NETWORK" : type)
     )) return false
     if (it.feature && featureSet && !featureSet.has(it.feature)) return false
     if (it.cloudFeature && !cloudFeatures.has(it.cloudFeature)) return false
@@ -239,7 +241,7 @@ export function AppShell() {
   // Wait for the project-wide gate before looking up a deep link. The row can then move us to its own location.
   const waiting = item && (item.service || item.feature || item.cloudFeature) && (gate.pending || (item.functions && gate.servicesPending))
   const base = !waiting && item?.resourceType && gate.allows(item) ? match?.pathnameBase : undefined
-  const { pending, selection, searchPlaces } = useLocationSwitch(pid, base, rowId)
+  const { pending, selection, searchPlaces } = useLocationSwitch(pid, base, rowId, item?.resourceType)
   const at = selection?.current.location
   const gatedGroups = gatedNavGroups(pid, gate, at)
   const hidden = item && !gate.allows(item, at) ? item : undefined

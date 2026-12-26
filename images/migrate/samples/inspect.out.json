@@ -1,0 +1,1 @@
+{"version":1,"os":"linux","bootDisk":0,"clean":true,"cloudInit":true,"agentInstalled":false,"nics":[{"name":"ens33","addresses":["192.0.2.12"]}]}

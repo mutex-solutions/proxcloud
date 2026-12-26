@@ -8,7 +8,7 @@
 // UPGRADE / UPDATE_SYSTEM_IMAGE / SET_AUTOSCALE / SET_SSO / SET_CUSTOM_DOMAIN / MANAGE_ACCESS / RESET_USER_PASSWORD /
 // GET_LOGS / SET_PARAMETERS / SET_READ_ENDPOINT / SET_BACKUP / CREATE_BACKUP / LIST_BACKUPS /
 // SET_INDEX_POLICIES.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import {
   completedBackups, confirmRestoreSource, offeredReplicas, restoreIdentity, restoreSourcesFor,
@@ -47,7 +47,7 @@ import { fmtDateTime, timeAgo } from "@/lib/format"
 import { DatabaseBackups, LastGoodBackup } from "./DatabaseBackups"
 import { backupCeiling, backupLocation, closesConnections } from "./backupPolicy"
 import { backUpFirst } from "./backupRuns"
-import { useLocations, useProjectId, useProjectServices } from "@/lib/hooks"
+import { LocationContext, locationName, useListLocation, useLocations, useProjectId, useProjectServices } from "@/lib/hooks"
 import type { CloudResource, DatabaseEngineOffer, DatabaseLimits, Location, ProjectService } from "@/lib/types"
 
 type Db = Record<string, any>
@@ -244,7 +244,7 @@ function useDatabasesData(pid: string) {
   const services = useProjectServices(pid)
 
   const dLocs = useMemo(
-    () => (locations.data ?? []).filter((l) => l.provider === "dbaas" && l.serviceId && l.region),
+    () => (locations.data ?? []).filter((l) => l.provider === "dbaas" && l.serviceId && l.region && l.resourceTypes?.includes("DATABASE_CLUSTER")),
     [locations.data],
   )
   const dLoc = dLocs[0]
@@ -282,11 +282,14 @@ function useDatabasesData(pid: string) {
     [dLoc?.serviceId, dLocs],
   )
 
+  // Keep the list and its optimistic detail edits on the same location key.
+  const location = useListLocation("DATABASE_CLUSTER")
+  const queryKey = useMemo(() => ["cloud", pid, "DATABASE_CLUSTER", ...(location ? [location] : [])], [pid, location])
   const clusters = useQuery({
-    queryKey: ["cloud", pid, "DATABASE_CLUSTER"],
+    queryKey,
     queryFn: () =>
-      apiFetch<CloudResource[]>(`/project/${pid}/resource?type=DATABASE_CLUSTER`, { method: "POST", cloud: dScope }),
-    enabled: !!pid && !!dScope,
+      apiFetch<CloudResource[]>(`/project/${pid}/resource?type=DATABASE_CLUSTER${location}`, { method: "POST", cloud: dScope }),
+    enabled: !!pid,
     // A settled database whose disk is measured is read again as often as the disk is: it can fill, and writes can fail,
     // while everything else on the page stays as it is. Also before the first reading, which comes minutes after a new
     // database is READY. Only while the page is visible (the query's default).
@@ -305,13 +308,13 @@ function useDatabasesData(pid: string) {
   // single source both pages read; the next (live read-through) refetch overwrites with truth.
   const patchDatabase = useCallback(
     (id: string, patch: Record<string, any>) => {
-      qc.setQueryData<CloudResource[]>(["cloud", pid, "DATABASE_CLUSTER"], (rows) =>
+      qc.setQueryData<CloudResource[]>(queryKey, (rows) =>
         rows?.map((r) =>
           r.id === id ? { ...r, data: { ...r.data, database: { ...(r.data?.database ?? {}), ...patch } } } : r,
         ),
       )
     },
-    [qc, pid],
+    [qc, queryKey],
   )
 
   return { dLocs, dScope, clusters, locations, services, serviceFor, enginesFor, platformVersionFor, rowServiceId, rowScope, invalidate, patchDatabase }
@@ -324,7 +327,7 @@ export default function DatabasesPage() {
 
 function ProjectDatabases({ pid }: { pid: string }) {
   const navigate = useNavigate()
-  const { dLocs, dScope, clusters, locations, services, serviceFor, enginesFor, invalidate } = useDatabasesData(pid)
+  const { dLocs, dScope, clusters, locations, services, serviceFor, enginesFor, rowScope, invalidate } = useDatabasesData(pid)
   const { data, isLoading, isError, error, refetch, isFetching } = clusters
 
   const [create, setCreate] = useState<{ restore?: InitialRestore; key?: string } | null>(null)
@@ -342,7 +345,13 @@ function ProjectDatabases({ pid }: { pid: string }) {
   const createLoc = initialRestore
     ? restoreSources.find((s) => s.id === initialRestore.sourceId && (initialRestore.snapshot === undefined ||
       (initialRestore.snapshot && sameRestoreSource(s, initialRestore.snapshot))))?.location
-    : dLocs.find((l) => locKeyOf(l) === createLocKey) ?? dLocs[0]
+    : dLocs.find((l) => locKeyOf(l) === createLocKey) ?? (create ? undefined : dLocs[0])
+  // Do not let a refresh reorder providers under an open form.
+  const openCreate = () => {
+    if (!createLoc) return
+    setCreateLocKey(locKeyOf(createLoc))
+    setCreate({})
+  }
   const createScope: CloudScope | undefined =
     createLoc?.serviceId && createLoc?.region ? { serviceId: createLoc.serviceId, region: createLoc.region } : undefined
   const createEngines = useMemo(() => enginesFor(createLoc?.serviceId), [enginesFor, createLoc?.serviceId])
@@ -378,7 +387,7 @@ function ProjectDatabases({ pid }: { pid: string }) {
   }, [fromHistory, listParams, setListParams])
 
   const del = useMutation({
-    mutationFn: (r: CloudResource) => apiFetch(`/project/${pid}/cloud/${r.id}`, { method: "DELETE", cloud: dScope }),
+    mutationFn: (r: CloudResource) => apiFetch(`/project/${pid}/cloud/${r.id}`, { method: "DELETE", cloud: rowScope(r) }),
     onSuccess: () => {
       toast.success("Database deletion requested")
       setToDelete(null)
@@ -500,11 +509,11 @@ function ProjectDatabases({ pid }: { pid: string }) {
             <Button variant="outline" size="sm" onClick={() => {
               if (locations.isError) void locations.refetch()
               if (services.isError) void services.refetch()
-              if (dScope) void refetch()
+              void refetch()
             }} disabled={isFetching} aria-label="Refresh">
               <RefreshCw className={isFetching ? "size-4 animate-spin" : "size-4"} />
             </Button>
-            <Button size="sm" onClick={() => setCreate({})} disabled={!dScope}>
+            <Button size="sm" onClick={openCreate} disabled={!dScope}>
               <Plus className="size-4" /> Create database
             </Button>
           </>
@@ -513,11 +522,12 @@ function ProjectDatabases({ pid }: { pid: string }) {
 
       {!isLoading && !isError && !data?.length ? (
         <EmptyState
+          resourceType="DATABASE_CLUSTER"
           icon={DatabaseZap}
           title="No databases yet"
           hint="Create a managed database — pick an engine and a size; the platform runs it for you."
           action={
-            <Button onClick={() => setCreate({})} disabled={!dScope}>
+            <Button onClick={openCreate} disabled={!dScope}>
               <Plus className="size-4" /> Create database
             </Button>
           }
@@ -594,11 +604,17 @@ export function DatabaseClusterDetailPage() {
   const { clusters, services, locations, serviceFor, enginesFor, platformVersionFor, rowServiceId, rowScope, invalidate, patchDatabase } =
     useDatabasesData(pid)
   const resource = (clusters.data ?? []).find((r) => r.id === resourceId)
+  const selection = useContext(LocationContext)
+  const listPath = `/p/${pid}/databases${selection?.search ?? ""}`
   const rowLocation = resource && rowScope(resource)
-  const location = resource && backupLocation(resource, locations.data ?? [])
+  // A legacy row with no service ID must not become unambiguous just because the switch hid another provider.
+  const all = useLocations(pid, { all: true, retryOnMount: false })
+  const offer = resource && backupLocation(resource, all.data ?? [])
+  // A stamped row still owns its history after the provider stops selling databases.
+  const location = resource?.serviceId && resource.region ? rowLocation : offer
   const backupService = resource && serviceFor(location?.serviceId ?? rowServiceId(resource))
-  const backupScope = !clusters.isError && !services.isError && !locations.isError && location?.serviceId === backupService?.id &&
-    services.data?.filter((s) => s.id === location?.serviceId).length === 1 ? location : undefined
+  const backupScope = !clusters.isError && !services.isError && !locations.isError && (!resource?.projectId || resource.projectId === pid) &&
+    location?.serviceId === backupService?.id && services.data?.filter((s) => s.id === location?.serviceId).length === 1 ? location : undefined
   const [deleteOpen, setDeleteOpen] = useState(false)
 
   const del = useMutation({
@@ -607,7 +623,7 @@ export function DatabaseClusterDetailPage() {
     onSuccess: () => {
       toast.success("Database deletion requested")
       setTimeout(invalidate, 1500)
-      navigate(`/p/${pid}/databases`)
+      navigate(listPath)
     },
     onError: (e: Error) => toast.error(e.message),
   })
@@ -622,7 +638,7 @@ export function DatabaseClusterDetailPage() {
         description={resource ? endpointOf(database(resource)) || "endpoint pending…" : undefined}
         actions={
           <>
-            <Button variant="outline" size="sm" onClick={() => navigate(`/p/${pid}/databases`)}>
+            <Button variant="outline" size="sm" onClick={() => navigate(listPath)}>
               <ArrowLeft className="size-4" /> All databases
             </Button>
             <Button
@@ -646,7 +662,7 @@ export function DatabaseClusterDetailPage() {
           title="Database not found"
           hint="It may have been deleted, or the link is stale."
           action={
-            <Button variant="outline" onClick={() => navigate(`/p/${pid}/databases`)}>
+            <Button variant="outline" onClick={() => navigate(listPath)}>
               <ArrowLeft className="size-4" /> Back to databases
             </Button>
           }
@@ -656,6 +672,8 @@ export function DatabaseClusterDetailPage() {
           key={JSON.stringify([pid, restoreIdentity(resource), rowLocation?.serviceId, rowLocation?.region])}
           pid={pid}
           scope={rowLocation}
+          locationLabel={selection && locations.data?.some((l) => l.location && l.serviceId === resource.serviceId)
+            ? locationName(selection.current) : resource.region}
           resource={resource}
           engines={enginesFor(rowServiceId(resource))}
           limits={serviceFor(rowServiceId(resource))?.databaseLimits}
@@ -665,6 +683,7 @@ export function DatabaseClusterDetailPage() {
           platformVersion={platformVersionFor(rowServiceId(resource))}
           backupService={backupService}
           backupScope={backupScope}
+          backupOffered={!!offer}
           paramCatalog={serviceFor(rowServiceId(resource))?.databaseParameters}
           onDeleted={() => setDeleteOpen(true)}
           onPatch={(patch) => patchDatabase(resource.id, patch)}
@@ -722,6 +741,7 @@ function DatabaseFormDialog({
   onSubmit: (body: Record<string, any>) => Promise<void>
 }) {
   const [name, setName] = useState("")
+  const selection = useContext(LocationContext)
   // Keep the intent even if the query fails or a refetch drops the row. A later
   // row with the same external id must not silently redirect an existing draft.
   // undefined = not resolved yet (or explicitly starting empty); null =
@@ -886,7 +906,7 @@ function DatabaseFormDialog({
   }
 
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && onClose()} hasDraft={!!engineSel || preset !== "S" || !!initialRestore}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>Create database</DialogTitle>
@@ -905,9 +925,10 @@ function DatabaseFormDialog({
           ) : restoreSource && interrupted ? (
             <p role="alert" className="text-sm text-destructive">Database information refreshed. Review the source and try again. No create request was sent.</p>
           ) : null}
+          {!restoring && !locKey && <p role="alert">This provider is no longer available. Close the form and try again.</p>}
           {locations.length > 1 && (
             <div className="grid gap-2">
-              <Label htmlFor="db-location">Location</Label>
+              <Label htmlFor="db-location">{selection ? "Provider" : "Location"}</Label>
               <Select
                 value={locKey}
                 disabled={restoring}
@@ -928,7 +949,7 @@ function DatabaseFormDialog({
                   {locations.map((l) => (
                     <SelectItem key={locKeyOf(l)} value={locKeyOf(l)}>
                       {l.displayName || l.region}
-                      {l.serviceName ? ` — ${l.serviceName}` : ""}
+                      {l.serviceName || selection ? ` — ${l.serviceName || l.serviceId}` : ""}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -1265,9 +1286,10 @@ type ConnectionInfo = {
 }
 
 function DatabaseDetail({
-  pid, scope, resource, engines, limits, maxNewReplicas, placementNote, autoscaleRefusal, platformVersion, backupService, backupScope, paramCatalog, onDeleted, onPatch,
+  pid, scope, locationLabel, resource, engines, limits, maxNewReplicas, placementNote, autoscaleRefusal, platformVersion, backupService, backupScope, backupOffered, paramCatalog, onDeleted, onPatch,
 }: {
   pid: string
+  locationLabel?: string
   scope: CloudScope | undefined
   resource: CloudResource
   engines: Record<string, DatabaseEngineOffer>
@@ -1278,6 +1300,7 @@ function DatabaseDetail({
   platformVersion: string
   backupService?: ProjectService
   backupScope?: CloudScope
+  backupOffered: boolean
   // Per-engine tunable catalog from the service DTO — the configuration form renders from
   // this, so it can never offer a setting the server allowlist would reject.
   paramCatalog?: Record<string, unknown[]>
@@ -1487,7 +1510,7 @@ function DatabaseDetail({
                   <DbRow k="Storage" v={diskOf(d) || "\u2014"} />
                   {disk && <DbRow k="Disk in use" v={diskUseText(disk, replicas)} />}
                   <DbRow k="Storage class" v={(d.storage_class as string) || "cluster default"} mono />
-                  <DbRow k="Location" v={resource.region || "\u2014"} />
+                  <DbRow k="Location" v={locationLabel || "\u2014"} />
                   <DbRow k="Platform" v={`${(d.chart_version as string) || "\u2014"}${platformVersion && platformVersion !== d.chart_version ? ` (pin ${platformVersion})` : ""}`} mono />
                   {d.last_backup && <DbRow k="Last good backup" v={<LastGoodBackup db={d} />} />}
                   {engine === "mariadb" && d.restored_from?.backup_at && (
@@ -1666,7 +1689,7 @@ function DatabaseDetail({
 
           {supports(engine, "BACKUP") && backupConfigured && (
             <TabsContent value="backups" className="mt-4">
-              <DatabaseBackups pid={pid} resource={resource} scope={backupScope} service={backupService} />
+              <DatabaseBackups pid={pid} resource={resource} scope={backupScope} service={backupService} offered={backupOffered} />
             </TabsContent>
           )}
 
@@ -2716,7 +2739,8 @@ function AccessDialog({
   }
 
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && onClose()}
+      hasDraft={removesData || us !== expected.users || rs.length !== roles.length || newRoleActions.join() !== "read"}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl" onInteractOutside={(e) => { if (step) e.preventDefault() }}>
         <DialogHeader>
           <DialogTitle>{accessLabel(engine)}</DialogTitle>
@@ -3074,10 +3098,11 @@ function ParametersDialog({
     delete next[name]
     setVals(next)
   }
-  const willRestart = defs.some((d) => d.restart && (vals[d.name] ?? "") !== (current[d.name] ?? ""))
+  const changed = defs.filter((d) => (vals[d.name] ?? "") !== (current[d.name] ?? ""))
+  const willRestart = changed.some((d) => d.restart)
 
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && onClose()} hasDraft={changed.length > 0}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>Configuration</DialogTitle>
@@ -3185,7 +3210,7 @@ function IndexPoliciesDialog({
   }
 
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && onClose()} hasDraft={ps.length !== policies.length}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Index policies</DialogTitle>

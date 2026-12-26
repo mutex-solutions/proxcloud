@@ -19,6 +19,57 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 )
 
+// A pending build holds the project's last GPU everywhere, but its server slot only where it is being built.
+func TestPVEGPUQuotaAcrossLocations(t *testing.T) {
+	ctx := t.Context()
+	db, _ := serverJobDB(ctx, t, nil)
+	h := &Handler{cloud: cloud.NewRepo(db)}
+	h.SetPVEReservations(NewPVEReservationRepo(db))
+	h.SetSDNLock(lock.New(db))
+	proj := &Project{ID: "p1", Quota: map[string]any{"servers": 1, "gpu": map[string]any{"nvidia-p40": 1}}}
+	first, second := &externalservice.ExternalService{ID: "east"}, &externalservice.ExternalService{ID: "west"}
+	demand := pveQuotaDemand{Servers: 1}
+	reserve := func(es *externalservice.ExternalService) func() {
+		_, release, herr := h.reservePVEServer(ctx, proj, es, demand, "NVIDIA_P40", 1, "")
+		if herr != nil && (herr.Status != http.StatusConflict || herr.Msg != "GPU quota exceeded for nvidia-p40: 1 in use, 1 requested, limit 1") {
+			t.Errorf("%s: unexpected refusal: %d %s", es.ID, herr.Status, herr.Msg)
+		}
+		return release
+	}
+	for round := range 10 {
+		held := reserve(first)
+		if held == nil || reserve(second) != nil {
+			t.Fatalf("round %d: only %s should get the GPU", round, first.ID)
+		}
+		if err := h.enforcePVEQuota(ctx, proj, second, demand); err != nil {
+			t.Fatalf("a server without a GPU in %s: %s", second.ID, err.Msg)
+		}
+		held()
+		retry := reserve(second)
+		if retry == nil {
+			t.Fatalf("round %d: %s refused after release", round, second.ID)
+		}
+		retry()
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var a, b func()
+		wg.Go(func() { <-start; a = reserve(first) })
+		wg.Go(func() { <-start; b = reserve(second) })
+		close(start)
+		wg.Wait()
+		if (a == nil) == (b == nil) {
+			t.Fatalf("round %d: simultaneous creates in %s and %s passed: %t, %t; want one", round, first.ID, second.ID, a != nil, b != nil)
+		}
+		if a != nil {
+			a()
+		} else {
+			b()
+		}
+		first, second = second, first
+	}
+}
+
 // Fifty server creates sent together against a quota of three servers: each one's row exists only minutes later, so
 // the rows alone let all fifty pass. With the reservation exactly three pass, whatever the order, and the three that
 // are released make room again. Before all that, a first create that could not make the tables does not leave them

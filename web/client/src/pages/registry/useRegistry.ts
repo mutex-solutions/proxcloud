@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query"
 import { useProviderChoice } from "@/components/provider-choice"
-import { useCursorList, useLocations } from "@/lib/hooks"
+import { useCursorList, useLocations, useProjectServices } from "@/lib/hooks"
 import { apiFetch, type CloudScope } from "@/lib/api"
 import type { Registry, RegistryTag } from "@/lib/types"
 
@@ -9,10 +9,13 @@ import type { Registry, RegistryTag } from "@/lib/types"
 export const loginCommand = (host: string) => `docker login ${host} --username token`
 
 export function useRegistry(pid: string, enabled = true) {
-  const providers = useLocations(pid, { retryOnMount: false }).data ?? []
-  const { search, scope, picker } = useProviderChoice(providers.filter((p) => p.resourceTypes?.includes("REGISTRY")))
-  const cloud = search ? scope : undefined
-  const target = { cloud, search, key: search ? [cloud?.serviceId, search] : [] }
+  const registries = useLocations(pid, { retryOnMount: false }).data?.filter((p) => p.resourceTypes?.includes("REGISTRY")) ?? []
+  // Disabled registries are still attached but missing from resource-types.
+  const attached = useProjectServices(pid).data?.filter((s) => s.provider === "registry") ?? []
+  const several = registries.length > 1 || attached.length > 1
+  const { search, scope, picker } = useProviderChoice(registries, several)
+  const cloud = search || several ? scope : undefined
+  const target = { cloud, search, key: search || cloud ? [cloud?.serviceId, search] : [] }
   const info = useRegistryInfo(pid, target, enabled)
   return { ...info, target, picker }
 }

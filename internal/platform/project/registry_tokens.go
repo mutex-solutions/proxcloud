@@ -65,11 +65,11 @@ type registryToken struct {
 	Name      string `json:"name"`
 	Hint      string `json:"hint"` // pcr_1234…abcd
 	Push      bool   `json:"push"`
-	// Legacy tokens are project-wide. New tokens from the location switch name just one registry.
-	RegistryID string `json:"registryId,omitempty"`
+	// RegistryID is the registry at issue, absent on older tokens and build logins.
 	// Repository, Tag and RefID are a build's: the one repository it may use, the one tag, and the attempt it belongs to.
 	// ServiceID, RefID and Namespace are a cluster's: its provider, its external id there, and the namespace that has the
 	// token (registry_cluster.go).
+	RegistryID string     `json:"registryId,omitempty"`
 	Repository string     `json:"repository,omitempty"`
 	Tag        string     `json:"tag,omitempty"`
 	ServiceID  string     `json:"serviceId,omitempty"`
@@ -110,7 +110,12 @@ func (h *Handler) newRegistryToken(ctx context.Context, t *registryToken) (strin
 		if err := refuseNewUsage(&p); err != nil {
 			return err
 		}
-		if _, err := h.registryTakesTokens(ctx, &p, t.RegistryID); err != nil {
+		es, err := h.registryTakesTokens(ctx, &p, t.RegistryID)
+		// A registry selected before the lock may no longer be attached.
+		if t.Kind != registry.KindBuild && (errors.Is(err, errNoRegistry) || err == nil && t.RegistryID != es.ID) {
+			return conflict("The project's registry changed. Try again")
+		}
+		if err != nil {
 			return err
 		}
 		if t.Kind == registry.KindCluster {
@@ -177,6 +182,39 @@ func (h *Handler) registryTakesTokens(ctx context.Context, p *Project, named str
 		return nil, errNoRegistry
 	case es.IsDisabled():
 		return nil, conflict(registryDisabled)
+	}
+	return es, nil
+}
+
+// customerRegistry checks the destination and offer before locking the project or contacting a cluster.
+func (h *Handler) customerRegistry(ctx context.Context, p *Project, named string) (*externalservice.ExternalService, error) {
+	es, err := h.registryTakesTokens(ctx, p, named)
+	if err == nil && named == "" {
+		// Even a disabled second registry counts: disabling one must not redirect a write to another.
+		other, err := h.registryOf(ctx, p, "", []string{es.ID})
+		if err != nil {
+			return nil, err
+		}
+		if other != nil {
+			return nil, httpx.BadRequest("This project has several registries. Choose one with x-service-id or ?serviceId=")
+		}
+	}
+	if err != nil || es.Offered("registry") {
+		return es, err
+	}
+	// Refuse only when both reads show no use. Older tokens did not name a registry.
+	used, err := h.regTokens.Exists(ctx, pgdoc.M{
+		"projectId": p.ID, "kind": pgdoc.M{"$in": []string{registry.KindUser, registry.KindCluster, "revoked"}},
+		"$or": []pgdoc.M{{"registryId": es.ID}, {"registryId": nil}},
+	})
+	if err != nil || used {
+		return es, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, registryPingTimeout)
+	defer cancel()
+	repos, err := h.projectRepositories(ctx, es, p.ID)
+	if err == nil && len(repos) == 0 {
+		return nil, requireOffer(es, "registry")
 	}
 	return es, nil
 }
@@ -268,11 +306,17 @@ func (h *Handler) registryTokenCreate(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	t := &registryToken{ProjectID: p.ID, RegistryID: named, Kind: registry.KindUser, Name: req.Name, Push: req.Push, Sub: u.Sub, ExpiresAt: req.ExpiresAt}
+	t := &registryToken{ProjectID: p.ID, Kind: registry.KindUser, Name: req.Name, Push: req.Push, Sub: u.Sub, ExpiresAt: req.ExpiresAt}
 	if t.expired(time.Now()) {
 		h.fail(w, httpx.BadRequest("expiresAt must be in the future"))
 		return
 	}
+	es, err := h.customerRegistry(r.Context(), p, named)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	t.RegistryID = es.ID
 	secret, err := h.newRegistryToken(r.Context(), t)
 	if err != nil {
 		h.fail(w, err)
@@ -292,21 +336,55 @@ func (h *Handler) registryTokenDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	filter := customerRegistryTokens(p.ID)
 	filter["_id"] = chi.URLParam(r, "tokenId")
-	var t registryToken
-	found, err := h.regTokens.FindOne(r.Context(), filter, &t)
-	if err == nil && found {
-		found, err = h.regTokens.DeleteOne(r.Context(), filter)
-	}
+	tokens, err := h.revokeCustomerRegistryTokens(r.Context(), p, filter)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	if !found {
+	if len(tokens) == 0 {
 		httpx.Err(w, http.StatusNotFound, http.StatusNotFound, "registry token not found")
 		return
 	}
-	h.registryTokenAudit(u, p, audit.ActionDelete, &t)
+	h.registryTokenAudit(u, p, audit.ActionDelete, &tokens[0])
 	httpx.OK(w, map[string]any{})
+}
+
+// A member can revoke one login, or a cluster deletion can revoke several.
+// Remove the hashes even for older replicas and keep one non-login row per registry.
+func (h *Handler) revokeCustomerRegistryTokens(ctx context.Context, p *Project, filter pgdoc.M) ([]registryToken, error) {
+	var tokens []registryToken
+	if err := h.regTokens.Find(ctx, filter, &tokens); err != nil || len(tokens) == 0 {
+		return nil, err
+	}
+	registries := map[string]bool{}
+	for _, t := range tokens {
+		registries[t.RegistryID] = true
+	}
+	// A detached or unreadable provider must not prevent revoking older tokens.
+	if registries[""] {
+		if es, _ := h.registryOf(ctx, p, "", nil); es != nil {
+			delete(registries, "")
+			registries[es.ID] = true
+		}
+	}
+	err := h.regTokens.DB().WithTx(ctx, func(ctx context.Context) error {
+		n, err := h.regTokens.DeleteMany(ctx, filter)
+		if err != nil || n == 0 {
+			tokens = nil
+			return err
+		}
+		for id := range registries {
+			row := pgdoc.M{"projectId": p.ID, "kind": "revoked"}
+			if id != "" {
+				row["registryId"] = id
+			}
+			if err := h.regTokens.Upsert(ctx, "revoked/"+p.ID+"/"+id, row); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return tokens, err
 }
 
 // ---- the token service -------------------------------------------------------------------------

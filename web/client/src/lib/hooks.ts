@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef } from "react"
 import { unstable_usePrompt as usePrompt, useLocation, useNavigate, useParams } from "react-router-dom"
 import { toast } from "sonner"
@@ -65,7 +65,7 @@ export function useLocationForm(changed: boolean) {
 }
 
 // Remember a project's last choice across visits, but never let another tab move an open form. A link wins over both.
-export function useLocationSwitch(pid: string, base?: string, rowId?: string) {
+export function useLocationSwitch(pid: string, base?: string, rowId?: string, type?: string) {
   const { data, isPending } = useLocations(pid)
   const qc = useQueryClient()
   const navigate = useNavigate()
@@ -93,9 +93,30 @@ export function useLocationSwitch(pid: string, base?: string, rowId?: string) {
   const active = !!base && places.size > 1
   // Load the row before its page starts asking for features, sizes or networks. The page reuses this query.
   const row = useCloudResource(pid, active ? rowId : undefined)
-  const own = byService.get(row.data?.serviceId ?? "")?.location
-  const locationKey = `project-location:${pid}`
   const query = new URLSearchParams(search)
+  // Load balancers link by cluster external ID. Older backup links also have only an external ID, not a location.
+  // Resolve those across the project before mounting the scoped page. Never pick the first of two matches.
+  const oldRestore = active && type === "DATABASE_CLUSTER" && !rowId && !query.has("location") && query.get("restore")
+  const externalId = oldRestore || (active && type === "KUBERNETES_CLUSTER" && row.error instanceof ApiError && row.error.status === 404 && rowId)
+  const lookup = useCloudList(externalId ? pid : "", type ?? "")
+  const matches = lookup.data?.filter((r) => r.externalId === externalId)
+  const target = row.data ?? (matches?.length === 1 ? matches[0] : undefined)
+  const service = target?.serviceId
+  // A closed managed provider can disappear from resource-types while its rows still belong to just one list.
+  // Reuse the pages' list keys. Disabled or detached providers appear everywhere: keep the requested location.
+  const missing = active && (type === "KUBERNETES_CLUSTER" || type === "DATABASE_CLUSTER") &&
+    service && !data?.some((entry) => entry.serviceId === service)
+  const candidates = missing ? [...places.keys()] : []
+  const lists = useQueries({ queries: candidates.map((at) => {
+    const location = `&location=${encodeURIComponent(at)}`
+    return {
+      queryKey: ["cloud", pid, type, location],
+      queryFn: () => apiFetch<CloudResource[]>(`/project/${pid}/resource?type=${type}${location}`, { method: "POST" }),
+    }
+  }) })
+  const found = candidates.filter((_, i) => lists[i].data?.some((r) => r.id === target?.id))
+  const own = byService.get(service ?? "")?.location ?? (found.length === 1 ? found[0] : undefined)
+  const locationKey = `project-location:${pid}`
   let remembered = ""
   if (active) {
     try { remembered = sessionStorage.getItem(locationKey) || localStorage.getItem(locationKey) || "" } catch { /* storage disabled */ }
@@ -104,7 +125,7 @@ export function useLocationSwitch(pid: string, base?: string, rowId?: string) {
   const requested = places.get(query.get("location") ?? "") ?? places.get(remembered) ?? places.get(first ?? "") ?? places.values().next().value
   const current = active ? places.get(own ?? "") ?? requested : undefined
   const id = current?.location
-  const pending = active && !!rowId && row.isLoading
+  const pending = active && ((!!rowId && row.isLoading) || lookup.isLoading || lists.some((list) => list.isLoading))
   const movedTo = own && requested && own !== requested.location && current ? locationName(current) : undefined
   useEffect(() => {
     if (!id || pending) return
@@ -137,7 +158,8 @@ export function useLocationSwitch(pid: string, base?: string, rowId?: string) {
     navigate({ pathname: rowId ? base : pathname, search: `?location=${encodeURIComponent(next)}` })
   }
   return {
-    pending,
+    // Write the resolved location before the database page consumes the restore parameters.
+    pending: pending || !!oldRestore,
     searchPlaces: isPending ? undefined : byService,
     selection: current && { current, choices, byService, select, registerDraft, search: `?location=${encodeURIComponent(current.location)}` },
   }
@@ -145,11 +167,11 @@ export function useLocationSwitch(pid: string, base?: string, rowId?: string) {
 
 // Locations (one per attached cloud service × region) — the cloud-call scope
 // (x-service-id / x-region-id headers) comes from here.
-export function useLocations(pid: string, options?: { retryOnMount?: boolean }) {
+export function useLocations(pid: string, { all, ...options }: { all?: boolean; retryOnMount?: boolean } = {}) {
   const at = useContext(LocationContext)?.current.location
   return useQuery({
     queryKey: ["locations", pid],
-    select: (rows) => at ? rows.filter((row) => !row.location || row.location === at) : rows,
+    select: (rows) => !all && at ? rows.filter((row) => !row.location || row.location === at) : rows,
     queryFn: () => apiFetch<Location[]>(`/project/${pid}/resource-types`),
     enabled: !!pid,
     ...options,
@@ -213,15 +235,16 @@ export function useProjectGpuCapacity(pid: string, scope: CloudScope | undefined
 }
 
 // Keep the old query keys intact as prefixes, and shared SSH keys out of the location filter.
-export function useListLocation(type: string) {
+export function useListLocation(type: string, compute?: CloudScope | "all") {
   const at = useContext(LocationContext)?.current.location
-  return at && type !== "KEYPAIR" ? `&location=${encodeURIComponent(at)}` : ""
+  return at && type !== "KEYPAIR" && compute !== "all" ? `&location=${encodeURIComponent(compute?.serviceId ?? at)}` : ""
 }
 
 // Cached cloud-resource list by type (POST /project/{pid}/resource?type=X).
-export function useCloudList(pid: string, type: string, extraQuery = "", refetchInterval: number | false = false) {
-  const scope = useCloudScope(pid)
-  const location = useListLocation(type)
+export function useCloudList(pid: string, type: string, extraQuery = "", refetchInterval: number | false = false, compute?: CloudScope | "all") {
+  const fallback = useCloudScope(pid)
+  const scope = compute === "all" ? undefined : compute ?? fallback
+  const location = useListLocation(type, compute)
   return useQuery({
     queryKey: ["cloud", pid, type, extraQuery, ...(location ? [location] : [])],
     queryFn: () =>

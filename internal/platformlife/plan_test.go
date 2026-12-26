@@ -135,7 +135,7 @@ func thirdPartyRefused(c PlanChange) bool {
 // a BOM with this build's Kubernetes pins may make that move: 0.16.0-rc.1, 0.16.0 and 0.16.1. 0.17.0-rc.1, 0.17.0 and 0.17.1 have
 // this build's third-party charts and platform cluster already. From them the plan moves the release, both provider
 // images, both tenant charts, the platform chart's three rows and the services gateway. It adds workload/registry,
-// pc-platform/etcd.cpu, evictAfterSeconds and objectstore.tmpDir. From 0.18.0-rc.1 only the release, images.capmox,
+// pc-platform/etcd.cpu, evictAfterSeconds and objectstore.tmpDir. From 0.18.0-rc.1 only the release, both provider images,
 // the tenant cluster chart and the three platform chart rows change. Neither upgrade replaces a machine.
 // The plan of the three before 0.17.0-rc.1 is
 // the release, images.clusterctl and images.capmox (from -pc.1), the rows of the cluster and database charts, the eight rows as class chart, the platform chart's three, the services gateway, the sandbox chart, workload/registry and workload/mariadb-operator, which 0.17.0 added (class added from every
@@ -203,7 +203,7 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	} {
 		switch {
 		case release == "0.18.0-rc.1":
-			rows[release] = slices.Concat([]string{"/release", "/images.capmox", platform}, own)
+			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform}, own)
 		case strings.HasPrefix(release, "0.17."):
 			// Of the images only the Cluster API provider for Proxmox moves, and with it the clusterctl image that carries its manifest. The third-party charts, the platform cluster's own chart and the sandbox chart stay. The gateway's chart moves and
 			// renders the same (TestServicesGatewayMoveThatRendersTheSame), and the registry is added. etcd takes its CPU request in a row of its own, because no row of kamaji-etcd says that its members are replaced. The controllers that
@@ -742,7 +742,7 @@ func TestClassifyProviderImages(t *testing.T) {
 	// The way back to a build without GPUs is more than the image: the portal would go on taking groups that get none.
 	pc6 := copyBOM(cur.BOM)
 	pc6.Images.CAPMOX = "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.6@sha256:6"
-	const first, set = `save "notOffered": ["kubernetes-gpu"] in the config of the Kubernetes provider, and have the customers remove their node groups with GPUs`, "kubectl -n capmox-system set image"
+	const first, set = `turn off GPU node groups under New resources on the Kubernetes provider and have customers remove their GPU node groups`, "kubectl -n capmox-system set image"
 	if got := capmoxSwapImpact(pc4, pc5); strings.Index(got, first) < 0 || strings.Index(got, first) > strings.Index(got, set) || strings.Contains(got, "The way back, by hand") {
 		t.Errorf("the way back from build 5 to 4 does not begin with the node groups: %s", got)
 	}

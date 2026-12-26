@@ -154,11 +154,11 @@ export function ServerDetailPage() {
 
   // Resize flavors + rebuild images load lazily when their dialog opens.
   const flavors = useQuery({
-    queryKey: ["bulk-action", pid, "LIST_FLAVORS", scope?.serviceId, scope?.region],
+    queryKey: ["bulk-action", pid, "LIST_FLAVORS", scope?.serviceId, scope?.region, resourceId],
     queryFn: () =>
       apiFetch<{ result?: Flavor[] }>(`/project/${pid}/cloud/action`, {
         method: "POST",
-        body: { action: "LIST_FLAVORS" },
+        body: { action: "LIST_FLAVORS", data: { resizeServerId: resourceId } },
         cloud: scope,
       }),
     enabled: !!pid && !!scope && dialog === "resize",
