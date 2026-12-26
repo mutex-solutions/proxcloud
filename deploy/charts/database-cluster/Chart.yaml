@@ -125,4 +125,10 @@ type: application
 # of: with 0.7.0 they asked for 128 MiB on the machine of the instance they read, on a machine that databases had filled they
 # waited for ever, and after the loss of the primary's machine both replicas stayed away with them. And a backup no longer
 # stops the replica that it reads, which stayed stopped when the job was killed. No release pins 0.7.0.
-version: 0.7.1
+#
+# 0.7.2 has a mariadb of several instances write its binary log to the disk before it answers a commit (sync_binlog=1). Up to
+# 0.7.1 a power cut of the primary's machine took the end of that log: the last answered commit could be gone, and replicas could
+# miss any number of later writes without an error. Every instance restarts for it, as from 0.6.4 to 0.7.0. It repairs no replica
+# that lacks rows already. No release pins 0.7.1. Never pin a server without the fix of MDEV-33465 (10.6.19, 10.11.9, 11.4.3 have
+# it) and never set init_rpl_role: with either a restarted primary can cut answered commits off its own log.
+version: 0.7.2

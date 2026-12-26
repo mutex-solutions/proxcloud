@@ -46,7 +46,7 @@ func TestMaintenanceJobsAreDocumented(t *testing.T) {
 		}
 		return fmt.Sprintf("%ds", d/time.Second)
 	}
-	jobs := maintenanceJobs(nil, nil, nil, &platformlife.LostMachines{})
+	jobs := maintenanceJobs(nil, nil, nil, nil, &platformlife.LostMachines{})
 	for _, j := range jobs {
 		row := func(line string) bool {
 			c := strings.Split(line, " | ")
