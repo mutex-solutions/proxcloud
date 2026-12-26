@@ -6,19 +6,20 @@ package project
 // retry made a second one. A request that carries an Idempotency-Key is remembered per project and caller (the
 // token's issuer and subject: two members of a project never share a key, nor the keypair one of them made):
 //   - while the first request with the key still runs, a second one is answered 409, never a second create;
-//   - once it succeeded, a request with the same key and the same body is answered with the resource it made, as
-//     it is now, and the status of the first answer (header Idempotency-Replayed: true);
-//   - the same key with another body is answered 422;
+//   - once it succeeded, a request with the same key, body and provider is answered with the resource it made,
+//     as it is now, and the status of the first answer (header Idempotency-Replayed: true);
+//   - the same key with another body or provider is answered 422;
 //   - a first request that failed frees the key: the retry runs. So does a server create that answered 202 and whose
 //     job then failed: the record keeps the job's id for that (cloud_server_job_pve.go).
 //
-// What is kept is the key's hash, an HMAC of the body, the status and the id of the row: never the body or the answer,
-// which may hold a secret. The body's HMAC is keyed from the platform's encryption key: a plain hash of a body that
-// carries a server's adminPass let whoever reads the table test guesses of that password. So a replay answers the
+// What is kept is the key's hash, an HMAC of the body, the requested provider, the status and the id of the row:
+// never the body or the answer, which may hold a secret. The HMAC key derives from the platform's encryption key.
+// A plain body hash would let whoever reads the table test guesses of a server's adminPass. A replay answers the
 // row, and a secret that a create shows once is not shown again.
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -57,6 +58,7 @@ type idempotencyDoc struct {
 	ID          string    `json:"id"`
 	ProjectID   string    `json:"projectId"`
 	RequestHash string    `json:"requestHash"`
+	ServiceID   *string   `json:"serviceId,omitempty"` // nil on old records; "" when the request used the default
 	State       string    `json:"state"`
 	Status      int       `json:"status,omitempty"`
 	ResourceID  string    `json:"resourceId,omitempty"`
@@ -108,8 +110,10 @@ func (h *Handler) idempotentCreate(w http.ResponseWriter, r *http.Request, proj 
 	now := time.Now().UTC()
 	mac := hmac.New(sha256.New, h.idempotencyMAC)
 	mac.Write(body)
+	serviceID := cmp.Or(r.Header.Get("x-service-id"), r.URL.Query().Get("serviceId"))
 	doc := idempotencyDoc{
-		ID: idempotencyID(proj.ID, caller, key), ProjectID: proj.ID, RequestHash: hex.EncodeToString(mac.Sum(nil)),
+		ID: idempotencyID(proj.ID, caller, key), ProjectID: proj.ID,
+		RequestHash: hex.EncodeToString(mac.Sum(nil)), ServiceID: &serviceID,
 		State: idempotencyStateRunning, CreatedAt: now, ExpiresAt: now.Add(idempotencyRunning),
 	}
 	// Keys that ran out are dropped as the project's next keyed create comes by.
@@ -133,7 +137,7 @@ func (h *Handler) idempotentCreate(w http.ResponseWriter, r *http.Request, proj 
 			return nothing, true
 		}
 		switch {
-		case seen.RequestHash != doc.RequestHash:
+		case seen.RequestHash != doc.RequestHash || (seen.ServiceID != nil && *seen.ServiceID != serviceID):
 			h.fail(w, httpx.NewError(http.StatusUnprocessableEntity, http.StatusUnprocessableEntity, "This Idempotency-Key was used with a different request"))
 		case seen.State != idempotencyStateDone:
 			w.Header().Set("Retry-After", "10")

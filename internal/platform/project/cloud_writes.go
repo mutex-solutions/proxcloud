@@ -208,7 +208,7 @@ func (h *Handler) cloudResourceList(w http.ResponseWriter, r *http.Request) {
 		}
 		out := make([]cloud.CloudResource, 0, len(kps))
 		for _, cr := range kps {
-			if cr.Type == cloud.TypeKeypair {
+			if keypairOwnedByUser(&cr, uid) {
 				out = append(out, cr)
 			}
 		}

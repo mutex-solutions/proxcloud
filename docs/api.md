@@ -114,8 +114,8 @@ know whether the server exists. With the header:
 |---|---|
 | never seen in this project from this caller | the create runs |
 | used by a request that still runs | `409`, `Retry-After: 10`; nothing is created |
-| used by a create that succeeded, same body | the status of the first answer and the resource it created **as it is now**, with the response header `Idempotency-Replayed: true`; nothing is created |
-| used with a different body | `422` |
+| used by a create that succeeded, same body and provider | the status of the first answer and the resource it created **as it is now**, with the response header `Idempotency-Replayed: true`; nothing is created |
+| used with a different body or provider | `422` |
 | used by a create that failed | the create runs again (a failure frees the key, and so does a server whose build failed after its `202`) |
 | used by a create whose resource was deleted since | `409` |
 
@@ -125,7 +125,8 @@ member of the project who sends the same key and body gets a create of their own
 when its request never finished (the API pod was restarted): until then a retry is answered `409`. What is stored is
 a hash of the key, an HMAC-SHA256 of the body under a key derived from the platform's encryption key
 (`proxcloud.encryption.default.key`, so a server's `adminPass` in the body cannot be tested against what is stored),
-the status and the resource's id, never the body or the answer. A replay therefore answers the
+the requested provider (`x-service-id`, else `?serviceId=`, else empty), the status and the resource's id, never the
+body or the answer. Older records without a provider field still compare only the body. A replay answers the
 resource's row: a secret that a create shows once (a generated private key) is not shown again. Without the header
 a create behaves as before. A create body is at most 1 MiB (`413`).
 
@@ -3206,7 +3207,7 @@ resource of one type" under [Route groups](#route-groups)).
 | `404` | Resource not found. Also the answer, with or without a credential, for a path no route serves under any method (`not_found`; `NOT_FOUND` under `/admin-api/v1`); a path a route serves answers `401` without a credential, whatever the method. |
 | `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. An operation on a server still being built answers `The server is still being created. Try again in a moment`. During control plane creation, `GET_KUBECONFIG` and `ROTATE_KUBECONFIG` answer `The control plane is still being created. Try again in a moment.` if the control plane or its Secret is missing. Both answers include `Retry-After: 10`: repeat the request after 10 seconds while that header is present. See [when to stop retrying a kubeconfig download or rotation](managed-k8s.md#downloading-the-kubeconfig). Missing or foreign projects, servers and clusters answer `404`. |
 | `413` | The request body is larger than the route accepts (1 MiB unless the route has its own bound, see [configuration.md](configuration.md#server)). |
-| `422` | An `Idempotency-Key` was sent again with a different request body. |
+| `422` | An `Idempotency-Key` was sent again with a different request body or provider. |
 | `429` | Too many mutating requests from this principal; `Retry-After` and the message say how many seconds to wait. The resource list (`POST /api/v1/project/{id}/resource`) and a call of `/mcp` itself are not counted; an MCP tool call is counted as the request it runs, and its `429` is the tool's error text ([configuration.md](configuration.md#server)). |
 | `501` | The endpoint exists but the capability is **not enabled / not configured in this deployment** — the code path drives a subsystem (cloud orchestration, an external provider) that this deployment has not wired up. It is a deliberate "not implemented here" response, not a runtime error. |
 | `503` | Something the answer depends on does not answer now. `Your access could not be checked right now. Try again in a moment.` means that the account, the membership, the role or the project could not be read: it is no refusal, what was asked for was not done, and the same request can be sent again. An attempt that a limit counts was made all the same: after a DNS verification or a DNS zone create that ended this way the next one waits for its cooldown (`429`), and the ownership proof stays usable. |

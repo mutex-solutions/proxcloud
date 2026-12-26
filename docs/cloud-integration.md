@@ -871,9 +871,10 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   actions answer `409`. Creation runs vzdump in snapshot mode, zstd, with the store's retention left out so it
   cannot remove a tenant's archive. `notes-template` stamps each archive with the project and the provider
   (`proxcloud project=<id> service=<id> server=<name>`), and every action lists the store and goes on only with an
-  archive carrying this project's stamp and not another provider's, so a volid from elsewhere is 404. An archive made
-  before v0.17.1 names no provider and counts as this one's: on a store that two Proxmox clusters share, both list
-  it for their server of that VM number, and deleting either server deletes it. Give each cluster a store, or a
+  archive carrying this project's stamp and not another provider's, so a volid from elsewhere is 404. With one Proxmox
+  provider, archives from before v0.17.1 still count as its own. With several, the portal lists, restores or deletes
+  such an archive for a server only if their machine UUIDs match; if either UUID is unreadable, the log names the
+  archive. Deleting the whole project still removes its archives across all clusters. Give each cluster a store, or a
   Proxmox Backup Server namespace, of its own. A cluster that is removed and added again is a new provider: the
   portal neither lists nor deletes the archives that name the old one. At most 7
   per server; 409 when the store lacks room for the server's provisioned disks plus `storageHeadroomPct`. Restore runs
@@ -891,7 +892,9 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   wait out a restore (PVE cuts the config to `{memory: 128}` while its task runs), so the bill and the row's age carry on. A
   failed restore task after that point leaves the VM with that cut-down config and its disks destroyed: their rows are
   archived and the bill for them stops, the task's answer says so (409), and another restore brings the server back (it
-  stays stopped). What a killed task had already written is freed right after, and by that retry or the server's delete if
+  stays stopped). With several Proxmox providers that retry needs a backup that names its provider (made by v0.17.1 or later):
+  the cut-down config has no UUID that could prove an older one, so the older ones are left out of the list, stay on the
+  store when the server is deleted, and are named in the log. What a killed task had already written is freed right after, and by that retry or the server's delete if
   that fails. Such a retry skips the volume and NIC checks, and its quota check counts the server by its rows. Backups go with their
   server, on delete and on project teardown, and a failure stops either: PVE lets the token delete an archive only through
   `VM.Backup` on its VM, so on a server delete they go after protection is off, the volumes have moved and a hard stop has
