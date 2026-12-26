@@ -3,7 +3,7 @@ kind: Application
 metadata:
   labels:
     app.kubernetes.io/managed-by: proxcloud-platform
-    proxcloud.io/bom-release: 0.18.0-dev
+    proxcloud.io/bom-release: 0.19.0-dev
     proxcloud.io/component: registry
     proxcloud.io/platform-installation: pi-0123abcd
   name: pc-platform-registry
