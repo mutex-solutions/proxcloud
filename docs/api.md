@@ -2143,9 +2143,10 @@ the provider of a managed-services installation, whose runs write the key, and f
 A `PUT /api/v1/admin/service/{id}` that does not name `config.notOffered`, `config.nvidiaDriver` or `config.cluster.gpuNodeGroups` leaves it as it is,
 also when somebody else changes it at the same time. `400` for a `config.nvidiaDriver.geforce` that is neither `true` nor `false`.
 
-**The images with the NVIDIA driver and GeForce cards** (from v0.19.0): `PUT /api/v1/admin/service/{id}/nvidia-driver`
+**The NVIDIA driver and GeForce cards** (from v0.19.0): `PUT /api/v1/admin/service/{id}/nvidia-driver`
 `{"geforce": true}` (`admin:service:manage`) sets `config.nvidiaDriver.geforce` of a Proxmox provider and nothing else, so it takes back
-nothing that another save changes at the same time, and such a save keeps it. The answer is the provider. `400` for another kind of
+nothing that another save changes at the same time, and such a save keeps it. It is one switch for servers with a driver image and for node groups
+with GPUs ([GeForce cards](../web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#geforce-cards)). The answer is the provider. `400` for another kind of
 provider, a value that is not `true` or `false`, or any other key. `PUT /api/v1/admin/service/{id}` takes the key too.
 
 **A PowerDNS provider** is tested with `POST /api/v1/admin/service/{id}/test-dns` (`admin:service:manage`, from v0.18.0), with

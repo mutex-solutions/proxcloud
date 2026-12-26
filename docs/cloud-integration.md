@@ -969,6 +969,7 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   Proxmox leaves a mapping that the token has no right on out of its list without an error, so a chosen or own card whose
   mapping has no entry on its node is a 503 too, with the switch on or off.
   Nothing else is looked at: another image, a project's own image, a flavor without a GPU and a server that exists.
+  A node group with GPUs asks for the same switch, of all cards of its mapping (`kamajiNoGeForce`, `project/cloud_kamaji_gpu.go`).
 - **Subnets** (`ADD_SUBNET {cidr?, snat?}`, `REMOVE_SUBNET {cidr}`, `SET_SNAT {cidr, snat}` on a NETWORK): a vnet
   holds several subnets, from the same `cidrPool` with the same overlap check, and the project's isolation
   ACCEPT covers them all. A server picks one with `networkInterfaces[0].subnet`. A subnet with an allocated

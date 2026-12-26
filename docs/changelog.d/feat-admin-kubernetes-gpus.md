@@ -8,7 +8,8 @@
   them to clusters. `make upgrade` runs stage 10. So if you have such a mapping for something else, make it again under another id **before you upgrade**.
 - **Before you put an older build of the Cluster API provider back**, close node groups with GPUs and have them removed ([docs](docs/managed-k8s.md#gpu-node-groups)). The
   portal does not notice that change, and an older build makes nodes without their cards.
-- **On a site with GeForce cards** node groups with them stay refused until you set `"nvidiaDriver": {"geforce": true}` on the Proxmox provider.
+- **On a site with GeForce cards** node groups with them stay refused until you turn on **Offer the images for GeForce cards too** on the Proxmox provider's
+  **GPU** tab.
 
 ### Added
 
@@ -21,8 +22,8 @@
   - **The Check:** six rows `kubernetes-gpu:…` in **Platform setup**, step 8, and in `?checks=all` of the connection test say what is still missing: provider
     build and chart, cards, rights, node image for each Kubernetes version and Proxmox node, GeForce cards, price rule. A Kubernetes provider that you closed
     is checked too, so you can prepare it before you open it.
-- **GeForce cards are the operator's decision for node groups too** (`config.nvidiaDriver.geforce`, block **NVIDIA driver image** on the provider's page;
-  off by default). While it is off a new node group with such a card, and more nodes for one that is there, answer 409.
+- **GeForce cards are the operator's decision for node groups too** (`config.nvidiaDriver.geforce`, the switch that servers with
+  the driver image have too; off by default). While it is off a new node group with such a card, and more nodes for one that is there, answer 409.
 - **`config.notOffered: ["kubernetes-gpu"]`** on a Kubernetes provider closes it for new node groups with GPUs and for more nodes of those that are there (403). Groups that run, their upgrades
   and autoscaling within the maximum go on. No upgrade opens it again.
 

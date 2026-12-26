@@ -20,7 +20,8 @@
   rebuild dialog link NVIDIA's licence. A model that the API refused these images for shows the reason and offers them no more.
 - **GPUs for Kubernetes nodes on the provider's GPU tab** of the admin console: per Proxmox node how many cards are in use and by whom, how many are
   free, and what is wrong ([docs](web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#cards-for-kubernetes-nodes)).
-- **Offer the images for GeForce cards too**, a switch on the same tab for `config.nvidiaDriver.geforce`, with what NVIDIA's licence says about it.
+- **Offer the images for GeForce cards too**, a switch on the same tab for `config.nvidiaDriver.geforce`, with what NVIDIA's licence says about it. It is one
+  switch for servers and for node groups, and the dialog **Add NVIDIA driver** has it too.
   Its own call, `PUT /api/v1/admin/service/{id}/nvidia-driver`, changes that key alone, so the switch and a save of the GPU mappings at the same
   time both stay ([docs](docs/api.md#provider-region--apiv1adminservice)).
 - **Quota & usage** shows the GPUs that node groups hold as reserved, and the free cards for Kubernetes nodes.

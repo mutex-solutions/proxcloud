@@ -91,7 +91,7 @@ The licence text is also in the image, in `/usr/share/doc/nvidia-kernel-common-6
 
 - **Branch 620, the open module.** A long-term branch, to September 2029. A driver runs programs built for an older CUDA, so one branch serves them all. It is in the archive of both releases, with a module for each of their kernels, so nothing is compiled on a server and there is no DKMS.
 - **Cards: Turing and newer**, that is a PCI device id of `1e02` or higher. The portal refuses the image for an older card (Tesla P40, V100, GTX 10) at create and rebuild. Plain images go on working with these.
-- **GeForce cards: off until the operator turns them on**, with `"nvidiaDriver": {"geforce": true}` in the provider's config ([how](<../web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#servers-with-the-nvidia-driver>)).
+- **GeForce cards: off until the operator turns them on**, with the switch **Offer the images for GeForce cards too** on the provider's **GPU** tab ([how](<../web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#geforce-cards>)).
 
 **Kernel and driver are held back from apt.** Module and libraries must be the same release, and a module is built for one kernel. apt alone does not keep them together: the module asks for the driver's files only in "at least" its version, and the kernel asks for no module. cloud-init's package upgrade at the first boot, unattended upgrades or `apt upgrade` could therefore leave a server whose `nvidia-smi` fails. So they are held (`apt-mark hold`), and one command moves them:
 

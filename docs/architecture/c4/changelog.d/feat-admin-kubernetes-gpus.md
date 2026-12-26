@@ -8,7 +8,8 @@
 - `config.cluster.gpuNodeGroups` belongs to the platform run on the row of an installation (`providerOwned`, `installationConfig`): it is true once the
   run's BOM pins a CAPMOX build that attaches cards, at a digest. On a site of the installer stage 60 reads the Deployment on the services
   cluster, and once its rollout has ended calls the new `PUT /admin/service/{id}/gpu-node-groups`, which writes the key where it is absent, with the row locked.
-- A save of a provider keeps `config.notOffered`, `config.nvidiaDriver` and that key as the locked row has them, unless the save changes them (`switchConfig`).
+- A save of a provider keeps `config.notOffered`, `config.nvidiaDriver` and that key as the locked row has them, unless the save changes them (`switchConfig`,
+  and `keepNvidiaDriver` for the second, where the answer about the licence is kept whatever the save says).
 - New ACL rows on `/mapping/pci/<mapping>`, for each mapping of NVIDIA cards whose id begins with `k8s-`: `PVEMappingUser` for `capmox@pve`,
   `ProxCloudKubeMint` and `ProxCloudPlatform` for the portal's user and token (`KubernetesGPUACLs`). The managed-services script, which now also reads
   the mappings with `pvesh`, and installer stage 10 write them.

@@ -12,8 +12,7 @@
   cards before the first start. Proxmox picks a free card at every start. The provider never starts such a VM without
   its cards: with no free card, or on a node that lost its entry in the mapping, the machine shows Proxmox's text and
   tries again on the same VM, until the cluster's health check replaces it (30 minutes by default, in node groups of two
-  or more machines). This is the provider alone: the portal still refuses a node group with a GPU flavor.
-  Not run with a card yet ([docs](docs/managed-services.md#cards-for-a-machine)).
+  or more machines). Not run with a card yet ([docs](docs/managed-services.md#cards-for-a-machine)).
 
 ### Fixed
 

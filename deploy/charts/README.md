@@ -302,8 +302,8 @@ Published charts:
 
   0.2.2 is published (`proxmox-kamaji-cluster-v0.2.2`), and no release pins it. It gives each container of a hosted control plane a
   CPU request. When a cluster moved to it from 0.2.1, the starting pods requested CPU and the serving ones did not, and on three of
-  seven test sites its API failed for 10 to 56 seconds ([more](../../docs/managed-k8s.md#cpu-of-a-hosted-control-plane)). 0.3.0,
-  0.3.1 and 0.3.2 have the request too. The request is the default of `kamajiControlPlane.resources`: 30m for the
+  seven test sites its API failed for 10 to 56 seconds ([more](../../docs/managed-k8s.md#cpu-of-a-hosted-control-plane)). 0.3.0
+  and every chart after it have the request too. The request is the default of `kamajiControlPlane.resources`: 30m for the
   API server, 10m for the controller manager, 5m each for the scheduler and the konnectivity server (a new key, `konnectivity`). Kamaji
   requests nothing, and a pod without a request is the first to wait on a busy machine. The portal's own requests, where the machines
   autoscale, are laid over it and are larger.

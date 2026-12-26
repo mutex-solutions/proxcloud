@@ -23,10 +23,11 @@
 - **The images follow the plain ones.** When a newer plain image or a newer Kubernetes version is published, the portal adds the driver to it too, until
   you delete all images of that kind (one server line, or all Kubernetes node images). The two newest server images of each node stay; a
   node image stays until you delete it.
-- The switch for GeForce cards (`config.nvidiaDriver.geforce`) is in the same dialog when the site has such a card.
+- The switch for GeForce cards (`config.nvidiaDriver.geforce`) is in the same dialog when the site has such a card. It is the one of the
+  provider's **GPU** tab.
 
-A node image with the driver is preparation: node groups with a GPU flavor are still refused, and no node group gets the image by itself. The
-job ran against virtual machines in plain QEMU ([what ran](docs/template-os-baseline.md#images-the-portal-adds-the-driver-to)), not on a Proxmox host and
+Node groups with a GPU flavor start from the node image with the driver, and the portal finds it by itself ([docs](docs/managed-k8s.md#gpu-node-groups)). No
+other node group gets it. The job ran against virtual machines in plain QEMU ([what ran](docs/template-os-baseline.md#images-the-portal-adds-the-driver-to)), not on a Proxmox host and
 not with a card.
 
 ### Changed

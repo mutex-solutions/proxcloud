@@ -3,8 +3,8 @@
 - **A site that updates and does nothing keeps its clusters as they are**, and no node is replaced. A node group with a GPU flavor is still refused, now with
   409 and what the operator has to do. For servers with a GPU the quota check changes: see Changed.
 - **Turn node groups with GPUs on in this order** ([docs](docs/managed-k8s.md#gpu-node-groups)): CAPMOX `v0.9.2-pc.5` or later, cluster chart
-  0.3.3, a mapping with cards for Kubernetes and [its rows in Proxmox](docs/proxmox-permissions.md#gpus-for-kubernetes-nodes), a node template with the
-  driver. An older CAPMOX makes the nodes without their cards, so `config.cluster.gpuNodeGroups` on the Kubernetes provider does nothing while the platform
+  0.3.3, a mapping with cards for Kubernetes and [its rows in Proxmox](docs/proxmox-permissions.md#gpus-for-kubernetes-nodes), a node image with the
+  driver, which **Add NVIDIA driver** makes. An older CAPMOX makes the nodes without their cards, so `config.cluster.gpuNodeGroups` on the Kubernetes provider does nothing while the platform
   BOM pins one.
 - **Do not go back to an older version while a cluster has such a group.** That version refuses every node group edit of the cluster.
 

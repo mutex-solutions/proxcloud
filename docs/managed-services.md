@@ -6740,7 +6740,7 @@ Never remove the machine's finalizer instead: that leaves the VM running.
 ### Cards for a machine
 
 From v0.19.0, with provider build `v0.9.2-pc.5` or newer. Tested in the build of the provider's image, not on a lab or with a
-card yet. The portal still refuses a GPU flavor for a node group.
+card yet. What a site needs before a customer can have such a node group is in [GPU node groups](managed-k8s.md#gpu-node-groups).
 
 A ProxmoxMachine with the annotation `vm.proxcloud.io/hostpci: "<mapping>:<count>"` gets `count` cards (1 to 16) of that Proxmox PCI
 mapping, whose id has at most 128 characters. The annotation stands in `spec.template.metadata` of the machine template, and Cluster API
@@ -6762,8 +6762,8 @@ copies it to the machines. An older build ignores it and makes a machine without
   provider does not configure it, start it or delete it.
 - **The VM of a machine that was ready is left as it is.** Another count or mapping needs a new machine.
 - **The delete** needs neither the mapping nor a right on it. The cards are free once the VM has stopped.
-- **The token** of the cluster needs `Mapping.Use` on `/mapping/pci/<mapping>`, beside the rights it has. The portal does not write that
-  row yet.
+- **The token** of the cluster needs `Mapping.Use` on `/mapping/pci/<mapping>`, beside the rights it has. The portal writes that row with
+  the cluster's first node group on the mapping ([the rows it needs itself](proxmox-permissions.md#gpus-for-kubernetes-nodes)).
 - **The provider does not count cards.** Whoever sets the number of machines has to know how many cards a node has.
 
 Read what a machine waits for with

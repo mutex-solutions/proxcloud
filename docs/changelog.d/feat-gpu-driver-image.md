@@ -1,8 +1,8 @@
 ### Upgrade notes
 
 - **An image of your own that has the slug `ubuntu-2604-nvidia` or `ubuntu-2404-nvidia`** now follows the rules of the new images: with
-  a GeForce card, or one older than Turing, a create and a rebuild with it are refused. For GeForce cards set
-  `"nvidiaDriver": {"geforce": true}` on the provider; or give the image another slug. A site without such an image has nothing to do.
+  a GeForce card, or one older than Turing, a create and a rebuild with it are refused. For GeForce cards turn on **Offer the images for
+  GeForce cards too** on the provider's **GPU** tab; or give the image another slug. A site without such an image has nothing to do.
 - **Before you roll the portal back to an older version** on a site with GeForce or old cards, take the two images out of the catalog:
   that version offers them with every GPU flavor. Taking the tag `pc-public` off is not enough, because a pin in `config.templates`
   offers the VM without it and the next build publishes a new one. [The four steps](images/README.md#taking-a-driver-image-out-of-the-catalog).
@@ -19,7 +19,7 @@
 - **Kernel and driver move together on such a server.** apt leaves both alone, and `sudo proxcloud-gpu upgrade` moves them to the newest
   pair that Ubuntu has published, or changes nothing while there is none. Other packages, CUDA among them, are upgraded as usual.
 - **The driver images are refused where they do not fit**, at create and rebuild: for a card older than Turing, and for a GeForce
-  card until the operator turns that on (`config.nvidiaDriver.geforce`, block **NVIDIA driver image** on the provider's page;
+  card until the operator turns that on (`config.nvidiaDriver.geforce`, a switch on the provider's **GPU** tab;
   `internal/cloud/pve/nvidia.go`). The cards are looked at again right before a new server gets them and before a rebuild replaces the
   disk. Plain images and servers that exist are not touched.
 

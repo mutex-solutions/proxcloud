@@ -805,8 +805,8 @@ to 79 seconds while the platform's network agent was replaced beside it.
     ```bash
     kubectl get tenantcontrolplanes -A -o custom-columns='NAME:.metadata.name,CPU:.spec.controlPlane.deployment.resources.apiServer.requests.cpu,STATUS:.status.kubernetesResources.version.status'
     ```
-- **The request:** the API server 30m, the controller manager 10m, the scheduler and the konnectivity server 5m each. Charts 0.2.2, 0.3.0, 0.3.1
-  and 0.3.2 have it. No release pins the first three. Do not set 0.2.2 or 0.3.0 as a provider's `chartVersion`: they do not tell the portal that Kamaji has got
+- **The request:** the API server 30m, the controller manager 10m, the scheduler and the konnectivity server 5m each. Chart 0.2.2 has it, and every
+  chart from 0.3.0 on. No release pins 0.2.2, 0.3.0 or 0.3.1. Do not set 0.2.2 or 0.3.0 as a provider's `chartVersion`: they do not tell the portal that Kamaji has got
   it. 0.3.1 does, but only 0.3.2 also stops
   [the storage driver from formatting a disk that holds data](#a-storage-driver-that-can-format-a-disk), which is worse than an API that is away for a minute.
 - **A site of the installer** registers the chart of its checkout for a new provider, and `make install` moves its own sandbox cluster to
@@ -1052,10 +1052,12 @@ card yet.** A site that updates and does nothing refuses such a group as before,
 3. **The rights.** Run the managed-services script again as root on a node (or `make upgrade` of the installer) once the mapping is there: it writes
    [the rows in Proxmox](proxmox-permissions.md#gpus-for-kubernetes-nodes) that let a cluster's token use it.
 4. **The node image.** A node template with the driver for each Kubernetes version: Ubuntu 26.04 with the NVIDIA driver, the Container Toolkit and
-   `nvidia` as containerd's default runtime, on each Proxmox node that is to run such nodes. It is found in the pool `pc-templates` by three
+   `nvidia` as containerd's default runtime, on each Proxmox node that is to run such nodes. **Add NVIDIA driver** on **System > Template updates** makes it from
+   the plain node image, and again for each newer one ([how](template-updates.md#4a-images-with-the-nvidia-driver-from-v0190)). It is found in the pool `pc-templates` by three
    tags: `pc-k8s`, `pc-k8s-<version>` with dashes (`pc-k8s-1-36-3`) and `pc-k8s-os-ubuntu-2604-nvidia`
    ([installed state](template-updates.md#2-discovery-read-only)).
-5. **GeForce cards.** For a card of that line set `"nvidiaDriver": {"geforce": true}` on the Proxmox provider. It is off without that, and new
+5. **GeForce cards.** For a card of that line turn on **Offer the images for GeForce cards too** on the Proxmox provider's **GPU** tab
+   (`config.nvidiaDriver.geforce`, [one switch for servers and nodes](../web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#geforce-cards)). It is off without that, and new
    groups with such a card are refused: NVIDIA licenses GeForce software for cards you own and not for data centres (clause 2.8 of
    [its licence](https://www.nvidia.com/en-us/drivers/nvidia-license/)), so it is your decision. A card is one by the name that Proxmox shows for it, or for want of a name:
    `update-pciids` on the node fetches the newest list of names.
@@ -1110,6 +1112,7 @@ one at a time per Proxmox node, the old one first.
 
 **What an operator reads.** `GET /admin/service/{id}/gpu-info` counts the cards held for nodes that are not made yet as in use. When a node
 offers no card although some look free, the same answer and the API log (`a Proxmox node offers no GPUs for Kubernetes nodes`) say why.
+
 **Do not go back** to a version before v0.19.0 while a cluster has a GPU group: that version refuses every node group edit of the cluster, and
 gives cards of the mapping to servers.
 

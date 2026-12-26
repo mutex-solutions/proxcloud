@@ -7,7 +7,7 @@
   what is missing. A value of another form ends the machine before a VM is made.
 - For a machine with cards it asks Proxmox what a live VM was started with (`/pending`) before it takes that VM as ready, and compares
   the SMBIOS UUID on record before it takes a VM as the machine's.
-- The token of a cluster with such machines needs `Mapping.Use` on `/mapping/pci/<mapping>`. Nothing writes that row yet.
+- The token of a cluster with such machines needs `Mapping.Use` on `/mapping/pci/<mapping>`.
 - The provider's delete stops every VM that has a QEMU process first, also a paused one or one that KVM halted.
 
 **Why**

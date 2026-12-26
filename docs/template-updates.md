@@ -985,7 +985,7 @@ stay in step on a server, is in [images/README.md](../images/README.md#the-nvidi
 | Made from | Result | For |
 |---|---|---|
 | `ubuntu-2604`, `ubuntu-2404` (`pc-public`, imported or built) | `ubuntu-2604-nvidia`, `ubuntu-2404-nvidia`: driver, Container Toolkit, Docker, kernel and driver held | servers with a GPU flavor |
-| A Kubernetes node image of `ubuntu-2604`, each published version | the same version with driver and Container Toolkit, `nvidia` as containerd's default runtime; no Docker, no hold | GPU nodes. **The portal gives it to no node group by itself, and a node group with a GPU flavor is still refused.** It is used where a Kubernetes provider names it in `config.cluster.imageVariants` |
+| A Kubernetes node image of `ubuntu-2604`, each published version | the same version with driver and Container Toolkit, `nvidia` as containerd's default runtime; no Docker, no hold | [node groups with a GPU flavor](managed-k8s.md#gpu-node-groups): the portal finds the newest one on each Proxmox node by its tags. No other node group gets it, but where a Kubernetes provider names it in `config.cluster.imageVariants` |
 
 Code: [`nvidia.go`](../internal/templateupdates/nvidia.go) (the job), [`nvidia_runner.go`](../internal/templateupdates/nvidia_runner.go),
 [`nvidia_service.go`](../internal/templateupdates/nvidia_service.go) (lines, enqueue, follow-up, delete), the routes in
@@ -1013,7 +1013,8 @@ first `POST` needs `acceptLicence: true` (409 `licence_not_accepted` without it)
 call writes the key: a save of the provider keeps it, also one that was opened before the yes or that sends `null` for the block, and a
 new provider never has it. Of two first calls at the same time one gives the yes. The same call can set the switch
 `config.nvidiaDriver.geforce`
-([connect a cloud](../web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#servers-with-the-nvidia-driver)); the dialog shows it when one of the
+([GeForce cards](../web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#geforce-cards)), the same one as on the provider's **GPU** tab
+([`PUT …/nvidia-driver`](api.md#provider-region--apiv1adminservice)); the dialog shows it when one of the
 provider's GPU mappings is a GeForce card or a card without a name, and names the cards, or when Proxmox did not say what the cards are.
 The answers and the jobs of a call are written together: a call that is refused keeps nothing and starts nothing.
 

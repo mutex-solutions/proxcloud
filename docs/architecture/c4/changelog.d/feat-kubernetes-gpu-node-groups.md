@@ -3,7 +3,7 @@
 **What changed**
 - New `internal/platform/project/cloud_kamaji_gpu.go`. A flavor with a GPU for a new node group becomes the chart's `machineGPUs`: the mapping
   for Kubernetes, the cards per node, the model and the taint. The node image with the driver is found by the tags of the templates when
-  it is needed (`kamajiDriverImage`); a line of `imageVariants.nvidia` is the operator's pin.
+  it is needed (`KamajiDriverImage`); a line of `imageVariants.nvidia` is the operator's pin.
 - A group that has `machineGPUs` in the cluster's live values is filled from those, not from the catalog (`kamajiKeepGPUs`). For that a node group edit
   reads the cluster's Application once more, under the place lock (`kamaji.Service.LiveValues`).
 - The placement takes cards off a Proxmox node as it does disk space (`SchedReq.Cards`). Free are the cards of `GPUPools`, less those promised to
