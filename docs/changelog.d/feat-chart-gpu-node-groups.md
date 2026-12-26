@@ -2,8 +2,9 @@
 
 - **The chart of customer clusters can render node groups with NVIDIA cards** (`proxmox-kamaji-cluster` 0.3.3, `machineGPUs` of a
   node group). The machines get cards of a Proxmox PCI mapping, the nodes their labels and a taint that keeps pods without a card
-  off, and the cluster NVIDIA's device plugin. The autoscaler can grow such a group from 0. No platform BOM pins this chart, and it needs a build of Cluster API's
-  Proxmox provider that attaches the cards. Not run with a card yet ([docs](docs/managed-k8s.md#gpu-node-groups-in-the-cluster-chart)).
+  off, and the cluster NVIDIA's device plugin. The autoscaler can grow such a group from 0. The platform BOM pins
+  this chart with CAPMOX `v0.9.2-pc.5`, which attaches the cards. Not run with a card yet
+  ([docs](docs/managed-k8s.md#gpu-node-groups-in-the-cluster-chart)).
 
 ### Changed
 
