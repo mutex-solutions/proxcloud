@@ -1,0 +1,837 @@
+package pve
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	stageDisk    = "data:vm-101-disk-0,size=4G"
+	stageISO     = "media:iso/tools.iso"
+	stageDriver  = "media:iso/drivers.iso"
+	stagePoolID  = "7ef64a04-6407-4094-95f9-0458edf64fc3"
+	stageComment = "ProxCloud migration pool " + stagePoolID
+)
+
+var nextCopy = StagingCopy{Source: "source:dc/store/disk.vmdk", Storage: "data", Slot: "virtio1", Bytes: 4 << 30}
+
+// Keep the durable record separate from the worker so a restart can only see
+// what was committed. The transport checks the write ordering at dispatch.
+type stageFake struct {
+	Staging
+	saved                              StagedVM
+	cfg, merged                        VMConfig
+	pending                            []VMConfig
+	node, pool, powerState, exit, lose string
+	active                             []NodeTask
+	writes                             []string
+	avail, held, allocation            int64
+	store, backend, poolComment        string
+	noPool, hidePool                   bool
+	projectMembers                     []PoolMember
+	lockKey, pendingPool               string
+	locked, busy, denyLock             bool
+	wrongOwner                         bool
+	lists                              int
+}
+
+func newStage(t *testing.T) *stageFake {
+	t.Helper()
+	f := &stageFake{
+		node: "n", pool: stagingPool, powerState: "stopped", exit: "OK", avail: 20 << 30,
+		store: "data", backend: "zfspool", allocation: 4 << 30, poolComment: stageComment,
+		active: []NodeTask{}, pending: []VMConfig{},
+		cfg: VMConfig{"name": "mig-one", "smbios1": "uuid=one", "tags": "pc-mig-one", "digest": "d", "virtio0": stageDisk, "boot": "order=virtio0"},
+	}
+	f.saved = StagedVM{Node: "n", VMID: 101, Name: "mig-one", UUID: "one", Tag: "pc-mig-one", PoolUUID: stagePoolID, Disks: map[string]string{"virtio0": stageDisk}, Task: StagingTask{Action: "copy", Result: "ok"}}
+	f.VM = f.saved
+	f.Save = func(_ context.Context, v StagedVM) error { f.saved = v; return nil }
+	f.Pending = func(_ context.Context, pool, store string) (int64, bool, error) {
+		if !f.locked || store != f.store || f.saved.Task.Copy.Storage != store || f.saved.Task.TargetBytes <= 0 {
+			t.Fatal("pending read without the store lock and saved allocation")
+		}
+		f.pendingPool = pool
+		return f.held, f.busy, nil
+	}
+	c := &Client{bases: []string{"https://fake"}, http: &http.Client{}}
+	f.Service = &Service{C: c, ServiceID: "svc", PoolPrefix: "pc-"}
+	f.Service.FirewallLock = func(_ context.Context, key string, _, _ time.Duration) (func(), bool, error) {
+		if key != "pve-migration-"+f.VM.PoolUUID+"-"+f.store || f.locked {
+			t.Fatalf("unexpected lock %q", key)
+		}
+		f.lockKey = key
+		f.locked = !f.denyLock
+		return func() { f.locked = false }, f.locked, nil
+	}
+	c.http.Transport = holderRoundTrip(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		path := r.URL.Path
+		if r.Method != "GET" {
+			f.writes = append(f.writes, path)
+		}
+		task := f.saved.Task
+		accepted := func(kind string) {
+			if task.Action == "" || task.UPID != "" || task.Result != "" {
+				t.Fatalf("dispatch without intent: %+v", task)
+			}
+			switch f.lose {
+			case "answer":
+				w.WriteHeader(502)
+			case "refused":
+				w.WriteHeader(403)
+			case "foreign":
+				reply(w, "UPID:n:1:2:3:qmconfig:102:u:")
+			default:
+				reply(w, "UPID:n:1:2:3:"+kind+":101:u:")
+			}
+		}
+		switch {
+		case path == "/pools" && r.Method == "POST":
+			if r.FormValue("poolid") != "proxcloud-migration" {
+				t.Fatal("wrong staging pool")
+			}
+			if f.noPool {
+				f.poolComment, f.noPool = r.FormValue("comment"), false
+			}
+			reply(w, nil)
+		case path == "/cluster/nextid":
+			reply(w, "101")
+		case path == "/nodes/n/qemu" && r.Method == "POST":
+			if r.FormValue("vmid") != "101" || r.FormValue("pool") != stagingPool || r.FormValue("onboot") != "" || r.FormValue("net0") != "" || task.Action != "create" || r.FormValue("smbios1") != "uuid="+f.saved.UUID {
+				t.Fatalf("bad create: %v", r.PostForm)
+			}
+			f.cfg = VMConfig{"digest": "d", "smbios1": r.FormValue("smbios1"), "name": r.FormValue("name"), "tags": r.FormValue("tags")}
+			f.pool = stagingPool
+			accepted("qmcreate")
+		case path == "/cluster/replication":
+			reply(w, []ReplicationJob{})
+		case path == "/cluster/resources":
+			vm := map[string]any{"type": "qemu", "vmid": 101, "node": f.node}
+			if !f.hidePool {
+				vm["pool"] = f.pool
+			}
+			reply(w, []map[string]any{vm})
+		case strings.HasPrefix(path, "/pools/") && r.Method == "GET":
+			pool := PoolInfo{PoolID: strings.TrimPrefix(path, "/pools/"), Members: []PoolMember{}}
+			if pool.PoolID == stagingPool {
+				if f.noPool {
+					w.WriteHeader(404)
+					break
+				}
+				pool.Comment = f.poolComment
+			} else {
+				pool.Members = append(pool.Members, f.projectMembers...)
+			}
+			if f.pool == pool.PoolID {
+				pool.Members = append(pool.Members, PoolMember{ID: "qemu/101", Type: "qemu", VMID: 101, Node: f.node})
+			}
+			reply(w, pool)
+		case path == "/nodes/"+f.node+"/qemu/101/config" && r.Method == "GET":
+			cfg := maps.Clone(f.cfg)
+			if r.URL.Query().Get("current") != "1" {
+				maps.Copy(cfg, f.merged)
+			}
+			reply(w, cfg)
+		case path == "/nodes/n/qemu/101/pending":
+			reply(w, f.pending)
+		case path == "/nodes/n/qemu/101/status/current":
+			reply(w, VMStatus{Status: f.powerState})
+		case path == "/nodes/n/storage/"+f.store+"/status":
+			if !f.locked {
+				t.Fatal("capacity read outside the store lock")
+			}
+			reply(w, NodeStorage{Type: f.backend, Total: 100 << 30, Avail: f.avail, Active: 1, Enabled: 1})
+		case path == "/nodes/n/storage/data/content/data:spare":
+			reply(w, StorageContent{Size: 4 << 30})
+		case path == "/nodes/n/storage/"+f.store+"/content":
+			id := 101
+			if f.wrongOwner {
+				id++
+			}
+			reply(w, []StorageContent{{VolID: diskVol(f.cfg.Str(task.Copy.Slot)), Size: f.allocation, VMID: id}})
+		case path == "/nodes/"+f.node+"/qemu/101/config" && r.Method == "PUT":
+			if f.pool != "pc-p" || r.FormValue("digest") != "d" || len(r.PostForm) != 2 || !HasTag(f.cfg.Str("tags"), f.saved.Tag) {
+				t.Fatalf("unexpected tag update: %v", r.PostForm)
+			}
+			if r.FormValue("delete") == "tags" {
+				delete(f.cfg, "tags")
+			} else {
+				f.cfg["tags"] = r.FormValue("tags")
+			}
+			if f.lose == "tag" {
+				w.WriteHeader(504)
+			} else {
+				reply(w, nil)
+			}
+		case path == "/nodes/n/qemu/101/config" && r.Method == "POST":
+			if r.FormValue("digest") != "d" {
+				t.Fatal("missing digest")
+			}
+			switch task.Action {
+			case "copy":
+				d := task.Copy
+				if !f.locked || r.FormValue(d.Slot) != f.store+":0,import-from="+d.Source || len(r.PostForm) != 2 {
+					t.Fatalf("bad import: %v", r.PostForm)
+				}
+				f.cfg[d.Slot] = fmt.Sprintf("%s:vm-101-disk-%s,size=%d", f.store, strings.TrimPrefix(d.Slot, "virtio"), f.allocation)
+			case "tools":
+				for key := range r.PostForm {
+					f.cfg[key] = r.FormValue(key)
+				}
+			default:
+				t.Fatalf("unexpected config write: %v", task)
+			}
+			accepted("qmconfig")
+		case path == "/nodes/n/qemu/101/migrate" && r.Method == "POST":
+			reply(w, "UPID:n:1:2:3:qmmigrate:101:u:")
+		case path == "/nodes/n/tasks/UPID:n:1:2:3:qmmigrate:101:u:/status":
+			reply(w, TaskStatus{Status: "stopped", ExitStatus: "OK"})
+		case path == "/nodes/n/qemu/101/status/start":
+			if f.pool != stagingPool || (task.Action != "start" && task.Action != "tool-start") {
+				t.Fatal("unexpected start")
+			}
+			if f.lose == "" && f.exit == "OK" {
+				f.powerState = "running"
+			}
+			accepted("qmstart")
+		case path == "/nodes/n/tasks":
+			f.lists++
+			if r.FormValue("source") != "active" || r.FormValue("vmid") != "101" || r.FormValue("typefilter") != "" {
+				t.Fatalf("wrong task filter %s", r.URL)
+			}
+			reply(w, f.active)
+		case strings.HasPrefix(path, "/nodes/n/tasks/"):
+			if task.UPID == "" || path != "/nodes/n/tasks/"+string(task.UPID)+"/status" {
+				t.Fatalf("polled without saved task ID: %s", path)
+			}
+			reply(w, TaskStatus{Status: "stopped", ExitStatus: f.exit})
+		case path == "/pools" && r.Method == "PUT":
+			if f.saved.ProjectPool != "pc-p" || f.pool != stagingPool || r.FormValue("poolid") != "pc-p" || r.FormValue("allow-move") != "1" || r.FormValue("vms") != "101" || len(r.PostForm) != 3 {
+				t.Fatalf("unexpected move %v", r.PostForm)
+			}
+			if f.lose != "before" {
+				f.pool = "pc-p"
+			}
+			if f.lose != "" {
+				w.WriteHeader(504)
+			} else {
+				reply(w, nil)
+			}
+		default:
+			t.Fatalf("unexpected call: %s %s", r.Method, r.URL)
+		}
+		return w.Result(), nil
+	})
+	return f
+}
+
+func TestStagingCreateCopyAndToolBoot(t *testing.T) {
+	ctx := t.Context()
+	f := newStage(t)
+	f.VM, f.noPool, f.pool = StagedVM{}, true, ""
+	lock := f.Service.FirewallLock
+	f.Service.FirewallLock = nil // takeVMID with no other creator
+	if err := f.Create(ctx, "n", "one"); err != nil {
+		t.Fatal(err)
+	}
+	f.Service.FirewallLock = lock
+	if f.saved.UUID == "" || f.saved.Name != "mig-one" || f.saved.Tag != "pc-mig-one" || len(f.saved.Disks) != 0 {
+		t.Fatal(f.saved)
+	}
+	first := StagingCopy{Source: "files:import/disk.qcow2", Storage: "data", Slot: "virtio0", Bytes: 4 << 30}
+	for _, d := range []StagingCopy{first, nextCopy, nextCopy} {
+		if err := f.CopyDisk(ctx, d, 10); err != nil {
+			t.Fatal(err)
+		}
+		if f.locked || f.saved.Task.UPID == "" || f.saved.Task.Result != "ok" || f.saved.Disks[d.Slot] != f.cfg.Str(d.Slot) {
+			t.Fatal(f.saved)
+		}
+	}
+	for range 2 {
+		if err := f.BootTools(ctx, stageISO, stageDriver); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(f.writes) != 6 || f.cfg.Str("boot") != "order=ide2" || f.cfg.Str("ide2") != stageISO+",media=cdrom" || f.cfg.Str("ide3") != stageDriver+",media=cdrom" || f.cfg.Str("net0") != "" || f.cfg.Str("agent") != "1" || f.cfg.Int("cores") < 2 || f.cfg.Int("memory") < 4096 || f.cfg.Str("onboot") != "" {
+		t.Fatalf("tool boot: %v %v", f.writes, f.cfg)
+	}
+	if err := f.MoveToProject(ctx, "p"); err == nil || f.pool != stagingPool {
+		t.Fatal("handed over the tool boot")
+	}
+}
+
+func TestStagingExistingPool(t *testing.T) {
+	for _, change := range []string{"unchanged", "replaced", "id taken"} {
+		t.Run(change, func(t *testing.T) {
+			f := newStage(t)
+			f.VM, f.pool, f.Service.FirewallLock = StagedVM{}, "", nil
+			save := f.Save
+			f.Save = func(ctx context.Context, v StagedVM) error {
+				if v.PoolUUID != stagePoolID {
+					t.Fatalf("did not pin the existing pool: %+v", v)
+				}
+				if v.Task.UPID == "" {
+					switch change {
+					case "replaced":
+						f.poolComment = "another pool"
+					case "id taken":
+						f.pool = stagingPool
+					}
+				}
+				return save(ctx, v)
+			}
+			err := f.Create(t.Context(), "n", "one")
+			if change == "unchanged" {
+				if err != nil || !slices.Equal(f.writes, []string{"/nodes/n/qemu"}) {
+					t.Fatalf("reuse: %v, %v", err, f.writes)
+				}
+			} else if err == nil || len(f.writes) != 0 {
+				t.Fatalf("pool changed: %v, %v", err, f.writes)
+			}
+		})
+	}
+}
+
+func TestStagingDottedStores(t *testing.T) {
+	f := newStage(t)
+	d := nextCopy
+	d.Source, d.Storage = "source.one:import/disk.raw", "target.two"
+	f.store = d.Storage
+	if err := f.CopyDisk(t.Context(), d, 10); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.BootTools(t.Context(), "iso.three:iso/tools.iso", "iso.four:iso/drivers.iso"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStagingInvalidInputs(t *testing.T) {
+	f := newStage(t)
+	ctx := t.Context()
+	for _, d := range []StagingCopy{
+		{Source: "files:import/disk.raw,backup=0", Storage: "data", Slot: "virtio1", Bytes: 4 << 30},
+		{Source: nextCopy.Source, Storage: "data", Slot: "virtio0", Bytes: 4 << 30},
+		{Source: nextCopy.Source, Storage: "data", Slot: "boot", Bytes: 4 << 30},
+		{Source: nextCopy.Source, Storage: "data", Slot: "virtio1"},
+		{Source: nextCopy.Source, Storage: "data", Slot: "virtio1", Bytes: 1<<63 - 1},
+	} {
+		if err := f.CopyDisk(ctx, d, 10); err == nil || f.saved.Task.Result != "ok" {
+			t.Fatalf("accepted %+v", d)
+		}
+	}
+	if err := f.BootTools(ctx, "media:import/disk.iso", ""); err == nil {
+		t.Fatal("accepted a non-ISO volume")
+	}
+	f.cfg["net0"] = "virtio=02:00:00:00:00:01"
+	if err := f.BootTools(ctx, stageISO, ""); err == nil || len(f.writes) != 0 {
+		t.Fatalf("unsafe tool boot: %v %v", err, f.writes)
+	}
+}
+
+func TestStagingOwnership(t *testing.T) {
+	for name, change := range map[string]func(*stageFake){
+		"uuid":            func(f *stageFake) { f.cfg["smbios1"] = "uuid=other" },
+		"node":            func(f *stageFake) { f.node = "other" },
+		"pool":            func(f *stageFake) { f.pool = "pc-other" },
+		"pool replaced":   func(f *stageFake) { f.poolComment = stageComment[:len(stageComment)-1] + "4" },
+		"name":            func(f *stageFake) { f.cfg["name"] = "other" },
+		"tag":             func(f *stageFake) { f.cfg["tags"] = "pc-mig-one-more" },
+		"two owners":      func(f *stageFake) { f.cfg["tags"] = "pc-mig-one;pc-mig-two" },
+		"onboot":          func(f *stageFake) { f.cfg["onboot"] = 1 },
+		"lock":            func(f *stageFake) { f.cfg["lock"] = "backup" },
+		"extra":           func(f *stageFake) { f.cfg["scsi0"] = "data:other,size=1G" },
+		"EFI":             func(f *stageFake) { f.cfg["efidisk0"] = "data:other,size=4M" },
+		"TPM":             func(f *stageFake) { f.cfg["tpmstate0"] = "data:other,size=4M" },
+		"unused":          func(f *stageFake) { f.cfg["unused0"] = "data:other" },
+		"CD":              func(f *stageFake) { f.cfg["ide2"] = "media:iso/x.iso,media=cdrom" },
+		"missing":         func(f *stageFake) { delete(f.cfg, "virtio0") },
+		"volume":          func(f *stageFake) { f.cfg["virtio0"] = "data:other,size=4G" },
+		"size":            func(f *stageFake) { f.cfg["virtio0"] = "data:vm-101-disk-0,size=4095M" },
+		"pending":         func(f *stageFake) { f.pending = []VMConfig{{"key": "efidisk0", "pending": "data:new"}} },
+		"pending delete":  func(f *stageFake) { f.pending = []VMConfig{{"key": "virtio0", "delete": 1}} },
+		"merged":          func(f *stageFake) { f.merged = VMConfig{"tpmstate0": "data:other"} },
+		"pending unknown": func(f *stageFake) { f.pending = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newStage(t)
+			ctx := WithPassReads(t.Context())
+			if _, err := f.Check(ctx); err != nil {
+				t.Fatal(err)
+			}
+			change(f)
+			if _, err := f.Check(ctx); err == nil {
+				t.Fatal("accepted a change")
+			}
+			if f.Start(ctx) == nil || f.CopyDisk(ctx, nextCopy, 10) == nil || f.MoveToProject(ctx, "p") == nil || len(f.writes) != 0 {
+				t.Fatalf("changed VM: %v", f.writes)
+			}
+		})
+	}
+}
+
+func TestStagingRecordedAuxiliaryDisks(t *testing.T) {
+	f := newStage(t)
+	f.cfg["unused0"] = "data:spare"
+	f.VM.Disks["unused0"] = "data:spare,size=4G"
+	for _, slot := range []string{"efidisk0", "tpmstate0"} {
+		f.cfg[slot] = "data:" + slot + ",size=4M"
+		f.VM.Disks[slot] = f.cfg.Str(slot)
+	}
+	if _, err := f.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.VM.Disks["unused0"] = "data:spare,size=5G"
+	if err := f.Start(t.Context()); err == nil || len(f.writes) != 0 {
+		t.Fatal("accepted a different unused disk size")
+	}
+}
+
+func TestStagingRecheckAfterIntent(t *testing.T) {
+	for _, action := range []string{"copy", "tools", "start"} {
+		t.Run(action, func(t *testing.T) {
+			f := newStage(t)
+			f.Save = func(_ context.Context, v StagedVM) error {
+				f.saved = v
+				if action == "tools" {
+					f.cfg["net0"] = "virtio=02:00:00:00:00:01"
+				} else {
+					f.pool = "pc-other"
+				}
+				return nil
+			}
+			var err error
+			switch action {
+			case "copy":
+				err = f.CopyDisk(t.Context(), nextCopy, 10)
+			case "tools":
+				err = f.BootTools(t.Context(), stageISO, "")
+			case "start":
+				err = f.Start(t.Context())
+			}
+			if err == nil || f.saved.Task.Action != action || len(f.writes) != 0 {
+				t.Fatalf("stale write: %v, %v", f.writes, err)
+			}
+		})
+	}
+}
+
+func TestStagingLostCopy(t *testing.T) {
+	for n := 0; n <= 2; n++ {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			f := newStage(t)
+			f.lose = "answer"
+			for range n {
+				f.active = append(f.active, NodeTask{ID: "101", Type: "qmconfig"})
+			}
+			for range 2 {
+				f.VM = f.saved
+				if err := f.CopyDisk(t.Context(), nextCopy, 10); !errors.Is(err, ErrStagingUnresolved) {
+					t.Fatal(err)
+				}
+			}
+			other := nextCopy
+			other.Slot = "virtio2"
+			if f.CopyDisk(t.Context(), other, 10) == nil || f.Start(t.Context()) == nil || f.MoveToProject(t.Context(), "p") == nil || f.BootTools(t.Context(), stageISO, "") == nil {
+				t.Fatal("advanced unresolved copy")
+			}
+			if len(f.writes) != 1 || f.lists != 0 || f.saved.Task.UPID != "" || f.saved.Task.Result != "" || len(f.saved.Disks) != 1 {
+				t.Fatalf("%v lists=%d vm=%+v", f.writes, f.lists, f.saved)
+			}
+		})
+	}
+}
+
+func TestStagingCopyRecovery(t *testing.T) {
+	d := nextCopy
+	d.Bytes = 4097 << 20
+	for _, point := range []string{"intent", "uncertain", "upid", "result", "foreign", "owner", "failed"} {
+		t.Run(point, func(t *testing.T) {
+			f := newStage(t)
+			f.backend, f.allocation = "lvm", 4100<<20
+			save := f.Save
+			f.Save = func(ctx context.Context, v StagedVM) error {
+				if point == "uncertain" {
+					f.saved = v
+					return errors.New("lost checkpoint reply")
+				}
+				if point == "intent" && v.Task.UPID == "" || point == "upid" && v.Task.UPID != "" || point == "result" && v.Task.Result == "ok" {
+					return errors.New("interrupted")
+				}
+				return save(ctx, v)
+			}
+			switch point {
+			case "foreign":
+				f.lose = "foreign"
+			case "owner":
+				f.wrongOwner = true
+			case "failed":
+				f.exit = "failed"
+			}
+			if err := f.CopyDisk(t.Context(), d, 10); err == nil {
+				t.Fatal("accepted interrupted copy")
+			}
+			if point == "intent" && len(f.writes) != 0 {
+				t.Fatal("sent before saving intent")
+			}
+			f.Save, f.VM = save, f.saved
+			err := f.CopyDisk(t.Context(), d, 10)
+			if point == "uncertain" {
+				if !errors.Is(err, ErrStagingUnresolved) || len(f.writes) != 0 {
+					t.Fatalf("uncertain checkpoint: writes=%v err=%v", f.writes, err)
+				}
+			} else if (err == nil) != (point == "intent" || point == "result") || len(f.writes) != 1 {
+				t.Fatalf("writes %v err %v saved %+v", f.writes, err, f.saved)
+			}
+		})
+	}
+}
+
+func TestStagingStorage(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		held             int64
+		busy, locked, ok bool
+	}{
+		{"just fits", 6<<30 - 128<<20, false, false, true}, {"one byte short", 6<<30 - 128<<20 + 1, false, false, false},
+		{"worker died", 0, true, false, false}, {"busy", 0, false, true, false}, {"invalid", -1, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newStage(t)
+			f.held, f.busy, f.denyLock = tc.held, tc.busy, tc.locked
+			err := f.CopyDisk(t.Context(), nextCopy, 10)
+			if (err == nil) != tc.ok || (len(f.writes) == 1) != tc.ok || f.locked {
+				t.Fatalf("writes=%v err=%v", f.writes, err)
+			}
+			if tc.name == "one byte short" && !errors.Is(err, ErrStorageFull) {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestStagingCopyAfterCheckpoint(t *testing.T) {
+	for _, change := range []string{"available", "held", "busy", "pool read", "digest"} {
+		t.Run(change, func(t *testing.T) {
+			f := newStage(t)
+			save := f.Save
+			f.Save = func(ctx context.Context, v StagedVM) error {
+				switch change {
+				case "available":
+					f.avail = 13 << 30
+				case "held":
+					f.held = 7 << 30
+				case "busy":
+					f.busy = true
+				case "pool read":
+					f.noPool = true
+				case "digest":
+					f.cfg["digest"] = "changed"
+				}
+				return save(ctx, v)
+			}
+			err := f.CopyDisk(t.Context(), nextCopy, 10)
+			full := change == "available" || change == "held"
+			if err == nil || full != errors.Is(err, ErrStorageFull) || len(f.writes) != 0 || f.saved.Task.Result != "not-sent" || f.saved.Task.UPID != "" {
+				t.Fatalf("writes=%v task=%+v err=%v", f.writes, f.saved.Task, err)
+			}
+			f.VM, f.Save, f.avail, f.held, f.busy = f.saved, save, 20<<30, 0, false
+			f.noPool, f.cfg["digest"] = false, "d"
+			if err := f.CopyDisk(t.Context(), nextCopy, 10); err != nil || len(f.writes) != 1 {
+				t.Fatalf("retry: writes=%v err=%v", f.writes, err)
+			}
+		})
+	}
+}
+
+func TestStagingCanceledCopyCheck(t *testing.T) {
+	for _, path := range []string{"/pools/" + stagingPool, "/nodes/n/storage/data/status"} {
+		f := newStage(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		transport := f.Service.C.http.Transport
+		f.Service.C.http.Transport = holderRoundTrip(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == path && f.saved.Task.Copy == nextCopy {
+				cancel()
+				return nil, context.Canceled
+			}
+			return transport.RoundTrip(r)
+		})
+		f.Save = func(ctx context.Context, v StagedVM) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if _, ok := ctx.Deadline(); v.Task.Result == "not-sent" && !ok {
+				t.Fatal("unbounded checkpoint")
+			}
+			f.saved = v
+			return nil
+		}
+		err := f.CopyDisk(ctx, nextCopy, 10)
+		cancel()
+		if !errors.Is(err, context.Canceled) || len(f.writes) != 0 || f.saved.Task.Result != "not-sent" || f.saved.Task.UPID != "" {
+			t.Fatalf("canceled at %s: writes=%v task=%+v err=%v", path, f.writes, f.saved.Task, err)
+		}
+	}
+}
+
+func TestStagingSharedStore(t *testing.T) {
+	first, second := newStage(t), newStage(t)
+	second.Service.ServiceID = "another"
+	lock := second.Service.FirewallLock
+	second.Service.FirewallLock = func(ctx context.Context, key string, lease, wait time.Duration) (func(), bool, error) {
+		second.denyLock = first.locked && key == first.lockKey
+		return lock(ctx, key, lease, wait)
+	}
+	first.lose = "answer"
+	save := first.Save
+	first.Save = func(ctx context.Context, v StagedVM) error {
+		if err := second.CopyDisk(ctx, nextCopy, 10); err == nil || !second.denyLock {
+			t.Fatal("a second registration acquired the same store")
+		}
+		return save(ctx, v)
+	}
+	if err := first.CopyDisk(t.Context(), nextCopy, 10); !errors.Is(err, ErrStagingUnresolved) {
+		t.Fatal(err)
+	}
+	// After a lost reply only the pending record remains, not the lock.
+	pending := second.Pending
+	second.Pending = func(ctx context.Context, pool, store string) (int64, bool, error) {
+		second.busy = pool == first.saved.PoolUUID && store == first.saved.Task.Copy.Storage && first.saved.Task.Result == ""
+		return pending(ctx, pool, store)
+	}
+	if err := second.CopyDisk(t.Context(), nextCopy, 10); err == nil || first.pendingPool != stagePoolID || second.pendingPool != first.pendingPool || len(second.writes) != 0 {
+		t.Fatalf("pending pools %q %q, writes=%v err=%v", first.pendingPool, second.pendingPool, second.writes, err)
+	}
+}
+
+func TestStagingAllocation(t *testing.T) {
+	d := nextCopy
+	d.Bytes += 512
+	limit := d.Bytes + 128<<20
+	for _, tc := range []struct {
+		backend string
+		size    int64
+		ok      bool
+	}{
+		{"other", d.Bytes, true}, {"zfspool", 4097 << 20, true}, {"lvmthin", limit, true},
+		{"other", d.Bytes - 1, false}, {"zfspool", limit + 1, false},
+	} {
+		t.Run(fmt.Sprintf("%s-%d", tc.backend, tc.size), func(t *testing.T) {
+			f := newStage(t)
+			f.backend, f.avail, f.allocation = tc.backend, 10<<30+limit, tc.size
+			for range 2 {
+				f.VM = f.saved
+				err := f.CopyDisk(t.Context(), d, 10)
+				if (err == nil) != tc.ok || len(f.writes) != 1 || (f.saved.Disks[d.Slot] != "") != tc.ok || f.saved.Task.TargetBytes != limit || f.saved.Task.Copy != d {
+					t.Fatalf("writes=%v task=%+v err=%v", f.writes, f.saved.Task, err)
+				}
+			}
+		})
+	}
+}
+
+func TestStagingStart(t *testing.T) {
+	for _, tc := range []struct {
+		mode, state, result string
+		failed              bool
+	}{
+		{"refused", "stopped", "refused", true}, {"failed", "stopped", "failed", true},
+		{"answer", "running", "ok", false}, {"answer", "stopped", "off", false},
+		{"ok", "running", "ok", false},
+	} {
+		t.Run(tc.mode+"-"+tc.state, func(t *testing.T) {
+			ctx := t.Context()
+			f := newStage(t)
+			switch tc.mode {
+			case "failed":
+				f.exit = "failed"
+			case "refused", "answer":
+				f.lose = tc.mode
+			}
+			err := f.Start(ctx)
+			if tc.mode == "answer" {
+				if !errors.Is(err, ErrStagingUnresolved) {
+					t.Fatal(err)
+				}
+				f.VM = f.saved
+				f.active = []NodeTask{{ID: "101", Type: "qmconfig"}}
+				if !errors.Is(f.Start(ctx), ErrStagingUnresolved) {
+					t.Fatal("ignored a running task")
+				}
+				f.active = []NodeTask{}
+				f.powerState = tc.state
+				err = f.Start(ctx)
+			}
+			if errors.Is(err, ErrStagingStartFailed) != tc.failed || (!tc.failed && err != nil) || f.saved.Task.Result != tc.result {
+				t.Fatalf("%+v %v", f.saved, err)
+			}
+			f.VM = f.saved
+			if err = f.Start(ctx); (err != nil) != tc.failed || len(f.writes) != 1 {
+				t.Fatalf("replay %v %v", err, f.writes)
+			}
+			f.lose = ""
+			if err = f.MoveToProject(ctx, "p"); (err != nil) != tc.failed || f.saved.HandedOver == tc.failed {
+				t.Fatalf("handover %v %v", err, f.writes)
+			}
+		})
+	}
+}
+
+func TestStagingPoolMoveRecovery(t *testing.T) {
+	for _, mode := range []string{"before", "after", "replaced", "no start"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			f := newStage(t)
+			f.projectMembers = []PoolMember{{Type: "network", ID: "network/vnet/zone1/vnet123/123", Network: "vnet/zone1/vnet123/123"}}
+			var want []string
+			if mode != "no start" {
+				if err := f.Start(ctx); err != nil || f.powerState != "running" {
+					t.Fatal(err)
+				}
+				want = append(want, "/nodes/n/qemu/101/status/start")
+			}
+			f.lose = mode
+			if err := f.MoveToProject(ctx, "p"); err == nil || f.saved.HandedOver {
+				t.Fatal("lost answer was not lost")
+			}
+			want = append(want, "/pools")
+			f.VM, f.lose = f.saved, ""
+			if f.Start(ctx) == nil || f.MoveToProject(ctx, "other") == nil {
+				t.Fatal("handover did not fence start and redirect")
+			}
+			wantTags := ""
+			switch mode {
+			case "before":
+				want = append(want, "/pools")
+			case "replaced":
+				f.cfg["smbios1"] = "uuid=another"
+				wantTags = "pc-mig-one"
+			default:
+				f.powerState = "stopped"
+				f.node = "new"
+				f.cfg["name"] = "changed"
+				f.cfg["scsi1"] = "data:extra,size=8G"
+				f.cfg["tags"], wantTags = "keep;pc-mig-one", "keep"
+			}
+			if mode != "replaced" {
+				want = append(want, qemuPath(f.node, 101)+"/config")
+			}
+			if mode == "after" {
+				delete(f.cfg, "digest")
+				if err := f.MoveToProject(ctx, "p"); err == nil || f.saved.HandedOver {
+					t.Fatal("removed a tag without a digest")
+				}
+				f.cfg["digest"], f.lose = "d", "tag"
+				if err := f.MoveToProject(ctx, "p"); err == nil || f.saved.HandedOver {
+					t.Fatal("ignored lost tag update reply")
+				}
+				f.VM, f.lose = f.saved, ""
+			}
+			for range 2 {
+				if err := f.MoveToProject(ctx, "p"); (err != nil) != (mode == "replaced") {
+					t.Fatal(err)
+				}
+				if f.Start(ctx) == nil {
+					t.Fatal("post-handover start")
+				}
+			}
+			if !slices.Equal(f.writes, want) || f.saved.HandedOver != (mode != "replaced") || f.cfg.Str("tags") != wantTags {
+				t.Fatalf("writes %v tags %q saved %+v", f.writes, f.cfg.Str("tags"), f.saved)
+			}
+		})
+	}
+}
+
+func TestStagingMalformedNetwork(t *testing.T) {
+	for _, member := range []PoolMember{
+		{Type: "network", ID: "network/"},
+		{Type: "network", ID: "qemu/101", Network: "vnet/zone/net"},
+		{Type: "network", ID: "network/vnet/zone/net", Network: "vnet/zone/net", VMID: 102},
+	} {
+		f := newStage(t)
+		f.projectMembers = []PoolMember{member}
+		if err := f.MoveToProject(t.Context(), "p"); err == nil || len(f.writes) != 0 {
+			t.Fatalf("moved with malformed member %+v: %v, %v", member, err, f.writes)
+		}
+	}
+}
+
+func TestStagingPoolCollision(t *testing.T) {
+	for _, comment := range []string{"", "ProxCloud migrations", "ProxCloud migration pool not-an-id"} {
+		t.Run(comment, func(t *testing.T) {
+			f := newStage(t)
+			f.poolComment = comment
+			delete(f.cfg, "tags")
+			ctx := t.Context()
+			if err := f.Service.MigrateServer(ctx, 101, "other"); err != nil || len(f.writes) != 1 {
+				t.Fatalf("ordinary node move: %v, %v", err, f.writes)
+			}
+			if _, err := f.Service.ReconcileProtection(ctx, ClusterResource{VMID: 101, Pool: stagingPool, Node: "n"}); err != nil {
+				t.Fatal(err)
+			}
+			f.VM, f.Service.FirewallLock = StagedVM{}, nil
+			if err := f.Create(ctx, "n", "one"); err == nil || len(f.writes) != 1 || f.saved.Task.Action == "create" {
+				t.Fatalf("used a foreign pool: %v, %v", err, f.writes)
+			}
+		})
+	}
+}
+
+func TestStagingMoveWithoutConfig(t *testing.T) {
+	for _, hidden := range []bool{false, true} {
+		for _, cfg := range []VMConfig{nil, {}} {
+			f := newStage(t)
+			f.hidePool, f.cfg = hidden, cfg
+			if err := f.Service.MigrateServer(t.Context(), 101, "other"); err == nil || len(f.writes) != 0 {
+				t.Fatalf("hidden=%t config=%#v: writes=%v err=%v", hidden, cfg, f.writes, err)
+			}
+		}
+	}
+}
+
+func TestStagingMoveWithHiddenPool(t *testing.T) {
+	f := newStage(t)
+	f.cfg["tags"] = "other;pc-mig-one"
+	f.hidePool = true
+	if err := f.Service.MigrateServer(t.Context(), 101, "other"); err == nil || len(f.writes) != 0 {
+		t.Fatalf("moved staged VM: %v, %v", err, f.writes)
+	}
+	f.cfg["tags"] = "other-pc-mig-one"
+	for _, hidden := range []bool{true, false} {
+		f.hidePool = hidden
+		if err := f.Service.MigrateServer(t.Context(), 101, "other"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(f.writes) != 2 {
+		t.Fatal(f.writes)
+	}
+}
+
+func TestStagingCannotMigrateOrProtect(t *testing.T) {
+	f := newStage(t)
+	ctx := t.Context()
+	if err := f.Service.MigrateServer(ctx, 101, "other"); err == nil {
+		t.Fatal("admin migration accepted")
+	}
+	if _, err := f.Service.ReconcileProtection(ctx, ClusterResource{VMID: 101, Pool: stagingPool, Node: "n"}); err == nil {
+		t.Fatal("protection accepted")
+	}
+	if _, err := f.Service.ResolveVM(ctx, "p", "101"); !errors.Is(err, ErrNotInProject) {
+		t.Fatal(err)
+	}
+	if len(f.writes) != 0 {
+		t.Fatal(f.writes)
+	}
+	f.pool = "pc-p"
+	if err := f.Service.MigrateServer(ctx, 101, "other"); err != nil || len(f.writes) != 1 {
+		t.Fatalf("project migration: %v, %v", err, f.writes)
+	}
+}

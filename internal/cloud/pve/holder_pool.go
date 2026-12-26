@@ -47,6 +47,9 @@ func (s *Service) holderPool(ctx context.Context, id string) (*PoolInfo, error) 
 		return nil, fmt.Errorf("holder pool: membership is not an array")
 	}
 	out := &PoolInfo{PoolID: name, Members: make([]PoolMember, 0, len(entries))}
+	if raw, ok := fields["comment"]; ok && json.Unmarshal(raw, &out.Comment) != nil {
+		return nil, fmt.Errorf("holder pool: invalid comment")
+	}
 	seen := map[string]bool{}
 	for _, entry := range entries {
 		var m PoolMember
@@ -62,6 +65,10 @@ func (s *Service) holderPool(ctx context.Context, id string) (*PoolInfo, error) 
 		case "storage":
 			if m.Node == "" || m.Storage == "" || m.ID != "storage/"+m.Node+"/"+m.Storage {
 				return nil, fmt.Errorf("holder pool: invalid storage member")
+			}
+		case "network":
+			if m.Network == "" || m.ID != "network/"+m.Network || m.VMID != 0 {
+				return nil, fmt.Errorf("holder pool: invalid network member")
 			}
 		default:
 			return nil, fmt.Errorf("holder pool: unsupported member type %q", m.Type)
