@@ -217,11 +217,14 @@ func TestBackupOwnership(t *testing.T) {
 }
 
 // On a store that two clusters share, both have a server 101 of the same project. Each one's archives name its provider,
-// and neither lists, restores or deletes the other's. An archive from before the name is listed as it was.
+// and neither lists, restores or deletes the other's. An older archive needs the server's UUID instead.
 func TestBackupsOfTheOtherClusterOnASharedStore(t *testing.T) {
 	ctx := context.Background()
 	shared := func(t *testing.T) *backupCluster {
 		b := newBackupCluster(t)
+		b.s.CheckBackupUUID = true
+		b.cfg = `{"smbios1":"uuid=11111111-1111-4111-8111-000000000101"}`
+		b.archive = "smbios1: uuid=11111111-1111-4111-8111-000000000101\n"
 		b.requestHook = func(w http.ResponseWriter, r *http.Request) bool {
 			if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/storage/nas-backup/content") {
 				return false
@@ -242,6 +245,14 @@ func TestBackupsOfTheOtherClusterOnASharedStore(t *testing.T) {
 	var notFound *NotFoundError
 	if _, err := b.s.RestoreServerBackup(ctx, "p1", "101", "nas-backup", "nas-backup:backup/theirs", heldVolumes); !errors.As(err, &notFound) || b.stopped != 0 {
 		t.Fatalf("restore of the other cluster's archive: %v, %d stops", err, b.stopped)
+	}
+	for _, id := range []string{"", "broken", "00000000-0000-0000-0000-000000000000"} {
+		b := shared(t)
+		b.cfg = `{"smbios1":"uuid=` + id + `"}`
+		b.archive = "smbios1: uuid=" + id + "\n"
+		if err := b.s.DeleteServerBackups(ctx, "p1", "101", "nas-backup"); err != nil || !slices.Equal(b.deleted, []string{"new"}) {
+			t.Errorf("unusable UUID %q: deleted %v, want only the stamped backup: %v", id, b.deleted, err)
+		}
 	}
 	for name, remove := range map[string]func(*Service) error{
 		"server":  func(s *Service) error { return s.DeleteServerBackups(ctx, "p1", "101", "nas-backup") },

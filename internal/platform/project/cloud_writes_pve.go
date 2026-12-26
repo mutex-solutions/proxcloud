@@ -439,9 +439,11 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	// SSH key (cloud-init): resolve the user's stored KEYPAIR by name.
 	sshKeys := ""
 	if kn := strAny(data["keyName"]); kn != "" {
-		if pub := h.pveKeypairPublicKey(ctx, es.ID, u, kn); pub != "" {
-			sshKeys = pub
-		} else {
+		_, sshKeys, err = h.pveKeypair(ctx, es.ID, cmp.Or(u.ID, u.Sub), kn)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if sshKeys == "" {
 			return nil, nil, nil, httpx.BadRequest("Keypair not found")
 		}
 	}
@@ -828,20 +830,39 @@ func pveWantedSubnet(data map[string]any) string {
 	return ""
 }
 
-// pveKeypairPublicKey resolves a user's stored keypair public key by name.
-func (h *Handler) pveKeypairPublicKey(ctx context.Context, svcID string, u *user.User, name string) string {
-	uid := u.ID
-	if uid == "" {
-		uid = u.Sub
+// SSH keys belong to the user across providers. Prefer a local row. Otherwise return all identical copies
+// so a rotation updates them together. Compare what cloud-init installs: a fingerprint covers only the first key.
+func (h *Handler) pveKeypair(ctx context.Context, svcID, uid, name string) ([]*cloud.CloudResource, string, error) {
+	rows, err := h.cloud.FindAllByUserID(ctx, uid)
+	if err != nil {
+		return nil, "", err
 	}
-	cr, err := h.cloud.FindByServiceIDAndExternalID(ctx, svcID, name+"_"+uid)
-	if err != nil || cr == nil || cr.Type != cloud.TypeKeypair {
-		return ""
+	var found []*cloud.CloudResource
+	var pub, fingerprint string
+	for i := range rows {
+		row := &rows[i]
+		if !keypairOwnedByUser(row, uid) || row.ExternalID != name+"_"+uid {
+			continue
+		}
+		kp, _ := row.Data["keypair"].(map[string]any)
+		key := strings.TrimSpace(strAny(kp["public_key"]))
+		if row.ServiceID == svcID {
+			return []*cloud.CloudResource{row}, key, nil
+		}
+		fp := strAny(kp["fingerprint"])
+		if fp == "" {
+			fp = sshFingerprint(key)
+		}
+		if len(found) == 0 {
+			pub, fingerprint = key, fp
+		} else if pub != key {
+			err = httpx.NewError(http.StatusConflict, http.StatusConflict,
+				fmt.Sprintf("Two SSH keys have this name (%s and %s). Choose a different name", fingerprint, fp))
+			continue // a local row may still follow
+		}
+		found = append(found, row)
 	}
-	if kp, ok := cr.Data["keypair"].(map[string]any); ok {
-		return strAny(kp["public_key"])
-	}
-	return ""
+	return found, pub, err
 }
 
 // pveCreateKeypair is platform-only: store (or generate) an SSH keypair as a
@@ -853,10 +874,7 @@ func (h *Handler) pveCreateKeypair(w http.ResponseWriter, r *http.Request, u *us
 		h.fail(w, httpx.BadRequest("name is required"))
 		return
 	}
-	uid := u.ID
-	if uid == "" {
-		uid = u.Sub
-	}
+	uid := cmp.Or(u.ID, u.Sub)
 	pubKey := strings.TrimSpace(strAny(data["publicKey"]))
 	var privPEM string
 	if pubKey == "" {
@@ -894,8 +912,38 @@ func (h *Handler) pveCreateKeypair(w http.ResponseWriter, r *http.Request, u *us
 		}},
 		CreatedAt: &now, UpdatedAt: &now,
 	}
-	saved, err := h.cloud.Insert(r.Context(), cr)
+	// Insert locks by provider and external id. Two first creates on different providers must also agree on one row.
+	ctx, db := r.Context(), h.cloud.DB()
+	if err := h.cloud.Ensure(ctx); err != nil {
+		h.fail(w, err)
+		return
+	}
+	var saved *cloud.CloudResource
+	err := db.WithTx(ctx, func(ctx context.Context) error {
+		if err := db.LockXact(ctx, "keypair:"+cr.ExternalID); err != nil {
+			return err
+		}
+		rows, _, err := h.pveKeypair(ctx, es.ID, uid, name)
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			rows = []*cloud.CloudResource{cr}
+		}
+		for _, row := range rows {
+			cr.ServiceID, cr.Region = row.ServiceID, row.Region
+			saved, err = h.cloud.UpsertOwn(ctx, cr, nil)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
+		var held *cloud.ExternalIDHeldError
+		if errors.As(err, &held) {
+			err = httpx.NewError(http.StatusConflict, http.StatusConflict, "This SSH key name is unavailable. Choose a different name")
+		}
 		h.fail(w, err)
 		return
 	}
@@ -942,8 +990,12 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 			if !deleteVolumes {
 				h.pveMarkKept(ctx, ps, es, proj, cr.ExternalID, marked)
 			}
+			store := es.PVEBackupStorage()
+			if store != "" {
+				ps = h.pveBackupScope(ctx, ps)
+			}
 			var err error
-			if kept, err = ps.RetireServer(ctx, proj.ID, cr.ExternalID, es.PVEBackupStorage(), !deleteVolumes); err != nil {
+			if kept, err = ps.RetireServer(ctx, proj.ID, cr.ExternalID, store, !deleteVolumes); err != nil {
 				return err
 			}
 			h.pveReleaseSeed(ctx, ps, es.ID, cr.ExternalID, began)
