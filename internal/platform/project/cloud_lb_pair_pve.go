@@ -558,6 +558,10 @@ func LBPushOrder(states []pve.VRRPState) []int {
 //
 // UDP listeners are a third file and service of their own (pve.RenderLVS), after HAProxy on each appliance. A pair
 // without one is asked and given nothing of it.
+//
+// A pass that cannot bring the appliances their config still reads them, and the row says how they are: a certificate
+// that has ended (lbApplyCerts) or a gateway that is none can stay for weeks. Until v0.18 such a pass ended before the
+// read, and an appliance an earlier pass had started read down for all that time, while it served.
 func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, lb *loadBalancer) error {
 	ps, err := h.pveFor(es)
 	if err != nil {
@@ -666,8 +670,9 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	// The certificates of the tls and https listeners: each appliance gets their files with its config, before it
 	// (PushPairHAProxy), the standby first as the config itself.
 	certs, ok := h.lbApplyCerts(ctx, proj, lb)
+	push := running // the appliances this pass brings anything to: none without the certificates, or after a fault
 	if !ok {
-		return nil
+		push = nil
 	}
 	haproxy := lbRender(lb)
 	hhash := lbHash(haproxy)
@@ -676,22 +681,25 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	if err := h.lbStillEnabled(ctx, proj); err != nil {
 		return err
 	}
-	var refused error
+	// refused: what an appliance said to a push. fault: a write to Proxmox that failed, or a config that cannot be made;
+	// nothing more is pushed after it, and it is returned at the end.
+	var refused, fault error
 	leftover := map[*lbAppliance][]string{} // set entries of VIPs no longer served, removed after keepalived let go
-	for _, a := range running {
+	for _, a := range push {
 		vmid, _ := strconv.Atoi(a.ServerID)
 		rules := pve.LBListenerRules(lb.Listeners, lb.VIPs)
 		if peer := lbPeerOf(lb, a); peer != nil {
 			rules = append(rules, pve.LBVRRPRule(peer.PrivateIP))
 		}
-		if err := ps.SetLBRules(ctx, a.Node, vmid, rules); err != nil {
-			return err
+		if fault = ps.SetLBRules(ctx, a.Node, vmid, rules); fault != nil {
+			break
 		}
-		extra, err := ps.AddIPFilterEntries(ctx, a.Node, vmid, publicNIC, lb.VIPs)
-		if err != nil {
-			return err
+		if leftover[a], fault = ps.AddIPFilterEntries(ctx, a.Node, vmid, publicNIC, lb.VIPs); fault != nil {
+			break
 		}
-		leftover[a] = extra
+	}
+	if fault != nil {
+		push = nil
 	}
 	vip := ""
 	if len(lb.VIPs) > 0 {
@@ -757,7 +765,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	// to work (drill R2b-1 of v0.11.1-rc.2: the holder was pushed 21 s before the standby). They wait for one retry
 	// window (lbHoldWindow, counted from the row's HeldSince); a standby that still cannot take it then is one that
 	// is out of order, and the holder goes ahead as it does beside a standby that is down.
-	order := lbPushOrder(running)
+	order := lbPushOrder(push)
 	held := map[*lbAppliance]string{} // why, for the row
 	var waitFor *lbAppliance          // the first appliance in the order that holds a push
 	since, _ := time.Parse(time.RFC3339, lb.HeldSince)
@@ -831,7 +839,8 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			}
 			conf, kerr := pve.RenderKeepalived(k)
 			if kerr != nil {
-				return kerr
+				fault = kerr
+				break
 			}
 			khash := lbHash(conf + pve.LBPairFilesDigest(a.PublicIface))
 			// A row of before KeepalivedConfHash whose keepalived is current: the config rendered now is the one it
@@ -979,17 +988,25 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			}
 		}
 	}
+	// whole: nothing kept this pass from bringing the appliances the config of now. Without it the reads below say how each
+	// one is and whether it has a change still to take, and nothing new of which certificates it serves.
+	whole := ok && fault == nil
+	for _, a := range running {
+		if !whole && a.HAProxyHash == "" {
+			a.State, a.Reason = lbAppBuilding, "no configuration has reached it yet"
+		}
+	}
 	for a, extra := range leftover {
 		if len(extra) > 0 && keepalivedCurrent[a] {
 			vmid, _ := strconv.Atoi(a.ServerID)
 			if err := ps.RemoveIPFilterEntries(ctx, a.Node, vmid, publicNIC, extra); err != nil {
-				return err
+				fault = err
 			}
 		}
 	}
 	// Settled: every appliance that still exists runs the current keepalived and has dropped every VIP it no longer
 	// serves from its set, so an address the row gave up may go back to the pool.
-	lb.settled = refused == nil
+	lb.settled = refused == nil && fault == nil
 	for i := range lb.Appliances {
 		if a := &lb.Appliances[i]; a.State != lbAppGone && !keepalivedCurrent[a] {
 			lb.settled = false
@@ -1026,13 +1043,18 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		if vip == "" { // a cluster's pair before its first Service, or after its last: the master holds the placeholder
 			a.HoldsVIP = st.State == "MASTER"
 		}
-		// current: the appliance has every file of this pass.
-		current := a.HAProxyHash == hhash && a.LVSHash == lvsWant(a) && (pn == nil || keepalivedCurrent[a])
+		// current: the appliance has every file of this pass. One that is not whole asked nothing of keepalived's, and
+		// needs not: an address that comes or goes is in HAProxy's or the UDP service's too.
+		current := a.HAProxyHash == hhash && a.LVSHash == lvsWant(a) && (pn == nil || !whole || keepalivedCurrent[a])
 		switch {
 		case !st.HAProxy:
 			a.State, a.Reason = lbAppDown, "HAProxy is not running"
 		case !st.Serving:
 			a.State, a.Reason = lbAppDown, "HAProxy does not serve its configuration"
+		case !whole && (differs(st.HAProxySum, a.HAProxyHash) || (lvs != "" && differs(st.LVSSum, a.LVSHash))):
+			// Edited by hand, or the package's own: a whole pass has loaded the right one again above, this one cannot.
+			// That something listens on the binds of the file that is there says nothing of the config that was applied.
+			a.State, a.Reason = lbAppDown, "its configuration file is not the one that was applied"
 		case st.State != "MASTER" && st.State != "BACKUP":
 			a.State, a.Reason = lbAppDown, "keepalived is "+strings.ToLower(st.State)
 		case a.LVSHash != "" && lvs != "" && !st.LVS:
@@ -1044,6 +1066,8 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			// that still differs from the config after this pass is such a change: its push was held or waits.
 			a.State, a.Reason = lbAppUp, lbWaitsPrefix+"it is loaded at the next pass"
 			switch {
+			case !ok:
+				a.Reason = lbWaitsPrefix + "a certificate of the load balancer keeps it back"
 			case held[a] != "":
 				a.Reason = lbWaitsPrefix + held[a]
 			case waitFor != nil && waitFor != a:
@@ -1053,40 +1077,52 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			case refused != nil:
 				a.Reason = lbWaitsPrefix + "appliance " + refusedBy.ServerID + " did not take it"
 			}
-			lb.waiting = lb.waiting || refused == nil
+			lb.waiting = lb.waiting || (refused == nil && ok) // no try of the platform's brings a certificate
 		default:
-			a.State, a.Reason, a.CertGenerations = lbAppUp, "", lb.certGens
+			if a.State, a.Reason = lbAppUp, ""; whole {
+				a.CertGenerations = lb.certGens
+			}
 		}
 		if what := started[a]; what != "" && a.State != lbAppUp {
 			a.Reason += "; " + what + " did not run its configuration and the platform loaded it again"
 		}
 	}
 	// A push that is held is tried again by the platform itself (lbRetry), and the appliances behind it wait from
-	// the first pass that held one.
+	// the first pass that held one. A pass that was not whole starts no such window, or it would be over after a long
+	// fault, and the first good pass would give the holder the change ahead of a busy standby. One that runs goes on.
 	lb.waiting = lb.waiting || (len(held) > 0 && refused == nil)
 	switch {
 	case !lb.waiting:
 		lb.HeldSince = ""
-	case lb.HeldSince == "":
+	case lb.HeldSince == "" && whole:
 		lb.HeldSince = time.Now().UTC().Format(time.RFC3339)
 	}
-	stuck := lbStuck(cr)
+	stuck := whole && lbStuck(cr)
 	if lb.Cluster != nil { // its appliances may be built long after its row: the first builds failed
 		built, perr := time.Parse(time.RFC3339, lb.Cluster.BuiltAt)
 		stuck = stuck && (perr != nil || time.Since(built) > lbBuildTimeout)
 	}
-	lb.Status, lb.StatusMessage = lbPairStatus(lb.Appliances, stuck, lbReplacing(lb, time.Now().UTC()))
+	status, message := lbPairStatus(lb.Appliances, stuck, lbReplacing(lb, time.Now().UTC()))
+	switch {
+	case ok:
+		lb.Status, lb.StatusMessage = status, message
+	case slices.ContainsFunc(lb.Appliances, func(a lbAppliance) bool { return a.HAProxyHash != "" }):
+		// The message stays the one about the certificate: it says what to do. A pair that never got a configuration keeps
+		// its status too (lbApplyCerts). The row's own hash does not tell the two apart: it is recorded only once an
+		// appliance was seen to be in order, and one whose first push was followed by a fault serves without it.
+		lb.Status = status
+	}
 	if refused != nil {
 		lb.Status, lb.StatusMessage = lbStatusError, refused.Error()
 	}
 	// The row's hash says that an appliance serves this config (a cluster's Services are ready by it). The status
 	// alone does not: both appliances holding the address is DEGRADED whatever they run, and an appliance that is up
 	// may still wait for a change.
-	serves := slices.ContainsFunc(lb.Appliances, func(a lbAppliance) bool { return a.State == lbAppUp && !lbAppWaits(a) })
+	serves := whole && slices.ContainsFunc(lb.Appliances, func(a lbAppliance) bool { return a.State == lbAppUp && !lbAppWaits(a) })
 	if serves && (lb.Status == lbStatusActive || lb.Status == lbStatusDegraded) {
 		lb.AppliedHash = lbAppliedHash(lb)
 	}
-	return nil
+	return fault
 }
 
 // lbWaitsPrefix opens the reason of an appliance that is up, serves the config its row records, and has a change
@@ -1253,6 +1289,18 @@ func lbAppliedHash(lb *loadBalancer) string {
 	return lbHash(haproxy)
 }
 
+// lbHasConfig answers of an appliance whether its row records the files of the balancer's config as it is now.
+func lbHasConfig(lb *loadBalancer) func(lbAppliance) bool {
+	hhash, lvs := lbHash(lbRender(lb)), pve.RenderLVS(lb.LBSpec, lb.VIPs)
+	return func(a lbAppliance) bool {
+		want := ""
+		if lvs != "" {
+			want = pve.LVSHash(lvs, a.TenantIface)
+		}
+		return a.HAProxyHash == hhash && a.LVSHash == want
+	}
+}
+
 // pveNetworkPrefix is the prefix length of a public network's CIDR (32 when it cannot be read).
 func pveNetworkPrefix(pn *externalservice.PVEPublicNetwork) int {
 	if i := strings.IndexByte(pn.CIDR, '/'); i >= 0 {
@@ -1284,17 +1332,10 @@ func (h *Handler) lbPairHealth(ctx context.Context, es *externalservice.External
 	// appliance was listed as the master beside the real one, and it was the one asked for the members: 409 "did
 	// not answer" (drill R2b-o2 and R3: six of six failovers, for about 70 s each, until the next pass).
 	var apps []seen
-	// current: the appliance's row records the files of the balancer's config as it is now. One that was down while
-	// a pass loaded a change on its peer is behind it until a pass loads it too, and the pass's mark on it is not
-	// taken back: it would read up, and the balancer ACTIVE, with no word of the change it lacks.
-	hhash, lvs := lbHash(lbRender(lb)), pve.RenderLVS(lb.LBSpec, lb.VIPs)
-	current := func(a lbAppliance) bool {
-		want := ""
-		if lvs != "" {
-			want = pve.LVSHash(lvs, a.TenantIface)
-		}
-		return a.HAProxyHash == hhash && a.LVSHash == want
-	}
+	// An appliance that was down while a pass loaded a change on its peer is behind it until a pass loads it too, and
+	// the pass's mark on it is not taken back: it would read up, and the balancer ACTIVE, with no word of the change it
+	// lacks.
+	current := lbHasConfig(lb)
 	for _, a := range lb.Appliances {
 		vm, err := ps.ResolveVM(ctx, proj.ID, a.ServerID)
 		if err != nil || vm == nil || vm.NodeDown || pve.LBOfTags(vm.Tags) != lb.ID {
@@ -1440,7 +1481,10 @@ func (h *Handler) lbCorrectRoles(ctx context.Context, es *externalservice.Extern
 		}
 	}
 	if row.Status == lbStatusActive || row.Status == lbStatusDegraded || row.Status == lbStatusDown {
-		row.Status, row.StatusMessage = lbPairStatus(row.Appliances, false, lbReplacing(row, time.Now().UTC()))
+		status, message := lbPairStatus(row.Appliances, false, lbReplacing(row, time.Now().UTC()))
+		if row.Status = status; !lbCertsOut(row) { // that message is the pass's to take back
+			row.StatusMessage = message
+		}
 	}
 	if err := h.lbSave(ctx, cr, row); err != nil {
 		slog.Warn("load balancer: correct the roles after a health read", "lb", lb.ID, "err", err)

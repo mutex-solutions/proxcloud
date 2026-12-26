@@ -16,6 +16,7 @@ import (
 type lateAPI struct {
 	*fakeAPI
 	onGetApp, onGetMarker func()
+	refuseMarker          error // what a read of a Secret answers
 }
 
 func (l *lateAPI) ListSecrets(ctx context.Context, ns, sel string) (out []map[string]any, err error) {
@@ -36,6 +37,9 @@ func (l *lateAPI) GetApplication(ctx context.Context, ns, name string) (map[stri
 }
 
 func (l *lateAPI) GetCore(ctx context.Context, plural, ns, name string) (out map[string]any, err error) {
+	if plural == "secrets" && l.refuseMarker != nil {
+		return nil, l.refuseMarker
+	}
 	live, err := l.fakeAPI.GetCore(ctx, plural, ns, name)
 	if err != nil || live == nil {
 		return nil, err

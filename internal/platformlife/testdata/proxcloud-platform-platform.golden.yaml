@@ -133,6 +133,7 @@ rules:
     verbs:
       - get
       - list
+      - delete
   - apiGroups:
       - ps.percona.com
     resources:
@@ -147,6 +148,7 @@ rules:
     verbs:
       - get
       - list
+      - delete
   - apiGroups:
       - k8s.mariadb.com
     resources:

@@ -65,6 +65,8 @@ type RenderInput struct {
 	StoreRootSums map[string]string
 	// Registry is spec.registry with what was built of it; nil: the settings ask for none.
 	Registry *RenderRegistry
+	// Databases is spec.databases: which engines the databases provider offers. nil: PostgreSQL alone.
+	Databases *DatabasesSpec
 	// Etcd is what the tenants' etcd is rendered with. Not read below chart etcdChart of kamaji-etcd.
 	Etcd RenderEtcd
 }
@@ -985,7 +987,8 @@ func storeInternalService(namespace string) string {
 // fence, the platform's internal backup store when spec.objectStore is enabled and the run has the limited
 // internal store's root credential (in.StoreBackupAdmin; sealed in the row secret for the portal to create each
 // project's limited user; never in config or any answer), no backup store otherwise, PostgreSQL with one instance or
-// three, placed by the machines of the dbaas group, the room for the copies of a MariaDB backup where the platform runs
+// three, placed by the machines of the dbaas group, the engines whose operator the platform runs, closed while the settings do
+// not offer them (catalogEntries), the room for the copies of a MariaDB backup where the platform runs
 // MariaDB (mariaDBStaging), held back from new projects, and the marker that adopts a row at the next run. kubeconfig
 // is the workload's proxcloud service account (provider secret).
 func ProviderBodies(b *BOM, in RenderInput, kubeconfig string) (kubernetes, database map[string]any) {
@@ -1031,9 +1034,10 @@ func ProviderBodies(b *BOM, in RenderInput, kubeconfig string) (kubernetes, data
 		},
 		"secret": map[string]any{"kubeconfig": kubeconfig},
 	}
+	engines := catalogEntries(b, in.Databases)
+	engines["postgresql"] = map[string]any{"versions": []any{"17", "18"}, "default": "18", "replicas": []any{1, 3}}
 	databaseConfig := map[string]any{
-		"lbAddressPool": "services", "storageClasses": []any{"std"}, "egressFence": true, "scheduling": scheduling,
-		"engines": map[string]any{"postgresql": map[string]any{"versions": []any{"17", "18"}, "default": "18", "replicas": []any{1, 3}}},
+		"lbAddressPool": "services", "storageClasses": []any{"std"}, "egressFence": true, "scheduling": scheduling, "engines": engines,
 	}
 	if gi := mariaDBStaging(b, in); gi > 0 {
 		databaseConfig[StagingKey], databaseConfig[StagingRunKey] = gi, gi

@@ -70,6 +70,14 @@ func (k *dbKube) ApplyNetworkPolicy(context.Context, map[string]any) error {
 	k.createWrites++
 	return nil
 }
+
+// ApplyCR takes the egress fence of a namespace on a managed-services platform.
+func (k *dbKube) ApplyCR(context.Context, string, string, string, map[string]any) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.createWrites++
+	return nil
+}
 func (k *dbKube) ApplySecret(_ context.Context, ns, name string, data, labels, annotations map[string]string) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -160,6 +168,7 @@ func (k *dbKube) DeleteApplication(_ context.Context, _, name string) error {
 	delete(k.apps, name)
 	return nil
 }
+func (k *dbKube) DeleteCR(context.Context, string, string, string, string, string) error { return nil }
 func (k *dbKube) ApplyApplication(_ context.Context, app map[string]any) error {
 	k.mu.Lock()
 	k.createWrites++

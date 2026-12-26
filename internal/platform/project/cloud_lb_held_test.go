@@ -20,7 +20,8 @@ import (
 //     the holder is up on the config its row records, and the row reads ACTIVE with what waits and why;
 //   - on both: nothing is pushed, both are up, the row is not DOWN, its hash stays what is served, and GET_HEALTH
 //     answers;
-//   - on the standby alone: the holder is not pushed ahead of it, until the retry window is over.
+//   - on the standby alone: the holder is not pushed ahead of it, until the retry window is over;
+//   - the same after a fault of Proxmox that outlasted the window: the window is of a held push alone.
 func TestLBPairTakesAChangeWhileAptRuns(t *testing.T) {
 	ctx := context.Background()
 	h, f, es, lb := lbApplyFixture(t)
@@ -120,6 +121,15 @@ func TestLBPairTakesAChangeWhileAptRuns(t *testing.T) {
 		t.Fatalf("the holder was pushed ahead of a standby that is held: %+v", *holder)
 	}
 	lb.HeldSince = time.Now().Add(-lbHoldWindow() - time.Second).UTC().Format(time.RFC3339)
+	// A pass that ends at Proxmox in between changes nothing of that: the row says what waits, the platform tries again,
+	// and the window is as old as it was.
+	since := lb.HeldSince
+	f.refuse = "GET firewall/rules"
+	if err := h.lbApplyPair(ctx, es, proj, cr, lb); err == nil || !lbAppWaits(*holder) || !lbAppWaits(*standby) || !lb.waiting || lb.HeldSince != since ||
+		lb.Status != lbStatusActive || !strings.Contains(lb.StatusMessage, "A change waits (appliance 301: ") {
+		t.Fatalf("a pass that failed while a change waits: %v, %s %q, waiting %v since %q, %+v", err, lb.Status, lb.StatusMessage, lb.waiting, lb.HeldSince, lb.Appliances)
+	}
+	f.refuse = ""
 	if err := h.lbApplyPair(ctx, es, proj, cr, lb); err != nil {
 		t.Fatal(err)
 	}
@@ -129,6 +139,31 @@ func TestLBPairTakesAChangeWhileAptRuns(t *testing.T) {
 	f.set("301", func(g *lbGuest) { g.upgrading = false })
 	if err := h.lbApplyPair(ctx, es, proj, cr, lb); err != nil || lb.StatusMessage != "" || lb.waiting || lb.HeldSince != "" || f.guests["301"].loaded != lbRender(lb) {
 		t.Fatalf("once the standby takes it: %s %q %v", lb.Status, lb.StatusMessage, err)
+	}
+
+	// 5. A change is saved while Proxmox refuses its firewall rule, for longer than the window. That is no push the standby
+	// held: when the rule is taken again and the standby is busy, the holder waits, and the window begins there.
+	f.refuse = "GET firewall/rules"
+	lb.Listeners = append(lb.Listeners, pve.LBListener{Port: port + 1, Pool: "web"})
+	if err := h.lbApplyPair(ctx, es, proj, cr, lb); err == nil || !lb.waiting {
+		t.Fatalf("a change during a fault: %v, waiting %v", err, lb.waiting)
+	}
+	if since, err := time.Parse(time.RFC3339, lb.HeldSince); err == nil {
+		lb.HeldSince = since.Add(-lbHoldWindow() - time.Second).Format(time.RFC3339)
+	}
+	f.refuse = ""
+	f.set("301", func(g *lbGuest) { g.upgrading = true })
+	if err := h.lbApplyPair(ctx, es, proj, cr, lb); err != nil {
+		t.Fatal(err)
+	}
+	began, err := time.Parse(time.RFC3339, lb.HeldSince)
+	if f.guests["302"].loaded == lbRender(lb) || !lbAppWaits(*holder) || !strings.Contains(holder.Reason, "appliance 301 takes every change first and cannot take one now") ||
+		err != nil || time.Since(began) >= lbHoldWindow() {
+		t.Fatalf("after a fault longer than the window the holder was pushed ahead of a standby that is held: since %q, %+v", lb.HeldSince, *holder)
+	}
+	f.set("301", func(g *lbGuest) { g.upgrading = false })
+	if err := h.lbApplyPair(ctx, es, proj, cr, lb); err != nil || lb.StatusMessage != "" || lb.waiting || lb.HeldSince != "" || f.guests["302"].loaded != lbRender(lb) {
+		t.Fatalf("once both take it: %s %q %v", lb.Status, lb.StatusMessage, err)
 	}
 }
 
@@ -174,6 +209,125 @@ func TestLBSingleTakesAChangeWhileAptRuns(t *testing.T) {
 	apply()
 	if lb.Status != lbStatusActive || lb.AppliedHash == served || lb.StatusMessage != "" || lb.waiting {
 		t.Fatalf("the pass after: %s %q", lb.Status, lb.StatusMessage)
+	}
+
+	// The VM was off and is started, and a change cannot be loaded for a long time: HAProxy serves the config of before, so
+	// the row does not stay on the DOWN of the pass that started the VM.
+	served = lb.AppliedHash
+	f.set("301", func(g *lbGuest) { g.stopped, g.upgrading = true, true })
+	lb.Listeners = append(lb.Listeners, pve.LBListener{Port: 83, Pool: "web"})
+	if apply(); lb.Status != lbStatusDown || !strings.Contains(lb.StatusMessage, "starting it") {
+		t.Fatalf("the pass that starts the VM: %s %q", lb.Status, lb.StatusMessage)
+	}
+	if apply(); lb.Status != lbStatusActive || lb.AppliedHash != served || !lb.waiting || !strings.Contains(lb.StatusMessage, "A change waits for the load balancer's VM") {
+		t.Fatalf("up again, with a change that is held: %s %q, waiting %v", lb.Status, lb.StatusMessage, lb.waiting)
+	}
+	// The control: HAProxy did not come up with the VM.
+	f.set("301", func(g *lbGuest) { g.stopped = true })
+	apply()
+	f.set("301", func(g *lbGuest) { g.haproxy = false })
+	for range 2 {
+		if apply(); lb.Status != lbStatusDown || !lb.waiting || lb.StatusMessage != "HAProxy is not running. The platform is loading the configuration again. "+
+			"A change waits for the load balancer's VM: its package manager is at work on a package the load balancer runs; "+lbRetrySays()+"." {
+			t.Fatalf("up again without HAProxy: %s %q, waiting %v", lb.Status, lb.StatusMessage, lb.waiting)
+		}
+	}
+	// It runs a config that nobody applied, and listens on every bind of it.
+	file := f.guests["301"].file
+	f.set("301", func(g *lbGuest) { g.haproxy, g.file, g.loaded = true, "by hand", "by hand" })
+	if apply(); lb.Status != lbStatusDown || !strings.HasPrefix(lb.StatusMessage, "HAProxy's configuration file is not the one that was applied. ") {
+		t.Fatalf("up again with another config: %s %q", lb.Status, lb.StatusMessage)
+	}
+	// The same when Proxmox does not take the change's firewall rule. The message of the pass that started the VM goes too.
+	f.refuse = "GET firewall/rules"
+	for says, change := range map[string]func(*lbGuest){
+		"HAProxy is not running. ":                 func(g *lbGuest) { g.haproxy = false },
+		"The load balancer's VM does not answer. ": func(g *lbGuest) { g.agentDown = true },
+	} {
+		f.set("301", func(g *lbGuest) { g.file, g.loaded, g.stopped = file, file, true })
+		apply()
+		f.set("301", change)
+		for range 2 {
+			if err := h.lbApplyLocked(ctx, es, proj, cr, lb); err == nil || lb.Status != lbStatusDown || !strings.HasPrefix(lb.StatusMessage, says) {
+				t.Fatalf("a rule that cannot be written, want %q: %s %q %v", says, lb.Status, lb.StatusMessage, err)
+			}
+		}
+		f.set("301", func(g *lbGuest) { g.haproxy, g.agentDown = true, false })
+	}
+	f.set("301", func(g *lbGuest) { g.upgrading = false })
+	if err := h.lbApplyLocked(ctx, es, proj, cr, lb); err == nil || lb.Status != lbStatusActive || lb.StatusMessage != "" || lb.AppliedHash != served {
+		t.Fatalf("up again, with a rule that cannot be written: %s %q %v", lb.Status, lb.StatusMessage, err)
+	}
+	f.refuse = ""
+	if apply(); lb.Status != lbStatusActive || lb.AppliedHash == served {
+		t.Fatalf("once the rule is there: %s %q", lb.Status, lb.StatusMessage)
+	}
+}
+
+// A pass that cannot bring a pair anything, for as long as an operator needs to mend it, still says how the appliances are:
+// the one an earlier pass started is up again, and the row does not keep the DEGRADED of that pass. Nothing is pushed
+// after the fault, no address counts as given up, and the pass answers with the error.
+func TestLBPairIsReadAfterAFault(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		fault   func(*pairWire, map[string]any)
+		mend    func(*pairWire, map[string]any)
+		removal bool // the fault comes after the pushes
+	}{
+		"a rule that cannot be written":    {fault: func(f *pairWire, _ map[string]any) { f.refuse = "GET firewall/rules" }, mend: func(f *pairWire, _ map[string]any) { f.refuse = "" }},
+		"a set that cannot be read":        {fault: func(f *pairWire, _ map[string]any) { f.refuse = "GET firewall/ipset" }, mend: func(f *pairWire, _ map[string]any) { f.refuse = "" }},
+		"a public network with no gateway": {fault: func(_ *pairWire, pn map[string]any) { pn["gateway"] = "" }, mend: func(_ *pairWire, pn map[string]any) { pn["gateway"] = "203.0.113.1" }},
+		"an address that cannot leave its set": {removal: true, fault: func(f *pairWire, _ map[string]any) {
+			f.sets["301"], f.refuse = append(f.sets["301"], "203.0.113.99"), "DELETE firewall/ipset/ipfilter-net1/203.0.113.99"
+		}, mend: func(f *pairWire, _ map[string]any) { f.refuse = "" }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, f, es, lb := lbApplyFixture(t)
+			pn := es.Config["network"].(map[string]any)["publicNetworks"].([]any)[0].(map[string]any)
+			proj, cr := &Project{ID: "p1"}, &cloud.CloudResource{}
+			if err := h.lbApplyPair(ctx, es, proj, cr, lb); err != nil || lb.Status != lbStatusActive {
+				t.Fatalf("first apply: %s %v", lb.Status, err)
+			}
+			f.set("301", func(g *lbGuest) { g.stopped = true })
+			if err := h.lbApplyPair(ctx, es, proj, cr, lb); err != nil || lb.Status != lbStatusDegraded || lb.Appliances[0].Reason != lbReasonStarting {
+				t.Fatalf("the pass that starts the standby: %s %v, %+v", lb.Status, err, lb.Appliances)
+			}
+			served, mark := lb.AppliedHash, len(f.log)
+			c.fault(f, pn)
+			for _, change := range []bool{false, true} {
+				if change {
+					if c.removal {
+						break
+					}
+					lb.Listeners = append(lb.Listeners, pve.LBListener{Port: 81, Pool: "web"})
+				}
+				err := h.lbApplyPair(ctx, es, proj, cr, lb)
+				a, b := lb.Appliances[0], lb.Appliances[1]
+				reason, says := "", ""
+				if change { // it reached neither appliance, the row says so, and the platform tries again
+					reason, says = lbWaitsPrefix+"it is loaded at the next pass", "A change waits (appliance 301: "
+				}
+				if err == nil || lb.Status != lbStatusActive || a.State != lbAppUp || b.State != lbAppUp || a.HoldsVIP || !b.HoldsVIP || a.Role != "BACKUP" ||
+					a.Reason != reason || b.Reason != reason || lb.waiting != change || !strings.HasPrefix(lb.StatusMessage, says) || (says == "") != (lb.StatusMessage == "") ||
+					lb.AppliedHash != served || lb.settled || strings.Contains(strings.Join(f.log[mark:], "\n"), " write ") {
+					t.Fatalf("change %v: %v, %s %q settled %v, %+v, written %v", change, err, lb.Status, lb.StatusMessage, lb.settled, lb.Appliances, f.log[mark:])
+				}
+			}
+			c.mend(f, pn)
+			if err := h.lbApplyPair(ctx, es, proj, cr, lb); err != nil || lb.Status != lbStatusActive || !lb.settled || lb.AppliedHash != lbHash(lbRender(lb)) {
+				t.Fatalf("once it is mended: %s %q %v settled %v", lb.Status, lb.StatusMessage, err, lb.settled)
+			}
+			if c.removal {
+				return
+			}
+			// A pair that never got a configuration, long after its create: it is being built, and its image is not to blame.
+			lb.AppliedHash, lb.Appliances = "", []lbAppliance{{ServerID: "301", PrivateIP: "10.0.0.31", State: lbAppDown}, {ServerID: "302", PrivateIP: "10.0.0.32", State: lbAppBuilding}}
+			long := time.Now().Add(-24 * time.Hour)
+			c.fault(f, pn)
+			if err := h.lbApplyPair(ctx, es, proj, &cloud.CloudResource{CreatedAt: &long}, lb); err == nil || lb.Status != lbStatusBuild || lb.Appliances[0].State != lbAppBuilding {
+				t.Fatalf("a pair that never got one: %s %q %v, %+v", lb.Status, lb.StatusMessage, err, lb.Appliances)
+			}
+		})
 	}
 }
 

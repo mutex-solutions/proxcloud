@@ -13,7 +13,7 @@
   use `bump-chart` first, which restarts nothing from 0.6.2 or 0.6.3. A MySQL database whose size was raised before gets its
   larger volumes with the bump, and its instances can restart one after another for it.
 - **The provider's credential needs one more right**, `patch` on volume claims, to grow a full disk (See #1314). A managed-services
-  platform gets it with its upgrade to this release (`proxcloud-platform` 0.1.7). On a database cluster you run
+  platform gets it with its upgrade to this release (`proxcloud-platform` 0.1.9). On a database cluster you run
   yourself apply `deploy/dbaas-cluster/rbac.yaml` again. Until then the growth of a full disk answers `409` and says so, and
   neither that nor autoscale stores a size that the volumes cannot get.
 
