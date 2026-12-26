@@ -352,8 +352,13 @@ The second has its reason on the provider (`config.networkChanges`, below). A
 Project public-network policy: `GET /api/v1/project/{id}/public-networks` lists
 the external (public) networks the project is allowed to use, and
 `PUT /api/v1/admin/project/{id}/public-networks` (operator console surface) sets
-the per-project allow-list — a `null`/absent `publicNetworkIds` means all
-public networks. There are no floating IPs on Proxmox: public reachability is the
+the project's `publicNetworkIds` allow-list. `null` or an omitted field allows
+all public networks; `[]` allows none. A bare `networkId` allows that network
+on every attached provider that has it. `serviceId/networkId` allows it only
+on the named provider. Both forms can appear in the same list. The GET response
+and the `networkId` in a server action still use bare network IDs.
+
+There are no floating IPs on Proxmox: public reachability is the
 server action `ATTACH_PUBLIC_NETWORK` / `DETACH_PUBLIC_NETWORK` on
 `POST /api/v1/project/{id}/cloud/{resourceId}/action` (body data `networkId`). It
 adds (or removes) a second NIC (`net1`) on the admin-designated bridge with one

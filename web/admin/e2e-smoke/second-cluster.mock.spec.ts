@@ -373,24 +373,120 @@ test("reopening Go live reports the chosen project with automatic attachment off
   expect(await calls(page, "PUT", /attach-policy/)).toHaveLength(0)
 })
 
-test("public networks are grouped by compute provider and identical IDs share a single choice", async ({ page }) => {
-  const project = "/admin/project/prj-0001"
-  const networks = "/admin/cloud-resource/public-networks"
+const project = "/admin/project/prj-0001"
+const networks = "/admin/cloud-resource/public-networks"
+const services = [
+  { serviceId: "other", provider: "kamaji" }, { serviceId: first.id, provider: "proxmox", region: "pve" },
+  { serviceId: second.id, provider: "proxmox", region: "east" },
+]
+const networkMocks = {
+  [`GET ${networks}/existing`]: [{ id: "bridge", name: "Internet west" }, { id: "backup", name: "Backup west" }],
+  [`GET ${networks}/second`]: [{ id: "bridge", name: "Internet east" }, { id: "backup", name: "Backup east" }, { id: "extra" }],
+  [`PUT ${project}/public-networks`]: {},
+}
+
+for (const [scenario, bindings] of Object.entries({
+  // A valid service ID can also be a property of Object.prototype.
+  "on one compute provider": [services[0], { serviceId: "constructor", provider: "proxmox" }],
+  "after the other provider was removed": services,
+})) {
+  test(`public networks ${scenario} still save bare IDs`, async ({ page }) => {
+    await recordCalls(page, {
+      ...networkMocks,
+      [`GET ${project}`]: { publicNetworkIds: ["old", "bridge"], services: bindings },
+      [`GET ${networks}/constructor`]: networkMocks[`GET ${networks}/existing`],
+      [`GET ${networks}/second`]: { apiError: { status: 404, message: "Service not found: second" } },
+    })
+    await navigate(page, "/clients/projects/prj-0001")
+    await expect(page.getByRole("checkbox", { name: /Internet west/ })).toBeChecked()
+    await page.getByRole("checkbox", { name: /Backup west/ }).click()
+    await page.getByRole("button", { name: "Save", exact: true }).click()
+    await expect.poll(async () => (await calls(page, "PUT", `${project}/public-networks`))[0]?.body).toEqual({
+      publicNetworkIds: ["old", "bridge", "backup"], publicNetworksVisible: false,
+    })
+  })
+}
+
+test("public networks expand bare IDs and save each cluster independently", async ({ page }) => {
   await recordCalls(page, {
-    [`GET ${project}`]: { id: "prj-0001", name: "Project", publicNetworkIds: ["old"], services: [
-      { serviceId: "other", provider: "kamaji" }, { serviceId: first.id, provider: "proxmox", region: "pve" },
-      { serviceId: second.id, provider: "proxmox", region: "east" },
-    ] },
-    [`GET ${networks}/existing`]: [{ id: "bridge", name: "Internet west" }],
-    [`GET ${networks}/second`]: [{ id: "bridge", name: "Internet east" }, { id: "backup", name: "Backup" }],
-    [`PUT ${project}/public-networks`]: {},
+    ...networkMocks,
+    [`GET ${project}`]: { publicNetworkIds: ["bridge", "second/backup", "extra"], publicNetworksVisible: true, services },
   })
   await navigate(page, "/clients/projects/prj-0001")
   const east = page.getByRole("group", { name: /east/ })
-  await east.getByRole("checkbox", { name: /Internet east/ }).click()
+  const bridge = east.getByRole("checkbox", { name: /Internet east/ })
+  await expect(bridge).toBeChecked()
+  await expect(east.getByRole("checkbox", { name: /Backup east/ })).toBeChecked()
+  const backup = page.getByRole("checkbox", { name: /Backup west/ })
+  await expect(backup).not.toBeChecked()
+  await bridge.click()
   await expect(page.getByRole("checkbox", { name: /Internet west/ })).toBeChecked()
+  await backup.click()
   expect(await calls(page, "GET", `${networks}/other`)).toHaveLength(0)
-  await east.locator("..").getByRole("button", { name: "Save", exact: true }).click()
-  await expect.poll(() => calls(page, "PUT", `${project}/public-networks`)).toHaveLength(1)
-  expect((await calls(page, "PUT", `${project}/public-networks`))[0].body.publicNetworkIds).toEqual(["old", "bridge"])
+  await page.getByRole("button", { name: "Save", exact: true }).click()
+  await expect.poll(async () => (await calls(page, "PUT", `${project}/public-networks`))[0]?.body).toEqual({
+    publicNetworkIds: ["existing/bridge", "existing/backup", "second/backup", "second/extra"], publicNetworksVisible: true,
+  })
+})
+
+test("public networks include providers attached while editing a bare grant", async ({ page }) => {
+  const policy = { publicNetworkIds: ["bridge"], services }
+  await recordCalls(page, { ...networkMocks, [`GET ${project}`]: policy })
+  await navigate(page, "/clients/projects/prj-0001")
+  await expect(page.getByRole("checkbox", { name: /Internet east/ })).toBeChecked()
+  await recordCalls(page, {
+    ...networkMocks,
+    [`GET ${project}`]: { ...policy, services: [...services, { serviceId: "third", provider: "proxmox" }] },
+    [`GET ${networks}/third`]: [{ id: "bridge", name: "Internet north" }],
+  })
+  const save = page.getByRole("button", { name: "Save", exact: true })
+  await save.click()
+  await expect(save).toBeEnabled()
+  expect(await calls(page, "PUT", `${project}/public-networks`)).toHaveLength(0)
+  await expect(page.getByRole("checkbox", { name: /Internet north/ })).toBeChecked()
+})
+
+test("public networks refresh bare grants before replacing them", async ({ page }) => {
+  const data = { ...networkMocks, [`GET ${project}`]: { publicNetworkIds: ["backup"], services } }
+  await recordCalls(page, { ...data, [`GET ${networks}/second`]: [{ id: "bridge", name: "Internet east" }] })
+  await navigate(page, "/clients/projects/prj-0001")
+  await expect(page.getByRole("checkbox", { name: /Internet east/ })).not.toBeChecked()
+  const restored = page.getByRole("checkbox", { name: /Backup east/ })
+  await expect(restored).toHaveCount(0)
+  await recordCalls(page, data)
+  await page.getByRole("switch", { name: /Let users pick/ }).click()
+  const save = page.getByRole("button", { name: "Save", exact: true })
+  await save.click()
+  await expect(page.getByText(/Public networks changed/)).toBeVisible()
+  await expect(restored).toBeChecked()
+  expect(await calls(page, "PUT", `${project}/public-networks`)).toHaveLength(0)
+  await save.click()
+  await expect.poll(async () => (await calls(page, "PUT", `${project}/public-networks`))[0]?.body).toEqual({
+    publicNetworkIds: ["existing/backup", "second/backup"], publicNetworksVisible: true,
+  })
+})
+
+test("public networks distinguish an empty inventory from a failed refresh", async ({ page }) => {
+  const data = { ...networkMocks, [`GET ${project}`]: { publicNetworkIds: ["bridge"], services } }
+  await recordCalls(page, { ...data, [`GET ${networks}/second`]: [] })
+  await navigate(page, "/clients/projects/prj-0001")
+  await expect(page.getByText("No public networks available.")).toBeVisible()
+  const save = page.getByRole("button", { name: "Save", exact: true })
+  await save.click()
+  await expect.poll(async () => (await calls(page, "PUT", `${project}/public-networks`))[0]?.body.publicNetworkIds).toEqual(["existing/bridge"])
+  await recordCalls(page, { ...data, [`GET ${networks}/second`]: listDown })
+  await save.click()
+  await expect(page.getByRole("group", { name: /east/ })).toContainText("Provider list unavailable")
+  expect(await calls(page, "PUT", `${project}/public-networks`)).toHaveLength(0)
+})
+
+test("public networks cannot save a partial list if a cluster failed to load", async ({ page }) => {
+  await recordCalls(page, {
+    ...networkMocks,
+    [`GET ${project}`]: { publicNetworkIds: ["bridge"], services },
+    [`GET ${networks}/second`]: listDown,
+  })
+  await navigate(page, "/clients/projects/prj-0001")
+  await expect(page.getByText("Provider list unavailable")).toBeVisible()
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled()
 })

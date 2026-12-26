@@ -203,7 +203,7 @@ func (h *Handler) lbSave(ctx context.Context, cr *cloud.CloudResource, lb *loadB
 func (h *Handler) lbSiteWarnings(ctx context.Context, proj *Project, es *externalservice.ExternalService) []string {
 	out := []string{}
 	hasPublic := slices.ContainsFunc(es.PVENetworkConfig().PublicNetworks, func(pn externalservice.PVEPublicNetwork) bool {
-		return publicNetworkAllowed(proj, pn.ID)
+		return publicNetworkAllowed(proj, es.ID, pn.ID)
 	})
 	if !hasPublic {
 		out = append(out, "No public network is available to this project, and a load balancer takes its public address from one. Ask your operator to add a public network to the provider and to allow it for this project.")
