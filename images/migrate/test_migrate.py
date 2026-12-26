@@ -76,6 +76,32 @@ class Disk:
 
 
 class Migration(unittest.TestCase):
+    def test_smoke_reports_agent_eof(self):
+        rpc = runpy.run_path(str(HERE / 'smoke.py'))['rpc']
+        with self.assertRaisesRegex(ConnectionError, 'guest-exec-status'):
+            rpc(io.BytesIO(), 'guest-exec-status', pid=1)
+
+    def test_smoke_reports_qemu_failure(self):
+        check = runpy.run_path(str(HERE / 'smoke.py'))['check']
+        popen = subprocess.Popen
+
+        def fail(args, **kwargs):
+            self.assertEqual(args[args.index('-qmp') + 1], 'stdio')
+            console = args[args.index('-serial') + 1].removeprefix('file:')
+            Path(console).write_text('guest console')
+            return popen([sys.executable, '-I', '-c', '''
+import json, sys
+assert json.loads(sys.stdin.readline()) == {"execute": "qmp_capabilities"}
+print('{"event":"SHUTDOWN","data":{"reason":"guest-reset"}}')
+sys.exit("firmware error")
+'''], **kwargs)
+
+        with patch.dict(check.__globals__, fixture=lambda *_: []), patch.object(subprocess, 'Popen', fail), \
+                contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(FileNotFoundError):
+            check('test.iso', None, None)
+        for message in ('QEMU exit code 1', 'firmware error', 'guest console', 'guest-reset', 'runner oom_kill'):
+            self.assertIn(message, err.getvalue())
+
     def test_samples_and_limit(self):
         for op in ('inspect', 'repair'):
             req = sample(op + '.in')

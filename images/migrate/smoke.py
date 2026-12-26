@@ -102,7 +102,10 @@ def rpc(stream, command, **args):
         if command == 'guest-ping' and not select.select([stream], [], [], 3)[0]:
             continue
         while True:
-            reply = json.loads(stream.readline(131072))
+            line = stream.readline(131072)
+            if not line:
+                raise ConnectionError(f'guest agent disconnected during {command}')
+            reply = json.loads(line)
             if reply['id'] == token:
                 return reply['return']
     raise TimeoutError(command)
@@ -137,6 +140,14 @@ def efi_entries(stream):
     return {num: entry.split() for num, entry in re.findall(r'^Boot([0-9A-Fa-f]{4})(.*)$', text, re.M)}
 
 
+def runner_stat(path, key):
+    try:
+        with open(path) as lines:
+            return next(line.split()[-1] for line in lines if line.startswith(key))
+    except (OSError, StopIteration):
+        return 'unknown'
+
+
 def check(iso, profile, expected, *, efi=False, image=None):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
@@ -144,8 +155,10 @@ def check(iso, profile, expected, *, efi=False, image=None):
         if efi and image:
             esp = subprocess.check_output(['sfdisk', '--part-uuid', disks[0], '1'], text=True).strip().lower()
         agent = folder / 'agent.sock'
-        accel = ['-accel', 'kvm', '-cpu', 'host'] if os.access('/dev/kvm', os.W_OK) else ['-accel', 'tcg']
-        args = ['qemu-system-x86_64', '-m', '4096', '-smp', '2', *accel,
+        # CI mitigation: keep libguestfs off nested KVM, even when the runner exposes SVM without nested paging.
+        accel, cpu = ('kvm', 'host') if os.access('/dev/kvm', os.W_OK) else ('tcg', 'qemu64')
+        args = ['qemu-system-x86_64', '-m', '4096', '-smp', '2', '-accel', accel, '-cpu', f'{cpu},vmx=off,svm=off',
+                '-qmp', 'stdio',
                 '-display', 'none', '-serial', f'file:{folder}/console', '-nic', 'none', '-no-reboot', '-boot', 'order=d,strict=on',
                 '-cdrom', iso, '-device', 'virtio-serial', '-chardev', f'socket,path={agent},server=on,wait=off,id=ga',
                 '-device', 'virtserialport,chardev=ga,name=org.qemu.guest_agent.0']
@@ -156,8 +169,12 @@ def check(iso, profile, expected, *, efi=False, image=None):
                      '-drive', f'if=pflash,format=raw,file={folder}/vars']
         for disk in disks:
             args += ['-drive', f'if=virtio,format=raw,file={disk}' + ('' if image else ',readonly=on')]
-        with subprocess.Popen(args) as vm, socket.socket(socket.AF_UNIX) as sock:
+        oom_before = runner_stat('/proc/vmstat', 'oom_kill ')
+        with (folder / 'qemu').open('wb') as log, socket.socket(socket.AF_UNIX) as sock, \
+                subprocess.Popen(args, stdin=subprocess.PIPE, bufsize=0, stdout=log, stderr=subprocess.STDOUT) as vm:
             try:
+                # With -no-reboot even a guest reset can exit 0. QMP logs the SHUTDOWN reason.
+                vm.stdin.write(b'{"execute":"qmp_capabilities"}\n')
                 deadline = time.monotonic() + 120
                 while not agent.exists() and vm.poll() is None and time.monotonic() < deadline:
                     time.sleep(0.2)
@@ -166,6 +183,7 @@ def check(iso, profile, expected, *, efi=False, image=None):
                 with sock.makefile('rwb', buffering=0) as stream:
                     rpc(stream, 'guest-ping')
                     assert execute(stream, 'inspect') == expected
+                    assert guest_exec(stream, '/usr/bin/test', '!', '-e', '/dev/kvm')['exitcode'] == 0
                     if image:
                         if efi:
                             before = efi_entries(stream)
@@ -182,8 +200,19 @@ def check(iso, profile, expected, *, efi=False, image=None):
                     for helper in ('rhsrvany.exe', 'pnp_wait.exe'):
                         assert guest_exec(stream, '/usr/bin/test', '-s', '/usr/share/virt-tools/' + helper)['exitcode'] == 0
             except Exception:
-                if (folder / 'console').exists():
-                    print((folder / 'console').read_bytes()[-4096:])
+                # The agent socket can close just before QEMU exits. Report its own status, not our SIGTERM.
+                try:
+                    code = vm.wait(timeout=1)
+                    print(f'QEMU exit code {code}' if code >= 0 else f'QEMU killed by signal {-code}', file=sys.stderr)
+                except subprocess.TimeoutExpired:
+                    print('QEMU still running', file=sys.stderr)
+                vendor = runner_stat('/proc/cpuinfo', 'vendor_id')
+                oom_after = runner_stat('/proc/vmstat', 'oom_kill ')
+                print(f'{vendor} {os.uname().release} {accel}, runner oom_kill: {oom_before} -> {oom_after}', file=sys.stderr)
+                for name in ('qemu', 'console'):
+                    if (folder / name).exists():
+                        tail = (folder / name).read_bytes()[-8192:].decode(errors='replace')
+                        print(f'{name}:\n{tail}', file=sys.stderr)
                 raise
             finally:
                 vm.terminate()
