@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 )
 
 const (
@@ -24,6 +26,17 @@ const (
 )
 
 func withMariaDB() *DatabasesSpec { return &DatabasesSpec{Engines: []string{"mariadb"}} }
+
+func sellsMariaDB() *DatabasesSpec {
+	return &DatabasesSpec{Engines: []string{"mariadb"}, Offer: []string{"mariadb"}}
+}
+
+// databaseChart makes this build's BOM pin a version of the database chart for the rest of the test. What a test says of the
+// sale must hold whatever the BOM pins on the day.
+func databaseChart(t *testing.T, version string) Embedded {
+	t.Helper()
+	return withCurrentBOM(t, func(b *BOM) { b.TenantCharts.Database.Version = version })
+}
 
 // Every engine of databaseEngines has its component in the BOM, in the namespace the database chart's NetworkPolicy
 // lets in, and its row on the allow-list an upgrade adds it through.
@@ -45,8 +58,11 @@ func TestDatabaseEnginesAreWired(t *testing.T) {
 		if !strings.Contains(string(raw), "\n                  - "+c.Namespace+"\n") {
 			t.Errorf("%s: the database chart's NetworkPolicy does not let namespace %s in", e.engine, c.Namespace)
 		}
-		if len((&DatabasesSpec{Engines: []string{e.engine}}).problems()) != 0 {
+		if len((&DatabasesSpec{Engines: []string{e.engine}, Offer: []string{e.engine}}).problems()) != 0 {
 			t.Errorf("%s is refused in spec.databases", e.engine)
+		}
+		if e.label == "" || !exactVersion.MatchString(e.chart) || e.version == "" || len(e.replicas) == 0 || dbaas.VersionRetired(e.engine, e.version) {
+			t.Errorf("%s cannot be sold: %+v", e.engine, e)
 		}
 	}
 }
@@ -96,6 +112,13 @@ func TestValidateDatabases(t *testing.T) {
 		"postgresql": {&DatabasesSpec{Engines: []string{"postgresql"}}, "postgresql is always there"},
 		"not yet":    {&DatabasesSpec{Engines: []string{"mysql"}}, `"mysql" is not one of mariadb`},
 		"empty":      {&DatabasesSpec{Engines: []string{""}}, `"" is not one of mariadb`},
+
+		"on sale":                 {sellsMariaDB(), ""},
+		"off sale":                {&DatabasesSpec{Engines: []string{"mariadb"}, Offer: []string{}}, ""},
+		"sold without operator":   {&DatabasesSpec{Offer: []string{"mariadb"}}, `spec.databases.offer: "mariadb" is not in spec.databases.engines`},
+		"sold twice":              {&DatabasesSpec{Engines: []string{"mariadb"}, Offer: []string{"mariadb", "mariadb"}}, "spec.databases.offer: mariadb is listed twice"},
+		"postgresql put on sale":  {&DatabasesSpec{Engines: []string{"mariadb"}, Offer: []string{"postgresql"}}, "spec.databases.offer: postgresql is always on sale"},
+		"another engine for sale": {&DatabasesSpec{Engines: []string{"mariadb"}, Offer: []string{"mysql"}}, `spec.databases.offer: "mysql" is not in spec.databases.engines`},
 	} {
 		in := validInstallation(t)
 		in.Spec.Databases = tc.spec
@@ -107,7 +130,7 @@ func TestValidateDatabases(t *testing.T) {
 
 // A spec that asks for no engine renders the bytes it rendered before the BOM had one, on the BOM and on the site, and
 // one that asks for MariaDB gets the operator's Application, its chart repository in the project, the room for the copies of
-// a backup on the databases provider, and nothing else: the providers offer PostgreSQL alone, as on every installation.
+// a backup and the engine's entry on the databases provider, which is closed, and nothing else.
 func TestDatabaseEngineRender(t *testing.T) {
 	full := embedded(t)
 	without := copyBOM(full)
@@ -131,7 +154,7 @@ func TestDatabaseEngineRender(t *testing.T) {
 	}
 	repos := dig(got.projects[0], "spec", "sourceRepos")
 	golden(t, "render-databases-mariadb.golden.yaml", yamlDoc(t, map[string]any{"application": added[0], "sourceRepos": repos}))
-	// The provider gets the room for the copies of a backup, half of a dbaas machine's disk, and offers what it did.
+	// The provider gets the room for the copies of a backup, half of a dbaas machine's disk, and the engine, which is not on sale.
 	db := dig(got.dbBd, "config", "database").(map[string]any)
 	for _, g := range renderInput().Cluster.NodeGroups {
 		if g.Name == GroupDBaaS && (g.DiskGiB < 2 || db[StagingKey] != g.DiskGiB/2 || db[StagingRunKey] != g.DiskGiB/2) {
@@ -140,6 +163,11 @@ func TestDatabaseEngineRender(t *testing.T) {
 	}
 	delete(db, StagingKey)
 	delete(db, StagingRunKey)
+	engines := db["engines"].(map[string]any)
+	if want := map[string]any{"versions": []any{"11.8"}, "default": "11.8", "replicas": []any{1, 3}, "closed": true}; !reflect.DeepEqual(engines["mariadb"], want) {
+		t.Errorf("the entry of an engine that is not on sale: %v", engines["mariadb"])
+	}
+	delete(engines, "mariadb")
 	// Everything but the Application and the project's repository is what it was.
 	got.apps = slices.DeleteFunc(got.apps, func(a map[string]any) bool { return str(a, "metadata", "name") == ClusterName+"-mariadb-operator" })
 	got.projects[0]["spec"].(map[string]any)["sourceRepos"] = dig(base.projects[0], "spec", "sourceRepos")
@@ -195,6 +223,246 @@ func TestMariaDBStagingFollowsTheDisk(t *testing.T) {
 		if got := fmt.Sprint(dig(row, "config", "database", StagingKey), " ", dig(row, "config", "database", StagingRunKey)); got != tc.want {
 			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)
 		}
+	}
+}
+
+// An engine is on sale when the settings offer it and the release pins a database chart it is sold with, by that pin alone. A
+// release that has the operator and an older chart is a valid one, whatever the settings say.
+func TestDatabaseEngineIsSoldByThePinnedChart(t *testing.T) {
+	for chart, sold := range map[string]bool{"0.6.2": false, "0.6.4": false, "0.6.99": false, "0.7.0": true, "0.7.0-rc.1": true, "0.10.0": true, "1.0.0": true} {
+		cur := databaseChart(t, chart)
+		if err := cur.BOM.Validate(); err != nil {
+			t.Errorf("chart %s: the BOM is refused: %v", chart, err)
+		}
+		for name, tc := range map[string]struct {
+			spec *DatabasesSpec
+			want string
+		}{
+			"offered": {sellsMariaDB(), fmt.Sprint(!sold)}, "not offered": {withMariaDB(), "true"}, "no engine": {&DatabasesSpec{}, "<nil>"}, "no block": {nil, "<nil>"},
+		} {
+			_, body := ProviderBodies(cur.BOM.For(Spec{Databases: tc.spec}), RenderInput{ID: inID, Name: "lab", Region: "r1", Databases: tc.spec}, "KUBECONFIG")
+			if got := fmt.Sprint(dig(body, "config", "database", "engines", "mariadb", "closed")); got != tc.want {
+				t.Errorf("chart %s, %s: closed %s, want %s", chart, name, got, tc.want)
+			}
+		}
+		in := validInstallation(t)
+		in.Spec.Databases = sellsMariaDB()
+		if got := in.DatabaseProblems(); (len(got) == 0) != sold || !sold && !strings.Contains(got[0], "spec.databases.offer: the platform's BOM (release "+cur.Release+") pins database chart "+chart+
+			", and MariaDB is sold from chart 0.7.0 on. Leave it out of offer") {
+			t.Errorf("chart %s: the save says %v", chart, got)
+		}
+		in.Spec.Databases = withMariaDB()
+		if got := in.DatabaseProblems(); got != nil {
+			t.Errorf("chart %s, not offered: %v", chart, got)
+		}
+	}
+}
+
+// The entry of an engine on the row of an adopted provider: written as a whole where there is none, and after that only `closed`,
+// each time. The versions, the default and the replicas that an operator set stay, and so does every other engine.
+func TestAdoptedCatalog(t *testing.T) {
+	cur := databaseChart(t, "0.7.0")
+	const written = `{"closed":%t,"default":"11.8","replicas":[1,3],"versions":["11.8"]}`
+	for _, tc := range []struct {
+		name string
+		has  string // config.database.engines as the store has it
+		spec *DatabasesSpec
+		want string // of mariadb
+	}{
+		{"no entry, on sale", `{}`, sellsMariaDB(), fmt.Sprintf(written, false)},
+		{"no entry, off sale", `{}`, withMariaDB(), fmt.Sprintf(written, true)},
+		{"an entry without a version offers nothing", `{"mariadb":{"versions":[],"closed":true}}`, sellsMariaDB(), fmt.Sprintf(written, false)},
+		{"no entry, no engine", `{}`, nil, `null`},
+		{"by hand, put on sale", `{"mariadb":{"versions":["11.4","11.8"],"default":"11.4","replicas":[1],"closed":true}}`, sellsMariaDB(),
+			`{"closed":false,"default":"11.4","replicas":[1],"versions":["11.4","11.8"]}`},
+		{"by hand, taken off", `{"mariadb":{"versions":["11.8"],"replicas":[1]}}`, withMariaDB(), `{"closed":true,"replicas":[1],"versions":["11.8"]}`},
+		{"by hand, on a platform without the engine", `{"mariadb":{"versions":["10.11"]}}`, nil, `{"versions":["10.11"]}`},
+	} {
+		var engines map[string]any
+		if err := json.Unmarshal([]byte(tc.has), &engines); err != nil {
+			t.Fatal(err)
+		}
+		engines["ferretdb"] = "the operator's"
+		_, body := ProviderBodies(cur.BOM.For(Spec{Databases: tc.spec}), RenderInput{ID: inID, Name: "lab", Region: "r1", Databases: tc.spec}, "KUBECONFIG")
+		row, err := AdoptProvider([]map[string]any{{"_id": "svc-1", "config": map[string]any{"provider": "dbaas", ProviderMarker: inID, "database": map[string]any{"engines": engines}}}}, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := json.Marshal(dig(row, "config", "database", "engines", "mariadb"))
+		if string(got) != tc.want || dig(row, "config", "database", "engines", "ferretdb") != "the operator's" || dig(row, "config", "database", "engines", "postgresql", "replicas") == nil {
+			t.Errorf("%s: %s, want %s, among %v", tc.name, got, tc.want, dig(row, "config", "database", "engines"))
+		}
+	}
+}
+
+// The plan has one row for an engine that the apply puts on sale or takes off, with the price of it, and none when the provider
+// already says what the settings say.
+func TestPlanNamesTheSale(t *testing.T) {
+	databaseChart(t, "0.7.0")
+	entry := func(text string) map[string]any {
+		var e map[string]any
+		if err := json.Unmarshal([]byte(text), &e); err != nil {
+			t.Fatal(err)
+		}
+		return map[string]any{"database": map[string]any{"engines": map[string]any{"mariadb": e}}}
+	}
+	open, closed := entry(`{"versions":["11.8"]}`), entry(`{"versions":["11.8"],"closed":true}`)
+	old, both := entry(`{"versions":["10.6"],"closed":true}`), entry(`{"versions":["10.6","11.4"],"closed":true}`)
+	const free, unread, goesOn = "matches MariaDB 11.8 databases, so they would be billed as zero", "was not checked", "Those that exist go on, with their backups"
+	none, mariadb := map[string][]string{}, map[string][]string{"mariadb": {"11.8"}}
+	for _, tc := range []struct {
+		name     string
+		spec     *DatabasesSpec
+		config   map[string]any
+		unpriced map[string][]string
+		row      string
+		says     string
+		not      string
+	}{
+		{"a new one goes on sale", sellsMariaDB(), nil, none, "not on sale > on sale", "Customers can then create MariaDB databases", "Price plans"},
+		{"the sale holds though the run fails later", sellsMariaDB(), nil, none, "not on sale > on sale", "also when a later step of it fails", ""},
+		{"without a price", sellsMariaDB(), closed, mariadb, "not on sale > on sale", free, ""},
+		{"the price is not known", sellsMariaDB(), closed, nil, "not on sale > on sale", unread, ""},
+		{"it is on sale", sellsMariaDB(), open, mariadb, "", "", ""},
+		{"it goes off sale", withMariaDB(), open, mariadb, "on sale > not on sale", goesOn, "billed as zero"},
+		{"it is off sale", withMariaDB(), closed, mariadb, "", "", ""},
+		{"only a retired version", sellsMariaDB(), old, mariadb, "not on sale > not on sale", "lists only versions that are out of support (10.6)", "billed as zero"},
+		{"only a retired version, open", sellsMariaDB(), entry(`{"versions":["10.6"]}`), none, "not on sale > not on sale", "Add 11.8 to Engines", ""},
+		{"only a retired version, and nobody sells it", withMariaDB(), old, none, "", "", ""},
+		{"only a retired version, open, and nobody sells it", withMariaDB(), entry(`{"versions":["10.6"]}`), none, "", "", ""},
+		{"a retired version beside a current one", sellsMariaDB(), both, none, "not on sale > on sale", "Customers can then create MariaDB databases", "out of support"},
+		{"installed, never on sale", withMariaDB(), nil, nil, "", "", ""},
+		{"an entry of an operator, on a platform without the engine", &DatabasesSpec{}, open, nil, "", "", ""},
+	} {
+		in := validInstallation(t)
+		in.Spec.Databases = tc.spec
+		plan, err := PlanFor(in, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := len(plan.Changes)
+		plan.NeedSale(in, tc.config, tc.unpriced)
+		rows := plan.Changes[before:]
+		if tc.row == "" {
+			if len(rows) != 0 {
+				t.Errorf("%s: %+v", tc.name, rows)
+			}
+			continue
+		}
+		if len(rows) != 1 || rows[0].Name != "databases.mariadb" || rows[0].From+" > "+rows[0].To != tc.row || rows[0].Stage != stageRegister || rows[0].Class != ClassRecordOnly ||
+			!strings.Contains(rows[0].Impact, tc.says) || tc.not != "" && strings.Contains(rows[0].Impact, tc.not) {
+			t.Errorf("%s: %+v", tc.name, rows)
+		}
+	}
+	// An installed platform that no build of ours can plan for gets no row either.
+	in := validInstallation(t)
+	in.Spec.Databases, in.Status.BOM = sellsMariaDB(), &BOMRef{Release: "9.9.9", SHA256: strings.Repeat("9", 64)}
+	plan := Plan{Target: *in.Status.BOM}
+	if plan.NeedSale(in, nil, nil); len(plan.Changes) != 0 {
+		t.Errorf("on an unknown BOM: %+v", plan.Changes)
+	}
+
+	// The Check's row is there while the engine is on sale in the settings, and never fails.
+	for _, tc := range []struct {
+		spec     *DatabasesSpec
+		config   map[string]any
+		unpriced map[string][]string
+		want     string
+	}{
+		{nil, nil, mariadb, "[]"}, {withMariaDB(), nil, mariadb, "[]"},
+		{sellsMariaDB(), nil, none, "[{database-price ok A price rule matches MariaDB databases.}]"},
+		{sellsMariaDB(), nil, mariadb, "[{database-price warn No price rule of an enabled public price plan matches MariaDB 11.8 databases, so they would be billed as zero."},
+		{sellsMariaDB(), nil, nil, "[{database-price warn Whether a price rule matches MariaDB databases was not checked"},
+		{sellsMariaDB(), old, none, "[{database-versions warn Customers can create no MariaDB database although the settings sell it"},
+		{sellsMariaDB(), both, none, "[{database-price ok"},
+	} {
+		in.Spec.Databases = tc.spec
+		if got := fmt.Sprint(in.DatabaseSale(tc.config, tc.unpriced)); !strings.HasPrefix(got, tc.want) {
+			t.Errorf("the Check with %+v on %v, unpriced %v: %s, want %s", tc.spec, tc.config, tc.unpriced, got, tc.want)
+		}
+	}
+	// What the price is asked of: what customers can create once it is on sale, which are the versions that a run keeps.
+	for text, want := range map[string]string{`{}`: "[11.8]", `{"versions":[]}`: "[11.8]", `{"versions":["11.4"]}`: "[11.4]", `{"versions":["10.6","11.4"],"closed":true}`: "[11.4]", `{"versions":["10.6"]}`: "[]"} {
+		if got := fmt.Sprint(SaleVersions(entry(text))["mariadb"]); got != want {
+			t.Errorf("an entry %s sells %s, want %s", text, got, want)
+		}
+	}
+}
+
+// A save of a platform's databases provider does not sell an engine on a chart from before the one it is sold with, where the platform
+// had set a newer one. What is there already, and an engine off sale, are not refused.
+func TestSaleOnOlderChart(t *testing.T) {
+	config := func(chart, entry string) map[string]any {
+		var c map[string]any
+		if err := json.Unmarshal(fmt.Appendf(nil, `{"argocd":{"chartVersion":%q},"database":{"engines":{"mariadb":%s}}}`, chart, entry), &c); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	const open, closed = `{"versions":["11.8"],"closed":false}`, `{"versions":["11.8"],"closed":true}`
+	for _, tc := range []struct {
+		was, next, entry string
+		refused          bool
+	}{
+		{"0.7.0", "0.6.2", open, true}, {"0.7.0", "", open, true}, {"0.7.1", "0.7.0", open, false}, {"0.7.0", "0.8.0", open, false},
+		{"0.7.0", "0.6.2", closed, false}, {"0.7.0", "0.6.2", `null`, false}, {"0.6.2", "0.6.4", open, false},
+	} {
+		if why := SaleOnOlderChart(config(tc.was, open), config(tc.next, tc.entry)); (why != "") != tc.refused || tc.refused && !strings.Contains(why, "chart 0.7.0 and sells MariaDB") {
+			t.Errorf("from %s to %q with %s: %q", tc.was, tc.next, tc.entry, why)
+		}
+	}
+}
+
+// A Remove deletes the cluster with the engines' operators, so it takes their engines off sale, also on a provider that was disabled
+// by hand: the next installation may not ask for them, and its run would not touch their entries. Its sale opens them again.
+func TestRemoveTakesEnginesOffSale(t *testing.T) {
+	databaseChart(t, "0.7.0")
+	for _, status := range []string{"PUBLIC", "DISABLED"} {
+		row := map[string]any{"_id": "svc-1", "name": "lab Databases", "status": status, "config": map[string]any{"provider": "dbaas", ProviderMarker: inID, "database": map[string]any{"engines": map[string]any{
+			"postgresql": map[string]any{"versions": []any{"18"}}, "mariadb": map[string]any{"versions": []any{"11.4"}, "closed": false}}}}}
+		if !DisableProvider(row) || DisableProvider(row) || str(row, "status") != "DISABLED" {
+			t.Fatalf("%s: %v", status, row)
+		}
+		again := func(spec *DatabasesSpec) string {
+			cur, _ := Current()
+			_, body := ProviderBodies(cur.BOM.For(Spec{Databases: spec}), RenderInput{ID: inID, Name: "lab", Region: "r1", Databases: spec}, "KUBECONFIG")
+			got, err := AdoptProvider([]map[string]any{row}, body)
+			if err != nil || str(got, "status") != status {
+				t.Fatalf("%s: %v %v", status, got, err)
+			}
+			if dig(got, "config", "database", "engines", "postgresql", "closed") != nil {
+				t.Errorf("%s: PostgreSQL is off sale", status)
+			}
+			raw, _ := json.Marshal(dig(got, "config", "database", "engines", "mariadb"))
+			return string(raw)
+		}
+		if got := again(nil); got != `{"closed":true,"versions":["11.4"]}` {
+			t.Errorf("%s, installed again without the engine: %s", status, got)
+		}
+		if got := again(sellsMariaDB()); got != `{"closed":false,"versions":["11.4"]}` {
+			t.Errorf("%s, installed again with the engine on sale: %s", status, got)
+		}
+	}
+}
+
+// Stage register writes the databases provider before the providers that come after it. When one of them fails the run, the sale has
+// begun or ended all the same, as the plan and the console say.
+func TestSaleHoldsWhenALaterRegistrationFails(t *testing.T) {
+	databaseChart(t, "0.7.0")
+	p := registryPlatform(t)
+	registryAnswers(t, time.Now().AddDate(0, 2, 0), nil)
+	register := p.r.Register
+	p.r.Register = func(ctx context.Context, body map[string]any) (string, error) {
+		if str(body, "config", "provider") == "registry" {
+			return "", fmt.Errorf("%w: refused", ErrProviderConflict)
+		}
+		return register(ctx, body)
+	}
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Spec.Databases = sellsMariaDB() })
+	p.registryApplyEnds(t, "fail:"+CodeProviderConflict)
+	last := p.registers[len(p.registers)-1]
+	if str(last, "config", "provider") != "dbaas" || dig(last, "config", "database", "engines", "mariadb", "closed") != false {
+		t.Errorf("the last provider registered: %v", last["config"])
 	}
 }
 
@@ -337,6 +605,23 @@ func TestDatabasesOnAnInstalledPlatform(t *testing.T) {
 		t.Errorf("no engine on 0.15.3: %v", got)
 	}
 
+	// 0.17.1 has the operator and a chart from before the sale. The engine stays installed there, and to sell it the platform
+	// needs the release that has the chart.
+	cur = databaseChart(t, "0.7.0")
+	v0171, ok := Lookup(previousSHA256["0.17.1"])
+	if !ok {
+		t.Fatal("this build does not embed the 0.17.1 BOM")
+	}
+	ref = refOf(v0171)
+	if in.Spec.Databases = withMariaDB(); in.DatabaseProblems() != nil {
+		t.Errorf("the engine on 0.17.1: %v", in.DatabaseProblems())
+	}
+	in.Spec.Databases = sellsMariaDB()
+	if got := in.DatabaseProblems(); len(got) != 1 || !strings.Contains(got[0], "spec.databases.offer: the platform's BOM (release 0.17.1) pins database chart 0.6.2, and MariaDB is sold from chart 0.7.0 on. "+
+		"Upgrade the platform to release "+cur.Release+" first") {
+		t.Errorf("the sale on 0.17.1: %v", got)
+	}
+
 	stored, next := Spec{Databases: withMariaDB()}, Spec{}
 	if KeepDatabases(&stored, &next); !reflect.DeepEqual(next.Databases, withMariaDB()) {
 		t.Errorf("a spec without the block: %+v", next.Databases)
@@ -344,6 +629,10 @@ func TestDatabasesOnAnInstalledPlatform(t *testing.T) {
 	next = Spec{Databases: &DatabasesSpec{}}
 	if KeepDatabases(&stored, &next); len(next.Databases.engines()) != 0 {
 		t.Errorf("an empty block keeps %v", next.Databases.Engines)
+	}
+	stored, next = Spec{Databases: sellsMariaDB()}, Spec{}
+	if KeepDatabases(&stored, &next); !reflect.DeepEqual(next.Databases, sellsMariaDB()) {
+		t.Errorf("a spec without the block on a platform that sells the engine: %+v", next.Databases)
 	}
 
 	for _, installed := range []bool{true, false} {
@@ -361,6 +650,9 @@ func TestDatabasesOnAnInstalledPlatform(t *testing.T) {
 		}
 		if want.Spec.Databases = withMariaDB(); len(FixedChanges(had, want)) != 0 {
 			t.Errorf("the same engines (installed %t): %v", installed, FixedChanges(had, want))
+		}
+		if had.Spec.Databases = sellsMariaDB(); len(FixedChanges(had, want)) != 0 || len(FixedChanges(want, had)) != 0 {
+			t.Errorf("an engine cannot go on sale or off it (installed %t): %v", installed, FixedChanges(had, want))
 		}
 	}
 }
@@ -408,9 +700,40 @@ func TestDatabaseOperatorMove(t *testing.T) {
 }
 
 // An engine added to an installed platform: the plan names the operator, the apply installs it after every other
-// component and records it, and the plan has no row after that. The databases provider still offers PostgreSQL alone.
+// component and records it, and the plan has no row after that. The engine is not on sale before the settings say so and an
+// apply has succeeded, goes off sale and on again in the same way, and keeps what an operator set in its entry.
 func TestApplyAddsADatabaseOperator(t *testing.T) {
+	databaseChart(t, "0.7.0")
 	p := newPlatform(t, RunApply)
+	// The row of the databases provider as the store keeps it, in place of the fake's list of bodies.
+	var row map[string]any
+	register := p.r.Register
+	p.r.Register = func(ctx context.Context, body map[string]any) (string, error) {
+		if str(body, "config", "provider") == "dbaas" {
+			next, rows := body, []map[string]any{}
+			if row != nil {
+				rows = append(rows, row)
+			}
+			if found, err := AdoptProvider(rows, body); err != nil {
+				return "", err
+			} else if found != nil {
+				next = found
+			}
+			raw, err := json.Marshal(next)
+			if err != nil {
+				return "", err
+			}
+			row = nil
+			if err := json.Unmarshal(raw, &row); err != nil {
+				return "", err
+			}
+		}
+		return register(ctx, body)
+	}
+	entry := func() string {
+		raw, _ := json.Marshal(dig(row, "config", "database", "engines", "mariadb"))
+		return string(raw)
+	}
 	p.upTo(stageSeedPlatform)
 	if end := p.until(30); end != "complete" {
 		t.Fatalf("the installing run: %s", end)
@@ -427,10 +750,12 @@ func TestApplyAddsADatabaseOperator(t *testing.T) {
 	}
 	c := comp(t, embedded(t), ClusterWorkload, "mariadb-operator")
 	if r := plan.Changes[0]; r.Name != c.Name || r.Class != ClassAdded || r.To != c.Chart.Version || r.Stage != stageWorkloadPlatform || r.Wave == nil || *r.Wave != c.Wave ||
-		!strings.Contains(r.Impact, "offers PostgreSQL only") {
+		!strings.Contains(r.Impact, "It does not put MariaDB on sale") {
 		t.Errorf("the row: %+v", r)
 	}
-	providers := len(p.registers)
+	if entry() != "null" {
+		t.Errorf("the provider before the apply: %s", entry())
+	}
 	p.start(t, "", "")
 	if end := p.until(30); end != "complete" {
 		t.Fatalf("the apply: %s: %+v", end, p.stage(stageWorkloadPlatform))
@@ -446,9 +771,23 @@ func TestApplyAddsADatabaseOperator(t *testing.T) {
 	if plan, err := PlanFor(in, ""); err != nil || len(plan.Changes) != 0 {
 		t.Errorf("the plan after the apply: %+v %v", plan.Changes, err)
 	}
-	for _, body := range p.registers[providers:] {
-		if engines, ok := dig(body, "config", "database", "engines").(map[string]any); ok && (len(engines) != 1 || engines["postgresql"] == nil) {
-			t.Errorf("the databases provider offers %v", engines)
+	if want := `{"closed":true,"default":"11.8","replicas":[1,3],"versions":["11.8"]}`; entry() != want {
+		t.Errorf("installed and not on sale: %s, want %s", entry(), want)
+	}
+	// On sale, off again and on again: an apply each, and an operator's own choice of versions and replicas stays.
+	dig(row, "config", "database", "engines", "mariadb").(map[string]any)["replicas"] = []any{1.0}
+	for _, sale := range []struct {
+		spec *DatabasesSpec
+		want string
+	}{{sellsMariaDB(), `"closed":false`}, {withMariaDB(), `"closed":true`}, {sellsMariaDB(), `"closed":false`}} {
+		p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Spec.Databases = sale.spec })
+		p.wl.put(mariadbNS, meta("mariadb-operator", nil))
+		p.start(t, "", "")
+		if end := p.until(30); end != "complete" {
+			t.Fatalf("the apply of %+v: %s: %+v", sale.spec, end, p.stage(stageWorkloadPlatform))
+		}
+		if want := `{` + sale.want + `,"default":"11.8","replicas":[1],"versions":["11.8"]}`; entry() != want {
+			t.Errorf("with %+v: %s, want %s", sale.spec, entry(), want)
 		}
 	}
 	// Applied again with its own namespace there: the record says whose it is.
@@ -576,6 +915,7 @@ func TestUpgradeThatInstallsADatabaseOperatorReachesItsWave(t *testing.T) {
 		t.Fatal(err)
 	}
 	cur.BOM.Components = append(cur.BOM.Components, op)
+	cur.BOM.TenantCharts.Database.Version = "0.7.0" // with it the engine could be on sale
 	p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Spec.Databases = withMariaDB() })
 	p.seed.unsynced[ClusterName+"-"+op.Name] = true
 	waits := func(when string) {
@@ -612,6 +952,15 @@ func TestUpgradeThatInstallsADatabaseOperatorReachesItsWave(t *testing.T) {
 	}
 	if _, in, _ := p.state.snapshot(); version(in, ClusterWorkload, op.Name) != op.Chart.Version {
 		t.Errorf("components %+v", in.Status.Components)
+	}
+	// Nobody asked to sell the engine, so the upgrade does not.
+	for _, body := range p.registers {
+		if e := dig(body, "config", "database", "engines", "mariadb"); e != nil && dig(e, "closed") != true {
+			t.Errorf("the upgrade put the engine on sale: %v", e)
+		}
+	}
+	if last := p.registers[len(p.registers)-1]; dig(last, "config", "database", "engines", "mariadb", "closed") != true {
+		t.Errorf("the entry after the upgrade: %v", dig(last, "config", "database", "engines"))
 	}
 }
 

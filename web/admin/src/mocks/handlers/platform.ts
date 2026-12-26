@@ -558,9 +558,25 @@ function checks(in_: Doc): Doc[] {
     ...(storeMissing(in_) ? [{ id: "object-store", status: "fail", message: "The BOM declares no object store route: platform: S3 needs the gateway and both object stores" }] : []),
     ...(storeBlocked(in_) ? [{ id: PRESERVED, status: "fail", message: STORE_MESSAGE }] : []),
     ...registryChecks(in_),
+    // Installation.DatabaseSale: present while the settings put MariaDB on sale.
+    ...(in_.spec.databases?.offer?.includes("mariadb") ? [{ id: "database-price", status: mariadbUnpriced() ? "warn" : "ok", message: mariadbUnpriced() || "A price rule matches MariaDB databases." }] : []),
     // FunctionsPortalCheck: present while the settings ask for functions.
     ...(in_.spec.sandbox?.functions?.enabled ? [row("functions-portal", true, `sandbox-proxy can verify the portal's certificate at ${in_.spec.sandbox.functions.portalURL} with the system's roots and spec.sandbox.functions.portalCA.`, "")] : []),
   ]
+}
+
+// databaseEngine.unpricedText (internal/platformlife/databases.go): "" while a rule prices the databases, as setup.ts has it.
+const mariadbUnpriced = () => db.pricePlanRules.some((r) => r.resourceType === "database_cluster") ? ""
+  : "No price rule of an enabled public price plan matches MariaDB 11.8 databases, so they would be billed as zero. Add one under Price plans first, or one at 0 to give them away knowingly."
+const SALE_HOLDS = " That holds from the moment the apply writes the databases provider, also when a later step of it fails."
+// Plan.NeedSale: the settings against what the databases provider offers now.
+function saleRows(in_: Doc): Doc[] {
+  const entry = (db.services.find((s) => s.id === in_.status.providers?.database)?.config as Doc | undefined)?.database?.engines?.mariadb
+  const now = !!entry?.versions?.length && !entry.closed, next = !!in_.spec.databases?.offer?.includes("mariadb")
+  if (now === next || !in_.spec.databases?.engines?.includes("mariadb")) return []
+  return [{ name: "databases.mariadb", from: now ? "on sale" : "not on sale", to: next ? "on sale" : "not on sale", class: "record only", stage: "register",
+    impact: next ? `Customers can then create MariaDB databases, in every project that has the databases provider.${SALE_HOLDS} ${mariadbUnpriced()}`.trim()
+      : "Customers can then create no empty MariaDB database any more. Those that exist go on, with their backups, and a backup can still be restored into a new one." + SALE_HOLDS }]
 }
 
 // Preflight.registryChecks (internal/platformlife/registry.go): the rows while the settings ask for a registry. The mock's
@@ -995,7 +1011,7 @@ on("GET /admin/platform/installations/:id/plan", ({ params }) => {
   if (installed && reg?.enabled && !in_.status.registry) changes.push({ cluster: "pc-platform", name: "registry", from: "", to: `${reg.host} at ${reg.address}, ${reg.sizeGiB} GiB`, class: "added", stage: "workload-platform",
     impact: "The run installs the container registry on the system machines, with a volume of its own, and registers its provider; spec.tenants.attach applies to it. No machine is replaced and no pod of a customer restarts. The name, the address and the size cannot be changed afterwards, and it cannot be switched off." })
   const autoscale = installed ? autoscaleRows(in_) : { changes: [], blocking: [] }
-  return { data: { installed, target: bomRef, changes: [...changes, ...autoscale.changes], blocking: autoscale.blocking } }
+  return { data: { installed, target: bomRef, changes: [...changes, ...autoscale.changes, ...saleRows(in_)], blocking: autoscale.blocking } }
 })
 
 // The plan of the move from the previous release to this one, as platformlife.Classify answers it: the preset

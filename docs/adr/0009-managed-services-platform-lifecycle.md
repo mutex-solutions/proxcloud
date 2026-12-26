@@ -801,6 +801,12 @@ planner's upstream-to-mirror move for the pin PR, the backup changes and the adm
 settings land. Until that release the shipped BOM declares none of `db-mariadb`,
 `db-mysql`, `db-valkey` and the installer path is as above.
 
+**Status (2026-12-26).** `db-mariadb` ships since 0.17.0. The setting has two lists: `spec.databases.engines` installs an
+engine's operator, and `spec.databases.offer`, from 0.18.0, puts the engine on sale. A run writes the catalog entry of every
+engine in `engines` and marks it closed unless `offer` names it, so an engine can go off sale at any time without hurting
+its databases, and an upgrade puts nothing on sale. An engine goes on sale only where the BOM pins a database chart it is sold with,
+0.7.0 for MariaDB. The off step above, which removes an operator, has not shipped: an engine in `engines` stays.
+
 ### A13. Machine groups that autoscale
 
 **Change.** The number of machines of a group is no longer always the settings'. A group may

@@ -13,6 +13,7 @@ package admin
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -54,7 +55,8 @@ type setupSnapshot struct {
 	Provider      *externalservice.ExternalService // the Proxmox provider looked at (nil = none is saved)
 	Flavors       int                              // flavors in the catalog
 	Unpriced      []UnpricedFlavor                 // those no rule of an enabled public plan prices (needs Provider)
-	UnpricedDBs   []string                         // unpricedDatabaseEngines; nil = not checked
+	UnpricedDBs   []string                         // the engines of unpricedDatabases; nil = not checked
+	RestoreDBs    []string                         // the engines whose entry on the databases provider lists no version that can be created
 	PublicPlans   int                              // enabled PUBLIC price plans that apply to Provider (all without one)
 	InstanceRules int                              // their rules for resource type instance
 	Regions       []platformconfig.RegionDisplayConfig
@@ -576,9 +578,24 @@ func (h *Handler) readSetupSnapshot(ctx context.Context, serviceID string, live 
 	if s.Installation != nil && s.Installation.Status.Providers != nil {
 		databases = s.Installation.Status.Providers.Database
 	}
-	if s.UnpricedDBs, err = h.unpricedDatabaseEngines(ctx, databases); err != nil {
+	config, err := h.databasesConfig(ctx, databases)
+	if err != nil {
 		return s, err
 	}
+	unpriced, err := h.unpricedDatabases(ctx, databases, config)
+	if err != nil {
+		return s, err
+	}
+	if unpriced != nil {
+		s.UnpricedDBs = append([]string{}, slices.Sorted(maps.Keys(unpriced))...)
+	}
+	s.RestoreDBs = []string{}
+	for engine, versions := range platformlife.SaleVersions(config) {
+		if len(versions) == 0 {
+			s.RestoreDBs = append(s.RestoreDBs, engine)
+		}
+	}
+	slices.Sort(s.RestoreDBs)
 	if live && s.Provider != nil {
 		s.Live = h.readSetupLive(ctx, s.Provider)
 	}
@@ -637,13 +654,15 @@ func (h *Handler) readSetupLive(ctx context.Context, es *externalservice.Externa
 }
 
 // setupStatusResponse is the answer: the provider the steps were computed for ("" = none is saved), whether the
-// cluster was asked, where a URL seed is fetched from ("" = nowhere: seeds go on an ISO), the steps, and the database
-// engines the managed services can sell whose databases no price rule prices (null = not checked).
+// cluster was asked, where a URL seed is fetched from ("" = nowhere: seeds go on an ISO), the steps, the database engines
+// managed services can sell of which the databases provider lists only versions that are there for restores, and those of
+// which a version on sale has no price rule (null = not checked).
 type setupStatusResponse struct {
 	ServiceID string      `json:"serviceId"`
 	Live      bool        `json:"live"`
 	SeedURL   string      `json:"seedUrl"`
 	Steps     []setupStep `json:"steps"`
+	Restore   []string    `json:"restoreOnlyDatabaseEngines"`
 	Unpriced  []string    `json:"unpricedDatabaseEngines"`
 }
 
@@ -667,7 +686,7 @@ func (h *Handler) setupStatusGet(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
-	out := setupStatusResponse{Live: s.Live != nil, SeedURL: s.APIBaseURL, Steps: setupStatus(s), Unpriced: s.UnpricedDBs}
+	out := setupStatusResponse{Live: s.Live != nil, SeedURL: s.APIBaseURL, Steps: setupStatus(s), Restore: s.RestoreDBs, Unpriced: s.UnpricedDBs}
 	if s.Provider != nil {
 		out.ServiceID, out.SeedURL = s.Provider.ID, seedBase(s.Provider, s.APIBaseURL)
 	}

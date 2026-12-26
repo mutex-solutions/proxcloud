@@ -233,7 +233,12 @@ Admin UI → System → Cloud providers → Add provider → **Database (DBaaS)*
 - `config.database.engines` — the curated catalog (versions / default / replicas / `beta` / `closed`). `"closed": true`
   takes an engine off sale: a new empty database of it answers `400`, and the console's create form leaves it out.
   Everything an existing database takes goes on, its backups and a restore into a new database included. Close an engine
-  instead of removing its entry: without the entry its databases cannot be scaled, upgraded or restored.
+  instead of removing its entry: without the entry its databases cannot be scaled, upgraded or restored. `"closed": false` puts
+  it on sale again; an update that leaves the key out does not change it.
+  **On a managed-services platform** the tick **Sell MariaDB** in the settings decides for MariaDB: each apply writes `closed`, and the
+  entry when there is none, and a save of the provider does not take that entry out. Any other engine there goes off sale with its entry, as on
+  a provider of your own, and so does MariaDB while its operator is one that you installed yourself
+  ([details](managed-services.md#database-engines-beyond-postgresql)). The versions and replicas in MariaDB's entry are yours.
 - `config.database.mariadbStagingGi` — optional, API only, in GiB: how much of a database
   machine's system disk one backup or restore of a MariaDB database may use for its copies: half of that disk. The portal writes
   it as `mariadb.stagingGi` at create, with `SET_BACKUP`, `CREATE_BACKUP` and a chart bump.
@@ -317,8 +322,9 @@ curl -fsS -H "$AUTH" "$API/admin/service/$ID" \
   | curl -fsS -X PUT -H "$AUTH" -H 'Content-Type: application/json' -d @- "$API/admin/service/$ID"
 ```
 
-A key further down goes the same way, for example `.scheduling.antiAffinity = "preferred"`. Only `mariadbStagingGi`, and
-`mariadbStagingGiByRun` beside it, stay when an update leaves them out. The provider's form in the console sends the whole block by itself.
+A key further down goes the same way, for example `.scheduling.antiAffinity = "preferred"`. Only `mariadbStagingGi`,
+`mariadbStagingGiByRun` beside it, and the `closed` of an engine stay when an update leaves them out, and on a managed-services platform
+the entry of MariaDB that a run wrote. The provider's form in the console sends the whole block by itself.
 
 ## Lifecycle
 
@@ -1307,7 +1313,7 @@ All of these answer `409` and change nothing. They are decided on the database's
 
 ### A MariaDB database from chart 0.7.0
 
-The console sells MariaDB from this chart on. What it changes:
+A managed-services platform sells MariaDB from this chart on ([how](managed-services.md#database-engines-beyond-postgresql)). What it changes:
 
 - **Connections.** `max_connections` is the only limit. Before, `app` had 20 connections at most and a customer's own user 10,
   and the proxy stopped at 1,024. It now takes 5,000, the most that `max_connections` can be set to; each of the two proxies
@@ -1718,7 +1724,8 @@ current version, which must be one exact version (`0.6.3`, not `0.6.x`). An olde
 (`409`; `bump-chart` for all lists it under `errors`). A database whose own pin is a range counts as on the version ArgoCD
 resolved it to, and is refused while ArgoCD names none. A MariaDB database with several instances goes to 0.7.0 or later only
 from 0.6.2, 0.6.3 or 0.6.4, once that one is fully applied and all its instances are ready and without a replication error ([why](#actions-a-database-does-not-take-now)).
-To stop a new chart, put the provider's pin back, and the databases that have it already keep it. Three actions of a customer move a database too: turning backups on, on the platform's
+To stop a new chart, put the provider's pin back, and the databases that have it already keep it (a managed-services platform that sells
+MariaDB refuses a pin before 0.7.0: take it off sale first). Three actions of a customer move a database too: turning backups on, on the platform's
 store, and [more instances](#several-instances-on-a-small-site), both for postgresql and ferretdb, and
 [**Update system image**](managed-postgresql-version-baseline.md#update-in-place-the-owner) for postgresql.
 

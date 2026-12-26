@@ -423,18 +423,25 @@ export function applyPreset(preset: Preset, f: Form, site: Site): { form: Form; 
 const dbaasDisk = (preset: Preset, mariadb: boolean) => (preset === "standard" && mariadb ? "160" : "40")
 // What is so now, whatever the tick says: the operator is there once a run that finished its wave has recorded it
 // (databaseEngines alone says that a run began to install it), and what customers can create is in the databases provider.
-// provider is undefined while it is not read. "" for a platform that has nothing of MariaDB.
+// provider is undefined while it is not read. restoreOnly: it lists only versions of MariaDB that are there for restores
+// (restoreOnlyDatabaseEngines of the setup status), so nobody can create one. "" for a platform that has nothing of MariaDB.
 type DatabasesProvider = { config?: Record<string, any> }
-export function mariadbNow(status: Installation["status"] | undefined, provider: DatabasesProvider | undefined, ticked: boolean): string {
+export function mariadbNow(status: Installation["status"] | undefined, provider: DatabasesProvider | undefined, ticked: boolean, restoreOnly = false): string {
   const entry = provider?.config?.database?.engines?.mariadb
-  const onSale = !!entry?.versions?.length && entry.closed !== true
+  const onSale = !!entry?.versions?.length && entry.closed !== true && !restoreOnly
   const installed = !!status?.components?.some((c) => c.name === "mariadb-operator")
   if (!onSale && !installed) {
     return status?.databaseEngines?.includes("mariadb") ? "Not installed yet: an apply began to install MariaDB's operator, and none has finished." : ""
   }
   if (!provider) return "MariaDB's operator is installed. Whether customers can create MariaDB databases was not read."
   const now = onSale ? "On sale now: customers can create MariaDB databases." : "Installed, not on sale: customers cannot create an empty MariaDB database."
-  return ticked === onSale ? now : `${now} The tick changes that once the settings are saved and an apply has succeeded.`
+  if (restoreOnly) return `${now} The databases provider lists only versions that are out of support (${entry?.versions?.join(", ")}), which are there for restores, and the tick does not change that. Add 11.8 to Engines on its page under Cloud providers.`
+  // Only an apply that installs the operator writes the entry (catalogEntries in internal/platformlife/databases.go).
+  if (onSale && !ticked && !status?.databaseEngines?.includes("mariadb")) {
+    return `${now} The MariaDB line on the databases provider's page sells them, not the tick: an apply leaves it while the settings do not ask for MariaDB's operator, and taking the line out there ends the sale.`
+  }
+  // Stage register writes the provider, and nothing takes it back when a later one fails (Plan.NeedSale).
+  return ticked === onSale ? now : `${now} The tick changes that once the settings are saved and an apply is past its step "Create the two providers", also when a later step fails.`
 }
 // What the tick "Sell MariaDB" does to the form. While a new installation starts from Standard, the disk follows it
 // unless the operator changed it.
@@ -517,8 +524,9 @@ export function s3Changed(f: Form, prev?: Spec): boolean {
 }
 
 // s3Free: no run built the stored S3 pair (validateManagedS3), so switching it off sends no block, which takes it back.
-// s3Pages: whether the release has pagesWithoutCookies (bomServesPages).
-export function formToSpec(f: Form, prev?: Spec, site = "", s3Free = false, s3Pages?: boolean): Spec {
+// s3Pages: whether the release has pagesWithoutCookies (bomServesPages). engines: the database engines whose operator a run
+// took on (status.databaseEngines), which stay in the settings; undefined: not known.
+export function formToSpec(f: Form, prev?: Spec, site = "", s3Free = false, s3Pages?: boolean, engines?: string[]): Spec {
   const mtu = f.mtu.trim() ? num(f.mtu) : undefined
   // The mode is sent only when routed, and the tag only with a bridge: a spec stored before either field stays as it is.
   const routed = f.networkMode === "routed"
@@ -545,18 +553,19 @@ export function formToSpec(f: Form, prev?: Spec, site = "", s3Free = false, s3Pa
     // Both empty clears the block (JSON drops the key), also one a stored spec had.
     access: f.argoAddress.trim() || words(f.argoSources).length ? { argocd: { address: f.argoAddress.trim(), sources: words(f.argoSources) } } : undefined,
     sandbox: sandboxSpec(f.sandbox),
-    ...databasesSpec(f.mariadb, prev?.databases),
+    ...databasesSpec(f.mariadb, prev?.databases, engines),
     objectStore,
     ...(registry ? { registry } : {}),
   }
 }
 
 // Selling an engine asks for its operator too; taking it off sale leaves the operator, which runs the databases that are
-// there. An unchanged tick sends what is stored, and nothing where nothing is.
-function databasesSpec(mariadb: boolean, prev: Spec["databases"]): Pick<Spec, "databases"> {
+// there. Before a run took it on there is none, and the next apply would install one that stays: it goes with the tick then.
+// An unchanged tick sends what is stored, and nothing where nothing is.
+function databasesSpec(mariadb: boolean, prev: Spec["databases"], taken = ["mariadb"]): Pick<Spec, "databases"> {
   if (mariadb === !!prev?.offer?.includes("mariadb")) return {}
   const others = (list?: string[]) => (list ?? []).filter((e) => e !== "mariadb")
-  if (!mariadb) return { databases: { ...prev, offer: others(prev?.offer) } }
+  if (!mariadb) return { databases: { ...prev, ...(taken.includes("mariadb") ? {} : { engines: others(prev?.engines) }), offer: others(prev?.offer) } }
   return { databases: { ...prev, engines: [...others(prev?.engines), "mariadb"], offer: [...others(prev?.offer), "mariadb"] } }
 }
 
