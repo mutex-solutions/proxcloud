@@ -182,8 +182,8 @@ func testLBClusterTLSFromSecret(t *testing.T) {
 	converge := func(what string, done func(*loadBalancer) bool) *loadBalancer {
 		t.Helper()
 		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
-			if !lbClusterPassed(ctx, h, "c1") {
-				continue // another pass is at work: the row may still be the one of before
+			if ran, err := lbClusterTry(ctx, h, "c1"); !ran || err != nil {
+				continue // another pass is at work, or this one failed: the row may still be the one of before
 			}
 			if lb := read(); done(lb) {
 				return lb
@@ -529,8 +529,15 @@ func testLBClusterTLSFromSecret(t *testing.T) {
 	suspend(StatusEnabled)
 	f.set("301", func(g *lbGuest) { g.stopped = false })
 
-	// 10. Nothing but the sealed blob and the appliances' certificate files holds a key.
-	time.Sleep(500 * time.Millisecond) // the audit writes
+	// 10. Nothing but the sealed blob and the appliances' certificate files holds a key. The audit writes its events in
+	// the background: the two certificates taken and the one refused.
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if n, err := db.C("auditEvent").Count(ctx, pgdoc.M{}); err == nil && n >= 3 {
+			break
+		} else if err != nil || time.Now().After(deadline) {
+			t.Fatalf("%d audit events of the cluster's certificates, want three: %v", n, err)
+		}
+	}
 	for _, collection := range []string{"lbGatewayState", "cloudResource", "auditEvent", "lb_certificates", "lbGatewayCredential"} {
 		var docs []json.RawMessage
 		if err := db.C(collection).Find(ctx, pgdoc.M{}, &docs); err != nil {

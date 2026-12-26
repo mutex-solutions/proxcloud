@@ -160,8 +160,8 @@ func testLBClusterKeepAddress(t *testing.T) {
 	converge := func(what string, done func(*loadBalancer) bool) *loadBalancer {
 		t.Helper()
 		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
-			if !lbClusterPassed(ctx, h, "c1") {
-				continue // another pass is at work: the row may still be the one of before
+			if ran, err := lbClusterTry(ctx, h, "c1"); !ran || err != nil {
+				continue // another pass is at work, or this one failed: the row may still be the one of before
 			}
 			if lb := read(); done(lb) {
 				return lb
@@ -435,7 +435,13 @@ func testLBClusterKeepAddress(t *testing.T) {
 	}
 
 	// The cluster keeps five addresses at most. With five kept, a Service that asks to keep its own is told while it
-	// stands that it will not be, and when it goes its address is given back.
+	// stands that it will not be, and when it goes its address is given back. No pass may run between the allocations
+	// and the row that lists them: it gives back an address of the balancer that its row does not name.
+	held, ok, err = h.sdnLock.Hold(ctx, "lbc-c1", lbcLease, 30*time.Second)
+	if err != nil || !ok {
+		t.Fatalf("lock: %v %v", ok, err)
+	}
+	defer held() // a failed check must not leave it extending the lock
 	more := []string{vipC}
 	for len(more) < lbgw.MaxKeptAddresses {
 		ip, err := h.publicIPs.Allocate(ctx, "svc", "p1", owner, publicNIC, public)
@@ -451,6 +457,7 @@ func testLBClusterKeepAddress(t *testing.T) {
 	if _, err := h.lbEdit(ctx, es, ext, func(lb *loadBalancer) { lb.Cluster.Kept = slices.Clone(more) }); err != nil {
 		t.Fatal(err)
 	}
+	held()
 	if msg := event(put(d), "d", lbgw.ReasonKeepAddressLimit); !strings.Contains(msg, "given back") {
 		t.Fatalf("d was not told that the cluster keeps five already: %q", msg)
 	}
@@ -550,7 +557,9 @@ func testLBClusterKeepAddress(t *testing.T) {
 			close(hold)
 		}()
 		request()
-		for deadline := time.Now().Add(10 * time.Second); !done(read()); time.Sleep(50 * time.Millisecond) {
+		// Shorter than the 30 s after which the Proxmox client gives up the call that is held: the pass then ends and
+		// saves the row, and one that wrote nothing before its first call would look like one that did.
+		for deadline := time.Now().Add(20 * time.Second); !done(read()); time.Sleep(50 * time.Millisecond) {
 			if time.Now().After(deadline) {
 				t.Fatalf("%s: not in the row while the pass waits for Proxmox: %+v", what, read().Cluster)
 			}
