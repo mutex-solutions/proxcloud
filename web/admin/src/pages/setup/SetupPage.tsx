@@ -91,7 +91,60 @@ function PrepareStep() {
           <li>Each node → Firewall → Options → nftables: Yes (running guests pick it up when they restart)</li>
         </ul>
       </div>
+      <ESXiSource tokenId={tokenId.trim() || DEFAULT_TOKEN_ID} />
     </StepCard>
+  )
+}
+
+function ESXiSource({ tokenId }: { tokenId: string }) {
+  const [storage, setStorage] = useState("")
+  const [host, setHost] = useState("")
+  const [username, setUsername] = useState("")
+  const [skip, setSkip] = useState(false)
+  const query = new URLSearchParams({ tokenId, storage, host, username, skipCertVerification: String(skip) }).toString()
+  const script = useMutation({
+    mutationFn: ({ params, disconnect }: { params: string; disconnect: boolean }) =>
+      fetchText(`/admin/setup/esxi-script?${params}&disconnect=${disconnect}`),
+  })
+  const disabled = !storage || !host || !username || script.isPending
+  return (
+    <details className="min-w-0 border-t pt-4">
+      <summary className="cursor-pointer text-sm font-medium">ESXi import source (optional)</summary>
+      <div className="mt-3 grid grid-cols-1 gap-3">
+        <p className="text-sm text-muted-foreground">
+          Connect only a host you trust. Imports through vCenter can be much slower. Use the API token ID above and a new storage ID, not the image import store.
+          Run the script as root on one Proxmox node. Enter the VMware password only at the node prompt.
+        </p>
+        <div className="grid gap-4 sm:grid-cols-3">
+          <div className="grid gap-2">
+            <Label htmlFor="esxi-storage">ESXi storage ID</Label>
+            <Input id="esxi-storage" value={storage} onChange={(e) => setStorage(e.target.value)} autoComplete="off" />
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="esxi-host">ESXi host</Label>
+            <Input id="esxi-host" value={host} onChange={(e) => setHost(e.target.value)} autoComplete="off" />
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="esxi-username">VMware user</Label>
+            <Input id="esxi-username" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="off" />
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <Switch id="esxi-skip" checked={skip} onCheckedChange={setSkip} />
+          <Label htmlFor="esxi-skip">Skip certificate verification</Label>
+          <span className="text-sm text-muted-foreground">Only enable on fully trusted networks.</span>
+        </div>
+        <p className="text-sm text-muted-foreground">After all imports finish, run disconnect on the import node. Type the storage ID to remove the source and its permissions, not the VMware disks.</p>
+        <div className="flex flex-wrap gap-3">
+          <Button disabled={disabled} onClick={() => script.mutate({ params: query, disconnect: false })}>Generate connect script</Button>
+          <Button variant="outline" disabled={disabled} onClick={() => script.mutate({ params: query, disconnect: true })}>Generate disconnect script</Button>
+        </div>
+        {script.variables?.params === query ? <>
+          <ErrorNote title="The ESXi script could not be generated" error={script.error} />
+          {script.data ? <CopyBlock text={script.data} label="ESXi script" /> : null}
+        </> : null}
+      </div>
+    </details>
   )
 }
 

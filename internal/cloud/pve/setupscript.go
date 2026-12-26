@@ -2,6 +2,7 @@ package pve
 
 import (
 	"fmt"
+	"net/netip"
 	"regexp"
 	"strings"
 )
@@ -9,11 +10,132 @@ import (
 // DefaultPlatformTokenID is the portal token the docs and the installer use.
 const DefaultPlatformTokenID = "proxcloud@pve!platform"
 
-// What PlatformSetupScript accepts. Narrower than Proxmox itself: the values end up in a script a root shell runs.
+const imagesUser = "images@pve"
+
+// What the setup scripts accept. Narrower than Proxmox itself: the values end up in a script a root shell runs.
 var (
 	setupTokenID   = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]{0,63}@[A-Za-z][A-Za-z0-9._-]{0,31})!([A-Za-z][A-Za-z0-9._-]{0,63})$`)
 	setupStorageID = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]{0,63}$`)
+	esxiLabel      = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+	esxiUser       = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._-]*(?:[@\\][a-zA-Z0-9_][a-zA-Z0-9._-]*)?$`)
 )
+
+func esxiHost(host string) bool {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.Zone() == ""
+	}
+	if len(host) > 253 || strings.Trim(host, "0123456789.") == "" {
+		return false
+	}
+	for label := range strings.SplitSeq(host, ".") {
+		if !esxiLabel.MatchString(label) {
+			return false
+		}
+	}
+	return true
+}
+
+// ESXiSetupScript connects a trusted import source or disconnects that same source. Only pvesm reads the password.
+func ESXiSetupScript(tokenID, storage, host, username string, skipCertVerification, disconnect bool) (string, error) {
+	if m := setupTokenID.FindStringSubmatch(tokenID); m == nil || m[1] == capiUser || m[1] == csiUser || m[1] == imagesUser {
+		return "", fmt.Errorf("tokenId must be the portal token (user@realm!name)")
+	}
+	if !setupStorageID.MatchString(storage) || len(storage) < 2 || strings.TrimRight(storage, "._-") != storage {
+		return "", fmt.Errorf("storage must have 2 to 64 letters, digits, dots, dashes or underscores, starting with a letter and ending with a letter or digit")
+	}
+	if !esxiHost(host) {
+		return "", fmt.Errorf("host must be a DNS name or IP address without a port")
+	}
+	if len(username) > 128 || !esxiUser.MatchString(username) {
+		return "", fmt.Errorf(`username must be a VMware user, user@domain or domain\user`)
+	}
+	// The arguments are single-quoted for an interactive shell. The quoted here-document is literal Perl.
+	action, args, body := "connect", " '"+tokenID+"'", esxiConnect
+	if disconnect {
+		action, args, body = "disconnect", "", esxiDisconnect
+	} else if skipCertVerification {
+		args += " --skip-cert-verification 1"
+	}
+	return fmt.Sprintf(`# ProxCloud: %s a trusted ESXi source. Paste into a root shell on one node.
+perl - '%s' '%s' '%s'%s <<'ESXI'
+`, action, storage, host, username, args) + esxiCommon + body + "ESXI\n", nil
+}
+
+// Read configuration rather than node status: disabled or unreachable stores still own their IDs.
+const esxiCommon = `use strict;
+use warnings;
+use JSON::PP;
+sub rows {
+  open my $fh, '-|', @_, '--output-format', 'json' or die "Cannot run @_\n";
+  my $rows = decode_json(join '', <$fh>);
+  close $fh or die "@_ failed\n";
+  die "Cannot read @_\n" unless ref $rows eq 'ARRAY';
+  return @$rows;
+}
+sub run { system(@_) == 0 or die "@_ failed\n" }
+my ($id, $host, $user, $token, @tls) = @ARGV;
+my $path = "/storage/$id";
+sub source {
+  my ($store) = grep { $_->{storage} eq $id } rows(qw(pvesh get /storage));
+  die "Storage $id does not match this ESXi source.\n" if $store and
+    not ($store->{type} eq 'esxi' and $store->{server} eq $host and $store->{username} eq $user);
+  return $store;
+}
+`
+
+const esxiConnect = `my $store = source();
+die "Check the port and certificate settings of $id.\n" if $store and
+  not (($store->{port} // 443) == 443 and ($store->{'skip-cert-verification'} // 0) == (@tls ? 1 : 0));
+my %tokens = map { $_->{userid} => $_->{tokens} // [] } rows(qw(pvesh get /access/users --full 1));
+my ($portal, $name) = split '!', $token;
+die "Set up the portal token first.\n" unless grep { $_->{tokenid} eq $name } @{$tokens{$portal} // []};
+my @acl = grep { $_->{path} eq $path } rows(qw(pveum acl list));
+sub grant {
+  my ($kind, $who, $role) = @_;
+  return if grep { $_->{type} eq $kind and $_->{ugid} eq $who and $_->{roleid} eq $role and ($_->{propagate} // 1) == 0 } @acl;
+  run('pveum', 'acl', 'modify', $path, "--${kind}s", $who, '--roles', $role, '--propagate', 0);
+}
+unless ($store) {
+  die "Check the existing permissions or password file for $id.\n" if @acl or -e "/etc/pve/priv/storage/$id.pw";
+  # Only pvesm prompts for the password. Keep the new store disabled until all grants succeed.
+  warn "WARNING: Skipping certificate verification; only enable on fully trusted networks.\n" if @tls;
+  open STDIN, '<', '/dev/tty' or die "Run in a terminal.\n";
+  run('pvesm', 'add', '` + TypeESXi + `', $id, '--server', $host, '--username', $user,
+      '--content', 'import', '--disable', 1, @tls, '--password');
+}
+for my $service (qw(` + capiUser + ` ` + csiUser + ` ` + imagesUser + `)) {
+  next unless exists $tokens{$service};
+  grant('user', $service, 'NoAccess');
+  grant('token', $service . '!' . $_->{tokenid}, 'NoAccess') for @{$tokens{$service}};
+}
+grant('user', $portal, 'PVEDatastoreAdmin');
+grant('token', $token, 'PVEDatastoreAdmin');
+run('pvesm', 'set', $id, '--disable', 0) unless $store;
+`
+
+const esxiDisconnect = `use IO::Handle;
+print STDERR "Type $id to remove this ESXi source and all permissions on $path: ";
+open my $tty, '<', '/dev/tty' or die "Run in a terminal.\n";
+chomp(my $answer = <$tty> // '');
+die "Cancelled.\n" unless $answer eq $id;
+die "Storage $id does not exist.\n" unless source();
+my $dir = '/etc/pve/local/qemu-server';
+opendir my $vms, $dir or die "Cannot read $dir\n";
+for my $file (readdir $vms) {
+  next unless $file =~ /^\d+\.conf$/;
+  open my $vm, '<', "$dir/$file" or die "Cannot read $file\n";
+  while (<$vm>) {
+    next unless s/^(?:(?:ide|sata|scsi|virtio|efidisk|tpmstate|unused)\d+|vmstate)://;
+    die "$file still uses $id.\n" if /(?:^|[\s=,])\Q$id\E:/;
+  }
+  die "Cannot read $file\n" if $vm->error;
+}
+run('pvesm', 'remove', $id);
+for my $row (rows(qw(pveum acl list))) {
+  next unless $row->{path} eq $path;
+  run('pveum', 'acl', 'delete', $path, "--$row->{type}s", $row->{ugid}, '--roles', $row->{roleid});
+}
+`
 
 // PlatformSetupScript is the shell script that creates the portal's identity on a cluster: the role with
 // PlatformRolePrivileges, the template and system pools, the user, its privilege-separated token and PlatformACLs.

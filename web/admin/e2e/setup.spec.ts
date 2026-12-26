@@ -116,6 +116,35 @@ test("Prepare shows the script for the token, GPU and import store", async ({ pa
   await expect(page.getByText("tokenId must be user@realm!name")).toBeVisible()
 })
 
+test("Prepare generates ESXi scripts only on request and never asks for a password", async ({ page }) => {
+  await openStep(page, "prepare")
+  await page.getByText("ESXi import source (optional)").click()
+  await page.getByLabel("API token ID").fill("portal@pve!import")
+  await page.getByLabel("ESXi storage ID").fill("vm-source")
+  await page.getByLabel("ESXi host").fill("host.example.test")
+  await page.getByLabel("VMware user").fill("reader@vsphere.local")
+  const path = "/admin/setup/esxi-script"
+  expect(await calls(page, "GET", path)).toHaveLength(0)
+  await expect(page.locator('input[type="password"]')).toHaveCount(0)
+  const script = page.getByLabel("ESXi script", { exact: true })
+  for (const [skip, disconnect] of [[false, false], [true, false], [true, true]]) {
+    if (skip && !disconnect) {
+      await page.getByLabel("Skip certificate verification").click()
+      await expect(script).toHaveCount(0)
+    }
+    await page.getByRole("button", { name: disconnect ? "Generate disconnect script" : "Generate connect script" }).click()
+    await expect(script).toContainText(disconnect ? "disconnect" : "connect")
+    const request = (await calls(page, "GET", path)).at(-1)!
+    expect(request.body).toBeUndefined()
+    expect(Object.fromEntries(new URL(request.path, "http://x").searchParams)).toEqual({
+      tokenId: "portal@pve!import", storage: "vm-source", host: "host.example.test", username: "reader@vsphere.local",
+      skipCertVerification: String(skip), disconnect: String(disconnect),
+    })
+  }
+  await page.getByLabel("ESXi host").fill("other.example.test")
+  await expect(script).toHaveCount(0)
+})
+
 test("Connect runs every check, pins the fingerprint on request and saves the provider held back", async ({ page }) => {
   await openStep(page, "connect", { "GET /admin/setup/status": noProvider })
   await page.getByLabel("API URL", { exact: true }).fill("https://192.0.2.11:8006")
