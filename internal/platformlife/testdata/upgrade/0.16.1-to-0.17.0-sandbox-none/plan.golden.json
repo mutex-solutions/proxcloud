@@ -42,7 +42,7 @@
     {
       "name": "tenantCharts.database",
       "from": "ghcr.io/mutex-solutions/charts/database-cluster:0.5.3@sha256:b674833a48b6a8374c319421b161c3c7f146b107980f74b263a1512e13ae6c7e",
-      "to": "ghcr.io/mutex-solutions/charts/database-cluster:0.7.2@sha256:61b85b7860723f88b8d3cd9b33d5df1410e6c3d4f25b67cc07ff730a8c7020ab",
+      "to": "ghcr.io/mutex-solutions/charts/database-cluster:0.7.3@sha256:6e792bc005d05c30d7fd221dad07e491e06f3b49246657cebaea4c35eacbdc37",
       "class": "record only",
       "impact": "The run writes the chart on the provider: new tenants get it. An existing tenant keeps its chart until its own chart upgrade. Adding instances to a PostgreSQL or FerretDB database, or turning its backups on, can move it to this chart too."
     },
