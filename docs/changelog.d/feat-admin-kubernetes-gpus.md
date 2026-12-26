@@ -24,8 +24,7 @@
     is checked too, so you can prepare it before you open it.
 - **GeForce cards are the operator's decision for node groups too** (`config.nvidiaDriver.geforce`, the switch that servers with
   the driver image have too; off by default). While it is off a new node group with such a card, and more nodes for one that is there, answer 409.
-- **`config.notOffered: ["kubernetes-gpu"]`** on a Kubernetes provider closes it for new node groups with GPUs and for more nodes of those that are there (403). Groups that run, their upgrades
-  and autoscaling within the maximum go on. No upgrade opens it again.
+- **Turn off GPU node groups** under **New resources** on a Kubernetes provider to stop new GPU groups and increases to their node count or autoscaling maximum (`403`). Existing groups can still upgrade and scale within that maximum. Upgrades keep the setting.
 
 Not run on a Proxmox node with GPUs yet.
 

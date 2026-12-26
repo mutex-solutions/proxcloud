@@ -2991,8 +2991,8 @@ smoke-tested, because the tests would clone beside the build. That gate is kept.
   from **Publish on all nodes** into the provider.
 - **GPUs for the nodes of clusters** (from v0.19.0). Once a run's BOM pins a provider build that attaches GPUs (`v0.9.2-pc.5` or later), stage 10
   writes `config.cluster.gpuNodeGroups: true` on the Kubernetes provider, at every run. That opens nothing on a site without cards that are
-  set apart for Kubernetes. The rest is yours: [GPU node groups](managed-k8s.md#gpu-node-groups). To keep such groups closed, set
-  `config.notOffered`, which no run touches. The way back to an older provider build begins with that key: the plan of the upgrade
+  set apart for Kubernetes. The rest is yours: [GPU node groups](managed-k8s.md#gpu-node-groups). To stop new GPU demand, turn off
+  **GPU node groups** under **New resources**. No run changes this choice. Do this before reverting to an older provider build: the plan of the upgrade
   has the steps in the impact of `images.capmox`.
 - *When you upgrade ProxCloud on a site that stays on a 0.8.x BOM:* the first apply after the
   upgrade adds the BOM's Kubernetes version to the provider when the provider does not name it and

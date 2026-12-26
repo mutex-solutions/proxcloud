@@ -202,6 +202,15 @@ func TestConnectAZoneAtCloudflare(t *testing.T) {
 		t.Errorf("the second project took the row of the first: %+v", f.row(made.ID))
 	}
 
+	// New connections are closed. Records, a change of token and disconnect still work.
+	if code, out := f.admin(http.MethodPut, "/admin/service/hosted/offer", `{"service":"dns","offered":false}`); code != http.StatusOK {
+		t.Fatalf("close DNS: %d %s", code, out)
+	}
+	calls := len(f.cf.Calls)
+	if code, out := f.connect(sbxA, "pa", "example.net", cred); code != http.StatusForbidden || !strings.Contains(out, "not offered") || len(f.cf.Calls) != calls {
+		t.Fatalf("new zone while closed: %d %s, %d provider calls", code, out, len(f.cf.Calls)-calls)
+	}
+
 	// The same actions as for any zone, for whoever may manage the project's resources.
 	path := "/project/pa/cloud/" + made.ID
 	if code, out := f.call("zone-connector", http.MethodPost, path+"/action", map[string]any{"action": "DELETE_RECORD", "data": map[string]any{"name": "www", "type": "A"}}); code != http.StatusForbidden {

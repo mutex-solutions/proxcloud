@@ -210,7 +210,7 @@ test("capture current billing, savings and service controls", async ({ page }) =
   await page.keyboard.press("Escape")
 
   await open(page, "/system/cloud-providers/svc-proxmox-01", "Example Proxmox")
-  await page.getByRole("tab", { name: "Services", exact: true }).click()
+  await page.getByRole("tab", { name: "Sync and metering", exact: true }).click()
   await expect(page.getByRole("switch", { name: "compute in pve", exact: true })).toBeVisible()
   await shot(page, "enable-disable-services-tab")
 })

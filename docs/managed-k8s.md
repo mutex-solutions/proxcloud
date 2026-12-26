@@ -107,7 +107,7 @@ Seed-file twin of the form: `deploy/seed/external-service-dev.json`
 | Version → image matrix | `config.cluster.versions` | Curated map `k8s version → node image id`: the only versions offered to customers. Textarea grammar: `1.35.4=<image-id>` per line. |
 | Image variants | `config.cluster.imageVariants` | Alternative node-image builds of the same version. Grammar: `1.35.4@nvidia=<image-id>`. A line of `nvidia` is the pin for [node groups with GPUs](#gpu-node-groups), which need none: they take the newest node image with the NVIDIA driver, which the portal can make from v0.19.0 ([template-updates.md](template-updates.md#4a-images-with-the-nvidia-driver-from-v0190)). |
 | Node groups with GPUs | `config.cluster.gpuNodeGroups` | From v0.19.0, no form field, default `false`. `true`: the site **can** give nodes GPUs, because its services cluster runs CAPMOX `v0.9.2-pc.5` or later; an older build ignores the cards and makes nodes without them. A managed-services run writes it at every run, and no save of the provider changes it there. The installer writes it where it is absent (stage 60, after a look at the build that runs), and leaves a `false`. On a site made by hand you do, with [one call](api.md#provider-region--apiv1adminservice). A save that does not name it keeps it. A JSON boolean: any other value is a 400. |
-| Not offered | `config.notOffered` | From v0.19.0, API only: a list of what customers cannot get new here, `["kubernetes-gpu"]` or nothing. With that name [new node groups with GPUs](#gpu-node-groups), and more nodes for one that is there, answer 403; everything that runs goes on. It says that you do not **want** to, where the line above says that the site can. No run and no installer touches it. Any other value is a 400. |
+| Not offered | `config.notOffered` | Under **New resources** or through the [offer route](api.md#new-resources), stop new clusters (`kubernetes`) or new GPU demand (`kubernetes-gpu`) independently. Neither switch installs GPU support. Upgrades keep both settings. |
 | Proxmox provider of the workers | `config.cluster.proxmoxServiceId` | The id of one Proxmox provider: new clusters get their workers there. Needed only with `pveApiUrl` and several Proxmox providers. ProxCloud writes it where it is certain; else set it through the API. See [Which Proxmox a cluster is on](#which-proxmox-a-cluster-is-on). |
 | Worker firewall for new clusters | `config.cluster.workerFirewall` | Optional, API only, default `false`. A JSON boolean: the save answers 400 to any other value. `true`: every new cluster's workers go behind the Proxmox VM firewall. **Not verified on a lab**; see [Worker firewall](#worker-firewall). |
 | RWX dataset size | `config.cluster.rwxGiB` | Optional, API or installer (`services.kamaji.rwx_gib`). See [section 9](#9-how-a-cluster-lands-on-proxmox). |
@@ -1104,7 +1104,7 @@ changes the image: a group whose nodes never came up from a wrong one takes no c
 **Only what is new is judged.** `gpuNodeGroups`, the chart and the image are asked for a new group. What you offer (`config.notOffered`), GeForce cards, free cards and
 the quota are asked for a new group and for more cards: a higher count or maximum than the one that is set, also while nodes above a lowered maximum still run. The minimum of an autoscaled group is 1, as in every group. So with every card in use, with
 all of it closed or over a limit that was lowered, the other groups can be edited, a GPU group can grow within its maximum, can be made smaller or removed, and the cluster can be
-upgraded. To stop new demand for cards, set `config.notOffered`; to have the cards back, the customers have to remove their groups.
+upgraded. To stop new demand for cards, turn off **New resources → GPU node groups**; to have the cards back, the customers have to remove their groups.
 
 **An upgrade** needs the image with the driver for the new version on every Proxmox node where a GPU group has nodes or holds cards, and is
 refused before anything changes if it is missing. Clusters without such a group do not wait for it. Nodes with GPUs are replaced
@@ -1116,8 +1116,8 @@ offers no card although some look free, the same answer and the API log (`a Prox
 **Do not go back** to a version before v0.19.0 while a cluster has a GPU group: that version refuses every node group edit of the cluster, and
 gives cards of the mapping to servers.
 
-**Before you put an older CAPMOX back** (`kubectl set image`, or an older pin in the installer) save `config.notOffered: ["kubernetes-gpu"]` on the
-Kubernetes provider and have the customers remove their GPU groups. The older build ignores the cards, also for a node that Cluster API makes in the
+**Before you put an older CAPMOX back** (`kubectl set image`, or an older pin in the installer) turn off **GPU node groups** under **New resources** on the
+Kubernetes provider and have customers remove their GPU groups. The older build ignores the cards, also for a node that Cluster API makes in the
 place of one that has them. The portal does not see the change: it goes by the BOM and by `gpuNodeGroups`, which stays `true`, and would take new groups
 whose nodes come without cards.
 

@@ -403,19 +403,13 @@ func TestKamajiClusterSettingsValidatedOnSave(t *testing.T) {
 			t.Errorf("update %s: %#v", cluster, herr)
 		}
 	}
-	// config.notOffered, with the block or without it: a word closes nothing.
-	const closesNothing = `config.notOffered must be a list, and "kubernetes-gpu" is the only name`
-	for body, want := range map[string]string{
-		`{"notOffered":"kubernetes-gpu"}`: closesNothing, `{"notOffered":["gpu"],"cluster":{}}`: closesNothing, `{"notOffered":["kubernetes-gpu"]}`: "", `{"notOffered":null}`: "",
-	} {
-		if herr := put(stored(map[string]any{}), `{"config":`+body+`}`); (herr == nil) != (want == "") || herr != nil && !strings.Contains(herr.Msg, want) {
-			t.Errorf("update %s: %#v", body, herr)
+	// Only registration takes the initial list. Reject unknown names, even alongside a valid one.
+	for _, value := range []string{`"kubernetes-gpu"`, `["gpu"]`, `["kubernetes-gpu",1]`, `["compute"]`, `{"kubernetes-gpu":true}`} {
+		rec := httptest.NewRecorder()
+		h.externalServiceCreate(rec, httptest.NewRequest(http.MethodPost, "/service", strings.NewReader(`{"name":"k","config":{"provider":"kamaji","notOffered":`+value+`}}`)).WithContext(ctx))
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "config.notOffered must list services of this provider") {
+			t.Errorf("create with %s: %d %s", value, rec.Code, rec.Body.String())
 		}
-	}
-	rec0 := httptest.NewRecorder()
-	h.externalServiceCreate(rec0, httptest.NewRequest(http.MethodPost, "/service", strings.NewReader(`{"name":"k","config":{"provider":"kamaji","notOffered":["gpu"]}}`)).WithContext(ctx))
-	if rec0.Code != http.StatusBadRequest || !strings.Contains(rec0.Body.String(), "config.notOffered must be a list") {
-		t.Errorf("create: %d %s", rec0.Code, rec0.Body.String())
 	}
 	// The GeForce switch of a Proxmox provider: "true" in quotes would read as off, and nobody would be told.
 	for value, bad := range map[string]bool{`{"geforce":"true"}`: true, `{"geforce":1}`: true, `true`: true, `[]`: true, `{"geforce":true}`: false, `{"geforce":false}`: false, `{}`: false, `null`: false} {
@@ -424,7 +418,7 @@ func TestKamajiClusterSettingsValidatedOnSave(t *testing.T) {
 			t.Errorf("nvidiaDriver %s: %#v", value, herr)
 		}
 	}
-	rec0 = httptest.NewRecorder()
+	rec0 := httptest.NewRecorder()
 	h.externalServiceCreate(rec0, httptest.NewRequest(http.MethodPost, "/service", strings.NewReader(`{"name":"p","config":{"provider":"proxmox","nvidiaDriver":{"geforce":"true"}}}`)).WithContext(ctx))
 	if rec0.Code != http.StatusBadRequest || !strings.Contains(rec0.Body.String(), "config.nvidiaDriver must be") {
 		t.Errorf("create: %d %s", rec0.Code, rec0.Body.String())

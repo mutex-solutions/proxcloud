@@ -136,7 +136,7 @@ func (h *Handler) kubernetesProvidersOf(ctx context.Context, es *externalservice
 		if !p.IsKamaji() || p.IsDisabled() || !es.MayHoldWorkers(d) {
 			continue
 		}
-		if p.Offers(externalservice.OfferKubernetesGPUs) {
+		if p.Offered(externalservice.OfferKubernetesGPUs) {
 			open = append(open, p.Name)
 		} else {
 			closed = append(closed, p.Name)

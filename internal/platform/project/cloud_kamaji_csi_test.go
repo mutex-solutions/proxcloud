@@ -15,7 +15,7 @@ import (
 // A new cluster takes the gateway only when the portal has an endpoint, the workers are the project's, and the compute
 // provider holds the gateway's PVE token. Anything else gets no block volumes (sharedWorkers: the operator's token).
 func TestKamajiGatewayCSI(t *testing.T) {
-	withToken := &externalservice.ExternalService{Config: map[string]any{"csiGatewayTokenId": "csi@pve!gateway",
+	withToken := &externalservice.ExternalService{Config: map[string]any{"notOffered": []string{"volume"}, "csiGatewayTokenId": "csi@pve!gateway",
 		"storageProfiles": map[string]any{"std": map[string]any{"storages": map[string]any{"*": "a"}}}}, Secret: map[string]any{"csiGatewaySecret": "s"}}
 	noToken := &externalservice.ExternalService{Config: map[string]any{}}
 	noName := &externalservice.ExternalService{Config: map[string]any{"csiGatewayTokenId": withToken.Config["csiGatewayTokenId"],

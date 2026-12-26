@@ -490,6 +490,29 @@ func (h *Handler) cloudCreateFailed(u *user.User, p *Project, rec *createRecorde
 // maxCreateBody caps the body of a create. The largest field of any create is a server's user data (64 KiB).
 const maxCreateBody = 1 << 20
 
+// Only stand-alone customer creates use this policy. Cluster controllers, actions,
+// sync and billing must still work when the operator stops taking new orders.
+var createOffer = map[string]string{
+	cloud.TypeServer: "compute", cloud.TypeVolume: "volume", cloud.TypeLoadBalancer: "load-balancer",
+	cloud.TypeKubernetesCluster: "kubernetes", cloud.TypeDatabaseCluster: "database", cloud.TypeSandbox: "sandbox",
+	cloud.TypeShare: "shares", cloud.TypeBucket: "object-store", cloud.TypeDNSZone: "dns",
+}
+
+var offerLabels = map[string]string{
+	"compute": "Servers", "volume": "Volumes", "load-balancer": "Load balancers",
+	"kubernetes": "Kubernetes clusters", "database": "Databases",
+	"shares": "File shares", "object-store": "Buckets", "dns": "DNS zones", "registry": "Registry tokens for new customers",
+	"sandbox": "Sandboxes", "functions": "Functions",
+	externalservice.OfferKubernetesGPUs: "New node groups with GPUs, and more nodes for one that is there,",
+}
+
+func requireOffer(es *externalservice.ExternalService, service string) error {
+	if service == "" || es != nil && es.Offered(service) {
+		return nil
+	}
+	return httpx.Forbidden(offerLabels[service] + " are not offered at this location.")
+}
+
 func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
@@ -573,92 +596,57 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 	if id := h.serviceOfNamedServer(r.Context(), proj, head); id != "" {
 		svcID = id
 	}
-	if es, err := h.esSvc.Get(r.Context(), svcID); connect && (err != nil || es == nil || !es.IsHostedDNS()) { // it asks another kind of provider
+	es, err := h.esSvc.Get(r.Context(), svcID)
+	if connect && (err != nil || es == nil || !es.IsHostedDNS()) {
 		if err := h.policy.RequireProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectCloudResourceManage); err != nil {
 			h.fail(w, err)
 			return
 		}
 	}
-	// sandbox: SANDBOX creates go through the sandbox service (a Sandbox CR on the sandbox cluster).
-	if es, err := h.esSvc.Get(r.Context(), svcID); err == nil && es != nil && es.IsSandbox() {
-		var req providers.CreateRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			h.fail(w, httpx.BadRequest("invalid request body"))
-			return
-		}
-		h.sandboxCreate(w, r, u, proj, es, req)
-		return
-	}
-	// kamaji managed-k8s: KUBERNETES_CLUSTER creates go through the kamaji service
-	// (Application CR on the management cluster), not the bucket WriteService.
-	if es, err := h.esSvc.Get(r.Context(), svcID); err == nil && es != nil && es.IsKamaji() {
-		var req providers.CreateRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			h.fail(w, httpx.BadRequest("invalid request body"))
-			return
-		}
-		h.kamajiCreate(w, r, u, proj, es, req)
-		return
-	}
-	// dbaas managed databases: DATABASE_CLUSTER creates go through the dbaas service
-	// (Application CR on the DB cluster), not the bucket WriteService.
-	if es, err := h.esSvc.Get(r.Context(), svcID); err == nil && es != nil && es.IsDbaas() {
-		var req providers.CreateRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			h.fail(w, httpx.BadRequest("invalid request body"))
-			return
-		}
-		h.dbaasCreate(w, r, u, proj, es, req)
-		return
-	}
-	// truenas: file shares.
-	if es, err := h.esSvc.Get(r.Context(), svcID); err == nil && es != nil && es.IsTrueNAS() {
-		var req providers.CreateRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			h.fail(w, httpx.BadRequest("invalid request body"))
-			return
-		}
-		h.shareCreate(w, r, u, proj, es, req)
-		return
-	}
-	// dns-hosted: a zone that stays at Cloudflare.
-	if es, err := h.esSvc.Get(r.Context(), svcID); err == nil && es != nil && es.IsHostedDNS() {
-		var req providers.CreateRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			h.fail(w, httpx.BadRequest("invalid request body"))
-			return
-		}
-		h.zoneConnect(w, r, u, proj, es, req)
-		return
-	}
-	// powerdns: DNS zones.
-	if es, err := h.esSvc.Get(r.Context(), svcID); err == nil && es != nil && es.IsPowerDNS() {
-		var req providers.CreateRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			h.fail(w, httpx.BadRequest("invalid request body"))
-			return
-		}
-		h.zoneCreate(w, r, u, proj, es, req)
-		return
-	}
-	// proxmox: SERVER/KEYPAIR/… creates go through the pve service (clone-from-template on
-	// the PVE cluster), not the bucket WriteService.
-	if es, err := h.esSvc.Get(r.Context(), svcID); err == nil && es != nil && es.IsProxmox() {
-		var req providers.CreateRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			h.fail(w, httpx.BadRequest("invalid request body"))
-			return
-		}
-		h.pveCreate(w, r, u, proj, es, req.Type, req.Data)
-		return
-	}
-	ws, region, ok := h.tenantWriteService(r.Context(), w, proj, svcID)
-	if !ok {
+	if err != nil || es == nil {
+		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "cloud service not available")
 		return
 	}
 	var req providers.CreateRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.fail(w, httpx.BadRequest("invalid request body"))
+		return
+	}
+	// Connecting a hosted zone can also replace its token. Check the offer there,
+	// where we can tell a new connection from an existing one.
+	if es.IsHostedDNS() {
+		h.zoneConnect(w, r, u, proj, es, req)
+		return
+	}
+	// dbaasSpecFromData and checkRestore validate the source before any write.
+	if req.Type != cloud.TypeDatabaseCluster || req.Data["restoreFrom"] == nil {
+		if err := requireOffer(es, createOffer[req.Type]); err != nil {
+			h.fail(w, err)
+			return
+		}
+	}
+	switch {
+	case es.IsSandbox():
+		h.sandboxCreate(w, r, u, proj, es, req)
+		return
+	case es.IsKamaji():
+		h.kamajiCreate(w, r, u, proj, es, req)
+		return
+	case es.IsDbaas():
+		h.dbaasCreate(w, r, u, proj, es, req)
+		return
+	case es.IsTrueNAS():
+		h.shareCreate(w, r, u, proj, es, req)
+		return
+	case es.IsPowerDNS():
+		h.zoneCreate(w, r, u, proj, es, req)
+		return
+	case es.IsProxmox():
+		h.pveCreate(w, r, u, proj, es, req.Type, req.Data)
+		return
+	}
+	ws, region, ok := h.tenantWriteService(r.Context(), w, proj, svcID)
+	if !ok {
 		return
 	}
 	if req.Data == nil {

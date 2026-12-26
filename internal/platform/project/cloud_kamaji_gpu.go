@@ -101,12 +101,9 @@ func (h *Handler) kamajiSettleGPUs(ctx context.Context, compute *externalservice
 	if len(more) == 0 {
 		return nil
 	}
-	offered, geForce, err := h.kamajiGPUsOffered(ctx, c.ks.ServiceID(), compute.ID)
+	geForce, err := h.kamajiGPUOffer(ctx, c.ks.ServiceID(), compute.ID)
 	if err != nil {
 		return err
-	}
-	if !offered {
-		return httpx.NewError(http.StatusForbidden, http.StatusForbidden, "New node groups with GPUs, and more nodes for one that is there, are not offered at this location.")
 	}
 	if len(fresh) > 0 {
 		if err := h.kamajiFreshGPUs(ctx, compute, d, c, ordinary, fresh); err != nil {
@@ -130,20 +127,23 @@ func (h *Handler) kamajiSettleGPUs(ctx context.Context, compute *externalservice
 	return nil
 }
 
-// kamajiGPUsOffered says whether the operator offers node groups with GPUs on a Kubernetes provider (config.notOffered) and GeForce
-// cards on the Proxmox provider that has the cards (config.nvidiaDriver.geforce). Both come from one read of the providers: an
-// operator who closes the one and opens the other after it never had both open, and two reads could find them so.
-func (h *Handler) kamajiGPUsOffered(ctx context.Context, kubernetesID, computeID string) (offered, geForce bool, err error) {
+// Check the GPU offer and read the GeForce switch in one snapshot after taking the placement lock.
+// Separate reads could see both open even if the operator closed one before opening the other.
+func (h *Handler) kamajiGPUOffer(ctx context.Context, kubernetesID, computeID string) (geForce bool, err error) {
 	rows, err := h.esSvc.List(ctx)
+	if err != nil {
+		return false, err
+	}
+	var kubernetes *externalservice.ExternalService
 	for i := range rows {
 		switch rows[i].ID {
 		case kubernetesID:
-			offered = rows[i].Offers(externalservice.OfferKubernetesGPUs)
+			kubernetes = &rows[i]
 		case computeID:
 			geForce = rows[i].PVENvidiaGeForce()
 		}
 	}
-	return offered, geForce, err
+	return geForce, requireOffer(kubernetes, externalservice.OfferKubernetesGPUs)
 }
 
 // kamajiFreshGPUs is the part of kamajiSettleGPUs that is about new groups alone. ordinary: the cluster has a group without GPUs.

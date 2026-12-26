@@ -742,7 +742,7 @@ func TestClassifyProviderImages(t *testing.T) {
 	// The way back to a build without GPUs is more than the image: the portal would go on taking groups that get none.
 	pc6 := copyBOM(cur.BOM)
 	pc6.Images.CAPMOX = "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.6@sha256:6"
-	const first, set = `save "notOffered": ["kubernetes-gpu"] in the config of the Kubernetes provider, and have the customers remove their node groups with GPUs`, "kubectl -n capmox-system set image"
+	const first, set = `turn off GPU node groups under New resources on the Kubernetes provider and have customers remove their GPU node groups`, "kubectl -n capmox-system set image"
 	if got := capmoxSwapImpact(pc4, pc5); strings.Index(got, first) < 0 || strings.Index(got, first) > strings.Index(got, set) || strings.Contains(got, "The way back, by hand") {
 		t.Errorf("the way back from build 5 to 4 does not begin with the node groups: %s", got)
 	}

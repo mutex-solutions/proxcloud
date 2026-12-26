@@ -121,7 +121,7 @@ func TestVolumeCreateReturnsTheVolume(t *testing.T) {
 		"organization":         {"_id": "o1", "name": "o"},
 		"organization_members": {"organizationId": "o1", "sub": sub, "roles": []string{"OWNER"}},
 		"externalService": {"_id": "pve", "name": "pve", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
-			"config": pgdoc.M{"provider": "proxmox", "storageHeadroomPct": float64(0),
+			"config": pgdoc.M{"provider": "proxmox", "notOffered": []string{"compute"}, "storageHeadroomPct": float64(0),
 				"storageProfiles": pgdoc.M{"std": pgdoc.M{"label": "Standard", "storages": pgdoc.M{"*": "local-zfs"}}}}},
 		"project": {"_id": "p1", "name": "p", "status": project.StatusEnabled, "organizationId": "o1",
 			"memberships": []pgdoc.M{{"sub": sub, "role": project.RoleOwner}},

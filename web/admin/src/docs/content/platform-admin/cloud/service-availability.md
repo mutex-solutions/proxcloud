@@ -1,18 +1,42 @@
 # Turning Services On and Off
 
-Not everything a cluster can run is something you want to sell. ProxCloud lets you switch service availability per region on each cloud provider. When you switch a service off, it stops appearing in the client portal and the sync job stops reconciling it.
+## Stop new orders
 
-## Where the toggles are
+Open **System > Cloud providers**, choose the provider and select **New resources**. Turn off a product and confirm. The change takes effect immediately. Turn it back on to accept new orders again. You need **Manage external services**.
 
-Open **System > Cloud providers**, select the provider, and go to the **Services** tab. Every service shows a toggle for each region. Toggles don't take effect until you press **Save**.
+Customers can still see and manage what they have. The console, API, MCP and E2B reject new orders on this provider with `403` and name the product, for example `Servers are not offered at this location.` The setting does not change sync, metering or billing.
 
-![Current provider Services tab with synthetic enabled and disabled service toggles](/docs-img/enable-disable-services-tab.png)
+| Turn off | What still works |
+|---|---|
+| Servers | Existing server actions, images, networks and volumes. Cluster workers can still start. |
+| Volumes or load balancers | Existing resources and requests from running Kubernetes clusters. |
+| Kubernetes clusters | Worker replacement, node group changes, autoscaling and upgrades. |
+| GPU node groups | Existing groups can shrink, upgrade and scale within their maximum. New GPU groups and increases to the node count or maximum are refused. |
+| Databases | Backups, resize and restores, even though a restore creates a database. |
+| Buckets, file shares or DNS zones | Existing data, access keys, settings and records. |
+| Sandboxes | Running sandboxes and functions. |
+| Functions | Calls, deployments, wake and scaling. Leave the function runtime on. |
+| Registry tokens for new customers | Projects with images or a current or revoked customer token on the registry can still get tokens. Pushes, pulls and build logins continue. |
 
-*Current UI with synthetic local provider state; no provider setting was saved or live service toggled.*
+Each provider keeps its choices through a managed services update. The upgrade does not change any existing switch or enable imports of customer disks.
+
+## Sync and metering
+
+**Do not use this tab to stop orders.** This is the former **Services** tab. Turning off `compute` here stops the entire Proxmox sync and the meter. After 30 minutes without a verified sample, servers stop accruing charges even if they are running. This gap is not billed later.
+
+These switches control the client menu and what ProxCloud reads. They are not a general way to stop orders. Changes take effect when you press **Save sync settings**.
+
+**DNS is an exception.** Turning off `dns` here also blocks creating PowerDNS zones and connecting hosted zones. To reopen orders, enable `dns` for the provider's region, save the sync settings and turn on **DNS zones** under **New resources**.
+
+Keep `database` on here to allow restores. To stop only new database orders, use **New resources**.
 
 The toggles live in the provider document under `config.services[<slug>][<region>]`. A provider with no `services` map at all counts as having every service on.
 
-## The services you can toggle
+![The former Services tab with per-region switches](/docs-img/enable-disable-services-tab.png)
+
+*Before the update, with example data. These switches are now under Sync and metering.*
+
+### Menu and sync switches
 
 | Provider kind | Service slug | What clients get in the portal |
 |---|---|---|
@@ -31,16 +55,15 @@ The toggles live in the provider document under `config.services[<slug>][<region
 
 A new Proxmox provider starts with `compute`, `network`, `volumev3` and `image` enabled in its region. Each of the other kinds starts with its single service enabled.
 
-## How far a toggle reaches
+### Menu visibility
 
 - **Per region.** Enabling a service in one region makes it available only to clients in that region.
 - **Hiding a service everywhere.** A service stays visible in the portal as long as it's enabled in *any* region of *any* provider. To take a managed service (Kubernetes, Databases, Object storage, Container registry) away from all clients without touching the providers, turn it off under **System > Platform > Managed services shown to tenants**. That only hides it in the portal: the providers keep syncing, and existing resources keep running and billing.
 
-## What happens when you disable
+### When you stop reading a service
 
 - The matching section disappears from the client portal navigation for the affected regions.
-- Clients can no longer create new resources of that type there.
 - The periodic sync honours the toggle:
   - On a Proxmox provider, turning off `compute` stops the sync of all its resources: servers, volumes, templates, networks and security groups. The other three Proxmox toggles only change what the portal shows.
   - Turning off `object-store`, `kubernetes` or `database` stops the sync of buckets, Kubernetes clusters or database clusters. An object store is read as long as `object-store` is on in one of its regions. Switched off, its buckets keep the last size that was read, and are billed by it. The same holds for a store installed from **Managed services** while its provider is disabled, except on a site whose region key is `us-east-1`: that store is still read, as every other object store of a disabled provider is.
-- Resources that already exist are left alone and keep accruing charges until they're removed. Disabling only blocks new orders and hides the UI. It deletes nothing.
+- Stopping sync does not delete any resource.

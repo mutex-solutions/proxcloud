@@ -1266,9 +1266,59 @@ function PowerDNSTest({ id }: { id: string }) {
   )
 }
 
+const products: Record<string, Record<string, string>> = {
+  proxmox: { compute: "Servers", volume: "Volumes", "load-balancer": "Load balancers" },
+  kamaji: { kubernetes: "Kubernetes clusters", "kubernetes-gpu": "GPU node groups" },
+  dbaas: { database: "Databases" },
+  sandbox: { sandbox: "Sandboxes", functions: "Functions" },
+  truenas: { shares: "File shares" },
+  "ceph-s3": { "object-store": "Buckets" },
+  rustfs: { "object-store": "Buckets" },
+  powerdns: { dns: "DNS zones" },
+  "dns-hosted": { dns: "DNS zones" },
+  registry: { registry: "Registry tokens for new customers" },
+}
+
+function OffersTab({ id, provider }: TabProps) {
+  const save = useEsSave(id)
+  const kind = provider.config?.provider ?? ""
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Allow new resources</CardTitle>
+        <p className="text-sm text-muted-foreground">
+          Changes take effect immediately. Existing resources keep running. These switches do not install services or change sync or billing.
+          {kind === "proxmox" && " Clusters can still add workers, volumes and load balancers."}
+          {kind === "dbaas" && " Customers can still restore a database from backup."}
+          {kind === "sandbox" && " Existing functions can still deploy, wake and scale."}
+          {kind === "registry" && " Projects with images or a current or revoked customer token can still get tokens."}
+        </p>
+      </CardHeader>
+      <CardContent>
+        {Object.entries(products[kind] ?? {}).map(([service, label]) => (
+          <div key={service} className="flex items-center gap-3 border-b py-3 last:border-0">
+            <Switch
+              id={`offer-${service}`}
+              checked={!provider.config?.notOffered?.includes(service)}
+              disabled={save.isPending}
+              onCheckedChange={(offered) => {
+                if (!offered && !window.confirm(`Turn off “${label}” for new orders on ${provider.name ?? id}? Existing resources keep running.`)) return
+                save.mutate({ path: `/admin/service/${id}/offer`, body: { service, offered } })
+              }}
+            />
+            <Label htmlFor={`offer-${service}`}>{label}</Label>
+          </div>
+        ))}
+        {kind === "kamaji" && <Note>Turning off GPU node groups also blocks increases to their node count or autoscaling maximum. Groups can still scale within that maximum.</Note>}
+        {kind === "proxmox" && <Note>Server imports from customer disks: not installed.</Note>}
+      </CardContent>
+    </Card>
+  )
+}
+
 // ── 2. Services (per-region service toggle grid; Save sends the FULL map) ─────
 type ServicesMap = Record<string, Record<string, boolean>>
-function ServicesTab({ id, provider }: TabProps) {
+function ServicesTab({ id, provider, onOffers }: TabProps & { onOffers: () => void }) {
   const stored: ServicesMap = (provider.config?.services as ServicesMap) ?? {}
   const [edits, setEdits] = useState<ServicesMap | null>(null)
   const services = edits ?? stored
@@ -1285,6 +1335,11 @@ function ServicesTab({ id, provider }: TabProps) {
   }
   return (
     <div className="space-y-4">
+      <div className="border border-warning/50 bg-warning/5 p-3 text-sm">
+        These switches control the customer menu and sync. Turning off sync leaves inventory out of date.
+        {provider.config?.provider === "proxmox" && " With compute off, metering stops and servers stop being billed after 30 minutes."}{" "}
+        To stop new orders only, use <button type="button" className="font-medium underline" onClick={onOffers}>New resources</button>.
+      </div>
       {Object.keys(services).length === 0 ? (
         <Note>No services configured on this provider.</Note>
       ) : (
@@ -1329,7 +1384,7 @@ function ServicesTab({ id, provider }: TabProps) {
           )}
           disabled={!edits || save.isPending}
         >
-          {save.isPending ? "Saving…" : "Save services"}
+          {save.isPending ? "Saving…" : "Save sync settings"}
         </Button>
         {edits ? <span className="text-sm text-muted-foreground">Unsaved changes</span> : null}
       </div>
@@ -2184,7 +2239,8 @@ function MetricsTab({ id, provider }: TabProps) {
 const TAB_DEFS = [
   { v: "connection", label: "Connection" },
   { v: "storage", label: "Storage" },
-  { v: "services", label: "Services" },
+  { v: "offers", label: "New resources" },
+  { v: "services", label: "Sync and metering" },
   { v: "configuration", label: "Configuration" },
   { v: "quota", label: "Quota" },
   { v: "gpu", label: "GPU" },
@@ -2201,7 +2257,7 @@ const PROXMOX_TAB_KEYS = new Set(TAB_DEFS.map((t) => t.v))
 // databases) — quota, features, GPUs and metrics have nothing to configure there, so they get the
 // trimmed set (connection = endpoint/kubeconfig/chart pin, services = the toggle, configuration). Every provider
 // gets Projects (attach policy for new projects + bulk attach to existing ones).
-const BASE_TAB_KEYS = new Set(["connection", "services", "configuration", "projects"])
+const BASE_TAB_KEYS = new Set(["connection", "offers", "services", "configuration", "projects"])
 
 const crumbs = (label: string) => (
   <Breadcrumb>
@@ -2332,8 +2388,11 @@ export default function CloudProviderDetailPage() {
         <TabsContent value="storage" className="mt-4">
           <StorageTab id={id} provider={p} />
         </TabsContent>
+        <TabsContent value="offers" className="mt-4">
+          <OffersTab id={id} provider={p} />
+        </TabsContent>
         <TabsContent value="services" className="mt-4">
-          <ServicesTab id={id} provider={p} />
+          <ServicesTab id={id} provider={p} onOffers={() => setTab("offers")} />
         </TabsContent>
         <TabsContent value="configuration" className="mt-4">
           <ConfigurationTab id={id} provider={p} />

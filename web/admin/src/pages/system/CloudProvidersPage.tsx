@@ -77,6 +77,7 @@ export type CloudProvider = {
     tenantPath?: { ok?: boolean; nodes?: string[]; reason?: string; at?: string }
     regions?: Record<string, unknown>
     services?: Record<string, Record<string, boolean>>
+    notOffered?: string[]
     auth?: Record<string, unknown>
     // ceph-s3 provider fields (config.provider === "ceph-s3")
     s3Endpoint?: string

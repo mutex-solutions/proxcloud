@@ -1008,6 +1008,10 @@ func (h *Handler) functionCreate(w http.ResponseWriter, r *http.Request) {
 	if !ok || !h.functionPlace(w, r, c) || !c.offered(w) {
 		return
 	}
+	if err := requireOffer(c.es, "functions"); err != nil {
+		h.fail(w, err)
+		return
+	}
 	ctx := r.Context()
 	var req struct {
 		function.Spec
