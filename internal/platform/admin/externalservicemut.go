@@ -68,6 +68,8 @@ func (h *Handler) routeExternalServiceMut(r chi.Router) {
 	r.Post("/service/object-store/test", h.objectStoreTest)
 	r.Post("/service/{id}/object-store/test", h.objectStoreTestStored)
 	r.Post("/service/{id}/test-dns", h.dnsTestStored)
+	r.Get("/service/{id}/peer-fence", h.providerPeerFence)
+	r.Put("/service/{id}/peer-fence", h.providerPeerFence)
 	r.Put("/service/{id}", h.externalServiceUpdate)
 	r.Delete("/service/{id}", h.externalServiceDelete)
 	// the no-provision re-save (PUT /{id}/update) — get-or-404 then merge + resave.
@@ -336,6 +338,10 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 	}
 	answers := takeAnswers(doc)
 	cfg, _ := doc["config"].(map[string]any)
+	if cfg["provider"] == "proxmox" {
+		n, _ := cfg["network"].(map[string]any)
+		delete(n, "peerBlockedCidrs")
+	}
 	if herr := providerRegionErr(cfg, nil); herr != nil {
 		return nil, herr
 	}
@@ -1097,9 +1103,9 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 // console sends a config block back as it read it, which may have been before the run. The same goes for
 // networkApplied and tenantPath, written at a network apply and by the state sync after it: without them nobody looks for the
 // tenants' path any more. And for the room for a MariaDB backup that a run wrote, by which the next one knows its own figure
-// (keepStaging).
+// (keepStaging). Only a confirmed peer fence can change peerBlockedCidrs. A form can carry an old copy.
 var runOwnedConfig = [][]string{{"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}, {"networkApplied"}, {"tenantPath"},
-	{"database", platformlife.StagingRunKey}}
+	{"database", platformlife.StagingRunKey}, {"network", "peerBlockedCidrs"}}
 
 // filledConfig are the keys the API writes by itself into a provider that has none, once (externalservice.FillRegions and
 // FillLocations).
@@ -1363,11 +1369,17 @@ func keepClosed(stored, cfg map[string]any, was map[string]bool, installed []str
 // keepRunOwned gives cfg the runOwnedConfig keys of stored, and takes away those that stored does not have.
 func keepRunOwned(stored, cfg map[string]any) {
 	for _, path := range runOwnedConfig {
+		if path[0] == "network" && cfg["provider"] != "proxmox" {
+			continue
+		}
 		from, to, key := stored, cfg, path[len(path)-1]
 		if len(path) == 2 {
 			from, _ = stored[path[0]].(map[string]any)
 			block, ok := cfg[path[0]].(map[string]any)
-			if !ok {
+			if !ok && path[0] == "network" && from[key] != nil {
+				// Clearing tenant settings is not a request to remove the peer fence.
+				block = ensureMap(cfg, "network")
+			} else if !ok {
 				continue // the save took the block away, or it never had one
 			}
 			to = block
