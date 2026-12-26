@@ -971,7 +971,8 @@ everything to the replicas.
 | kafka | 3 | none for a producer with `acks=all` on a topic with the chart's defaults (three copies, `min.insync.replicas` 2): two brokers have the record. The last ones with `acks=1`, or on a topic that was made with less, or while the database had one broker, or after a try to go back to one: the three brokers stay, and new topics get one copy |
 
 The table is about the data. A ferretdb database is reached through its frontend, one pod with any number of instances:
-when its machine is lost, clients cannot connect until the pod runs on another one, also when no write is lost.
+when its machine is lost, clients cannot connect until the pod runs on another one, also when no write is lost. Kubernetes waits 50 seconds
+until it calls the machine lost, and then 30 more from chart 0.7.3 on, and 300 on an older chart. This is added up, not measured.
 
 The postgresql rows with two and three instances are measured (below). ferretdb has the same setting on the same kind of
 `Cluster`; with three instances none was lost in [the test](#what-was-tried-of-the-other-engines), which has the rows of the
@@ -1238,7 +1239,7 @@ enough for one in every case: **plan for a MariaDB database whose writes stop un
 
 | `dbaas` machines of a managed-services platform | Operator and webhook | A MariaDB of several instances, when the machine of its primary is lost |
 |---|---|---|
-| 2 or more | two pods each, on different machines | another instance can take over by itself. It did in our two tries with a machine cut off at once, after 79 and 154 seconds, and did not in the cases under "What it does not cover" |
+| 2 or more | two pods each, on different machines | another instance can take over by itself. When a machine was cut off at once, clients wrote again after 79 to 156 seconds, or after about 350 when it had both proxies of a database on a chart before 0.7.3. It did not in the cases under "What it does not cover" |
 | 1, or a minimum of 1 with autoscale | one pod each | with one machine it stops with it: all its instances are there. A group that grew from a minimum of one still has one pod each, and when the lost machine held a primary and one of them, no instance takes over until the machine is back. Choose a minimum of two |
 
 - **What the customer sees.** Open connections break and new ones fail until another instance takes the writes, at the same
@@ -1256,6 +1257,24 @@ machine of the primary cut off without a goodbye. With the working operator pod 
 after about 130 seconds and the first write went through after 154. With the working operator pod elsewhere the first write took 79
 seconds. With one pod of each, both on the lost machine, no write went through in four minutes. Kubernetes counts a machine as lost after 50 seconds; the rest is the replica that waits for the old primary for up to
 a minute, and requests to the lost webhook pod. These are single measurements, not a promise, and no Proxmox node was involved.
+
+**With the power gone** on two test sites of three database machines, six times the machine of the primary, before chart 0.7.3:
+
+| The two proxies of the database | Clients wrote again after |
+|---|---|
+| on two machines | 88, 149, 150 and 156 seconds |
+| both on the lost machine | 351 and 355 seconds, although another instance had taken over after 75 |
+
+- **Why so long:** clients reach the database through its proxies, and Kubernetes leaves a pod on a lost machine for five minutes.
+  Both were on one machine since the loss before: memory was short, and the chart did not ask for two machines.
+- **From chart 0.7.3 on the proxies leave after 30 seconds**, unless `scheduling.tolerations` names `node.kubernetes.io/not-ready` or
+  `node.kubernetes.io/unreachable` itself, **and go to two machines where both have room**. On a local cluster, where the machine
+  of both proxies was stopped hard, two new ones were ready on two machines after 75 to 93 seconds, and after 344 to 364 with the settings of 0.7.2.
+  That is the proxies alone: writes also wait for the takeover. It was not tried on a test site yet.
+- **Where only one machine has room both go there**, and Kubernetes moves none of them later. Once there is room again, delete one of the two
+  while the other is ready: `kubectl -n pc-db-<project> delete pod <id>-haproxy-<...>`. The new one goes to the other machine.
+- **A machine that Kubernetes does not hear from for about 80 seconds loses its proxies too**, also when it still runs: when
+  it is back their open connections are closed.
 
 **What it does not cover:**
 
@@ -1408,6 +1427,20 @@ A managed-services platform sells MariaDB from this chart on ([how](managed-serv
   it: after the loss of one machine a database of three had one instance left. The job now asks for next to nothing and may take
   1 GiB. When the machine really runs short, Linux ends the job before a database, and the job is tried again, five times. The
   replica it reads goes on meanwhile. The restore into a new database still asks for the size of the database.
+- **A proxy asks for little** (chart 0.7.3): 100m CPU and 64 MiB, and it may take 2 CPUs and 3 GiB. Before, it asked for 250m
+  and 1 GiB and could take no more, which could [keep a replica away](#a-mariadb-replica-that-waits-for-room). A database with several
+  instances has two proxies, so it needs 200m CPU and 128 MiB beside its instances; one with a single instance has one proxy.
+  - **What it takes**, measured with the chart's configuration and 2 CPUs: 30 MiB with 300 connections that asked 32,000 short queries a
+    second, 96 MiB with 5,000 connections, 0.5 GiB with 300 uploads at full speed, and 1.7 GiB with 5,000 connections that moved data
+    both ways. At 250m CPU a proxy fell behind from about 6,000 short queries a second on.
+  - **3 GiB is not enough for 5,000 transfers that stop half way.** Linux counts the network buffers of a connection as memory of the
+    proxy, and they grow to some MiB when one side stops reading. 300 such connections took 1.0 to 1.4 GiB, which was too much
+    for a proxy before 0.7.3. 1,500 took 2.4 GiB, and with 5,000 Linux ended the proxy: all its connections are cut, and it starts
+    again. A smaller fixed size for the buffers would prevent that, and would slow every load from afar down: from a client 10 ms away one
+    transfer moved 8 MiB a second with it, and more than 300 without.
+  - When a machine really runs short of memory, Linux ends a proxy there before a database.
+- **The two proxies of a database keep to two machines where both have room, and leave a lost machine early** (chart 0.7.3).
+  [What that changes](#when-a-database-machine-is-lost-mariadb) when a machine is lost.
 - **A job that fills a replica and is killed while it unpacks the backup does not recover**: each new try fails with
   `Can't open backup-my.cnf`, and the operator waits for it for ever. Delete the job, `kubectl -n pc-db-<project> delete job <id>-<n>-pb-init`:
   by its source the operator then makes a new one. That job runs in the room that the replica's own pod holds, so a machine
@@ -1547,6 +1580,51 @@ half times the data. When all instances are ready, `bump-chart` to 0.7.0 replace
 backups there is no such way: copy the data with a dump into a new database. The primary goes on serving meanwhile; do not
 [delete its pod](#a-primary-that-goes-away-while-a-replica-is-broken) before the replica is back. Run in
 [the drill](ci-release.md#the-mariadb-drill) on 0.6.2 and 0.6.4.
+
+### A MariaDB replica that waits for room
+
+On a chart before 0.7.3 each proxy of a MariaDB database asks for 1 GiB. When a machine is lost, its proxies look for a free GiB on the
+other machines. A replica there that is stopped, or that the operator makes again, can then lose its room to such a proxy. Its volume stays
+where it is, so it waits for ever: its pod is `Pending` with `Insufficient memory`, and the `MariaDB` object is not ready, for example with
+`Recovering replicas`. This happened on two test sites with three database machines of 8 GiB. The primary goes on serving.
+
+Find the proxy that has the room, and look at the database it belongs to. That can be another one than the database that waits:
+
+```
+# 1. Where the volume of the replica is.
+kubectl get pv $(kubectl -n pc-db-<project> get pvc storage-<id>-<n> -o jsonpath='{.spec.volumeName}') -o jsonpath='{.spec.nodeAffinity}{"\n"}'
+# 2. The proxies of all databases, with their machines. The last column is the database.
+kubectl get pods -A -l app.kubernetes.io/name=mariadb-haproxy -o wide -L app.kubernetes.io/instance
+# 3. All proxies of the database whose proxy is on that machine.
+kubectl -n <its namespace> get pods -l app.kubernetes.io/name=mariadb-haproxy,app.kubernetes.io/instance=<its id>
+```
+
+- **Another proxy of the same database is ready** (`1/1` and `Running`; `0/1` or `Terminating` is not): delete the one on that machine,
+  `kubectl -n <its namespace> delete pod <its id>-haproxy-<...>`. Its connections are cut, and the new one can wait for room. The other one
+  serves meanwhile.
+- **It is the only ready one**, as always with a database of one instance: **do not delete it.** The replica takes the room, the new proxy
+  finds none, and nobody reaches that database until there is room again. Move that database to 0.7.3 with `bump-chart` instead, when all
+  its instances are ready. The new proxy needs 64 MiB, starts beside the old one, and then the old one goes with its GiB. From a chart
+  before 0.7.2 with several instances, or before 0.7.0 with one, this
+  [restarts the database](#a-mariadb-database-from-chart-070). If it cannot move, make room on that machine in another way, for
+  example with a smaller size for another database there.
+- **Moving the database that waits does not help it**, because ArgoCD replaces its proxies only once every instance is ready.
+
+Then look that the replica is `Running`, that the `MariaDB` object is ready, and that the database whose proxy you replaced has a ready one.
+When the new proxy took the same room again before the replica, delete that one too, by the same rule.
+
+Tried on a local cluster on a full machine. One of two proxies deleted: ten of ten times the replica was back, with its rows and with the
+other proxy ready all the time. The only proxy of another database had the room and that database moved to 0.7.3: four of four times the
+replica was back after about ten seconds, and the address had a ready proxy all the time. When that proxy was deleted instead and the other
+machines were full too, the address had none for as long as the replica ran.
+
+Move the other databases with `bump-chart` too: the next loss of a machine then needs less room. **If the machine of a primary stopped hard and
+its database has a chart before 0.7.2, [compare its instances](#a-mariadb-whose-replicas-lack-rows) before.**
+
+**From 0.7.3 on this is rare, and still possible.** A proxy takes 64 MiB, and nothing keeps the place of an instance free while it is away. So
+leave 64 MiB of memory and 100m CPU unrequested on each database machine for every proxy that can move there when another machine is
+lost (`kubectl describe node <machine>`, `Allocated resources`), and look after such a loss that every `MariaDB` object is ready again. A
+replica that waits all the same gets out as above, except that a move to 0.7.3 frees nothing any more.
 
 ### A MariaDB whose replicas lack rows
 
@@ -1850,10 +1928,14 @@ Application CR is readable by anyone with argocd read).
   (`kubectl -n pc-db-<project> describe pod <pod>`): `TriggeredScaleUp` means that a machine is on its way,
   `NotTriggerScaleUp` that none comes, with the reason; then raise the group's maximum. The field is
   absent while every pod has a node and once the database is READY. Nothing counts the room before a create.
+  When it names an instance of a MariaDB database that ran before, a proxy can have its room:
+  [what to do](#a-mariadb-replica-that-waits-for-room).
 - **Replica pod Pending** — the zone anti-affinity is a hard rule; fewer zones than
   `instances` leaves the surplus pod unschedulable. Add a zone, lower the replica count or set
   `config.database.scheduling.zoneKey` to a key the nodes do vary on; from chart 0.6.2 `antiAffinity: preferred`
   makes the rule a soft one.
+- **MariaDB with several instances: a replica is `Pending` with `Insufficient memory`** — a proxy can have its room, above all on a
+  chart before 0.7.3: [what to do](#a-mariadb-replica-that-waits-for-room).
 - **MariaDB with several instances: the HAProxy pods are missing or keep their old configuration (chart 0.6.2 or later)** —
   they are applied after the database's users, databases and grants. One of those that is not Ready stops the sync before
   them: `kubectl -n pc-db-<project> get users.k8s.mariadb.com,databases.k8s.mariadb.com,grants.k8s.mariadb.com`.

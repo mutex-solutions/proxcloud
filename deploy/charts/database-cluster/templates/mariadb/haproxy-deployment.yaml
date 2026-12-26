@@ -43,7 +43,28 @@ spec:
         kubectl.kubernetes.io/restartedAt: {{ . | quote }}
         {{- end }}
     spec:
-      {{- include "database-cluster.podPlacement" . | nindent 6 }}
+      {{- include "database-cluster.proxyPlacement" . | nindent 6 }}
+      {{- if gt (int $replicas) 1 }}
+      {{- /*
+      Each proxy on a machine of its own, and in another failure domain, where one has room. Never a hard rule: with one
+      machine left it would keep a proxy Pending. The machine is named too, because one without the label of zoneKey
+      counts for no domain. pod-template-hash: an update looks at the new proxies only; when the old ones counted, both
+      new ones could go to one of two machines.
+      */}}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            {{- range uniq (list "kubernetes.io/hostname" .Values.scheduling.zoneKey) }}
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: {{ . | quote }}
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: mariadb-haproxy
+                    app.kubernetes.io/instance: {{ $name }}
+                matchLabelKeys: [pod-template-hash]
+            {{- end }}
+      {{- end }}
       containers:
         - name: haproxy
           image: {{ .Values.mariadb.haproxy.image }}
@@ -61,13 +82,23 @@ spec:
             tcpSocket:
               port: 3306
             periodSeconds: 10
+          {{- /*
+          A proxy asks for little, so that one that moves to another machine leaves an instance there the room it needs to
+          come back: the volume of an instance cannot move. cpu and memoryGi are the keys of the charts before 0.7.3. A 0
+          counts as set, and values kept from such a chart (helm --reuse-values) have no resources at all.
+          */}}
+          {{- $haproxy := .Values.mariadb.haproxy }}
+          {{- $resources := $haproxy.resources | default dict }}
+          {{- $old := dict }}
+          {{- if not (has (toString $haproxy.cpu) (list "" "<nil>")) }}
+          {{- $_ := set $old "cpu" (toString $haproxy.cpu) }}
+          {{- end }}
+          {{- if not (has (toString $haproxy.memoryGi) (list "" "<nil>")) }}
+          {{- $_ := set $old "memory" (printf "%vGi" $haproxy.memoryGi) }}
+          {{- end }}
           resources:
-            requests:
-              cpu: {{ .Values.mariadb.haproxy.cpu | quote }}
-              memory: {{ .Values.mariadb.haproxy.memoryGi }}Gi
-            limits:
-              cpu: {{ .Values.mariadb.haproxy.cpu | quote }}
-              memory: {{ .Values.mariadb.haproxy.memoryGi }}Gi
+            requests: {{- merge dict $old ($resources.requests | default dict) | toYaml | nindent 14 }}
+            limits: {{- merge dict $old ($resources.limits | default dict) | toYaml | nindent 14 }}
           volumeMounts:
             - name: config
               mountPath: /usr/local/etc/haproxy

@@ -260,6 +260,25 @@ Every engine template includes this at whatever path its CRD puts pod scheduling
 {{- end }}
 
 {{/*
+The same for the pods that clients connect to and that hold no data: mariadb's HAProxy and the FerretDB frontend. They
+leave a lost machine after 30 seconds, as mariadb-operator does on the platform, not after Kubernetes' 300: when all of them
+were on it, nobody reaches the database until new ones run, also when another instance took over long before. Kubernetes
+goes by the first toleration that fits, so these stand before the site's; a key that the site sets for NoExecute stays the site's.
+*/}}
+{{- define "database-cluster.proxyPlacement" -}}
+{{- $site := .Values.scheduling.tolerations | default list -}}
+{{- $own := list -}}
+{{- range $key := list "node.kubernetes.io/not-ready" "node.kubernetes.io/unreachable" -}}
+{{- $set := false -}}
+{{- range $site }}{{- if and (eq (toString .key) $key) (eq (.effect | default "NoExecute") "NoExecute") }}{{- $set = true }}{{- end }}{{- end -}}
+{{- if not $set }}{{- $own = append $own (dict "key" $key "operator" "Exists" "effect" "NoExecute" "tolerationSeconds" 30) }}{{- end -}}
+{{- end -}}
+{{- $p := dict "tolerations" (concat $own $site) -}}
+{{- with .Values.scheduling.nodeSelector }}{{- $_ := set $p "nodeSelector" . }}{{- end -}}
+{{- toYaml $p -}}
+{{- end }}
+
+{{/*
 scheduling.antiAffinity, checked: required (the default, also for a values
 document without the key) or preferred.
 */}}

@@ -261,7 +261,7 @@ class DB:
             "proxcloud": {"projectId": PROJECT, "resourceId": db, "displayName": db},
             "databases": [{"name": "shop"}], "users": [{"name": "own", "databases": ["shop"]}],
             "backup": {"enabled": True, "schedule": "0 2 * * 0", "retentionDays": 7, "s3": s3_block},
-            "mariadb": {"haproxy": {"memoryGi": 1, "cpu": "50m"}},
+            "mariadb": {},
         }
         self.values["backup"]["enabled"] = backups
         if restore:
@@ -779,8 +779,11 @@ def room():
     tolerations = [{"key": "drill", "operator": "Exists", "effect": "NoSchedule"}]
     here = DB("tree", p + "9", scheduling={"nodeSelector": {"drill-room-here": "yes"}, "tolerations": tolerations}).ready(600)
     here.backed_up()
-    there = json.loads(run("kubectl", "get", "pods", "-A", "--field-selector", f"spec.nodeName={full}", "-o", "json"))["items"]
-    free = amount(json.loads(run("kubectl", "get", "node", full, "-o", "json"))["status"]["allocatable"]["memory"]) - sum(needs(i["spec"])[1] for i in there)
+
+    def free():
+        """The memory that machine has to give away. The proxies of another database can take some of it in between."""
+        there = json.loads(run("kubectl", "get", "pods", "-A", "--field-selector", f"spec.nodeName={full},status.phase!=Succeeded,status.phase!=Failed", "-o", "json"))["items"]
+        return amount(json.loads(run("kubectl", "get", "node", full, "-o", "json"))["status"]["allocatable"]["memory"]) - sum(needs(i["spec"])[1] for i in there)
 
     def neighbours(name, memory, **where):
         """Databases of others, as far as the scheduler sees them."""
@@ -789,7 +792,7 @@ def room():
                                                                               "resources": {"requests": {"memory": str(memory)}}}]}}))
         if not where:
             kube("wait", "--for=condition=Ready", f"pod/{name}", "--timeout=120s")
-    neighbours("neighbours", free - (512 << 20))
+    neighbours("neighbours", free() - (512 << 20))
     try:
         for n, which in enumerate(("last", "tree")):
             label = f"drill-room-{which}"
@@ -827,8 +830,17 @@ def room():
             # The operator takes the placement from the MariaDB itself. restoreJob has fields for it that it does not read here.
             same = [bool(asks.get(k)) and asks.get(k) == pods[0].get(k) for k in ("nodeSelector", "affinity")] + [bool(asks["tolerations"]) and all(i in pods[0]["tolerations"] for i in asks["tolerations"])]
             say(needs(asks) == needs(second) == needs(pods[0]) and all(same), f"tree the job has the node selector, affinity and tolerations of the instance {same}, and asks for its CPU and memory: {needs(asks)}, that of the second instance {needs(second)}, the instance {needs(pods[0])}")
+        # A new proxy starts beside the old one: one that moves here and one that a chart update replaces both need this room.
+        kube("rollout", "restart", f"deployment/{here.id}-haproxy")
+        kube("rollout", "status", f"deployment/{here.id}-haproxy", "--timeout=180s")
+        proxies = lambda: [i["spec"] for i in get("pods")["items"] if i["metadata"]["name"].startswith(f"{here.id}-haproxy")]  # noqa: E731
+        wait("the old proxy is gone", 60, lambda: len(proxies()) == 1)
+        neighbours("as-in-0-7-2", 1 << 30, nodeSelector={"drill-room-here": "yes"}, tolerations=tolerations)  # what a proxy asked for before 0.7.3
+        time.sleep(20)
+        said = waits("as-in-0-7-2")
+        say(needs(proxies()[0]) == (100, 64 << 20) and bool(said), f"tree a proxy finds room on a machine with {free() >> 20} MiB to give away, it asks for {needs(proxies()[0])}; one that asks for 1 GiB, as up to 0.7.2, does not: {said}")
         # The job of a backup can run nowhere but beside the instance it reads, also when databases have taken all the memory there.
-        neighbours("neighbours-too", (512 - 16) << 20)
+        neighbours("neighbours-too", free() - (16 << 20))
         got = here.back_up_now()
         say(True, f"tree a backup runs on a machine with 16 MiB of memory to give away: {len(got)} files")
         neighbours("as-in-0-7-0", 128 << 20, nodeSelector={"drill-room-here": "yes"}, tolerations=tolerations)  # what the job asked for before 0.7.1
@@ -836,7 +848,7 @@ def room():
         said = waits("as-in-0-7-0")
         say(bool(said), f"old  a pod that asks for 128 MiB, as that job did in 0.7.0, does not fit there: {said}")
     finally:
-        kube("delete", "pod", "neighbours", "neighbours-too", "as-in-0-7-0", "--ignore-not-found")
+        kube("delete", "pod", "neighbours", "neighbours-too", "as-in-0-7-0", "as-in-0-7-2", "--ignore-not-found")
 
 
 def update(came):
