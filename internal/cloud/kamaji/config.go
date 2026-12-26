@@ -384,6 +384,7 @@ var ClusterAddons = map[string]bool{
 	"certManager":      false, // cert-manager (Let's Encrypt & friends)
 	GatewayFabricAddon: false, // NGINX Gateway Fabric / Gateway API; legacy ingress is preserved separately
 	"metricsServer":    true,  // kubectl top / HPA metrics
+	DevicePluginAddon:  true,  // NVIDIA's device plugin; the chart installs it only beside a node group with GPUs
 }
 
 // ClusterFQDN is the cluster's public API hostname (<clusterID>.<dnsZone>) — the name

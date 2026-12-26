@@ -112,6 +112,12 @@ on("PUT /admin/service/:id/attach-policy", ({ params, opts }) => {
   return { data: svc }
 })
 
+on("PUT /admin/service/:id/nvidia-driver", ({ params, opts }) => {
+  const svc = db.services.find((s) => s.id === params.id) ?? notFound("Cloud provider")
+  ;((svc.config ??= {}).nvidiaDriver ??= {}).geforce = (opts.body as Doc).geforce
+  return { data: svc }
+})
+
 type MockRun = Doc & { items: Doc[] }
 const bulkRuns: Record<string, MockRun[]> = {}
 const runView = (r: MockRun) => {

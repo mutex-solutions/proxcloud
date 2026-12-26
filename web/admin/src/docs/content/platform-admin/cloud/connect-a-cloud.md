@@ -231,6 +231,8 @@ A card is for servers or for the nodes of Kubernetes clusters, not for both. The
 }
 ```
 
+Begin the alias of an NVIDIA model with `nvidia-`. ProxCloud knows by it whose GPU it is: under another name a model is not offered for node groups, and **Create server** does not put the images with the driver first for it.
+
 Customers get these cards through node groups with a GPU flavor, once you turn that on for the Kubernetes provider ([Node groups with GPUs](/docs/platform-admin/cloud/kubernetes-clusters#node-groups-with-gpus)).
 
 To move cards from servers to Kubernetes:
@@ -251,11 +253,17 @@ Proxmox may pick any entry, and it starts no VM with the mapping while one entry
 - a VM has one of the cards by its PCI address;
 - a card is not from NVIDIA, or older than Turing: the driver image for nodes will not support it.
 
-`GET /api/v1/admin/service/{id}/gpu-info` has these cards under `kubernetes`, and so has the MCP tool `get_gpu_capacity`: per node the cards, how many are in use and by whom, how many are free, and each problem with what to do. A card that a cluster holds for a node that is not made yet is in use too, the maximum of an autoscaled node group included. The **GPU cards** table lists the cards for servers only.
+`GET /api/v1/admin/service/{id}/gpu-info` has these cards under `kubernetes`, and so has the MCP tool `get_gpu_capacity`: per node the cards, how many are in use and by whom, how many are free, and each problem with what to do. A card that a cluster holds for a node that is not made yet is in use too, the maximum of an autoscaled node group included. The provider's **GPU** tab shows the same in its table **GPUs for Kubernetes nodes** (from v0.19.0); the tables **GPU capacity for servers** and **GPU cards** are about the cards for servers only.
 
 A VM made by hand that names the mapping has one of its cards, until it is removed from that VM; no new scan is needed then. It is counted only if the portal's token sees the VM, so do not make one outside ProxCloud's pools.
 
 Counting a card as in use is one thing, billing it another. A server of a project is billed for its cards, and they count in its quota, whichever mapping they come from. A VM that somebody put into a project's pool by hand takes a card here, but it is billed and counted in the quota only if ProxCloud lists it as a server: once it has the tag `proxcloud`.
+
+### GeForce cards and the images with the NVIDIA driver
+
+The switch **Offer the images for GeForce cards too** on the provider's **GPU** tab (from v0.19.0) is `nvidiaDriver.geforce` in the provider's `config`, and off until you turn it on. It is there once the provider has a mapping in `gpus`. `PUT /api/v1/admin/service/{id}/nvidia-driver` with `{"geforce": true}` does the same. NVIDIA licenses GeForce software for cards you own and not for data centres (clause 2.8 of [its licence](https://www.nvidia.com/en-us/drivers/nvidia-license/)), so only you can say whether it fits your site. While it is off, a create or rebuild of a server with a GeForce or Titan card from an image with the driver inside is refused. The customer reads why, and the console offers the plain images for that model. Servers that exist, plain images and other cards are not touched.
+
+In the customer console a flavor with an NVIDIA GPU puts the images with the driver first and picks one by itself. If you arrange images in groups under **System → Instances**, put these images into a group: an image that is in no group is not offered there.
 
 ### Per-project GPU quota
 

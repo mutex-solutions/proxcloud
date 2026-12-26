@@ -1484,7 +1484,8 @@ nodes also has `kubernetes: {available, total, maxPerServer}` (from v0.19.0), wh
 held for nodes that are not made yet are not `available`, and `inUse` counts them. While the clusters cannot be read none is `available`
 there, and `warnings` says so. A
 model that only Kubernetes nodes have answers 0 for servers. `LIST_FLAVORS` says for a flavor with a GPU what can get it,
-`data.gpuFor`: `server`, `kubernetes`, both or none (from v0.19.0). The operator's view is `GET /api/v1/admin/service/{id}/gpu-info`
+`data.gpuFor`: `server`, `kubernetes`, both or none (from v0.19.0; never `kubernetes` for a model whose name does not begin with
+`nvidia-`, which no node group gets). The operator's view is `GET /api/v1/admin/service/{id}/gpu-info`
 (`admin:service:read`): `cards` has every card for servers, `kubernetes` the others, per Proxmox node and mapping: `{node,
 mapping, model, addresses, total, inUse, free, holders: [{vmid, name}], problems}`. `free` is 0 there while the mapping has a problem
 that only the operator can mend on that node
@@ -1615,8 +1616,9 @@ cluster: a create or an edit whose `max` does not fit is refused, and so is a se
 
 From v0.19.0 a node group can have NVIDIA GPUs: it is one whose `flavorId` names a flavor with a GPU for which `LIST_FLAVORS` answers
 `gpuFor` with `kubernetes`. The portal picks the node image, so an `imageVariant` sent with it is ignored, and
-`node_groups[]` answers `gpu_model` and `gpu_count` (per node). It counts in the GPU quota at its `count` or `max`. Refusals of a
-new group, or of more nodes; a group that exists is otherwise not judged again
+`node_groups[]` answers `gpu_model` and `gpu_count` (per node). It counts in the GPU quota at its `count` or `max`. The add-on
+`nvidiaDevicePlugin`, by which pods ask for a GPU, is on until the `addons` of a create or of `SET_ADDONS` have it as `false`; it is
+installed only beside such a group. Refusals of a new group, or of more nodes; a group that exists is otherwise not judged again
 ([managed-k8s.md](managed-k8s.md#gpu-node-groups)):
 
 | HTTP | Text |
@@ -2038,6 +2040,11 @@ Until then, changing `config.services` can change the effective region. The firs
 service enabled wins: `compute` for Proxmox, `kubernetes` for Kamaji, `database` for managed databases,
 `object-store` for Ceph S3 and RustFS, `shares` for TrueNAS and `dns` for PowerDNS and `dns-hosted`. Sandbox accepts any enabled
 service. If none qualifies, the provider uses the first region by name.
+
+**The images with the NVIDIA driver and GeForce cards** (from v0.19.0): `PUT /api/v1/admin/service/{id}/nvidia-driver`
+`{"geforce": true}` (`admin:service:manage`) sets `config.nvidiaDriver.geforce` of a Proxmox provider and nothing else, so it takes back
+nothing that another save changes at the same time, and such a save keeps it. The answer is the provider. `400` for another kind of
+provider, a value that is not `true` or `false`, or any other key. `PUT /api/v1/admin/service/{id}` takes the key too.
 
 **A PowerDNS provider** is tested with `POST /api/v1/admin/service/{id}/test-dns` (`admin:service:manage`, from v0.18.0), with
 its stored key. It changes nothing and is not in the audit log. The answer is `version` and `checks`, a list of `id`,

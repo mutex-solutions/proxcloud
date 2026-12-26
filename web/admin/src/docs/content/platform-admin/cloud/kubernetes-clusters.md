@@ -128,7 +128,8 @@ ProxCloud finds the node image and the mapping by itself. To hold a version on o
 
 - **Groups that exist keep what they got.** Give a flavor a second card, or a model another mapping: only new groups get it.
 - **An upgrade of a cluster with GPU nodes needs the driver image for the new version** on every Proxmox node where the group has nodes or holds cards. Until then it is refused, and other clusters go on.
-- **A refusal for want of cards** although some look free: `gpu-info` says which node offers none, and why. Cards held for the maximum of a group are not free, also while no node uses them.
+- **A refusal for want of cards** although some look free: the table **GPUs for Kubernetes nodes** on the Proxmox provider's **GPU** tab says which node offers none, and why. Cards held for the maximum of a group are not free, also while no node uses them.
+- **The device plugin is an add-on.** Customers can turn it off under **Manage add-ons** of a cluster with such a group, to run NVIDIA's GPU Operator in its place.
 
 ## Block volumes
 

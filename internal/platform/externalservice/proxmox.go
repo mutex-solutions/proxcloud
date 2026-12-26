@@ -1196,12 +1196,14 @@ func (e *ExternalService) PVEKubernetesGPUAliasOf(mappingID string) string {
 }
 
 // PVEGPUFor says what gets cards of a GPU model on this provider: "server", "kubernetes" (the nodes of node groups), both or none.
+// A model whose alias does not begin with nvidia- goes to no node: a node group with it is refused (kamajiSettleGPUs).
 func (e *ExternalService) PVEGPUFor(alias string) []string {
 	out := []string{}
 	if len(e.PVEGPUMappingsFor(alias)) > 0 {
 		out = append(out, "server")
 	}
-	if slices.ContainsFunc(e.PVEGPUAliases()[cloud.NormalizeGPUAlias(alias)], func(id string) bool { return e.PVEKubernetesGPUAliasOf(id) != "" }) {
+	model := cloud.NormalizeGPUAlias(alias)
+	if strings.HasPrefix(model, "nvidia-") && slices.ContainsFunc(e.PVEGPUAliases()[model], func(id string) bool { return e.PVEKubernetesGPUAliasOf(id) != "" }) {
 		out = append(out, "kubernetes")
 	}
 	return out

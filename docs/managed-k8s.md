@@ -1109,8 +1109,8 @@ It needs two things that the chart cannot check:
 
 What the cluster gets beside it:
 
-- **The device plugin of NVIDIA** (`addons.nvidiaDevicePlugin`, on by default), by which a pod asks for `nvidia.com/gpu`. Turn it
-  off to run the whole GPU Operator. That installs nothing in its place: install the Operator yourself, with
+- **The device plugin of NVIDIA** (`addons.nvidiaDevicePlugin`, on by default), by which a pod asks for `nvidia.com/gpu`. The
+  customer turns it off under **Manage add-ons** (`SET_ADDONS`) to run the whole GPU Operator. That installs nothing in its place: install the Operator yourself, with
   `driver.enabled=false` and `toolkit.enabled=false`. With neither, no pod gets a card, and the autoscaler takes the nodes for ones
   that are not ready.
 - **The admission plugin `ExtendedResourceToleration`**, only with a tainted group: a pod that asks for a card gets the toleration

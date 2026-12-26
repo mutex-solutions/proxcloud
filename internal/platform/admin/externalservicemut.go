@@ -22,6 +22,7 @@ package admin
 //	    /{id}/features            config.features = body (+ enabledConsoleTypes when present)
 //	    /{id}/configuration       name, status
 //	    /{id}/metrics-config      config.metrics (+ encrypted prometheus credentials)
+//	PUT /{id}/attach-policy and /{id}/nvidia-driver = one key of config, written alone
 //
 // The externalService doc carries `secret` (provider credentials, encrypted at rest); every
 // response that returns the doc strips it via shapeExternalService (handler.go).
@@ -51,6 +52,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/metrics"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -78,6 +80,8 @@ func (h *Handler) routeExternalServiceMut(r chi.Router) {
 	r.Put("/service/{id}/configuration", h.externalServiceUpdateConfiguration)
 	// config.attachToNewProjects only (the rest of config is kept as stored).
 	r.Put("/service/{id}/attach-policy", h.externalServiceUpdateAttachPolicy)
+	// config.nvidiaDriver.geforce only.
+	r.Put("/service/{id}/nvidia-driver", h.externalServiceUpdateNvidiaDriver)
 	// usage-metrics source (prometheus | none) + prometheus connection config; the
 	// POST probes the configured prometheus endpoint live (metricstest.go).
 	r.Put("/service/{id}/metrics-config", h.externalServiceUpdateMetricsConfig)
@@ -858,6 +862,63 @@ func (r *Repo) SetAttachPolicy(ctx context.Context, id string, on bool) (bool, e
 	return tag.RowsAffected() == 1, nil
 }
 
+// externalServiceUpdateNvidiaDriver handles PUT /{id}/nvidia-driver of a Proxmox provider: {"geforce": true|false} sets
+// config.nvidiaDriver.geforce, the operator's answer to NVIDIA's licence for GeForce cards, and nothing else. The row is locked
+// while it is read and written, so a save of the GPU mappings at the same time is not reverted; that save keeps the answer
+// (keepGeForce). As attach-policy it needs no live check.
+func (h *Handler) externalServiceUpdateNvidiaDriver(w http.ResponseWriter, r *http.Request) {
+	if !h.require(w, r, externalServiceManagePerm) {
+		return
+	}
+	var req struct {
+		GeForce *bool `json:"geforce"`
+	}
+	if !decodeStrictBody(w, r, &req) {
+		return
+	}
+	if req.GeForce == nil {
+		httpx.WriteError(w, httpx.BadRequest("geforce must be true or false"))
+		return
+	}
+	id := chi.URLParam(r, "id")
+	var doc pgdoc.M
+	err := h.repo.db.WithTx(r.Context(), func(ctx context.Context) error {
+		found, err := h.repo.c(externalServiceCollection).GetForUpdate(ctx, id, &doc)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return serviceNotFoundErr(id)
+		}
+		cfg := ensureConfig(doc)
+		if cfg["provider"] != "proxmox" {
+			return httpx.BadRequest("Only a Proxmox provider has images with the NVIDIA driver")
+		}
+		was := geforceOn(cfg)
+		if was == *req.GeForce {
+			audit.NoEvent(ctx)
+			return nil
+		}
+		driver := ensureMap(cfg, "nvidiaDriver")
+		driver["geforce"] = *req.GeForce
+		audit.RecordSnapshots(ctx, map[string]any{"geforce": was}, map[string]any{"geforce": *req.GeForce})
+		_, err = h.repo.c(externalServiceCollection).SetByID(ctx, id, pgdoc.M{"config.nvidiaDriver": driver}, nil)
+		return err
+	})
+	if httpx.WriteError(w, err) {
+		return
+	}
+	shapeExternalService(doc)
+	httpx.OK(w, doc)
+}
+
+// geforceOn is config.nvidiaDriver.geforce: off unless it is true.
+func geforceOn(cfg map[string]any) bool {
+	driver, _ := cfg["nvidiaDriver"].(map[string]any)
+	on, _ := driver["geforce"].(bool)
+	return on
+}
+
 // externalServiceUpdateMetricsConfig handles PUT /{id}/metrics-config:
 // config.metrics = {source, prometheus:{…}} plus, when supplied, the encrypted credential
 // leaves secret.prometheusBasicPassword / secret.prometheusBearerToken (blank = leave the
@@ -1104,11 +1165,12 @@ type providerRead struct {
 	filled    []string  // the values of filledConfig
 	compute   string    // kamajiCompute
 	endpoints []string  // of a Proxmox provider
+	geforce   bool      // geforceOn
 }
 
 func readOf(doc pgdoc.M) providerRead {
 	cfg, _ := doc["config"].(map[string]any)
-	was := providerRead{token: gatewayToken(doc), compute: kamajiCompute(cfg), endpoints: (&externalservice.ExternalService{Config: cfg}).PVEConfig().Endpoints()}
+	was := providerRead{token: gatewayToken(doc), compute: kamajiCompute(cfg), endpoints: (&externalservice.ExternalService{Config: cfg}).PVEConfig().Endpoints(), geforce: geforceOn(cfg)}
 	for _, path := range filledConfig {
 		block, _ := configBlock(cfg, path)
 		was.filled = append(was.filled, str(block[path[len(path)-1]]))
@@ -1162,9 +1224,10 @@ func kindChangeErr(c, stored map[string]any) *httpx.HTTPError {
 // or after: doc was read earlier, with live checks in between, and would take back what a run wrote since. The same holds
 // for the CSI gateway's token, which may have been minted or replaced meanwhile (csigw.Tokens.Ensure): the pair the row
 // holds now goes into doc too, unless this change is about it (was is the row as this change read it). And for the keys
-// the API fills in by itself (filledConfig). A Proxmox provider that this change gives a Kubernetes provider is checked here,
-// where nobody can delete it before the write; a change of the provider's Proxmox API address that says nothing about it has
-// it decided again here, by the address the row holds now (movedKamajiCompute). write stores doc, as a whole or in part.
+// the API fills in by itself (filledConfig), and the GeForce switch, which has a route of its own. A Proxmox provider that
+// this change gives a Kubernetes provider is checked here, where nobody can delete it before the write; a change of the
+// provider's Proxmox API address that says nothing about it has it decided again here, by the address the row holds now
+// (movedKamajiCompute). write stores doc, as a whole or in part.
 func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was providerRead, write func(ctx context.Context) error) error {
 	cfg := ensureConfig(doc)
 	run := h.repo.db.WithTx
@@ -1187,6 +1250,7 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 		chosen := kamajiCompute(cfg) != was.compute
 		keepRunOwned(stored, cfg)
 		keepFilled(stored, cfg, was.filled)
+		keepGeForce(stored, cfg, was.geforce)
 		if chosen {
 			if err := h.kamajiComputeErr(ctx, cfg); err != nil {
 				return err
@@ -1240,6 +1304,13 @@ func keepFilled(stored, cfg map[string]any, was []string) {
 		} else {
 			delete(to, key)
 		}
+	}
+}
+
+// keepGeForce gives cfg the GeForce switch of stored, unless the change set it: was is the value it read.
+func keepGeForce(stored, cfg map[string]any, was bool) {
+	if on := geforceOn(stored); on != was && geforceOn(cfg) == was {
+		ensureMap(cfg, "nvidiaDriver")["geforce"] = on
 	}
 }
 
