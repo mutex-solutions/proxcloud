@@ -342,6 +342,10 @@ func Reconcile(ctx context.Context, p Provider, repo *cloud.Repo, serviceID stri
 		if r.CreatedAt == nil {
 			r.CreatedAt = cached.CreatedAt
 		}
+		// Removing the last catalog region must not erase a database's backup location.
+		if r.Type == cloud.TypeDatabaseCluster && r.Region == "" {
+			r.Region = cached.Region
+		}
 		changed, err := update(cached, &r)
 		if err != nil {
 			return st, err

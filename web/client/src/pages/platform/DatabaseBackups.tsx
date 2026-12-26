@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react"
+import { useContext, useLayoutEffect, useRef, useState } from "react"
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "react-router-dom"
 import { toast } from "sonner"
@@ -11,6 +11,7 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
+import { LocationContext } from "@/lib/hooks"
 import { fmtBytes, timeAgo } from "@/lib/format"
 import type { CloudResource, Location, ProjectService } from "@/lib/types"
 import { backupCeiling, backupEdit, backupLocation, backupPolicy, closesConnections, firstBackupWaits, keepsChart, scheduleAllowed, type BackupEdit, type BackupPolicy } from "./backupPolicy"
@@ -34,20 +35,22 @@ export function LastGoodBackup({ db, last = db.last_backup }: { db: Record<strin
   return <span data-state={state} className={healthClass[state]}>{text}</span>
 }
 
-type Props = { pid: string; resource: CloudResource; scope?: CloudScope; service?: ProjectService }
+type Props = { pid: string; resource: CloudResource; scope?: CloudScope; service?: ProjectService; offered: boolean }
 
-export function DatabaseBackups({ pid, resource, scope, service }: Props) {
-  const policy = scope ? backupPolicy(resource, service, pid) : null
+export function DatabaseBackups(props: Props) {
+  const { pid, resource, scope, service, offered } = props
+  const policy = offered && scope ? backupPolicy(resource, service, pid) : null
   const identity = JSON.stringify([pid, resource.id, resource.externalId, resource.serviceId, resource.region,
     scope?.serviceId, scope?.region, resource.data?.database?.engine, resource.data?.database?.version,
     resource.data?.database?.created_at, policy])
   // A new resource or a changed policy must discard the draft, even when
   // the detail route reuses a warm list without another loading screen.
-  return <BackupPanel key={identity} pid={pid} resource={resource} scope={scope} service={service} policy={policy} />
+  return <BackupPanel key={identity} {...props} policy={policy} />
 }
 
-function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy: BackupPolicy | null }) {
+function BackupPanel({ pid, resource, scope, service, offered, policy }: Props & { policy: BackupPolicy | null }) {
   const navigate = useNavigate()
+  const location = useContext(LocationContext)?.current.location
   const qc = useQueryClient()
   const [editing, setEditing] = useState(false)
   const mounted = useRef(false)
@@ -154,7 +157,7 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
   const turnOn = !!policy?.managed && !policy.enabled
   // Retention may be read-only during a rollout. A completed backup can
   // still open the existing restore form if the source remains enabled.
-  const canRestore = restorableEngines.includes(engine ?? "") && !!scope && !!resource.externalId && resource.data?.database?.backup?.enabled === true &&
+  const canRestore = offered && restorableEngines.includes(engine ?? "") && !!scope && !!resource.externalId && resource.data?.database?.backup?.enabled === true &&
     (!resource.projectId || resource.projectId === pid) && service?.status !== "DISABLED" &&
     (service?.provider === undefined || service.provider === "dbaas")
   const retention = policy?.enabled ? (policy.days ? `${policy.days} ${policy.days === 1 ? "day" : "days"}` : "Kept forever") : "—"
@@ -204,6 +207,7 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
                         (engine === "mysql" && !ownsMySQLBackup(resource.externalId ?? "", b.name))}
                         onClick={() => {
                           const q = new URLSearchParams({ restore: resource.externalId ?? "", backup: b.name })
+                          if (location) q.set("location", location)
                           navigate(`/p/${pid}/databases?${q}`, { state: { restoreIdentity: restoreIdentity(resource) } })
                         }}>
                         Restore
