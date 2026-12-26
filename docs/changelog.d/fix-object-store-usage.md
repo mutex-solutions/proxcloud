@@ -1,8 +1,8 @@
 ### Upgrade notes
 
 - **Where object storage runs, the upgrade of the platform to this release restarts both object stores once.** Object
-  storage was away for 13.3 to 14.0 seconds in six restarts on a test cluster of one machine. It takes longer when a pod
-  comes back on another machine: not measured. A transfer that is open is cut, and a database backup that runs meanwhile
+  storage did not answer for 22 to 37 seconds in upgrades from 0.17.x on four test sites, and for 13.3 to 14.0 in six
+  restarts on a test cluster of one machine. A transfer that is open is cut, and a database backup that runs meanwhile
   can fail and must be started again. The plan names it in the row `objectstore.tmpDir`.
 - **After it the sizes of buckets on bills can change, and rise a lot.** Up to platform release 0.17.1 a store stopped
   counting once one of its buckets had several thousand folders. From then on its buckets could be billed at an old size:

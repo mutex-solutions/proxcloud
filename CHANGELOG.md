@@ -7,6 +7,182 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0-rc.1] - 2026-12-26
+
+The first release candidate of 0.18.0, published as a prerelease and never as `latest`. It is not the release: `v0.17.1`
+stays the current stable release, and the app chart, the installer's ProxCloud pin and the Compose default still name
+it. The candidate is the first pull request into the release branch `release/v0.18`. Its entries are the fragments of
+`docs/changelog.d/` (a candidate keeps them, and the release pull request of 0.18.0 joins them). In short: a container
+registry for each project, MariaDB for sale on a managed platform, certificates from Let's Encrypt that renew
+themselves, DNS zones at Cloudflare, a warning before the disk of a database is full, object stores that count large
+buckets again, and a delete that ends for a broken database. Every new service is off until an operator turns it on.
+`docs/releases/v0.18.0-rc.1.md` has the upgrade steps, what stops meanwhile and the known limits. Not for a production
+site.
+
+### Upgrade notes
+
+- **From before `v0.17.1` read the notes of that release first.** The upgrade deletes, for good, the disks that deleted
+  clusters left behind on a site with LVM or LVM-thin stores (#1268).
+- **Replace no node of a customer cluster with block volumes before the cluster is on chart 0.3.2.** Its storage driver
+  can, rarely, format a volume that holds data. After the platform upgrade press **Bump all** on the page of the
+  Kubernetes provider, at a quiet hour. The metrics API and webhooks were away for up to 26 seconds on test sites.
+- **The platform moves to this BOM from 0.16.0, 0.16.1, 0.17.0, 0.17.1 and their candidates.** An older one moves to
+  0.16.1 first. No machine is replaced. The upgrade restarts the members of etcd one at a time, for their CPU request,
+  and is refused while one finds no machine with room for it. With `etcdMembers: 1` every customer API stops for about
+  10 to 16 seconds, some for minutes.
+- **Both object stores restart once in the platform upgrade.** Object storage did not answer for 22 to 37 seconds on
+  test sites. Then they count their buckets again, for minutes, and hours on a large store. Bills follow the counted
+  sizes, and most of those that change rise. Until the count has ended each hourly charge uses the last one from before
+  the restart.
+- **Storage bills change to the real size** on a site whose object storage was installed from **Managed services** with
+  a region key other than `us-east-1`. A bucket that shrank a lot in the running month is billed on, on every store.
+- **The first services sync after the portal upgrade reloads the HAProxy of every load balancer once** (#1211). Open
+  connections go on.
+- **On a database cluster you run yourself apply `deploy/dbaas-cluster/rbac.yaml` again**, and pin one exact chart
+  version: `bump-chart` answers `409` for a range and for an older chart.
+- **Before you move a MariaDB database with several instances compare its instances**: a replica can lack rows without
+  an error, and the move makes one of them the primary. MariaDB on chart 0.7.3 needs Kubernetes 1.31 or newer.
+- **A separate rating service** must know the fields `past` and `variableRate`, and for a registry `unobserved` and
+  `skipInterval`.
+- **Bills issued before 0.17 get their tax rates stored at the first start** (#1235), 2 minutes 13 seconds for 20,000 of
+  them in a test. With Compose the portal is away for that time.
+- **The daily update check asks at the first start** on a site from before `v0.17.1` (#1335). To send no request at all
+  turn it off before the upgrade.
+- **Mappers that you added to the Keycloak client `proxcloud-mcp` are removed** by the realm job.
+- **Several Proxmox providers:** the region key and the provider type of one are fixed now, and one that another
+  provider names cannot be deleted. Run **Test connection** on each.
+- **A portal whose VM catalog is pinned below serial `20261225060900` refuses the pin** (`catalog_below_floor`). Pin a
+  newer verified digest, or use the mode `follow` or `off`.
+- **The installer:** give etcd its CPU request by hand, then `make services`, then `make upgrade`, which now replaces
+  k3s on the management cluster.
+- **There is no way back for the platform.** The portal on Compose goes back with the backup that the upgrade took.
+  First undo what the older version does not know: DNS zones at Cloudflare, functions that follow a tag or run an image
+  of the platform's registry, open revocations and a second sandbox provider.
+
+### Added
+
+- **A container registry for each project**, on a managed platform of this release: quota, access tokens, a page in the
+  customer console, "Use in cluster", functions from its images, and a price per GB-hour.
+- **MariaDB 11.8 for sale** with one or three instances (tick **Sell MariaDB**), daily backups on the platform's store,
+  and a restore from the console.
+- **Certificates from Let's Encrypt**, wildcards too, renewed by the portal, proved by a DNS zone of the project, a DNS
+  token of Cloudflare or one CNAME record. An uploaded certificate can be replaced under the same id, and one whose key
+  leaked can be revoked.
+- **DNS zones that stay at Cloudflare**, and **Test connection** for a PowerDNS provider.
+- **A warning from 85 % on** when the disk of a PostgreSQL, FerretDB or MariaDB database fills (#1338), and the button
+  to grow a full one (#1314).
+- **`REBUILD_INSTANCE`** for an instance that does not follow its primary (#1213), and **Update system image** for a
+  PostgreSQL database on Debian 11.
+- **A function can follow a tag of its image.**
+- **GPUs of a server are chosen by where they sit**, with `gpu-scan.py` and a list of every card.
+- **Only fixed node groups answer for load balancer addresses**, as a switch of a cluster (#1206).
+- **Platform setup warns about missing public prices** (#1124), and about a DNS server that customer servers cannot
+  reach (#1260).
+- **The portal moves the pods of a `system` machine that is off** (#1339), and says when a network change has cut
+  customers off from the platform (#1167).
+- **A daily comparison of every third-party version with upstream**, which a release waits for.
+
+### Changed
+
+- **The platform BOM's release is `0.18.0-rc.1`** (`deploy/platform/platform-bom.yaml`). Against `0.17.1` it moves
+  `proxmox-kamaji-cluster` for customer clusters to 0.3.2, `database-cluster` to 0.7.3, `proxcloud-platform` to 0.1.9,
+  `proxcloud-services-gateway` to 0.4.0, `images.capmox` to `v0.9.2-pc.4` and `images.clusterctl` to `v1.14.4-4`, and
+  adds `proxcloud-registry` 0.1.0, which only runs with a registry switched on. Kubernetes stays at 1.36.8, and no
+  third-party chart moves. The build carries the 50 BOMs from `0.8.0` to `0.17.1`.
+- **`MANAGE_ACCESS` takes `expected`** and answers `409` when somebody changed the databases or users meanwhile.
+- **Deleting a MariaDB database deletes its volumes**, and a worker of a cluster cannot be deleted as a server (`409`).
+- **An instance that does not follow can lose its place** on PostgreSQL and FerretDB databases with several instances
+  and backups: the primary keeps at most a quarter of its disk of log for it (#1314).
+- **A project with 50 DNS zones gets no new one**, and two changes of one zone no longer run at the same time.
+- **The compiled serial floor of the VM catalog rises from `20261216020216` to `20261225060900`**, the serial of the
+  current published, attestation-verified catalog v1.
+- **Compose:** Traefik v3.7.23 and a newer build of PostgreSQL 17.12. **Installer:** k3s v1.35.12.
+- **A candidate moves nothing a final moves.** The app chart, the installer's pin and `DEFAULT_VERSION` stay on
+  `v0.17.1`, and `PortalVersion` stays `0.18.0-dev`.
+
+### Fixed
+
+- **The object stores of a managed platform count large buckets again.** Once one bucket had several thousand folders
+  the sizes of all buckets of the store stayed at an old count.
+- **The delete of a PostgreSQL or MariaDB database that is not ready ends**, and that of a healthy PostgreSQL database
+  ends while clients are connected.
+- **The storage driver of customer clusters no longer formats a disk it cannot read** (cluster chart 0.3.2).
+- **Load balancers:** one with high availability keeps both VMs while it is created, and one that cannot get its
+  certificate shows its true state again.
+- **Databases:** expired backups leave the platform's store, a silent connection whose other end is gone ends after
+  about 90 seconds (#1211), and after the loss of a machine the proxies of a MariaDB database move after 30 seconds and
+  take no replica's room.
+- **Kubernetes nodes and servers:** a clone that meets a busy storage or a disk of a failed clone is made again.
+- **Billing:** a payment pays its order (#1235), and hours are billed at the size a bucket had in them.
+- **Servers that ProxCloud did not create** have their boot disk read from the boot order.
+
+### Security
+
+- **The cert-manager add-on of customer clusters** goes to v1.20.5 (CVE-2026-62290).
+- **k3s of the installer** (CVE-2026-124275, CVE-2026-126533) and **PostgreSQL of Compose** (CVE-2026-137717,
+  CVE-2026-144713).
+- **With SSO on, a customer can no longer link a provider in Keycloak's account console** (#923).
+- **Pages from buckets can run without cookies.** The form has it ticked for new stores; for those that run it is off
+  until you tick it.
+- **The images of a release are signed and tagged once**, and the release text lists their digests.
+
+### Verified on test sites
+
+- On builds of `main` from shortly before the candidate, with web pages, APIs, databases, object storage and webhooks
+  under load: ten sites upgraded, five from 0.17.1, four from 0.17.0 (some twice) and two runs from 0.16.1. In 70
+  targets no record was missing or changed.
+- The portal upgrade: no request of a customer to a database, a cluster or a load balancer failed.
+- The platform upgrade from 0.17.x: 3 minutes on a quiet site with three members of etcd, 4 to 8 minutes while API
+  processes were killed, and 9 to 13 while a `system` and a `kamaji` machine lost their power. Then the object store was
+  away as long as its machine (up to 366 seconds), a PostgreSQL with three instances for 13 seconds and customer
+  webhooks for 32 to 60. Later three more sites took 3 to 4 minutes, with every record right.
+- The same with the last build, which lacked only database chart 0.7.3. On three quiet sites it took 5 minutes: the
+  three members of etcd were replaced one after the other, 16 to 23 seconds apart, object storage did not answer for 22
+  to 37 seconds, and there was no other gap over 5 seconds. With killed API processes it took 8 minutes: the members 61
+  and 142 seconds apart, object storage 37 seconds. With the power cuts it took 13: object storage was away for 332
+  seconds, the metrics API of a cluster with three API servers for 62, of one with a single API server for 11, and a
+  PostgreSQL with three instances for 14. All 748,000 records of the six sites were there.
+- A new portal on a platform of 0.17.1 for an hour, then the upgrade (one site, twice): customers made and deleted
+  clusters and databases and changed node groups and disks. The upgrade restarted no machine, no customer pod and no
+  database process, and every record was there.
+- The platform upgrade from 0.16.1: 21 and 24 minutes. The metrics API of a customer cluster with three API servers was
+  away in pieces, the longest 154 and 91 seconds, with one API server for 29 seconds, and object storage for 13 to 31. A
+  run from 0.16.1 with killed API processes and two cancels passed too.
+- The move of customer clusters to chart 0.3.2: the metrics API and webhooks were away for 9 to 26 seconds with one API
+  server (5 to 12 for the metrics API with the last build), and for up to 23.5 and 3 seconds with three. No plain API
+  request failed.
+- PostgreSQL databases with one and three instances to chart 0.7.2: no gap on ten sites.
+- MariaDB with three instances: the machine of the primary lost its power three times in a row on eight sites. Of about
+  73,000 confirmed rows none was missing.
+- MariaDB in daily use on one site, 20 of 20 checks: another backup schedule, a larger disk with one and with three
+  instances (253 seconds, one after the other, no write lost), off sale and on sale again without touching running
+  databases, and an older backup restored into three instances with the same rows. Of 7,471 confirmed rows none was
+  missing.
+- The expiry of backup files in the internal store (7 of 7 checks), the delete of a PostgreSQL database that no longer
+  gets ready (three sites), and the state of a load balancer whose certificate had ended (one site).
+- The delete of a PostgreSQL database with an open client session on one site: its pods were gone within 40 seconds and
+  its volume within 60. Without the new right it was still there after six minutes.
+
+### Not verified
+
+- Anything of the candidate's own commit, its images and its tag's workflows, when these notes were written.
+- On a site: database chart 0.7.3, the switch of #1206, the warning of #1167, a Kubernetes provider with two Proxmox
+  clusters, TCP keepalive on load balancers, a certificate of the real Let's Encrypt and a real zone at Cloudflare.
+
+### Known issues
+
+- **After a restart of an object store a bucket that was emptied before can be charged at its old size** until the store
+  has counted it again: minutes, and hours on a large store. Earlier versions do the same.
+- **After a Remove of the platform, or of object storage with its data, projects go on paying for the buckets and images
+  that went with it**, and the deletion of such a project may never end. Have customers delete their buckets and images
+  first.
+- **An object store and the container registry are one pod each**, away as long as the machine they run on, unless a
+  second `system` machine that reaches the storage takes them over.
+- **From 0.16.x the metrics API of customer clusters is away in pieces** during the platform upgrade.
+- **Three instances of MariaDB do not protect every write**: after 10 seconds without an answer of a replica the primary
+  confirms alone. A replica can wait for room after the loss of a machine, and a database can stay read-only.
+- `docs/releases/v0.18.0-rc.1.md` lists the others.
+
 ## [0.17.1] - 2026-12-25
 
 The first patch of `v0.17`, on `release/v0.17`, without a release candidate. `docs/releases/v0.17.1.md` lists the upgrade
