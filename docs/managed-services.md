@@ -1331,6 +1331,7 @@ Saving keeps a draft (`POST` or `PUT /installations`). Nothing is created on Pro
 | Load balancer range | `first-last`: the MetalLB pool tenants reach (tenant cluster APIs, database addresses). It must be outside the provider's blocked networks and the nodes' management networks. |
 | Control plane | Node, size and the number of machines: 1 (the default) or 3, all on that one node. From 1 to 3 can be saved on an installed platform; once a run has built three, 3 to 1 is refused. Three need a platform release whose cluster chart is 0.1.14 or newer, which this release's is: on an installation of an older one (0.8.x, until it is upgraded) the save refuses 3 (`400`), and the field says why. |
 | Node groups | Exactly `system`, `kamaji` and `dbaas`. For each: 1 to 16 nodes, a count of at least one machine per chosen node (at most 64), and a size. One MachineDeployment is made per group and node. |
+| Database engines | `spec.databases {engines[], offer[]}`: the tick **Sell MariaDB** writes both. PostgreSQL is always there ([Database engines beyond PostgreSQL](#database-engines-beyond-postgresql)) |
 | Tenants: who gets managed Kubernetes and databases | `spec.tenants.attach`: `all` (the projects that exist and every new one), `new` (new projects only) or `none` (you attach the providers later). The form preselects `new` on a site that has projects, so that nothing changes for tenants who are already there, and `all` on a site with none; when the projects cannot be counted it preselects `new`. Can change after the install. [What a run does with it](#what-a-tenant-can-use-after-the-install). |
 | Access: ArgoCD address and operator networks (optional) | `spec.access.argocd` `{address, sources[]}`: both or neither. The address is one IPv4 inside the load balancer range, the sources 1 to 16 IPv4 networks, never `/0`. With them the platform cluster's ArgoCD answers at `https://<address>` for those networks after the next apply. Can be set, changed and cleared after the install. [What it does and who can reach it](#an-address-for-the-platform-clusters-argocd). |
 
@@ -1412,7 +1413,8 @@ machine, which also holds the operators of the [database engines](#database-engi
 (2 cores and 4 GiB up to v0.16). The one `kamaji` machine of Homelab, with 2 cores, is for a few customer clusters: look at its
 CPU usage [before an upgrade](#how-to-upgrade). A saved installation keeps its sizes. Standard is what the form has
 always started from. Disk sizes are left as they are (30 GiB for the seed and the control
-plane, 40 GiB for a group machine).
+plane, 40 GiB for a group machine), with one exception: Standard gives the `dbaas` machines 160 GiB while the
+settings [sell MariaDB](#database-engines-beyond-postgresql), whose backups are copied there first.
 
 The API takes the same choice as `preset` (`homelab`, `standard`, `custom`) next to `spec` on a
 create, or on an update of an installation that is not installed yet. On an installed platform the
@@ -2495,6 +2497,8 @@ line (`PC-ENROLL:…`) into the page and press **Store the secrets**
 | `argocd-access` | Present while the settings name an ArgoCD address. It **fails** on an address outside the load balancer range or on operator networks the settings refuse (the `spec` row says the same). It **warns** when an operator network contains the address of a Proxmox node, with the address and the network, when the nodes' networks could not be read, and when a stored operator network has host bits (`192.168.50.5/24`: Kubernetes 1.36 refuses it on a new Service; the row names the form to save). `ok` otherwise, with the address and the networks | Name operator networks no node is in, or clear both fields. On a site where tenant traffic leaves under the node's address (SNAT) a tenant VM arrives from that address, so a network that contains it lets every tenant reach the ArgoCD login page ([who can reach it](#an-address-for-the-platform-clusters-argocd)) |
 | `pve-api-rule` | Never. `ok` before the first install (the install writes the rule) and when the rule is in place; it **warns** on an installed platform whose rule is missing, changed or disabled, or when the cluster firewall rules could not be read. The message spells the rule out and says when the datacenter firewall is off. The row reads the rule, not the traffic: the rule's sources are the addresses of the seed and the platform machines as the node sees them, so on a site whose router translates the platform network on the way to the node (NAT) the row is `ok` while the rule matches nothing ([what to add](#when-a-router-translates-the-platform-network)) | Nothing before the install. Installed: **Apply this release** writes the rule again, and so does an upgrade run; the plan of step 4 lists the rule while it is missing (`pve-api-rule`, kind `site`) |
 | `images` | A BOM image is on the template update blocklist | A new installation: install a newer ProxCloud release. An installed platform stays on its release and its images, and no release moves it to other images yet (see [Upgrade between BOMs](#upgrade-between-boms): a BOM with other images is refused): the message says which case applies, and an apply that must import that image stays blocked |
+| `database-price` | Never. Present while the settings put a database engine on sale (`spec.databases.offer`). It **warns** when a version that customers can create has no rule in an enabled public price plan that covers the databases provider, or when that could not be read: usage that matches no rule is billed as zero. The plan says the same in its row `databases.<engine>` before the engine goes on sale | Add a price rule for `database_cluster`, or one at 0 to give the databases away knowingly |
+| `database-versions` | Never. In the place of `database-price` it **warns** when the settings sell an engine of which the databases provider lists only versions that are out of support. They are there for restores, and nobody can create a database | Add a current version to **Engines** on the provider's page |
 | `block-volumes` | Never. `ok` when tenant clusters get block volumes, and before the first install when the gateway listener is on (the install makes its Proxmox token). It **warns** when the listener is off, its certificate is for another host, the provider has no gateway token, Proxmox refuses it or it lacks rights, no storage profile can be a StorageClass (none holds boot disks, or none has a usable id), and when a cluster's controller has not called for 15 minutes or more. While the listener is off, before the first install and when a controller does not call, the message lists the addresses the platform's nodes call from | Nothing for the install and the databases. For block volumes: the message names the command or the button ([section 9](#9-limits-on-the-compose-install), [managed-k8s.md](managed-k8s.md#9-how-a-cluster-lands-on-proxmox)) |
 
 A check that cannot be read fails. A warning fails nothing: the page then says "No check failed" with the
@@ -2618,14 +2622,22 @@ them (`objectstore` and `objectstore-internal` on the upstream-pinned `rustfs` c
 
 #### Database engines beyond PostgreSQL
 
-**This release installs an engine's operator and nothing more: the databases provider still offers PostgreSQL only.**
 The first engine is MariaDB. PostgreSQL's operator (CloudNativePG) is part of every platform. No platform runs the operator
 of another engine: [what was tried of the others](managed-dbaas.md#what-was-tried-of-the-other-engines).
 
-`spec.databases.engines` names the engines the platform runs an operator for, today `mariadb`. A spec without the
-block, or with an empty list, renders what it rendered before. The settings page has the tick **Sell MariaDB** for it, which stays
-off, with the reason, while the release's BOM cannot sell the engine: that needs its operator, a database chart of 0.7.0 or
-newer, and a platform chart of 0.1.8 or newer, without which every new password of a MariaDB database is refused.
+To install an engine and to sell it are two things, and `spec.databases` has a list for each:
+
+| Key | Says | Taken out again |
+|---|---|---|
+| `engines` | The platform runs the engine's operator, today of `mariadb` | Not once a run has begun to install it |
+| `offer` (from v0.18.0) | Customers may create a database of it. Each name must be in `engines` too | At any time: databases that exist go on, with their backups |
+
+A spec without the block, or with empty lists, renders what it rendered before. The settings page has one tick for it, **Sell
+MariaDB**. It writes both lists, and taken away it takes the engine out of `offer` alone, or out of both while no run has begun to
+install the operator. It stays off, with the reason, while the
+release's BOM cannot sell the engine: that needs its operator, a database chart of 0.7.0 or newer, and a platform chart of 0.1.8 or
+newer, without which every new password of a MariaDB database is refused. The API refuses `offer` on a BOM with an older database chart,
+and names the release to upgrade to when there is one.
 
 | Engine | Component, chart and feature | Namespace |
 |---|---|---|
@@ -2649,7 +2661,23 @@ newer, and a platform chart of 0.1.8 or newer, without which every new password 
   finished installing the operator, an upgrade also waits for its Deployments between waves and between the machines of
   a roll, as it does for CloudNativePG and Kamaji. An upgrade that is the first to install it waits for it in its own
   wave only.
-- **On an installed platform.** Save the engine, then **Apply this release**: the plan has one row of class `added`.
+- **What an apply changes on the databases provider.** Stage `register` comes after the operator is healthy. For each engine in
+  `engines` it writes the entry into the provider's catalog (`config.database.engines`) when there is none, for MariaDB version 11.8
+  with 1 or 3 instances, and each time `closed`: `true` unless `offer` names the engine. The versions, the default and the instances of
+  an entry that is there stay as you set them. `closed` set by hand holds until the next apply; the tick is the way to change it.
+  The plan has the row `databases.mariadb` (`not on sale` to `on sale`, or back) while the provider says something else than the settings.
+  **The sale begins or ends when `register` writes the provider.** A run that fails after that does not take it back.
+- **What a save of the provider's page does not change.** Whether an engine is on sale, and the entry of an engine whose operator a run
+  installed (`status.databaseEngines`): it stays when a save leaves it out, and the tick ends its sale. Any other engine, FerretDB for example,
+  is off sale once a save leaves it out. While MariaDB is on sale, a save that names a database chart before 0.7.0 is refused (`409`), because a page that
+  was opened before an upgrade would move new databases back to that chart. To go back on purpose, take MariaDB off sale and apply first.
+- **An upgrade puts nothing on sale.** A platform of 0.17 with `mariadb` in `engines` gets the entry closed, with its next upgrade or
+  apply. If you had added an entry for `mariadb` to the provider by hand, that run closes it too: customers create no new
+  database until you tick the box, save and apply, and theirs go on. **On a platform that is still on release 0.17 the tick is refused:
+  upgrade it first.** From that run until the apply after the tick nobody can create a new one.
+- **A Remove takes MariaDB off sale**, because its operator goes with the cluster. The next installation sells it again when its settings do.
+  An operator that you installed by hand goes too: once it is back, set `"closed": false` on the provider.
+- **On an installed platform.** Save the engine, then **Apply this release**: the plan has one row of class `added` for the operator.
   A platform whose BOM is older than the operator is refused the engine at the save and in the Check, with the release
   to upgrade to first. The upgrade itself lists the operator as `added` and installs it only where the settings ask.
 - **An operator of your own.** When the engine's namespace or the CRD of its databases (`mariadbs.k8s.mariadb.com`) is
@@ -2667,8 +2695,9 @@ newer, and a platform chart of 0.1.8 or newer, without which every new password 
   CRDs would delete every database of the engine. A PUT without `spec.databases` keeps the stored engines.
 
 Run in tests against fake clusters. The pinned chart with the rendered values came up on a local kind cluster with a
-tainted node (both pods Ready, the certificate issued, the webhook refusing an invalid MariaDB object); **no platform
-run with an engine has been made on a lab.**
+tainted node (both pods Ready, the certificate issued, the webhook refusing an invalid MariaDB object). On a test site a
+platform run installed the operator on 0.17, and a MariaDB of one instance and one of three came up on database chart 0.6.2.
+**The sale from the settings has not run on a lab.**
 
 #### Container registry
 

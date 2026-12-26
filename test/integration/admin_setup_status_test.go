@@ -338,6 +338,9 @@ func TestAdminSetupStatus_UnpricedDatabaseEngines(t *testing.T) {
 	})
 	answer := func() string {
 		w := do(http.MethodGet, "/admin/setup/status", "")
+		if !strings.Contains(w.Body.String(), `"restoreOnlyDatabaseEngines":[]`) {
+			t.Errorf("without a databases provider: %s", w.Body)
+		}
 		_, rest, _ := strings.Cut(w.Body.String(), `"unpricedDatabaseEngines":`)
 		return strings.TrimRight(strings.TrimSpace(rest), "}")
 	}

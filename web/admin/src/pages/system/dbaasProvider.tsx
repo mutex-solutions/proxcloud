@@ -17,23 +17,27 @@ import { Textarea } from "@/components/ui/textarea"
 import { type DbaasFormState, DBAAS_ENGINES } from "./dbaasForm"
 
 export function DbaasProviderForm({
-  form, setForm, mode = "create",
+  form, setForm, mode = "create", platform = false,
 }: {
   form: DbaasFormState
   setForm: (f: DbaasFormState) => void
   // "edit" hides the fields that cannot change after creation and makes the kubeconfig optional.
   mode?: "create" | "edit"
+  // A run of managed services wrote this provider (config.platformInstallationId).
+  platform?: boolean
 }) {
   const edit = mode === "edit"
   return (
     <div className="grid gap-4">
-      {/* dbaasConfigBlocks sends backup without the keys that a platform run wrote. */}
-      {edit && form.storedDatabase.backup?.platformManaged === true && (
+      {platform && (
         <p role="note" className="border border-warning/40 bg-warning/10 p-3 text-sm">
-          Do not save this form. A managed-services platform wrote this provider, and a save loses the settings of its backup
-          store: the portal then refuses every action on these databases until the next apply of the platform. Change the
-          engines through the API:{" "}
-          <Link to="/docs/platform-admin/managed-services#engines-a-platform-does-not-have" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">how</Link>
+          A managed-services platform wrote this provider. Each of its applies writes the chart, the address pool, the spread key,
+          the storage classes, the backup store and the instances of PostgreSQL again. The versions of the engines and the instances
+          of MariaDB stay as you set them. Where an apply has installed MariaDB&apos;s operator and written its entry here, the tick Sell
+          MariaDB on the page <Link to="/platform" className="underline underline-offset-4">Managed services</Link> decides
+          whether customers can create MariaDB databases: a save here does not change it, and the entry stays when you take its line out.
+          Where none has, a new MariaDB line here puts it on sale with this save, and taking the line out ends the sale. An apply leaves
+          it while the settings do not ask for MariaDB&apos;s operator. Without an operator these databases never start: use the tick.
         </p>
       )}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

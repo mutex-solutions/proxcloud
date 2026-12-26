@@ -372,8 +372,8 @@ function SandboxSettings({ value, onChange, nodes, problems, canManage, built, s
 // The database engines: PostgreSQL is always there, MariaDB is a tick that asks for its operator and puts it on sale.
 // What it needs of the site stands beside the tick, before the save. unpriced: the engines no price rule prices, as the
 // API checked them; undefined when it did not.
-function DatabaseEngines({ form, onChange, bom, installation, unpriced, canManage }: {
-  form: Form; onChange: (on: boolean) => void; bom?: BOM; installation?: Installation; unpriced?: string[]; canManage: boolean
+function DatabaseEngines({ form, onChange, bom, installation, unpriced, restoreOnly, canManage }: {
+  form: Form; onChange: (on: boolean) => void; bom?: BOM; installation?: Installation; unpriced?: string[]; restoreOnly: boolean; canManage: boolean
 }) {
   const sells = bomSellsMariaDB(bom), dbaas = form.groups.dbaas
   // Read again after each run, which is what changes it.
@@ -381,7 +381,7 @@ function DatabaseEngines({ form, onChange, bom, installation, unpriced, canManag
   const provider = useQuery({
     queryKey: [...PLATFORM_KEY, "databases", id, installation?.lastRunId, installation?.status.phase], queryFn: () => readProvider(id!), enabled: !!id, retry: false,
   })
-  const now = provider.isLoading ? "" : mariadbNow(installation?.status, provider.error ? undefined : provider.data, form.mariadb)
+  const now = provider.isLoading ? "" : mariadbNow(installation?.status, provider.error ? undefined : provider.data, form.mariadb, restoreOnly)
   const free = unpriced?.includes("mariadb")
   const plans = <Link to="/system/price-plans" className="underline underline-offset-4">Price plans</Link>
   const own = mariadbOwnRoom(provider.data)
@@ -402,8 +402,8 @@ function DatabaseEngines({ form, onChange, bom, installation, unpriced, canManag
           {sells ? null : bom ? <p>Release {bom.release}, which this platform runs or installs, cannot sell MariaDB: that needs a release whose database chart is 0.7.0 or newer and whose platform chart is 0.1.8 or newer.</p>
             : <p>The contents of the release this platform runs or installs were not read, so whether it can sell MariaDB is not known.</p>}
           <p>
-            With the tick customers can create MariaDB 11.8 databases once an apply has succeeded. It installs an operator, which takes about 256 MiB of memory on
-            each dbaas machine and stays once it is there. Without the tick nobody can create an empty one. The databases that exist and their backups go on.
+            With the tick customers can create MariaDB 11.8 databases once an apply is past its step &quot;Create the two providers&quot;, also when a later step fails. It installs an operator, which takes about 256 MiB of memory on
+            each dbaas machine and stays once it is there. Without the tick nobody can create an empty one, unless a MariaDB line of your own on the databases provider&apos;s page sells it. The databases that exist and their backups go on.
             Customers restore a backup into a new database themselves, also without the tick, as long as the database it was taken from exists.
           </p>
         </div>
@@ -429,7 +429,7 @@ function DatabaseEngines({ form, onChange, bom, installation, unpriced, canManag
               When it goes away while another instance has an error or is being repaired, mariadb-operator 26.10.2 can leave the database read-only until you act.
               The operator guide (docs/managed-dbaas.md, &quot;A primary that goes away while a replica is broken&quot;) has the command.
             </li>
-            {free ? null : unpriced ? <li>A price rule matches MariaDB databases ({plans}).</li>
+            {free || restoreOnly ? null : unpriced ? <li>A price rule matches MariaDB databases ({plans}).</li>
               : <li>Whether a price rule matches MariaDB databases was not checked. Look under {plans}: usage that matches no rule is billed as zero.</li>}
             {small ? <li>dbaas machines with less than 4 cores and 8 GiB of memory are tight for a second engine.</li> : null}
           </ul>
@@ -555,7 +555,7 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
   const projectList = useAdminList("/admin/project", !installation)
   const projects = projectList.data?.data?.length
   const attach = form.attach || attachDefault(projects)
-  const spec = (prev?: Installation["spec"]) => formToSpec({ ...form, attach }, prev, siteDomain, !heldBy, bomServesPages(bom.data))
+  const spec = (prev?: Installation["spec"]) => formToSpec({ ...form, attach }, prev, siteDomain, !heldBy, bomServesPages(bom.data), installation?.status.databaseEngines ?? [])
 
   const save = useMutation({
     mutationFn: () => installation
@@ -660,7 +660,7 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
       })}
 
       <DatabaseEngines form={form} onChange={(on) => setForm(sellMariaDB(form, on, preset))} bom={bom.data} installation={installation}
-        unpriced={(setup.error ? undefined : setup.data?.unpricedDatabaseEngines) ?? undefined} canManage={canManage} />
+        unpriced={(setup.error ? undefined : setup.data?.unpricedDatabaseEngines) ?? undefined} restoreOnly={!setup.error && !!setup.data?.restoreOnlyDatabaseEngines?.includes("mariadb")} canManage={canManage} />
 
       <H3>Platform network</H3>
       <p className="text-sm text-muted-foreground">
@@ -1299,6 +1299,9 @@ export function ReviewStep({ installation, plan, storageReason, canManage, dirty
   const siteNodes = useSiteNodes(installation.serviceId)
   const blocking = [...(plan.data?.blocking ?? []).filter((b) => !b.startsWith(STORE_PRESERVED + ":")), ...(storageReason ? [storageReason] : [])]
   const installed = !!installation.status.bom
+  // A new installation changes nothing: its rows are the components, which stand above, and the engines that go on sale (Plan.NeedSale).
+  const from = plan.data?.installed
+  const changes = (plan.data?.changes ?? []).filter((ch) => from || ch.impact)
   return (
     <StepCard n={4} title="Review and install" description="What this release installs and what it creates on Proxmox.">
       <ErrorNote title="The release contents could not be read" error={bom.error} />
@@ -1366,12 +1369,12 @@ export function ReviewStep({ installation, plan, storageReason, canManage, dirty
         </p>
       ) : null}
       <ErrorNote title="The plan could not be read" error={plan.error} />
-      {plan.data?.installed ? (
+      {from || changes.length ? (
         <div className="grid gap-1 text-sm">
-          <h3 className="font-semibold">Changes from the installed release {plan.data.installed.release}</h3>
-          {plan.data.changes?.length ? (
+          <h3 className="font-semibold">{from ? `Changes from the installed release ${from.release}` : "Database engines on sale"}</h3>
+          {changes.length ? (
             <ul className="list-disc pl-5">
-              {plan.data.changes.map((ch) => (
+              {changes.map((ch) => (
                 <li key={(ch.cluster ?? "") + ch.name}>
                   <span className="font-mono">{ch.name}</span>: {ch.from || "new"} → {ch.to || "removed"}{ch.blocking ? ` (blocked: ${ch.blocking})` : ""}
                   {ch.impact ? <span className="block text-muted-foreground">{ch.impact}</span> : null}

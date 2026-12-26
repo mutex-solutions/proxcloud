@@ -153,6 +153,10 @@ func TestChartMariaDBStaging(t *testing.T) {
 			if dig(replica, "recovery", "enabled") != true {
 				t.Errorf("the repair is off: %v", replica)
 			}
+			// Without it a primary that is left alone takes back answered commits after a power cut.
+			if on := dig(objects["MariaDB "], "spec", "replication", "syncBinlog"); fmt.Sprint(on) != "1" {
+				t.Errorf("a commit is answered before its log is on the disk: syncBinlog %v", on)
+			}
 			asks, _ := dig(replica, "bootstrapFrom", "restoreJob", "resources").(map[string]any)
 			read("repair's restore", asks, "")
 			// The replica's pod stays on the machine, with its room, while the job runs beside it.

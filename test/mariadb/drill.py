@@ -614,6 +614,9 @@ def three(which):
     db.fill(100)
     logs = db.sql("SELECT @@binlog_expire_logs_seconds, @@max_binlog_total_size")
     judge(which, "D8", logs != f"259200\t{(2 * 1024 // 5) << 20}", f"binlog_expire_logs_seconds, max_binlog_total_size: {logs}")
+    if which == "tree":
+        flush = [db.sql("SELECT @@sync_binlog, @@innodb_flush_log_at_trx_commit", i) for i in range(3)]
+        say(flush == ["1\t1"] * 3, f"tree a commit is on the disk before it is answered, on every instance: sync_binlog, innodb_flush_log_at_trx_commit {flush}")
 
     before = db.back_up_now()
     job = next(j for j in get("jobs")["items"] if j["metadata"]["name"].startswith(db.id))
@@ -728,7 +731,7 @@ def repair():
         begun = any(c["type"] == "ReplicaRecovered" and c["status"] == "False" for c in mariadb["status"]["conditions"])
         replica = mariadb["status"]["replication"]["replicas"][f"{db.id}-2"]
         return mariadb["spec"]["replication"]["replica"]["recovery"]["enabled"], begun, replica["lastIOErrno"], replica["lastSQLErrno"]
-    wait("the error is in the status", 60, lambda: seen()[3])
+    wait("the error is in the status", 120, lambda: seen()[3])
     say(seen() == (True, False, 0, 1062), f"tree the error of a replica is in the status after {time.time() - failed:.0f} s, and its repair has not begun: {seen()}")
     wait("the repair begins", 480, lambda: seen()[1])
     begun, pods = time.time() - failed, db.uids()

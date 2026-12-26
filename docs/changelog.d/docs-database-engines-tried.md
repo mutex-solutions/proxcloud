@@ -9,10 +9,6 @@
   databases have ([what was tried of each](docs/managed-dbaas.md#what-was-tried-of-the-other-engines)).
 - **The operator versions in the documentation are those that a new cluster was tried with.** Moving a running operator to them
   was not tried. Strimzi 1.4.0 does not run Kafka 4.2.x: move such databases to 4.3.0 first.
-- **Do not save the form of a platform's databases provider where the platform has object storage.** A save loses the settings
-  of its backup store, and the portal then refuses every action on that provider's databases until the next apply of the
-  platform. The form now says so, and the operator's guide says how to change the engines through the API
-  ([details](docs/managed-dbaas.md#provider-registration)). This is not new in this release.
 
 ### Fixed
 

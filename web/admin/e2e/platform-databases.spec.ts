@@ -27,7 +27,7 @@ test("the form's rules: which release sells MariaDB, what is sent, the ceiling a
   const got = await page.evaluate(async (path) => {
     const m = await import(/* @vite-ignore */ path)
     const bom = (chart?: string, operator = true, platform = "0.1.8") => ({ components: [{ name: "platform", chart: { version: platform } }, ...(operator ? [{ name: "mariadb-operator", feature: "db-mariadb" }] : [])], ...(chart ? { tenantCharts: { database: { version: chart } } } : {}) })
-    const sent = (mariadb: boolean, databases?: unknown) => m.formToSpec({ ...m.emptyForm, mariadb }, databases ? { databases } : undefined).databases
+    const sent = (mariadb: boolean, databases?: unknown, taken?: string[]) => m.formToSpec({ ...m.emptyForm, mariadb }, databases ? { databases } : undefined, "", false, undefined, taken).databases
     const site = { nodes: [{ node: "pve1", maxMiB: 0, freeMiB: 0 }], three: true }
     const size = (f: { groups: { dbaas: { diskGiB: string } } }) => f.groups.dbaas.diskGiB
     const preset = (name: string, mariadb: boolean) => m.applyPreset(name, { ...m.emptyForm, mariadb }, site).form
@@ -37,6 +37,7 @@ test("the form's rules: which release sells MariaDB, what is sent, the ceiling a
       nothing: "databases" in m.formToSpec(m.emptyForm),
       on: sent(true), off: sent(false, { engines: ["mariadb"], offer: ["mariadb"] }),
       kept: [sent(false, { engines: ["mariadb"] }), sent(true, { engines: ["mariadb"], offer: ["mariadb"] })],
+      notTaken: [sent(false, { engines: ["mariadb", "later"], offer: ["mariadb"] }, []), sent(false, { engines: ["mariadb"] }, []), sent(false, { engines: ["mariadb"], offer: ["mariadb"] }, ["mariadb"])],
       onAgain: sent(true, { engines: ["mariadb", "later"], offer: ["later"] }),
       read: [undefined, { engines: ["mariadb"] }, { engines: ["mariadb"], offer: ["mariadb"] }].map((databases) => m.specToForm("lab", { databases }).mariadb),
       ceiling: ["40", "160", "320", ""].map(m.mariadbCeiling),
@@ -55,6 +56,7 @@ test("the form's rules: which release sells MariaDB, what is sent, the ceiling a
     sells: [false, true, true, true, false], noOperator: false, noPasswordCheck: false, nothing: false,
     on: { engines: ["mariadb"], offer: ["mariadb"] }, off: { engines: ["mariadb"], offer: [] },
     kept: [{ engines: ["mariadb"] }, { engines: ["mariadb"], offer: ["mariadb"] }],
+    notTaken: [{ engines: ["later"], offer: [] }, { engines: ["mariadb"] }, { engines: ["mariadb"], offer: [] }], // no run took the operator on: it goes too
     onAgain: { engines: ["later", "mariadb"], offer: ["later", "mariadb"] },
     read: [false, false, true], ceiling: [4, 16, 32, 0], ownRoom: [0, 0, 0, 60, 60, 0], tooLarge: [true, false, false, true, false, false], presets: ["160", "40", "40"], after: "160", back: "40", homelab: "40", custom: "40", own: "100",
   })
@@ -72,13 +74,17 @@ test("what is said about MariaDB now comes from what a run recorded and the prov
       m.mariadbNow({ databaseEngines: ["mariadb"] }, provider(), true), // the first run failed after it wrote its note
       m.mariadbNow(built, undefined, false),
       m.mariadbNow(built, provider(), false), m.mariadbNow(built, closed, false), m.mariadbNow(built, closed, true),
-      m.mariadbNow(built, sold, true), m.mariadbNow(built, sold, false),
+      m.mariadbNow(built, sold, true), m.mariadbNow(built, sold, false), m.mariadbNow(built, provider({ versions: ["10.6"] }), true, true),
+      // No run installed the operator: the provider's own line sells it. One that began to is past that.
+      m.mariadbNow({ components: [] }, sold, false), m.mariadbNow({ databaseEngines: ["mariadb"] }, sold, false),
     ]
   }, MODEL)
   const off = "Installed, not on sale: customers cannot create an empty MariaDB database.", on = "On sale now: customers can create MariaDB databases."
-  const later = " The tick changes that once the settings are saved and an apply has succeeded."
+  const later = ' The tick changes that once the settings are saved and an apply is past its step "Create the two providers", also when a later step fails.'
+  const old = " The databases provider lists only versions that are out of support (10.6), which are there for restores, and the tick does not change that. Add 11.8 to Engines on its page under Cloud providers."
+  const line = " The MariaDB line on the databases provider's page sells them, not the tick: an apply leaves it while the settings do not ask for MariaDB's operator, and taking the line out there ends the sale."
   expect(got).toEqual(["", "", "Not installed yet: an apply began to install MariaDB's operator, and none has finished.",
-    "MariaDB's operator is installed. Whether customers can create MariaDB databases was not read.", off, off, off + later, on, on + later])
+    "MariaDB's operator is installed. Whether customers can create MariaDB databases was not read.", off, off, off + later, on, on + later, off + old, on + line, on + later])
 })
 
 test("the price rule stands beside the tick before the save: missing, there, not checked", async ({ page }) => {
@@ -106,7 +112,7 @@ test("the price rule stands beside the tick before the save: missing, there, not
 test("a new installation sells MariaDB: what it needs stands beside the tick, and Standard takes the larger disk", async ({ page }) => {
   await open(page, "engines")
   await expect(page.getByRole("checkbox", { name: "PostgreSQL, always there" })).toBeDisabled()
-  await expect(page.getByText("Without the tick nobody can create an empty one.")).toBeVisible()
+  await expect(page.getByText("Without the tick nobody can create an empty one, unless a MariaDB line of your own on the databases provider's page sells it.")).toBeVisible()
   await expect(page.getByText("Customers restore a backup into a new database themselves, also without the tick")).toBeVisible()
   await expect(needs(page)).toHaveCount(0)
   await page.getByRole("radio", { name: /^Standard/ }).check()
@@ -157,12 +163,17 @@ test("an installed platform: the tick puts MariaDB on sale and takes it off agai
   await expect(page.getByText("Settings saved").first()).toBeVisible()
   await expect(sell(page)).toBeChecked()
   await state(false, true) // saved is not applied
+  const row = page.getByRole("listitem").filter({ hasText: "databases.mariadb" })
+  await expect(row).toContainText("not on sale → on sale")
+  await expect(row).toContainText("so they would be billed as zero")
   await apply.click()
   await expect(on).toBeVisible({ timeout: 40_000 })
   await state(true, false)
+  await expect(row).toHaveCount(0)
   await sell(page).uncheck()
   await state(true, true)
   expect(await saved(2)).toEqual({ engines: ["mariadb"], offer: [] })
+  await expect(row).toContainText("databases.mariadb: on sale → not on sale")
   await page.evaluate(async (path) => { (await import(/* @vite-ignore */ path)).mockPlatform.refuseNext = true }, "/src/mocks/handlers/platform.ts")
   await apply.click()
   await expect(page.getByText(/preflight_failed|Three members of etcd do not fit/).first()).toBeVisible({ timeout: 20_000 })
@@ -194,15 +205,16 @@ test("a figure for the backups that was set by hand: it counts, and one too larg
   await expect(needs(page)).not.toContainText("Backups may not run at all")
 })
 
-test("saving the databases provider sends neither figure, so a page that was open across an apply takes nothing back", async ({ page }) => {
+test("saving the databases provider sends neither figure nor the sale, so a page that was open across an apply takes nothing back", async ({ page }) => {
   await open(page)
   const sent = await page.evaluate(async (path) => {
     const m = await import(/* @vite-ignore */ path)
     const backup = { endpoint: "https://s3.platform.internal", bucket: "db", platformManaged: true, storeNamespace: "rustfs", adminApiUrl: "https://admin.platform.internal", caCert: "pem" }
-    const database = { limits: { maxCpu: 8 }, backup, mariadbStagingGi: 80, mariadbStagingGiByRun: 80, engines: { postgresql: { versions: ["17"], default: "17" } } }
+    const database = { limits: { maxCpu: 8 }, backup, mariadbStagingGi: 80, mariadbStagingGiByRun: 80, engines: { postgresql: { versions: ["17"], default: "17" }, mariadb: { versions: ["11.8"], default: "11.8", replicas: [1, 3], closed: false } } }
     return m.dbaasConfigBlocks(m.dbaasFormFromService({ name: "lab Databases", config: { database } })).database
   }, "/src/pages/system/dbaasForm.ts")
-  expect(sent).toMatchObject({ limits: { maxCpu: 8 }, engines: { postgresql: { versions: ["17"], default: "17" } } })
+  expect(sent).toMatchObject({ limits: { maxCpu: 8 } })
+  expect(sent.engines).toEqual({ postgresql: { versions: ["17"], default: "17" }, mariadb: { versions: ["11.8"], default: "11.8", replicas: [1, 3] } })
   expect(Object.keys(sent).filter((k) => k.startsWith("mariadb"))).toEqual([])
   // What the run wrote for its own backup store stays: without it the API refuses the store.
   expect(sent.backup).toMatchObject({ endpoint: "https://s3.platform.internal", platformManaged: true, storeNamespace: "rustfs", adminApiUrl: "https://admin.platform.internal", caCert: "pem" })
