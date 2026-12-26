@@ -828,8 +828,12 @@ export default function PlatformPage() {
 
   const list = useQuery({
     queryKey: [...PLATFORM_KEY, "installations"],
-    queryFn: () => apiFetch<Installation[]>("/admin/platform/installations"),
+    // The signal ends a read that the operator left the page before: the next visit would take its answer for its own.
+    queryFn: ({ signal }) => apiFetch<Installation[]>("/admin/platform/installations", { signal }),
     retry: false,
+    // Read on every visit, and waited for below: the settings form mounts anew when they changed meanwhile, and what was
+    // typed into those of the last visit would be gone.
+    refetchOnMount: "always",
   })
   const stored = list.data?.[0]
   const services = useAdminList<{ id: string; name: string; config?: Record<string, any> }>("/admin/service")
@@ -912,10 +916,10 @@ export default function PlatformPage() {
       title="Managed services"
       eyebrow="System"
       description="Kubernetes clusters and databases for tenants. They run on a platform cluster that this page builds on Proxmox, starting from one small VM called the seed."
-      actions={stored ? <span data-platform-state={liveState?.phase ?? phase}><State state={liveState?.phase ?? phase} /></span> : undefined}
+      actions={stored && list.isSuccess && list.isFetchedAfterMount ? <span data-platform-state={liveState?.phase ?? phase}><State state={liveState?.phase ?? phase} /></span> : undefined}
     />
   )
-  if (list.isLoading) return <>{header}<Skeleton className="h-64" /></>
+  if (!list.isFetchedAfterMount) return <>{header}<Skeleton className="h-64" /></>
   if (errCode(list.error) === "platform_disabled") return <>{header}<Disabled /></>
   if (list.error) return <>{header}<ErrorNote title="Managed services could not be read" error={list.error} /></>
 

@@ -817,8 +817,8 @@ a component of its own that is only added. The platform cluster stays on `proxmo
 On `main` (`0.19.0-dev`), `tenantCharts.kubernetes` pins `proxmox-kamaji-cluster` `0.3.3` for new customer clusters and a new
 `pc-sandbox`. `pc-platform` stays on `0.2.1`. `capi`, `capi-tenant` and `platform` pin `proxcloud-platform` `0.1.10`
 (`upgradeFrom` `0.1.2` to `0.1.5` and `0.1.9`). Both charts and `proxcloud-capmox` `v0.9.2-pc.5` were published from #1421.
-The clusterctl recipe now names that provider. Publish `proxcloud-clusterctl-v1.14.4-5` from `main`, then pin its digest in
-`images.clusterctl`. Only a development BOM may still name the previous image (`deploy/tests/test_clusterctl_image.py`).
+`images.clusterctl` pins the digest published from `proxcloud-clusterctl-v1.14.4-5`. Its Proxmox manifest names that same
+provider build. Only a development BOM may name an older image (`deploy/tests/test_clusterctl_image.py`).
 
 `make image` / `make push` build/push **only the API**. `make deploy` sets only
 `api.image.tag`; it does not roll matching frontend/sandbox images automatically.
