@@ -16,8 +16,8 @@
 #   GetService                       services: get/list (LB IP read-back — the
 #                                    endpoint proxcloud serves to customers)
 #   ListPods / PodLogs               pods: get/list, pods/log: get (GET_LOGS, why an instance
-#                                    does not follow its primary, and the last backup run of a
-#                                    MariaDB database)
+#                                    does not follow its primary, the last backup run of a
+#                                    MariaDB database, and whether a deleted one still has a pod)
 #   GetCore / DeleteCoreUID          persistentvolumeclaims: get/delete, pods: delete
 #                                    (REBUILD_INSTANCE of a CloudNativePG database; the volumes
 #                                    of a MariaDB database that was deleted)
@@ -28,6 +28,9 @@
 #                                    when the last run was, its backups are read from the store)
 #   ApplyCR                          k8s.mariadb.com connections: create+patch, and list to
 #                                    read whether the login worked (RESET_PASSWORD of MariaDB)
+#   DeleteCR                         postgresql.cnpg.io clusters, k8s.mariadb.com mariadbs:
+#                                    delete (the removal of a database that is not ready, or
+#                                    that clients are connected to: ArgoCD alone waits for ever)
 #   Apply/Get/List/DeleteApplication applications.argoproj.io (argocd ns only)
 #   engine CR status reads           the operator CRDs below: get/list
 #
@@ -100,16 +103,17 @@ rules:
   - apiGroups: ["networking.k8s.io"]
     resources: ["networkpolicies"]
     verbs: ["get", "create", "patch"]
-  # Engine CR status reads only — proxcloud never writes these; the chart (via ArgoCD) owns them.
+  # Engine CR status reads — proxcloud never writes these; the chart (via ArgoCD) owns them. `delete` serves the removal
+  # of a database alone, once its Application is being deleted (dbaas.Service.deleteEngineObject).
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["clusters"]
-    verbs: ["get", "list"]
+    verbs: ["get", "list", "delete"]
   - apiGroups: ["ps.percona.com"]
     resources: ["perconaservermysqls"]
     verbs: ["get", "list"]
   - apiGroups: ["k8s.mariadb.com"]
     resources: ["mariadbs"]
-    verbs: ["get", "list"]
+    verbs: ["get", "list", "delete"]
   # RESET_PASSWORD of a MariaDB database has mariadb-operator sign in with the new password.
   - apiGroups: ["k8s.mariadb.com"]
     resources: ["connections"]

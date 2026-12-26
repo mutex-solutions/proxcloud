@@ -43,6 +43,7 @@ type K8sAPI interface {
 	EndSync(ctx context.Context, ns, name, startedAt string) error
 	ListApplications(ctx context.Context, ns, labelSelector string) ([]map[string]any, error)
 	DeleteApplication(ctx context.Context, ns, name string) error
+	DeleteCR(ctx context.Context, group, version, plural, ns, name string) error
 	MergePatchCR(ctx context.Context, group, version, plural, ns, name string, patch map[string]any) (map[string]any, error)
 	GetService(ctx context.Context, ns, name string) (map[string]any, error)
 	GetVPA(ctx context.Context, ns, name string) (map[string]any, error)
@@ -481,8 +482,9 @@ func (s *Service) passwordLabels(projectID, engine string) map[string]string {
 var errChartWithoutOSBase = httpx.NewError(http.StatusConflict, http.StatusConflict,
 	"the provider's database chart is older than this database's system image; pin database-cluster 0.6.0 or later first")
 
-// DeleteDatabase removes the database: Application delete only (the resources-finalizer
-// cascades the rendered chart, LB Service included). The marker secret deliberately STAYS —
+// DeleteDatabase removes the database: the Application delete (the resources-finalizer
+// cascades the rendered chart, LB Service included), then the object of the engine's operator
+// (deleteEngineObject). The marker secret deliberately STAYS —
 // the orphan sweep reaps it and the auth secret once the cascade has finished.
 // Idempotent; ownership-guarded like kamaji.
 //
@@ -511,8 +513,38 @@ func (s *Service) DeleteDatabase(ctx context.Context, projectID, dbID string) er
 			return fmt.Errorf("dbaas: delete application: %w", err)
 		}
 		s.endSync(ctx, app, dbID)
+		s.deleteEngineObject(ctx, app, NamespaceFor(projectID), dbID)
 	}
 	return nil
+}
+
+// deleteEngineObject deletes the object that the engine's operator runs the database from. ArgoCD comes to it last: it
+// deletes the highest sync wave first, and that is where the customer's databases, users and grants are. Their finalizers
+// wait for a server that takes the change, which a database that is not ready does not, and they end once this object is
+// gone (mariadb-operator 26.10, CloudNativePG 1.30). CloudNativePG's also wait while a client is connected to such a
+// database. The chart renders nothing like it for valkey.
+//
+// Only for an Application that is being deleted because the portal was asked to, and only the object that this Application
+// made: with the object of a PostgreSQL database go its volumes, and a namespace that was restored beside the first one has
+// a copy of the marker. A sync that still ran can make it again once, and the sweep then deletes it again, so a failure is
+// not the caller's.
+func (s *Service) deleteEngineObject(ctx context.Context, app map[string]any, ns, dbID string) {
+	if digStr(app, "spec", "destination", "namespace") != ns || digStr(appValues(app), "proxcloud", "resourceId") != dbID {
+		return
+	}
+	var err error
+	switch digStr(appValues(app), "engine") {
+	case EngineMariaDB:
+		err = s.api.DeleteCR(ctx, "k8s.mariadb.com", "v1alpha1", "mariadbs", ns, dbID)
+	case EnginePostgreSQL:
+		err = s.api.DeleteCR(ctx, "postgresql.cnpg.io", "v1", "clusters", ns, dbID)
+	}
+	if kamajik8s.Forbidden(err) {
+		slog.WarnContext(ctx, "dbaas: a deleted database that is not ready, or that clients are still connected to, can go on running: this cluster's access rules do not let the portal delete the object of its operator. Update the platform, or apply deploy/dbaas-cluster/rbac.yaml again on a cluster of your own",
+			"database", dbID, "namespace", ns)
+	} else if err != nil {
+		slog.WarnContext(ctx, "dbaas: the object of a deleted database's operator was not deleted, the next sweep tries again", "database", dbID, "namespace", ns, "error", err)
+	}
 }
 
 // cascadeInBackground makes ArgoCD delete a MariaDB database without waiting for what its objects own. For several
@@ -650,7 +682,8 @@ func (s *Service) FinalizeAllOrphans(ctx context.Context) (int, error) {
 // point-in-time GetApplication finds no Application, and the LB Service is gone (the cascade's
 // last tenant-facing object). The marker is then reaped, and the auth secret with it. A MariaDB database has volumes to
 // go first (sweepMariaDBVolumes); while they stay, so do its marker, its secrets and the namespace. It is not counted as
-// pending, because the teardown of the project may go on: RemoveProjectNamespace takes them along.
+// pending, because the teardown of the project may go on: RemoveProjectNamespace takes them along. A pod that still runs
+// holds the marker, the secrets and the namespace too, and is pending (podLeft).
 func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, secrets []map[string]any) (int, error) {
 	var errs []error
 	pending, reaped := 0, 0
@@ -674,6 +707,13 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 			if dig(app, "metadata", "deletionTimestamp") != nil {
 				pending++                 // delete cascade in flight
 				s.endSync(ctx, app, dbID) // or held by a sync that DeleteDatabase did not see or could not end
+				// Or by a database that is not ready. The listing can have the note of a delete that failed, which another sweep
+				// has taken back since, and then somebody else deleted the Application.
+				if sec, err := s.api.GetCore(ctx, "secrets", ns, name); err != nil {
+					errs = append(errs, fmt.Errorf("database %s: read marker: %w", dbID, err))
+				} else if digStr(sec, "metadata", "annotations", AnnotationDeleteRequested) != "" {
+					s.deleteEngineObject(ctx, app, ns, dbID)
+				}
 			} else {
 				s.dropStaleNote(ctx, ns, sec)
 			}
@@ -707,6 +747,14 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 			pending++
 			continue
 		} else if !gone {
+			continue
+		}
+		if left, err := s.podLeft(ctx, ns, dbID); err != nil {
+			errs = append(errs, fmt.Errorf("database %s: read its pods: %w", dbID, err))
+			pending++
+			continue
+		} else if left {
+			pending++
 			continue
 		}
 		// Auth secret FIRST, marker LAST: the marker is the only name the sweep keys on, so it
@@ -748,6 +796,23 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 		}
 	}
 	return pending, errors.Join(errs...)
+}
+
+// podLeft reports whether a pod of a deleted database is still there. The Application can go before the last one stops
+// (deleteEngineObject, cascadeInBackground). PostgreSQL then still archives the end of its log, with a Secret and a backup
+// user that the sweep and the teardown of the project take away. And a pod on a lost machine holds a namespace that is being
+// deleted until the machine is back, and such a namespace takes no new database. A marker can lack the engine, so both
+// names count. Without the right to look it is as if there were none.
+func (s *Service) podLeft(ctx context.Context, ns, dbID string) (bool, error) {
+	pods, err := s.api.ListPods(ctx, ns, "")
+	if err != nil && !kamajik8s.Forbidden(err) {
+		return false, err
+	}
+	return slices.ContainsFunc(pods, func(pod map[string]any) bool {
+		name, phase := digStr(pod, "metadata", "name"), digStr(pod, "status", "phase")
+		return phase != "Succeeded" && phase != "Failed" &&
+			(strings.HasPrefix(name, dbID+"-") || strings.HasPrefix(name, PodNamePrefixFor(EngineValkey, dbID)+"-"))
+	}), nil
 }
 
 // gcEmptyNamespace deletes the namespace of a project without a database. A fresh look, never the caller's snapshot: an

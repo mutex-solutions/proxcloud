@@ -1,11 +1,15 @@
 package dbaas
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
+	"maps"
+	"net/http"
 	"os"
 	"reflect"
 	"regexp"
@@ -35,8 +39,9 @@ type fakeAPI struct {
 	pods        map[string]map[string]any             // key ns/name
 	logs        map[string]string                     // key ns/pod
 	pvcs        map[string]map[string]any             // key ns/name
-	refuse      error                                 // what a delete or a patch of a volume claim or a pod answers
+	refuse      error                                 // what a delete or a patch of a volume claim, a pod or an operator's object answers
 	refuseRead  error                                 // what a read of a volume claim answers
+	refusePods  error                                 // what a list of the pods answers
 	onPatch     func(claim string, dryRun bool) error // runs between the read and the patch of a volume claim; an error is its answer
 	ops         []string
 	failApply   bool
@@ -233,6 +238,13 @@ func (f *fakeAPI) DeleteApplication(_ context.Context, ns, name string) error {
 	delete(f.apps, key(ns, name))
 	return nil
 }
+func (f *fakeAPI) DeleteCR(_ context.Context, group, version, plural, ns, name string) error {
+	f.ops = append(f.ops, "delcr:"+group+"/"+version+"/"+plural+"/"+ns+"/"+name)
+	if f.refuse == nil {
+		delete(f.crs[plural], key(ns, name))
+	}
+	return f.refuse
+}
 
 // MergePatchCR sets the finalizers of an Application, the only thing it is used for.
 func (f *fakeAPI) MergePatchCR(_ context.Context, _, _, plural, ns, name string, patch map[string]any) (map[string]any, error) {
@@ -267,6 +279,9 @@ func (f *fakeAPI) ListCRs(_ context.Context, _, _, plural, ns, sel string) ([]ma
 // ListPods / PodLogs back the log reads. Pods are seeded per test; a name in failDelete
 // doubles as "this pod's log read fails", which is how the partial-failure path is covered.
 func (f *fakeAPI) ListPods(_ context.Context, ns, sel string) ([]map[string]any, error) {
+	if f.refusePods != nil {
+		return nil, f.refusePods
+	}
 	var out []map[string]any
 	for k, obj := range f.pods {
 		if strings.HasPrefix(k, ns+"/") && matchesSelector(obj, sel) {
@@ -1422,6 +1437,265 @@ func TestDeleteEndsTheRunningSync(t *testing.T) {
 			"name": MarkerSecretName("pc-d-00000001"), "namespace": "pc-db-p1", "creationTimestamp": "2026-12-22T09:00:00Z", "labels": labels}}
 		if n, err := s.FinalizeAllOrphans(t.Context()); err != nil || n != 1 || !slices.Equal(api.ops, end) {
 			t.Errorf("sweep, sync %q: %d pending, %v (%v)", phase, n, api.ops, err)
+		}
+	}
+}
+
+// ArgoCD deletes the customer's databases, users and grants before the database itself, and their finalizers wait for a server
+// that is ready. So the portal deletes the object of the engine's operator, but only of a database whose delete was asked for
+// and whose Application is being deleted.
+func TestDeleteOfADatabaseThatIsNotReady(t *testing.T) {
+	var log bytes.Buffer
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	defer slog.SetDefault(before)
+	for engine, want := range map[string]struct{ version, op string }{
+		EngineMariaDB:    {"11.8", "delcr:k8s.mariadb.com/v1alpha1/mariadbs/pc-db-p1/pc-d-abc12345"},
+		EnginePostgreSQL: {"17", "delcr:postgresql.cnpg.io/v1/clusters/pc-db-p1/pc-d-abc12345"},
+		EngineValkey:     {"9", ""},
+	} {
+		// deletes are the objects of operators that were deleted since the last call.
+		setup := func(t *testing.T) (s *Service, api *fakeAPI, app map[string]any, deletes func() []string) {
+			api = newFakeAPI()
+			s = NewWithAPI(api, testConfig(), "svc-dbaas")
+			s.finalizeGrace = 0
+			spec := testSpec(engine, want.version)
+			spec.BetaAck = engine == EngineValkey
+			if _, err := s.CreateDatabase(t.Context(), spec); err != nil {
+				t.Fatal(err)
+			}
+			api.ops = nil
+			log.Reset()
+			return s, api, api.apps[key("argocd", spec.ID)], func() (found []string) {
+				found = slices.DeleteFunc(api.ops, func(op string) bool { return !strings.HasPrefix(op, "delcr:") })
+				api.ops = nil
+				return found
+			}
+		}
+		deleting := func(api *fakeAPI, app map[string]any) { // as ArgoCD holds it while it waits
+			app["metadata"].(map[string]any)["deletionTimestamp"] = "2026-12-22T10:05:00Z"
+			api.apps[key("argocd", "pc-d-abc12345")] = app
+		}
+		sweep := func(t *testing.T, s *Service, pending int) {
+			t.Helper()
+			if n, err := s.FinalizeAllOrphans(t.Context()); err != nil || n != pending {
+				t.Fatalf("sweep: %d pending, want %d (%v)", n, pending, err)
+			}
+		}
+		var once []string
+		if want.op != "" {
+			once = []string{want.op}
+		}
+
+		t.Run(engine, func(t *testing.T) {
+			s, api, app, deletes := setup(t)
+			sweep(t, s, 0)
+			if got := deletes(); len(got) != 0 {
+				t.Fatalf("a database that nobody deleted: %q", got)
+			}
+			if err := s.DeleteDatabase(t.Context(), "p1", "pc-d-abc12345"); err != nil {
+				t.Fatal(err)
+			}
+			if at := slices.Index(api.ops, "delapp:pc-d-abc12345"); at < 0 || want.op != "" && at > slices.Index(api.ops, want.op) {
+				t.Errorf("not after the Application: %q", api.ops)
+			}
+			if got := deletes(); !slices.Equal(got, once) {
+				t.Errorf("delete: %q, want %q", got, once)
+			}
+			deleting(api, app)
+			for range 2 { // a sync that still ran can have made it again
+				sweep(t, s, 1)
+				if got := deletes(); !slices.Equal(got, once) {
+					t.Errorf("sweep: %q, want %q", got, once)
+				}
+			}
+			if log.Len() != 0 {
+				t.Errorf("log: %s", log.String())
+			}
+		})
+
+		t.Run(engine+", the delete failed", func(t *testing.T) {
+			s, api, _, deletes := setup(t)
+			api.failDelete["pc-d-abc12345"] = true
+			if err := s.DeleteDatabase(t.Context(), "p1", "pc-d-abc12345"); err == nil {
+				t.Fatal("no error")
+			}
+			sweep(t, s, 0) // the note is there, and the Application goes on
+			if got := deletes(); len(got) != 0 {
+				t.Errorf("%q", got)
+			}
+		})
+
+		t.Run(engine+", deleted by hand", func(t *testing.T) {
+			s, api, app, deletes := setup(t)
+			deleting(api, app)
+			sweep(t, s, 1)
+			if got := deletes(); len(got) != 0 {
+				t.Errorf("%q", got)
+			}
+		})
+
+		// The sweep has the marker as it was listed. Another one takes the old note back, and then somebody deletes the Application.
+		t.Run(engine+", the note goes during a sweep", func(t *testing.T) {
+			s, api, app, deletes := setup(t)
+			api.failDelete["pc-d-abc12345"] = true
+			if err := s.DeleteDatabase(t.Context(), "p1", "pc-d-abc12345"); err == nil {
+				t.Fatal("no error")
+			}
+			notes := dig(api.secrets[key("pc-db-p1", MarkerSecretName("pc-d-abc12345"))], "metadata", "annotations").(map[string]any)
+			notes[AnnotationDeleteRequested] = "2026-12-22T10:00:00Z"
+			late := &lateAPI{fakeAPI: api}
+			late.onGetApp = func() {
+				sweep(t, s, 0)
+				deleting(api, app)
+			}
+			slow := NewWithAPI(late, testConfig(), "svc-dbaas")
+			slow.finalizeGrace = 0
+			if n, err := slow.FinalizeOrphans(t.Context(), "p1"); err != nil || n != 1 {
+				t.Fatalf("%d pending, %v", n, err)
+			}
+			if got := deletes(); len(got) != 0 || notes[AnnotationDeleteRequested] != nil {
+				t.Errorf("%q, notes %v", got, notes)
+			}
+		})
+
+		t.Run(engine+", the marker is not read", func(t *testing.T) {
+			s, api, app, deletes := setup(t)
+			if err := s.DeleteDatabase(t.Context(), "p1", "pc-d-abc12345"); err != nil {
+				t.Fatal(err)
+			}
+			deletes()
+			deleting(api, app)
+			late := &lateAPI{fakeAPI: api, refuseMarker: errors.New("connection refused")}
+			slow := NewWithAPI(late, testConfig(), "svc-dbaas")
+			slow.finalizeGrace = 0
+			if n, err := slow.FinalizeOrphans(t.Context(), "p1"); err == nil || n != 1 || len(deletes()) != 0 {
+				t.Fatalf("%d pending, %v, or deleted without the note", n, err)
+			}
+			late.refuseMarker = nil
+			if n, err := slow.FinalizeOrphans(t.Context(), "p1"); err != nil || n != 1 || !slices.Equal(deletes(), once) {
+				t.Errorf("the next sweep: %d pending, %v", n, err)
+			}
+		})
+
+		// A namespace that was restored beside the first one has a copy of the marker with its note.
+		t.Run(engine+", the object of another Application", func(t *testing.T) {
+			s, api, app, deletes := setup(t)
+			if err := s.DeleteDatabase(t.Context(), "p1", "pc-d-abc12345"); err != nil {
+				t.Fatal(err)
+			}
+			deletes()
+			deleting(api, app)
+			marker := api.secrets[key("pc-db-p1", MarkerSecretName("pc-d-abc12345"))]
+			copied := maps.Clone(marker["metadata"].(map[string]any))
+			copied["namespace"] = "restored"
+			api.secrets[key("restored", MarkerSecretName("pc-d-abc12345"))] = map[string]any{"metadata": copied}
+			sweep(t, s, 2)
+			if got := deletes(); !slices.Equal(got, once) {
+				t.Errorf("%q, want %q", got, once)
+			}
+			appValues(app)["proxcloud"].(map[string]any)["resourceId"] = "pc-d-0abc1234"
+			sweep(t, s, 2)
+			if got := deletes(); len(got) != 0 {
+				t.Errorf("an Application that made another object: %q", got)
+			}
+		})
+
+		for status, says := range map[int]string{http.StatusForbidden: "deploy/dbaas-cluster/rbac.yaml", http.StatusInternalServerError: "the next sweep tries again"} {
+			t.Run(fmt.Sprintf("%s, answer %d", engine, status), func(t *testing.T) {
+				s, api, app, _ := setup(t)
+				api.refuse = &kamajik8s.APIError{Status: status}
+				check := func(when string) {
+					t.Helper()
+					if n := strings.Count(log.String(), "level=WARN"); n != len(once) || strings.Count(log.String(), says) != n {
+						t.Errorf("%s: %s", when, log.String())
+					}
+					log.Reset()
+				}
+				if err := s.DeleteDatabase(t.Context(), "p1", "pc-d-abc12345"); err != nil || api.apps[key("argocd", "pc-d-abc12345")] != nil {
+					t.Fatalf("the delete does not go on: %v", err)
+				}
+				check("delete")
+				deleting(api, app)
+				sweep(t, s, 1)
+				check("sweep")
+			})
+		}
+	}
+}
+
+// The Application can be gone before the last pod of the database. The sweep then keeps the marker, the credentials that
+// PostgreSQL still archives with, and the namespace, which would take no new database while a pod on a lost machine holds it.
+// It counts as pending, so the teardown of the project keeps the backup user. The volumes of MariaDB do not wait.
+func TestDeletedDatabaseWaitsForItsPods(t *testing.T) {
+	const id = "pc-d-abc12345"
+	for engine, db := range map[string]struct{ version, pod string }{
+		EnginePostgreSQL: {"17", id + "-1"}, EngineMariaDB: {"11.8", id + "-0"}, EngineValkey: {"9", "valkey-" + id + "-0-0-0"},
+	} {
+		for name, tc := range map[string]struct {
+			pod, phase string
+			refuse     error
+			waits      bool
+		}{
+			"it runs":                   {db.pod, "Running", nil, true},
+			"its job is done":           {db.pod, "Succeeded", nil, false},
+			"its job failed":            {db.pod, "Failed", nil, false},
+			"one of another database":   {strings.Replace(db.pod, id, "pc-d-0abc1234", 1), "Running", nil, false},
+			"the list fails":            {db.pod, "Running", errors.New("connection refused"), true},
+			"no right to list the pods": {db.pod, "Running", &kamajik8s.APIError{Status: http.StatusForbidden}, false},
+		} {
+			t.Run(engine+", "+name, func(t *testing.T) {
+				api, cfg, expired := newFakeAPI(), platformRetentionFixture(), 0
+				cfg.ExpireBackups = func(context.Context, string, []string, time.Time) error {
+					expired++
+					return nil
+				}
+				s := NewWithAPI(api, cfg, "svc-dbaas")
+				s.finalizeGrace = 0
+				spec := testSpec(engine, db.version)
+				spec.BetaAck = engine == EngineValkey
+				if _, err := s.CreateDatabase(t.Context(), spec); err != nil {
+					t.Fatal(err)
+				}
+				api.pvcs = map[string]map[string]any{}
+				if engine == EngineMariaDB {
+					api.pvcs[key("pc-db-p1", "storage-"+id+"-0")] = map[string]any{"metadata": map[string]any{"name": "storage-" + id + "-0", "uid": "u"}}
+				}
+				var before []string // what the database has beside its marker
+				for k := range api.secrets {
+					if !strings.HasSuffix(k, "-root") {
+						before = append(before, k)
+					}
+				}
+				api.pods[key("pc-db-p1", tc.pod)] = map[string]any{"metadata": map[string]any{"name": tc.pod}, "status": map[string]any{"phase": tc.phase}}
+				api.refusePods = tc.refuse
+				if err := s.DeleteDatabase(t.Context(), "p1", id); err != nil {
+					t.Fatal(err)
+				}
+				if tc.waits {
+					for range 2 {
+						if n, err := s.FinalizeAllOrphans(t.Context()); n != 1 || (err != nil) != (tc.refuse != nil) {
+							t.Fatalf("%d pending, %v", n, err)
+						}
+					}
+					for _, k := range before {
+						if api.secrets[k] == nil {
+							t.Errorf("%s is gone", k)
+						}
+					}
+					if api.namespaces["pc-db-p1"] == nil || expired != 0 || len(api.pvcs) != 0 {
+						t.Errorf("namespace %v, %d times expired, volumes %v", api.namespaces["pc-db-p1"], expired, api.pvcs)
+					}
+					delete(api.pods, key("pc-db-p1", tc.pod))
+					api.refusePods = nil
+				}
+				if n, err := s.FinalizeAllOrphans(t.Context()); n != 0 || err != nil {
+					t.Fatalf("%d pending, %v", n, err)
+				}
+				if len(api.secrets) != 0 || api.namespaces["pc-db-p1"] != nil || (expired == 1) != (engine != EngineValkey) {
+					t.Errorf("secrets %v, namespace %v, %d times expired", api.secrets, api.namespaces["pc-db-p1"], expired)
+				}
+			})
 		}
 	}
 }

@@ -338,6 +338,7 @@ sequenceDiagram
     A->>OP: Render + sync chart
     C->>S: Delete database
     S->>A: Delete Application (resources-finalizer cascades)
+    S->>OP: Delete the operator's object (postgresql, mariadb)
 ```
 
 - **Create** — client `POST /project/{id}/cloud` `{type: DATABASE_CLUSTER, data: {name,
@@ -399,9 +400,10 @@ sequenceDiagram
   [actions a database does not take now](#actions-a-database-does-not-take-now),
   [what a MariaDB database does not take](#what-a-mariadb-database-does-not-take).
 - **Delete** — notes the wish on the database's marker Secret, then deletes the Application; the ArgoCD
-  resources-finalizer cascades the chart. A MariaDB database's volumes go after that, for this note alone
+  resources-finalizer cascades the chart. For postgresql and mariadb the portal also deletes the object of the operator
+  ([why](#a-deleted-database-that-goes-on-running)). A MariaDB database's volumes go after that, for this note alone
   ([below](#the-volumes-of-a-deleted-mariadb-database)). The
-  periodic sweep (the [maintenance job](jobs-scheduling.md#maintenance-jobs) `databaseSweep`, every 15 minutes) then sets the day on which the database's backups leave the platform's own store
+  periodic sweep (the [maintenance job](jobs-scheduling.md#maintenance-jobs) `databaseSweep`, every 15 minutes) then, once the last pod has stopped, sets the day on which the database's backups leave the platform's own store
   ([when](#when-backup-files-leave-the-store)), reaps the marker, auth, backup-credential and customer-user secrets and
   GCs the emptied namespace. Project teardown also removes the namespace of a project that never had a database, once nothing is pending and no Application of the project is left.
 
@@ -416,6 +418,54 @@ which are the databases' volumes (and Kamaji's etcd). The managed-services Check
 provider's Test connection warn on such a site; see
 [managed-services.md](managed-services.md#vm-id-9999-and-the-csi-volumes). Not tried on a lab.
 
+### A deleted database that goes on running
+
+ArgoCD deletes the customer's logical databases, users and grants first, and the database itself last. The operators of MariaDB and
+PostgreSQL drop each of them on the running server before they let its object go. So the delete never ended when the server
+did not take the change: a MariaDB database that was not ready, a PostgreSQL database whose primary did not run, and also a
+healthy PostgreSQL database while a client was connected to a logical database that was added under **Databases & users**. The
+database had left the console, and its instances kept their memory and volumes.
+
+From v0.18.0 the portal deletes the operator's object itself (`mariadbs.k8s.mariadb.com` or `clusters.postgresql.cnpg.io`, named
+`<id>`), right after the Application, and every sweep does it again while the Application is still there. The operators then let the
+others go. On a local cluster with ArgoCD the Application was gone within seconds, with the database not ready, with a client connected and
+with its machine lost.
+
+- **Only when the delete was asked for through the portal**, by the note on the marker that the
+  [volumes of MariaDB](#the-volumes-of-a-deleted-mariadb-database) need too, and only once the Application is being deleted. The object
+  of a database that goes on is never deleted, nor that of an Application that somebody else deletes.
+- **What goes and what stays is as before.** A PostgreSQL database's volumes go with its `Cluster`, those of MariaDB with the sweep.
+  The files of the backups stay [as long as they did](#when-backup-files-leave-the-store).
+- **The Application can be gone before the last pod.** While a pod of the database is left, the sweep keeps the marker, the credentials of the
+  backups and the project's namespace, sets no day for the backups, and a deletion of the whole project waits: PostgreSQL still archives
+  the end of its log then. A pod on a lost machine, and its volume, go when the machine is back, or when its `Node` object is deleted.
+  Until then the project takes new databases as usual. If ArgoCD deletes the `Cluster` before the portal does, the
+  Application of a PostgreSQL database waits for such a pod too.
+- **The right it needs:** `delete` on these two objects. A managed-services platform gets it with platform chart 0.1.9. On a
+  database cluster you run yourself, apply [rbac.yaml](../deploy/dbaas-cluster/rbac.yaml) again. Without it a delete works as
+  before, and the API's log says `a deleted database that is not ready, or that clients are still connected to, can go on running`.
+- **A database that was deleted before the update to v0.18.0 and still runs** has no note, so the portal leaves it alone. This lists every
+  Application that waits:
+
+  ```bash
+  kubectl -n argocd get applications -l app.kubernetes.io/managed-by=proxcloud \
+    -o custom-columns='ID:.metadata.name,DELETED:.metadata.deletionTimestamp,ENGINE:.spec.source.helm.valuesObject.engine,NAMESPACE:.spec.destination.namespace' | grep -v '<none>'
+  ```
+
+  Look that it is the one that was deleted. You can then write the note yourself. **The note is the order to delete the data for good**: the volumes
+  go, and on the platform's own store the files of its backups too, after 30 days, because an old marker does not say how
+  long the database kept them. Copy what you still want first:
+
+  ```bash
+  kubectl -n pc-db-<project> annotate secret <id>-marker proxcloud.io/delete-requested-at=$(date -u +%FT%TZ)
+  ```
+
+  With the right above, the next sweep deletes the operator's object, and the Application goes once the operator has let the others go. A `MariaDB` object
+  that already has the finalizer `foregroundDeletion` still waits after that:
+  [what holds it](#the-volumes-of-a-deleted-mariadb-database). So does a PostgreSQL `Cluster` with that finalizer and a pod on a lost machine.
+
+Of the other engines only opensearch has objects that wait like this (users, roles and index policies). Nothing was changed for it.
+
 ### The volumes of a deleted MariaDB database
 
 mariadb-operator keeps the volumes of a deleted database for good. From v0.18.0 the periodic sweep deletes them, `storage-<id>-0`
@@ -426,7 +476,8 @@ another database.
   (`proxcloud.io/delete-requested-at` on `<id>-marker`). When a delete answers an error and the database goes on, a sweep takes the note back
   after ten minutes; until then the delete may still arrive. An Application that was lost or removed by hand takes no data along:
   the volumes, all of the database's secrets and the project's namespace stay, and the API's log says at each sweep `a MariaDB
-  database is gone without a delete`. If it is to go for good, write the note yourself, and the next sweep takes the rest:
+  database is gone without a delete`. If it is to go for good, with its backups on the platform's own store, write the note yourself, and the next
+  sweep takes the rest:
 
   ```bash
   kubectl -n pc-db-<project> annotate secret <id>-marker proxcloud.io/delete-requested-at=$(date -u +%FT%TZ)
@@ -630,8 +681,9 @@ set a rule. So until v0.18.0 nothing ever left the store: the retention took a b
 
 **What stays until an operator removes it**, because the portal cannot know that nobody needs it:
 
-- the files of a database that was deleted before v0.18.0;
-- those of a database whose Application was lost or removed by hand, not through the portal;
+- the files of a database that was deleted before v0.18.0, unless somebody
+  [wrote the note of the delete](#a-deleted-database-that-goes-on-running) on its marker;
+- those of a database whose Application was lost or removed by hand, not through the portal, with the same exception;
 - those of a MariaDB database [whose volumes the portal had no right to delete](#the-volumes-of-a-deleted-mariadb-database), when its whole
   project was deleted meanwhile;
 - the bucket of a deleted project, which is empty once its files are gone.
@@ -1790,7 +1842,9 @@ Application CR is readable by anyone with argocd read).
   clusters.postgresql.cnpg.io <id> -o jsonpath='{.spec.smartShutdownTimeout}'` ([Planned restarts](#planned-restarts)).
 - **A deleted database's Application stays with a `deletionTimestamp`** — ArgoCD deletes nothing while a sync runs
   (`status.operationState.phase` is `Running`), and a sync that waits for an unhealthy database does not end by itself. The
-  portal ends it at the delete, and every sweep tries again, from 30 minutes after the database was created.
+  portal ends it at the delete, and every sweep tries again, from 30 minutes after the database was created. When no sync runs, the
+  database is not ready or still has clients, and the portal may not delete its object
+  ([what to do](#a-deleted-database-that-goes-on-running)).
 - **`not managed by proxcloud — refusing`** — the object lacks the
   `app.kubernetes.io/managed-by: proxcloud` label; pre-existing/hand-made objects are invisible
   and untouchable by design.

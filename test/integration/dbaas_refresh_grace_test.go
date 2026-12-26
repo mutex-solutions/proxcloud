@@ -160,6 +160,7 @@ func (k *dbKube) DeleteApplication(_ context.Context, _, name string) error {
 	delete(k.apps, name)
 	return nil
 }
+func (k *dbKube) DeleteCR(context.Context, string, string, string, string, string) error { return nil }
 func (k *dbKube) ApplyApplication(_ context.Context, app map[string]any) error {
 	k.mu.Lock()
 	k.createWrites++
