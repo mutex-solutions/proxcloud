@@ -23,7 +23,7 @@ Enter the API URL, the token ID and secret, and how to trust the certificate. Pi
 
 **Pool prefix** (default `pc-`): every project gets the pool `<prefix><projectId>`. If another portal already uses this cluster, give this one its own prefix and its own tenant network range: the cluster firewall rules that isolate tenants are owned per prefix, and two portals with the same prefix rewrite each other's rules.
 
-**Save** creates the provider but does not attach new projects to it yet; that happens at **Go live**. You can save with failed checks; the step stays open until they pass.
+**Save provider** creates the provider with automatic attachment off. You can save with failed checks; the step stays open until they pass. To register another cluster, choose **Add another cluster** and give it a region key of its own.
 
 ## 3. Network
 
@@ -52,7 +52,12 @@ The step warns for each live Kubernetes, database, object storage or container r
 
 ## 7. Go live
 
-Enabled when steps 2 to 5 are done and step 6 is done or knowingly skipped, on a status just read from the cluster. It attaches new projects to the provider, runs one provider sync and attaches the projects created meanwhile. When the job scheduler is off, the step says so: nothing syncs on a timer and no charge runs until you turn it on (`./proxcloud-up.sh install --scheduler` on the one-host install). It does not block going live.
+**Go live** needs a fresh check of the cluster. Finish steps 2 to 5 and complete or explicitly skip step 6.
+
+- **First cluster:** Go live turns on automatic attachment for new projects, runs a sync and attaches projects created during setup.
+- **Additional cluster:** Go live syncs this cluster first. If the sync fails, check that **Compute** is on in the provider's **Services** tab and try again. After a successful sync, choose the projects to attach. None are selected by default. The step is complete once at least one project is attached. Go live leaves automatic attachment unchanged. You can turn it on separately in the provider's **Projects** tab.
+
+An idle job scheduler does not block Go live. Nothing syncs or bills on a timer until you turn it on (`./proxcloud-up.sh install --scheduler` on the one-host install).
 
 ## 8. Managed services (optional)
 

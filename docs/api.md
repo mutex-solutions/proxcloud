@@ -2344,6 +2344,9 @@ does not block go-live.
   provider again before offering projects. It does not enable automatic attachment. For this cluster, Go live reports
   `sync` (the last sync requested for this provider) and `projects` (at least one project is attached) instead of
   `attachPolicy`. Both must be done. A scheduled sync does not change this result.
+  A newly registered additional cluster needs Compute enabled in its region and a successful sync requested for its own
+  `serviceId` before it can receive projects. Until then, attaching a project or turning on automatic attachment returns
+  `409` (`reason: setup_sync`); a bulk attach fails its preflight with `400`. Existing bindings are unchanged.
 - **Server seeds.** `network` has the item `seeds`: `done` once the operator
   chose how servers get their seed, that is `config.metadata.forceIso` is
   `true`, or is `false` with a seed URL, or `config.metadata.url` is set;

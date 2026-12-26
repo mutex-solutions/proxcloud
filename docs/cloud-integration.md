@@ -297,9 +297,11 @@ config (ProxCloud never changes a controller that exists). The ASNs compared are
 those the controllers of both clusters have; when they cannot be read, the row says
 so and the config counts.
 
-**A further provider is held back.** Stored without `attachToNewProjects`, it gets
-`false`: new projects come to it when the operator turns the policy on or attaches
-them.
+**A further provider is held back.** Its `attachToNewProjects` policy defaults to
+`false`. Even an explicit `true` at creation takes effect only after this cluster
+passes its own **Go live** sync. Leave **Compute** on in **Services**. After the
+sync you can pick projects or turn on automatic attachment in **Projects**.
+Existing bindings and providers registered before this check are unchanged.
 
 **A file server and two clusters of one range.** The portal writes every subnet of a
 project to every file server of the project. If two clusters cut tenant networks

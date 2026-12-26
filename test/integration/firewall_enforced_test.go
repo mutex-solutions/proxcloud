@@ -140,6 +140,23 @@ func TestSyncReadyForSetup(t *testing.T) {
 			t.Fatalf("Go live: %d %v, want sync=%s projects=%s step=%s", code, got, sync, attached, step)
 		}
 	}
+	check("", true) // legacy provider without a services map
+	compute := func(on bool) {
+		t.Helper()
+		if _, err := db.C("externalService").SetByID(t.Context(), "second", pgdoc.M{"config.services": pgdoc.M{"compute": pgdoc.M{"second": on}}}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	compute(false)
+	_, steps := call(http.MethodGet, "/admin/setup/status?serviceId=second", "")
+	for _, step := range steps {
+		if step.ID == "golive" && (!strings.Contains(step.Summary, "Compute") || !strings.Contains(step.Summary, "Services")) {
+			t.Errorf("Go live should name the switch that's off: %s", step.Summary)
+		}
+	}
+	check("", false) // storage and firewall checks still run, but inventory and metering skip this provider
+	compute(true)
+	status("todo", "todo", "todo") // enabling Compute is not a sync
 	check("", true)
 	status("done", "todo", "todo") // the project belongs to the first cluster only
 	if ok, err := projects.AppendBinding(t.Context(), "chosen", pgdoc.M{"serviceId": "second", "provider": "proxmox", "region": "second"}, nil); err != nil || !ok {

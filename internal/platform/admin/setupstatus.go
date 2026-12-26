@@ -424,7 +424,11 @@ func goLiveStep(s setupSnapshot, steps []setupStep) setupStep {
 	var items []setupItem
 	var attach setupItem
 	if s.AdditionalCluster {
-		items = append(items, checkItem("sync", p.Config["setupSyncReady"] == true && !p.IsDisabled(), "This cluster passed the sync checks", "Sync this cluster before choosing projects"))
+		message := "Sync this cluster before choosing projects"
+		if !p.ServiceEnabledInRegion("compute", p.PVERegion()) {
+			message = "Turn on Compute in the provider's Services tab, then sync this cluster"
+		}
+		items = append(items, checkItem("sync", p.PVESetupReady(), "This cluster passed the sync checks", message))
 		attach = checkItem("projects", s.HasProjects, "Projects are attached to this cluster", "No project is attached to this cluster yet")
 	} else {
 		attach = checkItem("attachPolicy", p.AttachToNewProjects(), "New projects are attached to the provider", "New projects are not attached to the provider yet (attach policy off)")

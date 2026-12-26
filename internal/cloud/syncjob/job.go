@@ -355,7 +355,7 @@ func (j *Job) detectProxmoxCapabilities(ctx context.Context, serviceID string) b
 			j.logSandboxWorkers(ctx, es, err)
 		}
 		if es.ID == serviceID {
-			ready = storageErr == nil && firewallOK && networkOK && !untrusted
+			ready = syncsProxmox(es) && storageErr == nil && firewallOK && networkOK && !untrusted
 		}
 	}
 	return ready && ctx.Err() == nil
