@@ -15,6 +15,9 @@ import time
 HERE = Path(__file__).resolve().parent
 MIB = 1 << 20
 
+# Chosen once: a KVM that goes away between two cases has to fail, not to turn the next case into hours of emulation.
+ACCEL, CPU = ('kvm', 'host') if os.access('/dev/kvm', os.W_OK) else ('tcg', 'qemu64')
+
 
 def run(*args, **options):
     subprocess.run(args, check=True, **options)
@@ -156,8 +159,7 @@ def check(iso, profile, expected, *, efi=False, image=None):
             esp = subprocess.check_output(['sfdisk', '--part-uuid', disks[0], '1'], text=True).strip().lower()
         agent = folder / 'agent.sock'
         # CI mitigation: keep libguestfs off nested KVM, even when the runner exposes SVM without nested paging.
-        accel, cpu = ('kvm', 'host') if os.access('/dev/kvm', os.W_OK) else ('tcg', 'qemu64')
-        args = ['qemu-system-x86_64', '-m', '4096', '-smp', '2', '-accel', accel, '-cpu', f'{cpu},vmx=off,svm=off',
+        args = ['qemu-system-x86_64', '-m', '4096', '-smp', '2', '-accel', ACCEL, '-cpu', f'{CPU},vmx=off,svm=off',
                 '-qmp', 'stdio',
                 '-display', 'none', '-serial', f'file:{folder}/console', '-nic', 'none', '-no-reboot', '-boot', 'order=d,strict=on',
                 '-cdrom', iso, '-device', 'virtio-serial', '-chardev', f'socket,path={agent},server=on,wait=off,id=ga',
@@ -208,7 +210,7 @@ def check(iso, profile, expected, *, efi=False, image=None):
                     print('QEMU still running', file=sys.stderr)
                 vendor = runner_stat('/proc/cpuinfo', 'vendor_id')
                 oom_after = runner_stat('/proc/vmstat', 'oom_kill ')
-                print(f'{vendor} {os.uname().release} {accel}, runner oom_kill: {oom_before} -> {oom_after}', file=sys.stderr)
+                print(f'{vendor} {os.uname().release} {ACCEL}, runner oom_kill: {oom_before} -> {oom_after}', file=sys.stderr)
                 for name in ('qemu', 'console'):
                     if (folder / name).exists():
                         tail = (folder / name).read_bytes()[-8192:].decode(errors='replace')
