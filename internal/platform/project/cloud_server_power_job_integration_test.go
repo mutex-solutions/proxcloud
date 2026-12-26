@@ -98,6 +98,9 @@ func TestServerPowerActionAnswersAtAcceptanceAndJobShowsFailure(t *testing.T) {
 	h.SetServerPowerJobs(jobs)
 	powerReadHandler(t, ctx, db, h)
 	row := powerServerRow(t, ctx, h, "web")
+	if ok, err := db.C("externalService").SetByID(ctx, "svc", pgdoc.M{"config.notOffered": []string{"compute"}}, nil); err != nil || !ok {
+		t.Fatal(err)
+	}
 	es, err := h.esSvc.Get(ctx, "svc")
 	if err != nil {
 		t.Fatal(err)

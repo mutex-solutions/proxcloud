@@ -11,20 +11,24 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { apiFetch } from "@/lib/api"
-import { useTabParam } from "@/lib/hooks"
+import { useAdminList, useTabParam } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
 import { ProxmoxProviderForm } from "@/pages/system/proxmoxProvider"
 import {
   authBody,
   emptyProxmoxForm,
+  proxmoxFormFromService,
   proxmoxFormToBody,
   proxmoxFormValid,
+  saveProvider,
   type ProxmoxFormState,
 } from "@/pages/system/proxmoxForm"
+import type { CloudProvider } from "@/pages/system/CloudProvidersPage"
 import { CheckRows, CopyBlock, ErrorNote, LINK, StepCard } from "./common"
 import {
   SETUP_STEPS,
@@ -150,16 +154,19 @@ function ESXiSource({ tokenId }: { tokenId: string }) {
 
 // ── Step 2: Connect ───────────────────────────────────────────────────────────
 
-function NewProvider({ onCreated }: { onCreated: (id: string) => void }) {
-  const [form, setForm] = useState<ProxmoxFormState>({ ...emptyProxmoxForm, name: "Proxmox", tokenId: DEFAULT_TOKEN_ID })
+function NewProvider({ adding, existing, onCreated }: { adding: boolean; existing?: CloudProvider; onCreated: (id: string) => void }) {
+  const [form, setForm] = useState<ProxmoxFormState>({
+    ...emptyProxmoxForm, name: adding ? "" : "Proxmox", region: adding ? "" : emptyProxmoxForm.region, tokenId: DEFAULT_TOKEN_ID,
+  })
+  const first = existing && proxmoxFormFromService(existing)
+  const connection = authBody(form)
   const test = useMutation({
-    mutationFn: () => apiFetch<PVEAuthResult>("/admin/service/proxmox/auth?checks=all", { method: "POST", body: authBody(form) }),
+    mutationFn: (body: typeof connection) => apiFetch<PVEAuthResult>("/admin/service/proxmox/auth?checks=all", { method: "POST", body }),
   })
   const create = useMutation({
     mutationFn: () => {
       const body = proxmoxFormToBody(form)
-      // Held back from new projects until Go live: a project created meanwhile is not attached to a half-set-up provider.
-      return apiFetch<{ id: string }>("/admin/service", { method: "POST", body: { ...body, config: { ...body.config, attachToNewProjects: false } } })
+      return saveProvider<{ id: string }>("/admin/service", { method: "POST", body: { ...body, config: { ...body.config, attachToNewProjects: false } } })
     },
     onSuccess: (svc) => {
       toast.success("Provider saved")
@@ -167,22 +174,39 @@ function NewProvider({ onCreated }: { onCreated: (id: string) => void }) {
     },
     onError: (e) => toast.error(errMsg(e)),
   })
-  const checks = test.data?.checks
+  const current = JSON.stringify(test.variables) === JSON.stringify(connection)
+  const result = current ? test.data : undefined
+  const checks = result?.checks
   const failed = checks?.some((c) => c.status === "fail")
-  const fp = test.data?.presentedFingerprint
+  const fp = result?.presentedFingerprint
   return (
     <>
+      {adding ? (
+        <div className="grid gap-2 text-sm">
+          <p>Keep machines at one site in one cluster. You cannot merge two regions later.</p>
+          {first && existing && /^(default|pve)$/i.test(first.displayName || first.region) ? (
+            <Link to={`/system/cloud-providers/${existing.id}`} target="_blank" rel="noopener" className={LINK}>Name the first location ({first.name}) so customers can tell them apart</Link>
+          ) : null}
+        </div>
+      ) : null}
       <ProxmoxProviderForm form={form} setForm={setForm} setup />
       <div className="flex flex-wrap items-center gap-3">
-        <Button variant="outline" onClick={() => test.mutate()} disabled={test.isPending || !proxmoxFormValid(form)}>
+        <Button variant="outline" onClick={() => test.mutate(connection)} disabled={test.isPending || !proxmoxFormValid(form)}>
           {test.isPending ? "Checking…" : test.data ? "Re-check" : "Run the checks"}
         </Button>
-        <Button onClick={() => create.mutate()} disabled={create.isPending || !proxmoxFormValid(form)}>
+        <Button onClick={() => {
+          const nodes = result?.nodes?.length ?? 0
+          if (adding && nodes <= 1) {
+            const reason = nodes === 1 ? "This cluster has one node." : "The node count is unknown."
+            if (!window.confirm(`${reason} Create a separate region that cannot be merged later?`)) return
+          }
+          create.mutate()
+        }} disabled={create.isPending || (adding && test.isPending) || !proxmoxFormValid(form)}>
           {create.isPending ? "Saving…" : "Save provider"}
         </Button>
         {failed ? <span className="text-sm text-muted-foreground">A check failed: the provider can be saved, but this step stays open until it passes.</span> : null}
       </div>
-      <ErrorNote title="The connection test did not run" error={test.error} />
+      <ErrorNote title="The connection test did not run" error={current && test.error} />
       <CheckRows checks={checks} />
       {fp ? (
         <Alert>
@@ -203,7 +227,9 @@ function NewProvider({ onCreated }: { onCreated: (id: string) => void }) {
   )
 }
 
-function ConnectStep({ step, serviceId, loading, unreadable, onCreated, onRecheck, rechecking }: {
+function ConnectStep({ step, serviceId, adding, existing, loading, unreadable, onCreated, onRecheck, rechecking }: {
+  adding: boolean
+  existing?: CloudProvider
   step?: SetupStep
   serviceId: string
   loading: boolean
@@ -217,7 +243,7 @@ function ConnectStep({ step, serviceId, loading, unreadable, onCreated, onRechec
       n={2}
       title="Connect"
       step={step}
-      description="The API URL, the token and how to trust the certificate. Save creates the provider, held back from new projects until Go live."
+      description="Enter the API URL and token, then choose how to trust the certificate. Saving creates the provider with automatic attachment off."
     >
       {unreadable ? (
         <p className="text-sm text-muted-foreground">
@@ -232,7 +258,7 @@ function ConnectStep({ step, serviceId, loading, unreadable, onCreated, onRechec
           <Link to={`/system/cloud-providers/${serviceId}`} className={LINK}>Change the connection on the provider page</Link>
         </div>
       ) : (
-        <NewProvider onCreated={onCreated} />
+        <NewProvider adding={adding} existing={existing} onCreated={onCreated} />
       )}
     </StepCard>
   )
@@ -245,19 +271,28 @@ export default function SetupPage() {
   const [tab, setTab] = useTabParam("prepare")
   const status = useSetupStatus(params.get("serviceId") ?? "")
   const invalidate = useInvalidateSetup()
-  const serviceId = status.data?.serviceId ?? ""
-  const stepOf = (id: string) => status.data?.steps.find((s) => s.id === id)
+  const providers = useAdminList<CloudProvider>("/admin/service")
+  const clusters = (providers.data?.data ?? []).filter((p) => p.config?.provider === "proxmox")
+  const adding = params.get("add") === "proxmox" && !!status.data?.serviceId
+  const cluster = clusters.find((p) => p.id === status.data?.serviceId)
+  const selected = adding ? undefined : status.data
+  const serviceId = selected?.serviceId ?? ""
+  const stepOf = (id: string) => selected?.steps.find((s) => s.id === id)
+  // Status decides the setup path even if the cluster list is stale or unavailable.
+  const additional = stepOf("golive")?.items.some((i) => i.id === "projects") ?? false
+  const peers = !additional ? [] : providers.error ? undefined : clusters.filter((p) => p.id !== serviceId)
   const recheck = () => {
+    void providers.refetch()
     void status.db.refetch()
     void status.live.refetch()
   }
-  const onCreated = (id: string) => {
+  const selectCluster = (id: string) => {
     setParams((prev) => {
       const p = new URLSearchParams(prev)
+      p.delete("add")
       p.set("serviceId", id)
       return p
     }, { replace: true })
-    invalidate()
   }
 
   return (
@@ -265,13 +300,32 @@ export default function SetupPage() {
       <PageHeader
         title="Platform setup"
         eyebrow="System"
-        description="From a new install to the first tenant: connect Proxmox, set networks, storage and templates, price the catalog, then go live."
+        description="Connect Proxmox, set networks, storage and templates, price the catalog, then go live."
         actions={
-          <Button variant="outline" onClick={recheck} disabled={status.live.isFetching}>
-            {status.live.isFetching ? "Checking the cluster…" : "Check again"}
-          </Button>
+          <>
+            {adding ? (
+              <Button variant="outline" onClick={() => selectCluster(status.data!.serviceId)}>Cancel</Button>
+            ) : serviceId ? (
+              <Button variant="outline" onClick={() => setParams({ tab: "connect", serviceId, add: "proxmox" })}>Add another cluster</Button>
+            ) : null}
+            <Button variant="outline" onClick={recheck} disabled={status.live.isFetching}>
+              {status.live.isFetching ? "Checking the cluster…" : "Check again"}
+            </Button>
+          </>
         }
       />
+      <ErrorNote title="The cluster list could not be read" error={providers.error} />
+      {clusters.length > 1 && serviceId ? (
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <Label htmlFor="setup-cluster">Proxmox cluster</Label>
+          <Select value={serviceId} onValueChange={selectCluster}>
+            <SelectTrigger id="setup-cluster"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {clusters.map((p) => <SelectItem key={p.id} value={p.id}>{p.name || p.id}{p.config?.region && ` (${p.config.region})`}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </div>
+      ) : null}
       {status.db.error && status.live.error ? (
         <div className="mb-4"><ErrorNote title="The setup status could not be read" error={status.live.error} /></div>
       ) : status.live.error ? (
@@ -286,14 +340,14 @@ export default function SetupPage() {
         <p className="mb-4 text-sm text-muted-foreground">Asking the cluster… until it answers, the states come from the database only.</p>
       ) : null}
 
-      <Tabs value={tab} onValueChange={setTab} orientation="vertical" className="gap-4 max-lg:flex-col">
+      <Tabs key={adding ? "add" : serviceId} value={adding && tab !== "prepare" ? "connect" : tab} onValueChange={setTab} orientation="vertical" className="gap-4 max-lg:flex-col">
         <TabsList className="h-fit w-full shrink-0 lg:w-60" aria-label="Setup steps">
           {SETUP_STEPS.map((s, i) => {
             const state = s.id === "prepare" ? undefined : stepOf(s.id)?.state
             const v = stateView(state)
             const label = s.id === "prepare" ? "manual" : v.label
             return (
-              <TabsTrigger key={s.id} value={s.id} className="justify-start gap-2">
+              <TabsTrigger key={s.id} value={s.id} disabled={adding && i > 1} className="justify-start gap-2">
                 <span className={cn("status-dot", state ? v.dot : "status-dot-muted")} aria-hidden="true" />
                 <span>{i + 1}. {s.title}</span>
                 <span className="sr-only">({label})</span>
@@ -307,18 +361,29 @@ export default function SetupPage() {
             <ConnectStep
               step={stepOf("connect")}
               serviceId={serviceId}
-              loading={!status.data /* unread status: never offer a second provider */}
+              adding={adding}
+              existing={cluster}
+              loading={!status.data}
               unreadable={!!status.db.error && !!status.live.error}
-              onCreated={onCreated}
+              onCreated={(id) => {
+                selectCluster(id)
+                invalidate()
+              }}
               onRecheck={recheck}
               rechecking={status.live.isFetching}
             />
           </TabsContent>
-          <TabsContent value="network"><NetworkStep step={stepOf("network")} serviceId={serviceId} seedUrl={status.data?.seedUrl ?? ""} /></TabsContent>
+          <TabsContent value="network">
+            {additional && providers.isLoading ? <Skeleton className="h-40" /> : (
+              <NetworkStep step={stepOf("network")} serviceId={serviceId} seedUrl={selected?.seedUrl ?? ""} peers={peers} />
+            )}
+          </TabsContent>
           <TabsContent value="storage"><StorageStep step={stepOf("storage")} serviceId={serviceId} /></TabsContent>
           <TabsContent value="templates"><TemplatesStep step={stepOf("templates")} serviceId={serviceId} /></TabsContent>
           <TabsContent value="catalog"><CatalogStep step={stepOf("catalog")} serviceId={serviceId} /></TabsContent>
-          <TabsContent value="golive"><GoLiveStep status={status.data} serviceId={serviceId} /></TabsContent>
+          <TabsContent value="golive">
+            <GoLiveStep status={selected} chooseProjects={additional} providerName={cluster?.name} />
+          </TabsContent>
           <TabsContent value="managed"><ManagedStep step={stepOf("managed")} /></TabsContent>
         </div>
       </Tabs>

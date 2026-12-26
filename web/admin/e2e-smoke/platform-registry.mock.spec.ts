@@ -424,6 +424,65 @@ test("a removal says that the images go and asks for the approval, also when onl
   await expect(dialog.getByLabel("Type delete the data to approve it")).toBeVisible()
 })
 
+test("back on the page, the settings of the last visit are not shown while they are read again", async ({ page }) => {
+  await open(page, "registry")
+  await navigate(page, "/dashboard")
+  await expect(form(page)).toHaveCount(0)
+  await page.evaluate(async () => {
+    const { mockPlatform } = await import(/* @vite-ignore */ "/src/mocks/handlers/platform.ts" as string)
+    const { setMockHandler } = await import(/* @vite-ignore */ "/src/lib/api.ts" as string)
+    const { dispatch } = await import(/* @vite-ignore */ "/src/mocks/router.ts" as string)
+    mockPlatform.installations.length = 0
+    const read = new Promise<void>((answer) => Object.assign(window, { answer }))
+    setMockHandler(async (path: string, opts: object) => {
+      if (path === "/admin/platform/installations") await read
+      return dispatch(path, opts)
+    })
+  })
+  await navigate(page, "/platform")
+  await expect(page.getByRole("heading", { name: "Managed services", level: 1 })).toBeVisible()
+  await expect(form(page)).toHaveCount(0) // what is typed there now would be gone with the answer
+  await expect(page.locator("[data-platform-state]")).toHaveCount(0)
+  await page.evaluate(() => (window as unknown as { answer: () => void }).answer())
+  await expect(button(page, "Save draft")).toBeVisible()
+  await box(page).check()
+  await expect(box(page)).toBeChecked()
+})
+
+test("a read of the settings that the page was left before is ended", async ({ page }) => {
+  await open(page, "registry")
+  await navigate(page, "/dashboard")
+  await expect(form(page)).toHaveCount(0)
+  await page.evaluate(async () => {
+    const { setMockHandler } = await import(/* @vite-ignore */ "/src/lib/api.ts" as string)
+    const { dispatch } = await import(/* @vite-ignore */ "/src/mocks/router.ts" as string)
+    setMockHandler(async (path: string, opts: { signal?: AbortSignal }) => {
+      if (path !== "/admin/platform/installations") return dispatch(path, opts)
+      Object.assign(window, { signal: opts.signal })
+      return new Promise(() => {})
+    })
+  })
+  const aborted = () => page.evaluate(() => (window as unknown as { signal?: AbortSignal }).signal?.aborted)
+  await navigate(page, "/platform")
+  await expect.poll(aborted).toBe(false)
+  await navigate(page, "/dashboard")
+  await expect.poll(aborted).toBe(true)
+})
+
+test("back on the page after a read that fails, the state of the last visit is not shown", async ({ page }) => {
+  await open(page, "registry")
+  await expect(page.locator("[data-platform-state]")).toHaveAttribute("data-platform-state", "ready")
+  await navigate(page, "/dashboard")
+  await expect(form(page)).toHaveCount(0)
+  await page.evaluate(async () => {
+    const { mockPlatform } = await import(/* @vite-ignore */ "/src/mocks/handlers/platform.ts" as string)
+    mockPlatform.enabled = false
+  })
+  await navigate(page, "/platform")
+  await expect(page.getByText("Managed services are off on this install")).toBeVisible()
+  await expect(page.locator("[data-platform-state]")).toHaveCount(0)
+})
+
 test("a first install that is not saved: both places name one order for the token", async ({ page }) => {
   const order = "Leave the registry off and save, store the token here, then switch the registry on and save again."
   await open(page, "registry")
@@ -432,7 +491,9 @@ test("a first install that is not saved: both places name one order for the toke
     mockPlatform.installations.length = 0
   })
   await navigate(page, "/dashboard")
+  await expect(form(page)).toHaveCount(0) // away and back in one render would read the page as it was
   await navigate(page, "/platform")
+  await expect(form(page)).toHaveCount(1) // the answer brings the form; a tick before it would be lost
   await box(page).check()
   await expect(form(page).getByText(`A token is stored for a saved installation. ${order}`)).toBeVisible()
   await input(page, "Cloudflare API token (write-only)").fill("cf-registry-0123456789abcdef")

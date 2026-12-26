@@ -76,11 +76,34 @@ test("the billing configuration shows the saved values before the next read answ
   await expect(city).toHaveValue("Hamburg")
 })
 
+test("the cluster chosen while a Kubernetes provider saves stays unsaved", async ({ page }) => {
+  await open(page, "/admin/service/k8s", "/system/taxes")
+  await page.evaluate(async () => {
+    const dbPath = "/src/mocks/db.ts"
+    const { db } = await import(/* @vite-ignore */ dbPath)
+    db.services.push({ id: "k8s", name: "Workers", config: {
+      provider: "kamaji", region: "east", argocd: { chartName: "workers", chartVersion: "1.0.0" },
+      cluster: { versions: { "1.36.6": "node=9001" } },
+    } })
+  })
+  await navigate(page, "/system/cloud-providers/k8s")
+  const cluster = page.getByRole("combobox", { name: "Proxmox cluster" })
+  const save = page.getByRole("button", { name: "Save", exact: true })
+  await save.click()
+  await cluster.click()
+  await page.getByRole("option", { name: /Helium Proxmox/ }).click()
+  expect((await answer(page, "PUT")).config.cluster).not.toHaveProperty("proxmoxServiceId")
+  await expect(save).toBeEnabled()
+  await expect(cluster).toContainText("Helium Proxmox")
+  await save.click()
+  expect((await answer(page, "PUT")).config.cluster.proxmoxServiceId).toBe("svc-proxmox-01")
+})
+
 test("the services of a provider show the saved switches before the next read answers", async ({ page }) => {
   await open(page, "/admin/service/svc-proxmox-01", "/system/cloud-providers/svc-proxmox-01")
-  await page.getByRole("tab", { name: "Services" }).click()
+  await page.getByRole("tab", { name: "Sync and metering" }).click()
   const compute = page.getByRole("switch", { name: "compute in eu-west-1" }), image = page.getByRole("switch", { name: "image in eu-west-1" })
-  const save = page.getByRole("button", { name: "Save services" }), unsaved = page.getByText("Unsaved changes")
+  const save = page.getByRole("button", { name: "Save sync settings" }), unsaved = page.getByText("Unsaved changes")
 
   await compute.click()
   await save.click()
@@ -96,4 +119,27 @@ test("the services of a provider show the saved switches before the next read an
   await expect(unsaved).toHaveCount(0)
   await expect(compute).not.toBeChecked()
   await expect(image).not.toBeChecked()
+})
+
+test("stopping new servers leaves volumes and provider sync on", async ({ page }) => {
+  await open(page, "/admin/service/svc-proxmox-01", "/system/cloud-providers/svc-proxmox-01")
+  await page.getByRole("tab", { name: "New resources" }).click()
+  const servers = page.getByRole("switch", { name: "Servers", exact: true })
+  await expect(servers).toBeChecked()
+  page.once("dialog", (dialog) => dialog.dismiss())
+  await servers.click()
+  await expect(servers).toBeChecked()
+  page.once("dialog", (dialog) => dialog.accept())
+  await servers.click()
+  expect(await answer(page, "PUT")).toEqual({ service: "compute", offered: false })
+  await expect(servers).not.toBeChecked()
+  await expect(page.getByRole("switch", { name: "Volumes" })).toBeChecked()
+  await answer(page, "GET")
+  await page.getByRole("tab", { name: "Sync and metering" }).click()
+  await expect(page.getByText(/30 minutes/)).toBeVisible()
+  await expect(page.getByRole("switch", { name: "compute in eu-west-1" })).toBeChecked()
+  await page.getByRole("button", { name: "New resources" }).click()
+  await servers.click()
+  expect(await answer(page, "PUT")).toEqual({ service: "compute", offered: true })
+  await expect(servers).toBeChecked()
 })

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useContext, useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
@@ -25,7 +25,8 @@ import {
 import { apiFetch } from "@/lib/api"
 import { fmtGiB, timeAgo } from "@/lib/format"
 import {
-  sameService, useCloudCursorList, useCloudFeatures, useCloudList, useProjectId, useProjectQuota, useServiceScope,
+  LocationContext, sameService, useCanCreate, useCloudCursorList, useCloudFeatures, useCloudList,
+  useProjectId, useProjectQuota, useServiceScope,
 } from "@/lib/hooks"
 import { volumeCreateQuotaViolations } from "@/lib/quota"
 import type { CloudResource } from "@/lib/types"
@@ -56,6 +57,7 @@ function isBootVolume(r: CloudResource): boolean {
 
 export default function VolumesPage() {
   const pid = useProjectId()
+  const canCreate = useCanCreate("VOLUME")
   const qc = useQueryClient()
   const {
     rows: data, isLoading, refetch, isFetching, error, hasNextPage, fetchNextPage, isFetchingNextPage,
@@ -77,6 +79,7 @@ export default function VolumesPage() {
   const [newType, setNewType] = useState("")
 
   // An open dialog works in the location of its server or volume: volume types, quota and the request itself.
+  const location = useContext(LocationContext)?.current.location
   const picked = createOpen ? servers?.find((s) => s.id === form.serverId) : (retypeTarget ?? attachTarget)
   const scope = useServiceScope(pid, picked?.serviceId)
   const projectQuota = useProjectQuota(pid, scope)
@@ -376,7 +379,7 @@ export default function VolumesPage() {
             <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching} aria-label="Refresh">
               <RefreshCw className={isFetching ? "size-4 animate-spin" : "size-4"} />
             </Button>
-            <Button size="sm" onClick={() => setCreateOpen(true)}>
+            <Button size="sm" disabled={!canCreate} onClick={() => setCreateOpen(true)}>
               <Plus className="size-4" /> Create volume
             </Button>
           </>
@@ -385,11 +388,12 @@ export default function VolumesPage() {
 
       {!isLoading && !data.length ? (
         <EmptyState
+          resourceType="VOLUME"
           icon={HardDrive}
           title="No volumes yet"
           hint="Create a block-storage volume to attach to your servers."
           action={
-            <Button onClick={() => setCreateOpen(true)}>
+            <Button disabled={!canCreate} onClick={() => setCreateOpen(true)}>
               <Plus className="size-4" /> Create volume
             </Button>
           }
@@ -413,7 +417,7 @@ export default function VolumesPage() {
         </>
       )}
 
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+      <Dialog open={createOpen} onOpenChange={setCreateOpen} hasDraft={!!(form.name || form.size !== "10" || form.type || form.serverId)}>
         <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Create volume</DialogTitle>
@@ -496,7 +500,7 @@ export default function VolumesPage() {
                   <SelectContent>
                     <SelectItem value="none">No server (standalone)</SelectItem>
                     {(servers ?? [])
-                      .filter((s) => !!s.externalId && !s.data?.server?.loadBalancerId)
+                      .filter((s) => !!s.externalId && !s.data?.server?.loadBalancerId && sameService(s, { serviceId: location }))
                       .map((s) => (
                         <SelectItem key={s.id} value={s.id}>
                           {(s.data?.server?.name as string) || s.name || s.externalId}
@@ -539,7 +543,7 @@ export default function VolumesPage() {
             <Button
               onClick={() => create.mutate()}
               disabled={
-                !scope ||
+                !canCreate || !scope ||
                 volumeTypes.isLoading ||
                 volumeTypes.isError ||
                 !selectedCreateVolumeType ||

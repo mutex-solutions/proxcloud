@@ -693,7 +693,7 @@ func TestGPUNodeGroupRaisedWhileItsNodesLeave(t *testing.T) {
 }
 
 // A request that waited for the place lock goes by what the operator has set by then. In the first case he closes the location and then
-// opens GeForce cards, for servers, so never both were open. In the second the site cannot give nodes GPUs any more.
+// opens GeForce cards, for servers, so never both were open. In the second the site cannot give nodes GPUs any more. In the third the operator reopens the offer.
 func TestGPUNodeGroupThatWaitedGetsWhatIsOfferedNow(t *testing.T) {
 	r := newGPURig(t, nil)
 	r.sees("")
@@ -705,14 +705,16 @@ func TestGPUNodeGroupThatWaitedGetsWhatIsOfferedNow(t *testing.T) {
 	} {
 		for _, now := range []struct {
 			geForce bool // at first
+			closed  []any
 			set     func()
 			status  int
 			text    string
 		}{
-			{false, func() { r.offer([]any{"kubernetes-gpu"}); r.geForce(true) }, http.StatusForbidden, "are not offered at this location"},
-			{true, func() { r.set("externalService", "k8s", pgdoc.M{"config.cluster.gpuNodeGroups": false}) }, http.StatusConflict, "are not turned on for this Kubernetes service"},
+			{false, nil, func() { r.offer([]any{"kubernetes-gpu"}); r.geForce(true) }, http.StatusForbidden, "are not offered at this location"},
+			{true, nil, func() { r.set("externalService", "k8s", pgdoc.M{"config.cluster.gpuNodeGroups": false}) }, http.StatusConflict, "are not turned on for this Kubernetes service"},
+			{true, []any{"kubernetes-gpu"}, func() { r.offer(nil) }, http.StatusOK, ""},
 		} {
-			r.offer(nil)
+			r.offer(now.closed)
 			r.geForce(now.geForce)
 			release, ok, err := r.h.PlaceLock(context.Background(), "pve")
 			if err != nil || !ok {
@@ -1370,6 +1372,77 @@ func (r *gpuRig) secondSite() {
 		"data": pgdoc.M{"image": pgdoc.M{"name": "img", "node": "pve1", "size": 0}}})
 	mustInsert(r.t, r.db, "cloudResource", pgdoc.M{"_id": "net-b", "serviceId": "pve-b", "projectId": "p1", "type": cloud.TypeNetwork, "externalId": "v1",
 		"data": pgdoc.M{"network": pgdoc.M{"vnet": "v1", "zone": "pc"}}})
+}
+
+func TestGPUFlavorsByLocation(t *testing.T) {
+	r := newGPURig(t, nil)
+	r.flavor(pveflavor.Flavor{Slug: "plain", StorageProfile: "missing"})
+	r.flavor(pveflavor.Flavor{Slug: "g4090", GPUModel: "nvidia-4090", GPUCount: 1, StorageProfile: "missing"})
+	const list = `{"action":"LIST_FLAVORS"}`
+	check := func(service, request string, want map[string][]string) {
+		t.Helper()
+		code, body := r.callOn(service, http.MethodPost, "/project/p1/cloud/action", request)
+		r.ok("LIST_FLAVORS", code, body)
+		var view struct {
+			Data struct {
+				Result []struct {
+					ExternalID string
+					Data       struct{ GPUFor []string }
+				}
+			}
+		}
+		if err := json.Unmarshal([]byte(body), &view); err != nil {
+			t.Fatal(err)
+		}
+		got := map[string][]string{}
+		for _, row := range view.Data.Result {
+			got[row.ExternalID] = row.Data.GPUFor
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %#v, want %#v", service, got, want)
+		}
+	}
+	// A single Proxmox still lists every active flavor, even those with no mapping.
+	cpu := map[string][]string{"s2-medium": nil, "s2-big": nil, "plain": nil}
+	nodes := maps.Clone(cpu)
+	nodes["g1"], nodes["g2"] = []string{"kubernetes"}, []string{"kubernetes"}
+	all := maps.Clone(nodes)
+	all["amd"], all["g4090"] = []string{}, []string{}
+	check("pve", list, all)
+
+	r.secondSite()
+	r.set("externalService", "pve-b", pgdoc.M{"config.gpus": pgdoc.M{"gpu1": pgdoc.M{"alias": "NVIDIA_4090"}}})
+	check("pve", list, nodes)
+	servers := maps.Clone(cpu)
+	servers["g4090"] = []string{"server"}
+	check("pve-b", list, servers)
+
+	// The operator removed the last mapping, but a server still has the card. A resize keeps it.
+	r.gpus(nil)
+	cfg := pve.VMConfig{"hostpci0": "mapping=old,pcie=1", "tags": "fl-old;g-nvidia-3090x1"}
+	specs := pve.GPUSpecsFromConfig(cfg, (&externalservice.ExternalService{}).PVEGPUAliasOf)
+	mustInsert(t, r.db, "cloudResource", pgdoc.M{"_id": "s1", "serviceId": "pve", "projectId": "p1", "type": cloud.TypeServer, "externalId": "100",
+		"data": pve.ServerData(pve.ClusterResource{VMID: 100, Tags: cfg.Str("tags")}, nil, specs)})
+	r.flavor(pveflavor.Flavor{Slug: "retired", GPUModel: "nvidia-3090", GPUCount: 1})
+	r.set("flavor", "retired", pgdoc.M{"active": false})
+	const resize = `{"action":"LIST_FLAVORS","data":{"resizeServerId":%q}}`
+	check("pve", list, cpu)
+	check("pve", fmt.Sprintf(resize, "s1"), map[string][]string{"g1": {}})
+	refused := func(service, id string, want int) {
+		t.Helper()
+		if code, body := r.callOn(service, http.MethodPost, "/project/p1/cloud/action", fmt.Sprintf(resize, id)); code != want {
+			t.Errorf("resize %q on %s: %d %s, want %d", id, service, code, body, want)
+		}
+	}
+	refused("pve", "", http.StatusBadRequest)
+	refused("pve-b", "net-b", http.StatusNotFound)
+	refused("pve-b", "s1", http.StatusConflict)
+	refused("pve", "100", http.StatusNotFound) // not the server's row ID
+	r.set("cloudResource", "s1", pgdoc.M{"projectId": "p2"})
+	refused("pve", "s1", http.StatusNotFound)
+	// A legacy row without a provider can still be resized in the selected location.
+	r.set("cloudResource", "s1", pgdoc.M{"projectId": "p1", "serviceId": "", "data": pve.ServerData(pve.ClusterResource{VMID: 100}, nil, nil)})
+	check("pve-b", fmt.Sprintf(resize, "s1"), cpu)
 }
 
 // serverB asks for a server with a GPU at pve-b. It is never made: the fake can clone nothing.

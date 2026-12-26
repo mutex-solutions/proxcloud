@@ -2998,8 +2998,8 @@ smoke-tested, because the tests would clone beside the build. That gate is kept.
   from **Publish on all nodes** into the provider.
 - **GPUs for the nodes of clusters** (from v0.19.0). Once a run's BOM pins a provider build that attaches GPUs (`v0.9.2-pc.5` or later), stage 10
   writes `config.cluster.gpuNodeGroups: true` on the Kubernetes provider, at every run. That opens nothing on a site without cards that are
-  set apart for Kubernetes. The rest is yours: [GPU node groups](managed-k8s.md#gpu-node-groups). To keep such groups closed, set
-  `config.notOffered`, which no run touches. The way back to an older provider build begins with that key: the plan of the upgrade
+  set apart for Kubernetes. The rest is yours: [GPU node groups](managed-k8s.md#gpu-node-groups). To stop new GPU demand, turn off
+  **GPU node groups** under **New resources**. No run changes this choice. Do this before reverting to an older provider build: the plan of the upgrade
   has the steps in the impact of `images.capmox`.
 - *When you upgrade ProxCloud on a site that stays on a 0.8.x BOM:* the first apply after the
   upgrade adds the BOM's Kubernetes version to the provider when the provider does not name it and
@@ -5132,7 +5132,8 @@ only, the three of the platform chart, `etcd.cpu` and `evictAfterSeconds`, all o
 it. The other 44 kept BOMs are refused and move to 0.16.1 first.
 
 The GPU pins on `main` (`0.19.0-dev`) replace no machine from 0.17.1 or 0.18.0-rc.1. The platform cluster stays on 0.2.1.
-The [Proxmox provider](#the-provider-image) restarts with `v0.9.2-pc.5`. Chart `proxcloud-platform` 0.1.10 lets the portal
+From 0.18.0-rc.1 the plan includes both `images.clusterctl` and `images.capmox`. Only the latter restarts the
+[Proxmox provider](#the-provider-image) with `v0.9.2-pc.5`. Chart `proxcloud-platform` 0.1.10 lets the portal
 list MachineSets and ProxmoxMachineTemplates to check which node images are in use. New customer clusters and a new
 `pc-sandbox` get chart 0.3.3. Existing customer clusters keep their chart until their own [platform update](managed-k8s.md#gpu-node-groups).
 The other changes from 0.17.1 above still apply. A `-dev` BOM is not an upgrade target.
@@ -6701,8 +6702,8 @@ the way past [a disk that a failed clone left](#a-disk-that-a-failed-clone-left)
 [ci-release.md](ci-release.md)). The provider version stays v0.9.2 everywhere: in `capi.seed.infrastructure` and
 `capi.workload.infrastructure`, in the clusterctl inventory, and in what an upgrade compares.
 
-- **A new platform** gets the image from the clusterctl hook in a release. Between the two [pin changes](ci-release.md#container-images-and-chart-versions)
-  on `main`, the hook installs the previous build and the run sets the BOM image as below.
+- **A new platform** gets this build directly from the clusterctl hook. The [pinned image](ci-release.md#container-images-and-chart-versions)
+  `v1.14.4-5` carries its provider manifest.
 - **An installed platform** gets it with the upgrade to this release. The plan has the row `images.capmox`, kind
   `provider image`; the run sets the image on the Deployment `capmox-system/capmox-controller-manager` of the seed
   at the start of stage 7, before it replaces or deletes any machine, and on the platform cluster's in stage 9 (at

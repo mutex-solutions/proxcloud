@@ -31,6 +31,7 @@ on("POST /admin/service", ({ opts }) => {
   const body = (opts.body ?? {}) as Doc
   const svc = {
     id: db.nextId("svc"),
+    ...(body.config?.provider === "proxmox" ? { additionalCluster: db.services.some((s) => s.config?.provider === "proxmox") } : {}),
     name: body.name ?? "New provider",
     type: body.type ?? "CLOUD",
     status: "ACTIVE",
@@ -103,6 +104,16 @@ on("POST /admin/service/:id/metrics-test", () => ({
   data: { ok: true, trafficSeries: 42, monthStartSeries: 39, warnings: [] },
 }))
 
+on("PUT /admin/service/:id/offer", ({ params, opts }) => {
+  const svc = db.services.find((s) => s.id === params.id) ?? notFound("Cloud provider")
+  const { service, offered } = opts.body as { service: string; offered: boolean }
+  const closed = new Set<string>(svc.config.notOffered)
+  if (offered) closed.delete(service)
+  else closed.add(service)
+  svc.config.notOffered = [...closed]
+  return { data: svc }
+})
+
 // ─── Attach policy + bulk attach to existing projects ─────────────────────────
 // The mock runs a whole bulk attach synchronously on start (no progress phase).
 
@@ -132,7 +143,7 @@ const scopedProjects = (scope: Doc): Doc[] => {
   if (scope.mode === "projects") return db.projects.filter((p) => (scope.projectIds ?? []).includes(p.id))
   return db.projects
 }
-const attachedTo = (p: Doc, svcId: string) => ((p.services ?? []) as Doc[]).some((s) => s.serviceId === svcId)
+export const attachedTo = (p: Doc, svcId: string) => ((p.services ?? []) as Doc[]).some((s) => s.serviceId === svcId)
 
 on("GET /admin/service/:id/bulk-attach", ({ params }) => {
   const svc = db.services.find((s) => s.id === params.id) ?? notFound("Cloud provider")

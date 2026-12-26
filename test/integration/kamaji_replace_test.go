@@ -174,7 +174,7 @@ func TestWorkerRepairRoutes(t *testing.T) {
 			{"_id": "pve", "name": "pve", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
 				"config": pgdoc.M{"provider": "proxmox", "regions": pgdoc.M{"r1": pgdoc.M{}}}},
 			{"_id": "k8s", "name": "k8s", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic, "config": pgdoc.M{
-				"provider": "kamaji", "region": "r1", "cluster": pgdoc.M{"versions": pgdoc.M{"1.35.10": "pve1=9200"}}}},
+				"provider": "kamaji", "notOffered": []string{"kubernetes"}, "region": "r1", "cluster": pgdoc.M{"versions": pgdoc.M{"1.35.10": "pve1=9200"}}}},
 		},
 		"project": {
 			{"_id": "p1", "name": "p", "status": project.StatusEnabled, "organizationId": "o1",

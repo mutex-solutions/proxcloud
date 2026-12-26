@@ -114,7 +114,11 @@ test("the source sets no other cookie and keeps the session nowhere else", () =>
     "components/ui/sidebar.tsx: document.cookie = `${SIDEBAR_COOKIE_NAME}-variant=${next}; path=/; max-age=${SIDEBAR_COOKIE_MAX_AGE}`",
   ])
   expect(hits(/new WebStorageStateStore/).map(({ line }) => line.trim())).toEqual(["userStore: new WebStorageStateStore({ store: window.sessionStorage }),"])
-  expect(hits(/localStorage\.setItem|localStorage\[/).map(({ f }) => f).sort()).toEqual(["lib/signin.ts", "lib/theme.tsx"])
+  expect(hits(/localStorage\.setItem|localStorage\[/).map(({ f, line }) => `${f}: ${line.trim()}`).sort()).toEqual([
+    "lib/hooks.ts: localStorage.setItem(locationKey, id)",
+    "lib/signin.ts: localStorage.setItem(LAST_ACCOUNT, JSON.stringify(a))",
+    "lib/theme.tsx: else localStorage.setItem(STORAGE_KEY, pref)",
+  ])
 })
 
 test("the question names the sign-in service's host and what lies above it, never a domain it guessed", () => {

@@ -40,18 +40,18 @@ func TestPricePreviewReadsOnlyTheProjectsOwnServer(t *testing.T) {
 	}
 	mine, theirs := server("p-mine", 2), server("p-theirs", 64)
 
-	if vals, err := h.resourceValues(ctx, "p-mine", pricingResourceReq{ResourceID: mine, ResourceType: "instance"}); err != nil || vals == nil || vals["instance_type"] != "f" {
+	if vals, _, err := h.resourceValues(ctx, "p-mine", "svc", "r1", pricingResourceReq{ResourceID: mine, ResourceType: "instance"}); err != nil || vals == nil || vals["instance_type"] != "f" {
 		t.Fatalf("the project's own server is not rated from its flavor: %v (%v)", vals, err)
 	}
-	if vals, err := h.resourceValues(ctx, "p-mine", pricingResourceReq{ResourceID: theirs, ResourceType: "instance"}); err != nil || vals != nil {
+	if vals, _, err := h.resourceValues(ctx, "p-mine", "svc", "r1", pricingResourceReq{ResourceID: theirs, ResourceType: "instance"}); err != nil || vals != nil {
 		t.Fatalf("another project's server was read for the preview: %v (%v)", vals, err)
 	}
-	if vals, err := h.resourceValues(ctx, "p-mine", pricingResourceReq{ResourceID: "no-such-id", ResourceType: "instance"}); err != nil || vals != nil {
+	if vals, _, err := h.resourceValues(ctx, "p-mine", "svc", "r1", pricingResourceReq{ResourceID: "no-such-id", ResourceType: "instance"}); err != nil || vals != nil {
 		t.Fatalf("an unknown id: %v (%v)", vals, err)
 	}
 	// Values the caller sends are rated as sent, whatever id comes with them.
 	sent := map[string]any{"vcpus": 1}
-	if vals, err := h.resourceValues(ctx, "p-mine", pricingResourceReq{ResourceID: theirs, ResourceType: "instance", Values: sent}); err != nil || len(vals) != 1 || vals["vcpus"] != 1 {
+	if vals, _, err := h.resourceValues(ctx, "p-mine", "svc", "r1", pricingResourceReq{ResourceID: theirs, ResourceType: "instance", Values: sent}); err != nil || len(vals) != 1 || vals["vcpus"] != 1 {
 		t.Fatalf("sent values: %v (%v)", vals, err)
 	}
 }
