@@ -396,7 +396,7 @@ flowchart LR
   classDef impl fill:#e6f4ea,stroke:#1e7e34,color:#0b3d1a
 
   client["Tenant S3 client"]:::impl
-  tls["Operator TLS Secret"]:::impl
+  tls["TLS Secret<br/>cert-manager or upload"]:::impl
   gateway["Chart proxcloud-services-gateway<br/>MetalLB, two HAProxy pods<br/>disabled by default"]:::impl
   store["Tenant objectstore Service<br/>Dedicated tenant-store namespace<br/>RustFS, console off"]:::impl
   tls -->|"read-only certificate and key"| gateway
@@ -407,16 +407,16 @@ flowchart LR
 ## C2e. Optional container registry
 
 The [registry chart](../../../deploy/charts/proxcloud-registry/README.md) renders nothing by default. A platform run installs
-it where the settings ask for it (`spec.registry`), from the BOM of 0.18.0 on. The run writes the keys and the
-certificate's Secret, and opens the firewall of the sandbox machines where functions are on. The images are on a volume of the registry's own, away from the object storage that holds the
-database backups.
+it where the settings ask for it (`spec.registry`), from the BOM of 0.18.0 on. The run writes the keys and, for an upload, the
+TLS Secret. It opens the firewall of the sandbox machines where functions are on. The images are on a volume of the
+registry's own, away from the object storage that holds the database backups.
 
 ```mermaid
 flowchart LR
   classDef impl fill:#e6f4ea,stroke:#1e7e34,color:#0b3d1a
 
   client["docker, CI, cluster nodes"]:::impl
-  cert["TLS Secret<br/>cert-manager over DNS-01, or uploaded"]:::impl
+  cert["TLS Secret<br/>cert-manager or upload"]:::impl
   subgraph pod["One pod, namespace registry"]
     front["Front, registry-front<br/>logins, project borders, quotas"]:::impl
     zot["Zot<br/>127.0.0.1 only, checks each pass"]:::impl

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -210,9 +211,7 @@ func kamajiDebitPendingDisk(st map[string]pve.StorageNodeState, disk map[string]
 // holdsTemplate: does the snapshot show template vmid on node? A template that was removed, or moved, cannot be
 // cloned there whatever the provider's version matrix still says.
 func (c *kamajiCapacity) holdsTemplate(node string, vmid int) bool {
-	return slices.ContainsFunc(c.vms, func(r pve.ClusterResource) bool {
-		return r.Type == "qemu" && r.Template == 1 && r.Node == node && r.VMID == vmid
-	})
+	return kamaji.WorkerTemplatePresent(c.vms, node, vmid)
 }
 
 // place puts add more replicas of g next to have, on the nodes of its image that have the cluster's storage and still
@@ -260,8 +259,10 @@ func (c *kamajiCapacity) placeNew(g kamaji.GroupPlacement, have map[string]int, 
 	out, fit, withStorage, allowed := c.place(g, have, add)
 	size := fmt.Sprintf("(flavor %s: %d vCPU, %d MB, %d GiB disk)", g.Flavor, g.Cores, g.MemoryMiB, g.DiskGiB)
 	switch {
-	case allowed == 0 && c.only != "":
-		return refuse("the Proxmox node of the cluster's workers does not have the group's image or the cluster's storage. Contact the operator.")
+	case c.only != "" && withStorage == 0 && slices.Contains(g.Nodes(), c.only):
+		return refuse("the cluster's storage is not available on the Proxmox node of its workers. Contact the operator.")
+	case c.only != "" && allowed == 0:
+		return refuse("the Proxmox node of the cluster's workers does not have the group's image. Contact the operator.")
 	case withStorage == 0:
 		return refuse("no node that holds this version's image has the cluster's storage. Contact the operator.")
 	case allowed == 0:
@@ -378,6 +379,9 @@ func kamajiPlaceGroups(prev, next []kamaji.GroupPlacement, snapshot func() (*kam
 	return out, nil
 }
 
+// kamajiCheckClone checks an edit on a potentially pinned node, only if it needs a clone. Before is zero for a new group.
+type kamajiCheckClone func(node string, before, after kamaji.GroupPlacement, running int, oneNode func() (bool, error)) error
+
 // kamajiApplyPlacement places the groups of rendered (NodeGroupValues' output, images resolved) against prev and
 // writes machinePlacement into each, and machinePlacementMax into each that autoscales. live is how many machines the
 // cluster's groups run per node, and may be scaled to (kamaji.Service.LiveReplicas); it is read only when a group
@@ -389,10 +393,10 @@ func kamajiPlaceGroups(prev, next []kamaji.GroupPlacement, snapshot func() (*kam
 // refused, and so is a request that needs a place while Proxmox cannot be read.
 //
 // oneNode says whether the cluster's network ends at the Proxmox node (kamajiOneNode; nil: it does not). It is asked when
-// the request wants more (kamajiMore) or needs a place for anything, as a version whose image is on other nodes and a
-// larger flavor do. All of it then goes to the node that has the cluster's workers, or at a create to one that takes them
-// all, or the request is refused. A cluster on several nodes gets no more; the rest is placed there as in another zone.
-func kamajiApplyPlacement(prev []kamaji.GroupPlacement, rendered []any, snapshot func() (*kamajiCapacity, *httpx.HTTPError), unready map[string]map[string]int, freeMem func() map[string]int64, live kamajiLive, oneNode func() (bool, error)) error {
+// the request wants more (kamajiMore), needs placement, or needs to check a clone on the cluster's node. In a simple zone,
+// new workers go to the cluster's node, or at create to one that can take them all. A cluster on several nodes gets no
+// more workers; other edits are placed as in another zone.
+func kamajiApplyPlacement(prev []kamaji.GroupPlacement, rendered []any, snapshot func() (*kamajiCapacity, *httpx.HTTPError), unready map[string]map[string]int, freeMem func() map[string]int64, live kamajiLive, oneNode func() (bool, error), checkClone kamajiCheckClone) error {
 	next := kamaji.GroupPlacements(map[string]any{"nodeGroups": rendered})
 	if len(next) != len(rendered) {
 		return fmt.Errorf("kamaji: %d node groups rendered, %d read back", len(rendered), len(next))
@@ -400,14 +404,14 @@ func kamajiApplyPlacement(prev []kamaji.GroupPlacement, rendered []any, snapshot
 	asked := slices.Clone(next) // before kamajiTemporaryCounts
 	scales := func(g kamaji.GroupPlacement) bool { return g.Autoscale }
 	var running, most map[string]map[string]int
+	var addressErr *httpx.HTTPError
 	if live != nil && (slices.ContainsFunc(prev, scales) || slices.ContainsFunc(next, scales)) {
 		var err error
 		if running, most, unready, err = live(); err != nil {
 			return errKamajiUnavailable.WithCause(err)
 		}
-		if herr := kamajiTemporaryCounts(prev, next, running, most); herr != nil {
-			return herr
-		}
+		// A pinned cluster cannot move. Check its clone source before reporting the cost of a move.
+		addressErr = kamajiTemporaryCounts(prev, next, running, most)
 	}
 	// What each group holds, before its baseline is taken from what runs. A group that goes to a larger flavor holds
 	// nothing: its room was counted at the smaller size. That goes for its minimum too: what runs is its baseline then, and
@@ -441,12 +445,23 @@ func kamajiApplyPlacement(prev []kamaji.GroupPlacement, rendered []any, snapshot
 	}
 	if oneNode != nil {
 		oneNode = sync.OnceValues(oneNode)
-		if more { // also where the room is held already, and no snapshot is taken
+		if more && addressErr == nil { // also where the room is held already, and no snapshot is taken
 			switch one, err := oneNode(); {
 			case err != nil:
 				return errPVEUnavailable.WithCause(err)
 			case one && spread:
 				return errKamajiSpread
+			}
+		}
+		if checkClone != nil && home != "" && !spread {
+			for _, g := range asked {
+				var old kamaji.GroupPlacement
+				if i := slices.IndexFunc(prev, func(p kamaji.GroupPlacement) bool { return p.Name == g.Name }); i >= 0 {
+					old = prev[i]
+				}
+				if err := checkClone(home, old, g, running[g.Name][home], oneNode); err != nil {
+					return err
+				}
 			}
 		}
 		if read := snapshot; !spread {
@@ -461,10 +476,15 @@ func kamajiApplyPlacement(prev []kamaji.GroupPlacement, rendered []any, snapshot
 				}
 				if snap.only = home; home == "" {
 					herr = snap.pickOnly(next)
+				} else {
+					herr = kamaji.CheckWorkerNode(snap.vms, home)
 				}
 				return snap, herr
 			}
 		}
+	}
+	if addressErr != nil {
+		return addressErr
 	}
 	// The minimum of every group first, then the maxima on what is left of the same snapshot.
 	snapshot = sync.OnceValues(snapshot)
@@ -694,7 +714,7 @@ func kamajiAddresses(groups []kamaji.GroupPlacement, running, most map[string]ma
 // from where BuildValues renders it.
 func kamajiPlaceCreate(d kamaji.ClusterDefaults, spec *kamaji.ClusterSpec, snapshot func() (*kamajiCapacity, *httpx.HTTPError), oneNode func() (bool, error)) error {
 	rendered := kamaji.NodeGroupValues(d, spec.Version, spec.NodeGroups)
-	if err := kamajiApplyPlacement(nil, rendered, snapshot, nil, nil, nil, oneNode); err != nil {
+	if err := kamajiApplyPlacement(nil, rendered, snapshot, nil, nil, nil, oneNode, nil); err != nil {
 		return err
 	}
 	for i, g := range kamaji.GroupPlacements(map[string]any{"nodeGroups": rendered}) {
@@ -710,15 +730,7 @@ func (h *Handler) kamajiOneNode(ctx context.Context, compute *externalservice.Ex
 	if err != nil {
 		return false, err
 	}
-	nodes, err := ps.C.Nodes(ctx)
-	if err != nil || len(nodes) == 1 {
-		return false, err
-	}
-	zone, vnet, err := ps.SDNZoneOf(ctx, bridge)
-	if err == nil && vnet && zone == "" {
-		err = fmt.Errorf("proxmox does not list the zone of vnet %s", bridge)
-	}
-	return zone == "simple", err
+	return kamaji.WorkersOnOneNode(ctx, ps, bridge)
 }
 
 // SpreadClusters are the clusters of the Kubernetes provider es whose workers cannot all reach each other, with the Proxmox
@@ -1101,6 +1113,8 @@ type kamajiPlacer struct {
 	snapshot func(storage string) (*kamajiCapacity, *httpx.HTTPError)
 	// oneNode is kamajiOneNode for the bridge of the cluster's network; nil: no.
 	oneNode func(bridge string) (bool, error)
+	// vms reads live templates without asking for a capacity snapshot.
+	vms func() ([]pve.ClusterResource, error)
 	// freeMem is each node's free memory, for the scale-down order; nil when it could not be read.
 	freeMem func() map[string]int64
 	// live is kamaji.Service.LiveReplicas, read when a group autoscales.
@@ -1121,7 +1135,7 @@ type kamajiPlacer struct {
 // a lower maximum, and after a fixed size that ArgoCD has not applied yet. Only here is that number known, so the cap on
 // the workers of a cluster and the quota are asked for it again. An edit that adds nothing to what the values held
 // passes the cap.
-func (p kamajiPlacer) edit(chartVersion string, prev []kamaji.GroupPlacement, values map[string]any, rendered []any) error {
+func (p kamajiPlacer) edit(chartVersion, version string, prev []kamaji.GroupPlacement, values map[string]any, rendered []any) error {
 	if !kamaji.ChartHasPlacement(chartVersion) {
 		return nil
 	}
@@ -1132,7 +1146,7 @@ func (p kamajiPlacer) edit(chartVersion string, prev []kamaji.GroupPlacement, va
 	if p.oneNode != nil {
 		oneNode = func() (bool, error) { return p.oneNode(digAnyStr(values, "proxmox", "network", "bridge")) }
 	}
-	if err := kamajiApplyPlacement(prev, rendered, func() (*kamajiCapacity, *httpx.HTTPError) { return p.snapshot(storage) }, p.unready(), p.freeMem, p.live, oneNode); err != nil {
+	if err := kamajiApplyPlacement(prev, rendered, func() (*kamajiCapacity, *httpx.HTTPError) { return p.snapshot(storage) }, p.unready(), p.freeMem, p.live, oneNode, p.checkClone(values, rendered, chartVersion, version)); err != nil {
 		return err
 	}
 	held, total, more := 0, 0, false
@@ -1151,6 +1165,76 @@ func (p kamajiPlacer) edit(chartVersion string, prev []kamaji.GroupPlacement, va
 		return nil
 	}
 	return p.quota(kamajiValueGroups(groups))
+}
+
+// checkClone checks live inventory even when no new space needs to be placed: a rollout can replace the same
+// number of workers, and raising the minimum of an autoscaled group can use space the group already holds.
+func (p kamajiPlacer) checkClone(values map[string]any, rendered []any, chartVersion, version string) kamajiCheckClone {
+	if p.vms == nil {
+		return nil
+	}
+	index := func(groups []any) map[string]map[string]any {
+		out := make(map[string]map[string]any, len(groups))
+		for _, raw := range groups {
+			g, _ := raw.(map[string]any)
+			out[digAnyStr(g, "name")] = g
+		}
+		return out
+	}
+	current, _ := values["nodeGroups"].([]any)
+	before, after := index(current), index(rendered)
+	workerVersion := func(group map[string]any, node, fallback string) string {
+		if kamaji.ChartHasRollOrder(chartVersion) {
+			fallback = cmp.Or(digAnyStr(group, "kubernetesVersions", node), fallback)
+		}
+		return strings.TrimPrefix(fallback, "v")
+	}
+	currentVersion := digAnyStr(values, "kubernetesVersion")
+	readVMs := sync.OnceValues(p.vms)
+	return func(node string, old, next kamaji.GroupPlacement, running int, oneNode func() (bool, error)) error {
+		if next.Limit() == 0 {
+			return nil
+		}
+		vmid := kamaji.ImageTemplates(next.Image)[node]
+		a, b := before[next.Name], after[next.Name]
+		target := workerVersion(b, node, version)
+		oldVMID := kamaji.ImageTemplates(old.Image)[node]
+		roll := target != workerVersion(a, node, currentVersion) || vmid != oldVMID ||
+			old.Cores != next.Cores || old.MemoryMiB != next.MemoryMiB || old.DiskGiB != next.DiskGiB || old.GPUs != next.GPUs
+		// These group values feed the chart's worker infrastructure or bootstrap template.
+		for _, key := range []string{"machineTags", "nodeLabels", "taints", "pool", "dnsServers", "addresses"} {
+			roll = roll || !reflect.DeepEqual(a[key], b[key])
+		}
+		have := max(old.Count, running)
+		if old.Autoscale && !next.Autoscale {
+			have = running // the old minimum may not have been reached
+		}
+		if !roll && next.Count <= have && next.Limit() <= max(old.Limit(), running) {
+			return nil
+		}
+		one, zoneErr := oneNode()
+		if !one && zoneErr == nil {
+			return nil
+		}
+		if vmid != 0 {
+			vms, err := readVMs()
+			if err != nil {
+				return errPVEUnavailable.WithCause(err)
+			}
+			if herr := kamaji.CheckWorkerNode(vms, node); herr != nil {
+				return herr
+			}
+			// A working clone on the existing node does not depend on knowing the zone.
+			if kamaji.WorkerTemplatePresent(vms, node, vmid) {
+				return nil
+			}
+		}
+		if zoneErr != nil {
+			return errPVEUnavailable.WithCause(zoneErr)
+		}
+		retained := a != nil && version == currentVersion && vmid == oldVMID && digAnyStr(a, "imageVariant") == digAnyStr(b, "imageVariant")
+		return kamaji.MissingWorkerTemplate(next.Name, target, retained)
+	}
 }
 
 // kamajiPlacer wires the placement reads of one cluster to the management cluster and the compute provider.
@@ -1185,6 +1269,13 @@ func (h *Handler) kamajiPlacer(ctx context.Context, ks *kamaji.Service, compute 
 			return h.kamajiSnapshot(ctx, ks, compute, storage)
 		},
 		oneNode: func(bridge string) (bool, error) { return h.kamajiOneNode(ctx, compute, bridge) },
+		vms: func() ([]pve.ClusterResource, error) {
+			ps, err := h.pveFor(compute)
+			if err != nil {
+				return nil, err
+			}
+			return ps.C.ClusterResources(ctx, "vm")
+		},
 		driverImage: func(d kamaji.ClusterDefaults, version string) (string, error) {
 			return h.kamajiDriverImageNow(ctx, compute, d, version)
 		},
@@ -1214,7 +1305,6 @@ func kamajiUpgradeValues(values map[string]any, chartVersion, version string, d 
 	if err := kamaji.ValidateUpgradePath(current, version); err != nil {
 		return httpx.BadRequest(err.Error())
 	}
-	values["kubernetesVersion"] = version
 	prevPlaced := kamaji.GroupPlacements(values)
 	// Node images follow the curated version→image matrix: rotate every group to the new
 	// version's image (a MachineDeployment template rotation = CAPI rolling replace). A
@@ -1236,13 +1326,22 @@ func kamajiUpgradeValues(values map[string]any, chartVersion, version string, d 
 		}
 		d = d.WithImage(gpuImageVariant, version, image)
 	}
-	if err := rotateNodeGroupImages(values, d, version); err != nil {
+	currentGroups, _ := values["nodeGroups"].([]any)
+	rendered := slices.Clone(currentGroups)
+	for i, raw := range rendered {
+		if group, ok := raw.(map[string]any); ok {
+			rendered[i] = maps.Clone(group)
+		}
+	}
+	if err := rotateNodeGroupImages(map[string]any{"nodeGroups": rendered}, d, version); err != nil {
 		return err
 	}
-	// The target version's image may sit on other nodes: workers on a node that has none are placed again
-	// by capacity; the rest stay where they are.
-	rendered, _ := values["nodeGroups"].([]any)
-	return p.edit(chartVersion, prevPlaced, values, rendered)
+	// Workers on a node without the new image are placed again; the rest stay where they are.
+	if err := p.edit(chartVersion, version, prevPlaced, values, rendered); err != nil {
+		return err
+	}
+	values["kubernetesVersion"], values["nodeGroups"] = version, rendered
+	return nil
 }
 
 // kamajiSetGroupsValues is the values patch of SET_NODE_GROUPS.
@@ -1279,7 +1378,7 @@ func kamajiSetGroupsValues(values map[string]any, chartVersion string, groups []
 	}
 	// Placement is decided here, from the live values and not the cached row: existing workers stay where
 	// they are, only the difference is placed or removed.
-	if err := p.edit(chartVersion, prevPlaced, values, rendered); err != nil {
+	if err := p.edit(chartVersion, version, prevPlaced, values, rendered); err != nil {
 		return err
 	}
 	values["nodeGroups"] = rendered

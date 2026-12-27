@@ -102,6 +102,17 @@ var Providers = []Provider{{
 		return cloudflare{endpoint: cmp.Or(base, cloudflareAPI), token: fields["token"]}, nil
 	},
 	refuse: refuseCloudflare,
+}, {
+	ID: "digitalocean", Name: "DigitalOcean", Fields: []Field{{
+		Name: "token", Label: "Personal access token", Secret: true, Kind: "line", Max: 128, Pattern: `^dop_v1_[A-Za-z0-9_-]+$`,
+		Help: "Choose the custom scopes domain:read and domain:update to list domains and add or remove DNS records. Do not edit _acme-challenge records by hand during a check, certificate order or renewal.",
+	}},
+	Levels: []string{"certificates"}, Zones: "list", Writes: "values",
+	Reach: "The token can change all DNS records for every domain on your DigitalOcean team. Use the CNAME instead if offered.",
+	Proof: "fake", Wait: time.Minute, Poll: 5 * time.Second, TTL: digitalOceanTTL, Guide: "#digitalocean",
+	open: func(fields map[string]string, base string) (Driver, error) {
+		return digitalOcean{endpoint: cmp.Or(base, digitalOceanAPI), token: fields["token"]}, nil
+	},
 }}
 
 func providerByID(id string) *Provider {

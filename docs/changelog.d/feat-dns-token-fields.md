@@ -3,7 +3,7 @@
 - Cloudflare tokens need no migration. An upgrade leaves their stored bytes unchanged. Wait for all API replicas to
   finish upgrading before adding a credential for a new provider. Older versions cannot read those credentials, renew
   their certificates or remove pending TXT records. Before rolling back, switch to a CNAME or another proof, finish
-  cleanup and remove those credentials. Cloudflare is still the only provider offered.
+  cleanup and remove those credentials.
 
 ### Added
 

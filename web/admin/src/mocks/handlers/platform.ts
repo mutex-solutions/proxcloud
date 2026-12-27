@@ -84,7 +84,7 @@ const MACHINE: Shape = { node: true, nodes: true, replicas: true, cores: true, m
 const OBJECT_STORE: Shape = {
   enabled: true, tenantSizeGiB: true, internalCapacityGiB: true, storageProfile: true,
   gatewayIP: true, tlsSecretRef: true, host: true, pathStyle: true, adminSources: true, caCert: true,
-  tls: { mode: true, acmeEmail: true }, pagesWithoutCookies: true,
+  tls: { mode: true, acmeEmail: true, issuerRef: { kind: true, name: true } }, pagesWithoutCookies: true,
 }
 const PRESERVED = "object_store_preserved"
 const STORE_MESSAGE = "managed object storage was left as it is: existing stores must be preserved"
@@ -142,7 +142,7 @@ const INSTALLATION: Shape = {
   name: true, preset: true, serviceId: true, provisionedBy: true, layout: true, rev: true,
   registryPrice: { name: true, timeUnit: true, resourceType: true, pricePlanId: true, applyMethod: true, prices: true, filters: true, modifiers: true },
   spec: {
-    registry: { enabled: true, host: true, address: true, sizeGiB: true, defaultQuotaGiB: true, portalURL: true, portalCA: true, tls: { mode: true, acmeEmail: true } },
+    registry: { enabled: true, host: true, address: true, sizeGiB: true, defaultQuotaGiB: true, portalURL: true, portalCA: true, tls: { mode: true, acmeEmail: true, issuerRef: { kind: true, name: true } } },
     objectStore: OBJECT_STORE,
     sandbox: { placement: true, nodes: true, count: true, autoscale: AUTOSCALE, cores: true, memoryMiB: true, diskGiB: true, nodeRange: true, dns: true, proxyAddress: true, domain: true,
       tls: { mode: true }, system: { nodes: true, count: true, autoscale: AUTOSCALE, cores: true, memoryMiB: true, diskGiB: true },
@@ -210,7 +210,7 @@ if (sandboxesOffered) {
 // Gateway chart 0.4.0 is the first that serves pages from buckets without cookies.
 const stores = (gateway: string) => [["objectstore", "1.0.7"], ["objectstore-internal", "1.0.7"], ["services-gateway", gateway]].map(([name, version]) => ({ name, cluster: "workload", wave: 2, group: "system",
   ...(name === "services-gateway" ? {} : { feature: "objectstore" }), chart: { version, digest: "sha256:99aabbccddeeff0011223344556677889900aabb1122cc33dd44ee55ff667788" } }))
-bom.components.splice(bom.components.length - 1, 0, ...stores("0.4.0"))
+bom.components.splice(bom.components.length - 1, 0, ...stores(preset === "registry" ? "0.5.0" : "0.4.0"))
 if (asked === "upgradestore") previous.components.splice(previous.components.length - 1, 0, ...stores("0.3.3"))
 // MariaDB needs its operator, database chart 0.7.0 and platform chart 0.1.8 (bomSellsMariaDB): only the engine presets have them.
 const enginesOffered = preset === "engines" || preset === "enginesready"
@@ -221,7 +221,7 @@ if (enginesOffered) {
 }
 const registryOffered = preset === "registry"
 if (registryOffered) {
-  bom.components.splice(bom.components.length - 1, 0, { name: "registry", cluster: "workload", wave: 4, group: "system", feature: "registry", chart: { version: "0.1.0", digest: "sha256:bbccddeeff0011223344556677889900aabb1122cc33dd44ee55ff6677889900" } } as (typeof bom.components)[number])
+  bom.components.splice(bom.components.length - 1, 0, { name: "registry", cluster: "workload", wave: 4, group: "system", feature: "registry", chart: { version: "0.2.0", digest: "sha256:bbccddeeff0011223344556677889900aabb1122cc33dd44ee55ff6677889900" } } as (typeof bom.components)[number])
 }
 const SANDBOX_PROVIDER = "svc-sandbox-01"
 // The mock API's PROXCLOUD_SELF_API_BASE_URL: what the save fills in for functions that name no portal URL.
@@ -612,7 +612,7 @@ function refuseRegistry(spec: Doc, row: Doc) {
       const names: string[] = sec.registryCert.dnsNames.map((n: string) => n.toLowerCase())
       if (!names.includes(reg.host) && !names.includes(reg.host.replace(/^[^.]+/, "*"))) throw invalid(`spec.registry.tls.mode upload: the stored certificate does not name ${reg.host}. Upload one that does`)
     }
-    if (reg.tls?.mode !== "upload" && !sec.registryAcme && !sec.storeAcme) throw invalid(`spec.registry.tls.mode acme-dns-cloudflare: no Cloudflare API token is stored for the zone of ${reg.host}`)
+    if ((reg.tls?.mode || "acme-dns-cloudflare") === "acme-dns-cloudflare" && !sec.registryAcme && !sec.storeAcme) throw invalid(`spec.registry.tls.mode acme-dns-cloudflare: no Cloudflare API token is stored for the zone of ${reg.host}`)
   }
   if (!built) return
   const fixed = !reg?.enabled ? ["spec.registry (a run has started to build the registry, and this release does not switch one off: its volume holds the images)"]
@@ -845,7 +845,7 @@ on("PUT /admin/platform/installations/:id", ({ params, opts }) => {
   const storeTLS = b.spec.objectStore?.enabled ? b.spec.objectStore.tls : undefined
   // StorePagesProblems: the installed release's gateway chart, else this one's.
   const gateway = (in_.status.bom?.sha256 === previous.sha256 ? previous : bom).components.find((c) => c.name === "services-gateway")?.chart.version
-  if (b.spec.objectStore?.enabled && b.spec.objectStore.pagesWithoutCookies && gateway !== "0.4.0") {
+  if (b.spec.objectStore?.enabled && b.spec.objectStore.pagesWithoutCookies && gateway !== "0.4.0" && gateway !== "0.5.0") {
     throw fail(400, "invalid_installation", "The installation is not valid", { problems: [`spec.objectStore.pagesWithoutCookies: the platform's BOM names gateway chart ${gateway}, which cannot do it: it needs chart 0.4.0 or newer. Upgrade the platform to a release that has it, then turn it on`] })
   }
   if (storeTLS?.mode === "upload" && !mockPlatform.secrets[in_.id]?.storeCert) {

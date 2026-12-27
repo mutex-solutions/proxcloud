@@ -256,11 +256,13 @@ func storeGatewayS3Values(s *ObjectStoreSpec, route storeGatewayRoute, adminSour
 	return out
 }
 
-// storeGatewayTLSValues is the gateway chart's tls block for spec.objectStore.tls: the mode and, for acme, the email.
+// storeGatewayTLSValues is the gateway chart's tls block for spec.objectStore.tls: only the fields the mode needs.
 func storeGatewayTLSValues(s *ObjectStoreSpec) map[string]any {
 	out := map[string]any{"mode": s.storeTLSMode()}
 	if s.storeTLSMode() == StoreTLSACMEDnsCF {
 		out["acmeEmail"] = s.TLS.acmeEmail()
+	} else if s.storeTLSMode() == StoreTLSIssuer {
+		out["issuerRef"] = s.TLS.IssuerRef.values()
 	}
 	return out
 }

@@ -1054,11 +1054,12 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
          token of the project that reaches the domain takes its place.
       3. The name that the site gave to a server or a load balancer of the project (`config.siteZone`): for exactly this name, and for no
          wildcard below it. Any other name below that ending is a `400` in an order, in the same words whether somebody has it or not.
-      4. A DNS token of the project (below) that reaches the domain, also where a zone on the site's DNS server holds the name while
-         Cloudflare says that it serves the domain itself.
+      4. A DNS token of the project (below) that reaches the domain, even if the site also hosts a zone for the name.
+         When a token from a provider other than Cloudflare covers the name, the portal uses a token only if exactly one
+         provider matches the name servers in public DNS.
 
       With none of them the item is `cname`, with the record to add, or `dns-credential`: it asks for a token. That is so on a site without a
-      site zone, and where Cloudflare refused the token that reached the domain; in the second case `values` has the CNAME record too.
+      site zone, and where the provider refused the token that reached the domain; in the second case `values` has the CNAME record too.
       A zone or a name of another project is answered as one that nobody has.
     - `GET` then also has `acme` (what was asked for), `reason`, `nextTryAt` (an estimate where a limit is the reason), `renewAt`,
       `items` that are still to be done, and `status`: `ISSUING`; `WAITING` for a limit or for somebody; `ACTIVE`; `RENEW_FAILED`: the
@@ -1104,7 +1105,7 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     shorter than 32 characters, and nothing is stored. A project's certificates are deleted with the project.
 - <a id="dns-tokens-of-a-project"></a>**DNS credentials** of a project. Reading needs `project:cloud_resource:read`.
   Storing, changing, checking and deleting one needs `project:cloud_resource:api_access`, not `manage`.
-  **No route returns credential values.** Cloudflare is the only [DNS provider](dns-providers.md) offered today.
+  **No route returns credential values.** See [DNS providers](dns-providers.md) for permissions and supported uses.
   - `GET /api/v1/project/{id}/certificate-options` returns `providers` and, if the site can get certificates,
     `authorities` (`id`, `name`, `public`). Each provider has `id`, `name`, `levels` (`certificates` for TXT proofs,
     `records` to connect a zone), `zones` (`list` or `named`), `writes`, `reach`, `proof`, `guide` (a link within the
@@ -1123,17 +1124,20 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     `400` for missing, unknown or invalid fields, a refused key or no domain; `409` for a name already taken, past 10
     credentials or in a suspended project; `502` for a failed read; `503` without a portal encryption key.
     For Cloudflare use *Zone Read* and *DNS Edit* on one domain. The Global API Key is refused.
+    For [DigitalOcean](dns-providers.md#digitalocean) use `provider: "digitalocean"` and put a personal access token in
+    `fields.token`. The portal uses it for certificates only. The `domain:read` and `domain:update` scopes let the token
+    change DNS records on every domain in the team. Use the CNAME instead if offered. Tested against a fake API only.
   - `PUT .../dns-credentials/{credId}` with `name`, `fields` or both. A rename alone keeps the key. Send the full set
     of fields to replace it. This repeats the read and clears old write checks. The provider cannot change.
     Both POST and PUT still take a top-level `token` instead of `fields` for Cloudflare. Sending both is a `400`.
-    While portals of v0.18 still run beside new ones, send `token`: an older one ignores `fields`.
+    While v0.18 portals still run, send `token` for Cloudflare and wait to add other providers. Older portals ignore `fields`.
     The request body limit is 8 KiB.
   - `POST .../dns-credentials/{credId}/check`: reads the domains again. With `{"name": "shop.example.org"}` (or
     `*.example.org`) it also writes a random TXT value at `_acme-challenge.<name>` and removes it; other values at that
     name stay. The answer is the token as in the list, with `check`: `{ok, zone, record, message}`. `ok` is `true` only
     when the value was written **and** removed. A token that may not is a `200` with `ok: false`, and so is a value that
     was written and is not removed yet (then it is in `pending`, and an outage leaves `editable` as it was). `409` while
-    another check or change of the same token runs. `502` when Cloudflare does not answer; when that was the write itself,
+    another check or change of the same token runs. `502` when the DNS provider does not answer; when that was the write itself,
     the message says that it is not known whether the value was written, and it is in `pending`.
   - `DELETE .../dns-credentials/{credId}` answers `409` while a connected zone is opened with the token (for the site: while a
     provider's `siteZone` is). Otherwise it tries to remove what is pending and answers as `leftover` what may be left. `409` while a
@@ -1142,7 +1146,7 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   - `pending` names test records (`name`, `value`) the portal wrote, or may have written, and still tries to remove: a
     [maintenance job](jobs-scheduling.md#maintenance-jobs) does so every minute. A write whose answer was lost is looked
     for during five minutes. After five refusals, for example of a withdrawn token, the record moves to `leftover`. Such a
-    record does no harm; delete it at Cloudflare.
+    record does no harm; delete it at your DNS provider.
   - The portal encrypts credentials and binds them to the project and the row. Cloudflare keeps its original token format.
     For other providers the encrypted fields are also bound to the provider. Deleting a project removes its credentials
     after cleaning up `pending` records. Cleanup waits at most a day and logs any records left behind.
@@ -2742,12 +2746,14 @@ are several, `errors.details.problems`.
   `offer` nothing but PostgreSQL is on sale after the next apply, and `{}` empties it. `status.databaseEngines` lists the engines a
   run took on; a save that drops one of them from `engines` is `409 fixed_fields`. A change of `offer` hurts no database
   ([managed-services.md](managed-services.md#database-engines-beyond-postgresql)).
-- `spec.registry {enabled, host, address, sizeGiB, defaultQuotaGiB, portalURL, portalCA, tls {mode, acmeEmail}}` asks for the
+- `spec.registry {enabled, host, address, sizeGiB, defaultQuotaGiB, portalURL, portalCA, tls {mode, acmeEmail, issuerRef}}` asks for the
   platform's container registry ([managed-services.md](managed-services.md#container-registry)). It is `400
   invalid_installation` while the installed release's BOM has no registry: every release before 0.18.0. `tls.mode` is
-  `acme-dns-cloudflare` (also when absent) or `upload`; an empty `portalURL` is filled in with `PROXCLOUD_SELF_API_BASE_URL`.
+  `acme-dns-cloudflare` (also when absent), `upload` or `issuer` (registry chart 0.2.0 or newer). For `issuer`, set
+  `tls.issuerRef` as below. An Issuer must be in `registry` and cannot be named `registry-acme`. Use a publicly trusted
+  certificate. An empty `portalURL` is filled in with `PROXCLOUD_SELF_API_BASE_URL`.
   A PUT of an installed platform without the block keeps the stored one. `status.registry {host, address, sizeGiB, storage,
-  diskMBps, diskIOPS, tlsMode, defaultQuotaGiB, portalURL, portalCA, applied, sandboxes}` is what a run built or began to
+  diskMBps, diskIOPS, tlsMode, tlsIssuerRef, defaultQuotaGiB, portalURL, portalCA, applied, sandboxes}` is what a run built or began to
   (`portalCA` as its sha256; `sandboxes`: the firewall of every sandbox machine opens it; `defaultQuotaGiB`: what its provider
   was given, 0 before it is registered). While it is there a save that switches the registry off is `409 fixed_fields`. So is
   another `sizeGiB` once the volume is recorded, and another `host` or `address` once the provider is registered. A `host`
@@ -2774,10 +2780,16 @@ are several, `errors.details.problems`.
   - `{"mode": "acme-dns-cloudflare", "acmeEmail": "ops@example.org"}`: Let's Encrypt by DNS-01 with the Cloudflare
     API token stored through `PUT …/store-acme-token`; the save and preflight refuse it while no token is stored or
     the email is not valid.
+  - `{"mode": "issuer", "issuerRef": {"kind": "ClusterIssuer", "name": "site"}}` (gateway chart 0.5.0 or newer):
+    reference an existing cert-manager `ClusterIssuer` or an `Issuer` in the gateway namespace. Both fields are
+    required. `name` is a DNS subdomain of at most 253 characters. The chart reserves Issuers `s3-acme`, `s3-ca-issuer`
+    and `s3-selfsigned`. No upload, token or `acmeEmail` is needed. Both services reject `issuerRef` in other modes
+    and reject `issuer` on an older chart (`400 invalid_installation`). A running gateway also rejects a direct
+    switch between `internal` and `issuer` with this error. The applied reference is `tlsIssuerRef` in
+    `status.objectStore` or `status.registry`. Wait until all API replicas and workers support this mode before using it.
   - `acme-http` is refused (`400 invalid_installation`): the gateway address is inside the site's private load
     balancer pool, the chart has no port 80 listener and a LAN site has no public route. Other modes and an email
-    outside `acme-dns-cloudflare` are refused. No other DNS provider exists yet: a future one adds an
-    `acme-dns-<provider>` mode and one chart branch.
+    outside `acme-dns-cloudflare` are refused.
 
   `pagesWithoutCookies` (boolean, absent is `false`) makes a web page that is opened from a bucket run without cookies
   and local storage ([managed-object-storage.md](managed-object-storage.md#pages-from-buckets)). `true` is `400
@@ -2910,7 +2922,8 @@ are several, `errors.details.problems`.
   node's boot store with headroom; `fail` when not; omitted once the run recorded store inventory),
   `object-store-tls` (the certificate source and its state: `internal` reads the gateway `Certificate s3-gateway`
   and the CA secret `s3-ca` and prints the CA sha256 short sum; `upload` reads the stored `s3-gateway` certificate
-  and warns within 30 days of expiry or once expired; `acme-dns-cloudflare` prints the certificate's state; a read
+  and warns within 30 days of expiry or once expired; `issuer` checks the reference, readiness and expiry of
+  `s3-gateway`; `acme-dns-cloudflare` prints the certificate's state; a read
   failure warns, never fails), and in `acme-dns-cloudflare` mode `object-store-tls-acme` (`warn` with the
   Certificate's Ready reason and message verbatim, pointing at `kubectl describe challenge` when empty). While
   `spec.registry` is enabled: `registry-copy`, `registry-namespace`, `registry-address`, `registry-dns`,

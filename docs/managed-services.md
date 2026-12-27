@@ -2628,23 +2628,27 @@ renders the cert-manager objects per mode, and the run reconciles the rest):
   portal and must be given the CA separately.
 - `upload`: the operator uploads the certificate and key under Certificates (`PUT …/certificates/s3-gateway`,
   checked for the exact host `s3.<site>`), and each apply writes them into the gateway's TLS Secret after the
-  component sync (unconditional, so a switch from a cert-manager mode rewrites what ArgoCD pruned). Leaving upload
-  keeps the stored certificate; it is re-checked at every apply (expiry stops the run).
+  component sync (unconditional, so a switch from a cert-manager mode rewrites what ArgoCD pruned). The run checks
+  expiry on every apply in `upload` mode. Switching modes keeps the upload but stops using it.
 - `acme-dns-cloudflare`: the chart renders an ACME Issuer `s3-acme` with an inline DNS-01 Cloudflare solver and the
   serving Certificate `s3-gateway`; the Cloudflare API token is stored sealed, write-only, through
   `PUT …/store-acme-token`, and the run writes it as Secret `s3-acme-cloudflare` (key `api-token`) in the gateway
   namespace (deleted when leaving acme mode). The ACME account's contact email is required (`tls.acmeEmail`).
   `acme-http` is not offered: the gateway address is a private pool address, the chart has no port 80 listener and a
-  LAN site has no public route; DNS-01 is the only ACME path for a private address. A future DNS provider adds an
-  `acme-dns-<provider>` mode, one validation arm and one chart branch; the staging-server toggle is left for later.
+  LAN site has no public route. Use DNS-01 for a private address.
+- `issuer` (gateway chart 0.5.0 or newer): set `tls.issuerRef` to `{kind: ClusterIssuer, name: site}` or name an
+  `Issuer` in the gateway namespace (`platform-edge`). The chart requests `Certificate s3-gateway` but creates no
+  Issuer. The operator manages the issuer, its credentials and any DNS-01 solver or webhook on the platform cluster.
+  The portal and every client must trust the new chain. [Trust and switching](managed-object-storage.md#the-gateway-certificate).
 
 The chart's `cert-reload` sidecar runs the same digest-pinned HAProxy image (checked for `/bin/sh`, `sha256sum`,
 `sleep`, `pidof`, `kill`), shares the process namespace and mounts, checksums `server.pem`, `server.pem.key` and
 `haproxy.cfg` every 30 s and sends `SIGUSR2` to the HAProxy master process (master-worker mode `-W`) on a change, so
-a cert-manager renewal or an operator upload is picked up without a restart. A mode change is allowed on an enabled
-store block (once a run built the stores only the `tls` sub-object and `pagesWithoutCookies` may change; every other
-field diff is `object_store_preserved`): the
-plan has an `object-store-tls` row `old mode → new mode`; returning to `internal` after another mode mints a new CA,
+a cert-manager renewal or an operator upload is picked up without a restart. Once a run builds the stores, only
+`tls` and `pagesWithoutCookies` may change. The platform refuses a direct switch between `internal` and `issuer`
+because the gateway could reload before the portal trusts the new CA. A change to any other field returns
+`object_store_preserved`. The plan has an `object-store-tls` row showing the old and new sources. Returning to
+`internal` from `upload` or `acme-dns-cloudflare` mints a new CA,
 so clients that pinned the old one must re-import it. The `object-store-tls` Check row reports the mode and state
 (warn-only, like `certificates`), and `object-store-tls-acme` in acme mode shows a solver failure's reason and
 message verbatim. The Check rows report that nothing is in the way of
@@ -2757,7 +2761,7 @@ saved with `enabled: false` over the API stays as it is.
 | `sizeGiB` | The volume of the images, on the boot storage | Fixed in this release, from the moment the volume is there |
 | `defaultQuotaGiB` | What one project may store, 10 without the field, at most half of `sizeGiB` | Can change |
 | `portalURL`, `portalCA` | The portal's API as the registry reaches it, `https://host[:port]`, and the certificate it trusts the portal by when no public authority signed it. The save fills in `PROXCLOUD_SELF_API_BASE_URL`. The platform's machines must reach it (below) | Can change; the registry restarts |
-| `tls` | `{mode: acme-dns-cloudflare, acmeEmail}` or `{mode: upload}` | Can change |
+| `tls` | `{mode: acme-dns-cloudflare, acmeEmail}`, `{mode: upload}` or `{mode: issuer, issuerRef}` | Can change |
 
 `host`, `address` and `sizeGiB` become fixed step by step: the size when a run has recorded the volume, the other two when
 the registry's provider is registered. Before that a wrong name, address or size can be corrected and applied again. For
@@ -2778,10 +2782,20 @@ when a Remove left that provider disabled: delete it under Cloud providers first
   token stored for the registry (`PUT …/store-acme-token` with `use: "registry"`), else the one of the S3 gateway. A token of
   the registry's own can be replaced, not taken away again. A token is stored for an installation that is saved. So on a first install leave the
   registry off and save, store the token, then switch the registry on and save again.
+- **With `issuer`** (registry chart 0.2.0 or newer) set `tls.issuerRef` to `{kind: ClusterIssuer, name: site}` or name
+  an `Issuer` in `registry`. Choose an issuer on the platform cluster that issues publicly trusted certificates.
+  On the first apply, do not create `registry` yourself: use a ClusterIssuer, or add the Issuer once the run creates
+  the namespace. The run can wait for the certificate while you do this. The chart creates only the Certificate, not
+  an Issuer. The portal needs no DNS token, contact email or upload. On a switch from Cloudflare the run keeps
+  `Certificate registry` and its Secret and waits for the new generation to be Ready before removing `registry-acme`
+  and its token Secret. From `upload`, the run keeps the serving Secret in place and waits for cert-manager to
+  issue the first revision, even if the upload already meets the Certificate's requirements. Use separate credentials
+  for your issuer. A token stored in the portal stays there. Check what the registry serves before retiring old credentials. Before reverting to a release without `issuer`,
+  switch to a supported mode and apply it.
 - **With `upload` no token is needed.** Save the block with its `host` and `enabled: false`, store the certificate
   (`PUT …/certificates/registry`; one of a private CA is refused), then save it with `enabled: true`. You upload each
-  renewal, and the next apply writes it. On a change to `upload` the run deletes the objects that renewed the certificate before it writes yours: ArgoCD
-  prunes nothing of a component with a volume, and cert-manager would write over yours.
+  renewal, and the next apply writes it. On a change to `upload`, the run removes the Certificate and any Issuer
+  the chart created, not your issuer. ArgoCD does not prune this chart, and cert-manager would write over your upload.
 - **DNS.** Clients inside must get the inside address, the nodes of customers' clusters and the sandbox machines among them.
   A site that forwards the registry from the internet needs both answers.
 - **The volume** has a storage class of its own, `std-registry`, with a limit of 100 MB/s and 1000 operations a second, so
@@ -2829,8 +2843,8 @@ when a Remove left that provider disabled: delete it under Cloud providers first
     registry is registered, add its provider to `serviceProviders` with `PUT /admin/price-plan/{id}`.
 
 The Check has these rows while the settings ask for a registry. Only the first three can fail, and only before it is built.
-The row `spec` fails too, also later: without a certificate or token for the registry, and when the certificate you uploaded
-has ended. No save and no apply passes then until you upload a new one or change to the other way.
+The `spec` row can also fail later: a missing Cloudflare token in Cloudflare mode, a missing or expired certificate
+in `upload`, or an unsupported chart or invalid reference in `issuer`. Fix the setting or change the mode before applying.
 
 | Check | Says |
 |---|---|

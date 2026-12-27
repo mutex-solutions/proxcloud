@@ -3,7 +3,7 @@
 // Installation.Validate, and what the operator does for each failure code (design §4.7). The API validates again and
 // also checks what only it can read (the provider's networks), so this copy only saves a round trip.
 import { ApiError } from "@/lib/api"
-import { emptyManagedS3Form, managedS3FormToSpec, specToManagedS3Form, type ManagedS3Form, type ManagedS3Spec } from "./managedS3Form"
+import { emptyManagedS3Form, issuerNameOK, managedS3FormToSpec, specToManagedS3Form, type ManagedS3Form, type ManagedS3Spec } from "./managedS3Form"
 import { registryFormToSpec, specToRegistryForm, type RegistryForm, type RegistrySpec, type RegistryStatus } from "./registryForm"
 
 // replicas: the control plane's machines, 1 or 3, all on node; a spec without it means 1.
@@ -190,6 +190,9 @@ export const bomOffersFunctions = (bom?: BOM) => chartAtLeast(bom?.components.fi
 const MARIADB_CHART = [0, 7, 0], MARIADB_PLATFORM_CHART = [0, 1, 8]
 export const bomSellsMariaDB = (bom?: BOM) => !!bom?.components.some((c) => c.feature === "db-mariadb") && chartAtLeast(bom.tenantCharts?.database?.version ?? "", MARIADB_CHART) &&
   chartAtLeast(bom.components.find((c) => c.name === "platform")?.chart.version ?? "", MARIADB_PLATFORM_CHART)
+// The chart in the running platform must know issuerRef before the settings can offer it.
+export const bomOffersIssuer = (bom: BOM | undefined, name: "services-gateway" | "registry") =>
+  chartAtLeast(bom?.components.find((c) => c.name === name)?.chart.version ?? "", name === "registry" ? [0, 2, 0] : [0, 5, 0])
 // Whether a release can build the container registry: its BOM has the chart, from 0.18.0 on.
 export const bomOffersRegistry = (bom?: BOM) => !!bom?.components.some((c) => c.feature === "registry")
 // One gate of POST /admin/service/{id}/sandbox/release-check.
@@ -838,7 +841,8 @@ export function validate(f: Form): Problem[] {
     else if (other) bad("registry-address", `Registry address: it is ${other[0]}; each needs its own.`)
     if (!(size >= 1 && size <= 65536)) bad("registry-size", "Registry size: a whole number of GiB from 1 to 65536.")
     else if (!(quota >= 1 && 2 * quota <= size)) bad("registry-quota", `Quota of a project: from 1 GiB to half of the registry's ${size} GiB, or one project could stop the pushes of all others.`)
-    if (reg.tlsMode !== "upload" && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(reg.acmeEmail.trim())) bad("registry-email", "Registry contact email: Let's Encrypt needs a valid address for its account, such as ops@example.org.")
+    if (reg.tlsMode === "issuer" && !issuerNameOK(reg.issuerRef, "registry-acme")) bad("registry-issuer", "Issuer name: enter a DNS subdomain of up to 253 characters. The registry reserves Issuer registry-acme.")
+    if (reg.tlsMode === "acme-dns-cloudflare" && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(reg.acmeEmail.trim())) bad("registry-email", "Registry contact email: Let's Encrypt needs a valid address for its account, such as ops@example.org.")
     if (!portalURL(reg.portalURL)) bad("registry-portal", "Registry, portal URL: the https:// address the registry reaches this ProxCloud's API at, with no path, query or credentials; empty takes this API's own address.")
   }
   return out

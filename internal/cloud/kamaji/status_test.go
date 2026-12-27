@@ -2,9 +2,12 @@ package kamaji
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +15,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -572,6 +576,127 @@ func TestReplaceMachine(t *testing.T) {
 	}
 	if want := []string{"machines:pc-p1/stuck", "machines:pc-p1/only-ready", "machines:pc-p1/gpu-a"}; fmt.Sprint(api.deleted) != fmt.Sprint(want) {
 		t.Errorf("deleted = %v, want %v", api.deleted, want)
+	}
+}
+
+func TestReplaceMachineChecksPinnedTemplate(t *testing.T) {
+	const id, ns, owner = "pc-c-1", "pc-p1", "set-uid"
+	for _, tc := range []struct {
+		name                                                      string
+		confirm, present, connected, spread, liveSpread, draining bool
+		oldRBAC, nodeDown, reject                                 bool
+	}{
+		{name: "missing template despite another Ready worker", reject: true},
+		{name: "down node with stale template flag", nodeDown: true, present: true, confirm: true, reject: true},
+		{name: "down node without template flag", nodeDown: true, reject: true},
+		{name: "down node but the old set is draining", nodeDown: true, draining: true},
+		{name: "down node during a move between nodes", nodeDown: true, liveSpread: true},
+		{name: "confirmation cannot override missing template", confirm: true, reject: true},
+		{name: "rollout may replace using the previous revision even if the desired template is missing", present: true},
+		{name: "no clone when old set is already scaling down", draining: true},
+		{name: "connected zone", connected: true},
+		{name: "placements on several nodes", spread: true},
+		{name: "workers still on several nodes during rollout", liveSpread: true},
+		{name: "older platform without MachineSet read access", oldRBAC: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			ready := func(name string) map[string]any {
+				m := machine(id, "workers", name, "Running", 60, condition("NodeReady", "True", "NodeReady", 60))
+				m["metadata"].(map[string]any)["ownerReferences"] = []any{map[string]any{"kind": "MachineSet", "uid": owner, "controller": true}}
+				return m
+			}
+			api, svc := replaceSetup(t, ready("replace-me"), ready("other-ready"))
+			if err := api.ApplySecret(ctx, ns, CloudSecretName(id), nil, nil, map[string]string{annotationComputeService: "compute"}); err != nil {
+				t.Fatal(err)
+			}
+			g := NodeGroup{Name: "workers", Count: 2, Placement: map[string]int{"node-a": 2}}
+			if tc.spread {
+				g.Placement = map[string]int{"node-a": 1, "node-b": 1}
+			}
+			d := ClusterDefaults{Versions: map[string]string{"1.36.1": "node-a=9201,node-b=9202"}}
+			values := map[string]any{"kubernetesVersion": "1.36.1", "nodeGroups": NodeGroupValues(d, "1.36.1", []NodeGroup{g}),
+				"proxmox": map[string]any{"network": map[string]any{"bridge": "worker-v"}}}
+			api.apps["argocd/"+id]["spec"] = map[string]any{"source": map[string]any{"helm": map[string]any{"valuesObject": values}}}
+			replicas := 2
+			if tc.draining {
+				replicas = 1
+			}
+			api.crs["machinesets"] = []map[string]any{{
+				"metadata": map[string]any{"uid": owner},
+				"spec": map[string]any{"replicas": replicas, "template": map[string]any{"spec": map[string]any{
+					"version": "v1.35.10", "infrastructureRef": map[string]any{"name": "previous-template"},
+				}}},
+			}}
+			api.crs["proxmoxmachinetemplates"] = []map[string]any{{
+				"metadata": map[string]any{"name": "previous-template"},
+				"spec":     map[string]any{"template": map[string]any{"spec": map[string]any{"sourceNode": "node-a", "templateID": 9101}}},
+			}}
+			if tc.oldRBAC {
+				api.crsErrFor = map[string]error{"machinesets": &kamajik8s.APIError{Status: http.StatusForbidden}}
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api2/json/nodes":
+					fmt.Fprint(w, `{"data":[{"node":"node-a","status":"online"},{"node":"node-b","status":"online"}]}`)
+				case "/api2/json/cluster/sdn/vnets":
+					fmt.Fprint(w, `{"data":[{"vnet":"worker-v","zone":"workers"}]}`)
+				case "/api2/json/cluster/sdn/zones":
+					zone := "simple"
+					if tc.connected {
+						zone = "evpn"
+					}
+					fmt.Fprintf(w, `{"data":[{"zone":"workers","type":%q}]}`, zone)
+				case "/api2/json/cluster/resources":
+					if tc.nodeDown && r.URL.Query().Get("type") == "node" {
+						fmt.Fprint(w, `{"data":[{"type":"node","node":"node-a","status":"offline"}]}`)
+						return
+					}
+					var vms []pve.ClusterResource
+					if tc.present {
+						vms = append(vms, pve.ClusterResource{Type: "qemu", Node: "node-a", Template: 1, VMID: 9101})
+					} else if tc.nodeDown {
+						vms = append(vms, pve.ClusterResource{Type: "qemu", Node: "node-a", Status: "unknown", VMID: 9101})
+					} else {
+						vms = append(vms, pve.ClusterResource{Type: "qemu", Node: "node-a", Template: 1, VMID: 9201})
+					}
+					if tc.liveSpread {
+						vms = append(vms, pve.ClusterResource{Type: "qemu", Node: "node-b", Tags: "pc-k8s-" + id})
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"data": vms})
+				default:
+					t.Errorf("unexpected Proxmox request: %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			svc.WorkerProxmox = func(_ context.Context, compute string) (*pve.Service, error) {
+				if tc.spread || compute != "compute" {
+					t.Fatalf("unexpected lookup of Proxmox provider %q", compute)
+				}
+				return pve.NewService(pve.Config{APIURL: server.URL, TokenID: "test@pve!api", Secret: "test"}, compute, "pc")
+			}
+			err := ReplaceMachineError(svc.ReplaceMachine(ctx, id, "replace-me", tc.confirm))
+			if tc.reject {
+				var herr *httpx.HTTPError
+				if len(api.deleted) != 0 {
+					t.Fatalf("refused replacement still deleted %v", api.deleted)
+				}
+				if !errors.As(err, &herr) || strings.Contains(herr.Msg, "node-a") {
+					t.Fatalf("wanted refusal without host details, got %v", err)
+				}
+				if tc.nodeDown {
+					if herr.Status != 503 || !strings.Contains(herr.Msg, "does not answer") || strings.Contains(herr.Msg, "has no template") {
+						t.Fatalf("wanted an unavailable node, got %v", err)
+					}
+				} else if herr.Status != 409 || !strings.Contains(herr.Msg, "Kubernetes 1.35.10") ||
+					!strings.Contains(herr.Msg, "restore the original template at its original VM ID") {
+					t.Fatalf("wanted version-specific conflict, got %v", err)
+				}
+			} else if err != nil || len(api.deleted) != 1 || api.deleted[0] != "machines:pc-p1/replace-me" {
+				t.Fatalf("replacement did not delete the requested machine: %v, %v", err, api.deleted)
+			}
+		})
 	}
 }
 
