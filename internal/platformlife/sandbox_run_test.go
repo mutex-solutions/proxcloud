@@ -595,6 +595,12 @@ func TestSeparateSandboxWaitStartsAgainWhenItsMachinesRun(t *testing.T) {
 			t.Errorf("separate sandbox Cilium wait: %s", s.Message)
 		}
 	}
+	p.sbx.drop(seedNS + "kube-system/pods/cilium-abcde")
+	agent := blockedPull("agent-abc", map[string]any{"app": "agent-sandbox-controller"}, "example/agent:v1", "ErrImagePull")
+	p.sbx.put(seedNS+"agent-sandbox-system/pods/agent-abc", agent)
+	if s := look("has not filled"); !strings.Contains(s.Message, "example/agent:v1") || !strings.Contains(s.Message, "ErrImagePull") {
+		t.Errorf("separate sandbox controller wait: %s", s.Message)
+	}
 	_, in, _ := p.state.snapshot()
 	built := in.Status.Sandbox.BuiltAt
 	if built == nil || waiting.Deadline == nil || !waiting.Deadline.Equal(built.Add(waveStall)) {

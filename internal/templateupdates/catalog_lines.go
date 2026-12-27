@@ -101,10 +101,11 @@ func (s catalogSelection) discoverVM(ctx context.Context, reg Registry, portal s
 	// offers the built-in plans alone.
 	plans := catalogLinePlans(s.document, portal)
 	if s.store.db != nil {
-		items, _, err := s.store.inventory(ctx, portal)
+		items, active, err := s.store.inventory(ctx, portal)
 		if err != nil {
 			return nil, err
 		}
+		s.document = active // use the same snapshot for withdrawals and offered images
 		plans = plans[:0]
 		for _, item := range items {
 			plans = append(plans, item.catalogLinePlan)

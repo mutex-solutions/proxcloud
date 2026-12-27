@@ -767,5 +767,8 @@ func (s *Service) ReplaceMachine(ctx context.Context, clusterID, machine string,
 			return ErrLastReadyNode
 		}
 	}
+	if err := s.checkReplacementTemplate(ctx, ns, clusterID, app, target, machines); err != nil {
+		return err
+	}
 	return s.api.DeleteCR(ctx, capiGroup, capiVersion, "machines", ns, machine)
 }

@@ -203,8 +203,7 @@ func prepullInit(pod map[string]any) (int, string) {
 			continue
 		}
 		why, _ := dig(s, "state", "waiting", "reason").(string)
-		switch why {
-		case "ErrImagePull", "ImagePullBackOff", "PodInitializing":
+		if pullError(why) || why == "PodInitializing" {
 			return i, why
 		}
 		break

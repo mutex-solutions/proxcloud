@@ -1,9 +1,8 @@
 // Package templateupdates discovers newer published VM and sandbox templates on GitHub Packages
 // (ghcr.io) and drives the admin "update" actions (docs/template-updates.md).
 //
-// Every GitHub REST and GHCR registry call is authenticated with the operator's personal access
-// token (classic, read:packages) from the GitHub integration. There is no anonymous fallback for
-// listing: without a token the surface reports "configure the GitHub integration". The token is
+// REST listings require the GitHub integration. Without one, public VM images use the signed
+// catalog and a repository-scoped anonymous registry token instead. A saved token is
 // never logged, returned, stored in a job payload or placed in an error string.
 package templateupdates
 
@@ -42,6 +41,7 @@ type RateLimitError struct {
 	Reset            time.Time // zero when unknown
 	RetryAfter       time.Duration
 	Resource         string
+	anonymous        bool
 }
 
 func (e *RateLimitError) Error() string {
@@ -54,6 +54,9 @@ func (e *RateLimitError) Error() string {
 	}
 	if e.RetryAfter > 0 {
 		msg += "; retry after " + e.RetryAfter.String()
+	}
+	if e.anonymous {
+		msg += "; wait or save a classic GitHub token with read:packages under Integrations"
 	}
 	return msg
 }
@@ -122,6 +125,11 @@ func NewClient(token string, o Options) (*Client, error) {
 	if strings.ContainsAny(token, " \t\r\n") || len(token) > 512 {
 		return nil, errors.New("github token is malformed")
 	}
+	return newRegistryClient(token, o), nil
+}
+
+// A blank token is for public VM registry reads only, never REST.
+func newRegistryClient(token string, o Options) *Client {
 	c := &Client{token: token, apiBase: DefaultAPIBase, registry: DefaultRegistry, scheme: "https",
 		requestTimeout: o.RequestTimeout, blobIdle: o.BlobIdleTimeout}
 	if o.APIBase != "" {
@@ -156,6 +164,10 @@ func NewClient(token string, o Options) (*Client, error) {
 	// Never forward the Authorization header across a redirect to another host (blob storage):
 	// net/http drops it on a cross-domain hop already; this also refuses non-https redirects.
 	redirect := func(req *http.Request, via []*http.Request) error {
+		// Only blob downloads may leave the registry on an anonymous pull.
+		if c.token == "" && !strings.Contains(via[0].URL.Path, "/blobs/") {
+			return http.ErrUseLastResponse
+		}
 		if len(via) >= 5 {
 			return errors.New("too many redirects")
 		}
@@ -169,7 +181,7 @@ func NewClient(token string, o Options) (*Client, error) {
 	}
 	c.http = &http.Client{Transport: rt, Timeout: c.requestTimeout, CheckRedirect: redirect}
 	c.blob = &http.Client{Transport: rt, CheckRedirect: redirect}
-	return c, nil
+	return c
 }
 
 // String, GoString, Format and LogValue redact the client: formatting it (%v, %+v, %#v, slog)
@@ -249,6 +261,9 @@ func classify(res *http.Response, body []byte) error {
 }
 
 func (c *Client) restGet(ctx context.Context, path string, q url.Values, out any) (http.Header, error) {
+	if c.token == "" {
+		return nil, ErrNoToken
+	}
 	ctx, cancel := context.WithTimeout(ctx, c.requestTimeout)
 	defer cancel()
 	u := c.apiBase + path

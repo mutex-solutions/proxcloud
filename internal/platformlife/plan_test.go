@@ -135,7 +135,7 @@ func thirdPartyRefused(c PlanChange) bool {
 // a BOM with this build's Kubernetes pins may make that move: 0.16.0-rc.1, 0.16.0 and 0.16.1. 0.17.0-rc.1, 0.17.0 and 0.17.1 have
 // this build's third-party charts and platform cluster already. From them the plan moves the release, the two provider
 // images, the two tenant charts, the platform chart's three rows and the services gateway. It adds workload/registry,
-// pc-platform/etcd.cpu, evictAfterSeconds and objectstore.tmpDir. From 0.18 the release, both provider images,
+// pc-platform/etcd.cpu, evictAfterSeconds and objectstore.tmpDir. From 0.17 and 0.18 the Kamaji pull policy changes. From 0.18 the release, both provider images,
 // the tenant cluster chart and the three platform chart rows change. Only 0.18.0-rc.1 and 0.18.0 also move the
 // gateway. None of these upgrades replaces a machine.
 // The plan of the three before 0.17.0-rc.1 is
@@ -171,6 +171,7 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	platform, evict := "/tenantCharts.kubernetes", ClusterName+"/"+evictRow
 	stored := ClusterName + "/" + storeTmpRow // only a BOM with the stores has them restart
 	own := []string{"seed/capi", "workload/capi-tenant", "workload/platform"}
+	withPullPolicy := []string{"seed/capi", "workload/capi-tenant", ClusterName + "/" + kamajiPullRow, "workload/platform"}
 	// The platform cluster's rows of wave 0 and 1, in the BOM's order, and Kamaji's of wave 2 before the stores'.
 	early := []string{"workload/cilium", "workload/cert-manager", "workload/cnpg", barman, "workload/proxmox-csi"}
 	kamaji := []string{"workload/kamaji-crds", "workload/kamaji-etcd"}
@@ -189,7 +190,7 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	} {
 		switch {
 		case strings.HasPrefix(release, "0.18."):
-			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform}, own)
+			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform}, withPullPolicy)
 			if release != "0.18.1" {
 				rows[release] = append(rows[release], gateway)
 			}
@@ -197,7 +198,7 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 			// Of the images only the Cluster API provider for Proxmox moves, and with it the clusterctl image that carries its manifest. The third-party charts, the platform cluster's own chart and the sandbox chart stay. The gateway's chart moves
 			// and the registry is added. etcd takes its CPU request in a row of its own, because no row of kamaji-etcd says that its members are replaced. The controllers that
 			// leave a lost machine early add evictAfterSeconds, and the stores add objectstore.tmpDir.
-			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform, "/tenantCharts.database"}, own, []string{gateway, registry, "pc-platform/etcd.cpu", evict, stored})
+			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform, "/tenantCharts.database"}, withPullPolicy, []string{gateway, registry, "pc-platform/etcd.cpu", evict, stored})
 		case strings.HasPrefix(release, "0.16."):
 			// The Kubernetes pins are this build's: the release line, the two images of the machine provider, the tenant
 			// charts, the third-party charts, the product's own charts, the component this BOM adds and the sandbox chart.

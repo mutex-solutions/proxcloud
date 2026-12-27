@@ -19,7 +19,7 @@ const roomAnnotation = "proxcloud.io/room-for-release"
 // gate after each wave and the growth of etcd. With the limits of its chart it restarts in a loop (#1094), and the run
 // then waited for it to its deadline.
 //
-// The Application is applied as the installed BOM renders it, with only the resources replaced: the same version, so no
+// The Application keeps its installed image and gets the target resources and pull policy: the same version, so no
 // API server of a tenant is replaced. Nothing is done when its limits are there or larger already, or once the
 // Application has left the installed version: Kamaji never goes back.
 func (x *acq) kamajiRoom(ctx context.Context, seed, wl *kamajik8s.Client) error {
@@ -52,7 +52,12 @@ func (x *acq) kamajiRoom(ctx context.Context, seed, wl *kamajik8s.Client) error 
 	a.obj = objs[slices.IndexFunc(objs, func(o map[string]any) bool { return str(o, "metadata", "name") == applicationName(a.c) })]
 	if !enough {
 		a.obj["metadata"].(map[string]any)["annotations"] = map[string]any{roomAnnotation: x.bom.Release}
-		dig(a.obj, "spec", "source", "helm", "valuesObject").(map[string]any)["resources"] = resources
+		values := dig(a.obj, "spec", "source", "helm", "valuesObject").(map[string]any)
+		values["resources"] = resources
+		if dig(x.bom.Components[to].Values, "image", "pullPolicy") == "IfNotPresent" {
+			image, _ := values["image"].(map[string]any)
+			values["image"] = applyValuesDelta(image, map[string]any{"pullPolicy": "IfNotPresent"})
+		}
 		if err := x.check(ctx); err != nil {
 			return err
 		}
@@ -80,7 +85,7 @@ func (x *acq) kamajiRoom(ctx context.Context, seed, wl *kamajik8s.Client) error 
 			why += ", Deployment " + a.c.Namespace + "/" + a.c.Name + ": " + down
 		}
 		return waiting(CodeComponentUnhealthy, "Waiting for the installed Kamaji controller (%s) to be available with the CPU and memory limits of release %s, which this run gave it: "+
-			"the upgrade needs it before it is replaced. %s. %s", a.c.Chart.Version, x.bom.Release, why, clip(strings.TrimSuffix(detail, "; ")))
+			"the upgrade needs it before it is replaced. %s.%s %s", a.c.Chart.Version, x.bom.Release, why, componentPullHint(ctx, wl, a.c), clip(strings.TrimSuffix(detail, "; ")))
 	}
 	return x.recordReceipt(ctx, func(r *StageReceipt, in *Installation, _ *Secrets) {
 		r.KamajiRoom = true

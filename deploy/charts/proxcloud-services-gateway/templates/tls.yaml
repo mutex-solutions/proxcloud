@@ -53,7 +53,8 @@ spec:
   privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
   issuerRef: {name: s3-ca-issuer, kind: Issuer, group: cert-manager.io}
   usages: [server auth, client auth]
-{{- else if eq $mode "acme-dns-cloudflare" }}
+{{- else if eq $mode "acme-dns-cloudflare" "issuer" }}
+{{- if eq $mode "acme-dns-cloudflare" }}
 apiVersion: cert-manager.io/v1
 kind: Issuer
 metadata: {name: s3-acme, namespace: {{ .Release.Namespace | quote }}}
@@ -67,6 +68,7 @@ spec:
           cloudflare:
             apiTokenSecretRef: {name: s3-acme-cloudflare, key: api-token}
 ---
+{{- end }}
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata: {name: s3-gateway, namespace: {{ .Release.Namespace | quote }}}
@@ -76,11 +78,15 @@ spec:
   duration: 2160h
   renewBefore: 720h
   privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
+{{- if eq $tls.mode "issuer" }}
+  issuerRef: {name: {{ $tls.issuerRef.name | quote }}, kind: {{ $tls.issuerRef.kind | quote }}, group: cert-manager.io}
+{{- else }}
   issuerRef: {name: s3-acme, kind: Issuer, group: cert-manager.io}
+{{- end }}
   usages: [server auth, client auth]
 {{- else if eq $mode "upload" }}
 {{- /* No cert-manager objects: the platform writes the tlsSecretName Secret from the operator's stored certificate. */}}
 {{- else }}
-{{- fail (printf "tls.mode %q is not supported: use internal, upload or acme-dns-cloudflare" $mode) }}
+{{- fail (printf "tls.mode %q is not supported: use internal, upload, acme-dns-cloudflare or issuer" $mode) }}
 {{- end }}
 {{- end }}

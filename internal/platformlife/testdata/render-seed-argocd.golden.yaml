@@ -946,6 +946,8 @@ applications:
           skipCrds: true
           valuesObject:
             defaultDatastoreName: default
+            image:
+              pullPolicy: IfNotPresent
             kamaji-etcd:
               deploy: false
             nodeSelector:

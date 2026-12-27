@@ -241,7 +241,7 @@ func (x *acq) seedK3s(ctx context.Context) error {
 		}
 		return waiting(TimeoutCode(stageSeedK3s), "The Job %s/%s ended and k3s was restarted; the seed's node still reports k3s %s.", ns, name, live)
 	}
-	return waiting(TimeoutCode(stageSeedK3s), "The Job %s/%s runs; the seed's node reports k3s %s.", ns, name, live)
+	return waiting(TimeoutCode(stageSeedK3s), "The Job %s/%s runs; the seed's node reports k3s %s.%s", ns, name, live, podPullHint(ctx, seed, ns, "job-name="+name))
 }
 
 // noteSnapshot records the etcd snapshot the upgrade Job saved, by its real name: on the installation

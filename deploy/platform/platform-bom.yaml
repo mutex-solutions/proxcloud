@@ -225,7 +225,9 @@ components:
     chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: kamaji, version: 26.12.4-edge, digest: "sha256:6663c158cedfe6ee46677db63ba29845d1ebe70c6397eb1e3b37f83e265faecf"}
     upgradeFrom: ["26.11.2-edge"]
     group: kamaji
-    values:                        # installed by the pair's row in thirdPartyDeltas (plan.go)
+    values:
+      # The mirror pins the image by appVersion. A restart should not need Docker Hub if the node has it.
+      image: {pullPolicy: IfNotPresent}
       # The chart's own limits (200m, 100Mi) restart the controller in a loop once a tenant cluster exists (#1094).
       # 1Gi is for 26.11.2-edge, which gets these before the upgrade needs it (kamajiroom.go): it caches every namespace.
       resources: {limits: {cpu: "1", memory: 1Gi}, requests: {cpu: 100m, memory: 128Mi}}
