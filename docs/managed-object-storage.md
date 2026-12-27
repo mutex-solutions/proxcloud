@@ -137,9 +137,8 @@ Services tab, are under the region key of the Proxmox provider (`config.regions`
   does not write to the store: the name of a bucket deleted past the portal stays in the project's policy until a bucket
   of that name is created through the portal. One made by hand with the root key before that is open to this project. A bucket
   bills on `size_gb` (used, rounded up to whole GB) at 0.0000274 per GB-hour (0.02 per GB-month), storage only.
-  After a restart the store goes on from its last count until it has counted again, and longer for a bucket that is written to all
-  the time: that misses what was written and deleted between that count and the restart, and
-  [bills use it meanwhile](#the-size-of-a-large-bucket).
+  After a restart the store can report an old count. From v0.18.1 the portal checks the count against the store's start time
+  before [using it for billing](cloud-integration.md#sizes-after-a-restart-of-a-rustfs-store).
   On a platform release before 0.18.0 [the sizes can be wrong, and far too small](#the-size-of-a-large-bucket).
 
 ### The size of a large bucket
@@ -182,14 +181,17 @@ files have no name there and are gone when they are closed, also after a crash.
 
   The line `Scanner cycle deadline expired` in the log of the store says that a count was cut and is still under way. It is no fault, and on a
   store of this size it comes again in later counts.
-- **Until then all buckets of the store have the size of its last count from before the restart**, with what was written and deleted since the
-  restart, and each hourly charge uses it. So **a bucket that was emptied shortly before the restart can be charged at its old size for these
-  hours**. On a store that had stopped counting the last count can be old: there it is also a bucket that was emptied long before. With a price by
-  the month the running month is charged at that size. The count corrects the size, and nothing that was charged is taken off. The same
-  holds for every other restart of a store.
-- **A bucket that is written to all the time can stay wrong after the count too**, too large or too small, and is charged so. The store goes on
-  adding to its old count there, until it counts the bucket in a pause of its writes. In a test an emptied bucket in which one object was
-  overwritten again and again kept its old size until the writes stopped, while a bucket beside it was right after the first count.
+- **From v0.18.1**, when the portal can tell that the count predates the restart, it keeps the last known size until a new
+  count. If a bucket changed during a count, it can use what the count found instead of the running total. When the store
+  gives no date or uptime, or runs for 24 hours without a completed count, the portal can still use a stale size
+  ([details](cloud-integration.md#sizes-after-a-restart-of-a-rustfs-store)).
+- **An older portal** bills each hour using the last count before the restart plus writes and deletions since the restart.
+  It misses changes between that count and the restart. **A bucket emptied in that interval can be billed at its old size
+  for hours.** Where the store stopped counting, even a bucket emptied long ago can be affected. The next count corrects
+  the size, not past charges.
+- **On an older portal a busy bucket can stay wrong even after the count.** The store keeps adding to its old count until
+  it counts the bucket during a pause in writes. In a test, an emptied bucket in which one object was overwritten again and
+  again kept its old size until the writes stopped. A bucket beside it was right after the first count.
 - **Bills use the counted size then**, from the first sync that reads it: it can be much larger, or smaller. With the built-in billing no hour
   before is billed at it, and nothing billed before is changed, also not where the size was too large. With a price by the month the running
   month is charged at a larger size, as after every growth, and a smaller one takes nothing off. A

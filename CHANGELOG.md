@@ -7,6 +7,167 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-27
+
+The first patch of `v0.18`, without a candidate. The portal stops billing for what a successful Remove deletes.
+**Upgrading alone does not stop charges from an earlier removal or refund them.** Check old providers before
+installing again. After a RustFS restart, the next sync can change the size used for billing. See the
+[upgrade steps](docs/releases/v0.18.1.md#upgrade).
+
+The app chart, installer pin, Compose default and platform BOM move to `0.18.1` / `v0.18.1`. The build keeps 52
+previous BOMs, through `0.18.0`. From that version only the services gateway pin changes, from 0.4.0 to 0.4.2.
+Upgrade the portal first, then the platform. With unchanged settings, the platform upgrade restarts no machine,
+database, store, customer API server or etcd member. Without object storage, it only records the release.
+
+From `v0.17.x`, follow the [v0.18.0 steps](docs/releases/v0.18.0.md#upgrade) with the patch version. Before the
+first start from `v0.17.0`, copy disks left by deleted customer clusters: the upgrade can delete them permanently.
+Move customer clusters to chart 0.3.2 before replacing nodes. The old storage driver can format a disk with data.
+
+The entries below describe the changes as they merged.
+
+### Upgrade notes
+
+- **An upgrade does not end charges for data an earlier release deleted.**
+  - If you switched off object storage with its data and the platform still runs, leave storage off. Start another apply with
+    `deleteData: "delete the data"`. You cannot switch the stores back on there.
+  - If you removed managed services, check the old providers before you install again. The Remove erased the keys.
+    Confirm each deleted store or registry by provider id through the API. This also works if you disabled the provider
+    or switched off storage first. A repeat Remove alone cannot end those charges.
+  - There is no automatic refund. Check the bills since the first run against the provider ids and row counts in the API log
+    ([What a Remove ends](docs/managed-services.md#what-a-remove-ends)).
+- **You cannot switch on or repoint a store or registry while a run removes it or after the data is gone** (`409`).
+  Add a new provider for a cluster or store of your own.
+- **A Remove leaves a provider you pointed at your own cluster or store in use**, with its customers' resources and bills.
+  Rename it if the next install stops with `provider_conflict` instead of overwriting its connection. **Sandboxes are different:**
+  the first Remove disables the sandbox provider wherever it points. If you give it another kubeconfig and switch it on after
+  the Remove, repeating that Remove leaves it on
+  ([details](docs/managed-services.md#a-provider-that-you-pointed-at-your-own-cluster-or-store)).
+- **A bucket cannot be created on a disabled object storage provider** any more (`409`). The console did not offer it.
+- The upgrade itself changes no provider, resource or bill.
+
+- **Node leg on a node with a wider source NAT rule of your own: run the node leg command again, with the address empty.** The
+  update changes nothing on a node: a site that does nothing keeps its leg and works as before. Without such a rule there is
+  nothing to do. The command keeps the address, closes the path at no moment, and says so when the package `nftables` is missing.
+  Take the undo from the new [managed-services.md](docs/managed-services.md) afterwards: it removes a leg of either form, and
+  the one of v0.17 stops at the new file and changes nothing.
+
+- **No migration is needed.** The portal does not guess when RustFS counted a bucket. If the bucket has no recorded count time, the portal checks the store's last completed count instead.
+- **After a RustFS restart**, billing keeps the last known size if the portal can tell that the bucket's last count predates the restart. The next count can take minutes or, on large stores, hours. If the store omits its response date or any online server's uptime, the portal uses the reported size even if it is stale. The same applies if no count finishes within 24 hours of startup.
+- Ceph and stores without count information, including the installer's RustFS 1.0.4, are read as before.
+
+- **Object storage** (#1457). Upgrade the platform to get the second try on an unanswered S3 read
+  (`proxcloud-services-gateway` 0.4.2). From 0.18.0 or its candidate the stores keep running. From 0.17.1 they
+  restart first, once each. The gateway replaces its two pods one at a time. New requests can fail for a few
+  seconds. The old pod gets 295 seconds to finish what it holds, or 30 on a platform before 0.17. Repeat a
+  transfer that was cut. No machine is replaced.
+
+### Changed
+
+- **The build keeps the BOM of `0.18.0`** (#1450). Platforms installed by `v0.18.0` or upgraded to it can still
+  apply their settings without `bom_unsupported`. `deploy/platform/previous/0.18.0.yaml` matches the tag byte for byte
+  (sha256 `6a04c6bcba7e0c1b9ea33cffded66d164134374f10b51a54892112a9c1314ec4`). The branch BOM moves to `0.18.1-dev`
+  with the same pins, and `PortalVersion` with it.
+
+- **CI waits longer for a registry that is too busy** (`.github/scripts/bom_verify.py`). An answer `429` is tried again
+  after 20, 40, 60 and 60 seconds instead of 2 and 4. The version check failed when Amazon's public registry limited
+  the address that hosted runners share. Its report now shows the whole error.
+
+- **A download that breaks off no longer fails a run of our tests** (`.github/scripts/retry.sh`, `.github/workflows/`;
+  no product code, a site that updates sees nothing of it). Go modules, the images that the integration tests start, the
+  charts that the Go tests render, the Helm chart repositories, the Packer plugins and Trivy's database had one try, and a
+  single lost answer made the whole run red. They now have three. Pins and checksums are checked as before, and a failed
+  test is still never run again. A console test that went from one page to another and back before the first had shown now
+  waits for it ([docs/ci-release.md](docs/ci-release.md#the-go-test-jobs)).
+
+### Fixed
+
+- **A new load balancer VM on a slow or busy node no longer starts its installation many times over**
+  (`internal/cloud/pve/lb.go`, `lbpair.go`, `lblvs.go`). Until `apt-get` ran, every try of the portal, one each 10 seconds,
+  started the installation again, and each one first reloaded the VM's systemd four times. Where that took longer than the
+  time between two tries, the installations waited for each other and the packages waited with them: the load balancer
+  could stay in `BUILD` for many minutes. One installation runs at a time now.
+- **A change to a load balancer no longer switches SSH off again on VMs where it is off.** Each change reloaded the VM's
+  systemd four times for it. On a busy VM this could take longer than the 30 seconds a change has, and the change was
+  reported as not taken. SSH is still switched off, on every VM, whenever it is found on.
+- **After the update** nothing has to be done for a load balancer that works: none gets a push for it. One that is in `BUILD`
+  while the API is updated goes on installing in its VM, and gets its first configuration from a services sync, as before
+  this release: the next one, or the one after it where the VM still installs at that moment. The sync runs every
+  15 minutes where the site runs the scheduler (`PROXCLOUD_JOBS_SCHEDULER_ENABLED`, off by default). Without it start the
+  sync with `POST /api/v1/admin/job/external-service/sync`, or change the load balancer once its VM is ready.
+
+- **Two concurrent requests can no longer take the last DNS zone slot** (`internal/platform/project/cloud_zones.go`).
+  After PowerDNS accepts a zone, the portal saves its row without waiting for a quota check. It clears the reservation
+  under the project’s quota lock so a check that missed the new row still sees the reservation. If cleanup fails,
+  the create still succeeds and the zone counts once.
+
+- **What a Remove of managed services deleted is no longer billed** (`internal/platformlife/runner.go`,
+  `internal/platform/admin/platform.go`). The images in the container registry and the buckets of the managed store were deleted, and
+  every project went on paying for them at the size that was read last, for good. Their rows now end in the write that wipes the
+  records of the platform, the last step of the Remove, and so do those of clusters and databases that were lost with it. The hour
+  in which it ended is the last one billed. A Remove that failed or was cancelled before it ends nothing, and neither does an outage
+  ([What a Remove ends](docs/managed-services.md#what-a-remove-ends)).
+- **The same for the buckets when object storage alone is switched off with its data** (`internal/platformlife/objectstore_off.go`).
+  The apply also disables the object storage provider now, before it deletes anything.
+- **A project can be deleted after a Remove or a switch-off** (`internal/platform/project/teardown.go`). Its deletion waited without
+  end for a registry, a store or a cluster that was gone, or for its backup user on the internal store. While they are only away it
+  still waits.
+- **A late reply from a store cannot restart charges** after removal or put an old bucket on the next store. If the store
+  changes during bucket creation, check the bucket list before trying again (`409`).
+- **A save of a provider no longer undoes a concurrent switch-off** (`internal/platform/admin/externalservicemut.go`).
+  A conflicting backup edit returns `409`. After switch-off you can save an external backup destination.
+
+- **A bucket can be created again after the managed object store was removed and installed again**
+  (`internal/cloud/client/objectstore_rustfs.go`, `internal/platform/project/cloud_writes.go`). The new store did
+  not know the project's S3 user, so the create answered `500`. It now answers `409` and asks to rotate the
+  project's S3 credentials, which makes the user again; the bucket it made is removed.
+
+- **A tenant's connection to the platform no longer fails when it is opened in the middle of a network reload on such a node**
+  (#1167, `internal/cloud/pve/legscript.go`). The hook of another interface put its wider rule first at every reload, and until the
+  leg's rule was first again, new connections went out with the wrong source and never opened. The leg now has a NAT chain of its own (nftables
+  table `ip proxcloud_leg`), which the kernel asks before every rule of iptables and which a reload leaves in place. In 40 reloads
+  93 of 2,169 connections failed before and 0 of 2,259 do now. A NAT rule that a service adds later no longer cuts tenants off
+  either. On a node without such a rule no connection failed before.
+
+- **S3 object reads** (`proxcloud-services-gateway` 0.4.2). A GET or HEAD of one object could end in a 504 when
+  the store left the request unanswered. After 12 seconds without a first byte, the gateway tries once more with
+  the usual 60-second timeout. It does not retry writes, lists or multipart operations, or cut short a download.
+
+- **RustFS bucket usage after a restart.** An emptied bucket could be billed at its old size again, and a growing bucket at too little. The portal now checks counts against the store's start time. For a bucket that changed during a count, it can use what the count found instead of the running total. See [how the portal chooses a size](docs/cloud-integration.md#sizes-after-a-restart-of-a-rustfs-store).
+- A delayed refresh no longer overwrites a newer count. Removing a quota takes effect even while the previous size is held.
+
+- **Managed services: a change made right after you come back to the page is no longer lost**
+  (`web/admin/src/pages/platform/PlatformPage.tsx`). The operator console first showed the settings of your last visit
+  and read them again behind that. When they had changed meanwhile, in another tab or by somebody else, the form started
+  anew and what you had just ticked or typed was gone. The page now reads them on every visit and shows them, and the
+  state beside its title, only when that read has ended. A read that was still running when you left the page is ended
+  and does not count.
+
+### Security
+
+- **The mcp-gateway template's npm servers load axios 1.22.0 and hono 4.13.26.** These versions fix two open
+  advisories: GHSA-26pv-57r2-4g6r (axios >=1.0.0 <1.22.0) and GHSA-fchq-xxfc-3c5m (hono <4.13.26), through
+  `overrides` in package.json with the lock regenerated. The Dockerfile's version check fails the build when a copy
+  differs. The template images a site runs do not change with this; a site runs the images it has until its
+  templates move.
+
+### Verified on test sites
+
+- On a test build of these changes, seven sites upgraded under customer load: two from `v0.18.0`, five from `v0.17.x`.
+  Three of them lost the power of platform machines meanwhile.
+  Of 984,463 acknowledged records compared, none was missing or changed.
+
+### Known limits
+
+- The hour in which a Remove finishes is billed. Servers, volumes and load balancers left behind are still billed.
+  For clusters and databases lost with an earlier Remove, repeat the Remove through the API while the original
+  cluster API address is still in the settings. This does not settle old stores or registries. Confirm each one
+  separately and only after checking it: charges end at confirmation, not at the earlier removal.
+- A new RustFS count can change charges in either direction. With a monthly price a larger size can raise the
+  current month's charge, but a smaller size gives no credit. The built-in billing service does not recalculate past hours.
+  Each managed store still has one copy. Keep a backup elsewhere.
+- The second attempt at a read can fail too. Keep client retries. The platform cannot be downgraded; restoring a
+  [Compose backup](deploy/compose/README.md#upgrade) loses portal changes since the backup.
+
 ## [0.18.0] - 2026-12-27
 
 The minor release after `v0.17.1`. Projects can have a container registry and MariaDB databases. The portal can

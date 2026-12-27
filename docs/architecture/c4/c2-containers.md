@@ -387,6 +387,8 @@ A platform run installs it with the object stores, where the settings ask for th
 tenant store alone. The admin API of both stores is on two ports of its own, 9443 and 9444, for the networks the operator
 names ([more](../../managed-object-storage.md#the-admin-path)).
 The gateway runs in its own namespace, separate from both store namespaces. Its TLS Secret stays with the gateway.
+From platform BOM 0.18.1, gateway chart 0.4.2 retries a single-object GET or HEAD once if the store sends no bytes
+in 12 seconds. It does not retry writes, lists or multipart operations.
 
 ```mermaid
 flowchart LR
