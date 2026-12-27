@@ -194,6 +194,7 @@
 /api/v1/admin/platform/installations/{id}/plan GET
 /api/v1/admin/platform/installations/{id}/platform-kubeconfig GET
 /api/v1/admin/platform/installations/{id}/preflight POST
+/api/v1/admin/platform/installations/{id}/removed-provider/{serviceId} POST
 /api/v1/admin/platform/installations/{id}/runs GET POST
 /api/v1/admin/platform/installations/{id}/runs/{runId} GET
 /api/v1/admin/platform/installations/{id}/runs/{runId}/cancel POST
@@ -448,7 +449,7 @@
 /api/v1/project/{id}/billing GET=get_project_billing
 /api/v1/project/{id}/billing/{billingProfileId} POST
 /api/v1/project/{id}/cancel DELETE
-/api/v1/project/{id}/certificate-options GET:read
+/api/v1/project/{id}/certificate-options GET:read=list_dns_providers
 /api/v1/project/{id}/certificates GET:read POST:manage
 /api/v1/project/{id}/certificates/check POST:manage
 /api/v1/project/{id}/certificates/{certId} DELETE:manage GET:read PUT:manage
@@ -460,7 +461,7 @@
 /api/v1/project/{id}/cloud/{resourceId}/records GET:read=list_dns_records
 /api/v1/project/{id}/cloud/{resourceId}/upload-bucket-file POST:manage
 /api/v1/project/{id}/cost-info GET=get_project_cost
-/api/v1/project/{id}/dns-credentials GET:read POST:full
+/api/v1/project/{id}/dns-credentials GET:read=list_dns_credentials POST:full
 /api/v1/project/{id}/dns-credentials/{credId} DELETE:full PUT:full
 /api/v1/project/{id}/dns-credentials/{credId}/check POST:full
 /api/v1/project/{id}/dns-lookup POST:manage

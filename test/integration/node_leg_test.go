@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 
@@ -99,7 +100,9 @@ func TestNodeLeg(t *testing.T) {
 	}
 	var build strings.Builder
 	node, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{Started: true, ContainerRequest: testcontainers.ContainerRequest{
-		FromDockerfile:     testcontainers.FromDockerfile{Context: "images", Dockerfile: "node-leg.Dockerfile", BuildLogWriter: &build},
+		// the build needs the mirrors only, and a container network has no way out on a Docker host without NAT
+		FromDockerfile: testcontainers.FromDockerfile{Context: "images", Dockerfile: "node-leg.Dockerfile", BuildLogWriter: &build,
+			BuildOptionsModifier: func(o *client.ImageBuildOptions) { o.NetworkMode = "host" }},
 		Cmd:                []string{"sleep", "infinity"},
 		Files:              files,
 		HostConfigModifier: func(hc *container.HostConfig) { hc.Privileged = true },
@@ -155,6 +158,7 @@ eq "deleted in 20 reloads" "$(deleted '192\.168\.140|lookup 140')" 0; intact; pv
 		{"takeover: a scope link route", `BEFORE=$LEG/24 KEEP='table 140|lookup 140'; make() { hand scope link; }; ` + takeover},
 		{"takeover: the file of the docs", `BEFORE=$LEG/24 KEEP='table 140|lookup 140'; make() { cp /leg/docs /etc/network/interfaces.d/pc-tenant-leg; reload; }; ` + takeover + `kept /leg/docs`},
 		{"takeover: the /32 file of a production site", `BEFORE=$LEG/32 KEEP='192\.168\.140|lookup 140'; make() { cp /leg/production /etc/network/interfaces.d/pc-tenant-leg; reload; }; ` + takeover + `kept /leg/production`},
+		{"takeover: the command's file from before v0.18", `BEFORE=$LEG/32 KEEP='192\.168\.140|lookup 140'; make() { leg 2; sed -i '/proxcloud_leg/d' /etc/network/interfaces.d/zz-proxcloud-tenant-leg; nft delete table ip proxcloud_leg; }; ` + takeover},
 
 		// ifupdown2 does not wait for its lock: a reload that starts in the moment of the command's change says so and ends.
 		{"started while a reload runs", `sdn 12; boot
@@ -193,9 +197,9 @@ grep -q "^NOT COMPLETE: " /run/out; eq "commands left" "$(grep -c '^  ' /run/out
 
 		// The file is the undo's only when every line is the one that the command wrote.
 		{"the undo of a changed file", `boot; F=/etc/network/interfaces.d/zz-proxcloud-tenant-leg
-for change in 's|post-up iptables.*|address 2001:db8:9::1/64|' 's|post-up ip route.*|post-up ip route replace 198.51.100.0/24 dev vmbr0|' 's/pref 1401/pref 1402/' '$a address 192.168.140.3/32' '/pref 1400/d'; do
+for change in 's|post-up iptables.*|address 2001:db8:9::1/64|' 's|post-up ip route.*|post-up ip route replace 198.51.100.0/24 dev vmbr0|' 's/pref 1401/pref 1402/' '$a address 192.168.140.3/32' '/pref 1400/d' 's/priority 90/priority 95/' '/proxcloud_leg/p' '/post-up iptables/{h;d};/proxcloud_leg/G'; do
   leg 2; sed -i "$change" $F; stops undo "is not as the command wrote it.*iface plat140"; rm $F; leg none
-done; sed -i 's/^    /\t/; s/$/ /; 1i # mine' $F; bash /leg/undo; gone`},
+done; sed -i 's/^    /\t/; s/$/ /; 1i # mine' $F; bash /leg/undo; gone; leg 2; sed -i '/proxcloud_leg/d' $F; bash /leg/undo; gone # as before v0.18`},
 
 		// The kernel drops every route over a bridge with its last address, and takes the first rule that matches in part.
 		{"the undo stops before it takes something else away", `boot; leg 2
@@ -236,7 +240,7 @@ for form in docs production; do
   cat /leg/$form /run/lines > $OLD; reload; six; stops none "pc-tenant-leg is not one leg .*: \"address $V6\" \"post-up ip route replace 198.51.100.0/24 dev vmbr0\"\\..*below a line \"iface plat140\" of their own"; six; stops 2 "is not one leg"
   cp /leg/$form $OLD; { echo 'iface plat140'; cat /run/lines; } > /etc/network/interfaces.d/lan6; leg none; six; reload; six; eq address "$(have)" $LEG/32
   rm /etc/network/interfaces.d/lan6; reload; intact; kept /leg/$form
-  cat /run/lines >> $NEW; stops none "zz-proxcloud-tenant-leg is not one leg .*\"address $V6\""; stops undo "is not as the command wrote it"; sed -i '8,$d' $NEW; bash /leg/undo; gone; reload; ip route del 198.51.100.0/24 2>/dev/null || true
+  cat /run/lines >> $NEW; stops none "zz-proxcloud-tenant-leg is not one leg .*\"address $V6\""; stops undo "is not as the command wrote it"; sed -i '9,$d' $NEW; bash /leg/undo; gone; reload; ip route del 198.51.100.0/24 2>/dev/null || true
 done
 # one line each, and it is the one that the message names
 while IFS= read -r line; do { cat /leg/production; echo "    $line"; } > $OLD; stops none "Not a part of it: \"$(printf '%s' "$line" | sed 's/[][\\.*^$]/\\&/g')\"\\."; done <<'X'
@@ -253,6 +257,7 @@ post-up ip rule add pref 1402 from 192.0.2.4 lookup 99
 post-up ip rule list pref 1400 | grep -q . || touch /run/x
 post-up ip route replace 192.168.140.0/24 dev plat140 src 192.168.140.2 table 140 & touch /run/x
 post-up iptables -t nat -I POSTROUTING 1 -s 10.100.0.0/16 -d 192.168.140.0/24 -o plat140 -j MASQUERADE
+post-up nft delete table ip proxcloud_leg
 post-up true \
 X
 # and what a careful hand adds to the leg itself is understood
@@ -294,15 +299,31 @@ printf '# lookup 140\n  # address 192.168.140.2/32\niface plat140\n    mtu 1400\
 own() { eq "the node's rule" "$(ip rule show pref 800 | sed 's/.*from/from/; s/ *$//')" "from 10.0.0.10 to 192.168.140.0/24 lookup 100"; eq files "$(ls /etc/network/interfaces.d | xargs)" "own sdn zz-proxcloud-tenant-leg"; }
 sed -i 's/#post-up.*/post-up true set 1400 rule 1401/' $O; hand; leg none; own; reload; own; leg none; own; eq address "$(have)" $LEG/32; bash /leg/undo; eq rules "$(ip rule | grep -c '^800:')" 1`},
 
-		// The hook of another interface puts a wider SNAT rule first at every reload. The leg's must come before it again, or
-		// the platform sees an address that it has no way back to. The first lines prove that on the form of the docs.
-		{"a wider SNAT rule that every reload puts first", `boot; guests; OLD=/etc/network/interfaces.d/pc-tenant-leg; first() { iptables -t nat -S POSTROUTING 1; }
-W="-s 10.100.0.0/16 -j SNAT --to-source 10.0.0.10"; printf 'iface vmbr0\n    post-up iptables -t nat -D POSTROUTING %s 2>/dev/null; iptables -t nat -I POSTROUTING 1 %s\n' "$W" "$W" > /etc/network/interfaces.d/wide
-cp /leg/docs $OLD; reload; reload; eq "first rule" "$(first)" "-A POSTROUTING $W"; traffic true; eq "connections with the wider rule first" "$OPENED" 0; ip neigh flush dev plat140 # the kernel asked for the machine with the wrong source, and asks again only after a second
+		// The hook of another interface puts a wider SNAT rule first at every reload, and the leg's comes back to the first place
+		// some hooks later. A connection that a tenant opens in between must have the leg's source all the same: the platform sees
+		// an address that it has no way back to otherwise, and the kernel keeps the source for every further try. The hook waits
+		// for one in each reload (gap). The first lines prove that the wider rule cuts tenants off, on the form of the docs, and the last
+		// ones that a connection in the gap fails without the leg's NAT chain, on the command's file as it was before v0.18.
+		// The platform machine has a router that no reply comes back from. (Without a route it would not answer the node's ARP either.)
+		{"a wider SNAT rule that every reload puts first", `boot; guests; ip -n plat route add default via 192.168.140.1; F=/etc/network/interfaces.d; first() { iptables -t nat -S POSTROUTING 1; }
+W="-s 10.100.0.0/16 -j SNAT --to-source 10.0.0.10"; printf 'iface vmbr0\n    post-up iptables -t nat -D POSTROUTING %s 2>/dev/null; iptables -t nat -I POSTROUTING 1 %s; bash -c ". /leg/lib; gap"\n' "$W" "$W" > $F/wide
+cp /leg/docs $F/pc-tenant-leg; reload; reload; eq "first rule" "$(first)" "-A POSTROUTING $W"; traffic true; eq "connections with the wider rule first" "$OPENED" 0
+conntrack -F 2>/dev/null # a later connection from the port of a failed one would go on with its source for two minutes
+leg none; traffic true; eq "failed connections after the command" "$FAILED" 0; [ "$OPENED" -ge 20 ]
 for i in 1 2 3; do
-  if [ $i = 1 ]; then leg none; else reload; fi; eq "first rule, try $i" "$(first)" "-A POSTROUTING -s 10.100.0.0/16 -d 192.168.140.0/24 -o plat140 -j SNAT --to-source $LEG"
-  eq "copies" "$(snat)" 1; traffic true; eq "failed connections, try $i" "$FAILED" 0; [ "$OPENED" -ge 20 ]
-done; bash /leg/undo; gone; eq "first rule" "$(first)" "-A POSTROUTING $W"; kill $SERVER`},
+  rm -f /run/gaps; traffic reload; eq "failed connections, reload $i" "$FAILED" 0; [ "$OPENED" -ge 20 ]; eq "connections in the gap" "$(wc -l < /run/gaps)" 1
+  eq "first rule, reload $i" "$(first)" "-A POSTROUTING -s 10.100.0.0/16 -d 192.168.140.0/24 -o plat140 -j SNAT --to-source $LEG"; eq copies "$(snat)" 1
+done
+iptables -t nat -I POSTROUTING 1 $W; traffic true; eq "failed connections with a wider rule that came later" "$FAILED" 0; leg none
+sed -i '/proxcloud_leg/d' $F/zz-proxcloud-tenant-leg; nft delete table ip proxcloud_leg; traffic reload; [ "$FAILED" -gt 0 ] || { echo "no connection failed without the leg's NAT chain"; exit 1; }
+eq "first rule" "$(first)" "-A POSTROUTING -s 10.100.0.0/16 -d 192.168.140.0/24 -o plat140 -j SNAT --to-source $LEG"; bash /leg/undo; gone; eq "first rule" "$(first)" "-A POSTROUTING $W"; kill $SERVER`},
+
+		// Without a working nft the leg is what it was before v0.18, the command says what is missing, and no reload fails.
+		{"a node without nft", `boot; mkdir /run/bin; ln -s /usr/sbin/* /run/bin; rm /run/bin/nft; P=$PATH; PATH=/run/bin:/usr/bin
+leg 2; grep -q "^NOTE: .*package nftables" /run/out; reload; if grep nft /run/out; then exit 1; fi; PATH=$P
+eq address "$(have)" "$LEG/32"; eq rules "$(rules)" 2; eq SNAT "$(snat)" 1; eq "the leg's NAT chain" "$(first_nat)" ""
+leg none; if grep "^NOTE" /run/out; then exit 1; fi; intact; bash /leg/undo; gone
+PATH=/run/bin:/usr/bin; leg 2; bash /leg/undo; PATH=$P; gone`},
 
 		// The leg's rule comes first, so an exception of the node for some tenant traffic on this bridge would end: the command stops.
 		// A rule for another interface, one for a chain of its own and a wide one do not count.
@@ -338,7 +359,10 @@ done`},
 		// The command sets up the leg. A rule before the leg's can send tenants elsewhere, so it does not say that they arrive.
 		{"another rule comes first", `boot; guests; ip route add default via 10.0.0.1 dev vmbr0 table 100; ip rule add pref 1000 from 10.100.0.0/16 lookup 100; leg 2; intact
 eq "the way of a tenant" "$(ip route get 192.168.140.101 from 10.100.1.5 iif vten1 | grep -c plat140 || true)" 0; grep -q "now test the path from a tenant.*a priority below 1400" /run/out
-if grep -q "platform now sees" /run/out; then echo "nobody looked at the way of a tenant"; exit 1; fi; kill $SERVER`},
+if grep -q "platform now sees" /run/out; then echo "nobody looked at the way of a tenant"; exit 1; fi
+# what goes another way keeps the source it gets there, also while a connection opens and the network is reloaded
+other() { conntrack -L -p tcp -s 10.100.1.5 -d 192.168.140.101 2>/dev/null | grep SYN_SENT | grep -o ' dst=[0-9.]* ' | tail -n 1 | xargs; }
+ip netns exec tenant timeout 1 bash -c '< /dev/tcp/192.168.140.101/6443' 2>/dev/null || true; eq "the source on the other way" "$(other)" dst=10.0.0.10; reload; eq "the same after a reload" "$(other)" dst=10.0.0.10; kill $SERVER`},
 
 		{"a root shell with aliases, and a named table", `boot; mkdir -p /run/iproute2/rt_tables.d; echo '140 legs' > /run/iproute2/rt_tables.d/x.conf
 hand
@@ -350,10 +374,11 @@ paste none; intact; ip rule add pref 1400 fwmark 7 from 10.100.0.0/16 to 192.168
 paste undo; grep 'STOP: a rule of priority' /run/out > /dev/null; ip rule del pref 1400 fwmark 7; intact; paste undo; gone`},
 
 		{"two at once", `boot; hand; leg none & a=$!; (bash /leg/none > /run/second 2>&1) & b=$!; wait $a; wait $b; intact; eq "left behind" "$(ls -A /etc/network | grep -c '^\.proxcloud' || true)" 0`},
-		// Two first runs with different addresses: the second finds the leg of the first.
+		// Two first runs with different addresses: the second to get the lock finds the leg of the first. Which one that is, nobody can say.
 		{"two new legs at once", `boot; for i in 1 2 3; do
-  (bash /leg/2 > /run/first 2>&1) & a=$!; sleep .35; if leg 9; then echo "the second run did not stop"; exit 1; fi; wait $a
-  grep -q "has the address $LEG, not 192.168.140.9" /run/out; intact; bash /leg/undo; gone
+  (bash /leg/2 > /run/2 2>&1) & a=$!; (bash /leg/9 > /run/9 2>&1) & b=$!; won=; wait $a && won=2; wait $b && won=${won}9
+  case $won in 2) lost=9;; 9) lost=2;; *) echo "legs set up: '$won'"; exit 1;; esac; LEG=192.168.140.$won
+  grep -q "has the address $LEG, not 192.168.140.$lost" /run/$lost; intact; bash /leg/undo; gone
 done`},
 
 		// Somebody else's address that comes while the command probes, or waits for a reload to end, is not removed.

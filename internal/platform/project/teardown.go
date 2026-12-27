@@ -90,6 +90,11 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 		slog.Error("teardown: delete functions", "project", p.ID, "err", err)
 		functionsLeft = true
 	}
+	// The legs do not see a provider whose data a Remove or a switch-off deleted: it would never answer them.
+	stored := p
+	if p, err = h.teardownGone(ctx, p); err != nil {
+		return err
+	}
 	resources, err := h.cloud.FindAllByProjectID(ctx, projectID)
 	if err != nil {
 		return err
@@ -543,6 +548,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	// ponytail: rows left with no failed leg behind them (a provider since removed) do not ask for a re-run, or a project
 	// could wedge the job's sweep forever. Report them and move on: the project's document then stays, DELETED, until a
 	// delete through the Admin API asks for another pass (DeletionJob.deleteProject, DeleteNowIdempotent).
+	p = stored
 	expect := p.Status
 	teardownOutcome(p, invitesLeft || registryErr != nil || certsLeft || dnsTokensLeft || cephRevokeFailed || dbaasCredFailed || pveTeardownFailed || zonesLeft || sandboxesLeft || functionsLeft || kamajiPending > 0 || dbaasPending > 0)
 	if _, err := h.svc.SaveIfStatus(ctx, p, expect); err != nil {
@@ -591,6 +597,62 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 		return fmt.Errorf("teardown: %d managed-database remnant(s) still finalizing on the DB cluster (project teardown deferred) — the periodic sweep GCs them; re-run teardown afterwards (docs/managed-dbaas.md)", dbaasPending)
 	}
 	return nil
+}
+
+// teardownGone answers the project without its bindings to providers whose data is gone for good
+// (externalservice.DataGoneSince): the legs would ask them for ever. Their rows ended when the data went; what is left here
+// are the keys stored for the project. A provider that is only away stays: its legs fail, and the deletion job retries.
+func (h *Handler) teardownGone(ctx context.Context, p *Project) (*Project, error) {
+	left := *p
+	left.Services = nil
+	for _, svc := range p.Services {
+		id := svcField(svc, "serviceId")
+		if id == "" { // names nothing, for the legs either
+			continue
+		}
+		es, err := h.esSvc.Get(ctx, id)
+		if err != nil && !errors.Is(err, externalservice.ErrNotFound) {
+			return nil, err
+		}
+		var since time.Time
+		gone := false
+		if err == nil {
+			since, gone = es.DataGoneSince()
+		}
+		if !gone {
+			left.Services = append(left.Services, svc)
+			continue
+		}
+		err = h.cloud.DB().WithTx(ctx, func(ctx context.Context) error {
+			current, err := h.esSvc.LockBillingProvider(ctx, es)
+			if err != nil {
+				return err
+			}
+			if !current {
+				return fmt.Errorf("teardown: provider %s changed during deletion; retry", id)
+			}
+			_, err = h.cloud.EndRows(ctx, pgdoc.M{"serviceId": id, "projectId": p.ID}, since)
+			if err != nil || !es.IsObjectStore() {
+				return err
+			}
+			if h.cephKeys != nil {
+				// Inside a transaction pgdoc cannot create a missing table on the first delete.
+				if err = h.cloud.DB().C("cephS3Key").Ensure(ctx); err == nil {
+					err = h.cephKeys.DeleteForProject(ctx, p.ID, id)
+				}
+			}
+			if err == nil && h.cephCreds != nil {
+				if err = h.cloud.DB().C("cephRgwCredential").Ensure(ctx); err == nil {
+					err = h.cephCreds.Delete(ctx, p.ID, id)
+				}
+			}
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &left, nil
 }
 
 // dropProjectRows removes what the platform keeps per project and nothing reads once it is DELETED: sandbox API keys,

@@ -73,7 +73,6 @@ export function CertificateDialog({ pid, mode, target, onClose, onCreated }: {
   })
   const mayAsk = !get || (checked && !!check.data)
   const lookUp = () => { if (checked) void check.refetch(); else setAsked(names) }
-  const provider = options.data?.providers?.[0]
 
   const save = useMutation({
     mutationFn: async (_asked: { turn: number }) => {
@@ -135,7 +134,7 @@ export function CertificateDialog({ pid, mode, target, onClose, onCreated }: {
         <div className="grid min-w-0 grid-cols-1 gap-2 rounded-lg border p-3" role="group" aria-label="DNS" data-testid="certificate-check">
           {names.length > MAX_NAMES ? <p className="text-sm text-warning-text">These are {names.length} names. A certificate holds at most {MAX_NAMES}.</p>
             : !checked ? <p className="text-sm text-muted-foreground">Leave the field above to see how each domain is proved.</p> : check.data?.length === 0 ? <p className="text-sm">Nothing to do.</p> : check.data ? (
-            <TodoItems items={check.data} extra={(item) => <TokenWay item={item} provider={provider} hosts={certificateHosts(asked)} onDone={() => void check.refetch()} />} />
+            <TodoItems items={check.data} extra={(item) => <TokenWay item={item} providers={options.data?.providers} hosts={certificateHosts(asked)} onDone={() => void check.refetch()} />} />
           ) : check.error ? <p role="alert" className="text-sm text-destructive-text">{check.error.message}</p>
             : <p className="text-sm text-muted-foreground">Looking up the domains…</p>}
           {checked && neededItems(check.data).some((i) => i.state !== "CONFLICT") && (

@@ -599,9 +599,8 @@ func (in *Installation) featureRows(changes []PlanChange, to *BOM) []PlanChange 
 	for _, row := range changes {
 		if row.Cluster == ClusterWorkload && row.Name == servicesGateway && row.Class == ClassChart {
 			if stores {
-				row.Impact = "The object storage gateway moves to the new chart version. Its two pods are replaced one after the other: new requests go to the pod " +
-					"that serves, and a transfer still open when its pod stops after " + gatewayDrain(row.From) + " is cut and must be repeated by the client. The address, the certificate " +
-					"and the stores do not change unless the release notes say so."
+				row.Impact = "The object storage gateway moves to the new chart version. Its two pods are replaced one after the other: new requests can fail for some seconds, " +
+					"and a transfer still open when its pod stops after " + gatewayDrain(row.From) + " is cut and must be repeated by the client. The gateway keeps its address and certificate."
 				if !rollsGateway(row) {
 					row.Impact = "The object storage gateway moves to the new chart version, which renders the same objects: no pod is replaced and no transfer is cut."
 				}

@@ -144,7 +144,7 @@ class GatewayTest(unittest.TestCase):
     def test_only_tenant_namespace_controls_the_upstream(self):
         # Only the tenant name belongs in the backend. The private name is
         # supplied for comparison, never as a second endpoint or fallback.
-        for tenant in ("objectstore", "a", "store-" + "x" * 57):
+        for tenant in ("tenant-store", "objectstore", "a", "store-" + "x" * 57):
             values = dict(VALUES, s3=dict(VALUES["s3"], tenantNamespace=tenant))
             docs = render(values, namespace="edge")
             self.assertEqual(len(docs), 9)
@@ -154,6 +154,9 @@ class GatewayTest(unittest.TestCase):
             cfg = next(d["data"]["haproxy.cfg"] for d in docs if d["kind"] == "ConfigMap")
             self.assertEqual(re.findall(r"^ *server (.+)$", cfg, re.M),
                              [f"objectstore objectstore-svc.{tenant}.svc.cluster.local:9000 check",
+                              "first abns@first-read weight 0 track tenant_s3/objectstore",
+                              f"objectstore objectstore-svc.{tenant}.svc.cluster.local:9000 track tenant_s3/objectstore",
+                              f"objectstore objectstore-svc.{tenant}.svc.cluster.local:9000 track tenant_s3/objectstore",
                               f"objectstore objectstore-svc.{tenant}.svc.cluster.local:9000 check",
                               "objectstore-internal objectstore-internal-svc.private-store.svc.cluster.local:9000 check"])
             self.assertNotIn("objectstore-svc.edge.", cfg)
@@ -268,6 +271,10 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual({i["key"]: i["path"] for i in secret["items"]},
                          {"tls.crt": "server.pem", "tls.key": "server.pem.key"})
         self.assertIn("ssl crt /etc/gateway/tls/server.pem ssl-min-ver TLSv1.2 strict-sni alpn http/1.1", self.cfg)
+        # Each TLS client can need a second, pod-local connection. Never expose the plain TCP listener.
+        self.assertIn("  maxconn 2048\n  maxsslconn 1024\n", self.cfg)
+        self.assertEqual([line.strip() for line in self.cfg.splitlines() if line.startswith("  bind ") and " ssl " not in line],
+                         ["bind abns@first-read"])
 
     def test_signing_and_route_contract(self):
         self.assertIn("acl tenant_sni ssl_fc_sni -m str -i s3.example.invalid\n", self.cfg)
@@ -275,11 +282,8 @@ class GatewayTest(unittest.TestCase):
         self.assertIn("deny unless tenant_sni tenant_host { req.fhdr_cnt(host) -m int eq 1 }", self.cfg)
         self.assertNotIn("default_backend", self.cfg)
         self.assertEqual(re.findall(r"^ *use_backend (.+)$", self.cfg, re.M),
-                         ["tenant_s3 if tenant_sni tenant_host", "tenant_admin if tenant_sni tenant_host", "internal_admin if tenant_sni tenant_host"])
-        self.assertEqual(re.findall(r"^ *server (.+)$", self.cfg, re.M),
-                         ["objectstore objectstore-svc.tenant-store.svc.cluster.local:9000 check",
-                          "objectstore objectstore-svc.tenant-store.svc.cluster.local:9000 check",
-                          "objectstore-internal objectstore-internal-svc.private-store.svc.cluster.local:9000 check"])
+                         ["object_read if tenant_sni tenant_host { method GET HEAD } object_path read_query !{ req.hdr_val(content-length) gt 0 }",
+                          "tenant_s3 if tenant_sni tenant_host", "tenant_admin if tenant_sni tenant_host", "internal_admin if tenant_sni tenant_host"])
         self.assertNotRegex(self.cfg, r"(?i)normalize-uri|set-(uri|query|path|method)|replace-|redirect|forwardfor")
         self.assertCountEqual(re.findall(r"http-request \S+-header (\S+)", self.cfg),
                               ["X-Forwarded-For", "X-Real-IP", "Forwarded", "X-Forwarded-Proto", "X-Forwarded-Host"] * 3)
@@ -400,12 +404,13 @@ class GatewayTest(unittest.TestCase):
             return next(d for d in docs if d["kind"] == "ConfigMap")["data"]["haproxy.cfg"]
         self.assertNotIn("Content-Security-Policy", self.cfg)
         self.assertEqual(config(pagesWithoutCookies=False), self.cfg)
-        # On: some lines more in the backend of the customers' frontend, and nothing else. test_runtime.py asks for pages.
-        before, server = self.cfg.split("  server objectstore ", 1)
+        # Only the tenant frontend changes, so both read attempts get the same policy.
+        cut = self.cfg.index("\n\n", self.cfg.index("http-response set-bandwidth-limit refused"))
+        before, after = self.cfg[:cut], self.cfg[cut:]
         on = config(pagesWithoutCookies=True)
-        self.assertTrue(on.startswith(before) and on.endswith("  server objectstore " + server))
-        added = on[len(before):-len("  server objectstore " + server)]
-        self.assertEqual(before.rsplit("\nbackend ", 1)[1].split("\n")[0], "tenant_s3")
+        self.assertTrue(on.startswith(before) and on.endswith(after))
+        added = on[len(before):-len(after)]
+        self.assertEqual(before.rsplit("\nfrontend ", 1)[1].split("\n")[0], "tenant_https")
         self.assertEqual(added.count("Content-Security-Policy"), 1)
         self.assertRegex(added, r'http-response set-header Content-Security-Policy "sandbox allow-scripts allow-forms allow-popups allow-downloads" unless ')
 
