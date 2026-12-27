@@ -288,7 +288,12 @@ func (r *migrationRepair) answer(exit int, out string) string {
 		case exit == 3 && e.Error == "unsupported":
 			return "The guest system is not supported. Only Linux can be repaired"
 		case exit == 3 && slices.Contains([]string{"disks", "unsafe", "boot", "network", "drivers"}, e.Error),
-			exit == 2 && e.Error == "request", exit == 4 && slices.Contains([]string{"inspect", "convert", "verify", "repair"}, e.Error):
+			exit == 2 && e.Error == "request",
+			exit == 4 && slices.Contains([]string{
+				"inspect", "convert", "verify", "repair", "verify-os", "verify-boot", "verify-write",
+				"verify-grub", "verify-default", "verify-menu", "verify-initrd", "verify-list",
+				"verify-kernel", "verify-blk", "verify-net", "verify-pci",
+			}, e.Error):
 			return "The repair CD reported an error: " + e.Error
 		}
 		return invalid
