@@ -186,8 +186,11 @@ jobs:
           done
           /tmp/gwv/bin/python -B "$REGISTRY_CHART_DIR/tests/test_render.py" -v
 
-      # The rendered Zot on its pinned image with the runner's Docker client and a stand-in for the portal's token
-      # service: who may do what with a pass, and what the clean-up removes. About four minutes, most of it waiting.
+      # The runtime test also builds the registry front under review, not the chart's older pin.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
       - name: Test the registry with the Docker client
         run: /tmp/gwv/bin/python -B "$REGISTRY_CHART_DIR/tests/test_runtime.py" -v
 
