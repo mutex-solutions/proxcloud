@@ -122,6 +122,7 @@ type Handler struct {
 	serverJobs   *durablejobs.Store
 	serverBuilds *pgdoc.Store
 	migrations   *pgdoc.Store
+	fileKeys     *textcrypt.BlobKeys
 	// powerJobs follows accepted Proxmox power tasks (SetServerPowerJobs, cloud_server_power_job.go). nil: the request
 	// waits for the task.
 	powerJobs powerJobs
@@ -504,6 +505,7 @@ func (h *Handler) Routes(r chi.Router) {
 	// POST /{id}/cloud/{resourceId}/upload-bucket-file
 	// ?objectName= with the raw file body → stream into the bucket (204).
 	r.Post("/project/{id}/cloud/{resourceId}/upload-bucket-file", h.cloudUploadBucketFile)
+	r.Post("/project/{id}/cloud/{resourceId}/upload-server-disk/{slot}", h.uploadServerDisk)
 	// Download: GET /download/{token} streams a cloud object (whitelisted; token=auth).
 	r.Get("/download/{token}", h.cloudObjectDownload)
 	// NoCloud seed of a server (whitelisted; the per-VM token is the auth).

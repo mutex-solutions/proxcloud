@@ -285,6 +285,39 @@ tenant `userData` with its own `users` list wins, as for every other login user.
 exposed to brute force: prefer a normal user (it gets `sudo`). The console shows a warning when the username is
 `root`.
 
+### Servers from disk files
+
+Enable **Servers from disk files** under the Proxmox provider's **New resources** after setting up the import store and [Linux repair CD](#operator-disk-migrations). This is off by default, even if operators already use the CD. Check `serverImport` in the location's `/init` features. Turning it off stops new requests, not work in progress.
+
+Use the same project permission, location headers and `Idempotency-Key` as for a server from an image. Send `POST /api/v1/project/{id}/cloud` with `data.import` instead of `imageId`:
+
+```json
+{
+  "type": "SERVER",
+  "data": {
+    "name": "my-server",
+    "flavorId": "small",
+    "networkInterfaces": [{"uuid": "private"}],
+    "rootVolume": {"type": "ssd"},
+    "import": {
+      "firmware": "uefi",
+      "start": false,
+      "disks": [
+        {"format": "qcow2", "url": "https://example.invalid/boot.qcow2"},
+        {"format": "vmdk", "uploadBytes": 1048576}
+      ]
+    }
+  }
+}
+```
+
+- Choose a CPU flavor and one private network without DHCP. The optional storage type applies to all disks. The first disk must boot. `firmware` defaults to `bios`.
+- Send 1 to 16 self-contained files. Each file and its virtual disk must fit 200 GiB. An optional `checksum` is a SHA-256 or SHA-512 hex digest. The provider accepts one upload at a time. Allow one hour per transfer and 20 hours for the import. Once handover has begun, the worker must resolve it even after a timeout.
+- Give either a public HTTP or HTTPS `url` or `uploadBytes` per disk. Links are encrypted and fetched by the job under the image import address rules. Use links that remain valid through uploads and queue time.
+- The `202` response gives the server row in `BUILD`. For each upload, send the raw file with its exact `Content-Length` to `POST /api/v1/project/{id}/cloud/{resourceId}/upload-server-disk/{slot}`. Use the returned row `id` and zero-based disk index (`1` for the second disk above). Send one at a time. A repeat cannot replace a completed disk. If a `409` has `errors.details.reason` set to `upload_busy`, wait and retry just that disk on the same server. The console does this while the page stays open.
+- Repair sets a private address and disables cloud-init. Use the original guest login and a load balancer for incoming public traffic. Unless `start` is `false`, the server starts after repair. Leave it stopped if the original still runs. After a confirmed repair or start failure, the job removes the staged copy and releases its address and quota. Delete the `ERROR` row and create a new server. If the start result is unknown, the job waits for confirmation. It does not delete the server or start it a second time.
+- The project holds CPU, memory and server quota while waiting. Disk quota uses the virtual sizes checked before copying. Normal server and volume charges begin at handover, including for a server handed over stopped under the plan's stopped-server rules.
+
 ### The image with the NVIDIA driver and the server's card
 
 A create or a rebuild with `imageId` `ubuntu-2604-nvidia` or `ubuntu-2404-nvidia` and a GPU is checked against the card
@@ -2282,13 +2315,13 @@ its resources on this provider are not billed until it is proved again, and that
 {"service":"database","offered":false}
 ```
 
-`false` adds the name to `config.notOffered`; `true` removes it. You can set the initial list when you register a provider.
+Except for `server-import`, `false` adds the name to `config.notOffered`; `true` removes it. You can set the initial list when you register a provider.
 After that, only the offer route changes it. The API returns the updated provider (`200`) and records
 changes in the audit log. An invalid body or a product of another provider returns `400`; a missing provider returns `404`.
 
 | Provider | Service names | Exceptions |
 |---|---|---|
-| Proxmox | `compute`, `volume`, `load-balancer` | Independent switches. Cluster workers, volumes and balancers requested by a cluster continue. |
+| Proxmox | `compute`, `volume`, `load-balancer`, `server-import` | `server-import` sets `config.migration.customerFiles` (default `false`) and requires `compute` for new servers. Cluster workers, volumes and balancers requested by a cluster continue. |
 | Kubernetes | `kubernetes`, `kubernetes-gpu` | `kubernetes` stops new clusters only. `kubernetes-gpu` stops new GPU groups and increases to their node count or autoscaling maximum. Scaling within that maximum and upgrades still work. Neither switch installs GPU support. |
 | Databases | `database` | A restore from a backup is allowed. |
 | Sandbox | `sandbox`, `functions` | Separate switches. A function can still deploy, wake and scale. |

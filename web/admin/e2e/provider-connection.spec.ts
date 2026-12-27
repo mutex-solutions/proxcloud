@@ -248,3 +248,16 @@ test("a provider of zones at Cloudflare shows its site zone", async ({ page }) =
   await expect(page.getByText("example.net", { exact: true })).toBeVisible()
   await expect(page.getByText(/Unknown provider type/)).toHaveCount(0)
 })
+
+test("server imports are opt-in, separately from ordinary servers", async ({ page }) => {
+  await page.goto("/system/cloud-providers/svc-proxmox-01")
+  await page.getByRole("tab", { name: "New resources" }).click()
+  const files = page.locator("#offer-server-import")
+  await expect(files).not.toBeChecked()
+  await files.click()
+  await expect(files).toBeChecked()
+  await expect(page.locator("#offer-compute")).toBeChecked()
+  page.once("dialog", (dialog) => dialog.accept())
+  await files.click()
+  await expect(files).not.toBeChecked()
+})

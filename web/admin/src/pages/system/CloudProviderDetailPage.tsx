@@ -310,7 +310,11 @@ function ProxmoxConfigCard({ id, provider }: TabProps) {
   ]
   const [drafts, setDrafts] = useState<Record<string, string>>(() => {
     const out: Record<string, string> = {}
-    for (const b of blocks) out[b.key] = JSON.stringify(cfg[b.key] ?? {}, null, 2)
+    for (const b of blocks) {
+      const value = cfg[b.key] ?? {}
+      // The opt-in belongs to New resources, not the CD form.
+      out[b.key] = JSON.stringify(value, (key, v) => b.key === "migration" && key === "customerFiles" ? undefined : v, 2)
+    }
     return out
   })
   const save = useEsSave(id)
@@ -1299,7 +1303,7 @@ function PowerDNSTest({ id }: { id: string }) {
 }
 
 const products: Record<string, Record<string, string>> = {
-  proxmox: { compute: "Servers", volume: "Volumes", "load-balancer": "Load balancers" },
+  proxmox: { compute: "Servers", "server-import": "Servers from disk files", volume: "Volumes", "load-balancer": "Load balancers" },
   kamaji: { kubernetes: "Kubernetes clusters", "kubernetes-gpu": "GPU node groups" },
   dbaas: { database: "Databases" },
   sandbox: { sandbox: "Sandboxes", functions: "Functions" },
@@ -1331,7 +1335,7 @@ function OffersTab({ id, provider }: TabProps) {
           <div key={service} className="flex items-center gap-3 border-b py-3 last:border-0">
             <Switch
               id={`offer-${service}`}
-              checked={!provider.config?.notOffered?.includes(service)}
+              checked={service === "server-import" ? provider.config?.migration?.customerFiles === true : !provider.config?.notOffered?.includes(service)}
               disabled={save.isPending}
               onCheckedChange={(offered) => {
                 if (!offered && !window.confirm(`Turn off “${label}” for new orders on ${provider.name ?? id}? Existing resources keep running.`)) return
@@ -1342,7 +1346,7 @@ function OffersTab({ id, provider }: TabProps) {
           </div>
         ))}
         {kind === "kamaji" && <Note>Turning off GPU node groups also blocks increases to their node count or autoscaling maximum. Groups can still scale within that maximum.</Note>}
-        {kind === "proxmox" && <Note>Server imports from customer disks: not installed.</Note>}
+        {kind === "proxmox" && <Note>Servers from disk files require an import store and the Linux repair CD with its SHA-256 on the ISO store. Turning this off does not interrupt a copy.</Note>}
       </CardContent>
     </Card>
   )
