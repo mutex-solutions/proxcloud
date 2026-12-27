@@ -172,9 +172,7 @@ func (b *backupBucket) lifecycle(method, body string) string {
 // The real RustFS of the platform BOM. What the backup tools delete stays in the store for good, until the portal has set
 // its rules. Then it goes, and nothing else does.
 func TestRustFSBackupFilesLeaveTheStore(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	cfg := startRustFS(ctx, t, fastDays)
+	ctx, cfg := startRustFS(t, fastDays)
 	b := newBackupBucket(ctx, t, cfg, "665f0123456789abcdef0001")
 
 	// A MariaDB database with 7 of 9 backups expired, one by one, and a PostgreSQL one whose first base backup and log went
@@ -262,9 +260,7 @@ func TestRustFSBackupFilesLeaveTheStore(t *testing.T) {
 // that was updated a while ago: each stays as RustFS wrote it, also what the S3 client does not know of it, keeps what it
 // promises, and leaves no gap beside it.
 func TestRustFSKeepsRulesSetByHand(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	cfg := startRustFS(ctx, t, fastDays)
+	ctx, cfg := startRustFS(t, fastDays)
 	const versions3650 = "<NoncurrentVersionExpiration><NoncurrentDays>3650</NoncurrentDays></NoncurrentVersionExpiration>"
 	rule := func(id, prefix, action string) string {
 		return "<Rule><ID>" + id + "</ID><Status>Enabled</Status><Filter><Prefix>" + prefix + "</Prefix></Filter>" + action + "</Rule>"
@@ -337,9 +333,8 @@ func TestRustFSKeepsRulesSetByHand(t *testing.T) {
 // A bucket takes 1000 rules. The database after that is an error, which its sweep repeats, and loses nothing; it has its
 // turn once the files of an earlier one are gone.
 func TestRustFSBucketFullOfRules(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	b := newBackupBucket(ctx, t, startRustFS(ctx, t, nil), "665f0123456789abcdef0001")
+	ctx, cfg := startRustFS(t, nil)
+	b := newBackupBucket(ctx, t, cfg, "665f0123456789abcdef0001")
 	folders := []string{"pc-d-0000ffff/"}
 	b.mustExpire(time.Now().AddDate(0, 0, -30), folders...) // over, and without a file
 	folders = nil
@@ -376,9 +371,8 @@ func (k *sweepKube) ListSecretsAllNamespaces(ctx context.Context, _ string) ([]m
 // one for old versions to every bucket, a deleted project's too, and the last day of a database that was deleted. Writers
 // at the same time, as two API replicas are, lose none of each other's rules.
 func TestJobsSetTheExpiryOfBackups(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	store, db := startRustFS(ctx, t, nil), freshPG(t)
+	db := freshPG(t)
+	ctx, store := startRustFS(t, nil)
 	const live, gone, database = "665f0123456789abcdef0001", "665f0123456789abcdef0002", "pc-d-0000000c"
 	buckets := map[string]*backupBucket{live: newBackupBucket(ctx, t, store, live), gone: newBackupBucket(ctx, t, store, gone)}
 	mustInsert(t, db, "externalService", pgdoc.M{"_id": "db", "name": "db", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,

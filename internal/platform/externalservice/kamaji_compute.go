@@ -56,7 +56,7 @@ func (s *Service) kamajiComputeFor(ctx context.Context, es *ExternalService, all
 			proxmox = append(proxmox, all[i].ID)
 		}
 	}
-	if id := str(es.Config[installationKey]); id != "" {
+	if id := es.OwningInstallation(); id != "" {
 		on, err := s.repo.installationService(ctx, id)
 		if err != nil {
 			return "", err

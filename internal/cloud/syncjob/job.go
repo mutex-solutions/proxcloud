@@ -26,6 +26,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
@@ -500,6 +501,25 @@ func syncsPowerDNS(es *externalservice.ExternalService) bool {
 }
 
 func (j *Job) syncService(ctx context.Context, p *project.Project, es *externalservice.ExternalService) int {
+	if since, gone := es.DataGoneSince(); gone {
+		// Nothing is there to ask. Its rows ended with the run that deleted it: only one that a request under way wrote
+		// just after that can be left.
+		var n int
+		err := j.cloud.DB().WithTx(ctx, func(ctx context.Context) error {
+			current, err := j.services.LockBillingProvider(ctx, es)
+			if err != nil || !current {
+				return err
+			}
+			n, err = j.cloud.EndRows(ctx, pgdoc.M{"serviceId": es.ID, "projectId": p.ID}, since)
+			return err
+		})
+		if err != nil {
+			j.log.Error("syncjob: end the rows of a provider whose data was deleted", "project", p.ID, "serviceId", es.ID, "err", err)
+		} else if n > 0 {
+			j.log.Info("syncjob: ended rows of a provider whose data was deleted", "project", p.ID, "serviceId", es.ID, "rows", n)
+		}
+		return 0
+	}
 	// ceph-s3: sync only the object-store (buckets) via an admin-keyed client.
 	if es.IsObjectStore() {
 		return j.syncCephService(ctx, p, es)
@@ -553,7 +573,9 @@ func (j *Job) syncCephService(ctx context.Context, p *project.Project, es *exter
 		j.log.Error("syncjob: build ceph client", "project", p.ID, "serviceId", es.ID, "region", region, "err", err)
 		return 0
 	}
-	st, err := providers.Reconcile(ctx, providers.NewBucketProvider(cc, region, p.ID), j.cloud, es.ID, j.now())
+	st, err := providers.ReconcileWithLock(ctx, providers.NewBucketProvider(cc, region, p.ID), j.cloud, es.ID, j.now(), func(ctx context.Context) (bool, error) {
+		return j.services.LockBillingProvider(ctx, es)
+	})
 	if err != nil {
 		j.log.Error("syncjob: reconcile ceph buckets", "project", p.ID, "serviceId", es.ID, "region", region, "err", err)
 	}

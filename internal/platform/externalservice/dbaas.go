@@ -91,6 +91,22 @@ func (e *ExternalService) PlatformInstallation() string {
 	return str(e.Config["platformInstallationId"])
 }
 
+// DataGoneKey is the config key a managed-services run writes on a provider whose data it has deleted for good, with the
+// time (RFC 3339), and takes away when it builds the service again (DataGoneSince).
+const DataGoneKey = "platformDataGoneAt"
+
+// DataGoneSince reports a provider of a managed-services installation whose data is gone for good, and since when: a Remove
+// that succeeded, or an apply that switched object storage off with the approval, has deleted it. Its rows ended then,
+// nothing is asked of it, and a project attached to it can be deleted. Nothing else reads so: an outage writes nothing, and
+// neither does a run that stopped half way. A sandbox provider has a mark of its own (SandboxOffSince).
+func (e *ExternalService) DataGoneSince() (time.Time, bool) {
+	if e.PlatformInstallation() == "" {
+		return time.Time{}, false
+	}
+	since, err := time.Parse(time.RFC3339, str(e.Config[DataGoneKey]))
+	return since, err == nil
+}
+
 // DbaasAutoscaleRefusal is why autoscale cannot be turned on for a database of this provider, as one sentence for the
 // customer; "" when it can. A platform run installs no VerticalPodAutoscaler: the chart then renders an object the cluster
 // does not know, its sync fails, and every later change of the database waits behind it. For a cluster an operator set

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
@@ -265,8 +266,25 @@ func TestDeleteDataApprovalGatesRuns(t *testing.T) {
 		in.Spec.ObjectStore = &ObjectStoreSpec{}
 		in.Status.Components = append(in.Status.Components, ComponentStatus{Name: objectStoreTenant, Cluster: ClusterWorkload})
 		in.Status.Volumes = append(in.Status.Volumes, Volume{Component: objectStoreTenant, Handle: "lab/pve1/local-lvm/vm-9999-pvc-store"})
+		// The run that built it stopped in stage register: its provider is there, and not on record.
+		in.Status.Providers = &ProviderIDs{Kubernetes: "svc-kamaji", Database: "svc-dbaas"}
 		r.DeleteData = true
 	})
+	disable, gone := p.r.Disable, p.r.DataGone
+	late, early := false, false
+	p.r.Disable = func(ctx context.Context, in *Installation, sec *Secrets, kinds ...string) (map[string]string, error) {
+		late = late || p.disabled == 0 && p.seed.obj(appsPath+ClusterName+"-"+objectStoreTenant) == nil
+		return disable(ctx, in, sec, kinds...)
+	}
+	p.r.DataGone = func(ctx context.Context, id string, at time.Time, took map[string]string) error {
+		p.pve.mu.Lock()
+		early = early || slices.Contains(p.pve.disks, "vm-9999-pvc-store")
+		p.pve.mu.Unlock()
+		if _, in, _ := p.state.snapshot(); in.ObjectStoreBlocked() {
+			t.Error("the end of the data was told apart from the write that drops its records")
+		}
+		return gone(ctx, id, at, took)
+	}
 	p.seed.put(appsPath+ClusterName+"-"+objectStoreTenant, meta(ClusterName+"-"+objectStoreTenant, nil))
 	p.seed.put(appsPath+ClusterName+"-"+servicesGateway, meta(ClusterName+"-"+servicesGateway, nil))
 	p.pve.disks = append(p.pve.disks, "vm-9999-pvc-store")
@@ -282,6 +300,14 @@ func TestDeleteDataApprovalGatesRuns(t *testing.T) {
 	if slices.ContainsFunc(in.Status.Components, func(c ComponentStatus) bool { return isStoreComponent(c.Name) }) || slices.ContainsFunc(in.Status.Volumes, func(v Volume) bool { return isStoreComponent(v.Component) }) {
 		t.Fatalf("store records left: %+v", in.Status)
 	}
+	// Its provider, and no other, was disabled before the first delete: the portal makes no bucket in a store that goes. The
+	// customers' buckets ended once, when the disk was gone.
+	if p.disabled == 0 || late || !slices.Equal(p.disabledOnly, []string{StoreProvider}) {
+		t.Fatalf("disabled %d times, %v, after the store went: %v", p.disabled, p.disabledOnly, late)
+	}
+	if early || len(p.gone) != 1 || !slices.Equal(p.gone[0], []string{StoreProvider}) {
+		t.Fatalf("ended %v, before the disk was gone: %v", p.gone, early)
+	}
 	// Without the approval the same settings are refused (409 at the save; the run gate keeps an already stored one).
 	p = newPlatform(t, RunApply)
 	p.upTo(stageSeedPlatform)
@@ -291,6 +317,30 @@ func TestDeleteDataApprovalGatesRuns(t *testing.T) {
 	})
 	if end := p.until(3); end != "fail:object_store_preserved" || len(p.pve.writes) != 0 {
 		t.Fatalf("unapproved switch-off apply: %s", end)
+	}
+}
+
+// An earlier release dropped the store records but kept the roots and left the provider on. Only another approved
+// apply may end those buckets. The registry and other providers stay in use.
+func TestApplyAfterAnEarlierStoreSwitchOff(t *testing.T) {
+	for _, approved := range []bool{false, true} {
+		p := newPlatform(t, RunApply)
+		p.only(stageCluster)
+		p.mutate(func(r *Run, in *Installation, sec *Secrets) {
+			r.DeleteData = approved
+			in.Spec.ObjectStore = &ObjectStoreSpec{}
+			sec.StoreRoots = &StoreRoots{Tenant: &S3Key{AccessKey: "root"}}
+		})
+		if end := p.until(8); end != "complete" {
+			t.Fatalf("apply: %s: %+v", end, p.stage(stageCluster))
+		}
+		if approved {
+			if len(p.gone) != 1 || !slices.Equal(p.gone[0], []string{StoreProvider}) {
+				t.Errorf("approved apply ended %v, want only the store", p.gone)
+			}
+		} else if p.disabled != 0 || len(p.gone) != 0 {
+			t.Errorf("without approval: disabled %d times, ended %v", p.disabled, p.gone)
+		}
 	}
 }
 

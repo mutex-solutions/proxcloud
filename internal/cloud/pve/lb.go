@@ -821,10 +821,7 @@ mv $F.new $F
 swap || { mv $F.old $F; swap || :; pkgsettled haproxy || exit ` + lbBusyExitText + `; exit 1; }
 ` + lbCertPrune + `chmod 0644 $F $F.old
 [ "$(stat -c %a:%U:%G $F)" = 644:root:root ]`
-	// haproxyInstall prepares a stock image from its repositories, over the public NIC.
-	// ponytail: a site with no egress bakes haproxy and socat into the image config.lbImage names.
-	haproxyInstall = lbNoSSH + "pgrep -x apt-get >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq haproxy socat iproute2; }"
-	guestTimeout   = 30 * time.Second
+	guestTimeout = 30 * time.Second
 	// lbBusyExit is the answer of a ready check, and of an apply, that waits for the guest's package manager: wait,
 	// and start no install. EX_TEMPFAIL, a code nothing an apply runs under "set -e" answers (keepalived -t exits 3
 	// on a fatal error, which is a config it refuses and not a wait).
@@ -836,7 +833,16 @@ swap || { mv $F.old $F; swap || :; pkgsettled haproxy || exit ` + lbBusyExitText
 	// both units "disabled", until the next HAProxy reload stopped it). "disable" goes first: it takes the alias
 	// sshd.service away, which is a second name for the unit. It is the first line of the install and of every
 	// apply, so an appliance of an older release gets it with its next push. It can never fail a script.
-	lbNoSSH = "systemctl disable --now ssh.service ssh.socket >/dev/null 2>&1; systemctl mask --now ssh.service ssh.socket >/dev/null 2>&1\n"
+	//
+	// The two commands reload the guest's systemd four times, also when nothing changes, and on a busy machine one
+	// of them was seen to take longer than guestTimeout. So an appliance that has the units masked and stopped is
+	// asked and left alone: the links are read, and systemd is asked one question.
+	lbNoSSH = `sshoff() (
+  for u in ssh.service ssh.socket; do [ "$(readlink /etc/systemd/system/$u)" = /dev/null ] || return 1; done
+  [ ! -L /etc/systemd/system/sshd.service ] && ! systemctl is-active -q ssh.service ssh.socket
+)
+sshoff || { systemctl disable --now ssh.service ssh.socket >/dev/null 2>&1; systemctl mask --now ssh.service ssh.socket >/dev/null 2>&1; }
+`
 	// lbPkgSettledFn defines pkgsettled(): dpkg has each package named installed and configured. Any other state of
 	// a package that was installed is dpkg at work on that very package (unpacked, half-configured), which ends
 	// with the package's own restart of its service.
@@ -848,6 +854,21 @@ swap || { mv $F.old $F; swap || :; pkgsettled haproxy || exit ` + lbBusyExitText
 	lbPkgGateHAProxy    = lbPkgSettledFn + "pkgsettled haproxy || exit " + lbBusyExitText + "\n"
 	lbPkgGateKeepalived = lbPkgSettledFn + "pkgsettled keepalived || exit " + lbBusyExitText + "\n"
 )
+
+// haproxyInstall prepares a stock image from its repositories, over the public NIC.
+// ponytail: a site with no egress bakes haproxy and socat into the image config.lbImage names.
+var haproxyInstall = lbInstallScript("haproxy socat iproute2")
+
+// lbInstallScript is the line that installs an appliance's packages. One runs at a time: while one does, another ends
+// at once and touches nothing. A push starts it whenever the packages are missing and no package manager runs, which
+// is so until apt-get starts, and masking sshd comes before that. Without the lock each push of that time started one
+// more, each reloads systemd, the first one waited behind them all, and so did dpkg, whose packages start their
+// services: an install of 20 seconds took ten minutes and every change waited for it. flock's own process
+// holds the lock (-o), so nothing the install starts can keep it.
+func lbInstallScript(packages string) string {
+	return "flock -n -o /run/proxcloud-lb-install.lock sh -c '" + lbNoSSH +
+		"pgrep -x apt-get >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq " + packages + "; }'"
+}
 
 // lbReadyScript answers 0 when an appliance can take a config: dpkg has every package installed and configured, and
 // the units exist. That the binaries exist is not enough: they do from the moment apt unpacks them, while dpkg

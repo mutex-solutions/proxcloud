@@ -53,8 +53,8 @@ func TestServicesGatewayNamespaces(t *testing.T) {
 			}
 		}
 	}
-	if len(objects) != 9 || len(servers) != 3 || servers[0] != "server objectstore objectstore-svc.tenant-store.svc.cluster.local:9000 check" ||
-		servers[2] != "server objectstore-internal objectstore-internal-svc.private-store.svc.cluster.local:9000 check" {
+	if len(objects) != 9 || len(servers) != 6 || servers[0] != "server objectstore objectstore-svc.tenant-store.svc.cluster.local:9000 check" ||
+		servers[5] != "server objectstore-internal objectstore-internal-svc.private-store.svc.cluster.local:9000 check" {
 		t.Fatalf("unexpected gateway resources or upstream: %d, %v", len(objects), servers)
 	}
 }
@@ -114,8 +114,8 @@ func TestServicesGatewayPreviewValues(t *testing.T) {
 
 // The check behind upgradeFrom of services-gateway (docs/ci-release.md, "What a release checks about its BOM pairs").
 // From the chart of every previous BOM and of this one to the chart in the tree, with the values a run writes, the
-// Deployment changes in its image and, from a chart before 0.3.3, with the ConfigMap in the annotation that rolls its pods
-// and in how a pod stops (a preStop sleep and the grace period), and nothing else: the Services with the site's address,
+// Deployment changes in its image and the ConfigMap checksum that rolls its pods, and from a chart before 0.3.3 in
+// how a pod stops (a preStop sleep and the grace period), and nothing else: the Services with the site's address,
 // the certificates and the issuers stay as they are. A BOM that pins the version in the tree changes nothing.
 // The run gives the chart no image: each version brings its own, so the pods are replaced by a row of the plan and never
 // because the portal was updated.
@@ -150,11 +150,9 @@ func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 			seen[o.Chart.Version] = true
 			was, is := byKindName(t, helm, pinnedChart(t, o.Chart), c.Name, c.Namespace, values), byKindName(t, helm, local, c.Name, c.Namespace, values)
 			config, deployment := "ConfigMap/gateway-"+c.Name, "Deployment/gateway-"+c.Name
-			want := []string{deployment}
+			want := []string{config, deployment}
 			if strings.Contains(string(tree), "\nversion: "+o.Chart.Version+"\n") {
 				want = nil
-			} else if !versionAtLeast(o.Chart.Version, "0.3.3") {
-				want = []string{config, deployment}
 			}
 			if diff := differing(was, is); !slices.Equal(diff, want) || len(is) != len(was) {
 				t.Fatalf("chart %s to the tree changes %v, want %v (%d and %d objects)", o.Chart.Version, diff, want, len(was), len(is))
@@ -169,8 +167,8 @@ func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 					t.Fatalf("pod annotations %v", a)
 				}
 				spec := dig(objs[deployment], "spec", "template", "spec").(map[string]any)
-				if len(want) == 2 {
-					a["checksum/config"] = ""
+				a["checksum/config"] = ""
+				if !versionAtLeast(o.Chart.Version, "0.3.3") {
 					delete(spec, "terminationGracePeriodSeconds")
 					delete(spec["containers"].([]any)[0].(map[string]any), "lifecycle")
 				}
@@ -187,7 +185,7 @@ func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 			}
 			published[o.Chart.Version] = images[0]
 			if !sameJSON(was[deployment], is[deployment]) {
-				t.Errorf("chart %s to the tree changes the Deployment in more than its image and, before 0.3.3, checksum/config and how a pod stops", o.Chart.Version)
+				t.Errorf("chart %s to the tree changes the Deployment in more than its image, checksum/config and, before 0.3.3, how a pod stops", o.Chart.Version)
 			}
 		}
 	}
@@ -198,8 +196,8 @@ func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 			}
 		}
 	}
-	if !seen["0.3.1"] || !seen["0.3.3"] {
-		t.Fatalf("the previous BOMs pin gateway charts %v, not 0.3.1 and 0.3.3", seen)
+	if !seen["0.3.1"] || !seen["0.3.3"] || !seen["0.4.0"] {
+		t.Fatalf("the previous BOMs pin gateway charts %v, not 0.3.1, 0.3.3 and 0.4.0", seen)
 	}
 }
 
@@ -265,7 +263,9 @@ func TestServicesGatewayMoveInThePlan(t *testing.T) {
 	}
 	cur := copyBOM(embedded(t))
 	c := comp(t, cur, ClusterWorkload, servicesGateway)
-	c.Chart.Version, c.UpgradeFrom = "9.9.9", []string{comp(t, old.BOM, ClusterWorkload, servicesGateway).Chart.Version}
+	if c.Chart.Version != "0.4.2" || !slices.Equal(c.UpgradeFrom, []string{"0.3.1", "0.3.2", "0.3.3", "0.4.0"}) {
+		t.Fatalf("the BOM pins gateway chart %s, upgradeFrom %v", c.Chart.Version, c.UpgradeFrom)
+	}
 	row := func(in *Installation) *PlanChange {
 		for _, r := range in.featureRows(Classify(old.BOM, cur), cur) {
 			if r.Name == servicesGateway {
@@ -282,7 +282,7 @@ func TestServicesGatewayMoveInThePlan(t *testing.T) {
 		t.Errorf("a row for a gateway that this apply is the first to install: %+v", r)
 	}
 	storesInstalled(in)
-	if r := row(in); r == nil || r.Class != ClassChart || r.Blocking != "" || !strings.Contains(r.Impact, "30 seconds") {
+	if r := row(in); r == nil || r.Class != ClassChart || r.Blocking != "" || !strings.Contains(r.Impact, "30 seconds") || !strings.Contains(r.Impact, "new requests can fail") {
 		t.Errorf("the move with object storage: %+v", r)
 	}
 	c.UpgradeFrom = nil
@@ -291,10 +291,14 @@ func TestServicesGatewayMoveInThePlan(t *testing.T) {
 	}
 }
 
-// The move to storePagesChart as this BOM pins it: from 0.3.3 the chart renders the same, so the plan keeps the version
-// row and announces no interruption. From the versions before it the pods are replaced.
+// A run that continues to 0.18.0 still takes storePagesChart: from 0.3.3 it renders the same, so the plan keeps the
+// version row and announces no gateway interruption. From the versions before it the pods are replaced.
 func TestServicesGatewayMoveThatRendersTheSame(t *testing.T) {
-	old, cur, in := copyBOM(embedded(t)), copyBOM(embedded(t)), storeRunInstallation(t)
+	kept, ok := Lookup(previousSHA256["0.18.0"])
+	if !ok {
+		t.Fatal("this build does not embed the 0.18.0 BOM")
+	}
+	old, cur, in := copyBOM(kept.BOM), kept.BOM, storeRunInstallation(t)
 	storesInstalled(in)
 	c := comp(t, cur, ClusterWorkload, servicesGateway)
 	if c.Chart.Version != storePagesChart || !slices.Equal(c.UpgradeFrom, []string{"0.3.1", "0.3.2", "0.3.3"}) {

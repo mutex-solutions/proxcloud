@@ -82,6 +82,8 @@ export async function calls(page: Page, method: string, path: string | RegExp): 
 }
 
 // navigate changes the route inside the app, so recorded overrides stay installed (a page.goto reloads the mock).
+// Two calls in a row can be one render: away and back again leaves the page as it is, and it reads nothing again. Wait until
+// the first call shows (the old page is gone) before the second.
 export async function navigate(page: Page, url: string) {
   await page.evaluate((u) => {
     history.pushState({}, "", u)

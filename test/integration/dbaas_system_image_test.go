@@ -174,10 +174,11 @@ func TestSystemImageCheckReadsEveryMajor(t *testing.T) {
 	for _, major := range []string{"15", "16", "17", "18"} {
 		t.Run(major, func(t *testing.T) {
 			t.Parallel()
-			ctx := t.Context()
+			ctx, image := t.Context(), "postgres:"+major+"-alpine"
+			pullImage(t, image)
 			c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 				ContainerRequest: testcontainers.ContainerRequest{
-					Image: "postgres:" + major + "-alpine",
+					Image: image,
 					Env: map[string]string{"POSTGRES_PASSWORD": "super-secret", "POSTGRES_INITDB_ARGS": "--locale=C --encoding=UTF8",
 						"CRT": certPEM(leaf), "KEY": string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}))},
 					Entrypoint: []string{"sh", "-c", `echo "$CRT" >/tmp/tls.crt; echo "$KEY" >/tmp/tls.key; chown postgres /tmp/tls.*; chmod 600 /tmp/tls.key
