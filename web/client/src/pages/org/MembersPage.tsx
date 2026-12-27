@@ -21,9 +21,12 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { apiFetch } from "@/lib/api"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { ApiError, apiFetch } from "@/lib/api"
+import { useAuth } from "@/lib/auth"
 import { fmtDateTime, roleLabel } from "@/lib/format"
 import { useProjectId, useProjects } from "@/lib/hooks"
+import { AccessTokens, type ProjectToken } from "./AccessTokens"
 import { useOrg } from "./useOrg"
 
 type Member = { sub: string; firstName?: string; lastName?: string; email?: string; role?: string }
@@ -70,6 +73,43 @@ function memberName(m: { firstName?: string; lastName?: string }) {
 }
 
 export default function MembersPage() {
+  const pid = useProjectId()
+  const sub = useAuth().user?.profile.sub
+  const [tab, setTab] = useState("members")
+  // Only a signed-in customer can list their tokens. Older APIs have no such route.
+  const tokens = useQuery({
+    queryKey: ["project-access-tokens", pid, sub],
+    queryFn: () => apiFetch<ProjectToken[]>(`/project/${pid}/access-tokens`),
+    enabled: !!pid && !!sub,
+    retry: false,
+    gcTime: 0,
+  })
+  const denied = tokens.error instanceof ApiError && [401, 403, 404].includes(tokens.error.status)
+  const available = !denied && tokens.data
+  return (
+    <Tabs value={available ? tab : "members"} onValueChange={setTab} className="gap-4">
+      {available && (
+        <TabsList variant="line" aria-label="Project access">
+          <TabsTrigger value="members">Members</TabsTrigger>
+          <TabsTrigger value="tokens">Access tokens</TabsTrigger>
+        </TabsList>
+      )}
+      {tokens.error && !denied && (
+        <p role="alert" className="text-sm text-destructive-text">
+          Could not load access tokens: {tokens.error.message} <Button variant="outline" size="sm" onClick={() => void tokens.refetch()}>Retry</Button>
+        </p>
+      )}
+      <TabsContent value="members"><Members /></TabsContent>
+      {available && (
+        <TabsContent value="tokens">
+          <AccessTokens key={`${pid}:${sub}`} pid={pid} tokens={available} refresh={() => void tokens.refetch()} />
+        </TabsContent>
+      )}
+    </Tabs>
+  )
+}
+
+function Members() {
   const pid = useProjectId()
   const qc = useQueryClient()
   const { org, isLoading: orgLoading, error: orgError } = useOrg(pid)
