@@ -77,12 +77,12 @@ the level or to an account or organization route returns `403`. An expired or re
 
 The `x-admin-paths` extension in `/openapi.json` lists these operator routes separately from customer `paths`.
 `GET /api/v1/admin/migrations` lists copies, newest first. `GET /api/v1/admin/migrations/{id}` reads one. Both require `admin:service:read`.
-All writes require `admin:service:manage` and `admin:project:update`. A successful write returns 202 with the record in `data`.
+All writes require `admin:service:manage` and `admin:project:update`. A successful write returns 202 with the record in `data`, or an array of results for Go live.
 
 `POST /api/v1/admin/migrations` takes `serviceId`, `projectId`, `node`, `storage` (target) and `disks`, an ordered array of 1–16 distinct volume IDs such as `files:import/system.qcow2`.
 Use raw, qcow2 or vmdk files already on an import store. Each virtual disk may be up to 200 GiB. Do not change the files during the copy.
-Set `firmware` to match the source: `bios` (default) or `uefi`. UEFI uses OVMF and keeps a separate variables disk (`vm.disks.efidisk0`) on the target store. It counts as 1 GiB of disk quota. Do not include it in `disks`.
-The project must be active and attached to an enabled provider. The record holds one server and its disk quota until cancellation. Copies run one at a time per store, across the cluster for shared storage and per node for local storage.
+Set `firmware` to match the source: `bios` (default) or `uefi`. UEFI uses OVMF and keeps a separate variables disk (`vm.disks.efidisk0`) on the target store. It holds 1 GiB of disk quota while in staging. Do not include it in `disks`.
+The project must be active and attached to an enabled provider. The record holds one server and its disk quota until cancellation or handover. Copies run one at a time per store, across the cluster for shared storage and per node for local storage.
 
 `checking` and `copying` lead to `ready`: a stopped VM in the migration pool, not a running project server. Check `vm.disks` for the target volumes and `disks` for each copy task ID and result. Without a repair ISO, `repair.status` is `skipped`. Changing the provider does not turn repair on for an existing job.
 
@@ -90,15 +90,33 @@ The project must be active and attached to an enabled provider. The record holds
 
 With the ISO set, include `network` in the POST body. Supply a free fixed IPv4 `address`, `prefix` (1–30), `gateway` on the same subnet, and optionally `dns` (up to three IPv4 addresses) and `mac` (lowercase unicast). The job generates a MAC if omitted. It records the settings in `repair.network` for the final VM. This step does not reserve the address or attach a card.
 
-Between `copying` and `ready`, `repairing` boots only the CD with no network card. `repair.inspection` shows the system and network cards. Repair requires Linux, a clean file system, the first disk as boot disk and one card. Windows is not supported. The CD sets the disk driver and network, disables cloud-init and reports `repair.agent`: `installed`, `firstBoot` (needs the guest's package sources) or `absent`. The worker shuts down the VM and checks that all repair settings and the CD are gone before `ready`. It never boots the copied system.
+Between `copying` and `ready`, `repairing` boots only the CD with no network card. `repair.inspection` shows the system and network cards. Repair requires Linux, a clean file system, the first disk as boot disk and one card. Windows is not supported. The CD sets the disk driver and network, disables cloud-init and reports `repair.agent`: `installed`, `firstBoot` (needs the guest's package sources) or `absent`. The worker shuts down the VM and checks that all repair settings and the CD are gone before `ready`. The copied system does not boot during repair.
 
 The worker allows five minutes for the CD to start, 40 minutes each for inspection and repair, and five minutes for shutdown and cleanup. A timeout, invalid answer or uncertain result leads to `attention`. Retry always takes a fresh copy.
 
 `POST /api/v1/admin/migrations/{id}/cancel` takes `{"revision": 5}` with the current revision. `cancelling` waits for the task to end before removing the verified copy. `cancelled` releases the hold. Source files stay in place.
 `POST /api/v1/admin/migrations/{id}/retry` takes the same body. It removes a failed copy that never reached `ready` and starts again. A disabled provider still allows cleanup, but must be enabled to start another copy. A stale revision or unavailable action returns 409.
 
+`POST /api/v1/admin/migrations/go-live` accepts 1–32 ready copies. For example:
+
+```json
+{"migrations":[{"id":"copy-id","revision":12,"projectId":"project-id","name":"web","flavorId":"small","networkId":"private","start":true}]}
+```
+
+Use the original project, an active CPU flavor and a private network without DHCP. The first disk boots. The flavor sets CPU and memory, not disk size. The job reserves `address` for the new card and applies the project's default security group. It does not attach a public card. A file has no power state to check. Keep the original server off.
+
+After repair, Go live uses the MAC, address, prefix and gateway in `repair.network`. It returns 409 if the address is taken or outside the network's static pool, or if the prefix or gateway does not match. The copy stays `ready`. Without repair, Go live allocates a free address. Configure it in the guest yourself.
+
+Results in `data` follow request order. Each has `id`, `status` and either `migration` or `error`. A single refusal returns the HTTP error directly, including 409 for a stale revision or a conflicting action. Go live and cancel cannot both win.
+
+In `going-live`, the worker starts the VM once while it is still in staging. Set `start` to `false` to skip this step. A refused start returns to `ready`: retry with the same settings or cancel. If the start is unconfirmed and the VM is off, it stays in staging in `attention`. A delayed request could still start it. If the start completed and the guest has shut down, the worker hands it over stopped.
+
+The worker records the server and disks before moving the VM. They count toward quota immediately. Billing waits for confirmed ownership and runs from the time those rows were created. After an interrupted move, the worker or the first project action checks both pools and the VM UUID before confirming ownership. The worker never repeats the start. At `live`, use `serverId` to manage the server in the project.
+
+If Proxmox does not answer during handover, the worker waits and checks again. A conflict in pool membership, VM identity or staged configuration puts the job in `attention`. So does a disabled project or a refused move that leaves the VM in staging. The VM may be running. Its address and quota stay reserved, but there is no charge. Check the VM and both pools before intervening.
+
 In `attention`, read `reason`. A missing task ID after dispatch blocks another copy and removal. Check the task and VM in Proxmox. A changed identity or disk also stops removal.
-After seven days in `attention`, cleanup cancels only unfinished copies with no unresolved task. A copy that reached `ready` never expires. Cancel open migrations before deleting the project or downgrading.
+After seven days in `attention`, cleanup cancels only unfinished copies with no unresolved task. A copy that reached `ready` never expires. Finish or cancel open migrations before deleting the project or downgrading.
 
 ### Project cost overview
 

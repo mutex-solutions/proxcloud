@@ -23,7 +23,7 @@ func (p *VolumeProvider) Type() string { return cloud.TypeVolume }
 
 func (p *VolumeProvider) GetBillingInformation(_ context.Context, _ billingapi.BillingContext, cr *cloud.CloudResource) ([]*billingapi.BillingResource, error) {
 	vol, ok := mapAt(cr.Data, "volume")
-	if !ok {
+	if !ok || cr.PendingMigration != "" {
 		return []*billingapi.BillingResource{}, nil
 	}
 	values := map[string]any{
