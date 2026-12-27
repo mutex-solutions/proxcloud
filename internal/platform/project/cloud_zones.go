@@ -193,7 +193,7 @@ func (h *Handler) zoneCreate(w http.ResponseWriter, r *http.Request, u *user.Use
 	acquired, err := h.dnsOwnership.DB().WithAdvisoryLock(ctx, dnsCreateLock, true, func() error {
 		// Refresh binding/availability under the create lock. The explicit
 		// provider selector must never silently fall back to another provider.
-		freshProject, err := h.svc.GetProject(ctx, u.Sub, proj.ID)
+		freshProject, err := h.svc.getProject(ctx, u.Sub, proj.ID, rbac.ProjectCloudResourceManage)
 		if err != nil {
 			return err
 		}
@@ -306,7 +306,7 @@ func (h *Handler) zoneRecords(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	proj, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id"))
+	proj, err := h.svc.getProject(r.Context(), u.Sub, chi.URLParam(r, "id"), rbac.ProjectCloudResourceRead)
 	if err == nil {
 		var manage bool
 		if manage, err = h.policy.HasProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectCloudResourceManage); err == nil && !manage {

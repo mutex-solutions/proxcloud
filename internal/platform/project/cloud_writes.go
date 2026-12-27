@@ -181,6 +181,10 @@ func (h *Handler) cloudResourceList(w http.ResponseWriter, r *http.Request) {
 		// Sandboxes start in seconds and end at their timeout: the cache must follow live.
 		h.refreshSandboxes(r.Context(), proj)
 	case cloud.TypeKeypair:
+		if !allowsUnscopedAccess(r.Context()) {
+			h.fail(w, httpx.Forbidden("SSH keys belong to the account."))
+			return
+		}
 		// KEYPAIR is a USER-scoped identity resource (blank projectId — see providers/write.go),
 		// so a project list never returns it. List by user (same uid the create path
 		// stamps on cr.UserID), like resourceStats counts it.
@@ -255,6 +259,11 @@ func (h *Handler) ownedResource(ctx context.Context, resourceID string, proj *Pr
 		return nil, httpx.AccessUnchecked(err)
 	}
 	return cr, nil
+}
+
+// A mixed route can also reach account resources or issue a new pass. Neither is a project resource permission.
+func allowsUnscopedAccess(ctx context.Context) bool {
+	return rbac.Decide(rbac.Facts{Token: httpx.Token(ctx)}, "").WithinToken
 }
 
 // ownedKeypair resolves a USER-scoped KEYPAIR (blank projectId — see providers/write.go, where
@@ -509,7 +518,7 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	proj, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id"))
+	proj, err := h.svc.getProject(r.Context(), u.Sub, chi.URLParam(r, "id"), rbac.ProjectCloudResourceManage)
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -537,6 +546,18 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 	if err := h.policy.RequireProjectPermission(r.Context(), u.Sub, proj, perm); err != nil {
 		h.fail(w, err)
 		return
+	}
+	// Check the resource type before idempotency can replay an earlier account-scoped request.
+	if !allowsUnscopedAccess(r.Context()) {
+		var req providers.CreateRequest
+		if json.NewDecoder(bytes.NewReader(head)).Decode(&req) != nil {
+			h.fail(w, httpx.BadRequest("invalid request body"))
+			return
+		}
+		if req.Type == cloud.TypeKeypair || req.Type == cloud.TypeServer && strAny(req.Data["keyName"]) != "" {
+			h.fail(w, httpx.Forbidden("SSH keys belong to the account."))
+			return
+		}
 	}
 	finish, handled := h.idempotentCreate(w, r, proj, head)
 	if handled {
@@ -741,7 +762,7 @@ func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 	// which resourceOwnedBy can't match; authorize the latter by the caller's user id so a user only
 	// ever deletes their own. Either way WriteService.Delete keys on {serviceId, externalId}.
 	cr, err := h.ownedResource(r.Context(), resourceID, proj)
-	if err == nil && cr == nil {
+	if err == nil && cr == nil && allowsUnscopedAccess(r.Context()) {
 		cr, err = h.ownedKeypair(r.Context(), resourceID, u)
 	}
 	if err != nil {
@@ -1016,6 +1037,13 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 	if err := decodeCloudAction(r.Body, cr.Type, &req); err != nil {
 		h.fail(w, httpx.BadRequest("invalid request body"))
 		return
+	}
+	switch req.Action {
+	case "DOWNLOAD", "REMOTECONTROL", "SERIAL_CONSOLE":
+		if !allowsUnscopedAccess(r.Context()) {
+			h.fail(w, httpx.Forbidden("A project token cannot issue another pass."))
+			return
+		}
 	}
 	if proj.IsDisabled() && !allowedWhileDisabled(req.Action, req.Data) {
 		h.fail(w, errProjectDisabled(proj))

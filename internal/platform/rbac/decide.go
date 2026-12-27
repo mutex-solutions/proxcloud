@@ -1,18 +1,27 @@
 package rbac
 
+import (
+	"slices"
+
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
+)
+
 // Facts is all a decision needs to know about one person, read by the caller. A read that failed is an error of the
 // caller (httpx.AccessUnchecked), never a Facts with less in it.
 type Facts struct {
 	// OrgMember: the person is a member of the organization, which for a question about a project is the project's.
-	OrgMember bool
-	Role      string   // their role there
-	Patterns  []string // what that role grants
+	OrgMember    bool
+	MembershipID string
+	Role         string   // their role there
+	Patterns     []string // what that role grants
 	// Project is set when the question is about a project.
 	Project *ProjectFacts
+	Token   *httpx.ProjectToken
 }
 
 // ProjectFacts is what the project itself says about the person.
 type ProjectFacts struct {
+	ID             string
 	NoOrganization bool // the project belongs to no organization, so it is reached by its members alone
 	Member         bool // an entry in the project, whatever its role
 	Owner          bool // an entry with the role OWNER
@@ -34,13 +43,29 @@ const (
 // Decision is the answer about one key. Visible and Allowed are two questions: a role of the organization may hold a
 // project key for somebody who is not in the project and does not see it.
 type Decision struct {
-	Visible bool
-	Allowed bool
-	Code    string // why Allowed is false; "" when it is true
-	Role    string // the role that decided, "" without one
-	Via     string // where that role was found
+	// WithinToken is the ceiling alone. The router can refuse before loading a person or a project;
+	// passing that check never grants anything. The handler still needs Visible and Allowed.
+	WithinToken bool
+	Visible     bool
+	Allowed     bool
+	Code        string // why Allowed is false; "" when it is true
+	Role        string // the role that decided, "" without one
+	Via         string // where that role was found
 
 	held []string // what the person's role in the organization grants, also when a project role decided (Refusal)
+}
+
+// TokenPermissions is also the list the person must hold to issue this level. Unknown levels have no keys.
+func TokenPermissions(level string) []string {
+	switch level {
+	case "read":
+		return []string{ProjectCloudResourceRead}
+	case "manage":
+		return []string{ProjectCloudResourceRead, ProjectCloudResourceManage}
+	case "full":
+		return []string{ProjectCloudResourceRead, ProjectCloudResourceManage, ProjectCloudResourceAPIAcc}
+	}
+	return nil
 }
 
 // Decide is the one place that says what a person may see and do. Pure: the same facts give the same answer.
@@ -55,7 +80,18 @@ type Decision struct {
 // Not decided here: which of the visible projects a list holds (project.Service.ListForSub reads them by the same rule), and
 // who may give a role to whom (Covers, org.Policy).
 func Decide(f Facts, key string) Decision {
-	var d Decision
+	d := Decision{WithinToken: true}
+	if t := f.Token; t != nil {
+		// A bare visibility check has no permission to intersect. Even full is not an account or project admin.
+		if f.Project == nil || t.ProjectID == "" || f.Project.ID != t.ProjectID || key == "" {
+			return Decision{Code: CodeNotMember}
+		}
+		// The router knows no membership. At the project, a rejoin or a move must not revive old tokens.
+		if (f.OrgMember || f.Project.NoOrganization) && t.MembershipID != f.MembershipID {
+			return Decision{Code: CodeNotMember}
+		}
+		d.WithinToken = (t.Level != "read" || t.ReadRequest) && slices.Contains(TokenPermissions(t.Level), key)
+	}
 	var granted []string
 	if f.OrgMember {
 		d.Role, d.Via, d.held, granted = f.Role, ViaOrganization, f.Patterns, f.Patterns
@@ -71,9 +107,11 @@ func Decide(f Facts, key string) Decision {
 			d.Role, d.Via, granted = RoleOwner, ViaProject, staticRolePermissions[RoleAdmin]
 		}
 	}
-	d.Allowed = Matches(granted, key)
+	d.Allowed = d.WithinToken && (f.Token == nil || d.Visible) && Matches(granted, key)
 	switch {
 	case d.Allowed:
+	case !d.WithinToken:
+		d.Code = CodePermissionMissing
 	case !d.Visible:
 		d.Code = CodeNotMember
 	default:

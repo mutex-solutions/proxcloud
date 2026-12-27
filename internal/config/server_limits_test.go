@@ -18,7 +18,7 @@ func TestServerLimitsAndPoolSettings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c.Server.MaxBodyBytes != 1<<20 || c.Server.WriteRatePerMinute != 600 || c.Server.WriteBurst != 300 {
+		if c.Server.ProjectTokenMaxDays != 365 || c.Server.MaxBodyBytes != 1<<20 || c.Server.WriteRatePerMinute != 600 || c.Server.WriteBurst != 300 {
 			t.Fatalf("limits = %+v", c.Server)
 		}
 		// A server create builds in a durable job, but a rebuild, an image made from a server and a load balancer
@@ -34,7 +34,7 @@ func TestServerLimitsAndPoolSettings(t *testing.T) {
 	t.Run("set", func(t *testing.T) {
 		base(t)
 		for k, v := range map[string]string{
-			"PROXCLOUD_SERVER_MAX_BODY_BYTES": "0", "PROXCLOUD_SERVER_WRITE_RATE_PER_MINUTE": "0", "PROXCLOUD_SERVER_WRITE_BURST": "7",
+			"PROXCLOUD_PROJECT_TOKEN_MAX_DAYS": "0", "PROXCLOUD_SERVER_MAX_BODY_BYTES": "0", "PROXCLOUD_SERVER_WRITE_RATE_PER_MINUTE": "0", "PROXCLOUD_SERVER_WRITE_BURST": "7",
 			"PROXCLOUD_SERVER_SHUTDOWN_DELAY": "0s", "PROXCLOUD_SERVER_SHUTDOWN_GRACE": "90s",
 			"PROXCLOUD_DB_MAX_CONNS": "50", "PROXCLOUD_DB_MAX_CONN_IDLE_TIME": "1m", "PROXCLOUD_DB_MAX_CONN_LIFETIME": "30m",
 			"PROXCLOUD_JOBS_SYNC_PROJECT_TIMEOUT": "0",
@@ -45,7 +45,7 @@ func TestServerLimitsAndPoolSettings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c.Server.MaxBodyBytes != 0 || c.Server.WriteRatePerMinute != 0 || c.Server.WriteBurst != 7 || c.Server.ShutdownDelay != 0 || c.Server.ShutdownGrace != 90*time.Second {
+		if c.Server.ProjectTokenMaxDays != 0 || c.Server.MaxBodyBytes != 0 || c.Server.WriteRatePerMinute != 0 || c.Server.WriteBurst != 7 || c.Server.ShutdownDelay != 0 || c.Server.ShutdownGrace != 90*time.Second {
 			t.Fatalf("server = %+v", c.Server)
 		}
 		if c.DB.MaxConns != 50 || c.DB.MaxConnIdleTime != time.Minute || c.DB.MaxConnLifetime != 30*time.Minute || c.Jobs.SyncProjectTimeout != 0 {
@@ -53,7 +53,7 @@ func TestServerLimitsAndPoolSettings(t *testing.T) {
 		}
 	})
 	for k, v := range map[string]string{
-		"PROXCLOUD_SERVER_MAX_BODY_BYTES": "-1", "PROXCLOUD_SERVER_WRITE_RATE_PER_MINUTE": "many", "PROXCLOUD_DB_MAX_CONNS": "-5",
+		"PROXCLOUD_PROJECT_TOKEN_MAX_DAYS": "366", "PROXCLOUD_SERVER_MAX_BODY_BYTES": "-1", "PROXCLOUD_SERVER_WRITE_RATE_PER_MINUTE": "many", "PROXCLOUD_DB_MAX_CONNS": "-5",
 		"PROXCLOUD_SERVER_SHUTDOWN_GRACE": "3h", "PROXCLOUD_SERVER_SHUTDOWN_DELAY": "-1s", "PROXCLOUD_DB_MAX_CONN_LIFETIME": "soon",
 	} {
 		t.Run("refused "+k+"="+v, func(t *testing.T) {

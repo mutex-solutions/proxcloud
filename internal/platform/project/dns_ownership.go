@@ -339,7 +339,7 @@ func (h *Handler) dnsOwnershipVerify(w http.ResponseWriter, r *http.Request) {
 	// atomically against cancel/create. The create rechecks overlap independently.
 	if err == nil {
 		err = func() error {
-			freshProject, err := h.svc.GetProject(ctx, u.Sub, p.ID)
+			freshProject, err := h.svc.getProject(ctx, u.Sub, p.ID, rbac.ProjectCloudResourceManage)
 			if err != nil {
 				return err
 			}
@@ -492,7 +492,7 @@ func (h *Handler) dnsCreateCooldown(ctx context.Context, projectID string) error
 // the final state transition. Administrative changes after committed CONSUMED
 // are beyond the point of no return of an already authorized external request.
 func (h *Handler) dnsReauthorize(ctx context.Context, u *user.User, projectID, serviceID, binding string) error {
-	p, err := h.svc.GetProject(ctx, u.Sub, projectID)
+	p, err := h.svc.getProject(ctx, u.Sub, projectID, rbac.ProjectCloudResourceManage)
 	if err != nil {
 		return err
 	}

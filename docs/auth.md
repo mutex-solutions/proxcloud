@@ -5,7 +5,7 @@ aimed at contributors working on the API, the admin surface, or the MCP endpoint
 
 ## Model: ProxCloud is an OAuth2 Resource Server
 
-ProxCloud **validates** access tokens; it does not **issue** them. Identity lives in
+ProxCloud validates OIDC tokens and never issues them. Identity lives in
 an external OpenID Connect (OIDC) provider. The Helm chart bundles Keycloak by
 default (`keycloakx.enabled: true`), but any standards-compliant OIDC provider can
 be pointed at instead (`keycloakx.enabled: false`, then point `auth.*.issuer` at
@@ -47,7 +47,7 @@ issuers, so they are whatever the deployment chose:
 The installer (`keycloak.main_realm` / `admin_realm`) points `auth.admin` and
 `auth.admin-api` at the same operator realm, distinguished by their client id. The
 dev compose stack uses one realm for all three; there the MCP gate matches the admin
-issuer first, so every token gets the admin toolset.
+issuer first, except for project tokens, which always get the customer toolset.
 
 **The customer realm must not be an operator realm.** An operator is whoever holds a
 token of the operator realm; the client id in the token (`azp`) narrows that only as far
@@ -78,11 +78,14 @@ Admin API's `POST /admin-api/v1/users` does the same without a `sub` (the tempor
 response; no service account = 400), and with a `sub` stays a pre-create for integrators who manage the
 IdP themselves. Its delete also removes the Keycloak account.
 
-## The three credential schemes
+## Credential schemes
 
 ```mermaid
 flowchart TD
-    req[Incoming request] --> pub{Public path?}
+    req[Incoming request] --> limited{Project bearer?}
+    limited -->|yes| scoped[Check digest, expiry, route, level and sign-in rules]
+    scoped -->|in scope| handler
+    limited -->|no| pub{Public path?}
     pub -->|yes| passthrough[Pass through; process token if present]
     pub -->|no| authz{Authorization header}
     authz -->|Bearer JWT| jwt[Verify against realm verifiers]
@@ -123,9 +126,9 @@ and compares it constant-time. Region and
 service are **not** pinned — they are read from the credential scope. On success the
 `RequestContext` carries `SigV4KeyID`.
 
-### 3. MCP dual auth — `/mcp`
+### 3. MCP authentication — `/mcp`
 
-The MCP endpoint (`internal/platform/mcp/mcp.go`) accepts either scheme:
+The MCP endpoint (`internal/platform/mcp/mcp.go`) accepts these credentials:
 
 - **OIDC JWT** — already validated by `Enforce` (the path is on the public
   whitelist, but a valid bearer is still processed into the `RequestContext`). The
@@ -141,6 +144,8 @@ The MCP endpoint (`internal/platform/mcp/mcp.go`) accepts either scheme:
   by `Enforce` as its user (next section) and gets the **client** toolset. Otherwise
   the gate looks the pair up in `hmac_keys`, compares the `sk` constant-time against
   the stored secret, and a match grants the **admin** toolset.
+- **Project token** — `Authorization: Bearer pct_…` on `POST /mcp` selects the customer tools. Each tool sends
+  the same bearer through the API again. Listing a tool does not grant permission to use it.
 
 Unauthenticated requests get an RFC 9728 challenge (below), which drives compliant
 MCP clients into the OAuth flow.
@@ -157,6 +162,32 @@ never the secret.
 
 The store keeps only a SHA-256 of the secret half; tokens from before that are converted at boot. A token cannot
 mint another: `POST /user/api-keys` needs a signed-in session, so a token cannot outlive its own expiry.
+
+## Project tokens
+
+For a script that needs just one project, [make a project token](api.md#project-tokens) instead of a personal token.
+Send it as `Authorization: Bearer pct_…`. The API shows the secret once. A token always expires. Revocation takes effect
+on the next request, including a tool call. It does not cancel work already in progress.
+
+The token cannot give the script a right its maker lacks. `rbac.Decide` intersects the maker's **current** rights with
+one project and one level. The organization's sign-in rules apply as for a personal token. Removing the person from the
+organization and inviting them back does not revive the old token: the new membership has a different ID.
+
+| Level | What it can do in that project |
+|---|---|
+| `read` | Read cloud resources, including `POST /api/v1/project/{id}/resource`. No credentials or action calls, even when an action lists data. |
+| `manage` | Also change resources and call actions. This includes sensitive operations such as getting a cluster's kubeconfig. |
+| `full` | Also use `project:cloud_resource:api_access`, for example to read S3 credentials or connect a DNS zone. |
+
+Even `full` cannot manage the project itself, see members or billing, use account SSH keys, reach an organization,
+account or operator route, or issue another token (including console and download passes). A route that checks only
+project visibility is closed to all three levels. Project tokens cannot list instance metadata options, which can include
+settings for providers outside the project. Credentials used directly with another service, such as S3, have their own lifetime.
+
+`pkg/auth/projecttoken.go` matches the route before passing the request to any handler. The project policy checks the
+operation's permission again, including when a single route handles several actions. `access_tokens` holds the SHA-256
+of the complete bearer, not a `client_api_keys` row. A server from before project tokens knows neither the `pct_` form
+nor its table and refuses it rather than granting the rights of a personal token.
 
 ## Sign-in methods on the account page
 
@@ -230,7 +261,7 @@ organization role (`project.Policy`).
 Whether a person sees one organization or project, and whether their role holds a permission
 there, is answered by one pure function, `rbac.Decide` (`internal/platform/rbac/decide.go`):
 `org.Policy`, `project.Policy` and `project.Service.CanAccess` read the facts (membership, role,
-what the role grants, the entry in the project) and ask it. Three rules stand outside it: the
+what the role grants, the entry in the project and any token limits) and ask it. Three rules stand outside it: the
 list of projects (`project.Service.ListForSub`) selects by the same rule of who sees a project in
 its query, nobody gives a role with more than their own (`rbac.Covers`), and `org.Service` lets
 only an `OWNER` or `ADMIN` edit an organization and only an `OWNER` delete it, whatever a custom

@@ -171,6 +171,9 @@ type Handler struct {
 	// certificate is taken, and no tls or https listener is served).
 	lbCerts    *pgdoc.Store
 	lbCertKeys *textcrypt.BlobKeys
+	// SetProjectTokens: expiring API tokens for one person in one project.
+	accessTokens *pgdoc.Store
+	tokenMaxDays int
 	// sbKeys holds the sandbox API keys, SHA-256 only (SetSandboxKeys; nil = the E2B API refuses every key).
 	sbKeys *pgdoc.Store
 	// regTokens holds the container registry's tokens, SHA-256 only (SetRegistryTokens; nil = the token service refuses
@@ -390,6 +393,9 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/internal/registry/token", h.registryPass) // the container registry's token service: the Basic login is the auth
 	r.Get("/project", h.list)
 	r.Post("/project", h.create)
+	r.Get("/project/{id}/access-tokens", h.accessTokenList)
+	r.Post("/project/{id}/access-tokens", h.accessTokenCreate)
+	r.Delete("/project/{id}/access-tokens/{tokenId}", h.accessTokenDelete)
 	r.Get("/project/{id}", h.get)
 	r.Delete("/project/{id}", h.scheduleDeletion)
 	r.Delete("/project/{id}/now", h.deleteNow)
@@ -913,7 +919,7 @@ func (h *Handler) project(w http.ResponseWriter, r *http.Request, u *user.User, 
 
 // projectByID is project for the routes that name the project in another path parameter.
 func (h *Handler) projectByID(w http.ResponseWriter, r *http.Request, u *user.User, id, permKey string) (*Project, bool) {
-	p, err := h.svc.GetProject(r.Context(), u.Sub, id)
+	p, err := h.svc.getProject(r.Context(), u.Sub, id, permKey)
 	if err != nil {
 		h.fail(w, err)
 		return nil, false
