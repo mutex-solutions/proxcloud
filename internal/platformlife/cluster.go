@@ -2243,20 +2243,25 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 	return x.registryWait(ctx, wl, err)
 }
 
-// keepAnnouncers has stage 9 render the machines that answer for the load balancer addresses as the live Application names
-// them, when no run recorded them: the portal database came back from before a run named them. Rendered from that record
-// every machine would answer again, and rendered from the settings addresses could move that no plan announced. The next
-// run has the record, and its plan says when another choice is due. Read here and not in stage 7, which a restored run
-// may have passed.
+func waitForAnnouncers(err error) error {
+	return waiting(CodeSeedAPIUnreachable, "Waiting to read the live ArgoCD state before changing which machines answer for load balancer addresses: %s", clip(err.Error()))
+}
+
+// keepAnnouncers reads the live Application again before stage 9 can add groups that answer for load balancer addresses.
+// When no run recorded them, keep the live choice: the database may have been restored. A restored run can have passed
+// stage 7 already, so its earlier read cannot stand in for this one.
 func (x *acq) keepAnnouncers(ctx context.Context, seed *kamajik8s.Client) error {
-	if !x.in.everyAnnounces() && !x.receipt().AnnouncersKept {
+	keep := x.in.everyAnnounces() || x.receipt().AnnouncersKept
+	if !keep && (!x.in.Installed() || x.in.platformAnnouncers(x.bom) == nil) {
 		return nil
 	}
 	live, err := seed.GetApplication(ctx, argoNamespace, ClusterName+"-"+platformComponent)
 	if err != nil {
-		return classify(CodeSeedAPIUnreachable, err)
+		return waitForAnnouncers(err)
 	}
-	x.announcers = namedAnnouncers(live)
+	if keep {
+		x.announcers = namedAnnouncers(live)
+	}
 	return nil
 }
 
@@ -2309,7 +2314,7 @@ func (x *acq) nameAnnouncers(ctx context.Context, seed *kamajik8s.Client) error 
 	a := apps[i]
 	live, err := seed.GetApplication(ctx, argoNamespace, a.name())
 	if err != nil {
-		return classify(CodeSeedAPIUnreachable, err)
+		return waitForAnnouncers(err)
 	}
 	// Not installed yet, or by a chart that would drop the value without a word: an upgrade that brings the chart.
 	if !versionAtLeast(str(live, "spec", "source", "targetRevision"), announcersChart) {
@@ -2324,7 +2329,7 @@ func (x *acq) nameAnnouncers(ctx context.Context, seed *kamajik8s.Client) error 
 	if !x.rolls {
 		cluster, err := seed.GetApplication(ctx, argoNamespace, ClusterName)
 		if err != nil {
-			return classify(CodeSeedAPIUnreachable, err)
+			return waitForAnnouncers(err)
 		}
 		changed = x.in.changedGroups(cluster, x.renderInput().Templates)
 	} else if rollOf(x.in) != nil { // it has begun

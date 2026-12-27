@@ -3,6 +3,7 @@ package platformlife
 import (
 	"fmt"
 	"maps"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -360,11 +361,7 @@ func (p *platform) announcersRow(t *testing.T) *PlanChange {
 		t.Fatal(err)
 	}
 	plan.NeedAnnouncers(in, func() (AnnouncersRead, error) {
-		site, err := ReadAnnouncers(t.Context(), in, sec)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return site, nil
+		return ReadAnnouncers(t.Context(), in, sec)
 	})
 	if up := plan.Upgrade; up != nil {
 		return announcersRow(up.Changes)
@@ -657,6 +654,43 @@ func TestPlanSaysThatACancelledExclusionIsTakenBack(t *testing.T) {
 	}
 	if row := p.announcersRow(t); row != nil {
 		t.Errorf("the plan after it: %+v", row)
+	}
+}
+
+func TestAnnouncersReadFailureWarnsAndWaits(t *testing.T) {
+	p := builtRun(t, false, func(*Installation) {})
+	all := p.recorded()
+	p.names(GroupSystem) // a cancelled change narrowed the live set, but the record still names all groups
+	for _, path := range []string{appsPath + ClusterName, poolApp} {
+		p.seed.mu.Lock()
+		p.seed.refuse = map[string]denial{"GET " + path: {status: http.StatusServiceUnavailable, message: "unavailable"}}
+		p.seed.mu.Unlock()
+		if row := p.announcersRow(t); row == nil || row.Blocking != "" || !strings.Contains(row.Impact, "could not read") ||
+			!strings.Contains(row.Impact, "Load balancer addresses may move") {
+			t.Errorf("%s: the plan: %+v", path, row)
+		}
+		if end, s := p.once(), p.stage(stageCluster); end != "defer:waiting_cluster" || s.Code != CodeSeedAPIUnreachable || !strings.Contains(s.Message, "read the live ArgoCD state") {
+			t.Errorf("%s: end %s: %+v", path, end, s)
+		}
+	}
+
+	p.upTo(stageWorkloadPlatform) // a resumed run can already have passed stage 7
+	for range 2 {
+		if end, s := p.once(), p.stage(stageWorkloadPlatform); end != "defer:waiting_workload_platform" || s.Code != CodeSeedAPIUnreachable ||
+			!strings.Contains(s.Message, "read the live ArgoCD state") || !slices.Equal(p.named(), []string{GroupSystem}) || !slices.Equal(p.recorded(), all) {
+			t.Fatalf("end %s, named %v, recorded %v: %+v", end, p.named(), p.recorded(), s)
+		}
+	}
+	if end := p.overdue(stageWorkloadPlatform); end != "fail:"+CodeSeedAPIUnreachable {
+		t.Fatalf("after the deadline: %s", end)
+	}
+
+	p.seed.mu.Lock()
+	delete(p.seed.refuse, "GET "+poolApp)
+	p.seed.mu.Unlock()
+	p.again(stageWorkloadPlatform)
+	if end := p.until(30); end != "complete" || !slices.Equal(p.named(), all) {
+		t.Fatalf("after recovery: %s, named %v: %+v", end, p.named(), p.stage(stageWorkloadPlatform))
 	}
 }
 

@@ -485,8 +485,8 @@ func ReadAnnouncers(ctx context.Context, in *Installation, sec *Secrets) (r Anno
 }
 
 // NeedAnnouncers adds the row announcers to the apply and to the moves of p. read (ReadAnnouncers) is called once, and
-// only when a BOM of p can name the machines that answer. A site that cannot be read shows no changed machine and what
-// is recorded: the run cannot start there either, and reads it again.
+// only when a BOM of p can name the machines that answer. If the live state cannot be read, the row warns that addresses
+// may move instead of guessing from the record.
 func (p *Plan) NeedAnnouncers(in *Installation, read func() (AnnouncersRead, error)) {
 	if !in.Installed() || len(in.Spec.Clusters) == 0 || len(in.Status.Clusters) == 0 {
 		return
@@ -498,7 +498,11 @@ func (p *Plan) NeedAnnouncers(in *Installation, read func() (AnnouncersRead, err
 		if !okA || !okB || in.platformAnnouncers(b.BOM) == nil {
 			return rows
 		}
-		site, _ := read()
+		site, err := read()
+		if err != nil {
+			return append(rows, PlanChange{Cluster: ClusterName, Name: "announcers", From: "unknown", To: "unknown", Class: ClassChart, Stage: stageWorkloadPlatform,
+				Impact: "The plan could not read the live ArgoCD state. Load balancer addresses may move and interrupt open connections."})
+		}
 		if replaces {
 			site.Changed = speakerGroups
 		}
