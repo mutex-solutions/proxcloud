@@ -113,6 +113,14 @@ class GateWiringTests(unittest.TestCase):
                                                                 f"needs.changes.outputs.{job} == 'true'")
         self.assertNotIn("if", jobs["bom-verify"])  # always runs: `build` needs it
 
+    def test_a_push_that_changes_a_published_dockerfile_builds_the_images(self):
+        jobs = workflow("docker.yml")["jobs"]
+        script = next(step["run"] for step in jobs["changes"]["steps"] if step.get("id") == "filter")
+        pattern = re.search(r"grep -qE '([^']+)'", script).group(1)
+        for leg in jobs["build"]["strategy"]["matrix"]["include"]:
+            path = leg["dockerfile"]
+            self.assertEqual(subprocess.run(["grep", "-qE", pattern], input=path, text=True).returncode, 0, path)
+
     def test_a_pull_request_builds_and_scans_an_image_as_the_publishing_job_does(self):
         jobs = workflow("docker.yml")["jobs"]
         build, check = jobs["build"], jobs["build-check"]

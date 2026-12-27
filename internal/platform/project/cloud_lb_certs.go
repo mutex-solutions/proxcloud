@@ -40,6 +40,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/lbgw"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
@@ -208,21 +209,73 @@ func (h *Handler) lbCertOpen(c *lbCertificate) (pve.LBCertFile, error) {
 	return pve.LBCertFile{Name: c.File, PEM: string(plain)}, nil
 }
 
-// lbCertsUsed maps a certificate id to the names of the project's balancers with a listener that names it.
+func lbClusterCertUser(clusterID string, names []string) string {
+	return "cluster " + clusterID + ", Service " + strings.Join(names, ", Service ")
+}
+
+func lbAddCertUser(users map[string][]string, id, name string) bool {
+	if slices.Contains(users[id], name) {
+		return false
+	}
+	users[id] = append(users[id], name)
+	return true
+}
+
+// Keep one place per cluster even when only one appliance has detached a Service.
+func lbClusterCertUsers(lb *loadBalancer) map[string][]string {
+	users := map[string][]string{}
+	for id, names := range lb.Cluster.ProjectCerts {
+		users[id] = slices.Clone(names)
+	}
+	for _, a := range lb.Appliances {
+		if a.State == lbAppGone {
+			continue
+		}
+		for _, listener := range a.TLSBindings {
+			for _, id := range listener.IDs {
+				lbAddCertUser(users, id, listener.Service)
+			}
+		}
+		for id, names := range a.PendingProjectCerts {
+			for _, name := range names {
+				lbAddCertUser(users, id, name)
+			}
+		}
+	}
+	return users
+}
+
+// lbCertsUsed includes accepted Services, desired listeners and what each surviving appliance still serves.
 func (h *Handler) lbCertsUsed(ctx context.Context, projectID string) (map[string][]string, error) {
 	rows, err := h.cloud.FindByProjectAndType(ctx, projectID, cloud.TypeLoadBalancer)
 	if err != nil {
 		return nil, err
 	}
 	used := map[string][]string{}
+	cluster := func(clusterID string, users map[string][]string) {
+		for id, names := range users {
+			lbAddCertUser(used, id, lbClusterCertUser(clusterID, names))
+		}
+	}
 	for _, lb := range lbsOfRows(rows) {
+		if lb.Cluster != nil {
+			cluster(lb.Cluster.ID, lbClusterCertUsers(&lb))
+			continue
+		}
 		for _, l := range lb.Listeners {
 			for _, id := range l.Certificates {
-				if !slices.Contains(used[id], lb.Name) {
-					used[id] = append(used[id], lb.Name)
-				}
+				lbAddCertUser(used, id, lb.Name)
 			}
 		}
+	}
+	// Include the gap between the controller's PUT and the listener save,
+	// and certificates still being issued, which have no listener yet.
+	var states []lbgw.State
+	if err := h.lbCerts.DB().C("lbGatewayState").Find(ctx, pgdoc.M{"certificateProject": projectID}, &states); err != nil {
+		return nil, err
+	}
+	for _, st := range states {
+		cluster(st.ID, st.CertificateUsers)
 	}
 	return used, nil
 }
@@ -254,10 +307,22 @@ func (h *Handler) lbCertPlaces(ctx context.Context, proj *Project, certs []lbCer
 	out := map[string][]lbCertPlace{}
 	for i := range rows {
 		lb, err := lbOfRow(&rows[i])
-		if err != nil || lb.Cluster != nil {
+		if err != nil {
 			continue
 		}
+		var users map[string][]string
+		if lb.Cluster != nil {
+			users = lbClusterCertUsers(lb)
+			if len(users) == 0 {
+				continue
+			}
+		}
 		named := lbNowFiles(lb, byID)
+		for id := range users {
+			if !slices.Contains(named, id) {
+				named = append(named, id)
+			}
+		}
 		gens := lbCertGens(lb, byID)
 		for _, id := range named {
 			c := byID[id]
@@ -265,6 +330,14 @@ func (h *Handler) lbCertPlaces(ctx context.Context, proj *Project, certs []lbCer
 				continue
 			}
 			p := lbCertPlace{Kind: "load-balancer", Ref: rows[i].ID, Name: lb.Name}
+			if lb.Cluster != nil {
+				p.Name = lbClusterCertUser(lb.Cluster.ID, users[id])
+				if len(users[id]) > len(lb.Cluster.ProjectCerts[id]) {
+					p.State, p.Reason = lbPlaceBehind, "An appliance may still serve this certificate while the Service detaches"
+					out[id] = append(out[id], p)
+					continue
+				}
+			}
 			if p.State, p.Reason = lbPlaceWaiting, ""; !c.waits() {
 				since, gens := lbLatest(c.CreatedAt, c.UpdatedAt, rows[i].UpdatedAt), gens
 				if c.since == 0 { // an upload beside one that the portal got: that the portal was away is no matter of it
@@ -296,6 +369,11 @@ func (h *Handler) lbCertPlaces(ctx context.Context, proj *Project, certs []lbCer
 func lbNowFiles(lb *loadBalancer, byID map[string]*lbCertificate) (named []string) {
 	for j := range lb.Listeners {
 		l := &lb.Listeners[j]
+		// A Service names either project ids or Secrets. Secret files are
+		// immutable by id and are not in the project's certificate list.
+		if lb.Cluster != nil && len(l.Certificates) > 0 && len(lb.Cluster.ProjectCerts[l.Certificates[0]]) == 0 {
+			continue
+		}
 		l.CertFiles = nil
 		for _, id := range l.Certificates {
 			if c := byID[id]; c.serves() {
@@ -365,7 +443,7 @@ func lbCertsSeen(lb *loadBalancer, gens map[string]int) (total, current, gone in
 		return 1, current, 0, false
 	}
 	for _, a := range lb.Appliances {
-		if a.State == lbAppUp && !lbAppWaits(a) && slices.Contains(want, a.HAProxyHash) && lbGensSeen(a.CertGenerations, gens) {
+		if a.State == lbAppUp && !lbAppWaits(a) && len(a.PendingProjectCerts) == 0 && slices.Contains(want, a.HAProxyHash) && lbGensSeen(a.CertGenerations, gens) {
 			current++
 			continue
 		}
@@ -415,7 +493,7 @@ func lbCertStateOn(lb *loadBalancer, gens map[string]int, enabled, fresh bool, t
 // fn makes no call to the outside.
 func (h *Handler) lbCertsLocked(ctx context.Context, owner string, fn func(ctx context.Context) error) error {
 	db := h.lbCerts.DB()
-	for _, s := range []*pgdoc.Store{h.lbCerts, h.certPlaces(), db.C("cloudResource")} { // a read of a missing table would end the transaction
+	for _, s := range []*pgdoc.Store{h.lbCerts, h.certPlaces(), db.C("cloudResource"), db.C("lbGatewayState")} { // a read of a missing table would end the transaction
 		if err := s.Ensure(ctx); err != nil {
 			return err
 		}
@@ -429,11 +507,11 @@ func (h *Handler) lbCertsLocked(ctx context.Context, owner string, fn func(ctx c
 }
 
 // lbResolveCerts writes each tls and https listener's certificate files into the spec, from the project's
-// certificates, and answers them. open false leaves the files' content out (a check of a request needs the names
+// certificates or a cluster's Secrets, and answers them. open false leaves the files' content out (a check of a request needs the names
 // alone). certs are the certificates by id. One that is still being issued has no file: it is left out, and a listener
 // that names nothing else gets no frontend (pve.renderHAProxy) while the others are served. why is a text for the
 // customer when a listener names a certificate the project does not hold.
-func (h *Handler) lbResolveCerts(ctx context.Context, projectID string, spec *pve.LBSpec, open bool) (files []pve.LBCertFile, certs map[string]*lbCertificate, why string, err error) {
+func (h *Handler) lbResolveCerts(ctx context.Context, projectID string, cluster *lbCluster, spec *pve.LBSpec, open bool) (files []pve.LBCertFile, certs map[string]*lbCertificate, why string, err error) {
 	if !spec.HasTLS() {
 		return nil, nil, "", nil
 	}
@@ -448,7 +526,11 @@ func (h *Handler) lbResolveCerts(ctx context.Context, projectID string, spec *pv
 			c := seen[id]
 			if c == nil {
 				c = &lbCertificate{}
-				found, err := h.lbCerts.FindOne(ctx, pgdoc.M{"_id": id, "projectId": projectID}, c)
+				owner := projectID
+				if cluster != nil && len(cluster.ProjectCerts[id]) == 0 {
+					owner = lbClusterCertOwner(cluster.ID)
+				}
+				found, err := h.lbCerts.FindOne(ctx, pgdoc.M{"_id": id, "projectId": owner}, c)
 				if err != nil {
 					return nil, nil, "", err
 				}
@@ -458,10 +540,17 @@ func (h *Handler) lbResolveCerts(ctx context.Context, projectID string, spec *pv
 				seen[id] = c
 				if open && !c.waits() {
 					f, err := h.certContent(ctx, c)
-					if err != nil {
+					switch {
+					case err != nil && cluster != nil && owner == projectID && lbClusterCertUnavailable(err):
+						// It may have expired since admission. Send no bytes. Each
+						// appliance keeps its own last confirmed TLS files instead.
+						if cluster.heldCerts == nil {
+							cluster.heldCerts = map[string]bool{}
+						}
+						cluster.heldCerts[id] = true
+					case err != nil:
 						return nil, nil, "", fmt.Errorf("certificate %s cannot be opened: %w", id, err)
-					}
-					if !slices.ContainsFunc(files, func(have pve.LBCertFile) bool { return have.Name == f.Name }) {
+					case !slices.ContainsFunc(files, func(have pve.LBCertFile) bool { return have.Name == f.Name }):
 						files = append(files, f)
 					}
 				}
@@ -562,11 +651,10 @@ func lbCertsOut(lb *loadBalancer) bool { return strings.Contains(lb.StatusMessag
 // lbApplyCerts is lbResolveCerts for an apply. ok false: a certificate is missing or cannot be opened, the row says
 // so, and the appliances keep the config they serve.
 func (h *Handler) lbApplyCerts(ctx context.Context, proj *Project, lb *loadBalancer) (files []pve.LBCertFile, ok bool) {
-	owner := proj.ID
-	if lb.Cluster != nil { // the certificates of a cluster's Services are the cluster's, not the project's
-		owner = lbClusterCertOwner(lb.Cluster.ID)
+	if lb.Cluster != nil {
+		lb.Cluster.heldCerts, lb.Cluster.heldApplied = nil, false
 	}
-	files, certs, why, err := h.lbResolveCerts(ctx, owner, &lb.LBSpec, true)
+	files, certs, why, err := h.lbResolveCerts(ctx, proj.ID, lb.Cluster, &lb.LBSpec, true)
 	var later certNotNow
 	lb.CertsHeld = errors.As(err, &later)
 	switch {
@@ -578,6 +666,7 @@ func (h *Handler) lbApplyCerts(ctx context.Context, proj *Project, lb *loadBalan
 		why = "A certificate of this load balancer cannot be read"
 	case why == "":
 		lb.certGens = lbCertGens(lb, certs)
+		lb.CertsHeld = lb.Cluster != nil && len(lb.Cluster.heldCerts) != 0
 		return files, true
 	}
 	lb.StatusMessage = why + lbKeepsConfig + "its listeners name certificates of the project"
@@ -909,7 +998,7 @@ func (h *Handler) lbCertDeliver(ctx context.Context, proj *Project, id string) {
 	}
 	for _, row := range rows {
 		lb, err := lbOfRow(&row)
-		if err != nil || lb.Cluster != nil || !slices.ContainsFunc(lb.Listeners, func(l pve.LBListener) bool { return slices.Contains(l.Certificates, id) }) {
+		if err != nil || (lb.Cluster != nil && len(lb.Cluster.ProjectCerts[id]) == 0) || !slices.ContainsFunc(lb.Listeners, func(l pve.LBListener) bool { return slices.Contains(l.Certificates, id) }) {
 			continue
 		}
 		h.lbCertDeliverSoon(ctx, proj, row.ServiceID, row.ExternalID)
@@ -982,7 +1071,7 @@ func (h *Handler) lbCertsDue(ctx context.Context, projectID, serviceID, external
 	if err != nil {
 		return false, err
 	}
-	_, certs, _, err := h.lbResolveCerts(ctx, projectID, &lb.LBSpec, false)
+	_, certs, _, err := h.lbResolveCerts(ctx, projectID, lb.Cluster, &lb.LBSpec, false)
 	if err != nil {
 		return false, err
 	}

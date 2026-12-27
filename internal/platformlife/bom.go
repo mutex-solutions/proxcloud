@@ -75,6 +75,8 @@ type Images struct {
 	// Rustfs is the RustFS server image the objectstore components run. The rustfs chart has no image digest field, so
 	// the digest is carried here and written into image.rustfs.repository and image.rustfs.tag by the renderer.
 	Rustfs string `yaml:"rustfs,omitempty" json:"rustfs,omitempty"`
+	// SandboxImport is absent until a published worker is pinned.
+	SandboxImport string `yaml:"sandboxImport,omitempty" json:"sandboxImport,omitempty"`
 }
 
 // CAPI is the Cluster API providers of each cluster.
@@ -239,6 +241,8 @@ var (
 	sha256Hex    = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	label        = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 	workloadGrps = []string{"", "all", "system", "kamaji", "dbaas"}
+	// docker.yml publishes a commit tag before the release that can first pin it.
+	sandboxImportTag = regexp.MustCompile(`^(dev-[0-9a-f]{7}|v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?)$`)
 )
 
 // ownPackage: ref (a chart repo or an image name) is a package this repository builds and publishes at its own tags.
@@ -348,6 +352,13 @@ func (b *BOM) Validate() error {
 	}
 	image("images.kubeVip", b.Images.KubeVip)
 	image("images.clusterctl", b.Images.Clusterctl)
+	if ref := b.Images.SandboxImport; ref != "" {
+		name, d, _ := strings.Cut(ref, "@")
+		tag, ok := strings.CutPrefix(name, ownRepo+"proxcloud-sandbox-import:")
+		if !ok || !sandboxImportTag.MatchString(tag) || !sha256Digest.MatchString(d) {
+			bad("images.sandboxImport: expected a worker commit or release tag pinned by digest")
+		}
+	}
 	if b.Images.Rustfs != "" {
 		image("images.rustfs", b.Images.Rustfs)
 	}

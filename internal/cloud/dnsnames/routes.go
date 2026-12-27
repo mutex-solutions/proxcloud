@@ -26,6 +26,8 @@ type Access struct {
 	Audit func(action string, c *Credential, check *CheckResult)
 	// Authorities are the certificate authorities the owner can choose. None: the site gets no certificates by itself.
 	Authorities []Authority
+	// ClusterOptions is offered only for projects whose portal serves cluster TLS.
+	ClusterOptions func(ctx context.Context, projectID string) (annotation string, older []string, err error)
 	// InUse refuses the deletion of a token that something needs. nil: nothing uses one. It is asked again in the transaction
 	// that deletes the token, and there takes a lock that the deletion of another token and a change of what needs one wait
 	// for: of the last two tokens, deleted at once, one stays.
@@ -68,10 +70,20 @@ func Routes(r chi.Router, prefix string, gate Gate) {
 			httpx.OK(w, out)
 		}
 	}
-	r.Get(prefix+"/certificate-options", handle(false, func(a *Access, _ *http.Request) (any, error) {
+	r.Get(prefix+"/certificate-options", handle(false, func(a *Access, r *http.Request) (any, error) {
 		out := map[string]any{"providers": Providers}
 		if len(a.Authorities) > 0 {
 			out["authorities"] = a.Authorities
+		}
+		if a.ClusterOptions != nil {
+			annotation, old, err := a.ClusterOptions(r.Context(), a.Owner)
+			if err != nil {
+				return nil, err
+			}
+			out["clusterAnnotation"] = annotation
+			if len(old) > 0 {
+				out["clustersToUpdate"] = old
+			}
 		}
 		return out, nil
 	}))

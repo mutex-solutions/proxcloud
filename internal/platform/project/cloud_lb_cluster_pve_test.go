@@ -3,6 +3,7 @@ package project
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -400,5 +401,44 @@ func TestLBClusterAddressEventsNotKeptComesFirst(t *testing.T) {
 		if msg != "" {
 			t.Fatalf("%s: %q", name, msg)
 		}
+	}
+}
+
+// The order in which a balancer's room is handed out: what serves, as it serves; then what a Service that has an
+// address asks instead, and one that was not seen to serve; then the Services without an address. A Service the
+// state does not name has no turn. And a turn takes nothing from what has room: the Service that asks for more
+// than is left keeps what it had.
+func TestLBClusterTurns(t *testing.T) {
+	svc := func(uid string, ports int) lbgw.Service {
+		s := lbgw.Service{UID: uid}
+		for i := range ports {
+			s.Ports = append(s.Ports, lbgw.Port{Protocol: "TCP", Port: 8000 + i, NodePort: 30000 + i})
+		}
+		return s
+	}
+	svcs := []lbClusterSvc{{UID: "new"}, {UID: "changed", VIP: "203.0.113.1"}, {UID: "gone", VIP: "203.0.113.2"}, {UID: "same", VIP: "203.0.113.3"}, {UID: "unseen", VIP: "203.0.113.4"}}
+	now := map[string]lbgw.Service{"changed": svc("changed", 1), "same": svc("same", 1)}
+	want := map[string]lbgw.Service{"new": svc("new", 1), "changed": svc("changed", lbgw.MaxPorts), "same": svc("same", 1), "unseen": svc("unseen", 1)}
+	var got []string
+	for _, turn := range lbClusterTurns(svcs, now, want) {
+		got = append(got, fmt.Sprintf("%s:%d", svcs[turn.at].UID, len(turn.svc.Ports)))
+	}
+	if order := []string{"changed:1", "same:1", "changed:20", "unseen:1", "new:1"}; !slices.Equal(got, order) {
+		t.Errorf("turns %v, want %v", got, order)
+	}
+	var nodes []string
+	for i := range lbgw.MaxNodes {
+		nodes = append(nodes, "10.0.1."+strconv.Itoa(i+1))
+	}
+	room := &lbClusterRoom{nodes: nodes, svcs: svcs, has: map[string]lbgw.Service{}}
+	if why := room.take(now["changed"]) + room.take(now["same"]); why != "" {
+		t.Fatal(why)
+	}
+	spec, vips := room.spec()
+	if why := room.take(want["changed"]); why != lbClusterSizeMessage || len(room.has["changed"].Ports) != 1 {
+		t.Errorf("twenty ports to 64 nodes: %q, the Service has %d ports", why, len(room.has["changed"].Ports))
+	}
+	if after, _ := room.spec(); !reflect.DeepEqual(after, spec) || !slices.Equal(vips, []string{"203.0.113.1", "203.0.113.3"}) {
+		t.Errorf("a turn that got no room changed the spec: %+v, addresses %v", after, vips)
 	}
 }

@@ -200,7 +200,7 @@ A Service of type `LoadBalancer` gets an address. Which kind depends on the clus
 
 What a public address costs: the cluster's first Service with one builds its load balancer, two small VMs billed as servers with their disks, kept until the cluster is deleted. Each Service then takes one public address, billed and counted in your quota. With **NGINX Gateway Fabric** on a cluster with public addresses, each Gateway makes its own Service, so each Gateway takes a public address.
 
-The cluster page shows the load balancer once it exists: its two VMs and which one holds the addresses, and each Service with its address, its ports and their protocol (`443/HTTPS`, `53/UDP`), how many workers answer it and its state. With the health check turned off, the workers of a Service's TCP ports read as `not checked`: every one of them gets traffic, and none is counted as up or down. A UDP port still counts a worker as up while the load balancer sends to it. A port that ends TLS names the Secret its certificate came from and when that certificate expires, with a warning from 30 days before. The page also says when the cluster last reported to the platform, and lists the addresses the cluster keeps. **Open the load balancer** shows the Services on the load balancer's own page, which you cannot edit or delete: the cluster's Services make it.
+The cluster page shows the load balancer once it exists: its two VMs and which one holds the addresses, and each Service with its address, its ports and their protocol (`443/HTTPS`, `53/UDP`), how many workers answer it and its state. With the health check turned off, the workers of a Service's TCP ports read as `not checked`: every one of them gets traffic, and none is counted as up or down. A UDP port still counts a worker as up while the load balancer sends to it. A port that uses a TLS Secret names the Secret and when that certificate expires, with a warning from 30 days before. The page also says when the cluster last reported to the platform, and lists the addresses the cluster keeps. **Open the load balancer** shows the Services on the load balancer's own page, which you cannot edit or delete: the cluster's Services make it.
 
 Your project's dashboard lists every public address in use under **Quota & usage**, with what holds it: each Service by its name and cluster, each address a cluster keeps, each load balancer and each server with a public IP. That is the list to read when a Service is refused with `QuotaExceeded`.
 
@@ -220,7 +220,7 @@ When a node group autoscales, the cluster page has the switch **Only fixed node 
 
 ### A cluster made before v0.11.1
 
-UDP ports, TLS from a Secret and the annotations below need the cluster on chart 0.1.19 or later. A cluster made earlier still runs the load balancer controller it was made with: a Service with a UDP port is refused there with `UDPNotSupported` ("For UDP, upgrade the cluster"), and no annotation but `proxcloud.io/lb-proxy-protocol` is read. The cluster page says so under **Load balancer**. Apply the **Platform update** offered on the cluster page: it moves the cluster to the current chart and with it to the current controller. If the page offers none, your operator has not made the new chart available on this site yet: ask them. Your Kubernetes version and your workloads do not change. Two kinds of Service do: one that carries `proxcloud.io/lb-internal` with a value other than `"false"` loses its public address (set it to `"false"` or remove it first where the address must stay), and one whose `proxcloud.io/lb-tls-secret` names no usable Secret stays as it is served and takes no change until the Secret is right. Every other Service that is served today stays as it is. A Service that was refused for its UDP port then gets a public address, which is billed and counted in your quota: delete the Services you do not want served first.
+UDP ports, TLS on the load balancer and the annotations below need the cluster on chart 0.1.19 or later. A cluster made earlier still runs the load balancer controller it was made with: a Service with a UDP port is refused there with `UDPNotSupported` ("For UDP, upgrade the cluster"), and no annotation but `proxcloud.io/lb-proxy-protocol` is read. The cluster page says so under **Load balancer**. Apply the **Platform update** offered on the cluster page: it moves the cluster to the current chart and with it to the current controller. If the page offers none, your operator has not made the new chart available on this site yet: ask them. Your Kubernetes version and your workloads do not change. Two kinds of Service do: one that carries `proxcloud.io/lb-internal` with a value other than `"false"` loses its public address (set it to `"false"` or remove it first where the address must stay), and one whose `proxcloud.io/lb-tls-secret` names no usable Secret stays as it is served and takes no change until the Secret is right. Check for `proxcloud.io/lb-certificate` before updating: the new controller forwards it and the load balancer can start ending TLS. A Service that was refused for its UDP port then gets a public address, which is billed and counted in your quota: delete the Services you do not want served first.
 
 ### An update of the load balancer controller alone
 
@@ -251,11 +251,32 @@ A Service sets its options with annotations named `proxcloud.io/lb-<option>`. No
 | `enable-health-monitor` | `true`, `false` | `false` turns the health check off. Not obeyed with `externalTrafficPolicy: Local`. |
 | `health-monitor-delay`, `health-monitor-timeout`, `health-monitor-max-retries`, `health-monitor-max-retries-down` | 1 to 300 s, 1 to 300 s, 1 to 10, 1 to 10 | How often a worker is checked, how long it may take, and how many good checks bring it back or bad ones take it out. The default is every 3 s, back after 2, out after 2. A UDP port is back at its first good check and out after 2 bad ones at least. |
 | `node-selector` | `key=value, key` | Only workers with all of these labels get the Service's traffic. |
-| `tls-secret` | one to four Secret names, between commas | The load balancer ends TLS with these certificates (next section). |
+| `certificate` | one to four certificate ids, separated by commas | End TLS with certificates from this project, instead of a Secret. |
+| `tls-secret` | one to four Secret names, between commas | End TLS with certificates from the Service's namespace. |
 | `tls-ports` | TCP ports of the Service, between commas | Only these ports end TLS. Without it every TCP port does. |
 | `backend-protocol` | `http`, `tcp` | What your pods are spoken to in behind a port that ends TLS. |
 | `keep-address` | `true`, `false` | The Service's address stays with the cluster when the Service goes. |
 | `internal` | `true`, `false` | `true` refuses the Service: it never gets a public address. |
+
+### TLS from Certificates in the portal
+
+Choose **Certificates** in the cluster's project, then **In a cluster** next to the certificate. Copy these lines into a Service of type `LoadBalancer` that uses the platform's public load balancer:
+
+```yaml
+metadata:
+  annotations:
+    proxcloud.io/lb-certificate: "<certificate-id>"
+    proxcloud.io/lb-tls-ports: "443"
+```
+
+For an NGINX Gateway Fabric **Gateway**, use `spec.infrastructure.annotations` instead of `metadata.annotations`. NGINX copies the annotations to its Service. The listener on 443 must say `protocol: HTTP`, without a `tls` block.
+
+- **Check the cluster first.** If the dialog lists it for an update, apply **Platform update** on its cluster page. An old controller ignores the annotation and passes traffic through without TLS.
+- The load balancer ends TLS on port 443 and sends plain HTTP to your pods. Port 80 stays plain. Omit `lb-tls-ports` to end TLS on all TCP ports. For plain TCP behind the balancer, add `proxcloud.io/lb-backend-protocol: tcp`.
+- The key stays out of your cluster. Renewals need no change to the Service. **Anyone who can write Services can serve any certificate in the same project by id**, even in a different namespace.
+- The first id is the default. Clients can select another by name. Use at most 16 certificates across the cluster, including Secrets. Do not combine `lb-certificate` and `lb-tls-secret`.
+- While a certificate is being issued, a new Service waits without an address. A bad id or an empty value gives `InvalidCertificate`. A running Service keeps its address and existing TLS ports. A port newly marked for TLS stays closed until the certificate is usable. Check `kubectl describe service` for Events.
+- To stop ending TLS, **remove the annotation**. The port passes TCP through again. Wait for both appliances to stop serving the certificate before deleting it. If it is still in use, the portal names the Service.
 
 ### TLS from a Secret
 
@@ -272,7 +293,7 @@ The load balancer then ends TLS on the Service's TCP ports with the certificate 
 - **Whoever may create or change a Service in a namespace can have any TLS Secret of that namespace served on a public address**, as with an Ingress. Give the right to write Services in a namespace only to those who may use its certificates.
 - **A renewed Secret is picked up by itself**, within seconds, and no connection is dropped. cert-manager works as it is.
 - **A Secret that is missing, of another type or refused never opens the port without TLS.** A Service that is served stays exactly as it was, with the certificate it had, and the Event `InvalidCertificate` names the Secret and the reason. A Service that was never served gets no address. An expired certificate is served, with the Event `CertificateExpired`.
-- The certificates of a cluster's Services are not on the **Certificates** page: that page holds the ones of load balancers you make yourself, uploaded or renewed by the portal. The cluster page shows each Secret in use and when its certificate expires.
+- Certificates from Secrets are not on the **Certificates** page. The cluster page shows each Secret in use and when its certificate expires.
 
 **Where the private key is kept.** The platform reads the Secret from your cluster and stores it encrypted in its database, for this cluster's load balancer only. It is written to the load balancer's two VMs, in a file only the system administrator of that VM can read; you cannot log in to those VMs, snapshot them or back them up. Your provider's operators can reach the key: a backup of the platform holds the encrypted key and, next to it, the key that decrypts it, and a backup or snapshot of a load balancer VM made on the virtualisation host holds the file itself. This is the same trust you place in the provider for the disks of your workers. When no Service names a Secret any more, its certificate leaves the VMs and the database within minutes; copies in backups made before stay until those backups are deleted.
 
@@ -289,7 +310,7 @@ Charts for load balancer Services on a private cloud are mostly written for the 
 3. **Which Services are served.** Class `proxcloud.io/lb`, and on a cluster with public addresses by default also a Service without a class. OCCM serves only Services without a class.
 4. **The health check is on** unless you turn it off. OCCM's is off unless asked for.
 5. **Other defaults.** A check every 3 s, back after 2 good checks, out after 2 bad ones, and an idle timeout of an hour. OCCM: 5 s, a 3 s timeout, 1 and 3, and 50 s.
-6. **TLS comes from a Secret** of the Service's namespace, not from a secret store of the cloud, and only TCP ports end TLS.
+6. **TLS comes from a project certificate or a Secret** of the Service's namespace. Only TCP ports end TLS.
 7. **`proxy-protocol: "true"` is version 2.** OCCM's is version 1: write `v1` to keep it.
 8. **A port without a node port refuses the Service** (`NoNodePort`). OCCM makes a pool without members.
 9. **`spec.loadBalancerIP` is obeyed only for an address the cluster keeps.** OCCM takes any free address of the project.
@@ -308,7 +329,7 @@ To rename a manifest: take the part of OCCM's annotation name after the `/` and 
 |---|---|
 | `/lb-method` | `proxcloud.io/lb-method` |
 | `/keep-floatingip` | `proxcloud.io/lb-keep-address` |
-| `/default-tls-container-ref` | `proxcloud.io/lb-tls-secret`, with the name of a Secret instead of a reference into the cloud's secret store |
+| `/default-tls-container-ref` | `proxcloud.io/lb-certificate` with a project certificate id, or `proxcloud.io/lb-tls-secret` with a Secret name |
 | the internal load balancer annotation | `proxcloud.io/lb-internal` (difference 17) |
 
 An annotation about TCP inspection, or about the id, address, network, subnet, port, flavor, zone, tags or host name of a load balancer, has no counterpart: leave it out. Written under `proxcloud.io/lb-` all the same, it raises `AnnotationNotSupported`.
