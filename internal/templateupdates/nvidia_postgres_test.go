@@ -17,6 +17,7 @@ import (
 // The jobs in PostgreSQL: none without the yes to the licence, one per line and node however often it is asked, the runner that
 // makes the image, a follow-up for a newer plain image, and the delete.
 func TestPGNvidiaJobs(t *testing.T) {
+	freshLists(t)
 	db, jobs := pgFixture(t)
 	ctx := context.Background()
 	s := &Service{Jobs: jobs, DB: db, Receipts: PGReceipts{DB: db}, Smokes: PGSmokes{DB: db}, Nvidia: PGNvidia{DB: db}, VMEnabled: true}
@@ -73,7 +74,11 @@ func TestPGNvidiaJobs(t *testing.T) {
 	none := func(context.Context, string, string, int) ([]string, error) { return []string{}, nil }
 	images := func(users TemplateUsers) []NvidiaImage {
 		t.Helper()
-		out, err := s.NvidiaImages(ctx, "svc-pve", pv.rows(), users, users)
+		rows, err := ReadProviderRows(ctx, pv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := s.NvidiaImages(ctx, "svc-pve", rows, users, users)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -85,8 +90,14 @@ func TestPGNvidiaJobs(t *testing.T) {
 	if _, err := s.DeleteNvidia(ctx, pv, none, first[0].ID); code(err) != "not_made" {
 		t.Fatalf("delete of a job without an image: %v", err)
 	}
-	if did, err := r.RunOnce(ctx); !did || err != nil {
-		t.Fatal(did, err)
+	// The job finishes after Proxmox lists the VMs but before the response arrives.
+	pv.rowsHook = func() {
+		if did, err := r.RunOnce(ctx); !did || err != nil {
+			t.Fatal(did, err)
+		}
+	}
+	if v := images(none); len(v) != 1 || v[0].State != "running" || v[0].Step != "succeeded" {
+		t.Fatalf("with the old VM list: %+v", v)
 	}
 	v := images(func(_ context.Context, _, node string, vmid int) ([]string, error) { return []string{"cluster c"}, nil })
 	if len(v) != 1 || v[0].State != "offered" || v[0].Driver != "620.70.06" || v[0].VMID == 0 || !strings.HasPrefix(v[0].Name, "ubuntu-2604-nvidia-") || !slices.Equal(v[0].Users, []string{"cluster c"}) {
@@ -122,6 +133,9 @@ func TestPGNvidiaJobs(t *testing.T) {
 	}
 	// A VM of somebody else that has the number now is not touched.
 	pv.vms[v[1].VMID].cfg["name"] = "someone"
+	if got := images(none); len(got) != 2 || got[1].State != "gone" {
+		t.Fatalf("a new VM list shows another guest: %+v", got)
+	}
 	if res, err = s.DeleteNvidia(ctx, pv, none, v[1].ID); err != nil || !res.Unchanged || pv.vms[v[1].VMID] == nil {
 		t.Fatalf("another VM under the number: %+v %v", res, err)
 	}
@@ -264,6 +278,7 @@ func TestPGNvidiaTwoDeletes(t *testing.T) {
 
 // Proxmox destroys the template and keeps its disk: the image is gone, and the page says what is left and how to remove it.
 func TestPGNvidiaSaysWhatIsLeft(t *testing.T) {
+	freshLists(t)
 	s, r, _, pv, id := nvidiaPG(t)
 	ctx := context.Background()
 	own := func(id int) { // a full clone has disks of its own number
@@ -285,7 +300,11 @@ func TestPGNvidiaSaysWhatIsLeft(t *testing.T) {
 	if did, err := r.RunOnce(ctx); !did || err != nil {
 		t.Fatal(did, err)
 	}
-	v, err := s.NvidiaImages(ctx, "svc-pve", pv.rows(), nobody, nobody)
+	rows, err := ReadProviderRows(ctx, pv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.NvidiaImages(ctx, "svc-pve", rows, nobody, nobody)
 	if err != nil || len(v) != 2 || v[0].State != "offered" || v[1].State != "gone" {
 		t.Fatalf("%+v %v", v, err)
 	}
@@ -300,7 +319,7 @@ func TestPGNvidiaSaysWhatIsLeft(t *testing.T) {
 	if err := s.Nvidia.SaveNvidia(ctx, test); err != nil {
 		t.Fatal(err)
 	}
-	if v, err = s.NvidiaImages(ctx, "svc-pve", pv.rows(), nobody, nobody); err != nil || !slices.Contains(v[0].Warnings, "of the build VM") || len(v[0].Warnings) != 1+len(test.Smoke.Warnings)+len(test.Warnings) {
+	if v, err = s.NvidiaImages(ctx, "svc-pve", rows, nobody, nobody); err != nil || !slices.Contains(v[0].Warnings, "of the build VM") || len(v[0].Warnings) != 1+len(test.Smoke.Warnings)+len(test.Warnings) {
 		t.Errorf("%q %v", v[0].Warnings, err)
 	}
 }

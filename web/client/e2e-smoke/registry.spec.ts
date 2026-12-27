@@ -1,7 +1,6 @@
 import { expect, test, type Page } from "@playwright/test"
 
-// The container registry's page on the production build: it is there only where /init says that the site has a registry,
-// and the secret of a token is on the page once. The session and the API are answered here.
+// The registry page and retained access tokens on the production build. The session and the API are answered here.
 const ISSUER = "http://localhost:8090/realms/proxcloud"
 const API = "http://localhost:8080/api/v1"
 const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" }
@@ -65,6 +64,42 @@ for (const [site, item, path] of [
     expect(asked.filter((c) => c.includes("/registry"))).toEqual([])
   })
 }
+
+for (const disabled of [true, false]) {
+  test(`the last registry was ${disabled ? "disabled" : "detached"} before the first push: the token can still be revoked`, async ({ page }) => {
+    const items = disabled ? {} : { registry: { enabled: true } }
+    const menu = { items, retainedRegistryTokens: true }
+    const tokens = [{ id: "t1", registryId: "reg", name: "runner", hint: "old", push: false, createdAt: "2026-01-01T00:00:00Z" }]
+    const asked = await open(page, undefined, "/p/p1", (call) => call === "GET /project/p1/registry" ? 404 : undefined, {
+      "GET /init/p1": { menu },
+      "GET /project/p1/service": disabled ? [{ id: "reg", provider: "registry", status: "DISABLED" }] : [],
+      "GET /project/p1/resource-types": disabled ? [] : [{ ...at, provider: "proxmox", resourceTypes: ["SERVER"] }],
+      "GET /project/p1/resources/counts": { TOTAL: 0 },
+      "GET /project/p1/registry/tokens": tokens,
+      "DELETE /project/p1/registry/tokens/t1": {},
+    })
+    await entry(page).click()
+    await expect(page.getByRole("heading", { name: "Access tokens" })).toBeVisible()
+    await expect(page.getByRole("tab", { name: "Images" })).toHaveCount(0)
+    await expect(page.getByRole("button", { name: /New access token|Use in cluster/ })).toHaveCount(0)
+    await page.getByRole("button", { name: /Revoke access token runner/ }).click()
+    tokens.length = 0
+    menu.retainedRegistryTokens = false
+    await page.getByRole("button", { name: "Revoke", exact: true }).click()
+    await expect.poll(() => asked).toContain("DELETE /project/p1/registry/tokens/t1")
+    await expect(page.getByRole("row", { name: /runner/ })).toHaveCount(0)
+    if (disabled) await expect(entry(page)).toHaveCount(0)
+  })
+}
+
+test("a site-wide hide wins even with retained registry tokens", async ({ page }) => {
+  const asked = await open(page, undefined, undefined, undefined, {
+    "GET /init/p1": { menu: { items: {}, hiddenServices: ["registry"], retainedRegistryTokens: true } },
+  })
+  await expect(page.getByText("Container registry is not available in this project")).toBeVisible()
+  await expect(entry(page)).toHaveCount(0)
+  expect(asked.filter((c) => c.includes("/registry"))).toEqual([])
+})
 
 test("the menu cannot be read: no entry and no call, but nothing is said about the operator, and Retry brings the page", async ({ page }) => {
   let down = true

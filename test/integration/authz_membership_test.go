@@ -69,7 +69,7 @@ func newAuthzFixture(t *testing.T) *authzFixture {
 	orgH.SetProjectMemberAdder(f.projSvc)
 	roleH := org.NewRoleHandler(org.NewRoleService(f.orgs), f.orgSvc, f.orgPolicy, users, as)
 	f.projH = project.NewHandler(f.projSvc, f.projPolicy, f.orgSvc, users, as, f.billing, cloud.NewRepo(db),
-		externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key")), pricing.NewRepo(db), nil, "r1")
+		externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key")), pricing.NewRepo(db), project.NewInstanceMetadataReader(db), "r1")
 	inviteRepo := projectinvite.NewRepo(db)
 	if err := inviteRepo.EnsureIndexes(ctx); err != nil {
 		t.Fatal(err)

@@ -1,5 +1,5 @@
 // "Use in cluster": the portal writes a pull login of the project's registry into a namespace of one of its clusters.
-import { useId, useState } from "react"
+import { useContext, useId, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Boxes, TriangleAlert } from "lucide-react"
 
@@ -12,6 +12,8 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { apiFetch } from "@/lib/api"
+import { LocationContext, locationName, useProjectServices } from "@/lib/hooks"
+import type { RegistryTarget } from "./useRegistry"
 import type { CloudResource } from "@/lib/types"
 import { Snippet } from "@/pages/platform/SandboxApiKeys"
 
@@ -20,11 +22,12 @@ type Access = { namespace: string; secretName: string; tokenId: string; tokenNam
 // Two clusters can have one name, so the id is there too.
 const label = (c: CloudResource) => (c.data?.cluster?.name ? `${c.data.cluster.name} (${c.externalId})` : c.externalId)
 
-function UseInClusterDialog({ pid, onClose }: { pid: string; onClose: () => void }) {
+function UseInClusterDialog({ pid, target, onClose }: { pid: string; target: RegistryTarget; onClose: () => void }) {
   const qc = useQueryClient()
   const id = useId()
-  // Without a location: the list is the project's. useCloudList would ask for the locations again when they could not be
-  // read, and AppShell takes the page away until they have answered.
+  const places = useContext(LocationContext)
+  const services = useProjectServices(places ? pid : "")
+  // Any cluster in the project can pull from the selected registry.
   const clusters = useQuery({
     queryKey: ["cloud", pid, "KUBERNETES_CLUSTER"],
     queryFn: () => apiFetch<CloudResource[]>(`/project/${pid}/resource?type=KUBERNETES_CLUSTER`, { method: "POST" }),
@@ -34,7 +37,7 @@ function UseInClusterDialog({ pid, onClose }: { pid: string; onClose: () => void
   // The only cluster needs no choice.
   const clusterId = picked || (clusters.data?.length === 1 ? clusters.data[0].id : "")
   const give = useMutation({
-    mutationFn: () => apiFetch<Access>(`/project/${pid}/registry/cluster-access`, { method: "POST", body: { clusterId, namespace: namespace.trim() } }),
+    mutationFn: () => apiFetch<Access>(`/project/${pid}/registry/cluster-access`, { method: "POST", cloud: target.cloud, body: { clusterId, namespace: namespace.trim() } }),
     // Also after an error: a cluster whose answer was lost has a token in the list.
     onSettled: () => void qc.invalidateQueries({ queryKey: ["registry", pid, "tokens"] }),
   })
@@ -68,7 +71,12 @@ function UseInClusterDialog({ pid, onClose }: { pid: string; onClose: () => void
                   <SelectValue placeholder={clusters.isPending ? "Loading clusters…" : clusters.data?.length ? "Choose a cluster" : "No cluster in this project"} />
                 </SelectTrigger>
                 <SelectContent>
-                  {clusters.data?.map((c) => <SelectItem key={c.id} value={c.id}>{label(c)}</SelectItem>)}
+                  {clusters.data?.map((c) => {
+                    const at = services.data?.find((s) => s.id === c.serviceId)?.location
+                    const place = places?.byService.get(c.serviceId ?? "") ?? places?.choices.find((p) => p.location === at)
+                    const location = place ? locationName(place) : places && (at || c.region)
+                    return <SelectItem key={c.id} value={c.id}>{label(c)}{location && ` · ${location}`}</SelectItem>
+                  })}
                 </SelectContent>
               </Select>
             </div>
@@ -79,7 +87,7 @@ function UseInClusterDialog({ pid, onClose }: { pid: string; onClose: () => void
                 aria-describedby={`${id}-hint`} onChange={(e) => setNamespace(e.target.value)}
               />
               <p id={`${id}-hint`} className="text-xs text-muted-foreground">
-                It has to exist. One that has a login from here gets a new one, and the old one ends.
+                The namespace must exist. This replaces only the login for this registry.
               </p>
             </div>
             {(give.error || clusters.error) && (
@@ -108,12 +116,12 @@ function UseInClusterDialog({ pid, onClose }: { pid: string; onClose: () => void
   )
 }
 
-export function UseInCluster({ pid }: { pid: string }) {
+export function UseInCluster({ pid, target }: { pid: string; target: RegistryTarget }) {
   const [open, setOpen] = useState(false)
   return (
     <>
       <Button variant="outline" onClick={() => setOpen(true)}><Boxes aria-hidden="true" /> Use in cluster</Button>
-      {open && <UseInClusterDialog pid={pid} onClose={() => setOpen(false)} />}
+      {open && <UseInClusterDialog pid={pid} target={target} onClose={() => setOpen(false)} />}
     </>
   )
 }

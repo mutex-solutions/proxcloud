@@ -179,11 +179,16 @@ func (s *Service) Save(ctx context.Context, p *Project) error { return s.repo.Sa
 
 // GetProject loads a project the user can access (CanAccess). Else 404.
 func (s *Service) GetProject(ctx context.Context, sub, id string) (*Project, error) {
+	return s.getProject(ctx, sub, id, "")
+}
+
+// getProject checks visibility for a keyed operation. The caller must still check the permission.
+func (s *Service) getProject(ctx context.Context, sub, id, key string) (*Project, error) {
 	p, err := s.repo.FindByID(ctx, id)
 	if err != nil {
 		return nil, httpx.AccessUnchecked(err)
 	}
-	visible, err := s.CanAccess(ctx, sub, p)
+	visible, err := s.canAccess(ctx, sub, p, key)
 	if err != nil {
 		return nil, err
 	}
@@ -205,20 +210,24 @@ func (s *Service) GetProject(ctx context.Context, sub, id string) (*Project, err
 //
 // The rule is rbac.Decide's. An error is the 503 of a membership that could not be read, never a no.
 func (s *Service) CanAccess(ctx context.Context, sub string, p *Project) (bool, error) {
+	return s.canAccess(ctx, sub, p, "")
+}
+
+func (s *Service) canAccess(ctx context.Context, sub string, p *Project, key string) (bool, error) {
 	if p == nil || sub == "" {
 		return false, nil
 	}
-	f := rbac.Facts{Project: projectFacts(p, sub)}
+	f := rbac.Facts{Token: httpx.Token(ctx), Project: projectFacts(p, sub)}
 	if p.OrganizationID != "" {
 		m, err := s.orgRepo.FindMember(ctx, p.OrganizationID, sub)
 		if err != nil {
 			return false, httpx.AccessUnchecked(err)
 		}
 		if m != nil {
-			f.OrgMember, f.Role = true, m.Role()
+			f.OrgMember, f.Role, f.MembershipID = true, m.Role(), m.ID
 		}
 	}
-	return rbac.Decide(f, "").Visible, nil
+	return rbac.Decide(f, key).Visible, nil
 }
 
 // IsProjectMember reports whether sub is an explicit member of the project and still belongs to

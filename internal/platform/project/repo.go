@@ -351,6 +351,15 @@ func (r *Repo) AllByBillingProfile(ctx context.Context, bpID string, orgIDs []st
 }
 
 func (r *Repo) Delete(ctx context.Context, id string) error {
-	_, err := r.col.DeleteByID(ctx, id) // unknown/malformed id => no-op
-	return err
+	tokens := r.col.DB().C("access_tokens")
+	if err := tokens.Ensure(ctx); err != nil {
+		return err
+	}
+	return r.col.DB().WithTx(ctx, func(ctx context.Context) error {
+		if _, err := r.col.DeleteByID(ctx, id); err != nil {
+			return err
+		}
+		_, err := tokens.DeleteMany(ctx, pgdoc.M{"projectId": id})
+		return err
+	})
 }

@@ -118,6 +118,8 @@ export type ProjectService = {
   name?: string
   type?: string
   status?: string
+  // Kubernetes provider's location, even when it no longer offers new clusters.
+  location?: string
   // Managed-Kubernetes (kamaji) services only: curated cluster versions, plus an optional
   // admin allowlist of node-group flavor ids (present and non-empty only when configured).
   kubernetesVersions?: string[]
@@ -379,6 +381,7 @@ export type RegistryTagDeleted = { imageDeleted: boolean; cleanupPending: boolea
 // A registry token as listed. The secret comes once, as `token` in the answer to the create.
 export type RegistryToken = {
   id: string
+  registryId?: string // absent on older, project-wide tokens
   name: string
   hint: string
   push: boolean
@@ -455,6 +458,7 @@ export type SandboxTemplateBuild = {
 // A project's custom sandbox template (the E2B API's records), as the console lists them.
 export type ProjectSandboxTemplate = {
   id: string
+  serviceId?: string
   name: string
   kind?: "template" | "snapshot"
   mode?: "build" | "import" | "snapshot"
@@ -500,6 +504,7 @@ export type FunctionLimits = {
 export type FunctionStatus = "DEPLOYING" | "READY" | "IDLE" | "SUSPENDED" | "FAILED"
 export type CloudFunction = {
   id: string
+  serviceId?: string
   name: string
   image: string
   port: number

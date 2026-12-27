@@ -124,10 +124,12 @@ func (h *Handler) pveReserved(ctx context.Context, projectID, svcID string) (pve
 	// Unlike a server build, a migration does not expire while waiting for its owner.
 	if h.migrations != nil {
 		var held []Migration
-		if err := h.migrations.Find(ctx, pgdoc.M{"serviceId": svcID, "projectId": projectID, "state": pgdoc.M{"$ne": "cancelled"}}, &held); err != nil {
+		if err := h.migrations.Find(ctx, pgdoc.M{"serviceId": svcID, "projectId": projectID, "state": pgdoc.M{"$ne": "cancelled"}, "serverId": nil}, &held); err != nil {
 			return u, err
 		}
 		for _, m := range held {
+			u.VCPUs += m.VCPUs
+			u.RAMMb += m.RAMMb
 			u.Servers++
 			u.DiskGb += m.diskGiB()
 		}

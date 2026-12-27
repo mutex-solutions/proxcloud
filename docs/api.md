@@ -19,9 +19,9 @@ ProxCloud exposes three HTTP surfaces, all mounted on the same router
 
 | Surface | Base path | Auth | Style | Envelope |
 |---------|-----------|------|-------|----------|
-| Customer API | `/api/v1` | OIDC JWT (`auth.main` or `auth.admin` realm) **or** a customer's `pk.sk` personal access token | camelCase | `CustomHttpResponse` (`{data,errors,paging,...}`) |
+| Customer API | `/api/v1` | OIDC JWT (`auth.main` or `auth.admin` realm) **or** a customer's `pk.sk` personal access token or `pct_` project token | camelCase | `CustomHttpResponse` (`{data,errors,paging,...}`) |
 | Admin API | `/admin-api/v1` | SigV4 **or** admin-api-realm JWT | snake_case | `{data}` / `{data,next_marker}` / `{error}` |
-| MCP | `/mcp` | OIDC JWT **or** a `pk.sk` key (personal access token or admin hmac key) | MCP tools | JSON tool results |
+| MCP | `/mcp` | OIDC JWT **or** a `pk.sk` key (personal access token or admin hmac key) or `pct_` project token | MCP tools | JSON tool results |
 | E2B-compatible sandboxes | `/e2b` | a project's sandbox API key (`X-API-Key`) | E2B's camelCase | E2B's `{code, message}` errors; [e2b-compat.md](e2b-compat.md), document at `/e2b/openapi.json` |
 
 All four are described in `docs/auth.md`. The management port (`:8081`, separate
@@ -32,8 +32,7 @@ from the API port `:8080`) additionally serves health probes and, only with
 
 ## Customer API — `/api/v1`
 
-Authenticated with a customer (`auth.main`) JWT or that customer's personal access
-token; operator-console JWTs reach `/api/v1/admin/**`. Responses use the `CustomHttpResponse`
+Authenticated with a customer (`auth.main`) JWT, a personal access token or a [project token](#project-tokens); operator-console JWTs reach `/api/v1/admin/**`. Responses use the `CustomHttpResponse`
 envelope (`pkg/httpx/response.go`):
 
 ```json
@@ -47,22 +46,82 @@ envelope (`pkg/httpx/response.go`):
 - A few endpoints return a bare object/list with no envelope (e.g.
   `account/details`, some affiliate reads) via `Raw`.
 
+### Project tokens
+
+Use a signed-in customer session for these three routes. You must have access to the project. No API token can manage these tokens.
+
+| Method and path | Result in `data` |
+|---|---|
+| `POST /api/v1/project/{id}/access-tokens` | Token details and `token`, the secret. Save it now: it is never returned again. |
+| `GET /api/v1/project/{id}/access-tokens` | Your own tokens in this project, newest first, without secrets. |
+| `DELETE /api/v1/project/{id}/access-tokens/{tokenId}` | `{}`. The token stops working at once. Use the `id` from the list, not the secret. |
+
+Example request body for `POST`:
+
+```json
+{"name":"inventory","level":"read"}
+```
+
+`name` is 1 to 100 characters. `level` is `read`, `manage` or `full`. You must hold all the cloud resource permissions
+of that level. Optional `expiresAt` is a future RFC 3339 timestamp within the operator's limit (default 365 days).
+Without it, the token lasts 90 days or the operator's limit, whichever is shorter. The details are `id`, `name`, `hint`,
+`projectId`, `level`, `principal` (`type: user` and `id`), `madeBy`, `source` (`session`), `createdAt`, `expiresAt` and,
+after a successful project request, `lastUsedAt` (updated at most once a minute). Refused requests and listing MCP tools do not count.
+
+Send `Authorization: Bearer pct_…` to a [permitted resource route](auth.md#project-tokens) or `POST /mcp`.
+Another project gives the same response as for a nonmember: `404`, or `403` for the event stream. Project dashboard,
+search, pricing, project invitation and affiliate routes return `404` even in the token's own project. A request beyond
+the level or to an account or organization route returns `403`. An expired or revoked token returns `401`; a failed lookup returns `503`.
+
 ### Operator disk migrations
+
+For the console workflow, see the [Migration guide](../web/admin/src/docs/content/platform-admin/cloud/migration.md).
 
 The `x-admin-paths` extension in `/openapi.json` lists these operator routes separately from customer `paths`.
 `GET /api/v1/admin/migrations` lists copies, newest first. `GET /api/v1/admin/migrations/{id}` reads one. Both require `admin:service:read`.
-All writes require `admin:service:manage` and `admin:project:update`. A successful write returns 202 with the record in `data`.
+For a `ready` copy, the list adds `projectInactive: true` if its original project is inactive and `providerDisabled: true` if its provider is disabled. Neither changes the copy's revision. Re-enable the project or provider before Go live. Cancel remains available.
+All writes require `admin:service:manage` and `admin:project:update`. A successful write returns 202 with the record in `data`, or an array of results for Go live.
 
 `POST /api/v1/admin/migrations` takes `serviceId`, `projectId`, `node`, `storage` (target) and `disks`, an ordered array of 1–16 distinct volume IDs such as `files:import/system.qcow2`.
 Use raw, qcow2 or vmdk files already on an import store. Each virtual disk may be up to 200 GiB. Do not change the files during the copy.
-The project must be active and attached to an enabled provider. The record holds one server and its disk quota until cancellation. Copies run one at a time per store, across the cluster for shared storage and per node for local storage.
+Set `firmware` to match the source: `bios` (default) or `uefi`. UEFI uses OVMF and keeps a separate variables disk (`vm.disks.efidisk0`) on the target store. It holds 1 GiB of disk quota while in staging. Do not include it in `disks`.
+The project must be active and attached to an enabled provider. The record holds one server and its disk quota until cancellation or handover. Copies run one at a time per store, across the cluster for shared storage and per node for local storage.
 
-`checking` and `copying` lead to `ready`: a stopped VM in the migration pool, not a running project server. Check `vm.disks` for the target volumes and `disks` for each task ID and result.
+`checking` and `copying` lead to `ready`: a stopped VM in the migration pool, not a running project server. Check `vm.disks` for the target volumes and `disks` for each copy task ID and result. Without a repair ISO, `repair.status` is `skipped`. Changing the provider does not turn repair on for an existing job.
+
+**Optional Linux repair.** Put the [repair CD](../images/migrate/CONTRACT.md) on the provider's `config.isoStorage` (default `local`). Set `config.migration.toolISO` to its file name and `config.migration.toolISOSHA256` to its 64-digit SHA-256 in hex. Do not replace that file while a job uses it. If the node's ISO listing has no `sha256`, mount the same ISO directory read-only on every API worker at `/var/lib/proxcloud/migration/<serviceId>/<node>/<store>` (use `shared` instead of `<node>` for shared storage). The worker checks the ISO before creating the VM and again before booting the CD. A bad digest at the first check puts the job in `attention` without allocating disks.
+
+With the ISO set, include `network` in the POST body. Supply a free IPv4 `address` from the target network's static pool, `prefix` (1–30), `gateway` on the same subnet, and optionally `dns` (up to three IPv4 addresses) and `mac` (lowercase unicast). On /28 or larger subnets, the first nine host addresses are reserved. The job generates a MAC if omitted. It records the settings in `repair.network` for the final VM. This step does not reserve the address or attach a card.
+
+Between `copying` and `ready`, `repairing` boots only the CD with no network card. `repair.inspection` shows the system and network cards. Repair requires Linux, a clean file system, the first disk as boot disk and one card. Windows is not supported. The CD sets the disk driver and network, disables cloud-init and reports `repair.agent`: `installed`, `firstBoot` (needs the guest's package sources) or `absent`. The worker shuts down the VM and checks that all repair settings and the CD are gone before `ready`. The copied system does not boot during repair.
+
+The worker allows five minutes for the CD to start, 40 minutes each for inspection and repair, and five minutes for shutdown and cleanup. A timeout, invalid answer or uncertain result leads to `attention`. Retry always takes a fresh copy.
+
 `POST /api/v1/admin/migrations/{id}/cancel` takes `{"revision": 5}` with the current revision. `cancelling` waits for the task to end before removing the verified copy. `cancelled` releases the hold. Source files stay in place.
 `POST /api/v1/admin/migrations/{id}/retry` takes the same body. It removes a failed copy that never reached `ready` and starts again. A disabled provider still allows cleanup, but must be enabled to start another copy. A stale revision or unavailable action returns 409.
 
+`POST /api/v1/admin/migrations/go-live` accepts 1–32 ready copies. For example:
+
+```json
+{"migrations":[{"id":"copy-id","revision":12,"projectId":"project-id","name":"web","flavorId":"small","networkId":"private","start":true}]}
+```
+
+Use the original project, an active CPU flavor and a private network on the same provider. In `GET /api/v1/admin/cloud-resource/project/{projectId}` (`admin:cloud_resource:read`), choose an active `NETWORK` with a static IPv4 pool. Without repair, check `data.network.staticPool` for the default subnet. After repair, check `staticPool` on the entry in `data.network.subnetDetails` that matches the guest's address, prefix and gateway. A zone with DHCP has no static pool, even if the subnet has no DHCP range and `dhcp` is `false`. Older rows may lack `staticPool` until the next network sync. Go live checks the network and address availability again.
+
+The first disk boots. The flavor sets CPU and memory, not disk size. The job reserves `address` for the new card and applies the project's default security group. It does not attach a public card. A file has no power state to check. Keep the original server off.
+
+After repair, Go live uses the MAC, address, prefix and gateway in `repair.network`. It returns 409 if the address is taken or outside the network's static pool, or if the prefix or gateway does not match. The copy stays `ready`. Without repair, Go live allocates a free address. Configure it in the guest yourself.
+
+Results in `data` follow request order. Each has `id`, `status` and either `migration` or `error`. A single refusal returns the HTTP error directly, including 409 for a stale revision or a conflicting action. Go live and cancel cannot both win.
+
+In `going-live`, the worker starts the VM once while it is still in staging. Set `start` to `false` to skip this step. A refused start returns to `ready`: retry with the same settings or cancel. If the start is unconfirmed and the VM is off, it stays in staging in `attention`. A delayed request could still start it. If the start completed and the guest has shut down, the worker hands it over stopped.
+
+The worker records the server and disks before moving the VM. They count toward quota immediately. Billing waits for confirmed ownership and runs from the time those rows were created. After an interrupted move, the worker or the first project action checks both pools and the VM UUID before confirming ownership. The worker never repeats the start. At `live`, use `serverId` to manage the server in the project.
+
+If Proxmox does not answer during handover, the worker waits and checks again. A conflict in pool membership, VM identity or staged configuration puts the job in `attention`. So does a disabled project or a refused move that leaves the VM in staging. The VM may be running. Its address and quota stay reserved, but there is no charge. Check the VM and both pools before intervening.
+
 In `attention`, read `reason`. A missing task ID after dispatch blocks another copy and removal. Check the task and VM in Proxmox. A changed identity or disk also stops removal.
-After seven days in `attention`, cleanup cancels only unfinished copies with no unresolved task. A copy that reached `ready` never expires. Cancel open migrations before deleting the project or downgrading.
+After seven days in `attention`, cleanup cancels only unfinished copies with no unresolved task. A copy that reached `ready` never expires. Finish or cancel open migrations before deleting the project or downgrading.
 
 ### Project cost overview
 
@@ -111,6 +170,9 @@ Proxmox providers with no offerings, even if they have no rows. Each entry has i
 `GET /api/v1/init/{projectId}` includes `menu.hiddenServices` when the operator hides services across the site.
 Keep these pages hidden even when they have rows. A service missing from `menu.items` for lack of an offering can
 still have rows at the selected location. Keep its list and details available, without offering Create.
+`menu.retainedRegistryTokens` is true for callers with `project:cloud_resource:api_access` when the project has
+customer tokens without an enabled registry. Unless the registry is hidden, keep token listing and revocation
+available in every location, even before the first image push or after the last registry is detached.
 
 `POST /api/v1/project/{id}/resource?type=SERVER&location={locationId}` filters before paging. Keep the location on each
 page. Only rows known to belong to a different location are left out. Rows without a provider and rows of disabled,
@@ -1479,6 +1541,9 @@ too, and leaves out the logins of the platform's own builds. `DELETE` of an unkn
 operator has switched the registry on ([managed-services.md](managed-services.md#container-registry)) and the project is attached
 to its provider, no token can be made and the token service refuses every login.
 
+When the project has several registries, name one with `x-service-id` or `?serviceId=` on both `POST /registry/tokens`
+and `POST /registry/cluster-access`. Without a choice the request returns `400`. A disabled registry still counts.
+
 Use in cluster: `POST /api/v1/project/{id}/registry/cluster-access` `{clusterId, namespace}`, with
 `project:cloud_resource:manage`, gives one namespace of the project's Kubernetes cluster a pull login. `clusterId` is the `id`
 of the cluster's cloud resource. The portal makes a pull-only token of the kind `cluster` and writes it into the cluster as the
@@ -1488,8 +1553,12 @@ above as `<cluster name> / <namespace>`, with the cluster's external id as `refI
 `namespace`; `DELETE` ends it. Two clusters can have one name: `refId` tells them apart. It hangs on no member and ends with
 the cluster.
 
-- A second call for the namespace puts a new token into the Secret and revokes the old one. Labels and annotations somebody
-  added to the Secret stay. A copy of the Secret in another namespace ends with the old token.
+- Any cluster in the project can pull. Match its `serviceId` to the `id` in `GET /api/v1/project/{id}/service` for its
+  `location`, even if the provider no longer offers new clusters.
+- `x-service-id` chooses the registry. A second call for the same namespace and registry replaces its token and revokes
+  the old one, including in copies of the Secret. Other registry logins, labels and annotations stay in place.
+  With several registries, if the portal cannot tell which registry an older login belongs to, it returns `409` without
+  changing the Secret or tokens. Revoke the old token before trying again.
 - One request per cluster at a time: a second one is refused with `409` while the first runs. Give several namespaces their
   login one after the other.
 - `404`: a cluster that is not the project's, or a project without a container registry. `400`: not the name of a namespace.
@@ -3348,7 +3417,7 @@ A stateless streamable-HTTP Model Context Protocol endpoint
 (`internal/platform/mcp`). The principal's realm (or an admin API key) selects a
 toolset:
 
-- **client tools** (`clients` realm, or a client personal access token) — read/act
+- **client tools** (`clients` realm, personal access token, or [project token](#project-tokens) within its limits) — read/act
   on the caller's own projects and billing: resources and costs, servers (create,
   power actions, backups, snapshots, protection, delete), volumes, Kubernetes clusters,
   databases, DNS records, S3 keys, load balancers (list), floating IPs, sandboxes, invites.

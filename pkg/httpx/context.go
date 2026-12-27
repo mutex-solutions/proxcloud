@@ -16,14 +16,29 @@ type RequestContext struct {
 	GivenName     string
 	FamilyName    string
 	Issuer        string
-	Azp           string   // authorized party (token azp claim) — gates the admin realm/client
-	Audience      []string // token aud claim; only /mcp reads it (internal/platform/mcp)
-	SigV4KeyID    string   // set when the request authenticated via AWS SigV4 (hmac_keys) — Admin API
-	PAT           bool     // authenticated with a client API token
-	IdP           string   // alias of the org IdP this session came through; "" for a local login
+	Azp           string        // authorized party (token azp claim) — gates the admin realm/client
+	Audience      []string      // token aud claim; only /mcp reads it (internal/platform/mcp)
+	SigV4KeyID    string        // set when the request authenticated via AWS SigV4 (hmac_keys) — Admin API
+	ProjectToken  *ProjectToken // present only on a project bearer, including a tool call
+	PAT           bool          // authenticated with a client API token
+	IdP           string        // alias of the org IdP this session came through; "" for a local login
 	IdPGroups     []string
 	SSOScope      bool // the token carries the proxcloud-sso scope, so an empty IdP really means local
 	// Roles/permissions populate in later slices (Org/Project).
+}
+
+// ProjectToken is the ceiling of one request, not a grant. ReadRequest is computed from the actual HTTP request.
+type ProjectToken struct {
+	ProjectID, Level string
+	MembershipID     string // a new invitation must not revive an old token
+	ReadRequest      bool
+}
+
+func Token(ctx context.Context) *ProjectToken {
+	if rc := RC(ctx); rc != nil {
+		return rc.ProjectToken
+	}
+	return nil
 }
 
 type ctxKey int
