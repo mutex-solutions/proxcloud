@@ -2583,7 +2583,7 @@ waits instead of failing; generated root credentials (both stores) are sealed in
 as Kubernetes Secrets (`<component>-root`). There is no shared backup user: the portal creates one limited user per
 project on the internal store when that project's first database needs a backup (see "Database backups only with
 object storage" below), and its secret key is sealed in `dbaasBackupCredential`, never in a project namespace other
-than the project's own per-database backup Secrets. The gateway chart (0.2.0) serves TLS on the gateway
+than the project's own per-database backup Secrets. The gateway chart serves TLS on the gateway
 address for tenants on 443 and for the portal's admin API on 9443 (tenant store) and 9444 (internal store); its
 second Service `gateway-<release>-admin` shares the gateway address through `metallb.io/allow-shared-ip`, admits only
 `s3.adminSources` in `loadBalancerSourceRanges`, and HAProxy denies other sources again with a `src` ACL. Two Cilium
@@ -4517,13 +4517,18 @@ The plan also lists the [container registry](#container-registry) as `added`. No
 |---|---|
 | Three members of etcd | No interruption expected. In the upgrades to 0.17.0 the members were replaced in the same way, and no request on a new connection failed where the `kamaji` machines had processor time to spare |
 | One member of etcd (`etcdMembers: 1`) | The one member restarts: the API of every cluster stops for about 10 to 16 seconds, that of some for minutes, and in a separate sandbox cluster no sandbox starts or stops meanwhile. Tell the customers first. The plan says it in **What customers notice**, and refuses the upgrade while a cluster has several control planes |
-| Object storage runs | Each of the two stores restarts once, not always at the same moment, and does not answer meanwhile: 28 to 37 seconds on quiet test sites on the published candidate. With power cuts, the store had to wait for its machine, restart and then be replaced: 492 to 509 seconds on three sites. A transfer that is open is cut. A database backup that runs meanwhile can fail: start it again. Then each store counts its buckets again, for minutes, and for hours with several hundred thousand objects. Until that is through [the sizes of buckets](managed-object-storage.md#the-size-of-a-large-bucket) go on from its last count, and afterwards they are the real ones, mostly larger. A bucket that is written to all the time can stay wrong for longer. Bills follow the sizes all the time |
+| Object storage runs | Each of the two stores restarts once, not always at the same moment, and does not answer meanwhile: 28 to 37 seconds on quiet test sites on the published candidate. On one site it took 54 seconds: the pod came back on another machine, so the disk had to move there (19 seconds) and the machine had to download the image (20 seconds). With power cuts, the store had to wait for its machine, restart and then be replaced: 492 to 509 seconds on three sites. A transfer that is open is cut. A database backup that runs meanwhile can fail: start it again. Then each store counts its buckets again, for minutes, and for hours with several hundred thousand objects. Until that is through [the sizes of buckets](managed-object-storage.md#the-size-of-a-large-bucket) go on from its last count, and afterwards they are the real ones, mostly larger. A bucket that is written to all the time can stay wrong for longer. Bills follow the sizes all the time |
 
 **Afterwards press Bump all soon**, on the page of the Kubernetes provider, at a quiet hour, best in the same maintenance window. Tell the owners first: it is each
 cluster's platform update. New clusters request CPU, and the existing ones do not
 until their platform update: until then each start of an API server with a request can take the API of one without away, on test sites for up to 79 seconds
 ([why, and what was measured](managed-k8s.md#cpu-of-a-hosted-control-plane)). The plan and the provider's page say so too. The same update replaces
 [a storage driver that can format a disk with data](managed-k8s.md#a-storage-driver-that-can-format-a-disk) in clusters with block volumes.
+
+**With services gateway 0.4.2.** From 0.18.0-rc.1 or 0.18.0 both stores keep running. From 0.17.0 or 0.17.1 the stores
+restart in wave 2 as above. In either case, where object storage runs, wave 3 replaces the two gateway pods one after the other.
+New requests can fail for some seconds (1.8 to 17 seconds in earlier upgrades). The old pod has 295 seconds to finish its
+uploads and downloads after it stops taking new connections. The client must repeat any transfer still open then.
 
 **A release with a newer Kubernetes or node image** replaces every machine. This one does not; an upgrade to 0.10.1 did:
 
@@ -4698,6 +4703,7 @@ lists every difference. The upgrade is allowed when every difference is one of t
 | seed `capi`, platform cluster `capi-tenant` (chart `proxcloud-platform`) | chart | The Application moves to the new chart version. ArgoCD syncs, and runs the clusterctl hook again, only when the new chart renders an object differently; the hook then finds every provider at its version and changes nothing |
 | platform cluster `platform` (chart `proxcloud-platform`) | chart | The Application moves to the new chart version. ArgoCD syncs what the new chart renders differently of provider RBAC, tenant AppProjects and the MetalLB pool. To 0.1.5 (the 0.17.0 BOM) it renders the same objects: the machines that answer for the load balancer addresses are named by a later run ([Which machines answer for the addresses](#which-machines-answer-for-the-addresses)). To 0.1.9 (the 0.18.0 BOM) it gives the Databases provider rights to delete pods, change or delete volume claims, create MariaDB connections and delete the operator object of a PostgreSQL or MariaDB database |
 | platform cluster `etcd.cpu` | chart | No component moves: from the BOM that first names a cluster chart whose control planes request CPU (that of 0.18.0) the customers' etcd requests it too, and its members are replaced for it ([Three members of etcd](#three-members-of-etcd)). A BOM that moves the chart of `kamaji-etcd` as well has only that row |
+| platform cluster `services-gateway` | chart | Only where a run has begun to install object storage. To 0.4.2 the gateway replaces its two pods one at a time ([what stops](#what-stops-and-for-how-long)). The address and certificate stay |
 | platform cluster `objectstore.tmpDir` | chart | No component moves: from the BOM that first gives the two object stores a place for temporary files (that of 0.18.0) their pods have the variable `TMPDIR`, and both are replaced once for it ([The size of a large bucket](managed-object-storage.md#the-size-of-a-large-bucket)). In the plan only where a run has begun to install the stores, not where this apply is the first to ask for them |
 | seed `pc-platform` (chart `proxmox-kamaji-cluster`) | chart | The Application moves to the new chart version. ArgoCD syncs the Cluster API objects of the platform cluster that the new chart renders differently, after the check that no machine is replaced (below). On a move that replaces machines it moves with the first step of the roll. The 0.12.0 BOM moves it from 0.1.16 to 0.1.19, which renders the same objects for a platform without a sandbox group; the 0.17.0 BOM to 0.2.1, which renders the same objects for a platform without a group that [autoscales](#node-autoscaling) |
 | platform cluster `barman-cloud` (chart `plugin-barman-cloud`, in `cnpg`'s namespace), new in the 0.16.0 BOM | added | The CloudNativePG backup plugin joins `cnpg`'s namespace with its `barmancloud.cnpg.io` CRDs and its controller. It starts no engine pod and no database restarts; no machine is replaced ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval) and [managed-object-storage.md](managed-object-storage.md)) |
@@ -5250,10 +5256,11 @@ portal and run the platform upgrade once. The phrase is `upgrade <name> to 0.18.
 record only: no customer workload restarts for it. Pending settings still have their own rows, such as `object-store`
 when object storage is enabled but no apply has finished with it yet.
 
-After the stable `v0.18.0` release on 2026-12-27, `release/v0.18` keeps its BOM and moves to `0.18.1-dev` with the
-same pins. A platform installed by `v0.18.0` or upgraded to it can still apply settings with its own BOM. Both sandbox
-placements work, and functions require `shared`. An upgrade to a release with these pins changes only the release record.
-`0.18.1-dev` itself is not an upgrade target.
+After the stable `v0.18.0` release on 2026-12-27, `release/v0.18` keeps its BOM. A platform installed by `v0.18.0` or
+upgraded to it can still apply settings with its own BOM. Both sandbox placements work, and functions require `shared`.
+The `0.18.1-dev` BOM moves only `proxcloud-services-gateway`, to 0.4.2. From 0.18.0-rc.1 or 0.18.0 the plan to a release
+with these pins has the release record and, where object storage runs, [the gateway](#what-stops-and-for-how-long).
+No machine is replaced. `0.18.1-dev` itself is not an upgrade target.
 
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
 cluster with it. ArgoCD starts a sync only for an Application that is out of sync, and a hook is

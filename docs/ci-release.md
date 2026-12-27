@@ -814,6 +814,10 @@ the move to `0.3.1`, which replaces the same pods of the control planes ([what t
 `proxcloud-platform` `0.1.9` (`upgradeFrom` `0.1.2` to `0.1.5`), `proxcloud-services-gateway` `0.4.0` (`upgradeFrom` `0.3.1` to `0.3.3`) and `proxcloud-registry` `0.1.0`,
 a component of its own that is only added. The platform cluster stays on `proxmox-kamaji-cluster` `0.2.1`: a later version would only add a move that changes nothing there.
 
+The `0.18.1-dev` BOM moves only `proxcloud-services-gateway`, to `0.4.2` (`upgradeFrom` `0.3.1`, `0.3.2`, `0.3.3` and `0.4.0`).
+The tag `proxcloud-services-gateway-v0.4.2` at `6fa5adee` published it. It retries an unanswered object read once and takes
+the newer build of HAProxy 3.2.29, so `deploy/platform/upstream-holds.json` no longer needs the hold for that image.
+
 `make image` / `make push` build/push **only the API**. `make deploy` sets only
 `api.image.tag`; it does not roll matching frontend/sandbox images automatically.
 For a coordinated development deployment, set all required image pins explicitly
@@ -2835,8 +2839,8 @@ adds `registry` (`proxcloud-registry` 0.1.0), `evictAfterSeconds` for the operat
 controller, and `tmpDir` for both object stores. Kubernetes, k3s, the node image, `proxcloud-sandbox` 0.2.7 and every
 third-party chart do not move. No chart tag is owed: `git diff` against `proxmox-kamaji-cluster-v0.3.2`,
 `database-cluster-v0.7.3` and `proxcloud-platform-v0.1.9` prints nothing, and against `proxcloud-registry-v0.1.0` its
-README alone. The sources of two charts are ahead of what the BOM pins, `proxcloud-services-gateway` 0.4.1 and
-`proxcloud-sandbox` 0.2.8: neither is published, and `deploy/platform/upstream-holds.json` has the reasons. Its
+README alone. At the cut the sources of two charts were ahead of what the BOM pinned, `proxcloud-services-gateway` 0.4.1 and
+`proxcloud-sandbox` 0.2.8: neither was published, and `deploy/platform/upstream-holds.json` had the reasons. Its
 `## [0.18.0-rc.1]` section of `CHANGELOG.md` and `docs/releases/v0.18.0-rc.1.md` are written from the fragments, and the
 fragments stay for the final. The compiled catalog serial floor rises from `20261216020216` to `20261225060900`, the
 serial of the current published, attestation-verified catalog v1 (read on 2026-12-26). `PortalVersion` stays
@@ -3656,10 +3660,10 @@ image. `go test
   cluster chart then only in the add-on's HelmChartProxy. List a version in
   `upgradeFrom` of `sandbox` only for a pair this test compared: a new sandbox
   chart version needs the comparison from every version it lists.
-- **A services gateway move changes the image alone, and from an older chart the config
+- **A services gateway move changes the image and the config, and from an older chart how a pod stops
   (`TestServicesGatewayMoveChangesOnlyTheConfig`, `services_gateway_test.go`).** The test renders the gateway chart of
-  every previous BOM and of this one, as published, and the chart in the tree with the values a run writes. Only the pods' image may
-  differ and, from a chart before 0.3.3, the ConfigMap with its `checksum/config` annotation and how a pod stops: the Services with the
+  every previous BOM and of this one, as published, and the chart in the tree with the values a run writes. Only the pods' image,
+  the ConfigMap and its `checksum/config` annotation may differ, and from a chart before 0.3.3 also how a pod stops. The Services with the
   site's address, the certificates and the issuers stay. List a version in `upgradeFrom` of `services-gateway` only while this holds for it. Without the entry every
   platform of a release with that version is refused the move, also one without object storage.
 - **A third-party chart move was read (`TestThirdPartyMoveRenders`).** Every
@@ -3751,7 +3755,9 @@ only the release record changes. The other 38 plans are the ones below, with `0.
 `a781b1f7`, not the published images.
 
 After the `v0.18.0` tag, `release/v0.18` keeps 52 previous BOMs. From `0.18.0` or `0.18.0-rc.1` to a release
-with the same pins, `Classify` lists just the release, record only. There is no seed step or machine replacement.
+with the branch's pins, `Classify` lists the release, record only, and `workload/services-gateway` 0.4.0 to 0.4.2.
+The plan keeps the gateway row only where a run has begun to install object storage. The stores keep running; the two
+[gateway pods are replaced](managed-services.md#what-stops-and-for-how-long). There is no seed step or machine replacement.
 `0.18.1-dev` itself is not an upgrade target. On 2026-12-27 `TestUpgradeRollsNoMachine` compared all eight allowed
 pairs without a machine roll. `TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveWithTheKubernetesBump`
 passed too.

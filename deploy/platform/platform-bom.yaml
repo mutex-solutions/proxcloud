@@ -239,8 +239,8 @@ components:
     cluster: workload
     wave: 3
     namespace: platform-edge
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-services-gateway, version: 0.4.0, digest: sha256:354d3dc2886c0e6b1b2022d67fd4c2f44f6f5a9ebb35145d8b1b5bc768b13c13}   # 0.3.2 is the first that takes the chunked uploads of current AWS clients (#1166); 0.3.3 the first whose pods finish what they hold when they stop (#1179); 0.4.0 the first that can serve pages from buckets (off, and then it renders as 0.3.3)
-    upgradeFrom: ["0.3.1", "0.3.2", "0.3.3"]
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-services-gateway, version: 0.4.2, digest: sha256:467eae5bd6824830c7d020c5b63eec3f623fc1e2031517f5903c39c484f0d6a9}   # 0.3.2 is the first that takes the chunked uploads of current AWS clients (#1166); 0.3.3 the first whose pods finish what they hold when they stop (#1179); 0.4.0 the first that can serve pages from buckets (off, and then it renders as 0.3.3); 0.4.2 retries a single-object read once after 12 seconds without a first byte (#1447)
+    upgradeFrom: ["0.3.1", "0.3.2", "0.3.3", "0.4.0"]
     group: system
   - name: registry                 # the container registry of the projects, only with spec.registry (feature registry)
     cluster: workload

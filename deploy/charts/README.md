@@ -470,7 +470,7 @@ has them. Database `0.6.1` closes open connections 5 seconds into a planned rest
 database, and starts the first backup after the restart that turning backups on makes. Database `0.6.0` runs a
 new PostgreSQL database on the Debian 13 images and keeps an existing one on its image
 ([baseline](../../docs/managed-postgresql-version-baseline.md)). Sandbox `0.2.8` takes gVisor 20261225.0, busybox 1.38 and
-pause 3.10.2; no BOM pins it or services gateway `0.4.2` yet. Sandbox `0.2.7`
+pause 3.10.2; no BOM pins it yet. Sandbox `0.2.7`
 takes a newer sandbox-proxy; `0.2.6` gives the warming deny-all policy a rule Cilium accepts.
 Database `0.5.3` passes the path-style flag to the Barman base restore command. Before adopting `0.5.3` or later on a backup-enabled site, verify the plugin and its ObjectStore CRD support
 `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`, absent in `v0.7.0`).
@@ -478,6 +478,7 @@ The split installer packages the checkout's chart and registers that version for
 existing providers. The platform BOM of `v0.18.0` pins Kubernetes `0.3.2` (tenant clusters and a new
 `pc-sandbox`) and `0.2.1` (the platform cluster), database `0.7.3`, platform `0.1.9`, services gateway `0.4.0`, registry `0.1.0` and sandbox `0.2.7`
 by digest; that of 0.17.1 pins Kubernetes `0.2.1` for all three, database `0.6.2`, platform `0.1.5`, services gateway `0.3.3`, no registry and the same sandbox chart.
+The `0.18.1-dev` BOM changes only the services gateway pin, to `0.4.2`.
 Chart versions are independent of the app's version. A published version is never replaced: a
 tag whose version is published with the same content is skipped, one whose version is
 published with other content fails its job. These are release operations, not commands

@@ -2,7 +2,8 @@
 
 Status snapshot: **2026-12-27**. The current stable release is `v0.18.0`, tagged at `c841e62b` on `release/v0.18`.
 The product code is unchanged from `v0.18.0-rc.1`, tagged at `f0ea91cf` on 2026-12-26. Only #1419, which keeps the
-candidate BOM, came between them. The branch now keeps the stable BOM too and carries `0.18.1-dev` with the same pins.
+candidate BOM, came between them. The branch now keeps the stable BOM too and carries `0.18.1-dev`; the
+services gateway is the only pin that moved.
 This is an evidence summary, not a release announcement or a production SLA.
 `v0.4.0-rc.1` (tag 2026-11-11) was published as a non-latest prerelease, `v0.4.0` (tag 2026-11-12)
 as the first stable release, `v0.5.0` (tag 2026-11-13) as the second, the patches `v0.5.1` and `v0.5.2` and the
