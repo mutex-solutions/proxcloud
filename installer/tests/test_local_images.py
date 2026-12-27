@@ -144,6 +144,13 @@ class UpdateCheckNoticeTests(unittest.TestCase):
         self.assertNotIn("\n", said().strip())  # one line
         for part in ("when it first starts and then once a day", "counts installations", 'update_check: "off"'):
             self.assertIn(part, said())
+        # What internal/updatecheck/updatecheck.go sends: one GET, the query field method, and headers (headers()).
+        for part in ("one GET request to https://updates.mutex.solutions/v1/proxcloud/check?method=helm,",
+                     "whose only query field is method",
+                     "X-Client-Session, X-Client-Version, X-Request-Time, X-Request-Id, X-Request-Token, User-Agent and Accept",
+                     "https://github.com/mutex-solutions/proxcloud/blob/v0.18.0/docs/update-check.md"):
+            self.assertIn(part, said())
+        self.assertIn("blob/v0.17.1/docs/update-check.md", said(version="v0.17.1"))
         self.assertIn("when it first starts and", said(version="v0.18.0-rc.1"))
         self.assertIn("24 hours after its first start and", said(version="v0.17.1"))
         for version in ("v0.17.0", "v0.9.0", "dev-f6a9a11", "0.0.0-dev"):  # no key

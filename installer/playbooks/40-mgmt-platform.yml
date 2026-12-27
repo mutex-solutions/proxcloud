@@ -101,7 +101,12 @@
         msg: >-
           Update check: the portal asks the ProxCloud project for the newest version
           {{ 'when it first starts' if pc_ver.proxcloud.split('-')[0] is version('v0.18.0', '>=') else '24 hours after its first start' }}
-          and then once a day, and the project counts installations by it. To turn it off before the first request, press
+          and then once a day, and the project counts installations by it. It sends one GET request to
+          https://updates.mutex.solutions/v1/proxcloud/check?method=helm, whose only query field is method (helm here), and
+          the headers X-Client-Session, X-Client-Version, X-Request-Time, X-Request-Id, X-Request-Token, User-Agent and
+          Accept; every field, and what the project keeps, are written at
+          https://github.com/mutex-solutions/proxcloud/blob/{{ pc_ver.proxcloud }}/docs/update-check.md.
+          To turn it off before the first request, press
           Ctrl-C now, set update_check: "off" under proxcloud: in the site's group_vars and run again; later, use the operator console
           (System, Platform).
 

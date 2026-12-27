@@ -15,7 +15,8 @@
   not wait for it, nor for its table. A first request that fails is tried again on the next day, as before. The notice in the
   operator console now says when the last check was and what came of it, and keeps the exact request and the "Turn off"
   button. `proxcloud-up.sh` and the installer say what the check does, and how to turn it off, before they start a new
-  installation from published images. A deployment that turns the check on for the first time, or whose row was deleted for a
+  installation from published images. They name the request they send, and link the description of every field at the
+  version they install. A deployment that turns the check on for the first time, or whose row was deleted for a
   new id, also asks at its next start. One that has asked before keeps its hour.
 - **The switch of the update check in the operator console holds at once in every API replica** (#1335). It waits for a request
   that is already on its way, about 10 seconds at most: once it shows off, none leaves.
